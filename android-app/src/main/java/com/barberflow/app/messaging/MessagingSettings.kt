@@ -20,30 +20,47 @@ internal enum class OperationalQuotaResult {
     REJECTED,
 }
 
-class MessagingSettings(context: Context) {
+class MessagingSettings(
+    context: Context,
+    private val now: () -> Long = System::currentTimeMillis,
+) {
     private val preferences = context.applicationContext.getSharedPreferences("messaging_safety", Context.MODE_PRIVATE)
     var paused: Boolean
-        get() = preferences.getBoolean("paused", true)
-        set(value) {
-            val editor = preferences.edit().putBoolean("paused", value)
+        get() = synchronized(operationalLock) {
+            releaseExpiredHourlyLimitPauseIfNeeded()
+            preferences.getBoolean("paused", true)
+        }
+        set(value) = synchronized(operationalLock) {
+            val editor = preferences.edit()
+                .putBoolean("paused", value)
+                .putBoolean(KEY_HOURLY_LIMIT_PAUSED, false)
+                .remove(KEY_HOURLY_LIMIT_RESUME_AT)
             // Religar e um recomeco: sem zerar, a 1a falha depois de religar ja pausava de novo (3 + 1 -> 3).
-            if (!value) editor.remove(KEY_HOURLY_LIMIT_PAUSED).remove(KEY_FAILURE_PAUSED).putInt("op_failures", 0)
+            if (!value) editor.remove(KEY_FAILURE_PAUSED).putInt("op_failures", 0)
             check(editor.commit())
         }
     var testRepliesEnabled: Boolean
         get() = preferences.getBoolean("test_replies", false)
-        set(value) {
+        set(value) = synchronized(operationalLock) {
             val editor = preferences.edit().putBoolean("test_replies", value)
             if (value) {
-                if (operationalEnabled) editor.putBoolean("paused", true)
+                if (operationalEnabled) {
+                    editor.putBoolean("paused", true)
+                        .putBoolean(KEY_HOURLY_LIMIT_PAUSED, false)
+                        .remove(KEY_HOURLY_LIMIT_RESUME_AT)
+                }
                 editor.putBoolean("operational", false)
             }
             check(editor.commit())
         }
     var operationalEnabled: Boolean
         get() = preferences.getBoolean("operational", false)
-        set(value) {
-            val editor = preferences.edit().putBoolean("operational", value).putBoolean("paused", true)
+        set(value) = synchronized(operationalLock) {
+            val editor = preferences.edit()
+                .putBoolean("operational", value)
+                .putBoolean("paused", true)
+                .putBoolean(KEY_HOURLY_LIMIT_PAUSED, false)
+                .remove(KEY_HOURLY_LIMIT_RESUME_AT)
             if (value) editor.putBoolean("test_replies", false)
             check(editor.commit())
         }
@@ -57,7 +74,7 @@ class MessagingSettings(context: Context) {
 
     internal fun recordNotificationObservation(value: String) {
         check(preferences.edit().putString("notification_observation", value)
-            .putLong("notification_observed_at", System.currentTimeMillis()).commit())
+            .putLong("notification_observed_at", now()).commit())
     }
 
     internal fun setListenerConnected(value: Boolean) { connected = value }
@@ -68,16 +85,16 @@ class MessagingSettings(context: Context) {
      */
     internal fun diagnostic(value: String) {
         if (isPausedForGlobalHourlyLimit() || isPausedForFailures()) return
-        preferences.edit().putString("diagnostic", value).putLong("diagnostic_at", System.currentTimeMillis()).apply()
+        preferences.edit().putString("diagnostic", value).putLong("diagnostic_at", now()).apply()
     }
 
     internal fun recordDismissedConfirmationWarning(
         message: String,
-        atEpochMs: Long = System.currentTimeMillis(),
+        atEpochMs: Long = now(),
     ) = synchronized(operationalLock) {
         val clean = message.trim()
         if (clean.isEmpty()) return@synchronized
-        val timestamp = if (atEpochMs > 0L) atEpochMs else System.currentTimeMillis()
+        val timestamp = if (atEpochMs > 0L) atEpochMs else now()
         val existing = readDismissedConfirmationWarnings().filterNot { it.message == clean }
         val updated = (listOf(DismissedConfirmationWarning(clean, timestamp)) + existing)
             .take(MAX_DISMISSED_CONFIRMATION_WARNINGS)
@@ -134,7 +151,7 @@ class MessagingSettings(context: Context) {
         })
     }
 
-    fun clearLocalData() { check(preferences.edit().clear().commit()) }
+    fun clearLocalData() = synchronized(operationalLock) { check(preferences.edit().clear().commit()) }
 
     fun conversationPauseReason(conversationId: String): String? = synchronized(operationalLock) {
         preferences.getString("$KEY_CHAT_PAUSE_REASON_PREFIX${NotificationParser.digest(conversationId)}", null)
@@ -163,11 +180,15 @@ class MessagingSettings(context: Context) {
         val evaluated = evaluateOperationalQuota(conversationId, now, generation)
         when (evaluated.result) {
             OperationalQuotaResult.GLOBAL_HOURLY_LIMIT -> {
+                val currentTime = this.now()
+                val resumeAt = computeHourlyLimitResumeAt(clockNow = currentTime, claimNow = now)
                 check(
                     preferences.edit()
                         .putBoolean("paused", true)
                         .putBoolean(KEY_HOURLY_LIMIT_PAUSED, true)
-                        .putString("diagnostic", HOURLY_LIMIT_DIAGNOSTIC).putLong("diagnostic_at", System.currentTimeMillis())
+                        .putLong(KEY_HOURLY_LIMIT_RESUME_AT, resumeAt)
+                        .putString("diagnostic", HOURLY_LIMIT_DIAGNOSTIC)
+                        .putLong("diagnostic_at", currentTime)
                         .commit(),
                 )
                 return@synchronized OperationalQuotaResult.GLOBAL_HOURLY_LIMIT
@@ -212,13 +233,18 @@ class MessagingSettings(context: Context) {
     }
 
     internal fun pauseForGlobalHourlyLimit() = synchronized(operationalLock) {
-        check(
-            preferences.edit()
-                .putBoolean("paused", true)
-                .putBoolean(KEY_HOURLY_LIMIT_PAUSED, true)
-                .putString("diagnostic", HOURLY_LIMIT_DIAGNOSTIC).putLong("diagnostic_at", System.currentTimeMillis())
-                .commit(),
-        )
+        val currentTime = now()
+        val resumeAt = computeHourlyLimitResumeAt(clockNow = currentTime)
+        val editor = preferences.edit()
+            .putBoolean("paused", true)
+            .putBoolean(KEY_HOURLY_LIMIT_PAUSED, true)
+            .putLong(KEY_HOURLY_LIMIT_RESUME_AT, resumeAt)
+            .putString("diagnostic", HOURLY_LIMIT_DIAGNOSTIC)
+            .putLong("diagnostic_at", currentTime)
+        if (preferences.getLong(KEY_HOUR_WINDOW, -1L) < 0L) {
+            editor.putLong(KEY_HOUR_WINDOW, currentTime)
+        }
+        check(editor.commit())
     }
 
     internal fun recordConversationQuotaPause(
@@ -237,11 +263,19 @@ class MessagingSettings(context: Context) {
         if (isQuotaUnavailable(result)) {
             return@synchronized
         }
+        // Normal notification races (dismissed, replaced, updated, expired, binding/pause changed)
+        // never count toward the global failure circuit breaker or reset an existing failure streak.
+        if (isRaceUnavailable(result)) {
+            diagnostic("Resposta não concluída; confira a conversa. Nenhum reenvio incerto será feito.")
+            return@synchronized
+        }
         val failures = if (result == SendResult.Sent) 0 else (preferences.getInt("op_failures", 0) + 1).coerceAtMost(3)
         val editor = preferences.edit().putInt("op_failures", failures)
         if (failures >= 3) {
             editor.putBoolean("paused", true)
             editor.putBoolean(KEY_FAILURE_PAUSED, true)
+            editor.putBoolean(KEY_HOURLY_LIMIT_PAUSED, false)
+            editor.remove(KEY_HOURLY_LIMIT_RESUME_AT)
         } else if (result == SendResult.Sent) {
             editor.remove(KEY_FAILURE_PAUSED)
         }
@@ -249,7 +283,7 @@ class MessagingSettings(context: Context) {
             failures >= 3 -> FAILURE_PAUSE_DIAGNOSTIC
             result == SendResult.Sent -> "Resposta encaminhada à ação Android; entrega não confirmada."
             else -> "Resposta não concluída; confira a conversa. Nenhum reenvio incerto será feito."
-        }).putLong("diagnostic_at", System.currentTimeMillis()).commit())
+        }).putLong("diagnostic_at", now()).commit())
     }
 
     private data class QuotaEvaluation(
@@ -347,7 +381,7 @@ class MessagingSettings(context: Context) {
         val editor = preferences.edit().putString("$KEY_CHAT_PAUSE_REASON_PREFIX$digest", text)
         if (generation != null) editor.putLong("$KEY_CHAT_GEN_PREFIX$digest", generation)
         if (!isPausedForGlobalHourlyLimit() && !isPausedForFailures()) {
-            editor.putString("diagnostic", text).putLong("diagnostic_at", System.currentTimeMillis())
+            editor.putString("diagnostic", text).putLong("diagnostic_at", now())
         }
         check(editor.commit())
     }
@@ -372,11 +406,51 @@ class MessagingSettings(context: Context) {
         }
     }
 
+    private fun releaseExpiredHourlyLimitPauseIfNeeded() {
+        if (!isPausedForGlobalHourlyLimit() || isPausedForFailures()) return
+        val currentTime = now()
+        val storedResumeAt = preferences.getLong(KEY_HOURLY_LIMIT_RESUME_AT, -1L)
+        val windowStart = preferences.getLong(KEY_HOUR_WINDOW, -1L)
+        val resumeAt = when {
+            storedResumeAt >= 0L -> storedResumeAt
+            windowStart >= 0L -> addClamped(windowStart, HOUR_WINDOW_MS)
+            else -> return
+        }
+        if (currentTime < resumeAt) return
+        check(
+            preferences.edit()
+                .putBoolean("paused", false)
+                .remove(KEY_HOURLY_LIMIT_PAUSED)
+                .remove(KEY_HOURLY_LIMIT_RESUME_AT)
+                .remove(KEY_HOUR_COUNT)
+                .remove(KEY_HOUR_WINDOW)
+                .putString("diagnostic", HOURLY_LIMIT_RECOVERED_DIAGNOSTIC)
+                .putLong("diagnostic_at", currentTime)
+                .commit(),
+        )
+    }
+
+    private fun computeHourlyLimitResumeAt(clockNow: Long, claimNow: Long? = null): Long {
+        val windowStart = preferences.getLong(KEY_HOUR_WINDOW, -1L)
+        if (windowStart >= 0L && clockNow >= windowStart && clockNow - windowStart < HOUR_WINDOW_MS) {
+            return addClamped(windowStart, HOUR_WINDOW_MS)
+        }
+        if (claimNow != null && windowStart >= 0L && claimNow >= windowStart && claimNow - windowStart < HOUR_WINDOW_MS) {
+            val remainingMs = HOUR_WINDOW_MS - (claimNow - windowStart)
+            return addClamped(clockNow, remainingMs)
+        }
+        return addClamped(clockNow, HOUR_WINDOW_MS)
+    }
+
+    private fun addClamped(base: Long, delta: Long): Long =
+        if (base > Long.MAX_VALUE - delta) Long.MAX_VALUE else base + delta
+
     private fun isPausedForGlobalHourlyLimit(): Boolean =
         preferences.getBoolean("paused", false) &&
             (preferences.getBoolean(KEY_HOURLY_LIMIT_PAUSED, false) ||
                 // Installs paused by the hourly limit before 0.5.2 have only the diagnostic text.
-                preferences.getString("diagnostic", null) == HOURLY_LIMIT_DIAGNOSTIC)
+                (!preferences.contains(KEY_HOURLY_LIMIT_PAUSED) &&
+                    preferences.getString("diagnostic", null) == HOURLY_LIMIT_DIAGNOSTIC))
 
     private fun isPausedForFailures(): Boolean =
         preferences.getBoolean("paused", false) &&
@@ -387,6 +461,7 @@ class MessagingSettings(context: Context) {
         @Volatile private var connected = false
         private val operationalLock = Any()
         private const val KEY_HOURLY_LIMIT_PAUSED = "op_hourly_limit_paused"
+        private const val KEY_HOURLY_LIMIT_RESUME_AT = "op_hourly_limit_resume_at"
         private const val KEY_FAILURE_PAUSED = "op_failure_paused"
         private const val KEY_DISMISSED_CONFIRMATIONS = "op_dismissed_confirmations"
         internal const val MAX_DISMISSED_CONFIRMATION_WARNINGS = 5
@@ -406,6 +481,7 @@ class MessagingSettings(context: Context) {
         internal const val MINUTE_WINDOW_MS = 60_000L
         internal const val HOUR_WINDOW_MS = 3_600_000L
         internal const val HOURLY_LIMIT_DIAGNOSTIC = "Muitas respostas em pouco tempo; robô pausado por segurança."
+        internal const val HOURLY_LIMIT_RECOVERED_DIAGNOSTIC = "Limite da hora terminou; robô voltou a responder."
         internal const val CONVERSATION_MINUTE_PAUSE_REASON =
             "Conversa pausada por excesso de mensagens em 1 minuto; demais clientes seguem normalmente."
         internal const val CONVERSATION_HOURLY_PAUSE_REASON =
@@ -415,11 +491,26 @@ class MessagingSettings(context: Context) {
         internal fun isQuotaUnavailable(result: SendResult): Boolean =
             result is SendResult.Unavailable && result.reason in QUOTA_UNAVAILABLE_REASONS
 
+        internal fun isRaceUnavailable(result: SendResult): Boolean =
+            result is SendResult.Unavailable && result.reason in RACE_UNAVAILABLE_REASONS
+
         private val QUOTA_UNAVAILABLE_REASONS = setOf(
             HOURLY_LIMIT_DIAGNOSTIC,
             CONVERSATION_MINUTE_PAUSE_REASON,
             CONVERSATION_HOURLY_PAUSE_REASON,
             RATE_LIMIT_UNAVAILABLE_REASON,
+        )
+
+        private val RACE_UNAVAILABLE_REASONS = setOf(
+            "Notificação substituída",
+            "Notificação atualizada",
+            "Notificação indisponível",
+            "Notificações do Android indisponíveis no momento.",
+            "Evento fora do prazo",
+            "Evento indisponível",
+            "Automação pausada",
+            "Vínculo ou autorização alterados",
+            "Conversa não vinculada",
         )
     }
 }

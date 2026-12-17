@@ -239,7 +239,7 @@ class MessagingSafetyTest {
         settings.paused = false
         settings.diagnostic("Robô retomado.")
         assertEquals("Robô retomado.", settings.lastDiagnostic)
-        settings.recordOperationalResult(SendResult.Unavailable("Notificação indisponível"))
+        settings.recordOperationalResult(SendResult.Unavailable("Sem ação de resposta"))
         assertEquals(1, prefs.getInt("op_failures", 0))
     }
     @Test fun `resuming after three failures needs three new failures to pause again`() {
@@ -266,7 +266,7 @@ class MessagingSafetyTest {
         settings.diagnostic("Robô desligado; não respondeu (Cliente)")
         assertEquals(MessagingSettings.FAILURE_PAUSE_DIAGNOSTIC, settings.lastDiagnostic)
 
-        settings.recordOperationalResult(SendResult.Unavailable("Notificação indisponível"))
+        settings.recordOperationalResult(SendResult.Unavailable("Sem ação de resposta"))
         assertEquals(MessagingSettings.FAILURE_PAUSE_DIAGNOSTIC, settings.lastDiagnostic)
 
         // Religar limpa a proteção e volta a permitir novos diagnósticos.
@@ -352,7 +352,7 @@ class MessagingSafetyTest {
             displayLabel = "Cliente",
             events = listOf(OperationalEvent("m1", "oi", 1_000L, own = false)),
         )
-        val unavailable = SendResult.Unavailable("Notificação indisponível")
+        val unavailable = SendResult.Unavailable("Sem ação de resposta")
 
         // Tentativa 0: retry agendado -> não contabiliza falha.
         val retry0 = finalizeOperationalAttempt(
@@ -486,7 +486,7 @@ class MessagingSafetyTest {
         // Três mensagens distintas com falha terminal pausam o robô apenas na 3ª.
         assertNull(
             finalizeOperationalAttempt(
-                result = SendResult.Unavailable("Notificação indisponível"),
+                result = SendResult.Unavailable("Sem ação de resposta"),
                 work = work("t1", attempt = 0),
                 settings = settings,
                 canRetry = { false },
@@ -510,7 +510,7 @@ class MessagingSafetyTest {
 
         assertNull(
             finalizeOperationalAttempt(
-                result = SendResult.Unavailable("Notificação indisponível"),
+                result = SendResult.Unavailable("Sem ação de resposta"),
                 work = work("t3", attempt = OperationalEventDispatcher.MAX_RETRIES),
                 settings = settings,
                 canRetry = { true },
