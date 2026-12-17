@@ -32,10 +32,12 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.time.ZoneId
 
 @Composable
 fun HealthPanel(
     db: AppDatabase,
+    zone: ZoneId = ZoneId.of("America/Sao_Paulo"),
     externalRefreshKey: Int = 0,
     onAcknowledged: () -> Unit = {},
 ) {
@@ -144,6 +146,7 @@ fun HealthPanel(
                                 val warningTime = formatRobotDiagnosticTime(
                                     nowEpochMs = diagnosticNowMs,
                                     atEpochMs = warning.recordedAt,
+                                    zone = zone,
                                 )
                                 if (warningTime != null) {
                                     Text(

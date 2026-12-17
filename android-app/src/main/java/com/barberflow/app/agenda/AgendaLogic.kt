@@ -344,16 +344,17 @@ internal fun buildBookingDayStrip(
     daysCount: Int = 14,
 ): List<BookingDayChip> {
     if (daysCount <= 0) return emptyList()
+    val effectiveSelected = maxOf(today, selectedDate)
     val dates = sortedSetOf<LocalDate>()
     for (offset in 0 until daysCount) {
         dates.add(today.plusDays(offset.toLong()))
     }
-    dates.add(selectedDate)
+    dates.add(effectiveSelected)
     return dates.map { date ->
         BookingDayChip(
             date = date,
             label = formatBookingDayChipLabel(date, today),
-            isSelected = date == selectedDate,
+            isSelected = date == effectiveSelected,
         )
     }
 }
@@ -620,6 +621,21 @@ sealed interface EncaixeResultado {
 }
 
 /**
+ * Converte [date] e [time] para epoch ms em [zone] somente quando o horário local existe
+ * de forma única (não cai no pulo nem na hora repetida da troca do horário de verão),
+ * espelhando `freeSlots` e `PersistentConversationCoordinator.slot`.
+ */
+internal fun unambiguousEpochMs(
+    date: LocalDate,
+    time: LocalTime,
+    zone: ZoneId,
+): Long? {
+    val local = LocalDateTime.of(date, time)
+    val offsets = zone.rules.getValidOffsets(local)
+    return if (offsets.size == 1) local.toInstant(offsets.single()).toEpochMilli() else null
+}
+
+/**
  * Valida um encaixe fora da grade para [professionalId] na data [date] começando em [start]
  * com duração [durationMs], aplicando exatamente as mesmas regras de expediente, bloqueio e
  * sobreposição usadas por `freeSlots` e `BookingStore`.
@@ -638,7 +654,7 @@ fun encaixeValido(
 ): EncaixeResultado {
     if (durationMs <= 0L || professionalId.isBlank()) return EncaixeResultado.ForaDoExpediente
 
-    val startEpochMs = LocalDateTime.of(date, start).atZone(zone).toInstant().toEpochMilli()
+    val startEpochMs = unambiguousEpochMs(date, start, zone) ?: return EncaixeResultado.ForaDoExpediente
     if (startEpochMs <= nowEpochMs) return EncaixeResultado.NoPassado
 
     val fitsWorkingHours = mergedWorkingHourEpochRanges(workingHours, professionalId, date, zone).any { (from, until) ->

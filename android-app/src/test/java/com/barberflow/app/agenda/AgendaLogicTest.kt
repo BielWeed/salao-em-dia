@@ -1115,4 +1115,16 @@ class AgendaLogicTest {
         assertTrue(dispatchRemarcarSheetDismiss(busy = false) { dismissCount += 1 })
         assertEquals(1, dismissCount)
     }
+
+    @Test
+    fun `booking day strip never injects a past date and falls back selection to today`() {
+        val yesterday = wednesday.minusDays(1)
+        val strip = buildBookingDayStrip(selectedDate = yesterday, today = wednesday, daysCount = 5)
+        assertEquals(5, strip.size)
+        assertEquals(wednesday, strip.first().date)
+        assertTrue(strip.none { it.date.isBefore(wednesday) })
+        assertEquals("Hoje", strip.first().label)
+        assertTrue(strip.first().isSelected)
+        assertEquals(1, strip.count { it.isSelected })
+    }
 }

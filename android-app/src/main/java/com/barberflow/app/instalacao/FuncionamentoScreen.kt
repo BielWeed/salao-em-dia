@@ -410,6 +410,7 @@ internal fun FuncionamentoPanel(
                 ) {
                     HealthPanel(
                         db = db,
+                        zone = zone,
                         externalRefreshKey = healthPanelRefresh,
                         onAcknowledged = {
                             dismissedWarnings = emptyList()

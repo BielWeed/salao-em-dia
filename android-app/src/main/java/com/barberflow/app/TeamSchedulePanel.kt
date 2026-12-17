@@ -20,14 +20,20 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.stateDescription
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
+import com.barberflow.app.agenda.agendaNowEpochMs
 import com.barberflow.app.data.*
 import com.barberflow.app.ui.FeedbackNotice
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import java.time.*
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 
+private const val CLOCK_REFRESH_MS = 30_000L
 private val dayNames = listOf("Segunda-feira", "Terça-feira", "Quarta-feira", "Quinta-feira", "Sexta-feira", "Sábado", "Domingo")
 private fun clockLabel(minute: Int) = String.format(Locale.forLanguageTag("pt-BR"), "%02d:%02d", minute / 60, minute % 60)
 private val brazilDate = DateTimeFormatter.ofPattern("dd/MM/yyyy", Locale.forLanguageTag("pt-BR"))
@@ -172,11 +178,29 @@ fun TeamSchedulePanel(db: AppDatabase, professionals: List<ProfessionalEntity>, 
     var lunchStart by rememberSaveable { mutableIntStateOf(720) }
     var lunchEnd by rememberSaveable { mutableIntStateOf(780) }
     var workingExpanded by rememberSaveable { mutableStateOf(true) }
-    var dateValue by rememberSaveable { mutableStateOf(scheduleToday(zone).toString()) }
-    // Enquanto o barbeiro nao escolheu outra data, acompanha o "hoje" do fuso salvo: o fuso
-    // real chega do banco depois da 1a composicao (antes vale o de Brasilia).
+    val lifecycleOwner = LocalLifecycleOwner.current
+    var nowEpochMs by remember { mutableLongStateOf(agendaNowEpochMs()) }
+    LaunchedEffect(lifecycleOwner) {
+        lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            while (true) {
+                nowEpochMs = agendaNowEpochMs()
+                delay(CLOCK_REFRESH_MS)
+            }
+        }
+    }
+    val today = scheduleToday(zone, nowEpochMs)
+    var dateValue by rememberSaveable { mutableStateOf(today.toString()) }
+    // Enquanto o barbeiro não escolheu outra data, acompanha o "hoje" do fuso salvo
+    // (inclusive na chegada do fuso do banco e na virada da meia-noite).
     var datePicked by rememberSaveable { mutableStateOf(false) }
-    LaunchedEffect(zone) { if (!datePicked) dateValue = scheduleToday(zone).toString() }
+    LaunchedEffect(zone, today) {
+        if (!datePicked) {
+            val todayText = today.toString()
+            if (dateValue != todayText) {
+                dateValue = todayText
+            }
+        }
+    }
     var allDay by rememberSaveable { mutableStateOf(true) }
     var blockStart by rememberSaveable { mutableIntStateOf(540) }
     var blockEnd by rememberSaveable { mutableIntStateOf(1080) }
@@ -415,7 +439,11 @@ fun TeamSchedulePanel(db: AppDatabase, professionals: List<ProfessionalEntity>, 
             }
         }
     }
-    if (dateDialog) ScheduleDate(LocalDate.parse(dateValue), { dateDialog = false }) { dateValue = it.toString(); datePicked = true; dateDialog = false }
+    if (dateDialog) ScheduleDate(LocalDate.parse(dateValue), { dateDialog = false }) { picked ->
+        datePicked = picked != today
+        dateValue = picked.toString()
+        dateDialog = false
+    }
     val activePending = pendingAction.takeIf { it.targetProfessionalId() == selected }
     if (activePending != null) {
         when (activePending) {
@@ -613,6 +641,6 @@ fun TeamSchedulePanel(db: AppDatabase, professionals: List<ProfessionalEntity>, 
 
 private fun scheduleNowEpochMs(): Long = com.barberflow.app.agenda.agendaNowEpochMs()
 
-/** "Hoje" no fuso da barbearia, pelo mesmo relogio injetavel da Agenda (testes fixam a hora). */
-private fun scheduleToday(zone: java.time.ZoneId): LocalDate =
-    Instant.ofEpochMilli(scheduleNowEpochMs()).atZone(zone).toLocalDate()
+/** "Hoje" no fuso da barbearia, pelo mesmo relógio injetável da Agenda (testes fixam a hora). */
+private fun scheduleToday(zone: ZoneId, nowEpochMs: Long = scheduleNowEpochMs()): LocalDate =
+    Instant.ofEpochMilli(nowEpochMs).atZone(zone).toLocalDate()

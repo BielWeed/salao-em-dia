@@ -92,7 +92,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import java.time.Instant
-import java.time.LocalDateTime
 import java.util.UUID
 
 private const val INITIAL_VISIBLE_CLIENTS = 6
@@ -157,15 +156,8 @@ internal fun NovoAgendamentoScreen(
     var serviceId by rememberSaveable { mutableStateOf("") }
     val initialDate = initialBookingDate(args.date, today)
     var userSelectedDate by rememberSaveable { mutableStateOf(false) }
+    var userClearedInitialDate by rememberSaveable { mutableStateOf(false) }
     var selectedDateText by rememberSaveable { mutableStateOf(initialDate.toString()) }
-    LaunchedEffect(zone, initialDate) {
-        if (!userSelectedDate) {
-            val expectedText = initialDate.toString()
-            if (selectedDateText != expectedText) {
-                selectedDateText = expectedText
-            }
-        }
-    }
     var selectedTimeText by rememberSaveable {
         mutableStateOf(parseIsoTimeOrNull(args.time)?.format(TIME_FORMATTER).orEmpty())
     }
@@ -173,6 +165,28 @@ internal fun NovoAgendamentoScreen(
     var showTimePicker by rememberSaveable { mutableStateOf(false) }
     var encaixeError by rememberSaveable { mutableStateOf<String?>(null) }
     var reserveError by rememberSaveable { mutableStateOf<String?>(null) }
+    LaunchedEffect(zone, today, initialDate) {
+        val currentSelected = parseIsoDateOrDefault(selectedDateText, initialDate)
+        val fellBehindToday = currentSelected.isBefore(today)
+        val expected = when {
+            fellBehindToday -> {
+                userSelectedDate = false
+                userClearedInitialDate = true
+                today
+            }
+            !userSelectedDate -> if (userClearedInitialDate) today else initialDate
+            else -> currentSelected
+        }
+        val expectedText = expected.toString()
+        if (selectedDateText != expectedText) {
+            selectedDateText = expectedText
+            if (fellBehindToday) {
+                selectedTimeText = ""
+                encaixeError = null
+                reserveError = null
+            }
+        }
+    }
     val permitirEncaixe by rememberPermitirEncaixe()
 
     val activeProfessionals = remember(data.professionals) { data.professionals.filter { it.active } }
@@ -243,7 +257,7 @@ internal fun NovoAgendamentoScreen(
 
     val selectedClient = data.clients.find { it.id == clientId }
     val selectedProfessional = visibleProfessionals.find { it.id == professionalId }
-    val selectedDate = parseIsoDateOrDefault(selectedDateText, initialDate)
+    val selectedDate = maxOf(today, parseIsoDateOrDefault(selectedDateText, initialDate))
     val selectedLocalTime = parseIsoTimeOrNull(selectedTimeText)
 
     val availableSlots = remember(
@@ -588,7 +602,8 @@ internal fun NovoAgendamentoScreen(
                     enabled = !host.busy,
                     contentPadding = PaddingValues(horizontal = 24.dp),
                     onSelectDate = { picked ->
-                        userSelectedDate = true
+                        userSelectedDate = picked != today
+                        userClearedInitialDate = true
                         selectedDateText = picked.toString()
                         encaixeError = null
                         reserveError = null
@@ -729,9 +744,16 @@ internal fun NovoAgendamentoScreen(
                             val date = selectedDate
                             reserveError = null
                             host.execute {
-                                val start = LocalDateTime.of(date, slot).atZone(zone).toInstant()
+                                val startEpochMs = unambiguousEpochMs(date, slot, zone)
                                 val currentNow = agendaNowEpochMs()
-                                if (start.toEpochMilli() <= currentNow) {
+                                if (startEpochMs == null) {
+                                    withContext(Dispatchers.Main) {
+                                        nowEpochMs = currentNow
+                                        selectedTimeText = ""
+                                        reserveError = encaixeMensagemErro(EncaixeResultado.ForaDoExpediente)
+                                    }
+                                    ""
+                                } else if (startEpochMs <= currentNow) {
                                     withContext(Dispatchers.Main) {
                                         nowEpochMs = currentNow
                                         selectedTimeText = ""
@@ -745,8 +767,8 @@ internal fun NovoAgendamentoScreen(
                                             clientId = client.id,
                                             professionalId = professional.id,
                                             serviceId = service.id,
-                                            startsAtEpochMs = start.toEpochMilli(),
-                                            endsAtEpochMs = start.plusSeconds(service.durationMinutes * 60L).toEpochMilli(),
+                                            startsAtEpochMs = startEpochMs,
+                                            endsAtEpochMs = startEpochMs + service.durationMinutes * 60_000L,
                                             status = STATUS_CONFIRMED,
                                         ),
                                     )
@@ -793,7 +815,8 @@ internal fun NovoAgendamentoScreen(
             minDate = today,
             onDismiss = { showDatePicker = false },
             onSelect = { picked ->
-                userSelectedDate = true
+                userSelectedDate = picked != today
+                userClearedInitialDate = true
                 selectedDateText = picked.toString()
                 showDatePicker = false
                 encaixeError = null
@@ -852,17 +875,21 @@ internal fun NovoAgendamentoScreen(
                 reserveError = null
                 val currentNow = agendaNowEpochMs()
                 nowEpochMs = currentNow
-                val resultado = encaixeValido(
-                    date = selectedDate,
-                    start = picked,
-                    durationMs = selectedService.durationMinutes * 60_000L,
-                    nowEpochMs = currentNow,
-                    zone = zone,
-                    workingHours = data.workingHours,
-                    blocks = data.timeBlocks,
-                    appointments = data.appointments,
-                    professionalId = selectedProfessional.id,
-                )
+                val resultado = if (unambiguousEpochMs(selectedDate, picked, zone) == null) {
+                    EncaixeResultado.ForaDoExpediente
+                } else {
+                    encaixeValido(
+                        date = selectedDate,
+                        start = picked,
+                        durationMs = selectedService.durationMinutes * 60_000L,
+                        nowEpochMs = currentNow,
+                        zone = zone,
+                        workingHours = data.workingHours,
+                        blocks = data.timeBlocks,
+                        appointments = data.appointments,
+                        professionalId = selectedProfessional.id,
+                    )
+                }
                 if (resultado == EncaixeResultado.Ok) {
                     selectedTimeText = picked.format(TIME_FORMATTER)
                     encaixeError = null

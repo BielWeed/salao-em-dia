@@ -709,4 +709,110 @@ class EncaixeTest {
             ),
         )
     }
+
+    @Test
+    fun `recusa horario inexistente ou ambiguo na transicao do horario de verao`() {
+        val ny = ZoneId.of("America/New_York")
+
+        // 2026-03-08 (domingo): em America/New_York, o relógio pula de 01:59 para 03:00 (02:00..02:59 não existem).
+        val springForward = LocalDate.of(2026, 3, 8)
+        val springHours = listOf(hours("ny-spring", 0, 0, 6, 0, dayOfWeek = springForward.dayOfWeek.value))
+        val springNow = epochMs(LocalTime.of(0, 30), date = springForward, targetZone = ny)
+
+        assertNull(unambiguousEpochMs(springForward, LocalTime.of(2, 30), ny))
+        assertNull(unambiguousEpochMs(springForward, LocalTime.of(2, 0), ny))
+        assertNotNull(unambiguousEpochMs(springForward, LocalTime.of(3, 0), ny))
+
+        assertEquals(
+            EncaixeResultado.ForaDoExpediente,
+            encaixeValido(
+                date = springForward,
+                start = LocalTime.of(2, 30),
+                durationMs = thirtyMin,
+                nowEpochMs = springNow,
+                zone = ny,
+                workingHours = springHours,
+                blocks = emptyList(),
+                appointments = emptyList(),
+                professionalId = joao,
+            ),
+        )
+        assertEquals(
+            EncaixeResultado.ForaDoExpediente,
+            encaixeValido(
+                date = springForward,
+                start = LocalTime.of(2, 0),
+                durationMs = thirtyMin,
+                nowEpochMs = springNow,
+                zone = ny,
+                workingHours = springHours,
+                blocks = emptyList(),
+                appointments = emptyList(),
+                professionalId = joao,
+            ),
+        )
+        assertEquals(
+            EncaixeResultado.Ok,
+            encaixeValido(
+                date = springForward,
+                start = LocalTime.of(1, 30),
+                durationMs = thirtyMin,
+                nowEpochMs = springNow,
+                zone = ny,
+                workingHours = springHours,
+                blocks = emptyList(),
+                appointments = emptyList(),
+                professionalId = joao,
+            ),
+        )
+        assertEquals(
+            EncaixeResultado.Ok,
+            encaixeValido(
+                date = springForward,
+                start = LocalTime.of(3, 0),
+                durationMs = thirtyMin,
+                nowEpochMs = springNow,
+                zone = ny,
+                workingHours = springHours,
+                blocks = emptyList(),
+                appointments = emptyList(),
+                professionalId = joao,
+            ),
+        )
+
+        // 2026-11-01 (domingo): em America/New_York, 01:00..01:59 acontecem duas vezes (horário ambíguo).
+        val fallBack = LocalDate.of(2026, 11, 1)
+        val fallHours = listOf(hours("ny-fall", 0, 0, 6, 0, dayOfWeek = fallBack.dayOfWeek.value))
+        val fallNow = epochMs(LocalTime.of(0, 15), date = fallBack, targetZone = ny)
+
+        assertNull(unambiguousEpochMs(fallBack, LocalTime.of(1, 30), ny))
+        assertEquals(
+            EncaixeResultado.ForaDoExpediente,
+            encaixeValido(
+                date = fallBack,
+                start = LocalTime.of(1, 30),
+                durationMs = thirtyMin,
+                nowEpochMs = fallNow,
+                zone = ny,
+                workingHours = fallHours,
+                blocks = emptyList(),
+                appointments = emptyList(),
+                professionalId = joao,
+            ),
+        )
+        assertEquals(
+            EncaixeResultado.Ok,
+            encaixeValido(
+                date = fallBack,
+                start = LocalTime.of(2, 0),
+                durationMs = thirtyMin,
+                nowEpochMs = fallNow,
+                zone = ny,
+                workingHours = fallHours,
+                blocks = emptyList(),
+                appointments = emptyList(),
+                professionalId = joao,
+            ),
+        )
+    }
 }

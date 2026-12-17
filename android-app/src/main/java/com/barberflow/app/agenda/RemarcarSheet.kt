@@ -72,7 +72,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import java.time.Instant
-import java.time.LocalDateTime
 import java.util.UUID
 
 private enum class RemarcarSheetStep { SUMMARY, RESCHEDULE, CHANGE_CLIENT }
@@ -130,20 +129,32 @@ internal fun RemarcarSheet(
     var sheetStepName by rememberSaveable(appointment.id) { mutableStateOf(RemarcarSheetStep.SUMMARY.name) }
     val sheetStep = RemarcarSheetStep.entries.firstOrNull { it.name == sheetStepName } ?: RemarcarSheetStep.SUMMARY
     var userSelectedTargetDate by rememberSaveable(appointment.id) { mutableStateOf(false) }
+    var userClearedInitialTargetDate by rememberSaveable(appointment.id) { mutableStateOf(false) }
     var targetDateText by rememberSaveable(appointment.id) { mutableStateOf(initialTargetDate.toString()) }
-    LaunchedEffect(zone, initialTargetDate) {
-        if (!userSelectedTargetDate) {
-            val expectedText = initialTargetDate.toString()
-            if (targetDateText != expectedText) {
-                targetDateText = expectedText
-            }
-        }
-    }
     var selectedTimeText by rememberSaveable(appointment.id) { mutableStateOf("") }
     var showDatePicker by rememberSaveable(appointment.id) { mutableStateOf(false) }
     var showTimePicker by rememberSaveable(appointment.id) { mutableStateOf(false) }
     var encaixeError by rememberSaveable(appointment.id) { mutableStateOf<String?>(null) }
     var rescheduleError by rememberSaveable(appointment.id) { mutableStateOf<String?>(null) }
+    LaunchedEffect(zone, today, initialTargetDate) {
+        val currentTarget = parseIsoDateOrDefault(targetDateText, initialTargetDate)
+        val expected = when {
+            currentTarget.isBefore(today) -> {
+                userSelectedTargetDate = false
+                userClearedInitialTargetDate = true
+                today
+            }
+            !userSelectedTargetDate -> if (userClearedInitialTargetDate) today else initialTargetDate
+            else -> currentTarget
+        }
+        val expectedText = expected.toString()
+        if (targetDateText != expectedText) {
+            targetDateText = expectedText
+            selectedTimeText = ""
+            encaixeError = null
+            rescheduleError = null
+        }
+    }
     var clientSearch by rememberSaveable(appointment.id) { mutableStateOf("") }
     var pendingNewClientId by rememberSaveable(appointment.id) { mutableStateOf<String?>(null) }
     var changeClientError by rememberSaveable(appointment.id) { mutableStateOf<String?>(null) }
@@ -155,7 +166,7 @@ internal fun RemarcarSheet(
         UUID.randomUUID().toString()
     }
 
-    val targetDate = parseIsoDateOrDefault(targetDateText, initialTargetDate)
+    val targetDate = maxOf(today, parseIsoDateOrDefault(targetDateText, initialTargetDate))
     val selectedLocalTime = parseIsoTimeOrNull(selectedTimeText)
 
     val client = data.clients.find { it.id == appointment.clientId }
@@ -212,8 +223,9 @@ internal fun RemarcarSheet(
         if (!canReschedule || !permitirEncaixe || selectedLocalTime == null) {
             false
         } else {
-            val candidateEpochMs = LocalDateTime.of(targetDate, selectedLocalTime).atZone(zone).toInstant().toEpochMilli()
-            candidateEpochMs != appointment.startsAtEpochMs &&
+            val candidateEpochMs = unambiguousEpochMs(targetDate, selectedLocalTime, zone)
+            candidateEpochMs != null &&
+                candidateEpochMs != appointment.startsAtEpochMs &&
                 encaixeValido(
                     date = targetDate,
                     start = selectedLocalTime,
@@ -546,7 +558,8 @@ internal fun RemarcarSheet(
                         enabled = !host.busy,
                         contentPadding = PaddingValues(horizontal = 24.dp),
                         onSelectDate = { picked ->
-                            userSelectedTargetDate = true
+                            userSelectedTargetDate = picked != today
+                            userClearedInitialTargetDate = true
                             targetDateText = picked.toString()
                             selectedTimeText = ""
                             encaixeError = null
@@ -603,9 +616,16 @@ internal fun RemarcarSheet(
                         rescheduleError = null
                         host.execute {
                             runInsideOverlay(onError = { rescheduleError = it }) {
-                                val newStart = LocalDateTime.of(date, slot).atZone(zone).toInstant().toEpochMilli()
+                                val newStart = unambiguousEpochMs(date, slot, zone)
                                 val currentNow = agendaNowEpochMs()
-                                if (newStart <= currentNow) {
+                                if (newStart == null) {
+                                    withContext(Dispatchers.Main) {
+                                        nowEpochMs = currentNow
+                                        selectedTimeText = ""
+                                        rescheduleError = encaixeMensagemErro(EncaixeResultado.ForaDoExpediente)
+                                    }
+                                    ""
+                                } else if (newStart <= currentNow) {
                                     withContext(Dispatchers.Main) {
                                         nowEpochMs = currentNow
                                         selectedTimeText = ""
@@ -690,7 +710,8 @@ internal fun RemarcarSheet(
             minDate = today,
             onDismiss = { showDatePicker = false },
             onSelect = { picked ->
-                userSelectedTargetDate = true
+                userSelectedTargetDate = picked != today
+                userClearedInitialTargetDate = true
                 targetDateText = picked.toString()
                 selectedTimeText = ""
                 encaixeError = null
@@ -718,8 +739,10 @@ internal fun RemarcarSheet(
                 rescheduleError = null
                 val currentNow = agendaNowEpochMs()
                 nowEpochMs = currentNow
-                val candidateEpochMs = LocalDateTime.of(targetDate, picked).atZone(zone).toInstant().toEpochMilli()
-                if (candidateEpochMs == appointment.startsAtEpochMs) {
+                val candidateEpochMs = unambiguousEpochMs(targetDate, picked, zone)
+                if (candidateEpochMs == null) {
+                    encaixeError = encaixeMensagemErro(EncaixeResultado.ForaDoExpediente)
+                } else if (candidateEpochMs == appointment.startsAtEpochMs) {
                     encaixeError = "Este já é o horário atual."
                 } else {
                     val resultado = encaixeValido(
