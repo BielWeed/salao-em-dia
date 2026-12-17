@@ -8,6 +8,7 @@ import com.barberflow.app.data.BotSettingsEntity
 import com.barberflow.app.data.ClientEntity
 import com.barberflow.app.data.ConversationPreferencesEntity
 import com.barberflow.app.data.ProfessionalEntity
+import com.barberflow.app.data.ProfessionalServiceEntity
 import com.barberflow.app.data.ServiceEntity
 import com.barberflow.app.data.WorkingHoursEntity
 import kotlinx.coroutines.runBlocking
@@ -45,6 +46,9 @@ class ServicePriceFlowTest {
         db.dao().saveService(ServiceEntity("cut", "Corte", 30, 3500L))
         db.dao().saveService(ServiceEntity("free", "Retoque", 15, 0L))
         db.dao().saveProfessional(ProfessionalEntity("barber", "João"))
+        // No salão cada profissional só atende os serviços vinculados a ela.
+        db.dao().saveProfessionalService(ProfessionalServiceEntity("barber", "cut"))
+        db.dao().saveProfessionalService(ProfessionalServiceEntity("barber", "free"))
         db.dao().saveWorkingHours(WorkingHoursEntity("wed", "barber", 3, 9 * 60, 18 * 60))
         db.dao().saveWorkingHours(WorkingHoursEntity("thu", "barber", 4, 9 * 60, 18 * 60))
     }
