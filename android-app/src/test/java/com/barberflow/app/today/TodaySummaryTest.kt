@@ -286,4 +286,28 @@ class TodaySummaryTest {
         )
         assertEquals(3500L, summaryWithCancelled.expectedRevenueCents)
     }
+
+    @Test
+    fun `expected revenue uses snapshotted appointment price and falls back to current service price when zero`() {
+        val repricedCut = haircut.copy(priceCents = 5000L)
+        val entries = listOf(
+            appointment("booked-old-price", start = LocalTime.of(9, 0), serviceId = haircut.id).copy(priceCents = 3500L),
+            appointment("booked-legacy-zero", start = LocalTime.of(10, 0), serviceId = haircut.id).copy(priceCents = 0L),
+            appointment("booked-removed-service", start = LocalTime.of(11, 0), serviceId = "deleted-svc").copy(priceCents = 4000L),
+            appointment("booked-new-price", start = LocalTime.of(12, 0), serviceId = haircut.id).copy(priceCents = 5000L),
+        )
+
+        val summary = buildTodaySummary(
+            appointments = entries,
+            services = listOf(repricedCut),
+            clients = defaultClients,
+            professionals = defaultProfessionals,
+            today = today,
+            now = LocalTime.of(10, 30),
+            zone = zone,
+        )
+
+        assertEquals(4, summary.totalAppointments)
+        assertEquals(3500L + 5000L + 4000L + 5000L, summary.expectedRevenueCents)
+    }
 }

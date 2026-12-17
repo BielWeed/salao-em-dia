@@ -1127,4 +1127,31 @@ class AgendaLogicTest {
         assertTrue(strip.first().isSelected)
         assertEquals(1, strip.count { it.isSelected })
     }
+
+    @Test
+    fun `filterAgendaAppointments uses snapshotted appointment price and falls back to service price when zero`() {
+        val repricedCut = cut.copy(priceCents = 5_000L)
+        val entries = listOf(
+            appointment("snapshotted", start = LocalTime.of(9, 0), serviceId = cut.id).copy(priceCents = 3_500L),
+            appointment("zero-fallback", start = LocalTime.of(10, 0), serviceId = cut.id).copy(priceCents = 0L),
+            appointment("removed-priced", start = LocalTime.of(11, 0), serviceId = "missing").copy(priceCents = 4_000L),
+            appointment("removed-zero", start = LocalTime.of(12, 0), serviceId = "missing").copy(priceCents = 0L),
+        )
+
+        val items = filterAgendaAppointments(
+            appointments = entries,
+            clients = listOf(joao),
+            professionals = listOf(rafael),
+            services = listOf(repricedCut),
+            selectedDate = wednesday,
+            mode = AgendaViewMode.DAY,
+            zone = zone,
+            nowEpochMs = epochMs(wednesday, LocalTime.of(8, 0)),
+        ).associateBy { it.id }
+
+        assertEquals(3_500L, items["snapshotted"]?.priceCents)
+        assertEquals(5_000L, items["zero-fallback"]?.priceCents)
+        assertEquals(4_000L, items["removed-priced"]?.priceCents)
+        assertNull(items["removed-zero"]?.priceCents)
+    }
 }

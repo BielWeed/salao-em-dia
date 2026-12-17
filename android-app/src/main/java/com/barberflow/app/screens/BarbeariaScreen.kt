@@ -90,6 +90,7 @@ import com.barberflow.app.barbearia.nameInitials
 import com.barberflow.app.barbearia.parseDurationMinutes
 import com.barberflow.app.barbearia.parsePriceCents
 import com.barberflow.app.barbearia.salonServiceSuggestions
+import com.barberflow.app.barbearia.servicePriceChangedWithFutureAppointmentsMessage
 import com.barberflow.app.data.AppDatabase
 import com.barberflow.app.data.ProfessionalEntity
 import com.barberflow.app.data.ServiceEntity
@@ -933,7 +934,8 @@ internal fun BarbeariaScreen(
                             val targetId = existingId ?: UUID.randomUUID().toString()
                             val selectedProIds = decodeIdSet(serviceProfessionalIdsJson)
                             host.execute {
-                                runInsideOverlay(onError = {
+                                var priceChangeNotice: String? = null
+                                val result = runInsideOverlay(onError = {
                                     serviceSheetNotice = null
                                     serviceSheetError = it
                                 }) {
@@ -941,12 +943,25 @@ internal fun BarbeariaScreen(
                                         throw FeedbackNotice(DUPLICATE_SERVICE_NAME_MESSAGE)
                                     }
                                     // Editar não pode reativar um serviço que o dono desativou: preserva o `active` do banco.
-                                    val active = existingId?.let { dao.service(it)?.active } ?: true
+                                    val previous = existingId?.let { dao.service(it) }
+                                    val active = previous?.active ?: true
+                                    val futureCount = if (previous != null && previous.priceCents > 0L && previous.priceCents != parsedCents) {
+                                        countFutureConfirmedAppointmentsForService(
+                                            serviceId = targetId,
+                                            appointments = dao.appointments().first(),
+                                            nowEpochMs = barbeariaNowEpochMs(),
+                                        )
+                                    } else {
+                                        0
+                                    }
                                     saveServiceWithProfessionals(
                                         db = db,
                                         service = ServiceEntity(targetId, trimmedName, parsedDuration, parsedCents, active),
                                         professionalIds = selectedProIds,
                                     )
+                                    if (futureCount > 0) {
+                                        priceChangeNotice = servicePriceChangedWithFutureAppointmentsMessage(futureCount)
+                                    }
                                     withContext(Dispatchers.Main) {
                                         serviceSheetOpen = false
                                         editingServiceId = null
@@ -965,6 +980,8 @@ internal fun BarbeariaScreen(
                                     }
                                     "Serviço salvo."
                                 }
+                                priceChangeNotice?.let { throw FeedbackNotice(it) }
+                                result
                             }
                         }
                     },

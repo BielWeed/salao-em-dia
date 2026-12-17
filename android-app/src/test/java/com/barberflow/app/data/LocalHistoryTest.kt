@@ -123,7 +123,7 @@ class LocalHistoryTest {
         catch (_: android.database.sqlite.SQLiteException) { }
         try { bookings.reschedule("booking", start + 1800000, start + 3600000, "change"); fail("Expected reschedule rollback") }
         catch (_: android.database.sqlite.SQLiteException) { }
-        assertEquals(booking(), db.dao().appointment("booking"))
+        assertEquals(booking().copy(priceCents = 1990L), db.dao().appointment("booking"))
         assertEquals("PENDING", db.dao().reminder(pending.id)!!.status)
         assertNull(db.dao().bookingOperation("change"))
         assertEquals(1, db.dao().auditEvents().first().size)
@@ -147,7 +147,9 @@ class LocalHistoryTest {
         val backup = LocalDataTransfer(db).exportJson()
         val document = JSONObject(backup)
         assertEquals(13, document.getInt("databaseVersion"))
-        assertEquals(1, document.getJSONObject("tables").getJSONArray("reminders").length())
+        val reminderRows = document.getJSONObject("tables").getJSONArray("reminders")
+        assertEquals(1, reminderRows.length())
+        assertEquals(start, reminderRows.getJSONObject(0).getLong("appointmentStartsAtEpochMs"))
         assertEquals(1, document.getJSONObject("tables").getJSONArray("local_audit_events").length())
         LocalDataTransfer(db).restoreJson(backup)
         assertNotNull(db.dao().appointment("booking"))
@@ -324,5 +326,35 @@ class LocalHistoryTest {
         assertNotEquals(longOriginal.id, longRecreated.id)
         assertTrue(longRecreated.requestKey.length <= 128)
         assertEquals(longRecreated, reminders.create("a3", due16, keyA3, now))
+    }
+
+    @Test fun `reminder stores original appointment start time and preserves it on done and cancelled reminders after reschedule`() = runBlocking {
+        val originalStart = now + 4 * 3_600_000L
+        val rescheduledStart = now + 6 * 3_600_000L
+        assertTrue(
+            bookings.reserve(
+                AppointmentEntity("apt-rem", "client", "barber", "cut", originalStart, originalStart + 1_800_000L, "CONFIRMED"),
+            ),
+        )
+
+        val doneReminder = reminders.create("apt-rem", originalStart - 3_600_000L, "rem-done", now)!!
+        assertEquals(originalStart, doneReminder.appointmentStartsAtEpochMs)
+        assertTrue(reminders.markDone(doneReminder.id))
+
+        val cancelledReminder = reminders.create("apt-rem", originalStart - 1_800_000L, "rem-cancel", now)!!
+        assertEquals(originalStart, cancelledReminder.appointmentStartsAtEpochMs)
+
+        assertTrue(bookings.reschedule("apt-rem", rescheduledStart, rescheduledStart + 1_800_000L, "resched-rem"))
+
+        val storedDone = requireNotNull(db.dao().reminder(doneReminder.id))
+        val storedCancelled = requireNotNull(db.dao().reminder(cancelledReminder.id))
+        assertEquals("DONE", storedDone.status)
+        assertEquals(originalStart, storedDone.appointmentStartsAtEpochMs)
+        assertEquals("CANCELLED", storedCancelled.status)
+        assertEquals(originalStart, storedCancelled.appointmentStartsAtEpochMs)
+
+        // Novo lembrete criado depois da remarcação guarda o horário novo.
+        val newReminder = reminders.create("apt-rem", rescheduledStart - 1_800_000L, "rem-new", now)!!
+        assertEquals(rescheduledStart, newReminder.appointmentStartsAtEpochMs)
     }
 }

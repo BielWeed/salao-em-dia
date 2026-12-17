@@ -8,6 +8,7 @@ import com.barberflow.app.data.ProfessionalEntity
 import com.barberflow.app.data.ServiceEntity
 import com.barberflow.app.data.TimeBlockEntity
 import com.barberflow.app.data.WorkingHoursEntity
+import com.barberflow.app.data.effectivePriceCents
 import com.barberflow.app.data.eligibleServicesForProfessional
 import com.barberflow.app.domain.ProfessionalServiceLink
 import com.barberflow.app.domain.performs
@@ -482,7 +483,11 @@ internal fun filterAgendaAppointments(
                 clientName = safeDisplayName(clientsById[appointment.clientId]?.name, DEFAULT_CLIENT_NAME),
                 serviceName = safeDisplayName(service?.name, DEFAULT_SERVICE_NAME),
                 professionalName = safeDisplayName(professionalsById[appointment.professionalId]?.name, DEFAULT_PROFESSIONAL_NAME),
-                priceCents = service?.priceCents,
+                priceCents = if (service != null || appointment.priceCents > 0L) {
+                    effectivePriceCents(appointment, service)
+                } else {
+                    null
+                },
                 isCancelled = isCancelled,
                 isPast = isPast,
                 isNextUp = false,

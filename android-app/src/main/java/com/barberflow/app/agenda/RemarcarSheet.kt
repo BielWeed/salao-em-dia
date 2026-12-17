@@ -62,6 +62,7 @@ import androidx.lifecycle.repeatOnLifecycle
 import com.barberflow.app.barbearia.formatPhone
 import com.barberflow.app.data.AppDatabase
 import com.barberflow.app.data.BookingStore
+import com.barberflow.app.data.effectivePriceCents
 import com.barberflow.app.screens.AppData
 import com.barberflow.app.screens.ScreenHost
 import com.barberflow.app.ui.FeedbackNotice
@@ -332,9 +333,9 @@ internal fun RemarcarSheet(
                         append(serviceName)
                         append(" · ")
                         append(professionalName)
-                        if (service != null) {
+                        if (service != null || appointment.priceCents > 0L) {
                             append(" · ")
-                            append(formatPriceBrl(service.priceCents))
+                            append(formatPriceBrl(effectivePriceCents(appointment, service)))
                         }
                     }
                     Text(

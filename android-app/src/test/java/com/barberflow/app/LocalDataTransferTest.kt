@@ -714,7 +714,7 @@ class LocalDataTransferTest {
         val snapshotBefore = JSONObject(valid).getJSONObject("tables").toString()
 
         // 1) Versão mais nova do app.
-        val newer = JSONObject(valid).put("databaseVersion", 14).toString()
+        val newer = JSONObject(valid).put("databaseVersion", 15).toString()
         val newerError = runCatching { transfer.restoreJson(newer) }.exceptionOrNull() as? BackupValidationException
         assertNotNull(newerError)
         assertEquals(BackupValidationError.NEWER_APP_VERSION, newerError!!.error)
@@ -854,7 +854,7 @@ class LocalDataTransferTest {
         val transfer = LocalDataTransfer(db)
         val exported = transfer.exportJson()
         val exportedJson = JSONObject(exported)
-        assertEquals(13, exportedJson.getInt("databaseVersion"))
+        assertEquals(14, exportedJson.getInt("databaseVersion"))
         assertEquals(1, exportedJson.getJSONObject("tables").getJSONArray("professional_services").length())
 
         // Restaura links exatos (substituindo vínculos anteriores na mesma transação).
@@ -1484,6 +1484,7 @@ class LocalDataTransferTest {
         transfer.restoreStream(ByteArrayInputStream(legacyFixture.toByteArray(Charsets.UTF_8)))
         assertEquals("Carlos", db.dao().client("client")?.name)
         assertEquals("Corte", db.dao().service("cut")?.name)
+        assertEquals(3500L, db.dao().appointment("a1")?.priceCents)
         assertEquals(BotSettingsEntity(paused = true, timezone = "America/Sao_Paulo"), db.dao().settingsValue())
         assertEquals(0, countTableRows(db, "outbox"))
         assertEquals(0, countTableRows(db, "local_audit_events"))
@@ -1492,7 +1493,7 @@ class LocalDataTransferTest {
         val exported = transfer.exportJson()
         val parsed = JSONObject(exported)
         assertEquals("Salão em Dia", parsed.getString("application"))
-        assertEquals(13, parsed.getInt("databaseVersion"))
+        assertEquals(14, parsed.getInt("databaseVersion"))
         assertTrue(parsed.getString("exportedAt").isNotBlank())
         val tables = parsed.getJSONObject("tables")
         // Salão: 16 tabelas do Barber Flow + professional_services.
@@ -1662,6 +1663,88 @@ class LocalDataTransferTest {
             assertFalse(DataMaintenanceLock.isMaintenanceActive)
         } finally {
             messaging.clearLocalData()
+        }
+    }
+
+    @Test(timeout = 30_000)
+    fun `backup exports and restores appointment priceCents, fills legacy backups from backup service price, and rejects invalid values`() = withDatabase { db ->
+        db.dao().saveService(ServiceEntity("cut", "Corte", 30, 5000L, true))
+        db.dao().saveService(ServiceEntity("free", "Avaliação", 15, 0L, true))
+        db.dao().saveProfessional(ProfessionalEntity("barber", "Rafael", true))
+        db.dao().saveClient(ClientEntity("client", "Pessoa fictícia", "+5511900000001"))
+        db.dao().saveWorkingHours(WorkingHoursEntity("wh1", "barber", 1, 540, 1080))
+        db.dao().saveSettings(BotSettingsEntity(paused = true, timezone = "America/Sao_Paulo"))
+        db.dao().insertAppointment(
+            AppointmentEntity("a-old-price", "client", "barber", "cut", 10_000L, 1_810_000L, "CONFIRMED", priceCents = 3500L),
+        )
+        db.dao().insertAppointment(
+            AppointmentEntity("a-zero-price", "client", "barber", "free", 2_000_000L, 2_900_000L, "CONFIRMED", priceCents = 0L),
+        )
+        db.dao().insertReminder(
+            ReminderEntity("r1", "a-old-price", 5_000L, "DONE", "rk-1", appointmentStartsAtEpochMs = 10_000L),
+        )
+
+        val transfer = LocalDataTransfer(db)
+        val exported = transfer.exportJson()
+        val root = JSONObject(exported)
+        assertEquals(14, root.getInt("databaseVersion"))
+        val exportedAppointments = root.getJSONObject("tables").getJSONArray("appointments")
+        val exportedPricesById = (0 until exportedAppointments.length()).associate { i ->
+            val row = exportedAppointments.getJSONObject(i)
+            row.getString("id") to row.getLong("priceCents")
+        }
+        assertEquals(3500L, exportedPricesById["a-old-price"])
+        assertEquals(0L, exportedPricesById["a-zero-price"])
+        assertEquals(
+            10_000L,
+            root.getJSONObject("tables").getJSONArray("reminders").getJSONObject(0).getLong("appointmentStartsAtEpochMs"),
+        )
+
+        // 1) Roundtrip preserva o preço guardado (3500) mesmo com serviço custando 5000.
+        transfer.erase()
+        transfer.restoreJson(exported)
+        assertEquals(3500L, db.dao().appointment("a-old-price")?.priceCents)
+        assertEquals(0L, db.dao().appointment("a-zero-price")?.priceCents)
+        assertEquals(5000L, db.dao().service("cut")?.priceCents)
+
+        // 2) Cópia v13 (0.5.5) sem priceCents (e com appointments ANTES de services no JSON) preenche do serviço da própria cópia.
+        val legacyAppointmentsFirst = """
+            {
+              "application": "Salão em Dia",
+              "databaseVersion": 13,
+              "exportedAt": "2026-09-16T12:00:00Z",
+              "tables": {
+                "appointments": [
+                  {"id": "leg-cut", "clientId": "client", "professionalId": "barber", "serviceId": "cut", "startsAtEpochMs": 10000, "endsAtEpochMs": 1810000, "status": "CONFIRMED"},
+                  {"id": "leg-free", "clientId": "client", "professionalId": "barber", "serviceId": "free", "startsAtEpochMs": 2000000, "endsAtEpochMs": 2900000, "status": "CONFIRMED"}
+                ],
+                "services": [
+                  {"id": "cut", "name": "Corte", "durationMinutes": 30, "priceCents": 4200, "active": 1},
+                  {"id": "free", "name": "Avaliação", "durationMinutes": 15, "priceCents": 0, "active": 1}
+                ],
+                "professionals": [
+                  {"id": "barber", "name": "Rafael", "active": 1}
+                ],
+                "clients": [
+                  {"id": "client", "name": "Pessoa fictícia", "phone": "+5511900000001"}
+                ],
+                "working_hours": [],
+                "time_blocks": [],
+                "bot_settings": [
+                  {"singleton": 1, "paused": 1, "timezone": "America/Sao_Paulo"}
+                ]
+              }
+            }
+        """.trimIndent()
+        transfer.restoreJson(legacyAppointmentsFirst)
+        assertEquals(4200L, db.dao().appointment("leg-cut")?.priceCents)
+        assertEquals(0L, db.dao().appointment("leg-free")?.priceCents)
+
+        // 3) Validação estrita rejeita priceCents negativo, texto ou decimal sem alterar o banco.
+        for (badPrice in listOf<Any>(-1, "3500", 35.5, true)) {
+            val mutated = JSONObject(exported)
+            mutated.getJSONObject("tables").getJSONArray("appointments").getJSONObject(0).put("priceCents", badPrice)
+            assertRejectedPreservingData(db, mutated.toString())
         }
     }
 

@@ -957,7 +957,7 @@ class PersistentConversationCoordinator(
                 extractFirstName(fullName)?.let { put("name", it) }
             }
             put("service", serviceName)
-            service?.priceCents?.let(::formatServicePrice)?.let { put("price", it) }
+            formatServicePrice(effectivePriceCents(target, service))?.let { put("price", it) }
             put("professional", profName)
             put("date", displayDate(session.date))
             put("time", session.time.orEmpty())
@@ -1058,7 +1058,16 @@ class PersistentConversationCoordinator(
         val startsAt = slot(session.date, session.time)
         if (startsAt == null || startsAt <= now) return Transition(session.copy(step = Step.TIME, time = null), "", menuPrefix = "Esse horário já passou.")
         for (professional in professionals) {
-            val booking = AppointmentEntity(bookingKey, clientId, professional.id, service.id, startsAt, startsAt + service.durationMinutes * 60_000L, "CONFIRMED")
+            val booking = AppointmentEntity(
+                bookingKey,
+                clientId,
+                professional.id,
+                service.id,
+                startsAt,
+                startsAt + service.durationMinutes * 60_000L,
+                "CONFIRMED",
+                priceCents = service.priceCents,
+            )
             if (BookingStore(db).reserve(booking)) {
                 val detailsValues = buildMap {
                     confirmedClientName(clientId)?.let { fullName ->

@@ -2,6 +2,7 @@ package com.barberflow.app.conversation
 
 import com.barberflow.app.data.AppDatabase
 import com.barberflow.app.data.ConversationPreferencesEntity
+import com.barberflow.app.data.effectivePriceCents
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
@@ -59,7 +60,8 @@ class ConversationReplyFormatter(private val db: AppDatabase) {
             firstName?.let { put("name", it) }
             val service = db.dao().service(session.service ?: target?.serviceId.orEmpty())
             service?.name?.let { put("service", it) }
-            service?.priceCents?.let(::formatServicePrice)?.let { put("price", it) }
+            val effectivePrice = if (target != null) effectivePriceCents(target, service) else service?.priceCents ?: 0L
+            formatServicePrice(effectivePrice)?.let { put("price", it) }
             if (session.professional == "qualquer") put("professional", "qualquer profissional disponível")
             else db.dao().professional(session.professional ?: target?.professionalId.orEmpty())?.name?.let { put("professional", it) }
             date?.let { put("date", it) }

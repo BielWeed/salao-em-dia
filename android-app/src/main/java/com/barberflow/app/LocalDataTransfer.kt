@@ -57,7 +57,7 @@ class LocalDataTransfer(
         const val MAX_RESTORE_BYTES = 25 * 1024 * 1024
         const val MAX_RESTORE_RECORDS = 60_000
         private const val MIN_SUPPORTED_SCHEMA_VERSION = 2L
-        private const val MAX_SUPPORTED_SCHEMA_VERSION = 13L
+        private const val MAX_SUPPORTED_SCHEMA_VERSION = 14L
         private const val STREAM_BUFFER_BYTES = 16 * 1024
         private val WA_CONVERSATION_ID = Regex("wa:[0-9a-f]{64}")
         private val VALID_APPOINTMENT_STATUSES = setOf("CONFIRMED", "CANCELLED")
@@ -127,6 +127,17 @@ class LocalDataTransfer(
         internal val permitirEncaixe: Boolean?,
     )
 
+    private data class RawAppointment(
+        val id: String,
+        val clientId: String,
+        val professionalId: String,
+        val serviceId: String,
+        val startsAtEpochMs: Long,
+        val endsAtEpochMs: Long,
+        val status: String,
+        val priceCents: Long?,
+    )
+
     private data class RawBinding(
         val conversationId: String,
         val displayLabel: String,
@@ -147,7 +158,7 @@ class LocalDataTransfer(
         val clientIds: Set<String>,
         val hours: List<WorkingHoursEntity>,
         val blocks: List<TimeBlockEntity>,
-        val appointments: List<AppointmentEntity>,
+        val rawAppointments: List<RawAppointment>,
         val rawBindings: List<RawBinding>,
         val restoredPreferences: ConversationPreferencesEntity?,
         val settings: BotSettingsEntity?,
@@ -673,7 +684,7 @@ class LocalDataTransfer(
         val clientIds = HashSet<String>()
         val hours = ArrayList<WorkingHoursEntity>()
         val blocks = ArrayList<TimeBlockEntity>()
-        val appointments = ArrayList<AppointmentEntity>()
+        val rawAppointments = ArrayList<RawAppointment>()
         val rawBindings = ArrayList<RawBinding>()
         var restoredPreferences: ConversationPreferencesEntity? = null
         var settings: BotSettingsEntity? = null
@@ -762,7 +773,7 @@ class LocalDataTransfer(
                         countRestorableRow()
                         val item = readAppointmentRow(stream)
                         require(seenIds.add(item.id)) { "Duplicate backup identity" }
-                        appointments.add(item)
+                        rawAppointments.add(item)
                     }
                     stream.endArray()
                 }
@@ -823,7 +834,7 @@ class LocalDataTransfer(
             clientIds = clientIds,
             hours = hours,
             blocks = blocks,
-            appointments = appointments,
+            rawAppointments = rawAppointments,
             rawBindings = rawBindings,
             restoredPreferences = restoredPreferences,
             settings = settings,
@@ -841,13 +852,27 @@ class LocalDataTransfer(
         require(parsed.hours.all { it.professionalId in professionalIds } && parsed.blocks.all { it.professionalId in professionalIds }) {
             "Missing professional reference"
         }
+        val servicesById = parsed.services.associateBy { it.id }
+        val appointments = ArrayList<AppointmentEntity>(parsed.rawAppointments.size)
         val confirmedByProfessional = HashMap<String, ArrayList<AppointmentEntity>>()
-        for (appointment in parsed.appointments) {
+        for (raw in parsed.rawAppointments) {
             require(
-                appointment.clientId in clientIds &&
-                    appointment.professionalId in professionalIds &&
-                    appointment.serviceId in serviceIds,
+                raw.clientId in clientIds &&
+                    raw.professionalId in professionalIds &&
+                    raw.serviceId in serviceIds,
             ) { "Missing appointment reference" }
+            val resolvedPrice = raw.priceCents ?: servicesById[raw.serviceId]?.priceCents ?: 0L
+            val appointment = AppointmentEntity(
+                id = raw.id,
+                clientId = raw.clientId,
+                professionalId = raw.professionalId,
+                serviceId = raw.serviceId,
+                startsAtEpochMs = raw.startsAtEpochMs,
+                endsAtEpochMs = raw.endsAtEpochMs,
+                status = raw.status,
+                priceCents = resolvedPrice,
+            )
+            appointments.add(appointment)
             if (appointment.status == "CONFIRMED") {
                 confirmedByProfessional.getOrPut(appointment.professionalId) { ArrayList() }.add(appointment)
             }
@@ -893,7 +918,7 @@ class LocalDataTransfer(
             clients = parsed.clients,
             hours = parsed.hours,
             blocks = parsed.blocks,
-            appointments = parsed.appointments,
+            appointments = appointments,
             bindings = bindings,
             restoredPreferences = parsed.restoredPreferences,
             settings = parsed.settings ?: BotSettingsEntity(paused = true),
@@ -1062,7 +1087,7 @@ class LocalDataTransfer(
         )
     }
 
-    private fun readAppointmentRow(stream: JsonStream): AppointmentEntity {
+    private fun readAppointmentRow(stream: JsonStream): RawAppointment {
         require(stream.peek() == JsonToken.BEGIN_OBJECT) { "Invalid backup row" }
         stream.beginObject()
         var id: String? = null
@@ -1072,6 +1097,7 @@ class LocalDataTransfer(
         var startsAtEpochMs: Long? = null
         var endsAtEpochMs: Long? = null
         var status: String? = null
+        var priceCents: Long? = null
         while (stream.hasNext()) {
             when (stream.nextName()) {
                 "id" -> id = readStrictString(stream, "id")
@@ -1081,6 +1107,13 @@ class LocalDataTransfer(
                 "startsAtEpochMs" -> startsAtEpochMs = readStrictLong(stream, "startsAtEpochMs")
                 "endsAtEpochMs" -> endsAtEpochMs = readStrictLong(stream, "endsAtEpochMs")
                 "status" -> status = readStrictString(stream, "status")
+                "priceCents" -> {
+                    if (!skipIfNull(stream)) {
+                        val parsedPrice = readStrictLong(stream, "priceCents")
+                        require(parsedPrice >= 0L) { "Invalid appointment price" }
+                        priceCents = parsedPrice
+                    }
+                }
                 else -> stream.skipValue()
             }
         }
@@ -1090,7 +1123,7 @@ class LocalDataTransfer(
         val resolvedStatus = requireField(status, "status")
         require(end > start) { "Invalid appointment interval" }
         require(resolvedStatus in VALID_APPOINTMENT_STATUSES) { "Invalid appointment status" }
-        return AppointmentEntity(
+        return RawAppointment(
             id = requireField(id, "id"),
             clientId = requireField(clientId, "clientId"),
             professionalId = requireField(professionalId, "professionalId"),
@@ -1098,6 +1131,7 @@ class LocalDataTransfer(
             startsAtEpochMs = start,
             endsAtEpochMs = end,
             status = resolvedStatus,
+            priceCents = priceCents,
         )
     }
 

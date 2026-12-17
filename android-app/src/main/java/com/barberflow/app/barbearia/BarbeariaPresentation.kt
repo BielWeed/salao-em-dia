@@ -158,6 +158,14 @@ internal fun deactivateWithFutureAppointmentsMessage(name: String, futureCount: 
         "$name tem $futureCount horários marcados. Eles continuam valendo, mas não poderão ser remarcados enquanto estiver desativado. Desativar mesmo assim?"
     }
 
+/** Aviso simples exibido ao alterar o preço de um serviço que já possui horários futuros confirmados. */
+internal fun servicePriceChangedWithFutureAppointmentsMessage(futureCount: Int): String =
+    if (futureCount == 1) {
+        "Serviço salvo. 1 horário já marcado continua com o preço antigo."
+    } else {
+        "Serviço salvo. Os $futureCount horários já marcados continuam com o preço antigo."
+    }
+
 /** Valida a duração de um serviço (1 a 1440 minutos, mesma regra de `domain.Service`). */
 internal fun parseDurationMinutes(raw: String): Int? =
     raw.trim().toIntOrNull()?.takeIf { it in 1..1440 }

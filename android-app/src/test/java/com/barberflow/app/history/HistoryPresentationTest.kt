@@ -282,4 +282,61 @@ class HistoryPresentationTest {
         assertEquals(ReminderStatusKind.CANCELLED, byId["r-maria-cancelled"]?.statusKind)
         assertEquals("João", byId["r-legacy-done"]?.clientName)
     }
+
+    @Test
+    fun `buildHistoryScreenModel keeps original appointment time on done and cancelled reminders after reschedule`() {
+        val now = epochMs(today, LocalTime.of(13, 0))
+        val maria = ClientEntity("c1", "Maria", "")
+        val originalStart = epochMs(today, LocalTime.of(15, 0))
+        val rescheduledStart = epochMs(today, LocalTime.of(17, 0))
+        val rescheduledBooking = AppointmentEntity("a1", "c1", "p1", "s1", rescheduledStart, rescheduledStart + 1_800_000L, "CONFIRMED")
+
+        val doneOld = ReminderEntity(
+            id = "r-done-old",
+            appointmentId = "a1",
+            dueAtEpochMs = epochMs(today, LocalTime.of(14, 0)),
+            status = "DONE",
+            requestKey = "k-done-old",
+            appointmentStartsAtEpochMs = originalStart,
+        )
+        val cancelledOld = ReminderEntity(
+            id = "r-cancel-old",
+            appointmentId = "a1",
+            dueAtEpochMs = epochMs(today, LocalTime.of(14, 30)),
+            status = "CANCELLED",
+            requestKey = "k-cancel-old",
+            appointmentStartsAtEpochMs = originalStart,
+        )
+        val pendingNew = ReminderEntity(
+            id = "r-pending-new",
+            appointmentId = "a1",
+            dueAtEpochMs = epochMs(today, LocalTime.of(16, 0)),
+            status = "PENDING",
+            requestKey = "k-pending-new",
+            appointmentStartsAtEpochMs = rescheduledStart,
+        )
+        val legacyWithoutSnapshot = ReminderEntity(
+            id = "r-legacy-zero",
+            appointmentId = "a1",
+            dueAtEpochMs = epochMs(today, LocalTime.of(14, 15)),
+            status = "DONE",
+            requestKey = "k-legacy-zero",
+            appointmentStartsAtEpochMs = 0L,
+        )
+
+        val model = buildHistoryScreenModel(
+            appointments = listOf(rescheduledBooking),
+            reminders = listOf(pendingNew, doneOld, cancelledOld, legacyWithoutSnapshot),
+            audit = emptyList(),
+            clients = listOf(maria),
+            nowEpochMs = now,
+            zone = zone,
+        )
+
+        val byId = model.reminders.associateBy { it.id }
+        assertEquals("Horário: Hoje às 15:00", byId["r-done-old"]?.appointmentLabel)
+        assertEquals("Horário: Hoje às 15:00", byId["r-cancel-old"]?.appointmentLabel)
+        assertEquals("Horário: Hoje às 17:00", byId["r-pending-new"]?.appointmentLabel)
+        assertEquals("Horário: Hoje às 17:00", byId["r-legacy-zero"]?.appointmentLabel)
+    }
 }

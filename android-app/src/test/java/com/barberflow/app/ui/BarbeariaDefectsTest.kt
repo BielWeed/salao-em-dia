@@ -518,4 +518,55 @@ class BarbeariaDefectsTest : ShellHarness() {
             agendaNowEpochMs = System::currentTimeMillis
         }
     }
+
+    @Test
+    fun `changing service price with future confirmed appointments shows non-blocking notice and omits it when count is zero`() {
+        val zone = ZoneId.of("America/Sao_Paulo")
+        val monday = LocalDate.of(2031, 2, 3)
+        val fakeNow = LocalDateTime.of(monday, LocalTime.of(10, 0)).atZone(zone).toInstant().toEpochMilli()
+        barbeariaNowEpochMs = { fakeNow }
+        try {
+            runBlocking {
+                db.dao().saveClient(ClientEntity("c1", "Maria", "11900000001"))
+                db.dao().saveService(ServiceEntity("s1", "Corte", 30, 3_500L, active = true))
+                db.dao().saveService(ServiceEntity("s2", "Barba", 20, 2_500L, active = true))
+                db.dao().saveProfessional(ProfessionalEntity("p1", "João", active = true))
+
+                val hourMs = 3_600_000L
+                val halfHourMs = 1_800_000L
+                // s1 ("Corte"): 2 futuros CONFIRMED + 1 passado + 1 cancelado -> N = 2.
+                db.dao().insertAppointment(AppointmentEntity("a1", "c1", "p1", "s1", fakeNow + hourMs, fakeNow + hourMs + halfHourMs, "CONFIRMED", priceCents = 3_500L))
+                db.dao().insertAppointment(AppointmentEntity("a2", "c1", "p1", "s1", fakeNow + 2 * hourMs, fakeNow + 2 * hourMs + halfHourMs, "CONFIRMED", priceCents = 3_500L))
+                db.dao().insertAppointment(AppointmentEntity("a3", "c1", "p1", "s1", fakeNow - hourMs, fakeNow - halfHourMs, "CONFIRMED", priceCents = 3_500L))
+                db.dao().insertAppointment(AppointmentEntity("a4", "c1", "p1", "s1", fakeNow + 3 * hourMs, fakeNow + 3 * hourMs + halfHourMs, "CANCELLED", priceCents = 3_500L))
+            }
+
+            val activity = launch(AppNavigationState().navigate(Destination.Tab(MainTab.BARBEARIA)))
+            activity.shows("Corte", "Barba")
+
+            // 1) Reajuste de Corte com 2 futuros confirmados -> aviso simples não-bloqueante; agendamentos mantêm 3500.
+            activity.click("Corte")
+            activity.shows("Editar serviço", "Salvar serviço")
+            activity.setText("Preço em reais", "50,00")
+            activity.click("Salvar serviço")
+            assertEquals(5_000L, awaitDb({ db.dao().service("s1")?.priceCents }, { it == 5_000L }))
+            activity.shows("Serviço salvo. Os 2 horários já marcados continuam com o preço antigo.")
+            activity.doesNotShow("Editar serviço")
+            assertEquals(3_500L, runBlocking { db.dao().appointment("a1")?.priceCents })
+            assertEquals(3_500L, runBlocking { db.dao().appointment("a2")?.priceCents })
+
+            // 2) Reajuste de Barba com 0 futuros confirmados -> mensagem normal sem aviso de preço antigo.
+            activity.click("Barba")
+            activity.shows("Editar serviço", "Salvar serviço")
+            activity.setText("Preço em reais", "30,00")
+            activity.click("Salvar serviço")
+            assertEquals(3_000L, awaitDb({ db.dao().service("s2")?.priceCents }, { it == 3_000L }))
+            activity.shows("R$ 30", "Serviço salvo.")
+            settle()
+            activity.assertDoesNotContain("continuam com o preço antigo")
+            activity.doesNotShow("Editar serviço")
+        } finally {
+            barbeariaNowEpochMs = System::currentTimeMillis
+        }
+    }
 }

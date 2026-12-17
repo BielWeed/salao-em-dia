@@ -770,6 +770,7 @@ internal fun NovoAgendamentoScreen(
                                             startsAtEpochMs = startEpochMs,
                                             endsAtEpochMs = startEpochMs + service.durationMinutes * 60_000L,
                                             status = STATUS_CONFIRMED,
+                                            priceCents = service.priceCents,
                                         ),
                                     )
                                     if (saved) {

@@ -4,6 +4,7 @@ import com.barberflow.app.data.AppointmentEntity
 import com.barberflow.app.data.ClientEntity
 import com.barberflow.app.data.ProfessionalEntity
 import com.barberflow.app.data.ServiceEntity
+import com.barberflow.app.data.effectivePriceCents
 import java.time.Instant
 import java.time.LocalDate
 import java.time.LocalTime
@@ -47,8 +48,8 @@ data class TodaySummary(
  * Calcula o resumo do dia sem depender de Room, Compose ou relógio do sistema.
  * Filtra os agendamentos cuja data local em [zone] coincide com [today], ordena por horário
  * crescente e ignora cancelados na contagem, no próximo atendimento e no faturamento previsto.
- * Quando um serviço não existe em [services], o atendimento continua contando, soma `0L` centavos
- * e recebe `serviceName` vazio.
+ * Quando um serviço não existe em [services], o atendimento continua contando, usa o preço guardado
+ * no agendamento (ou `0L` se não houver) e recebe `serviceName` vazio.
  */
 fun buildTodaySummary(
     appointments: List<AppointmentEntity>,
@@ -78,7 +79,7 @@ fun buildTodaySummary(
                 endsAt = endZoned.toLocalTime(),
                 status = appointment.status,
             )
-            DayEntry(appointment = appointment, item = item, servicePriceCents = service?.priceCents ?: 0L)
+            DayEntry(appointment = appointment, item = item, servicePriceCents = effectivePriceCents(appointment, service))
         }
         .sortedWith(compareBy<DayEntry>({ it.appointment.startsAtEpochMs }, { it.appointment.id }))
 

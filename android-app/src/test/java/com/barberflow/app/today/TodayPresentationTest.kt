@@ -354,4 +354,30 @@ class TodayPresentationTest {
         assertEquals("Bom dia", utcView.greeting)
         assertEquals("02:45", utcView.upcoming.first().timeLabel)
     }
+
+    @Test
+    fun `buildTodayPresentation keeps snapshotted appointment price after service reprice and falls back when zero`() {
+        val repricedCut = cut.copy(priceCents = 5000L)
+        val entries = listOf(
+            appointment("next-old", start = LocalTime.of(9, 30), serviceId = cut.id).copy(priceCents = 3500L),
+            appointment("later-old", start = LocalTime.of(10, 30), serviceId = cut.id).copy(priceCents = 3500L),
+            appointment("later-zero", start = LocalTime.of(11, 30), serviceId = cut.id).copy(priceCents = 0L),
+            appointment("later-orphan-priced", start = LocalTime.of(12, 30), serviceId = "missing").copy(priceCents = 4200L),
+        )
+
+        val view = buildTodayPresentation(
+            appointments = entries,
+            services = listOf(repricedCut),
+            clients = clients,
+            professionals = professionals,
+            nowEpochMs = epochMs(day, LocalTime.of(9, 0)),
+            zone = zone,
+        )
+
+        assertEquals("R$ 162", view.expectedRevenueLabel)
+        assertNull(view.upcoming[0].priceLabel) // próximo atendimento mostra contagem regressiva
+        assertEquals("R$ 35", view.upcoming[1].priceLabel)
+        assertEquals("R$ 50", view.upcoming[2].priceLabel)
+        assertEquals("R$ 42", view.upcoming[3].priceLabel)
+    }
 }

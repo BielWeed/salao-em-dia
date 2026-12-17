@@ -320,4 +320,50 @@ class RemarcarSheetBusyDismissTest {
         assertFalse(open)
         activity.doesNotShow("Fechar")
     }
+
+    @Test
+    fun `RemarcarSheet displays snapshotted appointment price instead of repriced service and falls back when zero`() {
+        val client = ClientEntity("c1", "Maria", "34991234567")
+        val professional = ProfessionalEntity("p1", "Rafael")
+        val repricedService = ServiceEntity("s1", "Corte", 30, 5_000L)
+        val workingHours = WorkingHoursEntity("w1", "p1", day.dayOfWeek.value, 9 * 60, 18 * 60)
+        val snapshotted = AppointmentEntity("a-snap", client.id, professional.id, repricedService.id, start12, start12 + 1_800_000L, "CONFIRMED", priceCents = 3_500L)
+        val legacyZero = AppointmentEntity("a-zero", client.id, professional.id, repricedService.id, start12 + 3_600_000L, start12 + 5_400_000L, "CONFIRMED", priceCents = 0L)
+        val data = AppData(
+            services = listOf(repricedService),
+            professionals = listOf(professional),
+            clients = listOf(client),
+            appointments = listOf(snapshotted, legacyZero),
+            workingHours = listOf(workingHours),
+            timeBlocks = emptyList(),
+            messagingBindings = emptyList(),
+            botSettings = null,
+            zone = zone,
+        )
+        var currentId by mutableStateOf(snapshotted.id)
+
+        val activity = launch {
+            RemarcarSheet(
+                db = db,
+                data = data,
+                host = ScreenHost(
+                    busy = false,
+                    execute = {},
+                    navigate = {},
+                    onOpenAppointment = {},
+                ),
+                appointmentId = currentId,
+                onDismiss = {},
+                appointmentsLoaded = true,
+            )
+        }
+
+        activity.shows("Corte · Rafael · R$ 35")
+        assertTrue("não deveria mostrar o preço novo R$ 50 para agendamento guardado em R$ 35", texts(activity).none { it.contains("R$ 50") })
+
+        currentId = legacyZero.id
+        Snapshot.sendApplyNotifications()
+        settle()
+        activity.shows("Corte · Rafael · R$ 50")
+    }
 }

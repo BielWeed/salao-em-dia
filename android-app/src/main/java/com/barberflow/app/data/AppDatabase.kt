@@ -19,15 +19,32 @@ import com.barberflow.app.domain.offerableServices as domainOfferableServices
 import com.barberflow.app.domain.performs
 
 @Entity(tableName = "appointments", indices = [Index("professionalId"), Index("clientId")])
-data class AppointmentEntity(@PrimaryKey val id: String, val clientId: String, val professionalId: String, val serviceId: String, val startsAtEpochMs: Long, val endsAtEpochMs: Long, val status: String)
+data class AppointmentEntity(
+    @PrimaryKey val id: String,
+    val clientId: String,
+    val professionalId: String,
+    val serviceId: String,
+    val startsAtEpochMs: Long,
+    val endsAtEpochMs: Long,
+    val status: String,
+    @ColumnInfo(defaultValue = "0") val priceCents: Long = 0,
+)
+
+/**
+ * Preço efetivo em centavos de um agendamento: usa o valor congelado no momento da marcação
+ * (`priceCents > 0`) e, quando não há preço gravado (`0`), cai no preço atual do serviço.
+ */
+fun effectivePriceCents(appointment: AppointmentEntity, service: ServiceEntity?): Long =
+    if (appointment.priceCents > 0L) appointment.priceCents else (service?.priceCents ?: 0L).coerceAtLeast(0L)
 
 @Entity(tableName = "reminders", foreignKeys = [ForeignKey(entity = AppointmentEntity::class,
     parentColumns = ["id"], childColumns = ["appointmentId"], onDelete = ForeignKey.CASCADE)],
     indices = [Index("appointmentId"), Index(value = ["requestKey"], unique = true)])
 data class ReminderEntity(@PrimaryKey val id: String, val appointmentId: String, val dueAtEpochMs: Long,
-    val status: String, val requestKey: String) {
+    val status: String, val requestKey: String,
+    @ColumnInfo(defaultValue = "0") val appointmentStartsAtEpochMs: Long = 0) {
     init {
-        require(id.isNotBlank() && appointmentId.isNotBlank() && dueAtEpochMs > 0)
+        require(id.isNotBlank() && appointmentId.isNotBlank() && dueAtEpochMs > 0 && appointmentStartsAtEpochMs >= 0)
         require(status in setOf("PENDING", "DONE", "CANCELLED") && requestKey.isNotBlank() && requestKey.length <= 128)
     }
 }
@@ -271,7 +288,7 @@ data class ConversationSessionEntity(
     ServiceEntity::class, ProfessionalEntity::class, ProfessionalServiceEntity::class, ClientEntity::class, WorkingHoursEntity::class,
     TimeBlockEntity::class, BookingOperationEntity::class, ConversationSessionEntity::class, MessagingBindingEntity::class,
     ConversationPreferencesEntity::class, ConversationMetricsEntity::class, ReminderEntity::class, AuditEventEntity::class,
-    ConversationMenuEntity::class, MessageTemplateEntity::class], version=13, exportSchema=true)
+    ConversationMenuEntity::class, MessageTemplateEntity::class], version=14, exportSchema=true)
 abstract class AppDatabase : RoomDatabase() {
     abstract fun dao(): BarberDao
     abstract fun menus(): ConversationMenuDao
@@ -285,10 +302,18 @@ abstract class AppDatabase : RoomDatabase() {
         fun open(context: Context): AppDatabase = instance ?: synchronized(this) {
             val appContext = context.applicationContext ?: context
             instance ?: Room.databaseBuilder(appContext, AppDatabase::class.java, "barber-flow.db")
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12, MIGRATION_12_13).build().also {
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12, MIGRATION_12_13, MIGRATION_13_14).build().also {
                     instanceAppContext = appContext
                     instance = it
                 }
+        }
+        val MIGRATION_13_14 = object : Migration(13, 14) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE appointments ADD COLUMN priceCents INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("UPDATE appointments SET priceCents = COALESCE((SELECT priceCents FROM services WHERE services.id = appointments.serviceId), 0)")
+                db.execSQL("ALTER TABLE reminders ADD COLUMN appointmentStartsAtEpochMs INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("UPDATE reminders SET appointmentStartsAtEpochMs = COALESCE((SELECT startsAtEpochMs FROM appointments WHERE appointments.id = reminders.appointmentId), 0)")
+            }
         }
         val MIGRATION_12_13 = object : Migration(12, 13) {
             override fun migrate(db: SupportSQLiteDatabase) {
@@ -507,7 +532,7 @@ class ReminderStore(private val db: AppDatabase) {
         }
         if (appointment.status != "CONFIRMED" || appointment.startsAtEpochMs <= now || dueAtEpochMs <= now || dueAtEpochMs > appointment.startsAtEpochMs)
             return@withTransaction null
-        ReminderEntity(UUID.randomUUID().toString(), appointmentId, dueAtEpochMs, "PENDING", scopedKey).also { dao.insertReminder(it) }
+        ReminderEntity(UUID.randomUUID().toString(), appointmentId, dueAtEpochMs, "PENDING", scopedKey, appointment.startsAtEpochMs).also { dao.insertReminder(it) }
     }
     suspend fun markDone(id: String): Boolean = finish(id, "DONE")
     suspend fun cancel(id: String): Boolean = finish(id, "CANCELLED")
@@ -528,14 +553,19 @@ data class ChangeClientResult(
 
 class BookingStore(private val db: AppDatabase, private val now: () -> Long = System::currentTimeMillis) {
     suspend fun reserve(value: AppointmentEntity): Boolean = db.withTransaction {
-        if (value.startsAtEpochMs >= value.endsAtEpochMs || value.status != "CONFIRMED") return@withTransaction false
+        if (value.startsAtEpochMs >= value.endsAtEpochMs || value.status != "CONFIRMED" || value.priceCents < 0L) return@withTransaction false
         val existing = db.dao().appointment(value.id)
-        if (existing != null) return@withTransaction existing == value
+        if (existing != null) {
+            val expected = if (value.priceCents == 0L) value.copy(priceCents = existing.priceCents) else value
+            return@withTransaction existing == expected
+        }
         if (!eligible(value)) return@withTransaction false
         if (db.dao().overlapCount(value.professionalId, value.startsAtEpochMs, value.endsAtEpochMs) > 0) false
         else {
-            db.dao().insertAppointment(value)
-            db.dao().insertAuditEvent(AuditEventEntity("book:${value.id}", "BOOKED", value.id, now()))
+            val servicePrice = db.dao().service(value.serviceId)?.priceCents ?: 0L
+            val toInsert = if (value.priceCents > 0L) value else value.copy(priceCents = servicePrice)
+            db.dao().insertAppointment(toInsert)
+            db.dao().insertAuditEvent(AuditEventEntity("book:${toInsert.id}", "BOOKED", toInsert.id, now()))
             true
         }
     }

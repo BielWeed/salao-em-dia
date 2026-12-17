@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import com.barberflow.app.data.AppDatabase
+import com.barberflow.app.data.AppointmentEntity
 import com.barberflow.app.data.BotSettingsEntity
 import com.barberflow.app.data.ClientEntity
 import com.barberflow.app.data.ConversationPreferencesEntity
@@ -11,6 +12,7 @@ import com.barberflow.app.data.ProfessionalEntity
 import com.barberflow.app.data.ProfessionalServiceEntity
 import com.barberflow.app.data.ServiceEntity
 import com.barberflow.app.data.WorkingHoursEntity
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.json.JSONArray
 import org.json.JSONObject
@@ -188,5 +190,52 @@ class ServicePriceFlowTest {
             confirmedReply.contains("*Serviço:* Corte\n*Valor total:* R$ 35\n*Duração:* cerca de 30 min (termina por volta de 10:00)\n*Profissional:* João"),
         )
         assertFalse(confirmedReply.contains("💰"))
+    }
+
+    @Test
+    fun `reschedule after service reprice keeps original booked price while new booking uses new price`() = runBlocking {
+        // Cliente marca Corte por R$ 35.
+        listOf("oi", "1", "1", "1", "1", "1").forEach { send(it) }
+        val confirmed = send("1")
+        assertEquals(Step.COMPLETE, confirmed.session.step)
+        val bookedId = requireNotNull(confirmed.bookingId)
+        assertEquals(3500L, db.dao().appointment(bookedId)?.priceCents)
+        assertTrue(confirmed.reply!!.contains("💰 *Valor total:* R$ 35"))
+
+        // Dono reajusta Corte de R$ 35 para R$ 50.
+        db.dao().saveService(ServiceEntity("cut", "Corte", 30, 5000L))
+
+        // Ao remarcar, o robô mantém o valor guardado (R$ 35) tanto na resposta quanto no banco.
+        listOf("menu", "2", "1", "1", "2", "1").forEach { send(it) }
+        val rescheduled = send("1")
+        assertEquals(Step.COMPLETE, rescheduled.session.step)
+        val rescheduledReply = requireNotNull(rescheduled.reply)
+        assertTrue(rescheduledReply, rescheduledReply.contains("💰 *Valor total:* R$ 35"))
+        assertFalse(rescheduledReply, rescheduledReply.contains("R$ 50"))
+        assertEquals(3500L, db.dao().appointment(bookedId)?.priceCents)
+
+        // Marcação nova depois do reajuste usa o preço novo (R$ 50).
+        listOf("menu", "1", "1", "1", "1", "1").forEach { send(it) }
+        val secondConfirmed = send("1")
+        assertEquals(Step.COMPLETE, secondConfirmed.session.step)
+        val secondId = requireNotNull(secondConfirmed.bookingId)
+        assertEquals(5000L, db.dao().appointment(secondId)?.priceCents)
+        assertTrue(secondConfirmed.reply!!.contains("💰 *Valor total:* R$ 50"))
+        assertEquals(2, db.dao().appointments().first().size)
+    }
+
+    @Test
+    fun `legacy appointment with zero priceCents falls back to current service price when rescheduling`() = runBlocking {
+        // Simula agendamento legado sem preço gravado (0) e serviço atualizado para R$ 50.
+        db.dao().saveService(ServiceEntity("cut", "Corte", 30, 5000L))
+        val legacyStart = now + 60 * 60_000L
+        db.dao().insertAppointment(
+            AppointmentEntity("legacy-zero", "client", "barber", "cut", legacyStart, legacyStart + 30 * 60_000L, "CONFIRMED", priceCents = 0L),
+        )
+
+        listOf("menu", "2", "1", "1", "2", "1").forEach { send(it) }
+        val rescheduled = send("1")
+        assertEquals(Step.COMPLETE, rescheduled.session.step)
+        assertTrue(rescheduled.reply!!, rescheduled.reply!!.contains("💰 *Valor total:* R$ 50"))
     }
 }

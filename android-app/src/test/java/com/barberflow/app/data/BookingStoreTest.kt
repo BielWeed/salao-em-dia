@@ -68,7 +68,7 @@ class BookingStoreTest {
         assertTrue(store.changeClient("a", "client-2").changed)
 
         val updated = db.dao().appointment("a")
-        assertEquals(first.copy(clientId = "client-2"), updated)
+        assertEquals(first.copy(clientId = "client-2", priceCents = 1990L), updated)
         assertEquals("a", updated?.id)
         assertEquals("client-2", updated?.clientId)
         assertEquals("barber", updated?.professionalId)
@@ -76,7 +76,7 @@ class BookingStoreTest {
         assertEquals(begins, updated?.startsAtEpochMs)
         assertEquals(begins + duration, updated?.endsAtEpochMs)
         assertEquals("CONFIRMED", updated?.status)
-        assertEquals(second, db.dao().appointment("b"))
+        assertEquals(second.copy(priceCents = 1990L), db.dao().appointment("b"))
         assertEquals(oldClient, db.dao().client("client"))
         assertEquals(newClient, db.dao().client("client-2"))
     }
@@ -91,7 +91,7 @@ class BookingStoreTest {
         assertFalse(store.changeClient("a", "unknown-client").changed)
         assertFalse(store.changeClient("a", " ").changed)
         assertFalse(store.changeClient(" ", "client-2").changed)
-        assertEquals(confirmed, db.dao().appointment("a"))
+        assertEquals(confirmed.copy(priceCents = 1990L), db.dao().appointment("a"))
 
         assertTrue(store.cancel("a"))
         val cancelled = db.dao().appointment("a")!!
@@ -106,8 +106,9 @@ class BookingStoreTest {
 
         assertTrue(store.changeClient("a", "client").changed)
 
-        assertEquals(original, db.dao().appointment("a"))
-        assertEquals(listOf(original), db.dao().appointments().first())
+        val expectedOriginal = original.copy(priceCents = 1990L)
+        assertEquals(expectedOriginal, db.dao().appointment("a"))
+        assertEquals(listOf(expectedOriginal), db.dao().appointments().first())
     }
 
     @Test fun `changeClient moves appointment from old client upcoming to new client upcoming`() = runBlocking {
@@ -216,5 +217,46 @@ class BookingStoreTest {
         }
         assertEquals("client", db.dao().appointment("b")?.clientId)
         assertEquals("PENDING", db.dao().reminder(pendingB.id)?.status)
+    }
+
+    @Test fun `reserve snapshots service price and reschedule or changeClient preserves it while new bookings use updated price`() = runBlocking {
+        db.dao().saveClient(ClientEntity("client-2", "Carlos", "+5511988888888"))
+        db.dao().saveService(ServiceEntity("cut", "Corte", 30, 3500L))
+
+        val first = booking("a", begins)
+        assertTrue(store.reserve(first))
+        assertEquals(3500L, db.dao().appointment("a")?.priceCents)
+
+        // Reajuste do serviço para R$ 50 não altera o preço guardado do agendamento já marcado.
+        db.dao().saveService(ServiceEntity("cut", "Corte", 30, 5000L))
+
+        // Retry idempotente com priceCents = 0 continua aceito e não sobrescreve o preço original.
+        assertTrue(store.reserve(first))
+        assertEquals(3500L, db.dao().appointment("a")?.priceCents)
+
+        // Remarcar mantém o preço guardado.
+        val rescheduledStart = begins + duration
+        assertTrue(store.reschedule("a", rescheduledStart, rescheduledStart + duration, "op-keep-price"))
+        assertEquals(3500L, db.dao().appointment("a")?.priceCents)
+
+        // Trocar cliente mantém o preço guardado.
+        assertTrue(store.changeClient("a", "client-2").changed)
+        assertEquals(3500L, db.dao().appointment("a")?.priceCents)
+
+        // Nova marcação depois do reajuste grava o preço novo.
+        val second = booking("b", begins + 2 * duration)
+        assertTrue(store.reserve(second))
+        assertEquals(5000L, db.dao().appointment("b")?.priceCents)
+
+        // Agendamento com priceCents = 0 cai no preço atual do serviço via effectivePriceCents.
+        val currentService = db.dao().service("cut")
+        val legacyZero = booking("legacy", begins + 3 * duration)
+        assertEquals(3500L, effectivePriceCents(db.dao().appointment("a")!!, currentService))
+        assertEquals(5000L, effectivePriceCents(legacyZero, currentService))
+        assertEquals(3500L, effectivePriceCents(db.dao().appointment("a")!!, null))
+        assertEquals(0L, effectivePriceCents(legacyZero, null))
+
+        // Preço negativo é recusado.
+        assertFalse(store.reserve(booking("neg", begins + 4 * duration).copy(priceCents = -100L)))
     }
 }

@@ -277,5 +277,13 @@ class BarbeariaPresentationTest {
             "Corte tem 2 horários marcados. Eles continuam valendo, mas não poderão ser remarcados enquanto estiver desativado. Desativar mesmo assim?",
             deactivateWithFutureAppointmentsMessage("Corte", 2),
         )
+        assertEquals(
+            "Serviço salvo. 1 horário já marcado continua com o preço antigo.",
+            servicePriceChangedWithFutureAppointmentsMessage(1),
+        )
+        assertEquals(
+            "Serviço salvo. Os 3 horários já marcados continuam com o preço antigo.",
+            servicePriceChangedWithFutureAppointmentsMessage(3),
+        )
     }
 }

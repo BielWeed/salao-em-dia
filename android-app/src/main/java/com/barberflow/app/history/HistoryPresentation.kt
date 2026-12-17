@@ -225,9 +225,10 @@ internal fun buildHistoryScreenModel(
             reminderClientId != null -> clientNameForId(reminderClientId)
             else -> clientNameFor(booking)
         }
-        val appointmentLabel = booking?.let {
-            val day = formatRelativeDay(it.startsAtEpochMs, nowEpochMs, zone)
-            val time = formatClockTime(it.startsAtEpochMs, zone)
+        val effectiveStartsAt = reminder.appointmentStartsAtEpochMs.takeIf { it > 0L } ?: booking?.startsAtEpochMs
+        val appointmentLabel = effectiveStartsAt?.let { startsAt ->
+            val day = formatRelativeDay(startsAt, nowEpochMs, zone)
+            val time = formatClockTime(startsAt, zone)
             "Horário: $day às $time"
         }
         val (statusLabel, statusKind) = when (reminder.status) {

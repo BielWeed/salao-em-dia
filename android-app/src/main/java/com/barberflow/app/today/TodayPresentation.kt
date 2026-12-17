@@ -4,6 +4,7 @@ import com.barberflow.app.data.AppointmentEntity
 import com.barberflow.app.data.ClientEntity
 import com.barberflow.app.data.ProfessionalEntity
 import com.barberflow.app.data.ServiceEntity
+import com.barberflow.app.data.effectivePriceCents
 import java.time.DayOfWeek
 import java.time.Duration
 import java.time.Instant
@@ -227,7 +228,11 @@ internal fun buildTodayPresentation(
         } else {
             null
         }
-        val priceLabel = if (!isNext && service != null) formatBrl(service.priceCents) else null
+        val priceLabel = if (!isNext && raw != null && (service != null || raw.priceCents > 0L)) {
+            formatBrl(effectivePriceCents(raw, service))
+        } else {
+            null
+        }
         val clientName = item.clientName.trim().ifEmpty { DEFAULT_CLIENT_NAME }
         val professionalName = item.professionalName.trim().ifEmpty { DEFAULT_PROFESSIONAL_NAME }
         val serviceName = item.serviceName.trim()
