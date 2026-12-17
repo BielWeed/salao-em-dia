@@ -830,6 +830,8 @@ class ScreenDefectsTest : ShellHarness() {
                 db.dao().saveProfessional(ProfessionalEntity("p1", "Rafael", active = true))
                 db.dao().saveProfessional(ProfessionalEntity("p2", "Bruno", active = false))
                 db.dao().saveService(ServiceEntity("s1", "Corte", 30, 3_500L))
+                db.dao().saveProfessionalService(ProfessionalServiceEntity("p1", "s1"))
+                db.dao().saveProfessionalService(ProfessionalServiceEntity("p2", "s1"))
                 db.dao().saveWorkingHours(WorkingHoursEntity("w-mon", "p1", 1, 9 * 60, 12 * 60))
                 db.dao().saveWorkingHours(WorkingHoursEntity("w-tue", "p1", 2, 9 * 60, 12 * 60))
                 db.dao().insertAppointment(AppointmentEntity("a-rafael", "c1", "p1", "s1", rafaelStart, rafaelStart + 1_800_000L, "CONFIRMED"))

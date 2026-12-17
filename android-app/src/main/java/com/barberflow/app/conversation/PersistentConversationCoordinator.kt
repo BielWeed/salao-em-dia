@@ -746,7 +746,16 @@ class PersistentConversationCoordinator(
 
     private suspend fun inactiveSelectedProfessionalId(session: Session): String? {
         val selectedProfessionalId = session.professional?.takeIf { it.isNotBlank() && it != "qualquer" } ?: return null
-        return selectedProfessionalId.takeIf { db.dao().professional(it)?.active != true }
+        if (db.dao().professional(selectedProfessionalId)?.active != true) return selectedProfessionalId
+        // Salão: num agendamento novo, a profissional que deixou de fazer o serviço também está indisponível.
+        // Remarcação não exige o vínculo (o horário já existente continua valendo).
+        val serviceId = session.service
+        if (session.mode == ConversationMode.BOOK && !serviceId.isNullOrBlank() &&
+            !performs(selectedProfessionalId, serviceId, db.dao().professionalServicesForService(serviceId))
+        ) {
+            return selectedProfessionalId
+        }
+        return null
     }
 
     private suspend fun inactiveProfessionalTransition(

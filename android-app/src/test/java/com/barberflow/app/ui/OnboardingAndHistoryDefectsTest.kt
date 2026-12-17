@@ -106,43 +106,43 @@ class OnboardingAndHistoryDefectsTest : ShellHarness() {
     fun `O1 bottom bar tab completes onboarding across reopen while step button keeps guide until done`() {
         finishOnboarding(false)
         val first = launch(null)
-        first.shows("Vamos preparar sua barbearia", "Cadastrar serviço", *barLabels.toTypedArray())
+        first.shows("Vamos preparar seu salão", "Cadastrar serviço", *barLabels.toTypedArray())
 
         // 1) Tocar num botão de passo ("Cadastrar serviço") leva ao destino, mas NÃO conclui o passo a passo.
         first.click("Cadastrar serviço")
         first.shows("Serviços", "+ Adicionar")
-        first.doesNotShow("Vamos preparar sua barbearia")
+        first.doesNotShow("Vamos preparar seu salão")
         assertFalse("tocar num botão de passo não pode gravar completed = true", onboardingCompleted())
 
         // Rotação mantém a tela do passo sem concluir o guia; reabertura fria volta ao passo a passo.
         val rotatedInStep = recreateActivity()
         rotatedInStep.shows("Serviços", "+ Adicionar")
-        rotatedInStep.doesNotShow("Vamos preparar sua barbearia")
+        rotatedInStep.doesNotShow("Vamos preparar seu salão")
         assertFalse("rotação após botão de passo não pode concluir o guia", onboardingCompleted())
 
         val reopenedAfterStep = relaunch(null)
-        reopenedAfterStep.shows("Vamos preparar sua barbearia", "Cadastrar serviço", *barLabels.toTypedArray())
+        reopenedAfterStep.shows("Vamos preparar seu salão", "Cadastrar serviço", *barLabels.toTypedArray())
 
         // 2) Sair do passo a passo tocando numa aba da barra inferior grava completed = true.
         reopenedAfterStep.click("Agenda")
         reopenedAfterStep.shows("Novo agendamento")
-        reopenedAfterStep.doesNotShow("Vamos preparar sua barbearia")
+        reopenedAfterStep.doesNotShow("Vamos preparar seu salão")
         assertTrue("sair do passo a passo pela barra inferior precisa gravar completed = true", onboardingCompleted())
 
         val rotatedAfterTab = recreateActivity()
         rotatedAfterTab.shows("Novo agendamento")
-        rotatedAfterTab.doesNotShow("Vamos preparar sua barbearia")
+        rotatedAfterTab.doesNotShow("Vamos preparar seu salão")
 
         // Reabertura fria abre direto na agenda (Hoje), sem voltar para o passo a passo.
         val coldReopen = relaunch(null)
         coldReopen.shows("PREVISTO NO DIA", *barLabels.toTypedArray())
-        coldReopen.doesNotShow("Vamos preparar sua barbearia")
+        coldReopen.doesNotShow("Vamos preparar seu salão")
 
         // O passo a passo continua acessível em Instalação › Ajuda.
         coldReopen.click("Instalação")
         coldReopen.shows("Ajuda")
         coldReopen.click("Ajuda")
-        coldReopen.shows("Vamos preparar sua barbearia", "5 passos. Leva uns 10 minutos.")
+        coldReopen.shows("Vamos preparar seu salão", "5 passos. Leva uns 10 minutos.")
     }
 
     @Test
@@ -180,13 +180,13 @@ class OnboardingAndHistoryDefectsTest : ShellHarness() {
 
             finishOnboarding(false)
             val first = launch(null)
-            first.shows("Vamos preparar sua barbearia", "3 de 5 prontos", "Cadastrar cliente")
+            first.shows("Vamos preparar seu salão", "3 de 5 prontos", "Cadastrar cliente")
             assertFalse("com 3 de 5 prontos ainda não concluiu", onboardingCompleted())
 
             // Sai pelo botão de passo ("Cadastrar cliente") — não conclui sozinho.
             first.click("Cadastrar cliente")
             first.shows("Novo cliente")
-            first.doesNotShow("Vamos preparar sua barbearia")
+            first.doesNotShow("Vamos preparar seu salão")
             assertFalse("botão de passo não conclui o guia", onboardingCompleted())
 
             // Cadastra o primeiro cliente (4 de 5 prontos, robô ainda pausado): não pode concluir antes do 5º passo.
@@ -205,7 +205,7 @@ class OnboardingAndHistoryDefectsTest : ShellHarness() {
             // Reabertura fria pula o passo a passo e abre direto em Hoje.
             val reopened = relaunch(null)
             reopened.shows("PREVISTO NO DIA", *barLabels.toTypedArray())
-            reopened.doesNotShow("Vamos preparar sua barbearia", "Tudo pronto!")
+            reopened.doesNotShow("Vamos preparar seu salão", "Tudo pronto!")
 
             // O passo a passo continua acessível em Instalação › Ajuda mostrando tudo pronto.
             reopened.click("Instalação")

@@ -319,6 +319,7 @@ class ConversationRobotDefectsTest {
     @Test
     fun `r1 - professional deactivated in DATE warns and returns to professionalsMenu in BOOK`() = runBlocking {
         db.dao().saveProfessional(ProfessionalEntity("barber2", "Pedro", active = true))
+        db.dao().saveProfessionalService(ProfessionalServiceEntity("barber2", "cut"))
         db.dao().saveWorkingHours(WorkingHoursEntity("wed2", "barber2", 3, 9 * 60, 18 * 60))
 
         // 1=Agendar, 1=Corte, 1=João -> Step.DATE
