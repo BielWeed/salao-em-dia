@@ -1,18 +1,23 @@
 package com.barberflow.app.ui
 
 import android.content.Context
+import android.content.res.Configuration
 import android.os.Bundle
 import android.os.Looper
 import android.view.View
 import android.view.ViewGroup
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.InternalComposeUiApi
 import androidx.compose.ui.node.RootForTest
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
+import androidx.compose.ui.unit.Density
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import com.barberflow.app.OperationalApp
@@ -43,14 +48,41 @@ import java.time.Duration
 
 /** Activity de teste: sobe o app inteiro no estado pedido, como a MainActivity faz com o banco real. */
 class ShellTestActivity : ComponentActivity() {
+    override fun attachBaseContext(newBase: Context) {
+        super.attachBaseContext(newBase)
+        val scale = fontScale
+        if (scale != null) {
+            val overrideConfig = Configuration(newBase.resources.configuration).apply {
+                this.fontScale = scale
+            }
+            applyOverrideConfiguration(overrideConfig)
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val db = requireNotNull(database)
-        setContent { BarberTheme { OperationalApp(db, initialState = initial) } }
+        val scale = fontScale
+        setContent {
+            val currentDensity = LocalDensity.current
+            val currentConfig = LocalConfiguration.current
+            if (scale != null && currentDensity.fontScale != scale) {
+                val scaledConfig = Configuration(currentConfig).apply { this.fontScale = scale }
+                CompositionLocalProvider(
+                    LocalConfiguration provides scaledConfig,
+                    LocalDensity provides Density(currentDensity.density, scale),
+                ) {
+                    BarberTheme { OperationalApp(db, initialState = initial) }
+                }
+            } else {
+                BarberTheme { OperationalApp(db, initialState = initial) }
+            }
+        }
     }
     companion object {
         var database: AppDatabase? = null
         var initial: AppNavigationState? = null
+        var fontScale: Float? = null
     }
 }
 
@@ -70,12 +102,14 @@ abstract class ShellHarness {
         db.openHelper.writableDatabase
         ShellTestActivity.database = db
         ShellTestActivity.initial = null
+        ShellTestActivity.fontScale = null
         finishOnboarding(true)
     }
 
     @After fun tearDown() {
         controller?.let { runCatching { it.pause().stop().destroy() } }
         ShellTestActivity.database = null
+        ShellTestActivity.fontScale = null
         db.close()
     }
 

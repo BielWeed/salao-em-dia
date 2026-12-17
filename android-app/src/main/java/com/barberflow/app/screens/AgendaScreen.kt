@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -53,6 +54,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
@@ -581,7 +583,7 @@ private fun AgendaDayChipCard(
 
     Column(
         modifier = modifier
-            .height(68.dp)
+            .heightIn(min = 68.dp)
             .clip(shape)
             .background(containerColor)
             .then(
@@ -633,6 +635,7 @@ private fun FreeSlotRow(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val stackContent = LocalDensity.current.fontScale >= 1.5f
     Row(
         modifier = modifier.fillMaxWidth(),
         verticalAlignment = Alignment.Top,
@@ -645,53 +648,76 @@ private fun FreeSlotRow(
             maxLines = 1,
             softWrap = false,
             modifier = Modifier
-                .width(48.dp)
+                .widthIn(min = 48.dp)
                 .padding(top = 14.dp),
         )
         val shape = RoundedCornerShape(12.dp)
-        Row(
-            modifier = Modifier
-                .weight(1f)
-                .heightIn(min = 48.dp)
-                .clip(shape)
-                .drawBehind {
-                    val strokePx = 1.dp.toPx()
-                    val half = strokePx / 2f
-                    val dashPx = 6.dp.toPx()
-                    val gapPx = 4.dp.toPx()
-                    val radiusPx = 12.dp.toPx()
-                    drawRoundRect(
-                        color = AgendaFreeSlotBorderColor,
-                        topLeft = Offset(half, half),
-                        size = Size(size.width - strokePx, size.height - strokePx),
-                        cornerRadius = CornerRadius(radiusPx, radiusPx),
-                        style = Stroke(
-                            width = strokePx,
-                            pathEffect = PathEffect.dashPathEffect(floatArrayOf(dashPx, gapPx), 0f),
-                        ),
-                    )
-                }
-                .clickable(role = Role.Button, onClick = onClick)
-                .padding(horizontal = 16.dp, vertical = 12.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text(
-                text = "Livre até ${endTime.format(TIME_FORMATTER)}",
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f, fill = false),
-            )
-            Spacer(Modifier.width(8.dp))
-            Text(
-                text = "+ Agendar",
-                style = MaterialTheme.typography.labelLarge,
-                color = MaterialTheme.colorScheme.primary,
-                maxLines = 1,
-                softWrap = false,
-            )
+        val dashedBoxModifier = Modifier
+            .weight(1f)
+            .heightIn(min = 48.dp)
+            .clip(shape)
+            .drawBehind {
+                val strokePx = 1.dp.toPx()
+                val half = strokePx / 2f
+                val dashPx = 6.dp.toPx()
+                val gapPx = 4.dp.toPx()
+                val radiusPx = 12.dp.toPx()
+                drawRoundRect(
+                    color = AgendaFreeSlotBorderColor,
+                    topLeft = Offset(half, half),
+                    size = Size(size.width - strokePx, size.height - strokePx),
+                    cornerRadius = CornerRadius(radiusPx, radiusPx),
+                    style = Stroke(
+                        width = strokePx,
+                        pathEffect = PathEffect.dashPathEffect(floatArrayOf(dashPx, gapPx), 0f),
+                    ),
+                )
+            }
+            .clickable(role = Role.Button, onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 12.dp)
+        if (stackContent) {
+            Column(
+                modifier = dashedBoxModifier,
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Text(
+                    text = "Livre até ${endTime.format(TIME_FORMATTER)}",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = "+ Agendar",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.primary,
+                    maxLines = 1,
+                    softWrap = false,
+                )
+            }
+        } else {
+            Row(
+                modifier = dashedBoxModifier,
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = "Livre até ${endTime.format(TIME_FORMATTER)}",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false),
+                )
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    text = "+ Agendar",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.primary,
+                    maxLines = 1,
+                    softWrap = false,
+                )
+            }
         }
     }
 }

@@ -5,6 +5,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
@@ -40,11 +41,18 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextMeasurer
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
@@ -70,6 +78,9 @@ import kotlinx.coroutines.delay
 private val DarkCardTrack = Color(0xFF4A3844)
 private const val CLOCK_REFRESH_MS = 30_000L
 
+@Volatile
+internal var hojeNowEpochMs: () -> Long = System::currentTimeMillis
+
 /**
  * Tela Hoje no desenho aprovado (01 / 01b) com emenda de aviso de conversas esperando atenção.
  * Assinatura congelada. O status do robô vem de uma única fonte ([rememberRobotStatus]).
@@ -79,12 +90,12 @@ internal fun HojeScreen(db: AppDatabase, data: AppData, host: ScreenHost) {
     val robot by rememberRobotStatus(db)
     val availableUpdate by rememberAvailableUpdate()
     val lifecycleOwner = LocalLifecycleOwner.current
-    var nowEpochMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    var nowEpochMs by remember { mutableLongStateOf(hojeNowEpochMs()) }
 
     LaunchedEffect(lifecycleOwner) {
         lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
             while (true) {
-                nowEpochMs = System.currentTimeMillis()
+                nowEpochMs = hojeNowEpochMs()
                 delay(CLOCK_REFRESH_MS)
             }
         }
@@ -442,57 +453,177 @@ private fun SummaryDarkCard(
     } else {
         MaterialTheme.typography.displayMedium
     }
+    val appointmentsStyle = MaterialTheme.typography.displayLarge
+    val appointmentsText = totalAppointments.toString()
+    val textMeasurer = rememberTextMeasurer()
+    val density = LocalDensity.current
+
     Surface(
         shape = MaterialTheme.shapes.medium,
         color = BarberColors.DarkCard,
         modifier = Modifier.fillMaxWidth(),
     ) {
         Column(Modifier.padding(24.dp)) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(IntrinsicSize.Min),
-            ) {
-                Column(Modifier.weight(0.95f)) {
-                    Text(
-                        text = "ATENDIMENTOS",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = BarberColors.DarkCardLabel,
-                    )
-                    Spacer(Modifier.height(4.dp))
-                    Text(
-                        text = totalAppointments.toString(),
-                        style = MaterialTheme.typography.displayLarge,
-                        color = Color.White,
-                        maxLines = 1,
-                        softWrap = false,
-                    )
-                }
-                Box(
-                    Modifier
-                        .padding(horizontal = 16.dp, vertical = 4.dp)
-                        .width(1.dp)
-                        .fillMaxHeight()
-                        .background(DarkCardTrack),
-                )
-                Column(
-                    modifier = Modifier
-                        .weight(1.15f)
-                        .fillMaxHeight(),
-                    verticalArrangement = Arrangement.SpaceBetween,
+            BoxWithConstraints(Modifier.fillMaxWidth()) {
+                val fullWidthPx = constraints.maxWidth
+                val dividerWidthPx = with(density) { 33.dp.roundToPx() }
+                val columnsWidthPx = (fullWidthPx - dividerWidthPx).coerceAtLeast(0)
+                val leftColumnWidthPx = (columnsWidthPx * 0.95f / 2.10f).toInt().coerceAtLeast(0)
+                val rightColumnWidthPx = (columnsWidthPx * 1.15f / 2.10f).toInt().coerceAtLeast(0)
+                val revenueNumberToken = expectedRevenueLabel.substringAfterLast(' ')
+
+                val fitsSideBySide = remember(
+                    textMeasurer,
+                    appointmentsText,
+                    expectedRevenueLabel,
+                    appointmentsStyle,
+                    revenueStyle,
+                    leftColumnWidthPx,
+                    rightColumnWidthPx,
+                    density,
                 ) {
-                    Text(
-                        text = "PREVISTO NO DIA",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = BarberColors.DarkCardLabel,
-                    )
-                    Text(
-                        text = expectedRevenueLabel,
-                        style = revenueStyle,
-                        color = Color.White,
-                        maxLines = 2,
-                        modifier = Modifier.padding(bottom = 4.dp),
-                    )
+                    if (fullWidthPx == Constraints.Infinity || leftColumnWidthPx <= 0 || rightColumnWidthPx <= 0) {
+                        true
+                    } else {
+                        val appointmentsFits = !textMeasurer.measure(
+                            text = appointmentsText,
+                            style = appointmentsStyle,
+                            softWrap = false,
+                            maxLines = 1,
+                            constraints = Constraints(maxWidth = leftColumnWidthPx),
+                            density = density,
+                        ).hasVisualOverflow
+                        val revenueFits = !textMeasurer.measure(
+                            text = expectedRevenueLabel,
+                            style = revenueStyle,
+                            maxLines = 2,
+                            constraints = Constraints(maxWidth = rightColumnWidthPx),
+                            density = density,
+                        ).hasVisualOverflow
+                        val numberTokenFits = !textMeasurer.measure(
+                            text = revenueNumberToken,
+                            style = revenueStyle,
+                            softWrap = false,
+                            maxLines = 1,
+                            constraints = Constraints(maxWidth = rightColumnWidthPx),
+                            density = density,
+                        ).hasVisualOverflow
+                        appointmentsFits && revenueFits && numberTokenFits
+                    }
+                }
+
+                if (fitsSideBySide) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(IntrinsicSize.Min),
+                    ) {
+                        Column(Modifier.weight(0.95f)) {
+                            Text(
+                                text = "ATENDIMENTOS",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = BarberColors.DarkCardLabel,
+                            )
+                            Spacer(Modifier.height(4.dp))
+                            Text(
+                                text = appointmentsText,
+                                style = appointmentsStyle,
+                                color = Color.White,
+                                maxLines = 1,
+                                softWrap = false,
+                            )
+                        }
+                        Box(
+                            Modifier
+                                .padding(horizontal = 16.dp, vertical = 4.dp)
+                                .width(1.dp)
+                                .fillMaxHeight()
+                                .background(DarkCardTrack),
+                        )
+                        Column(
+                            modifier = Modifier
+                                .weight(1.15f)
+                                .fillMaxHeight(),
+                            verticalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Text(
+                                text = "PREVISTO NO DIA",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = BarberColors.DarkCardLabel,
+                            )
+                            Text(
+                                text = expectedRevenueLabel,
+                                style = revenueStyle,
+                                color = Color.White,
+                                modifier = Modifier.padding(bottom = 4.dp),
+                            )
+                        }
+                    }
+                } else {
+                    val fittedAppointmentsStyle = remember(
+                        textMeasurer,
+                        appointmentsText,
+                        appointmentsStyle,
+                        fullWidthPx,
+                        density,
+                    ) {
+                        fitTextStyleToWidth(
+                            text = appointmentsText,
+                            baseStyle = appointmentsStyle,
+                            maxWidthPx = fullWidthPx,
+                            textMeasurer = textMeasurer,
+                            density = density,
+                            minFontSizeSp = 24f,
+                        )
+                    }
+                    val fittedRevenueStyle = remember(
+                        textMeasurer,
+                        expectedRevenueLabel,
+                        revenueStyle,
+                        fullWidthPx,
+                        density,
+                    ) {
+                        fitTextStyleToWidth(
+                            text = expectedRevenueLabel,
+                            baseStyle = revenueStyle,
+                            maxWidthPx = fullWidthPx,
+                            textMeasurer = textMeasurer,
+                            density = density,
+                            minFontSizeSp = 14f,
+                        )
+                    }
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        Text(
+                            text = "ATENDIMENTOS",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = BarberColors.DarkCardLabel,
+                        )
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            text = appointmentsText,
+                            style = fittedAppointmentsStyle,
+                            color = Color.White,
+                        )
+                        Box(
+                            Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 12.dp)
+                                .height(1.dp)
+                                .background(DarkCardTrack),
+                        )
+                        Text(
+                            text = "PREVISTO NO DIA",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = BarberColors.DarkCardLabel,
+                        )
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            text = expectedRevenueLabel,
+                            style = fittedRevenueStyle,
+                            color = Color.White,
+                            modifier = Modifier.padding(bottom = 4.dp),
+                        )
+                    }
                 }
             }
             Spacer(Modifier.height(22.dp))
@@ -561,6 +692,7 @@ private fun UpcomingAppointmentCard(item: UpcomingAppointmentCardModel, onClick:
     } else {
         MaterialTheme.colorScheme.outlineVariant
     }
+    val fontScale = LocalDensity.current.fontScale
     Surface(
         onClick = onClick,
         shape = MaterialTheme.shapes.medium,
@@ -570,85 +702,178 @@ private fun UpcomingAppointmentCard(item: UpcomingAppointmentCardModel, onClick:
             .fillMaxWidth()
             .heightIn(min = 68.dp),
     ) {
-        Row(
+        BoxWithConstraints(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 16.dp, vertical = 12.dp),
-            verticalAlignment = Alignment.CenterVertically,
+            contentAlignment = Alignment.CenterStart,
         ) {
-            Column(Modifier.widthIn(min = 52.dp)) {
-                Text(
-                    text = item.timeLabel,
-                    style = MaterialTheme.typography.titleLarge,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 1,
-                    softWrap = false,
-                )
-                if (item.durationLabel.isNotEmpty()) {
+            val cardWidth = maxWidth
+            val stackTrailing = cardWidth.value / fontScale.coerceAtLeast(1f) < 210f
+            val timeMaxWidth = (cardWidth * if (stackTrailing) 0.45f else 0.35f).coerceAtLeast(52.dp)
+            val trailingMaxWidth = (cardWidth * 0.35f).coerceAtLeast(64.dp)
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(Modifier.widthIn(min = 52.dp, max = timeMaxWidth)) {
                     Text(
-                        text = item.durationLabel,
-                        style = MaterialTheme.typography.labelMedium.copy(
-                            fontWeight = FontWeight.Normal,
-                            letterSpacing = 0.sp,
-                        ),
+                        text = item.timeLabel,
+                        style = MaterialTheme.typography.titleLarge,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        softWrap = false,
+                    )
+                    if (item.durationLabel.isNotEmpty()) {
+                        Text(
+                            text = item.durationLabel,
+                            style = MaterialTheme.typography.labelMedium.copy(
+                                fontWeight = FontWeight.Normal,
+                                letterSpacing = 0.sp,
+                            ),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = if (stackTrailing) 2 else 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+                Spacer(Modifier.width(12.dp))
+                Box(
+                    Modifier
+                        .width(1.dp)
+                        .height(36.dp)
+                        .background(MaterialTheme.colorScheme.outlineVariant),
+                )
+                Spacer(Modifier.width(14.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        text = item.clientName,
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = if (stackTrailing) 2 else 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Spacer(Modifier.height(2.dp))
+                    Text(
+                        text = item.subtitle,
+                        style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        softWrap = false,
+                        maxLines = if (stackTrailing) 2 else 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
+                    if (stackTrailing) {
+                        if (item.isNext && item.countdownLabel != null) {
+                            Spacer(Modifier.height(6.dp))
+                            UpcomingCountdownBadge(label = item.countdownLabel)
+                        } else if (!item.isNext && item.priceLabel != null) {
+                            Spacer(Modifier.height(4.dp))
+                            Text(
+                                text = item.priceLabel,
+                                style = MaterialTheme.typography.labelLarge,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 2,
+                            )
+                        }
+                    }
                 }
-            }
-            Spacer(Modifier.width(12.dp))
-            Box(
-                Modifier
-                    .width(1.dp)
-                    .height(36.dp)
-                    .background(MaterialTheme.colorScheme.outlineVariant),
-            )
-            Spacer(Modifier.width(14.dp))
-            Column(Modifier.weight(1f)) {
-                Text(
-                    text = item.clientName,
-                    style = MaterialTheme.typography.titleMedium,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Spacer(Modifier.height(2.dp))
-                Text(
-                    text = item.subtitle,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-            if (item.isNext && item.countdownLabel != null) {
-                Spacer(Modifier.width(8.dp))
-                Surface(
-                    shape = CircleShape,
-                    color = MaterialTheme.colorScheme.primaryContainer,
-                ) {
-                    Text(
-                        text = item.countdownLabel,
-                        style = MaterialTheme.typography.labelMedium.copy(letterSpacing = 0.sp),
-                        color = MaterialTheme.colorScheme.onPrimaryContainer,
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-                        maxLines = 1,
-                        softWrap = false,
-                    )
+                if (!stackTrailing) {
+                    if (item.isNext && item.countdownLabel != null) {
+                        Spacer(Modifier.width(8.dp))
+                        UpcomingCountdownBadge(
+                            label = item.countdownLabel,
+                            modifier = Modifier.widthIn(max = trailingMaxWidth),
+                        )
+                    } else if (!item.isNext && item.priceLabel != null) {
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            text = item.priceLabel,
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 2,
+                            textAlign = TextAlign.End,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.widthIn(max = trailingMaxWidth),
+                        )
+                    }
                 }
-            } else if (!item.isNext && item.priceLabel != null) {
-                Spacer(Modifier.width(8.dp))
-                Text(
-                    text = item.priceLabel,
-                    style = MaterialTheme.typography.labelLarge,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 1,
-                    softWrap = false,
-                )
             }
         }
     }
+}
+
+@Composable
+private fun UpcomingCountdownBadge(
+    label: String,
+    modifier: Modifier = Modifier,
+) {
+    Surface(
+        modifier = modifier,
+        shape = CircleShape,
+        color = MaterialTheme.colorScheme.primaryContainer,
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelMedium.copy(letterSpacing = 0.sp),
+            color = MaterialTheme.colorScheme.onPrimaryContainer,
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+private fun fitTextStyleToWidth(
+    text: String,
+    baseStyle: TextStyle,
+    maxWidthPx: Int,
+    textMeasurer: TextMeasurer,
+    density: Density,
+    minFontSizeSp: Float,
+): TextStyle {
+    if (maxWidthPx <= 0 || maxWidthPx == Constraints.Infinity || !baseStyle.fontSize.isSp) {
+        return baseStyle
+    }
+    val baseSp = baseStyle.fontSize.value
+    if (baseSp <= minFontSizeSp) return baseStyle
+    val measureConstraints = Constraints(maxWidth = maxWidthPx)
+    if (!textMeasurer.measure(
+            text = text,
+            style = baseStyle,
+            softWrap = false,
+            maxLines = 1,
+            constraints = measureConstraints,
+            density = density,
+        ).hasVisualOverflow
+    ) {
+        return baseStyle
+    }
+    var candidateSp = baseSp - 2f
+    while (candidateSp > minFontSizeSp) {
+        val candidateStyle = scaleTextStyle(baseStyle, candidateSp)
+        if (!textMeasurer.measure(
+                text = text,
+                style = candidateStyle,
+                softWrap = false,
+                maxLines = 1,
+                constraints = measureConstraints,
+                density = density,
+            ).hasVisualOverflow
+        ) {
+            return candidateStyle
+        }
+        candidateSp -= 2f
+    }
+    return scaleTextStyle(baseStyle, minFontSizeSp)
+}
+
+private fun scaleTextStyle(baseStyle: TextStyle, targetSp: Float): TextStyle {
+    val scaledLineHeight = if (baseStyle.lineHeight.isSp && baseStyle.fontSize.isSp && baseStyle.fontSize.value > 0f) {
+        (baseStyle.lineHeight.value * (targetSp / baseStyle.fontSize.value)).sp
+    } else {
+        baseStyle.lineHeight
+    }
+    return baseStyle.copy(fontSize = targetSp.sp, lineHeight = scaledLineHeight)
 }
 
 @Composable

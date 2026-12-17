@@ -5,6 +5,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.IntrinsicSize
@@ -17,9 +18,11 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
@@ -54,6 +57,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
@@ -235,39 +239,72 @@ internal fun ConversasSummaryRow(
     counts: ConversasSummaryCounts,
     modifier: Modifier = Modifier,
 ) {
-    Row(
-        modifier = modifier
-            .fillMaxWidth()
-            .height(IntrinsicSize.Min),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        SummaryMetricCard(
-            count = counts.robotActive,
-            label = "Robô atendendo",
-            accentColor = BarberColors.OkText,
-            dotColor = BarberColors.Ok,
-            modifier = Modifier
-                .weight(1f)
-                .fillMaxHeight(),
-        )
-        SummaryMetricCard(
-            count = counts.ownerTookOver,
-            label = "Você assumiu",
-            accentColor = OwnerBadgeText,
-            dotColor = OwnerBadgeDot,
-            modifier = Modifier
-                .weight(1f)
-                .fillMaxHeight(),
-        )
-        SummaryMetricCard(
-            count = counts.needsYou,
-            label = "Precisa de você",
-            accentColor = NeedsYouBadgeText,
-            dotColor = MaterialTheme.colorScheme.error,
-            modifier = Modifier
-                .weight(1f)
-                .fillMaxHeight(),
-        )
+    val fontScale = LocalDensity.current.fontScale
+    BoxWithConstraints(modifier = modifier.fillMaxWidth()) {
+        val stackCards = maxWidth.value / fontScale.coerceAtLeast(1f) < 180f
+        if (stackCards) {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                SummaryMetricCard(
+                    count = counts.robotActive,
+                    label = "Robô atendendo",
+                    accentColor = BarberColors.OkText,
+                    dotColor = BarberColors.Ok,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                SummaryMetricCard(
+                    count = counts.ownerTookOver,
+                    label = "Você assumiu",
+                    accentColor = OwnerBadgeText,
+                    dotColor = OwnerBadgeDot,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                SummaryMetricCard(
+                    count = counts.needsYou,
+                    label = "Precisa de você",
+                    accentColor = NeedsYouBadgeText,
+                    dotColor = MaterialTheme.colorScheme.error,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+        } else {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(IntrinsicSize.Min),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                SummaryMetricCard(
+                    count = counts.robotActive,
+                    label = "Robô atendendo",
+                    accentColor = BarberColors.OkText,
+                    dotColor = BarberColors.Ok,
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxHeight(),
+                )
+                SummaryMetricCard(
+                    count = counts.ownerTookOver,
+                    label = "Você assumiu",
+                    accentColor = OwnerBadgeText,
+                    dotColor = OwnerBadgeDot,
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxHeight(),
+                )
+                SummaryMetricCard(
+                    count = counts.needsYou,
+                    label = "Precisa de você",
+                    accentColor = NeedsYouBadgeText,
+                    dotColor = MaterialTheme.colorScheme.error,
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxHeight(),
+                )
+            }
+        }
     }
 }
 
@@ -309,8 +346,6 @@ private fun SummaryMetricCard(
                     lineHeight = 24.sp,
                     fontWeight = FontWeight.Bold,
                     color = if (count > 0) accentColor else MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    softWrap = false,
                 )
             }
             Text(
@@ -322,8 +357,7 @@ private fun SummaryMetricCard(
                 ),
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 textAlign = TextAlign.Center,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
+                maxLines = 4,
             )
         }
     }
@@ -460,21 +494,36 @@ internal fun EveryoneInfoBanner(
 internal fun ConversasFeedbackBanner(
     message: String,
     modifier: Modifier = Modifier,
+    isError: Boolean = false,
 ) {
-    val isWarning = message.contains("não ", ignoreCase = true) ||
+    val isWarning = isError ||
+        message.contains("não ", ignoreCase = true) ||
         message.contains("Termine o passo a passo", ignoreCase = true) ||
         message.contains("já está ligado", ignoreCase = true) ||
         message.contains("Instale o WhatsApp Business", ignoreCase = true) ||
         message.contains("Abra as Configurações", ignoreCase = true) ||
         message.contains("Abra Configurações", ignoreCase = true)
-    val background = if (isWarning) MaterialTheme.colorScheme.primaryContainer else GuiaAllDoneBannerBackground
-    val border = if (isWarning) MaterialTheme.colorScheme.primary.copy(alpha = 0.25f) else GuiaAllDoneBannerBorder
-    val contentColor = if (isWarning) MaterialTheme.colorScheme.onPrimaryContainer else BarberColors.OkText
+    val background = when {
+        isError -> MaterialTheme.colorScheme.errorContainer
+        isWarning -> MaterialTheme.colorScheme.primaryContainer
+        else -> GuiaAllDoneBannerBackground
+    }
+    val border = when {
+        isError -> MaterialTheme.colorScheme.error.copy(alpha = 0.35f)
+        isWarning -> MaterialTheme.colorScheme.primary.copy(alpha = 0.25f)
+        else -> GuiaAllDoneBannerBorder
+    }
+    val contentColor = when {
+        isError -> MaterialTheme.colorScheme.onErrorContainer
+        isWarning -> MaterialTheme.colorScheme.onPrimaryContainer
+        else -> BarberColors.OkText
+    }
+    val regionMode = if (isError) LiveRegionMode.Assertive else LiveRegionMode.Polite
 
     Surface(
         modifier = modifier
             .fillMaxWidth()
-            .semantics { liveRegion = LiveRegionMode.Polite },
+            .semantics { liveRegion = regionMode },
         shape = GuiaCardShape,
         color = background,
         border = BorderStroke(1.dp, border),
@@ -571,6 +620,8 @@ internal fun ConversationCard(
     modifier: Modifier = Modifier,
     contactSubtitle: String? = null,
     noticeMessage: String? = null,
+    actionFeedbackMessage: String? = null,
+    actionFeedbackIsError: Boolean = false,
 ) {
     val isBlocked = state == ConversationDisplayState.BLOCKED
     val containerColor = if (isBlocked) GuiaCardFutureBackground else MaterialTheme.colorScheme.surface
@@ -698,6 +749,27 @@ internal fun ConversationCard(
                         textAlign = TextAlign.Center,
                     )
                 }
+            }
+
+            if (!actionFeedbackMessage.isNullOrBlank()) {
+                Text(
+                    text = actionFeedbackMessage,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = if (actionFeedbackIsError) {
+                        MaterialTheme.colorScheme.error
+                    } else {
+                        MaterialTheme.colorScheme.onSurface
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .semantics {
+                            liveRegion = if (actionFeedbackIsError) {
+                                LiveRegionMode.Assertive
+                            } else {
+                                LiveRegionMode.Polite
+                            }
+                        },
+                )
             }
         }
     }
@@ -866,6 +938,7 @@ internal fun ConversationActionsSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
                 .navigationBarsPadding()
                 .padding(bottom = 16.dp),
         ) {
@@ -945,6 +1018,7 @@ private fun SheetActionRow(
             text = label,
             style = MaterialTheme.typography.titleMedium,
             color = tint,
+            modifier = Modifier.weight(1f),
         )
     }
 }

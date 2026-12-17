@@ -764,7 +764,7 @@ internal fun NovoAgendamentoScreen(
                         enabled = canSave,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(56.dp),
+                            .heightIn(min = 56.dp),
                         shape = MaterialTheme.shapes.medium,
                         colors = ButtonDefaults.buttonColors(
                             containerColor = MaterialTheme.colorScheme.primary,
@@ -774,8 +774,7 @@ internal fun NovoAgendamentoScreen(
                         Text(
                             text = "Confirmar agendamento",
                             style = MaterialTheme.typography.titleMedium,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
+                            textAlign = TextAlign.Center,
                         )
                     }
                 }
