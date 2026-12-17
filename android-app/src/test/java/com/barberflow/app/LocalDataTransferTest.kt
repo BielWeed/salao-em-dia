@@ -1090,7 +1090,7 @@ class LocalDataTransferTest {
             assertTrue(supportsRestore)
             assertEquals(tempsBefore, stagedTempFiles())
             val replaced = JSONObject(existingFile.readText(Charsets.UTF_8))
-            assertEquals("Barber Flow", replaced.getString("application"))
+            assertEquals("Salão em Dia", replaced.getString("application"))
             assertEquals("Pessoa fictícia", replaced.getJSONObject("tables").getJSONArray("clients").getJSONObject(0).getString("name"))
         } finally {
             existingFile.delete()
