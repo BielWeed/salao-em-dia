@@ -149,8 +149,10 @@ internal fun OperationsHistoryPanel(
     var retryTrigger by remember { mutableIntStateOf(0) }
     var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
 
-    var feedback by remember { mutableStateOf("") }
-    var feedbackIsError by remember { mutableStateOf(false) }
+    var feedback by rememberSaveable { mutableStateOf("") }
+    var feedbackIsError by rememberSaveable { mutableStateOf(false) }
+    var createFeedback by rememberSaveable { mutableStateOf("") }
+    var createFeedbackIsError by rememberSaveable { mutableStateOf(false) }
     var selectedBookingId by rememberSaveable { mutableStateOf("") }
     var leadMinutes by rememberSaveable { mutableIntStateOf(DEFAULT_REMINDER_LEAD_MINUTES) }
     var useCustomLead by rememberSaveable { mutableStateOf(false) }
@@ -199,21 +201,25 @@ internal fun OperationsHistoryPanel(
     }
 
     val executeInFlight = remember { AtomicBoolean(false) }
-    fun execute(action: suspend () -> Pair<String, Boolean>) {
+    fun execute(
+        onResult: (String, Boolean) -> Unit = { message, isError ->
+            feedback = message
+            feedbackIsError = isError
+        },
+        action: suspend () -> Pair<String, Boolean>,
+    ) {
         if (!executeInFlight.compareAndSet(false, true)) return
         busy = true
         val job = try {
             scope.launch {
                 try {
                     val (message, isError) = action()
-                    feedback = message
-                    feedbackIsError = isError
+                    onResult(message, isError)
                     now = System.currentTimeMillis()
                 } catch (cancelled: CancellationException) {
                     throw cancelled
                 } catch (_: Exception) {
-                    feedback = "Não deu para concluir agora. Tente de novo em instantes."
-                    feedbackIsError = true
+                    onResult("Não deu para concluir agora. Tente de novo em instantes.", true)
                 } finally {
                     if (executeInFlight.compareAndSet(true, false)) {
                         busy = false
@@ -231,6 +237,11 @@ internal fun OperationsHistoryPanel(
                 busy = false
             }
         }
+    }
+    val showCreateFeedback: (String, Boolean) -> Unit = { message, isError ->
+        feedback = ""
+        createFeedback = message
+        createFeedbackIsError = isError
     }
 
     val model = remember(appointments, reminders, audit, clients, now, zone) {
@@ -388,15 +399,20 @@ internal fun OperationsHistoryPanel(
                         onSelectPreset = { minutes ->
                             useCustomLead = false
                             leadMinutes = minutes
+                            createFeedback = ""
                         },
                         onSelectCustom = {
                             useCustomLead = true
+                            createFeedback = ""
                         },
                     )
                     if (useCustomLead) {
                         OutlinedTextField(
                             value = customLeadInput,
-                            onValueChange = { next -> customLeadInput = next.filter(Char::isDigit).take(6) },
+                            onValueChange = { next ->
+                                customLeadInput = next.filter(Char::isDigit).take(6)
+                                createFeedback = ""
+                            },
                             label = { Text("Quantos minutos antes?") },
                             singleLine = true,
                             enabled = editable,
@@ -425,19 +441,16 @@ internal fun OperationsHistoryPanel(
                         }
                         val chosenLead = effectiveLeadMinutes
                         if (booking == null) {
-                            feedback = "Esse horário não está mais disponível. Escolha outro horário."
-                            feedbackIsError = true
+                            showCreateFeedback("Esse horário não está mais disponível. Escolha outro horário.", true)
                         } else if (chosenLead == null) {
-                            feedback = "Digite um número entre $MIN_REMINDER_LEAD_MINUTES e $MAX_REMINDER_LEAD_MINUTES minutos."
-                            feedbackIsError = true
+                            showCreateFeedback("Digite um número entre $MIN_REMINDER_LEAD_MINUTES e $MAX_REMINDER_LEAD_MINUTES minutos.", true)
                         } else {
                             val due = computeReminderDueEpochMs(booking.startsAtEpochMs, chosenLead)
                             if (due == null) {
-                                feedback = "Não deu para criar o lembrete. Escolha outro tempo antes."
-                                feedbackIsError = true
+                                showCreateFeedback("Não deu para criar o lembrete. Escolha outro tempo antes.", true)
                             } else {
                                 val key = reminderRequestKey(booking.id, due)
-                                execute {
+                                execute(onResult = showCreateFeedback) {
                                     when (store.create(booking.id, due, key, System.currentTimeMillis())?.status) {
                                         "PENDING" -> "Lembrete criado. Ele aparece nesta tela." to false
                                         "DONE", "CANCELLED" -> "Já existe um lembrete encerrado para esse horário. Escolha outro tempo antes." to true
@@ -448,6 +461,27 @@ internal fun OperationsHistoryPanel(
                         }
                     },
                 )
+
+                if (createFeedback.isNotBlank()) {
+                    Text(
+                        text = createFeedback,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = if (createFeedbackIsError) {
+                            MaterialTheme.colorScheme.error
+                        } else {
+                            MaterialTheme.colorScheme.onSurface
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .semantics {
+                                liveRegion = if (createFeedbackIsError) {
+                                    LiveRegionMode.Assertive
+                                } else {
+                                    LiveRegionMode.Polite
+                                }
+                            },
+                    )
+                }
             }
 
             // 3. Cartão "Histórico" (recolhido por padrão)
@@ -470,6 +504,7 @@ internal fun OperationsHistoryPanel(
             hasMore = model.hasMoreBookings,
             onSelect = { id ->
                 selectedBookingId = id
+                createFeedback = ""
                 chooseBooking = false
             },
             onDismiss = { chooseBooking = false },

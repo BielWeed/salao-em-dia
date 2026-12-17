@@ -20,6 +20,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -60,6 +61,7 @@ fun OnboardingPanel(
     onNavigate: (Destination) -> Unit,
     onOpenBarbearia: (BarbeariaSection) -> Unit,
     onFinish: () -> Unit,
+    onAllStepsDone: () -> Unit = {},
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -104,6 +106,11 @@ fun OnboardingPanel(
     val currentStep = if (loadingCatalog) null else onboardingCurrentStep(steps)
     val doneCount = visualStates.count { it == EstadoPasso.FEITO }
     val allDone = visualStates.isNotEmpty() && visualStates.all { it == EstadoPasso.FEITO }
+    val currentOnAllStepsDone by rememberUpdatedState(onAllStepsDone)
+
+    LaunchedEffect(allDone) {
+        if (allDone) currentOnAllStepsDone()
+    }
 
     Column(
         modifier = Modifier
@@ -262,7 +269,15 @@ internal data class OnboardingRuntimeStatus(
     val operationalConsent: Boolean,
     val paused: Boolean,
     val whatsappBusinessInstalled: Boolean = true,
-)
+) {
+    val robotReady: Boolean
+        get() = activation.automationAllowed &&
+            permission &&
+            connected &&
+            operationalConsent &&
+            !paused &&
+            whatsappBusinessInstalled
+}
 
 internal enum class OnboardingStepDestination {
     SERVICOS,
@@ -324,14 +339,7 @@ internal fun onboardingSteps(
     OnboardingStepUi(
         number = 5,
         title = "Ligar o robô no WhatsApp",
-        done = status?.let {
-            it.activation.automationAllowed &&
-                it.permission &&
-                it.connected &&
-                it.operationalConsent &&
-                !it.paused &&
-                it.whatsappBusinessInstalled
-        },
+        done = status?.robotReady,
         explanation = if (status != null && !status.whatsappBusinessInstalled) {
             "Instale o WhatsApp Business para o robô responder."
         } else {
@@ -361,7 +369,7 @@ internal fun onboardingVisualStates(
 internal fun onboardingProgressLabel(doneCount: Int, total: Int): String =
     if (doneCount == 1) "1 de $total pronto" else "$doneCount de $total prontos"
 
-private suspend fun readOnboardingRuntimeStatus(context: Context): OnboardingRuntimeStatus =
+internal suspend fun readOnboardingRuntimeStatus(context: Context): OnboardingRuntimeStatus =
     withContext(Dispatchers.IO) {
         val activation = ActivationRuntime.get(context)
         activation.initialize() // Só lê o código guardado neste aparelho; sem rede.

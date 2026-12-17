@@ -13,6 +13,10 @@ data class OnboardingProgress(
 ) {
     val localSchedulingReady: Boolean get() = servicesReady && professionalsReady && hoursReady && clientsReady
 
+    /** Verdadeiro quando os 5 passos do guia (3 cadastros locais + aparelho ativado + robô ligado) estão prontos. */
+    internal fun allStepsReady(status: OnboardingRuntimeStatus?): Boolean =
+        localSchedulingReady && status?.robotReady == true
+
     companion object {
         fun from(services: List<ServiceEntity>, professionals: List<ProfessionalEntity>,
             hours: List<WorkingHoursEntity>, clients: List<ClientEntity>): OnboardingProgress {

@@ -2,6 +2,7 @@ package com.barberflow.app
 
 import android.content.ContentResolver
 import android.content.Context
+import android.content.SharedPreferences
 import android.net.Uri
 import android.provider.DocumentsContract
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -24,6 +25,9 @@ import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import com.barberflow.app.data.*
 import com.barberflow.app.agenda.NovoAgendamentoScreen
 import com.barberflow.app.agenda.RemarcarSheet
@@ -253,8 +257,28 @@ internal fun OperationalApp(
         inFlight = executeInFlight,
     )
     var barbeariaSectionRequest by rememberSaveable { mutableIntStateOf(0) }
+    var onboardingCompleted by remember(onboardingPreferences) {
+        mutableStateOf(onboardingPreferences.getBoolean("completed", false))
+    }
+    val markOnboardingCompleted: () -> Boolean = {
+        if (onboardingPreferences.getBoolean("completed", false)) {
+            onboardingCompleted = true
+            true
+        } else {
+            onboardingPreferences.edit().putBoolean("completed", true).commit().also { saved ->
+                if (saved) onboardingCompleted = true
+            }
+        }
+    }
     // Trocar de lugar limpa o aviso da tela anterior (como a troca de aba sempre fez); a orientação inicial fecha dentro do estado.
     val go: (AppNavigationState) -> Unit = { nav = it; clearFeedback() }
+    // Sair do passo a passo pela barra inferior conclui o primeiro uso; os botões dos passos usam `navigate`/`openBarbeariaSection` e não concluem.
+    val onShellStateChange: (AppNavigationState) -> Unit = { next ->
+        if (nav.showOnboarding && !next.showOnboarding && next.destination is Destination.Tab) {
+            markOnboardingCompleted()
+        }
+        go(next)
+    }
     val navigate: (Destination) -> Unit = { go(nav.navigate(it)) }
     val openBarbeariaSection: (BarbeariaSection) -> Unit = { section ->
         barbeariaSectionRequest += 1
@@ -270,8 +294,49 @@ internal fun OperationalApp(
         )
     }
     val finishOnboarding = {
-        if (onboardingPreferences.edit().putBoolean("completed", true).commit()) nav = nav.navigate(Destination.Tab(MainTab.HOJE))
+        if (markOnboardingCompleted()) go(nav.navigate(Destination.Tab(MainTab.HOJE)))
         else showFeedback("Não foi possível salvar a conclusão. Você pode continuar usando as abas.", FeedbackKind.ERROR)
+    }
+    val onboardingCatalogLoaded = servicesOrNull != null &&
+        professionalsOrNull != null &&
+        workingHoursOrNull != null &&
+        clientsOrNull != null
+    val onboardingProgress = remember(onboardingCatalogLoaded, services, professionals, workingHours, clients) {
+        if (onboardingCatalogLoaded) {
+            OnboardingProgress.from(services, professionals, workingHours, clients)
+        } else {
+            null
+        }
+    }
+    var onboardingStatusTick by remember { mutableIntStateOf(0) }
+    if (!onboardingCompleted && onboardingProgress?.localSchedulingReady == true) {
+        val lifecycleOwner = LocalLifecycleOwner.current
+        DisposableEffect(context) {
+            val appContext = context.applicationContext ?: context
+            val messagingPrefs = appContext.getSharedPreferences("messaging_safety", Context.MODE_PRIVATE)
+            val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, _ ->
+                scope.launch { onboardingStatusTick += 1 }
+            }
+            messagingPrefs.registerOnSharedPreferenceChangeListener(listener)
+            onDispose { messagingPrefs.unregisterOnSharedPreferenceChangeListener(listener) }
+        }
+        LaunchedEffect(context, lifecycleOwner, nav, onboardingProgress, onboardingStatusTick) {
+            lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+                val status = try {
+                    readOnboardingRuntimeStatus(context)
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    null
+                }
+                if (onboardingProgress.allStepsReady(status)) {
+                    val saved = withContext(Dispatchers.IO) {
+                        onboardingPreferences.edit().putBoolean("completed", true).commit()
+                    }
+                    if (saved) onboardingCompleted = true
+                }
+            }
+        }
     }
     val data = AppData(
         services = services,
@@ -335,11 +400,17 @@ internal fun OperationalApp(
     val tabStates = rememberSaveableStateHolder()
     // Exportar, restaurar ou apagar em andamento: o voltar do Android não tira o usuário da Cópia de segurança no meio.
     val backBlocked = busy && destination == Destination.InstalacaoItem(InstallItem.COPIA)
-    AppShell(state = nav, onStateChange = go, backBlocked = backBlocked) {
+    AppShell(state = nav, onStateChange = onShellStateChange, backBlocked = backBlocked) {
         if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
         Box(Modifier.weight(1f).fillMaxWidth()) {
             if (nav.showOnboarding) ScreenColumn {
-                OnboardingPanel(db, onNavigate = navigate, onOpenBarbearia = openBarbeariaSection, onFinish = finishOnboarding)
+                OnboardingPanel(
+                    db,
+                    onNavigate = navigate,
+                    onOpenBarbearia = openBarbeariaSection,
+                    onFinish = finishOnboarding,
+                    onAllStepsDone = { markOnboardingCompleted() },
+                )
             } else when (destination) {
                 is Destination.Tab -> tabStates.SaveableStateProvider("tab-${destination.tab.name}") { when (destination.tab) {
                     MainTab.HOJE -> HojeScreen(db, data, host)

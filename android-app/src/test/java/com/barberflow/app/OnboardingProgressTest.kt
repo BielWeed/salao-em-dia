@@ -1,5 +1,6 @@
 package com.barberflow.app
 
+import com.barberflow.app.activation.ActivationView
 import com.barberflow.app.data.*
 import org.junit.Assert.*
 import org.junit.Test
@@ -38,5 +39,28 @@ class OnboardingProgressTest {
         assertTrue(progress.hoursReady)
         assertTrue(progress.localSchedulingReady)
         assertFalse(OnboardingProgress.from(emptyList(), emptyList(), emptyList(), emptyList()).localSchedulingReady)
+    }
+
+    @Test fun `all five steps require local scheduling activation and unpaused connected WhatsApp Business robot`() {
+        val readyCatalog = OnboardingProgress.from(listOf(service), listOf(professional), listOf(hours), listOf(client))
+        val incompleteCatalog = OnboardingProgress.from(listOf(service), listOf(professional), listOf(hours), emptyList())
+        val readyStatus = OnboardingRuntimeStatus(
+            activation = ActivationView(initialized = true, deviceCode = "ABCD-EFGH", activated = true, problem = null),
+            permission = true,
+            connected = true,
+            operationalConsent = true,
+            paused = false,
+            whatsappBusinessInstalled = true,
+        )
+
+        assertTrue(readyCatalog.allStepsReady(readyStatus))
+        assertFalse(readyCatalog.allStepsReady(null))
+        assertFalse(incompleteCatalog.allStepsReady(readyStatus))
+        assertFalse(readyCatalog.allStepsReady(readyStatus.copy(activation = readyStatus.activation.copy(activated = false))))
+        assertFalse(readyCatalog.allStepsReady(readyStatus.copy(permission = false)))
+        assertFalse(readyCatalog.allStepsReady(readyStatus.copy(connected = false)))
+        assertFalse(readyCatalog.allStepsReady(readyStatus.copy(operationalConsent = false)))
+        assertFalse(readyCatalog.allStepsReady(readyStatus.copy(paused = true)))
+        assertFalse(readyCatalog.allStepsReady(readyStatus.copy(whatsappBusinessInstalled = false)))
     }
 }

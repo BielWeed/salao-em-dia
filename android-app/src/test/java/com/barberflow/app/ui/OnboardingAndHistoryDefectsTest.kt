@@ -1,0 +1,337 @@
+package com.barberflow.app.ui
+
+import android.content.Context
+import android.content.pm.ApplicationInfo
+import android.content.pm.PackageInfo
+import android.provider.Settings
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsNode
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.getOrNull
+import androidx.test.core.app.ApplicationProvider
+import com.barberflow.app.activation.ActivationResult
+import com.barberflow.app.activation.ActivationRuntime
+import com.barberflow.app.activation.TestKeys
+import com.barberflow.app.data.AppointmentEntity
+import com.barberflow.app.data.ClientEntity
+import com.barberflow.app.data.ProfessionalEntity
+import com.barberflow.app.data.ReminderEntity
+import com.barberflow.app.data.ServiceEntity
+import com.barberflow.app.data.WorkingHoursEntity
+import com.barberflow.app.instalacao.WHATSAPP_BUSINESS_PACKAGE
+import com.barberflow.app.messaging.MessagingSettings
+import com.barberflow.app.ui.shell.AppNavigationState
+import com.barberflow.app.ui.shell.Destination
+import com.barberflow.app.ui.shell.InstallItem
+import com.barberflow.licensing.DeviceCode
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.Shadows.shadowOf
+import org.robolectric.annotation.Config
+import java.io.File
+
+/**
+ * Testes de regressão em Robolectric/Compose para:
+ * - O1: passo a passo inicial grava conclusão ao sair pela barra inferior ou ao completar os 5 passos,
+ *   sem concluir ao tocar num botão de passo, mantendo o acesso por Instalação › Ajuda.
+ * - O2: resultado de "Criar lembrete" aparece dentro do cartão "Novo lembrete", logo abaixo do botão,
+ *   visível mesmo com a lista de lembretes rolada, mantendo o aviso do topo para as demais ações.
+ */
+@RunWith(FreshSandboxRunner::class)
+@Config(sdk = [34], qualifiers = "w360dp-h800dp")
+class OnboardingAndHistoryDefectsTest : ShellHarness() {
+
+    private fun onboardingCompleted(): Boolean =
+        ApplicationProvider.getApplicationContext<Context>()
+            .getSharedPreferences("onboarding", Context.MODE_PRIVATE)
+            .getBoolean("completed", false)
+
+    private fun recreateActivity(): ShellTestActivity {
+        ShellTestActivity.initial = null
+        val active = requireNotNull(controller)
+        active.recreate()
+        settle()
+        return active.get()
+    }
+
+    private fun awaitCondition(message: String, condition: () -> Boolean) {
+        var tries = 0
+        while (!condition() && tries++ < 60) {
+            Thread.sleep(25)
+            settle()
+        }
+        assertTrue(message, condition())
+    }
+
+    private fun installFakeWhatsAppBusiness(context: Context) {
+        val info = PackageInfo().apply {
+            packageName = WHATSAPP_BUSINESS_PACKAGE
+            applicationInfo = ApplicationInfo().apply {
+                packageName = WHATSAPP_BUSINESS_PACKAGE
+            }
+        }
+        shadowOf(context.packageManager).installPackage(info)
+    }
+
+    private fun ShellTestActivity.findVerticalScrollable(): SemanticsNode =
+        roots(this).first().walk().firstOrNull { node ->
+            node.config.contains(SemanticsProperties.VerticalScrollAxisRange) &&
+                node.config.contains(SemanticsActions.ScrollBy)
+        } ?: error("nenhum contêiner rolável vertical na tela; textos: ${texts(this)}")
+
+    private fun ShellTestActivity.scrollVerticallyBy(deltaY: Float) {
+        val node = findVerticalScrollable()
+        val ok = node.config[SemanticsActions.ScrollBy].action!!.invoke(0f, deltaY)
+        check(ok) { "rolagem vertical recusada ($deltaY)" }
+        repeat(4) { settle() }
+    }
+
+    private fun ShellTestActivity.findNodeWithText(expected: String): SemanticsNode =
+        roots(this).first().walk().firstOrNull { node ->
+            node.config.getOrNull(SemanticsProperties.Text).orEmpty().any { it.text == expected }
+        } ?: error("nenhum nó com texto '$expected' na tela; textos: ${texts(this)}")
+
+    private fun ShellTestActivity.findButton(label: String): SemanticsNode =
+        roots(this).first().walk().firstOrNull { node ->
+            node.config.contains(SemanticsActions.OnClick) &&
+                node.walk().any { child -> child.config.getOrNull(SemanticsProperties.Text).orEmpty().any { it.text == label } }
+        } ?: error("nenhum botão '$label' na tela; textos: ${texts(this)}")
+
+    @Test
+    fun `O1 bottom bar tab completes onboarding across reopen while step button keeps guide until done`() {
+        finishOnboarding(false)
+        val first = launch(null)
+        first.shows("Vamos preparar sua barbearia", "Cadastrar serviço", *barLabels.toTypedArray())
+
+        // 1) Tocar num botão de passo ("Cadastrar serviço") leva ao destino, mas NÃO conclui o passo a passo.
+        first.click("Cadastrar serviço")
+        first.shows("Serviços", "+ Adicionar")
+        first.doesNotShow("Vamos preparar sua barbearia")
+        assertFalse("tocar num botão de passo não pode gravar completed = true", onboardingCompleted())
+
+        // Rotação mantém a tela do passo sem concluir o guia; reabertura fria volta ao passo a passo.
+        val rotatedInStep = recreateActivity()
+        rotatedInStep.shows("Serviços", "+ Adicionar")
+        rotatedInStep.doesNotShow("Vamos preparar sua barbearia")
+        assertFalse("rotação após botão de passo não pode concluir o guia", onboardingCompleted())
+
+        val reopenedAfterStep = relaunch(null)
+        reopenedAfterStep.shows("Vamos preparar sua barbearia", "Cadastrar serviço", *barLabels.toTypedArray())
+
+        // 2) Sair do passo a passo tocando numa aba da barra inferior grava completed = true.
+        reopenedAfterStep.click("Agenda")
+        reopenedAfterStep.shows("Novo agendamento")
+        reopenedAfterStep.doesNotShow("Vamos preparar sua barbearia")
+        assertTrue("sair do passo a passo pela barra inferior precisa gravar completed = true", onboardingCompleted())
+
+        val rotatedAfterTab = recreateActivity()
+        rotatedAfterTab.shows("Novo agendamento")
+        rotatedAfterTab.doesNotShow("Vamos preparar sua barbearia")
+
+        // Reabertura fria abre direto na agenda (Hoje), sem voltar para o passo a passo.
+        val coldReopen = relaunch(null)
+        coldReopen.shows("PREVISTO NO DIA", *barLabels.toTypedArray())
+        coldReopen.doesNotShow("Vamos preparar sua barbearia")
+
+        // O passo a passo continua acessível em Instalação › Ajuda.
+        coldReopen.click("Instalação")
+        coldReopen.shows("Ajuda")
+        coldReopen.click("Ajuda")
+        coldReopen.shows("Vamos preparar sua barbearia", "5 passos. Leva uns 10 minutos.")
+    }
+
+    @Test
+    fun `O1 completing all five onboarding steps marks completed and skips guide on reopen`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val settings = MessagingSettings(context)
+        var keysDir: File? = null
+        try {
+            // Passos 1, 2 e 4 prontos; faltam o passo 3 (primeiro cliente) e ligar o robô (passo 5).
+            runBlocking {
+                db.dao().saveService(ServiceEntity("s1", "Corte", 30, 3_500L))
+                db.dao().saveProfessional(ProfessionalEntity("p1", "Rafael"))
+                db.dao().saveWorkingHours(WorkingHoursEntity("w1", "p1", 1, 9 * 60, 18 * 60))
+            }
+            Settings.Secure.putString(context.contentResolver, Settings.Secure.ANDROID_ID, "0123456789abcdef")
+            keysDir = File(context.cacheDir, "test-keys-${System.nanoTime()}").apply { mkdirs() }
+            val keys = TestKeys(keysDir)
+            val deviceId = DeviceCode.deviceIdFor("0123456789abcdef", context.packageName)
+            val activationController = ActivationRuntime.newController(context, keys.verifier)
+            runBlocking {
+                activationController.initialize()
+                assertEquals(ActivationResult.ACTIVATED, activationController.activate(keys.issuer().issue(deviceId)))
+            }
+            ActivationRuntime.setForTest(activationController)
+
+            Settings.Secure.putString(
+                context.contentResolver,
+                "enabled_notification_listeners",
+                "${context.packageName}/com.barberflow.app.messaging.WhatsAppNotificationService",
+            )
+            installFakeWhatsAppBusiness(context)
+            settings.operationalEnabled = true
+            settings.setListenerConnected(true)
+            settings.paused = true
+
+            finishOnboarding(false)
+            val first = launch(null)
+            first.shows("Vamos preparar sua barbearia", "3 de 5 prontos", "Cadastrar cliente")
+            assertFalse("com 3 de 5 prontos ainda não concluiu", onboardingCompleted())
+
+            // Sai pelo botão de passo ("Cadastrar cliente") — não conclui sozinho.
+            first.click("Cadastrar cliente")
+            first.shows("Novo cliente")
+            first.doesNotShow("Vamos preparar sua barbearia")
+            assertFalse("botão de passo não conclui o guia", onboardingCompleted())
+
+            // Cadastra o primeiro cliente (4 de 5 prontos, robô ainda pausado): não pode concluir antes do 5º passo.
+            runBlocking {
+                db.dao().saveClient(ClientEntity("c1", "Maria", "34991234567"))
+            }
+            first.shows("Maria")
+            Thread.sleep(100)
+            settle()
+            assertFalse("com o robô ainda pausado (4 de 5), não pode gravar completed = true", onboardingCompleted())
+
+            // Liga o robô: todos os 5 passos ficam prontos e completed = true é gravado sem clicar em "Ir para a agenda".
+            settings.paused = false
+            awaitCondition("completar os 5 passos precisa gravar completed = true") { onboardingCompleted() }
+
+            // Reabertura fria pula o passo a passo e abre direto em Hoje.
+            val reopened = relaunch(null)
+            reopened.shows("PREVISTO NO DIA", *barLabels.toTypedArray())
+            reopened.doesNotShow("Vamos preparar sua barbearia", "Tudo pronto!")
+
+            // O passo a passo continua acessível em Instalação › Ajuda mostrando tudo pronto.
+            reopened.click("Instalação")
+            reopened.shows("Ajuda")
+            reopened.click("Ajuda")
+            reopened.shows("Tudo pronto!", "5 de 5 prontos")
+        } finally {
+            ActivationRuntime.resetForTest()
+            settings.setListenerConnected(false)
+            keysDir?.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `O2 create reminder error and success appear inside Novo lembrete card while top feedback serves other actions`() {
+        val now = System.currentTimeMillis()
+        val soonStart = now + 30 * 60_000L
+        val baseStart = now + 2L * 86_400_000L
+        runBlocking {
+            db.dao().saveService(ServiceEntity("s1", "Corte", 30, 3_500L))
+            db.dao().saveProfessional(ProfessionalEntity("p1", "Rafael"))
+            db.dao().saveClient(ClientEntity("c-list", "Cliente Lista", "34990000001"))
+            db.dao().saveClient(ClientEntity("c-soon", "Lucas Alvo", "34990000002"))
+            db.dao().insertAppointment(
+                AppointmentEntity("a-soon", "c-soon", "p1", "s1", soonStart, soonStart + 1_800_000L, "CONFIRMED"),
+            )
+            db.dao().insertAppointment(
+                AppointmentEntity("a-base", "c-list", "p1", "s1", baseStart, baseStart + 1_800_000L, "CONFIRMED"),
+            )
+            for (index in 1..8) {
+                db.dao().insertReminder(
+                    ReminderEntity(
+                        id = "r-$index",
+                        appointmentId = "a-base",
+                        dueAtEpochMs = baseStart - index * 60_000L,
+                        status = "PENDING",
+                        requestKey = "req-existing-$index",
+                    ),
+                )
+            }
+        }
+
+        val activity = launch(AppNavigationState().navigate(Destination.InstalacaoItem(InstallItem.HISTORICO)))
+        activity.shows("Lembretes e histórico", "Lembretes de hoje e próximos", "Novo lembrete", "Criar lembrete")
+
+        // Rola até o cartão "Novo lembrete", deixando o topo da coluna completamente fora da vista.
+        val novoTopBeforeScroll = activity.findNodeWithText("Novo lembrete").positionInRoot.y
+        val scrollDelta = (novoTopBeforeScroll - 80f).coerceAtLeast(500f)
+        activity.scrollVerticallyBy(scrollDelta)
+
+        val scrollOffset = activity.findVerticalScrollable().config[SemanticsProperties.VerticalScrollAxisRange].value()
+        assertTrue("a lista precisa estar rolada até Novo lembrete; scroll=$scrollOffset", scrollOffset > 0f)
+        val topHeadingNode = activity.findNodeWithText("Lembretes e histórico")
+        assertTrue(
+            "o topo da tela precisa estar fora da vista após rolar até Novo lembrete; pos=${topHeadingNode.positionInRoot}, bounds=${topHeadingNode.boundsInRoot}",
+            topHeadingNode.positionInRoot.y < 0f && (topHeadingNode.boundsInRoot.height <= 0f || topHeadingNode.boundsInRoot.bottom <= 0f),
+        )
+
+        // Escolhe o horário daqui a 30 min com a antecedência padrão (1 hora antes -> vencimento no passado).
+        activity.click("Escolher horário")
+        activity.shows("Lucas Alvo")
+        activity.click("Lucas Alvo")
+        activity.shows("Horário escolhido")
+
+        val pastError = "Não deu para criar o lembrete. O horário do lembrete precisa estar no futuro."
+        activity.click("Criar lembrete")
+        activity.shows(pastError)
+
+        val rootBounds = roots(activity).first().boundsInRoot
+        val density = activity.resources.displayMetrics.density
+        val createButtonBoundsOnError = activity.findButton("Criar lembrete").boundsInRoot
+        val errorNode = activity.findNodeWithText(pastError)
+        val errorBounds = errorNode.boundsInRoot
+        assertEquals(
+            "o erro de criar lembrete não pode aparecer duplicado no topo",
+            1,
+            texts(activity).count { it == pastError },
+        )
+        assertEquals(
+            "o erro precisa anunciar com liveRegion Assertive",
+            LiveRegionMode.Assertive,
+            errorNode.config.getOrNull(SemanticsProperties.LiveRegion),
+        )
+        assertTrue(
+            "o erro precisa ficar logo abaixo do botão Criar lembrete; error=$errorBounds, button=$createButtonBoundsOnError",
+            errorBounds.top >= createButtonBoundsOnError.bottom - 1f &&
+                errorBounds.top - createButtonBoundsOnError.bottom <= 48f * density,
+        )
+        assertTrue(
+            "o erro precisa ficar visível dentro da tela rolada ($rootBounds); error=$errorBounds",
+            errorBounds.height > 0f && errorBounds.top >= 0f && errorBounds.bottom <= rootBounds.bottom,
+        )
+
+        // Muda para 15 min antes (vencimento no futuro) e cria com sucesso dentro do mesmo cartão.
+        activity.click("15 min antes")
+        activity.doesNotShow(pastError)
+
+        val createdSuccess = "Lembrete criado. Ele aparece nesta tela."
+        activity.click("Criar lembrete")
+        activity.shows(createdSuccess)
+
+        val successNode = activity.findNodeWithText(createdSuccess)
+        assertEquals(
+            "o sucesso de criar lembrete não pode aparecer duplicado no topo",
+            1,
+            texts(activity).count { it == createdSuccess },
+        )
+        assertEquals(
+            "o sucesso precisa anunciar com liveRegion Polite",
+            LiveRegionMode.Polite,
+            successNode.config.getOrNull(SemanticsProperties.LiveRegion),
+        )
+        // Sem conferência de posição no sucesso: o lembrete novo entra na lista acima e empurra o cartão; o
+        // barbeiro vê o próprio lembrete na lista. A posição que importa (o ERRO junto do botão) está provada acima.
+
+        // Volta ao topo e confirma que outras ações (ex.: "Feito") continuam usando o aviso do topo.
+        activity.scrollVerticallyBy(-100_000f)
+        activity.click("Feito")
+        val doneMessage = "Lembrete marcado como feito."
+        activity.shows(doneMessage)
+
+        val topFeedbackBounds = activity.findNodeWithText(doneMessage).boundsInRoot
+        val remindersHeadingBounds = activity.findNodeWithText("Lembretes de hoje e próximos").boundsInRoot
+        assertTrue(
+            "o aviso de marcar como feito precisa continuar no topo acima dos lembretes; feedback=$topFeedbackBounds, heading=$remindersHeadingBounds",
+            topFeedbackBounds.bottom <= remindersHeadingBounds.top + 1f,
+        )
+    }
+}
