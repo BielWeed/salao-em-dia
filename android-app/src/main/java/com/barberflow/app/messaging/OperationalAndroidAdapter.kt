@@ -21,12 +21,15 @@ class OperationalAndroidAdapter(
     private val applicationContext = context.applicationContext
     override suspend fun send(conversationId: String, body: String): SendResult {
         if (conversationId != expected.identityHash || !authorized()) return SendResult.Unavailable("Automação pausada")
-        val latest = expected.events.lastOrNull { !it.own } ?: return SendResult.Unavailable("Evento indisponível")
+        val customerEvents = expected.events.filter { !it.own }
+        if (customerEvents.isEmpty()) return SendResult.Unavailable("Evento indisponível")
         val instant = now()
-        val ageLimit = maxEventAgeMs().coerceIn(MAX_EVENT_AGE_MS, MAX_EVENT_AGE_MS + MAX_PACING_EXTENSION_MS)
+        val extraMs = maxEventAgeMs().coerceIn(MAX_EVENT_AGE_MS, MAX_EVENT_AGE_MS + MAX_PACING_EXTENSION_MS) - MAX_EVENT_AGE_MS
         // Prazo contado da chegada ao robô (30 min se chegou fresca); sem hora de chegada vale os 5 min de sempre.
-        if (latest.timestamp > instant ||
-            !OperationalEventAge.answerable(latest.timestamp, eventReceivedAt[latest.eventKey], instant, ageLimit - MAX_EVENT_AGE_MS)
+        // O processador já gravou a resposta de uma mensagem que valia; uma mensagem posterior editada ou atrasada, fora do
+        // prazo, não pode derrubar essa resposta. Basta uma do cliente valer; relógio adiantado em qualquer evento recusa.
+        if (expected.events.any { it.timestamp > instant } ||
+            customerEvents.none { OperationalEventAge.answerable(it.timestamp, eventReceivedAt[it.eventKey], instant, extraMs) }
         ) return SendResult.Unavailable("Evento fora do prazo")
         val action = try {
             val current = currentNotification() ?: return SendResult.Unavailable("Notificação indisponível")
