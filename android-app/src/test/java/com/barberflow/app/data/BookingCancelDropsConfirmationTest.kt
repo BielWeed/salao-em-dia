@@ -73,6 +73,7 @@ class BookingCancelDropsConfirmationTest {
         val duration = 30 * 60_000L
         dao.saveService(ServiceEntity("s1", "Corte", 30, 3_500L))
         dao.saveProfessional(ProfessionalEntity("p1", "João"))
+        dao.saveProfessionalService(ProfessionalServiceEntity("p1", "s1"))
         dao.saveClient(ClientEntity("client-x", "Maria", "+5511999999999"))
         dao.saveClient(ClientEntity("client-y", "Carlos", "+5511988888888"))
         dao.saveWorkingHours(WorkingHoursEntity("wed", "p1", 3, 9 * 60, 18 * 60))
@@ -210,6 +211,7 @@ class BookingCancelDropsConfirmationTest {
         val duration = 30 * 60_000L
         dao.saveService(ServiceEntity("s1", "Corte", 30, 3_500L))
         dao.saveProfessional(ProfessionalEntity("p1", "João"))
+        dao.saveProfessionalService(ProfessionalServiceEntity("p1", "s1"))
         dao.saveClient(ClientEntity("client-x", "Maria", "+5511999999999"))
         dao.saveClient(ClientEntity("client-y", "Carlos", "+5511988888888"))
         dao.saveWorkingHours(WorkingHoursEntity("wed", "p1", 3, 9 * 60, 18 * 60))
@@ -243,6 +245,7 @@ class BookingCancelDropsConfirmationTest {
         dao.saveSettings(BotSettingsEntity(paused = false, timezone = "America/Sao_Paulo"))
         dao.saveService(ServiceEntity("s1", "Corte", 30, 3_500L))
         dao.saveProfessional(ProfessionalEntity("p1", "João"))
+        dao.saveProfessionalService(ProfessionalServiceEntity("p1", "s1"))
         dao.saveClient(ClientEntity("client-x", "Maria", "+5511999999999"))
         dao.saveWorkingHours(WorkingHoursEntity("wed", "p1", 3, 9 * 60, 18 * 60))
         dao.saveMessagingBinding(MessagingBindingEntity("wa:x", "Maria", "client-x", paused = false, lastSeenAt = now))

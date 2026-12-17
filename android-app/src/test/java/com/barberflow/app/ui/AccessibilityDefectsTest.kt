@@ -18,6 +18,7 @@ import com.barberflow.app.data.AppointmentEntity
 import com.barberflow.app.data.ClientEntity
 import com.barberflow.app.data.MessagingBindingEntity
 import com.barberflow.app.data.ProfessionalEntity
+import com.barberflow.app.data.ProfessionalServiceEntity
 import com.barberflow.app.data.ReminderEntity
 import com.barberflow.app.data.ServiceEntity
 import com.barberflow.app.data.WorkingHoursEntity
@@ -432,6 +433,7 @@ class AccessibilityDefectsTest : ShellHarness() {
                 }
                 db.dao().saveProfessional(ProfessionalEntity("p1", "Rafael"))
                 db.dao().saveService(ServiceEntity("s1", "Corte", 30, 5_000L))
+                db.dao().saveProfessionalService(ProfessionalServiceEntity("p1", "s1"))
                 db.dao().insertAppointment(
                     AppointmentEntity("a1", "c01", "p1", "s1", start12, start12 + 1_800_000L, "CONFIRMED"),
                 )
@@ -492,6 +494,7 @@ class AccessibilityDefectsTest : ShellHarness() {
                 db.dao().saveClient(ClientEntity("c1", "Maria", "34991234567", source = "whatsapp", nameConfirmed = true))
                 db.dao().saveProfessional(ProfessionalEntity("p1", "Rafael"))
                 db.dao().saveService(ServiceEntity("s1", "Corte", 30, 5_000L))
+                db.dao().saveProfessionalService(ProfessionalServiceEntity("p1", "s1"))
                 db.dao().saveWorkingHours(WorkingHoursEntity("w1", "p1", 1, 9 * 60, 12 * 60))
                 db.dao().insertAppointment(
                     AppointmentEntity("a1", "c1", "p1", "s1", start10, start10 + 1_800_000L, "CONFIRMED"),
