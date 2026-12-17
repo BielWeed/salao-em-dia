@@ -20,6 +20,21 @@ internal object AppStartup {
         return others.joinToString(":") to (others + component).joinToString(":")
     }
 
+    /** O acesso às notificações é decisão do barbeiro: só alterna se o componente já está liberado. */
+    fun shouldToggleListener(current: String, component: String): Boolean {
+        val target = expandComponent(component)
+        return current.split(':').any { it.isNotBlank() && expandComponent(it.trim()) == target }
+    }
+
+    /** "pacote/.Classe" e "pacote/pacote.Classe" são o mesmo componente. */
+    private fun expandComponent(flat: String): String {
+        val slash = flat.indexOf('/')
+        if (slash <= 0) return flat
+        val pkg = flat.substring(0, slash)
+        val cls = flat.substring(slash + 1)
+        return if (cls.startsWith(".")) "$pkg/$pkg$cls" else flat
+    }
+
     fun rebindListener(context: Context) {
         val component = ComponentName(context, WhatsAppNotificationService::class.java).flattenToString()
         try {
@@ -29,8 +44,9 @@ internal object AppStartup {
             if (context.checkSelfPermission(Manifest.permission.WRITE_SECURE_SETTINGS) == PackageManager.PERMISSION_GRANTED) {
                 val resolver = context.contentResolver
                 val current = Settings.Secure.getString(resolver, "enabled_notification_listeners") ?: ""
-                val (without, withSelf) = listenerToggleValues(current, component)
-                if (without != withSelf) {
+                // Só religa o que o barbeiro já liberou: se ele desligou (ou nunca ligou) o acesso, abrir o app não liga.
+                if (shouldToggleListener(current, component)) {
+                    val (without, withSelf) = listenerToggleValues(current, component)
                     Settings.Secure.putString(resolver, "enabled_notification_listeners", without)
                     Settings.Secure.putString(resolver, "enabled_notification_listeners", withSelf)
                 }

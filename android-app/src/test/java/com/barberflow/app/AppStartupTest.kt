@@ -19,4 +19,12 @@ class AppStartupTest {
         assertEquals("", without)
         assertEquals("com.barberflow.app/.messaging.WhatsAppNotificationService", withSelf)
     }
+    @Test fun `listener is only toggled when the owner already granted notification access`() {
+        val self = "com.barberflow.app/com.barberflow.app.messaging.WhatsAppNotificationService"
+        assertTrue(AppStartup.shouldToggleListener("com.other/.L:$self", self))
+        assertFalse("acesso revogado não pode ser religado ao abrir o app", AppStartup.shouldToggleListener("com.other/.L", self))
+        assertFalse(AppStartup.shouldToggleListener("", self))
+        assertFalse(AppStartup.shouldToggleListener("$self.Other", self))
+        assertTrue("forma curta pacote/.Classe", AppStartup.shouldToggleListener("com.barberflow.app/.messaging.WhatsAppNotificationService", self))
+    }
 }
