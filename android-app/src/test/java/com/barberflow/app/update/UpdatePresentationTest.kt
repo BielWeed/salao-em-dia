@@ -152,7 +152,31 @@ class UpdatePresentationTest {
         assertTrue(action.hint.contains("Permita que o Salão em Dia instale atualizações"))
         assertEquals("Permitir atualizações", action.buttonLabel)
         assertEquals(UpdateActionKind.OPEN_PERMISSION, action.kind)
-        assertFalse(view.showCheckButton)
+        assertTrue(view.showCheckButton)
+        assertEquals("Procurar atualização", view.checkButtonLabel)
+        assertTrue(view.checkButtonEnabled)
+    }
+
+    @Test(timeout = 30_000)
+    fun `needs permission after still-denied resume shows clear guidance and keeps check button`() {
+        val view = presentUpdateState(
+            UpdateCheckState.NeedsPermission(sampleUpdate, permissionStillDenied = true),
+            installedVersionName = "0.4.0",
+        )
+        assertEquals(UPDATE_PERMISSION_STILL_DENIED_MESSAGE, view.statusMessage)
+        assertTrue(view.statusMessage.contains("A permissão ainda não foi liberada"))
+        assertTrue(view.statusMessage.contains("Permitir desta fonte"))
+        assertEquals(UpdateStatusTone.ORANGE, view.statusTone)
+        assertFalse(view.isChecking)
+
+        val action = view.installAction
+        assertNotNull(action)
+        assertEquals("Falta uma permissão", action!!.title)
+        assertEquals("Permitir atualizações", action.buttonLabel)
+        assertEquals(UpdateActionKind.OPEN_PERMISSION, action.kind)
+        assertTrue(view.showCheckButton)
+        assertEquals("Procurar atualização", view.checkButtonLabel)
+        assertTrue(view.checkButtonEnabled)
     }
 
     @Test(timeout = 30_000)
@@ -362,6 +386,7 @@ class UpdatePresentationTest {
             add(UpdateCheckState.Downloading(sampleUpdate, bytesDownloaded = 42, totalBytes = null))
             add(UpdateCheckState.Verifying(sampleUpdate))
             add(UpdateCheckState.NeedsPermission(sampleUpdate))
+            add(UpdateCheckState.NeedsPermission(sampleUpdate, permissionStillDenied = true))
             add(UpdateCheckState.AwaitingConfirmation(sampleUpdate))
             add(UpdateCheckState.Installed(sampleUpdate))
             add(UpdateCheckState.Failed(UpdateErrorKind.NETWORK))

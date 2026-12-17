@@ -229,14 +229,23 @@ object UpdateRuntime {
             if (validCandidate != null) {
                 synchronized(scopeLock) {
                     if (!isOperationRunningLocked()) {
-                        val current = _state.value
-                        if (current is UpdateCheckState.NotConfigured ||
-                            current is UpdateCheckState.Idle ||
-                            current is UpdateCheckState.UpToDate ||
-                            current is UpdateCheckState.Available
-                        ) {
-                            _availableBannerUpdate.value = validCandidate
-                            _state.value = UpdateCheckState.Available(validCandidate)
+                        when (val current = _state.value) {
+                            is UpdateCheckState.NotConfigured,
+                            is UpdateCheckState.Idle,
+                            is UpdateCheckState.UpToDate,
+                            is UpdateCheckState.Available,
+                            is UpdateCheckState.Failed,
+                            is UpdateCheckState.InstallFailed -> {
+                                _availableBannerUpdate.value = validCandidate
+                                _state.value = UpdateCheckState.Available(validCandidate)
+                            }
+                            is UpdateCheckState.NeedsPermission -> {
+                                _availableBannerUpdate.value = validCandidate
+                                if (validCandidate != current.update) {
+                                    _state.value = current.copy(update = validCandidate)
+                                }
+                            }
+                            else -> Unit
                         }
                     }
                 }
@@ -244,9 +253,28 @@ object UpdateRuntime {
                 synchronized(scopeLock) {
                     if (!isOperationRunningLocked()) {
                         _availableBannerUpdate.value = null
-                        if (_state.value is UpdateCheckState.Available) {
-                            _state.value = UpdateCheckState.UpToDate
+                        when (val current = _state.value) {
+                            is UpdateCheckState.Available -> _state.value = UpdateCheckState.UpToDate
+                            is UpdateCheckState.NeedsPermission -> {
+                                _state.value = if (isUpdateExpired(current.update, nowMs)) {
+                                    UpdateCheckState.Failed(UpdateErrorKind.EXPIRED)
+                                } else {
+                                    UpdateCheckState.UpToDate
+                                }
+                            }
+                            else -> Unit
                         }
+                    }
+                }
+            }
+        } else {
+            synchronized(scopeLock) {
+                if (!isOperationRunningLocked()) {
+                    val current = _state.value
+                    if (current is UpdateCheckState.NeedsPermission && isUpdateExpired(current.update, clockMillis())) {
+                        _availableBannerUpdate.value = null
+                        runCatching { store.writeCachedUpdate(null) }
+                        _state.value = UpdateCheckState.Failed(UpdateErrorKind.EXPIRED)
                     }
                 }
             }
@@ -267,10 +295,21 @@ object UpdateRuntime {
         }
         synchronized(scopeLock) {
             if (isOperationRunningLocked()) return
-            val current = _state.value
-            if (current is UpdateCheckState.NotConfigured || current is UpdateCheckState.Idle) {
-                _availableBannerUpdate.value = cached
-                _state.value = UpdateCheckState.Available(cached)
+            when (val current = _state.value) {
+                is UpdateCheckState.NotConfigured,
+                is UpdateCheckState.Idle,
+                is UpdateCheckState.Failed,
+                is UpdateCheckState.InstallFailed -> {
+                    _availableBannerUpdate.value = cached
+                    _state.value = UpdateCheckState.Available(cached)
+                }
+                is UpdateCheckState.NeedsPermission -> {
+                    if (cached.versionCode > current.update.versionCode || isUpdateExpired(current.update, nowMs)) {
+                        _availableBannerUpdate.value = cached
+                        _state.value = current.copy(update = cached)
+                    }
+                }
+                else -> Unit
             }
         }
     }
@@ -314,17 +353,19 @@ object UpdateRuntime {
                 try {
                     val candidate = manifestFetcher(activeConfig)
                     coroutineContext.ensureActive()
-                    val isCurrent = synchronized(scopeLock) { activeJob === self }
-                    if (isCurrent) {
-                        val targetContext = appContext ?: lastAppContext
-                        if (candidate == null) {
-                            _availableBannerUpdate.value = null
-                            clearCachedUpdate(targetContext)
-                            _state.value = UpdateCheckState.UpToDate
-                        } else {
-                            _availableBannerUpdate.value = candidate
-                            saveCachedUpdate(targetContext, candidate)
-                            _state.value = UpdateCheckState.Available(candidate)
+                    synchronized(scopeLock) {
+                        if (activeJob === self) {
+                            activeJob = null
+                            val targetContext = appContext ?: lastAppContext
+                            if (candidate == null) {
+                                _availableBannerUpdate.value = null
+                                clearCachedUpdate(targetContext)
+                                _state.value = UpdateCheckState.UpToDate
+                            } else {
+                                _availableBannerUpdate.value = candidate
+                                saveCachedUpdate(targetContext, candidate)
+                                _state.value = UpdateCheckState.Available(candidate)
+                            }
                         }
                     }
                 } catch (cancelled: CancellationException) {
@@ -333,8 +374,16 @@ object UpdateRuntime {
                     if (!coroutineContext.isActive) {
                         throw CancellationException("Update check cancelled").apply { initCause(error) }
                     }
-                    if (synchronized(scopeLock) { activeJob === self }) {
-                        _state.value = UpdateCheckState.Failed(classifyUpdateError(error))
+                    synchronized(scopeLock) {
+                        if (activeJob === self) {
+                            activeJob = null
+                            val kind = classifyUpdateError(error)
+                            if (kind == UpdateErrorKind.SECURITY_REJECTED || kind == UpdateErrorKind.OUT_OF_VALIDITY) {
+                                _availableBannerUpdate.value = null
+                                clearCachedUpdate(appContext ?: lastAppContext)
+                            }
+                            _state.value = UpdateCheckState.Failed(kind)
+                        }
                     }
                 } finally {
                     synchronized(scopeLock) {
@@ -414,19 +463,19 @@ object UpdateRuntime {
             launchStoredConfirmation(context, confirmToLaunch)
             return
         }
-        val current = _state.value as? UpdateCheckState.NeedsPermission ?: return
-        if (canInstallChecker(appContext)) {
-            synchronized(scopeLock) {
-                if (isOperationRunningLocked()) return
-                val latest = _state.value as? UpdateCheckState.NeedsPermission ?: return
-                if (isUpdateExpired(latest.update, clockMillis())) {
-                    abandonActiveSession(appContext)
-                    _availableBannerUpdate.value = null
-                    clearCachedUpdate(appContext)
-                    _state.value = UpdateCheckState.Failed(UpdateErrorKind.EXPIRED)
-                } else {
-                    beginDownloadVerifyAndInstallLocked(appContext, latest.update)
-                }
+        if (_state.value !is UpdateCheckState.NeedsPermission) return
+        synchronized(scopeLock) {
+            if (isOperationRunningLocked()) return
+            val latest = _state.value as? UpdateCheckState.NeedsPermission ?: return
+            if (isUpdateExpired(latest.update, clockMillis())) {
+                abandonActiveSession(appContext)
+                _availableBannerUpdate.value = null
+                clearCachedUpdate(appContext)
+                _state.value = UpdateCheckState.Failed(UpdateErrorKind.EXPIRED)
+            } else if (canInstallChecker(appContext)) {
+                beginDownloadVerifyAndInstallLocked(appContext, latest.update)
+            } else {
+                _state.value = latest.copy(permissionStillDenied = true)
             }
         }
     }

@@ -1,6 +1,7 @@
 package com.barberflow.app.ui
 
 import android.content.Context
+import android.provider.Settings
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsNode
@@ -8,6 +9,7 @@ import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.text.AnnotatedString
 import androidx.test.core.app.ApplicationProvider
+import com.barberflow.app.activation.ActivationRuntime
 import com.barberflow.app.agenda.agendaNowEpochMs
 import com.barberflow.app.conversation.ConversationStyles
 import com.barberflow.app.data.AppointmentEntity
@@ -245,12 +247,19 @@ class ScreenDefectsTest : ShellHarness() {
         }
 
         // 1) ActivationPanel: código colado sobrevive à rotação
-        val ativacao = launch(AppNavigationState().navigate(Destination.InstalacaoItem(InstallItem.ATIVACAO)))
-        ativacao.shows("Código de ativação")
-        ativacao.setText("Código de ativação", "BF1-TESTE-ROTACAO")
-        val ativacaoRotated = recreateActivity()
-        ativacaoRotated.shows("Código de ativação")
-        assertEquals("BF1-TESTE-ROTACAO", ativacaoRotated.editableText("Código de ativação"))
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        Settings.Secure.putString(context.contentResolver, Settings.Secure.ANDROID_ID, "0123456789abcdef")
+        ActivationRuntime.resetForTest()
+        try {
+            val ativacao = launch(AppNavigationState().navigate(Destination.InstalacaoItem(InstallItem.ATIVACAO)))
+            ativacao.shows("Código de ativação")
+            ativacao.setText("Código de ativação", "BF1-TESTE-ROTACAO")
+            val ativacaoRotated = recreateActivity()
+            ativacaoRotated.shows("Código de ativação")
+            assertEquals("BF1-TESTE-ROTACAO", ativacaoRotated.editableText("Código de ativação"))
+        } finally {
+            ActivationRuntime.resetForTest()
+        }
 
         // 2) SettingsPanel: tom escolhido, Minutos sem resposta e diálogo confirmRevoke sobrevivem à rotação
         val mensagens = relaunch(AppNavigationState().navigate(Destination.InstalacaoItem(InstallItem.MENSAGENS)))

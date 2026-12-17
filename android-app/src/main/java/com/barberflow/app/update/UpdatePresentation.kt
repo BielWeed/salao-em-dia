@@ -45,6 +45,9 @@ internal const val UPDATE_PERMISSION_TITLE = "Falta uma permissão"
 internal const val UPDATE_PERMISSION_HINT =
     "Permita que o Salão em Dia instale atualizações e depois volte para esta tela."
 
+internal const val UPDATE_PERMISSION_STILL_DENIED_MESSAGE =
+    "A permissão ainda não foi liberada. Em Ajustes, ative 'Permitir desta fonte' para o Barber Flow."
+
 internal const val UPDATE_PERMISSION_BUTTON_LABEL = "Permitir atualizações"
 
 internal const val UPDATE_AWAITING_CONFIRMATION_MESSAGE =
@@ -127,7 +130,10 @@ sealed interface UpdateCheckState {
     data class Verifying(val update: VerifiedUpdate) : UpdateCheckState
 
     /** Falta liberar a permissão do Android para este app instalar atualizações. */
-    data class NeedsPermission(val update: VerifiedUpdate) : UpdateCheckState
+    data class NeedsPermission(
+        val update: VerifiedUpdate,
+        val permissionStillDenied: Boolean = false,
+    ) : UpdateCheckState
 
     /** Tela de confirmação do Android aberta, aguardando toque em Atualizar. */
     data class AwaitingConfirmation(val update: VerifiedUpdate) : UpdateCheckState
@@ -374,7 +380,11 @@ internal fun presentUpdateState(
 
         is UpdateCheckState.NeedsPermission -> UpdatePresentation(
             versionLabel = version,
-            statusMessage = UPDATE_PERMISSION_TITLE,
+            statusMessage = if (state.permissionStillDenied) {
+                UPDATE_PERMISSION_STILL_DENIED_MESSAGE
+            } else {
+                UPDATE_PERMISSION_TITLE
+            },
             statusTone = UpdateStatusTone.ORANGE,
             isChecking = false,
             progressFraction = null,
@@ -384,9 +394,9 @@ internal fun presentUpdateState(
                 buttonLabel = UPDATE_PERMISSION_BUTTON_LABEL,
                 kind = UpdateActionKind.OPEN_PERMISSION,
             ),
-            showCheckButton = false,
-            checkButtonLabel = "",
-            checkButtonEnabled = false,
+            showCheckButton = true,
+            checkButtonLabel = "Procurar atualização",
+            checkButtonEnabled = true,
             showPrivacyNote = false,
         )
 

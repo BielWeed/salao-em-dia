@@ -59,6 +59,9 @@ internal fun activationProblemMessage(problem: ActivationProblem): String = when
 /** Mensagem enviada pelo WhatsApp: só o código do aparelho (nunca o código de ativação). */
 internal fun deviceShareText(deviceCode: String): String = "Código do meu aparelho (Salão em Dia): $deviceCode"
 
+internal const val ACTIVATION_NO_DEVICE_CODE_HINT =
+    "Sem o código deste aparelho, não dá para ativar agora. Feche e abra o app de novo ou reinicie o celular."
+
 @Composable
 fun ActivationPanel(
     etapasPendentes: List<EtapaInstalacao>? = emptyList(),
@@ -90,12 +93,15 @@ fun ActivationPanel(
         }
         Text(if (state.activated) "Ativado neste aparelho ✓"
             else "Ainda não ativado: o robô do WhatsApp fica desligado até ativar")
-        state.problem?.let { Text(activationProblemMessage(it), color = MaterialTheme.colorScheme.error) }
+        val deviceCode = state.deviceCode
+        state.problem
+            ?.takeUnless { it == ActivationProblem.NO_DEVICE_ID && deviceCode == null }
+            ?.let { Text(activationProblemMessage(it), color = MaterialTheme.colorScheme.error) }
 
         Text("Código deste aparelho", style = MaterialTheme.typography.titleMedium)
-        val deviceCode = state.deviceCode
         if (deviceCode == null) {
             Text(activationMessage(ActivationResult.NO_DEVICE_ID), color = MaterialTheme.colorScheme.error)
+            Text(ACTIVATION_NO_DEVICE_CODE_HINT)
         } else {
             Text(deviceCode, style = MaterialTheme.typography.titleMedium, fontFamily = FontFamily.Monospace)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -115,7 +121,7 @@ fun ActivationPanel(
             Text("Mande este código para quem te vendeu o Salão em Dia. Você recebe de volta o código de ativação.")
         }
 
-        if (!state.activated) {
+        if (!state.activated && deviceCode != null) {
             OutlinedTextField(
                 value = input,
                 onValueChange = { input = it },
@@ -134,7 +140,7 @@ fun ActivationPanel(
                     if (pasted.isBlank()) feedback = "Nada para colar. Copie o código de ativação primeiro."
                     else { input = pasted; feedback = "" }
                 }) { Text("Colar") }
-                Button(enabled = !busy && input.isNotBlank() && deviceCode != null, onClick = {
+                Button(enabled = !busy && input.isNotBlank(), onClick = {
                     val active = controller ?: return@Button
                     scope.launch {
                         busy = true
