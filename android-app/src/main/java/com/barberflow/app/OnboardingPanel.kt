@@ -66,6 +66,8 @@ fun OnboardingPanel(
     var progress by remember(db) { mutableStateOf<OnboardingProgress?>(null) }
     var catalogError by remember(db) { mutableStateOf(false) }
     var status by remember(context) { mutableStateOf<OnboardingRuntimeStatus?>(null) }
+    // Até a primeira leitura terminar, ativação e robô não são "pendentes": só ainda não lidos (evita piscar o passo 4 aberto).
+    var statusRead by remember(context) { mutableStateOf(false) }
 
     LaunchedEffect(db, refresh) {
         catalogError = false
@@ -91,10 +93,11 @@ fun OnboardingPanel(
             } catch (_: Exception) {
                 null
             }
+            statusRead = true
         }
     }
 
-    val loadingCatalog = progress == null && !catalogError
+    val loadingCatalog = (progress == null && !catalogError) || !statusRead
     val steps = onboardingSteps(progress, status)
     val visualStates = onboardingVisualStates(steps, loading = loadingCatalog)
     val currentStep = if (loadingCatalog) null else onboardingCurrentStep(steps)
