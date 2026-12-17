@@ -33,7 +33,7 @@ class MessageTemplatesTest {
         assertEquals("Fechado 10:00!", rendered)
     }
     @Test fun `all defaults validate and legacy greeting is preserved`() {
-        assertEquals(36, MessageTemplates.definitions.size)
+        assertEquals(38, MessageTemplates.definitions.size)
         MessageTemplates.definitions.forEach { assertTrue(it.key, MessageTemplates.validate(it.key, it.body)) }
         assertEquals("Oi da casa", MessageTemplates.render("greeting", null, emptyMap(), "Oi da casa"))
     }

@@ -551,10 +551,10 @@ class ScreenDefectsTest : ShellHarness() {
         activity.click("Instalação")
         activity.shows("Ajuda")
         activity.click("Ajuda")
-        activity.shows("Vamos preparar sua barbearia", "Cadastrar equipe")
+        activity.shows("Vamos preparar seu salão", "Cadastrar equipe")
         activity.click("Cadastrar equipe")
 
-        activity.shows("Barbearia", "Serviços", "Equipe", "Rafael")
+        activity.shows("Salão", "Serviços", "Equipe", "Rafael")
         activity.doesNotShow("Salvar nome", "Aceita novas reservas")
         val firstEquipeScroll = activity.awaitVerticalScroll { it > 0f }
         assertTrue(
@@ -575,7 +575,7 @@ class ScreenDefectsTest : ShellHarness() {
         activity.shows("Cadastrar equipe")
         activity.click("Cadastrar equipe")
 
-        activity.shows("Barbearia", "Equipe", "Rafael")
+        activity.shows("Salão", "Equipe", "Rafael")
         activity.doesNotShow("Salvar nome", "Aceita novas reservas")
         val secondEquipeScroll = activity.awaitVerticalScroll { it > 0f }
         assertTrue(
@@ -589,10 +589,10 @@ class ScreenDefectsTest : ShellHarness() {
         activity.click("Hoje")
         activity.click("Instalação")
         activity.click("Ajuda")
-        activity.shows("Vamos preparar sua barbearia", "Serviços")
+        activity.shows("Vamos preparar seu salão", "Serviços")
         activity.click("Serviços")
 
-        activity.shows("Barbearia", "Serviço 1")
+        activity.shows("Salão", "Serviço 1")
         activity.doesNotShow("Salvar nome", "Aceita novas reservas")
         val servicosScroll = activity.awaitVerticalScroll { it == 0f }
         assertEquals("ida a Serviços pela Ajuda deve abrir no topo", 0f, servicosScroll, 0.01f)
@@ -605,7 +605,7 @@ class ScreenDefectsTest : ShellHarness() {
         context.getSharedPreferences("conversas_ui", Context.MODE_PRIVATE).edit().clear().commit()
 
         val activity = launch(AppNavigationState().navigate(Destination.InstalacaoItem(InstallItem.AJUDA)))
-        activity.shows("Vamos preparar sua barbearia", "Ligar o robô no WhatsApp")
+        activity.shows("Vamos preparar seu salão", "Ligar o robô no WhatsApp")
 
         activity.scrollVerticallyBy(600f)
         val scrollInAjuda = activity.awaitVerticalScroll { it > 0f }

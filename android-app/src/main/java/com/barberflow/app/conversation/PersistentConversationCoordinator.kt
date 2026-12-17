@@ -33,17 +33,102 @@ private val REJECTED_NAME_PREFIXES = listOf(
     "sim", "nao", "ok",
 )
 
+private val INTRO_NAME_PHRASES: List<List<String>> = listOf(
+    listOf("pode", "me", "chamar", "de"),
+    listOf("o", "meu", "nome", "e"),
+    listOf("meu", "nome", "e"),
+    listOf("eu", "me", "chamo"),
+    listOf("eu", "sou", "o"),
+    listOf("eu", "sou", "a"),
+    listOf("aqui", "e", "o"),
+    listOf("aqui", "e", "a"),
+    listOf("me", "chamo"),
+    listOf("eu", "sou"),
+    listOf("sou", "o"),
+    listOf("sou", "a"),
+    listOf("aqui", "e"),
+    listOf("e", "o"),
+    listOf("e", "a"),
+    listOf("sou"),
+)
+
+private fun isEdgeNoiseCodePoint(cp: Int): Boolean {
+    if (Character.isWhitespace(cp) || Character.isSpaceChar(cp)) return true
+    if (cp == '!'.code || cp == '.'.code || cp == ','.code || cp == ';'.code ||
+        cp == ':'.code || cp == '~'.code || cp == '*'.code || cp == '_'.code
+    ) return true
+    if (cp == 0x200D || cp == 0x20E3 || cp in 0xFE00..0xFE0F || cp in 0xE0020..0xE007F) return true
+    return when (Character.getType(cp)) {
+        Character.OTHER_SYMBOL.toInt(),
+        Character.MODIFIER_SYMBOL.toInt(),
+        Character.MATH_SYMBOL.toInt(),
+        Character.CURRENCY_SYMBOL.toInt(),
+        -> true
+        else -> false
+    }
+}
+
+private fun trimEdgeNoise(text: String): String {
+    var start = 0
+    var end = text.length
+    while (start < end) {
+        val cp = Character.codePointAt(text, start)
+        if (!isEdgeNoiseCodePoint(cp)) break
+        start += Character.charCount(cp)
+    }
+    while (end > start) {
+        val cp = Character.codePointBefore(text, end)
+        if (!isEdgeNoiseCodePoint(cp)) break
+        end -= Character.charCount(cp)
+    }
+    return text.substring(start, end)
+}
+
+private fun stripAccentsLower(text: String): String =
+    Normalizer.normalize(text.lowercase(Locale.ROOT), Normalizer.Form.NFD)
+        .replace(Regex("\\p{M}+"), "")
+
+private fun stripIntroPhrase(text: String): String {
+    val tokens = text.split(" ")
+    for (phrase in INTRO_NAME_PHRASES) {
+        if (tokens.size < phrase.size) continue
+        var matches = true
+        for (i in phrase.indices) {
+            val rawToken = if (i == phrase.lastIndex) {
+                tokens[i].trimEnd { it in ":,-;." }
+            } else {
+                tokens[i]
+            }
+            if (stripAccentsLower(rawToken) != phrase[i]) {
+                matches = false
+                break
+            }
+        }
+        if (matches) {
+            return trimEdgeNoise(tokens.drop(phrase.size).joinToString(" "))
+                .replace(Regex("\\s+"), " ")
+        }
+    }
+    return text
+}
+
 /** Validates and formats a customer name replied on first WhatsApp contact (2..40 chars, <= 4 words, no digits, >= 1 letter). */
 internal fun parseClientName(raw: String): String? {
     if (raw.any { it == '\n' || it == '\r' || it.code < 32 }) return null
-    val cleaned = raw.trim().replace(Regex("\\s+"), " ")
+    val nfc = Normalizer.normalize(raw, Normalizer.Form.NFC)
+    val trimmed = trimEdgeNoise(nfc)
+    if ('?' in trimmed) return null
+    val collapsed = trimmed.replace(Regex("\\s+"), " ")
+    if (collapsed.isEmpty()) return null
+    val cleaned = stripIntroPhrase(collapsed)
     if (cleaned.length !in 2..40) return null
     if (cleaned.none { it.isLetter() } || cleaned.any { it.isDigit() }) return null
     val words = cleaned.split(" ")
     if (words.size > 4) return null
-    val normalized = Normalizer.normalize(cleaned.lowercase(Locale.ROOT), Normalizer.Form.NFD)
-        .replace(Regex("\\p{M}+"), "")
-        .trimStart { !it.isLetter() }
+    if (words.any { word -> word.none { it.isLetter() } || !word.all { it.isLetter() || it == '-' || it == '\'' } }) {
+        return null
+    }
+    val normalized = stripAccentsLower(cleaned).trimStart { !it.isLetter() }
     if (REJECTED_NAME_PREFIXES.any { prefix ->
             normalized == prefix ||
                 (normalized.startsWith(prefix) && !normalized[prefix.length].isLetter())
@@ -388,11 +473,20 @@ class PersistentConversationCoordinator(
             }
             Step.TIME -> {
                 val timeSnapshot = menu?.takeIf { it.kind == "TIME" }
+                val selectedProfessionalId = current.professional?.takeIf { it.isNotBlank() && it != "qualquer" }
+                val inactiveProfessionalId = if (selectedProfessionalId != null && db.dao().professional(selectedProfessionalId)?.active != true) {
+                    selectedProfessionalId
+                } else {
+                    null
+                }
                 val askedMore = timeSnapshot != null && timeSnapshot.hasMore && (
                     timeSnapshot.isMoreChoice(text) ||
                         (!menusOnly && input in setOf("ver mais", "ver mais horarios", "mais horarios"))
                     )
                 if (askedMore && timeSnapshot != null) {
+                    if (inactiveProfessionalId != null) {
+                        return inactiveProfessionalTransition(conversationId, now, current, timeSnapshot, inactiveProfessionalId, menusOnly, withEmojis)
+                    }
                     return timeMenu(
                         conversationId,
                         now,
@@ -408,6 +502,9 @@ class PersistentConversationCoordinator(
                         (!menusOnly && input in setOf("horarios anteriores", "anteriores", "ver anteriores"))
                     )
                 if (askedPrevious && timeSnapshot != null) {
+                    if (inactiveProfessionalId != null) {
+                        return inactiveProfessionalTransition(conversationId, now, current, timeSnapshot, inactiveProfessionalId, menusOnly, withEmojis)
+                    }
                     return timeMenu(
                         conversationId,
                         now,
@@ -424,7 +521,11 @@ class PersistentConversationCoordinator(
                 val time = chosen?.id ?: typed
                 val start = slot(current.date, time)
                 when {
-                    chosen != null && (start == null || start <= now || !slotFreeFor(current, start)) ->
+                    chosen != null && inactiveProfessionalId != null ->
+                        inactiveProfessionalTransition(conversationId, now, current, timeSnapshot, inactiveProfessionalId, menusOnly, withEmojis)
+                    chosen != null && start != null && start <= now ->
+                        timeMenu(conversationId, now, current, text("past_time_warning"), menusOnly, page = timeSnapshot?.page ?: 0, withEmojis = withEmojis)
+                    chosen != null && (start == null || !slotFreeFor(current, start)) ->
                         timeMenu(conversationId, now, current, text("occupied_time_warning"), menusOnly, page = timeSnapshot?.page ?: 0, withEmojis = withEmojis)
                     start == null || start <= now ->
                         if (menusOnly) {
@@ -530,6 +631,28 @@ class PersistentConversationCoordinator(
             "Não é possível remarcar este agendamento porque $reason. Você pode cancelar o horário pelo menu ou digitar *atendente* para falar com o salão." + menusFooter(menusOnly),
         )
     }
+
+    private suspend fun inactiveProfessionalTransition(
+        conversationId: String,
+        now: Long,
+        current: Session,
+        timeSnapshot: MenuSnapshot?,
+        professionalId: String,
+        menusOnly: Boolean,
+        withEmojis: Boolean,
+    ): Transition =
+        if (current.mode == ConversationMode.RESCHEDULE) {
+            inactiveRescheduleRefusal(conversationId, current.service.orEmpty(), professionalId, menusOnly)
+                ?: timeMenu(conversationId, now, current, text("occupied_time_warning"), menusOnly, page = timeSnapshot?.page ?: 0, withEmojis = withEmojis)
+        } else {
+            val selectedService = timeSnapshot?.service ?: current.service?.let { db.dao().service(it) }?.let(::serviceChoice)
+            professionalsMenu(conversationId, now, current, selectedService, menusOnly).let {
+                it.copy(
+                    reply = joinBlocks(text("unavailable_professional_warning"), it.reply),
+                    messageKey = null,
+                )
+            }
+        }
 
     private suspend fun beginAction(
         conversationId: String,
@@ -643,11 +766,24 @@ class PersistentConversationCoordinator(
         val serviceLinks = if (service != null) db.dao().professionalServicesForService(service.id) else emptyList()
         if (expected?.professional != null && expected.professional.id != "qualquer") {
             val professional = db.dao().professional(expected.professional.id)
-            if (professional == null || professionalChoice(professional) != expected.professional ||
+            if (professional == null || !professional.active || professionalChoice(professional) != expected.professional ||
                 (service != null && !performs(professional.id, service.id, serviceLinks))
             ) {
-                return professionalsMenu(conversationId, now, session.copy(step = Step.PROFESSIONAL, professional = null, date = null, time = null), expected.service, menusOnly)
-                    .let { it.copy(reply = "Esse profissional mudou ou não está disponível.\n\n${it.reply}") }
+                return professionalsMenu(
+                    conversationId,
+                    now,
+                    session.copy(step = Step.PROFESSIONAL, professional = null, date = null, time = null),
+                    expected.service,
+                    menusOnly,
+                ).let {
+                    it.copy(
+                        reply = joinBlocks(
+                            "O profissional mudou ou não está mais disponível. Escolha novamente antes de confirmar.",
+                            it.reply,
+                        ),
+                        messageKey = null,
+                    )
+                }
             }
         }
         val startsAt = slot(session.date, session.time)
@@ -816,7 +952,7 @@ class PersistentConversationCoordinator(
         val enforceLink = session.mode == ConversationMode.BOOK
         val week = (0..6L).map { today.plusDays(it) }
         val days = if (durationMs > 0L) {
-            val snapshot = slotSnapshot(session.professional.orEmpty(), session.service, week.map { it.dayOfWeek.value }.toSet(), enforceLink)
+            val snapshot = slotSnapshot(session, week.map { it.dayOfWeek.value }.toSet(), enforceLink)
             week.filter { day -> snapshot.slotsFor(day, durationMs, now, zone).isNotEmpty() }
         } else {
             week.filter { dayHasHours(session.professional.orEmpty(), session.service, it, enforceLink) }
@@ -853,7 +989,7 @@ class PersistentConversationCoordinator(
         val date = session.date?.let { runCatching { LocalDate.parse(it) }.getOrNull() }
         val service = session.service?.let { db.dao().service(it) }
         val durationMs = sessionDurationMs(session)
-        val allSlots = if (date == null || durationMs <= 0L) emptyList() else availableSlots(session.professional.orEmpty(), session.service, date, durationMs, now, zone, session.mode == ConversationMode.BOOK)
+        val allSlots = if (date == null || durationMs <= 0L) emptyList() else availableSlots(session, date, durationMs, now, zone, session.mode == ConversationMode.BOOK)
         if (allSlots.isEmpty()) {
             return dateMenu(
                 id = id,
@@ -909,8 +1045,7 @@ class PersistentConversationCoordinator(
         return Transition(session.copy(step = Step.TIME, time = null), body, messageKey = "choose_time", menuRendered = true)
     }
     private suspend fun availableSlots(
-        professionalId: String,
-        serviceId: String?,
+        session: Session,
         date: LocalDate,
         durationMs: Long,
         now: Long,
@@ -918,7 +1053,7 @@ class PersistentConversationCoordinator(
         enforceServiceLink: Boolean,
     ): List<String> {
         val formatter = DateTimeFormatter.ofPattern("HH:mm")
-        return slotSnapshot(professionalId, serviceId, setOf(date.dayOfWeek.value), enforceServiceLink)
+        return slotSnapshot(session, setOf(date.dayOfWeek.value), enforceServiceLink)
             .slotsFor(date, durationMs, now, zone)
             .map { it.format(formatter) }
     }
@@ -929,6 +1064,7 @@ class PersistentConversationCoordinator(
         val workingHoursByDay: Map<Int, List<com.barberflow.app.data.WorkingHoursEntity>>,
         val blocks: List<com.barberflow.app.data.TimeBlockEntity>,
         val appointments: List<com.barberflow.app.data.AppointmentEntity>,
+        val excludedStartEpochMs: Long? = null,
     ) {
         fun slotsFor(date: LocalDate, durationMs: Long, now: Long, zone: ZoneId): List<LocalTime> {
             if (professionals.isEmpty()) return emptyList()
@@ -938,25 +1074,38 @@ class PersistentConversationCoordinator(
                 .flatMapTo(sortedSetOf<LocalTime>()) { pid ->
                     freeSlots(date, durationMs, now, zone, workingHours, blocks, appointments, pid)
                 }
-                .filter { time -> zone.rules.getValidOffsets(date.atTime(time)).size == 1 }
+                .filter { time ->
+                    val local = date.atTime(time)
+                    val offsets = zone.rules.getValidOffsets(local)
+                    offsets.size == 1 && (excludedStartEpochMs == null || local.toInstant(offsets.single()).toEpochMilli() != excludedStartEpochMs)
+                }
         }
     }
 
     private suspend fun slotSnapshot(
-        professionalId: String,
-        serviceId: String?,
+        session: Session,
         daysOfWeek: Set<Int>,
         enforceServiceLink: Boolean,
     ): SlotSnapshot {
         val dao = db.dao()
-        val professionals = candidateProfessionalIds(professionalId, serviceId, enforceServiceLink)
+        val professionals = candidateProfessionalIds(session.professional.orEmpty(), session.service, enforceServiceLink)
         if (professionals.isEmpty()) return SlotSnapshot(emptyList(), emptyMap(), emptyList(), emptyList())
         val professionalSet = professionals.toSet()
         val byDay = dao.workingHours().first()
             .filter { it.professionalId in professionalSet && it.dayOfWeek in daysOfWeek }
             .groupBy { it.dayOfWeek }
         if (byDay.isEmpty()) return SlotSnapshot(professionals, emptyMap(), emptyList(), emptyList())
-        return SlotSnapshot(professionals, byDay, dao.timeBlocks().first(), dao.appointments().first())
+        val excludeId = if (session.mode == ConversationMode.RESCHEDULE) session.targetAppointmentId else null
+        val allAppointments = dao.appointments().first()
+        val target = excludeId?.let { targetId -> allAppointments.firstOrNull { it.id == targetId } }
+        val appointments = if (excludeId != null) allAppointments.filter { it.id != excludeId } else allAppointments
+        return SlotSnapshot(
+            professionals = professionals,
+            workingHoursByDay = byDay,
+            blocks = dao.timeBlocks().first(),
+            appointments = appointments,
+            excludedStartEpochMs = target?.startsAtEpochMs,
+        )
     }
     private suspend fun sessionDurationMs(session: Session): Long {
         val dao = db.dao()

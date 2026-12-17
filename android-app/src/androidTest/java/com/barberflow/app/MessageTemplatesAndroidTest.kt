@@ -11,7 +11,7 @@ import org.junit.runner.RunWith
 @RunWith(AndroidJUnit4::class)
 class MessageTemplatesAndroidTest {
     @Test fun templateInitializationAndRenderingUseAndroidRegex() {
-        assertEquals(36, MessageTemplates.definitions.size)
+        assertEquals(38, MessageTemplates.definitions.size)
         MessageTemplates.definitions.forEach { assertTrue(it.key, MessageTemplates.validate(it.key, it.body)) }
         assertEquals("Olá, Maria!", MessageTemplates.render("greeting", "Olá, {{client}}!", mapOf("client" to "Maria")))
         assertEquals("17/09/2026 às 10:00", MessageTemplates.render("confirmed", "{{date}} às {{time}}", mapOf("date" to "17/09/2026", "time" to "10:00")))

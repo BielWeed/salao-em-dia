@@ -56,6 +56,8 @@ object MessageTemplates {
         MessageTemplateDefinition("action_cta_hybrid", "Opções — Reagendar ou cancelar (modo híbrido)", "Responda com o *número* ou digite *voltar*.", emptySet()),
         MessageTemplateDefinition("occupied_time_warning", "Aviso — Horário recém-ocupado", "Esse horário acabou de ser ocupado. Escolha outro:", emptySet()),
         MessageTemplateDefinition("occupied_time_confirm", "Aviso — Horário ocupado na confirmação", "Esse horário acabou de ser ocupado.", emptySet()),
+        MessageTemplateDefinition("past_time_warning", "Aviso — Horário já passado", "Esse horário já passou. Escolha outro:", emptySet()),
+        MessageTemplateDefinition("unavailable_professional_warning", "Aviso — Profissional indisponível", "Esse profissional não está mais disponível. Escolha outro:", emptySet()),
         MessageTemplateDefinition("unavailable_day_warning", "Aviso — Dia indisponível", "Esse dia não está mais disponível. Escolha outro:", emptySet()),
         MessageTemplateDefinition("no_slots_warning", "Aviso — Dia sem horários livres", "Sem horários livres nesse dia. Escolha outro dia:", emptySet())
     )
