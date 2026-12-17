@@ -125,11 +125,11 @@ WhatsApp, e-mail ou nuvem).
 
 ## O que ainda falta
 
-1. **Gerar as chaves próprias do Salão em Dia (dono/agente):** criar `release.keystore`
-   (`.\scripts\criar-keystore-release.ps1`), a chave de venda (`nova-chave`) e a chave de
-   atualização (`atualizacao-chaves`) em `Documents\SalaoEmDia-Licencas`, atualizar
-   `android-app/licensing-keys.json` (que ainda contém a chave pública do Barber Flow) e fazer o
-   backup da pasta no pen drive.
+1. **Criar a chave de assinatura da versão (dono, com a senha dele):** rodar
+   `.\scripts\criar-keystore-release.ps1`, que cria `release.keystore` em `Documents\SalaoEmDia-Licencas`.
+   A chave de venda (`sed-venda-2026-12`, já embutida em `android-app/licensing-keys.json`) e a chave de
+   atualização **já existem** nessa pasta: não gere de novo, senão os códigos já vendidos deixam de valer.
+   Depois, fazer o backup da pasta inteira no pen drive.
 2. **Criar o repositório `BielWeed/salao-em-dia` no GitHub (dono):** criar o repositório próprio do
    Salão em Dia, configurar o `origin` desta cópia e a branch `canal-atualizacao` para hospedar o
    `manifest.json` (nunca empurrar para o repositório do Barber Flow).
