@@ -23,10 +23,14 @@ class ConversationEngineTest {
         ConversationMode.entries.forEach { mode ->
             val session = Session(step = Step.COMPLETE, mode = mode, targetAppointmentId = "booked")
             val result = engine.handle(session, "voltar")
+            val complete = engine.handle(session, "obrigado")
             assertEquals(session, result.session)
             assertNull(result.command)
+            assertEquals("complete", result.messageKey)
+            assertEquals(complete, result)
             assertTrue(result.reply.contains("já foi concluída"))
-            assertTrue(result.reply.contains("menu"))
+            assertTrue(result.reply.contains("*menu*"))
+            assertTrue(result.reply.contains("*agendamentos*"))
         }
     }
     @Test fun `messages after completed action are not marked as unrecognized input`() {

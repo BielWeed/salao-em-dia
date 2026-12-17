@@ -59,7 +59,8 @@ object MessageTemplates {
         MessageTemplateDefinition("past_time_warning", "Aviso — Horário já passado", "Esse horário já passou. Escolha outro:", emptySet()),
         MessageTemplateDefinition("unavailable_professional_warning", "Aviso — Profissional indisponível", "Esse profissional não está mais disponível. Escolha outro:", emptySet()),
         MessageTemplateDefinition("unavailable_day_warning", "Aviso — Dia indisponível", "Esse dia não está mais disponível. Escolha outro:", emptySet()),
-        MessageTemplateDefinition("no_slots_warning", "Aviso — Dia sem horários livres", "Sem horários livres nesse dia. Escolha outro dia:", emptySet())
+        MessageTemplateDefinition("no_slots_warning", "Aviso — Dia sem horários livres", "Sem horários livres nesse dia. Escolha outro dia:", emptySet()),
+        MessageTemplateDefinition("no_more_times_warning", "Aviso — Sem mais horários depois desse período", "Não há mais horários depois desse período. Escolha um dos horários abaixo:", emptySet()),
     )
     private val token = Regex("\\{\\{([a-z]+)\\}\\}")
     private val extraBlankLines = Regex("\n{3,}")

@@ -49,7 +49,7 @@ class ConversationEngine(private val greeting: String = "Olá!", private val inv
                 Transition(current.copy(step=Step.CONFIRMING), "", command)
             } else invalid(current)
             Step.CONFIRMING -> Transition(current, "")
-            Step.COMPLETE -> Transition(current, "Esta ação já foi concluída. Responda *menu* para começar novamente ou *agendamentos* para consultar.", messageKey = "complete")
+            Step.COMPLETE -> complete(current)
             Step.HUMAN -> Transition(current, "Atendimento humano ativo.")
         }
     }
@@ -64,8 +64,13 @@ class ConversationEngine(private val greeting: String = "Olá!", private val inv
     private fun selected(session: Session, reply: String) = Transition(session, reply)
     fun invalid(session: Session, instructions: String = "Tente novamente, digite *voltar* ou *atendente*.") =
         Transition(session, "$invalidInput $instructions", messageKey = "invalid", unrecognizedInput = true)
+    private fun complete(session: Session) = Transition(
+        session,
+        "Esta ação já foi concluída. Responda *menu* para começar novamente ou *agendamentos* para consultar.",
+        messageKey = "complete",
+    )
     private fun back(session: Session): Transition {
-        if (session.step == Step.COMPLETE) return Transition(session, "Esta ação já foi concluída. Digite menu para começar novamente ou agendamentos para consultar.")
+        if (session.step == Step.COMPLETE) return complete(session)
         if (session.mode == ConversationMode.CANCEL) return menu(Session())
         if (session.mode == ConversationMode.RESCHEDULE) {
             val next = when (session.step) {

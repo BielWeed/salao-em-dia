@@ -31,6 +31,13 @@ internal fun extractFirstName(raw: String): String? {
     }
 }
 
+/** Neutraliza `*` em nomes dinâmicos antes de envolver em `*...*` no WhatsApp. */
+internal fun whatsappBold(raw: String, fallback: String = ""): String {
+    val clean = raw.replace("*", "").replace(Regex("\\s+"), " ").trim()
+        .ifEmpty { fallback.replace("*", "").replace(Regex("\\s+"), " ").trim() }
+    return if (clean.isEmpty()) "" else "*$clean*"
+}
+
 /** Formats inside the same transaction as the reservation and its immutable outbox entry. */
 class ConversationReplyFormatter(private val db: AppDatabase) {
     suspend fun format(transition: Transition, clientId: String, preferences: ConversationPreferencesEntity): String {
@@ -82,7 +89,7 @@ class ConversationReplyFormatter(private val db: AppDatabase) {
         }
         // Cancellation places the factual summary before the next-step CTA; rescheduling already renders all fields once in rescheduled_details.
         val summary = if (key == "cancelled" && values.keys.containsAll(setOf("service", "professional", "date", "time"))) {
-            "*${values.getValue("service")}* com *${values.getValue("professional")}*, ${values.getValue("date")} às ${values.getValue("time")}."
+            "${whatsappBold(values.getValue("service"), "Serviço")} com ${whatsappBold(values.getValue("professional"), "Profissional")}, ${values.getValue("date")} às ${values.getValue("time")}."
         } else ""
         return if (key == "cancelled") {
             joinBlocks(intro, summary, instructions)

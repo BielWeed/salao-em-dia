@@ -172,4 +172,73 @@ class BookingActionsConversationTest {
         db.openHelper.writableDatabase.execSQL("DROP TRIGGER fail_action_reply")
         assertEquals(Step.COMPLETE, coordinator.process("cancel-event", "chat", "client", "1", now).session.step)
     }
+    @Test fun `reschedule conflict when no other days remain keeps original warning before empty date message`() = runBlocking {
+        db.dao().deleteWorkingHours("wed")
+        // Único outro horário livre nos próximos 7 dias além de mine (10:00..10:30): 09:30..10:00.
+        db.dao().saveWorkingHours(WorkingHoursEntity("wed-narrow", "barber", 3, 9 * 60 + 30, 10 * 60 + 30))
+
+        assertEquals(Step.DATE, startRescheduleFirst().session.step)
+        assertEquals(Step.TIME, send("1").session.step)
+        assertEquals(Step.REVIEW, send("1").session.step)
+
+        assertTrue(BookingStore(db).reserve(booking("taken-last", "other", now + 30 * minute)))
+        val refused = send("1")
+        assertEquals(Step.START, refused.session.step)
+        assertNull(db.menus().get("chat"))
+        assertEquals("CONFIRMED", db.dao().appointment("mine")!!.status)
+        assertEquals(now + 60 * minute, db.dao().appointment("mine")!!.startsAtEpochMs)
+        assertEquals(
+            "O agendamento original foi mantido. Esse horário ficou indisponível.\n\nNenhum dia disponível nos próximos 7 dias. Digite *atendente* para pedir ajuda.\n0️⃣ Menu principal",
+            refused.reply,
+        )
+
+        val next = send("ok")
+        assertEquals(Step.SERVICE, next.session.step)
+        assertFalse(next.unrecognizedInput)
+        assertEquals("MAIN", db.menus().get("chat")?.kind)
+        assertTrue(next.reply!!.contains("1️⃣ *Agendar horário*"))
+    }
+    @Test fun `reschedule confirmation after chosen slot passed avoids informe and preserves original notice when no days remain`() = runBlocking {
+        db.dao().updateAppointment(booking("mine", "client", now + 120 * minute)) // 11:00..11:30
+        val offerAt = now + 10 * minute // 09:10
+        val confirmAt = now + 35 * minute // 09:35 (dentro do timeout de 30 min; 09:30 já passou)
+
+        suspend fun sendAt(chat: String, text: String, at: Long) =
+            coordinator.process("resched-past-${event++}", chat, "client", text, at)
+
+        // Caso A: ainda há outros horários depois das 09:35.
+        listOf("agendamentos", "1", "1", "1").forEach { sendAt("chat-past-a", it, offerAt) }
+        val reviewA = sendAt("chat-past-a", "1", offerAt)
+        assertEquals(Step.REVIEW, reviewA.session.step)
+        assertTrue(reviewA.reply!!.contains("*Hora:* 09:30"))
+
+        val refusedA = sendAt("chat-past-a", "1", confirmAt)
+        assertEquals(Step.TIME, refusedA.session.step)
+        assertEquals(now + 120 * minute, db.dao().appointment("mine")!!.startsAtEpochMs)
+        val replyA = requireNotNull(refusedA.reply)
+        assertTrue("Deve avisar que o horário já passou e o original foi mantido:\n$replyA", replyA.contains("Esse horário já passou. O agendamento original foi mantido."))
+        assertFalse("Não pode mandar 'Informe' no modo só-menus:\n$replyA", replyA.contains("Informe"))
+        assertTrue("Deve oferecer o próximo horário livre:\n$replyA", replyA.contains("1️⃣ 10:00"))
+
+        // Caso B: 09:30 era o único horário livre nos próximos 7 dias além de mine -> dateMenu vazio preserva o aviso.
+        db.dao().deleteWorkingHours("wed")
+        db.dao().saveWorkingHours(WorkingHoursEntity("wed-only-0930", "barber", 3, 9 * 60 + 30, 10 * 60))
+        db.dao().saveWorkingHours(WorkingHoursEntity("wed-mine-slot", "barber", 3, 11 * 60, 11 * 60 + 30))
+
+        listOf("agendamentos", "1", "1", "1").forEach { sendAt("chat-past-b", it, offerAt) }
+        val reviewB = sendAt("chat-past-b", "1", offerAt)
+        assertEquals(Step.REVIEW, reviewB.session.step)
+        assertTrue(reviewB.reply!!.contains("*Hora:* 09:30"))
+
+        val refusedB = sendAt("chat-past-b", "1", confirmAt)
+        assertEquals(Step.START, refusedB.session.step)
+        assertNull(db.menus().get("chat-past-b"))
+        assertEquals("CONFIRMED", db.dao().appointment("mine")!!.status)
+        assertEquals(now + 120 * minute, db.dao().appointment("mine")!!.startsAtEpochMs)
+        assertEquals(
+            "Esse horário já passou. O agendamento original foi mantido.\n\nNenhum dia disponível nos próximos 7 dias. Digite *atendente* para pedir ajuda.\n0️⃣ Menu principal",
+            refusedB.reply,
+        )
+        assertFalse(refusedB.reply!!.contains("Informe"))
+    }
 }

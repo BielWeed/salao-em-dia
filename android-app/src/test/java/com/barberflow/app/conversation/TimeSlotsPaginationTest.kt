@@ -431,4 +431,49 @@ class TimeSlotsPaginationTest {
         assertFalse(back.reply.contains("Horários anteriores"))
         assertFalse(back.reply.contains("*11.*"))
     }
+
+    @Test fun `ver mais horarios when later slots vanish warns no more times after period instead of occupied`() = runBlocking {
+        for (style in ConversationStyles.presetIds) {
+            db.dao().saveConversationPreferences(
+                ConversationPreferencesEntity(
+                    stylePresetId = style,
+                    styleEmojis = ConversationStyles.usesDecorativeEmojis(style),
+                    styleFormal = style == ConversationStyles.FORMAL,
+                    styleConcise = style == ConversationStyles.ENXUTO,
+                ),
+            )
+            db.dao().deleteTimeBlock("blk-after")
+            val chat = "chat-no-more-$style"
+            val p1 = reachTimeMenu(chat)
+            assertEquals(Step.TIME, p1.session.step)
+            assertTrue("[$style] Página 1 deve oferecer Ver mais horários:\n${p1.reply}", p1.reply!!.contains("🔟 Ver mais horários"))
+
+            // Bloqueia todos os horários a partir das 14:00 ([14:00, 20:00)), mantendo 09:30..13:30.
+            db.dao().saveTimeBlock(
+                TimeBlockEntity("blk-after", "barber", now + 5 * 3_600_000L, now + 11 * 3_600_000L, "Compromisso"),
+            )
+
+            val more = send("10", chat)
+            assertEquals("[$style] Deve permanecer em Step.TIME", Step.TIME, more.session.step)
+            assertFalse("[$style] Ver mais não deve contar como entrada inválida", more.unrecognizedInput)
+            val reply = requireNotNull(more.reply)
+            assertTrue(
+                "[$style] Deve avisar que não há mais horários depois desse período:\n$reply",
+                reply.contains("Não há mais horários depois desse período. Escolha um dos horários abaixo:"),
+            )
+            assertFalse("[$style] Não pode dizer que um horário acabou de ser ocupado:\n$reply", reply.contains("acabou de ser ocupado"))
+            assertTrue("[$style] Deve reexibir os horários disponíveis:\n$reply", reply.contains("1️⃣ 09:30") && reply.contains("9️⃣ 13:30"))
+            assertFalse("[$style] Não deve mais oferecer Ver mais horários:\n$reply", reply.contains("Ver mais horários"))
+            if (!ConversationStyles.usesDecorativeEmojis(style)) {
+                assertFalse("[$style] Não deve conter emoji decorativo:\n$reply", reply.contains("⏰") || reply.contains("🌅") || reply.contains("☀️"))
+            }
+        }
+
+        // Ainda consegue concluir escolhendo um dos horários reexibidos no último chat.
+        val lastChat = "chat-no-more-${ConversationStyles.presetIds.last()}"
+        val review = send("1", lastChat)
+        assertEquals(Step.REVIEW, review.session.step)
+        assertTrue(review.reply!!.contains("*Hora:* 09:30"))
+        assertEquals(Step.COMPLETE, send("1", lastChat).session.step)
+    }
 }

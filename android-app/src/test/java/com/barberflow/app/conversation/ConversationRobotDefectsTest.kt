@@ -13,6 +13,7 @@ import com.barberflow.app.data.ProfessionalEntity
 import com.barberflow.app.data.ProfessionalServiceEntity
 import com.barberflow.app.data.ServiceEntity
 import com.barberflow.app.data.WorkingHoursEntity
+import com.barberflow.app.mensagens.parseWhatsAppMarkdown
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -472,7 +473,7 @@ class ConversationRobotDefectsTest {
         assertEquals(Step.START, emptyFromTime.session.step)
         assertNull(db.menus().get("chat-r2-from-time"))
         assertEquals(
-            "Nenhum dia disponível nos próximos 7 dias. Digite *atendente* para pedir ajuda.\n0️⃣ Menu principal",
+            "Esse horário acabou de ser ocupado. Escolha outro:\n\nNenhum dia disponível nos próximos 7 dias. Digite *atendente* para pedir ajuda.\n0️⃣ Menu principal",
             emptyFromTime.reply,
         )
 
@@ -639,5 +640,173 @@ class ConversationRobotDefectsTest {
         assertEquals(Step.SERVICE, abandoned.session.step)
         assertTrue("Conversa abandonada deve manter texto de expired:\n${abandoned.reply}", abandoned.reply!!.contains("Faz um tempinho"))
         assertTrue(abandoned.reply!!.contains("Vamos começar novamente"))
+    }
+
+    @Test
+    fun `t2 - empty servicesMenu and professionalsMenu reset to START with zero footer and no style prompt`() = runBlocking {
+        // Parte A: catálogo de serviços vazio em todos os 4 estilos.
+        db.dao().saveService(ServiceEntity("cut", "Corte", 30, 1990, active = false))
+        for (style in ConversationStyles.presetIds) {
+            db.dao().saveConversationPreferences(ConversationPreferencesEntity(stylePresetId = style))
+            val chat = "chat-t2-svc-$style"
+
+            send("oi", chat = chat)
+            val empty = send("1", chat = chat)
+            assertEquals("[$style] Sem serviços deve voltar a Step.START", Step.START, empty.session.step)
+            assertFalse("[$style] Sem serviços não deve marcar erro", empty.unrecognizedInput)
+            assertNull("[$style] Não pode salvar menu SERVICES vazio", db.menus().get(chat))
+            val reply = requireNotNull(empty.reply)
+            assertEquals(
+                "[$style] Deve enviar só aviso de serviços vazios + rodapé 0",
+                "Nenhum serviço disponível no momento. Digite *atendente* para pedir ajuda.\n0️⃣ Menu principal",
+                reply,
+            )
+            assertFalse("[$style] Não pode incluir introdução/pergunta choose_service:\n$reply", reply.contains("Qual serviço", ignoreCase = true))
+            assertFalse("[$style] Não pode incluir 'Bora agendar':\n$reply", reply.contains("Bora agendar", ignoreCase = true))
+            assertFalse("[$style] Não pode incluir 'Vamos agendar':\n$reply", reply.contains("Vamos agendar", ignoreCase = true))
+
+            val next = send("ok", chat = chat)
+            assertEquals("[$style] Próxima mensagem deve reabrir menu principal", Step.SERVICE, next.session.step)
+            assertFalse("[$style] Próxima mensagem não pode contar erro", next.unrecognizedInput)
+            assertEquals("MAIN", db.menus().get(chat)?.kind)
+            assertTrue(next.reply!!.contains("1️⃣ *Agendar horário*"))
+        }
+
+        // Parte B: catálogo de profissionais vazio em todos os 4 estilos.
+        db.dao().saveService(ServiceEntity("cut", "Corte", 30, 1990, active = true))
+        db.dao().saveProfessional(ProfessionalEntity("barber", "João", active = false))
+        for (style in ConversationStyles.presetIds) {
+            db.dao().saveConversationPreferences(ConversationPreferencesEntity(stylePresetId = style))
+            val chat = "chat-t2-prof-$style"
+
+            send("oi", chat = chat)
+            send("1", chat = chat)
+            val empty = send("1", chat = chat)
+            assertEquals("[$style] Sem profissionais deve voltar a Step.START", Step.START, empty.session.step)
+            assertFalse("[$style] Sem profissionais não deve marcar erro", empty.unrecognizedInput)
+            assertNull("[$style] Não pode salvar menu PROFESSIONALS vazio", db.menus().get(chat))
+            val reply = requireNotNull(empty.reply)
+            assertEquals(
+                "[$style] Deve enviar só aviso de profissionais vazios + rodapé 0",
+                "Nenhum profissional disponível no momento. Digite *atendente* para pedir ajuda.\n0️⃣ Menu principal",
+                reply,
+            )
+            assertFalse("[$style] Não pode incluir pergunta de profissional:\n$reply", reply.contains("Com quem", ignoreCase = true))
+            assertFalse("[$style] Não pode incluir elogio 'Boa escolha':\n$reply", reply.contains("Boa escolha", ignoreCase = true))
+            assertFalse("[$style] Não pode incluir elogio 'Show':\n$reply", reply.contains("Show", ignoreCase = true))
+            assertFalse("[$style] Não pode incluir elogio 'Excelente escolha':\n$reply", reply.contains("Excelente escolha", ignoreCase = true))
+
+            val next = send("ok", chat = chat)
+            assertEquals("[$style] Próxima mensagem deve reabrir menu principal", Step.SERVICE, next.session.step)
+            assertFalse("[$style] Próxima mensagem não pode contar erro", next.unrecognizedInput)
+            assertEquals("MAIN", db.menus().get(chat)?.kind)
+            assertTrue(next.reply!!.contains("1️⃣ *Agendar horário*"))
+        }
+    }
+
+    @Test
+    fun `t4 - new booking confirmation after chosen slot passed warns without informe`() = runBlocking {
+        val offerAt = now + 10 * minute // 09:10
+        val confirmAt = now + 35 * minute // 09:35 (dentro do timeout de 30 min; 09:30 já passou)
+
+        listOf("oi", "1", "1", "1", "1").forEach { send(it, chat = "chat-t4-book", at = offerAt) }
+        val review = send("1", chat = "chat-t4-book", at = offerAt)
+        assertEquals(Step.REVIEW, review.session.step)
+        assertTrue(review.reply!!.contains("*Hora:* 09:30"))
+
+        val refused = send("1", chat = "chat-t4-book", at = confirmAt)
+        assertEquals(Step.TIME, refused.session.step)
+        assertTrue(db.dao().upcoming("client", confirmAt).isEmpty())
+        val reply = requireNotNull(refused.reply)
+        assertTrue("Deve avisar que o horário já passou:\n$reply", reply.contains("Esse horário já passou."))
+        assertFalse("Não pode usar 'Informe' no modo só-menus:\n$reply", reply.contains("Informe"))
+        assertFalse("Não pode dizer 'inválido' para opção do próprio menu:\n$reply", reply.contains("inválido"))
+        assertTrue("Deve oferecer o próximo horário livre:\n$reply", reply.contains("1️⃣ 10:00"))
+    }
+
+    @Test
+    fun `t5 - empty appointments menu omits appointments title across all styles`() = runBlocking {
+        for (style in ConversationStyles.presetIds) {
+            db.dao().saveConversationPreferences(ConversationPreferencesEntity(stylePresetId = style))
+            val chat = "chat-t5-$style"
+            send("oi", chat = chat)
+            val empty = send("2", chat = chat)
+            assertEquals(Step.START, empty.session.step)
+            assertNull(db.menus().get(chat))
+            val reply = requireNotNull(empty.reply)
+            assertEquals(
+                "[$style] Menu de agendamentos vazio não deve ter cabeçalho de lista",
+                "Você ainda não tem próximos horários marcados.\n\nPara agendar, volte ao menu principal.\n0️⃣ Menu principal",
+                reply,
+            )
+            assertFalse("[$style] Não pode anunciar 'Seus próximos horários':\n$reply", reply.contains("Seus próximos horários"))
+            assertFalse("[$style] Não pode anunciar 'Seus horários':\n$reply", reply.contains("Seus horários"))
+            assertFalse("[$style] Não pode anunciar 'Olha seus próximos horários':\n$reply", reply.contains("Olha seus próximos horários"))
+            assertFalse("[$style] Não pode conter emoji de calendário:\n$reply", reply.contains("📅"))
+        }
+    }
+
+    @Test
+    fun `t6 - voltar after completed booking uses styled complete template without raw text`() = runBlocking {
+        for (style in ConversationStyles.presetIds) {
+            db.dao().saveConversationPreferences(ConversationPreferencesEntity(stylePresetId = style))
+            val chatBack = "chat-t6-back-$style"
+            val chatThanks = "chat-t6-thanks-$style"
+
+            val doneBack = listOf("oi", "1", "1", "1", "1", "1", "1").map { send(it, chat = chatBack) }.last()
+            assertEquals(Step.COMPLETE, doneBack.session.step)
+            val doneThanks = listOf("oi", "1", "1", "1", "1", "1", "1").map { send(it, chat = chatThanks) }.last()
+            assertEquals(Step.COMPLETE, doneThanks.session.step)
+
+            val afterVoltar = send("voltar", chat = chatBack)
+            val afterThanks = send("obrigado", chat = chatThanks)
+            assertEquals(Step.COMPLETE, afterVoltar.session.step)
+            assertFalse(afterVoltar.unrecognizedInput)
+            assertEquals("[$style] 'voltar' em COMPLETE deve produzir a mesma resposta estilizada", afterThanks.reply, afterVoltar.reply)
+            assertFalse("[$style] Não pode devolver frase crua 'Digite menu':\n${afterVoltar.reply}", afterVoltar.reply!!.contains("Digite menu"))
+        }
+    }
+
+    @Test
+    fun `t7 - service and professional names with asterisks do not break bold in action review and cancelled summary`() = runBlocking {
+        db.dao().saveService(ServiceEntity("vip", "Corte *VIP*", 30, 5000))
+        db.dao().saveProfessional(ProfessionalEntity("master", "João *Master*"))
+        db.dao().saveWorkingHours(WorkingHoursEntity("wed-master", "master", 3, 9 * 60, 18 * 60))
+        assertTrue(
+            BookingStore(db).reserve(
+                AppointmentEntity("bk-star", "client", "master", "vip", now + 60 * minute, now + 90 * minute, "CONFIRMED"),
+            ),
+        )
+
+        assertEquals("*Corte VIP*", whatsappBold("Corte *VIP*", "Serviço"))
+        assertEquals("*Serviço*", whatsappBold("***", "Serviço"))
+
+        send("agendamentos", chat = "chat-t7")
+
+        val action = send("1", chat = "chat-t7")
+        val actionReply = requireNotNull(action.reply)
+        val actionHeader = actionReply.lineSequence().first()
+        assertEquals("*Corte VIP com João Master, 16/09/2026 às 10:00*", actionHeader)
+        val parsedActionHeader = parseWhatsAppMarkdown(actionHeader)
+        assertFalse("Cabeçalho ACTION não pode vazar '*': ${parsedActionHeader.text}", parsedActionHeader.text.contains('*'))
+        assertEquals(1, parsedActionHeader.spanStyles.size)
+
+        val cancelReview = send("2", chat = "chat-t7")
+        assertEquals(Step.REVIEW, cancelReview.session.step)
+        val reviewReply = requireNotNull(cancelReview.reply)
+        val cancelPromptLine = reviewReply.lineSequence().first { it.startsWith("Cancelar ") }
+        assertEquals("Cancelar *Corte VIP com João Master, 16/09/2026 às 10:00*?", cancelPromptLine)
+        val parsedCancelPrompt = parseWhatsAppMarkdown(cancelPromptLine)
+        assertFalse("Pergunta de cancelamento não pode vazar '*': ${parsedCancelPrompt.text}", parsedCancelPrompt.text.contains('*'))
+        assertEquals(1, parsedCancelPrompt.spanStyles.size)
+
+        val cancelled = send("1", chat = "chat-t7")
+        assertEquals(Step.COMPLETE, cancelled.session.step)
+        val cancelledReply = requireNotNull(cancelled.reply)
+        val summaryLine = cancelledReply.lineSequence().first { it.contains("16/09/2026 às 10:00.") }
+        assertEquals("*Corte VIP* com *João Master*, 16/09/2026 às 10:00.", summaryLine)
+        val parsedSummary = parseWhatsAppMarkdown(summaryLine)
+        assertFalse("Resumo de cancelamento não pode vazar '*': ${parsedSummary.text}", parsedSummary.text.contains('*'))
+        assertEquals(2, parsedSummary.spanStyles.size)
     }
 }
