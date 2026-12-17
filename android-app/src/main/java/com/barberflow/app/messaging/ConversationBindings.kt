@@ -14,10 +14,21 @@ class ConversationBindings(private val db: AppDatabase) {
         if (current != null && current.lastSeenAt > now) return@withTransaction
         dao.pruneUnknownBindings(now - 7 * 86_400_000L)
         if (current == null && dao.unknownBindingCount() >= 100) return@withTransaction
-        val updated = current?.copy(displayLabel = label.take(120), lastSeenAt = now)
+        val incomingLabel = label.take(120)
+        val preservedLabel = if (
+            current != null &&
+            (incomingLabel.isBlank() || incomingLabel == "Conversa") &&
+            current.displayLabel.isNotBlank() &&
+            current.displayLabel != "Conversa"
+        ) {
+            current.displayLabel
+        } else {
+            incomingLabel
+        }
+        val updated = current?.copy(displayLabel = preservedLabel, lastSeenAt = now)
             ?: ConversationBinding(
                 conversationId = id,
-                displayLabel = label.take(120),
+                displayLabel = incomingLabel,
                 clientId = null,
                 paused = false,
                 lastSeenAt = now,
@@ -46,12 +57,15 @@ class ConversationBindings(private val db: AppDatabase) {
         if (db.dao().client(clientId) == null) return@withTransaction false
         if (clientLinkedElsewhere(id, clientId)) return@withTransaction false
         if (current.clientId == clientId) return@withTransaction true
+        val session = db.dao().conversation(id)
+        val keepPaused = current.paused || session?.paused == true || session?.step == "HUMAN"
         db.dao().cancelPendingOutbox(id)
         db.dao().deleteConversation(id)
         db.menus().delete(id)
         db.dao().saveMessagingBinding(
             current.copy(
                 clientId = clientId,
+                paused = keepPaused,
                 invalidStreak = 0,
                 automationSince = nextGeneration(current.automationSince, now),
                 lastProcessedAt = current.lastProcessedAt.coerceAtMost(now),

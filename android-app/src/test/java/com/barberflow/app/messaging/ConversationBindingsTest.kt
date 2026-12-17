@@ -341,4 +341,50 @@ class ConversationBindingsTest {
         assertEquals(0, resumed.invalidStreak)
         assertEquals(ConversationDisplayState.ROBOT_ACTIVE, conversationDisplayState(resumed, null))
     }
+    @Test fun `relink preserves pause when conversation is in HUMAN handoff or paused session`() = runBlocking {
+        bindings.observe(id, "Maria", 10)
+        assertTrue(bindings.link(id, "c1"))
+        assertTrue(bindings.resume(id, 20))
+        db.dao().saveConversation(ConversationSessionEntity(id, "c1", "HUMAN", null, null, null, null, false, 20, "bk-human"))
+        assertFalse(bindings.get(id)!!.paused)
+
+        assertTrue(bindings.relink(id, "c2", 30))
+        val afterHuman = requireNotNull(bindings.get(id))
+        assertEquals("c2", afterHuman.clientId)
+        assertTrue("Trocar cliente em conversa HUMAN não pode religar o robô", afterHuman.paused)
+        assertNull(db.dao().conversation(id))
+        assertNotEquals(ConversationDisplayState.ROBOT_ACTIVE, conversationDisplayState(afterHuman, null))
+
+        db.dao().saveClient(ClientEntity("c3", "Carlos", ""))
+        bindings.observe(other, "Carlos", 10)
+        assertTrue(bindings.link(other, "c1"))
+        assertTrue(bindings.resume(other, 20))
+        db.dao().saveConversation(ConversationSessionEntity(other, "c1", "SERVICE", null, null, null, null, true, 20, "bk-paused"))
+
+        assertTrue(bindings.relink(other, "c3", 30))
+        val afterPausedSession = requireNotNull(bindings.get(other))
+        assertEquals("c3", afterPausedSession.clientId)
+        assertTrue("Trocar cliente em sessão pausada não pode religar o robô", afterPausedSession.paused)
+    }
+    @Test fun `observe preserves known contact name when generic fallback label arrives`() = runBlocking {
+        bindings.observe(id, "João Zap", 10)
+        assertEquals("João Zap", bindings.get(id)!!.displayLabel)
+
+        bindings.observe(id, "Conversa", 20)
+        val afterOwnOnly = requireNotNull(bindings.get(id))
+        assertEquals("João Zap", afterOwnOnly.displayLabel)
+        assertEquals(20L, afterOwnOnly.lastSeenAt)
+
+        bindings.observe(id, "   ", 30)
+        assertEquals("João Zap", bindings.get(id)!!.displayLabel)
+        assertEquals(30L, bindings.get(id)!!.lastSeenAt)
+
+        bindings.observe(id, "João Silva", 40)
+        assertEquals("João Silva", bindings.get(id)!!.displayLabel)
+
+        bindings.observe(other, "Conversa", 10)
+        assertEquals("Conversa", bindings.get(other)!!.displayLabel)
+        bindings.observe(other, "Maria Zap", 20)
+        assertEquals("Maria Zap", bindings.get(other)!!.displayLabel)
+    }
 }

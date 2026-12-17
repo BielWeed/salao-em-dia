@@ -17,7 +17,11 @@ class MessagingSettings(context: Context) {
     private val preferences = context.applicationContext.getSharedPreferences("messaging_safety", Context.MODE_PRIVATE)
     var paused: Boolean
         get() = preferences.getBoolean("paused", true)
-        set(value) { check(preferences.edit().putBoolean("paused", value).commit()) }
+        set(value) {
+            val editor = preferences.edit().putBoolean("paused", value)
+            if (!value) editor.remove(KEY_HOURLY_LIMIT_PAUSED)
+            check(editor.commit())
+        }
     var testRepliesEnabled: Boolean
         get() = preferences.getBoolean("test_replies", false)
         set(value) {
@@ -51,7 +55,10 @@ class MessagingSettings(context: Context) {
      * called on the main thread, and a blocking commit() here held the processing lock while waiting on
      * disk (it hung the whole test JVM on CI twice on 16/12/2026). Safety state (claims, pause) still commits.
      */
-    internal fun diagnostic(value: String) { preferences.edit().putString("diagnostic", value).apply() }
+    internal fun diagnostic(value: String) {
+        if (isPausedForGlobalHourlyLimit()) return
+        preferences.edit().putString("diagnostic", value).apply()
+    }
 
     /** Claim before dispatch. An uncertain send is never retried: RemoteInput has no delivery receipt. */
     internal fun claim(message: IncomingMessage, now: Long): Boolean {
@@ -110,7 +117,13 @@ class MessagingSettings(context: Context) {
         val evaluated = evaluateOperationalQuota(conversationId, now, generation)
         when (evaluated.result) {
             OperationalQuotaResult.GLOBAL_HOURLY_LIMIT -> {
-                check(preferences.edit().putBoolean("paused", true).putString("diagnostic", HOURLY_LIMIT_DIAGNOSTIC).commit())
+                check(
+                    preferences.edit()
+                        .putBoolean("paused", true)
+                        .putBoolean(KEY_HOURLY_LIMIT_PAUSED, true)
+                        .putString("diagnostic", HOURLY_LIMIT_DIAGNOSTIC)
+                        .commit(),
+                )
                 return@synchronized OperationalQuotaResult.GLOBAL_HOURLY_LIMIT
             }
             OperationalQuotaResult.CONVERSATION_MINUTE_LIMIT,
@@ -153,7 +166,13 @@ class MessagingSettings(context: Context) {
     }
 
     internal fun pauseForGlobalHourlyLimit() = synchronized(operationalLock) {
-        check(preferences.edit().putBoolean("paused", true).putString("diagnostic", HOURLY_LIMIT_DIAGNOSTIC).commit())
+        check(
+            preferences.edit()
+                .putBoolean("paused", true)
+                .putBoolean(KEY_HOURLY_LIMIT_PAUSED, true)
+                .putString("diagnostic", HOURLY_LIMIT_DIAGNOSTIC)
+                .commit(),
+        )
     }
 
     internal fun recordConversationQuotaPause(
@@ -165,10 +184,7 @@ class MessagingSettings(context: Context) {
     }
 
     internal fun recordOperationalResult(result: SendResult) = synchronized(operationalLock) {
-        if (result is SendResult.Unavailable &&
-            preferences.getBoolean("paused", false) &&
-            preferences.getString("diagnostic", null) == HOURLY_LIMIT_DIAGNOSTIC
-        ) {
+        if (result is SendResult.Unavailable && isPausedForGlobalHourlyLimit()) {
             return@synchronized
         }
         // Per-conversation or global rate-limit refusals are safety throttles, never device failures.
@@ -219,14 +235,14 @@ class MessagingSettings(context: Context) {
         val pauseReasonKey = "$KEY_CHAT_PAUSE_REASON_PREFIX$digest"
 
         val storedGen = preferences.getLong(genKey, -1L)
-        // Explicit operator resume/relink/unblock advances automationSince and clears per-conversation quota.
-        val resetForGeneration = generation != null && storedGen >= 0L && generation > storedGen
+        // Explicit operator resume/relink/unblock changes automationSince and clears per-conversation quota.
+        val resetForGeneration = generation != null && storedGen >= 0L && generation != storedGen
 
         val minStart = if (resetForGeneration) -1L else preferences.getLong(minKey, -1L)
-        if (!resetForGeneration && minStart >= 0 && now < minStart) {
+        if (!resetForGeneration && minStart >= 0 && now < minStart && minStart - now <= FUTURE_GENERATION_TOLERANCE_MS) {
             return QuotaEvaluation(OperationalQuotaResult.REJECTED)
         }
-        val inMinWindow = !resetForGeneration && minStart >= 0 && now - minStart < MINUTE_WINDOW_MS
+        val inMinWindow = !resetForGeneration && minStart >= 0 && now >= minStart && now - minStart < MINUTE_WINDOW_MS
         val minCount = if (inMinWindow) preferences.getInt(minCountKey, 0) else 0
         if (minCount >= MAX_CONVERSATION_MINUTE_REPLIES) {
             return QuotaEvaluation(OperationalQuotaResult.CONVERSATION_MINUTE_LIMIT)
@@ -279,15 +295,22 @@ class MessagingSettings(context: Context) {
         val digest = NotificationParser.digest(conversationId)
         val editor = preferences.edit().putString("$KEY_CHAT_PAUSE_REASON_PREFIX$digest", text)
         if (generation != null) editor.putLong("$KEY_CHAT_GEN_PREFIX$digest", generation)
-        if (!preferences.getBoolean("paused", false) || preferences.getString("diagnostic", null) != HOURLY_LIMIT_DIAGNOSTIC) {
+        if (!isPausedForGlobalHourlyLimit()) {
             editor.putString("diagnostic", text)
         }
         check(editor.commit())
     }
 
+    private fun isPausedForGlobalHourlyLimit(): Boolean =
+        preferences.getBoolean("paused", false) &&
+            (preferences.getBoolean(KEY_HOURLY_LIMIT_PAUSED, false) ||
+                // Installs paused by the hourly limit before 0.5.2 have only the diagnostic text.
+                preferences.getString("diagnostic", null) == HOURLY_LIMIT_DIAGNOSTIC)
+
     companion object {
         @Volatile private var connected = false
         private val operationalLock = Any()
+        private const val KEY_HOURLY_LIMIT_PAUSED = "op_hourly_limit_paused"
         private const val KEY_HOUR_WINDOW = "op_hour_window"
         private const val KEY_HOUR_COUNT = "op_hour_count"
         private const val KEY_CHAT_MIN_WINDOW_PREFIX = "op_window_"

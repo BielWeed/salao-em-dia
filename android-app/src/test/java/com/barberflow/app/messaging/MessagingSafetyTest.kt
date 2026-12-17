@@ -168,6 +168,80 @@ class MessagingSafetyTest {
         assertFalse("Rate-limit unavailability must never trigger global pause", settings.paused)
         assertEquals(0, prefs.getInt("op_failures", 0))
     }
+
+    @Test(timeout = 30_000) fun `per conversation quota recovers after ahead clock is corrected with or without generation reset`() {
+        val prefs = context.getSharedPreferences("messaging_safety", Context.MODE_PRIVATE)
+        val settings = MessagingSettings(context).apply {
+            operationalEnabled = true
+            paused = false
+        }
+        val realNow = 10_000_000L
+        val ahead = realNow + 86_400_000L
+
+        // Parte 1: conversa respondeu com relógio adiantado; após corrigir o relógio e acionar resume/relink/unblock/separate,
+        // nextGeneration puxa automationSince de volta para realNow (< storedGen) e a cota por conversa precisa destravar.
+        assertEquals(
+            OperationalQuotaResult.ALLOWED,
+            settings.claimOperationalReplyOutcome("chat-resume", ahead, generation = ahead),
+        )
+        val pulledBackGen = nextGeneration(current = ahead, now = realNow)
+        assertEquals(realNow, pulledBackGen)
+        assertEquals(
+            OperationalQuotaResult.ALLOWED,
+            settings.checkOperationalQuota("chat-resume", realNow + 5_000L, generation = pulledBackGen),
+        )
+        assertEquals(
+            OperationalQuotaResult.ALLOWED,
+            settings.claimOperationalReplyOutcome("chat-resume", realNow + 5_000L, generation = pulledBackGen),
+        )
+        val resumeDigest = NotificationParser.digest("chat-resume")
+        assertEquals(realNow + 5_000L, prefs.getLong("op_window_$resumeDigest", -1L))
+        assertEquals(pulledBackGen, prefs.getLong("op_chat_gen_$resumeDigest", -1L))
+
+        // Parte 2: mesmo sem trocar geração, relógio corrigido > FUTURE_GENERATION_TOLERANCE_MS reabre a janela de minuto em now.
+        assertEquals(
+            OperationalQuotaResult.ALLOWED,
+            settings.claimOperationalReplyOutcome("chat-clock", ahead, generation = 1L),
+        )
+        assertEquals(
+            OperationalQuotaResult.ALLOWED,
+            settings.checkOperationalQuota("chat-clock", realNow + 5_000L, generation = 1L),
+        )
+        assertEquals(
+            OperationalQuotaResult.ALLOWED,
+            settings.claimOperationalReplyOutcome("chat-clock", realNow + 5_000L, generation = 1L),
+        )
+        // Pequeno recuo dentro da tolerância continua rejeitado.
+        assertEquals(
+            OperationalQuotaResult.REJECTED,
+            settings.checkOperationalQuota("chat-clock", realNow + 4_999L, generation = 1L),
+        )
+    }
+
+    @Test(timeout = 30_000) fun `diagnostic writes do not overwrite hourly limit pause or break unavailable failure protection`() {
+        val prefs = context.getSharedPreferences("messaging_safety", Context.MODE_PRIVATE)
+        val settings = MessagingSettings(context).apply {
+            operationalEnabled = true
+            paused = false
+        }
+        settings.pauseForGlobalHourlyLimit()
+        assertTrue(settings.paused)
+        assertEquals(MessagingSettings.HOURLY_LIMIT_DIAGNOSTIC, settings.lastDiagnostic)
+
+        settings.diagnostic("Notificação sem metadados seguros; nenhum agendamento processado.")
+        assertEquals(MessagingSettings.HOURLY_LIMIT_DIAGNOSTIC, settings.lastDiagnostic)
+
+        settings.recordOperationalResult(SendResult.Unavailable("Vínculo ou autorização alterados"))
+        assertEquals(0, prefs.getInt("op_failures", 0))
+        assertEquals(MessagingSettings.HOURLY_LIMIT_DIAGNOSTIC, settings.lastDiagnostic)
+
+        // Depois que o operador despausa o robô, diagnóstico e contabilização de falhas voltam ao normal.
+        settings.paused = false
+        settings.diagnostic("Robô retomado.")
+        assertEquals("Robô retomado.", settings.lastDiagnostic)
+        settings.recordOperationalResult(SendResult.Unavailable("Notificação indisponível"))
+        assertEquals(1, prefs.getInt("op_failures", 0))
+    }
     @Test fun `operational repeated failures pause and successful send resets failures`() {
         val settings = enabled()
         repeat(2) { settings.recordOperationalResult(SendResult.Failed("internal detail")) }

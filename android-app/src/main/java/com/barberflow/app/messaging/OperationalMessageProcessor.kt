@@ -73,8 +73,8 @@ class OperationalMessageProcessor(
             val eligibleInbound = events.filter { event ->
                 !event.own &&
                     event.timestamp > initialBinding.automationSince &&
-                    (event.timestamp > initialBinding.lastProcessedAt ||
-                        (event.timestamp == initialBinding.lastProcessedAt && !isEventSeen(event.eventKey)))
+                    event.timestamp >= initialBinding.lastProcessedAt &&
+                    !isEventSeen(event.eventKey)
             }
             if (eligibleInbound.isEmpty()) {
                 val existingClient = initialBinding.clientId ?: return@withTransaction TransactionOutcome.Nothing

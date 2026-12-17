@@ -595,4 +595,82 @@ class OperationalMessageProcessorTest {
         assertEquals("SENT", db.dao().outboxMessage("reply:mid-stale-confirm")?.state)
         assertEquals("SENT", db.dao().outboxMessage("reply:mid-stale-thanks")?.state)
     }
+
+    @Test fun `resume after correcting ahead clock unblocks operational quota and replies to next message`() = runBlocking {
+        val settings = MessagingSettings(context).apply {
+            setListenerConnected(false)
+            clearLocalData()
+            operationalEnabled = true
+            paused = false
+            setListenerConnected(true)
+        }
+        try {
+            val ahead = clock + 86_400_000L
+            assertTrue(bindings.resume(chat, ahead - 10_000L))
+            val aheadGen = requireNotNull(bindings.get(chat)).automationSince
+            assertEquals(
+                OperationalQuotaResult.ALLOWED,
+                settings.claimOperationalReplyOutcome(chat, ahead, aheadGen),
+            )
+            assertEquals(
+                SendResult.Sent,
+                OperationalMessageProcessor(db, fake, { true }, now = { ahead }, settings = settings)
+                    .process(batch(event("ahead-hi", "oi", time = ahead))),
+            )
+            assertEquals(1, fake.sent.size)
+
+            assertTrue(bindings.resume(chat, clock))
+            val afterFix = clock + 5_000L
+            assertEquals(
+                SendResult.Sent,
+                OperationalMessageProcessor(db, fake, { true }, now = { afterFix }, settings = settings)
+                    .process(batch(event("after-clock-fix", "oi", time = afterFix))),
+            )
+            assertEquals(2, fake.sent.size)
+        } finally {
+            settings.setListenerConnected(false)
+            settings.clearLocalData()
+        }
+    }
+
+    @Test fun `reprocessing event seen while disabled never creates provisional ghost client after enabling`() = runBlocking {
+        val newChat = "wa:" + "5".repeat(64)
+        bindings.observe(newChat, "Visitante", clock - 10_000L)
+        val clientsBefore = db.dao().clients().first().size
+
+        val pausedEvent = event("seen-while-paused", "oi", time = clock - 1_000L)
+        val pausedBatch = OperationalBatch(newChat, OperationalIdentitySource.SHORTCUT, "Visitante", listOf(pausedEvent))
+        assertNull(processor { false }.process(pausedBatch))
+        assertTrue(hasInboundEvent("seen-while-paused"))
+        assertNull(bindings.get(newChat)!!.clientId)
+        assertEquals(0L, bindings.get(newChat)!!.lastProcessedAt)
+
+        assertNull(processor { true }.process(pausedBatch))
+        assertNull("Evento já visto durante pausa não pode criar cliente provisório fantasma", bindings.get(newChat)!!.clientId)
+        assertEquals(clientsBefore, db.dao().clients().first().size)
+        assertTrue(fake.sent.isEmpty())
+
+        val freshEvent = event("fresh-after-enable", "oi de novo", time = clock)
+        val freshBatch = OperationalBatch(newChat, OperationalIdentitySource.SHORTCUT, "Visitante", listOf(pausedEvent, freshEvent))
+        assertEquals(SendResult.Sent, processor { true }.process(freshBatch))
+        assertNotNull(bindings.get(newChat)!!.clientId)
+        assertEquals(1, fake.sent.size)
+    }
+
+    @Test fun `relink after customer requested human keeps robot silent until explicit resume`() = runBlocking {
+        db.dao().saveClient(ClientEntity("other-client", "Outro Cliente", ""))
+        assertNull(processor().process(batch(event("ask-human", "atendente", time = clock - 2_000L))))
+        assertEquals("HUMAN", db.dao().conversation(chat)?.step)
+        assertFalse(bindings.get(chat)!!.paused)
+        assertTrue(fake.sent.isEmpty())
+
+        assertTrue(bindings.relink(chat, "other-client", clock - 1_000L))
+        assertTrue(bindings.get(chat)!!.paused)
+
+        assertNull(
+            "Robô deve continuar em silêncio após Trocar cliente em conversa HUMAN",
+            processor().process(batch(event("after-relink", "alguém aí?", time = clock))),
+        )
+        assertTrue(fake.sent.isEmpty())
+    }
 }

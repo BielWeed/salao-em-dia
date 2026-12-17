@@ -1,8 +1,15 @@
 package com.barberflow.app.messaging
 
 import android.app.Notification
+import android.app.Person
 import android.os.Process
 import android.service.notification.StatusBarNotification
+import androidx.room.Room
+import androidx.sqlite.db.SimpleSQLiteQuery
+import com.barberflow.app.activation.ActivationRuntime
+import com.barberflow.app.data.AppDatabase
+import com.barberflow.app.data.DataMaintenanceLock
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -11,6 +18,10 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import java.io.File
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [28])
@@ -83,5 +94,187 @@ class NotificationObservationTest {
             controller.get().onNotificationPosted(empty)
             assertTrue(preferences.getString("notification_observation", "")!!.contains("Leitura segura: recusada"))
         } finally { controller.destroy() }
+    }
+
+    private fun operationalNotification(
+        id: Int,
+        body: String,
+        at: Long,
+        shortcut: String = "chat-$id",
+        summary: Boolean = false,
+        group: Boolean = false,
+    ): StatusBarNotification {
+        val self = Person.Builder().setName("Loja").setKey("self").build()
+        val peer = Person.Builder().setName("Cliente $id").setKey("peer-$id").build()
+        val style = Notification.MessagingStyle(self)
+            .setGroupConversation(group)
+            .addMessage(Notification.MessagingStyle.Message(body, at, peer))
+        val value = Notification.Builder(context, "test")
+            .setSmallIcon(android.R.drawable.ic_dialog_info)
+            .setShortcutId(shortcut)
+            .setStyle(style)
+            .build()
+        if (summary) value.flags = value.flags or Notification.FLAG_GROUP_SUMMARY
+        return StatusBarNotification("com.whatsapp.w4b", "com.whatsapp.w4b", id, null, 0, 0, 0, value, Process.myUserHandle(), at)
+    }
+
+    private fun hasInboundEvent(db: AppDatabase, eventKey: String): Boolean =
+        db.openHelper.writableDatabase.query(
+            SimpleSQLiteQuery("SELECT 1 FROM inbound_events WHERE eventKey = ? LIMIT 1", arrayOf<Any>(eventKey)),
+        ).use { cursor -> cursor.moveToFirst() }
+
+    @Test(timeout = 30_000)
+    fun `operational dispatcher recovers after fatal error once operator unpauses robot`() {
+        val settings = MessagingSettings(context).apply {
+            setListenerConnected(false)
+            clearLocalData()
+            operationalEnabled = true
+            paused = false
+            setListenerConnected(true)
+        }
+        val controller = Robolectric.buildService(WhatsAppNotificationService::class.java).create()
+        try {
+            val service = controller.get()
+            service.profileSerialProvider = { 7L }
+            val attempts = AtomicInteger(0)
+            val recovered = CountDownLatch(1)
+            service.operationalAttemptHandler = {
+                if (attempts.incrementAndGet() == 1) {
+                    throw IllegalStateException("falha transitória")
+                }
+                recovered.countDown()
+                null
+            }
+
+            service.onNotificationPosted(operationalNotification(1, "oi", 1_000L, shortcut = "chat-fatal"))
+            val deadline = System.currentTimeMillis() + 5_000L
+            while (!(settings.paused && service.operationalDispatcherFatalHandled)) {
+                check(System.currentTimeMillis() < deadline) { "falha fatal não pausou o serviço a tempo" }
+                Thread.sleep(10)
+            }
+            assertEquals("Automação pausada após falha. Confira a conversa antes de retomar.", settings.lastDiagnostic)
+
+            // Enquanto pausado, novas notificações não recriam a fila nem sobrescrevem o diagnóstico da falha.
+            service.onNotificationPosted(operationalNotification(2, "ainda pausado", 2_000L, shortcut = "chat-fatal"))
+            assertTrue(settings.paused)
+            assertEquals(1, attempts.get())
+            assertEquals("Automação pausada após falha. Confira a conversa antes de retomar.", settings.lastDiagnostic)
+
+            // Operador religa o robô: próxima notificação recria o dispatcher e processa normalmente.
+            settings.paused = false
+            service.onNotificationPosted(operationalNotification(3, "voltei", 3_000L, shortcut = "chat-fatal"))
+            assertTrue("Dispatcher deve se recuperar após religar o robô", recovered.await(5, TimeUnit.SECONDS))
+            assertFalse("Religar o robô não pode pausar de novo na próxima mensagem", settings.paused)
+            assertEquals(2, attempts.get())
+        } finally {
+            controller.destroy()
+            settings.setListenerConnected(false)
+            settings.clearLocalData()
+        }
+    }
+
+    @Test(timeout = 30_000)
+    fun `operational service does not register new contacts while paused or unlicensed`() {
+        File(context.noBackupFilesDir, "activation.v1").delete()
+        ActivationRuntime.resetForTest()
+        val settings = MessagingSettings(context).apply {
+            setListenerConnected(false)
+            clearLocalData()
+            operationalEnabled = true
+            paused = true
+            setListenerConnected(true)
+        }
+        val db = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java).build().also {
+            it.openHelper.writableDatabase
+        }
+        val controller = Robolectric.buildService(WhatsAppNotificationService::class.java).create()
+        try {
+            val service = controller.get()
+            service.databaseProvider = { db }
+            service.profileSerialProvider = { 7L }
+            val now = System.currentTimeMillis() - 1_000L
+            val pausedSbn = operationalNotification(10, "oi pausado", now, shortcut = "paused-new-chat")
+            val unlicensedSbn = operationalNotification(11, "oi sem licenca", now + 10L, shortcut = "unlicensed-new-chat")
+            service.activeNotificationsProvider = { arrayOf(pausedSbn, unlicensedSbn) }
+
+            val pausedBatch = requireNotNull(OperationalNotificationParser.parse("com.whatsapp.w4b", 7L, pausedSbn.notification))
+            service.onNotificationPosted(pausedSbn)
+            val pausedDeadline = System.currentTimeMillis() + 5_000L
+            while (!hasInboundEvent(db, pausedBatch.events.single().eventKey)) {
+                check(System.currentTimeMillis() < pausedDeadline) { "evento pausado não foi processado" }
+                Thread.sleep(10)
+            }
+            assertNotNull(
+                runBlocking {
+                    DataMaintenanceLock.withProcessingIfIdle {
+                        assertNull("Contato novo não pode ser registrado enquanto pausado", ConversationBindings(db).get(pausedBatch.identityHash))
+                        assertEquals(0, db.dao().unknownBindingCount())
+                    }
+                },
+            )
+
+            // Sem licença ativa (mesmo despausado), contato novo também não pode ser registrado.
+            settings.paused = false
+            val unlicensedBatch = requireNotNull(OperationalNotificationParser.parse("com.whatsapp.w4b", 7L, unlicensedSbn.notification))
+            service.onNotificationPosted(unlicensedSbn)
+            val unlicensedDeadline = System.currentTimeMillis() + 5_000L
+            while (!hasInboundEvent(db, unlicensedBatch.events.single().eventKey)) {
+                check(System.currentTimeMillis() < unlicensedDeadline) { "evento sem licença não foi processado" }
+                Thread.sleep(10)
+            }
+            assertNotNull(
+                runBlocking {
+                    DataMaintenanceLock.withProcessingIfIdle {
+                        assertNull("Contato novo não pode ser registrado sem licença ativa", ConversationBindings(db).get(unlicensedBatch.identityHash))
+                        assertEquals(0, db.dao().unknownBindingCount())
+                    }
+                },
+            )
+        } finally {
+            controller.destroy()
+            db.close()
+            settings.setListenerConnected(false)
+            settings.clearLocalData()
+            ActivationRuntime.resetForTest()
+        }
+    }
+
+    @Test(timeout = 30_000)
+    fun `operational group and summary notifications preserve hourly limit diagnostic and never increment failures`() {
+        val settings = MessagingSettings(context).apply {
+            setListenerConnected(false)
+            clearLocalData()
+            operationalEnabled = true
+            paused = false
+        }
+        val controller = Robolectric.buildService(WhatsAppNotificationService::class.java).create()
+        try {
+            val service = controller.get()
+            service.profileSerialProvider = { 7L }
+
+            settings.diagnostic("Resposta encaminhada à ação Android; entrega não confirmada.")
+            service.onNotificationPosted(operationalNotification(20, "resumo", System.currentTimeMillis(), summary = true))
+            assertEquals(
+                "FLAG_GROUP_SUMMARY não deve sobrescrever diagnostic",
+                "Resposta encaminhada à ação Android; entrega não confirmada.",
+                settings.lastDiagnostic,
+            )
+
+            settings.pauseForGlobalHourlyLimit()
+            assertTrue(settings.paused)
+            assertEquals(MessagingSettings.HOURLY_LIMIT_DIAGNOSTIC, settings.lastDiagnostic)
+
+            service.onNotificationPosted(operationalNotification(21, "resumo", System.currentTimeMillis(), summary = true))
+            service.onNotificationPosted(operationalNotification(22, "oi grupo", System.currentTimeMillis(), group = true))
+            assertEquals(MessagingSettings.HOURLY_LIMIT_DIAGNOSTIC, settings.lastDiagnostic)
+
+            settings.recordOperationalResult(SendResult.Unavailable("Vínculo ou autorização alterados"))
+            assertEquals(0, preferences.getInt("op_failures", 0))
+            assertEquals(MessagingSettings.HOURLY_LIMIT_DIAGNOSTIC, settings.lastDiagnostic)
+        } finally {
+            controller.destroy()
+            settings.setListenerConnected(false)
+            settings.clearLocalData()
+        }
     }
 }

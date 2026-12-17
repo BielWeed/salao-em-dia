@@ -1,6 +1,5 @@
 package com.barberflow.app.messaging
 
-import com.barberflow.app.data.DataMaintenanceLock
 import android.app.Notification
 import android.os.UserHandle
 import android.os.UserManager
@@ -45,7 +44,9 @@ internal class OperationalEventDispatcher(
     private val queue = Channel<QueuedOperationalWork>(capacity)
     private val pendingRetries = ConcurrentHashMap<String, Job>()
     private val closed = AtomicBoolean(false)
+    private val fatalHandled = AtomicBoolean(false)
     val isClosed: Boolean get() = closed.get()
+    val isFatalHandled: Boolean get() = fatalHandled.get()
 
     private val consumer: Job = scope.launch {
         for (work in queue) {
@@ -58,7 +59,11 @@ internal class OperationalEventDispatcher(
                 throw cancelled
             } catch (error: Exception) {
                 close()
-                onFatalError(error)
+                try {
+                    onFatalError(error)
+                } finally {
+                    fatalHandled.set(true)
+                }
                 break
             }
         }
@@ -195,10 +200,18 @@ class WhatsAppNotificationService : NotificationListenerService() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val events = Channel<Pair<IncomingMessage, Notification>>(32)
     private val settings by lazy { MessagingSettings(this) }
-    private lateinit var operationalDispatcher: OperationalEventDispatcher
-    private val db by lazy { AppDatabase.open(this) }
+    private val dispatcherLock = Any()
+    @Volatile private var operationalDispatcher: OperationalEventDispatcher? = null
+    @Volatile private var serviceDestroyed = false
+    @Volatile private var fatalPauseFailed = false
+    internal var databaseProvider: (() -> AppDatabase)? = null
+    private val db by lazy { databaseProvider?.invoke() ?: AppDatabase.open(this) }
     internal var replyPacing: ReplyPacing = ReplyPacing.Default
-    private fun serial(user: UserHandle): Long = try {
+    internal var profileSerialProvider: ((UserHandle) -> Long)? = null
+    internal var activeNotificationsProvider: (() -> Array<StatusBarNotification>?)? = null
+    internal var operationalAttemptHandler: (suspend (QueuedOperationalWork) -> RetryDirective?)? = null
+    internal val operationalDispatcherFatalHandled: Boolean get() = operationalDispatcher?.isFatalHandled == true
+    private fun serial(user: UserHandle): Long = profileSerialProvider?.invoke(user) ?: try {
         getSystemService(UserManager::class.java).getSerialNumberForUser(user)
     } catch (_: RuntimeException) { -1 }
     private suspend fun authorized(): Boolean {
@@ -212,7 +225,7 @@ class WhatsAppNotificationService : NotificationListenerService() {
         if (!settings.operationalEnabled) return null
         val batch = work.batch
         val notificationKey = work.notificationKey
-        fun currentNotification() = activeNotifications?.firstOrNull { it.key == notificationKey }
+        fun currentNotification() = (activeNotificationsProvider?.invoke() ?: activeNotifications)?.firstOrNull { it.key == notificationKey }
         fun currentMatches(): Boolean {
             val current = currentNotification() ?: return false
             val parsed = OperationalNotificationParser.parse(current.packageName, serial(current.user), current.notification)
@@ -220,11 +233,7 @@ class WhatsAppNotificationService : NotificationListenerService() {
         }
         if (!currentMatches()) return null
         val bindings = ConversationBindings(db)
-        // Restore/erase in progress: drop without writing (the restored data stays paused as promised).
-        DataMaintenanceLock.withProcessingIfIdle {
-            bindings.observe(batch.identityHash, batch.displayLabel, System.currentTimeMillis())
-        } ?: return null
-        var expectedBinding = bindings.get(batch.identityHash)
+        var expectedBinding: ConversationBinding? = null
         var pacingElapsedMs = 0L
         val pacedRunner = ReplyPacing {
             val started = System.currentTimeMillis()
@@ -278,21 +287,37 @@ class WhatsAppNotificationService : NotificationListenerService() {
         )
     }
 
+    private fun createOperationalDispatcher(): OperationalEventDispatcher = OperationalEventDispatcher(
+        scope = scope,
+        onFatalError = {
+            Log.e("BarberFlow", "Falha operacional; automação interrompida sem repetição de envio.")
+            try {
+                settings.paused = true
+                settings.diagnostic("Automação pausada após falha. Confira a conversa antes de retomar.")
+            } catch (_: RuntimeException) {
+                fatalPauseFailed = true
+                settings.setListenerConnected(false)
+                Log.e("BarberFlow", "Não foi possível persistir a pausa; serviço interrompido.")
+            }
+        },
+        processAttempt = { work -> operationalAttemptHandler?.invoke(work) ?: processOperationalAttempt(work) },
+    )
+
+    private fun ensureOperationalDispatcher(): OperationalEventDispatcher? = synchronized(dispatcherLock) {
+        if (serviceDestroyed || fatalPauseFailed) return null
+        val current = operationalDispatcher ?: return null
+        if (!current.isClosed) return current
+        if (!current.isFatalHandled || settings.paused) return current
+        createOperationalDispatcher().also { operationalDispatcher = it }
+    }
+
     override fun onCreate() {
         super.onCreate()
-        operationalDispatcher = OperationalEventDispatcher(
-            scope = scope,
-            onFatalError = {
-                Log.e("BarberFlow", "Falha operacional; automação interrompida sem repetição de envio.")
-                try {
-                    settings.paused = true
-                    settings.diagnostic("Automação pausada após falha. Confira a conversa antes de retomar.")
-                } catch (_: RuntimeException) {
-                    Log.e("BarberFlow", "Não foi possível persistir a pausa; serviço interrompido.")
-                }
-            },
-            processAttempt = ::processOperationalAttempt,
-        )
+        synchronized(dispatcherLock) {
+            serviceDestroyed = false
+            fatalPauseFailed = false
+            operationalDispatcher = createOperationalDispatcher()
+        }
         scope.launch {
             for ((message, notification) in events) {
                 try {
@@ -318,16 +343,22 @@ class WhatsAppNotificationService : NotificationListenerService() {
         val value = sbn ?: return
         if (value.packageName != "com.whatsapp.w4b") return
         if (settings.operationalEnabled) {
+            if (value.notification.flags and Notification.FLAG_GROUP_SUMMARY != 0) return
             val batch = try { OperationalNotificationParser.parse(value.packageName, serial(value.user), value.notification) }
             catch (_: RuntimeException) { null }
             if (batch == null) {
-                if (value.packageName == "com.whatsapp.w4b") settings.diagnostic("Notificação sem metadados seguros; nenhum agendamento processado.")
+                if (!settings.paused) {
+                    settings.diagnostic("Notificação sem metadados seguros; nenhum agendamento processado.")
+                }
                 return
             }
-            if (!::operationalDispatcher.isInitialized || !operationalDispatcher.enqueue(batch, value.key)) {
-                if (!::operationalDispatcher.isInitialized || operationalDispatcher.isClosed) {
-                    settings.paused = true
-                    settings.diagnostic("Pausado: fila operacional indisponível.")
+            val dispatcher = ensureOperationalDispatcher()
+            if (dispatcher == null || !dispatcher.enqueue(batch, value.key)) {
+                if (dispatcher == null || dispatcher.isClosed) {
+                    if (!settings.paused) {
+                        settings.paused = true
+                        settings.diagnostic("Pausado: fila operacional indisponível.")
+                    }
                 } else {
                     settings.diagnostic("Fila operacional momentaneamente cheia; novas mensagens serão reavaliadas.")
                 }
@@ -353,7 +384,11 @@ class WhatsAppNotificationService : NotificationListenerService() {
     override fun onDestroy() {
         settings.setListenerConnected(false)
         events.close()
-        if (::operationalDispatcher.isInitialized) operationalDispatcher.close()
+        val dispatcher = synchronized(dispatcherLock) {
+            serviceDestroyed = true
+            operationalDispatcher
+        }
+        dispatcher?.close()
         scope.cancel()
         super.onDestroy()
     }
