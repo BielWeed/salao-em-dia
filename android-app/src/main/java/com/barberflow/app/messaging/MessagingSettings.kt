@@ -407,7 +407,10 @@ class MessagingSettings(
     }
 
     private fun releaseExpiredHourlyLimitPauseIfNeeded() {
-        if (!isPausedForGlobalHourlyLimit() || isPausedForFailures()) return
+        // Only a pause this version marked as hourly-limit is released by itself. A 0.5.x install paused with
+        // just the diagnostic text may be a manual or safety pause the owner made afterwards (Opus review 17/12).
+        if (!preferences.getBoolean("paused", false) || !preferences.getBoolean(KEY_HOURLY_LIMIT_PAUSED, false)) return
+        if (isPausedForFailures()) return
         val currentTime = now()
         val storedResumeAt = preferences.getLong(KEY_HOURLY_LIMIT_RESUME_AT, -1L)
         val windowStart = preferences.getLong(KEY_HOUR_WINDOW, -1L)
@@ -505,7 +508,6 @@ class MessagingSettings(
             "Notificação substituída",
             "Notificação atualizada",
             "Notificação indisponível",
-            "Notificações do Android indisponíveis no momento.",
             "Evento fora do prazo",
             "Evento indisponível",
             "Automação pausada",

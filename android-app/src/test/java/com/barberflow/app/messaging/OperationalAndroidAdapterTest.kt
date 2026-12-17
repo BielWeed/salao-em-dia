@@ -117,7 +117,7 @@ class OperationalAndroidAdapterTest {
             deliver = { effect -> deliverCalled = true; effect() },
             now = { 2000 },
         )
-        assertEquals(SendResult.Unavailable("Notificação indisponível"), serialAdapter.send(batch.identityHash, "Resposta"))
+        assertEquals(SendResult.Unavailable("Falha ao ler a notificação"), serialAdapter.send(batch.identityHash, "Resposta"))
 
         val brokenNotification = object : Notification() {
             init {
@@ -149,7 +149,7 @@ class OperationalAndroidAdapterTest {
             deliver = { effect -> deliverCalled = true; effect() },
             now = { 2000 },
         )
-        assertEquals(SendResult.Unavailable("Notificação indisponível"), parseAdapter.send(batch.identityHash, "Resposta"))
+        assertEquals(SendResult.Unavailable("Falha ao ler a notificação"), parseAdapter.send(batch.identityHash, "Resposta"))
         assertFalse("deliver não pode ser chamado quando a leitura da notificação falha antes", deliverCalled)
         assertTrue(shadowOf(context).broadcastIntents.isEmpty())
     }

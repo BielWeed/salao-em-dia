@@ -35,8 +35,12 @@ class OperationalAndroidAdapter(
                 ?: return SendResult.Unavailable("Sem ação de resposta compatível")
         } catch (cancelled: CancellationException) {
             throw cancelled
-        } catch (_: RuntimeException) {
+        } catch (_: SecurityException) {
+            // Listener momentarily unbound (HyperOS rebind): a race, never a device failure.
             return SendResult.Unavailable("Notificação indisponível")
+        } catch (_: RuntimeException) {
+            // Structural (counts toward the failure pause): a parse/replyAction crash repeats on every message.
+            return SendResult.Unavailable("Falha ao ler a notificação")
         }
         if (!authorized()) return SendResult.Unavailable("Automação pausada")
         return deliver { NotificationParser.reply(applicationContext, action.first, action.second, body) }

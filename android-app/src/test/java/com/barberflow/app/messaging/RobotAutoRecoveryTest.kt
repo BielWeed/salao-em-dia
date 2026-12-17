@@ -40,7 +40,6 @@ class RobotAutoRecoveryTest {
             "Notificação substituída",
             "Notificação atualizada",
             "Notificação indisponível",
-            "Notificações do Android indisponíveis no momento.",
             "Evento fora do prazo",
             "Evento indisponível",
             "Automação pausada",
@@ -149,7 +148,7 @@ class RobotAutoRecoveryTest {
     }
 
     @Test
-    fun `legacy install paused only with hourly limit diagnostic also recovers after one hour`() {
+    fun `legacy install paused only with hourly limit diagnostic stays paused because it may be a manual pause`() {
         var clock = 1_700_000_000_000L
         val windowStart = clock
         assertTrue(
@@ -163,16 +162,10 @@ class RobotAutoRecoveryTest {
         )
         val settings = MessagingSettings(context, now = { clock })
 
-        clock = windowStart + MessagingSettings.HOUR_WINDOW_MS - 1L
-        assertTrue(settings.paused)
-
-        clock = windowStart + MessagingSettings.HOUR_WINDOW_MS
-        assertFalse(settings.paused)
-        assertEquals("Limite da hora terminou; robô voltou a responder.", settings.lastDiagnostic)
-        assertEquals(
-            OperationalQuotaResult.ALLOWED,
-            settings.claimOperationalReplyOutcome("chat-legacy", clock),
-        )
+        // 0.5.x: dona religou (chave apagada, texto ficou), depois pausou de novo -> estado identico ao legado.
+        clock = windowStart + 2 * MessagingSettings.HOUR_WINDOW_MS
+        assertTrue("pausa sem a marca de limite horario nunca volta sozinha", settings.paused)
+        assertEquals(MessagingSettings.HOURLY_LIMIT_DIAGNOSTIC, settings.lastDiagnostic)
     }
 
     @Test
