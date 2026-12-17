@@ -262,6 +262,9 @@ class BarbeariaPresentationTest {
 
         assertEquals(1, countFutureFrozenPriceAppointmentsForService("s1", appointments, now))
         assertEquals(2, countFutureConfirmedAppointmentsForService("s1", appointments, now))
+        // Reajuste para 40: o guardado a 35 continua a 35 → conta. Voltar para 35: nada muda para ninguém → 0.
+        assertEquals(1, countFutureFrozenPriceAppointmentsForService("s1", appointments, now, newPriceCents = 4_000))
+        assertEquals(0, countFutureFrozenPriceAppointmentsForService("s1", appointments, now, newPriceCents = 3_500))
     }
 
     @Test

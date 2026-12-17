@@ -946,11 +946,13 @@ internal fun BarbeariaScreen(
                                     // Editar não pode reativar um serviço que o dono desativou: preserva o `active` do banco.
                                     val previous = existingId?.let { dao.service(it) }
                                     val active = previous?.active ?: true
-                                    val futureCount = if (previous != null && previous.priceCents > 0L && previous.priceCents != parsedCents) {
+                                    // Sem exigir preço anterior > 0: em 35 → 0 → 40 os horários guardados a 35 continuam a 35 e o aviso vale.
+                                    val futureCount = if (previous != null && previous.priceCents != parsedCents) {
                                         countFutureFrozenPriceAppointmentsForService(
                                             serviceId = targetId,
                                             appointments = dao.appointments().first(),
                                             nowEpochMs = barbeariaNowEpochMs(),
+                                            newPriceCents = parsedCents,
                                         )
                                     } else {
                                         0

@@ -142,16 +142,19 @@ internal fun countFutureConfirmedAppointmentsForService(
 /**
  * Conta agendamentos futuros `CONFIRMED` do serviço que têm preço GUARDADO (`priceCents > 0`): são os que continuam
  * com o preço antigo quando o serviço é reajustado. Os com 0 seguem o preço atual (`effectivePriceCents`).
+ * Com [newPriceCents], ficam de fora os que já estão guardados com esse mesmo valor (não mudam para o cliente).
  */
 internal fun countFutureFrozenPriceAppointmentsForService(
     serviceId: String,
     appointments: List<AppointmentEntity>,
     nowEpochMs: Long,
+    newPriceCents: Long? = null,
 ): Int = appointments.count { appointment ->
     appointment.serviceId == serviceId &&
         appointment.status == STATUS_CONFIRMED &&
         appointment.startsAtEpochMs > nowEpochMs &&
-        appointment.priceCents > 0L
+        appointment.priceCents > 0L &&
+        appointment.priceCents != newPriceCents
 }
 
 /** Conta agendamentos futuros `CONFIRMED` (`startsAtEpochMs > nowEpochMs`) de um profissional. */
