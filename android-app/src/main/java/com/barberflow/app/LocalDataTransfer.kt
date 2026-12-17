@@ -2,6 +2,10 @@ package com.barberflow.app
 
 import android.content.Context
 import android.database.Cursor
+import android.util.JsonReader
+import android.util.JsonToken
+import android.util.JsonWriter
+import android.util.MalformedJsonException
 import androidx.room.withTransaction
 import com.barberflow.app.agenda.limparPermitirEncaixe
 import com.barberflow.app.agenda.permitirEncaixe
@@ -11,23 +15,28 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
-import org.json.JSONArray
-import org.json.JSONException
-import org.json.JSONObject
-import org.json.JSONTokener
+import java.io.BufferedOutputStream
+import java.io.BufferedReader
 import java.io.ByteArrayOutputStream
+import java.io.EOFException
 import java.io.InputStream
+import java.io.InputStreamReader
+import java.io.OutputStream
+import java.io.OutputStreamWriter
+import java.io.Reader
+import java.io.StringReader
 import java.time.Instant
 import java.time.ZoneId
 import kotlin.coroutines.coroutineContext
 
 enum class BackupValidationError(val userMessage: String) {
-    FILE_TOO_LARGE("Arquivo grande demais para restaurar (limite de 5 MB)."),
-    TOO_MANY_RECORDS("Esta cópia passa do limite de 10 mil registros e não pode ser restaurada nesta versão."),
+    FILE_TOO_LARGE("Arquivo grande demais para restaurar (limite de 25 MB)."),
+    TOO_MANY_RECORDS("Esta cópia passa do limite de 60 mil registros e não pode ser restaurada nesta versão."),
     NOT_BARBER_FLOW("Arquivo não é uma cópia do Salão em Dia."),
     NEWER_APP_VERSION("Esta cópia foi feita numa versão mais nova do app."),
     OLDER_UNSUPPORTED_VERSION("Esta cópia é de uma versão antiga demais e não pode ser restaurada."),
     CORRUPTED_DATA("Arquivo de cópia inválido ou corrompido. Nada foi alterado."),
+    OUT_OF_MEMORY("Faltou memória no celular para restaurar esta cópia. Feche outros apps e tente novamente. Nada foi alterado."),
 }
 
 class BackupValidationException(
@@ -44,17 +53,27 @@ class LocalDataTransfer(
     private val context: Context? = null,
 ) {
     companion object {
-        const val MAX_RESTORE_BYTES = 5 * 1024 * 1024
-        const val MAX_RESTORE_RECORDS = 10_000
+        const val MAX_RESTORE_BYTES = 25 * 1024 * 1024
+        const val MAX_RESTORE_RECORDS = 60_000
         private const val MIN_SUPPORTED_SCHEMA_VERSION = 2L
         private const val MAX_SUPPORTED_SCHEMA_VERSION = 13L
+        private const val STREAM_BUFFER_BYTES = 16 * 1024
         private val WA_CONVERSATION_ID = Regex("wa:[0-9a-f]{64}")
+        private val VALID_APPOINTMENT_STATUSES = setOf("CONFIRMED", "CANCELLED")
         private val EXPORT_TABLES = listOf(
             "services", "professionals", "professional_services", "clients", "working_hours", "time_blocks", "appointments",
             "bot_settings", "conversation_sessions", "outbox", "messaging_bindings",
             "conversation_preferences", "conversation_metrics", "reminders", "local_audit_events",
             "conversation_menus", "message_templates",
         )
+        private val REQUIRED_TABLES = setOf(
+            "services", "professionals", "clients", "working_hours", "time_blocks", "appointments",
+            "bot_settings",
+        )
+        private val RESTORED_TABLES = REQUIRED_TABLES + setOf(
+            "professional_services", "messaging_bindings", "conversation_preferences",
+        )
+        private val ALLOWED_TABLES = EXPORT_TABLES.toSet()
         private val WIPE_TABLES = listOf(
             "conversation_menus", "message_templates", "reminders", "local_audit_events",
             "conversation_metrics", "conversation_preferences", "messaging_bindings",
@@ -63,38 +82,178 @@ class LocalDataTransfer(
             "professionals", "services", "bot_settings",
         )
 
-        /** Lê o arquivo de cópia respeitando o teto de 5 MB antes de qualquer alteração local. */
-        fun readBackupStream(input: InputStream): String = input.use { stream ->
-            val bytes = ByteArrayOutputStream()
-            val buffer = ByteArray(8192)
-            while (true) {
-                val count = stream.read(buffer)
-                if (count == -1) break
-                if (bytes.size() + count > MAX_RESTORE_BYTES) {
-                    throw BackupValidationException(BackupValidationError.FILE_TOO_LARGE)
+        /** Lê o arquivo de cópia respeitando o teto de 25 MB antes de qualquer alteração local. */
+        fun readBackupStream(input: InputStream): String = try {
+            input.use { stream ->
+                val bytes = ByteArrayOutputStream()
+                val buffer = ByteArray(8192)
+                while (true) {
+                    val count = stream.read(buffer)
+                    if (count == -1) break
+                    if (bytes.size() + count > MAX_RESTORE_BYTES) {
+                        throw BackupValidationException(BackupValidationError.FILE_TOO_LARGE)
+                    }
+                    bytes.write(buffer, 0, count)
                 }
-                bytes.write(buffer, 0, count)
+                bytes.toString("UTF-8")
             }
-            bytes.toString("UTF-8")
+        } catch (oom: OutOfMemoryError) {
+            throw BackupValidationException(BackupValidationError.OUT_OF_MEMORY, cause = oom)
         }
     }
+
+    /** Size/record eligibility for streaming export; restore still validates row contents before changing any data. */
+    data class ExportSummary(
+        val byteCount: Long,
+        val restorableRecordCount: Long,
+        val supportsRestore: Boolean,
+    )
 
     /** Size/record eligibility only; restore still validates row contents before changing any data. */
     data class ExportReport(val json: String, val supportsRestore: Boolean)
 
-    private data class ValidatedBackup(
+    class ValidatedBackup internal constructor(
+        internal val services: List<ServiceEntity>,
+        internal val professionals: List<ProfessionalEntity>,
+        internal val professionalServices: List<ProfessionalServiceEntity>,
+        internal val clients: List<ClientEntity>,
+        internal val hours: List<WorkingHoursEntity>,
+        internal val blocks: List<TimeBlockEntity>,
+        internal val appointments: List<AppointmentEntity>,
+        internal val bindings: List<MessagingBindingEntity>,
+        internal val restoredPreferences: ConversationPreferencesEntity?,
+        internal val settings: BotSettingsEntity,
+        internal val permitirEncaixe: Boolean?,
+    )
+
+    private data class RawBinding(
+        val conversationId: String,
+        val displayLabel: String,
+        val clientId: String?,
+        val wasPaused: Boolean,
+        val blocked: Boolean,
+        val lastSeenAt: Long,
+    )
+
+    private class ParsedTables(
         val services: List<ServiceEntity>,
+        val serviceIds: Set<String>,
         val professionals: List<ProfessionalEntity>,
-        val professionalServices: List<ProfessionalServiceEntity>,
+        val professionalIds: Set<String>,
+        /** null = cópia antiga sem a tabela de vínculos. */
+        val professionalServices: List<ProfessionalServiceEntity>?,
         val clients: List<ClientEntity>,
+        val clientIds: Set<String>,
         val hours: List<WorkingHoursEntity>,
         val blocks: List<TimeBlockEntity>,
         val appointments: List<AppointmentEntity>,
-        val bindings: List<MessagingBindingEntity>,
+        val rawBindings: List<RawBinding>,
         val restoredPreferences: ConversationPreferencesEntity?,
-        val settings: BotSettingsEntity,
-        val permitirEncaixe: Boolean?,
+        val settings: BotSettingsEntity?,
     )
+
+    private class CountingOutputStream(private val delegate: OutputStream) : OutputStream() {
+        var byteCount: Long = 0L
+            private set
+
+        override fun write(b: Int) {
+            delegate.write(b)
+            byteCount += 1L
+        }
+
+        override fun write(b: ByteArray, off: Int, len: Int) {
+            delegate.write(b, off, len)
+            byteCount += len.toLong()
+        }
+
+        override fun flush() {
+            delegate.flush()
+        }
+
+        override fun close() {
+            delegate.close()
+        }
+    }
+
+    private class BoundedInputStream(
+        private val delegate: InputStream,
+        private val maxBytes: Int,
+    ) : InputStream() {
+        private var bytesRead: Long = 0L
+
+        override fun read(): Int {
+            val value = delegate.read()
+            if (value != -1) {
+                bytesRead += 1L
+                if (bytesRead > maxBytes.toLong()) {
+                    throw BackupValidationException(BackupValidationError.FILE_TOO_LARGE)
+                }
+            }
+            return value
+        }
+
+        override fun read(b: ByteArray, off: Int, len: Int): Int {
+            val count = delegate.read(b, off, len)
+            if (count > 0) {
+                bytesRead += count.toLong()
+                if (bytesRead > maxBytes.toLong()) {
+                    throw BackupValidationException(BackupValidationError.FILE_TOO_LARGE)
+                }
+            }
+            return count
+        }
+
+        override fun close() {
+            delegate.close()
+        }
+    }
+
+    private class JsonStream(private val reader: JsonReader) {
+        var depth: Int = 0
+            private set
+
+        fun peek(): JsonToken = reader.peek()
+        fun hasNext(): Boolean = reader.hasNext()
+        fun nextName(): String = reader.nextName()
+        fun nextString(): String = reader.nextString()
+        fun nextBoolean(): Boolean = reader.nextBoolean()
+        fun nextNull() = reader.nextNull()
+        fun skipValue() = reader.skipValue()
+
+        fun beginObject() {
+            reader.beginObject()
+            depth += 1
+        }
+
+        fun endObject() {
+            reader.endObject()
+            depth -= 1
+        }
+
+        fun beginArray() {
+            reader.beginArray()
+            depth += 1
+        }
+
+        fun endArray() {
+            reader.endArray()
+            depth -= 1
+        }
+
+        fun drainToDepth(targetDepth: Int) {
+            while (depth > targetDepth) {
+                when (reader.peek()) {
+                    JsonToken.BEGIN_OBJECT -> beginObject()
+                    JsonToken.END_OBJECT -> endObject()
+                    JsonToken.BEGIN_ARRAY -> beginArray()
+                    JsonToken.END_ARRAY -> endArray()
+                    JsonToken.NAME -> reader.nextName()
+                    JsonToken.END_DOCUMENT -> return
+                    else -> reader.skipValue()
+                }
+            }
+        }
+    }
 
     private fun resolveContext(override: Context?): Context? =
         override ?: context ?: AppDatabase.appContextFor(db)
@@ -104,49 +263,81 @@ class LocalDataTransfer(
 
     /** Exports all data even when the report must warn that restoration limits are exceeded. */
     suspend fun exportReport(context: Context? = null): ExportReport {
+        val buffer = ByteArrayOutputStream()
+        val summary = exportToStream(buffer, context)
+        return ExportReport(
+            json = buffer.toString("UTF-8"),
+            supportsRestore = summary.supportsRestore,
+        )
+    }
+
+    /**
+     * Writes the full backup JSON directly to [output] using streaming [JsonWriter] inside a single
+     * consistent read transaction, without building the whole document in memory.
+     */
+    suspend fun exportToStream(output: OutputStream, context: Context? = null): ExportSummary {
         coroutineContext.ensureActive()
         val targetContext = resolveContext(context)
         return withContext(Dispatchers.IO + NonCancellable) {
             val encaixeSetting = targetContext?.let { permitirEncaixe(it) }
-            db.withTransaction {
-                val tables = JSONObject()
-                var recordCount = 0L
+            val counting = CountingOutputStream(output)
+            val buffered = BufferedOutputStream(counting, STREAM_BUFFER_BYTES)
+            val restorableRecordCount = db.withTransaction {
+                val readable = db.openHelper.readableDatabase
+                val writer = JsonWriter(OutputStreamWriter(buffered, Charsets.UTF_8))
+                writer.setIndent("  ")
+                var restorableCount = 0L
+                writer.beginObject()
+                writer.name("application").value("Salão em Dia")
+                writer.name("databaseVersion").value(readable.version.toLong())
+                writer.name("exportedAt").value(Instant.ofEpochMilli(now().coerceAtLeast(0L)).toString())
+                writer.name("tables").beginObject()
                 for (name in EXPORT_TABLES) {
-                    val rows = JSONArray()
-                    db.openHelper.readableDatabase.query("SELECT * FROM $name").use { cursor ->
+                    val countsForRestore = name in RESTORED_TABLES
+                    writer.name(name).beginArray()
+                    readable.query("SELECT * FROM $name").use { cursor ->
+                        val columns = cursor.columnNames
+                        val columnCount = columns.size
                         while (cursor.moveToNext()) {
-                            val row = JSONObject()
-                            cursor.columnNames.forEachIndexed { index, column ->
-                                val value: Any = when (cursor.getType(index)) {
-                                    Cursor.FIELD_TYPE_NULL -> JSONObject.NULL
-                                    Cursor.FIELD_TYPE_INTEGER -> cursor.getLong(index)
-                                    Cursor.FIELD_TYPE_FLOAT -> cursor.getDouble(index)
-                                    else -> cursor.getString(index)
+                            writer.beginObject()
+                            for (index in 0 until columnCount) {
+                                writer.name(columns[index])
+                                when (cursor.getType(index)) {
+                                    Cursor.FIELD_TYPE_NULL -> writer.nullValue()
+                                    Cursor.FIELD_TYPE_INTEGER -> writer.value(cursor.getLong(index))
+                                    Cursor.FIELD_TYPE_FLOAT -> {
+                                        val value = cursor.getDouble(index)
+                                        if (value.isFinite()) writer.value(value) else writer.nullValue()
+                                    }
+                                    else -> writer.value(cursor.getString(index))
                                 }
-                                row.put(column, value)
                             }
-                            rows.put(row)
+                            writer.endObject()
+                            if (countsForRestore) {
+                                restorableCount += 1L
+                            }
                         }
                     }
-                    tables.put(name, rows)
-                    recordCount += rows.length()
+                    writer.endArray()
                 }
-                val document = JSONObject()
-                    .put("application", "Salão em Dia")
-                    .put("databaseVersion", db.openHelper.readableDatabase.version)
-                    .put("exportedAt", Instant.ofEpochMilli(now().coerceAtLeast(0L)).toString())
-                    .put("tables", tables)
+                writer.endObject()
                 if (encaixeSetting != null) {
-                    document.put("settings", JSONObject().put("permitirEncaixe", encaixeSetting))
+                    writer.name("settings").beginObject()
+                    writer.name("permitirEncaixe").value(encaixeSetting)
+                    writer.endObject()
                 }
-                val json = document.toString(2)
-                ExportReport(
-                    json,
-                    supportsRestore = recordCount <= MAX_RESTORE_RECORDS &&
-                        json.length <= MAX_RESTORE_BYTES &&
-                        json.toByteArray(Charsets.UTF_8).size <= MAX_RESTORE_BYTES,
-                )
+                writer.endObject()
+                writer.flush()
+                buffered.flush()
+                restorableCount
             }
+            val totalBytes = counting.byteCount
+            ExportSummary(
+                byteCount = totalBytes,
+                restorableRecordCount = restorableRecordCount,
+                supportsRestore = restorableRecordCount <= MAX_RESTORE_RECORDS.toLong() &&
+                    totalBytes <= MAX_RESTORE_BYTES.toLong(),
+            )
         }
     }
 
@@ -155,31 +346,55 @@ class LocalDataTransfer(
         parseAndValidate(json)
     }
 
+    /**
+     * Valida a cópia diretamente de [input] em streaming (sem carregar a string inteira em memória)
+     * e devolve o resultado pronto para [restoreValidated] sem precisar fazer parse uma segunda vez.
+     */
+    internal fun validateBackupStream(input: InputStream): ValidatedBackup {
+        val bounded = BoundedInputStream(input, MAX_RESTORE_BYTES)
+        val reader = BufferedReader(InputStreamReader(bounded, Charsets.UTF_8), STREAM_BUFFER_BYTES)
+        return parseAndValidateReader(reader)
+    }
+
+    /** Replaces business data atomically from a stream in a single parse pass. */
+    suspend fun restoreStream(input: InputStream, context: Context? = null) = withContext(Dispatchers.IO) {
+        val validated = validateBackupStream(input)
+        restoreValidated(validated, context)
+    }
+
     /** Replaces business data atomically. Runtime delivery state is never replayed from a backup. */
     suspend fun restoreJson(json: String, context: Context? = null) = withContext(Dispatchers.IO) {
         val validated = parseAndValidate(json)
+        restoreValidated(validated, context)
+    }
+
+    internal suspend fun restoreValidated(validated: ValidatedBackup, context: Context? = null) = withContext(Dispatchers.IO) {
         val targetContext = resolveContext(context)
         DataMaintenanceLock.withMaintenance {
-            db.withTransaction {
-                // Table identifiers are fixed in code; no SQL is ever assembled from backup keys.
-                val writable = db.openHelper.writableDatabase
-                for (name in WIPE_TABLES) {
-                    writable.execSQL("DELETE FROM $name")
+            try {
+                db.withTransaction {
+                    // Table identifiers are fixed in code; no SQL is ever assembled from backup keys.
+                    val writable = db.openHelper.writableDatabase
+                    for (name in WIPE_TABLES) {
+                        writable.execSQL("DELETE FROM $name")
+                    }
+                    val dao = db.dao()
+                    validated.services.forEach { dao.saveService(it) }
+                    validated.professionals.forEach { dao.saveProfessional(it) }
+                    if (validated.professionalServices.isNotEmpty()) {
+                        dao.saveProfessionalServices(validated.professionalServices)
+                    }
+                    validated.clients.forEach { dao.saveClient(it) }
+                    validated.hours.forEach { dao.saveWorkingHours(it) }
+                    validated.blocks.forEach { dao.saveTimeBlock(it) }
+                    // Historical intervals survive changes to service duration, active flags and working hours.
+                    validated.appointments.forEach { dao.insertAppointment(it) }
+                    validated.bindings.forEach { dao.saveMessagingBinding(it) }
+                    validated.restoredPreferences?.let { dao.saveConversationPreferences(it) }
+                    dao.saveSettings(validated.settings)
                 }
-                val dao = db.dao()
-                validated.services.forEach { dao.saveService(it) }
-                validated.professionals.forEach { dao.saveProfessional(it) }
-                if (validated.professionalServices.isNotEmpty()) {
-                    dao.saveProfessionalServices(validated.professionalServices)
-                }
-                validated.clients.forEach { dao.saveClient(it) }
-                validated.hours.forEach { dao.saveWorkingHours(it) }
-                validated.blocks.forEach { dao.saveTimeBlock(it) }
-                // Historical intervals survive changes to service duration, active flags and working hours.
-                validated.appointments.forEach { dao.insertAppointment(it) }
-                validated.bindings.forEach { dao.saveMessagingBinding(it) }
-                validated.restoredPreferences?.let { dao.saveConversationPreferences(it) }
-                dao.saveSettings(validated.settings)
+            } catch (oom: OutOfMemoryError) {
+                throw BackupValidationException(BackupValidationError.OUT_OF_MEMORY, cause = oom)
             }
             if (targetContext != null) {
                 val restoredPermitirEncaixe = validated.permitirEncaixe
@@ -193,261 +408,931 @@ class LocalDataTransfer(
     }
 
     private fun parseAndValidate(json: String): ValidatedBackup {
-        if (json.length > MAX_RESTORE_BYTES || json.toByteArray(Charsets.UTF_8).size > MAX_RESTORE_BYTES) {
+        if (json.length > MAX_RESTORE_BYTES || utf8ByteLength(json) > MAX_RESTORE_BYTES.toLong()) {
             throw BackupValidationException(BackupValidationError.FILE_TOO_LARGE)
         }
-        val root = try {
-            val parser = JSONTokener(json)
-            val document = parser.nextValue() as? JSONObject
-                ?: throw BackupValidationException(BackupValidationError.NOT_BARBER_FLOW)
-            if (parser.nextClean() != '\u0000') {
+        return parseAndValidateReader(StringReader(json))
+    }
+
+    private fun parseAndValidateReader(inputReader: Reader): ValidatedBackup {
+        var identifiedBarberFlow = false
+        try {
+            val stream = JsonStream(JsonReader(inputReader))
+            val firstToken = try {
+                stream.peek()
+            } catch (e: MalformedJsonException) {
+                throw BackupValidationException(BackupValidationError.NOT_BARBER_FLOW, cause = e)
+            } catch (e: EOFException) {
+                throw BackupValidationException(BackupValidationError.NOT_BARBER_FLOW, cause = e)
+            } catch (e: java.io.IOException) {
+                // android.util.JsonReader (modo estrito) recusa documento que não começa com { ou [
+                // ("null", número, texto) com IOException simples, não MalformedJsonException.
+                throw BackupValidationException(BackupValidationError.NOT_BARBER_FLOW, cause = e)
+            }
+            if (firstToken != JsonToken.BEGIN_OBJECT) {
                 throw BackupValidationException(BackupValidationError.NOT_BARBER_FLOW)
             }
-            document
-        } catch (e: BackupValidationException) {
-            throw e
-        } catch (e: JSONException) {
-            throw BackupValidationException(BackupValidationError.NOT_BARBER_FLOW, cause = e)
-        }
-        val application = root.opt("application") as? String
-        if (application != "Salão em Dia") {
-            throw BackupValidationException(BackupValidationError.NOT_BARBER_FLOW)
-        }
-        val rawVersion = root.opt("databaseVersion")
-        if (rawVersion !is Int && rawVersion !is Long) {
-            throw BackupValidationException(BackupValidationError.CORRUPTED_DATA)
-        }
-        val databaseVersion = (rawVersion as Number).toLong()
-        when {
-            databaseVersion > MAX_SUPPORTED_SCHEMA_VERSION ->
-                throw BackupValidationException(BackupValidationError.NEWER_APP_VERSION)
-            databaseVersion < MIN_SUPPORTED_SCHEMA_VERSION ->
-                throw BackupValidationException(BackupValidationError.OLDER_UNSUPPORTED_VERSION)
-        }
-        try {
-            try { Instant.parse(root.text("exportedAt")) }
-            catch (e: java.time.DateTimeException) {
+
+            val nowMs = now().coerceAtLeast(0L)
+            var seenApplication = false
+            var application: String? = null
+            var seenVersion = false
+            var databaseVersion: Long? = null
+            var versionInvalid = false
+            var seenExportedAt = false
+            var exportedAt: String? = null
+            var exportedAtInvalid = false
+            var seenTables = false
+            var tablesData: ParsedTables? = null
+            var deferredTablesError: BackupValidationException? = null
+            var seenSettings = false
+            var permitirEncaixe: Boolean? = null
+            var deferredSettingsError: BackupValidationException? = null
+            val seenRootKeys = HashSet<String>(8)
+
+            fun headerKnownInvalid(): Boolean {
+                val version = databaseVersion
+                return (seenApplication && application != "Salão em Dia") ||
+                    (seenVersion && (versionInvalid || version == null ||
+                        version > MAX_SUPPORTED_SCHEMA_VERSION ||
+                        version < MIN_SUPPORTED_SCHEMA_VERSION))
+            }
+
+            fun headerKnownValid(): Boolean {
+                val version = databaseVersion
+                return seenApplication && application == "Salão em Dia" &&
+                    seenVersion && !versionInvalid && version != null &&
+                    version in MIN_SUPPORTED_SCHEMA_VERSION..MAX_SUPPORTED_SCHEMA_VERSION
+            }
+
+            stream.beginObject()
+            while (stream.hasNext()) {
+                val key = stream.nextName()
+                if (!seenRootKeys.add(key)) {
+                    if (headerKnownValid()) {
+                        throw BackupValidationException(BackupValidationError.CORRUPTED_DATA)
+                    }
+                    if (deferredTablesError == null) {
+                        deferredTablesError = BackupValidationException(BackupValidationError.CORRUPTED_DATA)
+                    }
+                    stream.skipValue()
+                    continue
+                }
+                when (key) {
+                    "application" -> {
+                        seenApplication = true
+                        if (stream.peek() == JsonToken.STRING) {
+                            application = stream.nextString()
+                            if (application == "Salão em Dia") {
+                                identifiedBarberFlow = true
+                            }
+                        } else {
+                            stream.skipValue()
+                            application = null
+                        }
+                    }
+                    "databaseVersion" -> {
+                        seenVersion = true
+                        if (stream.peek() == JsonToken.NUMBER) {
+                            val parsed = stream.nextString().toLongOrNull()
+                            if (parsed != null) {
+                                databaseVersion = parsed
+                            } else {
+                                versionInvalid = true
+                            }
+                        } else {
+                            stream.skipValue()
+                            versionInvalid = true
+                        }
+                    }
+                    "exportedAt" -> {
+                        seenExportedAt = true
+                        if (stream.peek() == JsonToken.STRING) {
+                            exportedAt = stream.nextString()
+                        } else {
+                            stream.skipValue()
+                            exportedAtInvalid = true
+                        }
+                    }
+                    "tables" -> {
+                        seenTables = true
+                        if (headerKnownInvalid()) {
+                            stream.skipValue()
+                        } else {
+                            try {
+                                tablesData = readTables(stream, nowMs)
+                            } catch (e: BackupValidationException) {
+                                if (e.error == BackupValidationError.FILE_TOO_LARGE ||
+                                    e.error == BackupValidationError.OUT_OF_MEMORY ||
+                                    headerKnownValid()
+                                ) {
+                                    throw e
+                                }
+                                deferredTablesError = e
+                                finishSkippedPropertyValue(stream)
+                            } catch (e: IllegalArgumentException) {
+                                val wrapped = BackupValidationException(BackupValidationError.CORRUPTED_DATA, cause = e)
+                                if (headerKnownValid()) {
+                                    throw wrapped
+                                }
+                                deferredTablesError = wrapped
+                                finishSkippedPropertyValue(stream)
+                            }
+                        }
+                    }
+                    "settings" -> {
+                        seenSettings = true
+                        if (headerKnownInvalid()) {
+                            stream.skipValue()
+                        } else {
+                            try {
+                                permitirEncaixe = readSettings(stream)
+                            } catch (e: BackupValidationException) {
+                                throw e
+                            } catch (e: IllegalArgumentException) {
+                                val wrapped = BackupValidationException(BackupValidationError.CORRUPTED_DATA, cause = e)
+                                if (headerKnownValid()) {
+                                    throw wrapped
+                                }
+                                deferredSettingsError = wrapped
+                                finishSkippedPropertyValue(stream)
+                            }
+                        }
+                    }
+                    else -> stream.skipValue()
+                }
+            }
+            stream.endObject()
+
+            val trailing = try {
+                stream.peek()
+            } catch (e: MalformedJsonException) {
+                throw BackupValidationException(BackupValidationError.NOT_BARBER_FLOW, cause = e)
+            }
+            if (trailing != JsonToken.END_DOCUMENT) {
+                throw BackupValidationException(BackupValidationError.NOT_BARBER_FLOW)
+            }
+
+            if (application != "Salão em Dia") {
+                throw BackupValidationException(BackupValidationError.NOT_BARBER_FLOW)
+            }
+            val resolvedVersion = if (!seenVersion || versionInvalid) null else databaseVersion
+            if (resolvedVersion == null) {
+                throw BackupValidationException(BackupValidationError.CORRUPTED_DATA)
+            }
+            when {
+                resolvedVersion > MAX_SUPPORTED_SCHEMA_VERSION ->
+                    throw BackupValidationException(BackupValidationError.NEWER_APP_VERSION)
+                resolvedVersion < MIN_SUPPORTED_SCHEMA_VERSION ->
+                    throw BackupValidationException(BackupValidationError.OLDER_UNSUPPORTED_VERSION)
+            }
+            val resolvedExportedAt = exportedAt
+            if (!seenExportedAt || exportedAtInvalid || resolvedExportedAt.isNullOrBlank()) {
+                throw BackupValidationException(BackupValidationError.CORRUPTED_DATA)
+            }
+            try {
+                Instant.parse(resolvedExportedAt)
+            } catch (e: java.time.DateTimeException) {
                 throw BackupValidationException(BackupValidationError.CORRUPTED_DATA, cause = e)
             }
-            val tables = root.opt("tables") as? JSONObject
-                ?: throw BackupValidationException(BackupValidationError.CORRUPTED_DATA)
-            val requiredTables = setOf("services", "professionals", "clients", "working_hours", "time_blocks", "appointments", "bot_settings")
-            val allowedTables = requiredTables + setOf("professional_services", "conversation_sessions", "outbox", "messaging_bindings", "conversation_preferences", "conversation_metrics", "reminders", "local_audit_events", "conversation_menus", "message_templates")
-            val names = tables.keys().asSequence().toSet()
-            require(names.containsAll(requiredTables) && allowedTables.containsAll(names)) { "Invalid backup tables" }
-            var count = 0
-            for (name in names) {
-                val rows = tables.opt(name) as? JSONArray ?: throw IllegalArgumentException("Invalid backup table")
-                count += rows.length()
-                if (count > MAX_RESTORE_RECORDS) {
-                    throw BackupValidationException(BackupValidationError.TOO_MANY_RECORDS)
-                }
+            deferredTablesError?.let { throw it }
+            val parsedTables = tablesData
+            if (!seenTables || parsedTables == null) {
+                throw BackupValidationException(BackupValidationError.CORRUPTED_DATA)
             }
-            fun rows(name: String): List<JSONObject> {
-                val values = tables.opt(name) as JSONArray
-                return (0 until values.length()).map { values.opt(it) as? JSONObject ?: throw IllegalArgumentException("Invalid backup row") }
-            }
-            val services = rows("services").map { ServiceEntity(it.text("id"), it.text("name"), it.intValue("durationMinutes"), it.integer("priceCents"), it.flag("active")) }
-            val professionals = rows("professionals").map { ProfessionalEntity(it.text("id"), it.text("name"), it.flag("active")) }
-            val clients = rows("clients").map {
-                val rawSource = it.opt("source")
-                val source = when {
-                    rawSource == null || rawSource == JSONObject.NULL -> null
-                    rawSource is String -> rawSource.takeIf { value -> value.isNotBlank() }
-                    else -> throw IllegalArgumentException("Invalid text field: source")
-                }
-                val nameConfirmed = if (it.has("nameConfirmed") && !it.isNull("nameConfirmed")) it.flag("nameConfirmed") else true
-                ClientEntity(it.text("id"), it.text("name"), it.text("phone", allowBlank = true), source, nameConfirmed)
-            }
-            val hours = rows("working_hours").map { WorkingHoursEntity(it.text("id"), it.text("professionalId"), it.intValue("dayOfWeek"), it.intValue("startMinute"), it.intValue("endMinute")) }
-            val blocks = rows("time_blocks").map { TimeBlockEntity(it.text("id"), it.text("professionalId"), it.integer("startsAtEpochMs"), it.integer("endsAtEpochMs"), it.text("reason", allowBlank = true)) }
-            val appointments = rows("appointments").map { AppointmentEntity(it.text("id"), it.text("clientId"), it.text("professionalId"), it.text("serviceId"), it.integer("startsAtEpochMs"), it.integer("endsAtEpochMs"), it.text("status")) }
-            val settingsRows = rows("bot_settings")
-            require(settingsRows.size <= 1) { "Duplicate bot settings" }
-            val settings = settingsRows.singleOrNull()?.let {
-                require(it.integer("singleton") == 1L) { "Invalid settings identity" }
-                it.flag("paused") // Validate the stored value even though restored automation always stays paused.
-                val timezone = it.text("timezone")
-                try { ZoneId.of(timezone) }
-                catch (_: java.time.DateTimeException) { throw IllegalArgumentException("Invalid business timezone") }
-                BotSettingsEntity(paused = true, timezone = timezone)
-            } ?: BotSettingsEntity(paused = true)
+            deferredSettingsError?.let { throw it }
 
-            val serviceIds = uniqueIds(services.map { it.id })
-            val professionalIds = uniqueIds(professionals.map { it.id })
-            val professionalServices = if (!tables.has("professional_services")) {
-                // Backups anteriores (v2..v11) não tinham a tabela: materializa todos os pares para manter compatibilidade.
-                professionals.flatMap { professional ->
-                    services.map { service ->
-                        ProfessionalServiceEntity(professionalId = professional.id, serviceId = service.id)
-                    }
-                }
-            } else {
-                val parsed = rows("professional_services").map { row ->
-                    ProfessionalServiceEntity(
-                        professionalId = row.text("professionalId"),
-                        serviceId = row.text("serviceId"),
-                    )
-                }
-                require(parsed.toSet().size == parsed.size) { "Duplicate professional service link" }
-                parsed.filter { it.professionalId in professionalIds && it.serviceId in serviceIds }
-            }
-            val clientIds = uniqueIds(clients.map { it.id })
-            uniqueIds(hours.map { it.id })
-            uniqueIds(blocks.map { it.id })
-            uniqueIds(appointments.map { it.id })
-            require(hours.all { it.professionalId in professionalIds } && blocks.all { it.professionalId in professionalIds }) { "Missing professional reference" }
-            for (appointment in appointments) {
-                require(appointment.clientId in clientIds && appointment.professionalId in professionalIds && appointment.serviceId in serviceIds) { "Missing appointment reference" }
-                require(appointment.endsAtEpochMs > appointment.startsAtEpochMs) { "Invalid appointment interval" }
-                require(appointment.status in setOf("CONFIRMED", "CANCELLED")) { "Invalid appointment status" }
-            }
-            appointments.filter { it.status == "CONFIRMED" }.groupBy { it.professionalId }.values.forEach { bookings ->
-                val sorted = bookings.sortedBy { it.startsAtEpochMs }
-                require(sorted.zipWithNext().all { (first, second) -> first.endsAtEpochMs <= second.startsAtEpochMs }) { "Overlapping confirmed appointments" }
-            }
-            val nowMs = now().coerceAtLeast(0L)
-            val bindingRows = if (tables.has("messaging_bindings")) rows("messaging_bindings") else emptyList()
-            uniqueIds(bindingRows.map { it.text("conversationId") })
-            val bindings = bindingRows.mapNotNull {
-                val conversationId = it.text("conversationId")
-                if (!WA_CONVERSATION_ID.matches(conversationId)) return@mapNotNull null
-                val displayLabel = it.text("displayLabel", allowBlank = true).take(120)
-                val rawClientId = it.opt("clientId")
-                val rawClient = when {
-                    rawClientId == null || rawClientId == JSONObject.NULL -> null
-                    rawClientId is String -> rawClientId.takeIf { value -> value.isNotBlank() }
-                    else -> throw IllegalArgumentException("Invalid text field: clientId")
-                }
-                val wasPaused = if (it.has("paused") && !it.isNull("paused")) it.flag("paused") else false
-                val blocked = if (it.has("blocked") && !it.isNull("blocked")) it.flag("blocked") else false
-                val lastSeenAt = if (it.has("lastSeenAt") && !it.isNull("lastSeenAt")) {
-                    it.integer("lastSeenAt").coerceIn(0L, nowMs)
-                } else 0L
-                if (it.has("automationSince") && !it.isNull("automationSince")) it.integer("automationSince")
-                if (it.has("lastProcessedAt") && !it.isNull("lastProcessedAt")) it.integer("lastProcessedAt")
-                if (it.has("invalidStreak") && !it.isNull("invalidStreak")) it.intValue("invalidStreak")
-                val resolvedClientId = rawClient?.takeIf { id -> id in clientIds }
-                val manuallyPausedUnlinked = rawClient == null && wasPaused
-                if (!blocked && resolvedClientId == null && !manuallyPausedUnlinked) return@mapNotNull null
-                MessagingBindingEntity(
-                    conversationId = conversationId,
-                    displayLabel = displayLabel,
-                    clientId = resolvedClientId,
-                    paused = true,
-                    lastSeenAt = lastSeenAt,
-                    // Nunca herda automationSince no futuro (relógio adiantado) nem reprocessa histórico anterior ao restore.
-                    automationSince = nowMs,
-                    lastProcessedAt = 0L,
-                    blocked = blocked,
-                    invalidStreak = 0,
-                )
-            }
-            val preferenceRows = if (tables.has("conversation_preferences")) rows("conversation_preferences") else emptyList()
-            require(preferenceRows.size <= 1) { "Duplicate conversation preferences" }
-            val defaultPreferences = ConversationPreferencesEntity()
-            val preferences = preferenceRows.singleOrNull()?.let {
-                require(it.integer("singleton") == 1L) { "Invalid conversation preferences identity" }
-                ConversationPreferencesEntity(
-                    singleton = 1,
-                    timeoutMinutes = if (it.has("timeoutMinutes") && !it.isNull("timeoutMinutes")) it.intValue("timeoutMinutes") else defaultPreferences.timeoutMinutes,
-                    greeting = if (it.has("greeting") && !it.isNull("greeting")) it.text("greeting") else defaultPreferences.greeting,
-                    invalidInput = if (it.has("invalidInput") && !it.isNull("invalidInput")) it.text("invalidInput") else defaultPreferences.invalidInput,
-                    metricsConsent = if (it.has("metricsConsent") && !it.isNull("metricsConsent")) it.flag("metricsConsent") else defaultPreferences.metricsConsent,
-                    menusOnly = if (it.has("menusOnly") && !it.isNull("menusOnly")) it.flag("menusOnly") else defaultPreferences.menusOnly,
-                    stylePresetId = if (it.has("stylePresetId") && !it.isNull("stylePresetId")) it.text("stylePresetId") else defaultPreferences.stylePresetId,
-                    styleEmojis = if (it.has("styleEmojis") && !it.isNull("styleEmojis")) it.flag("styleEmojis") else defaultPreferences.styleEmojis,
-                    styleFormal = if (it.has("styleFormal") && !it.isNull("styleFormal")) it.flag("styleFormal") else defaultPreferences.styleFormal,
-                    styleConcise = if (it.has("styleConcise") && !it.isNull("styleConcise")) it.flag("styleConcise") else defaultPreferences.styleConcise,
-                    frameStyle = if (it.has("frameStyle") && !it.isNull("frameStyle")) it.text("frameStyle") else defaultPreferences.frameStyle,
-                    frameTitle = if (it.has("frameTitle") && !it.isNull("frameTitle")) it.text("frameTitle", allowBlank = true) else defaultPreferences.frameTitle,
-                    paymentMode = if (it.has("paymentMode") && !it.isNull("paymentMode")) it.text("paymentMode") else defaultPreferences.paymentMode,
-                    pixKey = if (it.has("pixKey") && !it.isNull("pixKey")) it.text("pixKey", allowBlank = true) else defaultPreferences.pixKey,
-                )
-            }
-            val metricRows = if (tables.has("conversation_metrics")) rows("conversation_metrics") else emptyList()
-            uniqueIds(metricRows.map { it.text("source") })
-            // Counter rows are validated so a malformed backup is rejected as a whole, but never imported:
-            // metrics consent is an act on this device (LGPD) and is not restored from a file, so neither are
-            // the counters it guards. Legacy greeting/invalidInput texts are unused by the robot and stay default.
-            metricRows.forEach {
-                when (val source = it.text("source")) {
-                    "simulator", "operational" -> ConversationMetricsEntity(
-                        source = source,
-                        started = it.integer("started"),
-                        completed = it.integer("completed"),
-                        failed = it.integer("failed"),
-                        human = it.integer("human"),
-                    )
-                    else -> throw IllegalArgumentException("Invalid conversation metrics source")
-                }
-            }
-            val restoredPreferences = preferences?.copy(
-                metricsConsent = false,
-                greeting = defaultPreferences.greeting,
-                invalidInput = defaultPreferences.invalidInput,
-            )
-            val permitirEncaixe = if (root.has("settings") && !root.isNull("settings")) {
-                val settingsJson = root.opt("settings") as? JSONObject
-                    ?: throw IllegalArgumentException("Invalid backup settings")
-                if (settingsJson.has("permitirEncaixe") && !settingsJson.isNull("permitirEncaixe")) {
-                    val raw = settingsJson.opt("permitirEncaixe")
-                    require(raw is Boolean) { "Invalid boolean field: permitirEncaixe" }
-                    raw
-                } else {
-                    null
-                }
-            } else {
-                null
-            }
-            return ValidatedBackup(
-                services = services,
-                professionals = professionals,
-                professionalServices = professionalServices,
-                clients = clients,
-                hours = hours,
-                blocks = blocks,
-                appointments = appointments,
-                bindings = bindings,
-                restoredPreferences = restoredPreferences,
-                settings = settings,
-                permitirEncaixe = permitirEncaixe,
-            )
+            return buildValidatedBackup(parsedTables, if (seenSettings) permitirEncaixe else null, nowMs)
         } catch (e: BackupValidationException) {
             throw e
+        } catch (oom: OutOfMemoryError) {
+            throw BackupValidationException(BackupValidationError.OUT_OF_MEMORY, cause = oom)
+        } catch (e: MalformedJsonException) {
+            throw BackupValidationException(
+                if (identifiedBarberFlow) BackupValidationError.CORRUPTED_DATA else BackupValidationError.NOT_BARBER_FLOW,
+                cause = e,
+            )
+        } catch (e: EOFException) {
+            throw BackupValidationException(
+                if (identifiedBarberFlow) BackupValidationError.CORRUPTED_DATA else BackupValidationError.NOT_BARBER_FLOW,
+                cause = e,
+            )
         } catch (e: IllegalArgumentException) {
+            throw BackupValidationException(BackupValidationError.CORRUPTED_DATA, cause = e)
+        } catch (e: IllegalStateException) {
             throw BackupValidationException(BackupValidationError.CORRUPTED_DATA, cause = e)
         }
     }
 
-    private fun uniqueIds(ids: List<String>): Set<String> = ids.toSet().also {
-        require(it.size == ids.size) { "Duplicate backup identity" }
+    private fun finishSkippedPropertyValue(stream: JsonStream) {
+        if (stream.depth > 1) {
+            stream.drainToDepth(1)
+        } else {
+            val next = stream.peek()
+            if (next != JsonToken.NAME && next != JsonToken.END_OBJECT && next != JsonToken.END_DOCUMENT) {
+                stream.skipValue()
+            }
+        }
     }
 
-    private fun JSONObject.text(name: String, allowBlank: Boolean = false): String {
-        val value = opt(name)
-        require(value is String && (allowBlank || value.isNotBlank())) { "Invalid text field: $name" }
+    private fun readTables(stream: JsonStream, nowMs: Long): ParsedTables {
+        require(stream.peek() == JsonToken.BEGIN_OBJECT) { "Invalid backup tables" }
+        val seenTables = HashSet<String>(EXPORT_TABLES.size)
+        val services = ArrayList<ServiceEntity>()
+        val serviceIds = HashSet<String>()
+        val professionals = ArrayList<ProfessionalEntity>()
+        val professionalIds = HashSet<String>()
+        val professionalServices = ArrayList<ProfessionalServiceEntity>()
+        val seenProfessionalServices = HashSet<ProfessionalServiceEntity>()
+        val clients = ArrayList<ClientEntity>()
+        val clientIds = HashSet<String>()
+        val hours = ArrayList<WorkingHoursEntity>()
+        val blocks = ArrayList<TimeBlockEntity>()
+        val appointments = ArrayList<AppointmentEntity>()
+        val rawBindings = ArrayList<RawBinding>()
+        var restoredPreferences: ConversationPreferencesEntity? = null
+        var settings: BotSettingsEntity? = null
+        var restorableCount = 0
+
+        fun countRestorableRow() {
+            restorableCount += 1
+            if (restorableCount > MAX_RESTORE_RECORDS) {
+                throw BackupValidationException(BackupValidationError.TOO_MANY_RECORDS)
+            }
+        }
+
+        stream.beginObject()
+        while (stream.hasNext()) {
+            val tableName = stream.nextName()
+            require(tableName in ALLOWED_TABLES) { "Invalid backup tables" }
+            require(seenTables.add(tableName)) { "Duplicate backup table" }
+            require(stream.peek() == JsonToken.BEGIN_ARRAY) { "Invalid backup table" }
+            when (tableName) {
+                "services" -> {
+                    stream.beginArray()
+                    while (stream.hasNext()) {
+                        countRestorableRow()
+                        val item = readServiceRow(stream)
+                        require(serviceIds.add(item.id)) { "Duplicate backup identity" }
+                        services.add(item)
+                    }
+                    stream.endArray()
+                }
+                "professionals" -> {
+                    stream.beginArray()
+                    while (stream.hasNext()) {
+                        countRestorableRow()
+                        val item = readProfessionalRow(stream)
+                        require(professionalIds.add(item.id)) { "Duplicate backup identity" }
+                        professionals.add(item)
+                    }
+                    stream.endArray()
+                }
+                "professional_services" -> {
+                    stream.beginArray()
+                    while (stream.hasNext()) {
+                        countRestorableRow()
+                        val item = readProfessionalServiceRow(stream)
+                        require(seenProfessionalServices.add(item)) { "Duplicate professional service link" }
+                        professionalServices.add(item)
+                    }
+                    stream.endArray()
+                }
+                "clients" -> {
+                    stream.beginArray()
+                    while (stream.hasNext()) {
+                        countRestorableRow()
+                        val item = readClientRow(stream)
+                        require(clientIds.add(item.id)) { "Duplicate backup identity" }
+                        clients.add(item)
+                    }
+                    stream.endArray()
+                }
+                "working_hours" -> {
+                    val seenIds = HashSet<String>()
+                    stream.beginArray()
+                    while (stream.hasNext()) {
+                        countRestorableRow()
+                        val item = readWorkingHoursRow(stream)
+                        require(seenIds.add(item.id)) { "Duplicate backup identity" }
+                        hours.add(item)
+                    }
+                    stream.endArray()
+                }
+                "time_blocks" -> {
+                    val seenIds = HashSet<String>()
+                    stream.beginArray()
+                    while (stream.hasNext()) {
+                        countRestorableRow()
+                        val item = readTimeBlockRow(stream)
+                        require(seenIds.add(item.id)) { "Duplicate backup identity" }
+                        blocks.add(item)
+                    }
+                    stream.endArray()
+                }
+                "appointments" -> {
+                    val seenIds = HashSet<String>()
+                    stream.beginArray()
+                    while (stream.hasNext()) {
+                        countRestorableRow()
+                        val item = readAppointmentRow(stream)
+                        require(seenIds.add(item.id)) { "Duplicate backup identity" }
+                        appointments.add(item)
+                    }
+                    stream.endArray()
+                }
+                "bot_settings" -> {
+                    stream.beginArray()
+                    while (stream.hasNext()) {
+                        countRestorableRow()
+                        require(settings == null) { "Duplicate bot settings" }
+                        settings = readBotSettingsRow(stream)
+                    }
+                    stream.endArray()
+                }
+                "messaging_bindings" -> {
+                    val seenConversationIds = HashSet<String>()
+                    stream.beginArray()
+                    while (stream.hasNext()) {
+                        countRestorableRow()
+                        readMessagingBindingRow(stream, seenConversationIds, nowMs)?.let { rawBindings.add(it) }
+                    }
+                    stream.endArray()
+                }
+                "conversation_preferences" -> {
+                    stream.beginArray()
+                    while (stream.hasNext()) {
+                        countRestorableRow()
+                        require(restoredPreferences == null) { "Duplicate conversation preferences" }
+                        restoredPreferences = readConversationPreferencesRow(stream)
+                    }
+                    stream.endArray()
+                }
+                "conversation_metrics" -> {
+                    // Counter rows are validated so a malformed backup is rejected as a whole, but never imported
+                    // and never counted toward the restorable record limit: metrics consent is an act on this
+                    // device (LGPD) and is not restored from a file.
+                    val seenSources = HashSet<String>(4)
+                    stream.beginArray()
+                    while (stream.hasNext()) {
+                        validateConversationMetricsRow(stream, seenSources)
+                    }
+                    stream.endArray()
+                }
+                else -> {
+                    // Runtime/audit tables (outbox, conversation_sessions, reminders, local_audit_events,
+                    // conversation_menus, message_templates) are never restored and are skipped in streaming.
+                    stream.skipValue()
+                }
+            }
+        }
+        stream.endObject()
+        require(seenTables.containsAll(REQUIRED_TABLES)) { "Invalid backup tables" }
+        return ParsedTables(
+            services = services,
+            serviceIds = serviceIds,
+            professionals = professionals,
+            professionalIds = professionalIds,
+            professionalServices = if ("professional_services" in seenTables) professionalServices else null,
+            clients = clients,
+            clientIds = clientIds,
+            hours = hours,
+            blocks = blocks,
+            appointments = appointments,
+            rawBindings = rawBindings,
+            restoredPreferences = restoredPreferences,
+            settings = settings,
+        )
+    }
+
+    private fun buildValidatedBackup(
+        parsed: ParsedTables,
+        permitirEncaixe: Boolean?,
+        nowMs: Long,
+    ): ValidatedBackup {
+        val serviceIds = parsed.serviceIds
+        val professionalIds = parsed.professionalIds
+        val clientIds = parsed.clientIds
+        require(parsed.hours.all { it.professionalId in professionalIds } && parsed.blocks.all { it.professionalId in professionalIds }) {
+            "Missing professional reference"
+        }
+        val confirmedByProfessional = HashMap<String, ArrayList<AppointmentEntity>>()
+        for (appointment in parsed.appointments) {
+            require(
+                appointment.clientId in clientIds &&
+                    appointment.professionalId in professionalIds &&
+                    appointment.serviceId in serviceIds,
+            ) { "Missing appointment reference" }
+            if (appointment.status == "CONFIRMED") {
+                confirmedByProfessional.getOrPut(appointment.professionalId) { ArrayList() }.add(appointment)
+            }
+        }
+        for (bookings in confirmedByProfessional.values) {
+            bookings.sortBy { it.startsAtEpochMs }
+            for (i in 1 until bookings.size) {
+                require(bookings[i - 1].endsAtEpochMs <= bookings[i].startsAtEpochMs) {
+                    "Overlapping confirmed appointments"
+                }
+            }
+        }
+        val bindings = parsed.rawBindings.mapNotNull { raw ->
+            val resolvedClientId = raw.clientId?.takeIf { id -> id in clientIds }
+            val manuallyPausedUnlinked = raw.clientId == null && raw.wasPaused
+            if (!raw.blocked && resolvedClientId == null && !manuallyPausedUnlinked) return@mapNotNull null
+            MessagingBindingEntity(
+                conversationId = raw.conversationId,
+                displayLabel = raw.displayLabel,
+                clientId = resolvedClientId,
+                paused = true,
+                lastSeenAt = raw.lastSeenAt,
+                // Nunca herda automationSince no futuro (relógio adiantado) nem reprocessa histórico anterior ao restore.
+                automationSince = nowMs,
+                lastProcessedAt = 0L,
+                blocked = raw.blocked,
+                invalidStreak = 0,
+            )
+        }
+        val professionalServices = parsed.professionalServices
+            // Vínculo de profissional ou serviço que não está na cópia é descartado (não recusa a cópia).
+            ?.filter { it.professionalId in professionalIds && it.serviceId in serviceIds }
+            // Cópias anteriores à tabela de vínculos: todos fazem tudo, como antes da regra existir.
+            ?: parsed.professionals.flatMap { professional ->
+                parsed.services.map { service ->
+                    ProfessionalServiceEntity(professionalId = professional.id, serviceId = service.id)
+                }
+            }
+        return ValidatedBackup(
+            services = parsed.services,
+            professionals = parsed.professionals,
+            professionalServices = professionalServices,
+            clients = parsed.clients,
+            hours = parsed.hours,
+            blocks = parsed.blocks,
+            appointments = parsed.appointments,
+            bindings = bindings,
+            restoredPreferences = parsed.restoredPreferences,
+            settings = parsed.settings ?: BotSettingsEntity(paused = true),
+            permitirEncaixe = permitirEncaixe,
+        )
+    }
+
+    private fun readServiceRow(stream: JsonStream): ServiceEntity {
+        require(stream.peek() == JsonToken.BEGIN_OBJECT) { "Invalid backup row" }
+        stream.beginObject()
+        var id: String? = null
+        var name: String? = null
+        var durationMinutes: Int? = null
+        var priceCents: Long? = null
+        var active: Boolean? = null
+        while (stream.hasNext()) {
+            when (stream.nextName()) {
+                "id" -> id = readStrictString(stream, "id")
+                "name" -> name = readStrictString(stream, "name")
+                "durationMinutes" -> durationMinutes = readStrictInt(stream, "durationMinutes")
+                "priceCents" -> priceCents = readStrictLong(stream, "priceCents")
+                "active" -> active = readStrictFlag(stream, "active")
+                else -> stream.skipValue()
+            }
+        }
+        stream.endObject()
+        return ServiceEntity(
+            id = requireField(id, "id"),
+            name = requireField(name, "name"),
+            durationMinutes = requireField(durationMinutes, "durationMinutes"),
+            priceCents = requireField(priceCents, "priceCents"),
+            active = requireField(active, "active"),
+        )
+    }
+
+    private fun readProfessionalRow(stream: JsonStream): ProfessionalEntity {
+        require(stream.peek() == JsonToken.BEGIN_OBJECT) { "Invalid backup row" }
+        stream.beginObject()
+        var id: String? = null
+        var name: String? = null
+        var active: Boolean? = null
+        while (stream.hasNext()) {
+            when (stream.nextName()) {
+                "id" -> id = readStrictString(stream, "id")
+                "name" -> name = readStrictString(stream, "name")
+                "active" -> active = readStrictFlag(stream, "active")
+                else -> stream.skipValue()
+            }
+        }
+        stream.endObject()
+        return ProfessionalEntity(
+            id = requireField(id, "id"),
+            name = requireField(name, "name"),
+            active = requireField(active, "active"),
+        )
+    }
+
+    private fun readProfessionalServiceRow(stream: JsonStream): ProfessionalServiceEntity {
+        require(stream.peek() == JsonToken.BEGIN_OBJECT) { "Invalid backup row" }
+        stream.beginObject()
+        var professionalId: String? = null
+        var serviceId: String? = null
+        while (stream.hasNext()) {
+            when (stream.nextName()) {
+                "professionalId" -> professionalId = readStrictString(stream, "professionalId")
+                "serviceId" -> serviceId = readStrictString(stream, "serviceId")
+                else -> stream.skipValue()
+            }
+        }
+        stream.endObject()
+        return ProfessionalServiceEntity(
+            professionalId = requireField(professionalId, "professionalId"),
+            serviceId = requireField(serviceId, "serviceId"),
+        )
+    }
+
+    private fun readClientRow(stream: JsonStream): ClientEntity {
+        require(stream.peek() == JsonToken.BEGIN_OBJECT) { "Invalid backup row" }
+        stream.beginObject()
+        var id: String? = null
+        var name: String? = null
+        var phone: String? = null
+        var source: String? = null
+        var nameConfirmed = true
+        while (stream.hasNext()) {
+            when (stream.nextName()) {
+                "id" -> id = readStrictString(stream, "id")
+                "name" -> name = readStrictString(stream, "name")
+                "phone" -> phone = readStrictString(stream, "phone", allowBlank = true)
+                "source" -> {
+                    source = if (skipIfNull(stream)) {
+                        null
+                    } else {
+                        readStrictString(stream, "source", allowBlank = true).takeIf { it.isNotBlank() }
+                    }
+                }
+                "nameConfirmed" -> {
+                    nameConfirmed = if (skipIfNull(stream)) true else readStrictFlag(stream, "nameConfirmed")
+                }
+                else -> stream.skipValue()
+            }
+        }
+        stream.endObject()
+        return ClientEntity(
+            id = requireField(id, "id"),
+            name = requireField(name, "name"),
+            phone = requireField(phone, "phone"),
+            source = source,
+            nameConfirmed = nameConfirmed,
+        )
+    }
+
+    private fun readWorkingHoursRow(stream: JsonStream): WorkingHoursEntity {
+        require(stream.peek() == JsonToken.BEGIN_OBJECT) { "Invalid backup row" }
+        stream.beginObject()
+        var id: String? = null
+        var professionalId: String? = null
+        var dayOfWeek: Int? = null
+        var startMinute: Int? = null
+        var endMinute: Int? = null
+        while (stream.hasNext()) {
+            when (stream.nextName()) {
+                "id" -> id = readStrictString(stream, "id")
+                "professionalId" -> professionalId = readStrictString(stream, "professionalId")
+                "dayOfWeek" -> dayOfWeek = readStrictInt(stream, "dayOfWeek")
+                "startMinute" -> startMinute = readStrictInt(stream, "startMinute")
+                "endMinute" -> endMinute = readStrictInt(stream, "endMinute")
+                else -> stream.skipValue()
+            }
+        }
+        stream.endObject()
+        return WorkingHoursEntity(
+            id = requireField(id, "id"),
+            professionalId = requireField(professionalId, "professionalId"),
+            dayOfWeek = requireField(dayOfWeek, "dayOfWeek"),
+            startMinute = requireField(startMinute, "startMinute"),
+            endMinute = requireField(endMinute, "endMinute"),
+        )
+    }
+
+    private fun readTimeBlockRow(stream: JsonStream): TimeBlockEntity {
+        require(stream.peek() == JsonToken.BEGIN_OBJECT) { "Invalid backup row" }
+        stream.beginObject()
+        var id: String? = null
+        var professionalId: String? = null
+        var startsAtEpochMs: Long? = null
+        var endsAtEpochMs: Long? = null
+        var reason: String? = null
+        while (stream.hasNext()) {
+            when (stream.nextName()) {
+                "id" -> id = readStrictString(stream, "id")
+                "professionalId" -> professionalId = readStrictString(stream, "professionalId")
+                "startsAtEpochMs" -> startsAtEpochMs = readStrictLong(stream, "startsAtEpochMs")
+                "endsAtEpochMs" -> endsAtEpochMs = readStrictLong(stream, "endsAtEpochMs")
+                "reason" -> reason = readStrictString(stream, "reason", allowBlank = true)
+                else -> stream.skipValue()
+            }
+        }
+        stream.endObject()
+        return TimeBlockEntity(
+            id = requireField(id, "id"),
+            professionalId = requireField(professionalId, "professionalId"),
+            startsAtEpochMs = requireField(startsAtEpochMs, "startsAtEpochMs"),
+            endsAtEpochMs = requireField(endsAtEpochMs, "endsAtEpochMs"),
+            reason = requireField(reason, "reason"),
+        )
+    }
+
+    private fun readAppointmentRow(stream: JsonStream): AppointmentEntity {
+        require(stream.peek() == JsonToken.BEGIN_OBJECT) { "Invalid backup row" }
+        stream.beginObject()
+        var id: String? = null
+        var clientId: String? = null
+        var professionalId: String? = null
+        var serviceId: String? = null
+        var startsAtEpochMs: Long? = null
+        var endsAtEpochMs: Long? = null
+        var status: String? = null
+        while (stream.hasNext()) {
+            when (stream.nextName()) {
+                "id" -> id = readStrictString(stream, "id")
+                "clientId" -> clientId = readStrictString(stream, "clientId")
+                "professionalId" -> professionalId = readStrictString(stream, "professionalId")
+                "serviceId" -> serviceId = readStrictString(stream, "serviceId")
+                "startsAtEpochMs" -> startsAtEpochMs = readStrictLong(stream, "startsAtEpochMs")
+                "endsAtEpochMs" -> endsAtEpochMs = readStrictLong(stream, "endsAtEpochMs")
+                "status" -> status = readStrictString(stream, "status")
+                else -> stream.skipValue()
+            }
+        }
+        stream.endObject()
+        val start = requireField(startsAtEpochMs, "startsAtEpochMs")
+        val end = requireField(endsAtEpochMs, "endsAtEpochMs")
+        val resolvedStatus = requireField(status, "status")
+        require(end > start) { "Invalid appointment interval" }
+        require(resolvedStatus in VALID_APPOINTMENT_STATUSES) { "Invalid appointment status" }
+        return AppointmentEntity(
+            id = requireField(id, "id"),
+            clientId = requireField(clientId, "clientId"),
+            professionalId = requireField(professionalId, "professionalId"),
+            serviceId = requireField(serviceId, "serviceId"),
+            startsAtEpochMs = start,
+            endsAtEpochMs = end,
+            status = resolvedStatus,
+        )
+    }
+
+    private fun readBotSettingsRow(stream: JsonStream): BotSettingsEntity {
+        require(stream.peek() == JsonToken.BEGIN_OBJECT) { "Invalid backup row" }
+        stream.beginObject()
+        var singleton: Long? = null
+        var pausedPresent = false
+        var timezone: String? = null
+        while (stream.hasNext()) {
+            when (stream.nextName()) {
+                "singleton" -> singleton = readStrictLong(stream, "singleton")
+                "paused" -> {
+                    readStrictFlag(stream, "paused") // Validate the stored value even though restored automation always stays paused.
+                    pausedPresent = true
+                }
+                "timezone" -> timezone = readStrictString(stream, "timezone")
+                else -> stream.skipValue()
+            }
+        }
+        stream.endObject()
+        require(requireField(singleton, "singleton") == 1L) { "Invalid settings identity" }
+        require(pausedPresent) { "Invalid boolean field: paused" }
+        val resolvedTimezone = requireField(timezone, "timezone")
+        try {
+            ZoneId.of(resolvedTimezone)
+        } catch (_: java.time.DateTimeException) {
+            throw IllegalArgumentException("Invalid business timezone")
+        }
+        return BotSettingsEntity(paused = true, timezone = resolvedTimezone)
+    }
+
+    private fun readMessagingBindingRow(
+        stream: JsonStream,
+        seenConversationIds: MutableSet<String>,
+        nowMs: Long,
+    ): RawBinding? {
+        require(stream.peek() == JsonToken.BEGIN_OBJECT) { "Invalid backup row" }
+        stream.beginObject()
+        var conversationId: String? = null
+        var displayLabel: String? = null
+        var clientId: String? = null
+        var wasPaused = false
+        var blocked = false
+        var lastSeenAt = 0L
+        while (stream.hasNext()) {
+            when (stream.nextName()) {
+                "conversationId" -> conversationId = readStrictString(stream, "conversationId")
+                "displayLabel" -> displayLabel = readStrictString(stream, "displayLabel", allowBlank = true).take(120)
+                "clientId" -> {
+                    clientId = if (skipIfNull(stream)) {
+                        null
+                    } else {
+                        readStrictString(stream, "clientId", allowBlank = true).takeIf { it.isNotBlank() }
+                    }
+                }
+                "paused" -> wasPaused = if (skipIfNull(stream)) false else readStrictFlag(stream, "paused")
+                "blocked" -> blocked = if (skipIfNull(stream)) false else readStrictFlag(stream, "blocked")
+                "lastSeenAt" -> lastSeenAt = if (skipIfNull(stream)) 0L else readStrictLong(stream, "lastSeenAt").coerceIn(0L, nowMs)
+                "automationSince" -> if (!skipIfNull(stream)) readStrictLong(stream, "automationSince")
+                "lastProcessedAt" -> if (!skipIfNull(stream)) readStrictLong(stream, "lastProcessedAt")
+                "invalidStreak" -> if (!skipIfNull(stream)) readStrictInt(stream, "invalidStreak")
+                else -> stream.skipValue()
+            }
+        }
+        stream.endObject()
+        val resolvedId = requireField(conversationId, "conversationId")
+        require(seenConversationIds.add(resolvedId)) { "Duplicate backup identity" }
+        if (!WA_CONVERSATION_ID.matches(resolvedId)) return null
+        return RawBinding(
+            conversationId = resolvedId,
+            displayLabel = requireField(displayLabel, "displayLabel"),
+            clientId = clientId,
+            wasPaused = wasPaused,
+            blocked = blocked,
+            lastSeenAt = lastSeenAt,
+        )
+    }
+
+    private fun readConversationPreferencesRow(stream: JsonStream): ConversationPreferencesEntity {
+        require(stream.peek() == JsonToken.BEGIN_OBJECT) { "Invalid backup row" }
+        stream.beginObject()
+        val defaults = ConversationPreferencesEntity()
+        var singleton: Long? = null
+        var timeoutMinutes = defaults.timeoutMinutes
+        var greeting = defaults.greeting
+        var invalidInput = defaults.invalidInput
+        var metricsConsent = defaults.metricsConsent
+        var menusOnly = defaults.menusOnly
+        var stylePresetId = defaults.stylePresetId
+        var styleEmojis = defaults.styleEmojis
+        var styleFormal = defaults.styleFormal
+        var styleConcise = defaults.styleConcise
+        var frameStyle = defaults.frameStyle
+        var frameTitle = defaults.frameTitle
+        var paymentMode = defaults.paymentMode
+        var pixKey = defaults.pixKey
+        while (stream.hasNext()) {
+            when (stream.nextName()) {
+                "singleton" -> singleton = readStrictLong(stream, "singleton")
+                "timeoutMinutes" -> if (!skipIfNull(stream)) timeoutMinutes = readStrictInt(stream, "timeoutMinutes")
+                "greeting" -> if (!skipIfNull(stream)) greeting = readStrictString(stream, "greeting")
+                "invalidInput" -> if (!skipIfNull(stream)) invalidInput = readStrictString(stream, "invalidInput")
+                "metricsConsent" -> if (!skipIfNull(stream)) metricsConsent = readStrictFlag(stream, "metricsConsent")
+                "menusOnly" -> if (!skipIfNull(stream)) menusOnly = readStrictFlag(stream, "menusOnly")
+                "stylePresetId" -> if (!skipIfNull(stream)) stylePresetId = readStrictString(stream, "stylePresetId")
+                "styleEmojis" -> if (!skipIfNull(stream)) styleEmojis = readStrictFlag(stream, "styleEmojis")
+                "styleFormal" -> if (!skipIfNull(stream)) styleFormal = readStrictFlag(stream, "styleFormal")
+                "styleConcise" -> if (!skipIfNull(stream)) styleConcise = readStrictFlag(stream, "styleConcise")
+                "frameStyle" -> if (!skipIfNull(stream)) frameStyle = readStrictString(stream, "frameStyle")
+                "frameTitle" -> if (!skipIfNull(stream)) frameTitle = readStrictString(stream, "frameTitle", allowBlank = true)
+                "paymentMode" -> if (!skipIfNull(stream)) paymentMode = readStrictString(stream, "paymentMode")
+                "pixKey" -> if (!skipIfNull(stream)) pixKey = readStrictString(stream, "pixKey", allowBlank = true)
+                else -> stream.skipValue()
+            }
+        }
+        stream.endObject()
+        require(requireField(singleton, "singleton") == 1L) { "Invalid conversation preferences identity" }
+        // Legacy greeting/invalidInput texts are unused by the robot and stay default; metrics consent is LGPD per-device.
+        return ConversationPreferencesEntity(
+            singleton = 1,
+            timeoutMinutes = timeoutMinutes,
+            greeting = greeting,
+            invalidInput = invalidInput,
+            metricsConsent = metricsConsent,
+            menusOnly = menusOnly,
+            stylePresetId = stylePresetId,
+            styleEmojis = styleEmojis,
+            styleFormal = styleFormal,
+            styleConcise = styleConcise,
+            frameStyle = frameStyle,
+            frameTitle = frameTitle,
+            paymentMode = paymentMode,
+            pixKey = pixKey,
+        ).copy(
+            metricsConsent = false,
+            greeting = defaults.greeting,
+            invalidInput = defaults.invalidInput,
+        )
+    }
+
+    private fun validateConversationMetricsRow(stream: JsonStream, seenSources: MutableSet<String>) {
+        require(stream.peek() == JsonToken.BEGIN_OBJECT) { "Invalid backup row" }
+        stream.beginObject()
+        var source: String? = null
+        var started: Long? = null
+        var completed: Long? = null
+        var failed: Long? = null
+        var human: Long? = null
+        while (stream.hasNext()) {
+            when (stream.nextName()) {
+                "source" -> source = readStrictString(stream, "source")
+                "started" -> started = readStrictLong(stream, "started")
+                "completed" -> completed = readStrictLong(stream, "completed")
+                "failed" -> failed = readStrictLong(stream, "failed")
+                "human" -> human = readStrictLong(stream, "human")
+                else -> stream.skipValue()
+            }
+        }
+        stream.endObject()
+        val resolvedSource = requireField(source, "source")
+        require(seenSources.add(resolvedSource)) { "Duplicate backup identity" }
+        when (resolvedSource) {
+            "simulator", "operational" -> ConversationMetricsEntity(
+                source = resolvedSource,
+                started = requireField(started, "started"),
+                completed = requireField(completed, "completed"),
+                failed = requireField(failed, "failed"),
+                human = requireField(human, "human"),
+            )
+            else -> throw IllegalArgumentException("Invalid conversation metrics source")
+        }
+    }
+
+    private fun readSettings(stream: JsonStream): Boolean? {
+        if (skipIfNull(stream)) return null
+        require(stream.peek() == JsonToken.BEGIN_OBJECT) { "Invalid backup settings" }
+        stream.beginObject()
+        var permitirEncaixe: Boolean? = null
+        while (stream.hasNext()) {
+            when (stream.nextName()) {
+                "permitirEncaixe" -> {
+                    permitirEncaixe = if (skipIfNull(stream)) {
+                        null
+                    } else {
+                        if (stream.peek() != JsonToken.BOOLEAN) {
+                            throw IllegalArgumentException("Invalid boolean field: permitirEncaixe")
+                        }
+                        stream.nextBoolean()
+                    }
+                }
+                else -> stream.skipValue()
+            }
+        }
+        stream.endObject()
+        return permitirEncaixe
+    }
+
+    private fun skipIfNull(stream: JsonStream): Boolean {
+        if (stream.peek() == JsonToken.NULL) {
+            stream.nextNull()
+            return true
+        }
+        return false
+    }
+
+    private fun <T> requireField(value: T?, fieldName: String): T =
+        value ?: throw IllegalArgumentException("Missing field: $fieldName")
+
+    private fun readStrictString(stream: JsonStream, fieldName: String, allowBlank: Boolean = false): String {
+        if (stream.peek() != JsonToken.STRING) {
+            throw IllegalArgumentException("Invalid text field: $fieldName")
+        }
+        val value = stream.nextString()
+        require(allowBlank || value.isNotBlank()) { "Invalid text field: $fieldName" }
         return value
     }
 
-    private fun JSONObject.integer(name: String): Long {
-        val value = opt(name)
-        require(value is Int || value is Long) { "Invalid integer field: $name" }
-        return (value as Number).toLong()
+    private fun readStrictLong(stream: JsonStream, fieldName: String): Long {
+        if (stream.peek() != JsonToken.NUMBER) {
+            throw IllegalArgumentException("Invalid integer field: $fieldName")
+        }
+        return stream.nextString().toLongOrNull()
+            ?: throw IllegalArgumentException("Invalid integer field: $fieldName")
     }
 
-    private fun JSONObject.intValue(name: String): Int {
-        val value = integer(name)
-        require(value in Int.MIN_VALUE.toLong()..Int.MAX_VALUE.toLong()) { "Integer out of range: $name" }
+    private fun readStrictInt(stream: JsonStream, fieldName: String): Int {
+        val value = readStrictLong(stream, fieldName)
+        require(value in Int.MIN_VALUE.toLong()..Int.MAX_VALUE.toLong()) { "Integer out of range: $fieldName" }
         return value.toInt()
     }
 
-    private fun JSONObject.flag(name: String): Boolean {
-        val value = opt(name)
-        if (value is Boolean) return value
-        val number = integer(name)
-        require(number == 0L || number == 1L) { "Invalid boolean field: $name" }
-        return number == 1L
+    private fun readStrictFlag(stream: JsonStream, fieldName: String): Boolean = when (stream.peek()) {
+        JsonToken.BOOLEAN -> stream.nextBoolean()
+        JsonToken.NUMBER -> {
+            val number = readStrictLong(stream, fieldName)
+            require(number == 0L || number == 1L) { "Invalid boolean field: $fieldName" }
+            number == 1L
+        }
+        else -> throw IllegalArgumentException("Invalid boolean field: $fieldName")
+    }
+
+    private fun utf8ByteLength(text: String): Long {
+        var bytes = 0L
+        var i = 0
+        val length = text.length
+        while (i < length) {
+            val c = text[i].code
+            when {
+                c < 0x80 -> bytes += 1L
+                c < 0x800 -> bytes += 2L
+                c in 0xD800..0xDBFF && i + 1 < length && text[i + 1].code in 0xDC00..0xDFFF -> {
+                    bytes += 4L
+                    i += 1
+                }
+                else -> bytes += 3L
+            }
+            i += 1
+        }
+        return bytes
     }
 
     suspend fun erase(context: Context? = null) = withContext(Dispatchers.IO) {

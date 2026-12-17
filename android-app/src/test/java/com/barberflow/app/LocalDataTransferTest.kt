@@ -9,6 +9,7 @@ import androidx.test.core.app.ApplicationProvider
 import com.barberflow.app.agenda.limparPermitirEncaixe
 import com.barberflow.app.agenda.permitirEncaixe
 import com.barberflow.app.agenda.salvarPermitirEncaixe
+import com.barberflow.app.conversation.ConversationMenuEntity
 import com.barberflow.app.data.*
 import com.barberflow.app.messaging.ConversationBindings
 import com.barberflow.app.messaging.FakeMessagingAdapter
@@ -33,9 +34,12 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.IOException
+import java.io.InputStream
 import java.io.OutputStream
 import java.time.Instant
 
@@ -168,13 +172,10 @@ class LocalDataTransferTest {
         seedBackup(db)
         val original = LocalDataTransfer(db).exportJson()
         val oversized = JSONObject(original)
-        oversized.getJSONObject("tables").getJSONArray("clients").getJSONObject(0).put("phone", "á".repeat(3 * 1024 * 1024))
+        oversized.getJSONObject("tables").getJSONArray("clients").getJSONObject(0).put("phone", "á".repeat(13 * 1024 * 1024))
         assertRejectedPreservingData(db, oversized.toString())
-        val many = JSONObject(original)
-        val sessions = JSONArray()
-        repeat(10001) { sessions.put(JSONObject()) }
-        many.getJSONObject("tables").put("conversation_sessions", sessions)
-        assertRejectedPreservingData(db, many.toString())
+        val manyRestorable = buildBackupWithManyClients(original, LocalDataTransfer.MAX_RESTORE_RECORDS + 1)
+        assertRejectedPreservingData(db, manyRestorable)
         assertRejectedPreservingData(db, JSONObject(original).put("databaseVersion", 99).toString())
         val unknown = JSONObject(original)
         unknown.getJSONObject("tables").put("clients; DROP TABLE services", JSONArray())
@@ -214,34 +215,70 @@ class LocalDataTransferTest {
         assertNotNull(db.dao().appointment("booking"))
     }
 
-    @Test fun `export remains complete above restore record limit and counts all tables`() = withDatabase { db ->
+    @Test(timeout = 60_000)
+    fun `export remains complete above restore record limit and ignores discarded tables`() = withDatabase { db ->
         db.withTransaction {
-            repeat(9999) { db.dao().saveClient(ClientEntity("client-$it", "Cliente fictício $it", "")) }
-            db.dao().enqueue(OutboxEntity("reply", "chat", "Mensagem fictícia", "reply-key"))
+            val writable = db.openHelper.writableDatabase
+            writable.compileStatement(
+                "INSERT INTO clients (id, name, phone, source, nameConfirmed) VALUES (?, ?, ?, NULL, 1)",
+            ).use { stmt ->
+                for (i in 0 until LocalDataTransfer.MAX_RESTORE_RECORDS) {
+                    stmt.bindString(1, "c$i")
+                    stmt.bindString(2, "C")
+                    stmt.bindString(3, "")
+                    stmt.executeInsert()
+                }
+            }
+            writable.compileStatement(
+                "INSERT INTO outbox (id, conversationId, body, deduplicationKey, state, attempts, nextAttemptAt) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            ).use { stmt ->
+                for (i in 0 until 100) {
+                    stmt.bindString(1, "o$i")
+                    stmt.bindString(2, "chat")
+                    stmt.bindString(3, "ok")
+                    stmt.bindString(4, "k$i")
+                    stmt.bindString(5, "SENT")
+                    stmt.bindLong(6, 1L)
+                    stmt.bindLong(7, 0L)
+                    stmt.executeInsert()
+                }
+            }
         }
-        assertTrue("Exactly 10000 exported rows remain within the limit", LocalDataTransfer(db).exportReport().supportsRestore)
+        val atLimitBuffer = ByteArrayOutputStream()
+        val atLimit = LocalDataTransfer(db).exportToStream(atLimitBuffer)
+        assertEquals(LocalDataTransfer.MAX_RESTORE_RECORDS.toLong(), atLimit.restorableRecordCount)
+        assertTrue("Exactly 60000 restorable rows plus discarded outbox remain within the limit", atLimit.supportsRestore)
+
         db.dao().saveService(ServiceEntity("cut", "Corte", 30, 1990))
-        val report = LocalDataTransfer(db).exportReport()
-        assertFalse("10001 rows across all tables exceed the restore limit", report.supportsRestore)
-        val tables = JSONObject(report.json).getJSONObject("tables")
-        assertEquals(9999, tables.getJSONArray("clients").length())
+        val overLimitBuffer = ByteArrayOutputStream()
+        val overLimit = LocalDataTransfer(db).exportToStream(overLimitBuffer)
+        assertEquals((LocalDataTransfer.MAX_RESTORE_RECORDS + 1).toLong(), overLimit.restorableRecordCount)
+        assertFalse("60001 restorable rows exceed the restore limit", overLimit.supportsRestore)
+        val overLimitBytes = overLimitBuffer.toByteArray()
+        val tables = JSONObject(String(overLimitBytes, Charsets.UTF_8)).getJSONObject("tables")
+        assertEquals(LocalDataTransfer.MAX_RESTORE_RECORDS, tables.getJSONArray("clients").length())
         assertEquals(1, tables.getJSONArray("services").length())
-        assertEquals(1, tables.getJSONArray("outbox").length())
-        assertEquals(9999, JSONObject(LocalDataTransfer(db).exportJson()).getJSONObject("tables").getJSONArray("clients").length())
+        assertEquals(100, tables.getJSONArray("outbox").length())
+        val validationError = runCatching {
+            LocalDataTransfer(db).validateBackupStream(ByteArrayInputStream(overLimitBytes))
+        }.exceptionOrNull() as? BackupValidationException
+        assertNotNull(validationError)
+        assertEquals(BackupValidationError.TOO_MANY_RECORDS, validationError!!.error)
     }
 
-    @Test fun `export remains complete when UTF8 bytes exceed restore limit`() = withDatabase { db ->
+    @Test(timeout = 60_000)
+    fun `export remains complete when UTF8 bytes exceed restore limit`() = withDatabase { db ->
         val phone = "á".repeat(512 * 1024)
         db.withTransaction {
-            repeat(6) { db.dao().saveClient(ClientEntity("client-$it", "Cliente fictício $it", phone)) }
+            repeat(26) { db.dao().saveClient(ClientEntity("client-$it", "Cliente fictício $it", phone)) }
         }
         val report = LocalDataTransfer(db).exportReport()
-        assertTrue(report.json.length < 5 * 1024 * 1024)
-        assertTrue(report.json.toByteArray(Charsets.UTF_8).size > 5 * 1024 * 1024)
+        assertTrue(report.json.length < LocalDataTransfer.MAX_RESTORE_BYTES)
+        assertTrue(report.json.toByteArray(Charsets.UTF_8).size > LocalDataTransfer.MAX_RESTORE_BYTES)
         assertFalse(report.supportsRestore)
         val clients = JSONObject(report.json).getJSONObject("tables").getJSONArray("clients")
-        assertEquals(6, clients.length())
-        assertEquals(phone, clients.getJSONObject(5).getString("phone"))
+        assertEquals(26, clients.length())
+        assertEquals(phone, clients.getJSONObject(25).getString("phone"))
     }
 
     @Test fun `restore preserves blocked and linked bindings paused while resetting delivery state`() = withDatabase { db ->
@@ -693,23 +730,21 @@ class LocalDataTransferTest {
             assertEquals("Arquivo não é uma cópia do Salão em Dia.", wrongError.userMessage)
         }
 
-        // 3) Arquivo grande demais (> 5 MB) na leitura do stream e no restoreJson.
+        // 3) Arquivo grande demais (> 25 MB) na leitura do stream e no restoreJson.
         val oversizedBytes = ByteArray(LocalDataTransfer.MAX_RESTORE_BYTES + 1) { 'a'.code.toByte() }
         val streamError = runCatching {
             LocalDataTransfer.readBackupStream(ByteArrayInputStream(oversizedBytes))
         }.exceptionOrNull() as? BackupValidationException
         assertNotNull(streamError)
         assertEquals(BackupValidationError.FILE_TOO_LARGE, streamError!!.error)
-        assertTrue(streamError.userMessage.contains("5 MB"))
+        assertTrue(streamError.userMessage.contains("25 MB"))
 
-        // 4) Excesso de registros (> 10.000).
-        val many = JSONObject(valid)
-        val sessions = JSONArray()
-        repeat(10_001) { sessions.put(JSONObject()) }
-        many.getJSONObject("tables").put("conversation_sessions", sessions)
-        val recordsError = runCatching { transfer.validateBackup(many.toString()) }.exceptionOrNull() as? BackupValidationException
+        // 4) Excesso de registros restauráveis (> 60.000).
+        val many = buildBackupWithManyClients(valid, LocalDataTransfer.MAX_RESTORE_RECORDS + 1)
+        val recordsError = runCatching { transfer.validateBackup(many) }.exceptionOrNull() as? BackupValidationException
         assertNotNull(recordsError)
         assertEquals(BackupValidationError.TOO_MANY_RECORDS, recordsError!!.error)
+        assertTrue(recordsError.userMessage.contains("60 mil"))
 
         // Nenhum dado local foi tocado.
         assertEquals(snapshotBefore, JSONObject(transfer.exportJson()).getJSONObject("tables").toString())
@@ -935,10 +970,10 @@ class LocalDataTransferTest {
                         context = context,
                         db = db,
                         uri = uri,
-                        exportReport = {
+                        exportToStream = { output ->
                             readingStarted.complete(Unit)
                             allowFinishRead.await()
-                            LocalDataTransfer(db).exportReport()
+                            LocalDataTransfer(db).exportToStream(output)
                         },
                         openOutputStream = { _, _ -> FileOutputStream(outFile) },
                         deleteDocument = { _, _ ->
@@ -1015,21 +1050,282 @@ class LocalDataTransferTest {
         // Nothing was truncated: an existing backup chosen for replacement must survive.
         assertEquals(emptyList<Uri>(), deletedUris)
 
-        val reportFailure = runCatching {
+        val openFailure = runCatching {
             exportBackupToUri(
                 context = context,
                 db = db,
                 uri = targetUri,
-                exportReport = { throw IllegalStateException("leitura falhou") },
-                openOutputStream = { _, _ -> error("não deveria abrir o destino") },
+                openOutputStream = { _, _ -> throw IllegalStateException("falha ao abrir destino") },
                 deleteDocument = { _, uri ->
                     deletedUris += uri
                     true
                 },
             )
         }.exceptionOrNull()
-        assertTrue("Falha ao montar o backup deve propagar", reportFailure is IllegalStateException)
+        assertTrue("Falha antes de abrir o destino deve propagar", openFailure is IllegalStateException)
         assertEquals(emptyList<Uri>(), deletedUris)
+
+        val streamOom = runCatching {
+            exportBackupToUri(
+                context = context,
+                db = db,
+                uri = targetUri,
+                exportToStream = { throw OutOfMemoryError("heap esgotado") },
+                openOutputStream = { _, _ -> ByteArrayOutputStream() },
+                deleteDocument = { _, uri ->
+                    deletedUris += uri
+                    true
+                },
+            )
+        }.exceptionOrNull()
+        assertTrue("OutOfMemoryError após abrir destino deve propagar para o aviso da UI", streamOom is OutOfMemoryError)
+        assertEquals(listOf(targetUri), deletedUris)
+    }
+
+    @Test(timeout = 60_000)
+    fun `backup with 15000 appointments and 50000 outbox rows exports validates as restorable and restores everything`() = withDatabase { db ->
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val backupFile = File(context.cacheDir, "barber-flow-2y-${System.nanoTime()}.json")
+        try {
+            val baseEpochMs = Instant.parse("2025-01-01T08:00:00Z").toEpochMilli()
+            db.withTransaction {
+                db.dao().saveService(ServiceEntity("cut", "Corte", 30, 3500, true))
+                db.dao().saveProfessional(ProfessionalEntity("barber", "Barbeiro", true))
+                db.dao().saveClient(ClientEntity("client", "Cliente Fiel", "+5511999999999"))
+                db.dao().saveWorkingHours(WorkingHoursEntity("hours", "barber", 1, 540, 1080))
+                db.dao().saveTimeBlock(TimeBlockEntity("block", "barber", 5000L, 8000L, "Folga"))
+                db.dao().saveSettings(BotSettingsEntity(paused = false, timezone = "America/Sao_Paulo"))
+                val writable = db.openHelper.writableDatabase
+                writable.compileStatement(
+                    "INSERT INTO appointments (id, clientId, professionalId, serviceId, startsAtEpochMs, endsAtEpochMs, status) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                ).use { stmt ->
+                    for (i in 0 until 15_000) {
+                        val start = baseEpochMs + i.toLong() * 1_800_000L
+                        stmt.bindString(1, "a$i")
+                        stmt.bindString(2, "client")
+                        stmt.bindString(3, "barber")
+                        stmt.bindString(4, "cut")
+                        stmt.bindLong(5, start)
+                        stmt.bindLong(6, start + 1_800_000L)
+                        stmt.bindString(7, "CONFIRMED")
+                        stmt.executeInsert()
+                    }
+                }
+                writable.compileStatement(
+                    "INSERT INTO outbox (id, conversationId, body, deduplicationKey, state, attempts, nextAttemptAt) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                ).use { stmt ->
+                    for (i in 0 until 50_000) {
+                        stmt.bindString(1, "o$i")
+                        stmt.bindString(2, "chat")
+                        stmt.bindString(3, "ok")
+                        stmt.bindString(4, "k$i")
+                        stmt.bindString(5, "SENT")
+                        stmt.bindLong(6, 1L)
+                        stmt.bindLong(7, 0L)
+                        stmt.executeInsert()
+                    }
+                }
+            }
+
+            val transfer = LocalDataTransfer(db)
+            val summary = FileOutputStream(backupFile).use { output ->
+                transfer.exportToStream(output)
+            }
+            assertTrue("Cópia de 15k agendamentos + 50k outbox deve ser restaurável", summary.supportsRestore)
+            assertEquals(15_006L, summary.restorableRecordCount)
+            assertEquals(backupFile.length(), summary.byteCount)
+            assertTrue("Tamanho deve ficar abaixo de 25 MB; veio ${summary.byteCount}", summary.byteCount <= LocalDataTransfer.MAX_RESTORE_BYTES.toLong())
+
+            transfer.erase()
+            assertEquals(0, countTableRows(db, "appointments"))
+            assertEquals(0, countTableRows(db, "outbox"))
+
+            val validated = FileInputStream(backupFile).use { input ->
+                transfer.validateBackupStream(input)
+            }
+            transfer.restoreValidated(validated)
+
+            assertEquals(15_000, countTableRows(db, "appointments"))
+            assertEquals(0, countTableRows(db, "outbox"))
+            assertEquals(baseEpochMs, db.dao().appointment("a0")?.startsAtEpochMs)
+            assertEquals(baseEpochMs + 14_999L * 1_800_000L, db.dao().appointment("a14999")?.startsAtEpochMs)
+            assertEquals("Cliente Fiel", db.dao().client("client")?.name)
+            assertEquals(BotSettingsEntity(paused = true, timezone = "America/Sao_Paulo"), db.dao().settingsValue())
+        } finally {
+            backupFile.delete()
+        }
+    }
+
+    @Test(timeout = 60_000)
+    fun `discarded tables do not count toward restorable record limit in export or restore`() = withDatabase { db ->
+        seedBackup(db)
+        db.withTransaction {
+            db.dao().enqueue(OutboxEntity("o1", "chat", "Msg", "k1"))
+            db.dao().saveConversation(ConversationSessionEntity("chat", "client", "CONFIRM", "cut", "barber", null, null, false, 1L, "bk"))
+            db.dao().insertReminder(ReminderEntity("r1", "booking", 2000L, "PENDING", "rk1"))
+            db.dao().insertAuditEvent(AuditEventEntity("au1", "BOOKED", "booking", 1000L))
+            db.menus().save(ConversationMenuEntity("chat", "SERVICE", "{}", 1000L))
+            db.templates().save(MessageTemplateEntity("greeting", "Oi"))
+            db.dao().saveConversationMetrics(ConversationMetricsEntity("operational", started = 4L))
+        }
+
+        val transfer = LocalDataTransfer(db)
+        val out = ByteArrayOutputStream()
+        val summary = transfer.exportToStream(out)
+        // seedBackup grava exatamente 7 linhas em tabelas restauráveis (1 por tabela obrigatória).
+        assertEquals(7L, summary.restorableRecordCount)
+        assertTrue(summary.supportsRestore)
+
+        // Mesmo com 65.000 linhas em tabelas descartadas (acima do limite de 60.000), a cópia continua válida e restaura tudo.
+        val baseJson = out.toString("UTF-8")
+        for (discardedTable in listOf("outbox", "conversation_sessions", "local_audit_events", "reminders", "conversation_menus", "message_templates")) {
+            val withManyDiscarded = buildBackupWithManyDiscardedRows(baseJson, discardedTable, LocalDataTransfer.MAX_RESTORE_RECORDS + 5_000)
+            transfer.erase()
+            transfer.restoreStream(ByteArrayInputStream(withManyDiscarded.toByteArray(Charsets.UTF_8)))
+            assertEquals("Pessoa fictícia", db.dao().client("client")?.name)
+            assertNotNull(db.dao().appointment("booking"))
+            assertEquals(0, countTableRows(db, discardedTable))
+        }
+    }
+
+    @Test(timeout = 30_000)
+    fun `legacy 0_5_5 JSONObject backup fixture restores cleanly and new export stays readable by JSONObject`() = withDatabase { db ->
+        // Fixture no formato exato de JSONObject.toString(2) da 0.5.5 (com barra escapada e sem campo settings).
+        val legacyFixture = """
+            {
+              "application": "Salão em Dia",
+              "databaseVersion": 12,
+              "exportedAt": "2026-09-16T12:00:00Z",
+              "tables": {
+                "services": [
+                  {"id": "cut", "name": "Corte", "durationMinutes": 30, "priceCents": 3500, "active": 1}
+                ],
+                "professionals": [
+                  {"id": "barber", "name": "Rafael", "active": 1}
+                ],
+                "clients": [
+                  {"id": "client", "name": "Carlos", "phone": "+5534999990000", "source": null, "nameConfirmed": 1}
+                ],
+                "working_hours": [
+                  {"id": "wh1", "professionalId": "barber", "dayOfWeek": 1, "startMinute": 540, "endMinute": 1080}
+                ],
+                "time_blocks": [],
+                "appointments": [
+                  {"id": "a1", "clientId": "client", "professionalId": "barber", "serviceId": "cut", "startsAtEpochMs": 1000, "endsAtEpochMs": 1801000, "status": "CONFIRMED"}
+                ],
+                "bot_settings": [
+                  {"singleton": 1, "paused": 0, "timezone": "America\/Sao_Paulo"}
+                ],
+                "conversation_sessions": [
+                  {"conversationId": "c1", "clientId": "client", "step": "CONFIRM", "paused": 0, "updatedAt": 1, "bookingKey": "k"}
+                ],
+                "outbox": [
+                  {"id": "o1", "conversationId": "c1", "body": "Oi", "deduplicationKey": "d1", "state": "SENT", "attempts": 1, "nextAttemptAt": 0}
+                ],
+                "messaging_bindings": [],
+                "conversation_preferences": [],
+                "conversation_metrics": [
+                  {"source": "operational", "started": 2, "completed": 1, "failed": 0, "human": 0}
+                ],
+                "reminders": [],
+                "local_audit_events": [
+                  {"id": "e1", "kind": "BOOKED", "appointmentId": "a1", "occurredAt": 1000}
+                ],
+                "conversation_menus": [],
+                "message_templates": []
+              }
+            }
+        """.trimIndent()
+
+        val transfer = LocalDataTransfer(db)
+        transfer.restoreStream(ByteArrayInputStream(legacyFixture.toByteArray(Charsets.UTF_8)))
+        assertEquals("Carlos", db.dao().client("client")?.name)
+        assertEquals("Corte", db.dao().service("cut")?.name)
+        assertEquals(BotSettingsEntity(paused = true, timezone = "America/Sao_Paulo"), db.dao().settingsValue())
+        assertEquals(0, countTableRows(db, "outbox"))
+        assertEquals(0, countTableRows(db, "local_audit_events"))
+
+        // Cópia produzida pelo novo JsonWriter mantém exatamente a estrutura lida pelo JSONObject da 0.5.5.
+        val exported = transfer.exportJson()
+        val parsed = JSONObject(exported)
+        assertEquals("Salão em Dia", parsed.getString("application"))
+        assertEquals(13, parsed.getInt("databaseVersion"))
+        assertTrue(parsed.getString("exportedAt").isNotBlank())
+        val tables = parsed.getJSONObject("tables")
+        // Salão: 16 tabelas do Barber Flow + professional_services.
+        assertEquals(17, tables.length())
+        // Cópia antiga sem a tabela de vínculos: a profissional continua fazendo o serviço que já fazia.
+        val links = tables.getJSONArray("professional_services")
+        assertEquals(1, links.length())
+        assertEquals("barber", links.getJSONObject(0).getString("professionalId"))
+        assertEquals("cut", links.getJSONObject(0).getString("serviceId"))
+        assertEquals("Carlos", tables.getJSONArray("clients").getJSONObject(0).getString("name"))
+        assertTrue(tables.getJSONArray("clients").getJSONObject(0).isNull("source"))
+        assertEquals(3500L, tables.getJSONArray("services").getJSONObject(0).getLong("priceCents"))
+    }
+
+    @Test(timeout = 30_000)
+    fun `streaming validation rejects backup above 25 MB and converts OutOfMemoryError into clear message`() = withDatabase { db ->
+        seedBackup(db)
+        val transfer = LocalDataTransfer(db)
+        val snapshotBefore = JSONObject(transfer.exportJson()).getJSONObject("tables").toString()
+
+        // 1) Stream sintético válido do Salão em Dia que ultrapassa 25 MB sem precisar alocar 25 MB em RAM.
+        val prefix = """{"application":"Salão em Dia","databaseVersion":12,"exportedAt":"2026-09-16T12:00:00Z","tables":{"outbox":[""".toByteArray(Charsets.UTF_8)
+        val chunk = """{"id":"o","body":"${"x".repeat(4000)}"},""".toByteArray(Charsets.UTF_8)
+        val oversizedStream = object : InputStream() {
+            private var emitted = 0L
+            private var prefixPos = 0
+            private var chunkPos = 0
+
+            override fun read(): Int {
+                val single = ByteArray(1)
+                val count = read(single, 0, 1)
+                return if (count == -1) -1 else single[0].toInt() and 0xFF
+            }
+
+            override fun read(b: ByteArray, off: Int, len: Int): Int {
+                if (emitted > LocalDataTransfer.MAX_RESTORE_BYTES.toLong() + 1024L) return -1
+                if (prefixPos < prefix.size) {
+                    val n = minOf(len, prefix.size - prefixPos)
+                    System.arraycopy(prefix, prefixPos, b, off, n)
+                    prefixPos += n
+                    emitted += n
+                    return n
+                }
+                val n = minOf(len, chunk.size - chunkPos)
+                System.arraycopy(chunk, chunkPos, b, off, n)
+                chunkPos = (chunkPos + n) % chunk.size
+                emitted += n
+                return n
+            }
+        }
+        val sizeError = runCatching { transfer.validateBackupStream(oversizedStream) }.exceptionOrNull() as? BackupValidationException
+        assertNotNull(sizeError)
+        assertEquals(BackupValidationError.FILE_TOO_LARGE, sizeError!!.error)
+        assertEquals("Arquivo grande demais para restaurar (limite de 25 MB).", sizeError.userMessage)
+
+        // 2) OutOfMemoryError no stream de restauração vira BackupValidationException clara sem derrubar o app.
+        val oomStream = object : InputStream() {
+            override fun read(): Int = throw OutOfMemoryError("simulated OOM")
+            override fun read(b: ByteArray, off: Int, len: Int): Int = throw OutOfMemoryError("simulated OOM")
+        }
+        val oomError = runCatching { transfer.validateBackupStream(oomStream) }.exceptionOrNull() as? BackupValidationException
+        assertNotNull(oomError)
+        assertEquals(BackupValidationError.OUT_OF_MEMORY, oomError!!.error)
+        assertTrue(oomError.userMessage.contains("memória", ignoreCase = true))
+        assertTrue(oomError.userMessage.contains("Nada foi alterado"))
+
+        val readOomError = runCatching { LocalDataTransfer.readBackupStream(oomStream) }.exceptionOrNull() as? BackupValidationException
+        assertNotNull(readOomError)
+        assertEquals(BackupValidationError.OUT_OF_MEMORY, readOomError!!.error)
+
+        // 3) Mensagem de OOM na exportação é clara e distinta do erro genérico.
+        assertEquals(EXPORT_OUT_OF_MEMORY_MESSAGE, exportBackupFailureMessage(OutOfMemoryError("oom")))
+        assertEquals(EXPORT_ERROR_MESSAGE, exportBackupFailureMessage(IOException("disk")))
+
+        // Nenhum dado local foi tocado.
+        assertEquals(snapshotBefore, JSONObject(transfer.exportJson()).getJSONObject("tables").toString())
     }
 
     @Test(timeout = 30_000)
@@ -1146,5 +1442,45 @@ class LocalDataTransferTest {
         val failure = runCatching { LocalDataTransfer(db).restoreJson(json) }.exceptionOrNull()
         assertTrue("Expected input rejection", failure is IllegalArgumentException)
         assertEquals(before, JSONObject(LocalDataTransfer(db).exportJson()).getJSONObject("tables").toString())
+    }
+
+    private fun countTableRows(db: AppDatabase, tableName: String): Int =
+        db.openHelper.readableDatabase.query("SELECT COUNT(*) FROM $tableName").use { cursor ->
+            assertTrue(cursor.moveToFirst())
+            cursor.getInt(0)
+        }
+
+    private fun buildBackupWithManyClients(baseJson: String, clientCount: Int): String {
+        val root = JSONObject(baseJson)
+        root.getJSONObject("tables").put("clients", JSONArray().put("__CLIENTS_PLACEHOLDER__"))
+        val template = root.toString()
+        val marker = "\"__CLIENTS_PLACEHOLDER__\""
+        val index = template.indexOf(marker)
+        require(index >= 0) { "Placeholder not found" }
+        val sb = StringBuilder(template.length + clientCount * 42)
+        sb.append(template, 0, index)
+        for (i in 0 until clientCount) {
+            if (i > 0) sb.append(',')
+            sb.append("{\"id\":\"c").append(i).append("\",\"name\":\"C\",\"phone\":\"\"}")
+        }
+        sb.append(template, index + marker.length, template.length)
+        return sb.toString()
+    }
+
+    private fun buildBackupWithManyDiscardedRows(baseJson: String, tableName: String, rowCount: Int): String {
+        val root = JSONObject(baseJson)
+        root.getJSONObject("tables").put(tableName, JSONArray().put("__DISCARDED_PLACEHOLDER__"))
+        val template = root.toString()
+        val marker = "\"__DISCARDED_PLACEHOLDER__\""
+        val index = template.indexOf(marker)
+        require(index >= 0) { "Placeholder not found" }
+        val sb = StringBuilder(template.length + rowCount * 16)
+        sb.append(template, 0, index)
+        for (i in 0 until rowCount) {
+            if (i > 0) sb.append(',')
+            sb.append("{\"id\":\"").append(i).append("\"}")
+        }
+        sb.append(template, index + marker.length, template.length)
+        return sb.toString()
     }
 }

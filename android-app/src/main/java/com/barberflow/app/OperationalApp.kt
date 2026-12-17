@@ -74,6 +74,12 @@ import java.io.OutputStream
 import java.time.*
 import java.util.concurrent.atomic.AtomicBoolean
 
+internal const val EXPORT_LIMIT_WARNING_MESSAGE =
+    "Todos os dados foram exportados. Este arquivo excede 25 MB ou 60 mil registros e não pode ser restaurado nesta versão. Guarde-o para consulta ou migração assistida."
+internal const val EXPORT_ERROR_MESSAGE =
+    "Exportação não concluída. Seus dados locais permanecem disponíveis."
+internal const val EXPORT_OUT_OF_MEMORY_MESSAGE =
+    "Faltou memória no celular para fazer a cópia. Feche outros apps e tente novamente. Seus dados locais permanecem disponíveis."
 internal const val RESTORE_COMPLETE_MESSAGE =
     "Catálogo e agenda restaurados. Automação pausada; respostas antigas não serão reenviadas."
 internal const val RESTORE_PREFERENCES_CLEANUP_NOTICE =
@@ -82,6 +88,11 @@ internal const val ERASE_COMPLETE_MESSAGE =
     "Dados excluídos. Automação pausada e consentimento removido."
 internal const val ERASE_PREFERENCES_CLEANUP_NOTICE =
     "Dados excluídos. A automação permanece pausada, mas não foi possível limpar suas preferências. Confira o consentimento em Instalação › Conversas / Ligar o robô antes de reativar."
+
+internal fun exportBackupFailureMessage(error: Throwable): String = when (error) {
+    is OutOfMemoryError -> EXPORT_OUT_OF_MEMORY_MESSAGE
+    else -> EXPORT_ERROR_MESSAGE
+}
 
 /**
  * Envolve a criação e a coleta de um [Flow] do banco com [Flow.catch], preservando sempre
@@ -214,7 +225,7 @@ internal fun OperationalApp(
         if (uri != null) {
             val appContext = context.applicationContext ?: context
             if (!executeInFlight.compareAndSet(false, true)) {
-                showFeedback("Exportação não concluída. Seus dados locais permanecem disponíveis.", FeedbackKind.ERROR)
+                showFeedback(EXPORT_ERROR_MESSAGE, FeedbackKind.ERROR)
             } else {
                 busy = true
                 val job = try {
@@ -223,13 +234,15 @@ internal fun OperationalApp(
                             val supportsRestore = exportBackupToUri(appContext, db, uri)
                             showFeedback(
                                 if (supportsRestore) "Dados exportados no arquivo escolhido."
-                                else "Todos os dados foram exportados. Este arquivo excede 5 MB ou 10 mil registros e não pode ser restaurado nesta versão. Guarde-o para consulta ou migração assistida.",
+                                else EXPORT_LIMIT_WARNING_MESSAGE,
                                 if (supportsRestore) FeedbackKind.SUCCESS else FeedbackKind.WARNING,
                             )
                         } catch (cancelled: kotlinx.coroutines.CancellationException) {
                             throw cancelled
-                        } catch (_: Exception) {
-                            showFeedback("Exportação não concluída. Seus dados locais permanecem disponíveis.", FeedbackKind.ERROR)
+                        } catch (oom: OutOfMemoryError) {
+                            showFeedback(exportBackupFailureMessage(oom), FeedbackKind.ERROR)
+                        } catch (error: Exception) {
+                            showFeedback(exportBackupFailureMessage(error), FeedbackKind.ERROR)
                         } finally {
                             if (executeInFlight.compareAndSet(true, false)) {
                                 busy = false
@@ -367,17 +380,25 @@ internal fun OperationalApp(
         onRestoreConfirm = { uri ->
             restoreUriText = null
             execute {
-                val messaging = com.barberflow.app.messaging.MessagingSettings(context)
-                // Read and validate first: an invalid or newer-version file pauses nothing and changes nothing.
-                when (validateAndRestore(
-                    readJson = { readBackup(context, uri) },
-                    validate = { LocalDataTransfer(db).validateBackup(it) },
-                    pauseBeforeWrite = { messaging.paused = true },
-                    restore = { LocalDataTransfer(db).restoreJson(it) },
-                    clearPreferences = { messaging.clearLocalData() },
-                )) {
-                    RestoreCompletion.COMPLETE -> RESTORE_COMPLETE_MESSAGE
-                    RestoreCompletion.PREFERENCES_CLEANUP_PENDING -> throw FeedbackNotice(RESTORE_PREFERENCES_CLEANUP_NOTICE)
+                val appContext = context.applicationContext ?: context
+                val messaging = com.barberflow.app.messaging.MessagingSettings(appContext)
+                val transfer = LocalDataTransfer(db, context = appContext)
+                // Read and validate once in streaming: an invalid or newer-version file pauses nothing and changes nothing.
+                try {
+                    when (validateAndRestore(
+                        prepare = {
+                            val input = appContext.contentResolver.openInputStream(uri) ?: error("Arquivo indisponível")
+                            input.use { transfer.validateBackupStream(it) }
+                        },
+                        pauseBeforeWrite = { messaging.paused = true },
+                        restore = { transfer.restoreValidated(it) },
+                        clearPreferences = { messaging.clearLocalData() },
+                    )) {
+                        RestoreCompletion.COMPLETE -> RESTORE_COMPLETE_MESSAGE
+                        RestoreCompletion.PREFERENCES_CLEANUP_PENDING -> throw FeedbackNotice(RESTORE_PREFERENCES_CLEANUP_NOTICE)
+                    }
+                } catch (oom: OutOfMemoryError) {
+                    throw BackupValidationException(BackupValidationError.OUT_OF_MEMORY, cause = oom)
                 }
             }
         },
@@ -526,7 +547,9 @@ internal suspend fun exportBackupToUri(
     context: Context,
     db: AppDatabase,
     uri: Uri,
-    exportReport: suspend () -> LocalDataTransfer.ExportReport = { LocalDataTransfer(db).exportReport() },
+    exportToStream: suspend (OutputStream) -> LocalDataTransfer.ExportSummary = { output ->
+        LocalDataTransfer(db).exportToStream(output, context.applicationContext ?: context)
+    },
     openOutputStream: (ContentResolver, Uri) -> OutputStream? = { resolver, target ->
         resolver.openOutputStream(target, "wt")
     },
@@ -541,14 +564,14 @@ internal suspend fun exportBackupToUri(
         // a failure before opening it must keep the old backup intact.
         var opened = false
         try {
-            val report = exportReport()
             val stream = openOutputStream(resolver, uri) ?: error("Destination unavailable")
             opened = true
-            stream.bufferedWriter(Charsets.UTF_8).use { writer ->
-                writer.write(report.json)
-                writer.flush()
+            stream.use { output ->
+                exportToStream(output).supportsRestore
             }
-            report.supportsRestore
+        } catch (error: OutOfMemoryError) {
+            if (opened) runCatching { deleteDocument(resolver, uri) }
+            throw error
         } catch (error: Exception) {
             if (opened) runCatching { deleteDocument(resolver, uri) }
             throw error
@@ -572,9 +595,4 @@ internal suspend fun eraseAllLocalData(
         // The database deletion has already committed. Never claim rollback here.
         RestoreCompletion.PREFERENCES_CLEANUP_PENDING
     }
-}
-
-private fun readBackup(context: android.content.Context, uri: android.net.Uri): String {
-    val input = context.contentResolver.openInputStream(uri) ?: error("Arquivo indisponível")
-    return LocalDataTransfer.readBackupStream(input)
 }

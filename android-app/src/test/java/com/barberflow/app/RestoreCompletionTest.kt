@@ -123,4 +123,47 @@ class RestoreCompletionTest {
         assertEquals(listOf("read", "validate", "pause", "restore", "clear"), steps)
         assertFalse(DataMaintenanceLock.isMaintenanceActive)
     }
+
+    @Test fun `validateAndRestore single-pass overload prepares once and forwards validated value under lock`() = runBlocking {
+        val steps = mutableListOf<String>()
+        var prepareCalls = 0
+        var received: String? = null
+        val result = validateAndRestore(
+            prepare = {
+                prepareCalls += 1
+                assertFalse("Preparação/validação ocorre antes de travar manutenção", DataMaintenanceLock.isMaintenanceActive)
+                steps += "prepare"
+                "validated-payload"
+            },
+            pauseBeforeWrite = {
+                assertTrue("Pausa ocorre dentro da trava de manutenção", DataMaintenanceLock.isMaintenanceActive)
+                steps += "pause"
+            },
+            restore = { value ->
+                assertTrue("Restore ocorre dentro da trava de manutenção", DataMaintenanceLock.isMaintenanceActive)
+                received = value
+                steps += "restore"
+            },
+            clearPreferences = {
+                assertTrue("Limpeza ocorre dentro da trava de manutenção", DataMaintenanceLock.isMaintenanceActive)
+                steps += "clear"
+            },
+        )
+        assertEquals(RestoreCompletion.COMPLETE, result)
+        assertEquals(1, prepareCalls)
+        assertEquals("validated-payload", received)
+        assertEquals(listOf("prepare", "pause", "restore", "clear"), steps)
+        assertFalse(DataMaintenanceLock.isMaintenanceActive)
+    }
+
+    @Test fun `OutOfMemoryError during preference cleanup after commit reports cleanup pending`() = runBlocking {
+        var restored = false
+        val result = restoreThenClearPreferences(
+            restore = { restored = true },
+            clearPreferences = { throw OutOfMemoryError("oom after commit") },
+        )
+        assertTrue(restored)
+        assertEquals(RestoreCompletion.PREFERENCES_CLEANUP_PENDING, result)
+        assertFalse(DataMaintenanceLock.isMaintenanceActive)
+    }
 }
