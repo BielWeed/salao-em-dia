@@ -1,7 +1,10 @@
 package com.barberflow.app.mensagens
 
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
+import androidx.compose.ui.text.AnnotatedString
 import com.barberflow.app.conversation.ConversationStyles
 import com.barberflow.app.data.ConversationMetricsEntity
 import com.barberflow.app.data.ConversationPreferencesEntity
@@ -42,6 +45,29 @@ class MensagensScreenTest : ShellHarness() {
                     child.config.getOrNull(SemanticsProperties.Text).orEmpty().any { it.text == label }
                 }
         }
+
+    private fun ShellTestActivity.findTextField(label: String): SemanticsNode =
+        roots(this).asReversed().flatMap { it.walk().toList() }.firstOrNull { node ->
+            node.config.contains(SemanticsActions.SetText) &&
+                node.walk().any { child ->
+                    child.config.getOrNull(SemanticsProperties.Text).orEmpty().any { it.text == label }
+                }
+        } ?: error("nenhum campo '$label' na tela; textos: ${texts(this)}")
+
+    private fun ShellTestActivity.setText(label: String, value: String) {
+        val node = findTextField(label)
+        val ok = node.config[SemanticsActions.SetText].action!!.invoke(AnnotatedString(value))
+        check(ok) { "o campo '$label' recusou o texto '$value'" }
+        settle()
+    }
+
+    private fun ShellTestActivity.isDisabled(label: String): Boolean {
+        val node = roots(this).asReversed().flatMap { it.walk().toList() }.firstOrNull { node ->
+            node.config.contains(SemanticsActions.OnClick) &&
+                node.walk().any { child -> child.config.getOrNull(SemanticsProperties.Text).orEmpty().any { it.text == label } }
+        } ?: error("nenhum botão '$label' na tela; tem: ${texts(this)}")
+        return node.config.contains(SemanticsProperties.Disabled)
+    }
 
     @Test
     fun `mensagens screen shows only the four presets ver exemplo and salvar and saves preset with menusOnly true`() {
@@ -222,5 +248,39 @@ class MensagensScreenTest : ShellHarness() {
         val allTexts = texts(activity).joinToString("\n")
         assertFalse("Simulator card must not appear", allTexts.contains("Testes no simulador"))
         assertFalse("Simulator counts must not appear", allTexts.contains("Agendamentos iniciados: 9"))
+    }
+
+    @Test
+    fun `timeout minutes accepts surrounding spaces and saves trimmed integer`() {
+        val activity = launch(AppNavigationState().navigate(Destination.InstalacaoItem(InstallItem.MENSAGENS)))
+        activity.shows("Mais opções")
+        activity.click("Mais opções")
+        activity.shows("Minutos sem resposta", "Salvar tempo")
+
+        activity.setText("Minutos sem resposta", "30 ")
+        assertFalse(
+            "espaço no fim de '30 ' não pode marcar o campo como erro",
+            activity.findTextField("Minutos sem resposta").config.contains(SemanticsProperties.Error),
+        )
+        assertFalse(
+            "espaço no fim de '30 ' não pode desabilitar Salvar tempo",
+            activity.isDisabled("Salvar tempo"),
+        )
+
+        activity.setText("Minutos sem resposta", " 45 ")
+        assertFalse(activity.isDisabled("Salvar tempo"))
+        activity.click("Salvar tempo")
+        activity.shows("Tempo de espera salvo neste aparelho.")
+        val saved = awaitDb(
+            read = { db.dao().conversationPreferences() },
+            ok = { it?.timeoutMinutes == 45 },
+        )
+        assertEquals(45, saved?.timeoutMinutes)
+
+        activity.setText("Minutos sem resposta", " 121 ")
+        assertTrue(
+            "valor acima de 120 deve continuar desabilitando Salvar tempo",
+            activity.isDisabled("Salvar tempo"),
+        )
     }
 }

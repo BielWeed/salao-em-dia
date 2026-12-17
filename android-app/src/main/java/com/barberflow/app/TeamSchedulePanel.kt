@@ -34,7 +34,7 @@ fun TeamSchedulePanel(db: AppDatabase, professionals: List<ProfessionalEntity>, 
     val hours by dao.workingHours().collectAsState(emptyList())
     val blocks by dao.timeBlocks().collectAsState(emptyList())
     var selected by rememberSaveable(initialProfessionalId) { mutableStateOf(initialProfessionalId.orEmpty()) }
-    var chooser by remember { mutableStateOf(false) }
+    var chooser by rememberSaveable { mutableStateOf(false) }
     var editing by rememberSaveable { mutableStateOf<String?>(null) }
     var dayMask by rememberSaveable { mutableIntStateOf(0) }
     var start by rememberSaveable { mutableIntStateOf(540) }
@@ -47,7 +47,7 @@ fun TeamSchedulePanel(db: AppDatabase, professionals: List<ProfessionalEntity>, 
     var allDay by rememberSaveable { mutableStateOf(true) }
     var blockStart by rememberSaveable { mutableIntStateOf(540) }
     var blockEnd by rememberSaveable { mutableIntStateOf(1080) }
-    var dateDialog by remember { mutableStateOf(false) }
+    var dateDialog by rememberSaveable { mutableStateOf(false) }
     LaunchedEffect(professionals.map { it.id }, initialProfessionalId) {
         if (professionals.none { it.id == selected }) {
             selected = initialProfessionalId?.takeIf { id -> professionals.any { it.id == id } }
@@ -102,17 +102,21 @@ fun TeamSchedulePanel(db: AppDatabase, professionals: List<ProfessionalEntity>, 
         val ownHours = hours.filter { it.professionalId == selected }
         if (ownHours.isEmpty()) Text("Nenhum expediente cadastrado para este profissional.")
         ownHours.groupBy { it.dayOfWeek }.forEach { (day, rows) ->
-            Card(modifier = Modifier.fillMaxWidth()) {
-                Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text(dayNames[day-1], style = MaterialTheme.typography.titleSmall)
-                    rows.forEach { row ->
-                        Text("${clockLabel(row.startMinute)}–${clockLabel(row.endMinute)}")
-                        Row {
-                            TextButton(enabled = !busy, onClick = {
-                                editing = row.id; dayMask = 1 shl (day-1); start = row.startMinute; end = row.endMinute; lunch = false; workingExpanded = true
-                            }) { Text("Editar horário") }
-                            ScheduleRemove("Remover", "Remover este horário? Os agendamentos existentes serão mantidos.", !busy) {
-                                execute { dao.deleteWorkingHours(row.id); if (editing == row.id) editing = null; "Horário removido." }
+            key(day) {
+                Card(modifier = Modifier.fillMaxWidth()) {
+                    Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(dayNames[day-1], style = MaterialTheme.typography.titleSmall)
+                        rows.forEach { row ->
+                            key(row.id) {
+                                Text("${clockLabel(row.startMinute)}–${clockLabel(row.endMinute)}")
+                                Row {
+                                    TextButton(enabled = !busy, onClick = {
+                                        editing = row.id; dayMask = 1 shl (day-1); start = row.startMinute; end = row.endMinute; lunch = false; workingExpanded = true
+                                    }) { Text("Editar horário") }
+                                    ScheduleRemove("Remover", "Remover este horário? Os agendamentos existentes serão mantidos.", !busy) {
+                                        execute { dao.deleteWorkingHours(row.id); if (editing == row.id) editing = null; "Horário removido." }
+                                    }
+                                }
                             }
                         }
                     }
@@ -147,13 +151,15 @@ fun TeamSchedulePanel(db: AppDatabase, professionals: List<ProfessionalEntity>, 
         val ownBlocks = blocks.filter { it.professionalId == selected }
         if (ownBlocks.isEmpty()) Text("Nenhuma folga ou bloqueio cadastrado.")
         ownBlocks.forEach { block ->
-            Card(Modifier.fillMaxWidth()) {
-                Column(Modifier.padding(12.dp)) {
-                    val from = Instant.ofEpochMilli(block.startsAtEpochMs).atZone(zone)
-                    val to = Instant.ofEpochMilli(block.endsAtEpochMs).atZone(zone)
-                    Text(from.format(brazilDate), style = MaterialTheme.typography.titleSmall)
-                    Text(if (from.toLocalTime() == LocalTime.MIDNIGHT && to.toLocalTime() == LocalTime.MIDNIGHT && to.toLocalDate() == from.toLocalDate().plusDays(1)) "Dia inteiro" else "${from.format(DateTimeFormatter.ofPattern("HH:mm"))} até ${to.format(DateTimeFormatter.ofPattern("dd/MM/yyyy HH:mm"))}")
-                    ScheduleRemove("Remover bloqueio", "Este período ficará disponível conforme a jornada do profissional.", !busy) { execute { dao.deleteTimeBlock(block.id); "Bloqueio removido." } }
+            key(block.id) {
+                Card(Modifier.fillMaxWidth()) {
+                    Column(Modifier.padding(12.dp)) {
+                        val from = Instant.ofEpochMilli(block.startsAtEpochMs).atZone(zone)
+                        val to = Instant.ofEpochMilli(block.endsAtEpochMs).atZone(zone)
+                        Text(from.format(brazilDate), style = MaterialTheme.typography.titleSmall)
+                        Text(if (from.toLocalTime() == LocalTime.MIDNIGHT && to.toLocalTime() == LocalTime.MIDNIGHT && to.toLocalDate() == from.toLocalDate().plusDays(1)) "Dia inteiro" else "${from.format(DateTimeFormatter.ofPattern("HH:mm"))} até ${to.format(DateTimeFormatter.ofPattern("dd/MM/yyyy HH:mm"))}")
+                        ScheduleRemove("Remover bloqueio", "Este período ficará disponível conforme a jornada do profissional.", !busy) { execute { dao.deleteTimeBlock(block.id); "Bloqueio removido." } }
+                    }
                 }
             }
         }
@@ -175,7 +181,7 @@ fun TeamSchedulePanel(db: AppDatabase, professionals: List<ProfessionalEntity>, 
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable private fun ScheduleTime(label: String, value: Int, enabled: Boolean, modifier: Modifier = Modifier, allowEndOfDay: Boolean = false, change: (Int) -> Unit) {
-    var open by remember { mutableStateOf(false) }
+    var open by rememberSaveable { mutableStateOf(false) }
     OutlinedButton(enabled = enabled, onClick = { open = true }, modifier = modifier) {
         Column { Text(label, style = MaterialTheme.typography.labelMedium); Text(clockLabel(value)) }
     }
@@ -203,7 +209,7 @@ fun TeamSchedulePanel(db: AppDatabase, professionals: List<ProfessionalEntity>, 
 }
 
 @Composable private fun ScheduleRemove(label: String, detail: String, enabled: Boolean, remove: () -> Unit) {
-    var ask by remember { mutableStateOf(false) }
+    var ask by rememberSaveable { mutableStateOf(false) }
     TextButton(enabled = enabled, onClick = { ask = true }) { Text(label) }
     if (ask) AlertDialog(onDismissRequest = { ask = false }, title = { Text("Confirmar remoção") }, text = { Text(detail) },
         confirmButton = { TextButton(enabled = enabled, onClick = { ask = false; remove() }) { Text("Remover") } },

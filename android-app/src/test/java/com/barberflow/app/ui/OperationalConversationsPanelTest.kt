@@ -1,14 +1,17 @@
 package com.barberflow.app.ui
 
 import android.content.Context
+import android.os.Looper
 import android.provider.Settings
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.state.ToggleableState
 import androidx.test.core.app.ApplicationProvider
+import com.barberflow.app.activation.ActivationController
 import com.barberflow.app.activation.ActivationResult
 import com.barberflow.app.activation.ActivationRuntime
+import com.barberflow.app.activation.ActivationStore
 import com.barberflow.app.activation.TestKeys
 import com.barberflow.app.data.ClientEntity
 import com.barberflow.app.data.MessagingBindingEntity
@@ -18,6 +21,9 @@ import com.barberflow.app.ui.shell.Destination
 import com.barberflow.app.ui.shell.InstallItem
 import com.barberflow.licensing.DeviceCode
 import java.io.File
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -396,6 +402,96 @@ class OperationalConversationsPanelTest : ShellHarness() {
                 switchAfter.config.contains(SemanticsProperties.Disabled),
             )
         } finally {
+            ActivationRuntime.resetForTest()
+            settings.setListenerConnected(false)
+            keysDir?.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `conversas shows neutral Conferindo state before first activation read and refreshes immediately on resume`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val settings = MessagingSettings(context)
+        val readStarted = CountDownLatch(1)
+        val allowFinish = CountDownLatch(1)
+        val readRanOnMainThread = AtomicBoolean(false)
+        var keysDir: File? = null
+        try {
+            Settings.Secure.putString(context.contentResolver, Settings.Secure.ANDROID_ID, "0123456789abcdef")
+            keysDir = File(context.cacheDir, "test-keys-${System.nanoTime()}").apply { mkdirs() }
+            val keys = TestKeys(keysDir)
+            val deviceId = DeviceCode.deviceIdFor("0123456789abcdef", context.packageName)
+            val token = keys.issuer().issue(deviceId)
+            val activationController = ActivationController(
+                store = object : ActivationStore {
+                    override fun read(): String? {
+                        readRanOnMainThread.set(Looper.getMainLooper().thread == Thread.currentThread())
+                        readStarted.countDown()
+                        allowFinish.await(5, TimeUnit.SECONDS)
+                        return token
+                    }
+
+                    override fun write(value: String) = Unit
+                    override fun clear() = Unit
+                },
+                verifier = keys.verifier,
+                deviceId = { deviceId },
+            )
+            ActivationRuntime.setForTest(activationController)
+
+            Settings.Secure.putString(
+                context.contentResolver,
+                "enabled_notification_listeners",
+                "${context.packageName}/com.barberflow.app.messaging.WhatsAppNotificationService",
+            )
+            settings.operationalEnabled = true
+            settings.paused = false
+            settings.setListenerConnected(true)
+
+            val activity = launch(AppNavigationState().navigate(Destination.InstalacaoItem(InstallItem.CONVERSAS)))
+            assertTrue("primeira leitura da ativação deve iniciar em background", readStarted.await(2, TimeUnit.SECONDS))
+            assertFalse("leitura da ativação não pode rodar na thread principal", readRanOnMainThread.get())
+
+            // Enquanto a 1ª leitura não termina: cartão neutro ("Conferindo…"), sem piscar falta de ativação nem "Pausar robô agora".
+            activity.shows("Robô respondendo", "Conferindo…")
+            activity.doesNotShow(
+                "Falta ativar este aparelho na Instalação.",
+                "Pausar robô agora",
+                "Ligar o robô",
+            )
+            val switchWhileChecking = roots(activity).flatMap { it.walk().toList() }
+                .single { it.config.contains(SemanticsProperties.ToggleableState) }
+            assertEquals(ToggleableState.Off, switchWhileChecking.config[SemanticsProperties.ToggleableState])
+            assertTrue(switchWhileChecking.config.contains(SemanticsProperties.Disabled))
+
+            allowFinish.countDown()
+            activity.shows("Respondendo quem escrever")
+            activity.doesNotShow(
+                "Conferindo…",
+                "Falta ativar este aparelho na Instalação.",
+                "Pausar robô agora",
+            )
+            val switchActive = roots(activity).flatMap { it.walk().toList() }
+                .single { it.config.contains(SemanticsProperties.ToggleableState) }
+            assertEquals(ToggleableState.On, switchActive.config[SemanticsProperties.ToggleableState])
+            assertFalse(switchActive.config.contains(SemanticsProperties.Disabled))
+
+            // Ao voltar do segundo plano (RESUMED), relê na hora sem esperar o delay de 1,5 s.
+            controller!!.pause(); settle()
+            settings.paused = true
+            controller!!.resume(); settle()
+
+            var tries = 0
+            while (texts(activity).none { it.contains("Pausado — ninguém recebe resposta") } && tries++ < 20) {
+                Thread.sleep(25)
+                settle()
+            }
+            assertTrue(
+                "ao voltar para RESUMED o status deve atualizar na hora; tem: ${texts(activity)}",
+                texts(activity).any { it.contains("Pausado — ninguém recebe resposta") },
+            )
+        } finally {
+            allowFinish.countDown()
             ActivationRuntime.resetForTest()
             settings.setListenerConnected(false)
             keysDir?.deleteRecursively()

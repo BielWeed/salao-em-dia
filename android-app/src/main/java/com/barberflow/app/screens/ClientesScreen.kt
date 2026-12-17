@@ -66,6 +66,9 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import com.barberflow.app.barbearia.ClientStatusLabel
 import com.barberflow.app.barbearia.EMPTY_CLIENT_STATUS
 import com.barberflow.app.barbearia.buildClientStatuses
@@ -83,6 +86,11 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import java.util.UUID
 
+private const val CLOCK_REFRESH_MS = 30_000L
+
+@Volatile
+internal var clientesNowEpochMs: () -> Long = System::currentTimeMillis
+
 /** Clientes (tela 05): busca em pílula, cartão único com divisórias e estado curto à direita, e cadastro/edição em folha. Assinatura congelada. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -98,11 +106,14 @@ internal fun ClientesScreen(db: AppDatabase, data: AppData, host: ScreenHost) {
     var nameError by rememberSaveable { mutableStateOf(false) }
     var phoneError by rememberSaveable { mutableStateOf(false) }
 
-    var nowEpochMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
-    LaunchedEffect(Unit) {
-        while (true) {
-            delay(60_000L)
-            nowEpochMs = System.currentTimeMillis()
+    val lifecycleOwner = LocalLifecycleOwner.current
+    var nowEpochMs by remember { mutableLongStateOf(clientesNowEpochMs()) }
+    LaunchedEffect(lifecycleOwner) {
+        lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            while (true) {
+                nowEpochMs = clientesNowEpochMs()
+                delay(CLOCK_REFRESH_MS)
+            }
         }
     }
 

@@ -50,7 +50,7 @@ internal data class ConversasSummaryCounts(
 )
 
 /** Tom visual do cartão do interruptor principal "Robô respondendo". */
-internal enum class RobotHeaderTone { ON, PAUSED, ATTENTION }
+internal enum class RobotHeaderTone { CHECKING, ON, PAUSED, ATTENTION }
 
 /** Texto de estado e visibilidade do botão do passo a passo no cartão principal. */
 internal data class RobotHeaderStatus(
@@ -73,7 +73,15 @@ internal fun evaluateConversationsRobotSwitch(
     licensed: Boolean,
     paused: Boolean,
     serviceBound: Boolean = true,
+    statusRead: Boolean = true,
 ): RobotMasterSwitchState {
+    if (!statusRead) {
+        return RobotMasterSwitchState(
+            robotOn = false,
+            switchEnabled = false,
+            canForcePause = false,
+        )
+    }
     val prerequisitesMet = consent && permission && licensed
     val isActive = !paused && prerequisitesMet && serviceBound
     return RobotMasterSwitchState(
@@ -169,7 +177,15 @@ internal fun robotHeaderStatus(
     licensed: Boolean,
     paused: Boolean,
     serviceBound: Boolean,
+    statusRead: Boolean = true,
 ): RobotHeaderStatus {
+    if (!statusRead) {
+        return RobotHeaderStatus(
+            statusText = "Conferindo…",
+            tone = RobotHeaderTone.CHECKING,
+            showSetupButton = false,
+        )
+    }
     val prerequisitesMet = consent && permission && licensed
     if (!prerequisitesMet) {
         val reason = when {

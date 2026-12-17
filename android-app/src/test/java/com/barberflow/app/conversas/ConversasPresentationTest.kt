@@ -255,4 +255,32 @@ class ConversasPresentationTest {
         assertEquals("Contato", safeContactName(technicalBinding, null))
         assertEquals("atual", safeClientName(null))
     }
+
+    @Test
+    fun `checking state stays neutral and disables switch and force pause before first status read`() {
+        val switchState = evaluateConversationsRobotSwitch(
+            consent = true,
+            permission = true,
+            licensed = false,
+            paused = false,
+            serviceBound = true,
+            statusRead = false,
+        )
+        assertEquals(
+            RobotMasterSwitchState(robotOn = false, switchEnabled = false, canForcePause = false),
+            switchState,
+        )
+
+        val header = robotHeaderStatus(
+            consent = true,
+            permission = true,
+            licensed = false,
+            paused = false,
+            serviceBound = true,
+            statusRead = false,
+        )
+        assertEquals("Conferindo…", header.statusText)
+        assertEquals(RobotHeaderTone.CHECKING, header.tone)
+        assertFalse(header.showSetupButton)
+    }
 }

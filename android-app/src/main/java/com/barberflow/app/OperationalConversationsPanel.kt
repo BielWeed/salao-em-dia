@@ -39,6 +39,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.core.app.NotificationManagerCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import com.barberflow.app.activation.ActivationRuntime
 import com.barberflow.app.barbearia.formatPhone
 import com.barberflow.app.conversas.BlockConfirmationDialog
@@ -92,6 +95,7 @@ fun OperationalConversationsPanel(
     onOpenActivation: (() -> Unit)? = null,
 ) {
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     val settings = remember { MessagingSettings(context) }
     val uiPrefs = remember { context.applicationContext.getSharedPreferences(CONVERSAS_UI_PREFS, Context.MODE_PRIVATE) }
     val bindings = remember { ConversationBindings(db) }
@@ -101,12 +105,14 @@ fun OperationalConversationsPanel(
     val clients by db.dao().clients().collectAsState(emptyList())
     val sessions by db.dao().conversations().collectAsState(emptyList())
     val scope = rememberCoroutineScope()
-    var consent by remember { mutableStateOf(settings.operationalEnabled) }
-    var paused by remember { mutableStateOf(settings.paused) }
-    var licensed by remember { mutableStateOf(false) }
-    // Começa no estado real: com `false` o guia "Como liberar as notificações" piscaria até a primeira leitura.
-    var permission by remember { mutableStateOf(NotificationManagerCompat.getEnabledListenerPackages(context).contains(context.packageName)) }
-    var serviceBound by remember { mutableStateOf(settings.listenerConnected) }
+    var consent by remember(context) { mutableStateOf(false) }
+    var paused by remember(context) { mutableStateOf(true) }
+    var licensed by remember(context) { mutableStateOf(false) }
+    var permission by remember(context) { mutableStateOf(true) }
+    var serviceBound by remember(context) { mutableStateOf(true) }
+    // Até a primeira leitura em Dispatchers.IO terminar, mantém estado neutro ("Conferindo…")
+    // para não piscar "Falta ativar este aparelho", "Pausar robô agora" nem a ajuda de notificações.
+    var statusRead by remember(context) { mutableStateOf(false) }
     var bannerDismissed by remember { mutableStateOf(uiPrefs.getBoolean(KEY_EVERYONE_BANNER_DISMISSED, false)) }
     var busy by remember { mutableStateOf(false) }
     var feedback by remember { mutableStateOf("") }
@@ -129,10 +135,19 @@ fun OperationalConversationsPanel(
         val job = try {
             scope.launch {
                 try {
-                    feedback = withContext(Dispatchers.IO) { block() }
-                    consent = settings.operationalEnabled
-                    paused = settings.paused
-                    serviceBound = settings.listenerConnected
+                    val actionResult = withContext(Dispatchers.IO) {
+                        val message = block()
+                        ConversationsActionSnapshot(
+                            feedback = message,
+                            consent = settings.operationalEnabled,
+                            paused = settings.paused,
+                            serviceBound = settings.listenerConnected,
+                        )
+                    }
+                    feedback = actionResult.feedback
+                    consent = actionResult.consent
+                    paused = actionResult.paused
+                    serviceBound = actionResult.serviceBound
                 } catch (cancelled: kotlinx.coroutines.CancellationException) {
                     throw cancelled
                 } catch (_: Exception) {
@@ -155,28 +170,30 @@ fun OperationalConversationsPanel(
             }
         }
     }
-    LaunchedEffect(Unit) {
-        while (true) {
-            consent = settings.operationalEnabled
-            paused = settings.paused
-            permission = NotificationManagerCompat.getEnabledListenerPackages(context).contains(context.packageName)
-            serviceBound = settings.listenerConnected
-            licensed = withContext(Dispatchers.IO) {
-                try { ActivationRuntime.get(context).also { it.initialize() }.view().automationAllowed }
-                catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
-                catch (_: Exception) { false }
+    LaunchedEffect(context, lifecycleOwner) {
+        lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            while (true) {
+                val snapshot = readConversationsRuntimeStatus(context, settings)
+                consent = snapshot.consent
+                paused = snapshot.paused
+                permission = snapshot.permission
+                serviceBound = snapshot.serviceBound
+                licensed = snapshot.licensed
+                statusRead = true
+                delay(1500)
             }
-            delay(1500)
         }
     }
-    LaunchedEffect(Unit) {
-        while (true) {
-            delay(RELATIVE_CLOCK_REFRESH_MS)
-            nowEpochMs = System.currentTimeMillis()
+    LaunchedEffect(lifecycleOwner) {
+        lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            while (true) {
+                nowEpochMs = System.currentTimeMillis()
+                delay(RELATIVE_CLOCK_REFRESH_MS)
+            }
         }
     }
 
-    val problem = notificationAccessProblem(permission, serviceBound)
+    val problem = if (statusRead) notificationAccessProblem(permission, serviceBound) else NotificationAccessProblem.NONE
     val openSettings: (Intent) -> Unit = { intent ->
         try { context.startActivity(intent) }
         catch (_: ActivityNotFoundException) { feedback = "Abra as Configurações do celular e procure “Acesso a notificações”." }
@@ -191,6 +208,7 @@ fun OperationalConversationsPanel(
         licensed = licensed,
         paused = paused,
         serviceBound = serviceBound,
+        statusRead = statusRead,
     )
     val headerStatus = robotHeaderStatus(
         consent = consent,
@@ -198,6 +216,7 @@ fun OperationalConversationsPanel(
         licensed = licensed,
         paused = paused,
         serviceBound = serviceBound,
+        statusRead = statusRead,
     )
     val sessionsByConversation = remember(sessions) { sessions.associateBy { it.conversationId } }
     val clientsById = remember(clients) { clients.associateBy { it.id } }
@@ -515,3 +534,38 @@ fun OperationalConversationsPanel(
 
 internal fun conversationDisplayName(conversation: MessagingBindingEntity, client: ClientEntity?): String =
     safeConversationName(conversation, client)
+
+private data class ConversationsActionSnapshot(
+    val feedback: String,
+    val consent: Boolean,
+    val paused: Boolean,
+    val serviceBound: Boolean,
+)
+
+private data class ConversationsRuntimeStatus(
+    val consent: Boolean,
+    val paused: Boolean,
+    val permission: Boolean,
+    val serviceBound: Boolean,
+    val licensed: Boolean,
+)
+
+private suspend fun readConversationsRuntimeStatus(
+    context: Context,
+    settings: MessagingSettings,
+): ConversationsRuntimeStatus = withContext(Dispatchers.IO) {
+    val licensed = try {
+        ActivationRuntime.get(context).also { it.initialize() }.view().automationAllowed
+    } catch (cancelled: kotlinx.coroutines.CancellationException) {
+        throw cancelled
+    } catch (_: Exception) {
+        false
+    }
+    ConversationsRuntimeStatus(
+        consent = settings.operationalEnabled,
+        paused = settings.paused,
+        permission = NotificationManagerCompat.getEnabledListenerPackages(context).contains(context.packageName),
+        serviceBound = settings.listenerConnected,
+        licensed = licensed,
+    )
+}

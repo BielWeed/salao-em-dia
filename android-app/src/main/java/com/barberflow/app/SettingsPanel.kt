@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.HorizontalDivider
@@ -33,6 +34,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.barberflow.app.conversation.ConversationStyles
 import com.barberflow.app.data.AppDatabase
@@ -157,7 +159,7 @@ fun SettingsPanel(db: AppDatabase) {
         }
     }
 
-    val timeoutValid = timeout.toIntOrNull() in 1..120
+    val timeoutValid = timeout.trim().toIntOrNull() in 1..120
     val canEdit = !loading && !readError && !busy
 
     Column(
@@ -441,18 +443,23 @@ fun SettingsPanel(db: AppDatabase) {
                         isError = !timeoutValid,
                         enabled = canEdit,
                         singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                         modifier = Modifier.fillMaxWidth(),
                     )
                     GuiaPrimaryStepButton(
                         label = "Salvar tempo",
                         enabled = canEdit && timeoutValid,
                         onClick = {
+                            val minutes = timeout.trim().toIntOrNull() ?: return@GuiaPrimaryStepButton
                             execute(
                                 success = "Tempo de espera salvo neste aparelho.",
-                                onSuccess = { timeoutTouched = false },
+                                onSuccess = {
+                                    timeoutTouched = false
+                                    timeout = minutes.toString()
+                                },
                             ) {
                                 settings.save(
-                                    requireNotNull(timeout.toIntOrNull()),
+                                    minutes,
                                     preferences.greeting,
                                     preferences.invalidInput,
                                 )

@@ -102,31 +102,31 @@ internal fun RobotMasterCard(
 ) {
     val containerColor = when (headerStatus.tone) {
         RobotHeaderTone.ON -> GuiaAllDoneBannerBackground
-        RobotHeaderTone.PAUSED, RobotHeaderTone.ATTENTION -> MaterialTheme.colorScheme.surface
+        RobotHeaderTone.CHECKING, RobotHeaderTone.PAUSED, RobotHeaderTone.ATTENTION -> MaterialTheme.colorScheme.surface
     }
     val borderStroke = when (headerStatus.tone) {
         RobotHeaderTone.ON -> BorderStroke(1.dp, GuiaAllDoneBannerBorder)
         RobotHeaderTone.ATTENTION -> BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f))
-        RobotHeaderTone.PAUSED -> BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+        RobotHeaderTone.CHECKING, RobotHeaderTone.PAUSED -> BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
     }
     val iconContainer = when (headerStatus.tone) {
         RobotHeaderTone.ON -> BarberColors.Ok
         RobotHeaderTone.ATTENTION -> MaterialTheme.colorScheme.primaryContainer
-        RobotHeaderTone.PAUSED -> MaterialTheme.colorScheme.surfaceVariant
+        RobotHeaderTone.CHECKING, RobotHeaderTone.PAUSED -> MaterialTheme.colorScheme.surfaceVariant
     }
     val iconTint = when (headerStatus.tone) {
         RobotHeaderTone.ON -> Color.White
         RobotHeaderTone.ATTENTION -> MaterialTheme.colorScheme.onPrimaryContainer
-        RobotHeaderTone.PAUSED -> MaterialTheme.colorScheme.onSurfaceVariant
+        RobotHeaderTone.CHECKING, RobotHeaderTone.PAUSED -> MaterialTheme.colorScheme.onSurfaceVariant
     }
     val titleColor = when (headerStatus.tone) {
         RobotHeaderTone.ON -> BarberColors.OkText
-        RobotHeaderTone.PAUSED, RobotHeaderTone.ATTENTION -> MaterialTheme.colorScheme.onSurface
+        RobotHeaderTone.CHECKING, RobotHeaderTone.PAUSED, RobotHeaderTone.ATTENTION -> MaterialTheme.colorScheme.onSurface
     }
     val subtitleColor = when (headerStatus.tone) {
         RobotHeaderTone.ON -> GuiaAllDoneBannerBody
         RobotHeaderTone.ATTENTION -> MaterialTheme.colorScheme.onPrimaryContainer
-        RobotHeaderTone.PAUSED -> MaterialTheme.colorScheme.onSurfaceVariant
+        RobotHeaderTone.CHECKING, RobotHeaderTone.PAUSED -> MaterialTheme.colorScheme.onSurfaceVariant
     }
 
     Surface(

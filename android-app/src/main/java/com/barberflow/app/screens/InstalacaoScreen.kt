@@ -27,6 +27,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -393,29 +394,31 @@ internal fun InstalacaoItemScreen(
 ) {
     Column(Modifier.fillMaxSize()) {
         SubHeader(item.label, onBack)
-        ScreenColumn {
-            when (item) {
-                InstallItem.ATIVACAO -> ActivationPanel(
-                    etapasPendentes = etapasPendentes,
-                    onProximo = onProximoEtapa,
-                    onVoltar = onBack,
-                )
-                InstallItem.CONVERSAS -> OperationalConversationsPanel(
-                    db = db,
-                    onOpenRobotGuide = { host.navigate(Destination.RoboGuia) },
-                    onOpenActivation = { host.navigate(Destination.InstalacaoItem(InstallItem.ATIVACAO)) },
-                )
-                InstallItem.MENSAGENS -> SettingsPanel(db)
-                InstallItem.FUNCIONAMENTO -> FuncionamentoPanel(db, data.zone, host.busy, host.execute)
-                InstallItem.ATUALIZACOES -> UpdatePanel()
-                InstallItem.COPIA -> CopiaPanel(host.busy, copia)
-                InstallItem.HISTORICO -> OperationsHistoryPanel(db)
-                InstallItem.AJUDA -> OnboardingPanel(
-                    db,
-                    onNavigate = onboardingNavigate,
-                    onOpenBarbearia = onOpenBarbearia,
-                    onFinish = onboardingFinish,
-                )
+        key(item) {
+            ScreenColumn {
+                when (item) {
+                    InstallItem.ATIVACAO -> ActivationPanel(
+                        etapasPendentes = etapasPendentes,
+                        onProximo = onProximoEtapa,
+                        onVoltar = onBack,
+                    )
+                    InstallItem.CONVERSAS -> OperationalConversationsPanel(
+                        db = db,
+                        onOpenRobotGuide = { host.navigate(Destination.RoboGuia) },
+                        onOpenActivation = { host.navigate(Destination.InstalacaoItem(InstallItem.ATIVACAO)) },
+                    )
+                    InstallItem.MENSAGENS -> SettingsPanel(db)
+                    InstallItem.FUNCIONAMENTO -> FuncionamentoPanel(db, data.zone, host.busy, host.execute)
+                    InstallItem.ATUALIZACOES -> UpdatePanel()
+                    InstallItem.COPIA -> CopiaPanel(host.busy, copia)
+                    InstallItem.HISTORICO -> OperationsHistoryPanel(db)
+                    InstallItem.AJUDA -> OnboardingPanel(
+                        db,
+                        onNavigate = onboardingNavigate,
+                        onOpenBarbearia = onOpenBarbearia,
+                        onFinish = onboardingFinish,
+                    )
+                }
             }
         }
     }

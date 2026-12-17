@@ -8,8 +8,10 @@ import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.text.AnnotatedString
 import androidx.test.core.app.ApplicationProvider
+import com.barberflow.app.agenda.agendaNowEpochMs
 import com.barberflow.app.conversation.ConversationStyles
 import com.barberflow.app.data.AppointmentEntity
+import com.barberflow.app.data.BotSettingsEntity
 import com.barberflow.app.data.ClientEntity
 import com.barberflow.app.data.ConversationPreferencesEntity
 import com.barberflow.app.data.MessagingBindingEntity
@@ -18,6 +20,7 @@ import com.barberflow.app.data.ProfessionalServiceEntity
 import com.barberflow.app.data.ReminderEntity
 import com.barberflow.app.data.ServiceEntity
 import com.barberflow.app.data.WorkingHoursEntity
+import com.barberflow.app.screens.clientesNowEpochMs
 import com.barberflow.app.ui.shell.AppNavigationState
 import com.barberflow.app.ui.shell.Destination
 import com.barberflow.app.ui.shell.InstallItem
@@ -30,6 +33,11 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.annotation.Config
+import java.time.Instant
+import java.time.LocalDate
+import java.time.LocalDateTime
+import java.time.LocalTime
+import java.time.ZoneId
 
 /**
  * Testes de regressão em Robolectric/Compose para rotação, validação de telefone e acessibilidade.
@@ -66,6 +74,45 @@ class ScreenDefectsTest : ShellHarness() {
         val ret = node.config[SemanticsActions.OnClick].action!!.invoke()
         check(ret) { "o botão '$description' recusou o toque" }
         settle()
+    }
+
+    private fun ShellTestActivity.clickPrefix(prefix: String) {
+        val node = roots(this).asReversed().flatMap { it.walk().toList() }.firstOrNull { node ->
+            node.config.contains(SemanticsActions.OnClick) &&
+                node.walk().any { child ->
+                    child.config.getOrNull(SemanticsProperties.Text).orEmpty().any { it.text.startsWith(prefix) }
+                }
+        } ?: error("nenhum botão começando com '$prefix' na tela; textos: ${texts(this)}")
+        val ret = node.config[SemanticsActions.OnClick].action!!.invoke()
+        check(ret) { "o botão '$prefix' recusou o toque" }
+        settle()
+    }
+
+    private fun ShellTestActivity.findVerticalScrollable(): SemanticsNode =
+        roots(this).asReversed().flatMap { it.walk().toList() }.firstOrNull { node ->
+            node.config.contains(SemanticsProperties.VerticalScrollAxisRange) &&
+                node.config.contains(SemanticsActions.ScrollBy)
+        } ?: error("nenhum contêiner rolável vertical na tela; textos: ${texts(this)}")
+
+    private fun ShellTestActivity.verticalScrollValue(): Float =
+        findVerticalScrollable().config[SemanticsProperties.VerticalScrollAxisRange].value()
+
+    private fun ShellTestActivity.awaitVerticalScroll(predicate: (Float) -> Boolean): Float {
+        var value = verticalScrollValue()
+        var tries = 0
+        while (!predicate(value) && tries++ < 40) {
+            Thread.sleep(25)
+            settle()
+            value = verticalScrollValue()
+        }
+        return value
+    }
+
+    private fun ShellTestActivity.scrollVerticallyBy(deltaY: Float) {
+        val node = findVerticalScrollable()
+        val ok = node.config[SemanticsActions.ScrollBy].action!!.invoke(0f, deltaY)
+        check(ok) { "rolagem vertical recusada ($deltaY)" }
+        repeat(4) { settle() }
     }
 
     private fun ShellTestActivity.findTextField(label: String): SemanticsNode =
@@ -356,5 +403,224 @@ class ScreenDefectsTest : ShellHarness() {
         barbearia.click("Rafael")
         barbearia.shows("Aceita novas reservas")
         barbearia.assertLabeledSwitch("Aceita novas reservas")
+    }
+
+    @Test
+    fun `agenda refreshes clock on resume and removes elapsed free slots`() {
+        val zone = ZoneId.of("America/Sao_Paulo")
+        val monday = LocalDate.of(2031, 2, 3)
+        var fakeNow = LocalDateTime.of(monday, LocalTime.of(9, 0, 0)).atZone(zone).toInstant().toEpochMilli()
+        agendaNowEpochMs = { fakeNow }
+        try {
+            runBlocking {
+                db.dao().saveProfessional(ProfessionalEntity("p1", "Rafael"))
+                db.dao().saveService(ServiceEntity("s1", "Corte", 30, 3_500L))
+                db.dao().saveWorkingHours(WorkingHoursEntity("w1", "p1", 1, 9 * 60, 12 * 60))
+            }
+            val activity = launch(AppNavigationState().navigate(Destination.Tab(MainTab.AGENDA)))
+            activity.shows("09:00", "Livre até 12:00")
+
+            controller!!.pause(); settle()
+            fakeNow = LocalDateTime.of(monday, LocalTime.of(12, 30, 0)).atZone(zone).toInstant().toEpochMilli()
+            controller!!.resume(); settle()
+
+            activity.shows("Nenhum agendamento neste dia.")
+            activity.doesNotShow("Livre até 12:00")
+        } finally {
+            agendaNowEpochMs = System::currentTimeMillis
+        }
+    }
+
+    @Test
+    fun `agenda syncs initial date to saved non-Brasilia timezone near midnight`() {
+        // 2031-02-03T02:30:00Z é segunda 00:30 em America/Noronha (UTC-2), mas ainda domingo 23:30 em Brasília (UTC-3).
+        val noronhaInstant = Instant.parse("2031-02-03T02:30:00Z").toEpochMilli()
+        agendaNowEpochMs = { noronhaInstant }
+        try {
+            runBlocking {
+                db.dao().saveSettings(BotSettingsEntity(timezone = "America/Noronha"))
+                db.dao().saveProfessional(ProfessionalEntity("p1", "Rafael"))
+                db.dao().saveService(ServiceEntity("s1", "Corte", 30, 3_500L))
+                db.dao().saveWorkingHours(WorkingHoursEntity("w1", "p1", 1, 9 * 60, 12 * 60))
+            }
+            val activity = launch(AppNavigationState().navigate(Destination.Tab(MainTab.AGENDA)))
+            activity.shows("Livre até 12:00")
+            activity.doesNotShow("Ir para hoje")
+
+            var mondaySelected = false
+            var tries = 0
+            while (!mondaySelected && tries++ < 40) {
+                mondaySelected = roots(activity).flatMap { it.walk().toList() }.any { node ->
+                    node.config.getOrNull(SemanticsProperties.Selected) == true &&
+                        node.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty().contains("Seg, dia 3")
+                }
+                if (!mondaySelected) {
+                    Thread.sleep(25)
+                    settle()
+                }
+            }
+            assertTrue("o chip 'Seg, dia 3' deveria estar selecionado no fuso America/Noronha", mondaySelected)
+        } finally {
+            agendaNowEpochMs = System::currentTimeMillis
+        }
+    }
+
+    @Test
+    fun `clientes refreshes clock on resume and updates relative appointment status`() {
+        val zone = ZoneId.of("America/Sao_Paulo")
+        val day = LocalDate.of(2031, 2, 3)
+        var fakeNow = LocalDateTime.of(day.minusDays(1), LocalTime.of(23, 55, 0)).atZone(zone).toInstant().toEpochMilli()
+        clientesNowEpochMs = { fakeNow }
+        try {
+            val start = LocalDateTime.of(day, LocalTime.of(12, 0)).atZone(zone).toInstant().toEpochMilli()
+            runBlocking {
+                db.dao().saveClient(ClientEntity("c1", "Maria", "34991234567"))
+                db.dao().saveProfessional(ProfessionalEntity("p1", "Rafael"))
+                db.dao().saveService(ServiceEntity("s1", "Corte", 30, 3_500L))
+                db.dao().insertAppointment(AppointmentEntity("a1", "c1", "p1", "s1", start, start + 1_800_000L, "CONFIRMED"))
+            }
+            val activity = launch(AppNavigationState().navigate(Destination.Tab(MainTab.CLIENTES)))
+            activity.shows("Maria", "Amanhã, 12:00")
+
+            controller!!.pause(); settle()
+            fakeNow = LocalDateTime.of(day, LocalTime.of(0, 5, 0)).atZone(zone).toInstant().toEpochMilli()
+            controller!!.resume(); settle()
+
+            activity.shows("Hoje, 12:00")
+            activity.doesNotShow("Amanhã, 12:00")
+        } finally {
+            clientesNowEpochMs = System::currentTimeMillis
+        }
+    }
+
+    @Test
+    fun `rotation keeps TeamSchedulePanel time picker, date picker and removal confirmation open`() {
+        runBlocking {
+            db.dao().saveProfessional(ProfessionalEntity("p1", "Rafael"))
+            db.dao().saveWorkingHours(WorkingHoursEntity("w1", "p1", 1, 9 * 60, 18 * 60))
+        }
+        val barbearia = launch(AppNavigationState().navigate(Destination.Tab(MainTab.BARBEARIA)))
+        barbearia.shows("Rafael")
+        barbearia.click("Rafael")
+        barbearia.shows("Horários de atendimento", "Abertura", "09:00")
+
+        // 1) ScheduleTime: seletor de horário sobrevive à rotação
+        barbearia.click("Abertura")
+        barbearia.shows("Selecionar", "Cancelar")
+        val timeRotated = recreateActivity()
+        timeRotated.shows("Selecionar", "Cancelar")
+        timeRotated.click("Cancelar")
+        timeRotated.doesNotShow("Selecionar")
+
+        // 2) ScheduleRemove: confirmação de remoção sobrevive à rotação
+        timeRotated.shows("Segunda-feira", "09:00–18:00", "Remover")
+        timeRotated.click("Remover")
+        timeRotated.shows("Confirmar remoção", "Remover este horário? Os agendamentos existentes serão mantidos.")
+        val removeRotated = recreateActivity()
+        removeRotated.shows("Confirmar remoção", "Remover este horário? Os agendamentos existentes serão mantidos.")
+        removeRotated.click("Cancelar")
+        removeRotated.doesNotShow("Confirmar remoção")
+
+        // 3) dateDialog: seletor de data de folga/bloqueio sobrevive à rotação
+        removeRotated.click("Folgas e bloqueios")
+        removeRotated.shows("Data:")
+        removeRotated.clickPrefix("Data: ")
+        removeRotated.shows("Selecione a data", "Selecionar", "Cancelar")
+        val dateRotated = recreateActivity()
+        dateRotated.shows("Selecione a data", "Selecionar", "Cancelar")
+    }
+
+    @Config(sdk = [34], qualifiers = "w360dp-h640dp")
+    @Test
+    fun `opening Barbearia section from Ajuda clears open professional detail and scrolls to section on repeated visits`() {
+        runBlocking {
+            for (index in 1..14) {
+                db.dao().saveService(ServiceEntity("s$index", "Serviço $index", 30, 3_500L))
+            }
+            db.dao().saveProfessional(ProfessionalEntity("p1", "Rafael"))
+        }
+
+        val activity = launch(AppNavigationState().navigate(Destination.Tab(MainTab.BARBEARIA)))
+        activity.shows("Serviço 1", "Rafael")
+        activity.click("Rafael")
+        activity.shows("Salvar nome", "Aceita novas reservas")
+
+        // Sai para Hoje -> Instalação -> Ajuda -> "Equipe e horários" ("Cadastrar equipe")
+        activity.click("Hoje")
+        activity.shows("PREVISTO NO DIA")
+        activity.click("Instalação")
+        activity.shows("Ajuda")
+        activity.click("Ajuda")
+        activity.shows("Vamos preparar sua barbearia", "Cadastrar equipe")
+        activity.click("Cadastrar equipe")
+
+        activity.shows("Barbearia", "Serviços", "Equipe", "Rafael")
+        activity.doesNotShow("Salvar nome", "Aceita novas reservas")
+        val firstEquipeScroll = activity.awaitVerticalScroll { it > 0f }
+        assertTrue(
+            "1ª ida a Equipe pela Ajuda deve rolar até a seção Equipe; scroll=$firstEquipeScroll",
+            firstEquipeScroll > 0f,
+        )
+
+        // Volta ao topo, abre Rafael novamente e repete a ida pela Ajuda -> deve limpar Rafael e rolar de novo até Equipe.
+        activity.scrollVerticallyBy(-100_000f)
+        val backAtTop = activity.awaitVerticalScroll { it == 0f }
+        assertEquals("scroll deveria voltar ao topo antes da 2ª ida", 0f, backAtTop, 0.01f)
+        activity.click("Rafael")
+        activity.shows("Salvar nome")
+
+        activity.click("Hoje")
+        activity.click("Instalação")
+        activity.click("Ajuda")
+        activity.shows("Cadastrar equipe")
+        activity.click("Cadastrar equipe")
+
+        activity.shows("Barbearia", "Equipe", "Rafael")
+        activity.doesNotShow("Salvar nome", "Aceita novas reservas")
+        val secondEquipeScroll = activity.awaitVerticalScroll { it > 0f }
+        assertTrue(
+            "2ª ida a Equipe pela Ajuda deve voltar a rolar até a seção Equipe; scroll=$secondEquipeScroll",
+            secondEquipeScroll > 0f,
+        )
+
+        // Abre Rafael e volta pela Ajuda clicando em "Serviços" -> deve limpar Rafael e voltar ao topo.
+        activity.click("Rafael")
+        activity.shows("Salvar nome")
+        activity.click("Hoje")
+        activity.click("Instalação")
+        activity.click("Ajuda")
+        activity.shows("Vamos preparar sua barbearia", "Serviços")
+        activity.click("Serviços")
+
+        activity.shows("Barbearia", "Serviço 1")
+        activity.doesNotShow("Salvar nome", "Aceita novas reservas")
+        val servicosScroll = activity.awaitVerticalScroll { it == 0f }
+        assertEquals("ida a Serviços pela Ajuda deve abrir no topo", 0f, servicosScroll, 0.01f)
+    }
+
+    @Config(sdk = [34], qualifiers = "w360dp-h400dp")
+    @Test
+    fun `navigating between Instalacao items starts the next item at the top`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        context.getSharedPreferences("conversas_ui", Context.MODE_PRIVATE).edit().clear().commit()
+
+        val activity = launch(AppNavigationState().navigate(Destination.InstalacaoItem(InstallItem.AJUDA)))
+        activity.shows("Vamos preparar sua barbearia", "Ligar o robô no WhatsApp")
+
+        activity.scrollVerticallyBy(600f)
+        val scrollInAjuda = activity.awaitVerticalScroll { it > 0f }
+        assertTrue(
+            "Ajuda precisa estar rolada antes de trocar para outro item; scroll=$scrollInAjuda",
+            scrollInAjuda > 0f,
+        )
+
+        activity.click("Ligar o robô no WhatsApp")
+        activity.shows("Conversas", "Robô respondendo")
+        assertEquals(
+            "novo item da Instalação deve abrir no topo sem herdar rolagem do item anterior",
+            0f,
+            activity.verticalScrollValue(),
+            0.01f,
+        )
     }
 }

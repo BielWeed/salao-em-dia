@@ -104,6 +104,7 @@ internal fun BarbeariaScreen(
     data: AppData,
     host: ScreenHost,
     section: BarbeariaSection = BarbeariaSection.SERVICOS,
+    sectionRequest: Int = 0,
 ) {
     val dao = db.dao()
     val services = data.services
@@ -133,9 +134,23 @@ internal fun BarbeariaScreen(
     var editProServiceIdsJson by rememberSaveable { mutableStateOf("[]") }
     var editProServicesDirty by rememberSaveable { mutableStateOf(false) }
 
-    val selectedProfessional = selectedProfessionalId?.let { id -> professionals.find { it.id == id } }
-    LaunchedEffect(data.professionalsLoaded, selectedProfessionalId, selectedProfessional) {
-        if (data.professionalsLoaded && selectedProfessionalId != null && selectedProfessional == null) {
+    var handledSectionRequest by rememberSaveable { mutableIntStateOf(0) }
+    var pendingInitialScroll by rememberSaveable { mutableStateOf(section == BarbeariaSection.EQUIPE) }
+    val hasPendingSectionRequest = sectionRequest > handledSectionRequest
+    LaunchedEffect(sectionRequest) {
+        if (sectionRequest > handledSectionRequest) {
+            selectedProfessionalId = null
+            serviceSheetOpen = false
+            newProSheetOpen = false
+            handledSectionRequest = sectionRequest
+            pendingInitialScroll = true
+        }
+    }
+
+    val activeSelectedProfessionalId = if (hasPendingSectionRequest) null else selectedProfessionalId
+    val selectedProfessional = activeSelectedProfessionalId?.let { id -> professionals.find { it.id == id } }
+    LaunchedEffect(data.professionalsLoaded, selectedProfessionalId, professionals) {
+        if (data.professionalsLoaded && selectedProfessionalId != null && professionals.none { it.id == selectedProfessionalId }) {
             selectedProfessionalId = null
             editProServicesDirty = false
         }
@@ -176,11 +191,28 @@ internal fun BarbeariaScreen(
 
     val scroll = rememberScrollState()
     var equipeTop by remember { mutableIntStateOf(-1) }
-    var scrolledToInitialSection by rememberSaveable(section.name) { mutableStateOf(false) }
-    LaunchedEffect(section, equipeTop, scrolledToInitialSection, selectedProfessional) {
-        if (selectedProfessional == null && section == BarbeariaSection.EQUIPE && !scrolledToInitialSection && equipeTop >= 0) {
-            scroll.scrollTo(equipeTop)
-            scrolledToInitialSection = true
+    var equipeTopServicesCount by remember { mutableIntStateOf(-1) }
+    LaunchedEffect(
+        pendingInitialScroll,
+        section,
+        equipeTop,
+        equipeTopServicesCount,
+        services.size,
+        selectedProfessional,
+        data.servicesLoaded,
+    ) {
+        if (!pendingInitialScroll || selectedProfessional != null) return@LaunchedEffect
+        when (section) {
+            BarbeariaSection.SERVICOS -> {
+                scroll.scrollTo(0)
+                pendingInitialScroll = false
+            }
+            BarbeariaSection.EQUIPE -> {
+                if (data.servicesLoaded && equipeTop >= 0 && equipeTopServicesCount == services.size) {
+                    scroll.scrollTo(equipeTop)
+                    pendingInitialScroll = false
+                }
+            }
         }
     }
 
@@ -238,7 +270,7 @@ internal fun BarbeariaScreen(
                 editProServicesDirty = false
             },
         )
-    } else if (selectedProfessionalId != null && !data.professionalsLoaded) {
+    } else if (activeSelectedProfessionalId != null && !data.professionalsLoaded) {
         Box(Modifier.fillMaxSize())
     } else {
         Column(
@@ -332,7 +364,10 @@ internal fun BarbeariaScreen(
                     newProNameError = false
                     newProSheetOpen = true
                 },
-                modifier = Modifier.onGloballyPositioned { equipeTop = it.positionInParent().y.toInt() },
+                modifier = Modifier.onGloballyPositioned {
+                    equipeTop = it.positionInParent().y.toInt()
+                    equipeTopServicesCount = services.size
+                },
             )
 
             if (professionals.isEmpty()) {
@@ -454,7 +489,7 @@ internal fun BarbeariaScreen(
         }
     }
 
-    if (serviceSheetOpen) {
+    if (serviceSheetOpen && !hasPendingSectionRequest) {
         val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
         ModalBottomSheet(
             onDismissRequest = { if (!host.busy) serviceSheetOpen = false },
@@ -704,7 +739,7 @@ internal fun BarbeariaScreen(
         }
     }
 
-    if (newProSheetOpen) {
+    if (newProSheetOpen && !hasPendingSectionRequest) {
         val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
         ModalBottomSheet(
             onDismissRequest = { if (!host.busy) newProSheetOpen = false },

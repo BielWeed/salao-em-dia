@@ -894,4 +894,23 @@ class AgendaLogicTest {
         assertEquals(listOf(maria), filterClients(clients, "99200"))
         assertEquals(listOf(maria), filterClients(clients, "(34) 99200-0000"))
     }
+
+    @Test
+    fun `formatPriceBrl formats thousands with dot in pt-BR and omits zero cents`() {
+        assertEquals("R$ 0", formatPriceBrl(0L))
+        assertEquals("R$ 35", formatPriceBrl(3_500L))
+        assertEquals("R$ 35,50", formatPriceBrl(3_550L))
+        assertEquals("R$ 0,05", formatPriceBrl(5L))
+        assertEquals("R$ 999", formatPriceBrl(99_900L))
+        assertEquals("R$ 1.000", formatPriceBrl(100_000L))
+        assertEquals("R$ 1.250", formatPriceBrl(125_000L))
+        assertEquals("R$ 1.250,75", formatPriceBrl(125_075L))
+        assertEquals("R$ 1.000.000", formatPriceBrl(100_000_000L))
+        assertEquals("-R$ 1.250", formatPriceBrl(-125_000L))
+        assertEquals("-R$ 1.250,50", formatPriceBrl(-125_050L))
+        assertEquals(
+            "Hoje, 16 de dez · 11:00 às 11:45 · R$ 1.250",
+            formatBookingSummaryLine(wednesday, wednesday, LocalTime.of(11, 0), 45, 125_000L),
+        )
+    }
 }

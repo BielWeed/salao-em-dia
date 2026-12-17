@@ -61,6 +61,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import com.barberflow.app.agenda.AGENDA_LOCALE
 import com.barberflow.app.agenda.AGENDA_WEEK_PAGE_COUNT
 import com.barberflow.app.agenda.AgendaDatePickerDialog
@@ -75,6 +78,7 @@ import com.barberflow.app.agenda.AppointmentCard
 import com.barberflow.app.agenda.SelectableChip
 import com.barberflow.app.agenda.TIME_FORMATTER
 import com.barberflow.app.agenda.agendaHeaderOverline
+import com.barberflow.app.agenda.agendaNowEpochMs
 import com.barberflow.app.agenda.buildAgendaWeekStrip
 import com.barberflow.app.agenda.buildDayTimeline
 import com.barberflow.app.agenda.filterAgendaAppointments
@@ -93,9 +97,12 @@ import com.barberflow.app.ui.shell.TabHeader
 import com.barberflow.app.ui.theme.BarberColors
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.drop
 import java.time.Instant
 import java.time.LocalTime
 import java.util.Locale
+
+private const val CLOCK_REFRESH_MS = 30_000L
 
 /**
  * Agenda (tela 02 do desenho aprovado): visão Dia ou Semana, faixa de dias tocáveis + calendário,
@@ -106,17 +113,29 @@ import java.util.Locale
 @Composable
 internal fun AgendaScreen(db: AppDatabase, data: AppData, host: ScreenHost) {
     val zone = data.zone
-    var nowEpochMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
-    LaunchedEffect(Unit) {
-        while (true) {
-            delay(60_000L)
-            nowEpochMs = System.currentTimeMillis()
+    val lifecycleOwner = LocalLifecycleOwner.current
+    var nowEpochMs by remember { mutableLongStateOf(agendaNowEpochMs()) }
+    LaunchedEffect(lifecycleOwner) {
+        lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            while (true) {
+                nowEpochMs = agendaNowEpochMs()
+                delay(CLOCK_REFRESH_MS)
+            }
         }
     }
     val today = Instant.ofEpochMilli(nowEpochMs).atZone(zone).toLocalDate()
 
     var viewModeName by rememberSaveable { mutableStateOf(AgendaViewMode.DAY.name) }
+    var userSelectedDate by rememberSaveable { mutableStateOf(false) }
     var selectedDateText by rememberSaveable { mutableStateOf(today.toString()) }
+    LaunchedEffect(zone, today) {
+        if (!userSelectedDate) {
+            val todayText = today.toString()
+            if (selectedDateText != todayText) {
+                selectedDateText = todayText
+            }
+        }
+    }
     var selectedProfessionalId by rememberSaveable { mutableStateOf("") }
     var showDatePicker by rememberSaveable { mutableStateOf(false) }
 
@@ -158,11 +177,13 @@ internal fun AgendaScreen(db: AppDatabase, data: AppData, host: ScreenHost) {
     LaunchedEffect(weekPagerState) {
         snapshotFlow { weekPagerState.settledPage }
             .distinctUntilChanged()
+            .drop(1)
             .collect { settledPage ->
                 val currentSelected = parseIsoDateOrDefault(selectedDateText, currentToday)
                 if (weekPageForDate(currentSelected) != settledPage) {
                     val newMonday = weekMondayForPage(settledPage)
                     val dayOffset = currentSelected.dayOfWeek.value - 1
+                    userSelectedDate = true
                     selectedDateText = newMonday.plusDays(dayOffset.toLong()).toString()
                 }
             }
@@ -288,7 +309,10 @@ internal fun AgendaScreen(db: AppDatabase, data: AppData, host: ScreenHost) {
                             weekChips.forEach { chip ->
                                 AgendaDayChipCard(
                                     chip = chip,
-                                    onClick = { selectedDateText = chip.date.toString() },
+                                    onClick = {
+                                        userSelectedDate = true
+                                        selectedDateText = chip.date.toString()
+                                    },
                                     modifier = Modifier.weight(1f),
                                 )
                             }
@@ -334,7 +358,10 @@ internal fun AgendaScreen(db: AppDatabase, data: AppData, host: ScreenHost) {
                             modifier = Modifier.weight(1f),
                         )
                         TextButton(
-                            onClick = { selectedDateText = today.toString() },
+                            onClick = {
+                                userSelectedDate = false
+                                selectedDateText = today.toString()
+                            },
                             modifier = Modifier.heightIn(min = 48.dp),
                         ) {
                             Text(
@@ -464,6 +491,7 @@ internal fun AgendaScreen(db: AppDatabase, data: AppData, host: ScreenHost) {
             initialDate = selectedDate,
             onDismiss = { showDatePicker = false },
             onSelect = { picked ->
+                userSelectedDate = true
                 selectedDateText = picked.toString()
                 showDatePicker = false
             },

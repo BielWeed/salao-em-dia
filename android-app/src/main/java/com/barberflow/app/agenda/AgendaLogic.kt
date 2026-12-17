@@ -780,8 +780,8 @@ internal fun clientInitials(name: String): String {
 
 internal fun formatPriceBrl(priceCents: Long): String {
     val negative = priceCents < 0L
-    val absCents = kotlin.math.abs(priceCents)
-    val reais = absCents / 100L
+    val absCents = if (priceCents == Long.MIN_VALUE) Long.MAX_VALUE else kotlin.math.abs(priceCents)
+    val reais = formatThousandsPtBr(absCents / 100L)
     val cents = absCents % 100L
     val prefix = if (negative) "-R$ " else "R$ "
     return if (cents == 0L) {
@@ -789,6 +789,18 @@ internal fun formatPriceBrl(priceCents: Long): String {
     } else {
         "$prefix$reais,${cents.toString().padStart(2, '0')}"
     }
+}
+
+private fun formatThousandsPtBr(value: Long): String {
+    val digits = value.toString()
+    if (digits.length <= 3) return digits
+    val sb = StringBuilder(digits.length + digits.length / 3)
+    val firstGroup = digits.length % 3
+    for (i in digits.indices) {
+        if (i > 0 && (i - firstGroup) % 3 == 0) sb.append('.')
+        sb.append(digits[i])
+    }
+    return sb.toString()
 }
 
 internal fun formatBookingSummaryLine(

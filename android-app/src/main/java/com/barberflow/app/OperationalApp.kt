@@ -39,6 +39,7 @@ import com.barberflow.app.ui.operationalExecute
 import com.barberflow.app.ui.parseFeedbackKind
 import com.barberflow.app.ui.shell.AppNavigationState
 import com.barberflow.app.ui.shell.AppShell
+import com.barberflow.app.ui.shell.BarbeariaSection
 import com.barberflow.app.ui.shell.Destination
 import com.barberflow.app.ui.shell.InstallItem
 import com.barberflow.app.ui.shell.MainTab
@@ -176,9 +177,14 @@ fun OperationalApp(db: AppDatabase, initialState: AppNavigationState? = null) {
         onFeedback = showFeedback,
         inFlight = executeInFlight,
     )
+    var barbeariaSectionRequest by rememberSaveable { mutableIntStateOf(0) }
     // Trocar de lugar limpa o aviso da tela anterior (como a troca de aba sempre fez); a orientação inicial fecha dentro do estado.
     val go: (AppNavigationState) -> Unit = { nav = it; clearFeedback() }
     val navigate: (Destination) -> Unit = { go(nav.navigate(it)) }
+    val openBarbeariaSection: (BarbeariaSection) -> Unit = { section ->
+        barbeariaSectionRequest += 1
+        go(nav.openBarbearia(section))
+    }
     val openEtapaInstalacao: (EtapaInstalacao) -> Unit = { etapa ->
         navigate(
             when (etapa) {
@@ -258,13 +264,13 @@ fun OperationalApp(db: AppDatabase, initialState: AppNavigationState? = null) {
         if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
         Box(Modifier.weight(1f).fillMaxWidth()) {
             if (nav.showOnboarding) ScreenColumn {
-                OnboardingPanel(db, onNavigate = navigate, onOpenBarbearia = { go(nav.openBarbearia(it)) }, onFinish = finishOnboarding)
+                OnboardingPanel(db, onNavigate = navigate, onOpenBarbearia = openBarbeariaSection, onFinish = finishOnboarding)
             } else when (destination) {
                 is Destination.Tab -> tabStates.SaveableStateProvider("tab-${destination.tab.name}") { when (destination.tab) {
                     MainTab.HOJE -> HojeScreen(db, data, host)
                     MainTab.AGENDA -> AgendaScreen(db, data, host)
                     MainTab.CLIENTES -> ClientesScreen(db, data, host)
-                    MainTab.BARBEARIA -> BarbeariaScreen(db, data, host, nav.barbeariaSection)
+                    MainTab.BARBEARIA -> BarbeariaScreen(db, data, host, nav.barbeariaSection, barbeariaSectionRequest)
                 } }
                 is Destination.NovoAgendamento -> NovoAgendamentoScreen(db, data, host, destination, onBack = { nav.onBack()?.let(go) })
                 Destination.Bateria -> {
@@ -288,7 +294,7 @@ fun OperationalApp(db: AppDatabase, initialState: AppNavigationState? = null) {
                     val etapasPendentes = if (destination.item == InstallItem.ATIVACAO) rememberEtapasPendentes() else emptyList()
                     InstalacaoItemScreen(
                         item = destination.item, db = db, data = data, host = host, copia = copia, onBack = { nav.onBack()?.let(go) },
-                        onboardingNavigate = navigate, onOpenBarbearia = { go(nav.openBarbearia(it)) }, onboardingFinish = finishOnboarding,
+                        onboardingNavigate = navigate, onOpenBarbearia = openBarbeariaSection, onboardingFinish = finishOnboarding,
                         etapasPendentes = etapasPendentes, onProximoEtapa = openEtapaInstalacao,
                     )
                 }
