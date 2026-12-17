@@ -119,6 +119,15 @@ fun summarizeInstallation(
         )
     }
 
+    if (!robot.whatsappBusinessInstalled) {
+        return InstallSummary(
+            status = InstallStatus.ATTENTION,
+            title = "Atenção",
+            detail = "Instale o WhatsApp Business para o robô responder. Toque para ver o passo a passo.",
+            actionDestination = Destination.RoboGuia,
+        )
+    }
+
     if (outbox != null && outbox.uncertain > 0L) {
         val message = if (outbox.uncertain == 1L) {
             "Há 1 resposta com resultado incerto. Confira antes de repetir."
@@ -278,7 +287,10 @@ private fun buildRobotChecklistItem(robot: RobotStatus?): ChecklistItem {
         )
     }
 
-    val allOk = robot.notificationPermission && robot.listenerConnected && robot.operationalConsent
+    val allOk = robot.notificationPermission &&
+        robot.listenerConnected &&
+        robot.operationalConsent &&
+        robot.whatsappBusinessInstalled
     if (allOk) {
         return ChecklistItem(
             id = CHECKLIST_ROBOT_ID,
@@ -289,16 +301,22 @@ private fun buildRobotChecklistItem(robot: RobotStatus?): ChecklistItem {
         )
     }
 
+    val onlyMissingWhatsAppBusiness = robot.operationalConsent &&
+        robot.notificationPermission &&
+        robot.listenerConnected &&
+        !robot.whatsappBusinessInstalled
     val onlyListenerDisconnected = robot.operationalConsent && robot.notificationPermission && !robot.listenerConnected
-    val subtitle = if (onlyListenerDisconnected) {
-        "Serviço desconectado · toque para ver o passo a passo"
-    } else {
-        val missing = buildList(3) {
-            if (!robot.operationalConsent) add("aceitar o termo")
-            if (!robot.notificationPermission) add("liberar as notificações")
-            if (!robot.listenerConnected) add("conectar o serviço")
+    val subtitle = when {
+        onlyMissingWhatsAppBusiness -> "Instale o WhatsApp Business para o robô responder"
+        onlyListenerDisconnected -> "Serviço desconectado · toque para ver o passo a passo"
+        else -> {
+            val missing = buildList(3) {
+                if (!robot.operationalConsent) add("aceitar o termo")
+                if (!robot.notificationPermission) add("liberar as notificações")
+                if (!robot.listenerConnected) add("conectar o serviço")
+            }
+            "Falta: ${formatPendingList(missing)}"
         }
-        "Falta: ${formatPendingList(missing)}"
     }
 
     return ChecklistItem(
@@ -367,6 +385,13 @@ fun evaluateRobotSwitch(robot: RobotStatus?): RobotSwitchState {
                 subtitle = "Aceite o termo do robô · toque para ver o passo a passo",
                 fixDestination = Destination.RoboGuia,
             )
+            !robot.whatsappBusinessInstalled -> RobotSwitchState(
+                checked = false,
+                switchEnabled = false,
+                canForcePause = true,
+                subtitle = "Instale o WhatsApp Business para o robô responder",
+                fixDestination = Destination.RoboGuia,
+            )
             else -> RobotSwitchState(
                 checked = false,
                 switchEnabled = false,
@@ -381,6 +406,7 @@ fun evaluateRobotSwitch(robot: RobotStatus?): RobotSwitchState {
         termoAceito = robot.operationalConsent,
         notificacoesLiberadas = robot.notificationPermission,
         licencaAtiva = robot.licensed,
+        whatsappBusinessInstalado = robot.whatsappBusinessInstalled,
     )
     if (prerequisitesMet) {
         return if (robot.listenerConnected) {
@@ -417,11 +443,18 @@ fun evaluateRobotSwitch(robot: RobotStatus?): RobotSwitchState {
             subtitle = "Libere as notificações · toque para ver o passo a passo",
             fixDestination = Destination.RoboGuia,
         )
-        else -> RobotSwitchState(
+        !robot.operationalConsent -> RobotSwitchState(
             checked = false,
             switchEnabled = false,
             canForcePause = false,
             subtitle = "Aceite o termo do robô · toque para ver o passo a passo",
+            fixDestination = Destination.RoboGuia,
+        )
+        else -> RobotSwitchState(
+            checked = false,
+            switchEnabled = false,
+            canForcePause = false,
+            subtitle = "Instale o WhatsApp Business para o robô responder",
             fixDestination = Destination.RoboGuia,
         )
     }

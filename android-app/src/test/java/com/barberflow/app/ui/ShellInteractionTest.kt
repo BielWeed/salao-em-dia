@@ -22,6 +22,8 @@ import com.barberflow.app.ui.shell.InstallItem
 import com.barberflow.app.ui.shell.MainTab
 import android.content.Context
 import android.content.Intent
+import android.content.pm.ApplicationInfo
+import android.content.pm.PackageInfo
 import android.os.Looper
 import android.os.PowerManager
 import android.provider.Settings
@@ -31,6 +33,7 @@ import com.barberflow.app.activation.TestKeys
 import com.barberflow.app.instalacao.KEY_PASSO2_FEITO
 import com.barberflow.app.instalacao.KEY_PASSO3_FEITO
 import com.barberflow.app.instalacao.PREFS_BATERIA
+import com.barberflow.app.instalacao.WHATSAPP_BUSINESS_PACKAGE
 import com.barberflow.licensing.DeviceCode
 import java.io.File
 import kotlinx.coroutines.flow.first
@@ -55,6 +58,16 @@ import java.time.Duration
 @RunWith(FreshSandboxRunner::class)
 @Config(sdk = [34])
 class ShellInteractionTest : ShellHarness() {
+    private fun installFakeWhatsAppBusiness(context: Context) {
+        val info = PackageInfo().apply {
+            packageName = WHATSAPP_BUSINESS_PACKAGE
+            applicationInfo = ApplicationInfo().apply {
+                packageName = WHATSAPP_BUSINESS_PACKAGE
+            }
+        }
+        shadowOf(context.packageManager).installPackage(info)
+    }
+
     @Test fun `the pill opens Instalacao and a row opens its item`() {
         val activity = launch(AppNavigationState().navigate(Destination.Tab(MainTab.CLIENTES)))
         activity.click("Instalação")
@@ -374,6 +387,7 @@ class ShellInteractionTest : ShellHarness() {
                 "enabled_notification_listeners",
                 "${context.packageName}/com.barberflow.app.messaging.WhatsAppNotificationService",
             )
+            installFakeWhatsAppBusiness(context)
             settings.operationalEnabled = true
             settings.paused = true
             settings.setListenerConnected(false)
@@ -504,6 +518,7 @@ class ShellInteractionTest : ShellHarness() {
                 "enabled_notification_listeners",
                 "${context.packageName}/com.barberflow.app.messaging.WhatsAppNotificationService",
             )
+            installFakeWhatsAppBusiness(context)
             val messagingSettings = com.barberflow.app.messaging.MessagingSettings(context)
             messagingSettings.operationalEnabled = true
             messagingSettings.setListenerConnected(true)

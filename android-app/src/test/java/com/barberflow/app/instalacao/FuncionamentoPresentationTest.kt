@@ -251,4 +251,23 @@ class FuncionamentoPresentationTest {
         assertNull(formatLastBackupLabel(null, saoPaulo))
         assertNull(formatLastBackupLabel(0L, saoPaulo))
     }
+
+    @Test
+    fun `missing WhatsApp Business shows install error instead of green Recebendo mensagens`() {
+        for (paused in listOf(false, true)) {
+            val lines = buildFuncionamentoStatusLines(
+                robot = activeRobot.copy(paused = paused, whatsappBusinessInstalled = false),
+                outbox = cleanOutbox,
+                batteryRestricted = false,
+            )
+            assertEquals(
+                FuncionamentoStatusLine("robot", "Robô desligado — falta o WhatsApp Business", FuncionamentoStatusTone.ERROR),
+                lines[0],
+            )
+            assertEquals(
+                FuncionamentoStatusLine("whatsapp", "Instale o WhatsApp Business para o robô responder", FuncionamentoStatusTone.ERROR),
+                lines[1],
+            )
+        }
+    }
 }

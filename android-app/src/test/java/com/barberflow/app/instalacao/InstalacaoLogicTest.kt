@@ -629,4 +629,41 @@ class InstalacaoLogicTest {
         )
         assertTrue(shouldShowSummaryCard(failedDiagnostic))
     }
+
+    @Test
+    fun `missing WhatsApp Business prevents tudo certo marks robot checklist pending and disables switch`() {
+        val withoutBusiness = activeRobot.copy(whatsappBusinessInstalled = false)
+        val summary = summarizeInstallation(
+            robot = withoutBusiness,
+            outbox = cleanOutbox,
+            batteryRestricted = false,
+        )
+        assertEquals(InstallStatus.ATTENTION, summary.status)
+        assertEquals("Atenção", summary.title)
+        assertTrue(summary.detail.contains("Instale o WhatsApp Business para o robô responder"))
+        assertEquals(Destination.RoboGuia, summary.actionDestination)
+        assertTrue(shouldShowSummaryCard(summary))
+
+        val checklist = buildChecklistItems(robot = withoutBusiness, batteryRestricted = false)
+        val robotRow = checklist[1]
+        assertEquals(CHECKLIST_ROBOT_ID, robotRow.id)
+        assertEquals(CheckState.PENDING, robotRow.state)
+        assertEquals("Ligar o robô", robotRow.title)
+        assertEquals("Instale o WhatsApp Business para o robô responder", robotRow.subtitle)
+        assertEquals(Destination.RoboGuia, robotRow.target)
+
+        val switchUnpaused = evaluateRobotSwitch(withoutBusiness)
+        assertFalse(switchUnpaused.checked)
+        assertFalse(switchUnpaused.switchEnabled)
+        assertTrue(switchUnpaused.canForcePause)
+        assertEquals("Instale o WhatsApp Business para o robô responder", switchUnpaused.subtitle)
+        assertEquals(Destination.RoboGuia, switchUnpaused.fixDestination)
+
+        val switchPaused = evaluateRobotSwitch(withoutBusiness.copy(paused = true))
+        assertFalse(switchPaused.checked)
+        assertFalse(switchPaused.switchEnabled)
+        assertFalse(switchPaused.canForcePause)
+        assertEquals("Instale o WhatsApp Business para o robô responder", switchPaused.subtitle)
+        assertEquals(Destination.RoboGuia, switchPaused.fixDestination)
+    }
 }

@@ -1,8 +1,10 @@
 package com.barberflow.app.instalacao
 
 import android.app.Activity
+import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.ContextWrapper
+import android.content.Intent
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -465,4 +467,31 @@ internal fun Context.findActivity(): Activity? {
         current = current.baseContext
     }
     return null
+}
+
+/**
+ * Gancho mínimo para testes simularem [ActivityNotFoundException] ou [SecurityException] ao abrir
+ * telas de configuração do Android. Em produção delega diretamente para [Context.startActivity].
+ */
+@Volatile
+internal var settingsActivityLauncher: (Context, Intent) -> Unit = { context, intent ->
+    context.startActivity(intent)
+}
+
+internal fun startSettingsActivitySafely(
+    context: Context,
+    intent: Intent,
+    launcher: (Context, Intent) -> Unit = settingsActivityLauncher,
+): Boolean {
+    if (context.findActivity() == null) {
+        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    }
+    return try {
+        launcher(context, intent)
+        true
+    } catch (_: ActivityNotFoundException) {
+        false
+    } catch (_: SecurityException) {
+        false
+    }
 }

@@ -109,6 +109,7 @@ internal fun HojeScreen(db: AppDatabase, data: AppData, host: ScreenHost) {
     }
 
     val openConversas = { host.navigate(Destination.InstalacaoItem(InstallItem.CONVERSAS)) }
+    val openRoboGuia = { host.navigate(Destination.RoboGuia) }
     val openAtualizacoes = { host.navigate(Destination.InstalacaoItem(InstallItem.ATUALIZACOES)) }
     val attentionSummary = robot?.let { formatConversationAttention(0, it.pausedConversations) }
     val attentionCount = robot?.pausedConversations?.coerceAtLeast(0) ?: 0
@@ -130,7 +131,11 @@ internal fun HojeScreen(db: AppDatabase, data: AppData, host: ScreenHost) {
             }
 
             item(key = "robot-status") {
-                RobotStatusBanner(status = robot, onOpenConversas = openConversas)
+                RobotStatusBanner(
+                    status = robot,
+                    onOpenConversas = openConversas,
+                    onOpenRoboGuia = openRoboGuia,
+                )
             }
 
             if (availableUpdate != null) {
@@ -187,7 +192,18 @@ internal fun HojeScreen(db: AppDatabase, data: AppData, host: ScreenHost) {
 }
 
 @Composable
-private fun RobotStatusBanner(status: RobotStatus?, onOpenConversas: () -> Unit) {
+private fun RobotStatusBanner(
+    status: RobotStatus?,
+    onOpenConversas: () -> Unit,
+    onOpenRoboGuia: () -> Unit,
+) {
+    val missingOnlyWhatsAppBusiness = status != null &&
+        !status.whatsappBusinessInstalled &&
+        !status.paused &&
+        status.operationalConsent &&
+        status.notificationPermission &&
+        status.listenerConnected &&
+        status.licensed
     when {
         status == null -> {
             Surface(
@@ -238,6 +254,44 @@ private fun RobotStatusBanner(status: RobotStatus?, onOpenConversas: () -> Unit)
                         text = "Robô respondendo no WhatsApp",
                         style = MaterialTheme.typography.labelLarge,
                         color = MaterialTheme.colorScheme.onSurface,
+                    )
+                }
+            }
+        }
+
+        missingOnlyWhatsAppBusiness -> {
+            Surface(
+                onClick = onOpenRoboGuia,
+                shape = RoundedCornerShape(24.dp),
+                color = MaterialTheme.colorScheme.primaryContainer,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp),
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Box(
+                        Modifier
+                            .size(8.dp)
+                            .clip(CircleShape)
+                            .background(MaterialTheme.colorScheme.primary),
+                    )
+                    Spacer(Modifier.width(10.dp))
+                    Text(
+                        text = "Instale o WhatsApp Business para o robô responder",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Spacer(Modifier.width(12.dp))
+                    Text(
+                        text = "Instalar",
+                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                        color = MaterialTheme.colorScheme.onPrimaryContainer,
                     )
                 }
             }

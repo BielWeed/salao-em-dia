@@ -1,7 +1,6 @@
 package com.barberflow.app.instalacao
 
 import android.annotation.SuppressLint
-import android.content.ActivityNotFoundException
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
@@ -63,6 +62,10 @@ private val IllustrationSideBackground = Color(0xFFE8DCE1)
 private val IllustrationSideBorder = Color(0xFFD4C5CB)
 private val IllustrationLineMuted = Color(0xFFCFC0C6)
 
+/** Gancho mínimo para testes simularem o fabricante do aparelho sem alterar `Build.MANUFACTURER`. */
+@Volatile
+internal var bateriaManufacturerProvider: () -> String = { Build.MANUFACTURER.orEmpty() }
+
 /**
  * Tela "Deixar o robô sempre ligado" (desenhos 08 e 08b aprovados):
  * passo a passo de 3 etapas para evitar que o Android pare o robô com a tela apagada.
@@ -81,31 +84,51 @@ fun BateriaScreen(
         (context.applicationContext ?: context).getSharedPreferences(PREFS_BATERIA, Context.MODE_PRIVATE)
     }
 
-    val manufacturer = remember { Build.MANUFACTURER.orEmpty() }
+    val manufacturer = remember { bateriaManufacturerProvider() }
     val marca = remember(manufacturer) { marcaDe(manufacturer) }
     val nomeMarca = remember(manufacturer) { nomeDaMarca(manufacturer) }
-    val (tituloPasso2, explicacaoPasso2) = remember(marca) { textosDoPasso2(marca) }
 
     var bateriaLivre by remember { mutableStateOf(lerBateriaLivre(context)) }
     var passo2Feito by remember { mutableStateOf(prefs.getBoolean(KEY_PASSO2_FEITO, false)) }
     var passo3Feito by remember { mutableStateOf(prefs.getBoolean(KEY_PASSO3_FEITO, false)) }
     var aguardandoVoltaPasso2 by rememberSaveable { mutableStateOf(false) }
-    var voltouDoAjustePasso2 by rememberSaveable { mutableStateOf(false) }
-    var erroAbrirAjuste by rememberSaveable { mutableStateOf<String?>(null) }
+    var podeConfirmarPasso2 by rememberSaveable { mutableStateOf(false) }
+    var telaAbertaPasso2Name by rememberSaveable { mutableStateOf<String?>(null) }
+    var erroPasso1 by rememberSaveable { mutableStateOf<String?>(null) }
+    var erroPasso2 by rememberSaveable { mutableStateOf<String?>(null) }
+
+    val telaAbertaPasso2 = telaAbertaPasso2Name?.let { name ->
+        runCatching { TelaAjustePasso2.valueOf(name) }.getOrNull()
+    }
+    val (tituloPasso2, explicacaoPasso2) = remember(marca, telaAbertaPasso2) {
+        textosDoPasso2(marca, telaAbertaPasso2)
+    }
+
+    fun lerEstadoPasso2(): EstadoPasso2 = EstadoPasso2(
+        aguardandoVolta = aguardandoVoltaPasso2,
+        podeConfirmar = podeConfirmarPasso2,
+        telaAberta = telaAbertaPasso2Name?.let { name ->
+            runCatching { TelaAjustePasso2.valueOf(name) }.getOrNull()
+        },
+        erro = erroPasso2,
+    )
+
+    fun aplicarEstadoPasso2(novo: EstadoPasso2) {
+        aguardandoVoltaPasso2 = novo.aguardandoVolta
+        podeConfirmarPasso2 = novo.podeConfirmar
+        telaAbertaPasso2Name = novo.telaAberta?.name
+        erroPasso2 = novo.erro
+    }
 
     DisposableEffect(lifecycleOwner, context) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 val livre = lerBateriaLivre(context)
                 bateriaLivre = livre
-                if (livre == true && !aguardandoVoltaPasso2) {
-                    erroAbrirAjuste = null
+                if (livre == true) {
+                    erroPasso1 = null
                 }
-                if (aguardandoVoltaPasso2) {
-                    voltouDoAjustePasso2 = true
-                    aguardandoVoltaPasso2 = false
-                    erroAbrirAjuste = null
-                }
+                aplicarEstadoPasso2(aoVoltarNoPasso2(lerEstadoPasso2()))
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -174,17 +197,13 @@ fun BateriaScreen(
                         title = "Liberar a bateria",
                         explanation = "Toque e responda Permitir.",
                         state = estadoPasso1,
-                        errorMessage = if (atual == 1) erroAbrirAjuste else null,
+                        errorMessage = if (atual == 1) erroPasso1 else null,
                         actionContent = {
                             GuiaPrimaryStepButton(
                                 label = "Liberar",
                                 onClick = {
                                     val abriu = abrirLiberacaoBateria(context)
-                                    erroAbrirAjuste = if (abriu) {
-                                        null
-                                    } else {
-                                        "Não foi possível abrir o ajuste. Abra Configurações › Apps › Salão em Dia."
-                                    }
+                                    erroPasso1 = if (abriu) null else ERRO_ABRIR_AJUSTE_BATERIA
                                 },
                             )
                         },
@@ -195,26 +214,22 @@ fun BateriaScreen(
                         title = tituloPasso2,
                         explanation = explicacaoPasso2,
                         state = estadoPasso2,
-                        errorMessage = if (atual == 2) erroAbrirAjuste else null,
+                        errorMessage = if (atual == 2) erroPasso2 else null,
                         actionContent = {
-                            if (voltouDoAjustePasso2) {
+                            if (podeConfirmarPasso2) {
                                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                     GuiaPrimaryStepButton(
                                         label = "Já fiz",
                                         onClick = {
                                             prefs.edit().putBoolean(KEY_PASSO2_FEITO, true).apply()
                                             passo2Feito = true
-                                            erroAbrirAjuste = null
+                                            erroPasso2 = null
                                         },
                                     )
                                     TextButton(
                                         onClick = {
-                                            val abriu = abrirAjustePasso2(context, marca)
-                                            erroAbrirAjuste = if (abriu) {
-                                                null
-                                            } else {
-                                                "Não foi possível abrir o ajuste. Abra Configurações › Apps › Salão em Dia."
-                                            }
+                                            val resultado = abrirAjustePasso2(context, marca)
+                                            aplicarEstadoPasso2(aoTentarAbrirPasso2(lerEstadoPasso2(), resultado))
                                         },
                                         modifier = Modifier
                                             .fillMaxWidth()
@@ -231,13 +246,8 @@ fun BateriaScreen(
                                 GuiaPrimaryStepButton(
                                     label = "Abrir ajuste",
                                     onClick = {
-                                        val abriu = abrirAjustePasso2(context, marca)
-                                        aguardandoVoltaPasso2 = abriu
-                                        erroAbrirAjuste = if (abriu) {
-                                            null
-                                        } else {
-                                            "Não foi possível abrir o ajuste. Abra Configurações › Apps › Salão em Dia."
-                                        }
+                                        val resultado = abrirAjustePasso2(context, marca)
+                                        aplicarEstadoPasso2(aoTentarAbrirPasso2(lerEstadoPasso2(), resultado))
                                     },
                                 )
                             }
@@ -259,7 +269,7 @@ fun BateriaScreen(
                                 onClick = {
                                     prefs.edit().putBoolean(KEY_PASSO3_FEITO, true).apply()
                                     passo3Feito = true
-                                    erroAbrirAjuste = null
+                                    erroPasso2 = null
                                 },
                             )
                         },
@@ -458,38 +468,26 @@ private fun abrirLiberacaoBateria(context: Context): Boolean {
     )
 }
 
-private fun abrirAjustePasso2(context: Context, marca: Marca): Boolean {
-    val appDetails = Intent(
-        Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
-        Uri.parse("package:${context.packageName}"),
+internal fun intentParaTelaPasso2(packageName: String, tela: TelaAjustePasso2): Intent = when (tela) {
+    TelaAjustePasso2.AUTOSTART -> Intent().setComponent(
+        ComponentName(
+            "com.miui.securitycenter",
+            "com.miui.permcenter.autostart.AutoStartManagementActivity",
+        ),
     )
-    val intents = when (marca) {
-        Marca.XIAOMI -> listOf(
-            Intent().setComponent(
-                ComponentName(
-                    "com.miui.securitycenter",
-                    "com.miui.permcenter.autostart.AutoStartManagementActivity",
-                ),
-            ),
-            appDetails,
-        )
-        Marca.SAMSUNG, Marca.OUTRA -> listOf(appDetails)
-    }
-    return tryStartAny(context = context, intents = intents)
+    TelaAjustePasso2.INFORMACOES_APP, TelaAjustePasso2.NENHUMA -> Intent(
+        Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+        Uri.parse("package:$packageName"),
+    )
 }
 
-private fun tryStartAny(context: Context, intents: List<Intent>): Boolean {
-    val needsNewTask = context.findActivity() == null
-    for (intent in intents) {
-        if (needsNewTask) intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        try {
-            context.startActivity(intent)
-            return true
-        } catch (_: ActivityNotFoundException) {
-            // tenta o próximo
-        } catch (_: SecurityException) {
-            // tenta o próximo
-        }
-    }
-    return false
+internal fun abrirAjustePasso2(
+    context: Context,
+    marca: Marca,
+    launcher: (Context, Intent) -> Unit = settingsActivityLauncher,
+): TelaAjustePasso2 = escolherTelaPasso2(marca) { tela ->
+    startSettingsActivitySafely(context, intentParaTelaPasso2(context.packageName, tela), launcher)
 }
+
+private fun tryStartAny(context: Context, intents: List<Intent>): Boolean =
+    intents.any { startSettingsActivitySafely(context, it) }

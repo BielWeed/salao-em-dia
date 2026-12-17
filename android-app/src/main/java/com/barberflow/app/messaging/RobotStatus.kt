@@ -1,6 +1,8 @@
 package com.barberflow.app.messaging
 
 import android.content.Context
+import android.content.pm.PackageManager
+import android.os.Build
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
@@ -20,6 +22,23 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
+
+internal const val WHATSAPP_BUSINESS_PACKAGE = "com.whatsapp.w4b"
+
+internal fun isWhatsAppBusinessInstalled(context: Context): Boolean = try {
+    val pm = context.packageManager
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        pm.getPackageInfo(WHATSAPP_BUSINESS_PACKAGE, PackageManager.PackageInfoFlags.of(0))
+    } else {
+        @Suppress("DEPRECATION")
+        pm.getPackageInfo(WHATSAPP_BUSINESS_PACKAGE, 0)
+    }
+    true
+} catch (_: PackageManager.NameNotFoundException) {
+    false
+} catch (_: RuntimeException) {
+    false
+}
 
 /**
  * O robô do WhatsApp está respondendo ou não? UMA resposta só, lida por Hoje e por Instalação, para as duas
@@ -43,8 +62,11 @@ data class RobotStatus(
     val pausedConversations: Int = 0,
     /** Conversas bloqueadas pela dona do salão (não geram alerta). */
     val blockedConversations: Int = 0,
+    /** WhatsApp Business (`com.whatsapp.w4b`) instalado neste aparelho. */
+    val whatsappBusinessInstalled: Boolean = true,
 ) {
-    val isActive: Boolean get() = !paused && operationalConsent && notificationPermission && listenerConnected && licensed
+    val isActive: Boolean get() =
+        !paused && operationalConsent && notificationPermission && listenerConnected && licensed && whatsappBusinessInstalled
     val needsAttention: Boolean get() = pausedConversations > 0
 }
 
@@ -133,6 +155,7 @@ suspend fun readRobotStatus(context: Context, db: AppDatabase): RobotStatus = wi
         awaitingLink = 0,
         pausedConversations = counts.needsYou,
         blockedConversations = counts.blocked,
+        whatsappBusinessInstalled = isWhatsAppBusinessInstalled(context),
     )
 }
 

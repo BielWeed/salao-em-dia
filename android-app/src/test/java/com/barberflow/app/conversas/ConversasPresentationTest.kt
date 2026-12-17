@@ -283,4 +283,39 @@ class ConversasPresentationTest {
         assertEquals(RobotHeaderTone.CHECKING, header.tone)
         assertFalse(header.showSetupButton)
     }
+
+    @Test
+    fun `missing WhatsApp Business disables robot switch and shows install warning in header`() {
+        val header = robotHeaderStatus(
+            consent = true,
+            permission = true,
+            licensed = true,
+            paused = false,
+            serviceBound = true,
+            whatsappBusinessInstalled = false,
+        )
+        assertEquals("Instale o WhatsApp Business para o robô responder.", header.statusText)
+        assertEquals(RobotHeaderTone.ATTENTION, header.tone)
+        assertTrue(header.showSetupButton)
+
+        val unpaused = evaluateConversationsRobotSwitch(
+            consent = true,
+            permission = true,
+            licensed = true,
+            paused = false,
+            serviceBound = true,
+            whatsappBusinessInstalled = false,
+        )
+        assertEquals(RobotMasterSwitchState(robotOn = false, switchEnabled = false, canForcePause = true), unpaused)
+
+        val paused = evaluateConversationsRobotSwitch(
+            consent = true,
+            permission = true,
+            licensed = true,
+            paused = true,
+            serviceBound = true,
+            whatsappBusinessInstalled = false,
+        )
+        assertEquals(RobotMasterSwitchState(robotOn = false, switchEnabled = false, canForcePause = false), paused)
+    }
 }

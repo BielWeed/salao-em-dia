@@ -1,6 +1,5 @@
 package com.barberflow.app
 
-import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
@@ -70,10 +69,12 @@ import com.barberflow.app.instalacao.InstalacaoCard
 import com.barberflow.app.instalacao.NotificationAccessProblem
 import com.barberflow.app.instalacao.RoboGuiaScreen
 import com.barberflow.app.instalacao.notificationAccessProblem
+import com.barberflow.app.instalacao.startSettingsActivitySafely
 import com.barberflow.app.messaging.ConversationBindings
 import com.barberflow.app.messaging.ConversationDisplayState
 import com.barberflow.app.messaging.MessagingSettings
 import com.barberflow.app.messaging.conversationDisplayState
+import com.barberflow.app.messaging.isWhatsAppBusinessInstalled
 import com.barberflow.app.messaging.sharedClientIds
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -86,6 +87,10 @@ private const val KEY_EVERYONE_BANNER_DISMISSED = "everyone_banner_dismissed"
 private const val SETUP_REQUIRED_MESSAGE = "Termine o passo a passo “Ligar o robô” na Instalação."
 private const val CLIENT_LINKED_ELSEWHERE_MESSAGE =
     "Esse cliente já está ligado a outra conversa. Cada cliente só pode ter uma conversa, para ninguém ver o horário de outra pessoa. Use \"Separar do cliente\" para o robô cadastrar essa pessoa de novo."
+private const val NOTIFICATION_SETTINGS_FALLBACK_MESSAGE =
+    "Não foi possível abrir. Abra as Configurações do celular e procure “Acesso a notificações”."
+private const val APP_DETAILS_FALLBACK_MESSAGE =
+    "Não foi possível abrir as informações do app. Abra Configurações › Apps › Salão em Dia."
 private const val RELATIVE_CLOCK_REFRESH_MS = 30_000L
 
 @Composable
@@ -110,6 +115,7 @@ fun OperationalConversationsPanel(
     var licensed by remember(context) { mutableStateOf(false) }
     var permission by remember(context) { mutableStateOf(true) }
     var serviceBound by remember(context) { mutableStateOf(true) }
+    var whatsappBusinessInstalled by remember(context) { mutableStateOf(true) }
     // Até a primeira leitura em Dispatchers.IO terminar, mantém estado neutro ("Conferindo…")
     // para não piscar "Falta ativar este aparelho", "Pausar robô agora" nem a ajuda de notificações.
     var statusRead by remember(context) { mutableStateOf(false) }
@@ -179,6 +185,7 @@ fun OperationalConversationsPanel(
                 permission = snapshot.permission
                 serviceBound = snapshot.serviceBound
                 licensed = snapshot.licensed
+                whatsappBusinessInstalled = snapshot.whatsappBusinessInstalled
                 statusRead = true
                 delay(1500)
             }
@@ -194,9 +201,10 @@ fun OperationalConversationsPanel(
     }
 
     val problem = if (statusRead) notificationAccessProblem(permission, serviceBound) else NotificationAccessProblem.NONE
-    val openSettings: (Intent) -> Unit = { intent ->
-        try { context.startActivity(intent) }
-        catch (_: ActivityNotFoundException) { feedback = "Abra as Configurações do celular e procure “Acesso a notificações”." }
+    val openSettings: (Intent, String) -> Unit = { intent, fallbackMessage ->
+        if (!startSettingsActivitySafely(context, intent)) {
+            feedback = fallbackMessage
+        }
     }
     LaunchedEffect(problem) {
         if (problem == NotificationAccessProblem.DISCONNECTED) AppStartup.rebindListener(context)
@@ -209,6 +217,7 @@ fun OperationalConversationsPanel(
         paused = paused,
         serviceBound = serviceBound,
         statusRead = statusRead,
+        whatsappBusinessInstalled = whatsappBusinessInstalled,
     )
     val headerStatus = robotHeaderStatus(
         consent = consent,
@@ -217,6 +226,7 @@ fun OperationalConversationsPanel(
         paused = paused,
         serviceBound = serviceBound,
         statusRead = statusRead,
+        whatsappBusinessInstalled = whatsappBusinessInstalled,
     )
     val sessionsByConversation = remember(sessions) { sessions.associateBy { it.conversationId } }
     val clientsById = remember(clients) { clients.associateBy { it.id } }
@@ -252,8 +262,11 @@ fun OperationalConversationsPanel(
                 } else {
                     val activation = ActivationRuntime.get(context).also { it.initialize() }
                     val hasPermission = NotificationManagerCompat.getEnabledListenerPackages(context).contains(context.packageName)
+                    val hasWhatsAppBusiness = isWhatsAppBusinessInstalled(context)
                     if (!settings.operationalEnabled || !hasPermission || !activation.view().automationAllowed) {
                         SETUP_REQUIRED_MESSAGE
+                    } else if (!hasWhatsAppBusiness) {
+                        "Instale o WhatsApp Business para o robô responder."
                     } else if (!settings.listenerConnected) {
                         settings.paused = false
                         "Serviço de notificações desconectado. O robô não responde até reconectar no passo a passo “Ligar o robô”."
@@ -276,13 +289,19 @@ fun OperationalConversationsPanel(
         NotificationHelpCard(
             problem = problem,
             sdkInt = Build.VERSION.SDK_INT,
-            onOpenNotificationSettings = { openSettings(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)) },
+            onOpenNotificationSettings = {
+                openSettings(
+                    Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS),
+                    NOTIFICATION_SETTINGS_FALLBACK_MESSAGE,
+                )
+            },
             onOpenAppDetails = {
                 openSettings(
                     Intent(
                         Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
                         Uri.fromParts("package", context.packageName, null),
                     ),
+                    APP_DETAILS_FALLBACK_MESSAGE,
                 )
             },
         )
@@ -548,6 +567,7 @@ private data class ConversationsRuntimeStatus(
     val permission: Boolean,
     val serviceBound: Boolean,
     val licensed: Boolean,
+    val whatsappBusinessInstalled: Boolean,
 )
 
 private suspend fun readConversationsRuntimeStatus(
@@ -567,5 +587,6 @@ private suspend fun readConversationsRuntimeStatus(
         permission = NotificationManagerCompat.getEnabledListenerPackages(context).contains(context.packageName),
         serviceBound = settings.listenerConnected,
         licensed = licensed,
+        whatsappBusinessInstalled = isWhatsAppBusinessInstalled(context),
     )
 }

@@ -154,4 +154,66 @@ class RoboGuiaLogicTest {
         assertEquals(EstadoPasso.FUTURO, progresso.passo3)
         assertEquals(listOf(progresso.passo1, progresso.passo2, progresso.passo3), progresso.estados)
     }
+
+    @Test
+    fun `missing WhatsApp Business prevents RESPONDENDO and blocks podeLigarRobo`() {
+        val semBusinessDespausado = calcularProgressoRoboGuia(
+            EstadoRoboGuia(
+                termo = true,
+                notificacoes = true,
+                servico = true,
+                pausado = false,
+                licencaAtiva = true,
+                whatsappBusinessInstalado = false,
+            ),
+        )
+        assertTrue(semBusinessDespausado.passosConcluidos)
+        assertEquals(EstadoFinalRoboGuia.PRECISA_WHATSAPP_BUSINESS, semBusinessDespausado.estadoFinal)
+        assertFalse(semBusinessDespausado.tudoPronto)
+
+        val semBusinessPausado = calcularProgressoRoboGuia(
+            EstadoRoboGuia(
+                termo = true,
+                notificacoes = true,
+                servico = true,
+                pausado = true,
+                licencaAtiva = true,
+                whatsappBusinessInstalado = false,
+            ),
+        )
+        assertEquals(EstadoFinalRoboGuia.PRECISA_WHATSAPP_BUSINESS, semBusinessPausado.estadoFinal)
+        assertFalse(semBusinessPausado.tudoPronto)
+
+        // Sem licença ainda pede ativação primeiro antes do WhatsApp Business.
+        val semLicencaNemBusiness = calcularProgressoRoboGuia(
+            EstadoRoboGuia(
+                termo = true,
+                notificacoes = true,
+                servico = true,
+                pausado = false,
+                licencaAtiva = false,
+                whatsappBusinessInstalado = false,
+            ),
+        )
+        assertEquals(EstadoFinalRoboGuia.PRECISA_ATIVACAO, semLicencaNemBusiness.estadoFinal)
+        assertFalse(semLicencaNemBusiness.tudoPronto)
+
+        assertFalse(
+            podeLigarRobo(
+                termoAceito = true,
+                notificacoesLiberadas = true,
+                licencaAtiva = true,
+                whatsappBusinessInstalado = false,
+            ),
+        )
+        assertEquals(
+            MotivoNaoPodeLigarRobo.FALTA_WHATSAPP_BUSINESS,
+            motivoNaoPodeLigarRobo(
+                termoAceito = true,
+                notificacoesLiberadas = true,
+                licencaAtiva = true,
+                whatsappBusinessInstalado = false,
+            ),
+        )
+    }
 }

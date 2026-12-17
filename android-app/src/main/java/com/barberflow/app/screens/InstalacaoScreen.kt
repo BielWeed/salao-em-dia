@@ -78,6 +78,7 @@ import com.barberflow.app.instalacao.summarizeConversations
 import com.barberflow.app.instalacao.summarizeInstallation
 import com.barberflow.app.messaging.MessagingSettings
 import com.barberflow.app.messaging.RobotStatus
+import com.barberflow.app.messaging.isWhatsAppBusinessInstalled
 import com.barberflow.app.messaging.readRobotStatus
 import com.barberflow.app.messaging.rememberRobotStatus
 import com.barberflow.app.ui.FeedbackNotice
@@ -169,7 +170,10 @@ internal fun InstalacaoScreen(
         } else {
             etapasPendentes(
                 licensed = robot.licensed,
-                roboPronto = robot.operationalConsent && robot.notificationPermission && robot.listenerConnected,
+                roboPronto = robot.operationalConsent &&
+                    robot.notificationPermission &&
+                    robot.listenerConnected &&
+                    robot.whatsappBusinessInstalled,
                 bateriaLivre = health.batteryRestricted?.not(),
             )
         }
@@ -200,14 +204,18 @@ internal fun InstalacaoScreen(
                 val activation = ActivationRuntime.get(context).also { it.initialize() }
                 val permission = NotificationManagerCompat.getEnabledListenerPackages(context).contains(context.packageName)
                 val licencaAtiva = activation.view().automationAllowed
+                val whatsappBusinessInstalado = isWhatsAppBusinessInstalled(context)
                 val motivo = motivoNaoPodeLigarRobo(
                     termoAceito = settings.operationalEnabled,
                     notificacoesLiberadas = permission,
                     licencaAtiva = licencaAtiva,
+                    whatsappBusinessInstalado = whatsappBusinessInstalado,
                 )
-                if (!podeLigarRobo(settings.operationalEnabled, permission, licencaAtiva)) {
+                if (!podeLigarRobo(settings.operationalEnabled, permission, licencaAtiva, whatsappBusinessInstalado)) {
                     notice = when (motivo) {
                         MotivoNaoPodeLigarRobo.FALTA_ATIVACAO -> "Ative o aparelho primeiro."
+                        MotivoNaoPodeLigarRobo.FALTA_WHATSAPP_BUSINESS ->
+                            "Instale o WhatsApp Business para o robô responder."
                         MotivoNaoPodeLigarRobo.FALTA_PASSO_A_PASSO, null ->
                             "Termine o passo a passo “Ligar o robô” aqui na Instalação."
                     }

@@ -1,6 +1,8 @@
 package com.barberflow.app
 
+import android.content.Context
 import android.content.Intent
+import android.net.Uri
 import android.os.Build
 import android.os.PowerManager
 import android.provider.Settings
@@ -16,6 +18,8 @@ import androidx.core.app.NotificationManagerCompat
 import com.barberflow.app.activation.ActivationRuntime
 import com.barberflow.app.data.AppDatabase
 import com.barberflow.app.diagnostics.*
+import com.barberflow.app.instalacao.settingsActivityLauncher
+import com.barberflow.app.instalacao.startSettingsActivitySafely
 import com.barberflow.app.messaging.MessagingSettings
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -85,10 +89,25 @@ fun HealthPanel(db: AppDatabase) {
         }
         OutlinedButton(enabled = !loading, onClick = { refresh++ }) { Text("Atualizar diagnóstico") }
         OutlinedButton(onClick = {
-            try { context.startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)) }
-            catch (_: android.content.ActivityNotFoundException) { feedback = "Abra Bateria nas configurações do Android para conferir as restrições." }
+            if (!openBatterySettingsFromHealth(context)) {
+                feedback = "Não foi possível abrir as configurações de bateria. Abra Configurações › Apps › Salão em Dia."
+            }
         }) { Text("Conferir configurações de bateria") }
         Text("O arquivo de suporte contém versões, permissões e contagens. Não contém nomes, telefones, mensagens, identificadores ou tokens. Ele é diferente da exportação completa de dados, em Instalação › Cópia de segurança.")
         Button(enabled = !loading, onClick = { export.launch("salao-em-dia-diagnostico.json") }) { Text("Salvar diagnóstico sem dados pessoais") }
     }
+}
+
+internal fun openBatterySettingsFromHealth(
+    context: Context,
+    launcher: (Context, Intent) -> Unit = settingsActivityLauncher,
+): Boolean {
+    val intents = listOf(
+        Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS),
+        Intent(
+            Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+            Uri.fromParts("package", context.packageName, null),
+        ),
+    )
+    return intents.any { startSettingsActivitySafely(context, it, launcher) }
 }

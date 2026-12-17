@@ -1,10 +1,8 @@
 package com.barberflow.app.instalacao
 
 import com.barberflow.app.ui.safeBottomBarPadding
-import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
-import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
@@ -73,7 +71,9 @@ private const val POLL_INTERVAL_MS = 1_500L
 private const val REBIND_WAIT_MS = 5_000L
 private const val NOTIFICATION_SETTINGS_FALLBACK =
     "Abra as Configurações do celular e procure “Acesso a notificações”."
-internal const val WHATSAPP_BUSINESS_PACKAGE = "com.whatsapp.w4b"
+private const val APP_DETAILS_SETTINGS_FALLBACK =
+    "Não foi possível abrir as informações do app. Abra Configurações › Apps › Salão em Dia."
+internal const val WHATSAPP_BUSINESS_PACKAGE = com.barberflow.app.messaging.WHATSAPP_BUSINESS_PACKAGE
 internal const val WHATSAPP_BUSINESS_MARKET_URI = "market://details?id=$WHATSAPP_BUSINESS_PACKAGE"
 internal const val WHATSAPP_BUSINESS_PLAY_WEB_URI =
     "https://play.google.com/store/apps/details?id=$WHATSAPP_BUSINESS_PACKAGE"
@@ -149,6 +149,7 @@ fun RoboGuiaScreen(
             servico = servicoConectado,
             pausado = pausado,
             licencaAtiva = licencaAtiva,
+            whatsappBusinessInstalado = whatsappBusinessInstalado,
         ),
     )
 
@@ -174,7 +175,7 @@ fun RoboGuiaScreen(
             Uri.fromParts("package", context.packageName, null),
         )
         val abriu = abrirConfiguracao(context, intent)
-        erroPasso = if (abriu) null else NOTIFICATION_SETTINGS_FALLBACK
+        erroPasso = if (abriu) null else APP_DETAILS_SETTINGS_FALLBACK
     }
     val abrirLojaBusiness = {
         val abriu = abrirLojaWhatsAppBusiness(context)
@@ -235,7 +236,8 @@ fun RoboGuiaScreen(
                     }
 
                     NumeroBarbeariaCard(
-                        whatsappBusinessInstalado = whatsappBusinessInstalado,
+                        mostrarBotaoInstalar = !whatsappBusinessInstalado &&
+                            progresso.estadoFinal != EstadoFinalRoboGuia.PRECISA_WHATSAPP_BUSINESS,
                         erroLoja = erroLoja,
                         onInstalarWhatsAppBusiness = abrirLojaBusiness,
                     )
@@ -390,6 +392,17 @@ fun RoboGuiaScreen(
                             )
                         }
 
+                        EstadoFinalRoboGuia.PRECISA_WHATSAPP_BUSINESS -> {
+                            AcaoFinalRoboCard(
+                                titulo = "Instale o WhatsApp Business para o robô responder",
+                                explicacao = "Os 3 passos estão prontos, mas o robô só funciona com o WhatsApp Business instalado neste celular.",
+                                erro = erroLoja,
+                                rotuloBotao = "Instalar WhatsApp Business",
+                                botaoHabilitado = true,
+                                onClick = abrirLojaBusiness,
+                            )
+                        }
+
                         EstadoFinalRoboGuia.PRONTO_PARA_LIGAR -> {
                             AcaoFinalRoboCard(
                                 titulo = "Falta só ligar o robô.",
@@ -406,12 +419,14 @@ fun RoboGuiaScreen(
                                                 val licenca = activation.view().automationAllowed
                                                 val permissao = lerNotificacoesLiberadas(context)
                                                 val termo = settings.operationalEnabled
+                                                val whatsappBusiness = isWhatsAppBusinessInstalled(context)
                                                 val motivo = motivoNaoPodeLigarRobo(
                                                     termoAceito = termo,
                                                     notificacoesLiberadas = permissao,
                                                     licencaAtiva = licenca,
+                                                    whatsappBusinessInstalado = whatsappBusiness,
                                                 )
-                                                if (podeLigarRobo(termo, permissao, licenca)) {
+                                                if (podeLigarRobo(termo, permissao, licenca, whatsappBusiness)) {
                                                     settings.paused = false
                                                     LigarRoboResultado(
                                                         termo = termo,
@@ -419,12 +434,15 @@ fun RoboGuiaScreen(
                                                         servico = settings.listenerConnected,
                                                         pausado = settings.paused,
                                                         licencaAtiva = licenca,
+                                                        whatsappBusinessInstalado = whatsappBusiness,
                                                         erro = null,
                                                     )
                                                 } else {
                                                     val mensagem = when (motivo) {
                                                         MotivoNaoPodeLigarRobo.FALTA_ATIVACAO ->
                                                             "Ative o aparelho primeiro."
+                                                        MotivoNaoPodeLigarRobo.FALTA_WHATSAPP_BUSINESS ->
+                                                            "Instale o WhatsApp Business para o robô responder."
                                                         MotivoNaoPodeLigarRobo.FALTA_PASSO_A_PASSO, null ->
                                                             "Termine os passos acima antes de ligar o robô."
                                                     }
@@ -434,6 +452,7 @@ fun RoboGuiaScreen(
                                                         servico = settings.listenerConnected,
                                                         pausado = settings.paused,
                                                         licencaAtiva = licenca,
+                                                        whatsappBusinessInstalado = whatsappBusiness,
                                                         erro = mensagem,
                                                     )
                                                 }
@@ -443,6 +462,7 @@ fun RoboGuiaScreen(
                                             servicoConectado = resultado.servico
                                             pausado = resultado.pausado
                                             licencaAtiva = resultado.licencaAtiva
+                                            whatsappBusinessInstalado = resultado.whatsappBusinessInstalado
                                             erroLigar = resultado.erro
                                         } catch (cancelled: CancellationException) {
                                             throw cancelled
@@ -499,6 +519,7 @@ private data class LigarRoboResultado(
     val servico: Boolean,
     val pausado: Boolean,
     val licencaAtiva: Boolean,
+    val whatsappBusinessInstalado: Boolean,
     val erro: String?,
 )
 
@@ -594,7 +615,7 @@ private fun AjudaDiscretaCard(
 
 @Composable
 private fun NumeroBarbeariaCard(
-    whatsappBusinessInstalado: Boolean,
+    mostrarBotaoInstalar: Boolean,
     erroLoja: String?,
     onInstalarWhatsAppBusiness: () -> Unit,
 ) {
@@ -640,7 +661,7 @@ private fun NumeroBarbeariaCard(
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
-            if (!whatsappBusinessInstalado) {
+            if (mostrarBotaoInstalar) {
                 Spacer(Modifier.height(2.dp))
                 if (!erroLoja.isNullOrBlank()) {
                     Text(
@@ -675,20 +696,8 @@ private fun NumeroBarbeariaCard(
 private fun lerNotificacoesLiberadas(context: Context): Boolean =
     NotificationManagerCompat.getEnabledListenerPackages(context).contains(context.packageName)
 
-internal fun isWhatsAppBusinessInstalled(context: Context): Boolean = try {
-    val pm = context.packageManager
-    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-        pm.getPackageInfo(WHATSAPP_BUSINESS_PACKAGE, PackageManager.PackageInfoFlags.of(0))
-    } else {
-        @Suppress("DEPRECATION")
-        pm.getPackageInfo(WHATSAPP_BUSINESS_PACKAGE, 0)
-    }
-    true
-} catch (_: PackageManager.NameNotFoundException) {
-    false
-} catch (_: RuntimeException) {
-    false
-}
+internal fun isWhatsAppBusinessInstalled(context: Context): Boolean =
+    com.barberflow.app.messaging.isWhatsAppBusinessInstalled(context)
 
 internal fun whatsAppBusinessStoreIntents(): List<Intent> = listOf(
     Intent(Intent.ACTION_VIEW, Uri.parse(WHATSAPP_BUSINESS_MARKET_URI)),
@@ -712,16 +721,5 @@ private suspend fun lerLicencaAtiva(context: Context): Boolean? = withContext(Di
     }
 }
 
-private fun abrirConfiguracao(context: Context, intent: Intent): Boolean {
-    if (context.findActivity() == null) {
-        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-    }
-    return try {
-        context.startActivity(intent)
-        true
-    } catch (_: ActivityNotFoundException) {
-        false
-    } catch (_: SecurityException) {
-        false
-    }
-}
+private fun abrirConfiguracao(context: Context, intent: Intent): Boolean =
+    startSettingsActivitySafely(context, intent)

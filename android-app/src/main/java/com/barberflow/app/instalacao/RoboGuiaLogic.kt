@@ -9,6 +9,8 @@ enum class MotivoNaoPodeLigarRobo {
     FALTA_PASSO_A_PASSO,
     /** Aparelho ainda não foi ativado (licença inativa). */
     FALTA_ATIVACAO,
+    /** WhatsApp Business (`com.whatsapp.w4b`) não está instalado neste aparelho. */
+    FALTA_WHATSAPP_BUSINESS,
 }
 
 /**
@@ -19,27 +21,31 @@ fun motivoNaoPodeLigarRobo(
     termoAceito: Boolean,
     notificacoesLiberadas: Boolean,
     licencaAtiva: Boolean,
+    whatsappBusinessInstalado: Boolean = true,
 ): MotivoNaoPodeLigarRobo? = when {
     !termoAceito || !notificacoesLiberadas -> MotivoNaoPodeLigarRobo.FALTA_PASSO_A_PASSO
     !licencaAtiva -> MotivoNaoPodeLigarRobo.FALTA_ATIVACAO
+    !whatsappBusinessInstalado -> MotivoNaoPodeLigarRobo.FALTA_WHATSAPP_BUSINESS
     else -> null
 }
 
 /**
  * Verdadeiro quando o robô pode ser ligado (`paused = false`):
- * termo aceito, permissão de notificações liberada e licença ativa.
+ * termo aceito, permissão de notificações liberada, licença ativa e WhatsApp Business instalado.
  */
 fun podeLigarRobo(
     termoAceito: Boolean,
     notificacoesLiberadas: Boolean,
     licencaAtiva: Boolean,
+    whatsappBusinessInstalado: Boolean = true,
 ): Boolean = motivoNaoPodeLigarRobo(
     termoAceito = termoAceito,
     notificacoesLiberadas = notificacoesLiberadas,
     licencaAtiva = licencaAtiva,
+    whatsappBusinessInstalado = whatsappBusinessInstalado,
 ) == null
 
-/** Estado final do guia após avaliar os 3 passos, a ativação do aparelho e a pausa geral (`paused`). */
+/** Estado final do guia após avaliar os 3 passos, a ativação do aparelho, o WhatsApp Business e a pausa geral (`paused`). */
 enum class EstadoFinalRoboGuia {
     /** Ainda falta concluir um dos 3 passos (termo, notificações ou serviço). */
     EM_ANDAMENTO,
@@ -47,19 +53,22 @@ enum class EstadoFinalRoboGuia {
     CONFERINDO_ATIVACAO,
     /** Os 3 passos estão feitos, mas falta ativar o aparelho. */
     PRECISA_ATIVACAO,
-    /** Os 3 passos e a ativação estão prontos, mas o robô segue pausado (`paused == true`). */
+    /** Os 3 passos e a ativação estão prontos, mas falta instalar o WhatsApp Business. */
+    PRECISA_WHATSAPP_BUSINESS,
+    /** Os 3 passos, a ativação e o WhatsApp Business estão prontos, mas o robô segue pausado (`paused == true`). */
     PRONTO_PARA_LIGAR,
-    /** Os 3 passos e a ativação estão prontos e o robô está ligado (`paused == false`). */
+    /** Os 3 passos, a ativação e o WhatsApp Business estão prontos e o robô está ligado (`paused == false`). */
     RESPONDENDO,
 }
 
-/** Estado dos 3 passos do guia "Ligar o robô do WhatsApp", mais pausa geral e ativação do aparelho. */
+/** Estado dos 3 passos do guia "Ligar o robô do WhatsApp", mais pausa geral, ativação e WhatsApp Business. */
 data class EstadoRoboGuia(
     val termo: Boolean,
     val notificacoes: Boolean,
     val servico: Boolean,
     val pausado: Boolean = true,
     val licencaAtiva: Boolean? = true,
+    val whatsappBusinessInstalado: Boolean = true,
 )
 
 /** Resultado derivado para desenhar o progresso, os 3 cartões e a ação final do guia do robô. */
@@ -109,6 +118,7 @@ fun calcularProgressoRoboGuia(estado: EstadoRoboGuia): ProgressoRoboGuia {
         !passosConcluidos -> EstadoFinalRoboGuia.EM_ANDAMENTO
         estado.licencaAtiva == null -> EstadoFinalRoboGuia.CONFERINDO_ATIVACAO
         !estado.licencaAtiva -> EstadoFinalRoboGuia.PRECISA_ATIVACAO
+        !estado.whatsappBusinessInstalado -> EstadoFinalRoboGuia.PRECISA_WHATSAPP_BUSINESS
         estado.pausado -> EstadoFinalRoboGuia.PRONTO_PARA_LIGAR
         else -> EstadoFinalRoboGuia.RESPONDENDO
     }

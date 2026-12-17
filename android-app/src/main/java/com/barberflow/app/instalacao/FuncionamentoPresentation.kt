@@ -96,6 +96,11 @@ fun buildFuncionamentoStatusLines(
             text = "Robô desligado — falta configurar o WhatsApp",
             tone = FuncionamentoStatusTone.ERROR,
         )
+        !robot.whatsappBusinessInstalled -> FuncionamentoStatusLine(
+            id = "robot",
+            text = "Robô desligado — falta o WhatsApp Business",
+            tone = FuncionamentoStatusTone.ERROR,
+        )
         else -> FuncionamentoStatusLine(
             id = "robot",
             text = "Robô pausado",
@@ -112,6 +117,11 @@ fun buildFuncionamentoStatusLines(
         !whatsappReady -> FuncionamentoStatusLine(
             id = "whatsapp",
             text = "Não está recebendo — abra Ligar o robô",
+            tone = FuncionamentoStatusTone.ERROR,
+        )
+        !robot.whatsappBusinessInstalled -> FuncionamentoStatusLine(
+            id = "whatsapp",
+            text = "Instale o WhatsApp Business para o robô responder",
             tone = FuncionamentoStatusTone.ERROR,
         )
         !robot.licensed -> FuncionamentoStatusLine(

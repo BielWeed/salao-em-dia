@@ -121,7 +121,10 @@ internal suspend fun readEtapasPendentes(context: Context): List<EtapaInstalacao
         val licensed = activation.view().automationAllowed
         val notificationPermission = NotificationManagerCompat.getEnabledListenerPackages(context)
             .contains(context.packageName)
-        val roboPronto = settings.operationalEnabled && notificationPermission && settings.listenerConnected
+        val roboPronto = settings.operationalEnabled &&
+            notificationPermission &&
+            settings.listenerConnected &&
+            isWhatsAppBusinessInstalled(context)
         val bateriaLivre = try {
             context.getSystemService(PowerManager::class.java)
                 ?.isIgnoringBatteryOptimizations(context.packageName)

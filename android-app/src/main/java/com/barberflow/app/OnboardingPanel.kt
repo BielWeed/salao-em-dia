@@ -43,6 +43,7 @@ import com.barberflow.app.instalacao.GuiaProgressHeader
 import com.barberflow.app.instalacao.GuiaStepCard
 import com.barberflow.app.instalacao.visualStateOf
 import com.barberflow.app.messaging.MessagingSettings
+import com.barberflow.app.messaging.isWhatsAppBusinessInstalled
 import com.barberflow.app.ui.shell.BarbeariaSection
 import com.barberflow.app.ui.shell.Destination
 import com.barberflow.app.ui.shell.InstallItem
@@ -260,6 +261,7 @@ internal data class OnboardingRuntimeStatus(
     val connected: Boolean,
     val operationalConsent: Boolean,
     val paused: Boolean,
+    val whatsappBusinessInstalled: Boolean = true,
 )
 
 internal enum class OnboardingStepDestination {
@@ -322,8 +324,19 @@ internal fun onboardingSteps(
     OnboardingStepUi(
         number = 5,
         title = "Ligar o robô no WhatsApp",
-        done = status?.let { it.permission && it.connected && it.operationalConsent && !it.paused },
-        explanation = "Deixe o robô responder seus clientes no WhatsApp Business.",
+        done = status?.let {
+            it.activation.automationAllowed &&
+                it.permission &&
+                it.connected &&
+                it.operationalConsent &&
+                !it.paused &&
+                it.whatsappBusinessInstalled
+        },
+        explanation = if (status != null && !status.whatsappBusinessInstalled) {
+            "Instale o WhatsApp Business para o robô responder."
+        } else {
+            "Deixe o robô responder seus clientes no WhatsApp Business."
+        },
         buttonLabel = "Ligar o robô",
         destination = OnboardingStepDestination.CONVERSAS,
     ),
@@ -359,6 +372,7 @@ private suspend fun readOnboardingRuntimeStatus(context: Context): OnboardingRun
             connected = settings.listenerConnected,
             operationalConsent = settings.operationalEnabled,
             paused = settings.paused,
+            whatsappBusinessInstalled = isWhatsAppBusinessInstalled(context),
         )
     }
 

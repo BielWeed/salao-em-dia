@@ -463,7 +463,10 @@ internal fun ConversasFeedbackBanner(
 ) {
     val isWarning = message.contains("não ", ignoreCase = true) ||
         message.contains("Termine o passo a passo", ignoreCase = true) ||
-        message.contains("já está ligado", ignoreCase = true)
+        message.contains("já está ligado", ignoreCase = true) ||
+        message.contains("Instale o WhatsApp Business", ignoreCase = true) ||
+        message.contains("Abra as Configurações", ignoreCase = true) ||
+        message.contains("Abra Configurações", ignoreCase = true)
     val background = if (isWarning) MaterialTheme.colorScheme.primaryContainer else GuiaAllDoneBannerBackground
     val border = if (isWarning) MaterialTheme.colorScheme.primary.copy(alpha = 0.25f) else GuiaAllDoneBannerBorder
     val contentColor = if (isWarning) MaterialTheme.colorScheme.onPrimaryContainer else BarberColors.OkText

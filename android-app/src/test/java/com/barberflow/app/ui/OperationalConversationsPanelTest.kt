@@ -1,6 +1,8 @@
 package com.barberflow.app.ui
 
 import android.content.Context
+import android.content.pm.ApplicationInfo
+import android.content.pm.PackageInfo
 import android.os.Looper
 import android.provider.Settings
 import androidx.compose.ui.semantics.SemanticsActions
@@ -15,6 +17,8 @@ import com.barberflow.app.activation.ActivationStore
 import com.barberflow.app.activation.TestKeys
 import com.barberflow.app.data.ClientEntity
 import com.barberflow.app.data.MessagingBindingEntity
+import com.barberflow.app.instalacao.WHATSAPP_BUSINESS_PACKAGE
+import com.barberflow.app.instalacao.settingsActivityLauncher
 import com.barberflow.app.messaging.MessagingSettings
 import com.barberflow.app.ui.shell.AppNavigationState
 import com.barberflow.app.ui.shell.Destination
@@ -31,11 +35,22 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 
 @RunWith(FreshSandboxRunner::class)
 @Config(sdk = [34])
 class OperationalConversationsPanelTest : ShellHarness() {
+
+    private fun installFakeWhatsAppBusiness(context: Context) {
+        val info = PackageInfo().apply {
+            packageName = WHATSAPP_BUSINESS_PACKAGE
+            applicationInfo = ApplicationInfo().apply {
+                packageName = WHATSAPP_BUSINESS_PACKAGE
+            }
+        }
+        shadowOf(context.packageManager).installPackage(info)
+    }
 
     private fun <T> awaitDb(read: suspend () -> T, ok: (T) -> Boolean): T {
         var value = runBlocking { read() }
@@ -373,6 +388,7 @@ class OperationalConversationsPanelTest : ShellHarness() {
                 "enabled_notification_listeners",
                 "${context.packageName}/com.barberflow.app.messaging.WhatsAppNotificationService",
             )
+            installFakeWhatsAppBusiness(context)
             settings.operationalEnabled = true
             settings.paused = true
             settings.setListenerConnected(false)
@@ -444,6 +460,7 @@ class OperationalConversationsPanelTest : ShellHarness() {
                 "enabled_notification_listeners",
                 "${context.packageName}/com.barberflow.app.messaging.WhatsAppNotificationService",
             )
+            installFakeWhatsAppBusiness(context)
             settings.operationalEnabled = true
             settings.paused = false
             settings.setListenerConnected(true)
@@ -495,6 +512,31 @@ class OperationalConversationsPanelTest : ShellHarness() {
             ActivationRuntime.resetForTest()
             settings.setListenerConnected(false)
             keysDir?.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `settings shortcuts catching SecurityException keep Conversas alive and show specific fallback guidance`() {
+        val previousLauncher = settingsActivityLauncher
+        try {
+            settingsActivityLauncher = { _, _ -> throw SecurityException("bloqueado pela ROM") }
+
+            val activity = launch(AppNavigationState().navigate(Destination.InstalacaoItem(InstallItem.CONVERSAS)))
+            activity.shows("Abrir acesso a notificações", "Abrir informações do app")
+
+            activity.click("Abrir informações do app")
+            assertFalse(activity.isFinishing)
+            activity.shows("Não foi possível abrir as informações do app. Abra Configurações › Apps › Salão em Dia.")
+            activity.doesNotShow(
+                "Não foi possível abrir. Abra as Configurações do celular e procure “Acesso a notificações”.",
+                "Abra as Configurações do celular e procure “Acesso a notificações”.",
+            )
+
+            activity.click("Abrir acesso a notificações")
+            assertFalse(activity.isFinishing)
+            activity.shows("Não foi possível abrir. Abra as Configurações do celular e procure “Acesso a notificações”.")
+        } finally {
+            settingsActivityLauncher = previousLauncher
         }
     }
 }

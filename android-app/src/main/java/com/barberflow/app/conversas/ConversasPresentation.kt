@@ -74,6 +74,7 @@ internal fun evaluateConversationsRobotSwitch(
     paused: Boolean,
     serviceBound: Boolean = true,
     statusRead: Boolean = true,
+    whatsappBusinessInstalled: Boolean = true,
 ): RobotMasterSwitchState {
     if (!statusRead) {
         return RobotMasterSwitchState(
@@ -82,7 +83,7 @@ internal fun evaluateConversationsRobotSwitch(
             canForcePause = false,
         )
     }
-    val prerequisitesMet = consent && permission && licensed
+    val prerequisitesMet = consent && permission && licensed && whatsappBusinessInstalled
     val isActive = !paused && prerequisitesMet && serviceBound
     return RobotMasterSwitchState(
         robotOn = isActive,
@@ -178,6 +179,7 @@ internal fun robotHeaderStatus(
     paused: Boolean,
     serviceBound: Boolean,
     statusRead: Boolean = true,
+    whatsappBusinessInstalled: Boolean = true,
 ): RobotHeaderStatus {
     if (!statusRead) {
         return RobotHeaderStatus(
@@ -186,13 +188,14 @@ internal fun robotHeaderStatus(
             showSetupButton = false,
         )
     }
-    val prerequisitesMet = consent && permission && licensed
+    val prerequisitesMet = consent && permission && licensed && whatsappBusinessInstalled
     if (!prerequisitesMet) {
         val reason = when {
             !consent && !permission -> "Termine o passo a passo “Ligar o robô”."
             !permission -> "Falta liberar as notificações no passo a passo."
             !consent -> "Falta aceitar o termo no passo a passo “Ligar o robô”."
-            else -> "Falta ativar este aparelho na Instalação."
+            !licensed -> "Falta ativar este aparelho na Instalação."
+            else -> "Instale o WhatsApp Business para o robô responder."
         }
         return RobotHeaderStatus(
             statusText = reason,

@@ -27,6 +27,7 @@ class OnboardingStepsTest {
         connected: Boolean = false,
         operationalConsent: Boolean = false,
         paused: Boolean = true,
+        whatsappBusinessInstalled: Boolean = true,
     ) = OnboardingRuntimeStatus(
         activation = ActivationView(
             initialized = true,
@@ -38,6 +39,7 @@ class OnboardingStepsTest {
         connected = connected,
         operationalConsent = operationalConsent,
         paused = paused,
+        whatsappBusinessInstalled = whatsappBusinessInstalled,
     )
 
     @Test
@@ -204,6 +206,63 @@ class OnboardingStepsTest {
                 OnboardingStepDestination.CONVERSAS,
             ),
             steps.map { it.destination },
+        )
+    }
+
+    @Test
+    fun `step 5 is never marked done without valid activation`() {
+        val allCadastros = progress(services = true, professionals = true, hours = true, clients = true)
+        val unactivatedWithRobotReady = status(
+            activated = false,
+            permission = true,
+            connected = true,
+            operationalConsent = true,
+            paused = false,
+            whatsappBusinessInstalled = true,
+        )
+
+        val steps = onboardingSteps(allCadastros, unactivatedWithRobotReady)
+        assertEquals(false, steps[3].done)
+        assertEquals(false, steps[4].done)
+        assertEquals(4, onboardingCurrentStep(steps))
+        assertEquals(
+            listOf(
+                EstadoPasso.FEITO,
+                EstadoPasso.FEITO,
+                EstadoPasso.FEITO,
+                EstadoPasso.ATUAL,
+                EstadoPasso.FUTURO,
+            ),
+            onboardingVisualStates(steps, loading = false),
+        )
+    }
+
+    @Test
+    fun `step 5 is not done and asks to install WhatsApp Business when missing`() {
+        val allCadastros = progress(services = true, professionals = true, hours = true, clients = true)
+        val withoutBusiness = status(
+            activated = true,
+            permission = true,
+            connected = true,
+            operationalConsent = true,
+            paused = false,
+            whatsappBusinessInstalled = false,
+        )
+
+        val steps = onboardingSteps(allCadastros, withoutBusiness)
+        assertEquals(true, steps[3].done)
+        assertEquals(false, steps[4].done)
+        assertEquals(5, onboardingCurrentStep(steps))
+        assertEquals("Instale o WhatsApp Business para o robô responder.", steps[4].explanation)
+        assertEquals(
+            listOf(
+                EstadoPasso.FEITO,
+                EstadoPasso.FEITO,
+                EstadoPasso.FEITO,
+                EstadoPasso.FEITO,
+                EstadoPasso.ATUAL,
+            ),
+            onboardingVisualStates(steps, loading = false),
         )
     }
 }

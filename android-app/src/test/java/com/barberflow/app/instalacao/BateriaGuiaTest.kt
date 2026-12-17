@@ -1,7 +1,9 @@
 package com.barberflow.app.instalacao
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class BateriaGuiaTest {
@@ -68,5 +70,66 @@ class BateriaGuiaTest {
             "Deixar rodar em segundo plano" to "Em Bateria, escolha Sem restrições para o Salão em Dia.",
             textosDoPasso2(Marca.OUTRA),
         )
+    }
+
+    @Test
+    fun `xiaomi step 2 reports opened screen and adapts explanation when fallback opens app details`() {
+        assertEquals(
+            listOf(TelaAjustePasso2.AUTOSTART, TelaAjustePasso2.INFORMACOES_APP),
+            telasCandidatasPasso2(Marca.XIAOMI),
+        )
+        assertEquals(listOf(TelaAjustePasso2.INFORMACOES_APP), telasCandidatasPasso2(Marca.SAMSUNG))
+        assertEquals(listOf(TelaAjustePasso2.INFORMACOES_APP), telasCandidatasPasso2(Marca.OUTRA))
+
+        val abriuAutostart = escolherTelaPasso2(Marca.XIAOMI) { it == TelaAjustePasso2.AUTOSTART }
+        assertEquals(TelaAjustePasso2.AUTOSTART, abriuAutostart)
+        assertEquals(
+            "Deixar iniciar sozinho" to "Na tela que abrir, ligue o Salão em Dia.",
+            textosDoPasso2(Marca.XIAOMI, abriuAutostart),
+        )
+
+        val abriuPlanoB = escolherTelaPasso2(Marca.XIAOMI) { it == TelaAjustePasso2.INFORMACOES_APP }
+        assertEquals(TelaAjustePasso2.INFORMACOES_APP, abriuPlanoB)
+        assertEquals(
+            "Deixar iniciar sozinho" to "Toque em Bateria (ou Início automático) e permita o Salão em Dia iniciar sozinho.",
+            textosDoPasso2(Marca.XIAOMI, abriuPlanoB),
+        )
+
+        val naoAbriuNada = escolherTelaPasso2(Marca.XIAOMI) { false }
+        assertEquals(TelaAjustePasso2.NENHUMA, naoAbriuNada)
+        assertEquals(
+            "Deixar iniciar sozinho" to "Toque em Bateria (ou Início automático) e permita o Salão em Dia iniciar sozinho.",
+            textosDoPasso2(Marca.XIAOMI, naoAbriuNada),
+        )
+    }
+
+    @Test
+    fun `step 2 failure unlocks confirmation and preserves manual guidance across resume`() {
+        val inicial = EstadoPasso2()
+        assertFalse(inicial.podeConfirmar)
+        assertFalse(inicial.aguardandoVolta)
+
+        val aposFalha = aoTentarAbrirPasso2(inicial, TelaAjustePasso2.NENHUMA)
+        assertTrue(aposFalha.podeConfirmar)
+        assertFalse(aposFalha.aguardandoVolta)
+        assertEquals(TelaAjustePasso2.NENHUMA, aposFalha.telaAberta)
+        assertEquals(ERRO_ABRIR_AJUSTE_BATERIA, aposFalha.erro)
+
+        // Voltar das Configurações (ON_RESUME) não pode apagar a orientação nem esconder "Já fiz".
+        val aposResume = aoVoltarNoPasso2(aposFalha)
+        assertTrue(aposResume.podeConfirmar)
+        assertEquals(TelaAjustePasso2.NENHUMA, aposResume.telaAberta)
+        assertEquals(ERRO_ABRIR_AJUSTE_BATERIA, aposResume.erro)
+
+        // Controle: quando o atalho abre com sucesso, "Já fiz" libera no ON_RESUME e o erro fica nulo.
+        val aposAbrir = aoTentarAbrirPasso2(inicial, TelaAjustePasso2.INFORMACOES_APP)
+        assertTrue(aposAbrir.aguardandoVolta)
+        assertFalse(aposAbrir.podeConfirmar)
+        assertNull(aposAbrir.erro)
+        val aposVoltarDeTelaAberta = aoVoltarNoPasso2(aposAbrir)
+        assertFalse(aposVoltarDeTelaAberta.aguardandoVolta)
+        assertTrue(aposVoltarDeTelaAberta.podeConfirmar)
+        assertEquals(TelaAjustePasso2.INFORMACOES_APP, aposVoltarDeTelaAberta.telaAberta)
+        assertNull(aposVoltarDeTelaAberta.erro)
     }
 }

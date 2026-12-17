@@ -23,6 +23,23 @@ class RobotStatusTest {
         assertFalse(ok.copy(listenerConnected = false).isActive)
         assertFalse(ok.copy(operationalConsent = false).isActive)
         assertFalse(ok.copy(paused = true).isActive)
+        assertFalse(ok.copy(whatsappBusinessInstalled = false).isActive)
+    }
+
+    @Test fun `robot is inactive without WhatsApp Business across all 64 signal combinations`() {
+        var active = 0
+        for (mask in 0 until 64) {
+            val status = RobotStatus(
+                licensed = mask and 1 != 0,
+                notificationPermission = mask and 2 != 0,
+                listenerConnected = mask and 4 != 0,
+                operationalConsent = mask and 8 != 0,
+                paused = mask and 16 != 0,
+                whatsappBusinessInstalled = mask and 32 != 0,
+            )
+            if (status.isActive) active++
+        }
+        assertEquals("só licença+permissão+serviço+consentimento+WhatsApp Business sem pausa liga", 1, active)
     }
 
     @Test fun `every combination other than all-good is inactive`() {
