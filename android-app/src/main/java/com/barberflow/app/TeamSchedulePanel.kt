@@ -9,6 +9,7 @@ import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -19,17 +20,128 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.stateDescription
-import androidx.room.withTransaction
 import com.barberflow.app.data.*
 import com.barberflow.app.ui.FeedbackNotice
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import java.time.*
 import java.time.format.DateTimeFormatter
 import java.util.Locale
-import java.util.UUID
 
 private val dayNames = listOf("Segunda-feira", "Terça-feira", "Quarta-feira", "Quinta-feira", "Sexta-feira", "Sábado", "Domingo")
 private fun clockLabel(minute: Int) = String.format(Locale.forLanguageTag("pt-BR"), "%02d:%02d", minute / 60, minute % 60)
 private val brazilDate = DateTimeFormatter.ofPattern("dd/MM/yyyy", Locale.forLanguageTag("pt-BR"))
+private const val SCHEDULE_SAVED_MESSAGE = "Jornada salva. Agendamentos existentes foram preservados."
+private const val WORKING_HOURS_REMOVED_MESSAGE = "Horário removido."
+private const val BLOCK_SAVED_NOTICE = "Bloqueio salvo. Confira os agendamentos já marcados."
+
+private fun daysFromMask(mask: Int): Set<Int> =
+    (1..7).filter { mask and (1 shl (it - 1)) != 0 }.toSet()
+
+private sealed interface PendingScheduleAction {
+    data object None : PendingScheduleAction
+
+    data class SaveBlock(
+        val professionalId: String,
+        val startsAtEpochMs: Long,
+        val endsAtEpochMs: Long,
+        val reason: String,
+        val affectedCount: Int,
+    ) : PendingScheduleAction
+
+    data class SaveDraft(
+        val professionalId: String,
+        val replacingId: String?,
+        val dayMask: Int,
+        val start: Int,
+        val end: Int,
+        val breakStart: Int?,
+        val breakEnd: Int?,
+        val affectedCount: Int,
+    ) : PendingScheduleAction
+
+    data class RemoveWorkingHours(
+        val professionalId: String,
+        val workingHoursId: String,
+        val affectedCount: Int,
+    ) : PendingScheduleAction
+}
+
+private fun PendingScheduleAction.targetProfessionalId(): String? = when (this) {
+    PendingScheduleAction.None -> null
+    is PendingScheduleAction.SaveBlock -> professionalId
+    is PendingScheduleAction.SaveDraft -> professionalId
+    is PendingScheduleAction.RemoveWorkingHours -> professionalId
+}
+
+private val PendingScheduleActionSaver: Saver<PendingScheduleAction, List<Any>> = Saver(
+    save = { action ->
+        when (action) {
+            PendingScheduleAction.None -> arrayListOf()
+            is PendingScheduleAction.SaveBlock -> arrayListOf(
+                "BLOCK",
+                action.professionalId,
+                action.startsAtEpochMs,
+                action.endsAtEpochMs,
+                action.reason,
+                action.affectedCount,
+            )
+            is PendingScheduleAction.SaveDraft -> arrayListOf(
+                "DRAFT",
+                action.professionalId,
+                action.replacingId.orEmpty(),
+                action.dayMask,
+                action.start,
+                action.end,
+                action.breakStart ?: -1,
+                action.breakEnd ?: -1,
+                action.affectedCount,
+            )
+            is PendingScheduleAction.RemoveWorkingHours -> arrayListOf(
+                "REMOVE",
+                action.professionalId,
+                action.workingHoursId,
+                action.affectedCount,
+            )
+        }
+    },
+    restore = { raw ->
+        when (raw.firstOrNull() as? String) {
+            "BLOCK" -> if (raw.size == 6) {
+                val professionalId = raw[1] as? String
+                val startsAt = raw[2] as? Long
+                val endsAt = raw[3] as? Long
+                val reason = raw[4] as? String
+                val affected = raw[5] as? Int
+                if (professionalId != null && startsAt != null && endsAt != null && reason != null && affected != null) {
+                    PendingScheduleAction.SaveBlock(professionalId, startsAt, endsAt, reason, affected)
+                } else PendingScheduleAction.None
+            } else PendingScheduleAction.None
+            "DRAFT" -> if (raw.size == 9) {
+                val professionalId = raw[1] as? String
+                val replacingId = (raw[2] as? String)?.ifEmpty { null }
+                val dayMask = raw[3] as? Int
+                val start = raw[4] as? Int
+                val end = raw[5] as? Int
+                val breakStart = (raw[6] as? Int)?.takeIf { it >= 0 }
+                val breakEnd = (raw[7] as? Int)?.takeIf { it >= 0 }
+                val affected = raw[8] as? Int
+                if (professionalId != null && dayMask != null && start != null && end != null && affected != null) {
+                    PendingScheduleAction.SaveDraft(professionalId, replacingId, dayMask, start, end, breakStart, breakEnd, affected)
+                } else PendingScheduleAction.None
+            } else PendingScheduleAction.None
+            "REMOVE" -> if (raw.size == 4) {
+                val professionalId = raw[1] as? String
+                val workingHoursId = raw[2] as? String
+                val affected = raw[3] as? Int
+                if (professionalId != null && workingHoursId != null && affected != null) {
+                    PendingScheduleAction.RemoveWorkingHours(professionalId, workingHoursId, affected)
+                } else PendingScheduleAction.None
+            } else PendingScheduleAction.None
+            else -> PendingScheduleAction.None
+        }
+    },
+)
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -69,10 +181,17 @@ fun TeamSchedulePanel(db: AppDatabase, professionals: List<ProfessionalEntity>, 
     var blockStart by rememberSaveable { mutableIntStateOf(540) }
     var blockEnd by rememberSaveable { mutableIntStateOf(1080) }
     var dateDialog by rememberSaveable { mutableStateOf(false) }
+    var pendingAction by rememberSaveable(stateSaver = PendingScheduleActionSaver) {
+        mutableStateOf<PendingScheduleAction>(PendingScheduleAction.None)
+    }
     LaunchedEffect(professionals.map { it.id }, initialProfessionalId) {
         if (professionals.none { it.id == selected }) {
             selected = initialProfessionalId?.takeIf { id -> professionals.any { it.id == id } }
                 ?: professionals.firstOrNull()?.id.orEmpty()
+        }
+        val pendingPro = pendingAction.targetProfessionalId()
+        if (professionals.isNotEmpty() && pendingPro != null && pendingPro != selected) {
+            pendingAction = PendingScheduleAction.None
         }
     }
     Text("Horários de atendimento", style = MaterialTheme.typography.titleLarge)
@@ -96,7 +215,7 @@ fun TeamSchedulePanel(db: AppDatabase, professionals: List<ProfessionalEntity>, 
         }
         DropdownMenu(expanded = chooser, onDismissRequest = { chooser = false }) {
             professionals.forEach { person -> DropdownMenuItem(text = { Text(person.name) }, onClick = {
-                selected = person.id; editing = null; dayMask = 0; chooser = false
+                selected = person.id; editing = null; dayMask = 0; pendingAction = PendingScheduleAction.None; chooser = false
             }) }
         }
     }
@@ -134,15 +253,48 @@ fun TeamSchedulePanel(db: AppDatabase, professionals: List<ProfessionalEntity>, 
         Button(enabled = !busy && selected.isNotEmpty() && dayMask != 0, onClick = {
             val person = selected
             val replace = editing
-            val draft = ScheduleDraft((1..7).filter { dayMask and (1 shl (it-1)) != 0 }.toSet(),start,end,
-                if (lunch) lunchStart else null, if (lunch) lunchEnd else null)
+            val mask = dayMask
+            val from = start
+            val until = end
+            val breakFrom = if (lunch) lunchStart else null
+            val breakUntil = if (lunch) lunchEnd else null
+            val draft = ScheduleDraft(daysFromMask(mask), from, until, breakFrom, breakUntil)
             execute {
-                saveScheduleDraft(db,person,draft,replace)
-                editing = null; dayMask = 0
-                "Jornada salva. Agendamentos existentes foram preservados."
+                when (val result = saveScheduleDraftCheckingConflicts(
+                    db = db,
+                    professional = person,
+                    draft = draft,
+                    replacing = replace,
+                    zone = zone,
+                    nowEpochMs = scheduleNowEpochMs(),
+                    force = false,
+                )) {
+                    is ScheduleSaveResult.NeedsConfirmation -> {
+                        withContext(Dispatchers.Main) {
+                            pendingAction = PendingScheduleAction.SaveDraft(
+                                professionalId = person,
+                                replacingId = replace,
+                                dayMask = mask,
+                                start = from,
+                                end = until,
+                                breakStart = breakFrom,
+                                breakEnd = breakUntil,
+                                affectedCount = result.affectedCount,
+                            )
+                        }
+                        ""
+                    }
+                    ScheduleSaveResult.Saved -> {
+                        withContext(Dispatchers.Main) {
+                            editing = null
+                            dayMask = 0
+                        }
+                        SCHEDULE_SAVED_MESSAGE
+                    }
+                }
             }
         }) { Text(if (editing == null) "Salvar jornada" else "Salvar alteração") }
-        if (editing != null) TextButton(enabled = !busy, onClick = { editing = null; dayMask = 0; lunch = false }) { Text("Cancelar edição") }
+        if (editing != null) TextButton(enabled = !busy, onClick = { editing = null; dayMask = 0; lunch = false; pendingAction = PendingScheduleAction.None }) { Text("Cancelar edição") }
         val ownHours = hours.filter { it.professionalId == selected }
         if (!readError && ownHours.isEmpty()) Text("Nenhum expediente cadastrado para este profissional.")
         ownHours.groupBy { it.dayOfWeek }.forEach { (day, rows) ->
@@ -157,9 +309,30 @@ fun TeamSchedulePanel(db: AppDatabase, professionals: List<ProfessionalEntity>, 
                                     TextButton(enabled = !busy, onClick = {
                                         editing = row.id; dayMask = 1 shl (day-1); start = row.startMinute; end = row.endMinute; lunch = false; workingExpanded = true
                                     }) { Text("Editar horário") }
-                                    ScheduleRemove("Remover", "Remover este horário? Os agendamentos existentes serão mantidos.", !busy) {
-                                        execute { db.dao().deleteWorkingHours(row.id); if (editing == row.id) editing = null; "Horário removido." }
-                                    }
+                                    TextButton(
+                                        enabled = !busy,
+                                        onClick = {
+                                            val person = selected
+                                            val rowId = row.id
+                                            execute {
+                                                val affected = countAffectedAppointmentsForWorkingHoursRemoval(
+                                                    db = db,
+                                                    professional = person,
+                                                    workingHoursId = rowId,
+                                                    zone = zone,
+                                                    nowEpochMs = scheduleNowEpochMs(),
+                                                )
+                                                withContext(Dispatchers.Main) {
+                                                    pendingAction = PendingScheduleAction.RemoveWorkingHours(
+                                                        professionalId = person,
+                                                        workingHoursId = rowId,
+                                                        affectedCount = affected,
+                                                    )
+                                                }
+                                                ""
+                                            }
+                                        },
+                                    ) { Text("Remover") }
                                 }
                             }
                         }
@@ -193,16 +366,37 @@ fun TeamSchedulePanel(db: AppDatabase, professionals: List<ProfessionalEntity>, 
         }
         Text("Agendamentos já marcados não são cancelados. Confira a agenda ao criar uma folga.")
         Button(enabled = !busy && selected.isNotEmpty(), onClick = {
-            val person = selected; val date = LocalDate.parse(dateValue); val full = allDay; val from = blockStart; val to = blockEnd
+            val person = selected
+            val date = LocalDate.parse(dateValue)
+            val full = allDay
+            val from = blockStart
+            val to = blockEnd
+            val reason = if (full) "Folga — dia inteiro" else "Bloqueio manual"
             execute {
-                val range = scheduleBlockRange(date,zone,full,from,to)
-                db.withTransaction {
-                    val dao = db.dao()
-                    requireSchedule(dao.professional(person) != null) { "Profissional não encontrado." }
-                    requireSchedule(dao.blocked(person,range.first,range.second) == 0) { "Já existe um bloqueio nesse período." }
-                    dao.saveTimeBlock(TimeBlockEntity(UUID.randomUUID().toString(),person,range.first,range.second,if(full) "Folga — dia inteiro" else "Bloqueio manual"))
+                val range = scheduleBlockRange(date, zone, full, from, to)
+                when (val result = saveTimeBlockCheckingConflicts(
+                    db = db,
+                    professional = person,
+                    startsAtEpochMs = range.first,
+                    endsAtEpochMs = range.second,
+                    reason = reason,
+                    nowEpochMs = scheduleNowEpochMs(),
+                    force = false,
+                )) {
+                    is ScheduleSaveResult.NeedsConfirmation -> {
+                        withContext(Dispatchers.Main) {
+                            pendingAction = PendingScheduleAction.SaveBlock(
+                                professionalId = person,
+                                startsAtEpochMs = range.first,
+                                endsAtEpochMs = range.second,
+                                reason = reason,
+                                affectedCount = result.affectedCount,
+                            )
+                        }
+                        ""
+                    }
+                    ScheduleSaveResult.Saved -> throw FeedbackNotice(BLOCK_SAVED_NOTICE)
                 }
-                throw FeedbackNotice("Bloqueio salvo. Confira os agendamentos já marcados.")
             }
         }) { Text("Salvar bloqueio") }
         val ownBlocks = blocks.filter { it.professionalId == selected }
@@ -222,6 +416,145 @@ fun TeamSchedulePanel(db: AppDatabase, professionals: List<ProfessionalEntity>, 
         }
     }
     if (dateDialog) ScheduleDate(LocalDate.parse(dateValue), { dateDialog = false }) { dateValue = it.toString(); datePicked = true; dateDialog = false }
+    val activePending = pendingAction.takeIf { it.targetProfessionalId() == selected }
+    if (activePending != null) {
+        when (activePending) {
+            PendingScheduleAction.None -> Unit
+            is PendingScheduleAction.RemoveWorkingHours -> if (activePending.affectedCount <= 0) {
+                AlertDialog(
+                    onDismissRequest = { pendingAction = PendingScheduleAction.None },
+                    title = { Text("Confirmar remoção") },
+                    text = { Text("Remover este horário? Os agendamentos existentes serão mantidos.") },
+                    confirmButton = {
+                        TextButton(
+                            enabled = !busy,
+                            onClick = {
+                                pendingAction = PendingScheduleAction.None
+                                execute {
+                                    when (val result = deleteWorkingHoursCheckingConflicts(
+                                        db = db,
+                                        professional = activePending.professionalId,
+                                        workingHoursId = activePending.workingHoursId,
+                                        zone = zone,
+                                        nowEpochMs = scheduleNowEpochMs(),
+                                        force = false,
+                                    )) {
+                                        is ScheduleSaveResult.NeedsConfirmation -> {
+                                            withContext(Dispatchers.Main) {
+                                                pendingAction = activePending.copy(affectedCount = result.affectedCount)
+                                            }
+                                            ""
+                                        }
+                                        ScheduleSaveResult.Saved -> {
+                                            withContext(Dispatchers.Main) {
+                                                if (editing == activePending.workingHoursId) editing = null
+                                            }
+                                            WORKING_HOURS_REMOVED_MESSAGE
+                                        }
+                                    }
+                                }
+                            },
+                        ) { Text("Remover") }
+                    },
+                    dismissButton = { TextButton(onClick = { pendingAction = PendingScheduleAction.None }) { Text("Cancelar") } },
+                )
+            } else {
+                AlertDialog(
+                    onDismissRequest = { pendingAction = PendingScheduleAction.None },
+                    title = { Text(scheduleConflictTitle(ScheduleConflictKind.REMOVE_HOURS)) },
+                    text = { Text(scheduleConflictMessage(ScheduleConflictKind.REMOVE_HOURS, activePending.affectedCount)) },
+                    confirmButton = {
+                        TextButton(
+                            enabled = !busy,
+                            onClick = {
+                                pendingAction = PendingScheduleAction.None
+                                execute {
+                                    deleteWorkingHoursCheckingConflicts(
+                                        db = db,
+                                        professional = activePending.professionalId,
+                                        workingHoursId = activePending.workingHoursId,
+                                        zone = zone,
+                                        nowEpochMs = scheduleNowEpochMs(),
+                                        force = true,
+                                    )
+                                    withContext(Dispatchers.Main) {
+                                        if (editing == activePending.workingHoursId) editing = null
+                                    }
+                                    WORKING_HOURS_REMOVED_MESSAGE
+                                }
+                            },
+                        ) { Text("Confirmar") }
+                    },
+                    dismissButton = { TextButton(onClick = { pendingAction = PendingScheduleAction.None }) { Text("Voltar") } },
+                )
+            }
+
+            is PendingScheduleAction.SaveDraft -> AlertDialog(
+                onDismissRequest = { pendingAction = PendingScheduleAction.None },
+                title = { Text(scheduleConflictTitle(ScheduleConflictKind.SHORTEN_OR_CHANGE_HOURS)) },
+                text = { Text(scheduleConflictMessage(ScheduleConflictKind.SHORTEN_OR_CHANGE_HOURS, activePending.affectedCount)) },
+                confirmButton = {
+                    TextButton(
+                        enabled = !busy,
+                        onClick = {
+                            pendingAction = PendingScheduleAction.None
+                            val draft = ScheduleDraft(
+                                days = daysFromMask(activePending.dayMask),
+                                start = activePending.start,
+                                end = activePending.end,
+                                breakStart = activePending.breakStart,
+                                breakEnd = activePending.breakEnd,
+                            )
+                            execute {
+                                saveScheduleDraftCheckingConflicts(
+                                    db = db,
+                                    professional = activePending.professionalId,
+                                    draft = draft,
+                                    replacing = activePending.replacingId,
+                                    zone = zone,
+                                    nowEpochMs = scheduleNowEpochMs(),
+                                    force = true,
+                                )
+                                withContext(Dispatchers.Main) {
+                                    editing = null
+                                    dayMask = 0
+                                }
+                                SCHEDULE_SAVED_MESSAGE
+                            }
+                        },
+                    ) { Text("Confirmar") }
+                },
+                dismissButton = { TextButton(onClick = { pendingAction = PendingScheduleAction.None }) { Text("Voltar") } },
+            )
+
+            is PendingScheduleAction.SaveBlock -> AlertDialog(
+                onDismissRequest = { pendingAction = PendingScheduleAction.None },
+                title = { Text(scheduleConflictTitle(ScheduleConflictKind.BLOCK)) },
+                text = { Text(scheduleConflictMessage(ScheduleConflictKind.BLOCK, activePending.affectedCount)) },
+                confirmButton = {
+                    TextButton(
+                        enabled = !busy,
+                        onClick = {
+                            pendingAction = PendingScheduleAction.None
+                            execute {
+                                saveTimeBlockCheckingConflicts(
+                                    db = db,
+                                    professional = activePending.professionalId,
+                                    startsAtEpochMs = activePending.startsAtEpochMs,
+                                    endsAtEpochMs = activePending.endsAtEpochMs,
+                                    reason = activePending.reason,
+                                    nowEpochMs = scheduleNowEpochMs(),
+                                    force = true,
+                                )
+                                throw FeedbackNotice(BLOCK_SAVED_NOTICE)
+                            }
+                        },
+                    ) { Text("Confirmar") }
+                },
+                dismissButton = { TextButton(onClick = { pendingAction = PendingScheduleAction.None }) { Text("Voltar") } },
+            )
+        }
+    }
 }
 
 @Composable private fun ScheduleSection(title: String, subtitle: String, expanded: Boolean, toggle: () -> Unit, content: @Composable ColumnScope.() -> Unit) {
@@ -278,6 +611,8 @@ fun TeamSchedulePanel(db: AppDatabase, professionals: List<ProfessionalEntity>, 
         dismissButton = { TextButton(onClick = { ask = false }) { Text("Cancelar") } })
 }
 
+private fun scheduleNowEpochMs(): Long = com.barberflow.app.agenda.agendaNowEpochMs()
+
 /** "Hoje" no fuso da barbearia, pelo mesmo relogio injetavel da Agenda (testes fixam a hora). */
 private fun scheduleToday(zone: java.time.ZoneId): LocalDate =
-    Instant.ofEpochMilli(com.barberflow.app.agenda.agendaNowEpochMs()).atZone(zone).toLocalDate()
+    Instant.ofEpochMilli(scheduleNowEpochMs()).atZone(zone).toLocalDate()

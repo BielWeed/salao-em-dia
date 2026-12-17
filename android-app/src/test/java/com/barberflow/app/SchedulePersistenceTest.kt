@@ -13,6 +13,8 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import java.time.Instant
 import java.time.LocalDate
+import java.time.LocalDateTime
+import java.time.LocalTime
 import java.time.ZoneId
 
 @RunWith(RobolectricTestRunner::class)
@@ -123,6 +125,181 @@ class SchedulePersistenceTest {
             val preserved = dao.allTimeBlocks().single()
             assertEquals(start, preserved.startsAtEpochMs)
             assertEquals(end, preserved.endsAtEpochMs)
+        } finally { db.close() }
+    }
+
+    @Test fun `saveTimeBlockCheckingConflicts counts only future confirmed overlapping appointments and saves only on zero or force`() = runBlocking {
+        val db = Room.inMemoryDatabaseBuilder(ApplicationProvider.getApplicationContext<Context>(), AppDatabase::class.java).build()
+        try {
+            val zone = ZoneId.of("America/Sao_Paulo")
+            val monday = LocalDate.of(2031, 2, 3)
+            fun at(hour: Int, minute: Int): Long =
+                LocalDateTime.of(monday, LocalTime.of(hour, minute)).atZone(zone).toInstant().toEpochMilli()
+
+            val now = at(8, 0)
+            val dao = db.dao()
+            dao.saveProfessional(ProfessionalEntity("p1", "Rafael"))
+            dao.saveProfessional(ProfessionalEntity("p2", "Bruno"))
+            dao.saveClient(ClientEntity("c1", "Maria", ""))
+            dao.saveService(ServiceEntity("s1", "Corte", 30, 5_000L))
+
+            val a1 = AppointmentEntity("a1", "c1", "p1", "s1", at(10, 0), at(10, 30), "CONFIRMED")
+            val a2 = AppointmentEntity("a2", "c1", "p1", "s1", at(11, 45), at(12, 15), "CONFIRMED")
+            val appointments = listOf(
+                a1,
+                a2,
+                AppointmentEntity("a-adj-before", "c1", "p1", "s1", at(9, 30), at(10, 0), "CONFIRMED"),
+                AppointmentEntity("a-adj-after", "c1", "p1", "s1", at(12, 0), at(12, 30), "CONFIRMED"),
+                AppointmentEntity("a-exact-now", "c1", "p1", "s1", now, at(8, 30), "CONFIRMED"),
+                AppointmentEntity("a-past", "c1", "p1", "s1", at(7, 0), at(7, 30), "CONFIRMED"),
+                AppointmentEntity("a-cancelled", "c1", "p1", "s1", at(10, 30), at(11, 0), "CANCELLED"),
+                AppointmentEntity("a-other-pro", "c1", "p2", "s1", at(10, 0), at(10, 30), "CONFIRMED"),
+            )
+            appointments.forEach { dao.insertAppointment(it) }
+
+            val (blockStart, blockEnd) = scheduleBlockRange(monday, zone, allDay = false, start = 10 * 60, end = 12 * 60)
+            assertEquals(2, countFutureAppointmentsOverlappingBlock("p1", blockStart, blockEnd, appointments, now))
+
+            // Sem force: pede confirmação com contagem 2 e não salva o bloqueio.
+            val check = saveTimeBlockCheckingConflicts(db, "p1", blockStart, blockEnd, "Bloqueio manual", now, force = false)
+            assertEquals(ScheduleSaveResult.NeedsConfirmation(2), check)
+            assertTrue(dao.allTimeBlocks().isEmpty())
+
+            // Com force: salva o bloqueio e preserva os agendamentos intactos.
+            val forced = saveTimeBlockCheckingConflicts(db, "p1", blockStart, blockEnd, "Bloqueio manual", now, force = true)
+            assertEquals(ScheduleSaveResult.Saved, forced)
+            assertEquals(1, dao.allTimeBlocks().size)
+            assertEquals(a1, dao.appointment("a1"))
+            assertEquals(a2, dao.appointment("a2"))
+
+            // Validação de bloqueio duplicado continua falhando antes de pedir confirmação.
+            try {
+                saveTimeBlockCheckingConflicts(db, "p1", blockStart, blockEnd, "Bloqueio manual", now, force = false)
+                fail("Expected duplicate block validation failure")
+            } catch (dupFailure: ScheduleInputException) {
+                assertEquals("Já existe um bloqueio nesse período.", dupFailure.message)
+            }
+
+            // Período livre (15:00-17:00): salva direto sem confirmação.
+            val (freeStart, freeEnd) = scheduleBlockRange(monday, zone, allDay = false, start = 15 * 60, end = 17 * 60)
+            assertEquals(
+                ScheduleSaveResult.Saved,
+                saveTimeBlockCheckingConflicts(db, "p1", freeStart, freeEnd, "Bloqueio manual", now, force = false),
+            )
+            assertEquals(2, dao.allTimeBlocks().size)
+
+            assertEquals("Salvar bloqueio?", scheduleConflictTitle(ScheduleConflictKind.BLOCK))
+            assertEquals(
+                "1 cliente já marcado nesse período. Os agendamentos continuam marcados; avise os clientes ou remarque.",
+                scheduleConflictMessage(ScheduleConflictKind.BLOCK, 1),
+            )
+            assertEquals(
+                "2 clientes já marcados fora da nova jornada. Os agendamentos continuam marcados; avise os clientes ou remarque.",
+                scheduleConflictMessage(ScheduleConflictKind.SHORTEN_OR_CHANGE_HOURS, 2),
+            )
+        } finally { db.close() }
+    }
+
+    @Test fun `saveScheduleDraftCheckingConflicts and deleteWorkingHoursCheckingConflicts detect future confirmed appointments outside shortened or removed hours`() = runBlocking {
+        val db = Room.inMemoryDatabaseBuilder(ApplicationProvider.getApplicationContext<Context>(), AppDatabase::class.java).build()
+        try {
+            val zone = ZoneId.of("America/Rio_Branco")
+            val monday = LocalDate.of(2031, 2, 3)
+            fun at(date: LocalDate, hour: Int, minute: Int): Long =
+                LocalDateTime.of(date, LocalTime.of(hour, minute)).atZone(zone).toInstant().toEpochMilli()
+
+            val now = at(monday, 8, 0)
+            val dao = db.dao()
+            dao.saveProfessional(ProfessionalEntity("p1", "Rafael"))
+            dao.saveProfessional(ProfessionalEntity("p2", "Bruno"))
+            dao.saveClient(ClientEntity("c1", "Maria", ""))
+            dao.saveService(ServiceEntity("s1", "Corte", 30, 5_000L))
+            dao.saveWorkingHours(WorkingHoursEntity("w-mon", "p1", 1, 9 * 60, 18 * 60))
+            dao.saveWorkingHours(WorkingHoursEntity("w-tue", "p1", 2, 9 * 60, 18 * 60))
+
+            val aMorning = AppointmentEntity("a-morning", "c1", "p1", "s1", at(monday, 10, 0), at(monday, 10, 30), "CONFIRMED")
+            val aLunch = AppointmentEntity("a-lunch", "c1", "p1", "s1", at(monday, 12, 15), at(monday, 12, 45), "CONFIRMED")
+            val aEdgeLate = AppointmentEntity("a-edge-late", "c1", "p1", "s1", at(monday, 15, 45), at(monday, 16, 15), "CONFIRMED")
+            val aNextMonLate = AppointmentEntity("a-next-mon", "c1", "p1", "s1", at(monday.plusWeeks(1), 17, 0), at(monday.plusWeeks(1), 17, 30), "CONFIRMED")
+            listOf(
+                aMorning,
+                aLunch,
+                aEdgeLate,
+                aNextMonLate,
+                AppointmentEntity("a-past", "c1", "p1", "s1", at(monday.minusWeeks(1), 17, 0), at(monday.minusWeeks(1), 17, 30), "CONFIRMED"),
+                AppointmentEntity("a-cancelled", "c1", "p1", "s1", at(monday, 17, 0), at(monday, 17, 30), "CANCELLED"),
+                AppointmentEntity("a-orphan-wed", "c1", "p1", "s1", at(monday.plusDays(2), 10, 0), at(monday.plusDays(2), 10, 30), "CONFIRMED"),
+                AppointmentEntity("a-other-pro", "c1", "p2", "s1", at(monday, 17, 0), at(monday, 17, 30), "CONFIRMED"),
+            ).forEach { dao.insertAppointment(it) }
+
+            // 1) Adicionar nova jornada na quinta salva direto mesmo havendo agendamento órfão na quarta.
+            assertEquals(
+                ScheduleSaveResult.Saved,
+                saveScheduleDraftCheckingConflicts(db, "p1", ScheduleDraft(setOf(4), 9 * 60, 18 * 60), replacing = null, zone = zone, nowEpochMs = now),
+            )
+
+            // 2) Expandir segunda (09:00-18:00 -> 08:00-19:00) salva direto.
+            assertEquals(
+                ScheduleSaveResult.Saved,
+                saveScheduleDraftCheckingConflicts(db, "p1", ScheduleDraft(setOf(1), 8 * 60, 19 * 60), replacing = "w-mon", zone = zone, nowEpochMs = now),
+            )
+            val monId = dao.allWorkingHours().single { it.professionalId == "p1" && it.dayOfWeek == 1 }.id
+
+            // 3) Encurtar fim para 16:00 deixa a-edge-late (15:45-16:15) e a-next-mon (17:00-17:30) fora -> pede confirmação com 2.
+            val shortenEnd = saveScheduleDraftCheckingConflicts(
+                db, "p1", ScheduleDraft(setOf(1), 9 * 60, 16 * 60), replacing = monId, zone = zone, nowEpochMs = now, force = false,
+            )
+            assertEquals(ScheduleSaveResult.NeedsConfirmation(2), shortenEnd)
+            val unchanged = dao.allWorkingHours().single { it.id == monId }
+            assertEquals(8 * 60 to 19 * 60, unchanged.startMinute to unchanged.endMinute)
+
+            // 4) Inserir intervalo 12:00-13:00 deixa apenas a-lunch fora -> pede confirmação com 1.
+            val withLunch = saveScheduleDraftCheckingConflicts(
+                db, "p1", ScheduleDraft(setOf(1), 9 * 60, 18 * 60, 12 * 60, 13 * 60), replacing = monId, zone = zone, nowEpochMs = now, force = false,
+            )
+            assertEquals(ScheduleSaveResult.NeedsConfirmation(1), withLunch)
+
+            // 5) Trocar dia de segunda para sexta deixa os 4 futuros de segunda fora -> pede confirmação com 4.
+            val moveDay = saveScheduleDraftCheckingConflicts(
+                db, "p1", ScheduleDraft(setOf(5), 9 * 60, 18 * 60), replacing = monId, zone = zone, nowEpochMs = now, force = false,
+            )
+            assertEquals(ScheduleSaveResult.NeedsConfirmation(4), moveDay)
+
+            // 6) Confirmar encurtamento (force = true) grava 09:00-16:00 e mantém os agendamentos intactos.
+            assertEquals(
+                ScheduleSaveResult.Saved,
+                saveScheduleDraftCheckingConflicts(
+                    db, "p1", ScheduleDraft(setOf(1), 9 * 60, 16 * 60), replacing = monId, zone = zone, nowEpochMs = now, force = true,
+                ),
+            )
+            val shortenedMon = dao.allWorkingHours().single { it.professionalId == "p1" && it.dayOfWeek == 1 }
+            assertEquals(9 * 60 to 16 * 60, shortenedMon.startMinute to shortenedMon.endMinute)
+            assertEquals(aEdgeLate, dao.appointment("a-edge-late"))
+            assertEquals(aNextMonLate, dao.appointment("a-next-mon"))
+
+            // 7) Remover o expediente de segunda (09:00-16:00) afeta a-morning e a-lunch (2) -> bloqueia sem force e remove com force.
+            assertEquals(2, countAffectedAppointmentsForWorkingHoursRemoval(db, "p1", shortenedMon.id, zone, now))
+            assertEquals(
+                ScheduleSaveResult.NeedsConfirmation(2),
+                deleteWorkingHoursCheckingConflicts(db, "p1", shortenedMon.id, zone, now, force = false),
+            )
+            assertTrue(dao.allWorkingHours().any { it.id == shortenedMon.id })
+
+            assertEquals(
+                ScheduleSaveResult.Saved,
+                deleteWorkingHoursCheckingConflicts(db, "p1", shortenedMon.id, zone, now, force = true),
+            )
+            assertFalse(dao.allWorkingHours().any { it.id == shortenedMon.id })
+            assertEquals(aMorning, dao.appointment("a-morning"))
+            assertEquals(aLunch, dao.appointment("a-lunch"))
+
+            // 8) Remover terça (sem agendamentos) remove direto sem pedir confirmação.
+            assertEquals(0, countAffectedAppointmentsForWorkingHoursRemoval(db, "p1", "w-tue", zone, now))
+            assertEquals(
+                ScheduleSaveResult.Saved,
+                deleteWorkingHoursCheckingConflicts(db, "p1", "w-tue", zone, now, force = false),
+            )
+            assertFalse(dao.allWorkingHours().any { it.id == "w-tue" })
         } finally { db.close() }
     }
 }

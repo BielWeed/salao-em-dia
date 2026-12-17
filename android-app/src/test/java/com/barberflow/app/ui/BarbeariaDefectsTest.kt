@@ -5,10 +5,12 @@ import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.text.AnnotatedString
+import com.barberflow.app.agenda.agendaNowEpochMs
 import com.barberflow.app.data.AppointmentEntity
 import com.barberflow.app.data.ClientEntity
 import com.barberflow.app.data.ProfessionalEntity
 import com.barberflow.app.data.ServiceEntity
+import com.barberflow.app.data.WorkingHoursEntity
 import com.barberflow.app.screens.barbeariaNowEpochMs
 import com.barberflow.app.ui.shell.AppNavigationState
 import com.barberflow.app.ui.shell.Destination
@@ -313,6 +315,207 @@ class BarbeariaDefectsTest : ShellHarness() {
             activity.shows("Pausado para novos agendamentos.")
         } finally {
             barbeariaNowEpochMs = System::currentTimeMillis
+        }
+    }
+
+    @Test
+    fun `B4 saving time block with overlapping future appointments asks confirmation with count and skips dialog otherwise`() {
+        val zone = ZoneId.of("America/Sao_Paulo")
+        val monday = LocalDate.of(2031, 2, 3)
+        fun at(date: LocalDate, hour: Int, minute: Int): Long =
+            LocalDateTime.of(date, LocalTime.of(hour, minute)).atZone(zone).toInstant().toEpochMilli()
+
+        val fakeNow = at(monday, 8, 0)
+        val a1 = AppointmentEntity("a1", "c1", "p1", "s1", at(monday, 10, 0), at(monday, 10, 30), "CONFIRMED")
+        val a2 = AppointmentEntity("a2", "c1", "p1", "s1", at(monday, 14, 0), at(monday, 14, 30), "CONFIRMED")
+        agendaNowEpochMs = { fakeNow }
+        try {
+            runBlocking {
+                db.dao().saveClient(ClientEntity("c1", "Maria", "11900000001"))
+                db.dao().saveService(ServiceEntity("s1", "Corte", 30, 3_500L))
+                db.dao().saveProfessional(ProfessionalEntity("p1", "João"))
+                db.dao().saveProfessional(ProfessionalEntity("p2", "Lucas"))
+                db.dao().saveProfessional(ProfessionalEntity("p3", "Carlos"))
+
+                // p1 ("João"): 2 futuros CONFIRMED no dia 03/02 (a1, a2), 1 passado, 1 cancelado e 1 em outro dia.
+                db.dao().insertAppointment(a1)
+                db.dao().insertAppointment(a2)
+                db.dao().insertAppointment(AppointmentEntity("a3", "c1", "p1", "s1", at(monday, 7, 0), at(monday, 7, 30), "CONFIRMED"))
+                db.dao().insertAppointment(AppointmentEntity("a4", "c1", "p1", "s1", at(monday, 15, 0), at(monday, 15, 30), "CANCELLED"))
+                db.dao().insertAppointment(AppointmentEntity("a5", "c1", "p1", "s1", at(monday.plusDays(1), 10, 0), at(monday.plusDays(1), 10, 30), "CONFIRMED"))
+                // Outro profissional no mesmo dia não pode entrar na contagem de João.
+                db.dao().insertAppointment(AppointmentEntity("a6", "c1", "p2", "s1", at(monday, 11, 0), at(monday, 11, 30), "CONFIRMED"))
+            }
+
+            val activity = launch(AppNavigationState().navigate(Destination.Tab(MainTab.BARBEARIA)))
+            activity.shows("João", "Carlos")
+
+            // 1) Bloqueio sobre 2 agendamentos -> diálogo com "2"; voltar não salva; confirmar salva e preserva os 2.
+            val expectedBlockMessage =
+                "2 clientes já marcados nesse período. Os agendamentos continuam marcados; avise os clientes ou remarque."
+            activity.click("João")
+            activity.shows("Folgas e bloqueios")
+            activity.click("Folgas e bloqueios")
+            activity.shows("Data: 03/02/2031", "Salvar bloqueio")
+            activity.awaitEnabled("Salvar bloqueio")
+            activity.click("Salvar bloqueio")
+            activity.shows("Salvar bloqueio?", expectedBlockMessage, "Confirmar", "Voltar")
+            assertTrue("bloqueio não pode ser salvo antes da confirmação", runBlocking { db.dao().allTimeBlocks() }.isEmpty())
+
+            activity.click("Voltar")
+            activity.doesNotShow("Salvar bloqueio?")
+            activity.assertDoesNotContain("avise os clientes ou remarque.")
+            Thread.sleep(100)
+            settle()
+            assertTrue("voltar não pode salvar o bloqueio", runBlocking { db.dao().allTimeBlocks() }.isEmpty())
+
+            activity.awaitEnabled("Salvar bloqueio")
+            activity.click("Salvar bloqueio")
+            activity.shows("Salvar bloqueio?", expectedBlockMessage, "Confirmar")
+            activity.awaitEnabled("Confirmar")
+            activity.click("Confirmar")
+            activity.doesNotShow("Salvar bloqueio?")
+            val savedBlocks = awaitDb({ db.dao().allTimeBlocks().filter { it.professionalId == "p1" } }, { it.size == 1 })
+            assertEquals(1, savedBlocks.size)
+            activity.shows("Bloqueio salvo. Confira os agendamentos já marcados.")
+            assertEquals(a1, runBlocking { db.dao().appointment("a1") })
+            assertEquals(a2, runBlocking { db.dao().appointment("a2") })
+
+            // 2) Profissional sem agendamentos no dia -> salva direto sem diálogo.
+            activity.onBackPressedDispatcher.onBackPressed()
+            settle()
+            activity.shows("Serviços", "Equipe", "Carlos")
+            activity.click("Carlos")
+            activity.shows("Folgas e bloqueios")
+            activity.click("Folgas e bloqueios")
+            activity.shows("Data: 03/02/2031", "Salvar bloqueio")
+            activity.awaitEnabled("Salvar bloqueio")
+            activity.click("Salvar bloqueio")
+            val carlosBlocks = awaitDb({ db.dao().allTimeBlocks().filter { it.professionalId == "p3" } }, { it.size == 1 })
+            assertEquals(1, carlosBlocks.size)
+            activity.doesNotShow("Salvar bloqueio?")
+            activity.assertDoesNotContain("avise os clientes ou remarque.")
+            activity.shows("Bloqueio salvo. Confira os agendamentos já marcados.")
+        } finally {
+            agendaNowEpochMs = System::currentTimeMillis
+        }
+    }
+
+    @Test
+    fun `B5 shortening or removing working hours with future appointments asks confirmation with count and saves directly otherwise`() {
+        val zone = ZoneId.of("America/Sao_Paulo")
+        val monday = LocalDate.of(2031, 2, 3)
+        fun at(date: LocalDate, hour: Int, minute: Int): Long =
+            LocalDateTime.of(date, LocalTime.of(hour, minute)).atZone(zone).toInstant().toEpochMilli()
+
+        val fakeNow = at(monday, 8, 0)
+        val a1 = AppointmentEntity("a1", "c1", "p1", "s1", at(monday, 12, 0), at(monday, 12, 30), "CONFIRMED")
+        val a2 = AppointmentEntity("a2", "c1", "p1", "s1", at(monday.plusWeeks(1), 12, 15), at(monday.plusWeeks(1), 12, 45), "CONFIRMED")
+        val a3 = AppointmentEntity("a3", "c1", "p1", "s1", at(monday, 10, 0), at(monday, 10, 30), "CONFIRMED")
+        val a6 = AppointmentEntity("a6", "c1", "p2", "s1", at(monday, 10, 0), at(monday, 10, 30), "CONFIRMED")
+        agendaNowEpochMs = { fakeNow }
+        try {
+            runBlocking {
+                db.dao().saveClient(ClientEntity("c1", "Maria", "11900000001"))
+                db.dao().saveService(ServiceEntity("s1", "Corte", 30, 3_500L))
+                db.dao().saveProfessional(ProfessionalEntity("p1", "João"))
+                db.dao().saveProfessional(ProfessionalEntity("p2", "Lucas"))
+                db.dao().saveWorkingHours(WorkingHoursEntity("w1", "p1", 1, 9 * 60, 18 * 60))
+                db.dao().saveWorkingHours(WorkingHoursEntity("w2", "p2", 1, 9 * 60, 18 * 60))
+
+                // p1 ("João"): a1 e a2 ficam fora ao inserir intervalo 12:00-13:00; a3 segue dentro; cancelado e passado ignorados.
+                db.dao().insertAppointment(a1)
+                db.dao().insertAppointment(a2)
+                db.dao().insertAppointment(a3)
+                db.dao().insertAppointment(AppointmentEntity("a4", "c1", "p1", "s1", at(monday, 12, 30), at(monday, 13, 0), "CANCELLED"))
+                db.dao().insertAppointment(AppointmentEntity("a5", "c1", "p1", "s1", at(monday.minusWeeks(1), 12, 0), at(monday.minusWeeks(1), 12, 30), "CONFIRMED"))
+                // p2 ("Lucas"): apenas 1 agendamento às 10:00 (fora do intervalo 12:00-13:00 -> 0 afetados).
+                db.dao().insertAppointment(a6)
+            }
+
+            val activity = launch(AppNavigationState().navigate(Destination.Tab(MainTab.BARBEARIA)))
+            activity.shows("João", "Lucas")
+
+            // 1) Encurtar jornada de João (inserindo intervalo 12:00-13:00) -> diálogo com "2"; voltar não salva; confirmar salva e preserva os 2.
+            val expectedShortenMessage =
+                "2 clientes já marcados fora da nova jornada. Os agendamentos continuam marcados; avise os clientes ou remarque."
+            activity.click("João")
+            activity.shows("Segunda-feira", "09:00–18:00", "Editar horário")
+            activity.click("Editar horário")
+            activity.shows("Tem intervalo?", "Salvar alteração")
+            activity.click("Tem intervalo?")
+            activity.shows("Início do intervalo", "Fim do intervalo")
+            activity.click("Salvar alteração")
+            activity.shows("Salvar jornada?", expectedShortenMessage, "Confirmar", "Voltar")
+            assertEquals(
+                listOf(9 * 60 to 18 * 60),
+                runBlocking { db.dao().allWorkingHours().filter { it.professionalId == "p1" }.map { it.startMinute to it.endMinute } },
+            )
+
+            activity.click("Voltar")
+            activity.doesNotShow("Salvar jornada?")
+            activity.assertDoesNotContain("avise os clientes ou remarque.")
+            Thread.sleep(100)
+            settle()
+            assertEquals(
+                listOf(9 * 60 to 18 * 60),
+                runBlocking { db.dao().allWorkingHours().filter { it.professionalId == "p1" }.map { it.startMinute to it.endMinute } },
+            )
+
+            activity.awaitEnabled("Salvar alteração")
+            activity.click("Salvar alteração")
+            activity.shows("Salvar jornada?", expectedShortenMessage, "Confirmar")
+            activity.awaitEnabled("Confirmar")
+            activity.click("Confirmar")
+            activity.doesNotShow("Salvar jornada?")
+            val splitHours = awaitDb({ db.dao().allWorkingHours().filter { it.professionalId == "p1" } }, { it.size == 2 })
+            assertEquals(listOf(9 * 60 to 12 * 60, 13 * 60 to 18 * 60), splitHours.map { it.startMinute to it.endMinute })
+            activity.shows("Jornada salva. Agendamentos existentes foram preservados.")
+            assertEquals(a1, runBlocking { db.dao().appointment("a1") })
+            assertEquals(a2, runBlocking { db.dao().appointment("a2") })
+            assertEquals(a3, runBlocking { db.dao().appointment("a3") })
+
+            // 2) Remover expediente 09:00-12:00 de João (tem 1 cliente marcado: a3) -> diálogo com "1"; voltar não remove; confirmar remove e preserva a3.
+            val expectedRemoveMessage =
+                "1 cliente já marcado nesse expediente. Os agendamentos continuam marcados; avise os clientes ou remarque."
+            activity.shows("09:00–12:00", "13:00–18:00")
+            activity.awaitEnabled("Remover")
+            activity.click("Remover")
+            activity.shows("Remover horário?", expectedRemoveMessage, "Confirmar", "Voltar")
+
+            activity.click("Voltar")
+            activity.doesNotShow("Remover horário?")
+            assertEquals(2, runBlocking { db.dao().allWorkingHours().filter { it.professionalId == "p1" } }.size)
+
+            activity.awaitEnabled("Remover")
+            activity.click("Remover")
+            activity.shows("Remover horário?", expectedRemoveMessage, "Confirmar")
+            activity.awaitEnabled("Confirmar")
+            activity.click("Confirmar")
+            activity.doesNotShow("Remover horário?")
+            val remainingHours = awaitDb({ db.dao().allWorkingHours().filter { it.professionalId == "p1" } }, { it.size == 1 })
+            assertEquals(listOf(13 * 60 to 18 * 60), remainingHours.map { it.startMinute to it.endMinute })
+            activity.shows("Horário removido.")
+            assertEquals(a3, runBlocking { db.dao().appointment("a3") })
+
+            // 3) Encurtar jornada de Lucas sem agendamentos afetados -> salva direto sem diálogo.
+            activity.onBackPressedDispatcher.onBackPressed()
+            settle()
+            activity.shows("Serviços", "Equipe", "Lucas")
+            activity.click("Lucas")
+            activity.shows("Segunda-feira", "09:00–18:00", "Editar horário")
+            activity.click("Editar horário")
+            activity.click("Tem intervalo?")
+            activity.awaitEnabled("Salvar alteração")
+            activity.click("Salvar alteração")
+            val lucasHours = awaitDb({ db.dao().allWorkingHours().filter { it.professionalId == "p2" } }, { it.size == 2 })
+            assertEquals(listOf(9 * 60 to 12 * 60, 13 * 60 to 18 * 60), lucasHours.map { it.startMinute to it.endMinute })
+            activity.doesNotShow("Salvar jornada?")
+            activity.assertDoesNotContain("avise os clientes ou remarque.")
+            activity.shows("Jornada salva. Agendamentos existentes foram preservados.")
+            assertEquals(a6, runBlocking { db.dao().appointment("a6") })
+        } finally {
+            agendaNowEpochMs = System::currentTimeMillis
         }
     }
 }

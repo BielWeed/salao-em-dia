@@ -860,4 +860,64 @@ class ScreenDefectsTest : ShellHarness() {
             agendaNowEpochMs = System::currentTimeMillis
         }
     }
+
+    @Test
+    fun `rotation keeps TeamSchedulePanel conflict confirmation dialogs open and confirms saved draft`() {
+        val zone = ZoneId.of("America/Sao_Paulo")
+        val monday = LocalDate.of(2031, 2, 3)
+        fun at(date: LocalDate, hour: Int, minute: Int): Long =
+            LocalDateTime.of(date, LocalTime.of(hour, minute)).atZone(zone).toInstant().toEpochMilli()
+
+        val fakeNow = at(monday, 8, 0)
+        val a1 = AppointmentEntity("a1", "c1", "p1", "s1", at(monday, 12, 0), at(monday, 12, 30), "CONFIRMED")
+        val a2 = AppointmentEntity("a2", "c1", "p1", "s1", at(monday, 12, 30), at(monday, 13, 0), "CONFIRMED")
+        agendaNowEpochMs = { fakeNow }
+        try {
+            runBlocking {
+                db.dao().saveClient(ClientEntity("c1", "Maria", ""))
+                db.dao().saveService(ServiceEntity("s1", "Corte", 30, 3_500L))
+                db.dao().saveProfessional(ProfessionalEntity("p1", "Rafael"))
+                db.dao().saveWorkingHours(WorkingHoursEntity("w1", "p1", 1, 9 * 60, 18 * 60))
+                db.dao().insertAppointment(a1)
+                db.dao().insertAppointment(a2)
+            }
+
+            val barbearia = launch(AppNavigationState().navigate(Destination.Tab(MainTab.BARBEARIA)))
+            barbearia.shows("Rafael")
+            barbearia.click("Rafael")
+
+            // 1) Diálogo de conflito de bloqueio sobrevive à rotação e Voltar não salva.
+            barbearia.click("Folgas e bloqueios")
+            barbearia.shows("Data: 03/02/2031", "Salvar bloqueio")
+            barbearia.click("Salvar bloqueio")
+            val blockMsg =
+                "2 clientes já marcados nesse período. Os agendamentos continuam marcados; avise os clientes ou remarque."
+            barbearia.shows("Salvar bloqueio?", blockMsg, "Confirmar", "Voltar")
+            val blockRotated = recreateActivity()
+            blockRotated.shows("Salvar bloqueio?", blockMsg, "Confirmar", "Voltar")
+            blockRotated.click("Voltar")
+            blockRotated.doesNotShow("Salvar bloqueio?")
+            assertTrue(runBlocking { db.dao().allTimeBlocks() }.isEmpty())
+
+            // 2) Diálogo de conflito de encurtar jornada sobrevive à rotação e Confirmar grava depois da rotação.
+            blockRotated.shows("Segunda-feira", "09:00–18:00", "Editar horário")
+            blockRotated.click("Editar horário")
+            blockRotated.click("Tem intervalo?")
+            blockRotated.click("Salvar alteração")
+            val scheduleMsg =
+                "2 clientes já marcados fora da nova jornada. Os agendamentos continuam marcados; avise os clientes ou remarque."
+            blockRotated.shows("Salvar jornada?", scheduleMsg, "Confirmar", "Voltar")
+            val scheduleRotated = recreateActivity()
+            scheduleRotated.shows("Salvar jornada?", scheduleMsg, "Confirmar", "Voltar")
+            scheduleRotated.click("Confirmar")
+            scheduleRotated.doesNotShow("Salvar jornada?")
+            val savedHours = awaitDb({ db.dao().allWorkingHours().filter { it.professionalId == "p1" } }, { it.size == 2 })
+            assertEquals(listOf(9 * 60 to 12 * 60, 13 * 60 to 18 * 60), savedHours.map { it.startMinute to it.endMinute })
+            scheduleRotated.shows("Jornada salva. Agendamentos existentes foram preservados.")
+            assertEquals(a1, runBlocking { db.dao().appointment("a1") })
+            assertEquals(a2, runBlocking { db.dao().appointment("a2") })
+        } finally {
+            agendaNowEpochMs = System::currentTimeMillis
+        }
+    }
 }
