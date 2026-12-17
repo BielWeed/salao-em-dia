@@ -79,6 +79,7 @@ import com.barberflow.app.barbearia.DUPLICATE_PROFESSIONAL_NAME_MESSAGE
 import com.barberflow.app.barbearia.DUPLICATE_SERVICE_NAME_MESSAGE
 import com.barberflow.app.barbearia.countFutureConfirmedAppointmentsForProfessional
 import com.barberflow.app.barbearia.countFutureConfirmedAppointmentsForService
+import com.barberflow.app.barbearia.countFutureFrozenPriceAppointmentsForService
 import com.barberflow.app.barbearia.deactivateWithFutureAppointmentsMessage
 import com.barberflow.app.barbearia.formatDuration
 import com.barberflow.app.barbearia.formatPriceInput
@@ -946,7 +947,7 @@ internal fun BarbeariaScreen(
                                     val previous = existingId?.let { dao.service(it) }
                                     val active = previous?.active ?: true
                                     val futureCount = if (previous != null && previous.priceCents > 0L && previous.priceCents != parsedCents) {
-                                        countFutureConfirmedAppointmentsForService(
+                                        countFutureFrozenPriceAppointmentsForService(
                                             serviceId = targetId,
                                             appointments = dao.appointments().first(),
                                             nowEpochMs = barbeariaNowEpochMs(),

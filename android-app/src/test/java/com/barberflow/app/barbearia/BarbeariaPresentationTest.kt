@@ -250,6 +250,21 @@ class BarbeariaPresentationTest {
     }
 
     @Test
+    fun `price change warning counts only future confirmed appointments with a stored price`() {
+        val now = 1_700_000_000_000L
+        val appointments = listOf(
+            AppointmentEntity("frozen", "c1", "p1", "s1", now + 60_000L, now + 1_860_000L, "CONFIRMED", priceCents = 3_500),
+            AppointmentEntity("no-price", "c1", "p1", "s1", now + 120_000L, now + 1_920_000L, "CONFIRMED", priceCents = 0),
+            AppointmentEntity("past", "c1", "p1", "s1", now - 60_000L, now + 1_740_000L, "CONFIRMED", priceCents = 3_500),
+            AppointmentEntity("cancelled", "c1", "p1", "s1", now + 300_000L, now + 2_100_000L, "CANCELLED", priceCents = 3_500),
+            AppointmentEntity("other", "c1", "p1", "s2", now + 360_000L, now + 2_160_000L, "CONFIRMED", priceCents = 3_500),
+        )
+
+        assertEquals(1, countFutureFrozenPriceAppointmentsForService("s1", appointments, now))
+        assertEquals(2, countFutureConfirmedAppointmentsForService("s1", appointments, now))
+    }
+
+    @Test
     fun `future confirmed appointment counters ignore past exact-now cancelled and other ids`() {
         val now = 1_700_000_000_000L
         val appointments = listOf(
