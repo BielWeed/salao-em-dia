@@ -4,7 +4,6 @@ import androidx.room.withTransaction
 import com.barberflow.app.agenda.FreeSlotsIndex
 import com.barberflow.app.data.*
 import com.barberflow.app.domain.performs
-import kotlinx.coroutines.flow.first
 import java.text.Normalizer
 import java.time.Instant
 import java.time.LocalDate
