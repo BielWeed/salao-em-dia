@@ -70,6 +70,10 @@ import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.File
+import java.io.FileInputStream
+import java.io.FileOutputStream
+import java.io.InputStream
 import java.io.OutputStream
 import java.time.*
 import java.util.concurrent.atomic.AtomicBoolean
@@ -384,21 +388,17 @@ internal fun OperationalApp(
                 val messaging = com.barberflow.app.messaging.MessagingSettings(appContext)
                 val transfer = LocalDataTransfer(db, context = appContext)
                 // Read and validate once in streaming: an invalid or newer-version file pauses nothing and changes nothing.
-                try {
-                    when (validateAndRestore(
-                        prepare = {
-                            val input = appContext.contentResolver.openInputStream(uri) ?: error("Arquivo indisponível")
-                            input.use { transfer.validateBackupStream(it) }
-                        },
-                        pauseBeforeWrite = { messaging.paused = true },
-                        restore = { transfer.restoreValidated(it) },
-                        clearPreferences = { messaging.clearLocalData() },
-                    )) {
-                        RestoreCompletion.COMPLETE -> RESTORE_COMPLETE_MESSAGE
-                        RestoreCompletion.PREFERENCES_CLEANUP_PENDING -> throw FeedbackNotice(RESTORE_PREFERENCES_CLEANUP_NOTICE)
-                    }
-                } catch (oom: OutOfMemoryError) {
-                    throw BackupValidationException(BackupValidationError.OUT_OF_MEMORY, cause = oom)
+                when (restoreBackupFromUri(
+                    context = appContext,
+                    db = db,
+                    uri = uri,
+                    validateStream = { transfer.validateBackupStream(it) },
+                    pauseBeforeWrite = { messaging.paused = true },
+                    restoreValidated = { transfer.restoreValidated(it) },
+                    clearPreferences = { messaging.clearLocalData() },
+                )) {
+                    RestoreCompletion.COMPLETE -> RESTORE_COMPLETE_MESSAGE
+                    RestoreCompletion.PREFERENCES_CLEANUP_PENDING -> throw FeedbackNotice(RESTORE_PREFERENCES_CLEANUP_NOTICE)
                 }
             }
         },
@@ -543,6 +543,8 @@ private fun DatabaseReadErrorScreen(onRetry: () -> Unit) {
     }
 }
 
+private const val EXPORT_COPY_BUFFER_BYTES = 16 * 1024
+
 internal suspend fun exportBackupToUri(
     context: Context,
     db: AppDatabase,
@@ -560,23 +562,82 @@ internal suspend fun exportBackupToUri(
     val appContext = context.applicationContext ?: context
     val resolver = appContext.contentResolver
     return withContext(Dispatchers.IO + NonCancellable) {
-        // Only a file we already truncated is deleted: if the user picked an existing backup to replace,
-        // a failure before opening it must keep the old backup intact.
+        // Export to a temporary file in cacheDir first (streaming, without buffering the full backup in RAM)
+        // so a database read failure never truncates or deletes an existing backup chosen for replacement.
+        // Only after staging completes do we open the destination with "wt" and copy the file; only a
+        // destination already truncated is deleted if copying fails.
+        val cacheDir = appContext.cacheDir
+        if (!cacheDir.exists()) {
+            cacheDir.mkdirs()
+        }
+        val tempFile = File.createTempFile("barber-flow-export-", ".json.tmp", cacheDir)
         var opened = false
         try {
+            val summary = FileOutputStream(tempFile).use { stagedOutput ->
+                exportToStream(stagedOutput)
+            }
             val stream = openOutputStream(resolver, uri) ?: error("Destination unavailable")
             opened = true
-            stream.use { output ->
-                exportToStream(output).supportsRestore
+            stream.use { destination ->
+                FileInputStream(tempFile).use { stagedInput ->
+                    stagedInput.copyTo(destination, bufferSize = EXPORT_COPY_BUFFER_BYTES)
+                }
+                destination.flush()
             }
+            summary.supportsRestore
         } catch (error: OutOfMemoryError) {
             if (opened) runCatching { deleteDocument(resolver, uri) }
             throw error
         } catch (error: Exception) {
             if (opened) runCatching { deleteDocument(resolver, uri) }
             throw error
+        } finally {
+            runCatching { tempFile.delete() }
         }
     }
+}
+
+internal suspend fun restoreBackupFromUri(
+    context: Context,
+    db: AppDatabase,
+    uri: Uri,
+    openInputStream: (ContentResolver, Uri) -> InputStream? = { resolver, target ->
+        resolver.openInputStream(target)
+    },
+    validateStream: (InputStream) -> LocalDataTransfer.ValidatedBackup = { input ->
+        LocalDataTransfer(db, context = context.applicationContext ?: context).validateBackupStream(input)
+    },
+    pauseBeforeWrite: () -> Unit = {
+        com.barberflow.app.messaging.MessagingSettings(context.applicationContext ?: context).paused = true
+    },
+    restoreValidated: suspend (LocalDataTransfer.ValidatedBackup) -> RestoreCompletion = { validated ->
+        LocalDataTransfer(db, context = context.applicationContext ?: context).restoreValidated(validated)
+    },
+    clearPreferences: () -> Unit = {
+        com.barberflow.app.messaging.MessagingSettings(context.applicationContext ?: context).clearLocalData()
+    },
+): RestoreCompletion {
+    val appContext = context.applicationContext ?: context
+    val resolver = appContext.contentResolver
+    return validateAndRestoreWithCompletion(
+        prepare = {
+            try {
+                val input = openInputStream(resolver, uri) ?: error("Arquivo indisponível")
+                input.use { validateStream(it) }
+            } catch (oom: OutOfMemoryError) {
+                throw BackupValidationException(BackupValidationError.OUT_OF_MEMORY, cause = oom)
+            }
+        },
+        pauseBeforeWrite = {
+            try {
+                pauseBeforeWrite()
+            } catch (oom: OutOfMemoryError) {
+                throw BackupValidationException(BackupValidationError.OUT_OF_MEMORY, cause = oom)
+            }
+        },
+        restore = restoreValidated,
+        clearPreferences = clearPreferences,
+    )
 }
 
 internal suspend fun eraseAllLocalData(

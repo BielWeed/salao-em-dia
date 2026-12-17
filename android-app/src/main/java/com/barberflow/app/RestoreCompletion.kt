@@ -1,18 +1,30 @@
 package com.barberflow.app
 
 import com.barberflow.app.data.DataMaintenanceLock
+import kotlinx.coroutines.CancellationException
 
 internal enum class RestoreCompletion { COMPLETE, PREFERENCES_CLEANUP_PENDING }
 
 internal suspend fun restoreThenClearPreferences(
     restore: suspend () -> Unit,
     clearPreferences: () -> Unit,
+): RestoreCompletion = restoreWithCompletionThenClearPreferences(
+    restore = {
+        restore()
+        RestoreCompletion.COMPLETE
+    },
+    clearPreferences = clearPreferences,
+)
+
+internal suspend fun restoreWithCompletionThenClearPreferences(
+    restore: suspend () -> RestoreCompletion,
+    clearPreferences: () -> Unit,
 ): RestoreCompletion = DataMaintenanceLock.withMaintenance {
-    restore()
-    try {
+    val restoreCompletion = restore()
+    val cleanupCompletion = try {
         clearPreferences()
         RestoreCompletion.COMPLETE
-    } catch (cancelled: kotlinx.coroutines.CancellationException) {
+    } catch (cancelled: CancellationException) {
         throw cancelled
     } catch (_: OutOfMemoryError) {
         // The database transaction has already committed. Never claim rollback here.
@@ -20,6 +32,13 @@ internal suspend fun restoreThenClearPreferences(
     } catch (_: Exception) {
         // The database transaction has already committed. Never claim rollback here.
         RestoreCompletion.PREFERENCES_CLEANUP_PENDING
+    }
+    if (restoreCompletion == RestoreCompletion.PREFERENCES_CLEANUP_PENDING ||
+        cleanupCompletion == RestoreCompletion.PREFERENCES_CLEANUP_PENDING
+    ) {
+        RestoreCompletion.PREFERENCES_CLEANUP_PENDING
+    } else {
+        RestoreCompletion.COMPLETE
     }
 }
 
@@ -34,11 +53,26 @@ internal suspend fun <T> validateAndRestore(
     pauseBeforeWrite: () -> Unit,
     restore: suspend (T) -> Unit,
     clearPreferences: () -> Unit,
+): RestoreCompletion = validateAndRestoreWithCompletion(
+    prepare = prepare,
+    pauseBeforeWrite = pauseBeforeWrite,
+    restore = { validated ->
+        restore(validated)
+        RestoreCompletion.COMPLETE
+    },
+    clearPreferences = clearPreferences,
+)
+
+internal suspend fun <T> validateAndRestoreWithCompletion(
+    prepare: suspend () -> T,
+    pauseBeforeWrite: () -> Unit,
+    restore: suspend (T) -> RestoreCompletion,
+    clearPreferences: () -> Unit,
 ): RestoreCompletion {
     val validated = prepare()
     return DataMaintenanceLock.withMaintenance {
         pauseBeforeWrite()
-        restoreThenClearPreferences(
+        restoreWithCompletionThenClearPreferences(
             restore = { restore(validated) },
             clearPreferences = clearPreferences,
         )

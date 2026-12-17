@@ -11,6 +11,7 @@ import com.barberflow.app.agenda.limparPermitirEncaixe
 import com.barberflow.app.agenda.permitirEncaixe
 import com.barberflow.app.agenda.salvarPermitirEncaixe
 import com.barberflow.app.data.*
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.ensureActive
@@ -350,25 +351,35 @@ class LocalDataTransfer(
      * Valida a cópia diretamente de [input] em streaming (sem carregar a string inteira em memória)
      * e devolve o resultado pronto para [restoreValidated] sem precisar fazer parse uma segunda vez.
      */
-    internal fun validateBackupStream(input: InputStream): ValidatedBackup {
+    internal fun validateBackupStream(input: InputStream): ValidatedBackup = try {
         val bounded = BoundedInputStream(input, MAX_RESTORE_BYTES)
         val reader = BufferedReader(InputStreamReader(bounded, Charsets.UTF_8), STREAM_BUFFER_BYTES)
-        return parseAndValidateReader(reader)
+        parseAndValidateReader(reader)
+    } catch (oom: OutOfMemoryError) {
+        throw BackupValidationException(BackupValidationError.OUT_OF_MEMORY, cause = oom)
     }
 
     /** Replaces business data atomically from a stream in a single parse pass. */
-    suspend fun restoreStream(input: InputStream, context: Context? = null) = withContext(Dispatchers.IO) {
-        val validated = validateBackupStream(input)
-        restoreValidated(validated, context)
+    suspend fun restoreStream(input: InputStream, context: Context? = null) {
+        withContext(Dispatchers.IO) {
+            val validated = validateBackupStream(input)
+            restoreValidated(validated, context)
+        }
     }
 
     /** Replaces business data atomically. Runtime delivery state is never replayed from a backup. */
-    suspend fun restoreJson(json: String, context: Context? = null) = withContext(Dispatchers.IO) {
-        val validated = parseAndValidate(json)
-        restoreValidated(validated, context)
+    suspend fun restoreJson(json: String, context: Context? = null) {
+        withContext(Dispatchers.IO) {
+            val validated = parseAndValidate(json)
+            restoreValidated(validated, context)
+        }
     }
 
-    internal suspend fun restoreValidated(validated: ValidatedBackup, context: Context? = null) = withContext(Dispatchers.IO) {
+    internal suspend fun restoreValidated(
+        validated: ValidatedBackup,
+        context: Context? = null,
+        beforeTransactionCommit: () -> Unit = {},
+    ): RestoreCompletion = withContext(Dispatchers.IO) {
         val targetContext = resolveContext(context)
         DataMaintenanceLock.withMaintenance {
             try {
@@ -392,17 +403,31 @@ class LocalDataTransfer(
                     validated.bindings.forEach { dao.saveMessagingBinding(it) }
                     validated.restoredPreferences?.let { dao.saveConversationPreferences(it) }
                     dao.saveSettings(validated.settings)
+                    beforeTransactionCommit()
                 }
             } catch (oom: OutOfMemoryError) {
                 throw BackupValidationException(BackupValidationError.OUT_OF_MEMORY, cause = oom)
             }
             if (targetContext != null) {
-                val restoredPermitirEncaixe = validated.permitirEncaixe
-                if (restoredPermitirEncaixe != null) {
-                    salvarPermitirEncaixe(targetContext, restoredPermitirEncaixe)
-                } else {
-                    limparPermitirEncaixe(targetContext)
+                try {
+                    val restoredPermitirEncaixe = validated.permitirEncaixe
+                    val saved = if (restoredPermitirEncaixe != null) {
+                        salvarPermitirEncaixe(targetContext, restoredPermitirEncaixe)
+                    } else {
+                        limparPermitirEncaixe(targetContext)
+                    }
+                    if (saved) RestoreCompletion.COMPLETE else RestoreCompletion.PREFERENCES_CLEANUP_PENDING
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: OutOfMemoryError) {
+                    // The database transaction has already committed. Never claim rollback here.
+                    RestoreCompletion.PREFERENCES_CLEANUP_PENDING
+                } catch (_: Exception) {
+                    // The database transaction has already committed. Never claim rollback here.
+                    RestoreCompletion.PREFERENCES_CLEANUP_PENDING
                 }
+            } else {
+                RestoreCompletion.COMPLETE
             }
         }
     }

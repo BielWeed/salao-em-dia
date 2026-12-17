@@ -1,7 +1,10 @@
 package com.barberflow.app
 
 import android.content.Context
+import android.content.ContextWrapper
+import android.content.SharedPreferences
 import android.database.sqlite.SQLiteConstraintException
+import android.database.sqlite.SQLiteException
 import android.net.Uri
 import androidx.room.Room
 import androidx.room.withTransaction
@@ -1000,11 +1003,113 @@ class LocalDataTransferTest {
     }
 
     @Test(timeout = 30_000)
+    fun `exportBackupToUri never opens or deletes existing backup when database read fails`() = withDatabase { db ->
+        seedBackup(db)
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val existingContent = """{"application":"Barber Flow","existing":"copia-antiga"}"""
+        val existingFile = File(context.cacheDir, "existing-backup-${System.nanoTime()}.json")
+        existingFile.writeText(existingContent, Charsets.UTF_8)
+        val existingUri = Uri.fromFile(existingFile)
+        fun stagedTempFiles(): Set<String> =
+            context.cacheDir.listFiles()
+                ?.filter { it.name.startsWith("barber-flow-export-") && it.name.endsWith(".json.tmp") }
+                ?.map { it.name }
+                .orEmpty()
+                .toSet()
+
+        val tempsBefore = stagedTempFiles()
+        try {
+            // 1) Falha no meio do streaming (ex.: SQLiteException / CursorWindow) não abre nem apaga o destino.
+            val readException = runCatching {
+                exportBackupToUri(
+                    context = context,
+                    db = db,
+                    uri = existingUri,
+                    exportToStream = { output ->
+                        output.write("""{"partial":true""".toByteArray(Charsets.UTF_8))
+                        throw SQLiteException("database disk image is malformed")
+                    },
+                    openOutputStream = { _, _ -> error("não deveria abrir o destino") },
+                    deleteDocument = { _, _ -> error("não deveria apagar a cópia antiga") },
+                )
+            }.exceptionOrNull()
+            assertTrue("Falha de leitura do banco deve propagar SQLiteException", readException is SQLiteException)
+            assertTrue("Cópia antiga deve continuar existindo", existingFile.exists())
+            assertEquals("Cópia antiga deve permanecer intacta", existingContent, existingFile.readText(Charsets.UTF_8))
+            assertEquals("Arquivo temporário deve ser removido após falha na leitura", tempsBefore, stagedTempFiles())
+
+            // 2) OutOfMemoryError durante a leitura/serialização também não abre nem apaga o destino.
+            val readOom = runCatching {
+                exportBackupToUri(
+                    context = context,
+                    db = db,
+                    uri = existingUri,
+                    exportToStream = { output ->
+                        output.write("""{"partial":true""".toByteArray(Charsets.UTF_8))
+                        throw OutOfMemoryError("heap esgotado durante leitura")
+                    },
+                    openOutputStream = { _, _ -> error("não deveria abrir o destino") },
+                    deleteDocument = { _, _ -> error("não deveria apagar a cópia antiga") },
+                )
+            }.exceptionOrNull()
+            assertTrue("OutOfMemoryError na leitura deve propagar para o aviso da UI", readOom is OutOfMemoryError)
+            assertTrue(existingFile.exists())
+            assertEquals(existingContent, existingFile.readText(Charsets.UTF_8))
+            assertEquals(tempsBefore, stagedTempFiles())
+
+            // 3) Falha real do SQLite no meio de LocalDataTransfer.exportToStream (tabela outbox ausente).
+            val brokenDb = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java).build()
+            try {
+                seedBackup(brokenDb)
+                brokenDb.openHelper.writableDatabase.execSQL("DROP TABLE outbox")
+                val realDbFailure = runCatching {
+                    exportBackupToUri(
+                        context = context,
+                        db = brokenDb,
+                        uri = existingUri,
+                        openOutputStream = { _, _ -> error("não deveria abrir o destino") },
+                        deleteDocument = { _, _ -> error("não deveria apagar a cópia antiga") },
+                    )
+                }.exceptionOrNull()
+                assertTrue("Falha real do SQLite no meio da leitura deve propagar SQLiteException", realDbFailure is SQLiteException)
+                assertTrue(existingFile.exists())
+                assertEquals(existingContent, existingFile.readText(Charsets.UTF_8))
+                assertEquals(tempsBefore, stagedTempFiles())
+            } finally {
+                brokenDb.close()
+            }
+
+            // 4) Quando a leitura termina com sucesso, abre o destino, substitui o conteúdo e apaga o temporário.
+            val supportsRestore = exportBackupToUri(
+                context = context,
+                db = db,
+                uri = existingUri,
+                openOutputStream = { _, _ -> FileOutputStream(existingFile) },
+                deleteDocument = { _, _ -> error("sucesso não pode apagar o destino") },
+            )
+            assertTrue(supportsRestore)
+            assertEquals(tempsBefore, stagedTempFiles())
+            val replaced = JSONObject(existingFile.readText(Charsets.UTF_8))
+            assertEquals("Barber Flow", replaced.getString("application"))
+            assertEquals("Pessoa fictícia", replaced.getJSONObject("tables").getJSONArray("clients").getJSONObject(0).getString("name"))
+        } finally {
+            existingFile.delete()
+        }
+    }
+
+    @Test(timeout = 30_000)
     fun `exportBackupToUri deletes only a destination it already truncated`() = withDatabase { db ->
         seedBackup(db)
         val context = ApplicationProvider.getApplicationContext<Context>()
         val targetUri = Uri.parse("content://barberflow.test/document/empty-export")
         val deletedUris = mutableListOf<Uri>()
+        fun stagedTempFiles(): Set<String> =
+            context.cacheDir.listFiles()
+                ?.filter { it.name.startsWith("barber-flow-export-") && it.name.endsWith(".json.tmp") }
+                ?.map { it.name }
+                .orEmpty()
+                .toSet()
+        val tempsBefore = stagedTempFiles()
 
         val writeFailure = runCatching {
             exportBackupToUri(
@@ -1031,6 +1136,7 @@ class LocalDataTransferTest {
 
         assertTrue("Falha de escrita deve propagar IOException", writeFailure is IOException)
         assertEquals(listOf(targetUri), deletedUris)
+        assertEquals("Arquivo temporário deve ser removido após falha de escrita", tempsBefore, stagedTempFiles())
 
         deletedUris.clear()
         val unavailableFailure = runCatching {
@@ -1049,6 +1155,7 @@ class LocalDataTransferTest {
         assertTrue("Destino indisponível deve propagar erro", unavailableFailure is IllegalStateException)
         // Nothing was truncated: an existing backup chosen for replacement must survive.
         assertEquals(emptyList<Uri>(), deletedUris)
+        assertEquals(tempsBefore, stagedTempFiles())
 
         val openFailure = runCatching {
             exportBackupToUri(
@@ -1064,22 +1171,158 @@ class LocalDataTransferTest {
         }.exceptionOrNull()
         assertTrue("Falha antes de abrir o destino deve propagar", openFailure is IllegalStateException)
         assertEquals(emptyList<Uri>(), deletedUris)
+        assertEquals(tempsBefore, stagedTempFiles())
 
-        val streamOom = runCatching {
+        val destinationOom = runCatching {
             exportBackupToUri(
                 context = context,
                 db = db,
                 uri = targetUri,
-                exportToStream = { throw OutOfMemoryError("heap esgotado") },
-                openOutputStream = { _, _ -> ByteArrayOutputStream() },
+                openOutputStream = { _, _ ->
+                    object : OutputStream() {
+                        override fun write(b: Int) {
+                            throw OutOfMemoryError("heap esgotado ao escrever destino")
+                        }
+
+                        override fun write(b: ByteArray, off: Int, len: Int) {
+                            throw OutOfMemoryError("heap esgotado ao escrever destino")
+                        }
+                    }
+                },
                 deleteDocument = { _, uri ->
                     deletedUris += uri
                     true
                 },
             )
         }.exceptionOrNull()
-        assertTrue("OutOfMemoryError após abrir destino deve propagar para o aviso da UI", streamOom is OutOfMemoryError)
+        assertTrue("OutOfMemoryError ao escrever no destino já truncado deve propagar para o aviso da UI", destinationOom is OutOfMemoryError)
         assertEquals(listOf(targetUri), deletedUris)
+        assertEquals(tempsBefore, stagedTempFiles())
+    }
+
+    @Test(timeout = 30_000)
+    fun `restoreBackupFromUri maps pre-commit OOM to OUT_OF_MEMORY preserving data and post-commit encaixe OOM to PREFERENCES_CLEANUP_PENDING`() = withDatabase { db ->
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val targetUri = Uri.parse("content://barberflow.test/document/restore-oom.json")
+        try {
+            seedBackup(db)
+            assertTrue(salvarPermitirEncaixe(context, false))
+            assertFalse(permitirEncaixe(context))
+
+            val backupWithEncaixe = JSONObject(LocalDataTransfer(db, context = context).exportJson()).apply {
+                getJSONObject("tables").getJSONArray("clients").getJSONObject(0).put("name", "Cliente Restaurado")
+                put("settings", JSONObject().put("permitirEncaixe", true))
+            }
+            val backupWithEncaixeBytes = backupWithEncaixe.toString().toByteArray(Charsets.UTF_8)
+            val backupWithoutEncaixeBytes = JSONObject(backupWithEncaixe.toString()).apply {
+                remove("settings")
+            }.toString().toByteArray(Charsets.UTF_8)
+
+            // Lado 1a: OOM ao abrir o arquivo ou durante validação (antes de pausar ou alterar o banco).
+            var paused = false
+            var cleared = false
+            val openOom = runCatching {
+                restoreBackupFromUri(
+                    context = context,
+                    db = db,
+                    uri = targetUri,
+                    openInputStream = { _, _ -> throw OutOfMemoryError("oom ao abrir arquivo") },
+                    pauseBeforeWrite = { paused = true },
+                    clearPreferences = { cleared = true },
+                )
+            }.exceptionOrNull() as? BackupValidationException
+            assertNotNull(openOom)
+            assertEquals(BackupValidationError.OUT_OF_MEMORY, openOom!!.error)
+            assertTrue(openOom.userMessage.contains("Nada foi alterado"))
+            assertFalse("OOM na validação não pode pausar o robô", paused)
+            assertFalse("OOM na validação não pode limpar preferências", cleared)
+            assertEquals("Pessoa fictícia", db.dao().client("client")?.name)
+            assertFalse(permitirEncaixe(context))
+            assertFalse(DataMaintenanceLock.isMaintenanceActive)
+
+            // Lado 1b: OOM dentro da transação do banco (antes do commit) faz rollback e relata "Nada foi alterado".
+            val txOom = runCatching {
+                restoreBackupFromUri(
+                    context = context,
+                    db = db,
+                    uri = targetUri,
+                    openInputStream = { _, _ -> ByteArrayInputStream(backupWithEncaixeBytes) },
+                    pauseBeforeWrite = { paused = true },
+                    restoreValidated = { validated ->
+                        LocalDataTransfer(db, context = context).restoreValidated(
+                            validated = validated,
+                            beforeTransactionCommit = { throw OutOfMemoryError("oom na transação") },
+                        )
+                    },
+                    clearPreferences = { cleared = true },
+                )
+            }.exceptionOrNull() as? BackupValidationException
+            assertNotNull(txOom)
+            assertEquals(BackupValidationError.OUT_OF_MEMORY, txOom!!.error)
+            assertTrue(txOom.userMessage.contains("Nada foi alterado"))
+            assertTrue(paused)
+            assertFalse("OOM antes do commit não pode limpar preferências", cleared)
+            assertEquals("Transação com OOM deve sofrer rollback mantendo os dados antigos", "Pessoa fictícia", db.dao().client("client")?.name)
+            assertFalse("Preferência de encaixe não pode mudar após rollback da transação", permitirEncaixe(context))
+            assertFalse(DataMaintenanceLock.isMaintenanceActive)
+
+            // Lado 2a: OOM em salvarPermitirEncaixe (DEPOIS do commit) retorna PREFERENCES_CLEANUP_PENDING, nunca "Nada foi alterado".
+            val failingEncaixeContext = object : ContextWrapper(context) {
+                override fun getApplicationContext(): Context = this
+                override fun getSharedPreferences(name: String?, mode: Int): SharedPreferences {
+                    if (name == "barber_flow_agenda") {
+                        throw OutOfMemoryError("oom ao gravar permitirEncaixe")
+                    }
+                    return super.getSharedPreferences(name, mode)
+                }
+            }
+            var clearedAfterSalvarOom = false
+            val afterSalvarOom = restoreBackupFromUri(
+                context = failingEncaixeContext,
+                db = db,
+                uri = targetUri,
+                openInputStream = { _, _ -> ByteArrayInputStream(backupWithEncaixeBytes) },
+                pauseBeforeWrite = { paused = true },
+                clearPreferences = { clearedAfterSalvarOom = true },
+            )
+            assertEquals(RestoreCompletion.PREFERENCES_CLEANUP_PENDING, afterSalvarOom)
+            assertEquals("Agenda/clientes já foram substituídos no commit", "Cliente Restaurado", db.dao().client("client")?.name)
+            assertTrue("clearPreferences ainda deve rodar após OOM em salvarPermitirEncaixe", clearedAfterSalvarOom)
+            assertFalse(DataMaintenanceLock.isMaintenanceActive)
+
+            // Lado 2b: OOM em limparPermitirEncaixe (backup legado sem settings, DEPOIS do commit) também retorna PREFERENCES_CLEANUP_PENDING.
+            db.dao().saveClient(ClientEntity("client", "Antes Legado", "+5511999999999"))
+            var clearedAfterLimparOom = false
+            val afterLimparOom = restoreBackupFromUri(
+                context = failingEncaixeContext,
+                db = db,
+                uri = targetUri,
+                openInputStream = { _, _ -> ByteArrayInputStream(backupWithoutEncaixeBytes) },
+                pauseBeforeWrite = { paused = true },
+                clearPreferences = { clearedAfterLimparOom = true },
+            )
+            assertEquals(RestoreCompletion.PREFERENCES_CLEANUP_PENDING, afterLimparOom)
+            assertEquals("Cliente Restaurado", db.dao().client("client")?.name)
+            assertTrue("clearPreferences ainda deve rodar após OOM em limparPermitirEncaixe", clearedAfterLimparOom)
+            assertFalse(DataMaintenanceLock.isMaintenanceActive)
+
+            // Lado 2c: OOM em clearPreferences (DEPOIS do commit) continua retornando PREFERENCES_CLEANUP_PENDING.
+            db.dao().saveClient(ClientEntity("client", "Antes Clear", "+5511999999999"))
+            val afterClearOom = restoreBackupFromUri(
+                context = context,
+                db = db,
+                uri = targetUri,
+                openInputStream = { _, _ -> ByteArrayInputStream(backupWithEncaixeBytes) },
+                pauseBeforeWrite = { paused = true },
+                clearPreferences = { throw OutOfMemoryError("oom ao limpar messaging_safety") },
+            )
+            assertEquals(RestoreCompletion.PREFERENCES_CLEANUP_PENDING, afterClearOom)
+            assertEquals("Cliente Restaurado", db.dao().client("client")?.name)
+            assertTrue("salvarPermitirEncaixe já concluiu antes de clearPreferences falhar", permitirEncaixe(context))
+            assertFalse(DataMaintenanceLock.isMaintenanceActive)
+        } finally {
+            limparPermitirEncaixe(context)
+        }
     }
 
     @Test(timeout = 60_000)

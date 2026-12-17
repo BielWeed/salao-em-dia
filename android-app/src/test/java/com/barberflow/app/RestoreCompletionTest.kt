@@ -166,4 +166,64 @@ class RestoreCompletionTest {
         assertEquals(RestoreCompletion.PREFERENCES_CLEANUP_PENDING, result)
         assertFalse(DataMaintenanceLock.isMaintenanceActive)
     }
+
+    @Test fun `validateAndRestoreWithCompletion propagates pre-commit OOM without clearing preferences`() = runBlocking {
+        var paused = false
+        var restored = false
+        var cleared = false
+
+        val prepareOom = runCatching {
+            validateAndRestoreWithCompletion(
+                prepare = { throw OutOfMemoryError("oom in prepare") },
+                pauseBeforeWrite = { paused = true },
+                restore = {
+                    restored = true
+                    RestoreCompletion.COMPLETE
+                },
+                clearPreferences = { cleared = true },
+            )
+        }.exceptionOrNull()
+        assertTrue(prepareOom is OutOfMemoryError)
+        assertFalse("OOM na validação não pode pausar o robô", paused)
+        assertFalse(restored)
+        assertFalse(cleared)
+        assertFalse(DataMaintenanceLock.isMaintenanceActive)
+
+        val transactionOom = BackupValidationException(BackupValidationError.OUT_OF_MEMORY, cause = OutOfMemoryError("oom in tx"))
+        val fromTransaction = runCatching {
+            validateAndRestoreWithCompletion(
+                prepare = { "validated" },
+                pauseBeforeWrite = { paused = true },
+                restore = { throw transactionOom },
+                clearPreferences = { cleared = true },
+            )
+        }.exceptionOrNull() as? BackupValidationException
+        assertNotNull(fromTransaction)
+        assertEquals(BackupValidationError.OUT_OF_MEMORY, fromTransaction!!.error)
+        assertTrue(paused)
+        assertFalse("OOM antes do commit não pode limpar preferências", cleared)
+        assertFalse(DataMaintenanceLock.isMaintenanceActive)
+    }
+
+    @Test fun `validateAndRestoreWithCompletion preserves PREFERENCES_CLEANUP_PENDING from post-commit restore preferences and still clears preferences`() = runBlocking {
+        var cleared = false
+        val fromEncaixePending = validateAndRestoreWithCompletion(
+            prepare = { "validated" },
+            pauseBeforeWrite = {},
+            restore = { RestoreCompletion.PREFERENCES_CLEANUP_PENDING },
+            clearPreferences = { cleared = true },
+        )
+        assertEquals(RestoreCompletion.PREFERENCES_CLEANUP_PENDING, fromEncaixePending)
+        assertTrue("clearPreferences ainda deve rodar quando preferências pós-commit do restore falham", cleared)
+        assertFalse(DataMaintenanceLock.isMaintenanceActive)
+
+        val fromClearOom = validateAndRestoreWithCompletion(
+            prepare = { "validated" },
+            pauseBeforeWrite = {},
+            restore = { RestoreCompletion.COMPLETE },
+            clearPreferences = { throw OutOfMemoryError("oom in clearPreferences") },
+        )
+        assertEquals(RestoreCompletion.PREFERENCES_CLEANUP_PENDING, fromClearOom)
+        assertFalse(DataMaintenanceLock.isMaintenanceActive)
+    }
 }
