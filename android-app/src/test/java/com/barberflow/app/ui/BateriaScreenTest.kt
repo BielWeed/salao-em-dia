@@ -82,7 +82,7 @@ class BateriaScreenTest : ShellHarness() {
             activity.shows(
                 "Seu celular: Xiaomi",
                 "Deixar iniciar sozinho",
-                "Na tela que abrir, ligue o Salão em Dia.",
+                "Ligue o Salão em Dia nesta tela. Depois, em Informações do app > Economia de bateria, escolha Sem restrições.",
                 "Abrir ajuste",
             )
 
@@ -91,13 +91,13 @@ class BateriaScreenTest : ShellHarness() {
             assertEquals(2, tried.size)
             assertEquals("com.miui.securitycenter", tried[0].component?.packageName)
             assertEquals(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, tried[1].action)
-            activity.shows("Toque em Bateria (ou Início automático) e permita o Salão em Dia iniciar sozinho.")
-            activity.doesNotShow("Na tela que abrir, ligue o Salão em Dia.")
+            activity.shows("Ligue Início automático e, em Economia de bateria, escolha Sem restrições para o Salão em Dia.")
+            activity.doesNotShow("Ligue o Salão em Dia nesta tela. Depois, em Informações do app > Economia de bateria, escolha Sem restrições.")
 
             controller!!.pause(); settle()
             controller!!.resume(); settle()
             activity.shows(
-                "Toque em Bateria (ou Início automático) e permita o Salão em Dia iniciar sozinho.",
+                "Ligue Início automático e, em Economia de bateria, escolha Sem restrições para o Salão em Dia.",
                 "Já fiz",
                 "Abrir de novo",
             )

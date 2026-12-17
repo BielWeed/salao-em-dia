@@ -96,9 +96,9 @@ fun escolherTelaPasso2(m: Marca, tentarAbrir: (TelaAjustePasso2) -> Boolean): Te
 fun textosDoPasso2(m: Marca, telaAberta: TelaAjustePasso2?): Pair<String, String> = when (m) {
     Marca.XIAOMI -> when (telaAberta) {
         TelaAjustePasso2.INFORMACOES_APP, TelaAjustePasso2.NENHUMA ->
-            "Deixar iniciar sozinho" to "Toque em Bateria (ou Início automático) e permita o Salão em Dia iniciar sozinho."
+            "Deixar iniciar sozinho" to "Ligue Início automático e, em Economia de bateria, escolha Sem restrições para o Salão em Dia."
         null, TelaAjustePasso2.AUTOSTART ->
-            "Deixar iniciar sozinho" to "Na tela que abrir, ligue o Salão em Dia."
+            "Deixar iniciar sozinho" to "Ligue o Salão em Dia nesta tela. Depois, em Informações do app > Economia de bateria, escolha Sem restrições."
     }
     Marca.SAMSUNG -> "Tirar da lista de apps em suspensão" to "Em Bateria, deixe o Salão em Dia como Sem restrições."
     Marca.OUTRA -> "Deixar rodar em segundo plano" to "Em Bateria, escolha Sem restrições para o Salão em Dia."
