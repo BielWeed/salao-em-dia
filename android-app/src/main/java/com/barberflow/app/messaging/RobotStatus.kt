@@ -24,6 +24,11 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 
 internal const val WHATSAPP_BUSINESS_PACKAGE = "com.whatsapp.w4b"
+const val UNSUPPORTED_ANDROID_ROBOT_MESSAGE =
+    "O robô precisa do Android 9 ou mais novo para responder. A agenda funciona normalmente."
+
+internal fun isAndroidSupportedForRobot(sdkInt: Int = Build.VERSION.SDK_INT): Boolean =
+    sdkInt >= Build.VERSION_CODES.P
 
 internal fun isWhatsAppBusinessInstalled(context: Context): Boolean = try {
     val pm = context.packageManager
@@ -64,10 +69,19 @@ data class RobotStatus(
     val blockedConversations: Int = 0,
     /** WhatsApp Business (`com.whatsapp.w4b`) instalado neste aparelho. */
     val whatsappBusinessInstalled: Boolean = true,
+    /** Android 9 (API 28) ou mais novo, necessário para responder notificações do WhatsApp com segurança. */
+    val androidSupported: Boolean = true,
 ) {
     val isActive: Boolean get() =
-        !paused && operationalConsent && notificationPermission && listenerConnected && licensed && whatsappBusinessInstalled
+        !paused &&
+            operationalConsent &&
+            notificationPermission &&
+            listenerConnected &&
+            licensed &&
+            whatsappBusinessInstalled &&
+            androidSupported
     val needsAttention: Boolean get() = pausedConversations > 0
+    val unsupportedAndroidMessage: String? get() = if (androidSupported) null else UNSUPPORTED_ANDROID_ROBOT_MESSAGE
 }
 
 /** Estado exibido na tela Conversas para cada conversa observada. */
@@ -156,6 +170,7 @@ suspend fun readRobotStatus(context: Context, db: AppDatabase): RobotStatus = wi
         pausedConversations = counts.needsYou,
         blockedConversations = counts.blocked,
         whatsappBusinessInstalled = isWhatsAppBusinessInstalled(context),
+        androidSupported = isAndroidSupportedForRobot(),
     )
 }
 

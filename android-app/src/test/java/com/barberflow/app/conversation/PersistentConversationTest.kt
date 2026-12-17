@@ -425,4 +425,52 @@ class PersistentConversationTest {
             assertNull(followUp.reply)
         }
     }
+
+    @Test fun `defer gate after claim unclaims outbox back to pending with same attempts without sending`() = runBlocking {
+        db.dao().enqueue(OutboxEntity("confirm-defer", "chat", "Horário confirmado", "confirm:defer", state = "PENDING", attempts = 1))
+        var deferChecks = 0
+        val fake = FakeMessagingAdapter()
+        val deferredDispatcher = OutboxDispatcher(
+            db = db,
+            adapter = fake,
+            pauseGate = { false },
+            deferGate = { ++deferChecks > 1 },
+        )
+        assertNull(deferredDispatcher.dispatch("confirm-defer"))
+        assertEquals(2, deferChecks)
+        assertTrue(fake.sent.isEmpty())
+        val afterUnclaim = requireNotNull(db.dao().outboxMessage("confirm-defer"))
+        assertEquals("PENDING", afterUnclaim.state)
+        assertEquals(1, afterUnclaim.attempts)
+
+        val readyDispatcher = OutboxDispatcher(db = db, adapter = fake, pauseGate = { false }, deferGate = { false })
+        assertEquals(SendResult.Sent, readyDispatcher.dispatch("confirm-defer"))
+        assertEquals(1, fake.sent.size)
+        val afterSend = requireNotNull(db.dao().outboxMessage("confirm-defer"))
+        assertEquals("SENT", afterSend.state)
+        assertEquals(2, afterSend.attempts)
+    }
+
+    @Test fun `acknowledgeUncertainOutbox marks uncertain as failed without touching other states or resending`() = runBlocking {
+        db.dao().enqueue(OutboxEntity("u1", "chat", "Msg 1", "confirm:u1", state = "UNCERTAIN", attempts = 1))
+        db.dao().enqueue(OutboxEntity("u2", "chat", "Msg 2", "reply:u2", state = "UNCERTAIN", attempts = 2))
+        db.dao().enqueue(OutboxEntity("p1", "chat", "Msg 3", "reply:p1", state = "PENDING", attempts = 0))
+        db.dao().enqueue(OutboxEntity("s1", "chat", "Msg 4", "reply:s1", state = "SENT", attempts = 1))
+        db.dao().enqueue(OutboxEntity("f1", "chat", "Msg 5", "reply:f1", state = "FAILED", attempts = 3))
+        db.dao().enqueue(OutboxEntity("c1", "chat", "Msg 6", "reply:c1", state = "CANCELLED", attempts = 0))
+
+        assertEquals(2, db.dao().acknowledgeUncertainOutbox())
+        assertEquals("FAILED", db.dao().outboxMessage("u1")?.state)
+        assertEquals("FAILED", db.dao().outboxMessage("u2")?.state)
+        assertEquals("PENDING", db.dao().outboxMessage("p1")?.state)
+        assertEquals("SENT", db.dao().outboxMessage("s1")?.state)
+        assertEquals("FAILED", db.dao().outboxMessage("f1")?.state)
+        assertEquals("CANCELLED", db.dao().outboxMessage("c1")?.state)
+
+        // Nunca reenvia item conferido.
+        val fake = FakeMessagingAdapter()
+        assertNull(OutboxDispatcher(db, fake, pauseGate = { false }).dispatch("u1"))
+        assertNull(OutboxDispatcher(db, fake, pauseGate = { false }).dispatch("u2"))
+        assertTrue(fake.sent.isEmpty())
+    }
 }

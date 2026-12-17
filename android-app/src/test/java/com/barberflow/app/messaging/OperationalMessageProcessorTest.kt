@@ -1463,4 +1463,300 @@ class OperationalMessageProcessorTest {
             settings.clearLocalData()
         }
     }
+
+    @Test fun `notification update without new text during backoff resets confirmation backoff and sends`() = runBlocking {
+        val setup = listOf("oi", "1", "1", "1", "1", "2")
+        processor().process(batch(*setup.mapIndexed { i, text -> event("e1-setup-$i", text, time = clock - 20 + i) }.toTypedArray()))
+        assertEquals("REVIEW", db.dao().conversation(chat)?.step)
+
+        val unavailable = object : MessagingAdapter {
+            override suspend fun send(conversationId: String, body: String) = SendResult.Unavailable("Notificação indisponível")
+        }
+        val t1 = clock
+        val evConfirm = event("e1-confirm", "1", time = t1)
+        assertTrue(OperationalMessageProcessor(db, unavailable, { true }, now = { t1 }).process(batch(evConfirm)) is SendResult.Unavailable)
+        val afterFirst = requireNotNull(db.dao().outboxMessage("reply:e1-confirm"))
+        assertEquals("PENDING", afterFirst.state)
+        assertEquals(1, afterFirst.attempts)
+        assertEquals(t1 + 1_000L, afterFirst.nextAttemptAt)
+        assertEquals(1, db.dao().appointments().first().size)
+
+        // Parte A: atualização com mídia nova (sem texto elegível) durante o backoff zera o backoff e envia a confirmação.
+        val t2 = t1 + 200L
+        val evMedia = OperationalEvent("e1-photo", "📷 Foto", t2, own = false, media = true)
+        val repliesBefore = fake.sent.size
+        assertEquals(
+            SendResult.Sent,
+            OperationalMessageProcessor(db, fake, { true }, now = { t2 }).process(batch(evConfirm, evMedia)),
+        )
+        assertEquals("SENT", db.dao().outboxMessage("reply:e1-confirm")?.state)
+        assertEquals(repliesBefore + 1, fake.sent.size)
+        assertTrue(fake.sent.last().second.contains("Horário confirmado"))
+
+        // Parte B: notificação re-postada sem eventos novos vindo do enqueue (resetBackoffOnEmpty = true) também zera o backoff.
+        val chat2 = "wa:" + "e".repeat(64)
+        db.dao().saveClient(ClientEntity("client2", "Cliente 2", ""))
+        bindings.observe(chat2, "Cliente 2", clock - 30)
+        assertTrue(bindings.link(chat2, "client2"))
+        assertTrue(bindings.resume(chat2, 0))
+        fun batch2(vararg evs: OperationalEvent) =
+            OperationalBatch(chat2, OperationalIdentitySource.SHORTCUT, "Cliente 2", evs.toList())
+        val setup2 = listOf("oi", "1", "1", "1", "1", "1")
+        processor().process(batch2(*setup2.mapIndexed { i, text -> event("e1-setup2-$i", text, time = clock - 20 + i) }.toTypedArray()))
+        assertEquals("REVIEW", db.dao().conversation(chat2)?.step)
+
+        val evConfirm2 = event("e1-confirm-2", "1", time = t1)
+        assertTrue(OperationalMessageProcessor(db, unavailable, { true }, now = { t1 }).process(batch2(evConfirm2)) is SendResult.Unavailable)
+        assertEquals(t1 + 1_000L, db.dao().outboxMessage("reply:e1-confirm-2")?.nextAttemptAt)
+
+        val repliesBefore2 = fake.sent.size
+        assertEquals(
+            SendResult.Sent,
+            OperationalMessageProcessor(
+                db = db,
+                adapter = fake,
+                enabled = { true },
+                now = { t2 },
+                resetBackoffOnEmpty = true,
+            ).process(batch2(evConfirm2)),
+        )
+        assertEquals("SENT", db.dao().outboxMessage("reply:e1-confirm-2")?.state)
+        assertEquals(repliesBefore2 + 1, fake.sent.size)
+        assertTrue(fake.sent.last().second.contains("Horário confirmado"))
+    }
+
+    @Test fun `snapshot change between claim and send unclaims confirmation to pending so next batch sends it`() = runBlocking {
+        val setup = listOf("oi", "1", "1", "1", "1", "2")
+        processor().process(batch(*setup.mapIndexed { i, text -> event("e3-setup-$i", text, time = clock - 20 + i) }.toTypedArray()))
+        assertEquals("REVIEW", db.dao().conversation(chat)?.step)
+
+        val repliesBefore = fake.sent.size
+        val evConfirm = event("e3-confirm", "1", time = clock - 1)
+        // Simula a notificação mudando exatamente depois do claimOutbox (quando a linha vira UNCERTAIN).
+        val racingProcessor = OperationalMessageProcessor(
+            db = db,
+            adapter = fake,
+            enabled = { true },
+            now = { clock },
+            snapshotCurrent = { db.dao().outboxMessage("reply:e3-confirm")?.state != "UNCERTAIN" },
+        )
+        assertNull(racingProcessor.process(batch(evConfirm)))
+        assertEquals(repliesBefore, fake.sent.size)
+        val afterUnclaim = requireNotNull(db.dao().outboxMessage("reply:e3-confirm"))
+        assertEquals("PENDING", afterUnclaim.state)
+        assertEquals(0, afterUnclaim.attempts)
+
+        val evThanks = event("e3-thanks", "obrigado", time = clock)
+        assertEquals(SendResult.Sent, processor().process(batch(evConfirm, evThanks)))
+        assertEquals("SENT", db.dao().outboxMessage("reply:e3-confirm")?.state)
+        assertEquals("SENT", db.dao().outboxMessage("reply:e3-thanks")?.state)
+        val sent = fake.sent.drop(repliesBefore)
+        assertEquals(2, sent.size)
+        assertTrue(sent.first().second.contains("Horário confirmado"))
+    }
+
+    @Test fun `terminal confirmation failure cancels trailing batch reply records failure and schedules no retry`() = runBlocking {
+        val settings = MessagingSettings(context).apply {
+            setListenerConnected(false)
+            clearLocalData()
+            operationalEnabled = true
+            paused = false
+            setListenerConnected(true)
+        }
+        val prefs = context.getSharedPreferences("messaging_safety", Context.MODE_PRIVATE)
+        try {
+            val setup = listOf("oi", "1", "1", "1", "1", "2")
+            processor().process(batch(*setup.mapIndexed { i, text -> event("e4-setup-$i", text, time = clock - 20 + i) }.toTypedArray()))
+            assertEquals("REVIEW", db.dao().conversation(chat)?.step)
+
+            val t1 = clock - 1L
+            val t2 = clock
+            val combined = batch(event("e4-confirm", "1", time = t1), event("e4-extra", "1", time = t2))
+            val unavailable = object : MessagingAdapter {
+                override suspend fun send(conversationId: String, body: String) =
+                    SendResult.Unavailable("Sem ação de resposta compatível")
+            }
+            fun procAt(at: Long) = OperationalMessageProcessor(
+                db = db,
+                adapter = unavailable,
+                enabled = { true },
+                now = { at },
+                settings = settings,
+            )
+
+            val r1 = procAt(t2).process(combined)
+            assertTrue(r1 is SendResult.Unavailable)
+            assertEquals("PENDING", db.dao().outboxMessage("reply:e4-confirm")?.state)
+            assertEquals(1, db.dao().outboxMessage("reply:e4-confirm")?.attempts)
+            assertEquals("PENDING", db.dao().outboxMessage("reply:e4-extra")?.state)
+            assertEquals(0, db.dao().outboxMessage("reply:e4-extra")?.attempts)
+            val retry1 = finalizeOperationalAttempt(
+                result = r1,
+                work = QueuedOperationalWork(combined, "key-e4", attempt = 0),
+                settings = settings,
+                canRetry = { true },
+                findPendingRetryAt = { findOperationalPendingRetryAt(db, combined) },
+            )
+            assertEquals(RetryDirective(t2 + 1_000L), retry1)
+            assertEquals(0, prefs.getInt("op_failures", 0))
+
+            val r2 = procAt(t2 + 1_000L).process(combined)
+            assertTrue(r2 is SendResult.Unavailable)
+            assertEquals(2, db.dao().outboxMessage("reply:e4-confirm")?.attempts)
+            val retry2 = finalizeOperationalAttempt(
+                result = r2,
+                work = QueuedOperationalWork(combined, "key-e4", attempt = 1),
+                settings = settings,
+                canRetry = { true },
+                findPendingRetryAt = { findOperationalPendingRetryAt(db, combined) },
+            )
+            assertEquals(RetryDirective(t2 + 6_000L), retry2)
+            assertEquals(0, prefs.getInt("op_failures", 0))
+
+            // 3ª falha da confirmação (mesmo com work.attempt == 0): terminal -> cancela reply:e4-extra, registra falha e não agenda retry.
+            val r3 = procAt(t2 + 6_000L).process(combined)
+            assertTrue(r3 is SendResult.Unavailable)
+            assertEquals("FAILED", db.dao().outboxMessage("reply:e4-confirm")?.state)
+            assertEquals("CANCELLED", db.dao().outboxMessage("reply:e4-extra")?.state)
+            assertNull(findOperationalPendingRetryAt(db, combined))
+            val retry3 = finalizeOperationalAttempt(
+                result = r3,
+                work = QueuedOperationalWork(combined, "key-e4", attempt = 0),
+                settings = settings,
+                canRetry = { true },
+                findPendingRetryAt = { findOperationalPendingRetryAt(db, combined) },
+            )
+            assertNull(retry3)
+            assertEquals(1, prefs.getInt("op_failures", 0))
+            assertTrue(db.dao().pendingOutboxForConversation(chat).isEmpty())
+
+            val repliesBefore = fake.sent.size
+            assertNull(
+                OperationalMessageProcessor(db, fake, { true }, now = { t2 + 7_000L }, settings = settings)
+                    .process(combined),
+            )
+            assertEquals(repliesBefore, fake.sent.size)
+        } finally {
+            settings.setListenerConnected(false)
+            settings.clearLocalData()
+        }
+    }
+
+    @Test fun `dismissed notification during pacing after confirmation records barber warning while new balloon does not`() = runBlocking {
+        val settings = MessagingSettings(context).apply {
+            setListenerConnected(false)
+            clearLocalData()
+            operationalEnabled = true
+            paused = false
+            setListenerConnected(true)
+        }
+        try {
+            val setup = listOf("oi", "1", "1", "1", "1", "2")
+            processor().process(batch(*setup.mapIndexed { i, text -> event("e2-setup-$i", text, time = clock - 20 + i) }.toTypedArray()))
+            assertEquals("REVIEW", db.dao().conversation(chat)?.step)
+
+            // Parte A: notificação sumiu durante a espera humana -> registra o aviso com o nome salvo do cliente.
+            var snapshotValid = true
+            var dismissed = false
+            val repliesBefore = fake.sent.size
+            val dismissedProc = OperationalMessageProcessor(
+                db = db,
+                adapter = fake,
+                enabled = { true },
+                now = { clock },
+                settings = settings,
+                replyPacing = ReplyPacing {
+                    snapshotValid = false
+                    dismissed = true
+                },
+                snapshotCurrent = { snapshotValid },
+                notificationDismissed = { dismissed },
+            )
+            assertNull(dismissedProc.process(batch(event("e2-confirm", "1", time = clock))))
+            assertEquals(1, db.dao().appointments().first().size)
+            assertEquals(repliesBefore, fake.sent.size)
+            assertEquals(
+                "Agendamento de Cliente foi marcado, mas a confirmação não foi enviada. Confira a conversa no WhatsApp.",
+                settings.lastDiagnostic,
+            )
+
+            // Parte B: notificação mudou por balão novo (não sumiu) -> NÃO registra o aviso.
+            val chatB = "wa:" + "b".repeat(64)
+            db.dao().saveClient(ClientEntity("clientB", "Lucas", ""))
+            bindings.observe(chatB, "Lucas", clock - 30)
+            assertTrue(bindings.link(chatB, "clientB"))
+            assertTrue(bindings.resume(chatB, 0))
+            fun batchB(vararg evs: OperationalEvent) =
+                OperationalBatch(chatB, OperationalIdentitySource.SHORTCUT, "Lucas", evs.toList())
+            val setupB = listOf("oi", "1", "1", "1", "1", "1")
+            processor().process(batchB(*setupB.mapIndexed { i, text -> event("e2-setupB-$i", text, time = clock - 20 + i) }.toTypedArray()))
+            assertEquals("REVIEW", db.dao().conversation(chatB)?.step)
+
+            settings.diagnostic("Nenhum evento")
+            var snapshotValidB = true
+            val newBalloonProc = OperationalMessageProcessor(
+                db = db,
+                adapter = fake,
+                enabled = { true },
+                now = { clock },
+                settings = settings,
+                replyPacing = ReplyPacing { snapshotValidB = false },
+                snapshotCurrent = { snapshotValidB },
+                notificationDismissed = { false },
+            )
+            assertNull(newBalloonProc.process(batchB(event("e2-confirm-b", "1", time = clock))))
+            assertEquals("PENDING", db.dao().outboxMessage("reply:e2-confirm-b")?.state)
+            assertEquals("Nenhum evento", settings.lastDiagnostic)
+        } finally {
+            settings.setListenerConnected(false)
+            settings.clearLocalData()
+        }
+    }
+
+    @Test
+    @Config(sdk = [26])
+    fun `android 8 does not create client session or outbox and records silence reason`() = runBlocking {
+        val settings = MessagingSettings(context).apply {
+            setListenerConnected(false)
+            clearLocalData()
+            operationalEnabled = true
+            paused = false
+            setListenerConnected(true)
+        }
+        try {
+            val newChat = "wa:" + "6".repeat(64)
+            val clientsBefore = db.dao().clients().first().size
+            val incoming = OperationalBatch(
+                newChat,
+                OperationalIdentitySource.SHORTCUT,
+                "Visitante",
+                listOf(event("api26-hi", "oi")),
+            )
+
+            assertNull(
+                OperationalMessageProcessor(db, fake, { true }, now = { clock }, settings = settings)
+                    .process(incoming),
+            )
+            assertNull(bindings.get(newChat))
+            assertEquals(clientsBefore, db.dao().clients().first().size)
+            assertNull(db.dao().conversation(newChat))
+            assertTrue(db.dao().outboxMessages().isEmpty())
+            assertTrue(fake.sent.isEmpty())
+            assertEquals("$UNSUPPORTED_ANDROID_ROBOT_MESSAGE (Visitante)", settings.lastDiagnostic)
+
+            // API 27 (Android 8.1) também recusa sem criar dados.
+            settings.diagnostic("Nenhum evento")
+            assertNull(
+                OperationalMessageProcessor(db, fake, { true }, now = { clock }, settings = settings, sdkInt = 27)
+                    .process(incoming),
+            )
+            assertNull(bindings.get(newChat))
+            assertEquals(clientsBefore, db.dao().clients().first().size)
+            assertTrue(db.dao().outboxMessages().isEmpty())
+            assertEquals("$UNSUPPORTED_ANDROID_ROBOT_MESSAGE (Visitante)", settings.lastDiagnostic)
+        } finally {
+            settings.setListenerConnected(false)
+            settings.clearLocalData()
+        }
+    }
 }

@@ -12,6 +12,7 @@ import androidx.test.core.app.ApplicationProvider
 import com.barberflow.app.agenda.manualReserveFailureMessage
 import com.barberflow.app.data.AppointmentEntity
 import com.barberflow.app.data.ClientEntity
+import com.barberflow.app.data.OutboxEntity
 import com.barberflow.app.data.ProfessionalEntity
 import com.barberflow.app.data.ProfessionalServiceEntity
 import com.barberflow.app.data.ServiceEntity
@@ -149,6 +150,37 @@ class ShellInteractionTest : ShellHarness() {
             "Teste de mensagens",
             "Autorizo a resposta automática de teste.",
         )
+    }
+
+    @Test fun `HealthPanel Ja conferi clears uncertain alert by marking rows failed without resending`() {
+        runBlocking {
+            db.dao().enqueue(
+                OutboxEntity(
+                    id = "unc-1",
+                    conversationId = "chat-uncertain",
+                    body = "Horário confirmado",
+                    deduplicationKey = "confirm:unc-1",
+                    state = "UNCERTAIN",
+                    attempts = 1,
+                ),
+            )
+        }
+
+        val activity = launch(AppNavigationState().navigate(Destination.InstalacaoItem(InstallItem.FUNCIONAMENTO)))
+        activity.shows("1 resposta precisa de conferência nas conversas", "Ferramentas de suporte")
+
+        activity.click("Ferramentas de suporte")
+        activity.shows(
+            "Saúde do sistema",
+            "Confira as conversas com resultado incerto. Elas não serão repetidas automaticamente.",
+            "Já conferi",
+        )
+
+        activity.click("Já conferi")
+        val updated = awaitDb({ db.dao().outboxMessage("unc-1") }, { it?.state == "FAILED" })
+        assertEquals("FAILED", updated?.state)
+        activity.shows("Respostas incertas marcadas como conferidas. Nada foi reenviado.")
+        activity.doesNotShow("Já conferi")
     }
 
     // --- o botão voltar do Android (Foco 4) ---

@@ -4,6 +4,7 @@ import com.barberflow.app.data.ConversationSessionEntity
 import com.barberflow.app.data.MessagingBindingEntity
 import com.barberflow.app.diagnostics.DiagnosticOutboxCounts
 import com.barberflow.app.messaging.RobotStatus
+import com.barberflow.app.messaging.UNSUPPORTED_ANDROID_ROBOT_MESSAGE
 import com.barberflow.app.messaging.conversationAttention
 import com.barberflow.app.ui.shell.Destination
 import com.barberflow.app.ui.shell.InstallItem
@@ -83,6 +84,15 @@ fun summarizeInstallation(
         )
     }
 
+    if (!robot.androidSupported) {
+        return InstallSummary(
+            status = InstallStatus.ATTENTION,
+            title = "Atenção",
+            detail = UNSUPPORTED_ANDROID_ROBOT_MESSAGE,
+            actionDestination = null,
+        )
+    }
+
     if (!robot.licensed) {
         return InstallSummary(
             status = InstallStatus.ATTENTION,
@@ -130,9 +140,9 @@ fun summarizeInstallation(
 
     if (outbox != null && outbox.uncertain > 0L) {
         val message = if (outbox.uncertain == 1L) {
-            "Há 1 resposta com resultado incerto. Confira antes de repetir."
+            "Há 1 resposta com resultado incerto. Confira a conversa e marque Já conferi em Funcionamento."
         } else {
-            "Há ${outbox.uncertain} respostas com resultado incerto. Confira antes de repetir."
+            "Há ${outbox.uncertain} respostas com resultado incerto. Confira as conversas e marque Já conferi em Funcionamento."
         }
         return InstallSummary(
             status = InstallStatus.ATTENTION,
@@ -287,6 +297,16 @@ private fun buildRobotChecklistItem(robot: RobotStatus?): ChecklistItem {
         )
     }
 
+    if (!robot.androidSupported) {
+        return ChecklistItem(
+            id = CHECKLIST_ROBOT_ID,
+            title = "Robô indisponível neste Android",
+            subtitle = UNSUPPORTED_ANDROID_ROBOT_MESSAGE,
+            state = CheckState.PENDING,
+            target = Destination.InstalacaoItem(InstallItem.FUNCIONAMENTO),
+        )
+    }
+
     val allOk = robot.notificationPermission &&
         robot.listenerConnected &&
         robot.operationalConsent &&
@@ -348,6 +368,16 @@ fun evaluateRobotSwitch(robot: RobotStatus?): RobotSwitchState {
             switchEnabled = false,
             canForcePause = false,
             subtitle = "Conferindo o estado do robô…",
+            fixDestination = null,
+        )
+    }
+
+    if (!robot.androidSupported) {
+        return RobotSwitchState(
+            checked = false,
+            switchEnabled = false,
+            canForcePause = !robot.paused,
+            subtitle = UNSUPPORTED_ANDROID_ROBOT_MESSAGE,
             fixDestination = null,
         )
     }

@@ -666,4 +666,41 @@ class InstalacaoLogicTest {
         assertEquals("Instale o WhatsApp Business para o robô responder", switchPaused.subtitle)
         assertEquals(Destination.RoboGuia, switchPaused.fixDestination)
     }
+
+    @Test
+    fun `unsupported android triggers attention disables switch and marks robot checklist pending`() {
+        val expected = "O robô precisa do Android 9 ou mais novo para responder. A agenda funciona normalmente."
+        val unsupported = activeRobot.copy(androidSupported = false)
+
+        val summary = summarizeInstallation(
+            robot = unsupported,
+            outbox = cleanOutbox,
+            batteryRestricted = false,
+        )
+        assertEquals(InstallStatus.ATTENTION, summary.status)
+        assertEquals("Atenção", summary.title)
+        assertEquals(expected, summary.detail)
+        assertNull(summary.actionDestination)
+        assertTrue(shouldShowSummaryCard(summary))
+
+        val checklist = buildChecklistItems(robot = unsupported, batteryRestricted = false)
+        val robotRow = checklist[1]
+        assertEquals(CHECKLIST_ROBOT_ID, robotRow.id)
+        assertEquals(CheckState.PENDING, robotRow.state)
+        assertEquals(expected, robotRow.subtitle)
+
+        val switchUnpaused = evaluateRobotSwitch(unsupported)
+        assertFalse(switchUnpaused.checked)
+        assertFalse(switchUnpaused.switchEnabled)
+        assertTrue(switchUnpaused.canForcePause)
+        assertEquals(expected, switchUnpaused.subtitle)
+        assertNull(switchUnpaused.fixDestination)
+
+        val switchPaused = evaluateRobotSwitch(unsupported.copy(paused = true))
+        assertFalse(switchPaused.checked)
+        assertFalse(switchPaused.switchEnabled)
+        assertFalse(switchPaused.canForcePause)
+        assertEquals(expected, switchPaused.subtitle)
+        assertNull(switchPaused.fixDestination)
+    }
 }

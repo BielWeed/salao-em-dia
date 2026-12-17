@@ -6,6 +6,7 @@ import com.barberflow.app.data.ConversationSessionEntity
 import com.barberflow.app.data.MessagingBindingEntity
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -124,5 +125,18 @@ class RobotStatusTest {
         val unlinkedB = second.copy(clientId = null, paused = false)
         assertTrue(sharedClientIds(listOf(unlinkedA, unlinkedB)).isEmpty())
         assertEquals(ConversationDisplayState.ROBOT_ACTIVE, conversationDisplayState(unlinkedA, null, sharedClientIds(listOf(unlinkedA, unlinkedB))))
+    }
+
+    @Test fun `android below 9 makes robot inactive and exposes unsupported android message`() {
+        val unsupported = ok.copy(androidSupported = false)
+        assertFalse(unsupported.isActive)
+        assertEquals(
+            "O robô precisa do Android 9 ou mais novo para responder. A agenda funciona normalmente.",
+            unsupported.unsupportedAndroidMessage,
+        )
+        assertNull(ok.unsupportedAndroidMessage)
+        assertFalse(isAndroidSupportedForRobot(26))
+        assertFalse(isAndroidSupportedForRobot(27))
+        assertTrue(isAndroidSupportedForRobot(28))
     }
 }

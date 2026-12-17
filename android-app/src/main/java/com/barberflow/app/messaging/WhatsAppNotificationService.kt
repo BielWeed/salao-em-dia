@@ -198,6 +198,20 @@ internal suspend fun finalizeOperationalAttempt(
     return retry
 }
 
+internal suspend fun findOperationalPendingRetryAt(
+    db: AppDatabase,
+    batch: OperationalBatch,
+): Long? {
+    val batchOutboxIds = batch.events.asSequence()
+        .filter { !it.own && !it.media }
+        .map { "reply:${it.eventKey}" }
+        .toSet()
+    if (batchOutboxIds.isEmpty()) return null
+    return db.dao().pendingOutboxForConversation(batch.identityHash)
+        .firstOrNull { it.id in batchOutboxIds && it.attempts in 1..2 && it.nextAttemptAt > 0L }
+        ?.nextAttemptAt
+}
+
 class WhatsAppNotificationService : NotificationListenerService() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val events = Channel<Pair<IncomingMessage, Notification>>(32)
@@ -217,6 +231,7 @@ class WhatsAppNotificationService : NotificationListenerService() {
         getSystemService(UserManager::class.java).getSerialNumberForUser(user)
     } catch (_: RuntimeException) { -1 }
     private suspend fun authorized(): Boolean {
+        if (!isAndroidSupportedForRobot()) return false
         if (settings.paused || !settings.operationalEnabled || !settings.listenerConnected) return false
         val activation = ActivationRuntime.get(this)
         activation.initialize()
@@ -225,6 +240,10 @@ class WhatsAppNotificationService : NotificationListenerService() {
 
     private suspend fun processOperationalAttempt(work: QueuedOperationalWork): RetryDirective? {
         if (!settings.operationalEnabled) return null
+        if (!isAndroidSupportedForRobot()) {
+            if (!settings.paused) settings.diagnostic(UNSUPPORTED_ANDROID_ROBOT_MESSAGE)
+            return null
+        }
         val batch = work.batch
         val notificationKey = work.notificationKey
         fun currentNotification(): StatusBarNotification? = try {
@@ -289,6 +308,8 @@ class WhatsAppNotificationService : NotificationListenerService() {
             settings = settings,
             replyPacing = pacedRunner,
             snapshotCurrent = { currentMatches() },
+            notificationDismissed = { currentNotification() == null },
+            resetBackoffOnEmpty = work.attempt == 0,
         )
         val result = processor.process(batch)
         return finalizeOperationalAttempt(
@@ -296,12 +317,7 @@ class WhatsAppNotificationService : NotificationListenerService() {
             work = work,
             settings = settings,
             canRetry = { authorized() && currentMatches() },
-            findPendingRetryAt = {
-                val batchOutboxIds = batch.events.asSequence().filter { !it.own && !it.media }.map { "reply:${it.eventKey}" }.toSet()
-                db.dao().pendingOutboxForConversation(batch.identityHash)
-                    .firstOrNull { it.id in batchOutboxIds && it.attempts < 3 }
-                    ?.nextAttemptAt
-            },
+            findPendingRetryAt = { findOperationalPendingRetryAt(db, batch) },
         )
     }
 
@@ -363,6 +379,12 @@ class WhatsAppNotificationService : NotificationListenerService() {
         if (value.user != Process.myUserHandle()) return
         if (settings.operationalEnabled) {
             if (value.notification.flags and Notification.FLAG_GROUP_SUMMARY != 0) return
+            if (!isAndroidSupportedForRobot()) {
+                if (!settings.paused) {
+                    settings.diagnostic(UNSUPPORTED_ANDROID_ROBOT_MESSAGE)
+                }
+                return
+            }
             val batch = try { OperationalNotificationParser.parse(value.packageName, serial(value.user), value.notification) }
             catch (_: RuntimeException) { null }
             if (batch == null) {

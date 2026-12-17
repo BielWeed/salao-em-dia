@@ -14,13 +14,16 @@ class OutboxDispatcher(
     private val retryUnavailable: Boolean = false,
     private val now: () -> Long = System::currentTimeMillis,
     private val cancelOnUnavailable: Boolean = false,
+    private val deferGate: suspend (String) -> Boolean = { false },
 ) {
     suspend fun dispatch(id: String): SendResult? {
         val message = db.withTransaction {
             val dao = db.dao()
             val item = dao.outboxMessage(id) ?: return@withTransaction null
             val conversation = dao.conversation(item.conversationId)
-            if (pauseGate(item.conversationId) || conversation?.paused == true || conversation?.step == "HUMAN") return@withTransaction null
+            if (pauseGate(item.conversationId) || deferGate(item.conversationId) || conversation?.paused == true || conversation?.step == "HUMAN") {
+                return@withTransaction null
+            }
             if (dao.claimOutbox(id, now()) != 1) return@withTransaction null
             item
         } ?: return null
@@ -28,6 +31,10 @@ class OutboxDispatcher(
         val conversation = db.dao().conversation(message.conversationId)
         if (pauseGate(message.conversationId) || conversation?.paused == true || conversation?.step == "HUMAN") {
             db.dao().finishOutbox(id, "CANCELLED")
+            return null
+        }
+        if (deferGate(message.conversationId)) {
+            db.dao().unclaimOutbox(id)
             return null
         }
         // Claim before the external side effect. Process death or uncertain failure must never replay it.

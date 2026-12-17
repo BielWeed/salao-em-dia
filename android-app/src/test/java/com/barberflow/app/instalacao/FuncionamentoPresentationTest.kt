@@ -286,4 +286,31 @@ class FuncionamentoPresentationTest {
             formatTimezoneSaveMessage(3),
         )
     }
+
+    @Test
+    fun `unsupported android shows android 9 requirement error instead of active or receiving`() {
+        for (paused in listOf(false, true)) {
+            val lines = buildFuncionamentoStatusLines(
+                robot = activeRobot.copy(paused = paused, androidSupported = false),
+                outbox = cleanOutbox,
+                batteryRestricted = false,
+            )
+            assertEquals(
+                FuncionamentoStatusLine(
+                    "robot",
+                    "O robô precisa do Android 9 ou mais novo para responder. A agenda funciona normalmente.",
+                    FuncionamentoStatusTone.ERROR,
+                ),
+                lines[0],
+            )
+            assertEquals(
+                FuncionamentoStatusLine(
+                    "whatsapp",
+                    "Android 8 não permite resposta automática do robô",
+                    FuncionamentoStatusTone.ERROR,
+                ),
+                lines[1],
+            )
+        }
+    }
 }

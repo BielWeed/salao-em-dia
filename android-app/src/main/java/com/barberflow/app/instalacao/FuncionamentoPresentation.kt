@@ -2,6 +2,7 @@ package com.barberflow.app.instalacao
 
 import com.barberflow.app.diagnostics.DiagnosticOutboxCounts
 import com.barberflow.app.messaging.RobotStatus
+import com.barberflow.app.messaging.UNSUPPORTED_ANDROID_ROBOT_MESSAGE
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -81,6 +82,11 @@ fun buildFuncionamentoStatusLines(
             text = "Conferindo se o robô está ligado…",
             tone = FuncionamentoStatusTone.CHECKING,
         )
+        !robot.androidSupported -> FuncionamentoStatusLine(
+            id = "robot",
+            text = UNSUPPORTED_ANDROID_ROBOT_MESSAGE,
+            tone = FuncionamentoStatusTone.ERROR,
+        )
         robot.isActive -> FuncionamentoStatusLine(
             id = "robot",
             text = "Robô ligado",
@@ -113,6 +119,11 @@ fun buildFuncionamentoStatusLines(
             id = "whatsapp",
             text = "Conferindo mensagens do WhatsApp…",
             tone = FuncionamentoStatusTone.CHECKING,
+        )
+        !robot.androidSupported -> FuncionamentoStatusLine(
+            id = "whatsapp",
+            text = "Android 8 não permite resposta automática do robô",
+            tone = FuncionamentoStatusTone.ERROR,
         )
         !whatsappReady -> FuncionamentoStatusLine(
             id = "whatsapp",

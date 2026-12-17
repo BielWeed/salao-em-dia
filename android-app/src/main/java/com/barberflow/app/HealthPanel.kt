@@ -21,6 +21,7 @@ import com.barberflow.app.diagnostics.*
 import com.barberflow.app.instalacao.settingsActivityLauncher
 import com.barberflow.app.instalacao.startSettingsActivitySafely
 import com.barberflow.app.messaging.MessagingSettings
+import com.barberflow.app.messaging.UNSUPPORTED_ANDROID_ROBOT_MESSAGE
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -82,9 +83,55 @@ fun HealthPanel(db: AppDatabase) {
             Text("Licença: ${if (state.licenseAllowed) "válida para automação" else "automação não autorizada pelo cache local"}")
             Text("Bateria: ${when (unrestrictedBattery) { true -> "sem otimização para o aplicativo"; false -> "otimização ativa; teste a operação em segundo plano"; null -> "estado não consultado" }}")
             Text("Respostas: ${report.outbox.pending} pendentes, ${report.outbox.failed} falhas, ${report.outbox.uncertain} incertas, ${report.outbox.sent} marcadas como enviadas (inclui simulador), ${report.outbox.cancelled} canceladas.")
-            if (report.outbox.uncertain > 0) Text("Confira as conversas com resultado incerto. Elas não serão repetidas automaticamente.")
+            if (report.outbox.uncertain > 0) {
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer),
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(
+                            text = "Confira as conversas com resultado incerto. Elas não serão repetidas automaticamente.",
+                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                        )
+                        OutlinedButton(
+                            enabled = !loading,
+                            modifier = Modifier.heightIn(min = 48.dp),
+                            onClick = {
+                                scope.launch {
+                                    loading = true
+                                    try {
+                                        val updated = withContext(Dispatchers.IO) {
+                                            db.dao().acknowledgeUncertainOutbox()
+                                        }
+                                        snapshot = capture()
+                                        feedback = if (updated > 0) {
+                                            "Respostas incertas marcadas como conferidas. Nada foi reenviado."
+                                        } else {
+                                            "Nenhuma resposta incerta pendente."
+                                        }
+                                    } catch (cancelled: CancellationException) {
+                                        throw cancelled
+                                    } catch (_: Exception) {
+                                        feedback = "Não foi possível atualizar o aviso agora. Tente novamente."
+                                    } finally {
+                                        loading = false
+                                    }
+                                }
+                            },
+                        ) {
+                            Text("Já conferi")
+                        }
+                    }
+                }
+            }
             if (report.outbox.unknown > 0) Text("Há ${report.outbox.unknown} registros com estado não reconhecido; procure suporte com o diagnóstico.")
             Text("Banco v${report.schemaVersion} • Android API ${state.androidApi} • versão ${state.appVersionCode}")
+            if (state.androidApi < Build.VERSION_CODES.P) Text(UNSUPPORTED_ANDROID_ROBOT_MESSAGE)
             Text("Aceite pelo Android não confirma entrega. Reinício precisa de nova notificação compatível; validação física permanece pendente.")
         }
         OutlinedButton(enabled = !loading, onClick = { refresh++ }) { Text("Atualizar diagnóstico") }

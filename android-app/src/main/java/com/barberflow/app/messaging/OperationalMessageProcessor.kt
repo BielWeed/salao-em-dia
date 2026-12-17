@@ -1,5 +1,6 @@
 package com.barberflow.app.messaging
 
+import android.os.Build
 import com.barberflow.app.data.DataMaintenanceLock
 import androidx.room.withTransaction
 import androidx.sqlite.db.SimpleSQLiteQuery
@@ -23,6 +24,12 @@ class OperationalMessageProcessor(
     private val replyPacing: ReplyPacing = ReplyPacing.None,
     // Pass by name only: separates "notification snapshot still matches" from robot authorization (`enabled`).
     private val snapshotCurrent: suspend () -> Boolean = { true },
+    // Pass by name only: distinguishes a dismissed notification (currentNotification() == null) from an updated one.
+    private val notificationDismissed: suspend () -> Boolean = { false },
+    // Pass by name only: true when a fresh notification superseded a sleeping retry timer in WhatsAppNotificationService.
+    private val resetBackoffOnEmpty: Boolean = false,
+    // Pass by name only: Android API level (defaults to Build.VERSION.SDK_INT).
+    private val sdkInt: Int = Build.VERSION.SDK_INT,
 ) {
     // Shares the lock with restore/erase: a batch never writes while local data is being replaced.
     suspend fun process(batch: OperationalBatch): SendResult? = DataMaintenanceLock.withProcessingIfIdle withLock@{
@@ -57,6 +64,12 @@ class OperationalMessageProcessor(
             return@withLock null
         }
         if (!snapshotCurrent()) return@withLock null
+        if (!isAndroidSupportedForRobot(sdkInt)) {
+            if (settings != null && events.any { !it.own && !it.media && !isEventSeen(it.eventKey) }) {
+                recordSilence(batch, UNSUPPORTED_ANDROID_ROBOT_MESSAGE)
+            }
+            return@withLock null
+        }
         val bindings = ConversationBindings(db)
         val wasEnabled = enabled()
         if (wasEnabled) bindings.observe(batch.identityHash, batch.displayLabel, currentTime)
@@ -121,11 +134,14 @@ class OperationalMessageProcessor(
             // Check the entire batch before any provisional client or booking transition, even when a confirmation precedes the own message.
             // An own event may only become visible after a newer inbound event; the inbound watermark must not hide it.
             var unseenOwn = false
+            var newOwnEcho = false
             for (event in events.filter { it.own && it.timestamp > initialBinding.automationSince }) {
-                if (dao.insertEvent(InboundEventEntity(event.eventKey, currentTime)) != -1L &&
-                    (event.media || !isRobotEcho(batch.identityHash, event.body))
-                ) {
-                    unseenOwn = true
+                if (dao.insertEvent(InboundEventEntity(event.eventKey, currentTime)) != -1L) {
+                    if (event.media || !isRobotEcho(batch.identityHash, event.body)) {
+                        unseenOwn = true
+                    } else {
+                        newOwnEcho = true
+                    }
                 }
             }
             if (unseenOwn) {
@@ -171,9 +187,10 @@ class OperationalMessageProcessor(
                 val latestInbound = inboundEvents.lastOrNull() ?: return@withTransaction TransactionOutcome.Nothing
                 if (latestInbound.timestamp != initialBinding.lastProcessedAt) return@withTransaction TransactionOutcome.Nothing
                 val batchOutboxIds = inboundEvents.asSequence().map { "reply:${it.eventKey}" }.toSet()
-                val pendingItems = buildList {
+                val shouldResetBackoff = resetBackoffOnEmpty || ignoredInbound.isNotEmpty() || newOwnEcho
+                val pendingRows = buildList {
                     for (confirmation in eligiblePendingConfirmations(batch.identityHash, batchOutboxIds)) {
-                        add(DispatchItem(confirmation.id, isConfirmation = true))
+                        add(confirmation to true)
                     }
                     val latestOutboxId = "reply:${latestInbound.eventKey}"
                     val pendingPrompt = dao.outboxMessage(latestOutboxId)
@@ -184,19 +201,27 @@ class OperationalMessageProcessor(
                                     it.id in batchOutboxIds &&
                                     it.attempts < 3
                             }
-                    if (pendingPrompt != null && none { it.outboxId == pendingPrompt.id }) {
-                        add(DispatchItem(pendingPrompt.id, isConfirmation = false))
+                    if (pendingPrompt != null && none { it.first.id == pendingPrompt.id }) {
+                        add(pendingPrompt to false)
                     }
                 }
-                if (pendingItems.isEmpty()) return@withTransaction TransactionOutcome.Nothing
+                if (pendingRows.isEmpty()) return@withTransaction TransactionOutcome.Nothing
                 if (!snapshotCurrent()) throw StaleBatchException()
                 val quota = settings?.checkOperationalQuota(batch.identityHash, currentTime, initialBinding.automationSince)
                     ?: OperationalQuotaResult.ALLOWED
                 return@withTransaction when (quota) {
-                    OperationalQuotaResult.ALLOWED -> TransactionOutcome.Dispatch(
-                        binding = initialBinding.copy(clientId = existingClient),
-                        items = pendingItems,
-                    )
+                    OperationalQuotaResult.ALLOWED -> {
+                        val pendingItems = pendingRows.map { (row, isConfirmation) ->
+                            if (shouldResetBackoff && row.nextAttemptAt > currentTime) {
+                                dao.resetPendingOutboxBackoff(row.id)
+                            }
+                            DispatchItem(row.id, isConfirmation = isConfirmation)
+                        }
+                        TransactionOutcome.Dispatch(
+                            binding = initialBinding.copy(clientId = existingClient),
+                            items = pendingItems,
+                        )
+                    }
                     OperationalQuotaResult.CONVERSATION_MINUTE_LIMIT,
                     OperationalQuotaResult.CONVERSATION_HOURLY_LIMIT -> {
                         val nextStreak = maxOf(initialBinding.invalidStreak, LOOP_BREAKER_LIMIT)
@@ -380,8 +405,9 @@ class OperationalMessageProcessor(
                 val expectedClient = requireNotNull(outcome.binding.clientId)
                 val generation = outcome.binding.automationSince
                 val pauseGate: suspend (String) -> Boolean = { id ->
-                    blocked(id, expectedClient, generation)
+                    dispatchBlocked(id, expectedClient, generation)
                 }
+                val deferGate: suspend (String) -> Boolean = { !snapshotCurrent() }
                 var finalResult: SendResult? = null
                 var anySent = false
                 for ((index, item) in outcome.items.withIndex()) {
@@ -395,10 +421,13 @@ class OperationalMessageProcessor(
                             if (!anySent) recordSilence(batch, gate.reason)
                             return@withLock finalResult
                         }
-                        DispatchGate.Defer -> {
+                        is DispatchGate.Defer -> {
                             if (isSecondaryAfterSent) {
                                 db.dao().cancelOutboxById(item.outboxId)
                                 break
+                            }
+                            if (gate.notificationDismissed) {
+                                recordDismissedConfirmationIfNeeded(expectedClient, outcome.items, index)
                             }
                             return@withLock finalResult
                         }
@@ -416,7 +445,12 @@ class OperationalMessageProcessor(
                                 if (!anySent) recordSilence(batch, gate.reason)
                                 return@withLock finalResult
                             }
-                            DispatchGate.Defer -> return@withLock finalResult
+                            is DispatchGate.Defer -> {
+                                if (gate.notificationDismissed) {
+                                    recordDismissedConfirmationIfNeeded(expectedClient, outcome.items, index)
+                                }
+                                return@withLock finalResult
+                            }
                         }
                     }
                     val result = OutboxDispatcher(
@@ -426,6 +460,7 @@ class OperationalMessageProcessor(
                         retryUnavailable = !isSecondaryAfterSent,
                         now = now,
                         cancelOnUnavailable = isSecondaryAfterSent,
+                        deferGate = deferGate,
                     ).dispatch(item.outboxId)
                     if (result == SendResult.Sent) {
                         anySent = true
@@ -435,11 +470,28 @@ class OperationalMessageProcessor(
                             // Primary confirmation already succeeded; do not fail or retry a secondary message if the notification closed.
                             break
                         }
+                        if (item.isConfirmation) {
+                            val currentState = db.dao().outboxMessage(item.outboxId)?.state
+                            if (currentState == "FAILED" || currentState == "UNCERTAIN") {
+                                for (j in (index + 1) until outcome.items.size) {
+                                    if (!outcome.items[j].isConfirmation) {
+                                        db.dao().cancelOutboxById(outcome.items[j].outboxId)
+                                    }
+                                }
+                            }
+                        }
                         return@withLock result
                     } else if (isSecondaryAfterSent) {
                         db.dao().cancelOutboxById(item.outboxId)
                         break
                     } else {
+                        if (db.dao().outboxMessage(item.outboxId)?.state == "PENDING" &&
+                            enabled() &&
+                            !snapshotCurrent() &&
+                            notificationDismissed()
+                        ) {
+                            recordDismissedConfirmationIfNeeded(expectedClient, outcome.items, index)
+                        }
                         return@withLock finalResult
                     }
                 }
@@ -451,6 +503,18 @@ class OperationalMessageProcessor(
     private fun recordSilence(batch: OperationalBatch, reason: String) {
         val label = batch.displayLabel.trim().ifBlank { "Conversa" }
         settings?.diagnostic("$reason ($label)")
+    }
+
+    private suspend fun recordDismissedConfirmationIfNeeded(
+        clientId: String,
+        items: List<DispatchItem>,
+        fromIndex: Int,
+    ) {
+        if (items.drop(fromIndex).none { it.isConfirmation }) return
+        val clientName = db.dao().client(clientId)?.name?.trim()?.takeIf { it.isNotBlank() } ?: "cliente"
+        settings?.diagnostic(
+            "Agendamento de $clientName foi marcado, mas a confirmação não foi enviada. Confira a conversa no WhatsApp.",
+        )
     }
 
     private fun isEventSeen(eventKey: String): Boolean =
@@ -508,14 +572,25 @@ class OperationalMessageProcessor(
         return session != null && session.clientId != expectedClient
     }
 
+    private suspend fun dispatchBlocked(conversationId: String, expectedClient: String, generation: Long): Boolean {
+        if (!enabled()) return true
+        if (settings != null && (settings.paused || !settings.operationalEnabled)) return true
+        val dao = db.dao()
+        val current = dao.messagingBinding(conversationId) ?: return true
+        if (current.blocked || current.paused || current.clientId != expectedClient || current.automationSince != generation ||
+            dao.client(expectedClient) == null || dao.bindingsForClient(expectedClient).any { it.conversationId != conversationId }) return true
+        val session = dao.conversation(conversationId)
+        return session != null && (session.clientId != expectedClient || session.paused || session.step == "HUMAN")
+    }
+
     private suspend fun evaluateDispatchGate(
         outboxId: String,
         expectedClient: String,
         generation: Long,
     ): DispatchGate {
         val dao = db.dao()
-        val row = dao.outboxMessage(outboxId) ?: return DispatchGate.Defer
-        if (row.state != "PENDING" || row.attempts >= 3 || row.nextAttemptAt > now()) return DispatchGate.Defer
+        val row = dao.outboxMessage(outboxId) ?: return DispatchGate.Defer()
+        if (row.state != "PENDING" || row.attempts >= 3 || row.nextAttemptAt > now()) return DispatchGate.Defer()
         val current = dao.messagingBinding(row.conversationId)
             ?: return DispatchGate.Cancel("Conversa sem vínculo disponível; o robô não respondeu")
         if (current.blocked) {
@@ -545,15 +620,18 @@ class OperationalMessageProcessor(
         if (settings != null && (settings.paused || !settings.operationalEnabled)) {
             return DispatchGate.Cancel("Robô desligado; não respondeu")
         }
-        if (!enabled() || !snapshotCurrent()) {
-            return DispatchGate.Defer
+        if (!enabled()) {
+            return DispatchGate.Defer()
+        }
+        if (!snapshotCurrent()) {
+            return DispatchGate.Defer(notificationDismissed = notificationDismissed())
         }
         return DispatchGate.Ready
     }
 
     private sealed interface DispatchGate {
         data object Ready : DispatchGate
-        data object Defer : DispatchGate
+        data class Defer(val notificationDismissed: Boolean = false) : DispatchGate
         data class Cancel(val reason: String) : DispatchGate
     }
 
