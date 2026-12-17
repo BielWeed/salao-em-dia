@@ -604,7 +604,8 @@ class PersistentConversationCoordinator(
             put("professional", profName)
             put("date", displayDate(session.date))
             put("time", session.time.orEmpty())
-            service?.let { formatServiceDuration(it.durationMinutes, session.time) }?.let { put("duration", it) }
+            // Remarcar mantém a janela reservada do agendamento original; a duração mostrada é a dessa janela.
+            formatServiceDuration(((target.endsAtEpochMs - target.startsAtEpochMs) / 60_000L).toInt(), session.time)?.let { put("duration", it) }
         }
         return Transition(
             session.copy(step = Step.COMPLETE),

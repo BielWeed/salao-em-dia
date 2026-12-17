@@ -72,7 +72,7 @@ object MessageTemplates {
         if (token.findAll(body).any { it.groupValues[1] !in definition.tags }) return false
         return token.replace(body, "").none { it == '{' || it == '}' }
     }
-    private fun stripMissingPriceLines(text: String, values: Map<String, String>): String {
+    private fun stripMissingOptionalLines(text: String, values: Map<String, String>): String {
         val missing = OPTIONAL_TAGS.filter { values[it].isNullOrBlank() && text.contains("{{$it}}") }
         if (missing.isEmpty()) return text
         return text.split('\n')
@@ -93,7 +93,7 @@ object MessageTemplates {
         val candidate = overrideBody ?: styleBody ?: default
         fun prepare(text: String): String? {
             if (!validate(key, text)) return null
-            val effective = stripMissingPriceLines(text, values)
+            val effective = stripMissingOptionalLines(text, values)
             if (effective.isBlank()) return null
             if (token.findAll(effective).any { values[it.groupValues[1]].isNullOrBlank() }) return null
             return effective
