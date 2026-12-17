@@ -148,7 +148,7 @@ class ActivationRuntimeTest {
         assertEquals(ActivationResult.INVALID_CODE, c.activate(keys.issuer().issue(id)))
         assertFalse(c.view().automationAllowed)
         // e o APK carrega a chave de venda, nunca a de teste antiga
-        assertTrue(BuildConfig.LICENSE_KEYS_JSON.contains("bf-venda-2026-12"))
+        assertTrue(BuildConfig.LICENSE_KEYS_JSON.contains("sed-venda-2026-12"))
         assertFalse(BuildConfig.LICENSE_KEYS_JSON.contains("bf-teste-2026-09-a"))
         assertFalse(BuildConfig.LICENSE_KEYS_JSON.contains("bf-dev"))
     }
@@ -156,8 +156,8 @@ class ActivationRuntimeTest {
     @Test fun publicKeys_carriesTheBundledSaleKeyAsP256() {
         // A chave de venda embutida no APK chega ao verificador como chave EC P-256 carregada.
         val loaded = ActivationRuntime.publicKeys()
-        assertEquals(setOf("bf-venda-2026-12"), loaded.keys)
-        val key = loaded.getValue("bf-venda-2026-12") as java.security.interfaces.ECPublicKey
+        assertEquals(setOf("sed-venda-2026-12"), loaded.keys)
+        val key = loaded.getValue("sed-venda-2026-12") as java.security.interfaces.ECPublicKey
         assertEquals(256, key.params.order.bitLength())
         assertEquals(256, key.params.curve.field.fieldSize)
     }
