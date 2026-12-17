@@ -7,6 +7,10 @@ import android.provider.DocumentsContract
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -14,12 +18,18 @@ import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.barberflow.app.data.*
 import com.barberflow.app.agenda.NovoAgendamentoScreen
 import com.barberflow.app.agenda.RemarcarSheet
 import com.barberflow.app.instalacao.BateriaScreen
 import com.barberflow.app.instalacao.EtapaInstalacao
+import com.barberflow.app.instalacao.GuiaPrimaryStepButton
 import com.barberflow.app.instalacao.RoboGuiaScreen
 import com.barberflow.app.instalacao.rememberEtapasPendentes
 import com.barberflow.app.screens.AgendaScreen
@@ -44,10 +54,16 @@ import com.barberflow.app.ui.shell.Destination
 import com.barberflow.app.ui.shell.InstallItem
 import com.barberflow.app.ui.shell.MainTab
 import com.barberflow.app.ui.shell.ScreenColumn
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.emitAll
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.OutputStream
@@ -64,6 +80,48 @@ internal const val ERASE_PREFERENCES_CLEANUP_NOTICE =
     "Dados excluídos. A automação permanece pausada, mas não foi possível limpar suas preferências. Confira o consentimento em Instalação › Conversas / Ligar o robô antes de reativar."
 
 /**
+ * Envolve a criação e a coleta de um [Flow] do banco com [Flow.catch], preservando sempre
+ * [CancellationException] e erros fatais fora de [Exception].
+ */
+internal fun <T> safeDatabaseFlow(
+    create: () -> Flow<T>,
+    onFailure: () -> Unit = {},
+): Flow<T> = flow {
+    emitAll(create())
+}.catch { error ->
+    if (error is CancellationException) throw error
+    if (error !is Exception) throw error
+    onFailure()
+}
+
+internal class OperationalDataFlows(
+    val services: () -> Flow<List<ServiceEntity>>,
+    val professionals: () -> Flow<List<ProfessionalEntity>>,
+    val clients: () -> Flow<List<ClientEntity>>,
+    val appointments: () -> Flow<List<AppointmentEntity>>,
+    val workingHours: () -> Flow<List<WorkingHoursEntity>>,
+    val timeBlocks: () -> Flow<List<TimeBlockEntity>>,
+    val messagingBindings: () -> Flow<List<MessagingBindingEntity>>,
+    val settings: () -> Flow<BotSettingsEntity?>,
+    // Salão: vínculo profissional↔serviço (cada profissional só atende os serviços dela).
+    val professionalServices: () -> Flow<List<ProfessionalServiceEntity>> = { flowOf(emptyList()) },
+) {
+    companion object {
+        fun from(db: AppDatabase): OperationalDataFlows = OperationalDataFlows(
+            services = { db.dao().services() },
+            professionals = { db.dao().professionals() },
+            clients = { db.dao().clients() },
+            appointments = { db.dao().appointments() },
+            workingHours = { db.dao().workingHours() },
+            timeBlocks = { db.dao().timeBlocks() },
+            messagingBindings = { db.dao().messagingBindings() },
+            settings = { db.dao().settings() },
+            professionalServices = { db.dao().professionalServices() },
+        )
+    }
+}
+
+/**
  * Dono do banco e das ações que gravam (exportar, restaurar, apagar, `execute`, aviso de resultado).
  * Onde o usuário está vem de [AppNavigationState] (sobrevive à rotação); cada tela recebe o banco, os dados já
  * lidos ([AppData]) e as ações do host ([ScreenHost]). O host não rola: cada tela rola por conta própria.
@@ -71,16 +129,39 @@ internal const val ERASE_PREFERENCES_CLEANUP_NOTICE =
  */
 @Composable
 fun OperationalApp(db: AppDatabase, initialState: AppNavigationState? = null) {
+    val defaultFlows = remember(db) { OperationalDataFlows.from(db) }
+    OperationalApp(db = db, initialState = initialState, dataFlows = defaultFlows)
+}
+
+@Composable
+internal fun OperationalApp(
+    db: AppDatabase,
+    initialState: AppNavigationState? = null,
+    dataFlows: OperationalDataFlows,
+) {
     val context = LocalContext.current
-    val dao = db.dao()
     val scope = rememberCoroutineScope()
-    val servicesOrNull: List<ServiceEntity>? by dao.services().collectAsState(initial = null)
-    val professionalsOrNull: List<ProfessionalEntity>? by dao.professionals().collectAsState(initial = null)
-    val professionalServicesOrNull: List<ProfessionalServiceEntity>? by dao.professionalServices().collectAsState(initial = null)
-    val clientsOrNull: List<ClientEntity>? by dao.clients().collectAsState(initial = null)
-    val appointmentsOrNull: List<AppointmentEntity>? by dao.appointments().collectAsState(initial = null)
-    val workingHoursOrNull: List<WorkingHoursEntity>? by dao.workingHours().collectAsState(initial = null)
-    val timeBlocksOrNull: List<TimeBlockEntity>? by dao.timeBlocks().collectAsState(initial = null)
+    // Falha ao abrir/ler o banco não pode fechar o app: mostra a tela de recuperação e tenta de novo sob pedido.
+    var dbReadFailed by remember(db, dataFlows) { mutableStateOf(false) }
+    var dbRetry by remember(db, dataFlows) { mutableIntStateOf(0) }
+    val onDbFailure: () -> Unit = { dbReadFailed = true }
+    val servicesOrNull: List<ServiceEntity>? by remember(dataFlows, dbRetry) { safeDatabaseFlow(dataFlows.services, onDbFailure) }.collectAsState(initial = null)
+    val professionalsOrNull: List<ProfessionalEntity>? by remember(dataFlows, dbRetry) { safeDatabaseFlow(dataFlows.professionals, onDbFailure) }.collectAsState(initial = null)
+    val professionalServicesOrNull: List<ProfessionalServiceEntity>? by remember(dataFlows, dbRetry) { safeDatabaseFlow(dataFlows.professionalServices, onDbFailure) }.collectAsState(initial = null)
+    val clientsOrNull: List<ClientEntity>? by remember(dataFlows, dbRetry) { safeDatabaseFlow(dataFlows.clients, onDbFailure) }.collectAsState(initial = null)
+    val appointmentsOrNull: List<AppointmentEntity>? by remember(dataFlows, dbRetry) { safeDatabaseFlow(dataFlows.appointments, onDbFailure) }.collectAsState(initial = null)
+    val workingHoursOrNull: List<WorkingHoursEntity>? by remember(dataFlows, dbRetry) { safeDatabaseFlow(dataFlows.workingHours, onDbFailure) }.collectAsState(initial = null)
+    val timeBlocksOrNull: List<TimeBlockEntity>? by remember(dataFlows, dbRetry) { safeDatabaseFlow(dataFlows.timeBlocks, onDbFailure) }.collectAsState(initial = null)
+    val messagingBindingsOrNull: List<MessagingBindingEntity>? by remember(dataFlows, dbRetry) { safeDatabaseFlow(dataFlows.messagingBindings, onDbFailure) }.collectAsState(initial = null)
+    val botSettings: BotSettingsEntity? by remember(dataFlows, dbRetry) { safeDatabaseFlow(dataFlows.settings, onDbFailure) }.collectAsState(initial = null)
+    val onboardingPreferences = remember { context.getSharedPreferences("onboarding", android.content.Context.MODE_PRIVATE) }
+    var nav by rememberSaveable(stateSaver = AppNavigationState.Saver) {
+        mutableStateOf(initialState ?: AppNavigationState(showOnboarding = !onboardingPreferences.getBoolean("completed", false)))
+    }
+    if (dbReadFailed) {
+        DatabaseReadErrorScreen(onRetry = { dbReadFailed = false; dbRetry += 1 })
+        return
+    }
     val services = servicesOrNull.orEmpty()
     val professionals = professionalsOrNull.orEmpty()
     val professionalServices = professionalServicesOrNull.orEmpty()
@@ -95,14 +176,8 @@ fun OperationalApp(db: AppDatabase, initialState: AppNavigationState? = null) {
         clientsOrNull != null &&
         workingHoursOrNull != null &&
         timeBlocksOrNull != null
-    val messagingBindingsOrNull: List<MessagingBindingEntity>? by dao.messagingBindings().collectAsState(initial = null)
     val messagingBindings = messagingBindingsOrNull.orEmpty()
-    val botSettings by dao.settings().collectAsState(null)
     val zone = remember(botSettings?.timezone) { runCatching { ZoneId.of(botSettings?.timezone ?: "America/Sao_Paulo") }.getOrDefault(ZoneId.of("America/Sao_Paulo")) }
-    val onboardingPreferences = remember { context.getSharedPreferences("onboarding", android.content.Context.MODE_PRIVATE) }
-    var nav by rememberSaveable(stateSaver = AppNavigationState.Saver) {
-        mutableStateOf(initialState ?: AppNavigationState(showOnboarding = !onboardingPreferences.getBoolean("completed", false)))
-    }
     var feedback by rememberSaveable { mutableStateOf("") }
     var feedbackKindName by rememberSaveable { mutableStateOf(FeedbackKind.SUCCESS.name) }
     var feedbackSeq by rememberSaveable { mutableIntStateOf(0) }
@@ -321,6 +396,56 @@ fun OperationalApp(db: AppDatabase, initialState: AppNavigationState? = null) {
             onDismiss = { appointmentActionsId = null },
             appointmentsLoaded = appointmentsLoaded,
         )
+    }
+}
+
+@Composable
+private fun DatabaseReadErrorScreen(onRetry: () -> Unit) {
+    Surface(
+        modifier = Modifier.fillMaxSize(),
+        color = MaterialTheme.colorScheme.background,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .statusBarsPadding()
+                .navigationBarsPadding()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 24.dp, vertical = 32.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp, Alignment.CenterVertically),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Icon(
+                imageVector = Icons.Outlined.ErrorOutline,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.error,
+                modifier = Modifier.size(40.dp),
+            )
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+                modifier = Modifier.semantics { liveRegion = LiveRegionMode.Assertive },
+            ) {
+                Text(
+                    text = "Não deu para abrir seus dados",
+                    style = MaterialTheme.typography.headlineSmall,
+                    color = MaterialTheme.colorScheme.onBackground,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.semantics { heading() },
+                )
+                Text(
+                    text = "Nada foi apagado. Feche outros apps e tente de novo. Se continuar, reinicie o celular.",
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center,
+                )
+            }
+            Spacer(Modifier.height(8.dp))
+            GuiaPrimaryStepButton(
+                label = "Tentar novamente",
+                onClick = onRetry,
+            )
+        }
     }
 }
 

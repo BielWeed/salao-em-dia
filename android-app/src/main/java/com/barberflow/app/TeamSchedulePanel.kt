@@ -30,9 +30,22 @@ private val brazilDate = DateTimeFormatter.ofPattern("dd/MM/yyyy", Locale.forLan
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun TeamSchedulePanel(db: AppDatabase, professionals: List<ProfessionalEntity>, zone: ZoneId, busy: Boolean, execute: (suspend () -> String) -> Unit, initialProfessionalId: String? = null) {
-    val dao = db.dao()
-    val hours by dao.workingHours().collectAsState(emptyList())
-    val blocks by dao.timeBlocks().collectAsState(emptyList())
+    val readRetryState = remember(db) { mutableIntStateOf(0) }
+    var readFailedAttempt by remember(db) { mutableIntStateOf(-1) }
+    val readRetry = readRetryState.intValue
+    val readError = readFailedAttempt == readRetry
+    val recordReadError: (Int) -> Unit = { attempt ->
+        if (readRetryState.intValue == attempt) {
+            readFailedAttempt = attempt
+        }
+    }
+    val (hours, blocks) = key(db, readRetry) {
+        val attempt = readRetry
+        val onError = { recordReadError(attempt) }
+        val hoursState by remember { safeDatabaseFlow({ db.dao().workingHours() }, onError) }.collectAsState(emptyList())
+        val blocksState by remember { safeDatabaseFlow({ db.dao().timeBlocks() }, onError) }.collectAsState(emptyList())
+        hoursState to blocksState
+    }
     var selected by rememberSaveable(initialProfessionalId) { mutableStateOf(initialProfessionalId.orEmpty()) }
     var chooser by rememberSaveable { mutableStateOf(false) }
     var editing by rememberSaveable { mutableStateOf<String?>(null) }
@@ -59,6 +72,17 @@ fun TeamSchedulePanel(db: AppDatabase, professionals: List<ProfessionalEntity>, 
         }
     }
     Text("Horários de atendimento", style = MaterialTheme.typography.titleLarge)
+    if (readError) {
+        Card(modifier = Modifier.fillMaxWidth()) {
+            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("Não foi possível ler os horários agora. Nada foi apagado.")
+                OutlinedButton(
+                    enabled = !busy,
+                    onClick = { readRetryState.intValue += 1 },
+                ) { Text("Tentar novamente") }
+            }
+        }
+    }
     // Dentro do detalhe de um profissional o painel fica preso a ele: um seletor ali deixaria
     // editar os horários de outra pessoa com o nome errado no topo da tela.
     if (initialProfessionalId == null) Text("Escolha o profissional para organizar a jornada e as folgas.")
@@ -104,7 +128,7 @@ fun TeamSchedulePanel(db: AppDatabase, professionals: List<ProfessionalEntity>, 
         }) { Text(if (editing == null) "Salvar jornada" else "Salvar alteração") }
         if (editing != null) TextButton(enabled = !busy, onClick = { editing = null; dayMask = 0; lunch = false }) { Text("Cancelar edição") }
         val ownHours = hours.filter { it.professionalId == selected }
-        if (ownHours.isEmpty()) Text("Nenhum expediente cadastrado para este profissional.")
+        if (!readError && ownHours.isEmpty()) Text("Nenhum expediente cadastrado para este profissional.")
         ownHours.groupBy { it.dayOfWeek }.forEach { (day, rows) ->
             key(day) {
                 Card(modifier = Modifier.fillMaxWidth()) {
@@ -118,7 +142,7 @@ fun TeamSchedulePanel(db: AppDatabase, professionals: List<ProfessionalEntity>, 
                                         editing = row.id; dayMask = 1 shl (day-1); start = row.startMinute; end = row.endMinute; lunch = false; workingExpanded = true
                                     }) { Text("Editar horário") }
                                     ScheduleRemove("Remover", "Remover este horário? Os agendamentos existentes serão mantidos.", !busy) {
-                                        execute { dao.deleteWorkingHours(row.id); if (editing == row.id) editing = null; "Horário removido." }
+                                        execute { db.dao().deleteWorkingHours(row.id); if (editing == row.id) editing = null; "Horário removido." }
                                     }
                                 }
                             }
@@ -145,6 +169,7 @@ fun TeamSchedulePanel(db: AppDatabase, professionals: List<ProfessionalEntity>, 
             execute {
                 val range = scheduleBlockRange(date,zone,full,from,to)
                 db.withTransaction {
+                    val dao = db.dao()
                     requireSchedule(dao.professional(person) != null) { "Profissional não encontrado." }
                     requireSchedule(dao.blocked(person,range.first,range.second) == 0) { "Já existe um bloqueio nesse período." }
                     dao.saveTimeBlock(TimeBlockEntity(UUID.randomUUID().toString(),person,range.first,range.second,if(full) "Folga — dia inteiro" else "Bloqueio manual"))
@@ -153,7 +178,7 @@ fun TeamSchedulePanel(db: AppDatabase, professionals: List<ProfessionalEntity>, 
             }
         }) { Text("Salvar bloqueio") }
         val ownBlocks = blocks.filter { it.professionalId == selected }
-        if (ownBlocks.isEmpty()) Text("Nenhuma folga ou bloqueio cadastrado.")
+        if (!readError && ownBlocks.isEmpty()) Text("Nenhuma folga ou bloqueio cadastrado.")
         ownBlocks.forEach { block ->
             key(block.id) {
                 Card(Modifier.fillMaxWidth()) {
@@ -162,7 +187,7 @@ fun TeamSchedulePanel(db: AppDatabase, professionals: List<ProfessionalEntity>, 
                         val to = Instant.ofEpochMilli(block.endsAtEpochMs).atZone(zone)
                         Text(from.format(brazilDate), style = MaterialTheme.typography.titleSmall)
                         Text(if (from.toLocalTime() == LocalTime.MIDNIGHT && to.toLocalTime() == LocalTime.MIDNIGHT && to.toLocalDate() == from.toLocalDate().plusDays(1)) "Dia inteiro" else "${from.format(DateTimeFormatter.ofPattern("HH:mm"))} até ${to.format(DateTimeFormatter.ofPattern("dd/MM/yyyy HH:mm"))}")
-                        ScheduleRemove("Remover bloqueio", "Este período ficará disponível conforme a jornada do profissional.", !busy) { execute { dao.deleteTimeBlock(block.id); "Bloqueio removido." } }
+                        ScheduleRemove("Remover bloqueio", "Este período ficará disponível conforme a jornada do profissional.", !busy) { execute { db.dao().deleteTimeBlock(block.id); "Bloqueio removido." } }
                     }
                 }
             }

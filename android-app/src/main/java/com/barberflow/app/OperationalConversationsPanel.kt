@@ -5,6 +5,8 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
@@ -17,8 +19,10 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -27,6 +31,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -66,6 +71,7 @@ import com.barberflow.app.conversas.summarizeConversationStates
 import com.barberflow.app.data.AppDatabase
 import com.barberflow.app.data.ClientEntity
 import com.barberflow.app.data.MessagingBindingEntity
+import com.barberflow.app.instalacao.GuiaCardShape
 import com.barberflow.app.instalacao.InstalacaoCard
 import com.barberflow.app.instalacao.NotificationAccessProblem
 import com.barberflow.app.instalacao.RoboGuiaScreen
@@ -105,11 +111,31 @@ fun OperationalConversationsPanel(
     val settings = remember { MessagingSettings(context) }
     val uiPrefs = remember { context.applicationContext.getSharedPreferences(CONVERSAS_UI_PREFS, Context.MODE_PRIVATE) }
     val bindings = remember { ConversationBindings(db) }
-    val conversationsOrNull by db.dao().messagingBindings().collectAsState(initial = null)
+    val readRetryState = remember(db) { mutableIntStateOf(0) }
+    var readFailedAttempt by remember(db) { mutableIntStateOf(-1) }
+    val readRetry = readRetryState.intValue
+    val readError = readFailedAttempt == readRetry
+    val recordReadError: (Int) -> Unit = { attempt ->
+        if (readRetryState.intValue == attempt) {
+            readFailedAttempt = attempt
+        }
+    }
+    val (conversationsOrNull, clients, sessions) = key(db, readRetry) {
+        val attempt = readRetry
+        val onError = { recordReadError(attempt) }
+        val bindingsState: List<MessagingBindingEntity>? by remember {
+            safeDatabaseFlow({ db.dao().messagingBindings() }, onError)
+        }.collectAsState(initial = null)
+        val clientsState by remember {
+            safeDatabaseFlow({ db.dao().clients() }, onError)
+        }.collectAsState(emptyList())
+        val sessionsState by remember {
+            safeDatabaseFlow({ db.dao().conversations() }, onError)
+        }.collectAsState(emptyList())
+        Triple(bindingsState, clientsState, sessionsState)
+    }
     val conversationsLoaded = conversationsOrNull != null
     val conversations = conversationsOrNull.orEmpty()
-    val clients by db.dao().clients().collectAsState(emptyList())
-    val sessions by db.dao().conversations().collectAsState(emptyList())
     val scope = rememberCoroutineScope()
     var consent by remember(context) { mutableStateOf(false) }
     var paused by remember(context) { mutableStateOf(true) }
@@ -317,96 +343,123 @@ fun OperationalConversationsPanel(
         )
     }
 
-    ConversasSummaryRow(counts = summaryCounts)
-
-    if (conversations.isEmpty()) {
-        EmptyConversationsCard()
-    } else if (activeConversations.isEmpty()) {
+    if (readError) {
         InstalacaoCard {
-            Text(
-                text = "Nenhuma conversa ativa no momento.",
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.fillMaxWidth().padding(16.dp),
-            )
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Text(
+                    text = "Não foi possível carregar as conversas agora. Nada foi apagado.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+                OutlinedButton(
+                    onClick = { readRetryState.intValue += 1 },
+                    enabled = !busy,
+                    modifier = Modifier.heightIn(min = 48.dp),
+                    shape = GuiaCardShape,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.onSurface),
+                ) {
+                    Text("Tentar novamente", style = MaterialTheme.typography.labelLarge)
+                }
+            }
         }
-    }
+    } else {
+        ConversasSummaryRow(counts = summaryCounts)
 
-    activeConversations.forEach { conversation ->
-        key(conversation.conversationId) {
-            val client = conversation.clientId?.let { clientsById[it] }
-            val state = conversationDisplayState(
-                conversation,
-                sessionsByConversation[conversation.conversationId],
-                sharedClients,
-            )
-            val hasSharedClient = conversation.clientId != null && conversation.clientId in sharedClients
-            val displayName = conversationDisplayName(conversation, client)
-            val contactName = safeContactName(conversation, client)
-            val contactSubtitle = if (hasSharedClient && !contactName.equals(displayName, ignoreCase = true)) {
-                "WhatsApp: $contactName"
-            } else null
-            val lastMessageLabel = formatLastMessageRelative(conversation.lastSeenAt, nowEpochMs)
-            val canSeparateClient = conversation.clientId != null
-            val canBlockInMenu = state != ConversationDisplayState.ROBOT_ACTIVE
-            val hasMenu = clients.isNotEmpty() || canSeparateClient || canBlockInMenu
+        if (conversations.isEmpty()) {
+            EmptyConversationsCard()
+        } else if (activeConversations.isEmpty()) {
+            InstalacaoCard {
+                Text(
+                    text = "Nenhuma conversa ativa no momento.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.fillMaxWidth().padding(16.dp),
+                )
+            }
+        }
 
-            ConversationCard(
-                name = displayName,
-                lastMessageLabel = lastMessageLabel,
-                state = state,
-                busy = busy,
-                hasMenu = hasMenu,
-                onPrimaryAction = {
-                    if (state == ConversationDisplayState.ROBOT_ACTIVE) {
-                        requestBlock(conversation.conversationId, displayName)
-                    } else {
-                        execute {
-                            val clientId = conversation.clientId
-                            when {
-                                clientId != null && bindings.clientLinkedElsewhere(conversation.conversationId, clientId) ->
-                                    CLIENT_LINKED_ELSEWHERE_MESSAGE
-                                bindings.resume(conversation.conversationId) -> "Conversa devolvida ao robô."
-                                else -> "Não foi possível devolver ao robô."
+        activeConversations.forEach { conversation ->
+            key(conversation.conversationId) {
+                val client = conversation.clientId?.let { clientsById[it] }
+                val state = conversationDisplayState(
+                    conversation,
+                    sessionsByConversation[conversation.conversationId],
+                    sharedClients,
+                )
+                val hasSharedClient = conversation.clientId != null && conversation.clientId in sharedClients
+                val displayName = conversationDisplayName(conversation, client)
+                val contactName = safeContactName(conversation, client)
+                val contactSubtitle = if (hasSharedClient && !contactName.equals(displayName, ignoreCase = true)) {
+                    "WhatsApp: $contactName"
+                } else null
+                val lastMessageLabel = formatLastMessageRelative(conversation.lastSeenAt, nowEpochMs)
+                val canSeparateClient = conversation.clientId != null
+                val canBlockInMenu = state != ConversationDisplayState.ROBOT_ACTIVE
+                val hasMenu = clients.isNotEmpty() || canSeparateClient || canBlockInMenu
+
+                ConversationCard(
+                    name = displayName,
+                    lastMessageLabel = lastMessageLabel,
+                    state = state,
+                    busy = busy,
+                    hasMenu = hasMenu,
+                    onPrimaryAction = {
+                        if (state == ConversationDisplayState.ROBOT_ACTIVE) {
+                            requestBlock(conversation.conversationId, displayName)
+                        } else {
+                            execute {
+                                val clientId = conversation.clientId
+                                when {
+                                    clientId != null && bindings.clientLinkedElsewhere(conversation.conversationId, clientId) ->
+                                        CLIENT_LINKED_ELSEWHERE_MESSAGE
+                                    bindings.resume(conversation.conversationId) -> "Conversa devolvida ao robô."
+                                    else -> "Não foi possível devolver ao robô."
+                                }
                             }
                         }
-                    }
-                },
-                onOpenMenu = if (hasMenu) {
-                    { menuConversationId = conversation.conversationId }
-                } else null,
-                contactSubtitle = contactSubtitle,
-                noticeMessage = if (hasSharedClient) SHARED_CLIENT_CARD_MESSAGE else null,
-            )
+                    },
+                    onOpenMenu = if (hasMenu) {
+                        { menuConversationId = conversation.conversationId }
+                    } else null,
+                    contactSubtitle = contactSubtitle,
+                    noticeMessage = if (hasSharedClient) SHARED_CLIENT_CARD_MESSAGE else null,
+                )
+            }
         }
-    }
 
-    if (blockedConversations.isNotEmpty()) {
-        Spacer(Modifier.height(4.dp))
-        BlockedConversationsSection(
-            count = blockedConversations.size,
-            expanded = blockedExpanded,
-            onToggle = { blockedExpanded = !blockedExpanded },
-        ) {
-            blockedConversations.forEach { conversation ->
-                key(conversation.conversationId) {
-                    val client = conversation.clientId?.let { clientsById[it] }
-                    val displayName = conversationDisplayName(conversation, client)
-                    val lastMessageLabel = formatLastMessageRelative(conversation.lastSeenAt, nowEpochMs)
-                    ConversationCard(
-                        name = displayName,
-                        lastMessageLabel = lastMessageLabel,
-                        state = ConversationDisplayState.BLOCKED,
-                        busy = busy,
-                        hasMenu = false,
-                        onPrimaryAction = {
-                            execute {
-                                if (bindings.unblock(conversation.conversationId)) "Conversa desbloqueada."
-                                else "Conversa não encontrada."
-                            }
-                        },
-                        onOpenMenu = null,
-                    )
+        if (blockedConversations.isNotEmpty()) {
+            Spacer(Modifier.height(4.dp))
+            BlockedConversationsSection(
+                count = blockedConversations.size,
+                expanded = blockedExpanded,
+                onToggle = { blockedExpanded = !blockedExpanded },
+            ) {
+                blockedConversations.forEach { conversation ->
+                    key(conversation.conversationId) {
+                        val client = conversation.clientId?.let { clientsById[it] }
+                        val displayName = conversationDisplayName(conversation, client)
+                        val lastMessageLabel = formatLastMessageRelative(conversation.lastSeenAt, nowEpochMs)
+                        ConversationCard(
+                            name = displayName,
+                            lastMessageLabel = lastMessageLabel,
+                            state = ConversationDisplayState.BLOCKED,
+                            busy = busy,
+                            hasMenu = false,
+                            onPrimaryAction = {
+                                execute {
+                                    if (bindings.unblock(conversation.conversationId)) "Conversa desbloqueada."
+                                    else "Conversa não encontrada."
+                                }
+                            },
+                            onOpenMenu = null,
+                        )
+                    }
                 }
             }
         }

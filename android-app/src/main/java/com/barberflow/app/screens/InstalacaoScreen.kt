@@ -47,6 +47,7 @@ import com.barberflow.app.OnboardingPanel
 import com.barberflow.app.OperationalConversationsPanel
 import com.barberflow.app.OperationsHistoryPanel
 import com.barberflow.app.SettingsPanel
+import com.barberflow.app.safeDatabaseFlow
 import com.barberflow.app.activation.ActivationPanel
 import com.barberflow.app.activation.ActivationRuntime
 import com.barberflow.app.data.AppDatabase
@@ -130,7 +131,10 @@ internal fun InstalacaoScreen(
     }
     val robot = toggledRobot ?: polledRobot
 
-    val sessions by remember(db) { db.dao().conversations() }.collectAsState(emptyList())
+    var sessionsFailed by remember(db) { mutableStateOf(false) }
+    val sessions by remember(db) {
+        safeDatabaseFlow({ db.dao().conversations() }) { sessionsFailed = true }
+    }.collectAsState(emptyList())
     var health by remember(db) { mutableStateOf(InstallationHealth()) }
     var healthRefresh by remember { mutableIntStateOf(0) }
 
@@ -182,8 +186,9 @@ internal fun InstalacaoScreen(
     val conversationCounts = remember(data.messagingBindings, sessions) {
         summarizeConversations(data.messagingBindings, sessions)
     }
-    val conversationSubtitle = remember(conversationCounts) {
-        formatConversationCounts(conversationCounts)
+    val conversationSubtitle = remember(conversationCounts, sessionsFailed) {
+        if (sessionsFailed) "Não foi possível conferir as conversas"
+        else formatConversationCounts(conversationCounts)
     }
     val funcionamentoStatusColor = when (summary.status) {
         InstallStatus.OK -> BarberColors.OkText

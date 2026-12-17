@@ -66,6 +66,7 @@ import androidx.lifecycle.repeatOnLifecycle
 import com.barberflow.app.data.AppDatabase
 import com.barberflow.app.data.AppointmentEntity
 import com.barberflow.app.data.AuditEventEntity
+import com.barberflow.app.data.BotSettingsEntity
 import com.barberflow.app.data.ClientEntity
 import com.barberflow.app.data.ReminderEntity
 import com.barberflow.app.data.ReminderStore
@@ -92,6 +93,7 @@ import com.barberflow.app.instalacao.GuiaPrimaryStepButton
 import com.barberflow.app.ui.theme.BarberColors
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
 import java.time.ZoneId
@@ -101,9 +103,36 @@ private val ChipShape = RoundedCornerShape(12.dp)
 private val ActionButtonShape = RoundedCornerShape(12.dp)
 private val BadgeShape = RoundedCornerShape(10.dp)
 
+internal class HistoryDataFlows(
+    val appointments: () -> Flow<List<AppointmentEntity>>,
+    val displayReminders: () -> Flow<List<ReminderEntity>>,
+    val auditEvents: () -> Flow<List<AuditEventEntity>>,
+    val clients: () -> Flow<List<ClientEntity>>,
+    val settings: () -> Flow<BotSettingsEntity?>,
+) {
+    companion object {
+        fun from(db: AppDatabase): HistoryDataFlows = HistoryDataFlows(
+            appointments = { db.dao().appointments() },
+            displayReminders = { db.dao().displayReminders() },
+            auditEvents = { db.dao().auditEvents() },
+            clients = { db.dao().clients() },
+            settings = { db.dao().settings() },
+        )
+    }
+}
+
 /** Lista de lembretes e histórico na própria tela; sem alarme em segundo plano nem envio no WhatsApp. */
 @Composable
 fun OperationsHistoryPanel(db: AppDatabase) {
+    val defaultFlows = remember(db) { HistoryDataFlows.from(db) }
+    OperationsHistoryPanel(db = db, dataFlows = defaultFlows)
+}
+
+@Composable
+internal fun OperationsHistoryPanel(
+    db: AppDatabase,
+    dataFlows: HistoryDataFlows,
+) {
     val scope = rememberCoroutineScope()
     val lifecycleOwner = LocalLifecycleOwner.current
     val store = remember(db) { ReminderStore(db) }
@@ -130,17 +159,17 @@ fun OperationsHistoryPanel(db: AppDatabase) {
     var cancelId by rememberSaveable { mutableStateOf<String?>(null) }
     var historyExpanded by rememberSaveable { mutableStateOf(false) }
 
-    LaunchedEffect(db, retryTrigger) {
+    LaunchedEffect(db, dataFlows, retryTrigger) {
         loading = true
         failed = false
         now = System.currentTimeMillis()
         try {
             combine(
-                db.dao().appointments(),
-                db.dao().displayReminders(),
-                db.dao().auditEvents(),
-                db.dao().clients(),
-                db.dao().settings(),
+                dataFlows.appointments(),
+                dataFlows.displayReminders(),
+                dataFlows.auditEvents(),
+                dataFlows.clients(),
+                dataFlows.settings(),
             ) { bookings, pending, history, people, settings ->
                 appointments = bookings
                 reminders = pending
@@ -270,169 +299,171 @@ fun OperationsHistoryPanel(db: AppDatabase) {
             )
         }
 
-        // 1. Cartão "Lembretes de hoje e próximos"
-        HistorySectionCard {
-            Text(
-                text = "Lembretes de hoje e próximos",
-                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                color = MaterialTheme.colorScheme.onSurface,
-                modifier = Modifier.semantics { heading() },
-            )
-
-            if (!loading && !failed && model.reminders.isEmpty()) {
+        if (!loading && !failed) {
+            // 1. Cartão "Lembretes de hoje e próximos"
+            HistorySectionCard {
                 Text(
-                    text = "Nenhum lembrete agora.",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    text = "Lembretes de hoje e próximos",
+                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                    color = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.semantics { heading() },
                 )
-            } else {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    model.reminders.forEach { reminder ->
-                        ReminderItemCard(
-                            reminder = reminder,
-                            enabled = editable,
-                            onMarkDone = {
-                                execute {
-                                    if (store.markDone(reminder.id)) {
-                                        "Lembrete marcado como feito." to false
-                                    } else {
-                                        "Esse lembrete já mudou de estado." to true
+
+                if (model.reminders.isEmpty()) {
+                    Text(
+                        text = "Nenhum lembrete agora.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                } else {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        model.reminders.forEach { reminder ->
+                            ReminderItemCard(
+                                reminder = reminder,
+                                enabled = editable,
+                                onMarkDone = {
+                                    execute {
+                                        if (store.markDone(reminder.id)) {
+                                            "Lembrete marcado como feito." to false
+                                        } else {
+                                            "Esse lembrete já mudou de estado." to true
+                                        }
                                     }
-                                }
-                            },
-                            onRequestCancel = { cancelId = reminder.id },
+                                },
+                                onRequestCancel = { cancelId = reminder.id },
+                            )
+                        }
+                    }
+                    if (model.hasMoreReminders) {
+                        Text(
+                            text = "Mostrando os 100 primeiros lembretes. Para ver todos, exporte em Instalação › Cópia de segurança.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
                 }
-                if (model.hasMoreReminders) {
+            }
+
+            // 2. Cartão "Novo lembrete"
+            HistorySectionCard {
+                Text(
+                    text = "Novo lembrete",
+                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                    color = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.semantics { heading() },
+                )
+
+                if (model.visibleBookings.isEmpty()) {
                     Text(
-                        text = "Mostrando os 100 primeiros lembretes. Para ver todos, exporte em Instalação › Cópia de segurança.",
+                        text = "Marque um horário futuro para criar um lembrete.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+
+                BookingPickerButton(
+                    selected = selectedBooking,
+                    enabled = editable && model.visibleBookings.isNotEmpty(),
+                    onClick = { chooseBooking = true },
+                )
+
+                if (model.hasMoreBookings) {
+                    Text(
+                        text = "Mostrando os primeiros 100 horários futuros.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
-            }
-        }
 
-        // 2. Cartão "Novo lembrete"
-        HistorySectionCard {
-            Text(
-                text = "Novo lembrete",
-                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                color = MaterialTheme.colorScheme.onSurface,
-                modifier = Modifier.semantics { heading() },
-            )
-
-            if (!loading && !failed && model.visibleBookings.isEmpty()) {
-                Text(
-                    text = "Marque um horário futuro para criar um lembrete.",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-
-            BookingPickerButton(
-                selected = selectedBooking,
-                enabled = editable && model.visibleBookings.isNotEmpty(),
-                onClick = { chooseBooking = true },
-            )
-
-            if (model.hasMoreBookings) {
-                Text(
-                    text = "Mostrando os primeiros 100 horários futuros.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(
-                    text = "Quando lembrar",
-                    style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                LeadTimeChipGrid(
-                    selectedMinutes = leadMinutes,
-                    customSelected = useCustomLead,
-                    enabled = editable,
-                    onSelectPreset = { minutes ->
-                        useCustomLead = false
-                        leadMinutes = minutes
-                    },
-                    onSelectCustom = {
-                        useCustomLead = true
-                    },
-                )
-                if (useCustomLead) {
-                    OutlinedTextField(
-                        value = customLeadInput,
-                        onValueChange = { next -> customLeadInput = next.filter(Char::isDigit).take(6) },
-                        label = { Text("Quantos minutos antes?") },
-                        singleLine = true,
-                        enabled = editable,
-                        isError = customLeadHasError,
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                        supportingText = {
-                            Text(
-                                text = if (customLeadHasError) {
-                                    "Digite um número entre $MIN_REMINDER_LEAD_MINUTES e $MAX_REMINDER_LEAD_MINUTES minutos (até 7 dias)."
-                                } else {
-                                    "De $MIN_REMINDER_LEAD_MINUTES a $MAX_REMINDER_LEAD_MINUTES minutos (até 7 dias)."
-                                },
-                            )
-                        },
-                        modifier = Modifier.fillMaxWidth(),
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "Quando lembrar",
+                        style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
-                }
-            }
-
-            GuiaPrimaryStepButton(
-                label = "Criar lembrete",
-                enabled = canCreateReminder,
-                onClick = {
-                    val booking = appointments.firstOrNull {
-                        it.id == selectedBookingId && it.status == "CONFIRMED"
+                    LeadTimeChipGrid(
+                        selectedMinutes = leadMinutes,
+                        customSelected = useCustomLead,
+                        enabled = editable,
+                        onSelectPreset = { minutes ->
+                            useCustomLead = false
+                            leadMinutes = minutes
+                        },
+                        onSelectCustom = {
+                            useCustomLead = true
+                        },
+                    )
+                    if (useCustomLead) {
+                        OutlinedTextField(
+                            value = customLeadInput,
+                            onValueChange = { next -> customLeadInput = next.filter(Char::isDigit).take(6) },
+                            label = { Text("Quantos minutos antes?") },
+                            singleLine = true,
+                            enabled = editable,
+                            isError = customLeadHasError,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            supportingText = {
+                                Text(
+                                    text = if (customLeadHasError) {
+                                        "Digite um número entre $MIN_REMINDER_LEAD_MINUTES e $MAX_REMINDER_LEAD_MINUTES minutos (até 7 dias)."
+                                    } else {
+                                        "De $MIN_REMINDER_LEAD_MINUTES a $MAX_REMINDER_LEAD_MINUTES minutos (até 7 dias)."
+                                    },
+                                )
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                        )
                     }
-                    val chosenLead = effectiveLeadMinutes
-                    if (booking == null) {
-                        feedback = "Esse horário não está mais disponível. Escolha outro horário."
-                        feedbackIsError = true
-                    } else if (chosenLead == null) {
-                        feedback = "Digite um número entre $MIN_REMINDER_LEAD_MINUTES e $MAX_REMINDER_LEAD_MINUTES minutos."
-                        feedbackIsError = true
-                    } else {
-                        val due = computeReminderDueEpochMs(booking.startsAtEpochMs, chosenLead)
-                        if (due == null) {
-                            feedback = "Não deu para criar o lembrete. Escolha outro tempo antes."
+                }
+
+                GuiaPrimaryStepButton(
+                    label = "Criar lembrete",
+                    enabled = canCreateReminder,
+                    onClick = {
+                        val booking = appointments.firstOrNull {
+                            it.id == selectedBookingId && it.status == "CONFIRMED"
+                        }
+                        val chosenLead = effectiveLeadMinutes
+                        if (booking == null) {
+                            feedback = "Esse horário não está mais disponível. Escolha outro horário."
+                            feedbackIsError = true
+                        } else if (chosenLead == null) {
+                            feedback = "Digite um número entre $MIN_REMINDER_LEAD_MINUTES e $MAX_REMINDER_LEAD_MINUTES minutos."
                             feedbackIsError = true
                         } else {
-                            val key = reminderRequestKey(booking.id, due)
-                            execute {
-                                when (store.create(booking.id, due, key, System.currentTimeMillis())?.status) {
-                                    "PENDING" -> "Lembrete criado. Ele aparece nesta tela." to false
-                                    "DONE", "CANCELLED" -> "Já existe um lembrete encerrado para esse horário. Escolha outro tempo antes." to true
-                                    else -> "Não deu para criar o lembrete. O horário do lembrete precisa estar no futuro." to true
+                            val due = computeReminderDueEpochMs(booking.startsAtEpochMs, chosenLead)
+                            if (due == null) {
+                                feedback = "Não deu para criar o lembrete. Escolha outro tempo antes."
+                                feedbackIsError = true
+                            } else {
+                                val key = reminderRequestKey(booking.id, due)
+                                execute {
+                                    when (store.create(booking.id, due, key, System.currentTimeMillis())?.status) {
+                                        "PENDING" -> "Lembrete criado. Ele aparece nesta tela." to false
+                                        "DONE", "CANCELLED" -> "Já existe um lembrete encerrado para esse horário. Escolha outro tempo antes." to true
+                                        else -> "Não deu para criar o lembrete. O horário do lembrete precisa estar no futuro." to true
+                                    }
                                 }
                             }
                         }
-                    }
-                },
+                    },
+                )
+            }
+
+            // 3. Cartão "Histórico" (recolhido por padrão)
+            CollapsibleHistoryCard(
+                expanded = historyExpanded,
+                loading = loading,
+                events = model.events,
+                hasMoreEvents = model.hasMoreEvents,
+                onToggle = { historyExpanded = !historyExpanded },
             )
         }
-
-        // 3. Cartão "Histórico" (recolhido por padrão)
-        CollapsibleHistoryCard(
-            expanded = historyExpanded,
-            loading = loading,
-            events = model.events,
-            hasMoreEvents = model.hasMoreEvents,
-            onToggle = { historyExpanded = !historyExpanded },
-        )
 
         Spacer(Modifier.height(8.dp))
     }
 
-    if (chooseBooking) {
+    if (!failed && chooseBooking) {
         BookingPickerDialog(
             bookings = model.visibleBookings,
             selectedId = selectedBookingId,
@@ -445,31 +476,33 @@ fun OperationsHistoryPanel(db: AppDatabase) {
         )
     }
 
-    cancelId?.let { id ->
-        AlertDialog(
-            onDismissRequest = { cancelId = null },
-            title = { Text("Cancelar este lembrete?") },
-            text = { Text("O horário do cliente continua marcado. Só o lembrete será cancelado.") },
-            confirmButton = {
-                TextButton(
-                    enabled = !busy,
-                    colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error),
-                    onClick = {
-                        cancelId = null
-                        execute {
-                            if (store.cancel(id)) {
-                                "Lembrete cancelado." to false
-                            } else {
-                                "Esse lembrete já mudou de estado." to true
+    if (!failed) {
+        cancelId?.let { id ->
+            AlertDialog(
+                onDismissRequest = { cancelId = null },
+                title = { Text("Cancelar este lembrete?") },
+                text = { Text("O horário do cliente continua marcado. Só o lembrete será cancelado.") },
+                confirmButton = {
+                    TextButton(
+                        enabled = !busy,
+                        colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error),
+                        onClick = {
+                            cancelId = null
+                            execute {
+                                if (store.cancel(id)) {
+                                    "Lembrete cancelado." to false
+                                } else {
+                                    "Esse lembrete já mudou de estado." to true
+                                }
                             }
-                        }
-                    },
-                ) { Text("Cancelar lembrete") }
-            },
-            dismissButton = {
-                TextButton(onClick = { cancelId = null }) { Text("Manter") }
-            },
-        )
+                        },
+                    ) { Text("Cancelar lembrete") }
+                },
+                dismissButton = {
+                    TextButton(onClick = { cancelId = null }) { Text("Manter") }
+                },
+            )
+        }
     }
 }
 
