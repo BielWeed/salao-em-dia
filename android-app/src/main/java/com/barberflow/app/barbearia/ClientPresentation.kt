@@ -84,21 +84,187 @@ internal fun stripBrazilDdi(digits: String): String = when {
 /** Extrai apenas os dígitos ASCII do telefone, removendo o DDI brasileiro `55` quando aplicável. */
 internal fun normalizedPhoneDigits(raw: String): String = stripBrazilDdi(digitsOnly(raw))
 
-/** Compara dígitos do telefone com a busca de dígitos com e sem o DDI brasileiro `55`. */
-internal fun phoneMatchesDigitQuery(phone: String, queryDigits: String): Boolean {
-    if (queryDigits.isEmpty()) return false
-    val phoneDigits = digitsOnly(phone)
-    if (phoneDigits.isEmpty()) return false
-    val queryWithoutDdi = stripBrazilDdi(queryDigits)
-    val phoneWithoutDdi = stripBrazilDdi(phoneDigits)
-    return phoneDigits.contains(queryDigits) ||
-        phoneWithoutDdi.contains(queryWithoutDdi) ||
-        phoneDigits.contains(queryWithoutDdi) ||
-        phoneWithoutDdi.contains(queryDigits)
+private fun isBrazilianDdd(digits: String, startIndex: Int = 0): Boolean =
+    digits.length >= startIndex + 2 &&
+        digits[startIndex] in '1'..'9' &&
+        digits[startIndex + 1] in '1'..'9'
+
+private fun isBrazilianMobileStart(ch: Char): Boolean = ch in '6'..'9'
+
+private fun isForeignPhone(trimmed: String, digits: String): Boolean =
+    trimmed.startsWith("+") && !digits.startsWith("55")
+
+private fun startsWithExplicitBrazilDdi(trimmed: String, digits: String): Boolean =
+    trimmed.startsWith("+") &&
+        digits.startsWith("55") &&
+        trimmed.drop(1).trimStart().startsWith("55")
+
+private fun stripComparisonBrazilDdi(
+    trimmed: String,
+    digits: String,
+    stripExplicitPlus55: Boolean,
+): String = when {
+    stripExplicitPlus55 && startsWithExplicitBrazilDdi(trimmed, digits) -> digits.drop(2)
+    (digits.length == 12 || digits.length == 13) && digits.startsWith("55") -> digits.drop(2)
+    digits.length == 14 && digits.startsWith("550") && isBrazilianDdd(digits, startIndex = 3) -> digits.drop(2)
+    else -> digits
+}
+
+private fun stripComparisonTrunkZero(digits: String, allowPartialPrefix: Boolean): String {
+    if (!digits.startsWith("0")) return digits
+    val validLength = if (allowPartialPrefix) {
+        digits.length in 3..12
+    } else {
+        digits.length == 11 || digits.length == 12
+    }
+    return if (validLength && isBrazilianDdd(digits, startIndex = 1)) {
+        digits.drop(1)
+    } else {
+        digits
+    }
+}
+
+private fun normalizeBrazilianMobileNinthDigit(digits: String): String = when {
+    digits.length == 10 && isBrazilianDdd(digits) && isBrazilianMobileStart(digits[2]) ->
+        digits.substring(0, 2) + "9" + digits.substring(2)
+    digits.length == 8 && isBrazilianMobileStart(digits[0]) ->
+        "9" + digits
+    else -> digits
+}
+
+private fun stripMobileNinthDigitForSearch(canonicalPhoneKey: String): String? =
+    if (canonicalPhoneKey.length == 11 &&
+        isBrazilianDdd(canonicalPhoneKey) &&
+        canonicalPhoneKey[2] == '9' &&
+        isBrazilianMobileStart(canonicalPhoneKey[3])
+    ) {
+        canonicalPhoneKey.substring(0, 2) + canonicalPhoneKey.substring(3)
+    } else {
+        null
+    }
+
+private fun hasBrazilianDddAndSubscriber(key: String): Boolean =
+    (key.length == 10 || key.length == 11) && isBrazilianDdd(key)
+
+private fun isBrazilianSubscriberOnly(key: String): Boolean =
+    key.length == 8 || key.length == 9
+
+private fun brazilianKeysMatchWithOptionalDdd(first: String, second: String): Boolean {
+    if (first == second) return true
+    return when {
+        hasBrazilianDddAndSubscriber(first) && isBrazilianSubscriberOnly(second) ->
+            first.substring(2) == second
+        hasBrazilianDddAndSubscriber(second) && isBrazilianSubscriberOnly(first) ->
+            second.substring(2) == first
+        else -> false
+    }
 }
 
 /**
- * Procura outro cliente cadastrado com os mesmos dígitos de telefone (ignorando máscara e DDI 55).
+ * Chave de comparação de telefone usada apenas para aviso de duplicidade e busca na tela
+ * (não altera o texto salvo no banco nem [normalizedPhoneDigits]).
+ *
+ * Para números brasileiros: remove DDI `55` (12–13 dígitos, 14 dígitos com `550` + DDD, ou busca
+ * começando com `+55` quando [stripExplicitPlus55] é verdadeiro), remove o zero de tronco antes do
+ * DDD e trata celular de 8 dígitos começando em `6..9` como equivalente a `9` + 8 dígitos.
+ */
+internal fun phoneComparisonKey(raw: String, stripExplicitPlus55: Boolean = false): String {
+    val trimmed = raw.trim()
+    val digits = digitsOnly(trimmed)
+    if (digits.isEmpty()) return ""
+    if (isForeignPhone(trimmed, digits)) return digits
+
+    val withoutDdi = stripComparisonBrazilDdi(trimmed, digits, stripExplicitPlus55)
+    val withoutTrunkZero = stripComparisonTrunkZero(withoutDdi, allowPartialPrefix = stripExplicitPlus55)
+    return normalizeBrazilianMobileNinthDigit(withoutTrunkZero)
+}
+
+/**
+ * Compara dois telefones completos para aviso de duplicidade na tela, ignorando máscara, DDI 55,
+ * zero de tronco e ausência do 9º dígito em celulares, além de comparar número sem DDD (8–9 dígitos)
+ * com o final de um número brasileiro com DDD.
+ */
+internal fun phonesMatchForComparison(firstPhone: String, secondPhone: String): Boolean {
+    val firstTrimmed = firstPhone.trim()
+    val secondTrimmed = secondPhone.trim()
+    val firstDigits = digitsOnly(firstTrimmed)
+    val secondDigits = digitsOnly(secondTrimmed)
+    if (firstDigits.isEmpty() || secondDigits.isEmpty()) return false
+    val firstForeign = isForeignPhone(firstTrimmed, firstDigits)
+    val secondForeign = isForeignPhone(secondTrimmed, secondDigits)
+    if (firstForeign || secondForeign) {
+        return firstForeign == secondForeign && firstDigits == secondDigits
+    }
+    val firstKey = phoneComparisonKey(firstTrimmed)
+    val secondKey = phoneComparisonKey(secondTrimmed)
+    if (firstKey.isEmpty() || secondKey.isEmpty()) return false
+    return brazilianKeysMatchWithOptionalDdd(firstKey, secondKey)
+}
+
+/**
+ * Compara dígitos do telefone com a busca de dígitos tratando DDI brasileiro `55` (inclusive busca
+ * parcial começando com `+55`), zero de tronco, celular com/sem 9º dígito e número sem DDD.
+ */
+internal fun phoneMatchesDigitQuery(phone: String, queryDigits: String): Boolean {
+    val trimmedQuery = queryDigits.trim()
+    val rawQueryDigits = digitsOnly(trimmedQuery)
+    if (rawQueryDigits.isEmpty()) return false
+
+    val trimmedPhone = phone.trim()
+    val rawPhoneDigits = digitsOnly(trimmedPhone)
+    if (rawPhoneDigits.isEmpty()) return false
+
+    val phoneForeign = isForeignPhone(trimmedPhone, rawPhoneDigits)
+    val queryForeign = isForeignPhone(trimmedQuery, rawQueryDigits)
+    if (phoneForeign || queryForeign) {
+        if (phoneForeign && queryForeign) return rawPhoneDigits.contains(rawQueryDigits)
+        if (phoneForeign && !trimmedQuery.startsWith("+")) return rawPhoneDigits.contains(rawQueryDigits)
+        return false
+    }
+
+    val phoneKey = phoneComparisonKey(trimmedPhone)
+    if (phoneKey.isEmpty()) return false
+    val phoneWithoutNinth = stripMobileNinthDigitForSearch(phoneKey)
+
+    if (startsWithExplicitBrazilDdi(trimmedQuery, rawQueryDigits)) {
+        val afterDdi = rawQueryDigits.drop(2)
+        if (afterDdi.isEmpty()) {
+            return startsWithExplicitBrazilDdi(trimmedPhone, rawPhoneDigits) ||
+                ((rawPhoneDigits.length == 12 || rawPhoneDigits.length == 13) && rawPhoneDigits.startsWith("55")) ||
+                (rawPhoneDigits.length == 14 && rawPhoneDigits.startsWith("550") && isBrazilianDdd(rawPhoneDigits, startIndex = 3))
+        }
+        val localPrefix = stripComparisonTrunkZero(afterDdi, allowPartialPrefix = true)
+        if (localPrefix.isEmpty()) return false
+        val normalizedLocal = normalizeBrazilianMobileNinthDigit(localPrefix)
+        if (phoneKey.startsWith(localPrefix) || phoneKey.startsWith(normalizedLocal)) return true
+        if (phoneWithoutNinth != null && phoneWithoutNinth.startsWith(localPrefix)) return true
+        return brazilianKeysMatchWithOptionalDdd(phoneKey, normalizedLocal)
+    }
+
+    if (rawPhoneDigits.contains(rawQueryDigits)) return true
+    if (phoneKey.contains(rawQueryDigits)) return true
+
+    val withoutDdi = stripComparisonBrazilDdi(trimmedQuery, rawQueryDigits, stripExplicitPlus55 = false)
+    val hadImplicitDdi = withoutDdi != rawQueryDigits
+    val withoutTrunkZero = stripComparisonTrunkZero(withoutDdi, allowPartialPrefix = true)
+    val hadTrunkZero = withoutTrunkZero != withoutDdi
+    val queryKey = normalizeBrazilianMobileNinthDigit(withoutTrunkZero)
+
+    if (hadImplicitDdi || hadTrunkZero) {
+        if (withoutTrunkZero.isEmpty()) return false
+        if (phoneKey.startsWith(withoutTrunkZero) || phoneKey.startsWith(queryKey)) return true
+        if (phoneWithoutNinth != null && phoneWithoutNinth.startsWith(withoutTrunkZero)) return true
+        return brazilianKeysMatchWithOptionalDdd(phoneKey, queryKey)
+    }
+
+    if (phoneKey.contains(queryKey)) return true
+    if (phoneWithoutNinth != null && phoneWithoutNinth.startsWith(rawQueryDigits)) return true
+    return brazilianKeysMatchWithOptionalDdd(phoneKey, queryKey)
+}
+
+/**
+ * Procura outro cliente cadastrado com telefone equivalente (ignorando máscara, DDI 55, zero de
+ * tronco, ausência do 9º dígito em celulares e comparando número sem DDD com o final do outro).
  * Telefone vazio não compara. Ao editar um cliente, informe [excludeClientId] e [originalPhone]
  * para comparar apenas quando o telefone foi alterado.
  */
@@ -108,14 +274,13 @@ internal fun findDuplicateClientByPhone(
     excludeClientId: String? = null,
     originalPhone: String? = null,
 ): ClientEntity? {
-    val targetDigits = normalizedPhoneDigits(phone)
-    if (targetDigits.isEmpty()) return null
-    if (excludeClientId != null && originalPhone != null && normalizedPhoneDigits(originalPhone) == targetDigits) {
+    if (phoneComparisonKey(phone).isEmpty()) return null
+    if (excludeClientId != null && originalPhone != null && phonesMatchForComparison(originalPhone, phone)) {
         return null
     }
     return clients.firstOrNull { candidate ->
         candidate.id != excludeClientId &&
-            normalizedPhoneDigits(candidate.phone) == targetDigits
+            phonesMatchForComparison(candidate.phone, phone)
     }
 }
 
@@ -140,7 +305,7 @@ internal fun sortClientsForDisplay(clients: List<ClientEntity>): List<ClientEnti
     }
 }
 
-/** Filtra clientes por nome ou telefone sem diferenciar acento, maiúscula, máscara ou DDI 55. */
+/** Filtra clientes por nome ou telefone sem diferenciar acento, maiúscula, máscara, DDI 55, zero de tronco ou 9º dígito. */
 internal fun filterClients(clients: List<ClientEntity>, query: String): List<ClientEntity> {
     val trimmed = query.trim()
     if (trimmed.isEmpty()) return clients
@@ -150,7 +315,7 @@ internal fun filterClients(clients: List<ClientEntity>, query: String): List<Cli
     return clients.filter { client ->
         normalizeSearchText(client.name).contains(normalizedQuery) ||
             normalizeSearchText(client.phone).contains(normalizedQuery) ||
-            (matchByPhoneDigits && phoneMatchesDigitQuery(client.phone, queryDigits))
+            (matchByPhoneDigits && phoneMatchesDigitQuery(client.phone, trimmed))
     }
 }
 

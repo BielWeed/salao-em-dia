@@ -681,4 +681,40 @@ class OperationalConversationsPanelTest : ShellHarness() {
         assertTrue("Spam Dois deve permanecer bloqueado", runBlocking { db.dao().messagingBinding(idSpam2)?.blocked } == true)
         activity.shows("Conversa desbloqueada.")
     }
+
+    @Test
+    fun `Trocar cliente dialog in Conversas orders clients in pt-BR alphabetical order`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        context.getSharedPreferences("conversas_ui", Context.MODE_PRIVATE).edit().clear().commit()
+        val idChat = "wa:" + "e".repeat(56) + "12345678"
+        val expectedOrder = listOf("ana", "Átila", "Carlos", "Érico", "Zélia")
+        runBlocking {
+            db.dao().saveClient(ClientEntity("c1", "Carlos", "", source = "whatsapp", nameConfirmed = true))
+            db.dao().saveClient(ClientEntity("c2", "Zélia", ""))
+            db.dao().saveClient(ClientEntity("c3", "ana", ""))
+            db.dao().saveClient(ClientEntity("c4", "Átila", ""))
+            db.dao().saveClient(ClientEntity("c5", "Érico", ""))
+            db.dao().saveMessagingBinding(MessagingBindingEntity(idChat, "Carlos Zap", "c1", paused = true, lastSeenAt = 500))
+        }
+
+        val activity = launch(AppNavigationState().navigate(Destination.InstalacaoItem(InstallItem.CONVERSAS)))
+        activity.shows("Carlos")
+        activity.clickByContentDescription("Mais opções de Carlos")
+        activity.click("Trocar cliente")
+        activity.shows(
+            "Escolha qual cliente cadastrado corresponde a esta conversa.",
+            "ana",
+            "Átila",
+            "✓ Carlos",
+            "Érico",
+            "Zélia",
+        )
+
+        val dialogTexts = roots(activity).last().walk().toList()
+            .flatMap { it.config.getOrNull(SemanticsProperties.Text).orEmpty().map { text -> text.text } }
+        val visibleOrder = dialogTexts
+            .map { it.removePrefix("✓ ").substringBefore(" · ") }
+            .filter { it in expectedOrder }
+        assertEquals("esperava clientes em ordem alfabética pt-BR no Trocar cliente", expectedOrder, visibleOrder)
+    }
 }

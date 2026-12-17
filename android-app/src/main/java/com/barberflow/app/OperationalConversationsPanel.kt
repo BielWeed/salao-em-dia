@@ -49,6 +49,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import com.barberflow.app.activation.ActivationRuntime
 import com.barberflow.app.barbearia.formatPhone
+import com.barberflow.app.barbearia.sortClientsForDisplay
 import com.barberflow.app.conversas.BlockConfirmationDialog
 import com.barberflow.app.conversas.BlockedConversationsSection
 import com.barberflow.app.conversas.ConversasFeedbackBanner
@@ -148,7 +149,11 @@ fun OperationalConversationsPanel(
     var statusRead by remember(context) { mutableStateOf(false) }
     var bannerDismissed by remember { mutableStateOf(uiPrefs.getBoolean(KEY_EVERYONE_BANNER_DISMISSED, false)) }
     var busy by remember { mutableStateOf(false) }
-    var feedback by remember { mutableStateOf("") }
+    var feedback by rememberSaveable { mutableStateOf("") }
+    var feedbackIsError by rememberSaveable { mutableStateOf(false) }
+    var cardFeedbackConversationId by rememberSaveable { mutableStateOf<String?>(null) }
+    var cardFeedbackMessage by rememberSaveable { mutableStateOf("") }
+    var cardFeedbackIsError by rememberSaveable { mutableStateOf(false) }
     var selected by rememberSaveable { mutableStateOf<String?>(null) }
     var chosenClient by rememberSaveable { mutableStateOf<String?>(null) }
     var nowEpochMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
@@ -162,29 +167,55 @@ fun OperationalConversationsPanel(
     var showRobotGuide by rememberSaveable { mutableStateOf(false) }
 
     val executeInFlight = remember { AtomicBoolean(false) }
-    val execute: (suspend () -> String) -> Unit = execute@{ block ->
+    val execute: (String?, suspend () -> Pair<String, Boolean>) -> Unit = execute@{ targetConversationId, block ->
         if (!executeInFlight.compareAndSet(false, true)) return@execute
         busy = true
         val job = try {
             scope.launch {
                 try {
                     val actionResult = withContext(Dispatchers.IO) {
-                        val message = block()
+                        val (message, isError) = block()
                         ConversationsActionSnapshot(
                             feedback = message,
+                            isError = isError,
                             consent = settings.operationalEnabled,
                             paused = settings.paused,
                             serviceBound = settings.listenerConnected,
                         )
                     }
-                    feedback = actionResult.feedback
+                    if (targetConversationId != null) {
+                        feedback = ""
+                        feedbackIsError = false
+                        cardFeedbackConversationId = targetConversationId
+                        cardFeedbackMessage = actionResult.feedback
+                        cardFeedbackIsError = actionResult.isError
+                    } else {
+                        cardFeedbackConversationId = null
+                        cardFeedbackMessage = ""
+                        cardFeedbackIsError = false
+                        feedback = actionResult.feedback
+                        feedbackIsError = actionResult.isError
+                    }
                     consent = actionResult.consent
                     paused = actionResult.paused
                     serviceBound = actionResult.serviceBound
                 } catch (cancelled: kotlinx.coroutines.CancellationException) {
                     throw cancelled
                 } catch (_: Exception) {
-                    feedback = "Operação não concluída. Tente novamente."
+                    val failureMessage = "Operação não concluída. Tente novamente."
+                    if (targetConversationId != null) {
+                        feedback = ""
+                        feedbackIsError = false
+                        cardFeedbackConversationId = targetConversationId
+                        cardFeedbackMessage = failureMessage
+                        cardFeedbackIsError = true
+                    } else {
+                        cardFeedbackConversationId = null
+                        cardFeedbackMessage = ""
+                        cardFeedbackIsError = false
+                        feedback = failureMessage
+                        feedbackIsError = true
+                    }
                 } finally {
                     if (executeInFlight.compareAndSet(true, false)) {
                         busy = false
@@ -230,7 +261,11 @@ fun OperationalConversationsPanel(
     val problem = if (statusRead) notificationAccessProblem(permission, serviceBound) else NotificationAccessProblem.NONE
     val openSettings: (Intent, String) -> Unit = { intent, fallbackMessage ->
         if (!startSettingsActivitySafely(context, intent)) {
+            cardFeedbackConversationId = null
+            cardFeedbackMessage = ""
+            cardFeedbackIsError = false
             feedback = fallbackMessage
+            feedbackIsError = false
         }
     }
     LaunchedEffect(problem) {
@@ -257,6 +292,7 @@ fun OperationalConversationsPanel(
     )
     val sessionsByConversation = remember(sessions) { sessions.associateBy { it.conversationId } }
     val clientsById = remember(clients) { clients.associateBy { it.id } }
+    val sortedClients = remember(clients) { sortClientsForDisplay(clients) }
     val activeConversations = remember(conversations) { conversations.filterNot { it.blocked } }
     val blockedConversations = remember(conversations) { conversations.filter { it.blocked } }
     val sharedClients = remember(conversations) { sharedClientIds(conversations) }
@@ -276,30 +312,30 @@ fun OperationalConversationsPanel(
         busy = busy,
         canForcePause = switchState.canForcePause,
         onForcePause = {
-            execute {
+            execute(null) {
                 settings.paused = true
-                "Robô pausado."
+                "Robô pausado." to false
             }
         },
         onToggle = { turnOn ->
-            execute {
+            execute(null) {
                 if (!turnOn) {
                     settings.paused = true
-                    "Robô pausado."
+                    "Robô pausado." to false
                 } else {
                     val activation = ActivationRuntime.get(context).also { it.initialize() }
                     val hasPermission = NotificationManagerCompat.getEnabledListenerPackages(context).contains(context.packageName)
                     val hasWhatsAppBusiness = isWhatsAppBusinessInstalled(context)
                     if (!settings.operationalEnabled || !hasPermission || !activation.view().automationAllowed) {
-                        SETUP_REQUIRED_MESSAGE
+                        SETUP_REQUIRED_MESSAGE to false
                     } else if (!hasWhatsAppBusiness) {
-                        "Instale o WhatsApp Business para o robô responder."
+                        "Instale o WhatsApp Business para o robô responder." to false
                     } else if (!settings.listenerConnected) {
                         settings.paused = false
-                        "Serviço de notificações desconectado. O robô não responde até reconectar no passo a passo “Ligar o robô”."
+                        "Serviço de notificações desconectado. O robô não responde até reconectar no passo a passo “Ligar o robô”." to false
                     } else {
                         settings.paused = false
-                        "Robô ligado para todo mundo."
+                        "Robô ligado para todo mundo." to false
                     }
                 }
             }
@@ -309,8 +345,31 @@ fun OperationalConversationsPanel(
         },
     )
 
+    val cardFeedbackShownOnCard = !readError &&
+        cardFeedbackConversationId != null &&
+        cardFeedbackMessage.isNotBlank() &&
+        (
+            activeConversations.any { it.conversationId == cardFeedbackConversationId } ||
+                (blockedExpanded && blockedConversations.any { it.conversationId == cardFeedbackConversationId })
+            )
+    val topBannerMessage = when {
+        feedback.isNotBlank() -> feedback
+        !cardFeedbackShownOnCard && cardFeedbackMessage.isNotBlank() -> cardFeedbackMessage
+        else -> ""
+    }
+    val topBannerIsError = when {
+        feedback.isNotBlank() -> feedbackIsError
+        !cardFeedbackShownOnCard && cardFeedbackMessage.isNotBlank() -> cardFeedbackIsError
+        else -> false
+    }
+
     if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
-    if (feedback.isNotBlank()) ConversasFeedbackBanner(message = feedback)
+    if (topBannerMessage.isNotBlank()) {
+        ConversasFeedbackBanner(
+            message = topBannerMessage,
+            isError = topBannerIsError,
+        )
+    }
 
     if (problem != NotificationAccessProblem.NONE) {
         NotificationHelpCard(
@@ -403,6 +462,7 @@ fun OperationalConversationsPanel(
                 val canBlockInMenu = state != ConversationDisplayState.ROBOT_ACTIVE
                 val hasMenu = clients.isNotEmpty() || canSeparateClient || canBlockInMenu
 
+                val isCardFeedbackTarget = cardFeedbackConversationId == conversation.conversationId
                 ConversationCard(
                     name = displayName,
                     lastMessageLabel = lastMessageLabel,
@@ -413,13 +473,13 @@ fun OperationalConversationsPanel(
                         if (state == ConversationDisplayState.ROBOT_ACTIVE) {
                             requestBlock(conversation.conversationId, displayName)
                         } else {
-                            execute {
+                            execute(conversation.conversationId) {
                                 val clientId = conversation.clientId
                                 when {
                                     clientId != null && bindings.clientLinkedElsewhere(conversation.conversationId, clientId) ->
-                                        CLIENT_LINKED_ELSEWHERE_MESSAGE
-                                    bindings.resume(conversation.conversationId) -> "Conversa devolvida ao robô."
-                                    else -> "Não foi possível devolver ao robô."
+                                        CLIENT_LINKED_ELSEWHERE_MESSAGE to true
+                                    bindings.resume(conversation.conversationId) -> "Conversa devolvida ao robô." to false
+                                    else -> "Não foi possível devolver ao robô." to true
                                 }
                             }
                         }
@@ -429,6 +489,8 @@ fun OperationalConversationsPanel(
                     } else null,
                     contactSubtitle = contactSubtitle,
                     noticeMessage = if (hasSharedClient) SHARED_CLIENT_CARD_MESSAGE else null,
+                    actionFeedbackMessage = if (isCardFeedbackTarget) cardFeedbackMessage else null,
+                    actionFeedbackIsError = isCardFeedbackTarget && cardFeedbackIsError,
                 )
             }
         }
@@ -445,6 +507,7 @@ fun OperationalConversationsPanel(
                         val client = conversation.clientId?.let { clientsById[it] }
                         val displayName = conversationDisplayName(conversation, client)
                         val lastMessageLabel = formatLastMessageRelative(conversation.lastSeenAt, nowEpochMs)
+                        val isCardFeedbackTarget = cardFeedbackConversationId == conversation.conversationId
                         ConversationCard(
                             name = displayName,
                             lastMessageLabel = lastMessageLabel,
@@ -452,12 +515,14 @@ fun OperationalConversationsPanel(
                             busy = busy,
                             hasMenu = false,
                             onPrimaryAction = {
-                                execute {
-                                    if (bindings.unblock(conversation.conversationId)) "Conversa desbloqueada."
-                                    else "Conversa não encontrada."
+                                execute(conversation.conversationId) {
+                                    if (bindings.unblock(conversation.conversationId)) "Conversa desbloqueada." to false
+                                    else "Conversa não encontrada." to true
                                 }
                             },
                             onOpenMenu = null,
+                            actionFeedbackMessage = if (isCardFeedbackTarget) cardFeedbackMessage else null,
+                            actionFeedbackIsError = isCardFeedbackTarget && cardFeedbackIsError,
                         )
                     }
                 }
@@ -516,9 +581,9 @@ fun OperationalConversationsPanel(
             onConfirm = confirm@{
                 val id = pendingSeparateId ?: return@confirm
                 pendingSeparateId = null
-                execute {
-                    if (bindings.separate(id)) "Conversa separada do cliente."
-                    else "Não foi possível separar do cliente."
+                execute(id) {
+                    if (bindings.separate(id)) "Conversa separada do cliente." to false
+                    else "Não foi possível separar do cliente." to true
                 }
             },
             onDismiss = { pendingSeparateId = null },
@@ -532,9 +597,9 @@ fun OperationalConversationsPanel(
             onConfirm = confirm@{
                 val id = pendingBlockId ?: return@confirm
                 pendingBlockId = null
-                execute {
-                    if (bindings.block(id)) "Conversa bloqueada."
-                    else "Conversa não encontrada."
+                execute(id) {
+                    if (bindings.block(id)) "Conversa bloqueada." to false
+                    else "Conversa não encontrada." to true
                 }
             },
             onDismiss = { pendingBlockId = null },
@@ -548,7 +613,7 @@ fun OperationalConversationsPanel(
             Column(Modifier.heightIn(max = 360.dp).verticalScroll(rememberScrollState())) {
                 Text("Escolha qual cliente cadastrado corresponde a esta conversa.")
                 Spacer(Modifier.height(8.dp))
-                clients.forEach { client ->
+                sortedClients.forEach { client ->
                     key(client.id) {
                         val formattedPhone = formatPhone(client.phone)
                         val label = buildString {
@@ -571,11 +636,11 @@ fun OperationalConversationsPanel(
                     val id = selected ?: return@confirm
                     val clientId = chosenClient ?: return@confirm
                     selected = null
-                    execute {
+                    execute(id) {
                         when {
-                            bindings.relink(id, clientId) -> "Cliente da conversa atualizado."
-                            bindings.clientLinkedElsewhere(id, clientId) -> CLIENT_LINKED_ELSEWHERE_MESSAGE
-                            else -> "Não foi possível trocar o cliente."
+                            bindings.relink(id, clientId) -> "Cliente da conversa atualizado." to false
+                            bindings.clientLinkedElsewhere(id, clientId) -> CLIENT_LINKED_ELSEWHERE_MESSAGE to true
+                            else -> "Não foi possível trocar o cliente." to true
                         }
                     }
                 },
@@ -616,6 +681,7 @@ internal fun conversationDisplayName(conversation: MessagingBindingEntity, clien
 
 private data class ConversationsActionSnapshot(
     val feedback: String,
+    val isError: Boolean,
     val consent: Boolean,
     val paused: Boolean,
     val serviceBound: Boolean,

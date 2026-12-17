@@ -6,6 +6,8 @@ import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.text.AnnotatedString
 import com.barberflow.app.agenda.agendaNowEpochMs
+import com.barberflow.app.conversation.PersistentConversationCoordinator
+import com.barberflow.app.conversation.Step
 import com.barberflow.app.data.AppointmentEntity
 import com.barberflow.app.data.BotSettingsEntity
 import com.barberflow.app.data.ClientEntity
@@ -420,5 +422,107 @@ class ClientesAndBookingDefectsTest : ShellHarness() {
         } finally {
             agendaNowEpochMs = System::currentTimeMillis
         }
+    }
+
+    @Test
+    fun `editing only phone of provisional WhatsApp client keeps nameConfirmed false and renaming confirms it`() {
+        val now = Instant.parse("2026-09-16T12:00:00Z").toEpochMilli()
+        runBlocking {
+            db.dao().saveSettings(BotSettingsEntity(paused = false))
+            db.dao().saveService(ServiceEntity("s1", "Corte", 30, 3_500L))
+            db.dao().saveProfessional(ProfessionalEntity("p1", "Rafael"))
+            db.dao().saveClient(
+                ClientEntity(
+                    id = "wa-provisional",
+                    name = "Caloteiro",
+                    phone = "",
+                    source = "whatsapp",
+                    nameConfirmed = false,
+                ),
+            )
+        }
+
+        val activity = launch(AppNavigationState().navigate(Destination.Tab(MainTab.CLIENTES)))
+        activity.shows("Caloteiro", "Sem telefone")
+
+        // 1) Editar somente o telefone preserva source="whatsapp" e nameConfirmed=false.
+        activity.click("Caloteiro")
+        activity.shows("Editar cliente", "Salvar cliente")
+        activity.setText("Telefone", "(34) 99123-4567")
+        activity.click("Salvar cliente")
+        activity.shows("Cliente salvo.", "(34) 99123-4567")
+        activity.doesNotShow("Editar cliente")
+        val afterPhoneEdit = awaitDb({ db.dao().client("wa-provisional") }, { it?.phone == "(34) 99123-4567" })
+        assertEquals("Caloteiro", afterPhoneEdit?.name)
+        assertEquals("whatsapp", afterPhoneEdit?.source)
+        assertFalse("editar só o telefone não pode marcar nameConfirmed=true", afterPhoneEdit?.nameConfirmed == true)
+
+        // O robô continua perguntando o nome e não vaza o apelido interno na saudação.
+        val botBeforeRename = runBlocking {
+            PersistentConversationCoordinator(db).process("evt-k1-1", "chat-k1-1", "wa-provisional", "oi", now)
+        }
+        assertEquals(Step.ASK_NAME, botBeforeRename.session.step)
+        assertTrue(
+            "robô deve perguntar o nome do cliente provisório; veio: ${botBeforeRename.reply}",
+            botBeforeRename.reply?.contains("qual é o seu *nome*?") == true,
+        )
+        assertFalse(
+            "apelido interno não pode vazar na resposta do robô; veio: ${botBeforeRename.reply}",
+            botBeforeRename.reply?.contains("Caloteiro") == true,
+        )
+
+        // 2) Salvar com espaços extras em volta do mesmo nome (trim igual) também preserva nameConfirmed=false.
+        activity.click("Cliente salvo.")
+        activity.doesNotShow("Cliente salvo.")
+        activity.click("Caloteiro")
+        activity.shows("Editar cliente", "Salvar cliente")
+        activity.setText("Nome do cliente", "  Caloteiro  ")
+        activity.setText("Telefone", "(34) 99888-7777")
+        activity.click("Salvar cliente")
+        activity.shows("Cliente salvo.", "(34) 99888-7777")
+        activity.doesNotShow("Editar cliente")
+        val afterTrimSameName = awaitDb({ db.dao().client("wa-provisional") }, { it?.phone == "(34) 99888-7777" })
+        assertEquals("Caloteiro", afterTrimSameName?.name)
+        assertEquals("whatsapp", afterTrimSameName?.source)
+        assertFalse("trim igual ao nome salvo não pode marcar nameConfirmed=true", afterTrimSameName?.nameConfirmed == true)
+
+        // 3) Alterar o nome de fato confirma nameConfirmed=true mantendo source="whatsapp".
+        activity.click("Cliente salvo.")
+        activity.doesNotShow("Cliente salvo.")
+        activity.click("Caloteiro")
+        activity.shows("Editar cliente", "Salvar cliente")
+        activity.setText("Nome do cliente", "Carlos Silva")
+        activity.click("Salvar cliente")
+        activity.shows("Cliente salvo.", "Carlos Silva")
+        activity.doesNotShow("Editar cliente")
+        val afterRename = awaitDb({ db.dao().client("wa-provisional") }, { it?.name == "Carlos Silva" })
+        assertEquals("whatsapp", afterRename?.source)
+        assertTrue("alterar o nome deve marcar nameConfirmed=true", afterRename?.nameConfirmed == true)
+
+        val botAfterRename = runBlocking {
+            PersistentConversationCoordinator(db).process("evt-k1-2", "chat-k1-2", "wa-provisional", "oi", now)
+        }
+        assertEquals(Step.SERVICE, botAfterRename.session.step)
+        assertFalse(
+            "após nome confirmado o robô não deve perguntar o nome; veio: ${botAfterRename.reply}",
+            botAfterRename.reply?.contains("qual é o seu *nome*?") == true,
+        )
+        assertTrue(
+            "após nome confirmado o robô deve cumprimentar pelo novo nome; veio: ${botAfterRename.reply}",
+            botAfterRename.reply?.contains("Olá, Carlos!") == true,
+        )
+
+        // 4) Novo cliente manual nasce com nameConfirmed=true e source=null.
+        activity.click("Cliente salvo.")
+        activity.doesNotShow("Cliente salvo.")
+        activity.click("Novo cliente")
+        activity.shows("Adicionar cliente")
+        activity.setText("Nome do cliente", "Maria")
+        activity.click("Adicionar cliente")
+        activity.shows("Cliente salvo.", "Maria")
+        val created = awaitDb({ db.dao().clients().first() }, { list -> list.any { it.name == "Maria" } })
+            .single { it.name == "Maria" }
+        assertEquals(null, created.source)
+        assertTrue("cliente novo manual deve nascer com nameConfirmed=true", created.nameConfirmed)
     }
 }

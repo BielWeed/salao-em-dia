@@ -7,6 +7,7 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -20,6 +21,7 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -39,8 +41,10 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.ModalBottomSheetProperties
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.SheetValue
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -52,12 +56,14 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
@@ -67,12 +73,14 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
+import androidx.room.withTransaction
 import com.barberflow.app.barbearia.ClientStatusLabel
 import com.barberflow.app.barbearia.EMPTY_CLIENT_STATUS
 import com.barberflow.app.barbearia.buildClientStatuses
@@ -98,6 +106,13 @@ private const val CLOCK_REFRESH_MS = 30_000L
 
 @Volatile
 internal var clientesNowEpochMs: () -> Long = System::currentTimeMillis
+
+internal fun canDismissClientesSheet(busy: Boolean): Boolean = !busy
+
+internal fun resolveSavedClientNameConfirmed(existing: ClientEntity?, submittedName: String): Boolean {
+    if (existing == null) return true
+    return if (submittedName.trim() == existing.name.trim()) existing.nameConfirmed else true
+}
 
 /** Clientes (tela 05): busca em pílula, cartão único com divisórias e estado curto à direita, e cadastro/edição em folha. Assinatura congelada. */
 @OptIn(ExperimentalMaterial3Api::class)
@@ -239,7 +254,11 @@ internal fun ClientesScreen(db: AppDatabase, data: AppData, host: ScreenHost) {
     }
 
     if (sheetOpen) {
-        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        val busyNow by rememberUpdatedState(host.busy)
+        val sheetState = rememberModalBottomSheetState(
+            skipPartiallyExpanded = true,
+            confirmValueChange = { target -> target != SheetValue.Hidden || canDismissClientesSheet(busyNow) },
+        )
         val editingSummary = remember(editingClientId, data.appointments, data.zone, nowEpochMs) {
             editingClientId?.let { buildClientVisitSummary(it, data.appointments, nowEpochMs, data.zone) }
         }
@@ -257,8 +276,19 @@ internal fun ClientesScreen(db: AppDatabase, data: AppData, host: ScreenHost) {
             val targetId = existingId ?: UUID.randomUUID().toString()
             host.execute {
                 runInsideOverlay(onError = { clientSaveError = it }) {
-                    val existingSource = existingId?.let { dao.client(it)?.source }
-                    dao.saveClient(ClientEntity(targetId, trimmedName, trimmedPhone, source = existingSource, nameConfirmed = true))
+                    db.withTransaction {
+                        val existing = existingId?.let { dao.client(it) }
+                        val nameConfirmed = resolveSavedClientNameConfirmed(existing, trimmedName)
+                        dao.saveClient(
+                            ClientEntity(
+                                id = targetId,
+                                name = trimmedName,
+                                phone = trimmedPhone,
+                                source = existing?.source,
+                                nameConfirmed = nameConfirmed,
+                            ),
+                        )
+                    }
                     withContext(Dispatchers.Main) {
                         sheetOpen = false
                         editingClientId = null
@@ -275,13 +305,14 @@ internal fun ClientesScreen(db: AppDatabase, data: AppData, host: ScreenHost) {
         }
         ModalBottomSheet(
             onDismissRequest = {
-                if (!host.busy) {
+                if (canDismissClientesSheet(busyNow)) {
                     sheetOpen = false
                     clientSaveError = null
                     duplicateClientId = null
                 }
             },
             sheetState = sheetState,
+            properties = ModalBottomSheetProperties(shouldDismissOnBackPress = canDismissClientesSheet(host.busy)),
             containerColor = MaterialTheme.colorScheme.surface,
             shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
         ) {
@@ -450,11 +481,13 @@ internal fun ClientesScreen(db: AppDatabase, data: AppData, host: ScreenHost) {
                 }
 
                 TextButton(
-                    enabled = !host.busy,
+                    enabled = canDismissClientesSheet(host.busy),
                     onClick = {
-                        sheetOpen = false
-                        clientSaveError = null
-                        duplicateClientId = null
+                        if (canDismissClientesSheet(busyNow)) {
+                            sheetOpen = false
+                            clientSaveError = null
+                            duplicateClientId = null
+                        }
                     },
                     modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
                 ) {
@@ -549,80 +582,103 @@ private fun ClientRow(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    Row(
+    val fontScale = LocalDensity.current.fontScale
+    BoxWithConstraints(
         modifier = modifier
             .fillMaxWidth()
             .heightIn(min = 64.dp)
             .clickable(role = Role.Button, onClick = onClick)
             .padding(16.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        contentAlignment = Alignment.CenterStart,
     ) {
-        val tintAvatar = shouldTintClientAvatar(status)
-        Box(
-            modifier = Modifier
-                .size(40.dp)
-                .clip(CircleShape)
-                .background(
-                    if (tintAvatar) {
-                        MaterialTheme.colorScheme.primaryContainer
+        val rowWidth = maxWidth
+        val stackStatus = rowWidth.value / fontScale.coerceAtLeast(1f) < 200f
+        val statusMaxWidth = (rowWidth * 0.38f).coerceAtLeast(72.dp)
+        val statusColor = if (status.isToday) {
+            MaterialTheme.colorScheme.primary
+        } else {
+            MaterialTheme.colorScheme.onSurfaceVariant
+        }
+        val statusStyle = MaterialTheme.typography.bodySmall.copy(
+            fontSize = 13.sp,
+            fontWeight = if (status.isToday) FontWeight.Medium else FontWeight.Normal,
+        )
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            val tintAvatar = shouldTintClientAvatar(status)
+            Box(
+                modifier = Modifier
+                    .size(40.dp)
+                    .clip(CircleShape)
+                    .background(
+                        if (tintAvatar) {
+                            MaterialTheme.colorScheme.primaryContainer
+                        } else {
+                            MaterialTheme.colorScheme.surfaceVariant
+                        },
+                    ),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = nameInitials(client.name),
+                    style = MaterialTheme.typography.titleMedium.copy(
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Medium,
+                    ),
+                    color = if (tintAvatar) {
+                        MaterialTheme.colorScheme.onPrimaryContainer
                     } else {
-                        MaterialTheme.colorScheme.surfaceVariant
+                        MaterialTheme.colorScheme.onSurfaceVariant
                     },
-                ),
-            contentAlignment = Alignment.Center,
-        ) {
-            Text(
-                text = nameInitials(client.name),
-                style = MaterialTheme.typography.titleMedium.copy(
-                    fontSize = 15.sp,
-                    fontWeight = FontWeight.Medium,
-                ),
-                color = if (tintAvatar) {
-                    MaterialTheme.colorScheme.onPrimaryContainer
-                } else {
-                    MaterialTheme.colorScheme.onSurfaceVariant
-                },
-                maxLines = 1,
-                softWrap = false,
-            )
-        }
+                    maxLines = 1,
+                    softWrap = false,
+                )
+            }
 
-        Column(
-            modifier = Modifier.weight(1f),
-            verticalArrangement = Arrangement.spacedBy(2.dp),
-        ) {
-            Text(
-                text = client.name,
-                style = MaterialTheme.typography.titleMedium,
-                color = MaterialTheme.colorScheme.onSurface,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Text(
-                text = formattedPhone.ifEmpty { "Sem telefone" },
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                Text(
+                    text = client.name,
+                    style = MaterialTheme.typography.titleMedium,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = if (stackStatus) 2 else 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = formattedPhone.ifEmpty { "Sem telefone" },
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = if (stackStatus) 2 else 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                if (stackStatus && status.text.isNotEmpty()) {
+                    Text(
+                        text = status.text,
+                        style = statusStyle,
+                        color = statusColor,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
 
-        if (status.text.isNotEmpty()) {
-            Text(
-                text = status.text,
-                style = MaterialTheme.typography.bodySmall.copy(
-                    fontSize = 13.sp,
-                    fontWeight = if (status.isToday) FontWeight.Medium else FontWeight.Normal,
-                ),
-                color = if (status.isToday) {
-                    MaterialTheme.colorScheme.primary
-                } else {
-                    MaterialTheme.colorScheme.onSurfaceVariant
-                },
-                maxLines = 1,
-                softWrap = false,
-            )
+            if (!stackStatus && status.text.isNotEmpty()) {
+                Text(
+                    text = status.text,
+                    style = statusStyle,
+                    color = statusColor,
+                    maxLines = 2,
+                    textAlign = TextAlign.End,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.widthIn(max = statusMaxWidth),
+                )
+            }
         }
     }
 }
