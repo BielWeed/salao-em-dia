@@ -1,5 +1,7 @@
 package com.barberflow.app
 
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.LocalOnBackPressedDispatcherOwner
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -12,6 +14,7 @@ import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.LinearProgressIndicator
@@ -58,9 +61,20 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
 import java.util.concurrent.atomic.AtomicBoolean
 
+private enum class SettingsFeedbackTarget {
+    STYLE,
+    PAYMENT,
+    TIMEOUT_SAVE,
+    TIMEOUT_RESET,
+    METRICS,
+}
+
 /** The host supplies scrolling. Changes remain local and never enable messaging. */
 @Composable
-fun SettingsPanel(db: AppDatabase) {
+fun SettingsPanel(
+    db: AppDatabase,
+    onBack: (() -> Unit)? = null,
+) {
     val settings = remember(db) { LocalConversationSettings(db) }
     val scope = rememberCoroutineScope()
     val styleOptions = remember { stylePresetOptions() }
@@ -71,8 +85,15 @@ fun SettingsPanel(db: AppDatabase) {
     var readError by remember(db) { mutableStateOf(false) }
     var refresh by remember { mutableIntStateOf(0) }
     var busy by remember { mutableStateOf(false) }
-    var feedback by remember { mutableStateOf("") }
-    var feedbackIsError by remember { mutableStateOf(false) }
+    var feedback by rememberSaveable { mutableStateOf("") }
+    var feedbackIsError by rememberSaveable { mutableStateOf(false) }
+    var paymentFeedback by rememberSaveable { mutableStateOf("") }
+    var paymentFeedbackIsError by rememberSaveable { mutableStateOf(false) }
+    var timeoutFeedback by rememberSaveable { mutableStateOf("") }
+    var timeoutFeedbackIsError by rememberSaveable { mutableStateOf(false) }
+    var timeoutFeedbackAfterReset by rememberSaveable { mutableStateOf(false) }
+    var metricsFeedback by rememberSaveable { mutableStateOf("") }
+    var metricsFeedbackIsError by rememberSaveable { mutableStateOf(false) }
 
     var presetTouched by rememberSaveable { mutableStateOf(false) }
     var stylePresetId by rememberSaveable { mutableStateOf(ConversationStyles.PADRAO) }
@@ -87,6 +108,8 @@ fun SettingsPanel(db: AppDatabase) {
     var timeoutTouched by rememberSaveable { mutableStateOf(false) }
     var timeout by rememberSaveable { mutableStateOf("30") }
     var confirmRevoke by rememberSaveable { mutableStateOf(false) }
+    var confirmDiscardExit by rememberSaveable { mutableStateOf(false) }
+    var allowExitWithoutSaving by remember { mutableStateOf(false) }
 
     LaunchedEffect(db, refresh) {
         loading = true
@@ -121,8 +144,52 @@ fun SettingsPanel(db: AppDatabase) {
         }
     }
 
+    fun clearAllFeedback() {
+        feedback = ""
+        feedbackIsError = false
+        paymentFeedback = ""
+        paymentFeedbackIsError = false
+        timeoutFeedback = ""
+        timeoutFeedbackIsError = false
+        metricsFeedback = ""
+        metricsFeedbackIsError = false
+    }
+
+    fun showFeedback(target: SettingsFeedbackTarget, message: String, isError: Boolean) {
+        clearAllFeedback()
+        when (target) {
+            SettingsFeedbackTarget.STYLE -> {
+                feedback = message
+                feedbackIsError = isError
+            }
+            SettingsFeedbackTarget.PAYMENT -> {
+                paymentFeedback = message
+                paymentFeedbackIsError = isError
+            }
+            SettingsFeedbackTarget.TIMEOUT_SAVE -> {
+                timeoutFeedback = message
+                timeoutFeedbackIsError = isError
+                timeoutFeedbackAfterReset = false
+            }
+            SettingsFeedbackTarget.TIMEOUT_RESET -> {
+                timeoutFeedback = message
+                timeoutFeedbackIsError = isError
+                timeoutFeedbackAfterReset = true
+            }
+            SettingsFeedbackTarget.METRICS -> {
+                metricsFeedback = message
+                metricsFeedbackIsError = isError
+            }
+        }
+    }
+
     val executeInFlight = remember { AtomicBoolean(false) }
-    fun execute(success: String, onSuccess: () -> Unit = {}, action: suspend () -> Unit) {
+    fun execute(
+        target: SettingsFeedbackTarget,
+        success: String,
+        onSuccess: () -> Unit = {},
+        action: suspend () -> Unit,
+    ) {
         if (!executeInFlight.compareAndSet(false, true)) return
         busy = true
         val job = try {
@@ -130,16 +197,21 @@ fun SettingsPanel(db: AppDatabase) {
                 try {
                     action()
                     onSuccess()
-                    feedback = success
-                    feedbackIsError = false
+                    showFeedback(target, success, isError = false)
                 } catch (cancelled: CancellationException) {
                     throw cancelled
                 } catch (_: IllegalArgumentException) {
-                    feedback = "Escolha um tempo entre 1 e 120 minutos. Os valores anteriores foram mantidos."
-                    feedbackIsError = true
+                    showFeedback(
+                        target,
+                        "Escolha um tempo entre 1 e 120 minutos. Os valores anteriores foram mantidos.",
+                        isError = true,
+                    )
                 } catch (_: Exception) {
-                    feedback = "Não foi possível salvar agora. Tente novamente."
-                    feedbackIsError = true
+                    showFeedback(
+                        target,
+                        "Não foi possível salvar agora. Tente novamente.",
+                        isError = true,
+                    )
                 } finally {
                     if (executeInFlight.compareAndSet(true, false)) {
                         busy = false
@@ -161,6 +233,26 @@ fun SettingsPanel(db: AppDatabase) {
 
     val timeoutValid = timeout.trim().toIntOrNull() in 1..120
     val canEdit = !loading && !readError && !busy
+    val savedStylePresetId = presetSelectionFor(preferences.stylePresetId).stylePresetId
+    val hasUnsavedPreset = !loading && !readError && presetTouched && stylePresetId != savedStylePresetId
+    val hasUnsavedPayment = !loading && !readError && paymentTouched && (
+        paymentMode != preferences.paymentMode ||
+            (paymentMode == "PIX" && pixKey.trim() != preferences.pixKey)
+        )
+    val hasUnsavedTimeout = !loading && !readError && timeoutTouched &&
+        timeout.trim() != preferences.timeoutMinutes.toString()
+    val hasUnsavedChanges = hasUnsavedPreset || hasUnsavedPayment || hasUnsavedTimeout
+
+    val backDispatcher = LocalOnBackPressedDispatcherOwner.current?.onBackPressedDispatcher
+    BackHandler(enabled = hasUnsavedChanges && !allowExitWithoutSaving) {
+        confirmDiscardExit = true
+    }
+    LaunchedEffect(allowExitWithoutSaving) {
+        if (allowExitWithoutSaving) {
+            backDispatcher?.onBackPressed()
+            allowExitWithoutSaving = false
+        }
+    }
 
     Column(
         modifier = Modifier.fillMaxWidth(),
@@ -265,6 +357,7 @@ fun SettingsPanel(db: AppDatabase) {
                                 onSelect = {
                                     presetTouched = true
                                     stylePresetId = presetSelectionFor(option.id).stylePresetId
+                                    feedback = ""
                                 },
                             )
                         }
@@ -276,12 +369,17 @@ fun SettingsPanel(db: AppDatabase) {
                         onClick = { exampleDialogOpen = true },
                     )
 
+                    if (hasUnsavedPreset) {
+                        UnsavedChangesHint()
+                    }
+
                     GuiaPrimaryStepButton(
                         label = "Salvar",
                         enabled = canEdit,
                         onClick = {
                             val picked = presetSelectionFor(stylePresetId)
                             execute(
+                                target = SettingsFeedbackTarget.STYLE,
                                 success = "Jeito de falar salvo. Já vale para as próximas mensagens.",
                                 onSuccess = { presetTouched = false },
                             ) {
@@ -335,6 +433,7 @@ fun SettingsPanel(db: AppDatabase) {
                                 paymentTouched = true
                                 paymentMode = "BARBEARIA"
                                 pixKeyError = false
+                                paymentFeedback = ""
                             },
                         )
                         MensagensRadioCard(
@@ -346,6 +445,7 @@ fun SettingsPanel(db: AppDatabase) {
                                 paymentTouched = true
                                 paymentMode = "PIX"
                                 pixKeyError = false
+                                paymentFeedback = ""
                             },
                         )
                     }
@@ -357,6 +457,7 @@ fun SettingsPanel(db: AppDatabase) {
                                 paymentTouched = true
                                 pixKey = it
                                 pixKeyError = false
+                                paymentFeedback = ""
                             },
                             label = { Text("Sua chave Pix") },
                             supportingText = {
@@ -377,6 +478,10 @@ fun SettingsPanel(db: AppDatabase) {
                         )
                     }
 
+                    if (hasUnsavedPayment) {
+                        UnsavedChangesHint()
+                    }
+
                     GuiaPrimaryStepButton(
                         label = "Salvar",
                         enabled = canEdit,
@@ -387,9 +492,11 @@ fun SettingsPanel(db: AppDatabase) {
                                     ?: normalizePixKey(pixKey)
                                 if (normalized == null) {
                                     pixKeyError = true
+                                    paymentFeedback = ""
                                 } else {
                                     pixKeyError = false
                                     execute(
+                                        target = SettingsFeedbackTarget.PAYMENT,
                                         success = "Pagamento salvo. Já vale para os próximos agendamentos.",
                                         onSuccess = {
                                             paymentTouched = false
@@ -402,6 +509,7 @@ fun SettingsPanel(db: AppDatabase) {
                             } else {
                                 pixKeyError = false
                                 execute(
+                                    target = SettingsFeedbackTarget.PAYMENT,
                                     success = "Pagamento salvo. Já vale para os próximos agendamentos.",
                                     onSuccess = { paymentTouched = false },
                                 ) {
@@ -410,6 +518,14 @@ fun SettingsPanel(db: AppDatabase) {
                             }
                         },
                     )
+
+                    if (paymentFeedback.isNotBlank()) {
+                        MensagensStatusBanner(
+                            message = paymentFeedback,
+                            isError = paymentFeedbackIsError,
+                            onDismiss = { paymentFeedback = "" },
+                        )
+                    }
                 }
             }
 
@@ -437,6 +553,7 @@ fun SettingsPanel(db: AppDatabase) {
                         onValueChange = {
                             timeoutTouched = true
                             timeout = it
+                            timeoutFeedback = ""
                         },
                         label = { Text("Minutos sem resposta") },
                         supportingText = { Text("Escolha entre 1 e 120 minutos. Padrão: 30.") },
@@ -446,12 +563,16 @@ fun SettingsPanel(db: AppDatabase) {
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                         modifier = Modifier.fillMaxWidth(),
                     )
+                    if (hasUnsavedTimeout) {
+                        UnsavedChangesHint()
+                    }
                     GuiaPrimaryStepButton(
                         label = "Salvar tempo",
                         enabled = canEdit && timeoutValid,
                         onClick = {
                             val minutes = timeout.trim().toIntOrNull() ?: return@GuiaPrimaryStepButton
                             execute(
+                                target = SettingsFeedbackTarget.TIMEOUT_SAVE,
                                 success = "Tempo de espera salvo neste aparelho.",
                                 onSuccess = {
                                     timeoutTouched = false
@@ -466,11 +587,19 @@ fun SettingsPanel(db: AppDatabase) {
                             }
                         },
                     )
+                    if (timeoutFeedback.isNotBlank() && !timeoutFeedbackAfterReset) {
+                        MensagensStatusBanner(
+                            message = timeoutFeedback,
+                            isError = timeoutFeedbackIsError,
+                            onDismiss = { timeoutFeedback = "" },
+                        )
+                    }
                     MensagensSecondaryButton(
                         label = "Voltar para 30 minutos",
                         enabled = canEdit,
                         onClick = {
                             execute(
+                                target = SettingsFeedbackTarget.TIMEOUT_RESET,
                                 success = "Tempo de espera voltou para 30 minutos.",
                                 onSuccess = {
                                     timeoutTouched = false
@@ -481,6 +610,13 @@ fun SettingsPanel(db: AppDatabase) {
                             }
                         },
                     )
+                    if (timeoutFeedback.isNotBlank() && timeoutFeedbackAfterReset) {
+                        MensagensStatusBanner(
+                            message = timeoutFeedback,
+                            isError = timeoutFeedbackIsError,
+                            onDismiss = { timeoutFeedback = "" },
+                        )
+                    }
                     Text(
                         text = "Mudar o tempo mantém o estilo das mensagens e sua escolha sobre contagens.",
                         style = MaterialTheme.typography.bodySmall,
@@ -516,7 +652,10 @@ fun SettingsPanel(db: AppDatabase) {
                                 if (!consent) {
                                     confirmRevoke = true
                                 } else {
-                                    execute("Contagens neste aparelho ativadas.") {
+                                    execute(
+                                        target = SettingsFeedbackTarget.METRICS,
+                                        success = "Contagens neste aparelho ativadas.",
+                                    ) {
                                         settings.setMetricsConsent(true)
                                     }
                                 }
@@ -527,6 +666,13 @@ fun SettingsPanel(db: AppDatabase) {
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurface,
                             modifier = Modifier.weight(1f),
+                        )
+                    }
+                    if (metricsFeedback.isNotBlank()) {
+                        MensagensStatusBanner(
+                            message = metricsFeedback,
+                            isError = metricsFeedbackIsError,
+                            onDismiss = { metricsFeedback = "" },
                         )
                     }
                     if (!preferences.metricsConsent) {
@@ -587,7 +733,10 @@ fun SettingsPanel(db: AppDatabase) {
                     enabled = !busy,
                     onClick = {
                         confirmRevoke = false
-                        execute("Contagens desativadas e apagadas.") {
+                        execute(
+                            target = SettingsFeedbackTarget.METRICS,
+                            success = "Contagens desativadas e apagadas.",
+                        ) {
                             settings.setMetricsConsent(false)
                         }
                     },
@@ -596,6 +745,33 @@ fun SettingsPanel(db: AppDatabase) {
             dismissButton = {
                 TextButton(onClick = { confirmRevoke = false }) {
                     Text("Manter contagens")
+                }
+            },
+        )
+    }
+
+    if (confirmDiscardExit) {
+        AlertDialog(
+            onDismissRequest = { confirmDiscardExit = false },
+            title = { Text("Sair sem salvar?") },
+            text = { Text("Você fez alterações que ainda não foram salvas. Se sair agora, elas serão perdidas.") },
+            confirmButton = {
+                TextButton(
+                    enabled = !busy,
+                    colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error),
+                    onClick = {
+                        confirmDiscardExit = false
+                        if (onBack != null) {
+                            onBack()
+                        } else {
+                            allowExitWithoutSaving = true
+                        }
+                    },
+                ) { Text("Sair sem salvar") }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmDiscardExit = false }) {
+                    Text("Continuar editando")
                 }
             },
         )
@@ -611,6 +787,7 @@ fun SettingsPanel(db: AppDatabase) {
                 stylePresetId = picked.stylePresetId
                 exampleDialogOpen = false
                 execute(
+                    target = SettingsFeedbackTarget.STYLE,
                     success = "Jeito de falar salvo. Já vale para as próximas mensagens.",
                     onSuccess = { presetTouched = false },
                 ) {
@@ -626,4 +803,13 @@ fun SettingsPanel(db: AppDatabase) {
             onDismiss = { exampleDialogOpen = false },
         )
     }
+}
+
+@Composable
+private fun UnsavedChangesHint() {
+    Text(
+        text = "Alteração não salva",
+        style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
+        color = MaterialTheme.colorScheme.onPrimaryContainer,
+    )
 }

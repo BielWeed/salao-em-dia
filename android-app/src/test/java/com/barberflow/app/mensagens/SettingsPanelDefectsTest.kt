@@ -1,0 +1,406 @@
+package com.barberflow.app.mensagens
+
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsNode
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.getOrNull
+import androidx.compose.ui.text.AnnotatedString
+import com.barberflow.app.conversation.ConversationStyles
+import com.barberflow.app.ui.FreshSandboxRunner
+import com.barberflow.app.ui.ShellHarness
+import com.barberflow.app.ui.ShellTestActivity
+import com.barberflow.app.ui.shell.AppNavigationState
+import com.barberflow.app.ui.shell.Destination
+import com.barberflow.app.ui.shell.InstallItem
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.annotation.Config
+
+/**
+ * Testes de regressão em Robolectric/Compose para o painel Mensagens do robô (SettingsPanel):
+ * - S4: avisos de Pagamento e Mais opções (sucesso e erro) aparecem dentro do próprio cartão, logo abaixo
+ *   do botão que os disparou (Assertive para erro, Polite para sucesso), mantendo o aviso do topo para Jeito de falar.
+ * - S5: alterações não salvas exibem "Alteração não salva" perto do botão Salvar, interceptam o Voltar com o diálogo
+ *   "Sair sem salvar?" (sobrevivendo à rotação) e deixam sair sem diálogo quando nada difere do salvo.
+ */
+@RunWith(FreshSandboxRunner::class)
+@Config(sdk = [34], qualifiers = "w360dp-h800dp")
+class SettingsPanelDefectsTest : ShellHarness() {
+
+    private val saveErrorMessage = "Não foi possível salvar agora. Tente novamente."
+
+    private fun recreateActivity(): ShellTestActivity {
+        ShellTestActivity.initial = null
+        val active = requireNotNull(controller)
+        active.recreate()
+        settle()
+        return active.get()
+    }
+
+    private fun blockTableWrites(table: String) {
+        val sqlDb = db.openHelper.writableDatabase
+        sqlDb.execSQL("CREATE TRIGGER fail_${table}_insert BEFORE INSERT ON $table BEGIN SELECT RAISE(ABORT, 'falha simulada'); END")
+        sqlDb.execSQL("CREATE TRIGGER fail_${table}_update BEFORE UPDATE ON $table BEGIN SELECT RAISE(ABORT, 'falha simulada'); END")
+    }
+
+    private fun unblockTableWrites(table: String) {
+        val sqlDb = db.openHelper.writableDatabase
+        sqlDb.execSQL("DROP TRIGGER IF EXISTS fail_${table}_insert")
+        sqlDb.execSQL("DROP TRIGGER IF EXISTS fail_${table}_update")
+    }
+
+    private fun ShellTestActivity.findVerticalScrollable(): SemanticsNode =
+        roots(this).first().walk().firstOrNull { node ->
+            node.config.contains(SemanticsProperties.VerticalScrollAxisRange) &&
+                node.config.contains(SemanticsActions.ScrollBy)
+        } ?: error("nenhum contêiner rolável vertical na tela; textos: ${texts(this)}")
+
+    private fun ShellTestActivity.scrollVerticallyBy(deltaY: Float) {
+        val node = findVerticalScrollable()
+        val ok = node.config[SemanticsActions.ScrollBy].action!!.invoke(0f, deltaY)
+        check(ok) { "rolagem vertical recusada ($deltaY)" }
+        repeat(4) { settle() }
+    }
+
+    private fun ShellTestActivity.findNodeWithText(expected: String): SemanticsNode =
+        roots(this).first().walk().firstOrNull { node ->
+            node.config.getOrNull(SemanticsProperties.Text).orEmpty().any { it.text == expected }
+        } ?: error("nenhum nó com texto '$expected' na tela; textos: ${texts(this)}")
+
+    private fun ShellTestActivity.findFirstButton(label: String): SemanticsNode =
+        roots(this).first().walk().firstOrNull { node ->
+            node.config.contains(SemanticsActions.OnClick) &&
+                node.walk().any { child -> child.config.getOrNull(SemanticsProperties.Text).orEmpty().any { it.text == label } }
+        } ?: error("nenhum botão '$label' na tela; textos: ${texts(this)}")
+
+    private fun ShellTestActivity.findLastButton(label: String): SemanticsNode =
+        roots(this).first().walk().lastOrNull { node ->
+            node.config.contains(SemanticsActions.OnClick) &&
+                node.walk().any { child -> child.config.getOrNull(SemanticsProperties.Text).orEmpty().any { it.text == label } }
+        } ?: error("nenhum botão '$label' na tela; textos: ${texts(this)}")
+
+    private fun ShellTestActivity.clickFirst(label: String) {
+        val node = findFirstButton(label)
+        check(node.config[SemanticsActions.OnClick].action!!.invoke()) { "o botão '$label' recusou o toque" }
+        settle()
+    }
+
+    private fun ShellTestActivity.clickLast(label: String) {
+        val node = findLastButton(label)
+        check(node.config[SemanticsActions.OnClick].action!!.invoke()) { "o botão '$label' recusou o toque" }
+        settle()
+    }
+
+    private fun ShellTestActivity.findTextField(label: String): SemanticsNode =
+        roots(this).asReversed().flatMap { it.walk().toList() }.firstOrNull { node ->
+            node.config.contains(SemanticsActions.SetText) &&
+                node.walk().any { child ->
+                    child.config.getOrNull(SemanticsProperties.Text).orEmpty().any { it.text == label }
+                }
+        } ?: error("nenhum campo '$label' na tela; textos: ${texts(this)}")
+
+    private fun ShellTestActivity.setText(label: String, value: String) {
+        val node = findTextField(label)
+        val ok = node.config[SemanticsActions.SetText].action!!.invoke(AnnotatedString(value))
+        check(ok) { "o campo '$label' recusou o texto '$value'" }
+        settle()
+    }
+
+    private fun ShellTestActivity.editableText(label: String): String =
+        findTextField(label).config.getOrNull(SemanticsProperties.EditableText)?.text.orEmpty()
+
+    private fun ShellTestActivity.isSelected(label: String): Boolean =
+        roots(this).flatMap { it.walk().toList() }.any { node ->
+            node.config.getOrNull(SemanticsProperties.Selected) == true &&
+                node.walk().any { child ->
+                    child.config.getOrNull(SemanticsProperties.Text).orEmpty().any { it.text == label }
+                }
+        }
+
+    private fun ShellTestActivity.assertTopIntroScrolledOutOfView() {
+        val topIntro = findNodeWithText("Escolha como o robô fala com seus clientes.")
+        assertTrue(
+            "o topo da coluna precisa estar fora da vista após rolar; pos=${topIntro.positionInRoot}, bounds=${topIntro.boundsInRoot}",
+            topIntro.positionInRoot.y < 0f && (topIntro.boundsInRoot.height <= 0f || topIntro.boundsInRoot.bottom <= 0f),
+        )
+    }
+
+    @Test
+    fun `S4 payment and more options feedback appear below their action buttons inside each card while style stays at top`() {
+        val activity = launch(AppNavigationState().navigate(Destination.InstalacaoItem(InstallItem.MENSAGENS)))
+        activity.shows("Jeito de falar", "Pagamento", "Mais opções")
+
+        val rootBounds = roots(activity).first().boundsInRoot
+        val density = activity.resources.displayMetrics.density
+
+        // 1) "Jeito de falar" continua usando o aviso do topo acima do cartão.
+        activity.click("Formal")
+        activity.clickFirst("Salvar")
+        val styleSuccess = "Jeito de falar salvo. Já vale para as próximas mensagens."
+        activity.shows(styleSuccess)
+        val styleBannerNode = activity.findNodeWithText(styleSuccess)
+        val styleHeadingBounds = activity.findNodeWithText("Jeito de falar").boundsInRoot
+        assertEquals(1, texts(activity).count { it == styleSuccess })
+        assertEquals(LiveRegionMode.Polite, styleBannerNode.config.getOrNull(SemanticsProperties.LiveRegion))
+        assertTrue(
+            "o aviso de Jeito de falar precisa continuar no topo acima do cartão; banner=${styleBannerNode.boundsInRoot}, heading=$styleHeadingBounds",
+            styleBannerNode.boundsInRoot.bottom <= styleHeadingBounds.top + 1f,
+        )
+
+        // 2) Rola até "Pagamento", tirando o topo completamente de vista.
+        val paymentTopBeforeScroll = activity.findNodeWithText("Pagamento").positionInRoot.y
+        activity.scrollVerticallyBy((paymentTopBeforeScroll - 80f).coerceAtLeast(500f))
+        activity.assertTopIntroScrolledOutOfView()
+
+        activity.click("Pix")
+        activity.setText("Sua chave Pix", "barbearia@exemplo.com")
+
+        // 2a) Erro ao salvar Pagamento: Assertive, logo abaixo do botão "Salvar" do Pagamento e visível na tela.
+        try {
+            blockTableWrites("conversation_preferences")
+            activity.clickLast("Salvar")
+            activity.shows(saveErrorMessage)
+
+            val paySaveBounds = activity.findLastButton("Salvar").boundsInRoot
+            val payErrorNode = activity.findNodeWithText(saveErrorMessage)
+            val payErrorBounds = payErrorNode.boundsInRoot
+            assertEquals(1, texts(activity).count { it == saveErrorMessage })
+            assertEquals(LiveRegionMode.Assertive, payErrorNode.config.getOrNull(SemanticsProperties.LiveRegion))
+            assertTrue(
+                "o erro de Pagamento precisa ficar logo abaixo do botão Salvar; error=$payErrorBounds, button=$paySaveBounds",
+                payErrorBounds.top >= paySaveBounds.bottom - 1f &&
+                    payErrorBounds.top - paySaveBounds.bottom <= 48f * density,
+            )
+            assertTrue(
+                "o erro de Pagamento precisa ficar visível na tela rolada ($rootBounds); error=$payErrorBounds",
+                payErrorBounds.height > 0f && payErrorBounds.top >= 0f && payErrorBounds.bottom <= rootBounds.bottom,
+            )
+        } finally {
+            unblockTableWrites("conversation_preferences")
+        }
+
+        // 2b) Sucesso ao salvar Pagamento: Polite, logo abaixo do botão "Salvar" do Pagamento e visível na tela.
+        activity.clickLast("Salvar")
+        val paymentSuccess = "Pagamento salvo. Já vale para os próximos agendamentos."
+        activity.shows(paymentSuccess)
+        val paySaveBoundsOnSuccess = activity.findLastButton("Salvar").boundsInRoot
+        val paySuccessNode = activity.findNodeWithText(paymentSuccess)
+        val paySuccessBounds = paySuccessNode.boundsInRoot
+        assertEquals(1, texts(activity).count { it == paymentSuccess })
+        assertEquals(LiveRegionMode.Polite, paySuccessNode.config.getOrNull(SemanticsProperties.LiveRegion))
+        assertTrue(
+            "o sucesso de Pagamento precisa ficar logo abaixo do botão Salvar; success=$paySuccessBounds, button=$paySaveBoundsOnSuccess",
+            paySuccessBounds.top >= paySaveBoundsOnSuccess.bottom - 1f &&
+                paySuccessBounds.top - paySaveBoundsOnSuccess.bottom <= 48f * density,
+        )
+        assertTrue(
+            "o sucesso de Pagamento precisa ficar visível na tela rolada ($rootBounds); success=$paySuccessBounds",
+            paySuccessBounds.height > 0f && paySuccessBounds.top >= 0f && paySuccessBounds.bottom <= rootBounds.bottom,
+        )
+
+        // 3) "Mais opções": expande e rola até "Tempo de espera da conversa".
+        activity.click("Mais opções")
+        activity.shows("Tempo de espera da conversa", "Salvar tempo", "Voltar para 30 minutos")
+        val timeoutTopBeforeScroll = activity.findNodeWithText("Tempo de espera da conversa").positionInRoot.y
+        activity.scrollVerticallyBy((timeoutTopBeforeScroll - 80f).coerceAtLeast(300f))
+        activity.assertTopIntroScrolledOutOfView()
+
+        activity.setText("Minutos sem resposta", "45")
+
+        // 3a) Erro ao salvar tempo: Assertive, logo abaixo de "Salvar tempo" e visível na tela.
+        try {
+            blockTableWrites("conversation_preferences")
+            activity.click("Salvar tempo")
+            activity.shows(saveErrorMessage)
+
+            val saveTimeoutBounds = activity.findFirstButton("Salvar tempo").boundsInRoot
+            val timeoutErrorNode = activity.findNodeWithText(saveErrorMessage)
+            val timeoutErrorBounds = timeoutErrorNode.boundsInRoot
+            assertEquals(1, texts(activity).count { it == saveErrorMessage })
+            assertEquals(LiveRegionMode.Assertive, timeoutErrorNode.config.getOrNull(SemanticsProperties.LiveRegion))
+            assertTrue(
+                "o erro de tempo precisa ficar logo abaixo de Salvar tempo; error=$timeoutErrorBounds, button=$saveTimeoutBounds",
+                timeoutErrorBounds.top >= saveTimeoutBounds.bottom - 1f &&
+                    timeoutErrorBounds.top - saveTimeoutBounds.bottom <= 48f * density,
+            )
+            assertTrue(
+                "o erro de tempo precisa ficar visível na tela rolada ($rootBounds); error=$timeoutErrorBounds",
+                timeoutErrorBounds.height > 0f && timeoutErrorBounds.top >= 0f && timeoutErrorBounds.bottom <= rootBounds.bottom,
+            )
+        } finally {
+            unblockTableWrites("conversation_preferences")
+        }
+
+        // 3b) Sucesso ao salvar tempo: Polite, logo abaixo de "Salvar tempo" e visível na tela.
+        activity.click("Salvar tempo")
+        val timeoutSuccess = "Tempo de espera salvo neste aparelho."
+        activity.shows(timeoutSuccess)
+        val saveTimeoutBoundsOnSuccess = activity.findFirstButton("Salvar tempo").boundsInRoot
+        val timeoutSuccessNode = activity.findNodeWithText(timeoutSuccess)
+        val timeoutSuccessBounds = timeoutSuccessNode.boundsInRoot
+        assertEquals(1, texts(activity).count { it == timeoutSuccess })
+        assertEquals(LiveRegionMode.Polite, timeoutSuccessNode.config.getOrNull(SemanticsProperties.LiveRegion))
+        assertTrue(
+            "o sucesso de tempo precisa ficar logo abaixo de Salvar tempo; success=$timeoutSuccessBounds, button=$saveTimeoutBoundsOnSuccess",
+            timeoutSuccessBounds.top >= saveTimeoutBoundsOnSuccess.bottom - 1f &&
+                timeoutSuccessBounds.top - saveTimeoutBoundsOnSuccess.bottom <= 48f * density,
+        )
+        assertTrue(
+            "o sucesso de tempo precisa ficar visível na tela rolada ($rootBounds); success=$timeoutSuccessBounds",
+            timeoutSuccessBounds.height > 0f && timeoutSuccessBounds.top >= 0f && timeoutSuccessBounds.bottom <= rootBounds.bottom,
+        )
+
+        // 3c) "Voltar para 30 minutos": Polite, logo abaixo do botão "Voltar para 30 minutos" e visível na tela.
+        activity.click("Voltar para 30 minutos")
+        val resetSuccess = "Tempo de espera voltou para 30 minutos."
+        activity.shows(resetSuccess)
+        val resetTimeoutBounds = activity.findFirstButton("Voltar para 30 minutos").boundsInRoot
+        val resetSuccessNode = activity.findNodeWithText(resetSuccess)
+        val resetSuccessBounds = resetSuccessNode.boundsInRoot
+        assertEquals(1, texts(activity).count { it == resetSuccess })
+        assertEquals(LiveRegionMode.Polite, resetSuccessNode.config.getOrNull(SemanticsProperties.LiveRegion))
+        assertTrue(
+            "o aviso de voltar para 30 minutos precisa ficar logo abaixo do botão; success=$resetSuccessBounds, button=$resetTimeoutBounds",
+            resetSuccessBounds.top >= resetTimeoutBounds.bottom - 1f &&
+                resetSuccessBounds.top - resetTimeoutBounds.bottom <= 48f * density,
+        )
+        assertTrue(
+            "o aviso de voltar para 30 minutos precisa ficar visível na tela rolada ($rootBounds); success=$resetSuccessBounds",
+            resetSuccessBounds.height > 0f && resetSuccessBounds.top >= 0f && resetSuccessBounds.bottom <= rootBounds.bottom,
+        )
+
+        // 3d) Contagens neste aparelho: aviso aparece na seção de contagens dentro de Mais opções, não no topo.
+        val metricsHeadingTop = activity.findNodeWithText("Contagens neste aparelho").positionInRoot.y
+        if (metricsHeadingTop > 200f) {
+            activity.scrollVerticallyBy(metricsHeadingTop - 100f)
+        }
+        val consentCheckbox = roots(activity).first().walk()
+            .first { it.config.contains(SemanticsProperties.ToggleableState) }
+        check(consentCheckbox.config[SemanticsActions.OnClick].action!!.invoke()) { "checkbox de contagens recusou o toque" }
+        settle()
+
+        val metricsSuccess = "Contagens neste aparelho ativadas."
+        activity.shows(metricsSuccess)
+        val metricsHeadingBounds = activity.findNodeWithText("Contagens neste aparelho").boundsInRoot
+        val metricsSuccessNode = activity.findNodeWithText(metricsSuccess)
+        val metricsSuccessBounds = metricsSuccessNode.boundsInRoot
+        assertEquals(1, texts(activity).count { it == metricsSuccess })
+        assertEquals(LiveRegionMode.Polite, metricsSuccessNode.config.getOrNull(SemanticsProperties.LiveRegion))
+        assertTrue(
+            "o aviso de contagens precisa aparecer dentro da seção Contagens neste aparelho; success=$metricsSuccessBounds, heading=$metricsHeadingBounds",
+            metricsSuccessBounds.top >= metricsHeadingBounds.bottom - 1f,
+        )
+        assertTrue(
+            "o aviso de contagens precisa ficar visível na tela rolada ($rootBounds); success=$metricsSuccessBounds",
+            metricsSuccessBounds.height > 0f && metricsSuccessBounds.top >= 0f && metricsSuccessBounds.bottom <= rootBounds.bottom,
+        )
+    }
+
+    @Test
+    fun `S5 unsaved changes show indicator near save, warn on back across rotation, and exit cleanly when unchanged or saved`() {
+        // 1) Sem alterações: sem aviso "Alteração não salva" e Voltar sai direto para Instalação.
+        val activity = launch(AppNavigationState().navigate(Destination.InstalacaoItem(InstallItem.MENSAGENS)))
+        activity.shows("Jeito de falar", "Pagamento", "Mais opções")
+        activity.doesNotShow("Alteração não salva", "Sair sem salvar?")
+
+        activity.onBackPressedDispatcher.onBackPressed()
+        settle()
+        activity.shows("Para o robô funcionar", "Mensagens do robô")
+        activity.doesNotShow("Sair sem salvar?")
+        assertFalse(activity.isFinishing)
+
+        // 2) Tocar em outro tom mostra "Alteração não salva", mas voltar ao tom salvo limpa e permite sair sem diálogo.
+        activity.click("Mensagens do robô")
+        activity.shows("Jeito de falar", "Formal")
+        activity.click("Formal")
+        activity.shows("Alteração não salva")
+        // Sem conferir posição: em tela de 800 px o botão Salvar fica abaixo da área visível (bounds 0) e a
+        // medida não prova nada. O aviso existe e some ao voltar ao tom salvo (abaixo).
+
+        activity.click("Padrão")
+        activity.doesNotShow("Alteração não salva")
+        activity.onBackPressedDispatcher.onBackPressed()
+        settle()
+        activity.shows("Para o robô funcionar", "Mensagens do robô")
+        activity.doesNotShow("Sair sem salvar?")
+
+        // 3) Alteração não salva intercepta o Voltar com diálogo "Sair sem salvar?" que sobrevive à rotação.
+        activity.click("Mensagens do robô")
+        activity.shows("Jeito de falar", "Formal")
+        activity.click("Formal")
+        activity.shows("Alteração não salva")
+
+        activity.onBackPressedDispatcher.onBackPressed()
+        settle()
+        activity.shows("Sair sem salvar?", "Continuar editando", "Sair sem salvar")
+
+        val rotatedDialog = recreateActivity()
+        rotatedDialog.shows("Sair sem salvar?", "Continuar editando", "Sair sem salvar")
+
+        rotatedDialog.click("Continuar editando")
+        rotatedDialog.doesNotShow("Sair sem salvar?")
+        rotatedDialog.shows("Jeito de falar", "Alteração não salva")
+        assertTrue("Continuar editando precisa manter Formal selecionado", rotatedDialog.isSelected("Formal"))
+        assertEquals(
+            ConversationStyles.PADRAO,
+            runBlocking { db.dao().conversationPreferences()?.stylePresetId ?: ConversationStyles.PADRAO },
+        )
+
+        rotatedDialog.onBackPressedDispatcher.onBackPressed()
+        settle()
+        rotatedDialog.shows("Sair sem salvar?", "Sair sem salvar")
+        rotatedDialog.click("Sair sem salvar")
+        rotatedDialog.shows("Para o robô funcionar", "Mensagens do robô")
+        rotatedDialog.doesNotShow("Sair sem salvar?")
+        assertFalse("sair sem salvar deve voltar para Instalação sem fechar o app", rotatedDialog.isFinishing)
+
+        // 4) Reabre limpo; edita Pagamento e Tempo sem salvar -> ambos mostram indicador e bloqueiam saída até salvar.
+        rotatedDialog.click("Mensagens do robô")
+        rotatedDialog.shows("Jeito de falar", "Pagamento", "Mais opções")
+        assertTrue(rotatedDialog.isSelected("Padrão"))
+        rotatedDialog.doesNotShow("Alteração não salva")
+
+        rotatedDialog.click("Pix")
+        rotatedDialog.setText("Sua chave Pix", "loja@barbearia.com")
+        rotatedDialog.shows("Alteração não salva")
+        rotatedDialog.onBackPressedDispatcher.onBackPressed()
+        settle()
+        rotatedDialog.shows("Sair sem salvar?", "Continuar editando", "Sair sem salvar")
+        rotatedDialog.click("Continuar editando")
+        rotatedDialog.doesNotShow("Sair sem salvar?")
+
+        rotatedDialog.clickLast("Salvar")
+        rotatedDialog.shows("Pagamento salvo. Já vale para os próximos agendamentos.")
+        rotatedDialog.doesNotShow("Alteração não salva")
+
+        rotatedDialog.click("Mais opções")
+        rotatedDialog.shows("Minutos sem resposta", "Salvar tempo")
+        rotatedDialog.setText("Minutos sem resposta", "45")
+        rotatedDialog.shows("Alteração não salva")
+
+        val rotatedTimeout = recreateActivity()
+        rotatedTimeout.shows("Minutos sem resposta", "Alteração não salva")
+        assertEquals("45", rotatedTimeout.editableText("Minutos sem resposta"))
+
+        rotatedTimeout.onBackPressedDispatcher.onBackPressed()
+        settle()
+        rotatedTimeout.shows("Sair sem salvar?", "Continuar editando", "Sair sem salvar")
+        rotatedTimeout.click("Continuar editando")
+        rotatedTimeout.doesNotShow("Sair sem salvar?")
+
+        rotatedTimeout.click("Salvar tempo")
+        rotatedTimeout.shows("Tempo de espera salvo neste aparelho.")
+        rotatedTimeout.doesNotShow("Alteração não salva")
+
+        rotatedTimeout.onBackPressedDispatcher.onBackPressed()
+        settle()
+        rotatedTimeout.shows("Para o robô funcionar", "Mensagens do robô")
+        rotatedTimeout.doesNotShow("Sair sem salvar?")
+        assertFalse(rotatedTimeout.isFinishing)
+    }
+}

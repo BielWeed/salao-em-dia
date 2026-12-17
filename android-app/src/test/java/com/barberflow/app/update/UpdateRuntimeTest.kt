@@ -536,7 +536,15 @@ class UpdateRuntimeTest {
             UpdateRuntime.state.value,
         )
 
-        // 2) Volta dos Ajustes ainda sem permissão -> marca permissionStillDenied = true para orientar o barbeiro.
+        // 2) ON_RESUME sem ter ido aos Ajustes (ex.: rotação) mantém permissionStillDenied = false.
+        UpdateRuntime.onResumeInUpdatePanel(app)
+        assertEquals(
+            UpdateCheckState.NeedsPermission(oldUpdate, permissionStillDenied = false),
+            UpdateRuntime.state.value,
+        )
+
+        // 2b) Volta dos Ajustes ainda sem permissão -> marca permissionStillDenied = true para orientar o barbeiro.
+        UpdateRuntime.openPermissionSettings(app)
         UpdateRuntime.onResumeInUpdatePanel(app)
         assertEquals(
             UpdateCheckState.NeedsPermission(oldUpdate, permissionStillDenied = true),
@@ -633,5 +641,89 @@ class UpdateRuntimeTest {
         UpdateRuntime.ensureStartupCleanup(app)
         assertNull(UpdateRuntime.availableBannerUpdate.value)
         assertFalse(UpdateRuntime.state.value is UpdateCheckState.Available)
+    }
+
+    @Test(timeout = 30_000)
+    fun `U6 needs permission only marks still-denied after returning from openPermissionSettings, not on rotation resume`() {
+        val apkBytes = byteArrayOf(0x50, 0x4B, 0x03, 0x04, 11, 22, 33)
+        val apkSha = MessageDigest.getInstance("SHA-256").digest(apkBytes).toLowerHex()
+        val update = sampleUpdate(versionCode = BuildConfig.VERSION_CODE + 1, versionName = "0.9.6", sha256 = apkSha)
+        var settingsOpened = 0
+
+        UpdateRuntime.canInstallChecker = { false }
+        UpdateRuntime.permissionSettingsOpener = {
+            settingsOpened++
+            true
+        }
+        UpdateRuntime.apkDownloader = { dir, target, _, _ ->
+            dir.mkdirs()
+            File(dir, "${target.versionCode}.apk").apply { writeBytes(apkBytes) }
+        }
+        UpdateRuntime.apkValidator = { _, _, _ -> ApkValidationResult.Valid }
+        UpdateRuntime.apkInstaller = { _, _, _, _, onCreated ->
+            onCreated(81)
+            81
+        }
+
+        UpdateRuntime.startUpdate(app, update)
+        assertEquals(
+            UpdateCheckState.NeedsPermission(update, permissionStillDenied = false),
+            UpdateRuntime.state.value,
+        )
+
+        // Simula rotação (ON_PAUSE -> ON_RESUME) sem abrir Ajustes: não pode dizer que a permissão "ainda não foi liberada".
+        UpdateRuntime.onPauseInUpdatePanel()
+        UpdateRuntime.onResumeInUpdatePanel(app)
+        UpdateRuntime.onPauseInUpdatePanel()
+        UpdateRuntime.onResumeInUpdatePanel(app)
+        assertEquals(0, settingsOpened)
+        assertEquals(
+            UpdateCheckState.NeedsPermission(update, permissionStillDenied = false),
+            UpdateRuntime.state.value,
+        )
+
+        // Se falhar ao abrir Ajustes, entra em InstallFailed e não deixa flag pendente para a próxima tentativa.
+        UpdateRuntime.permissionSettingsOpener = { false }
+        UpdateRuntime.openPermissionSettings(app)
+        assertEquals(
+            UpdateCheckState.InstallFailed(UpdateFailureReason.PERMISSION_SETTINGS_UNAVAILABLE, update),
+            UpdateRuntime.state.value,
+        )
+        UpdateRuntime.startUpdate(app, update)
+        UpdateRuntime.onResumeInUpdatePanel(app)
+        assertEquals(
+            UpdateCheckState.NeedsPermission(update, permissionStillDenied = false),
+            UpdateRuntime.state.value,
+        )
+
+        // Após ida real aos Ajustes e retorno ainda sem permissão -> marca permissionStillDenied = true.
+        UpdateRuntime.permissionSettingsOpener = {
+            settingsOpened++
+            true
+        }
+        UpdateRuntime.openPermissionSettings(app)
+        assertEquals(1, settingsOpened)
+        UpdateRuntime.onPauseInUpdatePanel()
+        UpdateRuntime.onResumeInUpdatePanel(app)
+        assertEquals(
+            UpdateCheckState.NeedsPermission(update, permissionStillDenied = true),
+            UpdateRuntime.state.value,
+        )
+
+        // Girar de novo depois da ida real preserva permissionStillDenied = true.
+        UpdateRuntime.onPauseInUpdatePanel()
+        UpdateRuntime.onResumeInUpdatePanel(app)
+        assertEquals(
+            UpdateCheckState.NeedsPermission(update, permissionStillDenied = true),
+            UpdateRuntime.state.value,
+        )
+
+        // Quando a permissão é finalmente liberada, ON_RESUME retoma a instalação normalmente.
+        UpdateRuntime.canInstallChecker = { true }
+        UpdateRuntime.onResumeInUpdatePanel(app)
+        assertEquals(
+            UpdateCheckState.AwaitingConfirmation(update),
+            awaitState { it is UpdateCheckState.AwaitingConfirmation },
+        )
     }
 }

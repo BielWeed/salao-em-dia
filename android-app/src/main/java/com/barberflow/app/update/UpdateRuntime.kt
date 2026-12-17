@@ -53,6 +53,7 @@ object UpdateRuntime {
     private var isPanelResumed: Boolean = false
     private var pendingConfirmIntent: Intent? = null
     private var pendingConfirmForResume: Boolean = false
+    private var awaitingPermissionSettingsReturn: Boolean = false
 
     private val _state = MutableStateFlow(initialStateFromBuildConfig())
     val state: StateFlow<UpdateCheckState> = _state.asStateFlow()
@@ -90,6 +91,9 @@ object UpdateRuntime {
 
     @Volatile
     internal var canInstallChecker: (Context) -> Boolean = UpdateInstaller::canRequestPackageInstalls
+
+    @Volatile
+    internal var permissionSettingsOpener: (Context) -> Boolean = UpdateInstaller::openUnknownSourcesSettings
 
     @Volatile
     internal var sessionAbandoner: (Context, Int) -> Unit = UpdateInstaller::abandonSession
@@ -254,8 +258,12 @@ object UpdateRuntime {
                     if (!isOperationRunningLocked()) {
                         _availableBannerUpdate.value = null
                         when (val current = _state.value) {
-                            is UpdateCheckState.Available -> _state.value = UpdateCheckState.UpToDate
+                            is UpdateCheckState.Available -> {
+                                awaitingPermissionSettingsReturn = false
+                                _state.value = UpdateCheckState.UpToDate
+                            }
                             is UpdateCheckState.NeedsPermission -> {
+                                awaitingPermissionSettingsReturn = false
                                 _state.value = if (isUpdateExpired(current.update, nowMs)) {
                                     UpdateCheckState.Failed(UpdateErrorKind.EXPIRED)
                                 } else {
@@ -272,6 +280,7 @@ object UpdateRuntime {
                 if (!isOperationRunningLocked()) {
                     val current = _state.value
                     if (current is UpdateCheckState.NeedsPermission && isUpdateExpired(current.update, clockMillis())) {
+                        awaitingPermissionSettingsReturn = false
                         _availableBannerUpdate.value = null
                         runCatching { store.writeCachedUpdate(null) }
                         _state.value = UpdateCheckState.Failed(UpdateErrorKind.EXPIRED)
@@ -346,6 +355,7 @@ object UpdateRuntime {
         val activeConfig = configProvider() ?: return
         synchronized(scopeLock) {
             if (isOperationRunningLocked()) return
+            awaitingPermissionSettingsReturn = false
             abandonActiveSession(appContext)
             _state.value = UpdateCheckState.Checking
             val job = workScope.launch(start = CoroutineStart.LAZY) {
@@ -407,6 +417,7 @@ object UpdateRuntime {
         lastAppContext = appContext
         synchronized(scopeLock) {
             if (isOperationRunningLocked()) return
+            awaitingPermissionSettingsReturn = false
             if (isUpdateExpired(update, clockMillis())) {
                 abandonActiveSession(appContext)
                 _availableBannerUpdate.value = null
@@ -426,14 +437,28 @@ object UpdateRuntime {
     fun openPermissionSettings(context: Context) {
         val appContext = context.applicationContext ?: context
         lastAppContext = appContext
-        val current = _state.value as? UpdateCheckState.NeedsPermission ?: return
-        val opened = UpdateInstaller.openUnknownSourcesSettings(context)
+        val current = synchronized(scopeLock) {
+            val state = _state.value as? UpdateCheckState.NeedsPermission ?: return
+            awaitingPermissionSettingsReturn = true
+            state
+        }
+        val opened = try {
+            permissionSettingsOpener(context)
+        } catch (error: Throwable) {
+            synchronized(scopeLock) {
+                awaitingPermissionSettingsReturn = false
+            }
+            throw error
+        }
         if (!opened) {
-            enterInstallFailed(
-                context = appContext,
-                reason = UpdateFailureReason.PERMISSION_SETTINGS_UNAVAILABLE,
-                update = current.update,
-            )
+            synchronized(scopeLock) {
+                awaitingPermissionSettingsReturn = false
+                enterInstallFailed(
+                    context = appContext,
+                    reason = UpdateFailureReason.PERMISSION_SETTINGS_UNAVAILABLE,
+                    update = current.update,
+                )
+            }
         }
     }
 
@@ -467,6 +492,8 @@ object UpdateRuntime {
         synchronized(scopeLock) {
             if (isOperationRunningLocked()) return
             val latest = _state.value as? UpdateCheckState.NeedsPermission ?: return
+            val returnedFromSettings = awaitingPermissionSettingsReturn
+            awaitingPermissionSettingsReturn = false
             if (isUpdateExpired(latest.update, clockMillis())) {
                 abandonActiveSession(appContext)
                 _availableBannerUpdate.value = null
@@ -474,7 +501,7 @@ object UpdateRuntime {
                 _state.value = UpdateCheckState.Failed(UpdateErrorKind.EXPIRED)
             } else if (canInstallChecker(appContext)) {
                 beginDownloadVerifyAndInstallLocked(appContext, latest.update)
-            } else {
+            } else if (returnedFromSettings) {
                 _state.value = latest.copy(permissionStillDenied = true)
             }
         }
@@ -638,7 +665,10 @@ object UpdateRuntime {
 
                 if (!canInstallChecker(appContext)) {
                     abandonActiveSession(appContext)
-                    _state.value = UpdateCheckState.NeedsPermission(update)
+                    synchronized(scopeLock) {
+                        awaitingPermissionSettingsReturn = false
+                        _state.value = UpdateCheckState.NeedsPermission(update)
+                    }
                     return@launch
                 }
 
@@ -739,6 +769,7 @@ object UpdateRuntime {
             activeJob = null
             startupJob?.cancel()
             startupJob = null
+            awaitingPermissionSettingsReturn = false
             workScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         }
         synchronized(confirmLock) {
@@ -756,6 +787,7 @@ object UpdateRuntime {
         apkDownloader = ::defaultDownloadApk
         apkValidator = ::defaultValidateApk
         canInstallChecker = UpdateInstaller::canRequestPackageInstalls
+        permissionSettingsOpener = UpdateInstaller::openUnknownSourcesSettings
         sessionAbandoner = UpdateInstaller::abandonSession
         apkInstaller = ::defaultInstallApk
         clockMillis = System::currentTimeMillis
