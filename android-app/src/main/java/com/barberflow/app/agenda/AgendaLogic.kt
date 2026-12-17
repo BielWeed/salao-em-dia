@@ -101,6 +101,7 @@ internal data class AgendaAppointmentItem(
     val isCancelled: Boolean,
     val isPast: Boolean,
     val isNextUp: Boolean,
+    val professionalId: String = "",
 )
 
 internal sealed interface AgendaTimelineRow {
@@ -483,6 +484,7 @@ internal fun filterAgendaAppointments(
                 isCancelled = isCancelled,
                 isPast = isPast,
                 isNextUp = false,
+                professionalId = appointment.professionalId,
             )
         }
         .sortedWith(compareBy<AgendaAppointmentItem>({ it.startsAtEpochMs }, { it.id }))
@@ -496,7 +498,8 @@ internal fun filterAgendaAppointments(
 }
 
 /**
- * Combina os agendamentos do dia com os horários livres do único profissional em foco (quando houver).
+ * Combina os agendamentos do dia com os horários livres do único profissional em foco (quando houver
+ * e o dia não misturar agendamentos de outro profissional, como um barbeiro pausado).
  */
 internal fun buildDayTimeline(
     dayAppointments: List<AgendaAppointmentItem>,
@@ -511,7 +514,19 @@ internal fun buildDayTimeline(
     permitirEncaixe: Boolean = true,
 ): List<AgendaTimelineRow> {
     val bookedRows = dayAppointments.map { AgendaTimelineRow.Booked(it) }
-    val freeRows = if (focusedProfessionalId != null && shortestDurationMs != null && shortestDurationMs > 0L) {
+    val hasOtherProfessionalAppointments = focusedProfessionalId != null &&
+        dayAppointments.any { item ->
+            val professionalId = item.professionalId.ifBlank {
+                allAppointments.firstOrNull { it.id == item.id }?.professionalId.orEmpty()
+            }
+            professionalId.isNotEmpty() && professionalId != focusedProfessionalId
+        }
+    val freeRows = if (
+        focusedProfessionalId != null &&
+        !hasOtherProfessionalAppointments &&
+        shortestDurationMs != null &&
+        shortestDurationMs > 0L
+    ) {
         val gaps = freeGapEpochRanges(
             date = date,
             professionalId = focusedProfessionalId,

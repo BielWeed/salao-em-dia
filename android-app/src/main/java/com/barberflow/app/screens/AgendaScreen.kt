@@ -183,8 +183,9 @@ internal fun AgendaScreen(db: AppDatabase, data: AppData, host: ScreenHost) {
                 if (weekPageForDate(currentSelected) != settledPage) {
                     val newMonday = weekMondayForPage(settledPage)
                     val dayOffset = currentSelected.dayOfWeek.value - 1
-                    userSelectedDate = true
-                    selectedDateText = newMonday.plusDays(dayOffset.toLong()).toString()
+                    val newDate = newMonday.plusDays(dayOffset.toLong())
+                    userSelectedDate = newDate != currentToday
+                    selectedDateText = newDate.toString()
                 }
             }
     }
@@ -310,7 +311,7 @@ internal fun AgendaScreen(db: AppDatabase, data: AppData, host: ScreenHost) {
                                 AgendaDayChipCard(
                                     chip = chip,
                                     onClick = {
-                                        userSelectedDate = true
+                                        userSelectedDate = chip.date != today
                                         selectedDateText = chip.date.toString()
                                     },
                                     modifier = Modifier.weight(1f),
@@ -491,7 +492,7 @@ internal fun AgendaScreen(db: AppDatabase, data: AppData, host: ScreenHost) {
             initialDate = selectedDate,
             onDismiss = { showDatePicker = false },
             onSelect = { picked ->
-                userSelectedDate = true
+                userSelectedDate = picked != today
                 selectedDateText = picked.toString()
                 showDatePicker = false
             },

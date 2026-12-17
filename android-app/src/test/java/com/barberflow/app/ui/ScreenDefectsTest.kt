@@ -757,4 +757,100 @@ class ScreenDefectsTest : ShellHarness() {
         val saved = awaitDb({ db.dao().settingsValue() }, { it?.timezone == "America/Rio_Branco" })
         assertEquals("America/Rio_Branco", saved?.timezone)
     }
+
+    @Test
+    fun `agenda tracks midnight rollover after picking tomorrow and returning to today via day chip`() {
+        val zone = ZoneId.of("America/Sao_Paulo")
+        val monday = LocalDate.of(2031, 2, 3)
+        val tuesday = LocalDate.of(2031, 2, 4)
+        var fakeNow = LocalDateTime.of(monday, LocalTime.of(23, 55, 0)).atZone(zone).toInstant().toEpochMilli()
+        val mondayStart = LocalDateTime.of(monday, LocalTime.of(10, 0)).atZone(zone).toInstant().toEpochMilli()
+        val tuesdayStart = LocalDateTime.of(tuesday, LocalTime.of(11, 0)).atZone(zone).toInstant().toEpochMilli()
+        agendaNowEpochMs = { fakeNow }
+        try {
+            runBlocking {
+                db.dao().saveClient(ClientEntity("c1", "João", ""))
+                db.dao().saveClient(ClientEntity("c2", "Maria", ""))
+                db.dao().saveProfessional(ProfessionalEntity("p1", "Rafael"))
+                db.dao().saveService(ServiceEntity("s1", "Corte", 30, 3_500L))
+                db.dao().insertAppointment(AppointmentEntity("a-mon", "c1", "p1", "s1", mondayStart, mondayStart + 1_800_000L, "CONFIRMED"))
+                db.dao().insertAppointment(AppointmentEntity("a-tue", "c2", "p1", "s1", tuesdayStart, tuesdayStart + 1_800_000L, "CONFIRMED"))
+            }
+
+            val activity = launch(AppNavigationState().navigate(Destination.Tab(MainTab.AGENDA)))
+            activity.shows("João")
+            activity.doesNotShow("Ir para hoje", "Maria")
+
+            // Escolhe amanhã e volta para hoje pelo chip da faixa de dias.
+            activity.clickByContentDescription("Ter, dia 4")
+            activity.shows("Maria", "Ir para hoje")
+            activity.doesNotShow("João")
+
+            activity.clickByContentDescription("Seg, dia 3")
+            activity.shows("João")
+            activity.doesNotShow("Ir para hoje", "Maria")
+
+            // Avança o relógio para depois da meia-noite: a Agenda deve acompanhar o novo hoje (terça dia 4).
+            controller!!.pause(); settle()
+            fakeNow = LocalDateTime.of(tuesday, LocalTime.of(0, 5, 0)).atZone(zone).toInstant().toEpochMilli()
+            controller!!.resume(); settle()
+
+            activity.shows("Maria")
+            activity.doesNotShow("João", "Ir para hoje")
+            var tuesdaySelected = false
+            var tries = 0
+            while (!tuesdaySelected && tries++ < 40) {
+                tuesdaySelected = roots(activity).flatMap { it.walk().toList() }.any { node ->
+                    node.config.getOrNull(SemanticsProperties.Selected) == true &&
+                        node.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty().contains("Ter, dia 4")
+                }
+                if (!tuesdaySelected) {
+                    Thread.sleep(25)
+                    settle()
+                }
+            }
+            assertTrue("o chip 'Ter, dia 4' deveria acompanhar a virada da meia-noite", tuesdaySelected)
+        } finally {
+            agendaNowEpochMs = System::currentTimeMillis
+        }
+    }
+
+    @Test
+    fun `agenda hides free slots of single active barber on days with paused barber appointments and keeps them on clean days`() {
+        val zone = ZoneId.of("America/Sao_Paulo")
+        val monday = LocalDate.of(2031, 2, 3)
+        val fakeNow = LocalDateTime.of(monday, LocalTime.of(8, 0, 0)).atZone(zone).toInstant().toEpochMilli()
+        val rafaelStart = LocalDateTime.of(monday, LocalTime.of(9, 0)).atZone(zone).toInstant().toEpochMilli()
+        val brunoStart = LocalDateTime.of(monday, LocalTime.of(10, 0)).atZone(zone).toInstant().toEpochMilli()
+        agendaNowEpochMs = { fakeNow }
+        try {
+            runBlocking {
+                db.dao().saveClient(ClientEntity("c1", "Maria", ""))
+                db.dao().saveClient(ClientEntity("c2", "Carlos", ""))
+                db.dao().saveProfessional(ProfessionalEntity("p1", "Rafael", active = true))
+                db.dao().saveProfessional(ProfessionalEntity("p2", "Bruno", active = false))
+                db.dao().saveService(ServiceEntity("s1", "Corte", 30, 3_500L))
+                db.dao().saveWorkingHours(WorkingHoursEntity("w-mon", "p1", 1, 9 * 60, 12 * 60))
+                db.dao().saveWorkingHours(WorkingHoursEntity("w-tue", "p1", 2, 9 * 60, 12 * 60))
+                db.dao().insertAppointment(AppointmentEntity("a-rafael", "c1", "p1", "s1", rafaelStart, rafaelStart + 1_800_000L, "CONFIRMED"))
+                db.dao().insertAppointment(AppointmentEntity("a-bruno", "c2", "p2", "s1", brunoStart, brunoStart + 1_800_000L, "CONFIRMED"))
+            }
+
+            // Segunda: 1 ativo (Rafael) + 1 pausado (Bruno) com horário hoje -> mostra ambos, sem "Livre até".
+            val activity = launch(AppNavigationState().navigate(Destination.Tab(MainTab.AGENDA)))
+            activity.shows("Maria", "Carlos", "Corte · Rafael", "Corte · Bruno")
+            Thread.sleep(100); settle()
+            activity.doesNotShow("Todos", "+ Agendar")
+            assertTrue(
+                "Não deve intercalar faixas 'Livre até' quando há agendamento de barbeiro pausado; textos: ${texts(activity)}",
+                texts(activity).none { it.startsWith("Livre até") },
+            )
+
+            // Terça: o barbeiro pausado não tem horários -> faixas livres do único ativo continuam visíveis.
+            activity.clickByContentDescription("Ter, dia 4")
+            activity.shows("09:00", "Livre até 12:00", "+ Agendar")
+        } finally {
+            agendaNowEpochMs = System::currentTimeMillis
+        }
+    }
 }

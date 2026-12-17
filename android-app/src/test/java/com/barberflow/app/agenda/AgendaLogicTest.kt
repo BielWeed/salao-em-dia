@@ -980,4 +980,112 @@ class AgendaLogicTest {
         assertTrue(unrestricted.isSelectableDate(todayMs))
         assertTrue(unrestricted.isSelectableYear(wednesday.year - 1))
     }
+
+    @Test
+    fun `buildDayTimeline omits free slots when day includes appointments of another paused professional`() {
+        val thursday = wednesday.plusDays(1)
+        val nowMs = epochMs(wednesday, LocalTime.of(8, 0))
+        val thirtyMin = 30 * 60_000L
+        val wh = listOf(
+            hours("wh-wed", dayOfWeek = wednesday.dayOfWeek.value, startHour = 9, endHour = 12, professionalId = rafael.id),
+            hours("wh-thu", dayOfWeek = thursday.dayOfWeek.value, startHour = 9, endHour = 12, professionalId = rafael.id),
+        )
+        val rafaelWed = appointment("r-wed", date = wednesday, start = LocalTime.of(9, 0), professionalId = rafael.id)
+        val pausedWed = appointment("p-wed", date = wednesday, start = LocalTime.of(10, 0), clientId = marcos.id, professionalId = inactiveBarber.id)
+        val allAppointments = listOf(rafaelWed, pausedWed)
+
+        val onlyOneActive = listOf(rafael)
+        val filterId = resolveEffectiveProfessionalFilter(onlyOneActive, "")
+        val focusedId = resolveFocusedProfessionalId(onlyOneActive, "")
+        assertNull(filterId)
+        assertEquals(rafael.id, focusedId)
+
+        // Na quarta há horário do barbeiro pausado: a lista mostra ambos, sem intercalar "Livre até" do ativo.
+        val wedItems = filterAgendaAppointments(
+            appointments = allAppointments,
+            clients = listOf(joao, marcos),
+            professionals = listOf(rafael, inactiveBarber),
+            services = listOf(cut),
+            selectedDate = wednesday,
+            mode = AgendaViewMode.DAY,
+            zone = zone,
+            nowEpochMs = nowMs,
+            professionalFilterId = filterId,
+        )
+        assertEquals(listOf("r-wed", "p-wed"), wedItems.map { it.id })
+        val wedTimeline = buildDayTimeline(
+            dayAppointments = wedItems,
+            date = wednesday,
+            focusedProfessionalId = focusedId,
+            shortestDurationMs = thirtyMin,
+            nowEpochMs = nowMs,
+            zone = zone,
+            workingHours = wh,
+            blocks = emptyList(),
+            allAppointments = allAppointments,
+        )
+        assertEquals(2, wedTimeline.size)
+        assertTrue("Não pode intercalar FreeSlot com agendamento de outro profissional", wedTimeline.all { it is AgendaTimelineRow.Booked })
+
+        // Na quinta o pausado não tem horários: as faixas livres do único ativo continuam aparecendo normalmente.
+        val thuItems = filterAgendaAppointments(
+            appointments = allAppointments,
+            clients = listOf(joao, marcos),
+            professionals = listOf(rafael, inactiveBarber),
+            services = listOf(cut),
+            selectedDate = thursday,
+            mode = AgendaViewMode.DAY,
+            zone = zone,
+            nowEpochMs = nowMs,
+            professionalFilterId = filterId,
+        )
+        assertTrue(thuItems.isEmpty())
+        val thuTimeline = buildDayTimeline(
+            dayAppointments = thuItems,
+            date = thursday,
+            focusedProfessionalId = focusedId,
+            shortestDurationMs = thirtyMin,
+            nowEpochMs = nowMs,
+            zone = zone,
+            workingHours = wh,
+            blocks = emptyList(),
+            allAppointments = allAppointments,
+        )
+        assertEquals(
+            listOf(AgendaTimelineRow.FreeSlot(thursday, LocalTime.of(9, 0), LocalTime.of(12, 0), rafael.id)),
+            thuTimeline,
+        )
+
+        // Com 2 ativos e filtro explícito no Rafael, horários do Bruno em allAppointments não escondem os livres do Rafael.
+        val twoActiveAppointments = listOf(
+            rafaelWed,
+            appointment("b-wed", date = wednesday, start = LocalTime.of(10, 0), clientId = marcos.id, professionalId = bruno.id),
+        )
+        val filteredRafaelItems = filterAgendaAppointments(
+            appointments = twoActiveAppointments,
+            clients = listOf(joao, marcos),
+            professionals = listOf(rafael, bruno),
+            services = listOf(cut),
+            selectedDate = wednesday,
+            mode = AgendaViewMode.DAY,
+            zone = zone,
+            nowEpochMs = nowMs,
+            professionalFilterId = rafael.id,
+        )
+        val filteredRafaelTimeline = buildDayTimeline(
+            dayAppointments = filteredRafaelItems,
+            date = wednesday,
+            focusedProfessionalId = rafael.id,
+            shortestDurationMs = thirtyMin,
+            nowEpochMs = nowMs,
+            zone = zone,
+            workingHours = wh,
+            blocks = emptyList(),
+            allAppointments = twoActiveAppointments,
+        )
+        assertEquals(
+            listOf(AgendaTimelineRow.FreeSlot(wednesday, LocalTime.of(9, 30), LocalTime.of(12, 0), rafael.id)),
+            filteredRafaelTimeline.filterIsInstance<AgendaTimelineRow.FreeSlot>(),
+        )
+    }
 }

@@ -315,4 +315,170 @@ class ConversationRobotDefectsTest {
         assertFalse(reply.contains("já passou"))
         assertFalse(reply.contains("profissional não está mais disponível"))
     }
+
+    @Test
+    fun `r1 - professional deactivated in DATE warns and returns to professionalsMenu in BOOK`() = runBlocking {
+        db.dao().saveProfessional(ProfessionalEntity("barber2", "Pedro", active = true))
+        db.dao().saveWorkingHours(WorkingHoursEntity("wed2", "barber2", 3, 9 * 60, 18 * 60))
+
+        // 1=Agendar, 1=Corte, 1=João -> Step.DATE
+        listOf("oi", "1", "1").forEach { send(it, chat = "chat-r1-book") }
+        val dateMenu = send("1", chat = "chat-r1-book")
+        assertEquals(Step.DATE, dateMenu.session.step)
+        assertTrue(dateMenu.reply!!.contains("1️⃣ Hoje 16/09"))
+
+        db.dao().saveProfessional(ProfessionalEntity("barber", "João", active = false))
+        val picked = send("1", chat = "chat-r1-book")
+        assertEquals(Step.PROFESSIONAL, picked.session.step)
+        assertEquals("PROFESSIONALS", db.menus().get("chat-r1-book")?.kind)
+        val reply = requireNotNull(picked.reply)
+        assertTrue(
+            "Deve avisar que o profissional não está mais disponível:\n$reply",
+            reply.contains("Esse profissional não está mais disponível. Escolha outro:"),
+        )
+        assertTrue("Deve listar o profissional ativo restante (Pedro):\n$reply", reply.contains("1️⃣ Pedro"))
+        assertFalse("Não pode responder 'dia indisponível':\n$reply", reply.contains("Esse dia não está mais disponível"))
+        assertFalse("Não pode responder 'Nenhum dia disponível':\n$reply", reply.contains("Nenhum dia disponível"))
+        assertFalse("Não pode exibir introdução 'Boa escolha':\n$reply", reply.contains("Boa escolha", ignoreCase = true))
+        assertFalse("Não pode exibir introdução 'Show':\n$reply", reply.contains("Show", ignoreCase = true))
+
+        // Cliente consegue concluir escolhendo Pedro.
+        assertEquals(Step.DATE, send("1", chat = "chat-r1-book").session.step)
+        assertEquals(Step.TIME, send("1", chat = "chat-r1-book").session.step)
+        assertEquals(Step.REVIEW, send("1", chat = "chat-r1-book").session.step)
+        val done = send("1", chat = "chat-r1-book")
+        assertEquals(Step.COMPLETE, done.session.step)
+        assertEquals("barber2", db.dao().appointment(requireNotNull(done.bookingId))!!.professionalId)
+    }
+
+    @Test
+    fun `r1 - professional deactivated in DATE refuses reschedule cleanly and allows reopening main menu`() = runBlocking {
+        assertTrue(
+            BookingStore(db).reserve(
+                AppointmentEntity("bk-r1", "client", "barber", "cut", now + 60 * minute, now + 90 * minute, "CONFIRMED"),
+            ),
+        )
+
+        send("agendamentos", chat = "chat-r1-resched")
+        send("1", chat = "chat-r1-resched")
+        val dateMenu = send("1", chat = "chat-r1-resched")
+        assertEquals(Step.DATE, dateMenu.session.step)
+        assertTrue(dateMenu.reply!!.contains("1️⃣ Hoje 16/09"))
+
+        db.dao().saveProfessional(ProfessionalEntity("barber", "João", active = false))
+        val refused = send("1", chat = "chat-r1-resched")
+        assertEquals(Step.START, refused.session.step)
+        assertNull(db.menus().get("chat-r1-resched"))
+        val reply = requireNotNull(refused.reply)
+        assertTrue(
+            "Deve usar a recusa de remarcação por profissional indisponível:\n$reply",
+            reply.contains("Não é possível remarcar este agendamento porque o profissional não está mais disponível."),
+        )
+        assertTrue(reply.contains("*atendente*"))
+        assertTrue(reply.contains("0️⃣ Menu principal"))
+        assertFalse("Não pode responder 'dia indisponível':\n$reply", reply.contains("Esse dia não está mais disponível"))
+        assertFalse("Não pode responder 'Nenhum dia disponível':\n$reply", reply.contains("Nenhum dia disponível"))
+
+        val original = db.dao().appointment("bk-r1")!!
+        assertEquals("CONFIRMED", original.status)
+        assertEquals(now + 60 * minute, original.startsAtEpochMs)
+
+        val next = send("ok", chat = "chat-r1-resched")
+        assertEquals(Step.SERVICE, next.session.step)
+        assertFalse(next.unrecognizedInput)
+        assertEquals("MAIN", db.menus().get("chat-r1-resched")?.kind)
+        assertTrue(next.reply!!.contains("1️⃣ *Agendar horário*"))
+    }
+
+    @Test
+    fun `r2 - empty dateMenu returns to START without choose_date or empty menu and next message reopens main menu`() = runBlocking {
+        db.dao().deleteWorkingHours("wed")
+
+        for (style in ConversationStyles.presetIds) {
+            db.dao().saveConversationPreferences(ConversationPreferencesEntity(stylePresetId = style))
+            val chat = "chat-r2-date-$style"
+
+            listOf("oi", "1", "1").forEach { send(it, chat = chat) }
+            val empty = send("1", chat = chat)
+            assertEquals("[$style] Deve voltar para Step.START sem dias livres", Step.START, empty.session.step)
+            assertNull("[$style] Não pode salvar menu DATE vazio", db.menus().get(chat))
+            val reply = requireNotNull(empty.reply)
+            assertEquals(
+                "[$style] Deve enviar só o aviso de 7 dias indisponíveis sem choose_date",
+                "Nenhum dia disponível nos próximos 7 dias. Digite *atendente* para pedir ajuda.\n0️⃣ Menu principal",
+                reply,
+            )
+            assertFalse("[$style] Não pode conter pergunta choose_date:\n$reply", reply.contains("Qual dia", ignoreCase = true))
+            assertFalse("[$style] Não pode conter pergunta formal choose_date:\n$reply", reply.contains("Qual data", ignoreCase = true))
+            assertFalse("[$style] Não pode conter emoji de calendário:\n$reply", reply.contains("📅"))
+
+            val next = send("ok", chat = chat)
+            assertEquals("[$style] Próxima mensagem deve reabrir o menu principal", Step.SERVICE, next.session.step)
+            assertFalse("[$style] Próxima mensagem não pode contar como inválida", next.unrecognizedInput)
+            assertEquals("[$style] Menu salvo deve ser MAIN", "MAIN", db.menus().get(chat)?.kind)
+            assertTrue("[$style] Deve exibir o menu principal:\n${next.reply}", next.reply!!.contains("1️⃣ *Agendar horário*"))
+            assertFalse("[$style] Não pode responder 'não entendi':\n${next.reply}", next.reply!!.contains("entend", ignoreCase = true))
+            assertFalse("[$style] Não pode responder 'compreender':\n${next.reply}", next.reply!!.contains("compreender", ignoreCase = true))
+        }
+    }
+
+    @Test
+    fun `r2 - timeMenu falling back to empty dateMenu returns to START and next message reopens main menu`() = runBlocking {
+        db.dao().deleteWorkingHours("wed")
+        // Único horário livre nos próximos 7 dias: quarta 09:30..10:00.
+        db.dao().saveWorkingHours(WorkingHoursEntity("wed-one", "barber", 3, 9 * 60 + 30, 10 * 60))
+
+        // Caso A: o único horário some entre Step.DATE e a escolha do dia -> timeMenu cai em dateMenu vazio.
+        listOf("oi", "1", "1").forEach { send(it, chat = "chat-r2-from-date") }
+        val dates = send("1", chat = "chat-r2-from-date")
+        assertEquals(Step.DATE, dates.session.step)
+        assertTrue(dates.reply!!.contains("1️⃣ Hoje 16/09"))
+
+        assertTrue(
+            BookingStore(db).reserve(
+                AppointmentEntity("last-slot", "other", "barber", "cut", now + 30 * minute, now + 60 * minute, "CONFIRMED"),
+            ),
+        )
+        val emptyFromDate = send("1", chat = "chat-r2-from-date")
+        assertEquals(Step.START, emptyFromDate.session.step)
+        assertNull(db.menus().get("chat-r2-from-date"))
+        assertEquals(
+            "Nenhum dia disponível nos próximos 7 dias. Digite *atendente* para pedir ajuda.\n0️⃣ Menu principal",
+            emptyFromDate.reply,
+        )
+
+        val reopenFromDate = send("oi", chat = "chat-r2-from-date")
+        assertEquals(Step.SERVICE, reopenFromDate.session.step)
+        assertFalse(reopenFromDate.unrecognizedInput)
+        assertEquals("MAIN", db.menus().get("chat-r2-from-date")?.kind)
+        assertTrue(reopenFromDate.reply!!.contains("1️⃣ *Agendar horário*"))
+        assertFalse(reopenFromDate.reply!!.contains("entend", ignoreCase = true))
+
+        // Caso B: o único horário some com o cliente já em Step.TIME -> timeMenu cai em dateMenu vazio.
+        assertTrue(BookingStore(db).cancel("last-slot"))
+        listOf("oi", "1", "1", "1").forEach { send(it, chat = "chat-r2-from-time") }
+        val times = send("1", chat = "chat-r2-from-time")
+        assertEquals(Step.TIME, times.session.step)
+        assertTrue(times.reply!!.contains("1️⃣ 09:30"))
+
+        assertTrue(
+            BookingStore(db).reserve(
+                AppointmentEntity("last-slot-2", "other", "barber", "cut", now + 30 * minute, now + 60 * minute, "CONFIRMED"),
+            ),
+        )
+        val emptyFromTime = send("1", chat = "chat-r2-from-time")
+        assertEquals(Step.START, emptyFromTime.session.step)
+        assertNull(db.menus().get("chat-r2-from-time"))
+        assertEquals(
+            "Nenhum dia disponível nos próximos 7 dias. Digite *atendente* para pedir ajuda.\n0️⃣ Menu principal",
+            emptyFromTime.reply,
+        )
+
+        val reopenFromTime = send("ok", chat = "chat-r2-from-time")
+        assertEquals(Step.SERVICE, reopenFromTime.session.step)
+        assertFalse(reopenFromTime.unrecognizedInput)
+        assertEquals("MAIN", db.menus().get("chat-r2-from-time")?.kind)
+        assertTrue(reopenFromTime.reply!!.contains("1️⃣ *Agendar horário*"))
+        assertFalse(reopenFromTime.reply!!.contains("entend", ignoreCase = true))
+    }
 }
