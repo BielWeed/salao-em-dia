@@ -1,5 +1,5 @@
 param(
-  [string]$Pasta = "$env:USERPROFILE\Documents\BarberFlow-Licencas"
+  [string]$Pasta = "$env:USERPROFILE\Documents\SalaoEmDia-Licencas"
 )
 $ErrorActionPreference = 'Stop'
 
@@ -36,12 +36,12 @@ if ((Test-Path -LiteralPath $keystore) -or (Test-Path -LiteralPath $props)) {
 New-Item -ItemType Directory -Force -Path $Pasta | Out-Null
 
 $senha = New-Senha
-$env:BARBER_FLOW_KS_PASS = $senha
+$env:SALAO_EM_DIA_KS_PASS = $senha
 try {
   $ErrorActionPreference = 'Continue'
-  $saida = & $keytool -genkeypair -keystore $keystore -storetype PKCS12 -alias barberflow `
-    -keyalg RSA -keysize 4096 -validity 10000 -dname 'CN=Barber Flow, O=Barber Flow, C=BR' `
-    '-storepass:env' BARBER_FLOW_KS_PASS '-keypass:env' BARBER_FLOW_KS_PASS 2>&1
+  $saida = & $keytool -genkeypair -keystore $keystore -storetype PKCS12 -alias salaoemdia `
+    -keyalg RSA -keysize 4096 -validity 10000 -dname 'CN=Salao em Dia, O=Salao em Dia, C=BR' `
+    '-storepass:env' SALAO_EM_DIA_KS_PASS '-keypass:env' SALAO_EM_DIA_KS_PASS 2>&1
   $codigo = $LASTEXITCODE
   $ErrorActionPreference = 'Stop'
   if ($codigo -ne 0 -or -not (Test-Path -LiteralPath $keystore)) {
@@ -53,12 +53,12 @@ try {
   $linhas = @(
     'storeFile=release.keystore',
     "storePassword=$senha",
-    'keyAlias=barberflow',
+    'keyAlias=salaoemdia',
     "keyPassword=$senha"
   )
   [IO.File]::WriteAllLines($props, $linhas, (New-Object Text.UTF8Encoding($false)))
 } finally {
-  Remove-Item Env:\BARBER_FLOW_KS_PASS -ErrorAction SilentlyContinue
+  Remove-Item Env:\SALAO_EM_DIA_KS_PASS -ErrorAction SilentlyContinue
   $senha = $null
 }
 

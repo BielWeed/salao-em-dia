@@ -23,6 +23,7 @@ keystore.properties
 **/keystore.properties
 registro.csv
 BarberFlow-Licencas/
+SalaoEmDia-Licencas/
 *.der
 *.pem
 *.p12

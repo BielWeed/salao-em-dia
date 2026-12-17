@@ -218,7 +218,7 @@ class UpdateDownloader(
         const val DOWNLOAD_DEADLINE_NANOS: Long = 10L * 60L * 1_000_000_000L
         const val CONNECT_TIMEOUT_MS: Int = 15_000
         const val READ_TIMEOUT_MS: Int = 30_000
-        const val USER_AGENT: String = "BarberFlow"
+        const val USER_AGENT: String = "SalaoEmDia"
 
         private const val BUFFER_SIZE: Int = 16 * 1024
         private const val MAX_INITIAL_URL_LENGTH: Int = 2048

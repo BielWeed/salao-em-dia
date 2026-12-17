@@ -1,36 +1,35 @@
-# Barber Flow — por onde continuar
+# Salão em Dia — por onde continuar
 
-Escrito em 15/12/2026. O texto antigo deste arquivo (modelo com servidor, login e assinatura
-mensal) foi trocado por este. A versão anterior continua no histórico do git
-(`git log -- PROXIMO-PASSO.md`).
+Atualizado em 16/12/2026 para o produto **Salão em Dia** (`com.salaoemdia.app`), derivado do Barber Flow.
+O histórico anterior continua no git (`git log -- PROXIMO-PASSO.md`).
 
 ## Como o produto funciona agora (venda única, sem servidor)
 
-- O barbeiro compra **uma vez**. Não existe login, mensalidade nem servidor.
+- O salão compra **uma vez**. Não existe login, mensalidade nem servidor.
 - O app abre direto na agenda. O **robô do WhatsApp** só liga depois que o app é **ativado**.
-- Ativar = o barbeiro manda o **código do aparelho** dele para você, e você devolve um **código de
+- Ativar = o salão manda o **código do aparelho** para você, e você devolve um **código de
   ativação**. Esse código só funciona **naquele celular** e vale para sempre.
-- Quem emite os códigos é só você, com a **pasta de chaves** `BarberFlow-Licencas`
-  (`C:\Users\Gabriel\Documents\BarberFlow-Licencas`). Essa pasta **nunca** vai para o git, para o
-  WhatsApp nem para a internet.
+- Quem emite os códigos é só você, com a **pasta de chaves** `SalaoEmDia-Licencas`
+  (`%USERPROFILE%\Documents\SalaoEmDia-Licencas`). Essa pasta **nunca** vai para o git, para o
+  WhatsApp nem para a internet — e nunca deve ser misturada com a pasta do Barber Flow.
 
 ## Receita 1 — vender: gerar o código de ativação
 
-1. O barbeiro instala o **APK de venda** (receita 2) no celular dele e abre o app.
-2. Ele abre **Instalação › Ativação** (pílula **Instalação**, no alto à direita; o primeiro item da
-   lista, "Ativar o aparelho", também leva lá) e toca em **Enviar pelo WhatsApp** (ou **Copiar**).
-   Isso manda para você o código do aparelho dele, parecido com
+1. O salão instala o **APK de venda** (receita 2) no celular e abre o app.
+2. Quem está configurando abre **Instalação › Ativação** (pílula **Instalação**, no alto à direita;
+   o primeiro item da lista, "Ativar o aparelho", também leva lá) e toca em **Enviar pelo WhatsApp**
+   (ou **Copiar**). Isso manda para você o código do aparelho, parecido com
    `GR9T-PAS9-3J6K-Q96N-01C6-M800-V8QA`.
-3. No seu computador, abra a pasta do projeto `barber-flow` e dê **duplo clique** em
-   `Gerar-Codigo-de-Ativacao.bat`.
+3. No seu computador, abra a pasta do projeto `salao-app` e dê **duplo clique** em
+   `Gerar-Codigo-Salao-em-Dia.bat`.
 4. Na janela preta: cole o código do aparelho e aperte **Enter**. Depois digite o nome do cliente
    (pode deixar em branco) e aperte **Enter**.
-5. Aparece **"PRONTO! O codigo de ativacao foi COPIADO"**. Abra o WhatsApp do barbeiro, cole
+5. Aparece **"PRONTO! O codigo de ativacao foi COPIADO"**. Abra o WhatsApp do cliente, cole
    (**Ctrl + V**) e envie. É um texto longo, e está certo ser longo.
-6. O barbeiro copia a mensagem, abre **Instalação › Ativação**, toca em **Colar** e depois em **Ativar**. Pode
-   colar a mensagem inteira, com "Pronto, tá liberado" junto: o app acha o código sozinho. Deve
-   aparecer **"Pronto! Barber Flow ativado neste aparelho."**
-7. Cada código emitido fica anotado em `BarberFlow-Licencas\registro.csv` (data, cliente, código
+6. No celular do salão, copie a mensagem, abra **Instalação › Ativação**, toque em **Colar** e
+   depois em **Ativar**. Pode colar a mensagem inteira, com "Pronto, tá liberado" junto: o app acha
+   o código sozinho. Deve aparecer **"Pronto! Salão em Dia ativado neste aparelho."**
+7. Cada código emitido fica anotado em `SalaoEmDia-Licencas\registro.csv` (data, cliente, código
    do aparelho e código de ativação).
 
 Se aparecer **"Este código é de outro aparelho"**: o código de ativação foi feito para outro
@@ -41,23 +40,25 @@ e demora alguns segundos. É normal.
 
 ## Receita 2 — montar o APK de venda
 
-No PowerShell, dentro da pasta do projeto `barber-flow`:
+No PowerShell, dentro da pasta do projeto `salao-app`:
 
 ```powershell
 $env:JAVA_HOME = 'C:/Program Files/Android/Android Studio/jbr'
 $env:ANDROID_HOME = 'C:/Users/Gabriel/Documents/android_RN14/android'
-$env:BARBER_FLOW_RELEASE_DIR = "$env:USERPROFILE\Documents\BarberFlow-Licencas"
+$env:SALAO_EM_DIA_RELEASE_DIR = "$env:USERPROFILE\Documents\SalaoEmDia-Licencas"
 .\gradlew.bat --no-daemon --max-workers=1 :android-app:assembleRelease
 ```
 
 O APK pronto fica em `android-app\build\outputs\apk\release\android-app-release.apk`. É esse arquivo
-que você manda para o barbeiro.
+que você manda para o salão.
 
-- Sem a linha do `BARBER_FLOW_RELEASE_DIR`, o Gradle **para** com a mensagem "Para gerar o APK de
-  venda, defina BARBER_FLOW_RELEASE_DIR...". É a trava de segurança: nunca sai APK de venda sem a
+- Sem a linha do `SALAO_EM_DIA_RELEASE_DIR`, o Gradle **para** com a mensagem "Para gerar o APK de
+  venda, defina SALAO_EM_DIA_RELEASE_DIR...". É a trava de segurança: nunca sai APK de venda sem a
   sua assinatura.
-- O APK de venda é assinado com o `release.keystore` da pasta de chaves. **Todas as atualizações
-  futuras** precisam ser assinadas com ele, senão o Android recusa atualizar por cima.
+- Se `SALAO_EM_DIA_RELEASE_DIR` apontar para uma pasta com `BarberFlow` no caminho, o Gradle também
+  **recusa** imediatamente: a chave do Barber Flow nunca pode assinar o Salão em Dia.
+- O APK de venda é assinado com o `release.keystore` da pasta `SalaoEmDia-Licencas`. **Todas as
+  atualizações futuras** precisam ser assinadas com ele, senão o Android recusa atualizar por cima.
 
 ## Aviso importante — APK de teste não é APK de venda
 
@@ -65,12 +66,10 @@ O código do aparelho **muda** conforme a assinatura do APK. O mesmo celular mos
 **APK de teste** (debug, o que sai de `assembleDebug`) e **outro código** no **APK de venda**.
 Portanto, um código de ativação gerado para o APK de teste **não funciona** no APK de venda (e o
 contrário também). Para vender, sempre peça o código **depois** de instalar o APK de venda.
-(Medido em 15/12: no emulador, o debug mostrou `GR9T-...-V8QA` e o de venda mostrou
-`3JHZ-...-10EY`; o código de um foi recusado no outro.)
 
-## Receita 3 — backup da pasta de chaves no pen drive (faça hoje)
+## Receita 3 — backup da pasta de chaves no pen drive (faça assim que gerar as chaves)
 
-**Perder a pasta `BarberFlow-Licencas` = não conseguir mais emitir códigos de ativação e nem
+**Perder a pasta `SalaoEmDia-Licencas` = não conseguir mais emitir códigos de ativação e nem
 atualizar o app dos clientes.** Não existe segunda cópia em lugar nenhum. Faça pelo menos uma cópia
 em pen drive e guarde em local seguro (não deixe o pen drive plugado e não mande a pasta por
 WhatsApp, e-mail ou nuvem).
@@ -84,8 +83,8 @@ WhatsApp, e-mail ou nuvem).
 2. Copiar a pasta inteira (troque `E:` pela letra do seu pen drive):
 
    ```powershell
-   $origem  = "$env:USERPROFILE\Documents\BarberFlow-Licencas"
-   $destino = "E:\BarberFlow-Licencas"
+   $origem  = "$env:USERPROFILE\Documents\SalaoEmDia-Licencas"
+   $destino = "E:\SalaoEmDia-Licencas"
    New-Item -ItemType Directory -Force $destino | Out-Null
    Copy-Item -Recurse -Force "$origem\*" $destino
    ```
@@ -105,42 +104,45 @@ WhatsApp, e-mail ou nuvem).
    ```
 
    Tem que aparecer **TUDO CERTO** e a lista com `chave-venda.pk8`, `chave-venda.kid`,
-   `keystore.properties`, `release.keystore` e `registro.csv` (mais a pasta `bin`). Se aparecer
-   `FALTOU` em algum, repita o passo 2.
+   `chave-atualizacao.pk8`, `chave-atualizacao.pub`, `keystore.properties`, `release.keystore` e
+   `registro.csv` (mais a pasta `bin`). Se aparecer `FALTOU` em algum, repita o passo 2.
 4. Repita o passo 2 e 3 sempre que o `registro.csv` crescer (a cada venda), para a cópia não
    ficar velha.
 
 ## O que já está pronto
 
-- Ativação offline por código (venda única) no app, com a tela **Instalação › Ativação** no lugar da
-  antiga aba Conta; o app abre sem login.
-- Ferramenta do dono (`Gerar-Codigo-de-Ativacao.bat`) e a pasta de chaves criadas; a chave pública
-  de venda (`bf-venda-2026-12`) está em `android-app/licensing-keys.json`.
-- A chave pública de teste antiga (`bf-teste-2026-09-a`) está **aposentada**: o build recusa
+- Ativação offline por código (venda única) no app, com a tela **Instalação › Ativação**; o app abre
+  sem login.
+- Identidade própria do **Salão em Dia**: `applicationId = com.salaoemdia.app`, nome e ícone novos,
+  paleta clara em vinho/nude/berinjela, `User-Agent: SalaoEmDia`.
+- Variáveis `SALAO_EM_DIA_*` com trava no Gradle que bloqueia qualquer caminho contendo `BarberFlow`,
+  cofre padrão `Documents\SalaoEmDia-Licencas`, `scripts\criar-keystore-release.ps1` e
+  `Gerar-Codigo-Salao-em-Dia.bat`.
+- Canal de atualização configurado por padrão para
+  `https://raw.githubusercontent.com/BielWeed/salao-em-dia/canal-atualizacao/manifest.json`.
+- A chave pública de teste antiga (`bf-teste-2026-09-a`) continua **aposentada**: o build recusa
   qualquer APK que a contenha.
-- Provado no emulador em 15/12: atualização do app antigo (com conta) por cima, sem perder a
-  agenda; ativação com o `.bat`; recusa de código de outro aparelho; ativação com APK de venda.
 
 ## O que ainda falta
 
-1. **Teste no celular do dono:** o app que está nele é o de TESTE (debug). O APK de venda tem outro
-   selo e o Android NÃO deixa instalá-lo por cima: só desinstalando, o que apaga a agenda do
-   celular. Por isso o celular de teste do dono continua no APK de teste: atualizar com
-   `adb install -r` do debug novo (nunca desinstalar nem limpar dados), abrir **Instalação › Ativação**, gerar
-   o código com o `.bat` a partir do código do aparelho que aparece NESSE app, e ativar. Conferir
-   também que o app abre sem login (a conta antiga some sozinha).
-2. **Backup do código do app:** o pen drive salva a pasta `BarberFlow-Licencas` (chave, selo e
-   ferramenta), o que basta para continuar emitindo códigos. Código do app: GitHub em dia (CI verde
-   em bdd1371, 16/12/2026).
-3. Pendências de produto que continuam valendo desde setembro (nenhuma depende de servidor):
-   matriz de mensagens C3/C1, reteste D1 (fechar das recentes, reabrir, mandar mensagem), onboarding guiado
-   sem ADB (o barbeiro instala e configura tudo sozinho no celular) e revisão jurídica.
-4. Preço da venda: decisão do dono.
-5. Conta de desenvolvedor Google Play (US$ 25, taxa única) para entregar pela Play Store: tira o aviso do
-   Play Protect e o "Acesso negado ao app". Decisão do dono em 16/12/2026: pagar em janeiro/2027. Contexto: desde
-   30/09/2026 o Brasil exige desenvolvedor cadastrado nas lojas participantes; para app instalado por arquivo o
-   Google prevê a exigência em 2027 (developer.android.com/developer-verification). A Play exige `targetSdk` 36.
-6. Guia de instalação com fotos dos avisos do Android para mandar ao barbeiro junto com o APK.
+1. **Gerar as chaves próprias do Salão em Dia (dono/agente):** criar `release.keystore`
+   (`.\scripts\criar-keystore-release.ps1`), a chave de venda (`nova-chave`) e a chave de
+   atualização (`atualizacao-chaves`) em `Documents\SalaoEmDia-Licencas`, atualizar
+   `android-app/licensing-keys.json` (que ainda contém a chave pública do Barber Flow) e fazer o
+   backup da pasta no pen drive.
+2. **Criar o repositório `BielWeed/salao-em-dia` no GitHub (dono):** criar o repositório próprio do
+   Salão em Dia, configurar o `origin` desta cópia e a branch `canal-atualizacao` para hospedar o
+   `manifest.json` (nunca empurrar para o repositório do Barber Flow).
+3. **Validar o robô no WhatsApp real:** testar em aparelho físico com WhatsApp Business real o fluxo
+   completo de atendimento do salão (matriz de mensagens C3/C1, reteste D1 após fechar das recentes,
+   onboarding guiado sem ADB).
+4. **Revisão jurídica e preço da venda:** decisão do dono.
+5. **Conta de desenvolvedor Google Play (US$ 25, taxa única)** para entregar pela Play Store: tira o
+   aviso do Play Protect e o "Acesso negado ao app". Decisão do dono em 16/12/2026: pagar em
+   janeiro/2027. Contexto: desde 30/09/2026 o Brasil exige desenvolvedor cadastrado nas lojas
+   participantes; para app instalado por arquivo o Google prevê a exigência em 2027
+   (developer.android.com/developer-verification). A Play exige `targetSdk` 36.
+6. **Guia de instalação com fotos** dos avisos do Android para mandar ao salão junto com o APK.
 
 ## Ambiente de trabalho (Windows, PowerShell)
 
@@ -158,7 +160,8 @@ $env:ANDROID_HOME = 'C:/Users/Gabriel/Documents/android_RN14/android'
 - Instalar no celular de uso: **só** `adb install -r`. Nunca `uninstall`, `pm clear` ou
   `connectedDebugAndroidTest` nesse aparelho (apagam a agenda e a ativação).
 - Quem desenvolve testa no **emulador** (`Pixel_3a_API_34_extension_level_7_x86_64`).
-- Documentos de referência: o desenho em `docs/superpowers/specs/2026-12-15-ativacao-offline-design.md`
-  e o plano em `docs/superpowers/plans/2026-12-15-ativacao-offline.md`.
-- Repositório: `https://github.com/BielWeed/bgod.git`, branch de trabalho
-  `codex/jornada-navegacao`. Nada foi integrado na `main` nem publicado.
+- Documentos de referência: `AVISO-SALAO.md`, o desenho em
+  `docs/superpowers/specs/2026-12-15-ativacao-offline-design.md` e o plano em
+  `docs/superpowers/plans/2026-12-15-ativacao-offline.md`.
+- Repositório previsto: `https://github.com/BielWeed/salao-em-dia.git`, branch de trabalho `salao`
+  (ainda sem `origin` até o dono criar o repositório).

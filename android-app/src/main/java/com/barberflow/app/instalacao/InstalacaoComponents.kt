@@ -174,7 +174,7 @@ internal fun InstalacaoSectionHeader(title: String, modifier: Modifier = Modifie
     )
 }
 
-/** Cartão branco do desenho 07: fundo #FFFFFF, borda 1dp `outlineVariant` (#E9E4DC), cantos 16dp, sem sombra. */
+/** Cartão branco do desenho 07: fundo #FFFFFF, borda 1dp `outlineVariant` (#EDE4E7), cantos 16dp, sem sombra. */
 @Composable
 internal fun InstalacaoCard(
     modifier: Modifier = Modifier,

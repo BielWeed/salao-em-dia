@@ -106,7 +106,7 @@ class UpdateKeyVault internal constructor(
             throw IllegalStateException(
                 "A chave de atualização ($PRIVATE_KEY_FILE) não foi encontrada em ${dir.absolutePath}. " +
                     "Rode 'atualizacao-chaves' ou copie para essa pasta a cópia de segurança (pen drive) " +
-                    "da pasta BarberFlow-Licencas.",
+                    "da pasta SalaoEmDia-Licencas.",
             )
         }
 

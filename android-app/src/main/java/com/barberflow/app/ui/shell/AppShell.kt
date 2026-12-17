@@ -8,7 +8,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.CalendarMonth
-import androidx.compose.material.icons.outlined.ContentCut
+import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.Person
 import androidx.compose.material3.Icon
@@ -94,5 +94,5 @@ private fun MainTab.icon(): ImageVector = when (this) {
     MainTab.HOJE -> Icons.Outlined.Home
     MainTab.AGENDA -> Icons.Outlined.CalendarMonth
     MainTab.CLIENTES -> Icons.Outlined.Person
-    MainTab.BARBEARIA -> Icons.Outlined.ContentCut
+    MainTab.BARBEARIA -> Icons.Outlined.AutoAwesome
 }

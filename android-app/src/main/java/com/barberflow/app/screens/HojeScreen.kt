@@ -66,8 +66,8 @@ import com.barberflow.app.update.UPDATE_BANNER_TITLE
 import com.barberflow.app.update.rememberAvailableUpdate
 import kotlinx.coroutines.delay
 
-/** Trilha da barra de progresso e divisória interna sobre o cartão escuro (#1B1D20). */
-private val DarkCardTrack = Color(0xFF34373C)
+/** Trilha da barra de progresso e divisória interna sobre o cartão escuro (#2A1E26). */
+private val DarkCardTrack = Color(0xFF4A3844)
 private const val CLOCK_REFRESH_MS = 30_000L
 
 /**

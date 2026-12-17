@@ -59,7 +59,7 @@ val publicLicenseKeys: String = run {
     groovy.json.JsonOutput.toJson(canonical)
 }
 
-val defaultUpdateManifestUrl = "https://raw.githubusercontent.com/BielWeed/bgod/canal-atualizacao/manifest.json"
+val defaultUpdateManifestUrl = "https://raw.githubusercontent.com/BielWeed/salao-em-dia/canal-atualizacao/manifest.json"
 
 fun validateUpdateManifestUrl(url: String) {
     try {
@@ -99,8 +99,18 @@ fun validateUpdatePublicKey(publicKey: String): String = try {
     throw GradleException("Update inputs require HTTPS and a base64 SPKI public EC P-256 key.")
 }
 
-val releaseDir: java.io.File? = providers.environmentVariable("BARBER_FLOW_RELEASE_DIR").orNull
-    ?.takeIf { it.isNotBlank() }?.let { file(it) }
+val releaseDir: java.io.File? = providers.environmentVariable("SALAO_EM_DIA_RELEASE_DIR").orNull
+    ?.takeIf { it.isNotBlank() }
+    ?.let { raw ->
+        val dir = file(raw)
+        val hasBarberFlow = raw.contains("BarberFlow", ignoreCase = true) ||
+            dir.absolutePath.contains("BarberFlow", ignoreCase = true) ||
+            runCatching { dir.canonicalPath.contains("BarberFlow", ignoreCase = true) }.getOrDefault(false)
+        if (hasBarberFlow) {
+            throw GradleException("Esta pasta é do Barber Flow. O Salão em Dia tem chaves próprias em Documents\\SalaoEmDia-Licencas; nunca assine o Salão em Dia com a chave do Barber Flow.")
+        }
+        dir
+    }
 val releaseProps: java.io.File? = releaseDir?.resolve("keystore.properties")?.takeIf { it.isFile }
 val hasReleaseSigning = releaseProps != null && releaseDir!!.resolve(
     Properties().apply { releaseProps.inputStream().use { load(it) } }.getProperty("storeFile", "release.keystore")
@@ -110,14 +120,14 @@ val wantsReleaseBuild = gradle.startParameter.taskNames.any { task ->
     (name.startsWith("assemble") || name.startsWith("bundle") || name.startsWith("package")) && name.contains("release")
 }
 if (wantsReleaseBuild && !hasReleaseSigning) {
-    throw GradleException("Para gerar o APK de venda, defina BARBER_FLOW_RELEASE_DIR com a pasta que tem release.keystore e keystore.properties.")
+    throw GradleException("Para gerar o APK de venda, defina SALAO_EM_DIA_RELEASE_DIR com a pasta que tem release.keystore e keystore.properties.")
 }
 
-val envUpdateManifestUrl = publicBuildValue("BARBER_FLOW_UPDATE_MANIFEST_URL")
-val envUpdatePublicKey = publicBuildValue("BARBER_FLOW_UPDATE_PUBLIC_KEY")
+val envUpdateManifestUrl = publicBuildValue("SALAO_EM_DIA_UPDATE_MANIFEST_URL")
+val envUpdatePublicKey = publicBuildValue("SALAO_EM_DIA_UPDATE_PUBLIC_KEY")
 
-// Debug nunca lê chave-atualizacao.pub de BARBER_FLOW_RELEASE_DIR: fica vazio (NotConfigured),
-// salvo quando BARBER_FLOW_UPDATE_PUBLIC_KEY for definida explicitamente.
+// Debug nunca lê chave-atualizacao.pub de SALAO_EM_DIA_RELEASE_DIR: fica vazio (NotConfigured),
+// salvo quando SALAO_EM_DIA_UPDATE_PUBLIC_KEY for definida explicitamente.
 val debugUpdatePublicKey: String = if (envUpdatePublicKey.isNotEmpty()) {
     validateUpdatePublicKey(envUpdatePublicKey)
 } else {
@@ -129,8 +139,8 @@ val debugUpdateManifestUrl: String = if (debugUpdatePublicKey.isNotEmpty()) {
     ""
 }
 
-// Release usa a URL padrão fixa (sobrescrevível por BARBER_FLOW_UPDATE_MANIFEST_URL) e lê somente
-// chave-atualizacao.pub de BARBER_FLOW_RELEASE_DIR (ou cai para BARBER_FLOW_UPDATE_PUBLIC_KEY).
+// Release usa a URL padrão fixa (sobrescrevível por SALAO_EM_DIA_UPDATE_MANIFEST_URL) e lê somente
+// chave-atualizacao.pub de SALAO_EM_DIA_RELEASE_DIR (ou cai para SALAO_EM_DIA_UPDATE_PUBLIC_KEY).
 val releaseUpdateManifestUrl: String = envUpdateManifestUrl.ifEmpty { defaultUpdateManifestUrl }
 validateUpdateManifestUrl(releaseUpdateManifestUrl)
 
@@ -151,14 +161,14 @@ val releaseUpdatePublicKey: String = if (releaseUpdatePublicKeyRaw.isNotEmpty())
     ""
 }
 if (wantsReleaseBuild && releaseUpdatePublicKey.isEmpty()) {
-    throw GradleException("Para gerar o APK de venda, crie a chave de atualização (atualizacao-chaves) na pasta BARBER_FLOW_RELEASE_DIR.")
+    throw GradleException("Para gerar o APK de venda, crie a chave de atualização (atualizacao-chaves) na pasta SALAO_EM_DIA_RELEASE_DIR.")
 }
 
 android {
     namespace = "com.barberflow.app"
     compileSdk = 35
     defaultConfig {
-        applicationId = "com.barberflow.app"
+        applicationId = "com.salaoemdia.app"
         minSdk = 26
         targetSdk = 35
         versionCode = 7

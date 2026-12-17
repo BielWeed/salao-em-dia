@@ -3,8 +3,8 @@
 Sem canal configurado no build, a aba **Instalação → Atualizações** informa que as atualizações automáticas ainda não foram ligadas neste aparelho e nenhuma requisição de rede é feita. O build exige as duas variáveis públicas juntas (ou nenhuma):
 
 ```powershell
-$env:BARBER_FLOW_UPDATE_MANIFEST_URL = 'https://raw.githubusercontent.com/BielWeed/bgod/canal-atualizacao/manifest.json'
-$env:BARBER_FLOW_UPDATE_PUBLIC_KEY = '<chave pública X.509 SPKI em base64 gerada por atualizacao-chaves>'
+$env:SALAO_EM_DIA_UPDATE_MANIFEST_URL = 'https://raw.githubusercontent.com/BielWeed/salao-em-dia/canal-atualizacao/manifest.json'
+$env:SALAO_EM_DIA_UPDATE_PUBLIC_KEY = '<chave pública X.509 SPKI em base64 gerada por atualizacao-chaves>'
 .\scripts\barber-flow.ps1 build
 ```
 
@@ -12,10 +12,10 @@ A chave do manifesto de atualização é independente da chave de ativação (`c
 
 ## Hospedagem
 
-O repositório GitHub `BielWeed/bgod` é público:
+O repositório GitHub `BielWeed/salao-em-dia` é público:
 
-- **Manifesto assinado:** `https://raw.githubusercontent.com/BielWeed/bgod/canal-atualizacao/manifest.json`
-  - Responde HTTP 200 diretamente. `UpdateClient` **não** segue redirecionamentos, limita a resposta a 16 KiB, usa `User-Agent: BarberFlow`, aplica timeouts e não envia identificadores da barbearia nem dos clientes.
+- **Manifesto assinado:** `https://raw.githubusercontent.com/BielWeed/salao-em-dia/canal-atualizacao/manifest.json`
+  - Responde HTTP 200 diretamente. `UpdateClient` **não** segue redirecionamentos, limita a resposta a 16 KiB, usa `User-Agent: SalaoEmDia`, aplica timeouts e não envia identificadores do salão nem dos clientes.
 - **APK release:** anexo de um GitHub Release (o GitHub redireciona para o CDN de assets; `UpdateDownloader` segue manualmente até 5 redirecionamentos exclusivamente HTTPS na porta 443).
 
 ## Como funciona dentro do app
@@ -28,14 +28,14 @@ O repositório GitHub `BielWeed/bgod` é público:
    - **Validade máxima:** 180 dias (`expiresAt - issuedAt <= 180 dias`).
    - Se assinatura, estrutura, `packageName`, URL HTTPS ou hash falharem (ou `expiresAt - issuedAt > 180 dias`), a atualização é recusada com aviso de segurança.
    - Se a assinatura e todos os campos forem íntegros, mas o manifesto estiver fora da janela de validade (expirado ou `issuedAt` no futuro por relógio atrasado), a consulta manual exibe mensagem neutra (*"Não deu para confirmar a atualização agora. Tente mais tarde."*) sem tom de alarme.
-3. **Download dentro do app (`UpdateDownloader`):** após toque explícito em **Atualizar agora**, o app baixa o APK para `filesDir/updates/<versionCode>.apk.part` (somente HTTPS, até 5 redirects HTTPS, limite de 150 MB, prazo de 10 minutos, `User-Agent: BarberFlow`), calcula o **SHA-256** em streaming (comparação em tempo constante contra o hash do manifesto assinado) e só renomeia para `<versionCode>.apk` se o hash bater. Em qualquer falha o `.part` é apagado. Ao abrir o app, `UpdateCleanup` apaga `.part` antigos e APKs com versão menor ou igual à instalada.
+3. **Download dentro do app (`UpdateDownloader`):** após toque explícito em **Atualizar agora**, o app baixa o APK para `filesDir/updates/<versionCode>.apk.part` (somente HTTPS, até 5 redirects HTTPS, limite de 150 MB, prazo de 10 minutos, `User-Agent: SalaoEmDia`), calcula o **SHA-256** em streaming (comparação em tempo constante contra o hash do manifesto assinado) e só renomeia para `<versionCode>.apk` se o hash bater. Em qualquer falha o `.part` é apagado. Ao abrir o app, `UpdateCleanup` apaga `.part` antigos e APKs com versão menor ou igual à instalada.
 4. **Conferência do APK antes de instalar (`UpdateApkValidator`):** antes de entregar o arquivo ao sistema, o app lê o APK baixado e exige:
    - mesmo `packageName` do app instalado;
    - `versionCode` maior que o instalado **e** igual ao do manifesto assinado;
    - **mesmo certificado de assinatura** do app instalado (API 28+: `GET_SIGNING_CERTIFICATES`, com fallback para `GET_SIGNATURES` caso `signingInfo` venha nulo no `getPackageArchiveInfo`; API 26–27: `GET_SIGNATURES`).
    - Qualquer divergência apaga o APK baixado imediatamente.
 5. **Instalação via `PackageInstaller` (`UpdateInstaller`):**
-   - Se o aparelho ainda não liberou "Instalar apps desconhecidos" para o Barber Flow, a tela leva o usuário para o ajuste do Android e retoma ao voltar.
+   - Se o aparelho ainda não liberou "Instalar apps desconhecidos" para o Salão em Dia, a tela leva o usuário para o ajuste do Android e retoma ao voltar.
    - Abandona qualquer sessão pendente anterior (`abandonSession`) antes de criar a nova sessão `MODE_FULL_INSTALL` com `USER_ACTION_REQUIRED` (sempre exige confirmação explícita do usuário na tela oficial do Android; nunca há instalação silenciosa).
    - No Android 10+, se o app estiver em segundo plano quando `STATUS_PENDING_USER_ACTION` chegar, o `UpdateRuntime` guarda o `confirmIntent` e abre a tela de confirmação do Android uma única vez quando o usuário retornar ao painel de Atualizações (`ON_RESUME`) ou tocar no botão da tela.
 
@@ -48,12 +48,12 @@ O repositório GitHub `BielWeed/bgod` é público:
 Payload UTF-8 (datas em Unix milissegundos):
 
 ```json
-{"packageName":"com.barberflow.app","versionCode":6,"versionName":"0.5.0","issuedAt":1700000000000,"expiresAt":1710368000000,"downloadUrl":"https://github.com/BielWeed/bgod/releases/download/v0.5.0/android-app-release.apk","sha256":"<64 caracteres hexadecimais minúsculos do APK>"}
+{"packageName":"com.salaoemdia.app","versionCode":6,"versionName":"0.5.0","issuedAt":1700000000000,"expiresAt":1710368000000,"downloadUrl":"https://github.com/BielWeed/salao-em-dia/releases/download/v0.5.0/android-app-release.apk","sha256":"<64 caracteres hexadecimais minúsculos do APK>"}
 ```
 
 ## Ferramenta de publicação (`license-tool`)
 
-As chaves e o manifesto são gerados localmente pelo módulo `:license-tool`, usando a mesma pasta de cofre da chave de venda (`%USERPROFILE%\Documents\BarberFlow-Licencas`, ou `--pasta <diretorio>`):
+As chaves e o manifesto são gerados localmente pelo módulo `:license-tool`, usando a mesma pasta de cofre da chave de venda (`%USERPROFILE%\Documents\SalaoEmDia-Licencas`, ou `--pasta <diretorio>`):
 
 1. **Criar o par de chaves de atualização (uma única vez):**
 
@@ -62,12 +62,12 @@ As chaves e o manifesto são gerados localmente pelo módulo `:license-tool`, us
 ```
 
 - Grava a chave privada EC P-256 em `chave-atualizacao.pk8` dentro do cofre (recusa sobrescrever se já existir).
-- Imprime **apenas** a chave pública X.509 SPKI em base64 (o valor exato para `BARBER_FLOW_UPDATE_PUBLIC_KEY`).
+- Imprime **apenas** a chave pública X.509 SPKI em base64 (o valor exato para `SALAO_EM_DIA_UPDATE_PUBLIC_KEY`).
 
 2. **Gerar e assinar `manifest.json` a partir do APK release e do `output-metadata.json` do Gradle:**
 
 ```powershell
-.\gradlew.bat --no-daemon :license-tool:run --args="atualizacao-manifesto --apk android-app/build/outputs/apk/release/android-app-release.apk --metadata android-app/build/outputs/apk/release/output-metadata.json --url https://github.com/BielWeed/bgod/releases/download/v0.5.0/android-app-release.apk --dias 120 --anterior atualizacao/manifest.json --saida atualizacao/manifest.json"
+.\gradlew.bat --no-daemon :license-tool:run --args="atualizacao-manifesto --apk android-app/build/outputs/apk/release/android-app-release.apk --metadata android-app/build/outputs/apk/release/output-metadata.json --url https://github.com/BielWeed/salao-em-dia/releases/download/v0.5.0/android-app-release.apk --dias 120 --anterior atualizacao/manifest.json --saida atualizacao/manifest.json"
 ```
 
 - Lê `applicationId`, `versionCode` e `versionName` direto do `output-metadata.json` gerado pelo Android Gradle Plugin.
@@ -78,10 +78,10 @@ As chaves e o manifesto são gerados localmente pelo módulo `:license-tool`, us
 
 ## O que acontece se a chave do manifesto se perder
 
-A chave pública (`BARBER_FLOW_UPDATE_PUBLIC_KEY`) fica embutida dentro de cada APK instalado. Se o arquivo privado `chave-atualizacao.pk8` for perdido:
+A chave pública (`SALAO_EM_DIA_UPDATE_PUBLIC_KEY`) fica embutida dentro de cada APK instalado. Se o arquivo privado `chave-atualizacao.pk8` for perdido:
 
 - Os aparelhos já instalados **não aceitarão** manifestos assinados por uma chave nova — a atualização dentro do app deixará de funcionar nesses aparelhos.
 - A única maneira de recuperar o canal nos aparelhos já instalados é **reinstalação/atualização manual** enviando um novo APK compilado com a nova chave pública (desde que assinado com a mesma `release.keystore` do Android, os dados locais são preservados na atualização manual; se a `release.keystore` também se perder, o Android exigirá desinstalar antes de instalar).
-- Por isso, faça cópia de segurança da pasta inteira `Documents\BarberFlow-Licencas` (`release.keystore`, `keystore.properties`, `chave-venda.pk8`, `chave-venda.kid` e `chave-atualizacao.pk8`) em mídia externa guardada fora do computador.
+- Por isso, faça cópia de segurança da pasta inteira `Documents\SalaoEmDia-Licencas` (`release.keystore`, `keystore.properties`, `chave-venda.pk8`, `chave-venda.kid` e `chave-atualizacao.pk8`) em mídia externa guardada fora do computador.
 
 Debug e release assinados com chaves Android diferentes não se atualizam mutuamente. Hospedagem/IP e metadados de acesso precisam constar da política de privacidade.

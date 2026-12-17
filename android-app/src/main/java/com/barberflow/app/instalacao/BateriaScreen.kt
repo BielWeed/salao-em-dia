@@ -58,10 +58,10 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 
-private val IllustrationStripBackground = Color(0xFFECE8E2)
-private val IllustrationSideBackground = Color(0xFFE6E1D9)
-private val IllustrationSideBorder = Color(0xFFD5CFC5)
-private val IllustrationLineMuted = Color(0xFFD0C9BE)
+private val IllustrationStripBackground = Color(0xFFEFE6EA)
+private val IllustrationSideBackground = Color(0xFFE8DCE1)
+private val IllustrationSideBorder = Color(0xFFD4C5CB)
+private val IllustrationLineMuted = Color(0xFFCFC0C6)
 
 /**
  * Tela "Deixar o robô sempre ligado" (desenhos 08 e 08b aprovados):

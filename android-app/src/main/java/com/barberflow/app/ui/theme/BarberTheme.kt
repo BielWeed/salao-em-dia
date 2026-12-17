@@ -12,47 +12,47 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
 /**
- * Tons do desenho aprovado (16/12/2026) que o `ColorScheme` do Material não tem lugar para guardar.
- * Os demais tons (fundo, cartão, texto, cobre...) moram em [BarberColorScheme].
+ * Tons do desenho aprovado (Salão em Dia) que o `ColorScheme` do Material não tem lugar para guardar.
+ * Os demais tons (fundo, cartão, texto, destaque...) moram em [BarberColorScheme].
  */
 object BarberColors {
     /** Cartão escuro do resumo do dia. */
-    val DarkCard = Color(0xFF1B1D20)
+    val DarkCard = Color(0xFF2A1E26)
     /** Rótulos pequenos sobre o cartão escuro. */
-    val DarkCardLabel = Color(0xFFB9B4AC)
+    val DarkCardLabel = Color(0xFFC9B8C1)
     /** Barra de progresso sobre o cartão escuro. */
-    val DarkCardBar = Color(0xFFD2703F)
+    val DarkCardBar = Color(0xFFE07A9A)
     /** "Ok" / confirmado: ícone e fundo. */
     val Ok = Color(0xFF2E8B57)
     /** "Ok" quando é texto (contraste maior). */
     val OkText = Color(0xFF1E6B47)
     /** Chip selecionado: fundo (texto branco). */
-    val ChipSelected = Color(0xFF16181B)
+    val ChipSelected = Color(0xFF2A1E26)
 }
 
 internal val BarberColorScheme = lightColorScheme(
-    primary = Color(0xFFB4532A),
+    primary = Color(0xFFA23B5F),
     onPrimary = Color.White,
-    primaryContainer = Color(0xFFF7E7DE),
-    onPrimaryContainer = Color(0xFF7A3416),
-    secondary = Color(0xFF16181B),
+    primaryContainer = Color(0xFFF8E6EC),
+    onPrimaryContainer = Color(0xFF6E2440),
+    secondary = Color(0xFF2A1E26),
     onSecondary = Color.White,
-    secondaryContainer = Color(0xFFF7E7DE),
-    onSecondaryContainer = Color(0xFF7A3416),
+    secondaryContainer = Color(0xFFF8E6EC),
+    onSecondaryContainer = Color(0xFF6E2440),
     tertiary = BarberColors.Ok,
     onTertiary = Color.White,
     tertiaryContainer = Color(0xFFDFF0E6),
     onTertiaryContainer = BarberColors.OkText,
-    background = Color(0xFFF7F5F1),
-    onBackground = Color(0xFF16181B),
+    background = Color(0xFFFAF6F4),
+    onBackground = Color(0xFF1E1A1C),
     surface = Color.White,
-    onSurface = Color(0xFF16181B),
-    surfaceVariant = Color(0xFFEFEAE2),
-    onSurfaceVariant = Color(0xFF6B6760),
-    surfaceTint = Color(0xFFB4532A),
+    onSurface = Color(0xFF1E1A1C),
+    surfaceVariant = Color(0xFFF2EAED),
+    onSurfaceVariant = Color(0xFF6E6168),
+    surfaceTint = Color(0xFFA23B5F),
     // outline = contorno de campo/botão (precisa de contraste ≥3:1); outlineVariant = borda de cartão do desenho.
-    outline = Color(0xFF8E877D),
-    outlineVariant = Color(0xFFE9E4DC),
+    outline = Color(0xFF8F8088),
+    outlineVariant = Color(0xFFEDE4E7),
     error = Color(0xFFB3261E),
     onError = Color.White,
     errorContainer = Color(0xFFF9DEDC),

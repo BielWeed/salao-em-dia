@@ -32,13 +32,13 @@ internal data class AvatarColorPair(
 
 /** Paleta harmônica com o BarberTheme para diferenciar visualmente os contatos por nome. */
 internal val CONVERSAS_AVATAR_PALETTE: List<AvatarColorPair> = listOf(
-    AvatarColorPair(container = Color(0xFFF7E7DE), content = Color(0xFF7A3416)), // cobre suave
+    AvatarColorPair(container = Color(0xFFF8E6EC), content = Color(0xFF6E2440)), // rosa vinho suave
     AvatarColorPair(container = Color(0xFFDFF0E6), content = Color(0xFF1E6B47)), // verde sálvia
     AvatarColorPair(container = Color(0xFFE1ECF7), content = Color(0xFF1E4E79)), // azul ardósia
-    AvatarColorPair(container = Color(0xFFFAECD8), content = Color(0xFF8A4B08)), // âmbar mel
+    AvatarColorPair(container = Color(0xFFF7EBDC), content = Color(0xFF6E4810)), // champanhe dourado
     AvatarColorPair(container = Color(0xFFF0E4F5), content = Color(0xFF5D2D75)), // ameixa suave
     AvatarColorPair(container = Color(0xFFDCF0EE), content = Color(0xFF145B56)), // petróleo
-    AvatarColorPair(container = Color(0xFFF9E2E2), content = Color(0xFF8B2626)), // terracota rosa
+    AvatarColorPair(container = Color(0xFFE6E6F7), content = Color(0xFF3B387A)), // lavanda índigo
     AvatarColorPair(container = Color(0xFFEAEFD8), content = Color(0xFF475B16)), // oliva
 )
 

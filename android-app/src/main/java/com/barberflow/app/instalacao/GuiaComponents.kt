@@ -42,12 +42,12 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.barberflow.app.ui.theme.BarberColors
 
-internal val GuiaProgressFutureColor = Color(0xFFE2DDD4)
-internal val GuiaCardDoneBackground = Color(0xFFFBFAF8)
-internal val GuiaCardFutureBackground = Color(0xFFF4F1EC)
-internal val GuiaFutureCircleBorder = Color(0xFFC9C3B9)
-internal val GuiaFutureTitleColor = Color(0xFF8A857D)
-internal val GuiaFutureBodyColor = Color(0xFF9C978F)
+internal val GuiaProgressFutureColor = Color(0xFFDDD0D5)
+internal val GuiaCardDoneBackground = Color(0xFFFCFAFA)
+internal val GuiaCardFutureBackground = Color(0xFFF5EEF0)
+internal val GuiaFutureCircleBorder = Color(0xFF8F8088)
+internal val GuiaFutureTitleColor = Color(0xFF63555C)
+internal val GuiaFutureBodyColor = Color(0xFF72636B)
 internal val GuiaAllDoneBannerBackground = Color(0xFFE8F3EC)
 internal val GuiaAllDoneBannerBorder = Color(0xFFCFE6D8)
 internal val GuiaAllDoneBannerBody = Color(0xFF2D4A3A)

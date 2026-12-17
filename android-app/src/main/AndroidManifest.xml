@@ -11,13 +11,13 @@
     <queries>
         <package android:name="com.whatsapp.w4b"/>
     </queries>
-    <application android:name=".BarberFlowApplication" android:allowBackup="false" android:icon="@drawable/ic_barber_flow" android:label="Barber Flow" android:theme="@style/Theme.BarberFlow" android:supportsRtl="true">
+    <application android:name=".BarberFlowApplication" android:allowBackup="false" android:icon="@drawable/ic_salao_em_dia" android:label="Salão em Dia" android:theme="@style/Theme.BarberFlow" android:supportsRtl="true">
         <activity android:name=".MainActivity" android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/>
             </intent-filter>
         </activity>
-        <service android:name=".messaging.WhatsAppNotificationService" android:label="Barber Flow — mensagens" android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE" android:exported="true">
+        <service android:name=".messaging.WhatsAppNotificationService" android:label="Salão em Dia — mensagens" android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE" android:exported="true">
             <intent-filter><action android:name="android.service.notification.NotificationListenerService"/></intent-filter>
         </service>
         <receiver android:name=".update.UpdateInstallReceiver" android:exported="false"/>

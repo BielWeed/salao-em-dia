@@ -59,11 +59,11 @@ import java.time.LocalTime
 import java.time.ZoneOffset
 
 /** Tons pontuais do desenho aprovado sem token direto no ColorScheme. */
-internal val AgendaSegmentedTrackColor = Color(0xFFEFEAE2)
-internal val AgendaCancelledCardColor = Color(0xFFF1EDE6)
-internal val AgendaFreeSlotBorderColor = Color(0xFFD9D3C9)
-internal val AgendaDragHandleColor = Color(0xFFD9D2C6)
-internal val AgendaMutedTextColor = Color(0xFF9C978F)
+internal val AgendaSegmentedTrackColor = Color(0xFFF2EAED)
+internal val AgendaCancelledCardColor = Color(0xFFF3ECEF)
+internal val AgendaFreeSlotBorderColor = Color(0xFF94858D)
+internal val AgendaDragHandleColor = Color(0xFF9B8C94)
+internal val AgendaMutedTextColor = Color(0xFF72636B)
 
 @Composable
 internal fun AgendaSectionLabel(text: String, modifier: Modifier = Modifier) {

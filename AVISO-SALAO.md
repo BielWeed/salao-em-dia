@@ -1,20 +1,44 @@
-# AVISO — este projeto é a base do futuro app de SALÃO
+# AVISO — Salão em Dia (app de salão derivado do Barber Flow)
 
-Esta pasta é uma **cópia** do Barber Flow (de `Documents\barber-flow`, versão 0.5.1, commit 26ea887),
-feita em 16/12/2026 a pedido do dono. Ela vai ser **totalmente alterada para virar um aplicativo de
-salão de beleza**: mesma estrutura e mesma lógica (agenda, clientes, serviços, robô de WhatsApp,
-ativação offline), com textos, serviços, regras e visual de salão.
+Esta pasta (`salao-app`) é uma **cópia** do Barber Flow (de `Documents\barber-flow`, versão 0.5.1,
+commit 26ea887), feita em 16/12/2026 a pedido do dono, adaptada para o aplicativo de salão de beleza
+**Salão em Dia**: mesma estrutura e mesma lógica (agenda, clientes, serviços, profissionais, robô de
+WhatsApp, ativação offline), com identidade, visual, vocabulário e chaves próprias de salão.
 
 O Barber Flow original continua intacto na pasta dele. Nada feito aqui deve voltar para lá.
 
-## Antes de qualquer versão do app de salão
+## O que a frente F3 já resolveu
 
-- **Identidade própria:** trocar `applicationId`/`namespace` (`com.barberflow.app`), nome do app e ícone.
-  Com o mesmo pacote, ele brigaria com o Barber Flow no celular.
-- **Chaves próprias, nunca as do Barber Flow:** keystore de assinatura, chave de venda (ativação) e
-  chave de atualização novas, num cofre próprio (não `Documents\BarberFlow-Licencas`).
-  `android-app/licensing-keys.json` ainda tem a chave PÚBLICA de venda do Barber Flow: gerar uma nova.
-- **Canal de atualização próprio:** o endereço do manifesto ainda aponta para `BielWeed/bgod`
-  (`docs/UPDATE_CHANNEL.md`, `android-app/build.gradle.kts`). Trocar antes de publicar qualquer coisa.
-- **Sem remoto:** esta cópia não tem `origin`. Nunca empurrar para o repositório do Barber Flow.
-  Branch de trabalho: `salao`.
+- **Identidade própria:** `applicationId = "com.salaoemdia.app"` (os pacotes Kotlin internos e o
+  `namespace` continuam `com.barberflow.app`, invisíveis ao usuário), nome do app **"Salão em Dia"**,
+  serviço **"Salão em Dia — mensagens"**, ícone vetorial `@drawable/ic_salao_em_dia` e
+  `User-Agent: SalaoEmDia` — não briga mais com o Barber Flow no mesmo celular.
+- **Paleta de cores de salão:** tema claro vinho/nude/berinjela (`#A23B5F`, `#FAF6F4`, `#2A1E26` e
+  apoios) aplicado em `BarberTheme.kt`, `styles.xml` e cores fixas de telas/componentes (sem alterar
+  as cores que imitam o WhatsApp no exemplo de conversa).
+- **Cofre, variáveis de build e trava anti-mistura:**
+  - Pasta padrão de chaves trocada para `%USERPROFILE%\Documents\SalaoEmDia-Licencas` em
+    `license-tool/`, `scripts/criar-keystore-release.ps1` (alias `salaoemdia`,
+    `CN=Salao em Dia, O=Salao em Dia, C=BR`, `SALAO_EM_DIA_KS_PASS`), `.gitignore` e
+    `Gerar-Codigo-Salao-em-Dia.bat`.
+  - Variáveis de build trocadas para `SALAO_EM_DIA_RELEASE_DIR`,
+    `SALAO_EM_DIA_UPDATE_MANIFEST_URL` e `SALAO_EM_DIA_UPDATE_PUBLIC_KEY`.
+  - Trava no `android-app/build.gradle.kts`: o build **recusa** qualquer `SALAO_EM_DIA_RELEASE_DIR`
+    cujo caminho contenha `BarberFlow` (sem diferenciar maiúsculas), impedindo assinar o Salão em Dia
+    com a chave do Barber Flow.
+- **Canal de atualização e documentação:** endereço padrão do manifesto apontado para
+  `https://raw.githubusercontent.com/BielWeed/salao-em-dia/canal-atualizacao/manifest.json` e
+  documentação principal atualizada para o Salão em Dia e `BielWeed/salao-em-dia`.
+
+## Pendente antes de qualquer versão distribuída
+
+- **Gerar chaves novas (dono/agente):** criar a `release.keystore` (`.\scripts\criar-keystore-release.ps1`),
+  a chave de venda (`nova-chave`) e a chave de atualização (`atualizacao-chaves`) em
+  `Documents\SalaoEmDia-Licencas`, fazer backup no pen drive e substituir a chave pública em
+  `android-app/licensing-keys.json` (este arquivo **ainda** contém a chave pública de venda do Barber
+  Flow e não foi alterado nesta frente).
+- **Criar o repositório no GitHub (dono):** criar `BielWeed/salao-em-dia` (incluindo a branch
+  `canal-atualizacao` para o `manifest.json`) e configurar o remoto `origin` desta cópia. Nunca
+  empurrar para o repositório do Barber Flow. Branch de trabalho: `salao`.
+- **Validar o robô no WhatsApp real:** testar o funcionamento operacional completo no WhatsApp
+  Business em aparelho físico (junto com a frente de textos de telas/robô).

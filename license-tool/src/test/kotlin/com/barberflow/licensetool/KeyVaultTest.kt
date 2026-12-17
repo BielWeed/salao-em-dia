@@ -231,7 +231,7 @@ class KeyVaultTest {
         assertEquals(2, codeBad)
         assertEquals("", outBad.toString(Charsets.UTF_8))
         assertEquals(
-            "Código do aparelho inválido. Peça para o barbeiro copiar de novo em Instalação > Ativação.",
+            "Código do aparelho inválido. Peça para o cliente copiar de novo em Instalação > Ativação.",
             errBad.toString(Charsets.UTF_8).trim(),
         )
 

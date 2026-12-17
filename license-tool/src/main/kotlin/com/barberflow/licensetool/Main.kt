@@ -10,7 +10,7 @@ import java.util.UUID
 import kotlin.system.exitProcess
 
 private const val INVALID_DEVICE_CODE_MESSAGE =
-    "Código do aparelho inválido. Peça para o barbeiro copiar de novo em Instalação > Ativação."
+    "Código do aparelho inválido. Peça para o cliente copiar de novo em Instalação > Ativação."
 
 private const val REGISTER_LOCKED_MESSAGE =
     "O arquivo registro.csv está aberto em outro programa (ex.: Excel). Feche-o e tente de novo."
@@ -27,7 +27,7 @@ fun main(args: Array<String>) {
 internal fun defaultVaultDir(): File {
     val home = System.getenv("USERPROFILE")?.takeIf { it.isNotBlank() }
         ?: System.getProperty("user.home")
-    return File(File(home, "Documents"), "BarberFlow-Licencas")
+    return File(File(home, "Documents"), "SalaoEmDia-Licencas")
 }
 
 internal fun runCli(
@@ -211,7 +211,7 @@ private fun handleNewKey(
     err: PrintStream,
 ): Int {
     if (positional.size != 2) {
-        err.println("Informe um nome para a chave. Exemplo: nova-chave bf-venda-2026-12")
+        err.println("Informe um nome para a chave. Exemplo: nova-chave sed-venda-2026-12")
         return 1
     }
     val kid = positional[1]

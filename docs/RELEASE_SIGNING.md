@@ -1,6 +1,6 @@
 # Assinatura controlada pelo proprietário
 
-A chave que assina o app de venda fica **só com o dono**, na pasta `%USERPROFILE%\Documents\BarberFlow-Licencas` (a mesma da chave que assina os códigos de ativação). Nada disso entra no repositório, no chat, no Gradle ou no `.env`. O APK debug usa outra chave (`~/.android/debug.keystore`) e não é a versão de venda.
+A chave que assina o **Salão em Dia** de venda fica **só com o dono**, na pasta `%USERPROFILE%\Documents\SalaoEmDia-Licencas` (a mesma da chave que assina os códigos de ativação). Nada disso entra no repositório, no chat, no Gradle ou no `.env`. O APK debug usa outra chave (`~/.android/debug.keystore`) e não é a versão de venda.
 
 **1. Criar a chave de assinatura (uma única vez).** Na raiz do projeto, PowerShell:
 
@@ -8,18 +8,18 @@ A chave que assina o app de venda fica **só com o dono**, na pasta `%USERPROFIL
 .\scripts\criar-keystore-release.ps1
 ```
 
-O script usa o `keytool` do Android Studio (ou do `JAVA_HOME`), cria `release.keystore` (RSA 4096, validade de 10000 dias, alias `barberflow`) e `keystore.properties` com uma senha aleatória, que fica só nesse arquivo e nunca é impressa. Ele **recusa sobrescrever**: se a pasta já tiver chave, nada muda. `-Pasta <diretório>` escolhe outra pasta (útil em teste).
+O script usa o `keytool` do Android Studio (ou do `JAVA_HOME`), cria `release.keystore` (RSA 4096, validade de 10000 dias, alias `salaoemdia`, `CN=Salao em Dia, O=Salao em Dia, C=BR`) e `keystore.properties` com uma senha aleatória, que fica só nesse arquivo e nunca é impressa. Ele **recusa sobrescrever**: se a pasta já tiver chave, nada muda. `-Pasta <diretório>` escolhe outra pasta (útil em teste).
 
 **2. Guardar cópia.** Copie a pasta inteira para um pen drive guardado fora do computador. Sem a `release.keystore` não dá para atualizar apps já instalados com essa assinatura; sem a `chave-venda.pk8` não dá para gerar códigos de ativação.
 
-**3. Gerar o APK de venda.** Antes, revise `versionCode`/`versionName` em `android-app/build.gradle.kts`; o código deve ser maior que o da versão já instalada. Configure só campos públicos de atualização (`UPDATE_CHANNEL.md`). O Gradle assina o release sozinho quando a variável `BARBER_FLOW_RELEASE_DIR` aponta para a pasta das chaves:
+**3. Gerar o APK de venda.** Antes, revise `versionCode`/`versionName` em `android-app/build.gradle.kts`; o código deve ser maior que o da versão já instalada. Configure só campos públicos de atualização (`UPDATE_CHANNEL.md`). O Gradle assina o release sozinho quando a variável `SALAO_EM_DIA_RELEASE_DIR` aponta para a pasta das chaves:
 
 ```powershell
-$env:BARBER_FLOW_RELEASE_DIR = "$env:USERPROFILE\Documents\BarberFlow-Licencas"
+$env:SALAO_EM_DIA_RELEASE_DIR = "$env:USERPROFILE\Documents\SalaoEmDia-Licencas"
 .\gradlew.bat --no-daemon --max-workers=1 :android-app:testDebugUnitTest :android-app:lintDebug :android-app:assembleRelease
 ```
 
-Sem `BARBER_FLOW_RELEASE_DIR`, pedir `assembleRelease` ou `bundleRelease` **falha** com uma mensagem clara; `assembleDebug` não depende da variável.
+Sem `SALAO_EM_DIA_RELEASE_DIR`, pedir `assembleRelease` ou `bundleRelease` **falha** com uma mensagem clara; `assembleDebug` não depende da variável. O build também **recusa** qualquer caminho em `SALAO_EM_DIA_RELEASE_DIR` que contenha `BarberFlow` (sem diferenciar maiúsculas), para impedir assinar o Salão em Dia com a chave do Barber Flow.
 
 **4. Conferir a assinatura e registrar o hash.**
 
