@@ -112,7 +112,7 @@ fun ActivationPanel(
                     catch (_: ActivityNotFoundException) { feedback = "Nenhum aplicativo disponível para enviar. Use o botão Copiar." }
                 }) { Text("Enviar pelo WhatsApp") }
             }
-            Text("Mande este código para quem te vendeu o Salão em Dia. Ele devolve o código de ativação.")
+            Text("Mande este código para quem te vendeu o Salão em Dia. Você recebe de volta o código de ativação.")
         }
 
         if (!state.activated) {

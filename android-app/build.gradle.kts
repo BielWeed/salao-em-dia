@@ -99,22 +99,37 @@ fun validateUpdatePublicKey(publicKey: String): String = try {
     throw GradleException("Update inputs require HTTPS and a base64 SPKI public EC P-256 key.")
 }
 
+// Trava: o Salão em Dia nunca assina com a pasta de chaves do Barber Flow. Compara só as letras
+// (sem maiúsculas, espaço, hífen ou ponto: "Barber-Flow", "barber flow" e "BARBERFLOW" caem
+// todos) e, se não der para resolver o caminho real, recusa (falha fechada).
+fun isBarberFlowPath(raw: String, resolved: java.io.File): Boolean {
+    fun letters(value: String) = value.lowercase().filter { it in 'a'..'z' }
+    val canonical = try {
+        resolved.canonicalPath
+    } catch (_: Exception) {
+        return true
+    }
+    return listOf(raw, resolved.absolutePath, canonical).any { letters(it).contains("barberflow") }
+}
+val barberFlowKeysMessage =
+    "Esta pasta é do Barber Flow. O Salão em Dia tem chaves próprias em Documents\\SalaoEmDia-Licencas; nunca assine o Salão em Dia com a chave do Barber Flow."
+
 val releaseDir: java.io.File? = providers.environmentVariable("SALAO_EM_DIA_RELEASE_DIR").orNull
     ?.takeIf { it.isNotBlank() }
     ?.let { raw ->
         val dir = file(raw)
-        val hasBarberFlow = raw.contains("BarberFlow", ignoreCase = true) ||
-            dir.absolutePath.contains("BarberFlow", ignoreCase = true) ||
-            runCatching { dir.canonicalPath.contains("BarberFlow", ignoreCase = true) }.getOrDefault(false)
-        if (hasBarberFlow) {
-            throw GradleException("Esta pasta é do Barber Flow. O Salão em Dia tem chaves próprias em Documents\\SalaoEmDia-Licencas; nunca assine o Salão em Dia com a chave do Barber Flow.")
-        }
+        if (isBarberFlowPath(raw, dir)) throw GradleException(barberFlowKeysMessage)
         dir
     }
 val releaseProps: java.io.File? = releaseDir?.resolve("keystore.properties")?.takeIf { it.isFile }
-val hasReleaseSigning = releaseProps != null && releaseDir!!.resolve(
-    Properties().apply { releaseProps.inputStream().use { load(it) } }.getProperty("storeFile", "release.keystore")
-).isFile
+val releaseStoreFile: java.io.File? = releaseProps?.let { props ->
+    val storeFileRaw = Properties().apply { props.inputStream().use { load(it) } }
+        .getProperty("storeFile", "release.keystore")
+    val store = releaseDir!!.resolve(storeFileRaw)
+    if (isBarberFlowPath(storeFileRaw, store)) throw GradleException(barberFlowKeysMessage)
+    store
+}
+val hasReleaseSigning = releaseStoreFile?.isFile == true
 val wantsReleaseBuild = gradle.startParameter.taskNames.any { task ->
     val name = task.substringAfterLast(':').lowercase()
     (name.startsWith("assemble") || name.startsWith("bundle") || name.startsWith("package")) && name.contains("release")

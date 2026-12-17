@@ -3,6 +3,7 @@ package com.barberflow.app.screens
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -25,9 +26,12 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -63,6 +67,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.barberflow.app.TeamSchedulePanel
 import com.barberflow.app.agenda.rememberPermitirEncaixeControl
+import com.barberflow.app.barbearia.ServiceSuggestion
 import com.barberflow.app.barbearia.formatDuration
 import com.barberflow.app.barbearia.formatPriceInput
 import com.barberflow.app.barbearia.formatPriceReais
@@ -70,6 +75,7 @@ import com.barberflow.app.barbearia.formatWorkingHoursSummary
 import com.barberflow.app.barbearia.nameInitials
 import com.barberflow.app.barbearia.parseDurationMinutes
 import com.barberflow.app.barbearia.parsePriceCents
+import com.barberflow.app.barbearia.salonServiceSuggestions
 import com.barberflow.app.data.AppDatabase
 import com.barberflow.app.data.ProfessionalEntity
 import com.barberflow.app.data.ServiceEntity
@@ -81,6 +87,7 @@ import com.barberflow.app.ui.shell.BarbeariaSection
 import com.barberflow.app.ui.shell.ScreenColumn
 import com.barberflow.app.ui.shell.SubHeader
 import com.barberflow.app.ui.shell.TabHeader
+import com.barberflow.app.ui.theme.BarberColors
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
@@ -105,6 +112,7 @@ internal fun BarbeariaScreen(
 
     var serviceSheetOpen by rememberSaveable { mutableStateOf(false) }
     var editingServiceId by rememberSaveable { mutableStateOf<String?>(null) }
+    var selectedSuggestionName by rememberSaveable { mutableStateOf<String?>(null) }
     var serviceName by rememberSaveable { mutableStateOf("") }
     var serviceDuration by rememberSaveable { mutableStateOf("30") }
     var servicePrice by rememberSaveable { mutableStateOf("30,00") }
@@ -147,6 +155,7 @@ internal fun BarbeariaScreen(
         if (data.servicesLoaded && serviceSheetOpen && editingServiceId != null && editingService == null) {
             serviceSheetOpen = false
             editingServiceId = null
+            selectedSuggestionName = null
             serviceProfessionalsDirty = false
         }
     }
@@ -251,6 +260,7 @@ internal fun BarbeariaScreen(
                 actionLabel = "+ Adicionar",
                 onAction = {
                     editingServiceId = null
+                    selectedSuggestionName = null
                     serviceName = ""
                     serviceDuration = "30"
                     servicePrice = "30,00"
@@ -265,7 +275,7 @@ internal fun BarbeariaScreen(
 
             if (services.isEmpty()) {
                 EmptySectionCard(
-                    message = "Nenhum serviço cadastrado ainda. Toque em + Adicionar para começar.",
+                    message = "Nenhum serviço ainda. Toque em + Adicionar e escolha um dos mais comuns.",
                 )
             } else {
                 Surface(
@@ -291,6 +301,7 @@ internal fun BarbeariaScreen(
                                 noActiveProfessional = noActiveProfessional,
                                 onClick = {
                                     editingServiceId = item.id
+                                    selectedSuggestionName = null
                                     serviceName = item.name
                                     serviceDuration = item.durationMinutes.toString()
                                     servicePrice = formatPriceInput(item.priceCents)
@@ -376,7 +387,7 @@ internal fun BarbeariaScreen(
                 color = MaterialTheme.colorScheme.surfaceVariant,
             ) {
                 Text(
-                    text = "Toque em um profissional para mudar os dias, os horários e as folgas dele.",
+                    text = "Toque em alguém da equipe para mudar dias, horários e folgas.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(16.dp),
@@ -467,10 +478,33 @@ internal fun BarbeariaScreen(
                     modifier = Modifier.semantics { heading() },
                 )
 
+                if (editingServiceId == null) {
+                    val serviceSuggestions = remember(services) {
+                        salonServiceSuggestions(services.map { it.name })
+                    }
+                    if (serviceSuggestions.isNotEmpty()) {
+                        ServiceSuggestionsStrip(
+                            suggestions = serviceSuggestions,
+                            selectedName = selectedSuggestionName,
+                            enabled = !host.busy,
+                            onSelect = { suggestion ->
+                                selectedSuggestionName = suggestion.name
+                                serviceName = suggestion.name
+                                serviceDuration = suggestion.durationMinutes.toString()
+                                servicePrice = ""
+                                serviceNameError = false
+                                serviceDurationError = false
+                                servicePriceError = false
+                            },
+                        )
+                    }
+                }
+
                 OutlinedTextField(
                     value = serviceName,
                     onValueChange = {
                         serviceName = it
+                        selectedSuggestionName = null
                         if (serviceNameError && it.isNotBlank()) serviceNameError = false
                     },
                     label = { Text("Nome do serviço") },
@@ -634,6 +668,7 @@ internal fun BarbeariaScreen(
                                 withContext(Dispatchers.Main) {
                                     serviceSheetOpen = false
                                     editingServiceId = null
+                                    selectedSuggestionName = null
                                     serviceName = ""
                                     serviceDuration = "30"
                                     servicePrice = "30,00"
@@ -770,7 +805,7 @@ internal fun BarbeariaScreen(
                                     newProServiceIdsJson = "[]"
                                     newProNameError = false
                                 }
-                                "Profissional salvo. Toque nele para configurar o expediente."
+                                "Cadastro salvo. Toque no nome para configurar o expediente."
                             }
                         }
                     },
@@ -1191,6 +1226,77 @@ private fun StatusBadge(label: String) {
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
         )
+    }
+}
+
+@Composable
+private fun ServiceSuggestionsStrip(
+    suggestions: List<ServiceSuggestion>,
+    selectedName: String?,
+    enabled: Boolean,
+    onSelect: (ServiceSuggestion) -> Unit,
+) {
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Text(
+            text = "SUGESTÕES PARA SALÃO",
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            suggestions.forEach { suggestion ->
+                val isSelected = suggestion.name == selectedName
+                FilterChip(
+                    selected = isSelected,
+                    onClick = { onSelect(suggestion) },
+                    enabled = enabled,
+                    modifier = Modifier.heightIn(min = 48.dp),
+                    shape = MaterialTheme.shapes.small,
+                    leadingIcon = if (isSelected) {
+                        {
+                            Icon(
+                                imageVector = Icons.Rounded.Check,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp),
+                            )
+                        }
+                    } else {
+                        null
+                    },
+                    label = {
+                        Text(
+                            text = suggestion.name,
+                            style = MaterialTheme.typography.labelLarge,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    },
+                    colors = FilterChipDefaults.filterChipColors(
+                        containerColor = MaterialTheme.colorScheme.surface,
+                        labelColor = MaterialTheme.colorScheme.onSurface,
+                        iconColor = MaterialTheme.colorScheme.onSurface,
+                        selectedContainerColor = BarberColors.ChipSelected,
+                        selectedLabelColor = MaterialTheme.colorScheme.onSecondary,
+                        selectedLeadingIconColor = MaterialTheme.colorScheme.onSecondary,
+                    ),
+                    border = FilterChipDefaults.filterChipBorder(
+                        enabled = enabled,
+                        selected = isSelected,
+                        borderColor = MaterialTheme.colorScheme.outlineVariant,
+                        selectedBorderColor = BarberColors.ChipSelected,
+                        borderWidth = 1.dp,
+                        selectedBorderWidth = 1.dp,
+                    ),
+                )
+            }
+        }
     }
 }
 

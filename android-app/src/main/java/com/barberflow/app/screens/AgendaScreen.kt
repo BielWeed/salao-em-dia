@@ -535,13 +535,13 @@ private fun AgendaDayChipCard(
     val numberColor = when {
         chip.isSelected -> MaterialTheme.colorScheme.onPrimary
         chip.isToday -> MaterialTheme.colorScheme.primary
-        chip.isPast && !chip.hasAppointments -> BarberColors.DarkCardLabel
+        chip.isPast && !chip.hasAppointments -> MaterialTheme.colorScheme.outline
         else -> MaterialTheme.colorScheme.onSurface
     }
     val dotColor = when {
         !chip.hasAppointments -> Color.Transparent
         chip.isSelected -> MaterialTheme.colorScheme.onPrimary
-        chip.isPast -> BarberColors.DarkCardLabel
+        chip.isPast -> MaterialTheme.colorScheme.outline
         else -> MaterialTheme.colorScheme.primary
     }
     val shape = MaterialTheme.shapes.small

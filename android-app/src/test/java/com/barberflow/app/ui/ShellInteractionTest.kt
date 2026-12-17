@@ -1,8 +1,11 @@
 package com.barberflow.app.ui
 
 import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
+import androidx.compose.ui.text.AnnotatedString
 import androidx.room.withTransaction
 import androidx.test.core.app.ApplicationProvider
 import com.barberflow.app.data.AppointmentEntity
@@ -913,6 +916,100 @@ class ShellInteractionTest : ShellHarness() {
         fromAgenda.shows("Manicure · 45 min · R$ 45", "Horários livres de Ana")
         fromAgenda.doesNotShow("Coloração · 90 min · R$ 150", "Pedicure · 30 min · R$ 50")
     }
+
+    @Test fun `Barbearia service suggestions fill name and duration leave price empty and hide saved services`() {
+        val activity = launch(AppNavigationState().navigate(Destination.Tab(MainTab.BARBEARIA)))
+        activity.shows(
+            "Serviços",
+            "Nenhum serviço ainda. Toque em + Adicionar e escolha um dos mais comuns.",
+        )
+
+        // Abre o formulário de novo serviço (primeiro "+ Adicionar" pertence à seção Serviços).
+        activity.click("+ Adicionar")
+        activity.shows("Novo serviço", "SUGESTÕES PARA SALÃO", "Corte feminino", "Manicure")
+
+        // Tocar em "Manicure" seleciona o chip, preenche nome e 40 min e deixa o preço vazio.
+        activity.click("Manicure")
+        assertEquals("Manicure", activity.editableText("Nome do serviço"))
+        assertEquals("40", activity.editableText("Duração em minutos"))
+        assertEquals("", activity.editableText("Preço em reais"))
+        assertTrue("o chip Manicure deve ficar selecionado após o toque", activity.isSelected("Manicure"))
+
+        // Preço continua obrigatório: tentar salvar sem preço exibe erro e não grava no banco.
+        activity.click("Adicionar serviço")
+        activity.shows("Informe um preço válido (ex.: 35,00).")
+        Thread.sleep(100); settle()
+        assertTrue("sem preço o serviço não pode ser salvo", runBlocking { db.dao().services().first() }.isEmpty())
+
+        // Editar o nome à mão desmarca o chip selecionado.
+        activity.setText("Nome do serviço", "Manicure simples")
+        assertFalse("editar o nome à mão deve desmarcar o chip", activity.isSelected("Manicure"))
+
+        // Seleciona Manicure novamente, informa o preço e salva.
+        activity.click("Manicure")
+        assertEquals("Manicure", activity.editableText("Nome do serviço"))
+        assertEquals("40", activity.editableText("Duração em minutos"))
+        assertEquals("", activity.editableText("Preço em reais"))
+        assertTrue("o chip Manicure deve voltar a ficar selecionado", activity.isSelected("Manicure"))
+        activity.setText("Preço em reais", "45,00")
+        activity.click("Adicionar serviço")
+        activity.shows("Serviço salvo.")
+        val saved = awaitDb({ db.dao().services().first() }, { it.size == 1 })
+        assertEquals("Manicure", saved.single().name)
+        assertEquals(40, saved.single().durationMinutes)
+        assertEquals(4_500L, saved.single().priceCents)
+        settle()
+        activity.doesNotShow("Novo serviço")
+
+        // Ao reabrir Novo serviço, Manicure não aparece mais nas sugestões da folha.
+        activity.click("+ Adicionar")
+        activity.shows("Novo serviço", "SUGESTÕES PARA SALÃO", "Pedicure")
+        val sheetRoot = roots(activity).last { root ->
+            root.walk().any { node ->
+                node.config.getOrNull(SemanticsProperties.Text).orEmpty().any { it.text == "SUGESTÕES PARA SALÃO" }
+            }
+        }
+        val sheetTexts = sheetRoot.walk().toList()
+            .flatMap { it.config.getOrNull(SemanticsProperties.Text).orEmpty().map { text -> text.text } }
+        assertFalse(
+            "Manicure já cadastrada não deve reaparecer nas sugestões; folha tem: $sheetTexts",
+            "Manicure" in sheetTexts,
+        )
+        activity.click("Cancelar")
+        settle()
+        activity.doesNotShow("Novo serviço")
+
+        // Na edição de serviço existente, sugestões não aparecem.
+        activity.click("Manicure")
+        activity.shows("Editar serviço", "Salvar serviço")
+        activity.doesNotShow("SUGESTÕES PARA SALÃO")
+    }
+
+    private fun ShellTestActivity.findTextField(label: String): SemanticsNode =
+        roots(this).asReversed().flatMap { it.walk().toList() }.firstOrNull { node ->
+            node.config.contains(SemanticsActions.SetText) &&
+                node.walk().any { child ->
+                    child.config.getOrNull(SemanticsProperties.Text).orEmpty().any { it.text == label }
+                }
+        } ?: error("nenhum campo '$label' na tela; textos: ${texts(this)}")
+
+    private fun ShellTestActivity.setText(label: String, value: String) {
+        val node = findTextField(label)
+        val ok = node.config[SemanticsActions.SetText].action!!.invoke(AnnotatedString(value))
+        check(ok) { "o campo '$label' recusou o texto '$value'" }
+        settle()
+    }
+
+    private fun ShellTestActivity.editableText(label: String): String =
+        findTextField(label).config.getOrNull(SemanticsProperties.EditableText)?.text.orEmpty()
+
+    private fun ShellTestActivity.isSelected(label: String): Boolean =
+        roots(this).asReversed().flatMap { it.walk().toList() }.any { node ->
+            node.config.getOrNull(SemanticsProperties.Selected) == true &&
+                node.walk().any { child ->
+                    child.config.getOrNull(SemanticsProperties.Text).orEmpty().any { it.text == label }
+                }
+        }
 
     private fun ShellTestActivity.selectedBarTab(): String? = roots(this).flatMap { it.walk().toList() }
         .filter { it.config.getOrNull(SemanticsProperties.Selected) == true }
