@@ -230,8 +230,10 @@ tasks.withType<Test>().configureEach {
     // vistas no jstack), o teste "trava" até o teto de 15 min. 1 GB dá folga sem mudar nenhum teste.
     // 16/12/2026 23h: com 779 testes, 1 GB também encheu no CI (OutOfMemoryError + estouro dos 15 min). Um JVM
     // novo a cada 50 classes devolve a memória das sandboxes antigas; 2 GB dá folga dentro de cada lote.
+    // 17/12/2026: com 1.228 testes, o UpdateInstallerTest (que sobe várias versões de Android numa classe só) estourou
+    // os 2 GB no CI e no PC, sempre perto do fim de um lote. Lote de 25 classes reduz o acúmulo sem subir o pico de RAM.
     maxHeapSize = "2g"
-    forkEvery = 50
+    forkEvery = 25
     systemProperty("robolectric.logging.enabled", "true")
     testLogging {
         events("started", "passed", "skipped", "failed")
