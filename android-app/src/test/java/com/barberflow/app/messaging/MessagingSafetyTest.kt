@@ -242,6 +242,16 @@ class MessagingSafetyTest {
         settings.recordOperationalResult(SendResult.Unavailable("Notificação indisponível"))
         assertEquals(1, prefs.getInt("op_failures", 0))
     }
+    @Test fun `resuming after three failures needs three new failures to pause again`() {
+        val settings = enabled()
+        repeat(3) { settings.recordOperationalResult(SendResult.Failed("internal detail")) }
+        assertTrue(settings.paused)
+        settings.paused = false
+        settings.recordOperationalResult(SendResult.Failed("internal detail"))
+        assertFalse("uma falha logo depois de religar nao pode pausar o robo de novo", settings.paused)
+        repeat(2) { settings.recordOperationalResult(SendResult.Failed("internal detail")) }
+        assertTrue(settings.paused)
+    }
     @Test fun `operational repeated failures pause and successful send resets failures`() {
         val settings = enabled()
         repeat(2) { settings.recordOperationalResult(SendResult.Failed("internal detail")) }

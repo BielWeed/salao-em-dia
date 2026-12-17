@@ -158,12 +158,12 @@ internal fun FuncionamentoPanel(
         val clean = lastDiagnostic.trim()
         clean.isNotEmpty() && clean != "Nenhum evento"
     }
-    val diagnosticTimeLabel = remember(lastDiagnosticAt, diagnosticNowMs) {
+    val diagnosticTimeLabel = remember(lastDiagnosticAt, diagnosticNowMs, zone) {
         if (lastDiagnosticAt > 0L) {
             formatRobotDiagnosticTime(
                 nowEpochMs = diagnosticNowMs,
                 atEpochMs = lastDiagnosticAt,
-                zone = ZoneId.systemDefault(),
+                zone = zone,
             )
         } else {
             null

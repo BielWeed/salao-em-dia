@@ -19,7 +19,8 @@ class MessagingSettings(context: Context) {
         get() = preferences.getBoolean("paused", true)
         set(value) {
             val editor = preferences.edit().putBoolean("paused", value)
-            if (!value) editor.remove(KEY_HOURLY_LIMIT_PAUSED)
+            // Religar e um recomeco: sem zerar, a 1a falha depois de religar ja pausava de novo (3 + 1 -> 3).
+            if (!value) editor.remove(KEY_HOURLY_LIMIT_PAUSED).putInt("op_failures", 0)
             check(editor.commit())
         }
     var testRepliesEnabled: Boolean
