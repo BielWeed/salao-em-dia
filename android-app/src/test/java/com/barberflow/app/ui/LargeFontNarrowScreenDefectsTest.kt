@@ -15,6 +15,7 @@ import com.barberflow.app.data.AppointmentEntity
 import com.barberflow.app.data.ClientEntity
 import com.barberflow.app.data.MessagingBindingEntity
 import com.barberflow.app.data.ProfessionalEntity
+import com.barberflow.app.data.ProfessionalServiceEntity
 import com.barberflow.app.data.ServiceEntity
 import com.barberflow.app.data.WorkingHoursEntity
 import com.barberflow.app.screens.clientesNowEpochMs
@@ -149,6 +150,7 @@ class LargeFontNarrowScreenDefectsTest : ShellHarness() {
                 db.dao().saveClient(ClientEntity("c1", "João Silva", "34991234567"))
                 db.dao().saveProfessional(ProfessionalEntity("p1", "Rafael"))
                 db.dao().saveService(ServiceEntity("s1", "Pacote Completo", 45, 31_550L))
+                db.dao().saveProfessionalService(ProfessionalServiceEntity("p1", "s1"))
                 db.dao().insertAppointment(
                     AppointmentEntity("a1", "c1", "p1", "s1", start10, start10 + 45 * 60_000L, "CONFIRMED"),
                 )
@@ -192,6 +194,7 @@ class LargeFontNarrowScreenDefectsTest : ShellHarness() {
                 db.dao().saveClient(ClientEntity("c3", "Fernanda Lima", "34991112222"))
                 db.dao().saveProfessional(ProfessionalEntity("p1", "Rafael"))
                 db.dao().saveService(ServiceEntity("s1", "Corte e Barba", 90, 999_999L))
+                db.dao().saveProfessionalService(ProfessionalServiceEntity("p1", "s1"))
                 db.dao().saveService(ServiceEntity("s2", "Sobrancelha", 30, 9_999_999L, active = false))
                 db.dao().insertAppointment(
                     AppointmentEntity("a1", "c1", "p1", "s1", startNext, startNext + 90 * 60_000L, "CONFIRMED"),
@@ -432,6 +435,7 @@ class LargeFontNarrowScreenDefectsTest : ShellHarness() {
                 db.dao().saveClient(ClientEntity("c1", "Maria", "34991234567"))
                 db.dao().saveProfessional(ProfessionalEntity("p1", "Rafael"))
                 db.dao().saveService(ServiceEntity("s1", "Corte", 30, 3_500L))
+                db.dao().saveProfessionalService(ProfessionalServiceEntity("p1", "s1"))
                 db.dao().saveWorkingHours(WorkingHoursEntity("w1", "p1", 1, 9 * 60, 12 * 60))
                 db.dao().insertAppointment(
                     AppointmentEntity("a1", "c1", "p1", "s1", start10, start10 + 30 * 60_000L, "CONFIRMED"),
