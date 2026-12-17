@@ -38,6 +38,7 @@ internal const val PAST_SLOT_ERROR_MESSAGE = "Esse horário já passou. Escolha 
 internal var agendaNowEpochMs: () -> Long = System::currentTimeMillis
 
 private val COMBINING_MARKS_REGEX = Regex("\\p{InCombiningDiacriticalMarks}+")
+private val WHITESPACE_REGEX = Regex("\\s+")
 
 internal enum class AgendaViewMode { DAY, WEEK }
 
@@ -816,7 +817,7 @@ internal fun clientInitials(name: String): String {
     }
 
     val initials = name.trim()
-        .split(Regex("\\s+"))
+        .split(WHITESPACE_REGEX)
         .mapNotNull { firstLetterOrDigit(it) }
     if (initials.isEmpty()) return "C"
     return initials.take(2).joinToString("") { it.uppercase(AGENDA_LOCALE) }

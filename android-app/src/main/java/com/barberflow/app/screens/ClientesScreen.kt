@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -52,7 +53,6 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -62,7 +62,16 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
@@ -75,6 +84,7 @@ import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
@@ -103,6 +113,18 @@ import kotlinx.coroutines.withContext
 import java.util.UUID
 
 private const val CLOCK_REFRESH_MS = 30_000L
+private val CLIENTS_LIST_HORIZONTAL_PADDING = 24.dp
+private val CLIENT_ROW_PADDING = 16.dp
+private val CLIENTS_CARD_CORNER_RADIUS = 16.dp
+private val CLIENTS_CARD_SHAPE_SINGLE = RoundedCornerShape(CLIENTS_CARD_CORNER_RADIUS)
+private val CLIENTS_CARD_SHAPE_TOP = RoundedCornerShape(
+    topStart = CLIENTS_CARD_CORNER_RADIUS,
+    topEnd = CLIENTS_CARD_CORNER_RADIUS,
+)
+private val CLIENTS_CARD_SHAPE_BOTTOM = RoundedCornerShape(
+    bottomStart = CLIENTS_CARD_CORNER_RADIUS,
+    bottomEnd = CLIENTS_CARD_CORNER_RADIUS,
+)
 
 @Volatile
 internal var clientesNowEpochMs: () -> Long = System::currentTimeMillis
@@ -147,7 +169,9 @@ internal fun ClientesScreen(db: AppDatabase, data: AppData, host: ScreenHost) {
     }
     val filteredClients = remember(clients, query) { filterClients(clients, query) }
 
-    val editingStillExists = editingClientId == null || clients.any { it.id == editingClientId }
+    val editingStillExists = remember(clients, editingClientId) {
+        editingClientId == null || clients.any { it.id == editingClientId }
+    }
     LaunchedEffect(data.clientsLoaded, sheetOpen, editingStillExists) {
         if (data.clientsLoaded && sheetOpen && !editingStillExists) {
             sheetOpen = false
@@ -157,11 +181,23 @@ internal fun ClientesScreen(db: AppDatabase, data: AppData, host: ScreenHost) {
         }
     }
 
-    Box(Modifier.fillMaxSize()) {
+    val fontScale = LocalDensity.current.fontScale
+    val cardBackgroundColor = MaterialTheme.colorScheme.surface
+    val cardBorderColor = MaterialTheme.colorScheme.outlineVariant
+
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+        val rowWidth = (maxWidth - CLIENTS_LIST_HORIZONTAL_PADDING * 2 - CLIENT_ROW_PADDING * 2).coerceAtLeast(0.dp)
+        val stackStatus = rowWidth.value / fontScale.coerceAtLeast(1f) < 200f
+        val statusMaxWidth = (rowWidth * 0.38f).coerceAtLeast(72.dp)
+
         LazyColumn(
             modifier = Modifier.fillMaxSize().imePadding(),
-            contentPadding = PaddingValues(start = 24.dp, end = 24.dp, top = 8.dp, bottom = 96.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+            contentPadding = PaddingValues(
+                start = CLIENTS_LIST_HORIZONTAL_PADDING,
+                end = CLIENTS_LIST_HORIZONTAL_PADDING,
+                top = 8.dp,
+                bottom = 96.dp,
+            ),
         ) {
             item(key = "header") {
                 TabHeader(
@@ -171,10 +207,12 @@ internal fun ClientesScreen(db: AppDatabase, data: AppData, host: ScreenHost) {
                 )
             }
             item(key = "search") {
-                ClientSearchBar(
-                    query = query,
-                    onQueryChange = { query = it },
-                )
+                Box(Modifier.fillMaxWidth().padding(top = 12.dp)) {
+                    ClientSearchBar(
+                        query = query,
+                        onQueryChange = { query = it },
+                    )
+                }
             }
 
             if (clients.isEmpty()) {
@@ -182,6 +220,7 @@ internal fun ClientesScreen(db: AppDatabase, data: AppData, host: ScreenHost) {
                     EmptyClientsCard(
                         title = "Nenhum cliente cadastrado ainda",
                         detail = "Toque em Novo cliente para cadastrar o primeiro.",
+                        modifier = Modifier.padding(top = 12.dp),
                     )
                 }
             } else if (filteredClients.isEmpty()) {
@@ -191,46 +230,54 @@ internal fun ClientesScreen(db: AppDatabase, data: AppData, host: ScreenHost) {
                         detail = "Tente buscar por outro nome ou número de telefone.",
                         actionLabel = "Limpar busca",
                         onAction = { query = "" },
+                        modifier = Modifier.padding(top = 12.dp),
                     )
                 }
             } else {
-                item(key = "clients-card") {
-                    Surface(
-                        modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
-                        shape = RoundedCornerShape(16.dp),
-                        color = MaterialTheme.colorScheme.surface,
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                itemsIndexed(
+                    items = filteredClients,
+                    key = { _, client -> client.id },
+                    contentType = { _, _ -> "client" },
+                ) { index, client ->
+                    val isFirst = index == 0
+                    val isLast = index == filteredClients.lastIndex
+                    val status = statuses[client.id] ?: EMPTY_CLIENT_STATUS
+                    val formattedPhone = remember(client.phone) { formatPhone(client.phone) }
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .then(if (isFirst) Modifier.padding(top = 16.dp) else Modifier)
+                            .groupedClientsCardItem(
+                                isFirst = isFirst,
+                                isLast = isLast,
+                                backgroundColor = cardBackgroundColor,
+                                borderColor = cardBorderColor,
+                            ),
                     ) {
-                        Column(Modifier.fillMaxWidth()) {
-                            filteredClients.forEachIndexed { index, client ->
-                                key(client.id) {
-                                    if (index > 0) {
-                                        HorizontalDivider(
-                                            modifier = Modifier.padding(start = 16.dp),
-                                            thickness = 1.dp,
-                                            color = MaterialTheme.colorScheme.outlineVariant,
-                                        )
-                                    }
-                                    val status = statuses[client.id] ?: EMPTY_CLIENT_STATUS
-                                    val formattedPhone = remember(client.phone) { formatPhone(client.phone) }
-                                    ClientRow(
-                                        client = client,
-                                        formattedPhone = formattedPhone,
-                                        status = status,
-                                        onClick = {
-                                            editingClientId = client.id
-                                            formName = client.name
-                                            formPhone = client.phone
-                                            nameError = false
-                                            phoneError = false
-                                            clientSaveError = null
-                                            duplicateClientId = null
-                                            sheetOpen = true
-                                        },
-                                    )
-                                }
-                            }
+                        if (!isFirst) {
+                            HorizontalDivider(
+                                modifier = Modifier.padding(start = 16.dp),
+                                thickness = 1.dp,
+                                color = cardBorderColor,
+                            )
                         }
+                        ClientRow(
+                            client = client,
+                            formattedPhone = formattedPhone,
+                            status = status,
+                            stackStatus = stackStatus,
+                            statusMaxWidth = statusMaxWidth,
+                            onClick = {
+                                editingClientId = client.id
+                                formName = client.name
+                                formPhone = client.phone
+                                nameError = false
+                                phoneError = false
+                                clientSaveError = null
+                                duplicateClientId = null
+                                sheetOpen = true
+                            },
+                        )
                     }
                 }
             }
@@ -574,111 +621,213 @@ private fun ClientSearchBar(
     )
 }
 
+private fun Modifier.groupedClientsCardItem(
+    isFirst: Boolean,
+    isLast: Boolean,
+    backgroundColor: Color,
+    borderColor: Color,
+    borderWidth: Dp = 1.dp,
+): Modifier {
+    val shape = when {
+        isFirst && isLast -> CLIENTS_CARD_SHAPE_SINGLE
+        isFirst -> CLIENTS_CARD_SHAPE_TOP
+        isLast -> CLIENTS_CARD_SHAPE_BOTTOM
+        else -> RectangleShape
+    }
+    return this
+        .clip(shape)
+        .background(backgroundColor, shape)
+        .drawWithCache {
+            val stroke = borderWidth.toPx()
+            val half = stroke / 2f
+            val w = size.width
+            val h = size.height
+            val maxR = minOf(CLIENTS_CARD_CORNER_RADIUS.toPx(), w / 2f, h / 2f)
+            val r = (maxR - half).coerceAtLeast(0f)
+            val path = when {
+                w <= stroke || h <= 0f -> null
+                isFirst && isLast -> null
+                isFirst -> Path().apply {
+                    moveTo(half, h)
+                    lineTo(half, half + r)
+                    if (r > 0f) {
+                        arcTo(
+                            rect = Rect(half, half, half + 2f * r, half + 2f * r),
+                            startAngleDegrees = 180f,
+                            sweepAngleDegrees = 90f,
+                            forceMoveTo = false,
+                        )
+                    }
+                    lineTo(w - half - r, half)
+                    if (r > 0f) {
+                        arcTo(
+                            rect = Rect(w - half - 2f * r, half, w - half, half + 2f * r),
+                            startAngleDegrees = 270f,
+                            sweepAngleDegrees = 90f,
+                            forceMoveTo = false,
+                        )
+                    }
+                    lineTo(w - half, h)
+                }
+                isLast -> Path().apply {
+                    moveTo(half, 0f)
+                    lineTo(half, h - half - r)
+                    if (r > 0f) {
+                        arcTo(
+                            rect = Rect(half, h - half - 2f * r, half + 2f * r, h - half),
+                            startAngleDegrees = 180f,
+                            sweepAngleDegrees = -90f,
+                            forceMoveTo = false,
+                        )
+                    }
+                    lineTo(w - half - r, h - half)
+                    if (r > 0f) {
+                        arcTo(
+                            rect = Rect(w - half - 2f * r, h - half - 2f * r, w - half, h - half),
+                            startAngleDegrees = 90f,
+                            sweepAngleDegrees = -90f,
+                            forceMoveTo = false,
+                        )
+                    }
+                    lineTo(w - half, 0f)
+                }
+                else -> null
+            }
+            val strokeStyle = Stroke(width = stroke)
+            onDrawWithContent {
+                drawContent()
+                if (w <= stroke || h <= 0f) return@onDrawWithContent
+                when {
+                    isFirst && isLast -> {
+                        drawRoundRect(
+                            color = borderColor,
+                            topLeft = Offset(half, half),
+                            size = Size(w - stroke, (h - stroke).coerceAtLeast(0f)),
+                            cornerRadius = CornerRadius(r, r),
+                            style = strokeStyle,
+                        )
+                    }
+                    path != null -> {
+                        drawPath(path = path, color = borderColor, style = strokeStyle)
+                    }
+                    else -> {
+                        drawLine(
+                            color = borderColor,
+                            start = Offset(half, 0f),
+                            end = Offset(half, h),
+                            strokeWidth = stroke,
+                        )
+                        drawLine(
+                            color = borderColor,
+                            start = Offset(w - half, 0f),
+                            end = Offset(w - half, h),
+                            strokeWidth = stroke,
+                        )
+                    }
+                }
+            }
+        }
+}
+
 @Composable
 private fun ClientRow(
     client: ClientEntity,
     formattedPhone: String,
     status: ClientStatusLabel,
+    stackStatus: Boolean,
+    statusMaxWidth: Dp,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val fontScale = LocalDensity.current.fontScale
-    BoxWithConstraints(
+    val initials = remember(client.name) { nameInitials(client.name) }
+    val statusColor = if (status.isToday) {
+        MaterialTheme.colorScheme.primary
+    } else {
+        MaterialTheme.colorScheme.onSurfaceVariant
+    }
+    val statusStyle = MaterialTheme.typography.bodySmall.copy(
+        fontSize = 13.sp,
+        fontWeight = if (status.isToday) FontWeight.Medium else FontWeight.Normal,
+    )
+
+    Row(
         modifier = modifier
             .fillMaxWidth()
             .heightIn(min = 64.dp)
             .clickable(role = Role.Button, onClick = onClick)
-            .padding(16.dp),
-        contentAlignment = Alignment.CenterStart,
+            .padding(CLIENT_ROW_PADDING),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        val rowWidth = maxWidth
-        val stackStatus = rowWidth.value / fontScale.coerceAtLeast(1f) < 200f
-        val statusMaxWidth = (rowWidth * 0.38f).coerceAtLeast(72.dp)
-        val statusColor = if (status.isToday) {
-            MaterialTheme.colorScheme.primary
-        } else {
-            MaterialTheme.colorScheme.onSurfaceVariant
-        }
-        val statusStyle = MaterialTheme.typography.bodySmall.copy(
-            fontSize = 13.sp,
-            fontWeight = if (status.isToday) FontWeight.Medium else FontWeight.Normal,
-        )
-
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            val tintAvatar = shouldTintClientAvatar(status)
-            Box(
-                modifier = Modifier
-                    .size(40.dp)
-                    .clip(CircleShape)
-                    .background(
-                        if (tintAvatar) {
-                            MaterialTheme.colorScheme.primaryContainer
-                        } else {
-                            MaterialTheme.colorScheme.surfaceVariant
-                        },
-                    ),
-                contentAlignment = Alignment.Center,
-            ) {
-                Text(
-                    text = nameInitials(client.name),
-                    style = MaterialTheme.typography.titleMedium.copy(
-                        fontSize = 15.sp,
-                        fontWeight = FontWeight.Medium,
-                    ),
-                    color = if (tintAvatar) {
-                        MaterialTheme.colorScheme.onPrimaryContainer
+        val tintAvatar = shouldTintClientAvatar(status)
+        Box(
+            modifier = Modifier
+                .size(40.dp)
+                .clip(CircleShape)
+                .background(
+                    if (tintAvatar) {
+                        MaterialTheme.colorScheme.primaryContainer
                     } else {
-                        MaterialTheme.colorScheme.onSurfaceVariant
+                        MaterialTheme.colorScheme.surfaceVariant
                     },
-                    maxLines = 1,
-                    softWrap = false,
-                )
-            }
+                ),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                text = initials,
+                style = MaterialTheme.typography.titleMedium.copy(
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.Medium,
+                ),
+                color = if (tintAvatar) {
+                    MaterialTheme.colorScheme.onPrimaryContainer
+                } else {
+                    MaterialTheme.colorScheme.onSurfaceVariant
+                },
+                maxLines = 1,
+                softWrap = false,
+            )
+        }
 
-            Column(
-                modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(2.dp),
-            ) {
-                Text(
-                    text = client.name,
-                    style = MaterialTheme.typography.titleMedium,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = if (stackStatus) 2 else 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Text(
-                    text = formattedPhone.ifEmpty { "Sem telefone" },
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = if (stackStatus) 2 else 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                if (stackStatus && status.text.isNotEmpty()) {
-                    Text(
-                        text = status.text,
-                        style = statusStyle,
-                        color = statusColor,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-            }
-
-            if (!stackStatus && status.text.isNotEmpty()) {
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            Text(
+                text = client.name,
+                style = MaterialTheme.typography.titleMedium,
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = if (stackStatus) 2 else 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                text = formattedPhone.ifEmpty { "Sem telefone" },
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = if (stackStatus) 2 else 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (stackStatus && status.text.isNotEmpty()) {
                 Text(
                     text = status.text,
                     style = statusStyle,
                     color = statusColor,
                     maxLines = 2,
-                    textAlign = TextAlign.End,
                     overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.widthIn(max = statusMaxWidth),
                 )
             }
+        }
+
+        if (!stackStatus && status.text.isNotEmpty()) {
+            Text(
+                text = status.text,
+                style = statusStyle,
+                color = statusColor,
+                maxLines = 2,
+                textAlign = TextAlign.End,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.widthIn(max = statusMaxWidth),
+            )
         }
     }
 }

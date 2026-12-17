@@ -20,6 +20,8 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.KeyboardOptions
@@ -44,6 +46,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -92,6 +95,7 @@ import java.time.LocalDateTime
 import java.util.UUID
 
 private const val INITIAL_VISIBLE_CLIENTS = 6
+private val CLIENT_PICKER_MAX_HEIGHT = 360.dp
 private const val CLOCK_REFRESH_MS = 30_000L
 
 internal suspend fun manualReserveFailureMessage(
@@ -1182,56 +1186,47 @@ private fun ClientPickerSection(
                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
             ) {
                 Column(modifier = Modifier.fillMaxWidth()) {
-                    visibleClients.forEachIndexed { index, client ->
-                        val displayName = safeDisplayName(client.name, DEFAULT_CLIENT_NAME)
-                        val formattedPhone = formatPhone(client.phone)
-                        Row(
+                    if (visibleClients.size > INITIAL_VISIBLE_CLIENTS) {
+                        LazyColumn(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .heightIn(min = 56.dp)
-                                .clickable(enabled = enabled, role = Role.Button) { onSelectClient(client) }
-                                .padding(horizontal = 16.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
+                                .heightIn(max = CLIENT_PICKER_MAX_HEIGHT),
                         ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(36.dp)
-                                    .clip(CircleShape)
-                                    .background(MaterialTheme.colorScheme.surfaceVariant),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Text(
-                                    text = clientInitials(displayName),
-                                    style = MaterialTheme.typography.labelLarge,
-                                    fontWeight = FontWeight.Bold,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
-                            Spacer(Modifier.width(12.dp))
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = displayName,
-                                    style = MaterialTheme.typography.titleMedium,
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                                if (formattedPhone.isNotEmpty()) {
-                                    Text(
-                                        text = formattedPhone,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
+                            itemsIndexed(
+                                items = visibleClients,
+                                key = { _, client -> client.id },
+                                contentType = { _, _ -> "client" },
+                            ) { index, client ->
+                                Column(modifier = Modifier.fillMaxWidth()) {
+                                    ClientPickerRow(
+                                        client = client,
+                                        enabled = enabled,
+                                        onClick = { onSelectClient(client) },
                                     )
+                                    if (index < visibleClients.lastIndex) {
+                                        HorizontalDivider(
+                                            color = MaterialTheme.colorScheme.outlineVariant,
+                                            modifier = Modifier.padding(start = 64.dp),
+                                        )
+                                    }
                                 }
                             }
                         }
-                        if (index < visibleClients.lastIndex) {
-                            HorizontalDivider(
-                                color = MaterialTheme.colorScheme.outlineVariant,
-                                modifier = Modifier.padding(start = 64.dp),
-                            )
+                    } else {
+                        visibleClients.forEachIndexed { index, client ->
+                            key(client.id) {
+                                ClientPickerRow(
+                                    client = client,
+                                    enabled = enabled,
+                                    onClick = { onSelectClient(client) },
+                                )
+                                if (index < visibleClients.lastIndex) {
+                                    HorizontalDivider(
+                                        color = MaterialTheme.colorScheme.outlineVariant,
+                                        modifier = Modifier.padding(start = 64.dp),
+                                    )
+                                }
+                            }
                         }
                     }
                     if (visibleClients.size < filteredClients.size) {
@@ -1277,6 +1272,59 @@ private fun ClientPickerSection(
                 color = MaterialTheme.colorScheme.primary,
                 style = MaterialTheme.typography.labelLarge,
             )
+        }
+    }
+}
+
+@Composable
+private fun ClientPickerRow(
+    client: ClientEntity,
+    enabled: Boolean,
+    onClick: () -> Unit,
+) {
+    val displayName = safeDisplayName(client.name, DEFAULT_CLIENT_NAME)
+    val formattedPhone = remember(client.phone) { formatPhone(client.phone) }
+    val initials = remember(displayName) { clientInitials(displayName) }
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 56.dp)
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(
+            modifier = Modifier
+                .size(36.dp)
+                .clip(CircleShape)
+                .background(MaterialTheme.colorScheme.surfaceVariant),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                text = initials,
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        Spacer(Modifier.width(12.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = displayName,
+                style = MaterialTheme.typography.titleMedium,
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (formattedPhone.isNotEmpty()) {
+                Text(
+                    text = formattedPhone,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
         }
     }
 }

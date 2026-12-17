@@ -528,6 +528,7 @@ class AgendaLogicTest {
         assertEquals("R$ 35,50", formatPriceBrl(3550L))
         assertEquals("R$ 0,05", formatPriceBrl(5L))
         assertEquals("JP", clientInitials("João Pedro"))
+        assertEquals("JP", clientInitials("  João   \t  Pedro  "))
         assertEquals("M", clientInitials("Maria"))
         assertEquals("C", clientInitials("   "))
 

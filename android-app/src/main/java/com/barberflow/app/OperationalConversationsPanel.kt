@@ -16,8 +16,8 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.LinearProgressIndicator
@@ -610,22 +610,32 @@ fun OperationalConversationsPanel(
         onDismissRequest = { selected = null },
         title = { Text("Trocar cliente") },
         text = {
-            Column(Modifier.heightIn(max = 360.dp).verticalScroll(rememberScrollState())) {
-                Text("Escolha qual cliente cadastrado corresponde a esta conversa.")
-                Spacer(Modifier.height(8.dp))
-                sortedClients.forEach { client ->
-                    key(client.id) {
-                        val formattedPhone = formatPhone(client.phone)
-                        val label = buildString {
-                            if (chosenClient == client.id) append("✓ ")
-                            append(client.name)
-                            if (formattedPhone.isNotEmpty()) append(" · ").append(formattedPhone)
-                        }
-                        TextButton(
-                            onClick = { chosenClient = client.id },
-                            modifier = Modifier.fillMaxWidth(),
-                        ) { Text(label, modifier = Modifier.fillMaxWidth()) }
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 360.dp),
+            ) {
+                item(key = "intro") {
+                    Text(
+                        text = "Escolha qual cliente cadastrado corresponde a esta conversa.",
+                        modifier = Modifier.padding(bottom = 8.dp),
+                    )
+                }
+                items(
+                    items = sortedClients,
+                    key = { it.id },
+                    contentType = { "client" },
+                ) { client ->
+                    val formattedPhone = remember(client.phone) { formatPhone(client.phone) }
+                    val label = buildString {
+                        if (chosenClient == client.id) append("✓ ")
+                        append(client.name)
+                        if (formattedPhone.isNotEmpty()) append(" · ").append(formattedPhone)
                     }
+                    TextButton(
+                        onClick = { chosenClient = client.id },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) { Text(label, modifier = Modifier.fillMaxWidth()) }
                 }
             }
         },
