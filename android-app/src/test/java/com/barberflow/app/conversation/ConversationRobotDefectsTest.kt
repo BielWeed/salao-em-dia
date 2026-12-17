@@ -673,14 +673,19 @@ class ConversationRobotDefectsTest {
         }
 
         // Parte B: catálogo de profissionais vazio em todos os 4 estilos.
+        // Salão: serviço sem profissional ativo nem aparece no menu; o menu de profissionais só
+        // fica vazio se a profissional sai com o menu de PROFISSIONAIS já aberto (escolha velha recusada).
         db.dao().saveService(ServiceEntity("cut", "Corte", 30, 1990, active = true))
-        db.dao().saveProfessional(ProfessionalEntity("barber", "João", active = false))
+        db.dao().saveProfessionalService(ProfessionalServiceEntity("barber", "cut"))
         for (style in ConversationStyles.presetIds) {
             db.dao().saveConversationPreferences(ConversationPreferencesEntity(stylePresetId = style))
             val chat = "chat-t2-prof-$style"
 
+            db.dao().saveProfessional(ProfessionalEntity("barber", "João", active = true))
             send("oi", chat = chat)
             send("1", chat = chat)
+            send("1", chat = chat)
+            db.dao().saveProfessional(ProfessionalEntity("barber", "João", active = false))
             val empty = send("1", chat = chat)
             assertEquals("[$style] Sem profissionais deve voltar a Step.START", Step.START, empty.session.step)
             assertFalse("[$style] Sem profissionais não deve marcar erro", empty.unrecognizedInput)
@@ -688,7 +693,7 @@ class ConversationRobotDefectsTest {
             val reply = requireNotNull(empty.reply)
             assertEquals(
                 "[$style] Deve enviar só aviso de profissionais vazios + rodapé 0",
-                "Nenhum profissional disponível no momento. Digite *atendente* para pedir ajuda.\n0️⃣ Menu principal",
+                "Esse profissional mudou ou não está disponível.\n\nNenhum profissional disponível no momento. Digite *atendente* para pedir ajuda.\n0️⃣ Menu principal",
                 reply,
             )
             assertFalse("[$style] Não pode incluir pergunta de profissional:\n$reply", reply.contains("Com quem", ignoreCase = true))
@@ -771,6 +776,7 @@ class ConversationRobotDefectsTest {
     fun `t7 - service and professional names with asterisks do not break bold in action review and cancelled summary`() = runBlocking {
         db.dao().saveService(ServiceEntity("vip", "Corte *VIP*", 30, 5000))
         db.dao().saveProfessional(ProfessionalEntity("master", "João *Master*"))
+        db.dao().saveProfessionalService(ProfessionalServiceEntity("master", "vip"))
         db.dao().saveWorkingHours(WorkingHoursEntity("wed-master", "master", 3, 9 * 60, 18 * 60))
         assertTrue(
             BookingStore(db).reserve(

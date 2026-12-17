@@ -107,7 +107,7 @@ class ProfessionalServicesConversationTest {
         assertEquals("ana", db.dao().appointment(requireNotNull(confirmed.bookingId))!!.professionalId)
     }
 
-    @Test fun `removing link while professional menu is open refuses stale choice and refreshes menu`() = runBlocking {
+    @Test fun `removing link while professional menu is open refuses stale choice and returns to start without empty menu`() = runBlocking {
         send("oi")
         send("1")
         val menu = send("2") // Manicure -> 1=Ana, 2=Qualquer disponível
@@ -117,32 +117,34 @@ class ProfessionalServicesConversationTest {
         replaceServicesForProfessional(db, "ana", emptyList())
 
         val refused = send("1")
-        assertEquals(Step.PROFESSIONAL, refused.session.step)
+        assertEquals(Step.START, refused.session.step)
         assertNull(refused.session.professional)
         assertTrue(refused.reply!!.contains("Esse profissional mudou ou não está disponível."))
         assertTrue(refused.reply!!.contains("Nenhum profissional disponível"))
         assertFalse("Sem profissionais elegíveis não pode oferecer Qualquer disponível:\n${refused.reply}", refused.reply!!.contains("Qualquer disponível"))
     }
 
-    @Test fun `removing link while choosing the day returns to professionals menu instead of empty days`() = runBlocking {
+    @Test fun `removing link while choosing the day returns to start instead of empty days`() = runBlocking {
         // Entra até DATE para Manicure com Ana; o dono tira o vínculo antes de a cliente escolher o dia.
         listOf("oi", "1", "2", "1").forEach { send(it) }
         replaceServicesForProfessional(db, "ana", emptyList())
 
         val refused = send("1")
-        assertEquals(Step.PROFESSIONAL, refused.session.step)
+        assertEquals(Step.START, refused.session.step)
         assertFalse(refused.reply!!.contains("Nenhum dia disponível"))
         assertTrue(db.dao().appointments().first().isEmpty())
     }
 
-    @Test fun `removing link before review confirmation refuses and returns to professionals menu`() = runBlocking {
+    @Test fun `removing link before review confirmation refuses and returns to start`() = runBlocking {
         // Entra até REVIEW para Manicure com Ana.
         listOf("oi", "1", "2", "1", "1", "1").forEach { send(it) }
         replaceServicesForProfessional(db, "ana", emptyList())
 
         val refused = send("1")
-        assertEquals(Step.PROFESSIONAL, refused.session.step)
-        assertTrue(refused.reply!!.contains("O profissional mudou ou não está mais disponível. Escolha novamente antes de confirmar."))
+        assertEquals(Step.START, refused.session.step)
+        assertTrue(refused.reply!!.contains("O profissional mudou ou não está mais disponível."))
+        assertFalse("Sem ninguém para escolher, não pode pedir para escolher de novo:\n${refused.reply}", refused.reply!!.contains("Escolha novamente"))
+        assertTrue(refused.reply!!.contains("Nenhum profissional disponível"))
         assertTrue(db.dao().appointments().first().isEmpty())
     }
 
