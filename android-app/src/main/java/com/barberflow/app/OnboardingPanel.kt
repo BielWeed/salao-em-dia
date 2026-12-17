@@ -115,7 +115,7 @@ fun OnboardingPanel(
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             Text(
-                text = if (allDone) "Tudo pronto!" else "Vamos preparar sua barbearia",
+                text = if (allDone) "Tudo pronto!" else "Vamos preparar seu salão",
                 style = MaterialTheme.typography.headlineMedium,
                 color = MaterialTheme.colorScheme.onBackground,
                 modifier = Modifier.semantics { heading() },

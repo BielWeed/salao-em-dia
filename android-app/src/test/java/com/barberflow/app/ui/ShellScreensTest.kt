@@ -58,7 +58,7 @@ class ShellScreensTest : ShellHarness() {
             InstallItem.ATUALIZACOES to "Versão do app",
             InstallItem.COPIA to "Fazer cópia agora",
             InstallItem.HISTORICO to "Lembretes e histórico",
-            InstallItem.AJUDA to "Vamos preparar sua barbearia",
+            InstallItem.AJUDA to "Vamos preparar seu salão",
         )
         assertEquals("todo item precisa de um teste", InstallItem.entries.toSet(), marker.keys)
         for ((item, text) in marker) {
@@ -91,7 +91,7 @@ class ShellScreensTest : ShellHarness() {
     @Test fun `Ajuda shows 5 steps and hides demo texts`() {
         val activity = launch(AppNavigationState().navigate(Destination.InstalacaoItem(InstallItem.AJUDA)))
         activity.shows(
-            "Vamos preparar sua barbearia",
+            "Vamos preparar seu salão",
             "5 passos. Leva uns 10 minutos.",
             "0 de 5 prontos",
             "Serviços",
