@@ -29,7 +29,7 @@ class OperationalMessageProcessor(
         val currentTime = now()
         if (!batch.identityHash.matches(IDENTITY_HASH_REGEX)) return@withLock null
         if (currentTime < 0) {
-            if (batch.events.any { !it.own }) {
+            if (batch.events.any { !it.own && !it.media }) {
                 recordSilence(batch, "Horário do aparelho inválido; o robô não respondeu")
             }
             return@withLock null
@@ -39,7 +39,7 @@ class OperationalMessageProcessor(
             }
         ) return@withLock null
         if (batch.events.any { it.timestamp <= 0 || it.timestamp > currentTime }) {
-            if (settings != null && batch.events.any { !it.own && !isEventSeen(it.eventKey) }) {
+            if (settings != null && batch.events.any { !it.own && !it.media && !isEventSeen(it.eventKey) }) {
                 val reason = if (batch.events.any { it.timestamp > currentTime }) {
                     "Mensagem com horário adiantado em relação ao relógio; o robô não respondeu"
                 } else {
@@ -51,7 +51,7 @@ class OperationalMessageProcessor(
         }
         val events = batch.events.filter { currentTime - it.timestamp <= 300_000 }.sortedBy { it.timestamp }
         if (events.isEmpty()) {
-            if (settings != null && batch.events.any { !it.own && !isEventSeen(it.eventKey) }) {
+            if (settings != null && batch.events.any { !it.own && !it.media && !isEventSeen(it.eventKey) }) {
                 recordSilence(batch, "Mensagem com mais de 5 minutos; o robô não responde mensagens antigas")
             }
             return@withLock null
@@ -68,7 +68,7 @@ class OperationalMessageProcessor(
                 dao.cancelPendingOutbox(batch.identityHash)
                 var newInbound = false
                 for (event in events) {
-                    if (dao.insertEvent(InboundEventEntity(event.eventKey, currentTime)) != -1L && !event.own) {
+                    if (dao.insertEvent(InboundEventEntity(event.eventKey, currentTime)) != -1L && !event.own && !event.media) {
                         newInbound = true
                     }
                 }
@@ -90,10 +90,10 @@ class OperationalMessageProcessor(
                 for (event in events) {
                     if (dao.insertEvent(InboundEventEntity(event.eventKey, currentTime)) != -1L) {
                         if (event.own) {
-                            if (!isRobotEcho(batch.identityHash, event.body)) {
+                            if (event.media || !isRobotEcho(batch.identityHash, event.body)) {
                                 ownSeen = true
                             }
-                        } else {
+                        } else if (!event.media) {
                             newInbound = true
                         }
                     }
@@ -121,7 +121,7 @@ class OperationalMessageProcessor(
             var unseenOwn = false
             for (event in events.filter { it.own && it.timestamp > initialBinding.automationSince }) {
                 if (dao.insertEvent(InboundEventEntity(event.eventKey, currentTime)) != -1L &&
-                    !isRobotEcho(batch.identityHash, event.body)
+                    (event.media || !isRobotEcho(batch.identityHash, event.body))
                 ) {
                     unseenOwn = true
                 }
@@ -133,16 +133,39 @@ class OperationalMessageProcessor(
                     "Você respondeu nesta conversa; o robô parou de responder nela",
                 )
             }
-            // Same-timestamp messages (WhatsApp may truncate timestamps to whole seconds) stay eligible unless already recorded in inbound_events.
-            val eligibleInbound = events.filter { event ->
-                !event.own &&
-                    event.timestamp > initialBinding.automationSince &&
-                    event.timestamp >= initialBinding.lastProcessedAt &&
-                    !isEventSeen(event.eventKey)
+            // Same-timestamp messages (WhatsApp may truncate timestamps to whole seconds) stay eligible only when
+            // another already-seen inbound event with the same timestamp is still in the batch; otherwise a new key
+            // at lastProcessedAt is an in-place edit or deletion of the last message and is recorded as seen and ignored.
+            val inboundInWindow = events.filter { !it.own && it.timestamp > initialBinding.automationSince }
+            val seenInboundKeys = inboundInWindow.asSequence().map { it.eventKey }.filter { isEventSeen(it) }.toSet()
+            val seenInboundTimestamps = inboundInWindow.asSequence()
+                .filter { it.eventKey in seenInboundKeys }
+                .map { it.timestamp }
+                .toSet()
+            val ignoredInbound = mutableListOf<OperationalEvent>()
+            val eligibleInbound = mutableListOf<OperationalEvent>()
+            for (event in inboundInWindow) {
+                if (event.eventKey in seenInboundKeys) continue
+                if (event.media) {
+                    ignoredInbound += event
+                    continue
+                }
+                if (event.timestamp < initialBinding.lastProcessedAt) continue
+                if (event.timestamp == initialBinding.lastProcessedAt && event.timestamp !in seenInboundTimestamps) {
+                    ignoredInbound += event
+                    continue
+                }
+                eligibleInbound += event
+            }
+            if (ignoredInbound.isNotEmpty()) {
+                if (!snapshotCurrent()) throw StaleBatchException()
+                for (event in ignoredInbound) {
+                    dao.insertEvent(InboundEventEntity(event.eventKey, currentTime))
+                }
             }
             if (eligibleInbound.isEmpty()) {
                 val existingClient = initialBinding.clientId ?: return@withTransaction TransactionOutcome.Nothing
-                val inboundEvents = events.filter { !it.own && it.timestamp > initialBinding.automationSince }
+                val inboundEvents = inboundInWindow.filter { !it.media }
                 val latestInbound = inboundEvents.lastOrNull() ?: return@withTransaction TransactionOutcome.Nothing
                 if (latestInbound.timestamp != initialBinding.lastProcessedAt) return@withTransaction TransactionOutcome.Nothing
                 val batchOutboxIds = inboundEvents.asSequence().map { "reply:${it.eventKey}" }.toSet()
@@ -305,7 +328,7 @@ class OperationalMessageProcessor(
                 return@withTransaction TransactionOutcome.Silent(reason)
             }
             val batchOutboxIds = events.asSequence()
-                .filter { !it.own && it.timestamp > generation }
+                .filter { !it.own && !it.media && it.timestamp > generation }
                 .map { "reply:${it.eventKey}" }
                 .toSet()
             val eligibleConfirmations = eligiblePendingConfirmations(batch.identityHash, batchOutboxIds)

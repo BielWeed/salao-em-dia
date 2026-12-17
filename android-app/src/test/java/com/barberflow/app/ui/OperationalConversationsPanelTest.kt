@@ -6,6 +6,7 @@ import android.content.pm.PackageInfo
 import android.os.Looper
 import android.provider.Settings
 import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.state.ToggleableState
@@ -31,6 +32,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -538,5 +540,145 @@ class OperationalConversationsPanelTest : ShellHarness() {
         } finally {
             settingsActivityLauncher = previousLauncher
         }
+    }
+
+    private fun ShellTestActivity.buttonsByLabel(label: String): List<SemanticsNode> =
+        roots(this).asReversed().flatMap { it.walk().toList() }.filter { node ->
+            node.config.contains(SemanticsActions.OnClick) &&
+                node.walk().any { child -> child.config.getOrNull(SemanticsProperties.Text).orEmpty().any { it.text == label } }
+        }
+
+    private fun ShellTestActivity.buttonByContentDescription(description: String): SemanticsNode =
+        roots(this).asReversed().flatMap { it.walk().toList() }.firstOrNull { node ->
+            node.config.contains(SemanticsActions.OnClick) &&
+                node.walk().any { it.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty().contains(description) }
+        } ?: error("nenhum botão com descrição '$description' na tela; textos: ${texts(this)}")
+
+    @Test
+    fun `reordering active and blocked conversations preserves card identity and applies action to the right conversation`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        context.getSharedPreferences("conversas_ui", Context.MODE_PRIVATE).edit().clear().commit()
+        val idAlice = "wa:" + "a".repeat(56) + "11111111"
+        val idBruno = "wa:" + "b".repeat(56) + "22222222"
+        val idSpam1 = "wa:" + "c".repeat(56) + "33333333"
+        val idSpam2 = "wa:" + "d".repeat(56) + "44444444"
+        runBlocking {
+            db.dao().saveClient(ClientEntity("c1", "Alice", "", source = "whatsapp", nameConfirmed = true))
+            db.dao().saveClient(ClientEntity("c2", "Bruno", "", source = "whatsapp", nameConfirmed = true))
+            db.dao().saveMessagingBinding(MessagingBindingEntity(idAlice, "Alice Zap", "c1", paused = true, lastSeenAt = 500))
+            db.dao().saveMessagingBinding(MessagingBindingEntity(idBruno, "Bruno Zap", "c2", paused = true, lastSeenAt = 300))
+            db.dao().saveMessagingBinding(MessagingBindingEntity(idSpam1, "Spam Um", null, paused = true, lastSeenAt = 200, blocked = true))
+            db.dao().saveMessagingBinding(MessagingBindingEntity(idSpam2, "Spam Dois", null, paused = true, lastSeenAt = 100, blocked = true))
+        }
+
+        val activity = launch(AppNavigationState().navigate(Destination.InstalacaoItem(InstallItem.CONVERSAS)))
+        activity.shows("Alice", "Bruno", "Devolver ao robô", "Bloqueados")
+        val initialTexts = texts(activity)
+        assertTrue(initialTexts.indexOf("Alice") in 0 until initialTexts.indexOf("Bruno"))
+
+        val activeButtonsBefore = activity.buttonsByLabel("Devolver ao robô")
+        assertEquals(2, activeButtonsBefore.size)
+        val aliceButtonId = activeButtonsBefore[0].id
+        val brunoButtonId = activeButtonsBefore[1].id
+        assertNotEquals(aliceButtonId, brunoButtonId)
+        val aliceMenuId = activity.buttonByContentDescription("Mais opções de Alice").id
+        val brunoMenuId = activity.buttonByContentDescription("Mais opções de Bruno").id
+        assertNotEquals(aliceMenuId, brunoMenuId)
+
+        // Bruno recebe nova mensagem e sobe para o topo (ORDER BY lastSeenAt DESC).
+        runBlocking {
+            db.dao().saveMessagingBinding(MessagingBindingEntity(idBruno, "Bruno Zap", "c2", paused = true, lastSeenAt = 900))
+        }
+        var activeTries = 0
+        while (activeTries++ < 40) {
+            val on = texts(activity)
+            val brunoIdx = on.indexOf("Bruno")
+            val aliceIdx = on.indexOf("Alice")
+            if (brunoIdx >= 0 && aliceIdx >= 0 && brunoIdx < aliceIdx) break
+            Thread.sleep(25)
+            settle()
+        }
+        val reorderedTexts = texts(activity)
+        assertTrue(
+            "Bruno deveria aparecer antes de Alice após reordenação; tem: $reorderedTexts",
+            reorderedTexts.indexOf("Bruno") in 0 until reorderedTexts.indexOf("Alice"),
+        )
+
+        val activeButtonsAfter = activity.buttonsByLabel("Devolver ao robô")
+        assertEquals(2, activeButtonsAfter.size)
+        assertEquals("Botão da 1ª posição deve acompanhar Bruno", brunoButtonId, activeButtonsAfter[0].id)
+        assertEquals("Botão da 2ª posição deve acompanhar Alice", aliceButtonId, activeButtonsAfter[1].id)
+        assertEquals(
+            "Menu ⋮ de Alice deve manter a identidade da conversa após reordenar",
+            aliceMenuId,
+            activity.buttonByContentDescription("Mais opções de Alice").id,
+        )
+        assertEquals(
+            "Menu ⋮ de Bruno deve manter a identidade da conversa após reordenar",
+            brunoMenuId,
+            activity.buttonByContentDescription("Mais opções de Bruno").id,
+        )
+
+        val aliceButtonAfter = activeButtonsAfter.single { it.id == aliceButtonId }
+        assertTrue(aliceButtonAfter.config[SemanticsActions.OnClick].action!!.invoke())
+        settle()
+
+        val aliceAfter = awaitDb({ db.dao().messagingBinding(idAlice) }, { it?.paused == false })
+        assertFalse("Devolver ao robô deve agir sobre Alice", aliceAfter?.paused == true)
+        assertTrue("Bruno deve permanecer pausado", runBlocking { db.dao().messagingBinding(idBruno)?.paused } == true)
+        activity.shows("Conversa devolvida ao robô.")
+        settle()
+
+        // Mesmo teste para a seção Bloqueados (blockedConversations.forEach).
+        activity.click("Bloqueados")
+        activity.shows("Spam Um", "Spam Dois", "Desbloquear")
+        val initialBlockedTexts = texts(activity)
+        assertTrue(initialBlockedTexts.indexOf("Spam Um") in 0 until initialBlockedTexts.indexOf("Spam Dois"))
+
+        val blockedButtonsBefore = activity.buttonsByLabel("Desbloquear")
+        assertEquals(2, blockedButtonsBefore.size)
+        val spam1ButtonId = blockedButtonsBefore[0].id
+        val spam2ButtonId = blockedButtonsBefore[1].id
+        assertNotEquals(spam1ButtonId, spam2ButtonId)
+
+        runBlocking {
+            db.dao().saveMessagingBinding(MessagingBindingEntity(idSpam2, "Spam Dois", null, paused = true, lastSeenAt = 600, blocked = true))
+        }
+        var blockedTries = 0
+        while (blockedTries++ < 40) {
+            val on = texts(activity)
+            val twoIdx = on.indexOf("Spam Dois")
+            val oneIdx = on.indexOf("Spam Um")
+            if (twoIdx >= 0 && oneIdx >= 0 && twoIdx < oneIdx) break
+            Thread.sleep(25)
+            settle()
+        }
+        val reorderedBlockedTexts = texts(activity)
+        assertTrue(
+            "Spam Dois deveria aparecer antes de Spam Um após reordenação; tem: $reorderedBlockedTexts",
+            reorderedBlockedTexts.indexOf("Spam Dois") in 0 until reorderedBlockedTexts.indexOf("Spam Um"),
+        )
+
+        val blockedButtonsAfter = activity.buttonsByLabel("Desbloquear")
+        assertEquals(2, blockedButtonsAfter.size)
+        assertEquals("Botão Desbloquear da 1ª posição deve acompanhar Spam Dois", spam2ButtonId, blockedButtonsAfter[0].id)
+        assertEquals("Botão Desbloquear da 2ª posição deve acompanhar Spam Um", spam1ButtonId, blockedButtonsAfter[1].id)
+
+        var enabledTries = 0
+        while (
+            activity.buttonsByLabel("Desbloquear").single { it.id == spam1ButtonId }.config.contains(SemanticsProperties.Disabled) &&
+            enabledTries++ < 20
+        ) {
+            Thread.sleep(25)
+            settle()
+        }
+        val spam1ButtonAfter = activity.buttonsByLabel("Desbloquear").single { it.id == spam1ButtonId }
+        assertTrue(spam1ButtonAfter.config[SemanticsActions.OnClick].action!!.invoke())
+        settle()
+
+        val spam1After = awaitDb({ db.dao().messagingBinding(idSpam1) }, { it?.blocked == false })
+        assertFalse("Desbloquear deve agir sobre Spam Um", spam1After?.blocked == true)
+        assertTrue("Spam Dois deve permanecer bloqueado", runBlocking { db.dao().messagingBinding(idSpam2)?.blocked } == true)
+        activity.shows("Conversa desbloqueada.")
     }
 }

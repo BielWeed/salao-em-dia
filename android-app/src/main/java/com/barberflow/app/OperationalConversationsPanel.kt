@@ -26,6 +26,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -332,50 +333,52 @@ fun OperationalConversationsPanel(
     }
 
     activeConversations.forEach { conversation ->
-        val client = conversation.clientId?.let { clientsById[it] }
-        val state = conversationDisplayState(
-            conversation,
-            sessionsByConversation[conversation.conversationId],
-            sharedClients,
-        )
-        val hasSharedClient = conversation.clientId != null && conversation.clientId in sharedClients
-        val displayName = conversationDisplayName(conversation, client)
-        val contactName = safeContactName(conversation, client)
-        val contactSubtitle = if (hasSharedClient && !contactName.equals(displayName, ignoreCase = true)) {
-            "WhatsApp: $contactName"
-        } else null
-        val lastMessageLabel = formatLastMessageRelative(conversation.lastSeenAt, nowEpochMs)
-        val canSeparateClient = conversation.clientId != null
-        val canBlockInMenu = state != ConversationDisplayState.ROBOT_ACTIVE
-        val hasMenu = clients.isNotEmpty() || canSeparateClient || canBlockInMenu
+        key(conversation.conversationId) {
+            val client = conversation.clientId?.let { clientsById[it] }
+            val state = conversationDisplayState(
+                conversation,
+                sessionsByConversation[conversation.conversationId],
+                sharedClients,
+            )
+            val hasSharedClient = conversation.clientId != null && conversation.clientId in sharedClients
+            val displayName = conversationDisplayName(conversation, client)
+            val contactName = safeContactName(conversation, client)
+            val contactSubtitle = if (hasSharedClient && !contactName.equals(displayName, ignoreCase = true)) {
+                "WhatsApp: $contactName"
+            } else null
+            val lastMessageLabel = formatLastMessageRelative(conversation.lastSeenAt, nowEpochMs)
+            val canSeparateClient = conversation.clientId != null
+            val canBlockInMenu = state != ConversationDisplayState.ROBOT_ACTIVE
+            val hasMenu = clients.isNotEmpty() || canSeparateClient || canBlockInMenu
 
-        ConversationCard(
-            name = displayName,
-            lastMessageLabel = lastMessageLabel,
-            state = state,
-            busy = busy,
-            hasMenu = hasMenu,
-            onPrimaryAction = {
-                if (state == ConversationDisplayState.ROBOT_ACTIVE) {
-                    requestBlock(conversation.conversationId, displayName)
-                } else {
-                    execute {
-                        val clientId = conversation.clientId
-                        when {
-                            clientId != null && bindings.clientLinkedElsewhere(conversation.conversationId, clientId) ->
-                                CLIENT_LINKED_ELSEWHERE_MESSAGE
-                            bindings.resume(conversation.conversationId) -> "Conversa devolvida ao robô."
-                            else -> "Não foi possível devolver ao robô."
+            ConversationCard(
+                name = displayName,
+                lastMessageLabel = lastMessageLabel,
+                state = state,
+                busy = busy,
+                hasMenu = hasMenu,
+                onPrimaryAction = {
+                    if (state == ConversationDisplayState.ROBOT_ACTIVE) {
+                        requestBlock(conversation.conversationId, displayName)
+                    } else {
+                        execute {
+                            val clientId = conversation.clientId
+                            when {
+                                clientId != null && bindings.clientLinkedElsewhere(conversation.conversationId, clientId) ->
+                                    CLIENT_LINKED_ELSEWHERE_MESSAGE
+                                bindings.resume(conversation.conversationId) -> "Conversa devolvida ao robô."
+                                else -> "Não foi possível devolver ao robô."
+                            }
                         }
                     }
-                }
-            },
-            onOpenMenu = if (hasMenu) {
-                { menuConversationId = conversation.conversationId }
-            } else null,
-            contactSubtitle = contactSubtitle,
-            noticeMessage = if (hasSharedClient) SHARED_CLIENT_CARD_MESSAGE else null,
-        )
+                },
+                onOpenMenu = if (hasMenu) {
+                    { menuConversationId = conversation.conversationId }
+                } else null,
+                contactSubtitle = contactSubtitle,
+                noticeMessage = if (hasSharedClient) SHARED_CLIENT_CARD_MESSAGE else null,
+            )
+        }
     }
 
     if (blockedConversations.isNotEmpty()) {
@@ -386,23 +389,25 @@ fun OperationalConversationsPanel(
             onToggle = { blockedExpanded = !blockedExpanded },
         ) {
             blockedConversations.forEach { conversation ->
-                val client = conversation.clientId?.let { clientsById[it] }
-                val displayName = conversationDisplayName(conversation, client)
-                val lastMessageLabel = formatLastMessageRelative(conversation.lastSeenAt, nowEpochMs)
-                ConversationCard(
-                    name = displayName,
-                    lastMessageLabel = lastMessageLabel,
-                    state = ConversationDisplayState.BLOCKED,
-                    busy = busy,
-                    hasMenu = false,
-                    onPrimaryAction = {
-                        execute {
-                            if (bindings.unblock(conversation.conversationId)) "Conversa desbloqueada."
-                            else "Conversa não encontrada."
-                        }
-                    },
-                    onOpenMenu = null,
-                )
+                key(conversation.conversationId) {
+                    val client = conversation.clientId?.let { clientsById[it] }
+                    val displayName = conversationDisplayName(conversation, client)
+                    val lastMessageLabel = formatLastMessageRelative(conversation.lastSeenAt, nowEpochMs)
+                    ConversationCard(
+                        name = displayName,
+                        lastMessageLabel = lastMessageLabel,
+                        state = ConversationDisplayState.BLOCKED,
+                        busy = busy,
+                        hasMenu = false,
+                        onPrimaryAction = {
+                            execute {
+                                if (bindings.unblock(conversation.conversationId)) "Conversa desbloqueada."
+                                else "Conversa não encontrada."
+                            }
+                        },
+                        onOpenMenu = null,
+                    )
+                }
             }
         }
     }
@@ -491,16 +496,18 @@ fun OperationalConversationsPanel(
                 Text("Escolha qual cliente cadastrado corresponde a esta conversa.")
                 Spacer(Modifier.height(8.dp))
                 clients.forEach { client ->
-                    val formattedPhone = formatPhone(client.phone)
-                    val label = buildString {
-                        if (chosenClient == client.id) append("✓ ")
-                        append(client.name)
-                        if (formattedPhone.isNotEmpty()) append(" · ").append(formattedPhone)
+                    key(client.id) {
+                        val formattedPhone = formatPhone(client.phone)
+                        val label = buildString {
+                            if (chosenClient == client.id) append("✓ ")
+                            append(client.name)
+                            if (formattedPhone.isNotEmpty()) append(" · ").append(formattedPhone)
+                        }
+                        TextButton(
+                            onClick = { chosenClient = client.id },
+                            modifier = Modifier.fillMaxWidth(),
+                        ) { Text(label, modifier = Modifier.fillMaxWidth()) }
                     }
-                    TextButton(
-                        onClick = { chosenClient = client.id },
-                        modifier = Modifier.fillMaxWidth(),
-                    ) { Text(label, modifier = Modifier.fillMaxWidth()) }
                 }
             }
         },

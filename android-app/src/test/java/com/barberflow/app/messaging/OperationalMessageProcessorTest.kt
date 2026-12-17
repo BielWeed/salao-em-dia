@@ -1258,4 +1258,146 @@ class OperationalMessageProcessorTest {
         assertEquals("APPOINTMENTS", db.menus().get(chat)?.kind)
         assertTrue(fake.sent.last().second.contains("11:00"))
     }
+
+    @Test fun `media and deleted inbound events are ignored without setting name or pausing while own media still pauses`() = runBlocking {
+        // 1) Foto em ASK_NAME não vira nome, não conta streak e fica marcada como vista.
+        val newChat = "wa:" + "e".repeat(64)
+        var t = clock
+        fun proc() = OperationalMessageProcessor(db, fake, { true }, now = { t })
+        fun sendTo(target: String, label: String, vararg evs: OperationalEvent) =
+            OperationalBatch(target, OperationalIdentitySource.SHORTCUT, label, evs.toList())
+
+        assertEquals(SendResult.Sent, proc().process(sendTo(newChat, "Visitante", OperationalEvent("ask-hi", "Oi", t, own = false))))
+        val newClientId = requireNotNull(bindings.get(newChat)?.clientId)
+        val repliesAfterAsk = fake.sent.size
+
+        t += 1_000L
+        assertNull(
+            proc().process(
+                sendTo(newChat, "Visitante", OperationalEvent("media-photo-ask", "📷 Foto", t, own = false, media = true)),
+            ),
+        )
+        assertEquals(repliesAfterAsk, fake.sent.size)
+        val stillProvisional = requireNotNull(db.dao().client(newClientId))
+        assertFalse("Foto não pode confirmar nome do cliente", stillProvisional.nameConfirmed)
+        assertNotEquals("Foto", stillProvisional.name)
+        assertEquals("ASK_NAME", db.dao().conversation(newChat)?.step)
+        assertEquals(0, bindings.get(newChat)!!.invalidStreak)
+        assertTrue("Mídia ignorada precisa ficar registrada em inbound_events", hasInboundEvent("media-photo-ask"))
+
+        t += 1_000L
+        assertEquals(SendResult.Sent, proc().process(sendTo(newChat, "Visitante", OperationalEvent("ask-name", "Lucas", t, own = false))))
+        val confirmed = requireNotNull(db.dao().client(newClientId))
+        assertTrue(confirmed.nameConfirmed)
+        assertEquals("Lucas", confirmed.name)
+        assertTrue(fake.sent.last().second.contains("Prazer, *Lucas*!"))
+
+        // 2) 3 fotos seguidas e mensagens apagadas em SERVICE não pausam a conversa nem geram resposta.
+        t += 1_000L
+        assertEquals(SendResult.Sent, proc().process(sendTo(chat, "Cliente", OperationalEvent("svc-hi", "oi", t, own = false))))
+        assertEquals("SERVICE", db.dao().conversation(chat)?.step)
+        val repliesBeforeMedia = fake.sent.size
+
+        for (i in 1..3) {
+            t += 1_000L
+            assertNull(
+                proc().process(
+                    sendTo(chat, "Cliente", OperationalEvent("svc-photo-$i", "📷 Foto", t, own = false, media = true)),
+                ),
+            )
+            assertTrue(hasInboundEvent("svc-photo-$i"))
+        }
+        t += 1_000L
+        assertNull(
+            proc().process(
+                sendTo(chat, "Cliente", OperationalEvent("svc-del-1", "🚫 Mensagem apagada", t, own = false, media = true)),
+            ),
+        )
+        t += 1_000L
+        assertNull(
+            proc().process(
+                sendTo(chat, "Cliente", OperationalEvent("svc-del-2", "Esta mensagem foi apagada", t, own = false, media = true)),
+            ),
+        )
+        assertEquals(repliesBeforeMedia, fake.sent.size)
+        assertFalse("3 fotos em SERVICE não podem pausar pelo corta-loop", bindings.get(chat)!!.paused)
+        assertEquals(0, bindings.get(chat)!!.invalidStreak)
+        assertTrue(hasInboundEvent("svc-del-1"))
+        assertTrue(hasInboundEvent("svc-del-2"))
+
+        // Texto normal depois das fotos continua funcionando normalmente.
+        t += 1_000L
+        assertEquals(SendResult.Sent, proc().process(sendTo(chat, "Cliente", OperationalEvent("svc-choose", "1", t, own = false))))
+        assertEquals(repliesBeforeMedia + 1, fake.sent.size)
+        assertEquals("SERVICES", db.menus().get(chat)?.kind)
+
+        // 3) Mídia própria (own=true) continua pausando a conversa como atendimento do barbeiro.
+        t += 1_000L
+        assertNull(
+            proc().process(
+                sendTo(chat, "Cliente", OperationalEvent("own-photo", "📷 Foto", t, own = true, media = true)),
+            ),
+        )
+        assertTrue("Mídia enviada pelo barbeiro deve pausar a conversa", bindings.get(chat)!!.paused)
+    }
+
+    @Test fun `edited message at same timestamp is ignored without confirming while distinct same second message still replies`() = runBlocking {
+        // 1) Em TIME, cliente escolhe "2" (avança para REVIEW) no timestamp T; ao editar para "1" no mesmo T, NÃO confirma.
+        val setup = listOf("oi", "1", "1", "1", "1")
+        processor().process(batch(*setup.mapIndexed { i, text -> event("edit-setup-$i", text, time = clock - 20 + i) }.toTypedArray()))
+        assertEquals("TIME", db.dao().conversation(chat)?.step)
+
+        val editTs = clock - 5L
+        val originalChoice = OperationalEvent("edit-orig", "2", editTs, own = false)
+        assertEquals(SendResult.Sent, processor().process(batch(originalChoice)))
+        assertEquals("REVIEW", db.dao().conversation(chat)?.step)
+        assertEquals(editTs, bindings.get(chat)!!.lastProcessedAt)
+        assertTrue(db.dao().appointments().first().isEmpty())
+        val reviewReply = fake.sent.last().second
+        val repliesBeforeEdit = fake.sent.size
+
+        // Edição in-place: ev1(T, "2") é substituído por ev1'(T, "1") no lote.
+        val editedToConfirm = OperationalEvent("edit-replaced", "1", editTs, own = false)
+        assertNull(processor().process(batch(editedToConfirm)))
+        assertTrue("Mensagem editada no mesmo segundo não pode confirmar agendamento", db.dao().appointments().first().isEmpty())
+        assertEquals("REVIEW", db.dao().conversation(chat)?.step)
+        assertEquals(repliesBeforeEdit, fake.sent.size)
+        assertTrue("Mensagem editada ignorada precisa ficar registrada como vista", hasInboundEvent("edit-replaced"))
+
+        // Mesmo com um eco own=true no mesmo timestamp T, não há evento recebido (!own) já visto em T no lote.
+        val editedWithOwn = OperationalEvent("edit-replaced-own", "1", editTs, own = false)
+        assertNull(
+            processor().process(
+                batch(
+                    OperationalEvent("edit-own-echo", reviewReply, editTs, own = true),
+                    editedWithOwn,
+                ),
+            ),
+        )
+        assertTrue(db.dao().appointments().first().isEmpty())
+        assertEquals("REVIEW", db.dao().conversation(chat)?.step)
+        assertTrue(hasInboundEvent("edit-replaced-own"))
+
+        // 2) Mensagens distintas coexistindo no mesmo segundo: [ev1(T)] -> [ev1(T), ev2(T)] continua respondendo ev2.
+        val sameSecChat = "wa:" + "d".repeat(64)
+        db.dao().saveClient(ClientEntity("client-same-sec", "Pedro", ""))
+        bindings.observe(sameSecChat, "Pedro", clock)
+        assertTrue(bindings.link(sameSecChat, "client-same-sec"))
+        assertTrue(bindings.resume(sameSecChat, 0))
+
+        val sameTs = clock
+        val ev1 = OperationalEvent("same-sec-1", "oi", sameTs, own = false)
+        val ev2 = OperationalEvent("same-sec-2", "1", sameTs, own = false)
+        fun sameSecBatch(vararg evs: OperationalEvent) =
+            OperationalBatch(sameSecChat, OperationalIdentitySource.SHORTCUT, "Pedro", evs.toList())
+
+        assertEquals(SendResult.Sent, processor().process(sameSecBatch(ev1)))
+        assertEquals(sameTs, bindings.get(sameSecChat)!!.lastProcessedAt)
+        val repliesAfterEv1 = fake.sent.size
+
+        assertEquals(SendResult.Sent, processor().process(sameSecBatch(ev1, ev2)))
+        assertEquals("Segunda mensagem no mesmo segundo ao lado de ev1 visto deve ser respondida", repliesAfterEv1 + 1, fake.sent.size)
+        assertEquals("SERVICES", db.menus().get(sameSecChat)?.kind)
+        assertTrue(fake.sent.last().second.contains("Corte"))
+    }
 }

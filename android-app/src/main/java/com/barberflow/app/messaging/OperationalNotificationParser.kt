@@ -2,14 +2,23 @@ package com.barberflow.app.messaging
 
 import android.app.Notification
 import android.app.RemoteInput
+import android.net.Uri
 import android.os.Build
+import android.os.Bundle
 import android.os.UserHandle
 import androidx.core.app.NotificationCompat
 import androidx.core.app.Person
 import java.security.MessageDigest
+import java.util.Locale
 
 enum class OperationalIdentitySource { SHORTCUT, PERSON_KEY, PERSON_URI }
-data class OperationalEvent(val eventKey: String, val body: String, val timestamp: Long, val own: Boolean)
+data class OperationalEvent(
+    val eventKey: String,
+    val body: String,
+    val timestamp: Long,
+    val own: Boolean,
+    val media: Boolean = false,
+)
 data class OperationalBatch(
     val identityHash: String,
     val identitySource: OperationalIdentitySource,
@@ -22,6 +31,38 @@ object OperationalNotificationParser {
     private const val MAX_EVENTS = 25
     private const val MAX_BODY = 4096
     private const val MAX_IDENTITY = 1024
+
+    private data class ParsedMessage(
+        val body: String,
+        val timestamp: Long,
+        val own: Boolean,
+        val media: Boolean,
+    )
+
+    private val NON_TEXT_PREFIXES = listOf(
+        "\uD83D\uDCF7", // 📷 Foto
+        "\uD83C\uDFA5", // 🎥 Vídeo
+        "\uD83D\uDCF9", // 📹 Vídeo
+        "\uD83C\uDF9E", // 🎞 GIF
+        "\uD83C\uDFA4", // 🎤 Mensagem de voz
+        "\uD83C\uDFB5", // 🎵 Áudio
+        "\uD83D\uDC9F", // 💟 Figurinha
+        "\uD83D\uDCC4", // 📄 Documento
+        "\uD83D\uDCCD", // 📍 Localização
+        "\uD83D\uDC64", // 👤 Contato
+        "\uD83D\uDEAB", // 🚫 Mensagem apagada
+    )
+
+    private val NON_TEXT_EXACT_BODIES = setOf(
+        "gif",
+        "\uD83D\uDC7E gif", // 👾 GIF
+        "mensagem apagada",
+        "esta mensagem foi apagada",
+        "você apagou esta mensagem",
+        "voce apagou esta mensagem",
+        "this message was deleted",
+        "you deleted this message",
+    )
 
     /** Metadata identifies an app conversation, not an authenticated customer. A local binding is still required. */
     fun parse(packageName: String, profileSerial: Long, notification: Notification): OperationalBatch? {
@@ -46,11 +87,25 @@ object OperationalNotificationParser {
         val selfName = identityUser.name?.toString()?.trim()
         val peers = mutableSetOf<Pair<OperationalIdentitySource, String>>()
         var label = "Conversa"
-        val parsed = mutableListOf<Triple<String, Long, Boolean>>()
+        val parsed = mutableListOf<ParsedMessage>()
         var anonymousName: String? = null
-        for (message in messages) {
-            val body = message.text?.toString() ?: return null
-            if (body.isBlank() || body.length > MAX_BODY || message.timestamp <= 0) return null
+        val alignedRaw = rawMessages?.takeIf { it.size == messages.size }
+        for ((index, message) in messages.withIndex()) {
+            val rawBundle = alignedRaw?.get(index) as? Bundle
+            val rawMime = rawBundle?.getString("type")
+            @Suppress("DEPRECATION")
+            val rawUri = rawBundle?.getParcelable<Uri>("uri")
+            val hasMediaData = message.dataMimeType != null || message.dataUri != null || rawMime != null || rawUri != null
+            val rawBody = message.text?.toString()
+            if (rawBody != null && rawBody.length > MAX_BODY) return null
+            val body = rawBody?.takeIf { it.isNotBlank() }
+                ?: if (hasMediaData) {
+                    (message.dataMimeType ?: rawMime)?.trim()?.takeIf { it.isNotEmpty() && it.length <= MAX_BODY } ?: "media"
+                } else {
+                    return null
+                }
+            if (message.timestamp <= 0) return null
+            val media = hasMediaData || isNonTextBody(body)
             val person = message.person
             val identity = person?.let { personIdentity(it) }
             val senderName = person?.name?.toString()?.trim()
@@ -74,15 +129,31 @@ object OperationalNotificationParser {
                 if (peers.size > 1 || (anonymousName != null && peers.isNotEmpty())) return null
                 label = person?.name?.toString()?.take(160)?.takeIf { it.isNotBlank() } ?: "Conversa"
             }
-            parsed += Triple(body, message.timestamp, own)
+            parsed += ParsedMessage(body, message.timestamp, own, media)
         }
         val source = if (shortcut != null) OperationalIdentitySource.SHORTCUT else peers.singleOrNull()?.first ?: return null
         val value = shortcut ?: peers.single().second
         val conversation = "wa:" + digest(packageName, profileSerial.toString(), source.name, value)
-        val events = parsed.sortedBy { it.second }.map { (body, timestamp, own) ->
-            OperationalEvent(digest(conversation, timestamp.toString(), own.toString(), body), body, timestamp, own)
+        val events = parsed.sortedBy { it.timestamp }.map { (body, timestamp, own, media) ->
+            OperationalEvent(
+                digest(conversation, timestamp.toString(), own.toString(), body),
+                body,
+                timestamp,
+                own,
+                media,
+            )
         }.distinctBy { it.eventKey }
         return OperationalBatch(conversation, source, label, events)
+    }
+
+    private fun isNonTextBody(body: String): Boolean {
+        val trimmed = body.trim {
+            it.isWhitespace() || it == '\uFE0F' || it == '\u200E' || it == '\u200F' || it == '\uFEFF'
+        }
+        if (trimmed.isEmpty()) return false
+        if (NON_TEXT_PREFIXES.any { trimmed.startsWith(it) }) return true
+        val normalized = trimmed.replace("\uFE0F", "").trimEnd('.').lowercase(Locale.ROOT)
+        return normalized in NON_TEXT_EXACT_BODIES
     }
 
     private fun personIdentity(person: Person): Pair<OperationalIdentitySource, String>? {

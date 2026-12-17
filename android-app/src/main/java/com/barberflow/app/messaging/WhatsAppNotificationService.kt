@@ -1,6 +1,7 @@
 package com.barberflow.app.messaging
 
 import android.app.Notification
+import android.os.Process
 import android.os.UserHandle
 import android.os.UserManager
 import android.service.notification.NotificationListenerService
@@ -235,9 +236,13 @@ class WhatsAppNotificationService : NotificationListenerService() {
             null
         }
         fun currentMatches(): Boolean = try {
-            val current = currentNotification() ?: return false
-            val parsed = OperationalNotificationParser.parse(current.packageName, serial(current.user), current.notification)
-            parsed?.identityHash == batch.identityHash && parsed.events == batch.events
+            val current = currentNotification()
+            if (current == null || current.user != Process.myUserHandle()) {
+                false
+            } else {
+                val parsed = OperationalNotificationParser.parse(current.packageName, serial(current.user), current.notification)
+                parsed?.identityHash == batch.identityHash && parsed.events == batch.events
+            }
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: RuntimeException) {
@@ -292,7 +297,7 @@ class WhatsAppNotificationService : NotificationListenerService() {
             settings = settings,
             canRetry = { authorized() && currentMatches() },
             findPendingRetryAt = {
-                val batchOutboxIds = batch.events.asSequence().filter { !it.own }.map { "reply:${it.eventKey}" }.toSet()
+                val batchOutboxIds = batch.events.asSequence().filter { !it.own && !it.media }.map { "reply:${it.eventKey}" }.toSet()
                 db.dao().pendingOutboxForConversation(batch.identityHash)
                     .firstOrNull { it.id in batchOutboxIds && it.attempts < 3 }
                     ?.nextAttemptAt
@@ -355,6 +360,7 @@ class WhatsAppNotificationService : NotificationListenerService() {
     override fun onNotificationPosted(sbn: StatusBarNotification?) {
         val value = sbn ?: return
         if (value.packageName != "com.whatsapp.w4b") return
+        if (value.user != Process.myUserHandle()) return
         if (settings.operationalEnabled) {
             if (value.notification.flags and Notification.FLAG_GROUP_SUMMARY != 0) return
             val batch = try { OperationalNotificationParser.parse(value.packageName, serial(value.user), value.notification) }
@@ -366,7 +372,7 @@ class WhatsAppNotificationService : NotificationListenerService() {
                     } catch (_: RuntimeException) {
                         null
                     }
-                    if (style?.isGroupConversation != true && style?.conversationTitle == null) {
+                    if (style != null && !style.isGroupConversation && style.conversationTitle == null) {
                         settings.diagnostic("Notificação sem metadados seguros; nenhum agendamento processado.")
                     }
                 }

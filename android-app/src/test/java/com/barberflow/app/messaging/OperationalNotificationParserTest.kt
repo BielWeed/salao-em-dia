@@ -6,6 +6,7 @@ import android.app.Person
 import android.app.RemoteInput
 import android.content.Context
 import android.content.Intent
+import android.net.Uri
 import android.os.UserHandle
 import org.junit.Assert.*
 import org.junit.Test
@@ -300,6 +301,51 @@ class OperationalNotificationParserTest {
         assertNull(OperationalNotificationParser.replyAction("com.whatsapp.w4b", 7, actionNotification(creator = "other.app")) { 7 })
         assertNull(OperationalNotificationParser.replyAction("com.whatsapp.w4b", 7, actionNotification(semantic = 0)) { 7 })
         assertNull(OperationalNotificationParser.replyAction("com.whatsapp.w4b", 7, actionNotification(freeForm = false)) { 7 })
+    }
+
+    @Test fun `media attachments and whatsapp markers or deleted messages are flagged as non text`() {
+        val withMime = Notification.MessagingStyle.Message("Olha esse corte", 1000, peer)
+            .setData("image/jpeg", Uri.parse("content://com.whatsapp.w4b/media/1"))
+        val emptyTextWithMime = Notification.MessagingStyle.Message("", 1001, peer)
+            .setData("audio/ogg", Uri.parse("content://com.whatsapp.w4b/media/2"))
+        val ownPhoto = Notification.MessagingStyle.Message("📷 Foto", 1002, self)
+            .setData("image/jpeg", Uri.parse("content://com.whatsapp.w4b/media/3"))
+        val mimeBatch = requireBatch(notification(listOf(withMime, emptyTextWithMime, ownPhoto)))
+        assertEquals(3, mimeBatch.events.size)
+        assertTrue(mimeBatch.events[0].media)
+        assertFalse(mimeBatch.events[0].own)
+        assertTrue(mimeBatch.events[1].media)
+        assertTrue(mimeBatch.events[1].body.isNotBlank())
+        assertTrue(mimeBatch.events[2].media)
+        assertTrue(mimeBatch.events[2].own)
+
+        val nonTextMarkers = listOf(
+            "📷 Foto",
+            "  \uFE0F📷 Foto",
+            "📷\uFE0F Foto",
+            "🎥 Vídeo",
+            "🎤 Mensagem de voz",
+            "🎵 Áudio",
+            "💟 Figurinha",
+            "📄 comprovante.pdf",
+            "📍 Localização",
+            "👤 Carlos",
+            "GIF",
+            "🚫 Mensagem apagada",
+            "Esta mensagem foi apagada",
+            "Você apagou esta mensagem",
+        )
+        nonTextMarkers.forEachIndexed { idx, marker ->
+            val parsed = requireBatch(notification(listOf(message(marker, 2000L + idx))))
+            assertTrue("Esperava media=true para marcador '$marker'", parsed.events.single().media)
+            assertFalse(parsed.events.single().own)
+        }
+
+        val plainTexts = listOf("Oi", "Foto", "1", "👍", "😀✂️")
+        plainTexts.forEachIndexed { idx, text ->
+            val parsed = requireBatch(notification(listOf(message(text, 3000L + idx))))
+            assertFalse("Texto comum '$text' não deve ser marcado como mídia", parsed.events.single().media)
+        }
     }
 
     @Test @Config(sdk = [26]) fun `android without semantic reply metadata fails closed`() {

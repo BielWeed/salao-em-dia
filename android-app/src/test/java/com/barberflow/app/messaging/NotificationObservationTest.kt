@@ -4,6 +4,7 @@ import android.app.Notification
 import android.app.Person
 import android.os.BadParcelableException
 import android.os.Process
+import android.os.UserHandle
 import android.service.notification.StatusBarNotification
 import androidx.room.Room
 import androidx.sqlite.db.SimpleSQLiteQuery
@@ -105,6 +106,7 @@ class NotificationObservationTest {
         shortcut: String = "chat-$id",
         summary: Boolean = false,
         group: Boolean = false,
+        user: UserHandle = Process.myUserHandle(),
     ): StatusBarNotification {
         val self = Person.Builder().setName("Loja").setKey("self").build()
         val peer = Person.Builder().setName("Cliente $id").setKey("peer-$id").build()
@@ -117,7 +119,7 @@ class NotificationObservationTest {
             .setStyle(style)
             .build()
         if (summary) value.flags = value.flags or Notification.FLAG_GROUP_SUMMARY
-        return StatusBarNotification("com.whatsapp.w4b", "com.whatsapp.w4b", id, null, 0, 0, 0, value, Process.myUserHandle(), at)
+        return StatusBarNotification("com.whatsapp.w4b", "com.whatsapp.w4b", id, null, 0, 0, 0, value, user, at)
     }
 
     private fun hasInboundEvent(db: AppDatabase, eventKey: String): Boolean =
@@ -389,6 +391,169 @@ class NotificationObservationTest {
             settings.setListenerConnected(false)
             settings.clearLocalData()
             ActivationRuntime.resetForTest()
+        }
+    }
+
+    @Test(timeout = 30_000)
+    fun `other user profile whatsapp business notifications are ignored silently without diagnostic or failure`() {
+        val otherProfile = UserHandle.getUserHandleForUid(1_000_000)
+        assertNotEquals(Process.myUserHandle(), otherProfile)
+        val settings = MessagingSettings(context).apply {
+            setListenerConnected(false)
+            clearLocalData()
+            operationalEnabled = true
+            paused = false
+            setListenerConnected(true)
+        }
+        val controller = Robolectric.buildService(WhatsAppNotificationService::class.java).create()
+        try {
+            val service = controller.get()
+            service.profileSerialProvider = { 7L }
+            val attempts = AtomicInteger(0)
+            val ownHandled = CountDownLatch(1)
+            service.operationalAttemptHandler = {
+                attempts.incrementAndGet()
+                ownHandled.countDown()
+                null
+            }
+
+            val previousDiagnostic = "Resposta encaminhada à ação Android; entrega não confirmada."
+            settings.diagnostic(previousDiagnostic)
+
+            // 1) Notificação operacional válida vinda de outro perfil (Perfil de trabalho / Dual Apps) é ignorada em silêncio.
+            service.onNotificationPosted(
+                operationalNotification(40, "oi de outro perfil", System.currentTimeMillis(), shortcut = "work-chat", user = otherProfile),
+            )
+            // 2) Notificação sem metadados seguros vinda de outro perfil também não sobrescreve diagnóstico nem soma falhas.
+            val unsafeOtherProfile = StatusBarNotification(
+                "com.whatsapp.w4b",
+                "com.whatsapp.w4b",
+                41,
+                null,
+                0,
+                0,
+                0,
+                Notification.Builder(context, "test")
+                    .setSmallIcon(android.R.drawable.ic_dialog_info)
+                    .setStyle(
+                        Notification.MessagingStyle(Person.Builder().setName("Loja").build())
+                            .addMessage(
+                                Notification.MessagingStyle.Message(
+                                    "oi",
+                                    System.currentTimeMillis(),
+                                    Person.Builder().setName("Anônimo").build(),
+                                ),
+                            ),
+                    )
+                    .build(),
+                otherProfile,
+                System.currentTimeMillis(),
+            )
+            service.onNotificationPosted(unsafeOtherProfile)
+
+            assertEquals(previousDiagnostic, settings.lastDiagnostic)
+            assertEquals(0, preferences.getInt("op_failures", 0))
+            assertFalse(settings.paused)
+
+            // 3) Notificação do perfil atual segue sendo atendida normalmente.
+            service.onNotificationPosted(
+                operationalNotification(42, "oi do perfil atual", System.currentTimeMillis(), shortcut = "personal-chat"),
+            )
+            assertTrue("Notificação do próprio perfil deve ser enfileirada", ownHandled.await(5, TimeUnit.SECONDS))
+            assertEquals(1, attempts.get())
+            assertEquals(0, preferences.getInt("op_failures", 0))
+            assertFalse(settings.paused)
+        } finally {
+            controller.destroy()
+            settings.setListenerConnected(false)
+            settings.clearLocalData()
+        }
+    }
+
+    @Test(timeout = 30_000)
+    fun `whatsapp system notifications without messaging style preserve last diagnostic while unsafe individual chats still record it`() {
+        val settings = MessagingSettings(context).apply {
+            setListenerConnected(false)
+            clearLocalData()
+            operationalEnabled = true
+            paused = false
+        }
+        val controller = Robolectric.buildService(WhatsAppNotificationService::class.java).create()
+        try {
+            val service = controller.get()
+            service.profileSerialProvider = { 7L }
+
+            val previousDiagnostic = "Resposta encaminhada à ação Android; entrega não confirmada."
+            settings.diagnostic(previousDiagnostic)
+
+            // Notificações de sistema do WhatsApp Business (backup, verificando mensagens, WhatsApp Web, chamada perdida) não têm MessagingStyle.
+            val systemNotices = listOf(
+                "Verificando novas mensagens...",
+                "Backup das conversas em andamento",
+                "WhatsApp Web está ativo no momento",
+                "Chamada de voz perdida",
+            )
+            systemNotices.forEachIndexed { idx, text ->
+                val notification = Notification.Builder(context, "test")
+                    .setSmallIcon(android.R.drawable.ic_dialog_info)
+                    .setContentTitle("WhatsApp Business")
+                    .setContentText(text)
+                    .build()
+                val sbn = StatusBarNotification(
+                    "com.whatsapp.w4b",
+                    "com.whatsapp.w4b",
+                    50 + idx,
+                    null,
+                    0,
+                    0,
+                    0,
+                    notification,
+                    Process.myUserHandle(),
+                    System.currentTimeMillis(),
+                )
+                service.onNotificationPosted(sbn)
+                assertEquals(
+                    "Notificação de sistema '$text' não pode apagar o último diagnóstico real",
+                    previousDiagnostic,
+                    settings.lastDiagnostic,
+                )
+            }
+
+            // Conversa individual COM MessagingStyle que falha nas guardas de identidade continua gravando o diagnóstico.
+            val unsafeChatNotification = Notification.Builder(context, "test")
+                .setSmallIcon(android.R.drawable.ic_dialog_info)
+                .setStyle(
+                    Notification.MessagingStyle(Person.Builder().setName("Loja").build())
+                        .addMessage(
+                            Notification.MessagingStyle.Message(
+                                "Oi sem atalho",
+                                System.currentTimeMillis(),
+                                Person.Builder().setName("Anônimo").build(),
+                            ),
+                        ),
+                )
+                .build()
+            val unsafeChatSbn = StatusBarNotification(
+                "com.whatsapp.w4b",
+                "com.whatsapp.w4b",
+                60,
+                null,
+                0,
+                0,
+                0,
+                unsafeChatNotification,
+                Process.myUserHandle(),
+                System.currentTimeMillis(),
+            )
+            service.onNotificationPosted(unsafeChatSbn)
+            assertEquals(
+                "Notificação sem metadados seguros; nenhum agendamento processado.",
+                settings.lastDiagnostic,
+            )
+        } finally {
+            controller.destroy()
+            settings.setListenerConnected(false)
+            settings.clearLocalData()
         }
     }
 }
