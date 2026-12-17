@@ -106,7 +106,6 @@ class OperationalNotificationParserTest {
     @Test fun `anonymous sender stays refused when the chat or our own messages cannot be told apart`() {
         val anonymous = person("Joao Vitor")
         assertNull(parse(notification(listOf(message("Opa", 1000, anonymous)), shortcut = null)))
-        assertNull(parse(notification(listOf(message("Opa", 1000, person("Loja"))), shortcut = "chat")))
         assertNull(parse(notification(listOf(message("Opa", 1000, anonymous), message("oi", 2000)), shortcut = "chat")))
         assertNull(parse(notification(listOf(message("Opa", 1000, anonymous), message("oi", 2000, person("Maria"))), shortcut = "chat")))
         assertNull(parse(notification(listOf(message("Opa", 1000, anonymous), message("Qual seu nome?", 2000, person("Você"))), shortcut = "chat")))
@@ -203,6 +202,52 @@ class OperationalNotificationParserTest {
             messages = listOf(message("Opa", 1000, sameNameSender)),
             shortcut = null,
             user = selfNamedOnly,
+        )))
+    }
+
+    @Test fun `self with key recognizes keyless reply named like self`() {
+        val selfWithKey = person("Você", "self")
+        val customer = person("Eu Msm", "peer")
+        val reply = person("Você")
+        val batch = requireBatch(notification(
+            messages = listOf(message("Oi", 1000, customer), message("Tudo certo", 2000, reply)),
+            shortcut = "90873639526453@lid",
+            user = selfWithKey,
+        ))
+        assertEquals(OperationalIdentitySource.SHORTCUT, batch.identitySource)
+        assertEquals("Eu Msm", batch.displayLabel)
+        assertEquals(listOf("Oi", "Tudo certo"), batch.events.map { it.body })
+        assertEquals(listOf(false, true), batch.events.map { it.own })
+        val withoutShortcut = requireBatch(notification(
+            messages = listOf(message("Oi", 1000, customer), message("Tudo certo", 2000, reply)),
+            shortcut = null,
+            user = selfWithKey,
+        ))
+        assertEquals(OperationalIdentitySource.PERSON_KEY, withoutShortcut.identitySource)
+        assertEquals("Eu Msm", withoutShortcut.displayLabel)
+        assertEquals(listOf(false, true), withoutShortcut.events.map { it.own })
+        val ownOnly = requireBatch(notification(
+            messages = listOf(message("Tudo certo", 2000, reply)),
+            shortcut = "90873639526453@lid",
+            user = selfWithKey,
+        ))
+        assertEquals(OperationalIdentitySource.SHORTCUT, ownOnly.identitySource)
+        assertEquals("Conversa", ownOnly.displayLabel)
+        assertEquals(listOf(true), ownOnly.events.map { it.own })
+        assertNull(parse(notification(
+            messages = listOf(message("Tudo certo", 2000, reply)),
+            shortcut = null,
+            user = selfWithKey,
+        )))
+    }
+
+    @Test fun `self with key refuses anonymous sender without shortcut`() {
+        val selfWithKey = person("Você", "self")
+        val anonymous = person("Eu Msm")
+        assertNull(parse(notification(
+            messages = listOf(message("Oi", 1000, anonymous)),
+            shortcut = null,
+            user = selfWithKey,
         )))
     }
 

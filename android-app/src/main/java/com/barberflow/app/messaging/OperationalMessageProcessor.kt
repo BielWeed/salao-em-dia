@@ -27,41 +27,94 @@ class OperationalMessageProcessor(
     // Shares the lock with restore/erase: a batch never writes while local data is being replaced.
     suspend fun process(batch: OperationalBatch): SendResult? = DataMaintenanceLock.withProcessingIfIdle withLock@{
         val currentTime = now()
-        if (currentTime < 0 || !batch.identityHash.matches(Regex("wa:[0-9a-f]{64}"))) return@withLock null
+        if (!batch.identityHash.matches(IDENTITY_HASH_REGEX)) return@withLock null
+        if (currentTime < 0) {
+            if (batch.events.any { !it.own }) {
+                recordSilence(batch, "Horário do aparelho inválido; o robô não respondeu")
+            }
+            return@withLock null
+        }
         if (batch.events.isEmpty() || batch.events.size > 25 || batch.events.any {
-                it.timestamp <= 0 || it.timestamp > currentTime || it.eventKey.isBlank() || it.body.isBlank() || it.body.length > 4096
-            }) return@withLock null
+                it.eventKey.isBlank() || it.body.isBlank() || it.body.length > 4096
+            }
+        ) return@withLock null
+        if (batch.events.any { it.timestamp <= 0 || it.timestamp > currentTime }) {
+            if (settings != null && batch.events.any { !it.own && !isEventSeen(it.eventKey) }) {
+                val reason = if (batch.events.any { it.timestamp > currentTime }) {
+                    "Mensagem com horário adiantado em relação ao relógio; o robô não respondeu"
+                } else {
+                    "Mensagem com horário inválido; o robô não respondeu"
+                }
+                recordSilence(batch, reason)
+            }
+            return@withLock null
+        }
         val events = batch.events.filter { currentTime - it.timestamp <= 300_000 }.sortedBy { it.timestamp }
-        if (events.isEmpty()) return@withLock null
+        if (events.isEmpty()) {
+            if (settings != null && batch.events.any { !it.own && !isEventSeen(it.eventKey) }) {
+                recordSilence(batch, "Mensagem com mais de 5 minutos; o robô não responde mensagens antigas")
+            }
+            return@withLock null
+        }
         if (!snapshotCurrent()) return@withLock null
         val bindings = ConversationBindings(db)
-        if (enabled()) bindings.observe(batch.identityHash, batch.displayLabel, currentTime)
+        val wasEnabled = enabled()
+        if (wasEnabled) bindings.observe(batch.identityHash, batch.displayLabel, currentTime)
         val outcome = try { db.withTransaction {
             if (!snapshotCurrent()) throw StaleBatchException()
             val dao = db.dao()
             val initialBinding = bindings.get(batch.identityHash)
             if (initialBinding != null && initialBinding.blocked) {
                 dao.cancelPendingOutbox(batch.identityHash)
-                for (event in events) dao.insertEvent(InboundEventEntity(event.eventKey, currentTime))
-                return@withTransaction TransactionOutcome.Nothing
+                var newInbound = false
+                for (event in events) {
+                    if (dao.insertEvent(InboundEventEntity(event.eventKey, currentTime)) != -1L && !event.own) {
+                        newInbound = true
+                    }
+                }
+                return@withTransaction if (newInbound) {
+                    TransactionOutcome.Silent("Conversa bloqueada; o robô não responde")
+                } else {
+                    TransactionOutcome.Nothing
+                }
             }
             val initialClientId = initialBinding?.clientId
             val missingLinkedClient = initialClientId != null && dao.client(initialClientId) == null
             val duplicateLinkedClient = initialClientId != null && bindings.clientLinkedElsewhere(batch.identityHash, initialClientId)
-            if (initialBinding == null || initialBinding.paused || missingLinkedClient || duplicateLinkedClient || !enabled()) {
+            val disabled = !(initialBinding == null || initialBinding.paused || missingLinkedClient || duplicateLinkedClient) && !enabled()
+            if (initialBinding == null || initialBinding.paused || missingLinkedClient || duplicateLinkedClient || disabled) {
                 if (!snapshotCurrent()) throw StaleBatchException()
                 dao.cancelPendingOutbox(batch.identityHash)
                 var ownSeen = false
+                var newInbound = false
                 for (event in events) {
-                    if (dao.insertEvent(InboundEventEntity(event.eventKey, currentTime)) != -1L &&
-                        event.own &&
-                        !isRobotEcho(batch.identityHash, event.body)
-                    ) {
-                        ownSeen = true
+                    if (dao.insertEvent(InboundEventEntity(event.eventKey, currentTime)) != -1L) {
+                        if (event.own) {
+                            if (!isRobotEcho(batch.identityHash, event.body)) {
+                                ownSeen = true
+                            }
+                        } else {
+                            newInbound = true
+                        }
                     }
                 }
                 if ((ownSeen || duplicateLinkedClient) && initialBinding != null) bindings.pause(batch.identityHash)
-                return@withTransaction TransactionOutcome.Nothing
+                val silenceReason = when {
+                    duplicateLinkedClient && (newInbound || (initialBinding != null && !initialBinding.paused)) ->
+                        "Cliente ligado a mais de uma conversa; o robô pausou por segurança"
+                    missingLinkedClient && newInbound ->
+                        "Vínculo da conversa sem cliente cadastrado; o robô não respondeu"
+                    ownSeen && initialBinding != null && !initialBinding.paused ->
+                        "Você respondeu nesta conversa; o robô parou de responder nela"
+                    (disabled || !wasEnabled) && newInbound ->
+                        "Robô desligado; não respondeu"
+                    initialBinding?.paused == true && newInbound ->
+                        "Conversa com o dono; o robô não responde até você devolver"
+                    initialBinding == null && newInbound ->
+                        "Conversa sem vínculo disponível; o robô não respondeu"
+                    else -> null
+                }
+                return@withTransaction silenceReason?.let(TransactionOutcome::Silent) ?: TransactionOutcome.Nothing
             }
             // Check the entire batch before any provisional client or booking transition, even when a confirmation precedes the own message.
             // An own event may only become visible after a newer inbound event; the inbound watermark must not hide it.
@@ -76,7 +129,9 @@ class OperationalMessageProcessor(
             if (unseenOwn) {
                 if (!snapshotCurrent()) throw StaleBatchException()
                 bindings.pause(batch.identityHash)
-                return@withTransaction TransactionOutcome.Nothing
+                return@withTransaction TransactionOutcome.Silent(
+                    "Você respondeu nesta conversa; o robô parou de responder nela",
+                )
             }
             // Same-timestamp messages (WhatsApp may truncate timestamps to whole seconds) stay eligible unless already recorded in inbound_events.
             val eligibleInbound = events.filter { event ->
@@ -120,7 +175,8 @@ class OperationalMessageProcessor(
                         TransactionOutcome.ConversationQuotaPaused(quota, initialBinding.automationSince)
                     }
                     OperationalQuotaResult.GLOBAL_HOURLY_LIMIT -> TransactionOutcome.GlobalQuotaPaused
-                    OperationalQuotaResult.REJECTED -> TransactionOutcome.Nothing
+                    OperationalQuotaResult.REJECTED ->
+                        TransactionOutcome.Silent("Limite temporário de envio; o robô não respondeu")
                 }
             }
             val initialSession = dao.conversation(batch.identityHash)
@@ -131,7 +187,9 @@ class OperationalMessageProcessor(
                 dao.saveMessagingBinding(
                     initialBinding.copy(lastProcessedAt = maxOf(initialBinding.lastProcessedAt, eligibleInbound.maxOf { it.timestamp })),
                 )
-                return@withTransaction TransactionOutcome.Nothing
+                return@withTransaction TransactionOutcome.Silent(
+                    "Conversa com o dono; o robô não responde até você devolver",
+                )
             }
             // Check quota BEFORE creating a provisional client or committing any conversation/booking transition.
             val quota = settings?.checkOperationalQuota(batch.identityHash, currentTime, initialBinding.automationSince)
@@ -152,7 +210,8 @@ class OperationalMessageProcessor(
                     for (event in events) dao.insertEvent(InboundEventEntity(event.eventKey, currentTime))
                     return@withTransaction TransactionOutcome.GlobalQuotaPaused
                 }
-                OperationalQuotaResult.REJECTED -> return@withTransaction TransactionOutcome.Nothing
+                OperationalQuotaResult.REJECTED ->
+                    return@withTransaction TransactionOutcome.Silent("Limite temporário de envio; o robô não respondeu")
             }
             val activeBinding = if (initialBinding.clientId == null) {
                 val provisionalId = UUID.randomUUID().toString()
@@ -224,7 +283,12 @@ class OperationalMessageProcessor(
             val finalSession = dao.conversation(batch.identityHash)
             if (savedBinding.paused || finalSession?.paused == true || finalSession?.step == "HUMAN") {
                 dao.cancelPendingOutbox(batch.identityHash)
-                return@withTransaction TransactionOutcome.Nothing
+                val reason = when {
+                    loopPaused -> "O cliente mandou mensagens que o robô não entendeu; a conversa precisa de você"
+                    finalSession?.step == "HUMAN" -> "O cliente pediu para falar com você; o robô não responde até você devolver"
+                    else -> "Conversa com o dono; o robô não responde até você devolver"
+                }
+                return@withTransaction TransactionOutcome.Silent(reason)
             }
             val batchOutboxIds = events.asSequence()
                 .filter { !it.own && it.timestamp > generation }
@@ -257,6 +321,10 @@ class OperationalMessageProcessor(
 
         when (outcome) {
             TransactionOutcome.Nothing -> null
+            is TransactionOutcome.Silent -> {
+                recordSilence(batch, outcome.reason)
+                null
+            }
             TransactionOutcome.GlobalQuotaPaused -> {
                 settings?.pauseForGlobalHourlyLimit()
                 null
@@ -276,15 +344,16 @@ class OperationalMessageProcessor(
                 var anySent = false
                 for ((index, item) in outcome.items.withIndex()) {
                     val isSecondaryAfterSent = anySent && index > 0 && !item.isConfirmation
-                    when (evaluateDispatchGate(item.outboxId, expectedClient, generation)) {
-                        DispatchGate.READY -> Unit
-                        DispatchGate.CANCEL -> {
+                    when (val gate = evaluateDispatchGate(item.outboxId, expectedClient, generation)) {
+                        DispatchGate.Ready -> Unit
+                        is DispatchGate.Cancel -> {
                             for (j in index until outcome.items.size) {
                                 db.dao().cancelOutboxById(outcome.items[j].outboxId)
                             }
+                            if (!anySent) recordSilence(batch, gate.reason)
                             return@withLock finalResult
                         }
-                        DispatchGate.DEFER -> {
+                        DispatchGate.Defer -> {
                             if (isSecondaryAfterSent) {
                                 db.dao().cancelOutboxById(item.outboxId)
                                 break
@@ -296,15 +365,16 @@ class OperationalMessageProcessor(
                         // Wait outside any database transaction and before claiming the outbox row so cancellation or
                         // process death during the delay never leaves an UNCERTAIN send.
                         replyPacing.beforeSend()
-                        when (evaluateDispatchGate(item.outboxId, expectedClient, generation)) {
-                            DispatchGate.READY -> Unit
-                            DispatchGate.CANCEL -> {
+                        when (val gate = evaluateDispatchGate(item.outboxId, expectedClient, generation)) {
+                            DispatchGate.Ready -> Unit
+                            is DispatchGate.Cancel -> {
                                 for (j in index until outcome.items.size) {
                                     db.dao().cancelOutboxById(outcome.items[j].outboxId)
                                 }
+                                if (!anySent) recordSilence(batch, gate.reason)
                                 return@withLock finalResult
                             }
-                            DispatchGate.DEFER -> return@withLock finalResult
+                            DispatchGate.Defer -> return@withLock finalResult
                         }
                     }
                     val result = OutboxDispatcher(
@@ -336,6 +406,11 @@ class OperationalMessageProcessor(
         }
     }
 
+    private fun recordSilence(batch: OperationalBatch, reason: String) {
+        val label = batch.displayLabel.trim().ifBlank { "Conversa" }
+        settings?.diagnostic("$reason ($label)")
+    }
+
     private fun isEventSeen(eventKey: String): Boolean =
         db.openHelper.writableDatabase.query(
             SimpleSQLiteQuery("SELECT 1 FROM inbound_events WHERE eventKey = ? LIMIT 1", arrayOf<Any>(eventKey)),
@@ -343,13 +418,21 @@ class OperationalMessageProcessor(
 
     private suspend fun isRobotEcho(conversationId: String, body: String): Boolean {
         val normalized = normalizeBody(body)
+        if (normalized.isEmpty()) return false
         return db.dao().outboxForConversation(conversationId, ROBOT_ECHO_LOOKBACK).any { row ->
             (row.state == "SENT" || row.state == "UNCERTAIN") && normalizeBody(row.body) == normalized
         }
     }
 
     private fun normalizeBody(body: String): String =
-        body.replace("\r\n", "\n").trim()
+        body
+            .replace("\r\n", "\n")
+            .replace("\r", "\n")
+            .filterNot { it == '*' || it == '_' || it == '~' || it == '`' || it == '\uFE0F' }
+            .split('\n')
+            .joinToString("\n") { line -> line.replace(HORIZONTAL_SPACES, " ").trim() }
+            .replace(REPEATED_BLANK_LINES, "\n\n")
+            .trim()
 
     private suspend fun eligiblePendingConfirmations(
         conversationId: String,
@@ -389,34 +472,54 @@ class OperationalMessageProcessor(
         generation: Long,
     ): DispatchGate {
         val dao = db.dao()
-        val row = dao.outboxMessage(outboxId) ?: return DispatchGate.DEFER
-        if (row.state != "PENDING" || row.attempts >= 3 || row.nextAttemptAt > now()) return DispatchGate.DEFER
-        val current = dao.messagingBinding(row.conversationId) ?: return DispatchGate.CANCEL
-        if (current.blocked || current.paused || current.clientId != expectedClient ||
-            current.automationSince != generation || dao.client(expectedClient) == null ||
-            dao.bindingsForClient(expectedClient).any { it.conversationId != row.conversationId }
-        ) {
-            return DispatchGate.CANCEL
+        val row = dao.outboxMessage(outboxId) ?: return DispatchGate.Defer
+        if (row.state != "PENDING" || row.attempts >= 3 || row.nextAttemptAt > now()) return DispatchGate.Defer
+        val current = dao.messagingBinding(row.conversationId)
+            ?: return DispatchGate.Cancel("Conversa sem vínculo disponível; o robô não respondeu")
+        if (current.blocked) {
+            return DispatchGate.Cancel("Conversa bloqueada; o robô não responde")
+        }
+        if (current.paused) {
+            return DispatchGate.Cancel("Conversa com o dono; o robô não responde até você devolver")
+        }
+        if (current.clientId != expectedClient || current.automationSince != generation) {
+            return DispatchGate.Cancel("Vínculo da conversa mudou; o robô não respondeu")
+        }
+        if (dao.client(expectedClient) == null) {
+            return DispatchGate.Cancel("Vínculo da conversa sem cliente cadastrado; o robô não respondeu")
+        }
+        if (dao.bindingsForClient(expectedClient).any { it.conversationId != row.conversationId }) {
+            return DispatchGate.Cancel("Cliente ligado a mais de uma conversa; o robô pausou por segurança")
         }
         val session = dao.conversation(row.conversationId)
         if (session != null && (session.clientId != expectedClient || session.paused || session.step == "HUMAN")) {
-            return DispatchGate.CANCEL
+            val reason = if (session.clientId != expectedClient) {
+                "Vínculo da conversa mudou; o robô não respondeu"
+            } else {
+                "Conversa com o dono; o robô não responde até você devolver"
+            }
+            return DispatchGate.Cancel(reason)
         }
         if (settings != null && (settings.paused || !settings.operationalEnabled)) {
-            return DispatchGate.CANCEL
+            return DispatchGate.Cancel("Robô desligado; não respondeu")
         }
         if (!enabled() || !snapshotCurrent()) {
-            return DispatchGate.DEFER
+            return DispatchGate.Defer
         }
-        return DispatchGate.READY
+        return DispatchGate.Ready
     }
 
-    private enum class DispatchGate { READY, DEFER, CANCEL }
+    private sealed interface DispatchGate {
+        data object Ready : DispatchGate
+        data object Defer : DispatchGate
+        data class Cancel(val reason: String) : DispatchGate
+    }
 
     private data class DispatchItem(val outboxId: String, val isConfirmation: Boolean)
 
     private sealed interface TransactionOutcome {
         data object Nothing : TransactionOutcome
+        data class Silent(val reason: String) : TransactionOutcome
         data object GlobalQuotaPaused : TransactionOutcome
         data class ConversationQuotaPaused(val reason: OperationalQuotaResult, val generation: Long) : TransactionOutcome
         data class Dispatch(
@@ -430,5 +533,8 @@ class OperationalMessageProcessor(
         // The service may be recreated while a callback is finishing. Serialize all instances in this process.
         internal const val LOOP_BREAKER_LIMIT = 3
         private const val ROBOT_ECHO_LOOKBACK = 30
+        private val IDENTITY_HASH_REGEX = Regex("wa:[0-9a-f]{64}")
+        private val HORIZONTAL_SPACES = Regex("[ \t]+")
+        private val REPEATED_BLANK_LINES = Regex("\n{3,}")
     }
 }

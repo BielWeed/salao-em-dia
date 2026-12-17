@@ -56,7 +56,7 @@ object OperationalNotificationParser {
             val senderName = person?.name?.toString()?.trim()
             val own = person == null ||
                 (self != null && identity == self) ||
-                (self == null && identity == null && !selfName.isNullOrEmpty() && senderName == selfName)
+                (identity == null && !selfName.isNullOrEmpty() && senderName == selfName)
             if (!own) {
                 if (identity == null) {
                     // WhatsApp omits key/uri for a sender it has not linked to a phonebook contact (new chats),

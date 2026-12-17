@@ -674,7 +674,7 @@ class OperationalMessageProcessorTest {
         assertTrue(fake.sent.isEmpty())
     }
 
-    @Test fun `robot echo matching sent outbox does not pause and still processes new customer message`() = runBlocking {
+    @Test fun `robot echo sent outbox does not pause`() = runBlocking {
         assertEquals(SendResult.Sent, processor().process(batch(event("m1", "oi", time = clock - 2))))
         val robotReply = fake.sent.single().second
         assertEquals("SENT", db.dao().outboxMessage("reply:m1")?.state)
@@ -694,7 +694,7 @@ class OperationalMessageProcessorTest {
         assertTrue(fake.sent.last().second.contains("Corte"))
     }
 
-    @Test fun `own message with body different from sent outbox still pauses conversation`() = runBlocking {
+    @Test fun `own message different from outbox pauses`() = runBlocking {
         assertEquals(SendResult.Sent, processor().process(batch(event("m1", "oi", time = clock - 2))))
         assertEquals("SENT", db.dao().outboxMessage("reply:m1")?.state)
         val repliesBefore = fake.sent.size
@@ -712,7 +712,7 @@ class OperationalMessageProcessorTest {
         assertEquals(repliesBefore, fake.sent.size)
     }
 
-    @Test fun `robot echo with extra spaces and crlf endings is still recognized`() = runBlocking {
+    @Test fun `robot echo spaces and crlf recognized`() = runBlocking {
         assertEquals(SendResult.Sent, processor().process(batch(event("m1", "oi", time = clock - 2))))
         val robotReply = fake.sent.single().second
         val echoBody = "  ${robotReply.replace("\n", "\r\n")}   \r\n"
@@ -731,7 +731,7 @@ class OperationalMessageProcessorTest {
         assertEquals("SERVICES", db.menus().get(chat)?.kind)
     }
 
-    @Test fun `cancelled or pending outbox row does not count as robot echo and still pauses`() = runBlocking {
+    @Test fun `cancelled or pending outbox is not echo`() = runBlocking {
         assertNotEquals(-1L, db.dao().enqueue(OutboxEntity("cancelled-1", chat, "Texto cancelado", "cancelled-1", state = "CANCELLED")))
         assertNull(
             processor().process(
@@ -759,7 +759,7 @@ class OperationalMessageProcessorTest {
         assertTrue(fake.sent.isEmpty())
     }
 
-    @Test fun `robot echo matching uncertain outbox does not pause and still processes new customer message`() = runBlocking {
+    @Test fun `robot echo uncertain outbox does not pause`() = runBlocking {
         assertNotEquals(-1L, db.dao().enqueue(OutboxEntity("uncertain-1", chat, "Já estou te atendendo", "uncertain-1", state = "UNCERTAIN", attempts = 1)))
 
         val result = processor().process(
@@ -776,7 +776,7 @@ class OperationalMessageProcessorTest {
         assertEquals("SERVICE", db.dao().conversation(chat)?.step)
     }
 
-    @Test fun `robot echo while disabled records event without pausing conversation`() = runBlocking {
+    @Test fun `robot echo while disabled does not pause`() = runBlocking {
         assertNotEquals(-1L, db.dao().enqueue(OutboxEntity("sent-before-disable", chat, "Olá! Como posso ajudar?", "sent-before-disable", state = "SENT", attempts = 1)))
 
         assertNull(
@@ -788,5 +788,235 @@ class OperationalMessageProcessorTest {
         assertFalse(bindings.get(chat)!!.paused)
         assertTrue(hasInboundEvent("disabled-echo"))
         assertTrue(fake.sent.isEmpty())
+    }
+
+    @Test fun `robot echo ignores bold markdown`() = runBlocking {
+        assertNotEquals(
+            -1L,
+            db.dao().enqueue(
+                OutboxEntity(
+                    "sent-bold",
+                    chat,
+                    "Antes de começarmos, qual é o seu *nome*?",
+                    "sent-bold",
+                    state = "SENT",
+                    attempts = 1,
+                ),
+            ),
+        )
+
+        val result = processor().process(
+            batch(
+                event("echo-bold", "Antes de começarmos, qual é o seu nome?", own = true, time = clock - 1),
+                event("m1", "oi", time = clock),
+            ),
+        )
+
+        assertEquals(SendResult.Sent, result)
+        assertFalse(bindings.get(chat)!!.paused)
+        assertTrue(hasInboundEvent("echo-bold"))
+        assertEquals(1, fake.sent.size)
+        assertEquals("SERVICE", db.dao().conversation(chat)?.step)
+    }
+
+    @Test fun `robot echo ignores emoji fe0f`() = runBlocking {
+        assertNotEquals(
+            -1L,
+            db.dao().enqueue(
+                OutboxEntity(
+                    "sent-emoji",
+                    chat,
+                    "1\uFE0F\u20E3 Agendar",
+                    "sent-emoji",
+                    state = "SENT",
+                    attempts = 1,
+                ),
+            ),
+        )
+
+        val result = processor().process(
+            batch(
+                event("echo-emoji", "1\u20E3 Agendar", own = true, time = clock - 1),
+                event("m1", "oi", time = clock),
+            ),
+        )
+
+        assertEquals(SendResult.Sent, result)
+        assertFalse(bindings.get(chat)!!.paused)
+        assertTrue(hasInboundEvent("echo-emoji"))
+        assertEquals(1, fake.sent.size)
+        assertEquals("SERVICE", db.dao().conversation(chat)?.step)
+    }
+
+    @Test fun `robot echo strips format keeps zwj`() = runBlocking {
+        val zwjEmoji = "\uD83D\uDC68\u200D\uD83E\uDDB1"
+        val withoutZwj = "\uD83D\uDC68\uD83E\uDDB1"
+        assertNotEquals(
+            -1L,
+            db.dao().enqueue(
+                OutboxEntity(
+                    "sent-format",
+                    chat,
+                    "  _Olá_   ~mundo~  `ok`\r\n\r\n\r\n  1\uFE0F\u20E3\t$zwjEmoji  ",
+                    "sent-format",
+                    state = "SENT",
+                    attempts = 1,
+                ),
+            ),
+        )
+
+        val matched = processor().process(
+            batch(
+                event("echo-format", "Olá mundo ok\n\n1\u20E3 $zwjEmoji", own = true, time = clock - 2),
+                event("m1", "oi", time = clock - 1),
+            ),
+        )
+        assertEquals(SendResult.Sent, matched)
+        assertFalse(bindings.get(chat)!!.paused)
+        assertEquals(1, fake.sent.size)
+
+        // U+200D (ZWJ) não é removido: texto sem ZWJ não bate como eco e pausa a conversa.
+        val mismatched = processor().process(
+            batch(
+                event("own-no-zwj", "Olá mundo ok\n\n1\u20E3 $withoutZwj", own = true, time = clock),
+            ),
+        )
+        assertNull(mismatched)
+        assertTrue(bindings.get(chat)!!.paused)
+    }
+
+    @Test fun `owner pause records diagnostic reason`() = runBlocking {
+        val settings = MessagingSettings(context).apply {
+            setListenerConnected(false)
+            clearLocalData()
+            operationalEnabled = true
+            paused = false
+            setListenerConnected(true)
+        }
+        try {
+            val proc = OperationalMessageProcessor(db, fake, { true }, now = { clock }, settings = settings)
+            assertEquals(SendResult.Sent, proc.process(batch(event("m1", "oi", time = clock - 2))))
+            assertNull(
+                proc.process(
+                    batch(
+                        event("owner-1", "Fala amigo, já te atendo", own = true, time = clock - 1),
+                        event("m2", "1", time = clock),
+                    ),
+                ),
+            )
+            assertTrue(bindings.get(chat)!!.paused)
+            assertEquals(
+                "Você respondeu nesta conversa; o robô parou de responder nela (Cliente)",
+                settings.lastDiagnostic,
+            )
+        } finally {
+            settings.setListenerConnected(false)
+            settings.clearLocalData()
+        }
+    }
+
+    @Test fun `silence reasons recorded without noise`() = runBlocking {
+        val settings = MessagingSettings(context).apply {
+            setListenerConnected(false)
+            clearLocalData()
+            operationalEnabled = true
+            paused = false
+            setListenerConnected(true)
+        }
+        try {
+            fun proc(gate: suspend () -> Boolean = { true }) =
+                OperationalMessageProcessor(db, fake, gate, now = { clock }, settings = settings)
+
+            // Relógio adiantado
+            assertNull(proc().process(batch(event("ahead", "oi", time = clock + 1_000L))))
+            assertTrue(settings.lastDiagnostic.contains("adiantado", ignoreCase = true))
+            assertTrue(settings.lastDiagnostic.endsWith("(Cliente)"))
+
+            // Fora da janela de 5 minutos
+            assertNull(proc().process(batch(event("old", "oi", time = clock - 300_001L))))
+            assertTrue(settings.lastDiagnostic.contains("5 minutos"))
+            assertTrue(settings.lastDiagnostic.endsWith("(Cliente)"))
+
+            // Robô desligado
+            assertNull(proc { false }.process(batch(event("off-1", "oi", time = clock - 10))))
+            assertTrue(settings.lastDiagnostic.contains("Robô desligado"))
+            assertTrue(settings.lastDiagnostic.endsWith("(Cliente)"))
+
+            // Conversa pausada
+            assertTrue(bindings.pause(chat))
+            val pausedEvent = event("paused-1", "oi", time = clock - 5)
+            assertNull(proc().process(batch(pausedEvent)))
+            assertEquals(
+                "Conversa com o dono; o robô não responde até você devolver (Cliente)",
+                settings.lastDiagnostic,
+            )
+
+            // Evento repetido já visto não deve sobrescrever o diagnóstico (sem ruído).
+            settings.diagnostic("Estado anterior")
+            assertNull(proc().process(batch(pausedEvent)))
+            assertEquals("Estado anterior", settings.lastDiagnostic)
+
+            // Evento repetido já visto em conversa ativa também não grava ruído.
+            assertTrue(bindings.resume(chat, 0))
+            val activeEvent = event("active-1", "oi", time = clock)
+            assertEquals(SendResult.Sent, proc().process(batch(activeEvent)))
+            settings.diagnostic("Estado ativo")
+            assertNull(proc().process(batch(activeEvent)))
+            assertEquals("Estado ativo", settings.lastDiagnostic)
+        } finally {
+            settings.setListenerConnected(false)
+            settings.clearLocalData()
+        }
+    }
+
+    @Test fun `loop breaker and dup client record reason`() = runBlocking {
+        val settings = MessagingSettings(context).apply {
+            setListenerConnected(false)
+            clearLocalData()
+            operationalEnabled = true
+            paused = false
+            setListenerConnected(true)
+        }
+        try {
+            var t = clock
+            fun proc() = OperationalMessageProcessor(db, fake, { true }, now = { t }, settings = settings)
+            fun send(id: String, body: String) =
+                OperationalBatch(chat, OperationalIdentitySource.SHORTCUT, "Cliente", listOf(OperationalEvent(id, body, t, false)))
+
+            assertEquals(SendResult.Sent, proc().process(send("lb0", "oi")))
+            t += 1_000L; assertEquals(SendResult.Sent, proc().process(send("lb1", "invalido 1")))
+            t += 1_000L; assertEquals(SendResult.Sent, proc().process(send("lb2", "invalido 2")))
+            t += 1_000L; assertNull(proc().process(send("lb3", "invalido 3")))
+            assertTrue(bindings.get(chat)!!.paused)
+            assertEquals(
+                "O cliente mandou mensagens que o robô não entendeu; a conversa precisa de você (Cliente)",
+                settings.lastDiagnostic,
+            )
+
+            val dupA = "wa:" + "3".repeat(64)
+            val dupB = "wa:" + "4".repeat(64)
+            db.dao().saveClient(ClientEntity("dup-client", "Marcos", ""))
+            db.dao().saveMessagingBinding(MessagingBindingEntity(dupA, "Marcos 1", "dup-client", paused = false, lastSeenAt = t - 10))
+            db.dao().saveMessagingBinding(MessagingBindingEntity(dupB, "Marcos 2", "dup-client", paused = false, lastSeenAt = t - 10))
+            t += 1_000L
+            assertNull(
+                proc().process(
+                    OperationalBatch(
+                        dupA,
+                        OperationalIdentitySource.SHORTCUT,
+                        "Marcos 1",
+                        listOf(OperationalEvent("dup-msg", "oi", t, false)),
+                    ),
+                ),
+            )
+            assertTrue(bindings.get(dupA)!!.paused)
+            assertEquals(
+                "Cliente ligado a mais de uma conversa; o robô pausou por segurança (Marcos 1)",
+                settings.lastDiagnostic,
+            )
+        } finally {
+            settings.setListenerConnected(false)
+            settings.clearLocalData()
+        }
     }
 }

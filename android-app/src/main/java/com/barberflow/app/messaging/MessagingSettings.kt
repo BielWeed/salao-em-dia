@@ -41,6 +41,7 @@ class MessagingSettings(context: Context) {
         }
     val listenerConnected: Boolean get() = connected
     val lastDiagnostic: String get() = preferences.getString("diagnostic", "Nenhum evento") ?: "Nenhum evento"
+    val lastDiagnosticAt: Long get() = preferences.getLong("diagnostic_at", 0)
     val lastNotificationObservation: String get() = preferences.getString("notification_observation", "Nenhuma notificação individual observada nesta versão.") ?: ""
     val lastNotificationObservedAt: Long get() = preferences.getLong("notification_observed_at", 0)
 
@@ -57,7 +58,7 @@ class MessagingSettings(context: Context) {
      */
     internal fun diagnostic(value: String) {
         if (isPausedForGlobalHourlyLimit()) return
-        preferences.edit().putString("diagnostic", value).apply()
+        preferences.edit().putString("diagnostic", value).putLong("diagnostic_at", System.currentTimeMillis()).apply()
     }
 
     /** Claim before dispatch. An uncertain send is never retried: RemoteInput has no delivery receipt. */
@@ -121,7 +122,7 @@ class MessagingSettings(context: Context) {
                     preferences.edit()
                         .putBoolean("paused", true)
                         .putBoolean(KEY_HOURLY_LIMIT_PAUSED, true)
-                        .putString("diagnostic", HOURLY_LIMIT_DIAGNOSTIC)
+                        .putString("diagnostic", HOURLY_LIMIT_DIAGNOSTIC).putLong("diagnostic_at", System.currentTimeMillis())
                         .commit(),
                 )
                 return@synchronized OperationalQuotaResult.GLOBAL_HOURLY_LIMIT
@@ -170,7 +171,7 @@ class MessagingSettings(context: Context) {
             preferences.edit()
                 .putBoolean("paused", true)
                 .putBoolean(KEY_HOURLY_LIMIT_PAUSED, true)
-                .putString("diagnostic", HOURLY_LIMIT_DIAGNOSTIC)
+                .putString("diagnostic", HOURLY_LIMIT_DIAGNOSTIC).putLong("diagnostic_at", System.currentTimeMillis())
                 .commit(),
         )
     }
@@ -198,7 +199,7 @@ class MessagingSettings(context: Context) {
             failures >= 3 -> "Automação pausada após três falhas. Confira notificações e conversas."
             result == SendResult.Sent -> "Resposta encaminhada à ação Android; entrega não confirmada."
             else -> "Resposta não concluída; confira a conversa. Nenhum reenvio incerto será feito."
-        }).commit())
+        }).putLong("diagnostic_at", System.currentTimeMillis()).commit())
     }
 
     private data class QuotaEvaluation(
@@ -296,7 +297,7 @@ class MessagingSettings(context: Context) {
         val editor = preferences.edit().putString("$KEY_CHAT_PAUSE_REASON_PREFIX$digest", text)
         if (generation != null) editor.putLong("$KEY_CHAT_GEN_PREFIX$digest", generation)
         if (!isPausedForGlobalHourlyLimit()) {
-            editor.putString("diagnostic", text)
+            editor.putString("diagnostic", text).putLong("diagnostic_at", System.currentTimeMillis())
         }
         check(editor.commit())
     }

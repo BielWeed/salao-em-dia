@@ -20,16 +20,23 @@ import org.robolectric.annotation.Config
 @Config(sdk = [28], shadows = [OperationalPendingIntentShadow::class])
 class OperationalAndroidAdapterTest {
     private val context get() = RuntimeEnvironment.getApplication()
-    private fun notification(body: String = "oi", at: Long = 1000): StatusBarNotification {
+    private val self get() = Person.Builder().setName("Loja").setKey("self").build()
+    private val peer get() = Person.Builder().setName("Cliente").setKey("peer").build()
+    private fun notification(
+        messages: List<Notification.MessagingStyle.Message>,
+        at: Long = messages.lastOrNull()?.timestamp ?: 1000,
+    ): StatusBarNotification {
         val pending = PendingIntent.getBroadcast(context, 0, Intent("local.test.reply"), PendingIntent.FLAG_UPDATE_CURRENT)
         shadowOf(pending).setCreatorPackage("com.whatsapp.w4b")
         val action = Notification.Action.Builder(null, "Responder", pending)
             .setSemanticAction(Notification.Action.SEMANTIC_ACTION_REPLY).addRemoteInput(RemoteInput.Builder("reply").build()).build()
-        val style = Notification.MessagingStyle(Person.Builder().setName("Loja").setKey("self").build()).setGroupConversation(false)
-            .addMessage(body, at, Person.Builder().setName("Cliente").setKey("peer").build())
+        val style = Notification.MessagingStyle(self).setGroupConversation(false)
+        messages.forEach { style.addMessage(it) }
         val notification = Notification.Builder(context, "test").setShortcutId("chat").setStyle(style).addAction(action).build()
         return StatusBarNotification("com.whatsapp.w4b", "com.whatsapp.w4b", 1, null, 0, 0, 0, notification, Process.myUserHandle(), at)
     }
+    private fun notification(body: String = "oi", at: Long = 1000): StatusBarNotification =
+        notification(listOf(Notification.MessagingStyle.Message(body, at, peer)), at)
     @Test fun `current matching snapshot dispatches only through its reply action`() = runBlocking {
         val current = notification()
         val batch = OperationalNotificationParser.parse(current.packageName, 7, current.notification)!!
@@ -49,6 +56,36 @@ class OperationalAndroidAdapterTest {
         assertTrue(OperationalAndroidAdapter(context, batch, old.key, { old }, { 7 }, { true }, { effect -> effect() }, { 400000 }).send(batch.identityHash, "Resposta") is SendResult.Unavailable)
         var gates = 0
         assertTrue(OperationalAndroidAdapter(context, batch, old.key, { old }, { 7 }, { ++gates == 1 }, { effect -> effect() }, { 2000 }).send(batch.identityHash, "Resposta") is SendResult.Unavailable)
+        assertTrue(shadowOf(context).broadcastIntents.isEmpty())
+    }
+    @Test fun `batch ending with own echo sends when latest customer event is within age limit`() = runBlocking {
+        val current = notification(listOf(
+            Notification.MessagingStyle.Message("oi", 1000, peer),
+            Notification.MessagingStyle.Message("quero cortar", 1500, peer),
+            Notification.MessagingStyle.Message("eco do robô", 1500, self),
+        ))
+        val batch = OperationalNotificationParser.parse(current.packageName, 7, current.notification)!!
+        assertEquals(listOf(false, false, true), batch.events.map { it.own })
+        val adapter = OperationalAndroidAdapter(context, batch, current.key, { current }, { 7 }, { true }, { effect -> effect() }, { 2000 })
+        assertEquals(SendResult.Sent, adapter.send(batch.identityHash, "Resposta local"))
+        assertEquals("Resposta local", RemoteInput.getResultsFromIntent(shadowOf(context).broadcastIntents.last()).getCharSequence("reply"))
+    }
+    @Test fun `batch with expired customer event and recent own event is still refused`() = runBlocking {
+        val current = notification(listOf(
+            Notification.MessagingStyle.Message("oi", 1000, peer),
+            Notification.MessagingStyle.Message("eco do robô", 350000, self),
+        ))
+        val batch = OperationalNotificationParser.parse(current.packageName, 7, current.notification)!!
+        val adapter = OperationalAndroidAdapter(context, batch, current.key, { current }, { 7 }, { true }, { effect -> effect() }, { 351000 })
+        assertEquals(SendResult.Unavailable("Evento fora do prazo"), adapter.send(batch.identityHash, "Resposta"))
+        assertTrue(shadowOf(context).broadcastIntents.isEmpty())
+    }
+    @Test fun `own only batch is unavailable and never triggers a reply`() = runBlocking {
+        val current = notification(listOf(Notification.MessagingStyle.Message("resposta própria", 1000, self)))
+        val batch = OperationalNotificationParser.parse(current.packageName, 7, current.notification)!!
+        assertTrue(batch.events.all { it.own })
+        val adapter = OperationalAndroidAdapter(context, batch, current.key, { current }, { 7 }, { true }, { effect -> effect() }, { 2000 })
+        assertEquals(SendResult.Unavailable("Evento indisponível"), adapter.send(batch.identityHash, "Resposta"))
         assertTrue(shadowOf(context).broadcastIntents.isEmpty())
     }
 }

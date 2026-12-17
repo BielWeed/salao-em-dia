@@ -6,6 +6,7 @@ import android.os.UserManager
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 import android.util.Log
+import androidx.core.app.NotificationCompat
 import com.barberflow.app.activation.ActivationRuntime
 import com.barberflow.app.data.AppDatabase
 import kotlinx.coroutines.CancellationException
@@ -348,7 +349,14 @@ class WhatsAppNotificationService : NotificationListenerService() {
             catch (_: RuntimeException) { null }
             if (batch == null) {
                 if (!settings.paused) {
-                    settings.diagnostic("Notificação sem metadados seguros; nenhum agendamento processado.")
+                    val style = try {
+                        NotificationCompat.MessagingStyle.extractMessagingStyleFromNotification(value.notification)
+                    } catch (_: RuntimeException) {
+                        null
+                    }
+                    if (style?.isGroupConversation != true && style?.conversationTitle == null) {
+                        settings.diagnostic("Notificação sem metadados seguros; nenhum agendamento processado.")
+                    }
                 }
                 return
             }

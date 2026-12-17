@@ -19,10 +19,10 @@ class OperationalAndroidAdapter(
     private val applicationContext = context.applicationContext
     override suspend fun send(conversationId: String, body: String): SendResult {
         if (conversationId != expected.identityHash || !authorized()) return SendResult.Unavailable("Automação pausada")
-        val latest = expected.events.lastOrNull() ?: return SendResult.Unavailable("Evento indisponível")
+        val latest = expected.events.lastOrNull { !it.own } ?: return SendResult.Unavailable("Evento indisponível")
         val instant = now()
         val ageLimit = maxEventAgeMs().coerceIn(MAX_EVENT_AGE_MS, MAX_EVENT_AGE_MS + MAX_PACING_EXTENSION_MS)
-        if (latest.own || latest.timestamp > instant || instant - latest.timestamp > ageLimit) return SendResult.Unavailable("Evento fora do prazo")
+        if (latest.timestamp > instant || instant - latest.timestamp > ageLimit) return SendResult.Unavailable("Evento fora do prazo")
         val current = currentNotification() ?: return SendResult.Unavailable("Notificação indisponível")
         if (current.key != notificationKey) return SendResult.Unavailable("Notificação substituída")
         val serial = profileSerial(current.user)

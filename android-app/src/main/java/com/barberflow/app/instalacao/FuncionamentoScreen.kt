@@ -58,7 +58,10 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
+import java.time.Instant
 import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.util.Locale
 
 /**
  * Tela Funcionamento no visual aprovado da Bateria:
@@ -81,6 +84,8 @@ internal fun FuncionamentoPanel(
     val robot by rememberRobotStatus(db)
     var health by remember(db) { mutableStateOf(InstallationHealth()) }
     var lastDiagnostic by remember(settings) { mutableStateOf(settings.lastDiagnostic) }
+    var lastDiagnosticAt by remember(settings) { mutableStateOf(settings.lastDiagnosticAt) }
+    var diagnosticNowMs by remember { mutableStateOf(System.currentTimeMillis()) }
 
     LaunchedEffect(db, owner, settings) {
         owner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
@@ -92,13 +97,18 @@ internal fun FuncionamentoPanel(
                 } catch (_: Exception) {
                     InstallationHealth(outbox = null, batteryRestricted = null, failed = true)
                 }
-                lastDiagnostic = try {
-                    withContext(Dispatchers.IO) { settings.lastDiagnostic }
+                try {
+                    val (diagnostic, diagnosticAt) = withContext(Dispatchers.IO) {
+                        settings.lastDiagnostic to settings.lastDiagnosticAt
+                    }
+                    lastDiagnostic = diagnostic
+                    lastDiagnosticAt = diagnosticAt
                 } catch (cancelled: CancellationException) {
                     throw cancelled
                 } catch (_: Exception) {
-                    lastDiagnostic
+                    // Mantém os últimos valores conhecidos em caso de falha transitória.
                 }
+                diagnosticNowMs = System.currentTimeMillis()
                 delay(3_000L)
             }
         }
@@ -148,6 +158,17 @@ internal fun FuncionamentoPanel(
         val clean = lastDiagnostic.trim()
         clean.isNotEmpty() && clean != "Nenhum evento"
     }
+    val diagnosticTimeLabel = remember(lastDiagnosticAt, diagnosticNowMs) {
+        if (lastDiagnosticAt > 0L) {
+            formatRobotDiagnosticTime(
+                nowEpochMs = diagnosticNowMs,
+                atEpochMs = lastDiagnosticAt,
+                zone = ZoneId.systemDefault(),
+            )
+        } else {
+            null
+        }
+    }
 
     InstalacaoCard {
         Column(
@@ -171,6 +192,13 @@ internal fun FuncionamentoPanel(
                     MaterialTheme.colorScheme.onSurfaceVariant
                 },
             )
+            if (diagnosticTimeLabel != null) {
+                Text(
+                    text = diagnosticTimeLabel,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
         }
     }
 
@@ -284,6 +312,10 @@ internal fun FuncionamentoPanel(
     Spacer(Modifier.height(16.dp))
 }
 
+private val DIAGNOSTIC_LOCALE: Locale = Locale.forLanguageTag("pt-BR")
+private val DIAGNOSTIC_TIME_FORMATTER: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm", DIAGNOSTIC_LOCALE)
+private val DIAGNOSTIC_DATE_FORMATTER: DateTimeFormatter = DateTimeFormatter.ofPattern("dd/MM", DIAGNOSTIC_LOCALE)
+
 /**
  * Traduz textos técnicos conhecidos de [MessagingSettings.lastDiagnostic] para linguagem simples.
  * Mensagens não mapeadas são devolvidas como estão.
@@ -291,9 +323,38 @@ internal fun FuncionamentoPanel(
 fun friendlyRobotDiagnostic(raw: String): String = when (raw.trim()) {
     "Notificação sem metadados seguros; nenhum agendamento processado." ->
         "Chegou uma mensagem que o robô não conseguiu identificar com segurança, então ele não respondeu."
+    "Resposta encaminhada à ação Android; entrega não confirmada." ->
+        "O robô respondeu a última mensagem."
+    "Resposta não concluída; confira a conversa. Nenhum reenvio incerto será feito." ->
+        "O robô tentou responder e não conseguiu. Confira a conversa no WhatsApp."
+    "Automação pausada após três falhas. Confira notificações e conversas." ->
+        "O robô parou depois de três tentativas sem sucesso. Confira as notificações e as conversas."
     "Nenhum evento", "" ->
         "Nenhum aviso até agora."
     else -> raw
+}
+
+/**
+ * Formata o instante do último aviso do robô no fuso informado:
+ * - hoje: "HH:mm"
+ * - ontem: "Ontem às HH:mm"
+ * - outro dia: "dd/MM às HH:mm"
+ * Retorna `null` quando `atEpochMs <= 0`.
+ */
+fun formatRobotDiagnosticTime(
+    nowEpochMs: Long,
+    atEpochMs: Long,
+    zone: ZoneId = ZoneId.systemDefault(),
+): String? {
+    if (atEpochMs <= 0L) return null
+    val target = Instant.ofEpochMilli(atEpochMs).atZone(zone)
+    val today = Instant.ofEpochMilli(nowEpochMs).atZone(zone).toLocalDate()
+    val time = target.format(DIAGNOSTIC_TIME_FORMATTER)
+    return when (val date = target.toLocalDate()) {
+        today -> time
+        today.minusDays(1) -> "Ontem às $time"
+        else -> "${date.format(DIAGNOSTIC_DATE_FORMATTER)} às $time"
+    }
 }
 
 @Composable
