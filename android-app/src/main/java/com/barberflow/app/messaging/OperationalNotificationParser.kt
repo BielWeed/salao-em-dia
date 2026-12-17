@@ -46,6 +46,7 @@ object OperationalNotificationParser {
         val peers = mutableSetOf<Pair<OperationalIdentitySource, String>>()
         var label = "Conversa"
         val parsed = mutableListOf<Triple<String, Long, Boolean>>()
+        var anonymousPeer = false
         for (message in messages) {
             val body = message.text?.toString() ?: return null
             if (body.isBlank() || body.length > MAX_BODY || message.timestamp <= 0) return null
@@ -53,9 +54,18 @@ object OperationalNotificationParser {
             val identity = person?.let { personIdentity(it) }
             val own = person == null || (self != null && identity == self)
             if (!own) {
-                if (identity == null) return null
-                peers += identity
-                if (peers.size > 1) return null
+                if (identity == null) {
+                    // WhatsApp omits key/uri for a sender it has not linked to a phonebook contact (new chats).
+                    // The conversation shortcut still identifies the 1:1 chat, but only while our own messages stay
+                    // distinguishable: a known self identity, and no anonymous sender carrying our own display name.
+                    if (shortcut == null || self == null) return null
+                    val selfName = identityUser.name?.toString()?.trim()
+                    if (selfName.isNullOrEmpty() || person?.name?.toString()?.trim() == selfName) return null
+                    anonymousPeer = true
+                } else {
+                    peers += identity
+                }
+                if (peers.size > 1 || (anonymousPeer && peers.isNotEmpty())) return null
                 label = person?.name?.toString()?.take(160)?.takeIf { it.isNotBlank() } ?: "Conversa"
             }
             parsed += Triple(body, message.timestamp, own)

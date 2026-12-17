@@ -80,7 +80,7 @@ class OperationalNotificationParserTest {
         val byUri = requireBatch(notification(listOf(message("oi", 1000, person("Cliente", uri = "tel:+5511999999999"))), shortcut = null))
         assertEquals(OperationalIdentitySource.PERSON_URI, byUri.identitySource)
         assertNotEquals(byKey.identityHash, byUri.identityHash)
-        assertNull(parse(notification(listOf(message("oi", 1000, person("Cliente"))))))
+        assertNull(parse(notification(listOf(message("oi", 1000, person("Cliente"))), shortcut = null)))
     }
 
     @Test fun `same display name never merges peers and ambiguous batch is refused`() {
@@ -88,6 +88,29 @@ class OperationalNotificationParserTest {
         assertNotEquals(requireBatch(notification(shortcut = null)).identityHash,
             requireBatch(notification(listOf(message("oi", 1000, other)), shortcut = null)).identityHash)
         assertNull(parse(notification(listOf(message("oi", 1000), message("oi", 2000, other)))))
+    }
+
+    @Test fun `new contact without key or uri is accepted only through the chat shortcut`() {
+        val anonymous = person("Joao Vitor")
+        val batch = requireBatch(notification(listOf(message("Opa", 1000, anonymous)), shortcut = "90873639526453@lid"))
+        assertEquals(OperationalIdentitySource.SHORTCUT, batch.identitySource)
+        assertEquals("Joao Vitor", batch.displayLabel)
+        assertEquals(listOf(false), batch.events.map { it.own })
+        // Own messages keep being recognized through the self identity in the same chat.
+        val mixed = requireBatch(notification(listOf(message("Opa", 1000, anonymous), message("resposta", 2000, self)),
+            shortcut = "90873639526453@lid"))
+        assertEquals(listOf(false, true), mixed.events.map { it.own })
+        assertEquals(batch.identityHash, mixed.identityHash)
+    }
+
+    @Test fun `anonymous sender stays refused when the chat or our own messages cannot be told apart`() {
+        val anonymous = person("Joao Vitor")
+        assertNull(parse(notification(listOf(message("Opa", 1000, anonymous)), shortcut = null)))
+        assertNull(parse(notification(listOf(message("Opa", 1000, person("Loja"))), shortcut = "chat")))
+        assertNull(parse(notification(listOf(message("Opa", 1000, anonymous), message("oi", 2000)), shortcut = "chat")))
+        val selfWithoutIdentity = Notification.MessagingStyle(person("Loja")).addMessage(message("Opa", 1000, anonymous))
+        assertNull(parse(Notification.Builder(context, "test").setSmallIcon(android.R.drawable.ic_dialog_info)
+            .setShortcutId("chat").setStyle(selfWithoutIdentity).build()))
     }
 
     @Test fun `unsafe envelope and malformed messages are rejected`() {
