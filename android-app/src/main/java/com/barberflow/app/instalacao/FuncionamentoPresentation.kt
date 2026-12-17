@@ -2,6 +2,7 @@ package com.barberflow.app.instalacao
 
 import com.barberflow.app.diagnostics.DiagnosticOutboxCounts
 import com.barberflow.app.messaging.RobotStatus
+import com.barberflow.app.messaging.StoppedWithoutWarningCounts
 import com.barberflow.app.messaging.UNSUPPORTED_ANDROID_ROBOT_MESSAGE
 import java.time.Instant
 import java.time.ZoneId
@@ -243,3 +244,58 @@ fun formatLastBackupLabel(epochMs: Long?, zone: ZoneId = ZoneId.of("America/Sao_
     val formatted = Instant.ofEpochMilli(epochMs).atZone(zone).format(BACKUP_DATE_TIME_FORMATTER)
     return "Última cópia: $formatted"
 }
+
+/**
+ * Linhas novas do cartão "Como está o robô" (spec A e D): os avisos no celular estão ligados? e quantas vezes o
+ * celular parou o robô sem avisar. Ficam numa função à parte para [buildFuncionamentoStatusLines] seguir igual.
+ *
+ * `robot == null` (ainda lendo) não mostra a linha de avisos: nada de inventar estado. Sem contagem lida, nada de número.
+ * O texto do contador é nosso (a spec só pede que apareça): troque aqui se a dona preferir outra frase.
+ */
+internal fun buildFuncionamentoAvisosLines(
+    robot: RobotStatus?,
+    stopped: StoppedWithoutWarningCounts?,
+    zone: ZoneId = ZoneId.of("America/Sao_Paulo"),
+): List<FuncionamentoStatusLine> {
+    val lines = ArrayList<FuncionamentoStatusLine>(2)
+    if (robot != null) {
+        lines += if (robot.alertsEnabled) {
+            FuncionamentoStatusLine(
+                id = "alerts",
+                text = "Avisos ligados: o celular te avisa se o robô parar",
+                tone = FuncionamentoStatusTone.OK,
+            )
+        } else {
+            FuncionamentoStatusLine(
+                id = "alerts",
+                text = ALERTS_OFF_TEXT,
+                tone = FuncionamentoStatusTone.ATTENTION,
+            )
+        }
+    }
+    if (stopped != null) {
+        lines += if (stopped.total <= 0) {
+            FuncionamentoStatusLine(
+                id = "stopped_without_warning",
+                text = "O celular ainda não parou o robô sem avisar",
+                tone = FuncionamentoStatusTone.OK,
+            )
+        } else {
+            val times = if (stopped.total == 1) "1 vez" else "${stopped.total} vezes"
+            val last = if (stopped.lastAt > 0L) {
+                " (última em " + Instant.ofEpochMilli(stopped.lastAt).atZone(zone).format(BACKUP_DATE_TIME_FORMATTER) + ")"
+            } else {
+                ""
+            }
+            FuncionamentoStatusLine(
+                id = "stopped_without_warning",
+                text = "O celular parou o robô sem avisar $times$last",
+                tone = FuncionamentoStatusTone.ATTENTION,
+            )
+        }
+    }
+    return lines
+}
+
+/** A frase aprovada para "os avisos estão desligados": a mesma no banner de Hoje e aqui. */
+internal const val ALERTS_OFF_TEXT = "Avisos desligados: se o robô parar, você não fica sabendo."

@@ -1,0 +1,11 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <!-- Silhueta de uma cabeça de robô, uma cor só (ícone pequeno de notificação é sempre monocromático). -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:fillType="evenOdd"
+        android:pathData="M11,2 H13 V4 H18 C19.1,4 20,4.9 20,6 V9 H22 V14 H20 V18 C20,19.1 19.1,20 18,20 H6 C4.9,20 4,19.1 4,18 V14 H2 V9 H4 V6 C4,4.9 4.9,4 6,4 H11 Z M8.5,9 C7.67,9 7,9.67 7,10.5 C7,11.33 7.67,12 8.5,12 C9.33,12 10,11.33 10,10.5 C10,9.67 9.33,9 8.5,9 Z M15.5,9 C14.67,9 14,9.67 14,10.5 C14,11.33 14.67,12 15.5,12 C16.33,12 17,11.33 17,10.5 C17,9.67 16.33,9 15.5,9 Z M8,15 H16 V17 H8 Z" />
+</vector>

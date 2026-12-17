@@ -8,6 +8,13 @@
          System-only at install by design; the adb grant is the documented Tasker-style exception. -->
     <uses-permission android:name="android.permission.WRITE_SECURE_SETTINGS"
         tools:ignore="ProtectedPermissions"/>
+    <!-- Avisos ao dono quando o robô para (RobotAlerts). Android 13+: o app pergunta no botão, nunca ao abrir. -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
+    <!-- Vigia (alarme de ~10 min) volta a armar depois de reiniciar o celular. -->
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED"/>
+    <!-- Modo "robô ligado" (RoboLigadoService, removível pela flag BuildConfig.KEEP_ALIVE_FGS). -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE"/>
     <queries>
         <package android:name="com.whatsapp.w4b"/>
     </queries>
@@ -21,5 +28,15 @@
             <intent-filter><action android:name="android.service.notification.NotificationListenerService"/></intent-filter>
         </service>
         <receiver android:name=".update.UpdateInstallReceiver" android:exported="false"/>
+        <service android:name=".messaging.RoboLigadoService" android:exported="false" android:foregroundServiceType="specialUse">
+            <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE" android:value="Mantém o atendimento automático do WhatsApp Business do salão"/>
+        </service>
+        <!-- Vigia: alarme interno (explícito) + religar depois de reiniciar ou atualizar o app. Não exportado: só o sistema entrega esses avisos. -->
+        <receiver android:name=".messaging.RobotWatchdogReceiver" android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED"/>
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED"/>
+            </intent-filter>
+        </receiver>
     </application>
 </manifest>

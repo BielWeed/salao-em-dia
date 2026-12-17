@@ -583,6 +583,9 @@ class ShellInteractionTest : ShellHarness() {
             val messagingSettings = com.barberflow.app.messaging.MessagingSettings(context)
             messagingSettings.operationalEnabled = true
             messagingSettings.setListenerConnected(true)
+            // Android 13+: "Ligar o robô agora" pergunta sobre notificações antes de ligar (AvisosDoRoboScreenTest cobre a pergunta);
+            // aqui a permissão já está dada, para esta cena seguir testando só o fluxo de ligar.
+            shadowOf(context as android.app.Application).grantPermissions(android.Manifest.permission.POST_NOTIFICATIONS)
 
             val onlyBattery = relaunch(AppNavigationState().navigate(Destination.Instalacao))
             onlyBattery.shows(

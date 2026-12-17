@@ -62,7 +62,14 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import com.barberflow.app.AppStartup
 import com.barberflow.app.activation.ActivationRuntime
+import com.barberflow.app.messaging.AlertsAction
+import com.barberflow.app.messaging.KeepAlive
 import com.barberflow.app.messaging.MessagingSettings
+import com.barberflow.app.messaging.RobotAlerts
+import com.barberflow.app.messaging.RobotWatchdog
+import com.barberflow.app.messaging.currentAlertsAction
+import com.barberflow.app.messaging.rememberAskAlertsPermission
+import com.barberflow.app.messaging.setPausedByOwner
 import com.barberflow.app.messaging.UNSUPPORTED_ANDROID_ROBOT_MESSAGE
 import com.barberflow.app.messaging.isAndroidSupportedForRobot
 import kotlinx.coroutines.CancellationException
@@ -72,6 +79,16 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 private const val POLL_INTERVAL_MS = 1_500L
+
+/** Texto aprovado (spec A): vem logo acima de "Ligar o robô agora" quando o celular vai perguntar sobre notificações. */
+internal const val AVISO_PERGUNTA_NOTIFICACAO =
+    "O celular vai perguntar se o Salão em Dia pode mostrar notificações. " +
+        "Toque em Permitir: é assim que o app te avisa se o robô parar."
+
+/** Texto aprovado (spec E): o cuidado que mantém o robô respondendo. */
+internal const val GUIA_CUIDADOS_WHATSAPP =
+    "Deixe as notificações do WhatsApp Business ligadas. Não silencie nem arquive conversa de cliente. " +
+        "Conversa aberta na tela enquanto você digita, o robô não responde: é você atendendo."
 private const val REBIND_WAIT_MS = 5_000L
 private const val NOTIFICATION_SETTINGS_FALLBACK =
     "Abra as Configurações do celular e procure “Acesso a notificações”."
@@ -108,6 +125,7 @@ fun RoboGuiaScreen(
     var pausado by remember(context) { mutableStateOf(settings.paused) }
     var licencaAtiva by remember(context) { mutableStateOf<Boolean?>(null) }
     var whatsappBusinessInstalado by remember(context) { mutableStateOf(isWhatsAppBusinessInstalled(context)) }
+    var avisosLigados by remember(context) { mutableStateOf(RobotAlerts.areAlertsEnabled(context)) }
     var salvandoTermo by remember { mutableStateOf(false) }
     var ligandoRobo by remember { mutableStateOf(false) }
     var demorandoConectar by remember { mutableStateOf(false) }
@@ -121,6 +139,7 @@ fun RoboGuiaScreen(
         servicoConectado = settings.listenerConnected
         pausado = settings.paused
         whatsappBusinessInstalado = isWhatsAppBusinessInstalled(context)
+        avisosLigados = RobotAlerts.areAlertsEnabled(context)
     }
 
     DisposableEffect(lifecycleOwner, context) {
@@ -189,6 +208,88 @@ fun RoboGuiaScreen(
         val abriu = abrirLojaWhatsAppBusiness(context)
         erroLoja = if (abriu) null else WHATSAPP_STORE_FALLBACK
     }
+
+    // Avisos no celular (spec A): na instalação nova a pergunta vem junto de "Ligar o robô agora", com a frase aprovada.
+    var aguardandoAvisos by rememberSaveable { mutableStateOf(false) }
+    // Liga o robô (depois da pergunta de avisos, se houve). Roda a partir do botão ou da resposta da janela de permissão.
+    val ligarRobo: () -> Unit = {
+        scope.launch {
+            ligandoRobo = true
+            try {
+                val resultado = withContext(Dispatchers.IO) {
+                    val activation = ActivationRuntime.get(context).also { it.initialize() }
+                    val licenca = activation.view().automationAllowed
+                    val permissao = lerNotificacoesLiberadas(context)
+                    val termo = settings.operationalEnabled
+                    val whatsappBusiness = isWhatsAppBusinessInstalled(context)
+                    val suportado = isAndroidSupportedForRobot()
+                    val motivo = motivoNaoPodeLigarRobo(
+                        termoAceito = termo,
+                        notificacoesLiberadas = permissao,
+                        licencaAtiva = licenca,
+                        whatsappBusinessInstalado = whatsappBusiness,
+                        androidSuportado = suportado,
+                    )
+                    if (podeLigarRobo(termo, permissao, licenca, whatsappBusiness, suportado)) {
+                        settings.setPausedByOwner(context, false)
+                        RobotWatchdog.ensureArmed(context)
+                        KeepAlive.start(context)
+                        LigarRoboResultado(
+                            termo = termo,
+                            notificacoes = permissao,
+                            servico = settings.listenerConnected,
+                            pausado = settings.paused,
+                            licencaAtiva = licenca,
+                            whatsappBusinessInstalado = whatsappBusiness,
+                            erro = null,
+                        )
+                    } else {
+                        val mensagem = when (motivo) {
+                            MotivoNaoPodeLigarRobo.ANDROID_NAO_SUPORTADO ->
+                                UNSUPPORTED_ANDROID_ROBOT_MESSAGE
+                            MotivoNaoPodeLigarRobo.FALTA_ATIVACAO ->
+                                "Ative o aparelho primeiro."
+                            MotivoNaoPodeLigarRobo.FALTA_WHATSAPP_BUSINESS ->
+                                "Instale o WhatsApp Business para o robô responder."
+                            MotivoNaoPodeLigarRobo.FALTA_PASSO_A_PASSO, null ->
+                                "Termine os passos acima antes de ligar o robô."
+                        }
+                        LigarRoboResultado(
+                            termo = termo,
+                            notificacoes = permissao,
+                            servico = settings.listenerConnected,
+                            pausado = settings.paused,
+                            licencaAtiva = licenca,
+                            whatsappBusinessInstalado = whatsappBusiness,
+                            erro = mensagem,
+                        )
+                    }
+                }
+                termoAceito = resultado.termo
+                notificacoesLiberadas = resultado.notificacoes
+                servicoConectado = resultado.servico
+                pausado = resultado.pausado
+                licencaAtiva = resultado.licencaAtiva
+                whatsappBusinessInstalado = resultado.whatsappBusinessInstalado
+                erroLigar = resultado.erro
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                erroLigar = "Não foi possível ligar agora. Tente de novo."
+            } finally {
+                ligandoRobo = false
+            }
+        }
+    }
+
+    val perguntarAvisos = rememberAskAlertsPermission {
+        // Qualquer resposta (Permitir, Não permitir ou fechar a janela) liga o robô: o aviso é um extra, nunca uma exigência.
+        if (aguardandoAvisos) {
+            aguardandoAvisos = false
+            ligarRobo()
+        }
+    }
+    val acaoAvisos = currentAlertsAction(context, avisosLigados)
 
     val passosPermissao = remember(sdk) {
         notificationAccessSteps(NotificationAccessProblem.PERMISSION_MISSING, sdk)
@@ -468,71 +569,14 @@ fun RoboGuiaScreen(
                                 erro = erroLigar,
                                 rotuloBotao = "Ligar o robô agora",
                                 botaoHabilitado = !ligandoRobo,
+                                avisoAntesDoBotao = if (acaoAvisos == AlertsAction.ASK) AVISO_PERGUNTA_NOTIFICACAO else null,
                                 onClick = {
-                                    scope.launch {
-                                        ligandoRobo = true
-                                        try {
-                                            val resultado = withContext(Dispatchers.IO) {
-                                                val activation = ActivationRuntime.get(context).also { it.initialize() }
-                                                val licenca = activation.view().automationAllowed
-                                                val permissao = lerNotificacoesLiberadas(context)
-                                                val termo = settings.operationalEnabled
-                                                val whatsappBusiness = isWhatsAppBusinessInstalled(context)
-                                                val suportado = isAndroidSupportedForRobot()
-                                                val motivo = motivoNaoPodeLigarRobo(
-                                                    termoAceito = termo,
-                                                    notificacoesLiberadas = permissao,
-                                                    licencaAtiva = licenca,
-                                                    whatsappBusinessInstalado = whatsappBusiness,
-                                                    androidSuportado = suportado,
-                                                )
-                                                if (podeLigarRobo(termo, permissao, licenca, whatsappBusiness, suportado)) {
-                                                    settings.paused = false
-                                                    LigarRoboResultado(
-                                                        termo = termo,
-                                                        notificacoes = permissao,
-                                                        servico = settings.listenerConnected,
-                                                        pausado = settings.paused,
-                                                        licencaAtiva = licenca,
-                                                        whatsappBusinessInstalado = whatsappBusiness,
-                                                        erro = null,
-                                                    )
-                                                } else {
-                                                    val mensagem = when (motivo) {
-                                                        MotivoNaoPodeLigarRobo.ANDROID_NAO_SUPORTADO ->
-                                                            UNSUPPORTED_ANDROID_ROBOT_MESSAGE
-                                                        MotivoNaoPodeLigarRobo.FALTA_ATIVACAO ->
-                                                            "Ative o aparelho primeiro."
-                                                        MotivoNaoPodeLigarRobo.FALTA_WHATSAPP_BUSINESS ->
-                                                            "Instale o WhatsApp Business para o robô responder."
-                                                        MotivoNaoPodeLigarRobo.FALTA_PASSO_A_PASSO, null ->
-                                                            "Termine os passos acima antes de ligar o robô."
-                                                    }
-                                                    LigarRoboResultado(
-                                                        termo = termo,
-                                                        notificacoes = permissao,
-                                                        servico = settings.listenerConnected,
-                                                        pausado = settings.paused,
-                                                        licencaAtiva = licenca,
-                                                        whatsappBusinessInstalado = whatsappBusiness,
-                                                        erro = mensagem,
-                                                    )
-                                                }
-                                            }
-                                            termoAceito = resultado.termo
-                                            notificacoesLiberadas = resultado.notificacoes
-                                            servicoConectado = resultado.servico
-                                            pausado = resultado.pausado
-                                            licencaAtiva = resultado.licencaAtiva
-                                            whatsappBusinessInstalado = resultado.whatsappBusinessInstalado
-                                            erroLigar = resultado.erro
-                                        } catch (cancelled: CancellationException) {
-                                            throw cancelled
-                                        } catch (_: Exception) {
-                                            erroLigar = "Não foi possível ligar agora. Tente de novo."
-                                        } finally {
-                                            ligandoRobo = false
-                                        }
+                                    if (acaoAvisos == AlertsAction.ASK) {
+                                        // O celular vai perguntar. Liga o robô qualquer que seja a resposta (veja `perguntarAvisos`).
+                                        aguardandoAvisos = true
+                                        perguntarAvisos()
+                                    } else {
+                                        ligarRobo()
                                     }
                                 },
                             )
@@ -543,6 +587,8 @@ fun RoboGuiaScreen(
                         EstadoFinalRoboGuia.ANDROID_NAO_SUPORTADO,
                         -> Unit
                     }
+
+                    CuidadosWhatsAppCard()
                 }
 
                 val mostrarBotaoFinal = progresso.tudoPronto && etapasPendentes != null
@@ -589,6 +635,27 @@ private data class LigarRoboResultado(
     val erro: String?,
 )
 
+/** O cuidado do dia a dia com o WhatsApp Business (spec E): a frase aprovada, sem acréscimo. */
+@Composable
+private fun CuidadosWhatsAppCard() {
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = GuiaCardShape,
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        shadowElevation = 0.dp,
+    ) {
+        Text(
+            text = GUIA_CUIDADOS_WHATSAPP,
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurface,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp),
+        )
+    }
+}
+
 @Composable
 private fun AcaoFinalRoboCard(
     titulo: String,
@@ -597,6 +664,8 @@ private fun AcaoFinalRoboCard(
     rotuloBotao: String,
     botaoHabilitado: Boolean,
     onClick: () -> Unit,
+    /** Frase logo acima do botão (ex.: a pergunta de avisos). `null` = nada. */
+    avisoAntesDoBotao: String? = null,
 ) {
     Surface(
         modifier = Modifier.fillMaxWidth(),
@@ -631,6 +700,13 @@ private fun AcaoFinalRoboCard(
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.error,
                     modifier = Modifier.semantics { liveRegion = LiveRegionMode.Assertive },
+                )
+            }
+            if (!avisoAntesDoBotao.isNullOrBlank()) {
+                Text(
+                    text = avisoAntesDoBotao,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurface,
                 )
             }
             GuiaPrimaryStepButton(

@@ -12,6 +12,13 @@ data class DismissedConfirmationWarning(
     val recordedAt: Long,
 )
 
+/** Sinal gravado dentro da trava de segurança e entregue FORA dela (ver [RobotAlerts.drain]). */
+internal sealed interface AlertSignal {
+    data object Clear : AlertSignal
+    data object Failures : AlertSignal
+    data class HourlyPause(val resumeAt: Long) : AlertSignal
+}
+
 internal enum class OperationalQuotaResult {
     ALLOWED,
     CONVERSATION_MINUTE_LIMIT,
@@ -24,7 +31,8 @@ class MessagingSettings(
     context: Context,
     private val now: () -> Long = System::currentTimeMillis,
 ) {
-    private val preferences = context.applicationContext.getSharedPreferences("messaging_safety", Context.MODE_PRIVATE)
+    private val appContext = context.applicationContext
+    private val preferences = appContext.getSharedPreferences("messaging_safety", Context.MODE_PRIVATE)
     var paused: Boolean
         get() = synchronized(operationalLock) {
             releaseExpiredHourlyLimitPauseIfNeeded()
@@ -35,6 +43,8 @@ class MessagingSettings(
                 .putBoolean("paused", value)
                 .putBoolean(KEY_HOURLY_LIMIT_PAUSED, false)
                 .remove(KEY_HOURLY_LIMIT_RESUME_AT)
+                // O setter puro nunca GRAVA sinal de aviso; so descarta o que ficou velho (quem pausou ou religou decidiu).
+                .remove(KEY_ALERT_SIGNAL)
             // Religar e um recomeco: sem zerar, a 1a falha depois de religar ja pausava de novo (3 + 1 -> 3).
             if (!value) editor.remove(KEY_FAILURE_PAUSED).putInt("op_failures", 0)
             check(editor.commit())
@@ -61,6 +71,7 @@ class MessagingSettings(
                 .putBoolean("paused", true)
                 .putBoolean(KEY_HOURLY_LIMIT_PAUSED, false)
                 .remove(KEY_HOURLY_LIMIT_RESUME_AT)
+                .remove(KEY_ALERT_SIGNAL)
             if (value) editor.putBoolean("test_replies", false)
             check(editor.commit())
         }
@@ -77,7 +88,35 @@ class MessagingSettings(
             .putLong("notification_observed_at", now()).commit())
     }
 
-    internal fun setListenerConnected(value: Boolean) { connected = value }
+    internal fun setListenerConnected(value: Boolean) {
+        connected = value
+        // A marca "estava conectado" sobrevive a processo morto: e o que o contador "parou sem avisar" le na proxima abertura.
+        RobotWatchState(appContext).lastKnownConnected = value
+    }
+
+    /**
+     * Entrega UMA vez o sinal de aviso que a trava gravou junto com a pausa (falhas, pausa da hora) ou com o fim dela.
+     * Devolve `null` se nao ha sinal ou se ele ja ficou velho (a dona religou, a hora de voltar passou). Quem chama
+     * posta/limpa a notificacao FORA da trava ([RobotAlerts.drain]); a trava so registra, nunca fala com o sistema.
+     */
+    internal fun takeAlertSignal(): AlertSignal? = synchronized(operationalLock) {
+        val raw = preferences.getString(KEY_ALERT_SIGNAL, null) ?: return@synchronized null
+        check(preferences.edit().remove(KEY_ALERT_SIGNAL).commit())
+        val paused = preferences.getBoolean("paused", true)
+        when {
+            raw == SIGNAL_CLEAR -> AlertSignal.Clear
+            raw == SIGNAL_FAILURES ->
+                if (paused && isPausedForFailures()) AlertSignal.Failures else null
+            raw.startsWith(SIGNAL_HOURLY_PREFIX) -> {
+                val resumeAt = raw.removePrefix(SIGNAL_HOURLY_PREFIX).toLongOrNull() ?: return@synchronized null
+                val stillThatPause = paused && preferences.getBoolean(KEY_HOURLY_LIMIT_PAUSED, false) &&
+                    preferences.getLong(KEY_HOURLY_LIMIT_RESUME_AT, -1L) == resumeAt
+                if (stillThatPause && resumeAt > now()) AlertSignal.HourlyPause(resumeAt) else null
+            }
+            else -> null
+        }
+    }
+
     /**
      * The last status line shown on the setup screen. Written with apply(): it is informational, may be
      * called on the main thread, and a blocking commit() here held the processing lock while waiting on
@@ -190,6 +229,7 @@ class MessagingSettings(
                         .putLong(KEY_HOURLY_LIMIT_RESUME_AT, resumeAt)
                         .putString("diagnostic", HOURLY_LIMIT_DIAGNOSTIC)
                         .putLong("diagnostic_at", currentTime)
+                        .putString(KEY_ALERT_SIGNAL, "$SIGNAL_HOURLY_PREFIX$resumeAt")
                         .commit(),
                 )
                 return@synchronized OperationalQuotaResult.GLOBAL_HOURLY_LIMIT
@@ -243,6 +283,7 @@ class MessagingSettings(
             .putLong(KEY_HOURLY_LIMIT_RESUME_AT, resumeAt)
             .putString("diagnostic", HOURLY_LIMIT_DIAGNOSTIC)
             .putLong("diagnostic_at", currentTime)
+            .putString(KEY_ALERT_SIGNAL, "$SIGNAL_HOURLY_PREFIX$resumeAt")
         if (preferences.getLong(KEY_HOUR_WINDOW, -1L) < 0L) {
             editor.putLong(KEY_HOUR_WINDOW, currentTime)
         }
@@ -274,6 +315,8 @@ class MessagingSettings(
         val failures = if (result == SendResult.Sent) 0 else (preferences.getInt("op_failures", 0) + 1).coerceAtMost(3)
         val editor = preferences.edit().putInt("op_failures", failures)
         if (failures >= 3) {
+            // So avisa a dona se o robo estava LIGADO: se ela ja o tinha pausado (ou ja estava parado), nao ha novidade.
+            if (!preferences.getBoolean("paused", true)) editor.putString(KEY_ALERT_SIGNAL, SIGNAL_FAILURES)
             editor.putBoolean("paused", true)
             editor.putBoolean(KEY_FAILURE_PAUSED, true)
             editor.putBoolean(KEY_HOURLY_LIMIT_PAUSED, false)
@@ -436,6 +479,7 @@ class MessagingSettings(
                 .remove(KEY_HOUR_WINDOW)
                 .putString("diagnostic", HOURLY_LIMIT_RECOVERED_DIAGNOSTIC)
                 .putLong("diagnostic_at", currentTime)
+                .putString(KEY_ALERT_SIGNAL, SIGNAL_CLEAR)
                 .commit(),
         )
     }
@@ -473,6 +517,10 @@ class MessagingSettings(
         private const val KEY_HOURLY_LIMIT_PAUSED = "op_hourly_limit_paused"
         private const val KEY_HOURLY_LIMIT_RESUME_AT = "op_hourly_limit_resume_at"
         private const val KEY_FAILURE_PAUSED = "op_failure_paused"
+        private const val KEY_ALERT_SIGNAL = "op_alert_signal"
+        private const val SIGNAL_CLEAR = "clear"
+        private const val SIGNAL_FAILURES = "failures"
+        private const val SIGNAL_HOURLY_PREFIX = "hourly:"
         private const val KEY_DISMISSED_CONFIRMATIONS = "op_dismissed_confirmations"
         internal const val MAX_DISMISSED_CONFIRMATION_WARNINGS = 5
         internal const val FAILURE_PAUSE_DIAGNOSTIC =
