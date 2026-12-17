@@ -47,6 +47,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.barberflow.app.barbearia.formatPhone
+import com.barberflow.app.barbearia.sortClientsForDisplay
 import com.barberflow.app.data.ClientEntity
 import java.time.Instant
 import java.time.ZoneId
@@ -94,8 +95,9 @@ internal fun TrocarClienteStep(
 ) {
     val showSearch = shouldShowClientSearch(clients.size)
     val effectiveQuery = if (showSearch) searchQuery else ""
-    val filteredClients = remember(clients, effectiveQuery) {
-        filterClients(clients, effectiveQuery)
+    val sortedClients = remember(clients) { sortClientsForDisplay(clients) }
+    val filteredClients = remember(sortedClients, effectiveQuery) {
+        filterClients(sortedClients, effectiveQuery)
     }
 
     Column(

@@ -1,5 +1,6 @@
 package com.barberflow.app.agenda
 
+import androidx.compose.material3.ExperimentalMaterial3Api
 import com.barberflow.app.data.AppointmentEntity
 import com.barberflow.app.data.ClientEntity
 import com.barberflow.app.data.ProfessionalEntity
@@ -17,6 +18,7 @@ import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.LocalTime
 import java.time.ZoneId
+import java.time.ZoneOffset
 
 class AgendaLogicTest {
     private val zone = ZoneId.of("America/Sao_Paulo")
@@ -912,5 +914,70 @@ class AgendaLogicTest {
             "Hoje, 16 de dez · 11:00 às 11:45 · R$ 1.250",
             formatBookingSummaryLine(wednesday, wednesday, LocalTime.of(11, 0), 45, 125_000L),
         )
+    }
+
+    @Test
+    fun `filterClients matches phones with or without Brazilian DDI 55 in both directions`() {
+        val comDdi = ClientEntity("cli-ddi", "André DDI", "+5534998112020")
+        val fixo = ClientEntity("cli-fixo", "Carlos Fixo", "(34) 3212-4567")
+        val ddd55 = ClientEntity("cli-rs", "Lucas RS", "(55) 99123-4567")
+        val clients = listOf(joao, marcos, comDdi, fixo, ddd55)
+
+        // Salvo sem DDI "(34) 99123-4567" achado por "+55 34 99123-4567" e "+5534991234567"
+        assertEquals(listOf(joao), filterClients(clients, "+55 34 99123-4567"))
+        assertEquals(listOf(joao), filterClients(clients, "+5534991234567"))
+        assertEquals(listOf(joao), filterClients(clients, "5534991234567"))
+        assertEquals(listOf(fixo), filterClients(clients, "+55 34 3212-4567"))
+        assertEquals(listOf(ddd55), filterClients(clients, "+55 55 99123-4567"))
+
+        // Continua achando o inverso (salvo com +55 achado sem DDI)
+        assertEquals(listOf(comDdi), filterClients(clients, "(34) 99811-2020"))
+        assertEquals(listOf(comDdi), filterClients(clients, "34998112020"))
+        assertEquals(listOf(comDdi), filterClients(clients, "+55 34 99811-2020"))
+    }
+
+    @Test
+    fun `formatRescheduleSuccessMessage warns only when a pending reminder was cancelled`() {
+        assertEquals(
+            "Agendamento atualizado.",
+            formatRescheduleSuccessMessage(cancelledPendingReminder = false),
+        )
+        assertEquals(
+            "Agendamento atualizado. O lembrete que estava marcado foi cancelado; crie outro se quiser.",
+            formatRescheduleSuccessMessage(cancelledPendingReminder = true),
+        )
+    }
+
+    @Test
+    fun `initialBookingDate clamps past dates to today and preserves today or future dates`() {
+        assertEquals(wednesday, initialBookingDate(null, wednesday))
+        assertEquals(wednesday, initialBookingDate("", wednesday))
+        assertEquals(wednesday, initialBookingDate("invalida", wednesday))
+        assertEquals(wednesday, initialBookingDate(wednesday.minusDays(1).toString(), wednesday))
+        assertEquals(wednesday, initialBookingDate(wednesday.minusYears(1).toString(), wednesday))
+        assertEquals(wednesday, initialBookingDate(wednesday.toString(), wednesday))
+        val tomorrow = wednesday.plusDays(1)
+        assertEquals(tomorrow, initialBookingDate(tomorrow.toString(), wednesday))
+    }
+
+    @OptIn(ExperimentalMaterial3Api::class)
+    @Test
+    fun `minDateSelectableDates blocks past dates and past years while null allows history`() {
+        val yesterdayMs = wednesday.minusDays(1).atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli()
+        val todayMs = wednesday.atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli()
+        val tomorrowMs = wednesday.plusDays(1).atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli()
+
+        val restricted = minDateSelectableDates(wednesday)
+        assertFalse(restricted.isSelectableDate(yesterdayMs))
+        assertTrue(restricted.isSelectableDate(todayMs))
+        assertTrue(restricted.isSelectableDate(tomorrowMs))
+        assertFalse(restricted.isSelectableYear(wednesday.year - 1))
+        assertTrue(restricted.isSelectableYear(wednesday.year))
+        assertTrue(restricted.isSelectableYear(wednesday.year + 1))
+
+        val unrestricted = minDateSelectableDates(null)
+        assertTrue(unrestricted.isSelectableDate(yesterdayMs))
+        assertTrue(unrestricted.isSelectableDate(todayMs))
+        assertTrue(unrestricted.isSelectableYear(wednesday.year - 1))
     }
 }

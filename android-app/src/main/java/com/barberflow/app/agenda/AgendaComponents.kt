@@ -32,6 +32,7 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.SelectableDates
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -41,6 +42,7 @@ import androidx.compose.material3.rememberTimePickerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -394,25 +396,49 @@ internal fun AppointmentCard(
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
+private val ALL_SELECTABLE_DATES = object : SelectableDates {}
+
+@OptIn(ExperimentalMaterial3Api::class)
+internal fun minDateSelectableDates(minDate: LocalDate?): SelectableDates {
+    if (minDate == null) return ALL_SELECTABLE_DATES
+    val minDateUtcMillis = minDate.atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli()
+    return object : SelectableDates {
+        override fun isSelectableDate(utcTimeMillis: Long): Boolean =
+            utcTimeMillis >= minDateUtcMillis
+
+        override fun isSelectableYear(year: Int): Boolean =
+            year >= minDate.year
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun AgendaDatePickerDialog(
     initialDate: LocalDate,
     onDismiss: () -> Unit,
     onSelect: (LocalDate) -> Unit,
+    minDate: LocalDate? = null,
 ) {
     val configuration = Configuration(LocalConfiguration.current).apply { setLocale(AGENDA_LOCALE) }
     CompositionLocalProvider(LocalConfiguration provides configuration) {
+        val selectableDates = remember(minDate) { minDateSelectableDates(minDate) }
+        val effectiveInitialDate = if (minDate != null && initialDate.isBefore(minDate)) minDate else initialDate
         val state = rememberDatePickerState(
-            initialSelectedDateMillis = initialDate.atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli(),
+            initialSelectedDateMillis = effectiveInitialDate.atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli(),
+            selectableDates = selectableDates,
         )
+        val selectedDate = state.selectedDateMillis?.let { millis ->
+            Instant.ofEpochMilli(millis).atZone(ZoneOffset.UTC).toLocalDate()
+        }
+        val canConfirm = selectedDate != null && (minDate == null || !selectedDate.isBefore(minDate))
         DatePickerDialog(
             onDismissRequest = onDismiss,
             confirmButton = {
                 TextButton(
-                    enabled = state.selectedDateMillis != null,
+                    enabled = canConfirm,
                     onClick = {
-                        state.selectedDateMillis?.let { millis ->
-                            onSelect(Instant.ofEpochMilli(millis).atZone(ZoneOffset.UTC).toLocalDate())
+                        if (selectedDate != null && (minDate == null || !selectedDate.isBefore(minDate))) {
+                            onSelect(selectedDate)
                         }
                     },
                 ) { Text("Selecionar") }
@@ -424,9 +450,7 @@ internal fun AgendaDatePickerDialog(
                 title = { Text("Selecione a data", Modifier.padding(16.dp)) },
                 headline = {
                     Text(
-                        text = state.selectedDateMillis?.let { millis ->
-                            Instant.ofEpochMilli(millis).atZone(ZoneOffset.UTC).toLocalDate().format(DATE_BR_FORMATTER)
-                        } ?: "Escolha uma data",
+                        text = selectedDate?.format(DATE_BR_FORMATTER) ?: "Escolha uma data",
                         modifier = Modifier.padding(16.dp),
                     )
                 },

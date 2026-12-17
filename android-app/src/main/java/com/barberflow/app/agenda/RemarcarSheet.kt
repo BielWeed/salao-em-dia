@@ -597,6 +597,7 @@ internal fun RemarcarSheet(
                                     }
                                     ""
                                 } else {
+                                val hadPendingReminder = db.dao().pendingReminderCount(appointment.id) > 0
                                     val updated = BookingStore(db).reschedule(
                                         id = appointment.id,
                                         start = newStart,
@@ -608,7 +609,7 @@ internal fun RemarcarSheet(
                                             rescheduleError = null
                                             onDismiss()
                                         }
-                                        "Agendamento atualizado."
+                                    formatRescheduleSuccessMessage(hadPendingReminder)
                                     } else {
                                         withContext(Dispatchers.Main) {
                                             rescheduleError = "Horário indisponível; agendamento original preservado."
@@ -671,6 +672,7 @@ internal fun RemarcarSheet(
     if (showDatePicker) {
         AgendaDatePickerDialog(
             initialDate = targetDate,
+            minDate = today,
             onDismiss = { showDatePicker = false },
             onSelect = { picked ->
                 userSelectedTargetDate = true

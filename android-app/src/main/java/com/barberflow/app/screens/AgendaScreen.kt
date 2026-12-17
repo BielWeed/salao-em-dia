@@ -477,7 +477,7 @@ internal fun AgendaScreen(db: AppDatabase, data: AppData, host: ScreenHost) {
             onClick = {
                 host.navigate(
                     Destination.NovoAgendamento(
-                        date = selectedDate.toString(),
+                        date = maxOf(today, selectedDate).toString(),
                         professionalId = focusedProfessionalId,
                     ),
                 )

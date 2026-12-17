@@ -2,6 +2,7 @@ package com.barberflow.app.barbearia
 
 import com.barberflow.app.data.AppointmentEntity
 import com.barberflow.app.data.ClientEntity
+import java.text.Collator
 import java.text.Normalizer
 import java.time.Instant
 import java.time.LocalDate
@@ -74,7 +75,72 @@ internal fun isValidClientPhone(raw: String): Boolean {
     return digitsOnly(trimmed).length in MIN_PHONE_DIGITS..MAX_PHONE_DIGITS
 }
 
-/** Filtra clientes por nome ou telefone sem diferenciar acento, maiúscula ou máscara do número. */
+/** Remove o DDI brasileiro `55` quando o número tem 12 ou 13 dígitos começando com `55` (mesma regra de [formatPhone]). */
+internal fun stripBrazilDdi(digits: String): String = when {
+    (digits.length == 12 || digits.length == 13) && digits.startsWith("55") -> digits.drop(2)
+    else -> digits
+}
+
+/** Extrai apenas os dígitos ASCII do telefone, removendo o DDI brasileiro `55` quando aplicável. */
+internal fun normalizedPhoneDigits(raw: String): String = stripBrazilDdi(digitsOnly(raw))
+
+/** Compara dígitos do telefone com a busca de dígitos com e sem o DDI brasileiro `55`. */
+internal fun phoneMatchesDigitQuery(phone: String, queryDigits: String): Boolean {
+    if (queryDigits.isEmpty()) return false
+    val phoneDigits = digitsOnly(phone)
+    if (phoneDigits.isEmpty()) return false
+    val queryWithoutDdi = stripBrazilDdi(queryDigits)
+    val phoneWithoutDdi = stripBrazilDdi(phoneDigits)
+    return phoneDigits.contains(queryDigits) ||
+        phoneWithoutDdi.contains(queryWithoutDdi) ||
+        phoneDigits.contains(queryWithoutDdi) ||
+        phoneWithoutDdi.contains(queryDigits)
+}
+
+/**
+ * Procura outro cliente cadastrado com os mesmos dígitos de telefone (ignorando máscara e DDI 55).
+ * Telefone vazio não compara. Ao editar um cliente, informe [excludeClientId] e [originalPhone]
+ * para comparar apenas quando o telefone foi alterado.
+ */
+internal fun findDuplicateClientByPhone(
+    phone: String,
+    clients: List<ClientEntity>,
+    excludeClientId: String? = null,
+    originalPhone: String? = null,
+): ClientEntity? {
+    val targetDigits = normalizedPhoneDigits(phone)
+    if (targetDigits.isEmpty()) return null
+    if (excludeClientId != null && originalPhone != null && normalizedPhoneDigits(originalPhone) == targetDigits) {
+        return null
+    }
+    return clients.firstOrNull { candidate ->
+        candidate.id != excludeClientId &&
+            normalizedPhoneDigits(candidate.phone) == targetDigits
+    }
+}
+
+internal fun formatDuplicatePhoneWarning(clientName: String): String =
+    "Já existe um cliente com esse telefone: ${clientName.trim()}."
+
+/** Ordena clientes em ordem alfabética pt-BR sem jogar minúsculas nem acentos para o fim da lista. */
+internal fun sortClientsForDisplay(clients: List<ClientEntity>): List<ClientEntity> {
+    if (clients.size <= 1) return clients
+    val collator = Collator.getInstance(CLIENT_LOCALE_PT_BR).apply {
+        strength = Collator.SECONDARY
+        decomposition = Collator.CANONICAL_DECOMPOSITION
+    }
+    return clients.sortedWith { a, b ->
+        val nameA = a.name.trim()
+        val nameB = b.name.trim()
+        val byLocale = collator.compare(nameA, nameB)
+        if (byLocale != 0) return@sortedWith byLocale
+        val byExactName = nameA.compareTo(nameB)
+        if (byExactName != 0) return@sortedWith byExactName
+        a.id.compareTo(b.id)
+    }
+}
+
+/** Filtra clientes por nome ou telefone sem diferenciar acento, maiúscula, máscara ou DDI 55. */
 internal fun filterClients(clients: List<ClientEntity>, query: String): List<ClientEntity> {
     val trimmed = query.trim()
     if (trimmed.isEmpty()) return clients
@@ -84,7 +150,7 @@ internal fun filterClients(clients: List<ClientEntity>, query: String): List<Cli
     return clients.filter { client ->
         normalizeSearchText(client.name).contains(normalizedQuery) ||
             normalizeSearchText(client.phone).contains(normalizedQuery) ||
-            (matchByPhoneDigits && digitsOnly(client.phone).contains(queryDigits))
+            (matchByPhoneDigits && phoneMatchesDigitQuery(client.phone, queryDigits))
     }
 }
 
@@ -95,11 +161,7 @@ internal fun formatPhone(raw: String): String {
     if (trimmed.any { it.isLetter() }) return trimmed
     val digits = digitsOnly(trimmed)
     if (trimmed.startsWith("+") && !digits.startsWith("55")) return trimmed
-    val local = when {
-        digits.length == 13 && digits.startsWith("55") -> digits.drop(2)
-        digits.length == 12 && digits.startsWith("55") -> digits.drop(2)
-        else -> digits
-    }
+    val local = stripBrazilDdi(digits)
     return when (local.length) {
         11 -> "(${local.substring(0, 2)}) ${local.substring(2, 7)}-${local.substring(7)}"
         10 -> "(${local.substring(0, 2)}) ${local.substring(2, 6)}-${local.substring(6)}"

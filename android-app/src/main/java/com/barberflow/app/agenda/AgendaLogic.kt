@@ -1,5 +1,7 @@
 package com.barberflow.app.agenda
 
+import com.barberflow.app.barbearia.digitsOnly
+import com.barberflow.app.barbearia.phoneMatchesDigitQuery
 import com.barberflow.app.data.AppointmentEntity
 import com.barberflow.app.data.ClientEntity
 import com.barberflow.app.data.ProfessionalEntity
@@ -47,6 +49,19 @@ internal fun parseIsoDateOrNull(raw: String?): LocalDate? =
 
 internal fun parseIsoDateOrDefault(raw: String?, fallback: LocalDate): LocalDate =
     parseIsoDateOrNull(raw) ?: fallback
+
+/** Data inicial de Novo agendamento: nunca abre antes de [today] no fuso salvo. */
+internal fun initialBookingDate(requestedDateIso: String?, today: LocalDate): LocalDate {
+    val parsed = parseIsoDateOrNull(requestedDateIso) ?: return today
+    return maxOf(today, parsed)
+}
+
+internal fun formatRescheduleSuccessMessage(cancelledPendingReminder: Boolean): String =
+    if (cancelledPendingReminder) {
+        "Agendamento atualizado. O lembrete que estava marcado foi cancelado; crie outro se quiser."
+    } else {
+        "Agendamento atualizado."
+    }
 
 internal fun parseIsoTimeOrNull(raw: String?): LocalTime? =
     raw?.trim()?.takeIf { it.isNotEmpty() }?.let { runCatching { LocalTime.parse(it) }.getOrNull() }
@@ -752,17 +767,17 @@ internal fun rescheduleFreeSlots(
     }
 }
 
-/** Filtra clientes por nome (ignorando acentos e maiúsculas) ou por telefone (inclusive só dígitos). */
+/** Filtra clientes por nome (ignorando acentos e maiúsculas) ou por telefone (com ou sem DDI 55). */
 internal fun filterClients(clients: List<ClientEntity>, query: String): List<ClientEntity> {
     val trimmed = query.trim()
     if (trimmed.isEmpty()) return clients
     val normalizedQuery = normalizeForSearch(trimmed)
-    val queryDigits = trimmed.filter { it.isDigit() }
+    val queryDigits = digitsOnly(trimmed)
     val matchByPhoneDigits = queryDigits.isNotEmpty() && normalizedQuery.none { it.isLetter() }
     return clients.filter { client ->
         val matchesName = normalizeForSearch(client.name).contains(normalizedQuery)
         val matchesRawPhone = normalizeForSearch(client.phone).contains(normalizedQuery)
-        val matchesDigits = matchByPhoneDigits && client.phone.filter { it.isDigit() }.contains(queryDigits)
+        val matchesDigits = matchByPhoneDigits && phoneMatchesDigitQuery(client.phone, queryDigits)
         matchesName || matchesRawPhone || matchesDigits
     }
 }

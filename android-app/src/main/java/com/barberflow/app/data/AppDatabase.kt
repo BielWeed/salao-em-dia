@@ -172,6 +172,7 @@ data class ConversationSessionEntity(
     @Insert suspend fun insertReminder(value: ReminderEntity)
     @Query("UPDATE reminders SET status=:status WHERE id=:id AND status='PENDING'") suspend fun finishReminder(id: String, status: String): Int
     @Query("UPDATE reminders SET status='CANCELLED' WHERE appointmentId=:id AND status='PENDING'") suspend fun cancelPendingReminders(id: String)
+    @Query("SELECT COUNT(*) FROM reminders WHERE appointmentId=:id AND status='PENDING'") suspend fun pendingReminderCount(id: String): Int
     @Query("SELECT * FROM local_audit_events ORDER BY occurredAt DESC,id LIMIT 100") fun auditEvents(): Flow<List<AuditEventEntity>>
     @Insert suspend fun insertAuditEvent(value: AuditEventEntity)
     @Query("SELECT * FROM conversation_preferences WHERE singleton=1") suspend fun conversationPreferences(): ConversationPreferencesEntity?
