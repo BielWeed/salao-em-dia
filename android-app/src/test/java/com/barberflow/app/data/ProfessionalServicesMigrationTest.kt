@@ -20,7 +20,7 @@ import java.io.File
 class ProfessionalServicesMigrationTest {
     @Test fun `v11 migration creates professional_services with all existing pairs and cascades deletes`() = runBlocking {
         val context = ApplicationProvider.getApplicationContext<Context>()
-        val name = "professional-services-migration.db"
+        val name = "ps-migration.db"
         context.deleteDatabase(name)
         val path = "schemas/com.barberflow.app.data.AppDatabase/11.json"
         val schema = JSONObject(listOf(File(path), File("android-app/$path")).first { it.isFile }.readText()).getJSONObject("database")

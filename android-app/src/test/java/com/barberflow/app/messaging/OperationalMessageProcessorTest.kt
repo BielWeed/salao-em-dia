@@ -34,10 +34,10 @@ class OperationalMessageProcessorTest {
         db.openHelper.writableDatabase.query(
             SimpleSQLiteQuery("SELECT 1 FROM inbound_events WHERE eventKey = ? LIMIT 1", arrayOf<Any>(eventKey)),
         ).use { cursor -> cursor.moveToFirst() }
-    private fun open() = Room.databaseBuilder(context, AppDatabase::class.java, "operational-processor-test.db").build()
+    private fun open() = Room.databaseBuilder(context, AppDatabase::class.java, "op-proc.db").build()
 
     @Before fun setup() = runBlocking {
-        context.deleteDatabase("operational-processor-test.db")
+        context.deleteDatabase("op-proc.db")
         db = open()
         bindings = ConversationBindings(db)
         db.dao().saveSettings(BotSettingsEntity(paused = true)) // Simulator consent must not authorize or block real mode.
@@ -50,7 +50,7 @@ class OperationalMessageProcessorTest {
         assertTrue(bindings.link(chat, "client"))
         assertTrue(bindings.resume(chat, 0))
     }
-    @After fun teardown() { db.close(); context.deleteDatabase("operational-processor-test.db") }
+    @After fun teardown() { db.close(); context.deleteDatabase("op-proc.db") }
 
     @Test fun `pending unavailable reply survives restart without replaying booking transition`() = runBlocking {
         var time = clock
