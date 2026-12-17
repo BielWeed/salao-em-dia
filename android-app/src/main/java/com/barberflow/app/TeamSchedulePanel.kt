@@ -43,7 +43,11 @@ fun TeamSchedulePanel(db: AppDatabase, professionals: List<ProfessionalEntity>, 
     var lunchStart by rememberSaveable { mutableIntStateOf(720) }
     var lunchEnd by rememberSaveable { mutableIntStateOf(780) }
     var workingExpanded by rememberSaveable { mutableStateOf(true) }
-    var dateValue by rememberSaveable { mutableStateOf(LocalDate.now(zone).toString()) }
+    var dateValue by rememberSaveable { mutableStateOf(scheduleToday(zone).toString()) }
+    // Enquanto o barbeiro nao escolheu outra data, acompanha o "hoje" do fuso salvo: o fuso
+    // real chega do banco depois da 1a composicao (antes vale o de Brasilia).
+    var datePicked by rememberSaveable { mutableStateOf(false) }
+    LaunchedEffect(zone) { if (!datePicked) dateValue = scheduleToday(zone).toString() }
     var allDay by rememberSaveable { mutableStateOf(true) }
     var blockStart by rememberSaveable { mutableIntStateOf(540) }
     var blockEnd by rememberSaveable { mutableIntStateOf(1080) }
@@ -164,7 +168,7 @@ fun TeamSchedulePanel(db: AppDatabase, professionals: List<ProfessionalEntity>, 
             }
         }
     }
-    if (dateDialog) ScheduleDate(LocalDate.parse(dateValue), { dateDialog = false }) { dateValue = it.toString(); dateDialog = false }
+    if (dateDialog) ScheduleDate(LocalDate.parse(dateValue), { dateDialog = false }) { dateValue = it.toString(); datePicked = true; dateDialog = false }
 }
 
 @Composable private fun ScheduleSection(title: String, subtitle: String, expanded: Boolean, toggle: () -> Unit, content: @Composable ColumnScope.() -> Unit) {
@@ -215,3 +219,7 @@ fun TeamSchedulePanel(db: AppDatabase, professionals: List<ProfessionalEntity>, 
         confirmButton = { TextButton(enabled = enabled, onClick = { ask = false; remove() }) { Text("Remover") } },
         dismissButton = { TextButton(onClick = { ask = false }) { Text("Cancelar") } })
 }
+
+/** "Hoje" no fuso da barbearia, pelo mesmo relogio injetavel da Agenda (testes fixam a hora). */
+private fun scheduleToday(zone: java.time.ZoneId): LocalDate =
+    Instant.ofEpochMilli(com.barberflow.app.agenda.agendaNowEpochMs()).atZone(zone).toLocalDate()

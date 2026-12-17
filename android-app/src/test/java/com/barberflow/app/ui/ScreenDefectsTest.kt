@@ -496,6 +496,27 @@ class ScreenDefectsTest : ShellHarness() {
     }
 
     @Test
+    fun `block date follows saved non-Brasilia timezone near midnight`() {
+        // 2031-02-03T02:30:00Z e segunda 00:30 em America/Noronha, mas ainda domingo 02/02 23:30 em Brasilia.
+        val noronhaInstant = Instant.parse("2031-02-03T02:30:00Z").toEpochMilli()
+        agendaNowEpochMs = { noronhaInstant }
+        try {
+            runBlocking {
+                db.dao().saveSettings(BotSettingsEntity(timezone = "America/Noronha"))
+                db.dao().saveProfessional(ProfessionalEntity("p1", "Rafael"))
+            }
+            val barbearia = launch(AppNavigationState().navigate(Destination.Tab(MainTab.BARBEARIA)))
+            barbearia.shows("Rafael")
+            barbearia.click("Rafael")
+            barbearia.click("Folgas e bloqueios")
+            barbearia.shows("Data: 03/02/2031")
+            barbearia.doesNotShow("Data: 02/02/2031")
+        } finally {
+            agendaNowEpochMs = System::currentTimeMillis
+        }
+    }
+
+    @Test
     fun `rotation keeps TeamSchedulePanel time picker, date picker and removal confirmation open`() {
         runBlocking {
             db.dao().saveProfessional(ProfessionalEntity("p1", "Rafael"))
