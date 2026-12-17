@@ -6,6 +6,7 @@ import java.util.UUID
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -424,6 +425,29 @@ class ActivationControllerTest {
     }
 
     // ---- concorrência ----
+
+    @Test fun cancellingDuringWrite_stillPublishesActivation() = runBlocking {
+        val writeStarted = java.util.concurrent.CountDownLatch(1)
+        val releaseWrite = java.util.concurrent.CountDownLatch(1)
+        val store = object : ActivationStore {
+            @Volatile var value: String? = null
+            override fun read(): String? = value
+            override fun write(value: String) {
+                writeStarted.countDown()
+                releaseWrite.await()
+                this.value = value
+            }
+            override fun clear() { value = null }
+        }
+        val c = controller(store)
+        c.initialize()
+        val job = launch(Dispatchers.Default) { c.activate(validToken()) }
+        assertTrue(writeStarted.await(10, java.util.concurrent.TimeUnit.SECONDS))
+        job.cancel() // tela girou / barbeiro saiu enquanto o arquivo era gravado
+        releaseWrite.countDown()
+        job.join()
+        assertTrue("o arquivo foi gravado: o processo tem de enxergar a ativação", c.view().automationAllowed)
+    }
 
     @Test fun concurrentActivationsAndViews_neverBreakState() = runBlocking {
         val store = FakeStore()

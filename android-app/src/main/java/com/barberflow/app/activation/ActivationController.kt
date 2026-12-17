@@ -6,6 +6,7 @@ import java.time.Instant
 import java.util.Base64
 import java.util.UUID
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -166,16 +167,21 @@ class ActivationController(
             Check.WRONG_DEVICE -> return@withLock ActivationResult.WRONG_DEVICE
             Check.OK -> Unit
         }
-        val stored = withContext(Dispatchers.IO) {
-            try {
-                store.write(token)
-                true
-            } catch (_: Exception) {
-                false
+        // Gravar e publicar o estado andam juntos e NÃO podem ser cancelados no meio: girar a tela ou sair
+        // durante o fsync gravava o arquivo mas deixava o processo inteiro em "Ainda não ativado".
+        val stored = withContext(NonCancellable) {
+            val written = withContext(Dispatchers.IO) {
+                try {
+                    store.write(token)
+                    true
+                } catch (_: Exception) {
+                    false
+                }
             }
+            if (written) state = State(initialized = true, token = token)
+            written
         }
         if (!stored) return@withLock ActivationResult.STORAGE
-        state = State(initialized = true, token = token)
         ActivationResult.ACTIVATED
     }
 
@@ -185,15 +191,17 @@ class ActivationController(
      */
     suspend fun deactivate() {
         mutex.withLock {
-            val cleared = withContext(Dispatchers.IO) {
-                try {
-                    store.clear()
-                    true
-                } catch (_: Exception) {
-                    false
+            withContext(NonCancellable) {
+                val cleared = withContext(Dispatchers.IO) {
+                    try {
+                        store.clear()
+                        true
+                    } catch (_: Exception) {
+                        false
+                    }
                 }
+                state = State(initialized = true, token = null, storageProblem = !cleared)
             }
-            state = State(initialized = true, token = null, storageProblem = !cleared)
         }
     }
 
