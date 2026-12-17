@@ -398,7 +398,7 @@ internal fun OperationalApp(
     val destination = nav.destination
     // Cada aba guarda o próprio estado (filtro, dia, Dia/Semana) quando o usuário sai para outra tela e volta.
     val tabStates = rememberSaveableStateHolder()
-    // Exportar, restaurar ou apagar em andamento: o voltar do Android não tira o usuário da Cópia de segurança no meio.
+    // Exportar, restaurar ou apagar em andamento: o voltar (Android e seta) não tira o usuário da Cópia de segurança no meio.
     val backBlocked = busy && destination == Destination.InstalacaoItem(InstallItem.COPIA)
     AppShell(state = nav, onStateChange = onShellStateChange, backBlocked = backBlocked) {
         if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
@@ -439,9 +439,11 @@ internal fun OperationalApp(
                 is Destination.InstalacaoItem -> {
                     val etapasPendentes = if (destination.item == InstallItem.ATIVACAO) rememberEtapasPendentes() else emptyList()
                     InstalacaoItemScreen(
-                        item = destination.item, db = db, data = data, host = host, copia = copia, onBack = { nav.onBack()?.let(go) },
+                        item = destination.item, db = db, data = data, host = host, copia = copia,
+                        onBack = { if (!backBlocked) nav.onBack()?.let(go) },
                         onboardingNavigate = navigate, onOpenBarbearia = openBarbeariaSection, onboardingFinish = finishOnboarding,
                         etapasPendentes = etapasPendentes, onProximoEtapa = openEtapaInstalacao,
+                        backBlocked = backBlocked,
                     )
                 }
             }

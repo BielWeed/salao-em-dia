@@ -246,7 +246,7 @@ data class ConversationSessionEntity(
     @Query("SELECT * FROM outbox WHERE conversationId=:id AND state='PENDING' AND deduplicationKey LIKE 'confirm:%' ORDER BY rowid") suspend fun pendingConfirmations(id: String): List<OutboxEntity>
     @Query("UPDATE outbox SET state='CANCELLED' WHERE conversationId=:id AND state='PENDING' AND deduplicationKey NOT LIKE 'confirm:%'") suspend fun cancelSupersededOutbox(id: String)
     @Query("UPDATE outbox SET state='CANCELLED' WHERE id=:id AND state='PENDING'") suspend fun cancelOutboxById(id: String): Int
-    @Query("UPDATE outbox SET state='CANCELLED' WHERE state='PENDING' AND deduplicationKey LIKE 'confirm:%' AND (conversationId IN (SELECT conversationId FROM messaging_bindings WHERE clientId=:clientId) OR conversationId IN (SELECT conversationId FROM conversation_sessions WHERE clientId=:clientId))") suspend fun cancelPendingConfirmationsForClient(clientId: String): Int
+    @Query("UPDATE outbox SET state='CANCELLED' WHERE state IN ('PENDING', 'UNCERTAIN') AND deduplicationKey LIKE 'confirm:%' AND (instr(deduplicationKey, '|a:') = 0 OR substr(deduplicationKey, -length('|a:' || :appointmentId)) = ('|a:' || :appointmentId)) AND (conversationId IN (SELECT conversationId FROM messaging_bindings WHERE clientId=:clientId) OR conversationId IN (SELECT conversationId FROM conversation_sessions WHERE clientId=:clientId))") suspend fun cancelConfirmationsForAppointment(clientId: String, appointmentId: String): Int
     @Query("UPDATE outbox SET nextAttemptAt=0 WHERE id=:id AND state='PENDING'") suspend fun resetPendingOutboxBackoff(id: String): Int
     @Query("UPDATE outbox SET state='CANCELLED' WHERE conversationId=:id AND state='PENDING'") suspend fun cancelPendingOutbox(id: String)
     @Query("UPDATE outbox SET state='CANCELLED' WHERE state='PENDING'") suspend fun cancelAllPendingOutbox()
@@ -536,8 +536,8 @@ class BookingStore(private val db: AppDatabase, private val now: () -> Long = Sy
         if (current.status != "CONFIRMED") return@withTransaction false
         db.dao().updateAppointment(current.copy(status = "CANCELLED"))
         db.dao().cancelPendingReminders(id)
-        // A confirmation still waiting to go out would now describe a cancelled slot.
-        db.dao().cancelPendingConfirmationsForClient(current.clientId)
+        // A confirmation still waiting to go out (or in flight) would now describe a cancelled slot.
+        db.dao().cancelConfirmationsForAppointment(current.clientId, id)
         db.dao().insertAuditEvent(AuditEventEntity("cancel:$id", "CANCELLED", id, now()))
         true
     }
@@ -554,7 +554,7 @@ class BookingStore(private val db: AppDatabase, private val now: () -> Long = Sy
         db.dao().updateAppointment(next)
         db.dao().recordOperation(operation)
         db.dao().cancelPendingReminders(id)
-        db.dao().cancelPendingConfirmationsForClient(current.clientId)
+        db.dao().cancelConfirmationsForAppointment(current.clientId, id)
         db.dao().insertAuditEvent(AuditEventEntity("reschedule:$operationId", "RESCHEDULED", id, now()))
         true
     }
@@ -567,7 +567,7 @@ class BookingStore(private val db: AppDatabase, private val now: () -> Long = Sy
         if (current.clientId == newClientId) return@withTransaction ChangeClientResult(changed = true)
         db.dao().updateAppointment(current.copy(clientId = newClientId))
         val cancelledReminders = db.dao().cancelPendingReminders(appointmentId)
-        db.dao().cancelPendingConfirmationsForClient(current.clientId)
+        db.dao().cancelConfirmationsForAppointment(current.clientId, appointmentId)
         ChangeClientResult(changed = true, cancelledPendingReminders = cancelledReminders)
     }
 

@@ -404,16 +404,19 @@ internal fun InstalacaoItemScreen(
     onboardingFinish: () -> Unit,
     etapasPendentes: List<EtapaInstalacao>? = emptyList(),
     onProximoEtapa: ((EtapaInstalacao) -> Unit)? = null,
+    backBlocked: Boolean = false,
 ) {
+    val effectiveBackBlocked = backBlocked || (item == InstallItem.COPIA && host.busy)
+    val safeOnBack: () -> Unit = { if (!effectiveBackBlocked) onBack() }
     Column(Modifier.fillMaxSize()) {
-        SubHeader(item.label, onBack)
+        SubHeader(item.label, safeOnBack, backEnabled = !effectiveBackBlocked)
         key(item) {
             ScreenColumn {
                 when (item) {
                     InstallItem.ATIVACAO -> ActivationPanel(
                         etapasPendentes = etapasPendentes,
                         onProximo = onProximoEtapa,
-                        onVoltar = onBack,
+                        onVoltar = safeOnBack,
                     )
                     InstallItem.CONVERSAS -> OperationalConversationsPanel(
                         db = db,

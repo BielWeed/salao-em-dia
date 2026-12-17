@@ -5,8 +5,12 @@ import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import com.barberflow.app.data.*
 import com.barberflow.app.messaging.*
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withTimeout
 import org.junit.After
 import org.junit.Assert.*
 import org.junit.Before
@@ -329,7 +333,7 @@ class PersistentConversationTest {
         val booked = coordinator.process("sim-book-confirm", "chat", "client", "1", now)
         assertEquals(Step.COMPLETE, booked.session.step)
         val bookRow = requireNotNull(db.dao().outboxMessage("reply:sim-book-confirm"))
-        assertEquals("confirm:sim-book-confirm", bookRow.deduplicationKey)
+        assertEquals("confirm:sim-book-confirm|a:${requireNotNull(booked.bookingId)}", bookRow.deduplicationKey)
         assertEquals("PENDING", bookRow.state)
 
         // Follow-up message does not cancel pending confirmation; simulator dispatches pending rows in order.
@@ -348,14 +352,14 @@ class PersistentConversationTest {
         listOf("menu", "2", "1", "1", "1", "2").forEach { send(it) }
         val rescheduled = coordinator.process("sim-resched-confirm", "chat", "client", "1", now)
         assertEquals(Step.COMPLETE, rescheduled.session.step)
-        assertEquals("confirm:sim-resched-confirm", db.dao().outboxMessage("reply:sim-resched-confirm")?.deduplicationKey)
+        assertEquals("confirm:sim-resched-confirm|a:${requireNotNull(rescheduled.bookingId)}", db.dao().outboxMessage("reply:sim-resched-confirm")?.deduplicationKey)
         db.dao().pendingOutboxForConversation("chat").forEach { dispatcher.dispatch(it.id) }
 
         // Cancellation confirmation also gets confirm: deduplicationKey.
         listOf("menu", "2", "1", "2").forEach { send(it) }
         val cancelled = coordinator.process("sim-cancel-confirm", "chat", "client", "1", now)
         assertEquals(Step.COMPLETE, cancelled.session.step)
-        assertEquals("confirm:sim-cancel-confirm", db.dao().outboxMessage("reply:sim-cancel-confirm")?.deduplicationKey)
+        assertEquals("confirm:sim-cancel-confirm|a:${requireNotNull(cancelled.bookingId)}", db.dao().outboxMessage("reply:sim-cancel-confirm")?.deduplicationKey)
         db.dao().pendingOutboxForConversation("chat").forEach { dispatcher.dispatch(it.id) }
 
         // Failed booking attempt (slot conflict) must NOT be marked with confirm:.
@@ -369,7 +373,7 @@ class PersistentConversationTest {
         // 1) Operator resume cancels pending confirmation.
         review()
         val c1 = coordinator.process("c-resume", "chat", "client", "1", now)
-        assertEquals("confirm:c-resume", db.dao().outboxMessage("reply:c-resume")?.deduplicationKey)
+        assertEquals("confirm:c-resume|a:${requireNotNull(c1.bookingId)}", db.dao().outboxMessage("reply:c-resume")?.deduplicationKey)
         assertEquals(1, db.dao().pendingConfirmations("chat").size)
         assertTrue(coordinator.resume("chat", now))
         assertEquals("CANCELLED", db.dao().outboxMessage("reply:c-resume")?.state)
@@ -472,5 +476,69 @@ class PersistentConversationTest {
         assertNull(OutboxDispatcher(db, fake, pauseGate = { false }).dispatch("u1"))
         assertNull(OutboxDispatcher(db, fake, pauseGate = { false }).dispatch("u2"))
         assertTrue(fake.sent.isEmpty())
+    }
+
+    @Test(timeout = 30_000) fun `dispatcher defers and unclaims without sending while data maintenance is active`() = runBlocking {
+        withTimeout(10_000) {
+            db.dao().enqueue(OutboxEntity("maint-before", "chat", "Horário confirmado", "confirm:maint-before|a:a1"))
+            db.dao().enqueue(OutboxEntity("maint-after-claim", "chat", "Horário confirmado", "confirm:maint-after-claim|a:a2"))
+            val fake = FakeMessagingAdapter()
+
+            // 1) Manutenção já ativa antes do dispatch: não reivindica nem envia.
+            val entered1 = CompletableDeferred<Unit>()
+            val release1 = CompletableDeferred<Unit>()
+            val maint1 = async(Dispatchers.IO) {
+                DataMaintenanceLock.withMaintenance {
+                    entered1.complete(Unit)
+                    release1.await()
+                }
+            }
+            try {
+                entered1.await()
+                assertTrue(DataMaintenanceLock.isMaintenanceActive)
+                assertNull(OutboxDispatcher(db, fake, pauseGate = { false }).dispatch("maint-before"))
+                assertTrue(fake.sent.isEmpty())
+                val row1 = requireNotNull(db.dao().outboxMessage("maint-before"))
+                assertEquals("PENDING", row1.state)
+                assertEquals(0, row1.attempts)
+            } finally {
+                release1.complete(Unit)
+                maint1.await()
+            }
+
+            // 2) Manutenção fica ativa após claimOutbox: desfaz claim (unclaim) e não envia.
+            val release2 = CompletableDeferred<Unit>()
+            var maint2: kotlinx.coroutines.Deferred<Unit>? = null
+            var checks = 0
+            try {
+                val dispatcher = OutboxDispatcher(
+                    db = db,
+                    adapter = fake,
+                    pauseGate = { false },
+                    deferGate = {
+                        if (++checks == 2) {
+                            val started = CompletableDeferred<Unit>()
+                            maint2 = async(Dispatchers.IO) {
+                                DataMaintenanceLock.withMaintenance {
+                                    started.complete(Unit)
+                                    release2.await()
+                                }
+                            }
+                            started.await()
+                        }
+                        false
+                    },
+                )
+                assertNull(dispatcher.dispatch("maint-after-claim"))
+                assertEquals(2, checks)
+                assertTrue(fake.sent.isEmpty())
+                val row2 = requireNotNull(db.dao().outboxMessage("maint-after-claim"))
+                assertEquals("PENDING", row2.state)
+                assertEquals(0, row2.attempts)
+            } finally {
+                release2.complete(Unit)
+                maint2?.await()
+            }
+        }
     }
 }

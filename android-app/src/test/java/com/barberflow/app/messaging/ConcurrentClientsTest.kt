@@ -3,12 +3,14 @@ package com.barberflow.app.messaging
 import android.content.Context
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
+import com.barberflow.app.LocalDataTransfer
 import com.barberflow.app.conversation.MessageTemplates
 import com.barberflow.app.data.AppDatabase
 import com.barberflow.app.data.AppointmentEntity
 import com.barberflow.app.data.BookingStore
 import com.barberflow.app.data.BotSettingsEntity
 import com.barberflow.app.data.ClientEntity
+import com.barberflow.app.data.DataMaintenanceLock
 import com.barberflow.app.data.ProfessionalEntity
 import com.barberflow.app.data.ProfessionalServiceEntity
 import com.barberflow.app.data.ServiceEntity
@@ -1402,9 +1404,10 @@ class ConcurrentClientsTest {
                     ),
                 )
                 assertEquals(SendResult.Sent, OperationalMessageProcessor(db, adapter, { true }, now = { tb2 }).process(bookBatch))
+                val bookAppointment = db.dao().appointments().first().single { it.clientId == "t44-c6-book" && it.status == "CONFIRMED" }
                 val bookConfirmRow = requireNotNull(db.dao().outboxMessage("reply:t44-c6-book-confirm"))
                 assertEquals("SENT", bookConfirmRow.state)
-                assertEquals("confirm:t44-c6-book-confirm", bookConfirmRow.deduplicationKey)
+                assertEquals("confirm:t44-c6-book-confirm|a:${bookAppointment.id}", bookConfirmRow.deduplicationKey)
                 val bookThanksRow = requireNotNull(db.dao().outboxMessage("reply:t44-c6-book-thanks"))
                 assertEquals("SENT", bookThanksRow.state)
                 assertEquals("reply:t44-c6-book-thanks", bookThanksRow.deduplicationKey)
@@ -1431,9 +1434,10 @@ class ConcurrentClientsTest {
                     singleBatch(chatRetry, "Cliente Retry", "t44-c6-retry-confirm", "1", tr1),
                 )
                 assertTrue(firstConfirmAttempt is SendResult.Unavailable)
+                val retryBooking = db.dao().appointments().first().single { it.clientId == "t44-c6-retry" && it.status == "CONFIRMED" }
                 val pendingRetryRow = requireNotNull(db.dao().outboxMessage("reply:t44-c6-retry-confirm"))
                 assertEquals("PENDING", pendingRetryRow.state)
-                assertEquals("confirm:t44-c6-retry-confirm", pendingRetryRow.deduplicationKey)
+                assertEquals("confirm:t44-c6-retry-confirm|a:${retryBooking.id}", pendingRetryRow.deduplicationKey)
 
                 val tr2 = tr1 + 200L
                 val followUpBatch = OperationalBatch(
@@ -1480,7 +1484,7 @@ class ConcurrentClientsTest {
                 assertEquals("CANCELLED", db.dao().appointment("t44-c6-cancel-bk")?.status)
                 val cancelConfirmRow = requireNotNull(db.dao().outboxMessage("reply:t44-c6-cancel-confirm"))
                 assertEquals("SENT", cancelConfirmRow.state)
-                assertEquals("confirm:t44-c6-cancel-confirm", cancelConfirmRow.deduplicationKey)
+                assertEquals("confirm:t44-c6-cancel-confirm|a:t44-c6-cancel-bk", cancelConfirmRow.deduplicationKey)
                 val cancelNewReplies = adapter.repliesFor(chatCancel).drop(cancelRepliesBefore)
                 assertEquals(2, cancelNewReplies.size)
                 assertTrue("Confirmação de cancelamento deve sair primeiro: $cancelNewReplies", cancelNewReplies.first().contains("cancelado", ignoreCase = true))
@@ -1516,7 +1520,7 @@ class ConcurrentClientsTest {
                 assertEquals(epochMs(wednesday, "12:00"), db.dao().appointment("t44-c6-resched-bk")?.startsAtEpochMs)
                 val reschedConfirmRow = requireNotNull(db.dao().outboxMessage("reply:t44-c6-resched-confirm"))
                 assertEquals("SENT", reschedConfirmRow.state)
-                assertEquals("confirm:t44-c6-resched-confirm", reschedConfirmRow.deduplicationKey)
+                assertEquals("confirm:t44-c6-resched-confirm|a:t44-c6-resched-bk", reschedConfirmRow.deduplicationKey)
                 val reschedNewReplies = adapter.repliesFor(chatResched).drop(reschedRepliesBefore)
                 assertEquals(2, reschedNewReplies.size)
                 assertTrue("Confirmação de remarcação deve sair primeiro: $reschedNewReplies", reschedNewReplies.first().contains("reagendado", ignoreCase = true))
@@ -1568,9 +1572,10 @@ class ConcurrentClientsTest {
                 ).process(closeBatch)
                 if (closeResult != null) settings.recordOperationalResult(closeResult)
                 assertEquals(SendResult.Sent, closeResult)
+                val closeBooking = db.dao().appointments().first().single { it.clientId == "t44-c6-close" && it.status == "CONFIRMED" }
                 val closeConfirmRow = requireNotNull(db.dao().outboxMessage("reply:t44-c6-close-confirm"))
                 assertEquals("SENT", closeConfirmRow.state)
-                assertEquals("confirm:t44-c6-close-confirm", closeConfirmRow.deduplicationKey)
+                assertEquals("confirm:t44-c6-close-confirm|a:${closeBooking.id}", closeConfirmRow.deduplicationKey)
                 assertEquals("CANCELLED", db.dao().outboxMessage("reply:t44-c6-close-extra")?.state)
                 assertTrue(adapter.repliesFor(chatClose).any { it.contains("Horário confirmado") })
                 assertEquals(0, prefs.getInt("op_failures", 0))
@@ -1601,11 +1606,11 @@ class ConcurrentClientsTest {
                     singleBatch(chatLater, "Cliente B1 A", "t45-b1-a-confirm", "1", t1),
                 )
                 assertTrue(failedAttempt is SendResult.Unavailable)
+                val bookingA = db.dao().appointments().first().single { it.clientId == "t45-b1-client-a" }
                 val pendingConfirm = requireNotNull(db.dao().outboxMessage("reply:t45-b1-a-confirm"))
                 assertEquals("PENDING", pendingConfirm.state)
-                assertEquals("confirm:t45-b1-a-confirm", pendingConfirm.deduplicationKey)
+                assertEquals("confirm:t45-b1-a-confirm|a:${bookingA.id}", pendingConfirm.deduplicationKey)
 
-                val bookingA = db.dao().appointments().first().single { it.clientId == "t45-b1-client-a" }
                 assertTrue(BookingStore(db).cancel(bookingA.id))
                 assertEquals("CANCELLED", db.dao().appointment(bookingA.id)?.status)
 
@@ -1773,8 +1778,9 @@ class ConcurrentClientsTest {
                         singleBatch(sharedChat, "Cliente Isolado 1", "e1", "1", t1),
                     ) is SendResult.Unavailable,
                 )
+                val isoBooking = db.dao().appointments().first().single { it.clientId == "t45-iso-c1" }
                 assertEquals("PENDING", db.dao().outboxMessage("reply:e1")?.state)
-                assertEquals("confirm:e1", db.dao().outboxMessage("reply:e1")?.deduplicationKey)
+                assertEquals("confirm:e1|a:${isoBooking.id}", db.dao().outboxMessage("reply:e1")?.deduplicationKey)
 
                 // Database 2 reuses the exact same conversationId and eventKey = "e1" (without clearing settings or process state).
                 val db2 = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java).build()
@@ -1839,6 +1845,74 @@ class ConcurrentClientsTest {
                 assertEquals("CANCELLED", db.dao().outboxMessage("reply:e1")?.state)
                 assertEquals("SENT", db.dao().outboxMessage("reply:e2")?.state)
                 assertEquals(1, adapter.repliesFor(sharedChat).size)
+            }
+        }
+
+    @Test(timeout = 60_000)
+    fun `active data maintenance during reply pacing blocks confirmation send without diagnostic and clears outbox`() =
+        runBlocking {
+            withTimeout(30_000) {
+                val settings = MessagingSettings(context).apply {
+                    clearLocalData()
+                    operationalEnabled = true
+                    paused = false
+                    setListenerConnected(true)
+                    diagnostic("Nenhum evento")
+                }
+                val chat = chatId(17, 0)
+                registerLinkedClient(chat, "r1-client", "Cliente Manutencao")
+                listOf("oi", "1", "1", "1", "1", "2").forEachIndexed { idx, body ->
+                    assertEquals(SendResult.Sent, sendSingle(chat, "Cliente Manutencao", "r1-prep-$idx", body))
+                }
+                assertEquals("REVIEW", db.dao().conversation(chat)?.step)
+
+                val fake = FakeMessagingAdapter()
+                val enteredPacing = CompletableDeferred<Unit>()
+                val maintenanceWaiting = CompletableDeferred<Unit>()
+                val confirmTs = nextTimestamp()
+                val confirmBatch = singleBatch(chat, "Cliente Manutencao", "r1-confirm", "1", confirmTs)
+
+                val processorJob = async(Dispatchers.IO) {
+                    OperationalMessageProcessor(
+                        db = db,
+                        adapter = fake,
+                        enabled = { settings.operationalEnabled && !settings.paused && settings.listenerConnected },
+                        now = { confirmTs },
+                        settings = settings,
+                        replyPacing = ReplyPacing {
+                            enteredPacing.complete(Unit)
+                            maintenanceWaiting.await()
+                        },
+                    ).process(confirmBatch)
+                }
+
+                enteredPacing.await()
+
+                val maintenanceJob = async(Dispatchers.IO) {
+                    LocalDataTransfer(db).erase()
+                }
+                try {
+                    var tries = 0
+                    while (!DataMaintenanceLock.isMaintenanceActive && tries++ < 400) {
+                        Thread.sleep(5)
+                    }
+                    assertTrue(
+                        "Manutenção precisa sinalizar isMaintenanceActive enquanto aguarda a trava",
+                        DataMaintenanceLock.isMaintenanceActive,
+                    )
+                } finally {
+                    maintenanceWaiting.complete(Unit)
+                }
+
+                val result = processorJob.await()
+                maintenanceJob.await()
+
+                assertNull("Com manutenção ativa o portão de envio deve adiar sem enviar", result)
+                assertTrue("Fake adapter não pode receber envio com manutenção ativa: ${fake.sent}", fake.sent.isEmpty())
+                assertEquals("Nenhum evento", settings.lastDiagnostic)
+                assertTrue("Manutenção deve apagar o outbox em seguida", db.dao().outboxMessages().isEmpty())
+                assertTrue("Manutenção deve apagar os agendamentos em seguida", db.dao().appointments().first().isEmpty())
+                assertFalse(DataMaintenanceLock.isMaintenanceActive)
             }
         }
 }

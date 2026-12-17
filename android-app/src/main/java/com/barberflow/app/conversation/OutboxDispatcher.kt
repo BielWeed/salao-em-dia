@@ -1,6 +1,7 @@
 package com.barberflow.app.conversation
 
 import com.barberflow.app.data.AppDatabase
+import com.barberflow.app.data.DataMaintenanceLock
 import com.barberflow.app.messaging.MessagingAdapter
 import com.barberflow.app.messaging.MessagingSettings
 import com.barberflow.app.messaging.SendResult
@@ -19,6 +20,7 @@ class OutboxDispatcher(
     suspend fun dispatch(id: String): SendResult? {
         val message = db.withTransaction {
             val dao = db.dao()
+            if (DataMaintenanceLock.isMaintenanceActive) return@withTransaction null
             val item = dao.outboxMessage(id) ?: return@withTransaction null
             val conversation = dao.conversation(item.conversationId)
             if (pauseGate(item.conversationId) || deferGate(item.conversationId) || conversation?.paused == true || conversation?.step == "HUMAN") {
@@ -28,13 +30,20 @@ class OutboxDispatcher(
             item
         } ?: return null
         // Consent/license may have changed while the durable claim was being committed.
+        if (DataMaintenanceLock.isMaintenanceActive) {
+            db.dao().unclaimOutbox(id)
+            return null
+        }
         val conversation = db.dao().conversation(message.conversationId)
         if (pauseGate(message.conversationId) || conversation?.paused == true || conversation?.step == "HUMAN") {
             db.dao().finishOutbox(id, "CANCELLED")
             return null
         }
-        if (deferGate(message.conversationId)) {
+        if (deferGate(message.conversationId) || DataMaintenanceLock.isMaintenanceActive) {
             db.dao().unclaimOutbox(id)
+            return null
+        }
+        if (db.dao().outboxMessage(id)?.state != "UNCERTAIN") {
             return null
         }
         // Claim before the external side effect. Process death or uncertain failure must never replay it.

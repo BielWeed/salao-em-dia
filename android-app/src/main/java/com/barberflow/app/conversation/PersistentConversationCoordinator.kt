@@ -363,17 +363,23 @@ class PersistentConversationCoordinator(
         val reply = if (next.step != Step.HUMAN && (transition.reply.isNotBlank() || transition.messageKey != null)) {
             ConversationReplyFormatter(db).format(transition, clientId, preferences).takeIf { it.isNotBlank() }
         } else null
+        val completedAppointmentId = next.completedAppointmentId(bookingKey)
         val isConfirmation = confirmationAction && next.step == Step.COMPLETE
         val outboxId = reply?.let {
             val id = "reply:$eventId"
-            val deduplicationKey = if (isConfirmation) "$CONFIRMATION_DEDUP_PREFIX$eventId" else id
+            val deduplicationKey = when {
+                !isConfirmation -> id
+                !completedAppointmentId.isNullOrBlank() ->
+                    "$CONFIRMATION_DEDUP_PREFIX$eventId$CONFIRMATION_APPOINTMENT_MARKER$completedAppointmentId"
+                else -> "$CONFIRMATION_DEDUP_PREFIX$eventId"
+            }
             check(dao.enqueue(OutboxEntity(id, conversationId, it, deduplicationKey)) != -1L) { "Reply key already exists" }
             id
         }
         ProcessResult(
             next,
             reply,
-            bookingId = next.completedAppointmentId(bookingKey),
+            bookingId = completedAppointmentId,
             outboxId = outboxId,
             unrecognizedInput = reply != null && transition.unrecognizedInput,
         )
@@ -1404,6 +1410,7 @@ class PersistentConversationCoordinator(
 
     companion object {
         internal const val CONFIRMATION_DEDUP_PREFIX = "confirm:"
+        internal const val CONFIRMATION_APPOINTMENT_MARKER = "|a:"
         private val APPOINTMENTS_COMMANDS = setOf("agendamentos", "meus agendamentos", "consultar")
     }
 }

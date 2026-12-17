@@ -407,7 +407,9 @@ class OperationalMessageProcessor(
                 val pauseGate: suspend (String) -> Boolean = { id ->
                     dispatchBlocked(id, expectedClient, generation)
                 }
-                val deferGate: suspend (String) -> Boolean = { !snapshotCurrent() }
+                val deferGate: suspend (String) -> Boolean = {
+                    DataMaintenanceLock.isMaintenanceActive || !snapshotCurrent()
+                }
                 var finalResult: SendResult? = null
                 var anySent = false
                 for ((index, item) in outcome.items.withIndex()) {
@@ -485,7 +487,8 @@ class OperationalMessageProcessor(
                         db.dao().cancelOutboxById(item.outboxId)
                         break
                     } else {
-                        if (db.dao().outboxMessage(item.outboxId)?.state == "PENDING" &&
+                        if (!DataMaintenanceLock.isMaintenanceActive &&
+                            db.dao().outboxMessage(item.outboxId)?.state == "PENDING" &&
                             enabled() &&
                             !snapshotCurrent() &&
                             notificationDismissed()
@@ -588,6 +591,7 @@ class OperationalMessageProcessor(
         expectedClient: String,
         generation: Long,
     ): DispatchGate {
+        if (DataMaintenanceLock.isMaintenanceActive) return DispatchGate.Defer()
         val dao = db.dao()
         val row = dao.outboxMessage(outboxId) ?: return DispatchGate.Defer()
         if (row.state != "PENDING" || row.attempts >= 3 || row.nextAttemptAt > now()) return DispatchGate.Defer()

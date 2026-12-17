@@ -72,13 +72,21 @@ fun TabHeader(overline: String, title: String, onOpenInstalacao: () -> Unit, mod
 
 /** Cabeçalho da Instalação e dos seus itens: seta de voltar + título (+ ação opcional à direita). */
 @Composable
-fun SubHeader(title: String, onBack: () -> Unit, modifier: Modifier = Modifier, trailing: @Composable () -> Unit = {}) {
+fun SubHeader(
+    title: String,
+    onBack: () -> Unit,
+    modifier: Modifier = Modifier,
+    backEnabled: Boolean = true,
+    trailing: @Composable () -> Unit = {},
+) {
     // start = 12.dp + 12.dp internos do IconButton (48.dp) alinha o ícone de 24.dp à margem de 24.dp do conteúdo.
     Row(
         modifier.fillMaxWidth().padding(start = 12.dp, end = ScreenMargin, top = 8.dp, bottom = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Voltar") }
+        IconButton(onClick = { if (backEnabled) onBack() }, enabled = backEnabled) {
+            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Voltar")
+        }
         Text(
             title,
             style = MaterialTheme.typography.headlineSmall,
