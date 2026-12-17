@@ -43,6 +43,7 @@ object OperationalNotificationParser {
                 .setKey(platformUser.key).setUri(platformUser.uri).build()
         } else style.user
         val self = personIdentity(identityUser)
+        val selfName = identityUser.name?.toString()?.trim()
         val peers = mutableSetOf<Pair<OperationalIdentitySource, String>>()
         var label = "Conversa"
         val parsed = mutableListOf<Triple<String, Long, Boolean>>()
@@ -52,19 +53,21 @@ object OperationalNotificationParser {
             if (body.isBlank() || body.length > MAX_BODY || message.timestamp <= 0) return null
             val person = message.person
             val identity = person?.let { personIdentity(it) }
-            val own = person == null || (self != null && identity == self)
+            val senderName = person?.name?.toString()?.trim()
+            val own = person == null ||
+                (self != null && identity == self) ||
+                (self == null && identity == null && !selfName.isNullOrEmpty() && senderName == selfName)
             if (!own) {
                 if (identity == null) {
-                    // WhatsApp omits key/uri for a sender it has not linked to a phonebook contact (new chats).
-                    // The conversation shortcut still identifies the 1:1 chat, but only while our own messages stay
-                    // distinguishable: a known self identity, and no anonymous sender carrying our own display name.
-                    if (shortcut == null || self == null) return null
+                    // WhatsApp omits key/uri for a sender it has not linked to a phonebook contact (new chats),
+                    // and may also omit key/uri on the self Person (leaving only its display name, e.g. "Você").
+                    // The conversation shortcut still identifies the 1:1 chat while our own messages stay
+                    // distinguishable through either a self identity or a non-empty self display name.
+                    if (shortcut == null || (self == null && selfName.isNullOrEmpty())) return null
                     // One anonymous sender per batch, always named and never with our own name: anything else is ambiguous.
-                    val selfName = identityUser.name?.toString()?.trim()
-                    val name = person?.name?.toString()?.trim()
-                    if (selfName.isNullOrEmpty() || name.isNullOrEmpty() || name == selfName) return null
-                    if (anonymousName != null && anonymousName != name) return null
-                    anonymousName = name
+                    if (selfName.isNullOrEmpty() || senderName.isNullOrEmpty() || senderName == selfName) return null
+                    if (anonymousName != null && anonymousName != senderName) return null
+                    anonymousName = senderName
                 } else {
                     peers += identity
                 }

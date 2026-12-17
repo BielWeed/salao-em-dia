@@ -50,18 +50,22 @@ import androidx.lifecycle.repeatOnLifecycle
 import com.barberflow.app.HealthPanel
 import com.barberflow.app.data.AppDatabase
 import com.barberflow.app.data.BotSettingsEntity
+import com.barberflow.app.messaging.MessagingSettings
 import com.barberflow.app.messaging.rememberRobotStatus
 import com.barberflow.app.screens.Execute
 import com.barberflow.app.ui.theme.BarberColors
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import java.time.ZoneId
 
 /**
  * Tela Funcionamento no visual aprovado da Bateria:
  * 1) Cartão "Como está o robô" em linguagem simples, lendo as mesmas fontes da Instalação e do HealthPanel;
- * 2) Cartão "Horário da agenda" com escolha por lista de rádio (sem digitar fuso técnico);
- * 3) Cartão recolhido "Ferramentas de suporte" com diagnóstico completo.
+ * 2) Cartão "Último aviso do robô" com o último diagnóstico registrado em linguagem simples;
+ * 3) Cartão "Horário da agenda" com escolha por lista de rádio (sem digitar fuso técnico);
+ * 4) Cartão recolhido "Ferramentas de suporte" com diagnóstico completo.
  */
 @Composable
 internal fun FuncionamentoPanel(
@@ -72,11 +76,13 @@ internal fun FuncionamentoPanel(
 ) {
     val context = LocalContext.current
     val owner = LocalLifecycleOwner.current
+    val settings = remember(context) { MessagingSettings(context) }
 
     val robot by rememberRobotStatus(db)
     var health by remember(db) { mutableStateOf(InstallationHealth()) }
+    var lastDiagnostic by remember(settings) { mutableStateOf(settings.lastDiagnostic) }
 
-    LaunchedEffect(db, owner) {
+    LaunchedEffect(db, owner, settings) {
         owner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
             while (true) {
                 health = try {
@@ -85,6 +91,13 @@ internal fun FuncionamentoPanel(
                     throw cancelled
                 } catch (_: Exception) {
                     InstallationHealth(outbox = null, batteryRestricted = null, failed = true)
+                }
+                lastDiagnostic = try {
+                    withContext(Dispatchers.IO) { settings.lastDiagnostic }
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    lastDiagnostic
                 }
                 delay(3_000L)
             }
@@ -125,6 +138,39 @@ internal fun FuncionamentoPanel(
                     StatusLineRow(line = line)
                 }
             }
+        }
+    }
+
+    val diagnosticText = remember(lastDiagnostic) {
+        friendlyRobotDiagnostic(lastDiagnostic)
+    }
+    val hasDiagnosticWarning = remember(lastDiagnostic) {
+        val clean = lastDiagnostic.trim()
+        clean.isNotEmpty() && clean != "Nenhum evento"
+    }
+
+    InstalacaoCard {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Text(
+                text = "Último aviso do robô",
+                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                color = MaterialTheme.colorScheme.onSurface,
+                modifier = Modifier.semantics { heading() },
+            )
+            Text(
+                text = diagnosticText,
+                style = MaterialTheme.typography.bodyMedium,
+                color = if (hasDiagnosticWarning) {
+                    MaterialTheme.colorScheme.onSurface
+                } else {
+                    MaterialTheme.colorScheme.onSurfaceVariant
+                },
+            )
         }
     }
 
@@ -236,6 +282,18 @@ internal fun FuncionamentoPanel(
     }
 
     Spacer(Modifier.height(16.dp))
+}
+
+/**
+ * Traduz textos técnicos conhecidos de [MessagingSettings.lastDiagnostic] para linguagem simples.
+ * Mensagens não mapeadas são devolvidas como estão.
+ */
+fun friendlyRobotDiagnostic(raw: String): String = when (raw.trim()) {
+    "Notificação sem metadados seguros; nenhum agendamento processado." ->
+        "Chegou uma mensagem que o robô não conseguiu identificar com segurança, então ele não respondeu."
+    "Nenhum evento", "" ->
+        "Nenhum aviso até agora."
+    else -> raw
 }
 
 @Composable

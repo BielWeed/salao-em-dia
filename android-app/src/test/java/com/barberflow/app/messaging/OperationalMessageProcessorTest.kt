@@ -673,4 +673,120 @@ class OperationalMessageProcessorTest {
         )
         assertTrue(fake.sent.isEmpty())
     }
+
+    @Test fun `robot echo matching sent outbox does not pause and still processes new customer message`() = runBlocking {
+        assertEquals(SendResult.Sent, processor().process(batch(event("m1", "oi", time = clock - 2))))
+        val robotReply = fake.sent.single().second
+        assertEquals("SENT", db.dao().outboxMessage("reply:m1")?.state)
+
+        val result = processor().process(
+            batch(
+                event("echo-1", robotReply, own = true, time = clock - 1),
+                event("m2", "1", time = clock),
+            ),
+        )
+
+        assertEquals(SendResult.Sent, result)
+        assertFalse(bindings.get(chat)!!.paused)
+        assertTrue(hasInboundEvent("echo-1"))
+        assertEquals(2, fake.sent.size)
+        assertEquals("SERVICES", db.menus().get(chat)?.kind)
+        assertTrue(fake.sent.last().second.contains("Corte"))
+    }
+
+    @Test fun `own message with body different from sent outbox still pauses conversation`() = runBlocking {
+        assertEquals(SendResult.Sent, processor().process(batch(event("m1", "oi", time = clock - 2))))
+        assertEquals("SENT", db.dao().outboxMessage("reply:m1")?.state)
+        val repliesBefore = fake.sent.size
+
+        val result = processor().process(
+            batch(
+                event("owner-msg", "Pode deixar que eu te atendo por aqui", own = true, time = clock - 1),
+                event("m2", "1", time = clock),
+            ),
+        )
+
+        assertNull(result)
+        assertTrue(bindings.get(chat)!!.paused)
+        assertTrue(hasInboundEvent("owner-msg"))
+        assertEquals(repliesBefore, fake.sent.size)
+    }
+
+    @Test fun `robot echo with extra spaces and crlf endings is still recognized`() = runBlocking {
+        assertEquals(SendResult.Sent, processor().process(batch(event("m1", "oi", time = clock - 2))))
+        val robotReply = fake.sent.single().second
+        val echoBody = "  ${robotReply.replace("\n", "\r\n")}   \r\n"
+
+        val result = processor().process(
+            batch(
+                event("echo-crlf", echoBody, own = true, time = clock - 1),
+                event("m2", "1", time = clock),
+            ),
+        )
+
+        assertEquals(SendResult.Sent, result)
+        assertFalse(bindings.get(chat)!!.paused)
+        assertTrue(hasInboundEvent("echo-crlf"))
+        assertEquals(2, fake.sent.size)
+        assertEquals("SERVICES", db.menus().get(chat)?.kind)
+    }
+
+    @Test fun `cancelled or pending outbox row does not count as robot echo and still pauses`() = runBlocking {
+        assertNotEquals(-1L, db.dao().enqueue(OutboxEntity("cancelled-1", chat, "Texto cancelado", "cancelled-1", state = "CANCELLED")))
+        assertNull(
+            processor().process(
+                batch(
+                    event("own-cancelled", "Texto cancelado", own = true, time = clock - 1),
+                    event("after-cancelled", "oi", time = clock),
+                ),
+            ),
+        )
+        assertTrue("Linha CANCELLED não pode contar como eco", bindings.get(chat)!!.paused)
+        assertTrue(fake.sent.isEmpty())
+
+        assertTrue(bindings.resume(chat, 0))
+        assertNotEquals(-1L, db.dao().enqueue(OutboxEntity("pending-1", chat, "Texto pendente", "pending-1", state = "PENDING")))
+        assertNull(
+            processor().process(
+                batch(
+                    event("own-pending", "Texto pendente", own = true, time = clock - 1),
+                    event("after-pending", "oi", time = clock),
+                ),
+            ),
+        )
+        assertTrue("Linha PENDING não pode contar como eco", bindings.get(chat)!!.paused)
+        assertEquals("CANCELLED", db.dao().outboxMessage("pending-1")?.state)
+        assertTrue(fake.sent.isEmpty())
+    }
+
+    @Test fun `robot echo matching uncertain outbox does not pause and still processes new customer message`() = runBlocking {
+        assertNotEquals(-1L, db.dao().enqueue(OutboxEntity("uncertain-1", chat, "Já estou te atendendo", "uncertain-1", state = "UNCERTAIN", attempts = 1)))
+
+        val result = processor().process(
+            batch(
+                event("echo-uncertain", "Já estou te atendendo", own = true, time = clock - 1),
+                event("m1", "oi", time = clock),
+            ),
+        )
+
+        assertEquals(SendResult.Sent, result)
+        assertFalse(bindings.get(chat)!!.paused)
+        assertTrue(hasInboundEvent("echo-uncertain"))
+        assertEquals(1, fake.sent.size)
+        assertEquals("SERVICE", db.dao().conversation(chat)?.step)
+    }
+
+    @Test fun `robot echo while disabled records event without pausing conversation`() = runBlocking {
+        assertNotEquals(-1L, db.dao().enqueue(OutboxEntity("sent-before-disable", chat, "Olá! Como posso ajudar?", "sent-before-disable", state = "SENT", attempts = 1)))
+
+        assertNull(
+            processor { false }.process(
+                batch(event("disabled-echo", "Olá! Como posso ajudar?", own = true, time = clock)),
+            ),
+        )
+
+        assertFalse(bindings.get(chat)!!.paused)
+        assertTrue(hasInboundEvent("disabled-echo"))
+        assertTrue(fake.sent.isEmpty())
+    }
 }

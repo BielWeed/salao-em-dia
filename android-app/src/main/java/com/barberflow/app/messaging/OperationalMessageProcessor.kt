@@ -53,7 +53,12 @@ class OperationalMessageProcessor(
                 dao.cancelPendingOutbox(batch.identityHash)
                 var ownSeen = false
                 for (event in events) {
-                    if (dao.insertEvent(InboundEventEntity(event.eventKey, currentTime)) != -1L && event.own) ownSeen = true
+                    if (dao.insertEvent(InboundEventEntity(event.eventKey, currentTime)) != -1L &&
+                        event.own &&
+                        !isRobotEcho(batch.identityHash, event.body)
+                    ) {
+                        ownSeen = true
+                    }
                 }
                 if ((ownSeen || duplicateLinkedClient) && initialBinding != null) bindings.pause(batch.identityHash)
                 return@withTransaction TransactionOutcome.Nothing
@@ -62,7 +67,11 @@ class OperationalMessageProcessor(
             // An own event may only become visible after a newer inbound event; the inbound watermark must not hide it.
             var unseenOwn = false
             for (event in events.filter { it.own && it.timestamp > initialBinding.automationSince }) {
-                if (dao.insertEvent(InboundEventEntity(event.eventKey, currentTime)) != -1L) unseenOwn = true
+                if (dao.insertEvent(InboundEventEntity(event.eventKey, currentTime)) != -1L &&
+                    !isRobotEcho(batch.identityHash, event.body)
+                ) {
+                    unseenOwn = true
+                }
             }
             if (unseenOwn) {
                 if (!snapshotCurrent()) throw StaleBatchException()
@@ -332,6 +341,16 @@ class OperationalMessageProcessor(
             SimpleSQLiteQuery("SELECT 1 FROM inbound_events WHERE eventKey = ? LIMIT 1", arrayOf<Any>(eventKey)),
         ).use { cursor -> cursor.moveToFirst() }
 
+    private suspend fun isRobotEcho(conversationId: String, body: String): Boolean {
+        val normalized = normalizeBody(body)
+        return db.dao().outboxForConversation(conversationId, ROBOT_ECHO_LOOKBACK).any { row ->
+            (row.state == "SENT" || row.state == "UNCERTAIN") && normalizeBody(row.body) == normalized
+        }
+    }
+
+    private fun normalizeBody(body: String): String =
+        body.replace("\r\n", "\n").trim()
+
     private suspend fun eligiblePendingConfirmations(
         conversationId: String,
         batchOutboxIds: Set<String>,
@@ -410,5 +429,6 @@ class OperationalMessageProcessor(
     companion object {
         // The service may be recreated while a callback is finishing. Serialize all instances in this process.
         internal const val LOOP_BREAKER_LIMIT = 3
+        private const val ROBOT_ECHO_LOOKBACK = 30
     }
 }

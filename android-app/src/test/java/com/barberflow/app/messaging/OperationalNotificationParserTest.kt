@@ -41,9 +41,9 @@ class OperationalNotificationParserTest {
     private fun message(body: String, at: Long, sender: Person? = peer) = Notification.MessagingStyle.Message(body, at, sender)
     private fun notification(
         messages: List<Notification.MessagingStyle.Message> = listOf(message("oi", 1000)),
-        shortcut: String? = "chat", group: Boolean = false,
+        shortcut: String? = "chat", group: Boolean = false, user: Person = self,
     ): Notification {
-        val style = Notification.MessagingStyle(self).setGroupConversation(group)
+        val style = Notification.MessagingStyle(user).setGroupConversation(group)
         messages.forEach { style.addMessage(it) }
         return Notification.Builder(context, "test").setSmallIcon(android.R.drawable.ic_dialog_info)
             .setShortcutId(shortcut).setStyle(style).build()
@@ -112,9 +112,98 @@ class OperationalNotificationParserTest {
         assertNull(parse(notification(listOf(message("Opa", 1000, anonymous), message("Qual seu nome?", 2000, person("Você"))), shortcut = "chat")))
         assertNull(parse(notification(listOf(message("Opa", 1000, Person.Builder().build())), shortcut = "chat")))
         assertNull(parse(notification(listOf(message("Opa", 1000, person(" "))), shortcut = "chat")))
-        val selfWithoutIdentity = Notification.MessagingStyle(person("Loja")).addMessage(message("Opa", 1000, anonymous))
+        val selfWithoutIdentityOrName = Notification.MessagingStyle(person(" ")).addMessage(message("Opa", 1000, anonymous))
         assertNull(parse(Notification.Builder(context, "test").setSmallIcon(android.R.drawable.ic_dialog_info)
-            .setShortcutId("chat").setStyle(selfWithoutIdentity).build()))
+            .setShortcutId("chat").setStyle(selfWithoutIdentityOrName).build()))
+    }
+
+    @Test fun `self without key or uri still accepts anonymous customer via shortcut`() {
+        val selfNamedOnly = person("Você")
+        val customer = person("+55 34 9999-0000")
+        val batch = requireBatch(notification(
+            messages = listOf(message("Opa", 1000, customer)),
+            shortcut = "90873639526453@lid",
+            user = selfNamedOnly,
+        ))
+        assertEquals(OperationalIdentitySource.SHORTCUT, batch.identitySource)
+        assertEquals("+55 34 9999-0000", batch.displayLabel)
+        assertEquals(listOf("Opa"), batch.events.map { it.body })
+        assertEquals(listOf(false), batch.events.map { it.own })
+    }
+
+    @Test fun `self without key recognizes own reply matching self name alongside anonymous customer`() {
+        val selfNamedOnly = person("Você")
+        val customer = person("+55 34 9999-0000")
+        val reply = person("Você")
+        val batch = requireBatch(notification(
+            messages = listOf(message("Opa", 1000, customer), message("Olá, tudo bem?", 2000, reply)),
+            shortcut = "90873639526453@lid",
+            user = selfNamedOnly,
+        ))
+        assertEquals(OperationalIdentitySource.SHORTCUT, batch.identitySource)
+        assertEquals("+55 34 9999-0000", batch.displayLabel)
+        assertEquals(listOf("Opa", "Olá, tudo bem?"), batch.events.map { it.body })
+        assertEquals(listOf(false, true), batch.events.map { it.own })
+    }
+
+    @Test fun `self without key and without usable name refuses anonymous customer`() {
+        val customer = person("+55 34 9999-0000")
+        val blankSelf = notification(
+            messages = listOf(message("Opa", 1000, customer)),
+            shortcut = "90873639526453@lid",
+            user = person(" "),
+        )
+        assertNull(parse(blankSelf))
+        val namelessSelf = notification(
+            messages = listOf(message("Opa", 1000, customer)),
+            shortcut = "90873639526453@lid",
+            user = person("Você"),
+        ).apply {
+            extras.putParcelable(Notification.EXTRA_MESSAGING_PERSON, Person.Builder().build())
+            extras.remove(Notification.EXTRA_SELF_DISPLAY_NAME)
+        }
+        assertNull(parse(namelessSelf))
+    }
+
+    @Test fun `self without key recognizes own reply alongside saved contact with key`() {
+        val selfNamedOnly = person("Você")
+        val reply = person("Você")
+        val batch = requireBatch(notification(
+            messages = listOf(message("Oi", 1000, peer), message("Tudo certo", 2000, reply)),
+            shortcut = "90873639526453@lid",
+            user = selfNamedOnly,
+        ))
+        assertEquals(OperationalIdentitySource.SHORTCUT, batch.identitySource)
+        assertEquals("Cliente", batch.displayLabel)
+        assertEquals(listOf("Oi", "Tudo certo"), batch.events.map { it.body })
+        assertEquals(listOf(false, true), batch.events.map { it.own })
+        val withoutShortcut = requireBatch(notification(
+            messages = listOf(message("Oi", 1000, peer), message("Tudo certo", 2000, reply)),
+            shortcut = null,
+            user = selfNamedOnly,
+        ))
+        assertEquals(OperationalIdentitySource.PERSON_KEY, withoutShortcut.identitySource)
+        assertEquals(listOf(false, true), withoutShortcut.events.map { it.own })
+    }
+
+    @Test fun `anonymous sender named like self without key is treated as own with no customer message`() {
+        val selfNamedOnly = person("Você")
+        val sameNameSender = person("Você")
+        val batch = requireBatch(notification(
+            messages = listOf(message("Opa", 1000, sameNameSender)),
+            shortcut = "90873639526453@lid",
+            user = selfNamedOnly,
+        ))
+        assertEquals(OperationalIdentitySource.SHORTCUT, batch.identitySource)
+        assertEquals("Conversa", batch.displayLabel)
+        assertEquals(1, batch.events.size)
+        assertTrue(batch.events.single().own)
+        assertTrue(batch.events.none { !it.own })
+        assertNull(parse(notification(
+            messages = listOf(message("Opa", 1000, sameNameSender)),
+            shortcut = null,
+            user = selfNamedOnly,
+        )))
     }
 
     @Test fun `unsafe envelope and malformed messages are rejected`() {
