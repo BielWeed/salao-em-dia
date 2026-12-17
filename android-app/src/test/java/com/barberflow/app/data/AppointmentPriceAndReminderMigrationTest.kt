@@ -22,7 +22,7 @@ class AppointmentPriceAndReminderMigrationTest {
     @Test
     fun `v13 migration backfills appointment priceCents from service and reminder original start time while preserving data`() = runBlocking {
         val context = ApplicationProvider.getApplicationContext<Context>()
-        val name = "appointment-price-reminder-migration.db"
+        val name = "apr14.db"
         context.deleteDatabase(name)
         val path = "schemas/com.barberflow.app.data.AppDatabase/13.json"
         val schema = JSONObject(listOf(File(path), File("android-app/$path")).first { it.isFile }.readText()).getJSONObject("database")
