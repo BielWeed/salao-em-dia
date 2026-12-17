@@ -174,10 +174,12 @@ class ListenerReconnectTest {
             val previousDiagnostic = "Resposta encaminhada à ação Android; entrega não confirmada."
             settings.diagnostic(previousDiagnostic)
 
+            // Fresh timestamps: an "old message" silence from the real processor would race the diagnostic check below.
+            val fresh = System.currentTimeMillis() - 1_000L
             val otherWhatsApp = operationalNotification(
                 id = 1,
                 body = "mensagem do whatsapp pessoal",
-                postTime = 100L,
+                postTime = fresh - 100L,
                 shortcut = "other-whatsapp",
                 pkg = "com.whatsapp",
             )
@@ -196,19 +198,19 @@ class ListenerReconnectTest {
                             .addMessage(
                                 Notification.MessagingStyle.Message(
                                     "oi",
-                                    150L,
+                                    fresh - 50L,
                                     Person.Builder().setName("Anônimo").build(),
                                 ),
                             ),
                     )
                     .build(),
                 Process.myUserHandle(),
-                150L,
+                fresh - 50L,
             )
             val sentinel = operationalNotification(
                 id = 3,
                 body = "oi salão",
-                postTime = 200L,
+                postTime = fresh,
                 shortcut = "chat-w4b-sentinel",
                 pkg = "com.whatsapp.w4b",
             )
