@@ -6,6 +6,7 @@ import android.net.Uri
 import androidx.room.Room
 import androidx.room.withTransaction
 import androidx.test.core.app.ApplicationProvider
+import com.barberflow.app.agenda.limparPermitirEncaixe
 import com.barberflow.app.agenda.permitirEncaixe
 import com.barberflow.app.agenda.salvarPermitirEncaixe
 import com.barberflow.app.data.*
@@ -858,6 +859,64 @@ class LocalDataTransferTest {
         // erase() limpa professional_services.
         transfer.erase()
         assertTrue(db.dao().allProfessionalServices().isEmpty())
+    }
+
+    @Test(timeout = 30_000)
+    fun `export and restore roundtrip preserves permitirEncaixe and resets to default when absent`() = withDatabase { db ->
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        try {
+            seedBackup(db)
+            val transfer = LocalDataTransfer(db, context = context)
+
+            // 1) Exporta com encaixe desligado -> restaura em aparelho no padrão -> continua desligado.
+            assertTrue(salvarPermitirEncaixe(context, false))
+            assertFalse(permitirEncaixe(context))
+            val backupDisabled = transfer.exportJson()
+            val parsedDisabled = JSONObject(backupDisabled)
+            assertEquals(db.openHelper.readableDatabase.version, parsedDisabled.getInt("databaseVersion"))
+            assertFalse(parsedDisabled.getJSONObject("settings").getBoolean("permitirEncaixe"))
+
+            assertTrue(limparPermitirEncaixe(context))
+            assertTrue("Antes de restaurar, aparelho novo começa com encaixe ligado", permitirEncaixe(context))
+            transfer.restoreJson(backupDisabled)
+            assertFalse("Restaurar cópia com encaixe desligado deve manter encaixe desligado", permitirEncaixe(context))
+
+            // 2) Exporta com encaixe ligado -> desliga localmente -> restaura -> volta a ligado.
+            assertTrue(salvarPermitirEncaixe(context, true))
+            val backupEnabled = transfer.exportJson()
+            assertTrue(JSONObject(backupEnabled).getJSONObject("settings").getBoolean("permitirEncaixe"))
+            assertTrue(salvarPermitirEncaixe(context, false))
+            assertFalse(permitirEncaixe(context))
+            transfer.restoreJson(backupEnabled)
+            assertTrue("Restaurar cópia com encaixe ligado deve ligar encaixe", permitirEncaixe(context))
+
+            // 3) Cópia antiga sem o campo settings (ou sem permitirEncaixe) volta ao padrão (permitido).
+            assertTrue(salvarPermitirEncaixe(context, false))
+            assertFalse(permitirEncaixe(context))
+            val legacyWithoutSettings = JSONObject(backupDisabled).apply { remove("settings") }.toString()
+            transfer.restoreJson(legacyWithoutSettings)
+            assertTrue("Restaurar cópia sem campo settings deve voltar encaixe ao padrão", permitirEncaixe(context))
+
+            assertTrue(salvarPermitirEncaixe(context, false))
+            val emptySettings = JSONObject(backupDisabled).put("settings", JSONObject()).toString()
+            transfer.restoreJson(emptySettings)
+            assertTrue("Restaurar cópia com settings vazio deve voltar encaixe ao padrão", permitirEncaixe(context))
+
+            // 4) settings malformado é rejeitado sem tocar na preferência local nem no banco.
+            assertTrue(salvarPermitirEncaixe(context, false))
+            for (badBackup in listOf(
+                JSONObject(backupDisabled).put("settings", "invalido").toString(),
+                JSONObject(backupDisabled).put("settings", JSONObject().put("permitirEncaixe", "nao")).toString(),
+                JSONObject(backupDisabled).put("settings", JSONObject().put("permitirEncaixe", 2)).toString(),
+            )) {
+                val failure = runCatching { transfer.restoreJson(badBackup) }.exceptionOrNull() as? BackupValidationException
+                assertNotNull("Esperava BackupValidationException para settings inválido", failure)
+                assertEquals(BackupValidationError.CORRUPTED_DATA, failure!!.error)
+                assertFalse("Falha de validação não pode alterar permitirEncaixe local", permitirEncaixe(context))
+            }
+        } finally {
+            limparPermitirEncaixe(context)
+        }
     }
 
     @Test(timeout = 30_000)

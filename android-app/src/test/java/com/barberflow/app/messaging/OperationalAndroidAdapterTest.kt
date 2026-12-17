@@ -5,8 +5,10 @@ import android.app.PendingIntent
 import android.app.Person
 import android.app.RemoteInput
 import android.content.Intent
+import android.os.BadParcelableException
 import android.os.Process
 import android.service.notification.StatusBarNotification
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
 import org.junit.Test
@@ -86,6 +88,100 @@ class OperationalAndroidAdapterTest {
         assertTrue(batch.events.all { it.own })
         val adapter = OperationalAndroidAdapter(context, batch, current.key, { current }, { 7 }, { true }, { effect -> effect() }, { 2000 })
         assertEquals(SendResult.Unavailable("Evento indisponível"), adapter.send(batch.identityHash, "Resposta"))
+        assertTrue(shadowOf(context).broadcastIntents.isEmpty())
+    }
+    @Test fun `runtime exceptions before deliver return unavailable without invoking deliver`() = runBlocking {
+        val current = notification()
+        val batch = OperationalNotificationParser.parse(current.packageName, 7, current.notification)!!
+        var deliverCalled = false
+
+        val securityAdapter = OperationalAndroidAdapter(
+            context = context,
+            expected = batch,
+            notificationKey = current.key,
+            currentNotification = { throw SecurityException("listener desvinculado") },
+            profileSerial = { 7 },
+            authorized = { true },
+            deliver = { effect -> deliverCalled = true; effect() },
+            now = { 2000 },
+        )
+        assertEquals(SendResult.Unavailable("Notificação indisponível"), securityAdapter.send(batch.identityHash, "Resposta"))
+
+        val serialAdapter = OperationalAndroidAdapter(
+            context = context,
+            expected = batch,
+            notificationKey = current.key,
+            currentNotification = { current },
+            profileSerial = { throw RuntimeException("user manager indisponível") },
+            authorized = { true },
+            deliver = { effect -> deliverCalled = true; effect() },
+            now = { 2000 },
+        )
+        assertEquals(SendResult.Unavailable("Notificação indisponível"), serialAdapter.send(batch.identityHash, "Resposta"))
+
+        val brokenNotification = object : Notification() {
+            init {
+                extras = current.notification.extras
+            }
+
+            override fun getShortcutId(): String = throw BadParcelableException("extras malformados")
+        }
+        val brokenSbn = StatusBarNotification(
+            "com.whatsapp.w4b",
+            "com.whatsapp.w4b",
+            1,
+            null,
+            0,
+            0,
+            0,
+            brokenNotification,
+            Process.myUserHandle(),
+            1000,
+        )
+        assertEquals(current.key, brokenSbn.key)
+        val parseAdapter = OperationalAndroidAdapter(
+            context = context,
+            expected = batch,
+            notificationKey = current.key,
+            currentNotification = { brokenSbn },
+            profileSerial = { 7 },
+            authorized = { true },
+            deliver = { effect -> deliverCalled = true; effect() },
+            now = { 2000 },
+        )
+        assertEquals(SendResult.Unavailable("Notificação indisponível"), parseAdapter.send(batch.identityHash, "Resposta"))
+        assertFalse("deliver não pode ser chamado quando a leitura da notificação falha antes", deliverCalled)
+        assertTrue(shadowOf(context).broadcastIntents.isEmpty())
+    }
+    @Test fun `deliver exception and cancellation exception are not swallowed as unavailable`() = runBlocking {
+        val current = notification()
+        val batch = OperationalNotificationParser.parse(current.packageName, 7, current.notification)!!
+
+        val deliverFailureAdapter = OperationalAndroidAdapter(
+            context = context,
+            expected = batch,
+            notificationKey = current.key,
+            currentNotification = { current },
+            profileSerial = { 7 },
+            authorized = { true },
+            deliver = { throw IllegalStateException("falha durante envio") },
+            now = { 2000 },
+        )
+        val deliverFailure = runCatching { deliverFailureAdapter.send(batch.identityHash, "Resposta") }.exceptionOrNull()
+        assertTrue("Exceção dentro de deliver deve propagar para preservar UNCERTAIN", deliverFailure is IllegalStateException)
+
+        val cancelledAdapter = OperationalAndroidAdapter(
+            context = context,
+            expected = batch,
+            notificationKey = current.key,
+            currentNotification = { throw CancellationException("cancelado") },
+            profileSerial = { 7 },
+            authorized = { true },
+            deliver = { effect -> effect() },
+            now = { 2000 },
+        )
+        val cancellation = runCatching { cancelledAdapter.send(batch.identityHash, "Resposta") }.exceptionOrNull()
+        assertTrue("CancellationException não pode ser convertida em Unavailable", cancellation is CancellationException)
         assertTrue(shadowOf(context).broadcastIntents.isEmpty())
     }
 }

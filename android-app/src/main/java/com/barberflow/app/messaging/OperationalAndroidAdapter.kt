@@ -3,6 +3,7 @@ package com.barberflow.app.messaging
 import android.os.UserHandle
 import android.content.Context
 import android.service.notification.StatusBarNotification
+import kotlinx.coroutines.CancellationException
 
 /** Never retains a PendingIntent. Every effect resolves and validates the live notification again. */
 class OperationalAndroidAdapter(
@@ -23,14 +24,20 @@ class OperationalAndroidAdapter(
         val instant = now()
         val ageLimit = maxEventAgeMs().coerceIn(MAX_EVENT_AGE_MS, MAX_EVENT_AGE_MS + MAX_PACING_EXTENSION_MS)
         if (latest.timestamp > instant || instant - latest.timestamp > ageLimit) return SendResult.Unavailable("Evento fora do prazo")
-        val current = currentNotification() ?: return SendResult.Unavailable("Notificação indisponível")
-        if (current.key != notificationKey) return SendResult.Unavailable("Notificação substituída")
-        val serial = profileSerial(current.user)
-        val batch = OperationalNotificationParser.parse(current.packageName, serial, current.notification)
-            ?: return SendResult.Unavailable("Notificação sem identidade verificável")
-        if (batch.identityHash != expected.identityHash || batch.events != expected.events) return SendResult.Unavailable("Notificação atualizada")
-        val action = OperationalNotificationParser.replyAction(current.packageName, serial, current.notification, profileSerial)
-            ?: return SendResult.Unavailable("Sem ação de resposta compatível")
+        val action = try {
+            val current = currentNotification() ?: return SendResult.Unavailable("Notificação indisponível")
+            if (current.key != notificationKey) return SendResult.Unavailable("Notificação substituída")
+            val serial = profileSerial(current.user)
+            val batch = OperationalNotificationParser.parse(current.packageName, serial, current.notification)
+                ?: return SendResult.Unavailable("Notificação sem identidade verificável")
+            if (batch.identityHash != expected.identityHash || batch.events != expected.events) return SendResult.Unavailable("Notificação atualizada")
+            OperationalNotificationParser.replyAction(current.packageName, serial, current.notification, profileSerial)
+                ?: return SendResult.Unavailable("Sem ação de resposta compatível")
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: RuntimeException) {
+            return SendResult.Unavailable("Notificação indisponível")
+        }
         if (!authorized()) return SendResult.Unavailable("Automação pausada")
         return deliver { NotificationParser.reply(applicationContext, action.first, action.second, body) }
     }

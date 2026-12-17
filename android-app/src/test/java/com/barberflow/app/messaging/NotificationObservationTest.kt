@@ -2,6 +2,7 @@ package com.barberflow.app.messaging
 
 import android.app.Notification
 import android.app.Person
+import android.os.BadParcelableException
 import android.os.Process
 import android.service.notification.StatusBarNotification
 import androidx.room.Room
@@ -22,6 +23,7 @@ import java.io.File
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [28])
@@ -275,6 +277,118 @@ class NotificationObservationTest {
             controller.destroy()
             settings.setListenerConnected(false)
             settings.clearLocalData()
+        }
+    }
+
+    @Test(timeout = 30_000)
+    fun `transient activeNotifications security exception and malformed parse do not pause robot and dispatcher keeps accepting work`() {
+        File(context.noBackupFilesDir, "activation.v1").delete()
+        ActivationRuntime.resetForTest()
+        val settings = MessagingSettings(context).apply {
+            setListenerConnected(false)
+            clearLocalData()
+            operationalEnabled = true
+            paused = false
+            setListenerConnected(true)
+        }
+        val db = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java).build().also {
+            it.openHelper.writableDatabase
+        }
+        val controller = Robolectric.buildService(WhatsAppNotificationService::class.java).create()
+        try {
+            val service = controller.get()
+            service.databaseProvider = { db }
+            service.profileSerialProvider = { 7L }
+            val now = System.currentTimeMillis() - 1_000L
+
+            // 1) activeNotificationsProvider lança SecurityException (listener desvinculado por um instante).
+            val securityThrown = CountDownLatch(1)
+            val providerBehavior = AtomicReference<() -> Array<StatusBarNotification>?>(
+                {
+                    securityThrown.countDown()
+                    throw SecurityException("listener temporariamente desvinculado")
+                },
+            )
+            service.activeNotificationsProvider = { providerBehavior.get().invoke() }
+
+            val sbn1 = operationalNotification(30, "segredo privado", now, shortcut = "chat-transient-1")
+            service.onNotificationPosted(sbn1)
+            assertTrue("activeNotificationsProvider deve ser chamado", securityThrown.await(5, TimeUnit.SECONDS))
+
+            val deadline1 = System.currentTimeMillis() + 5_000L
+            while (settings.lastDiagnostic == "Nenhum evento" && !service.operationalDispatcherFatalHandled) {
+                check(System.currentTimeMillis() < deadline1) { "diagnóstico da falha transitória não foi registrado a tempo" }
+                Thread.sleep(10)
+            }
+            assertFalse("SecurityException em activeNotifications não pode pausar o robô", settings.paused)
+            assertFalse("SecurityException em activeNotifications não pode fechar o despachante", service.operationalDispatcherFatalHandled)
+            assertEquals("Notificações do Android indisponíveis no momento.", settings.lastDiagnostic)
+            assertFalse(settings.lastDiagnostic.contains("segredo"))
+            assertFalse(settings.lastDiagnostic.contains("Cliente"))
+
+            // 2) Notificação malformada lança BadParcelableException no parse dentro de currentMatches().
+            val sbn2Valid = operationalNotification(31, "segredo dois", now + 10L, shortcut = "chat-transient-2")
+            val brokenNotification = object : Notification() {
+                init {
+                    extras = sbn2Valid.notification.extras
+                }
+
+                override fun getShortcutId(): String = throw BadParcelableException("parcel malformado")
+            }
+            val sbn2Broken = StatusBarNotification(
+                "com.whatsapp.w4b",
+                "com.whatsapp.w4b",
+                31,
+                null,
+                0,
+                0,
+                0,
+                brokenNotification,
+                Process.myUserHandle(),
+                now + 10L,
+            )
+            assertEquals(sbn2Valid.key, sbn2Broken.key)
+            val brokenServed = CountDownLatch(1)
+            providerBehavior.set {
+                brokenServed.countDown()
+                arrayOf(sbn2Broken)
+            }
+            service.onNotificationPosted(sbn2Valid)
+            assertTrue("activeNotificationsProvider deve servir a notificação malformada", brokenServed.await(5, TimeUnit.SECONDS))
+
+            val deadline2 = System.currentTimeMillis() + 5_000L
+            while (
+                settings.lastDiagnostic == "Notificações do Android indisponíveis no momento." &&
+                !service.operationalDispatcherFatalHandled
+            ) {
+                check(System.currentTimeMillis() < deadline2) { "diagnóstico do parse malformado não foi registrado a tempo" }
+                Thread.sleep(10)
+            }
+            assertFalse("BadParcelableException no parse não pode pausar o robô", settings.paused)
+            assertFalse("BadParcelableException no parse não pode fechar o despachante", service.operationalDispatcherFatalHandled)
+            assertEquals("Não foi possível ler a notificação no momento.", settings.lastDiagnostic)
+            assertFalse(settings.lastDiagnostic.contains("segredo"))
+            assertFalse(settings.lastDiagnostic.contains("Cliente"))
+
+            // 3) Sem religar o robô, o despachante continua aceitando e processando trabalho normalmente.
+            val sbn3 = operationalNotification(32, "oi depois da falha", now + 20L, shortcut = "chat-transient-3")
+            val batch3 = requireNotNull(OperationalNotificationParser.parse("com.whatsapp.w4b", 7L, sbn3.notification))
+            providerBehavior.set { arrayOf(sbn3) }
+            service.onNotificationPosted(sbn3)
+
+            val deadline3 = System.currentTimeMillis() + 5_000L
+            while (!hasInboundEvent(db, batch3.events.single().eventKey)) {
+                check(System.currentTimeMillis() < deadline3) { "despachante não aceitou trabalho após falhas transitórias" }
+                Thread.sleep(10)
+            }
+            assertFalse("Robô deve seguir despausado após processar nova mensagem", settings.paused)
+            assertFalse("Despachante não pode ter sofrido erro fatal", service.operationalDispatcherFatalHandled)
+        } finally {
+            controller.destroy()
+            db.close()
+            settings.setListenerConnected(false)
+            settings.clearLocalData()
+            ActivationRuntime.resetForTest()
         }
     }
 }

@@ -142,10 +142,32 @@ class CopiaScreenTest {
     private fun isDisabled(activity: ComponentActivity, label: String): Boolean =
         findButton(activity, label).config.contains(SemanticsProperties.Disabled)
 
+    private fun allTexts(activity: ComponentActivity): List<String> =
+        roots(activity).flatMap { it.walk().toList() }
+            .flatMap { it.config.getOrNull(SemanticsProperties.Text).orEmpty().map { text -> text.text } }
+
     private fun click(activity: ComponentActivity, label: String) {
         val node = findButton(activity, label)
         node.config[SemanticsActions.OnClick].action!!.invoke()
         settle()
+    }
+
+    @Test(timeout = 30_000)
+    fun `restore confirmation dialog accurately states that robot style and payment come from backup`() {
+        CopiaPanelTestActivity.reset()
+        CopiaPanelTestActivity.restoreUriState.value = Uri.parse("content://barberflow/backup.json")
+        val activity = launch()
+
+        val texts = allTexts(activity)
+        val combined = texts.joinToString("\n")
+        assertTrue(
+            "Diálogo deve informar que jeito de falar e pagamento vêm da cópia; tinha: $texts",
+            combined.contains("Lembretes, histórico e conversas atuais serão apagados. O jeito de falar do robô e o pagamento vêm da cópia, e o robô fica pausado."),
+        )
+        assertFalse(
+            "Diálogo não pode mais dizer que as mensagens voltam ao padrão; tinha: $texts",
+            combined.contains("voltam ao padrão", ignoreCase = true),
+        )
     }
 
     @Test(timeout = 30_000)

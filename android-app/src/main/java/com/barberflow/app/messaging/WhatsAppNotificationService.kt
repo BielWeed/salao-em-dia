@@ -226,11 +226,23 @@ class WhatsAppNotificationService : NotificationListenerService() {
         if (!settings.operationalEnabled) return null
         val batch = work.batch
         val notificationKey = work.notificationKey
-        fun currentNotification() = (activeNotificationsProvider?.invoke() ?: activeNotifications)?.firstOrNull { it.key == notificationKey }
-        fun currentMatches(): Boolean {
+        fun currentNotification(): StatusBarNotification? = try {
+            (activeNotificationsProvider?.invoke() ?: activeNotifications)?.firstOrNull { it.key == notificationKey }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: RuntimeException) {
+            settings.diagnostic("Notificações do Android indisponíveis no momento.")
+            null
+        }
+        fun currentMatches(): Boolean = try {
             val current = currentNotification() ?: return false
             val parsed = OperationalNotificationParser.parse(current.packageName, serial(current.user), current.notification)
-            return parsed?.identityHash == batch.identityHash && parsed.events == batch.events
+            parsed?.identityHash == batch.identityHash && parsed.events == batch.events
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: RuntimeException) {
+            settings.diagnostic("Não foi possível ler a notificação no momento.")
+            false
         }
         if (!currentMatches()) return null
         val bindings = ConversationBindings(db)

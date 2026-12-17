@@ -4,6 +4,8 @@ import android.content.Context
 import android.database.Cursor
 import androidx.room.withTransaction
 import com.barberflow.app.agenda.limparPermitirEncaixe
+import com.barberflow.app.agenda.permitirEncaixe
+import com.barberflow.app.agenda.salvarPermitirEncaixe
 import com.barberflow.app.data.*
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
@@ -39,6 +41,7 @@ class BackupValidationException(
 class LocalDataTransfer(
     private val db: AppDatabase,
     private val now: () -> Long = { Instant.now().toEpochMilli() },
+    private val context: Context? = null,
 ) {
     companion object {
         const val MAX_RESTORE_BYTES = 5 * 1024 * 1024
@@ -90,15 +93,21 @@ class LocalDataTransfer(
         val bindings: List<MessagingBindingEntity>,
         val restoredPreferences: ConversationPreferencesEntity?,
         val settings: BotSettingsEntity,
+        val permitirEncaixe: Boolean?,
     )
 
+    private fun resolveContext(override: Context?): Context? =
+        override ?: context ?: AppDatabase.appContextFor(db)
+
     /** Explicit export contains customer data; caller must use a user-selected destination. */
-    suspend fun exportJson(): String = exportReport().json
+    suspend fun exportJson(context: Context? = null): String = exportReport(context).json
 
     /** Exports all data even when the report must warn that restoration limits are exceeded. */
-    suspend fun exportReport(): ExportReport {
+    suspend fun exportReport(context: Context? = null): ExportReport {
         coroutineContext.ensureActive()
+        val targetContext = resolveContext(context)
         return withContext(Dispatchers.IO + NonCancellable) {
+            val encaixeSetting = targetContext?.let { permitirEncaixe(it) }
             db.withTransaction {
                 val tables = JSONObject()
                 var recordCount = 0L
@@ -122,12 +131,15 @@ class LocalDataTransfer(
                     tables.put(name, rows)
                     recordCount += rows.length()
                 }
-                val json = JSONObject()
+                val document = JSONObject()
                     .put("application", "Salão em Dia")
                     .put("databaseVersion", db.openHelper.readableDatabase.version)
                     .put("exportedAt", Instant.ofEpochMilli(now().coerceAtLeast(0L)).toString())
                     .put("tables", tables)
-                    .toString(2)
+                if (encaixeSetting != null) {
+                    document.put("settings", JSONObject().put("permitirEncaixe", encaixeSetting))
+                }
+                val json = document.toString(2)
                 ExportReport(
                     json,
                     supportsRestore = recordCount <= MAX_RESTORE_RECORDS &&
@@ -144,8 +156,9 @@ class LocalDataTransfer(
     }
 
     /** Replaces business data atomically. Runtime delivery state is never replayed from a backup. */
-    suspend fun restoreJson(json: String) = withContext(Dispatchers.IO) {
+    suspend fun restoreJson(json: String, context: Context? = null) = withContext(Dispatchers.IO) {
         val validated = parseAndValidate(json)
+        val targetContext = resolveContext(context)
         DataMaintenanceLock.withMaintenance {
             db.withTransaction {
                 // Table identifiers are fixed in code; no SQL is ever assembled from backup keys.
@@ -167,6 +180,14 @@ class LocalDataTransfer(
                 validated.bindings.forEach { dao.saveMessagingBinding(it) }
                 validated.restoredPreferences?.let { dao.saveConversationPreferences(it) }
                 dao.saveSettings(validated.settings)
+            }
+            if (targetContext != null) {
+                val restoredPermitirEncaixe = validated.permitirEncaixe
+                if (restoredPermitirEncaixe != null) {
+                    salvarPermitirEncaixe(targetContext, restoredPermitirEncaixe)
+                } else {
+                    limparPermitirEncaixe(targetContext)
+                }
             }
         }
     }
@@ -366,6 +387,19 @@ class LocalDataTransfer(
                 greeting = defaultPreferences.greeting,
                 invalidInput = defaultPreferences.invalidInput,
             )
+            val permitirEncaixe = if (root.has("settings") && !root.isNull("settings")) {
+                val settingsJson = root.opt("settings") as? JSONObject
+                    ?: throw IllegalArgumentException("Invalid backup settings")
+                if (settingsJson.has("permitirEncaixe") && !settingsJson.isNull("permitirEncaixe")) {
+                    val raw = settingsJson.opt("permitirEncaixe")
+                    require(raw is Boolean) { "Invalid boolean field: permitirEncaixe" }
+                    raw
+                } else {
+                    null
+                }
+            } else {
+                null
+            }
             return ValidatedBackup(
                 services = services,
                 professionals = professionals,
@@ -377,6 +411,7 @@ class LocalDataTransfer(
                 bindings = bindings,
                 restoredPreferences = restoredPreferences,
                 settings = settings,
+                permitirEncaixe = permitirEncaixe,
             )
         } catch (e: BackupValidationException) {
             throw e
@@ -430,7 +465,7 @@ class LocalDataTransfer(
             val file = runCatching { db.openHelper.writableDatabase }.getOrNull()
             if (file != null) runCatching { if (!file.inTransaction()) file.execSQL("VACUUM") }
             if (file != null) runCatching { file.query("PRAGMA wal_checkpoint(TRUNCATE)").use { it.moveToFirst() } }
-            val targetContext = context ?: AppDatabase.appContextFor(db)
+            val targetContext = resolveContext(context)
             if (targetContext != null) {
                 limparPermitirEncaixe(targetContext)
             }
