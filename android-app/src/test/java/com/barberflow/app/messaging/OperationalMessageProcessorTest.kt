@@ -471,6 +471,8 @@ class OperationalMessageProcessorTest {
         val start = Instant.parse("2026-09-16T14:00:00Z").toEpochMilli()
         val booking = AppointmentEntity("bk-shared", "shared", "barber", "cut", start, start + 1_800_000L, "CONFIRMED")
         assertTrue(BookingStore(db).reserve(booking))
+        // A reserva congela o preço do serviço; o que importa aqui é que nada mude depois dela.
+        val storedBooking = db.dao().appointment("bk-shared")
         // Simula dado antigo já gravado no aparelho com duas conversas ligadas ao mesmo cliente.
         db.dao().saveMessagingBinding(MessagingBindingEntity(dupChatA, "Carlos 1", "shared", paused = false, lastSeenAt = clock - 10))
         db.dao().saveMessagingBinding(MessagingBindingEntity(dupChatB, "Carlos 2", "shared", paused = false, lastSeenAt = clock - 10))
@@ -493,7 +495,7 @@ class OperationalMessageProcessorTest {
         assertEquals(-1L, db.dao().insertEvent(InboundEventEntity("dup-hi", clock)))
         assertEquals(-1L, db.dao().insertEvent(InboundEventEntity("dup-2", clock)))
         assertNotNull(db.dao().client("shared"))
-        assertEquals(booking, db.dao().appointment("bk-shared"))
+        assertEquals(storedBooking, db.dao().appointment("bk-shared"))
 
         // Mesmo depois da primeira pausada, a outra conversa ligada ao mesmo cliente também não pode responder.
         val secondIncoming = OperationalBatch(dupChatB, OperationalIdentitySource.SHORTCUT, "Carlos 2", listOf(event("dup-b-2", "2", time = clock)))
@@ -1851,5 +1853,145 @@ class OperationalMessageProcessorTest {
             settings.setListenerConnected(false)
             settings.clearLocalData()
         }
+    }
+
+    @Test fun `echo of confirmation cancelled during send race does not pause while barber message still pauses`() = runBlocking {
+        val settings = MessagingSettings(context).apply {
+            setListenerConnected(false)
+            clearLocalData()
+            operationalEnabled = true
+            paused = false
+            setListenerConnected(true)
+        }
+        try {
+            val setup = listOf("oi", "1", "1", "1", "1", "2")
+            processor().process(batch(*setup.mapIndexed { i, text -> event("race-setup-$i", text, time = clock - 20 + i) }.toTypedArray()))
+            assertEquals("REVIEW", db.dao().conversation(chat)?.step)
+
+            var sentConfirmationBody = ""
+            val racingAdapter = object : MessagingAdapter {
+                override suspend fun send(conversationId: String, body: String): SendResult {
+                    sentConfirmationBody = body
+                    val booking = db.dao().appointments().first().single()
+                    assertEquals("UNCERTAIN", db.dao().outboxMessage("reply:race-confirm")?.state)
+                    assertTrue(BookingStore(db).cancel(booking.id))
+                    assertEquals("CANCELLED", db.dao().outboxMessage("reply:race-confirm")?.state)
+                    return SendResult.Sent
+                }
+            }
+
+            val dispatchResult = OperationalMessageProcessor(
+                db = db,
+                adapter = racingAdapter,
+                enabled = { true },
+                now = { clock - 3 },
+                settings = settings,
+            ).process(batch(event("race-confirm", "1", time = clock - 3)))
+
+            assertEquals(SendResult.Sent, dispatchResult)
+            assertTrue(sentConfirmationBody.isNotBlank())
+            val outboxRow = requireNotNull(db.dao().outboxMessage("reply:race-confirm"))
+            assertEquals("CANCELLED", outboxRow.state)
+            assertEquals(1, outboxRow.attempts)
+            assertTrue(outboxRow.deduplicationKey.startsWith("confirm:"))
+
+            // O eco do próprio envio volta na notificação -> reconhecido como eco do robô e NÃO pausa a conversa.
+            val repliesBeforeEcho = fake.sent.size
+            val afterEcho = OperationalMessageProcessor(
+                db = db,
+                adapter = fake,
+                enabled = { true },
+                now = { clock - 1 },
+                settings = settings,
+            ).process(
+                batch(
+                    event("race-echo", sentConfirmationBody, own = true, time = clock - 2),
+                    event("race-client-after", "oi", time = clock - 1),
+                ),
+            )
+
+            assertEquals(SendResult.Sent, afterEcho)
+            assertFalse("Eco de confirmação cancelada durante o envio não pode pausar a conversa", bindings.get(chat)!!.paused)
+            assertTrue(hasInboundEvent("race-echo"))
+            assertEquals(repliesBeforeEcho + 1, fake.sent.size)
+
+            // Controle: mensagem diferente enviada pelo barbeiro continua pausando a conversa.
+            val repliesBeforeBarber = fake.sent.size
+            val afterBarber = OperationalMessageProcessor(
+                db = db,
+                adapter = fake,
+                enabled = { true },
+                now = { clock },
+                settings = settings,
+            ).process(
+                batch(
+                    event("race-barber-msg", "Oi, precisei cancelar seu horário", own = true, time = clock),
+                    event("race-client-ignored", "tudo bem?", time = clock),
+                ),
+            )
+
+            assertNull(afterBarber)
+            assertTrue("Mensagem diferente do barbeiro deve continuar pausando a conversa", bindings.get(chat)!!.paused)
+            assertEquals(repliesBeforeBarber, fake.sent.size)
+            assertEquals(
+                "Você respondeu nesta conversa; o robô parou de responder nela (Cliente)",
+                settings.lastDiagnostic,
+            )
+        } finally {
+            settings.setListenerConnected(false)
+            settings.clearLocalData()
+        }
+    }
+
+    @Test fun `cancelled confirmation without send attempt or from another chat is not robot echo`() = runBlocking {
+        assertNotEquals(
+            -1L,
+            db.dao().enqueue(
+                OutboxEntity(
+                    id = "never-sent-confirm",
+                    conversationId = chat,
+                    body = "✅ Horário confirmado",
+                    deduplicationKey = "confirm:never-sent|a:a1",
+                    state = "CANCELLED",
+                    attempts = 0,
+                ),
+            ),
+        )
+        assertNull(
+            processor().process(
+                batch(
+                    event("own-never-sent", "✅ Horário confirmado", own = true, time = clock - 1),
+                    event("after-never-sent", "oi", time = clock),
+                ),
+            ),
+        )
+        assertTrue("Confirmação cancelada antes de qualquer tentativa de envio não conta como eco", bindings.get(chat)!!.paused)
+        assertTrue(fake.sent.isEmpty())
+
+        assertTrue(bindings.resume(chat, 0))
+        val otherChat = "wa:" + "b".repeat(64)
+        assertNotEquals(
+            -1L,
+            db.dao().enqueue(
+                OutboxEntity(
+                    id = "other-chat-confirm",
+                    conversationId = otherChat,
+                    body = "✅ Horário em outra conversa",
+                    deduplicationKey = "confirm:other|a:a2",
+                    state = "CANCELLED",
+                    attempts = 1,
+                ),
+            ),
+        )
+        assertNull(
+            processor().process(
+                batch(
+                    event("own-other-chat", "✅ Horário em outra conversa", own = true, time = clock - 1),
+                    event("after-other-chat", "oi", time = clock),
+                ),
+            ),
+        )
+        assertTrue("Confirmação cancelada de outra conversa não pode contar como eco", bindings.get(chat)!!.paused)
+        assertTrue(fake.sent.isEmpty())
     }
 }

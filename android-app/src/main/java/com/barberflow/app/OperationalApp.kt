@@ -544,6 +544,29 @@ private fun DatabaseReadErrorScreen(onRetry: () -> Unit) {
 }
 
 private const val EXPORT_COPY_BUFFER_BYTES = 16 * 1024
+private const val EXPORT_TEMP_PREFIX = "barber-flow-export-"
+private const val EXPORT_TEMP_SUFFIX = ".json.tmp"
+internal const val EXPORT_TEMP_MAX_AGE_MS = 60L * 60L * 1_000L
+
+internal fun purgeStaleExportTempFiles(
+    cacheDir: File,
+    nowMs: Long = System.currentTimeMillis(),
+    maxAgeMs: Long = EXPORT_TEMP_MAX_AGE_MS,
+) {
+    val entries = runCatching { cacheDir.listFiles() }.getOrNull() ?: return
+    for (entry in entries) {
+        val isExportTemp = runCatching {
+            entry.isFile &&
+                entry.name.startsWith(EXPORT_TEMP_PREFIX) &&
+                entry.name.endsWith(EXPORT_TEMP_SUFFIX)
+        }.getOrDefault(false)
+        if (!isExportTemp) continue
+        val lastModified = runCatching { entry.lastModified() }.getOrDefault(0L)
+        if (lastModified > 0L && nowMs > lastModified && nowMs - lastModified > maxAgeMs) {
+            runCatching { entry.delete() }
+        }
+    }
+}
 
 internal suspend fun exportBackupToUri(
     context: Context,
@@ -558,6 +581,7 @@ internal suspend fun exportBackupToUri(
     deleteDocument: (ContentResolver, Uri) -> Boolean = { resolver, target ->
         DocumentsContract.deleteDocument(resolver, target)
     },
+    now: () -> Long = System::currentTimeMillis,
 ): Boolean {
     val appContext = context.applicationContext ?: context
     val resolver = appContext.contentResolver
@@ -570,7 +594,8 @@ internal suspend fun exportBackupToUri(
         if (!cacheDir.exists()) {
             cacheDir.mkdirs()
         }
-        val tempFile = File.createTempFile("barber-flow-export-", ".json.tmp", cacheDir)
+        purgeStaleExportTempFiles(cacheDir, nowMs = now())
+        val tempFile = File.createTempFile(EXPORT_TEMP_PREFIX, EXPORT_TEMP_SUFFIX, cacheDir)
         var opened = false
         try {
             val summary = FileOutputStream(tempFile).use { stagedOutput ->
