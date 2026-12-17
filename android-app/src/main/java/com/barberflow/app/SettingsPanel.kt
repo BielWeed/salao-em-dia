@@ -47,6 +47,8 @@ import com.barberflow.app.mensagens.MensagensExpandableCard
 import com.barberflow.app.mensagens.MensagensRadioCard
 import com.barberflow.app.mensagens.MensagensSecondaryButton
 import com.barberflow.app.mensagens.MensagensStatusBanner
+import com.barberflow.app.mensagens.describePixKey
+import com.barberflow.app.mensagens.normalizePixKey
 import com.barberflow.app.mensagens.presetSelectionFor
 import com.barberflow.app.mensagens.stylePresetOptions
 import kotlinx.coroutines.CancellationException
@@ -74,6 +76,11 @@ fun SettingsPanel(db: AppDatabase) {
     var stylePresetId by rememberSaveable { mutableStateOf(ConversationStyles.PADRAO) }
     var exampleDialogOpen by rememberSaveable { mutableStateOf(false) }
 
+    var paymentTouched by rememberSaveable { mutableStateOf(false) }
+    var paymentMode by rememberSaveable { mutableStateOf("BARBEARIA") }
+    var pixKey by rememberSaveable { mutableStateOf("") }
+    var pixKeyError by rememberSaveable { mutableStateOf(false) }
+
     var moreOptionsOpen by rememberSaveable { mutableStateOf(false) }
     var timeoutTouched by rememberSaveable { mutableStateOf(false) }
     var timeout by rememberSaveable { mutableStateOf("30") }
@@ -93,6 +100,11 @@ fun SettingsPanel(db: AppDatabase) {
                 metrics = counters
                 if (!presetTouched) {
                     stylePresetId = presetSelectionFor(configuration.stylePresetId).stylePresetId
+                }
+                if (!paymentTouched) {
+                    paymentMode = configuration.paymentMode
+                    pixKey = configuration.pixKey
+                    pixKeyError = false
                 }
                 if (!timeoutTouched) {
                     timeout = configuration.timeoutMinutes.toString()
@@ -284,7 +296,120 @@ fun SettingsPanel(db: AppDatabase) {
                 }
             }
 
-            // 2) Cartão recolhido "Mais opções" no fim
+            // 2) Cartão "Pagamento": pagar no salão (padrão) ou Pix com chave
+            InstalacaoCard {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(14.dp),
+                ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(
+                            text = "Pagamento",
+                            style = MaterialTheme.typography.titleLarge,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.semantics { heading() },
+                        )
+                        Text(
+                            text = "Como o cliente paga o serviço. Aparece só na mensagem de horário confirmado.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .selectableGroup(),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        MensagensRadioCard(
+                            title = "Pagar no salão",
+                            example = "As mensagens ficam como estão.",
+                            selected = paymentMode == "BARBEARIA",
+                            enabled = canEdit,
+                            onSelect = {
+                                paymentTouched = true
+                                paymentMode = "BARBEARIA"
+                                pixKeyError = false
+                            },
+                        )
+                        MensagensRadioCard(
+                            title = "Pix",
+                            example = "O robô manda sua chave e o valor.",
+                            selected = paymentMode == "PIX",
+                            enabled = canEdit,
+                            onSelect = {
+                                paymentTouched = true
+                                paymentMode = "PIX"
+                                pixKeyError = false
+                            },
+                        )
+                    }
+
+                    if (paymentMode == "PIX") {
+                        OutlinedTextField(
+                            value = pixKey,
+                            onValueChange = {
+                                paymentTouched = true
+                                pixKey = it
+                                pixKeyError = false
+                            },
+                            label = { Text("Sua chave Pix") },
+                            supportingText = {
+                                Text(
+                                    if (pixKeyError) {
+                                        "Chave Pix inválida. Confira e tente de novo."
+                                    } else if (!paymentTouched && pixKey.isNotBlank()) {
+                                        "Vai como ${describePixKey(pixKey)}: $pixKey. Confira com cuidado: o dinheiro vai para esta chave."
+                                    } else {
+                                        "CPF, CNPJ, celular, e-mail ou chave aleatória. Confira com cuidado: o dinheiro vai para esta chave."
+                                    },
+                                )
+                            },
+                            isError = pixKeyError,
+                            enabled = canEdit,
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+
+                    GuiaPrimaryStepButton(
+                        label = "Salvar",
+                        enabled = canEdit,
+                        onClick = {
+                            if (paymentMode == "PIX") {
+                                val normalized = normalizePixKey(pixKey)
+                                if (normalized == null) {
+                                    pixKeyError = true
+                                } else {
+                                    pixKeyError = false
+                                    execute(
+                                        success = "Pagamento salvo. Já vale para os próximos agendamentos.",
+                                        onSuccess = {
+                                            paymentTouched = false
+                                            pixKey = normalized
+                                        },
+                                    ) {
+                                        settings.savePayment("PIX", normalized)
+                                    }
+                                }
+                            } else {
+                                pixKeyError = false
+                                execute(
+                                    success = "Pagamento salvo. Já vale para os próximos agendamentos.",
+                                    onSuccess = { paymentTouched = false },
+                                ) {
+                                    settings.savePayment("BARBEARIA", preferences.pixKey)
+                                }
+                            }
+                        },
+                    )
+                }
+            }
+
+            // 3) Cartão recolhido "Mais opções" no fim
             MensagensExpandableCard(
                 title = "Mais opções",
                 subtitle = "Tempo para reiniciar a conversa e contagens neste aparelho",

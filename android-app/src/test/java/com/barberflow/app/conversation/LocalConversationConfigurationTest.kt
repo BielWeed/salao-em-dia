@@ -144,7 +144,7 @@ class LocalConversationConfigurationTest {
         send("count")
         val exported = JSONObject(LocalDataTransfer(db).exportJson()).put("databaseVersion", 7)
         val prefRow = exported.getJSONObject("tables").getJSONArray("conversation_preferences").getJSONObject(0)
-        listOf("menusOnly", "stylePresetId", "styleEmojis", "styleFormal", "styleConcise", "frameStyle", "frameTitle")
+        listOf("menusOnly", "stylePresetId", "styleEmojis", "styleFormal", "styleConcise", "frameStyle", "frameTitle", "paymentMode", "pixKey")
             .forEach { prefRow.remove(it) }
         val backup = exported.toString()
         assertEquals(7, JSONObject(backup).getInt("databaseVersion"))

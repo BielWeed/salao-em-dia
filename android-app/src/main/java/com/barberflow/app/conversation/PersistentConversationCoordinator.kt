@@ -676,6 +676,9 @@ class PersistentConversationCoordinator(
                     put("date", displayDate(session.date))
                     put("time", session.time.orEmpty())
                     formatServiceDuration(service.durationMinutes, session.time)?.let { put("duration", it) }
+                    if (preferences.paymentMode == "PIX" && preferences.pixKey.isNotBlank()) {
+                        put("pix", preferences.pixKey.trim())
+                    }
                 }
                 val details = styledText("confirmed_details", preferences, detailsValues)
                 return Transition(session.copy(step = Step.COMPLETE, professional = professional.id), details, messageKey = "confirmed")

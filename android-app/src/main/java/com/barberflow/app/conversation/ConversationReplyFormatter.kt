@@ -59,6 +59,9 @@ class ConversationReplyFormatter(private val db: AppDatabase) {
             val time = session.time ?: targetTime?.format(DateTimeFormatter.ofPattern("HH:mm"))
             time?.let { put("time", it) }
             service?.let { formatServiceDuration(it.durationMinutes, time) }?.let { put("duration", it) }
+            if (key == "confirmed_details" && preferences.paymentMode == "PIX" && preferences.pixKey.isNotBlank()) {
+                put("pix", preferences.pixKey.trim())
+            }
         }
         val defaults = ConversationPreferencesEntity()
         val styleBody = ConversationStyles.body(

@@ -90,6 +90,22 @@ class ServicePriceFlowTest {
     }
 
     @Test
+    fun `reschedule after editing service duration keeps the original booked window`() = runBlocking {
+        listOf("oi", "1", "1", "1", "1", "1").forEach { send(it) }
+        val confirmed = send("1")
+        assertEquals(Step.COMPLETE, confirmed.session.step)
+
+        // O dono aumenta o Corte para 60 min depois que o cliente já marcou: a remarcação mantém a janela reservada (30 min).
+        db.dao().saveService(ServiceEntity("cut", "Corte", 60, 3500L))
+        listOf("menu", "2", "1", "1", "2", "1").forEach { send(it) }
+        val rescheduled = send("1")
+        assertEquals(Step.COMPLETE, rescheduled.session.step)
+        val rescheduledReply = requireNotNull(rescheduled.reply)
+        assertTrue(rescheduledReply, rescheduledReply.contains("⏱️ *Duração:* cerca de 30 min (termina por volta de "))
+        assertFalse(rescheduledReply, rescheduledReply.contains("cerca de 1 h"))
+    }
+
+    @Test
     fun `free service hides price in menu and summaries`() = runBlocking {
         send("oi")
         val services = send("1").reply!!

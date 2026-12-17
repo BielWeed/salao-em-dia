@@ -44,7 +44,7 @@ class LocalDataTransfer(
         const val MAX_RESTORE_BYTES = 5 * 1024 * 1024
         const val MAX_RESTORE_RECORDS = 10_000
         private const val MIN_SUPPORTED_SCHEMA_VERSION = 2L
-        private const val MAX_SUPPORTED_SCHEMA_VERSION = 12L
+        private const val MAX_SUPPORTED_SCHEMA_VERSION = 13L
         private val WA_CONVERSATION_ID = Regex("wa:[0-9a-f]{64}")
         private val EXPORT_TABLES = listOf(
             "services", "professionals", "professional_services", "clients", "working_hours", "time_blocks", "appointments",
@@ -340,6 +340,8 @@ class LocalDataTransfer(
                     styleConcise = if (it.has("styleConcise") && !it.isNull("styleConcise")) it.flag("styleConcise") else defaultPreferences.styleConcise,
                     frameStyle = if (it.has("frameStyle") && !it.isNull("frameStyle")) it.text("frameStyle") else defaultPreferences.frameStyle,
                     frameTitle = if (it.has("frameTitle") && !it.isNull("frameTitle")) it.text("frameTitle", allowBlank = true) else defaultPreferences.frameTitle,
+                    paymentMode = if (it.has("paymentMode") && !it.isNull("paymentMode")) it.text("paymentMode") else defaultPreferences.paymentMode,
+                    pixKey = if (it.has("pixKey") && !it.isNull("pixKey")) it.text("pixKey", allowBlank = true) else defaultPreferences.pixKey,
                 )
             }
             val metricRows = if (tables.has("conversation_metrics")) rows("conversation_metrics") else emptyList()

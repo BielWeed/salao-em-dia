@@ -145,7 +145,7 @@ class LocalHistoryTest {
         assertNotNull(reminders.create("booking", start - 1, "pending", now))
         val backup = LocalDataTransfer(db).exportJson()
         val document = JSONObject(backup)
-        assertEquals(12, document.getInt("databaseVersion"))
+        assertEquals(13, document.getInt("databaseVersion"))
         assertEquals(1, document.getJSONObject("tables").getJSONArray("reminders").length())
         assertEquals(1, document.getJSONObject("tables").getJSONArray("local_audit_events").length())
         LocalDataTransfer(db).restoreJson(backup)

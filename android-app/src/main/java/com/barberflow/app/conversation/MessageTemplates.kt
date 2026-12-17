@@ -15,11 +15,12 @@ object MessageTemplates {
         "time" to "Horário",
         "price" to "Valor",
         "duration" to "Duração",
+        "pix" to "Chave Pix",
     )
     private val client = setOf("client", "name")
     private val service = client + setOf("service", "price")
     private val professional = service + "professional"
-    private val all = tagLabels.keys.toSet()
+    private val all = tagLabels.keys.toSet() - "pix"
     val definitions = listOf(
         MessageTemplateDefinition("greeting", "Boas-vindas", "*Olá!* Que bom ter você por aqui. ✨", client),
         MessageTemplateDefinition("name_registered", "Boas-vindas após informar o nome", "Prazer, *{{client}}*! ✨", client),
@@ -44,7 +45,7 @@ object MessageTemplates {
         MessageTemplateDefinition("date_instruction_hybrid", "Instrução — Dias (modo híbrido)", "Responda com o *número* ou digite a data (*DD/MM*).", emptySet()),
         MessageTemplateDefinition("time_instruction_menus", "Instrução — Horários (somente menus)", "Responda com o *número* do horário.", emptySet()),
         MessageTemplateDefinition("time_instruction_hybrid", "Instrução — Horários (modo híbrido)", "Responda com o *número* ou digite o horário (*HH:mm*).", emptySet()),
-        MessageTemplateDefinition("confirmed_details", "Resumo — Confirmação", "📅 *Dia:* {{date}}\n⏰ *Hora:* {{time}}\n✨ *Serviço:* {{service}}\n💰 *Valor total:* {{price}}\n⏱️ *Duração:* {{duration}}\n👤 *Profissional:* {{professional}}\n\nSe precisar mudar, responda *menu* e escolha *2* para remarcar ou cancelar.", all),
+        MessageTemplateDefinition("confirmed_details", "Resumo — Confirmação", "📅 *Dia:* {{date}}\n⏰ *Hora:* {{time}}\n✨ *Serviço:* {{service}}\n💰 *Valor total:* {{price}}\n⏱️ *Duração:* {{duration}}\n👤 *Profissional:* {{professional}}\n💸 *Pagamento por Pix:* {{pix}}\n\nSe precisar mudar, responda *menu* e escolha *2* para remarcar ou cancelar.", all + "pix"),
         MessageTemplateDefinition("cancelled_details", "Resumo — Cancelamento", "Para marcar outro horário, responda *menu*.", client),
         MessageTemplateDefinition("rescheduled_details", "Resumo — Reagendamento", "📅 *Novo dia:* {{date}}\n⏰ *Novo horário:* {{time}}\n✨ *Serviço:* {{service}}\n💰 *Valor total:* {{price}}\n⏱️ *Duração:* {{duration}}\n👤 *Profissional:* {{professional}}\n\nEsperamos você!", all),
         MessageTemplateDefinition("review_cta_menus", "Opções — Confirmar (somente menus)", "1️⃣ *Confirmar*\n2️⃣ *Corrigir*\n0️⃣ Menu principal", emptySet()),
@@ -60,8 +61,8 @@ object MessageTemplates {
     )
     private val token = Regex("\\{\\{([a-z]+)\\}\\}")
     private val extraBlankLines = Regex("\n{3,}")
-    /** Linhas com estes marcadores somem inteiras quando o valor falta (serviço sem preço ou sem duração). */
-    private val OPTIONAL_TAGS = listOf("price", "duration")
+    /** Linhas com estes marcadores somem inteiras quando o valor falta (serviço sem preço, sem duração ou pagamento na barbearia). */
+    private val OPTIONAL_TAGS = listOf("price", "duration", "pix")
     fun defaultBody(key: String): String = definitions.first { it.key == key }.body
 
     /** A saved row equal to the factory body is a restore, not an edit: the text style still applies. */

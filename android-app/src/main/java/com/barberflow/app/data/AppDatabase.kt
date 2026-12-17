@@ -7,6 +7,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
 import kotlinx.coroutines.flow.Flow
 import java.time.Instant
 import java.time.ZoneId
+import java.util.Locale
 import java.util.UUID
 import com.barberflow.app.conversation.ConversationMenuEntity
 import com.barberflow.app.conversation.ConversationMenuDao
@@ -57,13 +58,17 @@ data class ConversationPreferencesEntity(@PrimaryKey val singleton: Int = 1, val
     @ColumnInfo(defaultValue = "0") val styleConcise: Boolean = false,
     // Sem uso desde 15/12/2026: moldura removida; colunas mantidas para não exigir migração.
     @ColumnInfo(defaultValue = "'NENHUMA'") val frameStyle: String = "NENHUMA",
-    @ColumnInfo(defaultValue = "''") val frameTitle: String = "") {
+    @ColumnInfo(defaultValue = "''") val frameTitle: String = "",
+    @ColumnInfo(defaultValue = "'BARBEARIA'") val paymentMode: String = "BARBEARIA",
+    @ColumnInfo(defaultValue = "''") val pixKey: String = "") {
     init {
         require(singleton == 1 && timeoutMinutes in 1..120)
         require(greeting.isNotBlank() && greeting.length <= 240 && invalidInput.isNotBlank() && invalidInput.length <= 240)
         require(frameTitle.length <= 60)
         require(stylePresetId in setOf("PADRAO", "FORMAL", "DESCONTRAIDO", "ENXUTO", "PERSONALIZADO"))
         require(frameStyle in setOf("NENHUMA", "CLASSICA", "ARREDONDADA", "DUPLA", "TRACEJADA", "PONTILHADA", "MINIMA", "ESTRELAS", "SETAS", "PESOS", "SOMBRITA"))
+        require(paymentMode in setOf("BARBEARIA", "PIX"))
+        require(pixKey.length <= 77 && pixKey.none { it == '\n' || it == '\r' })
     }
 }
 
@@ -252,7 +257,7 @@ data class ConversationSessionEntity(
     ServiceEntity::class, ProfessionalEntity::class, ProfessionalServiceEntity::class, ClientEntity::class, WorkingHoursEntity::class,
     TimeBlockEntity::class, BookingOperationEntity::class, ConversationSessionEntity::class, MessagingBindingEntity::class,
     ConversationPreferencesEntity::class, ConversationMetricsEntity::class, ReminderEntity::class, AuditEventEntity::class,
-    ConversationMenuEntity::class, MessageTemplateEntity::class], version=12, exportSchema=true)
+    ConversationMenuEntity::class, MessageTemplateEntity::class], version=13, exportSchema=true)
 abstract class AppDatabase : RoomDatabase() {
     abstract fun dao(): BarberDao
     abstract fun menus(): ConversationMenuDao
@@ -266,10 +271,16 @@ abstract class AppDatabase : RoomDatabase() {
         fun open(context: Context): AppDatabase = instance ?: synchronized(this) {
             val appContext = context.applicationContext ?: context
             instance ?: Room.databaseBuilder(appContext, AppDatabase::class.java, "barber-flow.db")
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12).build().also {
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12, MIGRATION_12_13).build().also {
                     instanceAppContext = appContext
                     instance = it
                 }
+        }
+        val MIGRATION_12_13 = object : Migration(12, 13) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE conversation_preferences ADD COLUMN paymentMode TEXT NOT NULL DEFAULT 'BARBEARIA'")
+                db.execSQL("ALTER TABLE conversation_preferences ADD COLUMN pixKey TEXT NOT NULL DEFAULT ''")
+            }
         }
         val MIGRATION_11_12 = object : Migration(11, 12) {
             override fun migrate(db: SupportSQLiteDatabase) {
@@ -380,9 +391,21 @@ class LocalConversationSettings(private val db: AppDatabase) {
         db.dao().saveConversationPreferences(current.copy(menusOnly = menusOnly, stylePresetId = stylePresetId.trim().uppercase(),
             styleEmojis = styleEmojis, styleFormal = styleFormal, styleConcise = styleConcise))
     }
+    suspend fun savePayment(paymentMode: String, pixKey: String) = db.withTransaction {
+        val current = db.dao().conversationPreferences() ?: ConversationPreferencesEntity()
+        val normalizedMode = paymentMode.trim().uppercase(Locale.ROOT)
+        val nextKey = if (normalizedMode == "BARBEARIA") current.pixKey else pixKey.trim()
+        db.dao().saveConversationPreferences(current.copy(paymentMode = normalizedMode, pixKey = nextKey))
+    }
     suspend fun resetDefaults() = db.withTransaction {
         val current = db.dao().conversationPreferences() ?: ConversationPreferencesEntity()
-        db.dao().saveConversationPreferences(ConversationPreferencesEntity(metricsConsent = current.metricsConsent))
+        db.dao().saveConversationPreferences(
+            ConversationPreferencesEntity(
+                metricsConsent = current.metricsConsent,
+                paymentMode = current.paymentMode,
+                pixKey = current.pixKey,
+            ),
+        )
     }
 }
 
