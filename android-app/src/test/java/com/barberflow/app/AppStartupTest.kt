@@ -27,4 +27,39 @@ class AppStartupTest {
         assertFalse(AppStartup.shouldToggleListener("$self.Other", self))
         assertTrue("forma curta pacote/.Classe", AppStartup.shouldToggleListener("com.barberflow.app/.messaging.WhatsAppNotificationService", self))
     }
+
+    @Test fun `listener toggle filters and deduplicates short and long component forms on both sides`() {
+        val shortSelf = "com.barberflow.app/.messaging.WhatsAppNotificationService"
+        val longSelf = "com.barberflow.app/com.barberflow.app.messaging.WhatsAppNotificationService"
+
+        // Forma curta gravada pelo Android + forma longa vinda de ComponentName.flattenToString().
+        val (withoutFromShort, withFromShort) = AppStartup.listenerToggleValues(
+            "com.other.app/.ItsListener:$shortSelf",
+            longSelf,
+        )
+        assertEquals("com.other.app/.ItsListener", withoutFromShort)
+        assertEquals("com.other.app/.ItsListener:$longSelf", withFromShort)
+
+        // Forma longa gravada + forma curta informada.
+        val (withoutFromLong, withFromLong) = AppStartup.listenerToggleValues(
+            "com.other.app/.ItsListener:$longSelf",
+            shortSelf,
+        )
+        assertEquals("com.other.app/.ItsListener", withoutFromLong)
+        assertEquals("com.other.app/.ItsListener:$shortSelf", withFromLong)
+
+        // Deduplica entradas equivalentes (curta + longa) tanto do próprio quanto de terceiros.
+        val (withoutDupes, withDupes) = AppStartup.listenerToggleValues(
+            "com.other.app/.ItsListener:com.other.app/com.other.app.ItsListener:$shortSelf:$longSelf:com.barberflow.app/.messaging.WhatsAppNotificationServiceOther",
+            longSelf,
+        )
+        assertEquals(
+            "com.other.app/.ItsListener:com.barberflow.app/.messaging.WhatsAppNotificationServiceOther",
+            withoutDupes,
+        )
+        assertEquals(
+            "com.other.app/.ItsListener:com.barberflow.app/.messaging.WhatsAppNotificationServiceOther:$longSelf",
+            withDupes,
+        )
+    }
 }

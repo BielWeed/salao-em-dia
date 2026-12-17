@@ -2,12 +2,18 @@ package com.barberflow.app
 
 import com.barberflow.app.ui.theme.BarberTheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.platform.LocalContext
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.barberflow.app.activation.ActivationRuntime
 import com.barberflow.app.data.AppDatabase
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /**
@@ -17,6 +23,8 @@ import kotlinx.coroutines.withContext
 @Composable
 fun AppEntry(db: AppDatabase) {
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val scope = rememberCoroutineScope()
     LaunchedEffect(Unit) {
         try {
             withContext(Dispatchers.IO) {
@@ -26,6 +34,31 @@ fun AppEntry(db: AppDatabase) {
             }
         } catch (cancelled: CancellationException) { throw cancelled }
         catch (_: Exception) { /* a Instalação mostra o estado da ativação; o app continua abrindo */ }
+    }
+    DisposableEffect(lifecycleOwner, context) {
+        var pausedSinceAttach = false
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_PAUSE -> pausedSinceAttach = true
+                Lifecycle.Event.ON_RESUME -> {
+                    if (pausedSinceAttach) {
+                        pausedSinceAttach = false
+                        scope.launch(Dispatchers.IO) {
+                            try {
+                                AppStartup.rebindListenerIfDisconnected(context)
+                            } catch (cancelled: CancellationException) {
+                                throw cancelled
+                            } catch (_: Exception) {
+                                // Melhor esforço ao voltar ao primeiro plano; nunca derruba o app.
+                            }
+                        }
+                    }
+                }
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
     BarberTheme { OperationalApp(db) }
 }

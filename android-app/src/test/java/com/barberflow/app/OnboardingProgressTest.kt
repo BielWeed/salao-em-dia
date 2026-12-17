@@ -62,5 +62,6 @@ class OnboardingProgressTest {
         assertFalse(readyCatalog.allStepsReady(readyStatus.copy(operationalConsent = false)))
         assertFalse(readyCatalog.allStepsReady(readyStatus.copy(paused = true)))
         assertFalse(readyCatalog.allStepsReady(readyStatus.copy(whatsappBusinessInstalled = false)))
+        assertFalse(readyCatalog.allStepsReady(readyStatus.copy(androidSupported = false)))
     }
 }

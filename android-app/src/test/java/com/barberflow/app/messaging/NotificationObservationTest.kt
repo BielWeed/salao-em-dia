@@ -2,9 +2,11 @@ package com.barberflow.app.messaging
 
 import android.app.Notification
 import android.app.Person
+import android.content.ComponentName
 import android.os.BadParcelableException
 import android.os.Process
 import android.os.UserHandle
+import android.provider.Settings
 import android.service.notification.StatusBarNotification
 import androidx.room.Room
 import androidx.sqlite.db.SimpleSQLiteQuery
@@ -552,6 +554,53 @@ class NotificationObservationTest {
             )
         } finally {
             controller.destroy()
+            settings.setListenerConnected(false)
+            settings.clearLocalData()
+        }
+    }
+
+    @Test(timeout = 30_000)
+    fun `onListenerDisconnected records dated diagnostic and requests rebind only when permission remains enabled`() {
+        val settings = MessagingSettings(context).apply {
+            setListenerConnected(false)
+            clearLocalData()
+        }
+        val controller = Robolectric.buildService(WhatsAppNotificationService::class.java).create()
+        try {
+            val service = controller.get()
+            val requestedComponents = mutableListOf<ComponentName>()
+            service.rebindRequester = { requestedComponents += it }
+
+            // 1) Permissão concedida: desconectar registra diagnóstico datado e pede requestRebind.
+            Settings.Secure.putString(
+                context.contentResolver,
+                "enabled_notification_listeners",
+                "${context.packageName}/com.barberflow.app.messaging.WhatsAppNotificationService",
+            )
+            service.onListenerConnected()
+            assertTrue(settings.listenerConnected)
+
+            val beforeDisconnect = System.currentTimeMillis()
+            service.onListenerDisconnected()
+            assertFalse(settings.listenerConnected)
+            assertEquals(LISTENER_DISCONNECTED_DIAGNOSTIC, settings.lastDiagnostic)
+            assertTrue(settings.lastDiagnosticAt >= beforeDisconnect)
+            assertEquals(
+                listOf(ComponentName(context, WhatsAppNotificationService::class.java)),
+                requestedComponents,
+            )
+
+            // 2) Permissão revogada: registra diagnóstico datado, mas NÃO chama requestRebind.
+            requestedComponents.clear()
+            Settings.Secure.putString(context.contentResolver, "enabled_notification_listeners", "")
+            service.onListenerConnected()
+            service.onListenerDisconnected()
+            assertFalse(settings.listenerConnected)
+            assertEquals(LISTENER_DISCONNECTED_DIAGNOSTIC, settings.lastDiagnostic)
+            assertTrue("Sem permissão concedida, onListenerDisconnected não deve chamar requestRebind", requestedComponents.isEmpty())
+        } finally {
+            controller.destroy()
+            Settings.Secure.putString(context.contentResolver, "enabled_notification_listeners", "")
             settings.setListenerConnected(false)
             settings.clearLocalData()
         }

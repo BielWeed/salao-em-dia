@@ -74,6 +74,7 @@ fun summarizeInstallation(
     outbox: DiagnosticOutboxCounts?,
     batteryRestricted: Boolean?,
     diagnosticFailed: Boolean = false,
+    dismissedConfirmations: Int = 0,
 ): InstallSummary {
     if (robot == null) {
         return InstallSummary(
@@ -143,6 +144,20 @@ fun summarizeInstallation(
             "Há 1 resposta com resultado incerto. Confira a conversa e marque Já conferi em Funcionamento."
         } else {
             "Há ${outbox.uncertain} respostas com resultado incerto. Confira as conversas e marque Já conferi em Funcionamento."
+        }
+        return InstallSummary(
+            status = InstallStatus.ATTENTION,
+            title = "Atenção",
+            detail = message,
+            actionDestination = Destination.InstalacaoItem(InstallItem.FUNCIONAMENTO),
+        )
+    }
+
+    if (dismissedConfirmations > 0) {
+        val message = if (dismissedConfirmations == 1) {
+            "Há 1 confirmação gravada na agenda que não foi enviada. Confira a conversa e marque Já conferi em Funcionamento."
+        } else {
+            "Há $dismissedConfirmations confirmações gravadas na agenda que não foram enviadas. Confira as conversas e marque Já conferi em Funcionamento."
         }
         return InstallSummary(
             status = InstallStatus.ATTENTION,
@@ -437,6 +452,7 @@ fun evaluateRobotSwitch(robot: RobotStatus?): RobotSwitchState {
         notificacoesLiberadas = robot.notificationPermission,
         licencaAtiva = robot.licensed,
         whatsappBusinessInstalado = robot.whatsappBusinessInstalled,
+        androidSuportado = robot.androidSupported,
     )
     if (prerequisitesMet) {
         return if (robot.listenerConnected) {

@@ -515,9 +515,10 @@ class OperationalMessageProcessor(
     ) {
         if (items.drop(fromIndex).none { it.isConfirmation }) return
         val clientName = db.dao().client(clientId)?.name?.trim()?.takeIf { it.isNotBlank() } ?: "cliente"
-        settings?.diagnostic(
-            "A resposta para $clientName já foi gravada na agenda, mas não foi enviada. Confira a conversa no WhatsApp.",
-        )
+        val message =
+            "A resposta para $clientName já foi gravada na agenda, mas não foi enviada. Confira a conversa no WhatsApp."
+        settings?.recordDismissedConfirmationWarning(message, now())
+        settings?.diagnostic(message)
     }
 
     private fun isEventSeen(eventKey: String): Boolean =

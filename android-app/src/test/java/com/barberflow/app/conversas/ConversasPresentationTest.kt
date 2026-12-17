@@ -3,6 +3,8 @@ package com.barberflow.app.conversas
 import com.barberflow.app.data.ClientEntity
 import com.barberflow.app.data.ConversationSessionEntity
 import com.barberflow.app.data.MessagingBindingEntity
+import com.barberflow.app.messaging.UNSUPPORTED_ANDROID_ROBOT_MESSAGE
+import com.barberflow.app.messaging.isAndroidSupportedForRobot
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -317,5 +319,59 @@ class ConversasPresentationTest {
             whatsappBusinessInstalled = false,
         )
         assertEquals(RobotMasterSwitchState(robotOn = false, switchEnabled = false, canForcePause = false), paused)
+    }
+
+    @Test
+    fun `unsupported android disables robot switch hides setup button and shows android 9 requirement message`() {
+        for (sdk in listOf(26, 27)) {
+            val supported = isAndroidSupportedForRobot(sdk)
+            assertFalse(supported)
+
+            for (paused in listOf(false, true)) {
+                val header = robotHeaderStatus(
+                    consent = true,
+                    permission = true,
+                    licensed = true,
+                    paused = paused,
+                    serviceBound = true,
+                    whatsappBusinessInstalled = true,
+                    androidSupported = supported,
+                )
+                assertEquals(UNSUPPORTED_ANDROID_ROBOT_MESSAGE, header.statusText)
+                assertEquals(RobotHeaderTone.ATTENTION, header.tone)
+                assertFalse(header.showSetupButton)
+
+                val switchState = evaluateConversationsRobotSwitch(
+                    consent = true,
+                    permission = true,
+                    licensed = true,
+                    paused = paused,
+                    serviceBound = true,
+                    whatsappBusinessInstalled = true,
+                    androidSupported = supported,
+                )
+                assertEquals(
+                    RobotMasterSwitchState(
+                        robotOn = false,
+                        switchEnabled = false,
+                        canForcePause = !paused,
+                    ),
+                    switchState,
+                )
+            }
+        }
+
+        val supported28 = isAndroidSupportedForRobot(28)
+        assertTrue(supported28)
+        val header28 = robotHeaderStatus(
+            consent = true,
+            permission = true,
+            licensed = true,
+            paused = false,
+            serviceBound = true,
+            androidSupported = supported28,
+        )
+        assertEquals(RobotHeaderTone.ON, header28.tone)
+        assertEquals("Respondendo quem escrever", header28.statusText)
     }
 }

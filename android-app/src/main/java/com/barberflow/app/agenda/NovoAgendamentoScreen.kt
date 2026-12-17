@@ -56,6 +56,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -946,7 +947,12 @@ internal fun NovoAgendamentoScreen(
                         singleLine = true,
                         isError = newClientPhoneError,
                         supportingText = if (newClientPhoneError) {
-                            { Text("Informe de 8 a 15 dígitos, sem letras, ou deixe em branco.") }
+                            {
+                                Text(
+                                    text = "Informe de 8 a 15 dígitos, sem letras, ou deixe em branco.",
+                                    modifier = Modifier.semantics { liveRegion = LiveRegionMode.Assertive },
+                                )
+                            }
                         } else null,
                         keyboardOptions = KeyboardOptions(
                             keyboardType = KeyboardType.Phone,
@@ -1169,7 +1175,9 @@ private fun ClientPickerSection(
                     focusedBorderColor = MaterialTheme.colorScheme.primary,
                     unfocusedBorderColor = MaterialTheme.colorScheme.outline,
                 ),
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .semantics { contentDescription = "Buscar cliente por nome ou telefone" },
             )
         }
 

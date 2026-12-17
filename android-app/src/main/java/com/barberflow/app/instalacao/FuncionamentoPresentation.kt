@@ -68,6 +68,7 @@ fun buildFuncionamentoStatusLines(
     diagnosticFailed: Boolean = false,
     lastReplySentAtEpochMs: Long? = null,
     zone: ZoneId = ZoneId.of("America/Sao_Paulo"),
+    dismissedConfirmations: Int = 0,
 ): List<FuncionamentoStatusLine> {
     val lines = ArrayList<FuncionamentoStatusLine>(6)
 
@@ -205,6 +206,18 @@ fun buildFuncionamentoStatusLines(
                 "1 resposta precisa de conferência nas conversas"
             } else {
                 "${outbox.uncertain} respostas precisam de conferência nas conversas"
+            },
+            tone = FuncionamentoStatusTone.ERROR,
+        )
+    }
+
+    if (dismissedConfirmations > 0) {
+        lines += FuncionamentoStatusLine(
+            id = "dismissed_confirmations",
+            text = if (dismissedConfirmations == 1) {
+                "1 confirmação gravada na agenda não foi enviada — confira no WhatsApp"
+            } else {
+                "$dismissedConfirmations confirmações gravadas na agenda não foram enviadas — confira no WhatsApp"
             },
             tone = FuncionamentoStatusTone.ERROR,
         )

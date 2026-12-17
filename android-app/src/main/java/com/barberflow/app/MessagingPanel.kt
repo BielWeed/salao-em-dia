@@ -19,6 +19,7 @@ fun MessagingPanel() {
     var consent by remember { mutableStateOf(settings.testRepliesEnabled) }
     var connected by remember { mutableStateOf(settings.listenerConnected) }
     var diagnostic by remember { mutableStateOf(settings.lastDiagnostic) }
+    var dismissedWarnings by remember { mutableStateOf(settings.dismissedConfirmationWarnings) }
     var observation by remember { mutableStateOf(settings.lastNotificationObservation) }
     var observedAt by remember { mutableStateOf(settings.lastNotificationObservedAt) }
     var permission by remember { mutableStateOf(false) }
@@ -28,6 +29,7 @@ fun MessagingPanel() {
             consent = settings.testRepliesEnabled
             connected = settings.listenerConnected
             diagnostic = settings.lastDiagnostic
+            dismissedWarnings = settings.dismissedConfirmationWarnings
             observation = settings.lastNotificationObservation
             observedAt = settings.lastNotificationObservedAt
             permission = NotificationManagerCompat.getEnabledListenerPackages(context).contains(context.packageName)
@@ -46,6 +48,12 @@ fun MessagingPanel() {
             }
             Button(enabled = paused.not() || (consent && permission), onClick = { paused = !paused; settings.paused = paused }) { Text(if (paused) "Ativar teste" else "Pausar agora") }
             OutlinedButton(onClick = { context.startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)) }) { Text("Configurar permissão") }
+            dismissedWarnings.forEach { warning ->
+                Text(warning.message)
+                if (warning.recordedAt > 0) {
+                    Text(java.text.DateFormat.getDateTimeInstance().format(java.util.Date(warning.recordedAt)))
+                }
+            }
             Text(diagnostic)
             if (observedAt > 0) Text("Notificação avaliada em ${java.text.DateFormat.getDateTimeInstance().format(java.util.Date(observedAt))}")
             Text(observation)

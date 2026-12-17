@@ -580,6 +580,11 @@ private fun AgendaDayChipCard(
         else -> MaterialTheme.colorScheme.primary
     }
     val shape = MaterialTheme.shapes.small
+    val dayDescription = buildString {
+        append("${chip.weekdayShort}, dia ${chip.dayOfMonth}")
+        if (chip.isToday) append(", hoje")
+        if (chip.hasAppointments) append(", com agendamentos")
+    }
 
     Column(
         modifier = modifier
@@ -596,7 +601,7 @@ private fun AgendaDayChipCard(
             .clickable(role = Role.Tab, onClick = onClick)
             .semantics {
                 selected = chip.isSelected
-                contentDescription = "${chip.weekdayShort}, dia ${chip.dayOfMonth}"
+                contentDescription = dayDescription
             }
             .padding(vertical = 8.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -636,13 +641,15 @@ private fun FreeSlotRow(
     modifier: Modifier = Modifier,
 ) {
     val stackContent = LocalDensity.current.fontScale >= 1.5f
+    val startLabel = startTime.format(TIME_FORMATTER)
+    val endLabel = endTime.format(TIME_FORMATTER)
     Row(
         modifier = modifier.fillMaxWidth(),
         verticalAlignment = Alignment.Top,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         Text(
-            text = startTime.format(TIME_FORMATTER),
+            text = startLabel,
             style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             maxLines = 1,
@@ -674,6 +681,9 @@ private fun FreeSlotRow(
                 )
             }
             .clickable(role = Role.Button, onClick = onClick)
+            .semantics {
+                contentDescription = "$startLabel, livre até $endLabel, agendar"
+            }
             .padding(horizontal = 16.dp, vertical = 12.dp)
         if (stackContent) {
             Column(
@@ -681,7 +691,7 @@ private fun FreeSlotRow(
                 verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
                 Text(
-                    text = "Livre até ${endTime.format(TIME_FORMATTER)}",
+                    text = "Livre até $endLabel",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 2,
@@ -702,7 +712,7 @@ private fun FreeSlotRow(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
-                    text = "Livre até ${endTime.format(TIME_FORMATTER)}",
+                    text = "Livre até $endLabel",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,

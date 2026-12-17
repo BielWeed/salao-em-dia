@@ -1,5 +1,6 @@
 package com.barberflow.app.instalacao
 
+import com.barberflow.app.messaging.isAndroidSupportedForRobot
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -213,6 +214,77 @@ class RoboGuiaLogicTest {
                 notificacoesLiberadas = true,
                 licencaAtiva = true,
                 whatsappBusinessInstalado = false,
+            ),
+        )
+    }
+
+    @Test
+    fun `unsupported android below api 28 prevents RESPONDENDO never marks steps done and blocks podeLigarRobo`() {
+        for (sdk in listOf(26, 27)) {
+            val suportado = isAndroidSupportedForRobot(sdk)
+            assertFalse(suportado)
+
+            for (pausado in listOf(false, true)) {
+                val progresso = calcularProgressoRoboGuia(
+                    EstadoRoboGuia(
+                        termo = true,
+                        notificacoes = true,
+                        servico = true,
+                        pausado = pausado,
+                        licencaAtiva = true,
+                        whatsappBusinessInstalado = true,
+                        androidSuportado = suportado,
+                    ),
+                )
+                assertEquals(EstadoFinalRoboGuia.ANDROID_NAO_SUPORTADO, progresso.estadoFinal)
+                assertFalse(progresso.tudoPronto)
+                assertFalse(progresso.passosConcluidos)
+                assertNull(progresso.passoAtual)
+                assertEquals(
+                    listOf(EstadoPasso.FUTURO, EstadoPasso.FUTURO, EstadoPasso.FUTURO),
+                    progresso.estados,
+                )
+            }
+
+            assertFalse(
+                podeLigarRobo(
+                    termoAceito = true,
+                    notificacoesLiberadas = true,
+                    licencaAtiva = true,
+                    whatsappBusinessInstalado = true,
+                    androidSuportado = suportado,
+                ),
+            )
+            assertEquals(
+                MotivoNaoPodeLigarRobo.ANDROID_NAO_SUPORTADO,
+                motivoNaoPodeLigarRobo(
+                    termoAceito = true,
+                    notificacoesLiberadas = true,
+                    licencaAtiva = true,
+                    whatsappBusinessInstalado = true,
+                    androidSuportado = suportado,
+                ),
+            )
+        }
+
+        val suportado28 = isAndroidSupportedForRobot(28)
+        assertTrue(suportado28)
+        assertTrue(
+            podeLigarRobo(
+                termoAceito = true,
+                notificacoesLiberadas = true,
+                licencaAtiva = true,
+                whatsappBusinessInstalado = true,
+                androidSuportado = suportado28,
+            ),
+        )
+        assertNull(
+            motivoNaoPodeLigarRobo(
+                termoAceito = true,
+                notificacoesLiberadas = true,
+                licencaAtiva = true,
+                whatsappBusinessInstalado = true,
+                androidSuportado = suportado28,
             ),
         )
     }

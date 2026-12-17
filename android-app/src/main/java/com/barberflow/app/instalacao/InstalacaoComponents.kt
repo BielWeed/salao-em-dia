@@ -65,6 +65,7 @@ import com.barberflow.app.diagnostics.DiagnosticOutboxCounts
 import com.barberflow.app.diagnostics.DiagnosticReport
 import com.barberflow.app.diagnostics.DiagnosticSafetySnapshot
 import com.barberflow.app.messaging.MessagingSettings
+import com.barberflow.app.messaging.isAndroidSupportedForRobot
 import com.barberflow.app.ui.shell.Destination
 import com.barberflow.app.ui.theme.BarberColors
 import kotlinx.coroutines.CancellationException
@@ -80,6 +81,7 @@ internal data class InstallationHealth(
     val outbox: DiagnosticOutboxCounts? = null,
     val batteryRestricted: Boolean? = null,
     val failed: Boolean = false,
+    val dismissedConfirmations: Int = 0,
 )
 
 /**
@@ -107,6 +109,7 @@ internal suspend fun readInstallationHealth(context: Context, db: AppDatabase): 
             outbox = report.outbox,
             batteryRestricted = unrestrictedBattery?.not(),
             failed = false,
+            dismissedConfirmations = settings.dismissedConfirmationWarnings.size,
         )
     }
 
@@ -121,7 +124,8 @@ internal suspend fun readEtapasPendentes(context: Context): List<EtapaInstalacao
         val licensed = activation.view().automationAllowed
         val notificationPermission = NotificationManagerCompat.getEnabledListenerPackages(context)
             .contains(context.packageName)
-        val roboPronto = settings.operationalEnabled &&
+        val roboPronto = isAndroidSupportedForRobot() &&
+            settings.operationalEnabled &&
             notificationPermission &&
             settings.listenerConnected &&
             isWhatsAppBusinessInstalled(context)

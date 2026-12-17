@@ -3,7 +3,14 @@ package com.barberflow.app.messaging
 import android.content.Context
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import org.json.JSONArray
+import org.json.JSONObject
 import java.util.Locale
+
+data class DismissedConfirmationWarning(
+    val message: String,
+    val recordedAt: Long,
+)
 
 internal enum class OperationalQuotaResult {
     ALLOWED,
@@ -20,7 +27,7 @@ class MessagingSettings(context: Context) {
         set(value) {
             val editor = preferences.edit().putBoolean("paused", value)
             // Religar e um recomeco: sem zerar, a 1a falha depois de religar ja pausava de novo (3 + 1 -> 3).
-            if (!value) editor.remove(KEY_HOURLY_LIMIT_PAUSED).putInt("op_failures", 0)
+            if (!value) editor.remove(KEY_HOURLY_LIMIT_PAUSED).remove(KEY_FAILURE_PAUSED).putInt("op_failures", 0)
             check(editor.commit())
         }
     var testRepliesEnabled: Boolean
@@ -43,6 +50,8 @@ class MessagingSettings(context: Context) {
     val listenerConnected: Boolean get() = connected
     val lastDiagnostic: String get() = preferences.getString("diagnostic", "Nenhum evento") ?: "Nenhum evento"
     val lastDiagnosticAt: Long get() = preferences.getLong("diagnostic_at", 0)
+    val dismissedConfirmationWarnings: List<DismissedConfirmationWarning>
+        get() = synchronized(operationalLock) { readDismissedConfirmationWarnings() }
     val lastNotificationObservation: String get() = preferences.getString("notification_observation", "Nenhuma notificação individual observada nesta versão.") ?: ""
     val lastNotificationObservedAt: Long get() = preferences.getLong("notification_observed_at", 0)
 
@@ -58,8 +67,43 @@ class MessagingSettings(context: Context) {
      * disk (it hung the whole test JVM on CI twice on 16/12/2026). Safety state (claims, pause) still commits.
      */
     internal fun diagnostic(value: String) {
-        if (isPausedForGlobalHourlyLimit()) return
+        if (isPausedForGlobalHourlyLimit() || isPausedForFailures()) return
         preferences.edit().putString("diagnostic", value).putLong("diagnostic_at", System.currentTimeMillis()).apply()
+    }
+
+    internal fun recordDismissedConfirmationWarning(
+        message: String,
+        atEpochMs: Long = System.currentTimeMillis(),
+    ) = synchronized(operationalLock) {
+        val clean = message.trim()
+        if (clean.isEmpty()) return@synchronized
+        val timestamp = if (atEpochMs > 0L) atEpochMs else System.currentTimeMillis()
+        val existing = readDismissedConfirmationWarnings().filterNot { it.message == clean }
+        val updated = (listOf(DismissedConfirmationWarning(clean, timestamp)) + existing)
+            .take(MAX_DISMISSED_CONFIRMATION_WARNINGS)
+        val array = JSONArray()
+        for (item in updated) {
+            array.put(
+                JSONObject()
+                    .put("message", item.message)
+                    .put("recordedAt", item.recordedAt),
+            )
+        }
+        check(preferences.edit().putString(KEY_DISMISSED_CONFIRMATIONS, array.toString()).commit())
+    }
+
+    fun clearDismissedConfirmationWarnings(): Int = synchronized(operationalLock) {
+        val existing = readDismissedConfirmationWarnings()
+        if (existing.isEmpty() && !preferences.contains(KEY_DISMISSED_CONFIRMATIONS)) {
+            return@synchronized 0
+        }
+        val editor = preferences.edit().remove(KEY_DISMISSED_CONFIRMATIONS)
+        val currentDiagnostic = preferences.getString("diagnostic", null)?.trim()
+        if (currentDiagnostic != null && existing.any { it.message == currentDiagnostic }) {
+            editor.remove("diagnostic").remove("diagnostic_at")
+        }
+        check(editor.commit())
+        existing.size
     }
 
     /** Claim before dispatch. An uncertain send is never retried: RemoteInput has no delivery receipt. */
@@ -186,7 +230,7 @@ class MessagingSettings(context: Context) {
     }
 
     internal fun recordOperationalResult(result: SendResult) = synchronized(operationalLock) {
-        if (result is SendResult.Unavailable && isPausedForGlobalHourlyLimit()) {
+        if (result is SendResult.Unavailable && (isPausedForGlobalHourlyLimit() || isPausedForFailures())) {
             return@synchronized
         }
         // Per-conversation or global rate-limit refusals are safety throttles, never device failures.
@@ -195,9 +239,14 @@ class MessagingSettings(context: Context) {
         }
         val failures = if (result == SendResult.Sent) 0 else (preferences.getInt("op_failures", 0) + 1).coerceAtMost(3)
         val editor = preferences.edit().putInt("op_failures", failures)
-        if (failures >= 3) editor.putBoolean("paused", true)
+        if (failures >= 3) {
+            editor.putBoolean("paused", true)
+            editor.putBoolean(KEY_FAILURE_PAUSED, true)
+        } else if (result == SendResult.Sent) {
+            editor.remove(KEY_FAILURE_PAUSED)
+        }
         check(editor.putString("diagnostic", when {
-            failures >= 3 -> "Automação pausada após três falhas. Confira notificações e conversas."
+            failures >= 3 -> FAILURE_PAUSE_DIAGNOSTIC
             result == SendResult.Sent -> "Resposta encaminhada à ação Android; entrega não confirmada."
             else -> "Resposta não concluída; confira a conversa. Nenhum reenvio incerto será feito."
         }).putLong("diagnostic_at", System.currentTimeMillis()).commit())
@@ -297,10 +346,30 @@ class MessagingSettings(context: Context) {
         val digest = NotificationParser.digest(conversationId)
         val editor = preferences.edit().putString("$KEY_CHAT_PAUSE_REASON_PREFIX$digest", text)
         if (generation != null) editor.putLong("$KEY_CHAT_GEN_PREFIX$digest", generation)
-        if (!isPausedForGlobalHourlyLimit()) {
+        if (!isPausedForGlobalHourlyLimit() && !isPausedForFailures()) {
             editor.putString("diagnostic", text).putLong("diagnostic_at", System.currentTimeMillis())
         }
         check(editor.commit())
+    }
+
+    private fun readDismissedConfirmationWarnings(): List<DismissedConfirmationWarning> {
+        val raw = preferences.getString(KEY_DISMISSED_CONFIRMATIONS, null) ?: return emptyList()
+        if (raw.isBlank()) return emptyList()
+        return try {
+            val array = JSONArray(raw)
+            buildList(array.length()) {
+                for (i in 0 until array.length()) {
+                    val obj = array.optJSONObject(i) ?: continue
+                    val message = obj.optString("message", "").trim()
+                    val recordedAt = obj.optLong("recordedAt", 0L)
+                    if (message.isNotEmpty()) {
+                        add(DismissedConfirmationWarning(message = message, recordedAt = recordedAt))
+                    }
+                }
+            }
+        } catch (_: Exception) {
+            emptyList()
+        }
     }
 
     private fun isPausedForGlobalHourlyLimit(): Boolean =
@@ -309,10 +378,20 @@ class MessagingSettings(context: Context) {
                 // Installs paused by the hourly limit before 0.5.2 have only the diagnostic text.
                 preferences.getString("diagnostic", null) == HOURLY_LIMIT_DIAGNOSTIC)
 
+    private fun isPausedForFailures(): Boolean =
+        preferences.getBoolean("paused", false) &&
+            (preferences.getBoolean(KEY_FAILURE_PAUSED, false) ||
+                preferences.getInt("op_failures", 0) >= 3)
+
     companion object {
         @Volatile private var connected = false
         private val operationalLock = Any()
         private const val KEY_HOURLY_LIMIT_PAUSED = "op_hourly_limit_paused"
+        private const val KEY_FAILURE_PAUSED = "op_failure_paused"
+        private const val KEY_DISMISSED_CONFIRMATIONS = "op_dismissed_confirmations"
+        internal const val MAX_DISMISSED_CONFIRMATION_WARNINGS = 5
+        internal const val FAILURE_PAUSE_DIAGNOSTIC =
+            "Automação pausada após três falhas. Confira notificações e conversas."
         private const val KEY_HOUR_WINDOW = "op_hour_window"
         private const val KEY_HOUR_COUNT = "op_hour_count"
         private const val KEY_CHAT_MIN_WINDOW_PREFIX = "op_window_"

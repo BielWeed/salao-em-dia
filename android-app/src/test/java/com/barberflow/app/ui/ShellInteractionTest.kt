@@ -183,6 +183,35 @@ class ShellInteractionTest : ShellHarness() {
         activity.doesNotShow("Já conferi")
     }
 
+    @Test fun `Funcionamento shows dismissed confirmation warning after later Sent and clears on Ja conferi`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val settings = com.barberflow.app.messaging.MessagingSettings(context)
+        val warning =
+            "A resposta para João já foi gravada na agenda, mas não foi enviada. Confira a conversa no WhatsApp."
+        try {
+            settings.clearLocalData()
+            settings.recordDismissedConfirmationWarning(warning, System.currentTimeMillis() - 60_000L)
+            settings.recordOperationalResult(com.barberflow.app.messaging.SendResult.Sent)
+
+            val activity = launch(AppNavigationState().navigate(Destination.InstalacaoItem(InstallItem.FUNCIONAMENTO)))
+            activity.shows(
+                "1 confirmação gravada na agenda não foi enviada — confira no WhatsApp",
+                "Último aviso do robô",
+                warning,
+                "O robô respondeu a última mensagem.",
+                "Já conferi",
+            )
+
+            activity.click("Já conferi")
+            activity.shows("Avisos de confirmação marcados como conferidos. Nada foi reenviado.")
+            activity.doesNotShow(warning, "Já conferi")
+            assertTrue(settings.dismissedConfirmationWarnings.isEmpty())
+            activity.shows("O robô respondeu a última mensagem.")
+        } finally {
+            settings.clearLocalData()
+        }
+    }
+
     // --- o botão voltar do Android (Foco 4) ---
 
     @Test fun `back walks item to Instalacao to the origin tab to Hoje and then leaves the app`() {

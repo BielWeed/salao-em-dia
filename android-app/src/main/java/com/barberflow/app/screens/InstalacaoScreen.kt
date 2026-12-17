@@ -1,6 +1,7 @@
 package com.barberflow.app.screens
 
 import android.net.Uri
+import androidx.activity.compose.LocalOnBackPressedDispatcherOwner
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -79,6 +80,8 @@ import com.barberflow.app.instalacao.summarizeConversations
 import com.barberflow.app.instalacao.summarizeInstallation
 import com.barberflow.app.messaging.MessagingSettings
 import com.barberflow.app.messaging.RobotStatus
+import com.barberflow.app.messaging.UNSUPPORTED_ANDROID_ROBOT_MESSAGE
+import com.barberflow.app.messaging.isAndroidSupportedForRobot
 import com.barberflow.app.messaging.isWhatsAppBusinessInstalled
 import com.barberflow.app.messaging.readRobotStatus
 import com.barberflow.app.messaging.rememberRobotStatus
@@ -159,6 +162,7 @@ internal fun InstalacaoScreen(
             outbox = health.outbox,
             batteryRestricted = health.batteryRestricted,
             diagnosticFailed = health.failed,
+            dismissedConfirmations = health.dismissedConfirmations,
         )
     }
     val checklist = remember(robot, health.batteryRestricted, health.failed) {
@@ -174,7 +178,8 @@ internal fun InstalacaoScreen(
         } else {
             etapasPendentes(
                 licensed = robot.licensed,
-                roboPronto = robot.operationalConsent &&
+                roboPronto = robot.androidSupported &&
+                    robot.operationalConsent &&
                     robot.notificationPermission &&
                     robot.listenerConnected &&
                     robot.whatsappBusinessInstalled,
@@ -210,14 +215,17 @@ internal fun InstalacaoScreen(
                 val permission = NotificationManagerCompat.getEnabledListenerPackages(context).contains(context.packageName)
                 val licencaAtiva = activation.view().automationAllowed
                 val whatsappBusinessInstalado = isWhatsAppBusinessInstalled(context)
+                val androidSuportado = isAndroidSupportedForRobot()
                 val motivo = motivoNaoPodeLigarRobo(
                     termoAceito = settings.operationalEnabled,
                     notificacoesLiberadas = permission,
                     licencaAtiva = licencaAtiva,
                     whatsappBusinessInstalado = whatsappBusinessInstalado,
+                    androidSuportado = androidSuportado,
                 )
-                if (!podeLigarRobo(settings.operationalEnabled, permission, licencaAtiva, whatsappBusinessInstalado)) {
+                if (!podeLigarRobo(settings.operationalEnabled, permission, licencaAtiva, whatsappBusinessInstalado, androidSuportado)) {
                     notice = when (motivo) {
+                        MotivoNaoPodeLigarRobo.ANDROID_NAO_SUPORTADO -> UNSUPPORTED_ANDROID_ROBOT_MESSAGE
                         MotivoNaoPodeLigarRobo.FALTA_ATIVACAO -> "Ative o aparelho primeiro."
                         MotivoNaoPodeLigarRobo.FALTA_WHATSAPP_BUSINESS ->
                             "Instale o WhatsApp Business para o robô responder."
@@ -408,8 +416,18 @@ internal fun InstalacaoItemScreen(
 ) {
     val effectiveBackBlocked = backBlocked || (item == InstallItem.COPIA && host.busy)
     val safeOnBack: () -> Unit = { if (!effectiveBackBlocked) onBack() }
+    val backDispatcher = LocalOnBackPressedDispatcherOwner.current?.onBackPressedDispatcher
+    val onHeaderBack: () -> Unit = {
+        if (!effectiveBackBlocked) {
+            if (backDispatcher?.hasEnabledCallbacks() == true) {
+                backDispatcher.onBackPressed()
+            } else {
+                onBack()
+            }
+        }
+    }
     Column(Modifier.fillMaxSize()) {
-        SubHeader(item.label, safeOnBack, backEnabled = !effectiveBackBlocked)
+        SubHeader(item.label, onHeaderBack, backEnabled = !effectiveBackBlocked)
         key(item) {
             ScreenColumn {
                 when (item) {
@@ -423,7 +441,7 @@ internal fun InstalacaoItemScreen(
                         onOpenRobotGuide = { host.navigate(Destination.RoboGuia) },
                         onOpenActivation = { host.navigate(Destination.InstalacaoItem(InstallItem.ATIVACAO)) },
                     )
-                    InstallItem.MENSAGENS -> SettingsPanel(db)
+                    InstallItem.MENSAGENS -> SettingsPanel(db, onBack = safeOnBack)
                     InstallItem.FUNCIONAMENTO -> FuncionamentoPanel(db, data.zone, host.busy, host.execute)
                     InstallItem.ATUALIZACOES -> UpdatePanel()
                     InstallItem.COPIA -> CopiaPanel(host.busy, copia)

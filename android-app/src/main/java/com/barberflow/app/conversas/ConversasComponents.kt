@@ -63,6 +63,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -81,6 +82,7 @@ import com.barberflow.app.instalacao.NotificationAccessProblem
 import com.barberflow.app.instalacao.notificationAccessSteps
 import com.barberflow.app.instalacao.notificationAccessTitle
 import com.barberflow.app.messaging.ConversationDisplayState
+import com.barberflow.app.messaging.UNSUPPORTED_ANDROID_ROBOT_MESSAGE
 import com.barberflow.app.ui.theme.BarberColors
 
 private val OwnerBadgeContainer = Color(0xFFFDEBD2)
@@ -317,7 +319,7 @@ private fun SummaryMetricCard(
     modifier: Modifier = Modifier,
 ) {
     Surface(
-        modifier = modifier,
+        modifier = modifier.semantics(mergeDescendants = true) {},
         shape = GuiaCardShape,
         color = MaterialTheme.colorScheme.surface,
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
@@ -497,6 +499,7 @@ internal fun ConversasFeedbackBanner(
     isError: Boolean = false,
 ) {
     val isWarning = isError ||
+        message == UNSUPPORTED_ANDROID_ROBOT_MESSAGE ||
         message.contains("não ", ignoreCase = true) ||
         message.contains("Termine o passo a passo", ignoreCase = true) ||
         message.contains("já está ligado", ignoreCase = true) ||
@@ -873,6 +876,7 @@ internal fun BlockedConversationsSection(
                 .fillMaxWidth()
                 .heightIn(min = 56.dp)
                 .clickable(role = Role.Button, onClick = onToggle)
+                .semantics { stateDescription = if (expanded) "Expandido" else "Recolhido" }
                 .padding(horizontal = 16.dp, vertical = 14.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -894,7 +898,7 @@ internal fun BlockedConversationsSection(
             }
             Icon(
                 imageVector = if (expanded) Icons.Filled.KeyboardArrowUp else Icons.Filled.KeyboardArrowDown,
-                contentDescription = if (expanded) "Recolher bloqueados" else "Expandir bloqueados",
+                contentDescription = null,
                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }

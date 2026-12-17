@@ -32,7 +32,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -85,7 +87,10 @@ fun UpdatePanel() {
         modifier = Modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
-        UpdateVersionCard(presentation = presentation)
+        UpdateVersionCard(
+            presentation = presentation,
+            statusLiveRegion = statusLiveRegion(state),
+        )
 
         val installAction = presentation.installAction
         if (installAction != null) {
@@ -145,7 +150,10 @@ fun UpdatePanel() {
 }
 
 @Composable
-private fun UpdateVersionCard(presentation: UpdatePresentation) {
+private fun UpdateVersionCard(
+    presentation: UpdatePresentation,
+    statusLiveRegion: LiveRegionMode?,
+) {
     val dotColor = statusDotColor(presentation.statusTone)
     val textColor = statusTextColor(presentation.statusTone)
     val textWeight = when (presentation.statusTone) {
@@ -196,7 +204,15 @@ private fun UpdateVersionCard(presentation: UpdatePresentation) {
                     text = presentation.statusMessage,
                     style = MaterialTheme.typography.bodyMedium.copy(fontWeight = textWeight),
                     color = textColor,
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier
+                        .weight(1f)
+                        .let { base ->
+                            if (statusLiveRegion != null) {
+                                base.semantics { liveRegion = statusLiveRegion }
+                            } else {
+                                base
+                            }
+                        },
                 )
             }
 
@@ -280,4 +296,27 @@ private fun statusTextColor(tone: UpdateStatusTone): Color = when (tone) {
     UpdateStatusTone.GREEN -> BarberColors.OkText
     UpdateStatusTone.ORANGE -> MaterialTheme.colorScheme.onPrimaryContainer
     UpdateStatusTone.RED -> MaterialTheme.colorScheme.error
+}
+
+private fun statusLiveRegion(state: UpdateCheckState): LiveRegionMode? = when (state) {
+    is UpdateCheckState.Failed,
+    is UpdateCheckState.InstallFailed,
+    -> LiveRegionMode.Assertive
+
+    is UpdateCheckState.NeedsPermission ->
+        if (state.permissionStillDenied) LiveRegionMode.Assertive else LiveRegionMode.Polite
+
+    UpdateCheckState.UpToDate,
+    is UpdateCheckState.Available,
+    is UpdateCheckState.AwaitingConfirmation,
+    is UpdateCheckState.Installed,
+    -> LiveRegionMode.Polite
+
+    UpdateCheckState.NotConfigured,
+    UpdateCheckState.Idle,
+    UpdateCheckState.Checking,
+    is UpdateCheckState.Preparing,
+    is UpdateCheckState.Downloading,
+    is UpdateCheckState.Verifying,
+    -> null
 }

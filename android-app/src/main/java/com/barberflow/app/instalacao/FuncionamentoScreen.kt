@@ -24,6 +24,7 @@ import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.RadioButtonDefaults
 import androidx.compose.material3.Surface
@@ -31,6 +32,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -42,6 +44,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
@@ -49,6 +52,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import com.barberflow.app.HealthPanel
 import com.barberflow.app.data.AppDatabase
+import com.barberflow.app.messaging.DismissedConfirmationWarning
 import com.barberflow.app.messaging.MessagingSettings
 import com.barberflow.app.messaging.rememberRobotStatus
 import com.barberflow.app.saveBusinessTimezone
@@ -85,9 +89,14 @@ internal fun FuncionamentoPanel(
     var health by remember(db) { mutableStateOf(InstallationHealth()) }
     var lastDiagnostic by remember(settings) { mutableStateOf(settings.lastDiagnostic) }
     var lastDiagnosticAt by remember(settings) { mutableStateOf(settings.lastDiagnosticAt) }
+    var dismissedWarnings by remember(settings) {
+        mutableStateOf<List<DismissedConfirmationWarning>>(settings.dismissedConfirmationWarnings)
+    }
     var diagnosticNowMs by remember { mutableStateOf(System.currentTimeMillis()) }
+    var refreshTick by remember { mutableIntStateOf(0) }
+    var healthPanelRefresh by remember { mutableIntStateOf(0) }
 
-    LaunchedEffect(db, owner, settings) {
+    LaunchedEffect(db, owner, settings, refreshTick) {
         owner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
             while (true) {
                 health = try {
@@ -98,11 +107,16 @@ internal fun FuncionamentoPanel(
                     InstallationHealth(outbox = null, batteryRestricted = null, failed = true)
                 }
                 try {
-                    val (diagnostic, diagnosticAt) = withContext(Dispatchers.IO) {
-                        settings.lastDiagnostic to settings.lastDiagnosticAt
+                    val (diagnostic, diagnosticAt, dismissed) = withContext(Dispatchers.IO) {
+                        Triple(
+                            settings.lastDiagnostic,
+                            settings.lastDiagnosticAt,
+                            settings.dismissedConfirmationWarnings,
+                        )
                     }
                     lastDiagnostic = diagnostic
                     lastDiagnosticAt = diagnosticAt
+                    dismissedWarnings = dismissed
                 } catch (cancelled: CancellationException) {
                     throw cancelled
                 } catch (_: Exception) {
@@ -114,13 +128,14 @@ internal fun FuncionamentoPanel(
         }
     }
 
-    val statusLines = remember(robot, health, zone) {
+    val statusLines = remember(robot, health, dismissedWarnings, zone) {
         buildFuncionamentoStatusLines(
             robot = robot,
             outbox = health.outbox,
             batteryRestricted = health.batteryRestricted,
             diagnosticFailed = health.failed,
             zone = zone,
+            dismissedConfirmations = dismissedWarnings.size,
         )
     }
 
@@ -170,12 +185,15 @@ internal fun FuncionamentoPanel(
         }
     }
 
+    val showGeneralDiagnostic = dismissedWarnings.isEmpty() ||
+        dismissedWarnings.none { it.message == lastDiagnostic.trim() }
+
     InstalacaoCard {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             Text(
                 text = "Último aviso do robô",
@@ -183,21 +201,86 @@ internal fun FuncionamentoPanel(
                 color = MaterialTheme.colorScheme.onSurface,
                 modifier = Modifier.semantics { heading() },
             )
-            Text(
-                text = diagnosticText,
-                style = MaterialTheme.typography.bodyMedium,
-                color = if (hasDiagnosticWarning) {
-                    MaterialTheme.colorScheme.onSurface
-                } else {
-                    MaterialTheme.colorScheme.onSurfaceVariant
-                },
-            )
-            if (diagnosticTimeLabel != null) {
+            if (dismissedWarnings.isNotEmpty()) {
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.primaryContainer,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.25f)),
+                    shadowElevation = 0.dp,
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        dismissedWarnings.forEach { warning ->
+                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(
+                                    text = warning.message,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                )
+                                val warningTime = formatRobotDiagnosticTime(
+                                    nowEpochMs = diagnosticNowMs,
+                                    atEpochMs = warning.recordedAt,
+                                    zone = zone,
+                                )
+                                if (warningTime != null) {
+                                    Text(
+                                        text = warningTime,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                    )
+                                }
+                            }
+                        }
+                        OutlinedButton(
+                            enabled = !busy,
+                            modifier = Modifier.heightIn(min = 48.dp),
+                            onClick = {
+                                execute {
+                                    val cleared = settings.clearDismissedConfirmationWarnings()
+                                    val (nextDiagnostic, nextDiagnosticAt) =
+                                        settings.lastDiagnostic to settings.lastDiagnosticAt
+                                    withContext(Dispatchers.Main) {
+                                        dismissedWarnings = emptyList()
+                                        lastDiagnostic = nextDiagnostic
+                                        lastDiagnosticAt = nextDiagnosticAt
+                                        healthPanelRefresh++
+                                        refreshTick++
+                                    }
+                                    if (cleared > 0) {
+                                        "Avisos de confirmação marcados como conferidos. Nada foi reenviado."
+                                    } else {
+                                        "Nenhum aviso de confirmação pendente."
+                                    }
+                                }
+                            },
+                        ) {
+                            Text("Já conferi")
+                        }
+                    }
+                }
+            }
+            if (showGeneralDiagnostic) {
                 Text(
-                    text = diagnosticTimeLabel,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    text = diagnosticText,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = if (hasDiagnosticWarning) {
+                        MaterialTheme.colorScheme.onSurface
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    },
                 )
+                if (diagnosticTimeLabel != null) {
+                    Text(
+                        text = diagnosticTimeLabel,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
             }
         }
     }
@@ -287,6 +370,7 @@ internal fun FuncionamentoPanel(
                     .fillMaxWidth()
                     .heightIn(min = 56.dp)
                     .clickable(role = Role.Button) { supportToolsOpen = !supportToolsOpen }
+                    .semantics { stateDescription = if (supportToolsOpen) "Expandido" else "Recolhido" }
                     .padding(horizontal = 16.dp, vertical = 14.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -308,7 +392,7 @@ internal fun FuncionamentoPanel(
                 }
                 Icon(
                     imageVector = if (supportToolsOpen) Icons.Filled.KeyboardArrowUp else Icons.Filled.KeyboardArrowDown,
-                    contentDescription = if (supportToolsOpen) "Recolher" else "Expandir",
+                    contentDescription = null,
                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
@@ -324,7 +408,14 @@ internal fun FuncionamentoPanel(
                         .padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(16.dp),
                 ) {
-                    HealthPanel(db)
+                    HealthPanel(
+                        db = db,
+                        externalRefreshKey = healthPanelRefresh,
+                        onAcknowledged = {
+                            dismissedWarnings = emptyList()
+                            refreshTick++
+                        },
+                    )
                 }
             }
         }

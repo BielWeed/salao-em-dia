@@ -5,6 +5,7 @@ import com.barberflow.app.data.ClientEntity
 import com.barberflow.app.data.ConversationSessionEntity
 import com.barberflow.app.data.MessagingBindingEntity
 import com.barberflow.app.messaging.ConversationDisplayState
+import com.barberflow.app.messaging.UNSUPPORTED_ANDROID_ROBOT_MESSAGE
 import com.barberflow.app.messaging.conversationDisplayState
 import com.barberflow.app.messaging.sharedClientIds
 import java.util.Locale
@@ -75,6 +76,7 @@ internal fun evaluateConversationsRobotSwitch(
     serviceBound: Boolean = true,
     statusRead: Boolean = true,
     whatsappBusinessInstalled: Boolean = true,
+    androidSupported: Boolean = true,
 ): RobotMasterSwitchState {
     if (!statusRead) {
         return RobotMasterSwitchState(
@@ -83,7 +85,7 @@ internal fun evaluateConversationsRobotSwitch(
             canForcePause = false,
         )
     }
-    val prerequisitesMet = consent && permission && licensed && whatsappBusinessInstalled
+    val prerequisitesMet = androidSupported && consent && permission && licensed && whatsappBusinessInstalled
     val isActive = !paused && prerequisitesMet && serviceBound
     return RobotMasterSwitchState(
         robotOn = isActive,
@@ -180,11 +182,19 @@ internal fun robotHeaderStatus(
     serviceBound: Boolean,
     statusRead: Boolean = true,
     whatsappBusinessInstalled: Boolean = true,
+    androidSupported: Boolean = true,
 ): RobotHeaderStatus {
     if (!statusRead) {
         return RobotHeaderStatus(
             statusText = "Conferindo…",
             tone = RobotHeaderTone.CHECKING,
+            showSetupButton = false,
+        )
+    }
+    if (!androidSupported) {
+        return RobotHeaderStatus(
+            statusText = UNSUPPORTED_ANDROID_ROBOT_MESSAGE,
+            tone = RobotHeaderTone.ATTENTION,
             showSetupButton = false,
         )
     }

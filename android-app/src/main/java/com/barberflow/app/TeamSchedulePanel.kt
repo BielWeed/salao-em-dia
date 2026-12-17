@@ -2,6 +2,7 @@ package com.barberflow.app
 
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ExpandLess
@@ -9,12 +10,15 @@ import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalConfiguration
 import android.content.res.Configuration
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.stateDescription
 import androidx.room.withTransaction
 import com.barberflow.app.data.*
 import com.barberflow.app.ui.FeedbackNotice
@@ -107,9 +111,21 @@ fun TeamSchedulePanel(db: AppDatabase, professionals: List<ProfessionalEntity>, 
             ScheduleTime("Abertura", start, !busy, Modifier.weight(1f)) { start = it }
             ScheduleTime("Fechamento", end, !busy, Modifier.weight(1f), allowEndOfDay = true) { end = it }
         }
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Checkbox(checked = lunch, enabled = !busy, onCheckedChange = { lunch = it })
-            Text("Tem intervalo?", modifier = Modifier.padding(top = 12.dp))
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 48.dp)
+                .toggleable(
+                    value = lunch,
+                    enabled = !busy,
+                    role = Role.Checkbox,
+                    onValueChange = { lunch = it },
+                ),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Checkbox(checked = lunch, enabled = !busy, onCheckedChange = null)
+            Text("Tem intervalo?")
         }
         if (lunch) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             ScheduleTime("Início do intervalo", lunchStart, !busy, Modifier.weight(1f)) { lunchStart = it }
@@ -155,9 +171,21 @@ fun TeamSchedulePanel(db: AppDatabase, professionals: List<ProfessionalEntity>, 
     var blocksExpanded by rememberSaveable { mutableStateOf(false) }
     ScheduleSection("Folgas e bloqueios", "Dia inteiro ou apenas um período", blocksExpanded, { blocksExpanded = !blocksExpanded }) {
         OutlinedButton(enabled = !busy, onClick = { dateDialog = true }, modifier = Modifier.fillMaxWidth()) { Text("Data: ${LocalDate.parse(dateValue).format(brazilDate)}") }
-        Row {
-            Checkbox(checked = allDay, enabled = !busy, onCheckedChange = { allDay = it })
-            Text("Dia inteiro", modifier = Modifier.padding(top = 12.dp))
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 48.dp)
+                .toggleable(
+                    value = allDay,
+                    enabled = !busy,
+                    role = Role.Checkbox,
+                    onValueChange = { allDay = it },
+                ),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Checkbox(checked = allDay, enabled = !busy, onCheckedChange = null)
+            Text("Dia inteiro")
         }
         if (!allDay) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             ScheduleTime("Início", blockStart, !busy, Modifier.weight(1f)) { blockStart = it }
@@ -199,9 +227,14 @@ fun TeamSchedulePanel(db: AppDatabase, professionals: List<ProfessionalEntity>, 
 @Composable private fun ScheduleSection(title: String, subtitle: String, expanded: Boolean, toggle: () -> Unit, content: @Composable ColumnScope.() -> Unit) {
     ElevatedCard(Modifier.fillMaxWidth()) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            TextButton(onClick = toggle, modifier = Modifier.fillMaxWidth()) {
+            TextButton(
+                onClick = toggle,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .semantics { stateDescription = if (expanded) "Expandido" else "Recolhido" },
+            ) {
                 Column(Modifier.weight(1f)) { Text(title, style = MaterialTheme.typography.titleMedium); Text(subtitle, style = MaterialTheme.typography.bodySmall) }
-                Icon(if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore, if (expanded) "Recolher seção" else "Expandir seção")
+                Icon(if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore, contentDescription = null)
             }
             if (expanded) content()
         }

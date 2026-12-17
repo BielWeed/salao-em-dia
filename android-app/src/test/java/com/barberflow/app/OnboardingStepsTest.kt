@@ -2,6 +2,8 @@ package com.barberflow.app
 
 import com.barberflow.app.activation.ActivationView
 import com.barberflow.app.instalacao.EstadoPasso
+import com.barberflow.app.messaging.UNSUPPORTED_ANDROID_ROBOT_MESSAGE
+import com.barberflow.app.messaging.isAndroidSupportedForRobot
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -28,6 +30,7 @@ class OnboardingStepsTest {
         operationalConsent: Boolean = false,
         paused: Boolean = true,
         whatsappBusinessInstalled: Boolean = true,
+        androidSupported: Boolean = true,
     ) = OnboardingRuntimeStatus(
         activation = ActivationView(
             initialized = true,
@@ -40,6 +43,7 @@ class OnboardingStepsTest {
         operationalConsent = operationalConsent,
         paused = paused,
         whatsappBusinessInstalled = whatsappBusinessInstalled,
+        androidSupported = androidSupported,
     )
 
     @Test
@@ -264,5 +268,39 @@ class OnboardingStepsTest {
             ),
             onboardingVisualStates(steps, loading = false),
         )
+    }
+
+    @Test
+    fun `step 5 is never marked done disables action and shows unsupported android message below api 28`() {
+        val allCadastros = progress(services = true, professionals = true, hours = true, clients = true)
+        for (sdk in listOf(26, 27)) {
+            val unsupported = status(
+                activated = true,
+                permission = true,
+                connected = true,
+                operationalConsent = true,
+                paused = false,
+                whatsappBusinessInstalled = true,
+                androidSupported = isAndroidSupportedForRobot(sdk),
+            )
+            assertFalse(unsupported.robotReady)
+
+            val steps = onboardingSteps(allCadastros, unsupported)
+            assertEquals(true, steps[3].done)
+            assertEquals(false, steps[4].done)
+            assertFalse(steps[4].actionEnabled)
+            assertEquals(UNSUPPORTED_ANDROID_ROBOT_MESSAGE, steps[4].explanation)
+            assertEquals(5, onboardingCurrentStep(steps))
+            assertEquals(
+                listOf(
+                    EstadoPasso.FEITO,
+                    EstadoPasso.FEITO,
+                    EstadoPasso.FEITO,
+                    EstadoPasso.FEITO,
+                    EstadoPasso.ATUAL,
+                ),
+                onboardingVisualStates(steps, loading = false),
+            )
+        }
     }
 }

@@ -5,6 +5,8 @@ enum class EstadoPasso { FEITO, ATUAL, FUTURO }
 
 /** Motivo que impede ligar o robô (`paused = false`) neste momento. */
 enum class MotivoNaoPodeLigarRobo {
+    /** Aparelho com Android anterior ao 9 (API < 28), sem suporte à resposta automática. */
+    ANDROID_NAO_SUPORTADO,
     /** Falta aceitar o termo ou liberar o acesso a notificações no passo a passo. */
     FALTA_PASSO_A_PASSO,
     /** Aparelho ainda não foi ativado (licença inativa). */
@@ -22,7 +24,9 @@ fun motivoNaoPodeLigarRobo(
     notificacoesLiberadas: Boolean,
     licencaAtiva: Boolean,
     whatsappBusinessInstalado: Boolean = true,
+    androidSuportado: Boolean = true,
 ): MotivoNaoPodeLigarRobo? = when {
+    !androidSuportado -> MotivoNaoPodeLigarRobo.ANDROID_NAO_SUPORTADO
     !termoAceito || !notificacoesLiberadas -> MotivoNaoPodeLigarRobo.FALTA_PASSO_A_PASSO
     !licencaAtiva -> MotivoNaoPodeLigarRobo.FALTA_ATIVACAO
     !whatsappBusinessInstalado -> MotivoNaoPodeLigarRobo.FALTA_WHATSAPP_BUSINESS
@@ -31,22 +35,26 @@ fun motivoNaoPodeLigarRobo(
 
 /**
  * Verdadeiro quando o robô pode ser ligado (`paused = false`):
- * termo aceito, permissão de notificações liberada, licença ativa e WhatsApp Business instalado.
+ * Android 9+, termo aceito, permissão de notificações liberada, licença ativa e WhatsApp Business instalado.
  */
 fun podeLigarRobo(
     termoAceito: Boolean,
     notificacoesLiberadas: Boolean,
     licencaAtiva: Boolean,
     whatsappBusinessInstalado: Boolean = true,
+    androidSuportado: Boolean = true,
 ): Boolean = motivoNaoPodeLigarRobo(
     termoAceito = termoAceito,
     notificacoesLiberadas = notificacoesLiberadas,
     licencaAtiva = licencaAtiva,
     whatsappBusinessInstalado = whatsappBusinessInstalado,
+    androidSuportado = androidSuportado,
 ) == null
 
-/** Estado final do guia após avaliar os 3 passos, a ativação do aparelho, o WhatsApp Business e a pausa geral (`paused`). */
+/** Estado final do guia após avaliar Android suportado, os 3 passos, a ativação, o WhatsApp Business e a pausa geral (`paused`). */
 enum class EstadoFinalRoboGuia {
+    /** Aparelho com Android anterior ao 9 (API < 28): o robô não pode responder neste celular. */
+    ANDROID_NAO_SUPORTADO,
     /** Ainda falta concluir um dos 3 passos (termo, notificações ou serviço). */
     EM_ANDAMENTO,
     /** Os 3 passos estão feitos; conferindo se o aparelho está ativado. */
@@ -61,7 +69,7 @@ enum class EstadoFinalRoboGuia {
     RESPONDENDO,
 }
 
-/** Estado dos 3 passos do guia "Ligar o robô do WhatsApp", mais pausa geral, ativação e WhatsApp Business. */
+/** Estado dos 3 passos do guia "Ligar o robô do WhatsApp", mais pausa geral, ativação, WhatsApp Business e suporte do Android. */
 data class EstadoRoboGuia(
     val termo: Boolean,
     val notificacoes: Boolean,
@@ -69,6 +77,7 @@ data class EstadoRoboGuia(
     val pausado: Boolean = true,
     val licencaAtiva: Boolean? = true,
     val whatsappBusinessInstalado: Boolean = true,
+    val androidSuportado: Boolean = true,
 )
 
 /** Resultado derivado para desenhar o progresso, os 3 cartões e a ação final do guia do robô. */
@@ -96,6 +105,16 @@ data class ProgressoRoboGuia(
  * - `tudoPronto` só é verdadeiro quando os 3 passos estão feitos, `licencaAtiva == true` e `pausado == false`.
  */
 fun calcularProgressoRoboGuia(estado: EstadoRoboGuia): ProgressoRoboGuia {
+    if (!estado.androidSuportado) {
+        return ProgressoRoboGuia(
+            passoAtual = null,
+            passo1 = EstadoPasso.FUTURO,
+            passo2 = EstadoPasso.FUTURO,
+            passo3 = EstadoPasso.FUTURO,
+            passosConcluidos = false,
+            estadoFinal = EstadoFinalRoboGuia.ANDROID_NAO_SUPORTADO,
+        )
+    }
     val passoAtual = when {
         !estado.termo -> 1
         !estado.notificacoes -> 2

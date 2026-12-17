@@ -47,7 +47,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -61,6 +63,8 @@ import androidx.lifecycle.repeatOnLifecycle
 import com.barberflow.app.AppStartup
 import com.barberflow.app.activation.ActivationRuntime
 import com.barberflow.app.messaging.MessagingSettings
+import com.barberflow.app.messaging.UNSUPPORTED_ANDROID_ROBOT_MESSAGE
+import com.barberflow.app.messaging.isAndroidSupportedForRobot
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -142,6 +146,9 @@ fun RoboGuiaScreen(
         }
     }
 
+    val sdk = Build.VERSION.SDK_INT
+    val androidSuportado = isAndroidSupportedForRobot()
+
     val progresso = calcularProgressoRoboGuia(
         EstadoRoboGuia(
             termo = termoAceito,
@@ -150,12 +157,13 @@ fun RoboGuiaScreen(
             pausado = pausado,
             licencaAtiva = licencaAtiva,
             whatsappBusinessInstalado = whatsappBusinessInstalado,
+            androidSuportado = androidSuportado,
         ),
     )
 
-    LaunchedEffect(progresso.passoAtual) {
+    LaunchedEffect(progresso.passoAtual, androidSuportado) {
         erroPasso = null
-        if (progresso.passoAtual == 3) {
+        if (androidSuportado && progresso.passoAtual == 3) {
             demorandoConectar = false
             AppStartup.rebindListener(context)
             delay(REBIND_WAIT_MS)
@@ -182,7 +190,6 @@ fun RoboGuiaScreen(
         erroLoja = if (abriu) null else WHATSAPP_STORE_FALLBACK
     }
 
-    val sdk = Build.VERSION.SDK_INT
     val passosPermissao = remember(sdk) {
         notificationAccessSteps(NotificationAccessProblem.PERMISSION_MISSING, sdk)
     }
@@ -214,6 +221,57 @@ fun RoboGuiaScreen(
                     color = MaterialTheme.colorScheme.onBackground,
                     modifier = Modifier.semantics { heading() },
                 )
+                if (!androidSuportado) {
+                    Spacer(Modifier.height(16.dp))
+                    Surface(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = GuiaCardShape,
+                        color = MaterialTheme.colorScheme.primaryContainer,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.25f)),
+                        shadowElevation = 0.dp,
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text(
+                                text = "Robô indisponível neste Android",
+                                fontSize = 17.sp,
+                                lineHeight = 22.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                            )
+                            Text(
+                                text = UNSUPPORTED_ANDROID_ROBOT_MESSAGE,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurface,
+                            )
+                        }
+                    }
+                    Spacer(Modifier.height(16.dp))
+                    OutlinedButton(
+                        onClick = onBack,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 52.dp),
+                        shape = GuiaButtonShape,
+                        border = BorderStroke(1.5.dp, MaterialTheme.colorScheme.outline),
+                        colors = ButtonDefaults.outlinedButtonColors(
+                            containerColor = MaterialTheme.colorScheme.surface,
+                            contentColor = MaterialTheme.colorScheme.onSurface,
+                        ),
+                    ) {
+                        Text(
+                            text = "Voltar",
+                            style = MaterialTheme.typography.titleMedium,
+                            textAlign = TextAlign.Center,
+                        )
+                    }
+                    Spacer(Modifier.height(24.dp))
+                    Spacer(Modifier.navigationBarsPadding())
+                } else {
                 Spacer(Modifier.height(6.dp))
                 Text(
                     text = "3 passos rápidos. Leva 1 minuto.",
@@ -420,13 +478,15 @@ fun RoboGuiaScreen(
                                                 val permissao = lerNotificacoesLiberadas(context)
                                                 val termo = settings.operationalEnabled
                                                 val whatsappBusiness = isWhatsAppBusinessInstalled(context)
+                                                val suportado = isAndroidSupportedForRobot()
                                                 val motivo = motivoNaoPodeLigarRobo(
                                                     termoAceito = termo,
                                                     notificacoesLiberadas = permissao,
                                                     licencaAtiva = licenca,
                                                     whatsappBusinessInstalado = whatsappBusiness,
+                                                    androidSuportado = suportado,
                                                 )
-                                                if (podeLigarRobo(termo, permissao, licenca, whatsappBusiness)) {
+                                                if (podeLigarRobo(termo, permissao, licenca, whatsappBusiness, suportado)) {
                                                     settings.paused = false
                                                     LigarRoboResultado(
                                                         termo = termo,
@@ -439,6 +499,8 @@ fun RoboGuiaScreen(
                                                     )
                                                 } else {
                                                     val mensagem = when (motivo) {
+                                                        MotivoNaoPodeLigarRobo.ANDROID_NAO_SUPORTADO ->
+                                                            UNSUPPORTED_ANDROID_ROBOT_MESSAGE
                                                         MotivoNaoPodeLigarRobo.FALTA_ATIVACAO ->
                                                             "Ative o aparelho primeiro."
                                                         MotivoNaoPodeLigarRobo.FALTA_WHATSAPP_BUSINESS ->
@@ -476,7 +538,10 @@ fun RoboGuiaScreen(
                             )
                         }
 
-                        EstadoFinalRoboGuia.EM_ANDAMENTO, EstadoFinalRoboGuia.RESPONDENDO -> Unit
+                        EstadoFinalRoboGuia.EM_ANDAMENTO,
+                        EstadoFinalRoboGuia.RESPONDENDO,
+                        EstadoFinalRoboGuia.ANDROID_NAO_SUPORTADO,
+                        -> Unit
                     }
                 }
 
@@ -486,6 +551,7 @@ fun RoboGuiaScreen(
                     Spacer(Modifier.navigationBarsPadding())
                 } else {
                     Spacer(Modifier.height(16.dp))
+                }
                 }
             }
         }
@@ -564,6 +630,7 @@ private fun AcaoFinalRoboCard(
                     text = erro,
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.error,
+                    modifier = Modifier.semantics { liveRegion = LiveRegionMode.Assertive },
                 )
             }
             GuiaPrimaryStepButton(
@@ -668,6 +735,7 @@ private fun NumeroBarbeariaCard(
                         text = erroLoja,
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.error,
+                        modifier = Modifier.semantics { liveRegion = LiveRegionMode.Assertive },
                     )
                 }
                 OutlinedButton(

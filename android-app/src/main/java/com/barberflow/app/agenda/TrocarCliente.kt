@@ -49,6 +49,7 @@ import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -225,7 +226,8 @@ internal fun TrocarClienteStep(
                     ),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(start = 24.dp, end = 24.dp, top = 14.dp),
+                        .padding(start = 24.dp, end = 24.dp, top = 14.dp)
+                        .semantics { contentDescription = "Buscar cliente por nome ou telefone" },
                 )
             }
         }

@@ -252,6 +252,81 @@ class MessagingSafetyTest {
         repeat(2) { settings.recordOperationalResult(SendResult.Failed("internal detail")) }
         assertTrue(settings.paused)
     }
+
+    @Test fun `three operational failures protect diagnostic from subsequent paused diagnostics until resumed`() {
+        val settings = MessagingSettings(context).apply {
+            operationalEnabled = true
+            paused = false
+        }
+        repeat(3) { settings.recordOperationalResult(SendResult.Failed("erro")) }
+        assertTrue(settings.paused)
+        assertEquals(MessagingSettings.FAILURE_PAUSE_DIAGNOSTIC, settings.lastDiagnostic)
+
+        // Próxima mensagem durante a pausa não pode apagar a causa da pausa por 3 falhas.
+        settings.diagnostic("Robô desligado; não respondeu (Cliente)")
+        assertEquals(MessagingSettings.FAILURE_PAUSE_DIAGNOSTIC, settings.lastDiagnostic)
+
+        settings.recordOperationalResult(SendResult.Unavailable("Notificação indisponível"))
+        assertEquals(MessagingSettings.FAILURE_PAUSE_DIAGNOSTIC, settings.lastDiagnostic)
+
+        // Religar limpa a proteção e volta a permitir novos diagnósticos.
+        settings.paused = false
+        settings.diagnostic("Robô retomado.")
+        assertEquals("Robô retomado.", settings.lastDiagnostic)
+
+        // Pausar manualmente depois de religar não reativa a trava de pausa por falhas.
+        settings.paused = true
+        settings.diagnostic("Robô desligado; não respondeu (Outro)")
+        assertEquals("Robô desligado; não respondeu (Outro)", settings.lastDiagnostic)
+    }
+
+    @Test fun `dismissed confirmation warning persists across later sent replies and clears only on acknowledge`() {
+        val settings = MessagingSettings(context).apply {
+            operationalEnabled = true
+            paused = false
+        }
+        val warningJoao =
+            "A resposta para João já foi gravada na agenda, mas não foi enviada. Confira a conversa no WhatsApp."
+        val warningMaria =
+            "A resposta para Maria já foi gravada na agenda, mas não foi enviada. Confira a conversa no WhatsApp."
+
+        settings.recordDismissedConfirmationWarning(warningJoao, 1_700_000_001_000L)
+        settings.diagnostic(warningJoao)
+        assertEquals(listOf(DismissedConfirmationWarning(warningJoao, 1_700_000_001_000L)), settings.dismissedConfirmationWarnings)
+
+        // Próximo Sent de outro cliente sobrescreve lastDiagnostic, mas o aviso persistente continua lá.
+        settings.recordOperationalResult(SendResult.Sent)
+        assertEquals("Resposta encaminhada à ação Android; entrega não confirmada.", settings.lastDiagnostic)
+        assertEquals(listOf(DismissedConfirmationWarning(warningJoao, 1_700_000_001_000L)), settings.dismissedConfirmationWarnings)
+
+        // Religar também não apaga o aviso pendente de conferência.
+        settings.paused = true
+        settings.paused = false
+        assertEquals(1, settings.dismissedConfirmationWarnings.size)
+
+        // Novo aviso é mantido em lista curta (mais recente primeiro), sem apagar o anterior.
+        settings.recordDismissedConfirmationWarning(warningMaria, 1_700_000_002_000L)
+        assertEquals(
+            listOf(
+                DismissedConfirmationWarning(warningMaria, 1_700_000_002_000L),
+                DismissedConfirmationWarning(warningJoao, 1_700_000_001_000L),
+            ),
+            MessagingSettings(context).dismissedConfirmationWarnings,
+        )
+
+        // Só some quando o barbeiro toca "Já conferi" (clearDismissedConfirmationWarnings).
+        assertEquals(2, settings.clearDismissedConfirmationWarnings())
+        assertTrue(settings.dismissedConfirmationWarnings.isEmpty())
+        assertEquals("Resposta encaminhada à ação Android; entrega não confirmada.", settings.lastDiagnostic)
+
+        // Quando lastDiagnostic ainda era o próprio aviso dispensado, conferir limpa ambos.
+        settings.recordDismissedConfirmationWarning(warningJoao, 1_700_000_003_000L)
+        settings.diagnostic(warningJoao)
+        assertEquals(1, settings.clearDismissedConfirmationWarnings())
+        assertTrue(settings.dismissedConfirmationWarnings.isEmpty())
+        assertEquals("Nenhum evento", settings.lastDiagnostic)
+        assertEquals(0L, settings.lastDiagnosticAt)
+    }
     @Test fun `operational repeated failures pause and successful send resets failures`() {
         val settings = enabled()
         repeat(2) { settings.recordOperationalResult(SendResult.Failed("internal detail")) }

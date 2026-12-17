@@ -1759,4 +1759,97 @@ class OperationalMessageProcessorTest {
             settings.clearLocalData()
         }
     }
+
+    @Test fun `three-failure pause diagnostic survives later paused message and dismissed confirmation survives other client sent`() = runBlocking {
+        val settings = MessagingSettings(context).apply {
+            setListenerConnected(false)
+            clearLocalData()
+            operationalEnabled = true
+            paused = false
+            setListenerConnected(true)
+        }
+        try {
+            // Parte 1 (N2a): 3 falhas pausam e próxima mensagem recebida com robô pausado não sobrescreve a causa.
+            repeat(3) { settings.recordOperationalResult(SendResult.Failed("erro-$it")) }
+            assertTrue(settings.paused)
+            assertEquals(MessagingSettings.FAILURE_PAUSE_DIAGNOSTIC, settings.lastDiagnostic)
+
+            val pausedProc = OperationalMessageProcessor(
+                db = db,
+                adapter = fake,
+                enabled = { !settings.paused },
+                now = { clock },
+                settings = settings,
+            )
+            assertNull(pausedProc.process(batch(event("n2a-while-paused", "oi", time = clock))))
+            assertEquals(MessagingSettings.FAILURE_PAUSE_DIAGNOSTIC, settings.lastDiagnostic)
+
+            // Religar limpa a trava e permite novos diagnósticos.
+            settings.paused = false
+            settings.diagnostic("Robô retomado.")
+            assertEquals("Robô retomado.", settings.lastDiagnostic)
+
+            // Parte 2 (N2b): aviso de confirmação gravada mas não enviada sobrevive ao próximo Sent de outro cliente.
+            val setup = listOf("oi", "1", "1", "1", "1", "2")
+            processor().process(batch(*setup.mapIndexed { i, text -> event("n2b-setup-$i", text, time = clock - 20 + i) }.toTypedArray()))
+            assertEquals("REVIEW", db.dao().conversation(chat)?.step)
+
+            var snapshotValid = true
+            var dismissed = false
+            val dismissedProc = OperationalMessageProcessor(
+                db = db,
+                adapter = fake,
+                enabled = { true },
+                now = { clock },
+                settings = settings,
+                replyPacing = ReplyPacing {
+                    snapshotValid = false
+                    dismissed = true
+                },
+                snapshotCurrent = { snapshotValid },
+                notificationDismissed = { dismissed },
+            )
+            assertNull(dismissedProc.process(batch(event("n2b-confirm", "1", time = clock))))
+            val expectedWarning =
+                "A resposta para Cliente já foi gravada na agenda, mas não foi enviada. Confira a conversa no WhatsApp."
+            assertEquals(
+                listOf(DismissedConfirmationWarning(expectedWarning, clock)),
+                settings.dismissedConfirmationWarnings,
+            )
+
+            // Outro cliente escreve e recebe Sent -> sobrescreve lastDiagnostic, mas preserva dismissedConfirmationWarnings.
+            val otherChat = "wa:" + "c".repeat(64)
+            db.dao().saveClient(ClientEntity("other-n2b", "Lucas", ""))
+            bindings.observe(otherChat, "Lucas", clock - 30)
+            assertTrue(bindings.link(otherChat, "other-n2b"))
+            assertTrue(bindings.resume(otherChat, 0))
+            val otherResult = OperationalMessageProcessor(
+                db = db,
+                adapter = fake,
+                enabled = { true },
+                now = { clock + 1_000L },
+                settings = settings,
+            ).process(
+                OperationalBatch(
+                    otherChat,
+                    OperationalIdentitySource.SHORTCUT,
+                    "Lucas",
+                    listOf(event("n2b-other-hi", "oi", time = clock + 1_000L)),
+                ),
+            )
+            assertEquals(SendResult.Sent, otherResult)
+            settings.recordOperationalResult(requireNotNull(otherResult))
+
+            assertEquals("Resposta encaminhada à ação Android; entrega não confirmada.", settings.lastDiagnostic)
+            assertEquals(
+                listOf(DismissedConfirmationWarning(expectedWarning, clock)),
+                settings.dismissedConfirmationWarnings,
+            )
+            assertEquals(1, settings.clearDismissedConfirmationWarnings())
+            assertTrue(settings.dismissedConfirmationWarnings.isEmpty())
+        } finally {
+            settings.setListenerConnected(false)
+            settings.clearLocalData()
+        }
+    }
 }

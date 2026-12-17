@@ -81,8 +81,11 @@ import com.barberflow.app.instalacao.startSettingsActivitySafely
 import com.barberflow.app.messaging.ConversationBindings
 import com.barberflow.app.messaging.ConversationDisplayState
 import com.barberflow.app.messaging.MessagingSettings
+import com.barberflow.app.messaging.UNSUPPORTED_ANDROID_ROBOT_MESSAGE
 import com.barberflow.app.messaging.conversationDisplayState
+import com.barberflow.app.messaging.isAndroidSupportedForRobot
 import com.barberflow.app.messaging.isWhatsAppBusinessInstalled
+import com.barberflow.app.messaging.robotSdkIntProvider
 import com.barberflow.app.messaging.sharedClientIds
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -144,6 +147,7 @@ fun OperationalConversationsPanel(
     var permission by remember(context) { mutableStateOf(true) }
     var serviceBound by remember(context) { mutableStateOf(true) }
     var whatsappBusinessInstalled by remember(context) { mutableStateOf(true) }
+    var androidSupported by remember(context) { mutableStateOf(isAndroidSupportedForRobot()) }
     // Até a primeira leitura em Dispatchers.IO terminar, mantém estado neutro ("Conferindo…")
     // para não piscar "Falta ativar este aparelho", "Pausar robô agora" nem a ajuda de notificações.
     var statusRead by remember(context) { mutableStateOf(false) }
@@ -244,6 +248,7 @@ fun OperationalConversationsPanel(
                 serviceBound = snapshot.serviceBound
                 licensed = snapshot.licensed
                 whatsappBusinessInstalled = snapshot.whatsappBusinessInstalled
+                androidSupported = snapshot.androidSupported
                 statusRead = true
                 delay(1500)
             }
@@ -258,7 +263,7 @@ fun OperationalConversationsPanel(
         }
     }
 
-    val problem = if (statusRead) notificationAccessProblem(permission, serviceBound) else NotificationAccessProblem.NONE
+    val problem = if (statusRead && androidSupported) notificationAccessProblem(permission, serviceBound) else NotificationAccessProblem.NONE
     val openSettings: (Intent, String) -> Unit = { intent, fallbackMessage ->
         if (!startSettingsActivitySafely(context, intent)) {
             cardFeedbackConversationId = null
@@ -280,6 +285,7 @@ fun OperationalConversationsPanel(
         serviceBound = serviceBound,
         statusRead = statusRead,
         whatsappBusinessInstalled = whatsappBusinessInstalled,
+        androidSupported = androidSupported,
     )
     val headerStatus = robotHeaderStatus(
         consent = consent,
@@ -289,6 +295,7 @@ fun OperationalConversationsPanel(
         serviceBound = serviceBound,
         statusRead = statusRead,
         whatsappBusinessInstalled = whatsappBusinessInstalled,
+        androidSupported = androidSupported,
     )
     val sessionsByConversation = remember(sessions) { sessions.associateBy { it.conversationId } }
     val clientsById = remember(clients) { clients.associateBy { it.id } }
@@ -322,6 +329,8 @@ fun OperationalConversationsPanel(
                 if (!turnOn) {
                     settings.paused = true
                     "Robô pausado." to false
+                } else if (!isAndroidSupportedForRobot()) {
+                    UNSUPPORTED_ANDROID_ROBOT_MESSAGE to false
                 } else {
                     val activation = ActivationRuntime.get(context).also { it.initialize() }
                     val hasPermission = NotificationManagerCompat.getEnabledListenerPackages(context).contains(context.packageName)
@@ -704,11 +713,13 @@ private data class ConversationsRuntimeStatus(
     val serviceBound: Boolean,
     val licensed: Boolean,
     val whatsappBusinessInstalled: Boolean,
+    val androidSupported: Boolean,
 )
 
 private suspend fun readConversationsRuntimeStatus(
     context: Context,
     settings: MessagingSettings,
+    sdkInt: Int = robotSdkIntProvider(),
 ): ConversationsRuntimeStatus = withContext(Dispatchers.IO) {
     val licensed = try {
         ActivationRuntime.get(context).also { it.initialize() }.view().automationAllowed
@@ -724,5 +735,6 @@ private suspend fun readConversationsRuntimeStatus(
         serviceBound = settings.listenerConnected,
         licensed = licensed,
         whatsappBusinessInstalled = isWhatsAppBusinessInstalled(context),
+        androidSupported = isAndroidSupportedForRobot(sdkInt),
     )
 }

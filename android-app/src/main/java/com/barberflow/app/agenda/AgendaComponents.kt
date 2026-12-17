@@ -50,6 +50,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -305,6 +308,25 @@ internal fun AppointmentCard(
         else -> FontWeight.Medium
     }
 
+    val startLabel = item.startsAt.format(TIME_FORMATTER)
+    val subtitle = buildString {
+        append(item.serviceName)
+        append(" · ")
+        append(item.professionalName)
+        if (item.isPast) append(" · já passou")
+    }
+    val clickableDescription = buildString {
+        append(startLabel)
+        append(", ")
+        append(item.clientName)
+        append(", ")
+        append(subtitle)
+        if (!item.isPast) {
+            append(", ")
+            append("${item.durationMinutes} min")
+        }
+    }
+
     val cardContent: @Composable () -> Unit = {
         Row(
             modifier = Modifier
@@ -329,12 +351,6 @@ internal fun AppointmentCard(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
-                val subtitle = buildString {
-                    append(item.serviceName)
-                    append(" · ")
-                    append(item.professionalName)
-                    if (item.isPast) append(" · já passou")
-                }
                 Text(
                     text = subtitle,
                     style = MaterialTheme.typography.bodySmall,
@@ -380,7 +396,7 @@ internal fun AppointmentCard(
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         Text(
-            text = item.startsAt.format(TIME_FORMATTER),
+            text = startLabel,
             style = MaterialTheme.typography.bodySmall.copy(fontWeight = timeWeight),
             color = timeColor,
             maxLines = 1,
@@ -400,7 +416,9 @@ internal fun AppointmentCard(
             Surface(
                 onClick = onClick,
                 enabled = enabled,
-                modifier = Modifier.weight(1f),
+                modifier = Modifier
+                    .weight(1f)
+                    .semantics { contentDescription = clickableDescription },
                 shape = MaterialTheme.shapes.medium,
                 color = containerColor,
                 border = border,
@@ -548,6 +566,7 @@ internal fun EncaixeSlotControls(
                 color = MaterialTheme.colorScheme.error,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.semantics { liveRegion = LiveRegionMode.Assertive },
             )
         }
     }

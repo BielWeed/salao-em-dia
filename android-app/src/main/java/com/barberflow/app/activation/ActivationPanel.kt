@@ -23,6 +23,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.KeyboardCapitalization
@@ -76,6 +79,7 @@ fun ActivationPanel(
     var input by rememberSaveable { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
     var feedback by rememberSaveable { mutableStateOf("") }
+    var feedbackIsError by rememberSaveable { mutableStateOf(false) }
 
     LaunchedEffect(Unit) {
         val active = withContext(Dispatchers.IO) { ActivationRuntime.get(context).also { it.initialize() } }
@@ -96,11 +100,21 @@ fun ActivationPanel(
         val deviceCode = state.deviceCode
         state.problem
             ?.takeUnless { it == ActivationProblem.NO_DEVICE_ID && deviceCode == null }
-            ?.let { Text(activationProblemMessage(it), color = MaterialTheme.colorScheme.error) }
+            ?.let {
+                Text(
+                    text = activationProblemMessage(it),
+                    color = MaterialTheme.colorScheme.error,
+                    modifier = Modifier.semantics { liveRegion = LiveRegionMode.Assertive },
+                )
+            }
 
         Text("Código deste aparelho", style = MaterialTheme.typography.titleMedium)
         if (deviceCode == null) {
-            Text(activationMessage(ActivationResult.NO_DEVICE_ID), color = MaterialTheme.colorScheme.error)
+            Text(
+                text = activationMessage(ActivationResult.NO_DEVICE_ID),
+                color = MaterialTheme.colorScheme.error,
+                modifier = Modifier.semantics { liveRegion = LiveRegionMode.Assertive },
+            )
             Text(ACTIVATION_NO_DEVICE_CODE_HINT)
         } else {
             Text(deviceCode, style = MaterialTheme.typography.titleMedium, fontFamily = FontFamily.Monospace)
@@ -108,6 +122,7 @@ fun ActivationPanel(
                 OutlinedButton(onClick = {
                     clipboard.setText(AnnotatedString(deviceCode))
                     feedback = "Código do aparelho copiado."
+                    feedbackIsError = false
                 }) { Text("Copiar") }
                 OutlinedButton(onClick = {
                     val send = Intent(Intent.ACTION_SEND).apply {
@@ -115,7 +130,10 @@ fun ActivationPanel(
                         putExtra(Intent.EXTRA_TEXT, deviceShareText(deviceCode))
                     }
                     try { context.startActivity(Intent.createChooser(send, "Enviar pelo WhatsApp")) }
-                    catch (_: ActivityNotFoundException) { feedback = "Nenhum aplicativo disponível para enviar. Use o botão Copiar." }
+                    catch (_: ActivityNotFoundException) {
+                        feedback = "Nenhum aplicativo disponível para enviar. Use o botão Copiar."
+                        feedbackIsError = true
+                    }
                 }) { Text("Enviar pelo WhatsApp") }
             }
             Text("Mande este código para quem te vendeu o Salão em Dia. Você recebe de volta o código de ativação.")
@@ -137,8 +155,14 @@ fun ActivationPanel(
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedButton(enabled = !busy, onClick = {
                     val pasted = clipboard.getText()?.text.orEmpty()
-                    if (pasted.isBlank()) feedback = "Nada para colar. Copie o código de ativação primeiro."
-                    else { input = pasted; feedback = "" }
+                    if (pasted.isBlank()) {
+                        feedback = "Nada para colar. Copie o código de ativação primeiro."
+                        feedbackIsError = true
+                    } else {
+                        input = pasted
+                        feedback = ""
+                        feedbackIsError = false
+                    }
                 }) { Text("Colar") }
                 Button(enabled = !busy && input.isNotBlank(), onClick = {
                     val active = controller ?: return@Button
@@ -148,16 +172,27 @@ fun ActivationPanel(
                             // Normalizar o texto e conferir a assinatura (ECDSA) não pertencem à thread principal.
                             val result = withContext(Dispatchers.Default) { active.activate(input) }
                             feedback = activationMessage(result)
+                            feedbackIsError = result != ActivationResult.ACTIVATED
                             if (result == ActivationResult.ACTIVATED) input = ""
                         } catch (cancelled: CancellationException) { throw cancelled }
-                        catch (_: Exception) { feedback = activationMessage(ActivationResult.STORAGE) }
+                        catch (_: Exception) {
+                            feedback = activationMessage(ActivationResult.STORAGE)
+                            feedbackIsError = true
+                        }
                         finally { view = active.view(); busy = false }
                     }
                 }) { Text("Ativar") }
             }
         }
         if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
-        if (feedback.isNotBlank()) Text(feedback)
+        if (feedback.isNotBlank()) {
+            Text(
+                text = feedback,
+                modifier = Modifier.semantics {
+                    liveRegion = if (feedbackIsError) LiveRegionMode.Assertive else LiveRegionMode.Polite
+                },
+            )
+        }
         if (state.activated && etapasPendentes != null) {
             val proxima = if (onProximo != null) proximaEtapa(etapasPendentes, atual = EtapaInstalacao.ATIVACAO) else null
             val acaoFinal: (() -> Unit)? = when {

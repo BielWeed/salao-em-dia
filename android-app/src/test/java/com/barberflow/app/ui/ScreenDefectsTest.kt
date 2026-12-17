@@ -74,7 +74,10 @@ class ScreenDefectsTest : ShellHarness() {
     private fun ShellTestActivity.clickByContentDescription(description: String) {
         val node = roots(this).asReversed().flatMap { it.walk().toList() }.firstOrNull { node ->
             node.config.contains(SemanticsActions.OnClick) &&
-                node.walk().any { it.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty().contains(description) }
+                node.walk().any { child ->
+                    child.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty()
+                        .any { desc -> desc == description || desc.startsWith("$description, ") }
+                }
         } ?: error("nenhum botão com descrição '$description' na tela; textos: ${texts(this)}")
         val ret = node.config[SemanticsActions.OnClick].action!!.invoke()
         check(ret) { "o botão '$description' recusou o toque" }
@@ -466,7 +469,8 @@ class ScreenDefectsTest : ShellHarness() {
             while (!mondaySelected && tries++ < 40) {
                 mondaySelected = roots(activity).flatMap { it.walk().toList() }.any { node ->
                     node.config.getOrNull(SemanticsProperties.Selected) == true &&
-                        node.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty().contains("Seg, dia 3")
+                        node.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty()
+                            .any { it == "Seg, dia 3" || it.startsWith("Seg, dia 3, ") }
                 }
                 if (!mondaySelected) {
                     Thread.sleep(25)
@@ -802,7 +806,8 @@ class ScreenDefectsTest : ShellHarness() {
             while (!tuesdaySelected && tries++ < 40) {
                 tuesdaySelected = roots(activity).flatMap { it.walk().toList() }.any { node ->
                     node.config.getOrNull(SemanticsProperties.Selected) == true &&
-                        node.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty().contains("Ter, dia 4")
+                        node.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty()
+                            .any { it == "Ter, dia 4" || it.startsWith("Ter, dia 4, ") }
                 }
                 if (!tuesdaySelected) {
                     Thread.sleep(25)

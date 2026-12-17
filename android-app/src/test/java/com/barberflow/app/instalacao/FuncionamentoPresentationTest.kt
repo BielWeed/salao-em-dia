@@ -313,4 +313,37 @@ class FuncionamentoPresentationTest {
             )
         }
     }
+
+    @Test
+    fun `dismissed confirmation warnings append an error line with singular and plural text`() {
+        val one = buildFuncionamentoStatusLines(
+            robot = activeRobot,
+            outbox = cleanOutbox,
+            batteryRestricted = false,
+            dismissedConfirmations = 1,
+        )
+        assertEquals(
+            FuncionamentoStatusLine(
+                "dismissed_confirmations",
+                "1 confirmação gravada na agenda não foi enviada — confira no WhatsApp",
+                FuncionamentoStatusTone.ERROR,
+            ),
+            one.last(),
+        )
+
+        val many = buildFuncionamentoStatusLines(
+            robot = activeRobot,
+            outbox = cleanOutbox,
+            batteryRestricted = false,
+            dismissedConfirmations = 2,
+        )
+        assertEquals(
+            FuncionamentoStatusLine(
+                "dismissed_confirmations",
+                "2 confirmações gravadas na agenda não foram enviadas — confira no WhatsApp",
+                FuncionamentoStatusTone.ERROR,
+            ),
+            many.last(),
+        )
+    }
 }

@@ -1,6 +1,7 @@
 package com.barberflow.app.messaging
 
 import android.app.Notification
+import android.content.ComponentName
 import android.os.Process
 import android.os.UserHandle
 import android.os.UserManager
@@ -8,6 +9,7 @@ import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 import android.util.Log
 import androidx.core.app.NotificationCompat
+import androidx.core.app.NotificationManagerCompat
 import com.barberflow.app.activation.ActivationRuntime
 import com.barberflow.app.data.AppDatabase
 import kotlinx.coroutines.CancellationException
@@ -23,6 +25,9 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
+
+internal const val LISTENER_DISCONNECTED_DIAGNOSTIC =
+    "Android desligou a leitura de notificações; tentando religar"
 
 internal data class QueuedOperationalWork(
     val batch: OperationalBatch,
@@ -226,6 +231,7 @@ class WhatsAppNotificationService : NotificationListenerService() {
     internal var profileSerialProvider: ((UserHandle) -> Long)? = null
     internal var activeNotificationsProvider: (() -> Array<StatusBarNotification>?)? = null
     internal var operationalAttemptHandler: (suspend (QueuedOperationalWork) -> RetryDirective?)? = null
+    internal var rebindRequester: ((ComponentName) -> Unit)? = null
     internal val operationalDispatcherFatalHandled: Boolean get() = operationalDispatcher?.isFatalHandled == true
     private fun serial(user: UserHandle): Long = profileSerialProvider?.invoke(user) ?: try {
         getSystemService(UserManager::class.java).getSerialNumberForUser(user)
@@ -371,7 +377,26 @@ class WhatsAppNotificationService : NotificationListenerService() {
     }
 
     override fun onListenerConnected() { settings.setListenerConnected(true) }
-    override fun onListenerDisconnected() { settings.setListenerConnected(false) }
+    override fun onListenerDisconnected() {
+        settings.setListenerConnected(false)
+        settings.diagnostic(LISTENER_DISCONNECTED_DIAGNOSTIC)
+        val hasPermission = try {
+            NotificationManagerCompat.getEnabledListenerPackages(this).contains(packageName)
+        } catch (_: RuntimeException) {
+            false
+        }
+        if (hasPermission) {
+            val component = ComponentName(this, WhatsAppNotificationService::class.java)
+            try {
+                val customRebind = rebindRequester
+                if (customRebind != null) {
+                    customRebind(component)
+                } else {
+                    NotificationListenerService.requestRebind(component)
+                }
+            } catch (_: RuntimeException) { }
+        }
+    }
 
     override fun onNotificationPosted(sbn: StatusBarNotification?) {
         val value = sbn ?: return

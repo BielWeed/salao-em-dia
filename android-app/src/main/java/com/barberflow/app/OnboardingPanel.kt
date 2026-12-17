@@ -44,7 +44,10 @@ import com.barberflow.app.instalacao.GuiaProgressHeader
 import com.barberflow.app.instalacao.GuiaStepCard
 import com.barberflow.app.instalacao.visualStateOf
 import com.barberflow.app.messaging.MessagingSettings
+import com.barberflow.app.messaging.UNSUPPORTED_ANDROID_ROBOT_MESSAGE
+import com.barberflow.app.messaging.isAndroidSupportedForRobot
 import com.barberflow.app.messaging.isWhatsAppBusinessInstalled
+import com.barberflow.app.messaging.robotSdkIntProvider
 import com.barberflow.app.ui.shell.BarbeariaSection
 import com.barberflow.app.ui.shell.Destination
 import com.barberflow.app.ui.shell.InstallItem
@@ -197,13 +200,15 @@ fun OnboardingPanel(
                     state = visualState,
                     errorMessage = null,
                     showFutureExplanation = false,
-                    onCompactClick = openStep,
+                    onCompactClick = if (step.actionEnabled) openStep else null,
                     compactContentDescription = compactLabel,
                     actionContent = {
-                        GuiaPrimaryStepButton(
-                            label = step.buttonLabel,
-                            onClick = openStep,
-                        )
+                        if (step.actionEnabled) {
+                            GuiaPrimaryStepButton(
+                                label = step.buttonLabel,
+                                onClick = openStep,
+                            )
+                        }
                     },
                 )
             }
@@ -269,9 +274,11 @@ internal data class OnboardingRuntimeStatus(
     val operationalConsent: Boolean,
     val paused: Boolean,
     val whatsappBusinessInstalled: Boolean = true,
+    val androidSupported: Boolean = true,
 ) {
     val robotReady: Boolean
-        get() = activation.automationAllowed &&
+        get() = androidSupported &&
+            activation.automationAllowed &&
             permission &&
             connected &&
             operationalConsent &&
@@ -294,6 +301,7 @@ internal data class OnboardingStepUi(
     val explanation: String,
     val buttonLabel: String,
     val destination: OnboardingStepDestination,
+    val actionEnabled: Boolean = true,
 )
 
 internal fun onboardingSteps(
@@ -340,13 +348,15 @@ internal fun onboardingSteps(
         number = 5,
         title = "Ligar o robô no WhatsApp",
         done = status?.robotReady,
-        explanation = if (status != null && !status.whatsappBusinessInstalled) {
-            "Instale o WhatsApp Business para o robô responder."
-        } else {
-            "Deixe o robô responder seus clientes no WhatsApp Business."
+        explanation = when {
+            status != null && !status.androidSupported -> UNSUPPORTED_ANDROID_ROBOT_MESSAGE
+            status != null && !status.whatsappBusinessInstalled ->
+                "Instale o WhatsApp Business para o robô responder."
+            else -> "Deixe o robô responder seus clientes no WhatsApp Business."
         },
         buttonLabel = "Ligar o robô",
         destination = OnboardingStepDestination.CONVERSAS,
+        actionEnabled = status?.androidSupported != false,
     ),
 )
 
@@ -369,7 +379,10 @@ internal fun onboardingVisualStates(
 internal fun onboardingProgressLabel(doneCount: Int, total: Int): String =
     if (doneCount == 1) "1 de $total pronto" else "$doneCount de $total prontos"
 
-internal suspend fun readOnboardingRuntimeStatus(context: Context): OnboardingRuntimeStatus =
+internal suspend fun readOnboardingRuntimeStatus(
+    context: Context,
+    sdkInt: Int = robotSdkIntProvider(),
+): OnboardingRuntimeStatus =
     withContext(Dispatchers.IO) {
         val activation = ActivationRuntime.get(context)
         activation.initialize() // Só lê o código guardado neste aparelho; sem rede.
@@ -381,6 +394,7 @@ internal suspend fun readOnboardingRuntimeStatus(context: Context): OnboardingRu
             operationalConsent = settings.operationalEnabled,
             paused = settings.paused,
             whatsappBusinessInstalled = isWhatsAppBusinessInstalled(context),
+            androidSupported = isAndroidSupportedForRobot(sdkInt),
         )
     }
 

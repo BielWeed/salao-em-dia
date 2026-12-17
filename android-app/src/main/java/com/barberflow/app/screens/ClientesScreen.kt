@@ -75,6 +75,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
@@ -399,7 +400,12 @@ internal fun ClientesScreen(db: AppDatabase, data: AppData, host: ScreenHost) {
                     singleLine = true,
                     isError = nameError,
                     supportingText = if (nameError) {
-                        { Text("Informe o nome do cliente.") }
+                        {
+                            Text(
+                                text = "Informe o nome do cliente.",
+                                modifier = Modifier.semantics { liveRegion = LiveRegionMode.Assertive },
+                            )
+                        }
                     } else null,
                     keyboardOptions = KeyboardOptions(
                         capitalization = KeyboardCapitalization.Words,
@@ -421,7 +427,12 @@ internal fun ClientesScreen(db: AppDatabase, data: AppData, host: ScreenHost) {
                     singleLine = true,
                     isError = phoneError,
                     supportingText = if (phoneError) {
-                        { Text("Informe de 8 a 15 dígitos, sem letras, ou deixe em branco.") }
+                        {
+                            Text(
+                                text = "Informe de 8 a 15 dígitos, sem letras, ou deixe em branco.",
+                                modifier = Modifier.semantics { liveRegion = LiveRegionMode.Assertive },
+                            )
+                        }
                     } else null,
                     keyboardOptions = KeyboardOptions(
                         keyboardType = KeyboardType.Phone,
@@ -558,7 +569,9 @@ private fun ClientSearchBar(
     BasicTextField(
         value = query,
         onValueChange = onQueryChange,
-        modifier = modifier.fillMaxWidth(),
+        modifier = modifier
+            .fillMaxWidth()
+            .semantics { contentDescription = "Buscar cliente por nome ou telefone" },
         singleLine = true,
         textStyle = MaterialTheme.typography.bodyMedium.copy(
             fontSize = 15.sp,

@@ -4,6 +4,8 @@ import com.barberflow.app.conversationDisplayName
 import com.barberflow.app.data.ClientEntity
 import com.barberflow.app.data.ConversationSessionEntity
 import com.barberflow.app.data.MessagingBindingEntity
+import com.barberflow.app.screens.RobotBannerKind
+import com.barberflow.app.screens.buildRobotBannerModel
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -138,5 +140,39 @@ class RobotStatusTest {
         assertFalse(isAndroidSupportedForRobot(26))
         assertFalse(isAndroidSupportedForRobot(27))
         assertTrue(isAndroidSupportedForRobot(28))
+    }
+
+    @Test fun `Hoje robot banner shows unsupported android message without active state or Ligar action below api 28`() {
+        for (sdk in listOf(26, 27)) {
+            val supported = isAndroidSupportedForRobot(sdk)
+            for (candidate in listOf(
+                ok.copy(androidSupported = supported),
+                ok.copy(androidSupported = supported, paused = true),
+                ok.copy(androidSupported = supported, whatsappBusinessInstalled = false),
+            )) {
+                val banner = buildRobotBannerModel(candidate)
+                assertEquals(RobotBannerKind.UNSUPPORTED_ANDROID, banner.kind)
+                assertEquals(UNSUPPORTED_ANDROID_ROBOT_MESSAGE, banner.text)
+                assertNull(banner.actionLabel)
+            }
+        }
+
+        val activeBanner = buildRobotBannerModel(ok.copy(androidSupported = isAndroidSupportedForRobot(28)))
+        assertEquals(RobotBannerKind.ACTIVE, activeBanner.kind)
+        assertEquals("Robô respondendo no WhatsApp", activeBanner.text)
+        assertNull(activeBanner.actionLabel)
+
+        val offBanner = buildRobotBannerModel(ok.copy(paused = true))
+        assertEquals(RobotBannerKind.OFF, offBanner.kind)
+        assertEquals("Robô desligado no WhatsApp", offBanner.text)
+        assertEquals("Ligar", offBanner.actionLabel)
+
+        val missingBusinessBanner = buildRobotBannerModel(ok.copy(whatsappBusinessInstalled = false))
+        assertEquals(RobotBannerKind.MISSING_WHATSAPP_BUSINESS, missingBusinessBanner.kind)
+        assertEquals("Instalar", missingBusinessBanner.actionLabel)
+
+        val checkingBanner = buildRobotBannerModel(null)
+        assertEquals(RobotBannerKind.CHECKING, checkingBanner.kind)
+        assertNull(checkingBanner.actionLabel)
     }
 }

@@ -6,6 +6,8 @@ import android.content.Context
 import android.content.pm.PackageManager
 import android.provider.Settings
 import android.service.notification.NotificationListenerService
+import androidx.core.app.NotificationManagerCompat
+import com.barberflow.app.messaging.MessagingSettings
 import com.barberflow.app.messaging.WhatsAppNotificationService
 
 /**
@@ -14,31 +16,53 @@ import com.barberflow.app.messaging.WhatsAppNotificationService
  * with no visible reason. The activation code is local and offline: nothing here touches the network.
  */
 internal object AppStartup {
+    private val rebindLock = Any()
+
+    @Volatile
+    internal var listenerRebinder: (Context) -> Unit = ::performRebindListener
+
     /** Remove-then-readd values: two distinct writes force the system to observe a change. */
     fun listenerToggleValues(current: String, component: String): Pair<String, String> {
-        val others = current.split(':').filter { it.isNotBlank() && it != component }.distinct()
-        return others.joinToString(":") to (others + component).joinToString(":")
+        val trimmedComponent = component.trim()
+        val target = expandComponent(trimmedComponent)
+        val seen = LinkedHashSet<String>()
+        val others = buildList {
+            for (raw in current.split(':')) {
+                val entry = raw.trim()
+                if (entry.isEmpty()) continue
+                val expanded = expandComponent(entry)
+                if (expanded == target) continue
+                if (seen.add(expanded)) add(entry)
+            }
+        }
+        return others.joinToString(":") to (others + trimmedComponent).joinToString(":")
     }
 
     /** O acesso às notificações é decisão do barbeiro: só alterna se o componente já está liberado. */
     fun shouldToggleListener(current: String, component: String): Boolean {
-        val target = expandComponent(component)
+        val target = expandComponent(component.trim())
         return current.split(':').any { it.isNotBlank() && expandComponent(it.trim()) == target }
     }
 
     /** "pacote/.Classe" e "pacote/pacote.Classe" são o mesmo componente. */
     private fun expandComponent(flat: String): String {
-        val slash = flat.indexOf('/')
-        if (slash <= 0) return flat
-        val pkg = flat.substring(0, slash)
-        val cls = flat.substring(slash + 1)
-        return if (cls.startsWith(".")) "$pkg/$pkg$cls" else flat
+        val trimmed = flat.trim()
+        val slash = trimmed.indexOf('/')
+        if (slash <= 0) return trimmed
+        val pkg = trimmed.substring(0, slash)
+        val cls = trimmed.substring(slash + 1)
+        return if (cls.startsWith(".")) "$pkg/$pkg$cls" else trimmed
     }
 
     fun rebindListener(context: Context) {
-        val component = ComponentName(context, WhatsAppNotificationService::class.java).flattenToString()
+        listenerRebinder(context)
+    }
+
+    internal fun performRebindListener(context: Context) = synchronized(rebindLock) {
+        val componentName = ComponentName(context, WhatsAppNotificationService::class.java)
+        val component = componentName.flattenToString()
         try {
-            NotificationListenerService.requestRebind(ComponentName(context, WhatsAppNotificationService::class.java))
+            NotificationListenerService.requestRebind(componentName)
         } catch (_: RuntimeException) { }
         try {
             if (context.checkSelfPermission(Manifest.permission.WRITE_SECURE_SETTINGS) == PackageManager.PERMISSION_GRANTED) {
@@ -54,8 +78,28 @@ internal object AppStartup {
         } catch (_: RuntimeException) { }
     }
 
-    /** Only rebinds the listener; whether the robot may run is decided by the activation gate. */
-    fun recover(context: Context) {
+    fun shouldRebindOnResume(context: Context): Boolean {
+        if (MessagingSettings(context).listenerConnected) return false
+        return try {
+            NotificationManagerCompat.getEnabledListenerPackages(context).contains(context.packageName)
+        } catch (_: RuntimeException) {
+            false
+        }
+    }
+
+    fun rebindListenerIfDisconnected(context: Context): Boolean {
+        if (!shouldRebindOnResume(context)) return false
         rebindListener(context)
+        return true
+    }
+
+    /**
+     * Only rebinds the listener when it is currently disconnected; rotating the screen with a
+     * healthy listener must never toggle secure settings and drop the active connection.
+     */
+    fun recover(context: Context) {
+        if (!MessagingSettings(context).listenerConnected) {
+            rebindListener(context)
+        }
     }
 }

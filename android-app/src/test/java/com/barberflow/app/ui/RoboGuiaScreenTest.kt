@@ -7,10 +7,16 @@ import android.content.Intent
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageInfo
 import android.provider.Settings
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.state.ToggleableState
 import androidx.test.core.app.ApplicationProvider
 import com.barberflow.app.activation.ActivationResult
 import com.barberflow.app.activation.ActivationRuntime
 import com.barberflow.app.activation.TestKeys
+import com.barberflow.app.data.ClientEntity
+import com.barberflow.app.data.ProfessionalEntity
+import com.barberflow.app.data.ServiceEntity
+import com.barberflow.app.data.WorkingHoursEntity
 import com.barberflow.app.instalacao.WHATSAPP_BUSINESS_MARKET_URI
 import com.barberflow.app.instalacao.WHATSAPP_BUSINESS_PACKAGE
 import com.barberflow.app.instalacao.WHATSAPP_BUSINESS_PLAY_WEB_URI
@@ -18,8 +24,11 @@ import com.barberflow.app.instalacao.abrirLojaWhatsAppBusiness
 import com.barberflow.app.instalacao.isWhatsAppBusinessInstalled
 import com.barberflow.app.instalacao.settingsActivityLauncher
 import com.barberflow.app.messaging.MessagingSettings
+import com.barberflow.app.messaging.UNSUPPORTED_ANDROID_ROBOT_MESSAGE
+import com.barberflow.app.messaging.robotSdkIntProvider
 import com.barberflow.app.ui.shell.AppNavigationState
 import com.barberflow.app.ui.shell.Destination
+import com.barberflow.app.ui.shell.InstallItem
 import com.barberflow.app.ui.shell.MainTab
 import com.barberflow.licensing.DeviceCode
 import java.io.File
@@ -191,6 +200,76 @@ class RoboGuiaScreenTest : ShellHarness() {
             activity.doesNotShow("Abra as Configurações do celular e procure “Acesso a notificações”.")
         } finally {
             settingsActivityLauncher = previousLauncher
+        }
+    }
+
+    @Test
+    fun `android 8 disables robot in Conversas RoboGuia Hoje and Onboarding with unsupported message`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val settings = MessagingSettings(context)
+        val previousSdkProvider = robotSdkIntProvider
+        var keysDir: File? = null
+        try {
+            robotSdkIntProvider = { 26 }
+            Settings.Secure.putString(context.contentResolver, Settings.Secure.ANDROID_ID, "0123456789abcdef")
+            keysDir = File(context.cacheDir, "test-keys-${System.nanoTime()}").apply { mkdirs() }
+            val keys = TestKeys(keysDir)
+            val deviceId = DeviceCode.deviceIdFor("0123456789abcdef", context.packageName)
+            val activationController = ActivationRuntime.newController(context, keys.verifier)
+            runBlocking {
+                activationController.initialize()
+                assertEquals(ActivationResult.ACTIVATED, activationController.activate(keys.issuer().issue(deviceId)))
+                db.dao().saveService(ServiceEntity("s1", "Corte", 30, 3_500L))
+                db.dao().saveProfessional(ProfessionalEntity("p1", "Rafael"))
+                db.dao().saveWorkingHours(WorkingHoursEntity("w1", "p1", 1, 9 * 60, 18 * 60))
+                db.dao().saveClient(ClientEntity("c1", "Maria", "34991234567"))
+            }
+            ActivationRuntime.setForTest(activationController)
+            Settings.Secure.putString(
+                context.contentResolver,
+                "enabled_notification_listeners",
+                "${context.packageName}/com.barberflow.app.messaging.WhatsAppNotificationService",
+            )
+            installFakePackage(context, WHATSAPP_BUSINESS_PACKAGE)
+            settings.operationalEnabled = true
+            settings.setListenerConnected(true)
+            settings.paused = true
+
+            // 1) Conversas: interruptor desligado e travado, sem "Respondendo quem escrever" nem botão "Ligar o robô".
+            val conversas = launch(AppNavigationState().navigate(Destination.InstalacaoItem(InstallItem.CONVERSAS)))
+            conversas.shows("Robô respondendo", UNSUPPORTED_ANDROID_ROBOT_MESSAGE)
+            conversas.doesNotShow("Respondendo quem escrever", "Ligar o robô")
+            val switchNode = roots(conversas).flatMap { it.walk().toList() }
+                .single { it.config.contains(SemanticsProperties.ToggleableState) }
+            assertEquals(ToggleableState.Off, switchNode.config[SemanticsProperties.ToggleableState])
+            assertTrue(switchNode.config.contains(SemanticsProperties.Disabled))
+            assertTrue("Android 8 não pode deixar gravar paused = false", settings.paused)
+
+            // 2) RoboGuia: mostra mensagem de Android 9+ sem botão "Ligar o robô agora" nem banner verde "Pronto!".
+            settings.paused = false
+            val guide = relaunch(AppNavigationState().navigate(Destination.RoboGuia))
+            guide.shows("Ligar o robô do WhatsApp", "Robô indisponível neste Android", UNSUPPORTED_ANDROID_ROBOT_MESSAGE)
+            guide.doesNotShow(
+                "Ligar o robô agora",
+                "Pronto! O robô está respondendo seus clientes.",
+                "Aceito",
+                "Feito",
+            )
+
+            // 3) Hoje: banner mostra UNSUPPORTED_ANDROID_ROBOT_MESSAGE sem "Robô respondendo" nem botão "Ligar".
+            val hoje = relaunch(AppNavigationState().navigate(Destination.Tab(MainTab.HOJE)))
+            hoje.shows(UNSUPPORTED_ANDROID_ROBOT_MESSAGE)
+            hoje.doesNotShow("Robô respondendo no WhatsApp", "Robô desligado no WhatsApp", "Ligar")
+
+            // 4) Onboarding: mesmo com os outros 4 passos prontos, passo 5 não marca feito nem mostra botão "Ligar o robô".
+            val onboarding = relaunch(AppNavigationState().navigate(Destination.InstalacaoItem(InstallItem.AJUDA)))
+            onboarding.shows("4 de 5 prontos", UNSUPPORTED_ANDROID_ROBOT_MESSAGE)
+            onboarding.doesNotShow("Tudo pronto!", "5 de 5 prontos", "Ligar o robô")
+        } finally {
+            robotSdkIntProvider = previousSdkProvider
+            ActivationRuntime.resetForTest()
+            settings.setListenerConnected(false)
+            keysDir?.deleteRecursively()
         }
     }
 }

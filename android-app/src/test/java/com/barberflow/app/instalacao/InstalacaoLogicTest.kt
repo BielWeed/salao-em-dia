@@ -703,4 +703,29 @@ class InstalacaoLogicTest {
         assertEquals(expected, switchPaused.subtitle)
         assertNull(switchPaused.fixDestination)
     }
+
+    @Test
+    fun `dismissed confirmation warnings trigger attention pointing to Funcionamento with singular and plural copy`() {
+        val one = summarizeInstallation(
+            robot = activeRobot,
+            outbox = cleanOutbox,
+            batteryRestricted = false,
+            dismissedConfirmations = 1,
+        )
+        assertEquals(InstallStatus.ATTENTION, one.status)
+        assertEquals("Atenção", one.title)
+        assertEquals(InstallItem.FUNCIONAMENTO, one.actionItem)
+        assertTrue(one.detail.contains("1 confirmação gravada na agenda que não foi enviada"))
+        assertTrue(shouldShowSummaryCard(one))
+
+        val many = summarizeInstallation(
+            robot = activeRobot,
+            outbox = cleanOutbox,
+            batteryRestricted = false,
+            dismissedConfirmations = 3,
+        )
+        assertEquals(InstallStatus.ATTENTION, many.status)
+        assertEquals(InstallItem.FUNCIONAMENTO, many.actionItem)
+        assertTrue(many.detail.contains("3 confirmações gravadas na agenda que não foram enviadas"))
+    }
 }

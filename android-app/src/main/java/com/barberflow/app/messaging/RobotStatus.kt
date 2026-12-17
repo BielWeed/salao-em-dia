@@ -27,7 +27,10 @@ internal const val WHATSAPP_BUSINESS_PACKAGE = "com.whatsapp.w4b"
 const val UNSUPPORTED_ANDROID_ROBOT_MESSAGE =
     "O robô precisa do Android 9 ou mais novo para responder. A agenda funciona normalmente."
 
-internal fun isAndroidSupportedForRobot(sdkInt: Int = Build.VERSION.SDK_INT): Boolean =
+@Volatile
+internal var robotSdkIntProvider: () -> Int = { Build.VERSION.SDK_INT }
+
+internal fun isAndroidSupportedForRobot(sdkInt: Int = robotSdkIntProvider()): Boolean =
     sdkInt >= Build.VERSION_CODES.P
 
 internal fun isWhatsAppBusinessInstalled(context: Context): Boolean = try {
@@ -156,7 +159,11 @@ fun conversationAttention(bindings: List<MessagingBindingEntity>, sessions: List
 }
 
 /** Lê o estado de fora da thread principal (arquivo de ativação, preferências, permissão e banco). */
-suspend fun readRobotStatus(context: Context, db: AppDatabase): RobotStatus = withContext(Dispatchers.IO) {
+suspend fun readRobotStatus(
+    context: Context,
+    db: AppDatabase,
+    sdkInt: Int = robotSdkIntProvider(),
+): RobotStatus = withContext(Dispatchers.IO) {
     val settings = MessagingSettings(context)
     val activation = ActivationRuntime.get(context).also { it.initialize() }
     val counts = conversationStatusCounts(db.dao().messagingBindings().first(), db.dao().conversations().first())
@@ -170,7 +177,7 @@ suspend fun readRobotStatus(context: Context, db: AppDatabase): RobotStatus = wi
         pausedConversations = counts.needsYou,
         blockedConversations = counts.blocked,
         whatsappBusinessInstalled = isWhatsAppBusinessInstalled(context),
-        androidSupported = isAndroidSupportedForRobot(),
+        androidSupported = isAndroidSupportedForRobot(sdkInt),
     )
 }
 

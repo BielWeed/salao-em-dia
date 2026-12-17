@@ -60,6 +60,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import com.barberflow.app.data.AppDatabase
 import com.barberflow.app.messaging.RobotStatus
+import com.barberflow.app.messaging.UNSUPPORTED_ANDROID_ROBOT_MESSAGE
 import com.barberflow.app.messaging.rememberRobotStatus
 import com.barberflow.app.today.DayProgress
 import com.barberflow.app.today.UpcomingAppointmentCardModel
@@ -202,21 +203,62 @@ internal fun HojeScreen(db: AppDatabase, data: AppData, host: ScreenHost) {
     }
 }
 
+internal enum class RobotBannerKind { CHECKING, UNSUPPORTED_ANDROID, ACTIVE, MISSING_WHATSAPP_BUSINESS, OFF }
+
+internal data class RobotBannerModel(
+    val kind: RobotBannerKind,
+    val text: String,
+    val actionLabel: String? = null,
+)
+
+internal fun buildRobotBannerModel(status: RobotStatus?): RobotBannerModel {
+    if (status == null) {
+        return RobotBannerModel(
+            kind = RobotBannerKind.CHECKING,
+            text = "Verificando o robô no WhatsApp…",
+        )
+    }
+    if (!status.androidSupported) {
+        return RobotBannerModel(
+            kind = RobotBannerKind.UNSUPPORTED_ANDROID,
+            text = status.unsupportedAndroidMessage ?: UNSUPPORTED_ANDROID_ROBOT_MESSAGE,
+        )
+    }
+    if (status.isActive) {
+        return RobotBannerModel(
+            kind = RobotBannerKind.ACTIVE,
+            text = "Robô respondendo no WhatsApp",
+        )
+    }
+    val missingOnlyWhatsAppBusiness = !status.whatsappBusinessInstalled &&
+        !status.paused &&
+        status.operationalConsent &&
+        status.notificationPermission &&
+        status.listenerConnected &&
+        status.licensed
+    if (missingOnlyWhatsAppBusiness) {
+        return RobotBannerModel(
+            kind = RobotBannerKind.MISSING_WHATSAPP_BUSINESS,
+            text = "Instale o WhatsApp Business para o robô responder",
+            actionLabel = "Instalar",
+        )
+    }
+    return RobotBannerModel(
+        kind = RobotBannerKind.OFF,
+        text = "Robô desligado no WhatsApp",
+        actionLabel = "Ligar",
+    )
+}
+
 @Composable
 private fun RobotStatusBanner(
     status: RobotStatus?,
     onOpenConversas: () -> Unit,
     onOpenRoboGuia: () -> Unit,
 ) {
-    val missingOnlyWhatsAppBusiness = status != null &&
-        !status.whatsappBusinessInstalled &&
-        !status.paused &&
-        status.operationalConsent &&
-        status.notificationPermission &&
-        status.listenerConnected &&
-        status.licensed
-    when {
-        status == null -> {
+    val model = buildRobotBannerModel(status)
+    when (model.kind) {
+        RobotBannerKind.CHECKING -> {
             Surface(
                 shape = RoundedCornerShape(20.dp),
                 color = MaterialTheme.colorScheme.surface,
@@ -235,7 +277,7 @@ private fun RobotStatusBanner(
                     )
                     Spacer(Modifier.width(10.dp))
                     Text(
-                        text = "Verificando o robô no WhatsApp…",
+                        text = model.text,
                         style = MaterialTheme.typography.labelLarge,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -243,7 +285,38 @@ private fun RobotStatusBanner(
             }
         }
 
-        status.isActive -> {
+        RobotBannerKind.UNSUPPORTED_ANDROID -> {
+            Surface(
+                shape = RoundedCornerShape(24.dp),
+                color = MaterialTheme.colorScheme.primaryContainer,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp),
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Box(
+                        Modifier
+                            .size(8.dp)
+                            .clip(CircleShape)
+                            .background(MaterialTheme.colorScheme.primary),
+                    )
+                    Spacer(Modifier.width(10.dp))
+                    Text(
+                        text = model.text,
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+            }
+        }
+
+        RobotBannerKind.ACTIVE -> {
             Surface(
                 shape = RoundedCornerShape(20.dp),
                 color = MaterialTheme.colorScheme.surface,
@@ -262,7 +335,7 @@ private fun RobotStatusBanner(
                     )
                     Spacer(Modifier.width(10.dp))
                     Text(
-                        text = "Robô respondendo no WhatsApp",
+                        text = model.text,
                         style = MaterialTheme.typography.labelLarge,
                         color = MaterialTheme.colorScheme.onSurface,
                     )
@@ -270,7 +343,7 @@ private fun RobotStatusBanner(
             }
         }
 
-        missingOnlyWhatsAppBusiness -> {
+        RobotBannerKind.MISSING_WHATSAPP_BUSINESS -> {
             Surface(
                 onClick = onOpenRoboGuia,
                 shape = RoundedCornerShape(24.dp),
@@ -293,14 +366,14 @@ private fun RobotStatusBanner(
                     )
                     Spacer(Modifier.width(10.dp))
                     Text(
-                        text = "Instale o WhatsApp Business para o robô responder",
+                        text = model.text,
                         style = MaterialTheme.typography.labelLarge,
                         color = MaterialTheme.colorScheme.onSurface,
                         modifier = Modifier.weight(1f),
                     )
                     Spacer(Modifier.width(12.dp))
                     Text(
-                        text = "Instalar",
+                        text = model.actionLabel.orEmpty(),
                         style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
                         color = MaterialTheme.colorScheme.onPrimaryContainer,
                     )
@@ -308,7 +381,7 @@ private fun RobotStatusBanner(
             }
         }
 
-        else -> {
+        RobotBannerKind.OFF -> {
             Surface(
                 onClick = onOpenConversas,
                 shape = RoundedCornerShape(24.dp),
@@ -331,14 +404,14 @@ private fun RobotStatusBanner(
                     )
                     Spacer(Modifier.width(10.dp))
                     Text(
-                        text = "Robô desligado no WhatsApp",
+                        text = model.text,
                         style = MaterialTheme.typography.labelLarge,
                         color = MaterialTheme.colorScheme.onSurface,
                         modifier = Modifier.weight(1f),
                     )
                     Spacer(Modifier.width(12.dp))
                     Text(
-                        text = "Ligar",
+                        text = model.actionLabel.orEmpty(),
                         style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
                         color = MaterialTheme.colorScheme.onPrimaryContainer,
                     )
@@ -518,7 +591,11 @@ private fun SummaryDarkCard(
                             .fillMaxWidth()
                             .height(IntrinsicSize.Min),
                     ) {
-                        Column(Modifier.weight(0.95f)) {
+                        Column(
+                            Modifier
+                                .weight(0.95f)
+                                .semantics(mergeDescendants = true) {},
+                        ) {
                             Text(
                                 text = "ATENDIMENTOS",
                                 style = MaterialTheme.typography.labelSmall,
@@ -543,7 +620,8 @@ private fun SummaryDarkCard(
                         Column(
                             modifier = Modifier
                                 .weight(1.15f)
-                                .fillMaxHeight(),
+                                .fillMaxHeight()
+                                .semantics(mergeDescendants = true) {},
                             verticalArrangement = Arrangement.SpaceBetween,
                         ) {
                             Text(
@@ -593,17 +671,23 @@ private fun SummaryDarkCard(
                         )
                     }
                     Column(modifier = Modifier.fillMaxWidth()) {
-                        Text(
-                            text = "ATENDIMENTOS",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = BarberColors.DarkCardLabel,
-                        )
-                        Spacer(Modifier.height(4.dp))
-                        Text(
-                            text = appointmentsText,
-                            style = fittedAppointmentsStyle,
-                            color = Color.White,
-                        )
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .semantics(mergeDescendants = true) {},
+                        ) {
+                            Text(
+                                text = "ATENDIMENTOS",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = BarberColors.DarkCardLabel,
+                            )
+                            Spacer(Modifier.height(4.dp))
+                            Text(
+                                text = appointmentsText,
+                                style = fittedAppointmentsStyle,
+                                color = Color.White,
+                            )
+                        }
                         Box(
                             Modifier
                                 .fillMaxWidth()
@@ -611,18 +695,24 @@ private fun SummaryDarkCard(
                                 .height(1.dp)
                                 .background(DarkCardTrack),
                         )
-                        Text(
-                            text = "PREVISTO NO DIA",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = BarberColors.DarkCardLabel,
-                        )
-                        Spacer(Modifier.height(4.dp))
-                        Text(
-                            text = expectedRevenueLabel,
-                            style = fittedRevenueStyle,
-                            color = Color.White,
-                            modifier = Modifier.padding(bottom = 4.dp),
-                        )
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .semantics(mergeDescendants = true) {},
+                        ) {
+                            Text(
+                                text = "PREVISTO NO DIA",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = BarberColors.DarkCardLabel,
+                            )
+                            Spacer(Modifier.height(4.dp))
+                            Text(
+                                text = expectedRevenueLabel,
+                                style = fittedRevenueStyle,
+                                color = Color.White,
+                                modifier = Modifier.padding(bottom = 4.dp),
+                            )
+                        }
                     }
                 }
             }
