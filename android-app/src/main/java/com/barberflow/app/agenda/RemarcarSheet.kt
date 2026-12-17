@@ -791,7 +791,7 @@ internal fun RemarcarSheet(
                 changeClientError = null
                 host.execute {
                     var changeFailure: Exception? = null
-                    val changed = try {
+                    val result = try {
                         BookingStore(db).changeClient(
                             appointmentId = apptId,
                             newClientId = targetId,
@@ -800,19 +800,23 @@ internal fun RemarcarSheet(
                         throw cancelled
                     } catch (error: Exception) {
                         changeFailure = error
-                        false
+                        null
                     }
                     val failure = changeFailure
                     if (failure != null) {
                         val message = feedbackErrorMessage(failure)
                         withContext(Dispatchers.Main) { changeClientError = message }
                         ""
-                    } else if (changed) {
+                    } else if (result?.changed == true) {
                         withContext(Dispatchers.Main) {
                             changeClientError = null
                             onDismiss()
                         }
-                        formatChangeClientSuccessMessage(targetName)
+                        formatChangeClientSuccessMessage(
+                            newClientName = targetName,
+                            previousClientName = currentName,
+                            cancelledPendingReminder = result.cancelledPendingReminder,
+                        )
                     } else {
                         val failureMessage = formatChangeClientFailureMessage(currentName)
                         val stillConfirmed = try {

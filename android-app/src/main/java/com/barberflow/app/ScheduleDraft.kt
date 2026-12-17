@@ -2,7 +2,10 @@ package com.barberflow.app
 
 import androidx.room.withTransaction
 import com.barberflow.app.data.AppDatabase
+import com.barberflow.app.data.BotSettingsEntity
+import com.barberflow.app.data.TimeBlockEntity
 import com.barberflow.app.data.WorkingHoursEntity
+import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
 import java.util.UUID
@@ -54,4 +57,52 @@ suspend fun saveScheduleDraft(db: AppDatabase, professional: String, draft: Sche
         if (replacing != null) dao.deleteWorkingHours(replacing)
         proposed.forEach { dao.saveWorkingHours(it) }
     }
+}
+
+/**
+ * Se [block] começa e termina exatamente no início do dia local em [oldZone] (folga de dia inteiro,
+ * de um ou vários dias), devolve uma cópia reancorada nas mesmas datas locais em [newZone];
+ * bloqueios com hora definida (ou quando o instante não muda) devolvem `null`.
+ */
+fun reanchorAllDayTimeBlock(
+    block: TimeBlockEntity,
+    oldZone: ZoneId,
+    newZone: ZoneId,
+): TimeBlockEntity? {
+    if (oldZone == newZone) return null
+    val startZoned = Instant.ofEpochMilli(block.startsAtEpochMs).atZone(oldZone)
+    val endZoned = Instant.ofEpochMilli(block.endsAtEpochMs).atZone(oldZone)
+    val startDate = startZoned.toLocalDate()
+    val endDate = endZoned.toLocalDate()
+    if (!endDate.isAfter(startDate)) return null
+    val expectedStartMs = startDate.atStartOfDay(oldZone).toInstant().toEpochMilli()
+    val expectedEndMs = endDate.atStartOfDay(oldZone).toInstant().toEpochMilli()
+    if (block.startsAtEpochMs != expectedStartMs || block.endsAtEpochMs != expectedEndMs) return null
+    val newStartMs = startDate.atStartOfDay(newZone).toInstant().toEpochMilli()
+    val newEndMs = endDate.atStartOfDay(newZone).toInstant().toEpochMilli()
+    if (newEndMs <= newStartMs) return null
+    if (newStartMs == block.startsAtEpochMs && newEndMs == block.endsAtEpochMs) return null
+    return block.copy(startsAtEpochMs = newStartMs, endsAtEpochMs = newEndMs)
+}
+
+/**
+ * Salva o fuso horário da barbearia e, na mesma transação, reancora folgas de dia inteiro
+ * do fuso anterior para as mesmas datas no fuso novo. Devolve quantas folgas foram ajustadas.
+ */
+suspend fun saveBusinessTimezone(db: AppDatabase, newZone: ZoneId): Int = db.withTransaction {
+    val dao = db.dao()
+    val current = dao.settingsValue() ?: BotSettingsEntity()
+    val oldZone = runCatching { ZoneId.of(current.timezone) }
+        .getOrDefault(ZoneId.of("America/Sao_Paulo"))
+    dao.saveSettings(current.copy(timezone = newZone.id))
+    if (oldZone == newZone) return@withTransaction 0
+    var adjusted = 0
+    for (block in dao.allTimeBlocks()) {
+        val updated = reanchorAllDayTimeBlock(block, oldZone = oldZone, newZone = newZone)
+        if (updated != null) {
+            dao.saveTimeBlock(updated)
+            adjusted += 1
+        }
+    }
+    adjusted
 }

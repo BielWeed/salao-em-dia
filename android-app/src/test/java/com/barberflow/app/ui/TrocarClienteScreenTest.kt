@@ -7,8 +7,10 @@ import com.barberflow.app.agenda.agendaNowEpochMs
 import com.barberflow.app.data.AppointmentEntity
 import com.barberflow.app.data.ClientEntity
 import com.barberflow.app.data.ProfessionalEntity
+import com.barberflow.app.data.ReminderStore
 import com.barberflow.app.data.ServiceEntity
 import com.barberflow.app.data.WorkingHoursEntity
+import com.barberflow.app.history.reminderRequestKey
 import com.barberflow.app.ui.shell.AppNavigationState
 import com.barberflow.app.ui.shell.Destination
 import com.barberflow.app.ui.shell.MainTab
@@ -20,6 +22,8 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.annotation.Config
 import java.time.LocalDate
+import java.time.LocalDateTime
+import java.time.LocalTime
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
@@ -213,6 +217,72 @@ class TrocarClienteScreenTest : ShellHarness() {
 
             activity.shows("11:30")
             activity.doesNotShow("09:30", "10:00", "10:30", "11:00")
+        } finally {
+            agendaNowEpochMs = System::currentTimeMillis
+        }
+    }
+
+    @Test fun `changing client cancels pending reminder and announces old client name while leaving done reminder silent`() {
+        val day = LocalDate.of(2031, 2, 12)
+        val fakeNow = LocalDateTime.of(day, LocalTime.of(9, 0)).atZone(zone).toInstant().toEpochMilli()
+        val start12 = LocalDateTime.of(day, LocalTime.of(12, 0)).atZone(zone).toInstant().toEpochMilli()
+        val start14 = LocalDateTime.of(day, LocalTime.of(14, 0)).atZone(zone).toInstant().toEpochMilli()
+        val due12 = start12 - 1_800_000L
+        val due14 = start14 - 1_800_000L
+        agendaNowEpochMs = { fakeNow }
+        try {
+            val reminders = ReminderStore(db)
+            val (pendingId, doneId) = runBlocking {
+                db.dao().saveClient(ClientEntity("c1", "Maria", "11900000001"))
+                db.dao().saveClient(ClientEntity("c2", "João", "11900000002"))
+                db.dao().saveClient(ClientEntity("c3", "Ana", "11900000003"))
+                db.dao().saveProfessional(ProfessionalEntity("p1", "Rafael"))
+                db.dao().saveService(ServiceEntity("s1", "Corte", 30, 5_000L))
+                db.dao().insertAppointment(AppointmentEntity("a1", "c1", "p1", "s1", start12, start12 + 1_800_000L, "CONFIRMED"))
+                db.dao().insertAppointment(AppointmentEntity("a2", "c3", "p1", "s1", start14, start14 + 1_800_000L, "CONFIRMED"))
+                val pending = reminders.create("a1", due12, reminderRequestKey("a1", due12), fakeNow)!!
+                val done = reminders.create("a2", due14, reminderRequestKey("a2", due14), fakeNow)!!
+                assertTrue(reminders.markDone(done.id))
+                pending.id to done.id
+            }
+
+            val activity = launch(AppNavigationState().navigate(Destination.Tab(MainTab.AGENDA)))
+            activity.shows("Maria", "Ana")
+
+            // 1) Com lembrete PENDING: cancela o lembrete e avisa com o nome do cliente antigo.
+            val expectedWithReminder = "Horário passado para João. O lembrete marcado para Maria foi cancelado."
+            activity.click("Maria")
+            activity.click("Trocar cliente")
+            activity.click("João")
+            activity.click("Passar horário")
+            activity.shows(expectedWithReminder)
+            val cancelled = awaitDb({ db.dao().reminder(pendingId) }, { it?.status == "CANCELLED" })
+            assertEquals("CANCELLED", cancelled?.status)
+            assertEquals("c2", runBlocking { db.dao().appointment("a1")?.clientId })
+            // Novo cliente consegue criar o mesmo lembrete no mesmo horário.
+            val createdForJoao = runBlocking {
+                reminders.create("a1", due12, reminderRequestKey("a1", due12), fakeNow)
+            }
+            assertEquals("PENDING", createdForJoao?.status)
+            activity.click(expectedWithReminder)
+            activity.doesNotShow(expectedWithReminder)
+
+            // 2) Apenas com lembrete DONE: mantém a mensagem padrão e não altera o lembrete feito.
+            activity.click("Ana")
+            activity.click("Trocar cliente")
+            activity.click("João")
+            activity.click("Passar horário")
+            activity.shows("Horário passado para João.")
+            assertTrue(
+                "esperava exatamente 'Horário passado para João.' sem aviso de lembrete; textos: ${texts(activity)}",
+                texts(activity).any { it == "Horário passado para João." },
+            )
+            assertTrue(
+                "não deveria avisar cancelamento de lembrete quando só havia lembrete DONE; textos: ${texts(activity)}",
+                texts(activity).none { it.contains("lembrete marcado") },
+            )
+            awaitDb({ db.dao().appointment("a2") }, { it?.clientId == "c2" })
+            assertEquals("DONE", runBlocking { db.dao().reminder(doneId)?.status })
         } finally {
             agendaNowEpochMs = System::currentTimeMillis
         }

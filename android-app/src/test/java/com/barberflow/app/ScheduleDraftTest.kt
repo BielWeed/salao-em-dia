@@ -1,8 +1,10 @@
 package com.barberflow.app
 
+import com.barberflow.app.data.TimeBlockEntity
 import com.barberflow.app.data.WorkingHoursEntity
 import org.junit.Assert.*
 import org.junit.Test
+import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
 
@@ -38,5 +40,52 @@ class ScheduleDraftTest {
     }
     @Test fun partialBlockRejectsBackwardHours() {
         assertThrows(IllegalArgumentException::class.java) { scheduleBlockRange(LocalDate.of(2026,9,17),ZoneId.of("America/Sao_Paulo"),false,1080,540) }
+    }
+
+    @Test fun `reanchorAllDayTimeBlock moves single and multi day midnights to new zone and leaves timed blocks untouched`() {
+        val saoPaulo = ZoneId.of("America/Sao_Paulo")
+        val rioBranco = ZoneId.of("America/Rio_Branco")
+        val noronha = ZoneId.of("America/Noronha")
+        val christmas = LocalDate.of(2026, 12, 25)
+
+        val (singleStart, singleEnd) = scheduleBlockRange(christmas, saoPaulo, allDay = true, start = 0, end = 0)
+        val singleDay = TimeBlockEntity("single", "p1", singleStart, singleEnd, "Folga — dia inteiro")
+
+        val toAcre = reanchorAllDayTimeBlock(singleDay, saoPaulo, rioBranco)
+        assertEquals(Instant.parse("2026-12-25T05:00:00Z").toEpochMilli(), toAcre?.startsAtEpochMs)
+        assertEquals(Instant.parse("2026-12-26T05:00:00Z").toEpochMilli(), toAcre?.endsAtEpochMs)
+        assertEquals("Folga — dia inteiro", toAcre?.reason)
+
+        val toNoronha = reanchorAllDayTimeBlock(singleDay, saoPaulo, noronha)
+        assertEquals(Instant.parse("2026-12-25T02:00:00Z").toEpochMilli(), toNoronha?.startsAtEpochMs)
+        assertEquals(Instant.parse("2026-12-26T02:00:00Z").toEpochMilli(), toNoronha?.endsAtEpochMs)
+
+        assertNull(reanchorAllDayTimeBlock(singleDay, saoPaulo, saoPaulo))
+
+        val multiDay = TimeBlockEntity(
+            id = "multi",
+            professionalId = "p1",
+            startsAtEpochMs = LocalDate.of(2026, 12, 24).atStartOfDay(saoPaulo).toInstant().toEpochMilli(),
+            endsAtEpochMs = LocalDate.of(2026, 12, 27).atStartOfDay(saoPaulo).toInstant().toEpochMilli(),
+            reason = "Recesso",
+        )
+        val multiToAcre = reanchorAllDayTimeBlock(multiDay, saoPaulo, rioBranco)
+        assertEquals(Instant.parse("2026-12-24T05:00:00Z").toEpochMilli(), multiToAcre?.startsAtEpochMs)
+        assertEquals(Instant.parse("2026-12-27T05:00:00Z").toEpochMilli(), multiToAcre?.endsAtEpochMs)
+
+        val multiToNoronha = reanchorAllDayTimeBlock(multiDay, saoPaulo, noronha)
+        assertEquals(Instant.parse("2026-12-24T02:00:00Z").toEpochMilli(), multiToNoronha?.startsAtEpochMs)
+        assertEquals(Instant.parse("2026-12-27T02:00:00Z").toEpochMilli(), multiToNoronha?.endsAtEpochMs)
+
+        val (timedStart, timedEnd) = scheduleBlockRange(christmas, saoPaulo, allDay = false, start = 14 * 60, end = 16 * 60)
+        val timed = TimeBlockEntity("timed", "p1", timedStart, timedEnd, "Bloqueio manual")
+        assertNull(reanchorAllDayTimeBlock(timed, saoPaulo, rioBranco))
+        assertNull(reanchorAllDayTimeBlock(timed, saoPaulo, noronha))
+
+        val (morningStart, morningEnd) = scheduleBlockRange(christmas, saoPaulo, allDay = false, start = 0, end = 12 * 60)
+        assertNull(reanchorAllDayTimeBlock(TimeBlockEntity("am", "p1", morningStart, morningEnd, "Manhã"), saoPaulo, rioBranco))
+
+        val (afternoonStart, afternoonEnd) = scheduleBlockRange(christmas, saoPaulo, allDay = false, start = 12 * 60, end = 24 * 60)
+        assertNull(reanchorAllDayTimeBlock(TimeBlockEntity("pm", "p1", afternoonStart, afternoonEnd, "Tarde"), saoPaulo, rioBranco))
     }
 }

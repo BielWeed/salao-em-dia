@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import com.barberflow.app.LocalDataTransfer
+import com.barberflow.app.history.reminderRequestKey
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.flow.first
@@ -166,5 +167,82 @@ class LocalHistoryTest {
         assertEquals(listOf("pending-first", "pending-later"), displayed.take(2).map { it.id })
         assertEquals("done-0", displayed[2].id)
         assertEquals(122, db.dao().reminders().first().size)
+    }
+
+    @Test fun `changing client cancels pending reminder and allows creating same due reminder for new client without rewriting old keys`() = runBlocking {
+        db.dao().saveClient(ClientEntity("client-2", "João", "+5511988888888"))
+        assertTrue(bookings.reserve(booking("a1")))
+        assertTrue(
+            bookings.reserve(
+                AppointmentEntity("a2", "client", "barber", "cut", start + 1_800_000L, start + 3_600_000L, "CONFIRMED"),
+            ),
+        )
+
+        // 1) Lembretes novos criados via ReminderStore (chave escopada por cliente):
+        val dueDone = start - 60_000L
+        val duePending = start - 120_000L
+        val keyDone = reminderRequestKey("a1", dueDone)
+        val keyPending = reminderRequestKey("a1", duePending)
+
+        val mariaDone = reminders.create("a1", dueDone, keyDone, now)!!
+        assertTrue(reminders.markDone(mariaDone.id))
+        val mariaPending = reminders.create("a1", duePending, keyPending, now)!!
+
+        assertEquals("client", reminderClientIdFromRequestKey(mariaDone.requestKey))
+        assertEquals("client", reminderClientIdFromRequestKey(mariaPending.requestKey))
+
+        val transfer = bookings.changeClient("a1", "client-2")
+        assertTrue(transfer.changed)
+        assertTrue(transfer.cancelledPendingReminder)
+        assertEquals(1, transfer.cancelledPendingReminders)
+
+        val storedMariaDone = db.dao().reminder(mariaDone.id)!!
+        val storedMariaPending = db.dao().reminder(mariaPending.id)!!
+        assertEquals("DONE", storedMariaDone.status)
+        assertEquals("CANCELLED", storedMariaPending.status)
+        assertEquals(mariaDone.requestKey, storedMariaDone.requestKey)
+        assertEquals(mariaPending.requestKey, storedMariaPending.requestKey)
+
+        // Mesmo horário/chave lógica agora funciona para João sem colidir no índice único.
+        val joaoForDoneDue = reminders.create("a1", dueDone, keyDone, now)!!
+        val joaoForPendingDue = reminders.create("a1", duePending, keyPending, now)!!
+        assertEquals("PENDING", joaoForDoneDue.status)
+        assertEquals("PENDING", joaoForPendingDue.status)
+        assertNotEquals(mariaDone.id, joaoForDoneDue.id)
+        assertNotEquals(mariaPending.id, joaoForPendingDue.id)
+        assertNotEquals(mariaDone.requestKey, joaoForDoneDue.requestKey)
+        assertNotEquals(mariaPending.requestKey, joaoForPendingDue.requestKey)
+        assertEquals("client-2", reminderClientIdFromRequestKey(joaoForDoneDue.requestKey))
+        assertEquals("client-2", reminderClientIdFromRequestKey(joaoForPendingDue.requestKey))
+        // Idempotência mantida para João.
+        assertEquals(joaoForDoneDue, reminders.create("a1", dueDone, keyDone, now))
+
+        // 2) Lembretes legados (chave antiga sem clientId) não são reescritos e não bloqueiam o novo cliente.
+        val a2Start = start + 1_800_000L
+        val a2DueDone = a2Start - 60_000L
+        val a2DuePending = a2Start - 120_000L
+        val legacyKeyDone = reminderRequestKey("a2", a2DueDone)
+        val legacyKeyPending = reminderRequestKey("a2", a2DuePending)
+        db.dao().insertReminder(ReminderEntity("legacy-done", "a2", a2DueDone, "DONE", legacyKeyDone))
+        db.dao().insertReminder(ReminderEntity("legacy-pending", "a2", a2DuePending, "PENDING", legacyKeyPending))
+
+        // Enquanto ainda pertence a Maria, o legado pendente evita duplicata.
+        assertEquals("legacy-pending", reminders.create("a2", a2DuePending, legacyKeyPending, now)?.id)
+
+        val transferA2 = bookings.changeClient("a2", "client-2")
+        assertTrue(transferA2.changed)
+        assertEquals(1, transferA2.cancelledPendingReminders)
+        assertEquals("CANCELLED", db.dao().reminder("legacy-pending")?.status)
+        assertEquals(legacyKeyDone, db.dao().reminder("legacy-done")?.requestKey)
+        assertEquals(legacyKeyPending, db.dao().reminder("legacy-pending")?.requestKey)
+
+        val joaoAfterLegacyDone = reminders.create("a2", a2DueDone, legacyKeyDone, now)!!
+        val joaoAfterLegacyPending = reminders.create("a2", a2DuePending, legacyKeyPending, now)!!
+        assertEquals("PENDING", joaoAfterLegacyDone.status)
+        assertEquals("PENDING", joaoAfterLegacyPending.status)
+        assertEquals("client-2", reminderClientIdFromRequestKey(joaoAfterLegacyDone.requestKey))
+        assertEquals("client-2", reminderClientIdFromRequestKey(joaoAfterLegacyPending.requestKey))
+        assertEquals(legacyKeyDone, db.dao().reminder("legacy-done")?.requestKey)
+        assertEquals(legacyKeyPending, db.dao().reminder("legacy-pending")?.requestKey)
     }
 }

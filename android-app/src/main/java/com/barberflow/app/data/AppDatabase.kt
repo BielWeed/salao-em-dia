@@ -5,6 +5,7 @@ import android.content.Context
 import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
 import kotlinx.coroutines.flow.Flow
+import java.security.MessageDigest
 import java.time.Instant
 import java.time.ZoneId
 import java.util.Locale
@@ -171,7 +172,7 @@ data class ConversationSessionEntity(
     @Query("SELECT * FROM reminders WHERE requestKey=:key") suspend fun reminderByKey(key: String): ReminderEntity?
     @Insert suspend fun insertReminder(value: ReminderEntity)
     @Query("UPDATE reminders SET status=:status WHERE id=:id AND status='PENDING'") suspend fun finishReminder(id: String, status: String): Int
-    @Query("UPDATE reminders SET status='CANCELLED' WHERE appointmentId=:id AND status='PENDING'") suspend fun cancelPendingReminders(id: String)
+    @Query("UPDATE reminders SET status='CANCELLED' WHERE appointmentId=:id AND status='PENDING'") suspend fun cancelPendingReminders(id: String): Int
     @Query("SELECT COUNT(*) FROM reminders WHERE appointmentId=:id AND status='PENDING'") suspend fun pendingReminderCount(id: String): Int
     @Query("SELECT * FROM local_audit_events ORDER BY occurredAt DESC,id LIMIT 100") fun auditEvents(): Flow<List<AuditEventEntity>>
     @Insert suspend fun insertAuditEvent(value: AuditEventEntity)
@@ -221,6 +222,7 @@ data class ConversationSessionEntity(
     @Query("SELECT * FROM clients ORDER BY name") fun clients(): Flow<List<ClientEntity>>
     @Query("SELECT * FROM working_hours ORDER BY dayOfWeek,startMinute") fun workingHours(): Flow<List<WorkingHoursEntity>>
     @Query("SELECT * FROM time_blocks ORDER BY startsAtEpochMs") fun timeBlocks(): Flow<List<TimeBlockEntity>>
+    @Query("SELECT * FROM time_blocks ORDER BY startsAtEpochMs") suspend fun allTimeBlocks(): List<TimeBlockEntity>
     @Query("SELECT * FROM services WHERE id=:id") suspend fun service(id: String): ServiceEntity?
     @Query("SELECT * FROM professionals WHERE id=:id") suspend fun professional(id: String): ProfessionalEntity?
     @Query("SELECT * FROM clients WHERE id=:id") suspend fun client(id: String): ClientEntity?
@@ -410,18 +412,64 @@ class LocalConversationSettings(private val db: AppDatabase) {
     }
 }
 
+private const val REMINDER_KEY_CLIENT_PREFIX = "c:"
+private const val REMINDER_KEY_HASH_ONLY_PREFIX = "ch:"
+private const val REMINDER_KEY_MAX_LENGTH = 128
+
+/**
+ * Escopa a chave de idempotência do lembrete pelo cliente atual do agendamento sem reescrever chaves
+ * antigas e respeitando o limite de 128 caracteres do índice único `reminders.requestKey`.
+ * Quando cabe no limite, inclui o `clientId` com prefixo de tamanho para o histórico continuar
+ * mostrando para qual cliente o lembrete foi criado mesmo depois de trocar o cliente.
+ */
+internal fun scopedReminderRequestKey(requestKey: String, clientId: String): String {
+    val digest = MessageDigest.getInstance("SHA-256")
+        .digest("${clientId.length}:$clientId:${requestKey.length}:$requestKey".toByteArray(Charsets.UTF_8))
+        .joinToString("") { String.format(Locale.ROOT, "%02x", it) }
+    if (clientId.isBlank()) return "$REMINDER_KEY_HASH_ONLY_PREFIX$digest"
+    val prefix = "$REMINDER_KEY_CLIENT_PREFIX${clientId.length}:$clientId:"
+    return when {
+        prefix.length + digest.length <= REMINDER_KEY_MAX_LENGTH -> "$prefix$digest"
+        prefix.length + 32 <= REMINDER_KEY_MAX_LENGTH -> "$prefix${digest.substring(0, 32)}"
+        else -> "$REMINDER_KEY_HASH_ONLY_PREFIX$digest"
+    }
+}
+
+/** Extrai o `clientId` gravado por [scopedReminderRequestKey], ou `null` para chaves legadas. */
+internal fun reminderClientIdFromRequestKey(requestKey: String): String? {
+    if (!requestKey.startsWith(REMINDER_KEY_CLIENT_PREFIX)) return null
+    val firstColon = REMINDER_KEY_CLIENT_PREFIX.length - 1
+    val secondColon = requestKey.indexOf(':', startIndex = firstColon + 1)
+    if (secondColon <= firstColon + 1) return null
+    val len = requestKey.substring(firstColon + 1, secondColon).toIntOrNull() ?: return null
+    if (len <= 0) return null
+    val clientStart = secondColon + 1
+    val clientEnd = clientStart + len
+    if (clientEnd >= requestKey.length || requestKey[clientEnd] != ':') return null
+    val digest = requestKey.substring(clientEnd + 1)
+    if ((digest.length != 64 && digest.length != 32) || !digest.all { it in '0'..'9' || it in 'a'..'f' }) return null
+    return requestKey.substring(clientStart, clientEnd).takeIf { it.isNotBlank() }
+}
+
 class ReminderStore(private val db: AppDatabase) {
     /** A reminder is only a local operator task. No alarm or outbound message is scheduled. */
     suspend fun create(appointmentId: String, dueAtEpochMs: Long, requestKey: String, now: Long): ReminderEntity? = db.withTransaction {
         if (appointmentId.isBlank() || dueAtEpochMs <= 0 || now < 0 || requestKey.isBlank() || requestKey.length > 128) return@withTransaction null
         val dao = db.dao()
-        dao.reminderByKey(requestKey)?.let { existing ->
+        val appointment = dao.appointment(appointmentId) ?: return@withTransaction null
+        val scopedKey = scopedReminderRequestKey(requestKey, appointment.clientId)
+        dao.reminderByKey(scopedKey)?.let { existing ->
             return@withTransaction existing.takeIf { it.appointmentId == appointmentId && it.dueAtEpochMs == dueAtEpochMs }
         }
-        val appointment = dao.appointment(appointmentId) ?: return@withTransaction null
+        // Chave legada (sem clientId): só reaproveita enquanto pendente; encerrados antigos não bloqueiam outro cliente.
+        dao.reminderByKey(requestKey)?.let { legacy ->
+            if (legacy.status == "PENDING") {
+                return@withTransaction legacy.takeIf { it.appointmentId == appointmentId && it.dueAtEpochMs == dueAtEpochMs }
+            }
+        }
         if (appointment.status != "CONFIRMED" || appointment.startsAtEpochMs <= now || dueAtEpochMs <= now || dueAtEpochMs > appointment.startsAtEpochMs)
             return@withTransaction null
-        ReminderEntity(UUID.randomUUID().toString(), appointmentId, dueAtEpochMs, "PENDING", requestKey).also { dao.insertReminder(it) }
+        ReminderEntity(UUID.randomUUID().toString(), appointmentId, dueAtEpochMs, "PENDING", scopedKey).also { dao.insertReminder(it) }
     }
     suspend fun markDone(id: String): Boolean = finish(id, "DONE")
     suspend fun cancel(id: String): Boolean = finish(id, "CANCELLED")
@@ -431,6 +479,13 @@ class ReminderStore(private val db: AppDatabase) {
         if (current.status != "PENDING") return@withTransaction false
         db.dao().finishReminder(id, target) == 1
     }
+}
+
+data class ChangeClientResult(
+    val changed: Boolean,
+    val cancelledPendingReminders: Int = 0,
+) {
+    val cancelledPendingReminder: Boolean get() = cancelledPendingReminders > 0
 }
 
 class BookingStore(private val db: AppDatabase, private val now: () -> Long = System::currentTimeMillis) {
@@ -475,15 +530,16 @@ class BookingStore(private val db: AppDatabase, private val now: () -> Long = Sy
         true
     }
 
-    suspend fun changeClient(appointmentId: String, newClientId: String): Boolean = db.withTransaction {
-        if (appointmentId.isBlank() || newClientId.isBlank()) return@withTransaction false
-        val current = db.dao().appointment(appointmentId) ?: return@withTransaction false
-        if (current.status != "CONFIRMED") return@withTransaction false
-        if (db.dao().client(newClientId) == null) return@withTransaction false
-        if (current.clientId == newClientId) return@withTransaction true
+    suspend fun changeClient(appointmentId: String, newClientId: String): ChangeClientResult = db.withTransaction {
+        if (appointmentId.isBlank() || newClientId.isBlank()) return@withTransaction ChangeClientResult(changed = false)
+        val current = db.dao().appointment(appointmentId) ?: return@withTransaction ChangeClientResult(changed = false)
+        if (current.status != "CONFIRMED") return@withTransaction ChangeClientResult(changed = false)
+        if (db.dao().client(newClientId) == null) return@withTransaction ChangeClientResult(changed = false)
+        if (current.clientId == newClientId) return@withTransaction ChangeClientResult(changed = true)
         db.dao().updateAppointment(current.copy(clientId = newClientId))
+        val cancelledReminders = db.dao().cancelPendingReminders(appointmentId)
         db.dao().cancelPendingConfirmationsForClient(current.clientId)
-        true
+        ChangeClientResult(changed = true, cancelledPendingReminders = cancelledReminders)
     }
 
     private suspend fun eligible(value: AppointmentEntity, bookedDurationMs: Long? = null, requireServiceLink: Boolean = true): Boolean {

@@ -41,4 +41,31 @@ class TrocarClienteLogicTest {
             formatChangeClientFailureMessage("Maria"),
         )
     }
+
+    @Test fun `success message announces cancelled reminder for previous client when needed`() {
+        assertEquals(
+            "Horário passado para João. O lembrete marcado para Maria foi cancelado.",
+            formatChangeClientSuccessMessage(
+                newClientName = "João",
+                previousClientName = "Maria",
+                cancelledPendingReminder = true,
+            ),
+        )
+        assertEquals(
+            "Horário passado para João.",
+            formatChangeClientSuccessMessage(
+                newClientName = "João",
+                previousClientName = "Maria",
+                cancelledPendingReminder = false,
+            ),
+        )
+        assertEquals(
+            "Horário passado para João. O lembrete marcado para Cliente foi cancelado.",
+            formatChangeClientSuccessMessage(
+                newClientName = "João",
+                previousClientName = "   ",
+                cancelledPendingReminder = true,
+            ),
+        )
+    }
 }

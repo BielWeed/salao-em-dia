@@ -49,9 +49,9 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import com.barberflow.app.HealthPanel
 import com.barberflow.app.data.AppDatabase
-import com.barberflow.app.data.BotSettingsEntity
 import com.barberflow.app.messaging.MessagingSettings
 import com.barberflow.app.messaging.rememberRobotStatus
+import com.barberflow.app.saveBusinessTimezone
 import com.barberflow.app.screens.Execute
 import com.barberflow.app.ui.theme.BarberColors
 import kotlinx.coroutines.CancellationException
@@ -202,8 +202,22 @@ internal fun FuncionamentoPanel(
         }
     }
 
-    val timezoneOptions = remember(zone.id) { timezoneOptionsFor(zone.id) }
-    var selectedZoneId by rememberSaveable(zone.id) { mutableStateOf(zone.id) }
+    var timezoneTouched by rememberSaveable { mutableStateOf(false) }
+    var selectedZoneId by rememberSaveable { mutableStateOf(zone.id) }
+    LaunchedEffect(zone.id) {
+        if (!timezoneTouched) {
+            selectedZoneId = zone.id
+        }
+    }
+    val timezoneOptions = remember(zone.id, selectedZoneId) {
+        val base = timezoneOptionsFor(zone.id)
+        val clean = selectedZoneId.trim()
+        if (clean.isEmpty() || base.any { it.id == clean }) {
+            base
+        } else {
+            base + TimezoneOption(id = clean, label = timezoneLabel(clean))
+        }
+    }
 
     InstalacaoCard {
         Column(
@@ -237,7 +251,10 @@ internal fun FuncionamentoPanel(
                         option = option,
                         selected = selectedZoneId == option.id,
                         enabled = !busy,
-                        onSelect = { selectedZoneId = option.id },
+                        onSelect = {
+                            timezoneTouched = true
+                            selectedZoneId = option.id
+                        },
                     )
                 }
             }
@@ -246,11 +263,15 @@ internal fun FuncionamentoPanel(
                 label = "Salvar horário",
                 enabled = !busy,
                 onClick = {
+                    val chosenZoneId = selectedZoneId.trim()
                     execute {
-                        val validZone = ZoneId.of(selectedZoneId.trim())
-                        val dao = db.dao()
-                        dao.saveSettings((dao.settingsValue() ?: BotSettingsEntity()).copy(timezone = validZone.id))
-                        "Fuso horário salvo. Instantes dos agendamentos foram preservados."
+                        val validZone = ZoneId.of(chosenZoneId)
+                        val adjustedBlocks = saveBusinessTimezone(db, validZone)
+                        withContext(Dispatchers.Main) {
+                            timezoneTouched = false
+                            selectedZoneId = validZone.id
+                        }
+                        formatTimezoneSaveMessage(adjustedBlocks)
                     }
                 },
             )
@@ -315,6 +336,15 @@ internal fun FuncionamentoPanel(
 private val DIAGNOSTIC_LOCALE: Locale = Locale.forLanguageTag("pt-BR")
 private val DIAGNOSTIC_TIME_FORMATTER: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm", DIAGNOSTIC_LOCALE)
 private val DIAGNOSTIC_DATE_FORMATTER: DateTimeFormatter = DateTimeFormatter.ofPattern("dd/MM", DIAGNOSTIC_LOCALE)
+
+internal fun formatTimezoneSaveMessage(adjustedAllDayBlocks: Int): String = when {
+    adjustedAllDayBlocks <= 0 ->
+        "Fuso horário salvo. Instantes dos agendamentos foram preservados."
+    adjustedAllDayBlocks == 1 ->
+        "Fuso horário salvo. 1 folga de dia inteiro foi ajustada para o novo fuso."
+    else ->
+        "Fuso horário salvo. $adjustedAllDayBlocks folgas de dia inteiro foram ajustadas para o novo fuso."
+}
 
 /**
  * Traduz textos técnicos conhecidos de [MessagingSettings.lastDiagnostic] para linguagem simples.

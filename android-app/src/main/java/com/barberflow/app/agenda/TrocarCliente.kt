@@ -73,8 +73,16 @@ internal fun formatChangeClientConfirmMessage(
     return "Passar o horário de $dayMonth às $time de $currentClientName para $newClientName?"
 }
 
-internal fun formatChangeClientSuccessMessage(newClientName: String): String =
+internal fun formatChangeClientSuccessMessage(
+    newClientName: String,
+    previousClientName: String? = null,
+    cancelledPendingReminder: Boolean = false,
+): String = if (cancelledPendingReminder) {
+    val oldName = safeDisplayName(previousClientName, DEFAULT_CLIENT_NAME)
+    "Horário passado para $newClientName. O lembrete marcado para $oldName foi cancelado."
+} else {
     "Horário passado para $newClientName."
+}
 
 internal fun formatChangeClientFailureMessage(currentClientName: String): String =
     "Não foi possível trocar o cliente. O horário continua com $currentClientName."

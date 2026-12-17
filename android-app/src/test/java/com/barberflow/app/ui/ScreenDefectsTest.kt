@@ -21,7 +21,9 @@ import com.barberflow.app.data.ProfessionalEntity
 import com.barberflow.app.data.ProfessionalServiceEntity
 import com.barberflow.app.data.ReminderEntity
 import com.barberflow.app.data.ServiceEntity
+import com.barberflow.app.data.TimeBlockEntity
 import com.barberflow.app.data.WorkingHoursEntity
+import com.barberflow.app.scheduleBlockRange
 import com.barberflow.app.screens.clientesNowEpochMs
 import com.barberflow.app.ui.shell.AppNavigationState
 import com.barberflow.app.ui.shell.Destination
@@ -30,6 +32,7 @@ import com.barberflow.app.ui.shell.MainTab
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -654,5 +657,104 @@ class ScreenDefectsTest : ShellHarness() {
             activity.verticalScrollValue(),
             0.01f,
         )
+    }
+
+    @Test
+    fun `saving timezone in Funcionamento reanchors all day blocks for Rio_Branco and Noronha and announces count`() {
+        val saoPaulo = ZoneId.of("America/Sao_Paulo")
+        val rioBranco = ZoneId.of("America/Rio_Branco")
+        val (allDay1Start, allDay1End) = scheduleBlockRange(LocalDate.of(2026, 12, 25), saoPaulo, allDay = true, start = 0, end = 0)
+        val (timedStart, timedEnd) = scheduleBlockRange(LocalDate.of(2026, 12, 25), saoPaulo, allDay = false, start = 14 * 60, end = 16 * 60)
+
+        runBlocking {
+            db.dao().saveSettings(BotSettingsEntity(timezone = saoPaulo.id))
+            db.dao().saveProfessional(ProfessionalEntity("p1", "Rafael"))
+            db.dao().saveTimeBlock(TimeBlockEntity("all-day-1", "p1", allDay1Start, allDay1End, "Folga — dia inteiro"))
+            db.dao().saveTimeBlock(TimeBlockEntity("timed-1", "p1", timedStart, timedEnd, "Bloqueio manual"))
+        }
+
+        val activity = launch(AppNavigationState().navigate(Destination.InstalacaoItem(InstallItem.FUNCIONAMENTO)))
+        activity.shows("Atual: Horário de Brasília", "Acre", "Salvar horário")
+
+        activity.click("Acre")
+        activity.click("Salvar horário")
+        activity.shows(
+            "Fuso horário salvo. 1 folga de dia inteiro foi ajustada para o novo fuso.",
+            "Atual: Acre",
+        )
+        awaitDb({ db.dao().settingsValue() }, { it?.timezone == "America/Rio_Branco" })
+        val afterAcre = runBlocking { db.dao().allTimeBlocks().associateBy { it.id } }
+        assertEquals(Instant.parse("2026-12-25T05:00:00Z").toEpochMilli(), afterAcre["all-day-1"]?.startsAtEpochMs)
+        assertEquals(Instant.parse("2026-12-26T05:00:00Z").toEpochMilli(), afterAcre["all-day-1"]?.endsAtEpochMs)
+        assertEquals(timedStart, afterAcre["timed-1"]?.startsAtEpochMs)
+        assertEquals(timedEnd, afterAcre["timed-1"]?.endsAtEpochMs)
+
+        // Com 2 folgas de dia inteiro, trocar para Fernando de Noronha reancora ambas e avisa no plural.
+        val (allDay2Start, allDay2End) = scheduleBlockRange(LocalDate.of(2026, 12, 28), rioBranco, allDay = true, start = 0, end = 0)
+        runBlocking {
+            db.dao().saveTimeBlock(TimeBlockEntity("all-day-2", "p1", allDay2Start, allDay2End, "Folga — dia inteiro"))
+        }
+        activity.click("Fernando de Noronha")
+        activity.click("Salvar horário")
+        activity.shows(
+            "Fuso horário salvo. 2 folgas de dia inteiro foram ajustadas para o novo fuso.",
+            "Atual: Fernando de Noronha",
+        )
+        awaitDb({ db.dao().settingsValue() }, { it?.timezone == "America/Noronha" })
+        val afterNoronha = runBlocking { db.dao().allTimeBlocks().associateBy { it.id } }
+        assertEquals(Instant.parse("2026-12-25T02:00:00Z").toEpochMilli(), afterNoronha["all-day-1"]?.startsAtEpochMs)
+        assertEquals(Instant.parse("2026-12-26T02:00:00Z").toEpochMilli(), afterNoronha["all-day-1"]?.endsAtEpochMs)
+        assertEquals(Instant.parse("2026-12-28T02:00:00Z").toEpochMilli(), afterNoronha["all-day-2"]?.startsAtEpochMs)
+        assertEquals(Instant.parse("2026-12-29T02:00:00Z").toEpochMilli(), afterNoronha["all-day-2"]?.endsAtEpochMs)
+        assertEquals(timedStart, afterNoronha["timed-1"]?.startsAtEpochMs)
+        assertEquals(timedEnd, afterNoronha["timed-1"]?.endsAtEpochMs)
+    }
+
+    @Test
+    fun `rotation preserves unsaved timezone selection in Funcionamento when saved zone is not Brasilia`() {
+        runBlocking {
+            db.dao().saveSettings(BotSettingsEntity(timezone = "America/Manaus"))
+        }
+
+        val activity = launch(AppNavigationState().navigate(Destination.InstalacaoItem(InstallItem.FUNCIONAMENTO)))
+        activity.shows("Atual: Amazonas, Rondônia e Roraima", "Acre", "Salvar horário")
+        settle()
+        assertTrue(
+            "o fuso salvo (Manaus) deve começar selecionado antes de o barbeiro tocar",
+            activity.isSelected("Amazonas, Rondônia e Roraima"),
+        )
+
+        // Escolhe Acre sem salvar e gira a tela: a emissão assíncrona de Manaus não pode descartar a escolha.
+        activity.click("Acre")
+        assertTrue(activity.isSelected("Acre"))
+        assertFalse(activity.isSelected("Amazonas, Rondônia e Roraima"))
+
+        val rotated = recreateActivity()
+        rotated.shows("Atual: Amazonas, Rondônia e Roraima", "Acre")
+        Thread.sleep(50)
+        settle()
+        assertTrue("a escolha não salva (Acre) precisa sobreviver à rotação", rotated.isSelected("Acre"))
+        assertFalse(rotated.isSelected("Amazonas, Rondônia e Roraima"))
+        assertEquals("America/Manaus", runBlocking { db.dao().settingsValue()?.timezone })
+
+        // Também funciona ao escolher Horário de Brasília sem salvar e girar.
+        rotated.click("Horário de Brasília")
+        assertTrue(rotated.isSelected("Horário de Brasília"))
+        val rotatedBrasilia = recreateActivity()
+        rotatedBrasilia.shows("Atual: Amazonas, Rondônia e Roraima", "Horário de Brasília")
+        Thread.sleep(50)
+        settle()
+        assertTrue(
+            "a escolha não salva (Horário de Brasília) precisa sobreviver à rotação",
+            rotatedBrasilia.isSelected("Horário de Brasília"),
+        )
+        assertFalse(rotatedBrasilia.isSelected("Amazonas, Rondônia e Roraima"))
+
+        // Salvar finalmente grava o novo fuso e libera a sincronização com o banco.
+        rotatedBrasilia.click("Acre")
+        rotatedBrasilia.click("Salvar horário")
+        rotatedBrasilia.shows("Atual: Acre")
+        val saved = awaitDb({ db.dao().settingsValue() }, { it?.timezone == "America/Rio_Branco" })
+        assertEquals("America/Rio_Branco", saved?.timezone)
     }
 }

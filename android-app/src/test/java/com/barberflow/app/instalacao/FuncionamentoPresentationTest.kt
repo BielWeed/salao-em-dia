@@ -270,4 +270,20 @@ class FuncionamentoPresentationTest {
             )
         }
     }
+
+    @Test
+    fun `formatTimezoneSaveMessage formats zero, singular and plural adjusted all day blocks`() {
+        assertEquals(
+            "Fuso horário salvo. Instantes dos agendamentos foram preservados.",
+            formatTimezoneSaveMessage(0),
+        )
+        assertEquals(
+            "Fuso horário salvo. 1 folga de dia inteiro foi ajustada para o novo fuso.",
+            formatTimezoneSaveMessage(1),
+        )
+        assertEquals(
+            "Fuso horário salvo. 3 folgas de dia inteiro foram ajustadas para o novo fuso.",
+            formatTimezoneSaveMessage(3),
+        )
+    }
 }

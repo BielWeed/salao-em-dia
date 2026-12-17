@@ -153,7 +153,7 @@ class BookingCancelDropsConfirmationTest {
         dao.enqueue(OutboxEntity("reply:old-menu", "wa:old", "menu", "reply:old-menu"))
         dao.enqueue(OutboxEntity("reply:new-wa-confirm", "wa:new", "✅ Horário confirmado", "confirm:new-wa"))
 
-        assertTrue(BookingStore(db).changeClient("a1", "client-new"))
+        assertTrue(BookingStore(db).changeClient("a1", "client-new").changed)
 
         assertEquals("CANCELLED", state("reply:old-wa-confirm"))
         assertEquals("CANCELLED", state("reply:old-session-confirm"))
@@ -161,7 +161,7 @@ class BookingCancelDropsConfirmationTest {
         assertEquals("PENDING", state("reply:new-wa-confirm"))
 
         // Trocar para o mesmo cliente (no-op) não cancela confirmação pendente do cliente atual.
-        assertTrue(BookingStore(db).changeClient("a1", "client-new"))
+        assertTrue(BookingStore(db).changeClient("a1", "client-new").changed)
         assertEquals("PENDING", state("reply:new-wa-confirm"))
     }
 }

@@ -4,6 +4,7 @@ import com.barberflow.app.data.AppointmentEntity
 import com.barberflow.app.data.AuditEventEntity
 import com.barberflow.app.data.ClientEntity
 import com.barberflow.app.data.ReminderEntity
+import com.barberflow.app.data.reminderClientIdFromRequestKey
 import java.security.MessageDigest
 import java.time.Instant
 import java.time.ZoneId
@@ -194,8 +195,11 @@ internal fun buildHistoryScreenModel(
     val appointmentsById = appointments.associateBy { it.id }
     val clientsById = clients.associateBy { it.id }
 
+    fun clientNameForId(clientId: String): String =
+        clientsById[clientId]?.name?.trim()?.takeIf { it.isNotEmpty() } ?: DEFAULT_CLIENT_NAME
+
     fun clientNameFor(appointment: AppointmentEntity): String =
-        clientsById[appointment.clientId]?.name?.trim()?.takeIf { it.isNotEmpty() } ?: DEFAULT_CLIENT_NAME
+        clientNameForId(appointment.clientId)
 
     val futureBookings = appointments
         .filter { it.status == "CONFIRMED" && it.startsAtEpochMs > nowEpochMs }
@@ -215,7 +219,12 @@ internal fun buildHistoryScreenModel(
 
     val reminderModels = reminders.take(MAX_VISIBLE_HISTORY_ITEMS).map { reminder ->
         val booking = appointmentsById[reminder.appointmentId]
-        val clientName = booking?.let(::clientNameFor) ?: UNAVAILABLE_BOOKING_LABEL
+        val reminderClientId = reminderClientIdFromRequestKey(reminder.requestKey)
+        val clientName = when {
+            booking == null -> UNAVAILABLE_BOOKING_LABEL
+            reminderClientId != null -> clientNameForId(reminderClientId)
+            else -> clientNameFor(booking)
+        }
         val appointmentLabel = booking?.let {
             val day = formatRelativeDay(it.startsAtEpochMs, nowEpochMs, zone)
             val time = formatClockTime(it.startsAtEpochMs, zone)

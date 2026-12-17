@@ -65,7 +65,7 @@ class BookingStoreTest {
         assertTrue(store.reserve(first))
         assertTrue(store.reserve(second))
 
-        assertTrue(store.changeClient("a", "client-2"))
+        assertTrue(store.changeClient("a", "client-2").changed)
 
         val updated = db.dao().appointment("a")
         assertEquals(first.copy(clientId = "client-2"), updated)
@@ -84,19 +84,19 @@ class BookingStoreTest {
     @Test fun `changeClient refuses missing appointment, cancelled appointment, and missing new client`() = runBlocking {
         db.dao().saveClient(ClientEntity("client-2", "Carlos", "+5511988888888"))
 
-        assertFalse(store.changeClient("missing", "client-2"))
+        assertFalse(store.changeClient("missing", "client-2").changed)
 
         val confirmed = booking("a", begins)
         assertTrue(store.reserve(confirmed))
-        assertFalse(store.changeClient("a", "unknown-client"))
-        assertFalse(store.changeClient("a", " "))
-        assertFalse(store.changeClient(" ", "client-2"))
+        assertFalse(store.changeClient("a", "unknown-client").changed)
+        assertFalse(store.changeClient("a", " ").changed)
+        assertFalse(store.changeClient(" ", "client-2").changed)
         assertEquals(confirmed, db.dao().appointment("a"))
 
         assertTrue(store.cancel("a"))
         val cancelled = db.dao().appointment("a")!!
-        assertFalse(store.changeClient("a", "client-2"))
-        assertFalse(store.changeClient("a", "client"))
+        assertFalse(store.changeClient("a", "client-2").changed)
+        assertFalse(store.changeClient("a", "client").changed)
         assertEquals(cancelled, db.dao().appointment("a"))
     }
 
@@ -104,7 +104,7 @@ class BookingStoreTest {
         val original = booking("a", begins)
         assertTrue(store.reserve(original))
 
-        assertTrue(store.changeClient("a", "client"))
+        assertTrue(store.changeClient("a", "client").changed)
 
         assertEquals(original, db.dao().appointment("a"))
         assertEquals(listOf(original), db.dao().appointments().first())
@@ -119,7 +119,7 @@ class BookingStoreTest {
         assertEquals(listOf("a"), db.dao().upcoming("client", now).map { it.id })
         assertTrue(db.dao().upcoming("client-2", now).isEmpty())
 
-        assertTrue(store.changeClient("a", "client-2"))
+        assertTrue(store.changeClient("a", "client-2").changed)
 
         assertTrue(db.dao().upcoming("client", now).isEmpty())
         assertEquals(listOf("a"), db.dao().upcoming("client-2", now).map { it.id })
@@ -131,7 +131,7 @@ class BookingStoreTest {
         assertTrue(store.reserve(booking("b1", begins + duration).copy(clientId = "client-2")))
         assertTrue(store.reserve(booking("b2", begins + 2 * duration).copy(clientId = "client-2")))
 
-        assertTrue(store.changeClient("a", "client-2"))
+        assertTrue(store.changeClient("a", "client-2").changed)
 
         assertEquals(listOf("a", "b1", "b2"), db.dao().upcoming("client-2", begins - 60_000L).map { it.id })
     }
@@ -165,5 +165,56 @@ class BookingStoreTest {
                 AppointmentEntity("cross-gap", "client", "barber", "combo", crossStart, crossStart + fortyFiveMin, "CONFIRMED"),
             ),
         )
+    }
+
+    @Test fun `changeClient cancels pending reminders in same transaction, preserves done and other bookings, and reports count`() = runBlocking {
+        db.dao().saveClient(ClientEntity("client-2", "Carlos", "+5511988888888"))
+        val reminders = ReminderStore(db)
+        val now = begins - 3_600_000L
+        assertTrue(store.reserve(booking("a", begins)))
+        assertTrue(store.reserve(booking("b", begins + duration)))
+
+        val pendingA = reminders.create("a", begins - 1_800_000L, "req-pending-a", now)!!
+        val doneA = reminders.create("a", begins - 900_000L, "req-done-a", now)!!
+        assertTrue(reminders.markDone(doneA.id))
+        val pendingB = reminders.create("b", begins + duration - 1_800_000L, "req-pending-b", now)!!
+
+        // Trocar para o mesmo cliente (no-op) não cancela lembrete pendente.
+        val sameClient = store.changeClient("a", "client")
+        assertTrue(sameClient.changed)
+        assertFalse(sameClient.cancelledPendingReminder)
+        assertEquals(0, sameClient.cancelledPendingReminders)
+        assertEquals("PENDING", db.dao().reminder(pendingA.id)?.status)
+
+        // Trocar para outro cliente cancela só o pendente desse agendamento e preserva DONE e outros agendamentos.
+        val transferred = store.changeClient("a", "client-2")
+        assertTrue(transferred.changed)
+        assertTrue(transferred.cancelledPendingReminder)
+        assertEquals(1, transferred.cancelledPendingReminders)
+        assertEquals("client-2", db.dao().appointment("a")?.clientId)
+        assertEquals("CANCELLED", db.dao().reminder(pendingA.id)?.status)
+        assertEquals("DONE", db.dao().reminder(doneA.id)?.status)
+        assertEquals("PENDING", db.dao().reminder(pendingB.id)?.status)
+
+        // Trocar novamente sem lembrete pendente devolve cancelledPendingReminder = false.
+        val withoutPending = store.changeClient("a", "client")
+        assertTrue(withoutPending.changed)
+        assertFalse(withoutPending.cancelledPendingReminder)
+        assertEquals(0, withoutPending.cancelledPendingReminders)
+
+        // Falha ao cancelar lembrete desfaz a troca do cliente na mesma transação.
+        db.openHelper.writableDatabase.execSQL(
+            "CREATE TRIGGER reject_reminder_update BEFORE UPDATE ON reminders BEGIN SELECT RAISE(ABORT, 'test reminder failure'); END",
+        )
+        try {
+            store.changeClient("b", "client-2")
+            fail("Expected transaction rollback when reminder update fails")
+        } catch (_: android.database.sqlite.SQLiteException) {
+            // esperado
+        } finally {
+            db.openHelper.writableDatabase.execSQL("DROP TRIGGER reject_reminder_update")
+        }
+        assertEquals("client", db.dao().appointment("b")?.clientId)
+        assertEquals("PENDING", db.dao().reminder(pendingB.id)?.status)
     }
 }

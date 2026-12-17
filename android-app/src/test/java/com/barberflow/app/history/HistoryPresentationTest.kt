@@ -4,6 +4,7 @@ import com.barberflow.app.data.AppointmentEntity
 import com.barberflow.app.data.AuditEventEntity
 import com.barberflow.app.data.ClientEntity
 import com.barberflow.app.data.ReminderEntity
+import com.barberflow.app.data.scopedReminderRequestKey
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -221,5 +222,64 @@ class HistoryPresentationTest {
         assertTrue(model.hasMoreReminders)
         assertEquals(100, model.events.size)
         assertTrue(model.hasMoreEvents)
+    }
+
+    @Test
+    fun `buildHistoryScreenModel keeps original client name on done and cancelled reminders after client change`() {
+        val now = epochMs(today, LocalTime.of(13, 0))
+        val maria = ClientEntity("c1", "Maria", "")
+        val joao = ClientEntity("c2", "João", "")
+        val start = epochMs(today, LocalTime.of(15, 0))
+        val transferredBooking = AppointmentEntity("a1", "c2", "p1", "s1", start, start + 1_800_000L, "CONFIRMED")
+
+        val due1 = epochMs(today, LocalTime.of(14, 0))
+        val due2 = epochMs(today, LocalTime.of(14, 30))
+        val due3 = epochMs(today, LocalTime.of(14, 45))
+        val mariaDone = ReminderEntity(
+            "r-maria-done",
+            "a1",
+            due1,
+            "DONE",
+            scopedReminderRequestKey(reminderRequestKey("a1", due1), "c1"),
+        )
+        val mariaCancelled = ReminderEntity(
+            "r-maria-cancelled",
+            "a1",
+            due2,
+            "CANCELLED",
+            scopedReminderRequestKey(reminderRequestKey("a1", due2), "c1"),
+        )
+        val joaoPending = ReminderEntity(
+            "r-joao-pending",
+            "a1",
+            due1,
+            "PENDING",
+            scopedReminderRequestKey(reminderRequestKey("a1", due1), "c2"),
+        )
+        val legacyDone = ReminderEntity(
+            "r-legacy-done",
+            "a1",
+            due3,
+            "DONE",
+            reminderRequestKey("a1", due3),
+        )
+
+        val model = buildHistoryScreenModel(
+            appointments = listOf(transferredBooking),
+            reminders = listOf(joaoPending, mariaDone, mariaCancelled, legacyDone),
+            audit = emptyList(),
+            clients = listOf(maria, joao),
+            nowEpochMs = now,
+            zone = zone,
+        )
+
+        val byId = model.reminders.associateBy { it.id }
+        assertEquals("João", byId["r-joao-pending"]?.clientName)
+        assertEquals(ReminderStatusKind.PENDING, byId["r-joao-pending"]?.statusKind)
+        assertEquals("Maria", byId["r-maria-done"]?.clientName)
+        assertEquals(ReminderStatusKind.DONE, byId["r-maria-done"]?.statusKind)
+        assertEquals("Maria", byId["r-maria-cancelled"]?.clientName)
+        assertEquals(ReminderStatusKind.CANCELLED, byId["r-maria-cancelled"]?.statusKind)
+        assertEquals("João", byId["r-legacy-done"]?.clientName)
     }
 }
