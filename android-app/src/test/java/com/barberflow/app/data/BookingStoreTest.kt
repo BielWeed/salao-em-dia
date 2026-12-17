@@ -139,7 +139,8 @@ class BookingStoreTest {
     @Test fun `reserve and reschedule accept appointment crossing contiguous working hour windows`() = runBlocking {
         val zone = ZoneId.of("America/Sao_Paulo")
         val fortyFiveMin = 45 * 60_000L
-        db.dao().saveService(ServiceEntity("combo", "Corte + barba", 45, 5500))
+        db.dao().saveService(ServiceEntity("combo", "Escova + hidratação", 45, 5500))
+        db.dao().saveProfessionalService(ProfessionalServiceEntity("barber", "combo"))
         db.dao().deleteWorkingHours("wed")
         db.dao().saveWorkingHours(WorkingHoursEntity("wed-pm", "barber", 3, 12 * 60, 18 * 60))
         db.dao().saveWorkingHours(WorkingHoursEntity("wed-am", "barber", 3, 9 * 60, 12 * 60))

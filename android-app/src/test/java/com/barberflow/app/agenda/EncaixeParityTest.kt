@@ -163,8 +163,9 @@ class EncaixeParityTest {
     @Test fun `contiguous working hour windows agree between encaixeValido and BookingStore reserve`() = runBlocking {
         val dow = workday.dayOfWeek.value
         val fortyFiveMin = 45 * 60_000L
-        db.dao().saveService(ServiceEntity("combo", "Corte + barba", 45, 5_500L))
-        db.dao().saveProfessional(ProfessionalEntity("barber-seam", "Carlos"))
+        db.dao().saveService(ServiceEntity("combo", "Escova + hidratação", 45, 5_500L))
+        db.dao().saveProfessional(ProfessionalEntity("barber-seam", "Carla"))
+        db.dao().saveProfessionalService(ProfessionalServiceEntity("barber-seam", "combo"))
         db.dao().saveWorkingHours(WorkingHoursEntity("seam-pm", "barber-seam", dow, 12 * 60, 18 * 60))
         db.dao().saveWorkingHours(WorkingHoursEntity("seam-am", "barber-seam", dow, 9 * 60, 12 * 60))
 
