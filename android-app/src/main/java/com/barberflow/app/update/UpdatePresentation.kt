@@ -46,7 +46,7 @@ internal const val UPDATE_PERMISSION_HINT =
     "Permita que o Salão em Dia instale atualizações e depois volte para esta tela."
 
 internal const val UPDATE_PERMISSION_STILL_DENIED_MESSAGE =
-    "A permissão ainda não foi liberada. Em Ajustes, ative 'Permitir desta fonte' para o Barber Flow."
+    "A permissão ainda não foi liberada. Em Ajustes, ative 'Permitir desta fonte' para o Salão em Dia."
 
 internal const val UPDATE_PERMISSION_BUTTON_LABEL = "Permitir atualizações"
 
