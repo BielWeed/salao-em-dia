@@ -17,6 +17,7 @@ import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -481,5 +482,161 @@ class ConversationRobotDefectsTest {
         assertEquals("MAIN", db.menus().get("chat-r2-from-time")?.kind)
         assertTrue(reopenFromTime.reply!!.contains("1️⃣ *Agendar horário*"))
         assertFalse(reopenFromTime.reply!!.contains("entend", ignoreCase = true))
+    }
+
+    @Test
+    fun `m2 - appointments commands after inactivity timeout open appointments list instead of main menu`() = runBlocking {
+        assertTrue(
+            BookingStore(db).reserve(
+                AppointmentEntity("bk-m2", "client", "barber", "cut", now + 120 * minute, now + 150 * minute, "CONFIRMED"),
+            ),
+        )
+
+        listOf("agendamentos", "meus agendamentos", "consultar").forEachIndexed { index, command ->
+            val chat = "chat-m2-$index"
+            send("oi", chat = chat, at = now)
+            send("1", chat = chat, at = now)
+            val atProf = send("1", chat = chat, at = now)
+            assertEquals(Step.PROFESSIONAL, atProf.session.step)
+            assertEquals("cut", atProf.session.service)
+
+            val afterTimeout = now + 40 * minute
+            val result = send(command, chat = chat, at = afterTimeout)
+            assertEquals("[$command] Deve abrir lista de agendamentos", Step.SERVICE, result.session.step)
+            assertNull("[$command] Sessão expirada deve ser limpa", result.session.service)
+            assertEquals("[$command] Menu salvo deve ser APPOINTMENTS", "APPOINTMENTS", db.menus().get(chat)?.kind)
+            val reply = requireNotNull(result.reply)
+            assertTrue(
+                "[$command] Deve listar o agendamento futuro do cliente:\n$reply",
+                reply.contains("1️⃣ Corte com João, 16/09/2026 às 11:00"),
+            )
+            assertFalse("[$command] Não pode enviar aviso de conversa expirada:\n$reply", reply.contains("Faz um tempinho"))
+            assertFalse("[$command] Não pode enviar texto de recomeçar:\n$reply", reply.contains("Vamos começar novamente"))
+            assertFalse("[$command] Não pode abrir o menu principal:\n$reply", reply.contains("1️⃣ *Agendar horário*"))
+
+            val actions = send("1", chat = chat, at = afterTimeout)
+            assertEquals("ACTION", db.menus().get(chat)?.kind)
+            assertTrue(actions.reply!!.contains("1️⃣ *Reagendar*"))
+            assertTrue(actions.reply!!.contains("2️⃣ *Cancelar*"))
+        }
+
+        // Sem agendamentos futuros, após timeout também segue o caminho normal de agendamentos.
+        send("oi", chat = "chat-m2-empty", clientId = "other", at = now)
+        send("1", chat = "chat-m2-empty", clientId = "other", at = now)
+        val emptyAfterTimeout = send("agendamentos", chat = "chat-m2-empty", clientId = "other", at = now + 40 * minute)
+        assertEquals(Step.START, emptyAfterTimeout.session.step)
+        assertNull(db.menus().get("chat-m2-empty"))
+        assertTrue(emptyAfterTimeout.reply!!.contains("Você ainda não tem próximos horários marcados."))
+        assertFalse(emptyAfterTimeout.reply!!.contains("Faz um tempinho"))
+    }
+
+    @Test
+    fun `m3 - changed service or professional warnings start directly with warning without praise intro`() = runBlocking {
+        db.dao().saveConversationPreferences(ConversationPreferencesEntity(stylePresetId = ConversationStyles.PADRAO))
+        db.dao().saveProfessional(ProfessionalEntity("barber2", "Pedro", active = true))
+        db.dao().saveWorkingHours(WorkingHoursEntity("wed2", "barber2", 3, 9 * 60, 18 * 60))
+
+        // 1) Serviço alterado antes da seleção em Step.SERVICE.
+        send("oi", chat = "chat-m3-svc")
+        send("1", chat = "chat-m3-svc")
+        db.dao().saveService(ServiceEntity("cut", "Corte", 30, 2990))
+        val changedService = send("1", chat = "chat-m3-svc")
+        assertEquals(Step.SERVICE, changedService.session.step)
+        val svcReply = requireNotNull(changedService.reply)
+        assertTrue(
+            "Resposta deve começar diretamente pelo aviso de serviço:\n$svcReply",
+            svcReply.startsWith("Esse serviço mudou ou não está disponível. Confira a lista atualizada.\n\n"),
+        )
+        assertFalse("Não pode antepor introdução choose_service:\n$svcReply", svcReply.contains("Vamos agendar seu horário"))
+        assertTrue(svcReply.contains("1️⃣ Corte"))
+
+        // 2) Profissional desativado antes da seleção em Step.PROFESSIONAL.
+        send("oi", chat = "chat-m3-prof")
+        send("1", chat = "chat-m3-prof")
+        send("1", chat = "chat-m3-prof")
+        db.dao().saveProfessional(ProfessionalEntity("barber", "João", active = false))
+        val changedProf = send("1", chat = "chat-m3-prof")
+        assertEquals(Step.PROFESSIONAL, changedProf.session.step)
+        val profReply = requireNotNull(changedProf.reply)
+        assertTrue(
+            "Resposta deve começar diretamente pelo aviso de profissional:\n$profReply",
+            profReply.startsWith("Esse profissional mudou ou não está disponível.\n\n"),
+        )
+        assertFalse("Não pode antepor 'Boa escolha':\n$profReply", profReply.contains("Boa escolha", ignoreCase = true))
+        assertFalse("Não pode antepor 'Show':\n$profReply", profReply.contains("Show", ignoreCase = true))
+        assertTrue(profReply.contains("1️⃣ Pedro"))
+
+        db.dao().saveProfessional(ProfessionalEntity("barber", "João", active = true))
+
+        // 3) Snapshot ausente na confirmação: aviso separado por linha em branco e sem introdução.
+        listOf("oi", "1", "1", "1", "1", "1").forEach { send(it, chat = "chat-m3-snap") }
+        assertEquals("REVIEW", db.dao().conversation("chat-m3-snap")?.step)
+        db.menus().delete("chat-m3-snap")
+        val missingSnapshot = send("1", chat = "chat-m3-snap")
+        assertEquals(Step.SERVICE, missingSnapshot.session.step)
+        val snapReply = requireNotNull(missingSnapshot.reply)
+        assertTrue(
+            "Resposta deve começar pelo aviso seguido de linha em branco:\n$snapReply",
+            snapReply.startsWith("Vamos conferir suas escolhas novamente antes de confirmar.\n\nQual serviço você deseja?"),
+        )
+        assertFalse("Não pode antepor introdução choose_service:\n$snapReply", snapReply.contains("Vamos agendar seu horário"))
+        assertTrue(db.dao().upcoming("client", now).isEmpty())
+
+        // 4) Serviço alterado durante a revisão: aviso separado por linha em branco e sem introdução.
+        listOf("oi", "1", "1", "1", "1", "1").forEach { send(it, chat = "chat-m3-rev-svc") }
+        assertEquals("REVIEW", db.dao().conversation("chat-m3-rev-svc")?.step)
+        db.dao().saveService(ServiceEntity("cut", "Corte", 45, 3500))
+        val changedAtReview = send("1", chat = "chat-m3-rev-svc")
+        assertEquals(Step.SERVICE, changedAtReview.session.step)
+        val revSvcReply = requireNotNull(changedAtReview.reply)
+        assertTrue(
+            "Resposta deve começar pelo aviso de serviço alterado seguido de linha em branco:\n$revSvcReply",
+            revSvcReply.startsWith("O serviço mudou. Confira novamente antes de confirmar.\n\nQual serviço você deseja?"),
+        )
+        assertFalse("Não pode antepor introdução choose_service:\n$revSvcReply", revSvcReply.contains("Vamos agendar seu horário"))
+        assertTrue(db.dao().upcoming("client", now).isEmpty())
+    }
+
+    @Test
+    fun `m4 - message after completed booking and inactivity timeout greets normally instead of expired`() = runBlocking {
+        val completed = listOf("oi", "1", "1", "1", "1", "1", "1")
+            .map { send(it, chat = "chat-m4-obrigado", at = now) }
+            .last()
+        assertEquals(Step.COMPLETE, completed.session.step)
+        val firstBookingId = requireNotNull(completed.bookingId)
+
+        val after40Min = now + 40 * minute
+        val afterThanks = send("obrigado", chat = "chat-m4-obrigado", at = after40Min)
+        assertEquals(Step.SERVICE, afterThanks.session.step)
+        assertFalse(afterThanks.unrecognizedInput)
+        assertEquals("MAIN", db.menus().get("chat-m4-obrigado")?.kind)
+        assertNotEquals(firstBookingId, db.dao().conversation("chat-m4-obrigado")!!.bookingKey)
+        val thanksReply = requireNotNull(afterThanks.reply)
+        assertTrue("Deve usar a saudação normal (greeting):\n$thanksReply", thanksReply.startsWith("*Olá, Maria!* Que bom ter você por aqui. ✂️"))
+        assertTrue("Deve abrir o menu principal:\n$thanksReply", thanksReply.contains("1️⃣ *Agendar horário*"))
+        assertFalse("Não pode enviar texto de expired ('Faz um tempinho'):\n$thanksReply", thanksReply.contains("Faz um tempinho"))
+        assertFalse("Não pode enviar texto de expired ('Vamos começar novamente'):\n$thanksReply", thanksReply.contains("Vamos começar novamente"))
+        assertFalse("Não pode enviar texto de ação já concluída:\n$thanksReply", thanksReply.contains("já foi concluída"))
+
+        val completedOk = listOf("oi", "1", "1", "1", "1", "1", "1")
+            .map { send(it, chat = "chat-m4-ok", at = now) }
+            .last()
+        assertEquals(Step.COMPLETE, completedOk.session.step)
+        val afterOk = send("ok", chat = "chat-m4-ok", at = after40Min)
+        assertEquals(Step.SERVICE, afterOk.session.step)
+        assertEquals("MAIN", db.menus().get("chat-m4-ok")?.kind)
+        val okReply = requireNotNull(afterOk.reply)
+        assertTrue(okReply.startsWith("*Olá, Maria!* Que bom ter você por aqui. ✂️"))
+        assertTrue(okReply.contains("1️⃣ *Agendar horário*"))
+        assertFalse(okReply.contains("Faz um tempinho"))
+        assertFalse(okReply.contains("Vamos começar novamente"))
+
+        // Controle: conversa abandonada no meio + 40 min continua enviando texto de expired.
+        listOf("oi", "1", "1").forEach { send(it, chat = "chat-m4-abandoned", at = now) }
+        assertEquals("PROFESSIONAL", db.dao().conversation("chat-m4-abandoned")?.step)
+        val abandoned = send("obrigado", chat = "chat-m4-abandoned", at = after40Min)
+        assertEquals(Step.SERVICE, abandoned.session.step)
+        assertTrue("Conversa abandonada deve manter texto de expired:\n${abandoned.reply}", abandoned.reply!!.contains("Faz um tempinho"))
+        assertTrue(abandoned.reply!!.contains("Vamos começar novamente"))
     }
 }

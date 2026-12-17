@@ -191,8 +191,9 @@ class PersistentConversationCoordinator(
         val engine = ConversationEngine(menuQuestion = text("menu_question"))
         // WhatsApp automation always operates through numbered menus (menusOnly column retained in Room).
         val menusOnly = true
-        val expired = stored != null && now - stored.updatedAt > preferences.timeoutMinutes * 60_000L
-        val pendingPrompt = if (preservePendingPrompt && stored != null && !expired) {
+        val timedOut = stored != null && now - stored.updatedAt > preferences.timeoutMinutes * 60_000L
+        val expired = timedOut && current.step != Step.COMPLETE
+        val pendingPrompt = if (preservePendingPrompt && stored != null && !timedOut) {
             dao.pendingOutboxForConversation(conversationId)
                 .lastOrNull { !it.deduplicationKey.startsWith(CONFIRMATION_DEDUP_PREFIX) && it.attempts < 3 }
         } else null
@@ -302,19 +303,28 @@ class PersistentConversationCoordinator(
         dao.cancelSupersededOutbox(conversationId)
         val restart = normalizedInput in setOf("menu", "reiniciar") || (menusOnly && normalizedInput == "0")
         val wasComplete = current.step == Step.COMPLETE
-        if (expired || restart) {
+        if (timedOut || restart) {
             current = Session()
             bookingKey = UUID.randomUUID().toString()
             db.menus().delete(conversationId)
         }
-        val action = if (expired || restart) null else actionTransition(current, text, clientId, now, conversationId, menusOnly, engine)
+        val action = when {
+            restart -> null
+            timedOut -> if (normalizedInput in APPOINTMENTS_COMMANDS) {
+                appointmentsMenu(conversationId, clientId, now, menusOnly)
+            } else {
+                null
+            }
+            else -> actionTransition(current, text, clientId, now, conversationId, menusOnly, engine)
+        }
         if (action != null && action.session != current) bookingKey = UUID.randomUUID().toString()
         var transition = when {
             normalizedInput in setOf("atendente", "falar com atendente") -> engine.handle(current, normalizedInput)
+            action != null -> action
             expired -> mainMenu(conversationId, now, engine).let { it.copy(messageKey = "expired") }
-            else -> action ?: validatedTransition(current, text, now, engine, conversationId, clientId, menusOnly, withEmojis)
+            else -> validatedTransition(current, text, now, engine, conversationId, clientId, menusOnly, withEmojis)
         }
-        if (!expired && !restart && wasComplete && transition.session.step != Step.COMPLETE) {
+        if (!timedOut && !restart && wasComplete && transition.session.step != Step.COMPLETE) {
             bookingKey = UUID.randomUUID().toString()
         }
         val bookingAttempt = transition.command is Command.ConfirmBooking
@@ -508,7 +518,12 @@ class PersistentConversationCoordinator(
                         )
                     }
                 } else if (services.none { serviceChoice(it) == selected }) {
-                    servicesMenu(conversationId, now, menusOnly).let { it.copy(reply = "Esse serviço mudou ou não está disponível. Confira a lista atualizada.\n\n${it.reply}") }
+                    servicesMenu(conversationId, now, menusOnly).let {
+                        it.copy(
+                            reply = joinBlocks("Esse serviço mudou ou não está disponível. Confira a lista atualizada.", it.reply),
+                            messageKey = null,
+                        )
+                    }
                 } else professionalsMenu(conversationId, now, engine.handle(current, selected.id).session, selected, menusOnly)
             }
             Step.PROFESSIONAL -> {
@@ -543,7 +558,12 @@ class PersistentConversationCoordinator(
                         )
                     }
                     (selected.id == "qualquer" && professionals.isEmpty()) || (selected.id != "qualquer" && professionals.none { professionalChoice(it) == selected }) ->
-                        professionalsMenu(conversationId, now, current, menu?.service, menusOnly).let { it.copy(reply = "Esse profissional mudou ou não está disponível.\n\n${it.reply}") }
+                        professionalsMenu(conversationId, now, current, menu?.service, menusOnly).let {
+                            it.copy(
+                                reply = joinBlocks("Esse profissional mudou ou não está disponível.", it.reply),
+                                messageKey = null,
+                            )
+                        }
                     else -> {
                         saveMenu(conversationId, now, MenuSnapshot("ACTIVE", service = menu?.service, professional = selected))
                         engine.handle(current, selected.id)
@@ -670,7 +690,7 @@ class PersistentConversationCoordinator(
 
     private suspend fun actionTransition(current: Session, text: String, clientId: String, now: Long, conversationId: String, menusOnly: Boolean, engine: ConversationEngine): Transition? {
         val input = normalize(text)
-        if (input in setOf("agendamentos", "meus agendamentos", "consultar")) {
+        if (input in APPOINTMENTS_COMMANDS) {
             return appointmentsMenu(conversationId, clientId, now, menusOnly)
         }
         if (input in setOf("menu", "reiniciar", "atendente", "falar com atendente")) return null
@@ -888,10 +908,20 @@ class PersistentConversationCoordinator(
         val service = db.dao().service(session.service.orEmpty())
         val expected = MenuSnapshot.read(db.menus().get(conversationId))
         if (expected?.service == null || expected.professional == null || expected.professional.id != session.professional) {
-            return servicesMenu(conversationId, now, menusOnly).let { it.copy(reply = "Vamos conferir suas escolhas novamente antes de confirmar.\n${it.reply}") }
+            return servicesMenu(conversationId, now, menusOnly).let {
+                it.copy(
+                    reply = joinBlocks("Vamos conferir suas escolhas novamente antes de confirmar.", it.reply),
+                    messageKey = null,
+                )
+            }
         }
         if (expected?.service != null && (service == null || serviceChoice(service) != expected.service)) {
-            return servicesMenu(conversationId, now, menusOnly).let { it.copy(reply = "O serviço mudou. Confira novamente antes de confirmar.\n${it.reply}") }
+            return servicesMenu(conversationId, now, menusOnly).let {
+                it.copy(
+                    reply = joinBlocks("O serviço mudou. Confira novamente antes de confirmar.", it.reply),
+                    messageKey = null,
+                )
+            }
         }
         val serviceLinks = if (service != null) db.dao().professionalServicesForService(service.id) else emptyList()
         if (expected?.professional != null && expected.professional.id != "qualquer") {
@@ -1374,5 +1404,6 @@ class PersistentConversationCoordinator(
 
     companion object {
         internal const val CONFIRMATION_DEDUP_PREFIX = "confirm:"
+        private val APPOINTMENTS_COMMANDS = setOf("agendamentos", "meus agendamentos", "consultar")
     }
 }

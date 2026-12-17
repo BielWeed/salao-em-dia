@@ -90,7 +90,9 @@ class OperationalMessageProcessor(
                 for (event in events) {
                     if (dao.insertEvent(InboundEventEntity(event.eventKey, currentTime)) != -1L) {
                         if (event.own) {
-                            if (event.media || !isRobotEcho(batch.identityHash, event.body)) {
+                            if ((initialBinding == null || event.timestamp > initialBinding.automationSince) &&
+                                (event.media || !isRobotEcho(batch.identityHash, event.body))
+                            ) {
                                 ownSeen = true
                             }
                         } else if (!event.media) {

@@ -1400,4 +1400,67 @@ class OperationalMessageProcessorTest {
         assertEquals("SERVICES", db.menus().get(sameSecChat)?.kind)
         assertTrue(fake.sent.last().second.contains("Corte"))
     }
+
+    @Test fun `old own event before resume does not repause conversation when robot is globally disabled`() = runBlocking {
+        val settings = MessagingSettings(context).apply {
+            setListenerConnected(false)
+            clearLocalData()
+            operationalEnabled = true
+            paused = false
+            setListenerConnected(true)
+        }
+        try {
+            val ownAt1000 = Instant.parse("2026-09-16T13:00:00Z").toEpochMilli() // 10:00 America/Sao_Paulo
+            val resumedAt1001 = Instant.parse("2026-09-16T13:01:00Z").toEpochMilli() // 10:01 America/Sao_Paulo
+            val clientAt1002 = Instant.parse("2026-09-16T13:02:00Z").toEpochMilli() // 10:02 America/Sao_Paulo
+
+            assertTrue(bindings.pause(chat))
+            assertTrue(bindings.resume(chat, resumedAt1001))
+            assertFalse(bindings.get(chat)!!.paused)
+            assertEquals(resumedAt1001, bindings.get(chat)!!.automationSince)
+
+            val disabledProcessor = OperationalMessageProcessor(
+                db = db,
+                adapter = fake,
+                enabled = { false },
+                now = { clientAt1002 },
+                settings = settings,
+            )
+            val result = disabledProcessor.process(
+                batch(
+                    event("own-1000", "Já te respondi por aqui", own = true, time = ownAt1000),
+                    event("client-1002", "oi", own = false, time = clientAt1002),
+                ),
+            )
+
+            assertNull(result)
+            assertFalse(
+                "Mensagem própria anterior ao resume com robô global desligado não pode re-pausar a conversa",
+                bindings.get(chat)!!.paused,
+            )
+            assertTrue("Mensagem própria antiga continua registrada em inbound_events", hasInboundEvent("own-1000"))
+            assertTrue(hasInboundEvent("client-1002"))
+            assertTrue(fake.sent.isEmpty())
+            assertEquals("Robô desligado; não respondeu (Cliente)", settings.lastDiagnostic)
+
+            // Ao religar o robô global, a conversa segue ativa e responde à próxima mensagem do cliente.
+            val clientAt1003 = clientAt1002 + 60_000L
+            val enabledProcessor = OperationalMessageProcessor(
+                db = db,
+                adapter = fake,
+                enabled = { true },
+                now = { clientAt1003 },
+                settings = settings,
+            )
+            assertEquals(
+                SendResult.Sent,
+                enabledProcessor.process(batch(event("client-1003", "oi", own = false, time = clientAt1003))),
+            )
+            assertFalse(bindings.get(chat)!!.paused)
+            assertEquals(1, fake.sent.size)
+        } finally {
+            settings.setListenerConnected(false)
+            settings.clearLocalData()
+        }
+    }
 }
