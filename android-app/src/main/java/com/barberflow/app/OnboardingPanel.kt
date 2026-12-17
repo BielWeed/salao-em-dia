@@ -1,12 +1,15 @@
 package com.barberflow.app
 
+import android.content.Context
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
-import androidx.compose.material3.Button
-import androidx.compose.material3.Card
-import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
@@ -18,16 +21,27 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.core.app.NotificationManagerCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import com.barberflow.app.activation.ActivationProblem
 import com.barberflow.app.activation.ActivationRuntime
 import com.barberflow.app.activation.ActivationView
 import com.barberflow.app.data.AppDatabase
+import com.barberflow.app.instalacao.EstadoPasso
+import com.barberflow.app.instalacao.GuiaButtonShape
+import com.barberflow.app.instalacao.GuiaPrimaryStepButton
+import com.barberflow.app.instalacao.GuiaProgressHeader
+import com.barberflow.app.instalacao.GuiaStepCard
+import com.barberflow.app.instalacao.visualStateOf
 import com.barberflow.app.messaging.MessagingSettings
 import com.barberflow.app.ui.shell.BarbeariaSection
 import com.barberflow.app.ui.shell.Destination
@@ -36,18 +50,22 @@ import com.barberflow.app.ui.shell.MainTab
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.combine
-import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.withContext
 
 /** Read-only guidance. The host supplies scrolling, navigation and persistence of dismissal. */
 @Composable
-fun OnboardingPanel(db: AppDatabase, onNavigate: (Destination) -> Unit, onOpenBarbearia: (BarbeariaSection) -> Unit, onFinish: () -> Unit) {
+fun OnboardingPanel(
+    db: AppDatabase,
+    onNavigate: (Destination) -> Unit,
+    onOpenBarbearia: (BarbeariaSection) -> Unit,
+    onFinish: () -> Unit,
+) {
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     var refresh by remember { mutableIntStateOf(0) }
     var progress by remember(db) { mutableStateOf<OnboardingProgress?>(null) }
     var catalogError by remember(db) { mutableStateOf(false) }
-    var status by remember { mutableStateOf<OnboardingRuntimeStatus?>(null) }
-    var runtimeError by remember { mutableStateOf(false) }
+    var status by remember(context) { mutableStateOf<OnboardingRuntimeStatus?>(null) }
 
     LaunchedEffect(db, refresh) {
         catalogError = false
@@ -56,89 +74,290 @@ fun OnboardingPanel(db: AppDatabase, onNavigate: (Destination) -> Unit, onOpenBa
             combine(dao.services(), dao.professionals(), dao.workingHours(), dao.clients()) { services, professionals, hours, clients ->
                 OnboardingProgress.from(services, professionals, hours, clients)
             }.collect { progress = it }
-        } catch (cancelled: CancellationException) { throw cancelled }
-        catch (_: Exception) { progress = null; catalogError = true }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            progress = null
+            catalogError = true
+        }
     }
-    LaunchedEffect(context, refresh) {
-        runtimeError = false
-        status = null
-        try {
-            status = withContext(Dispatchers.IO) {
-                val activation = ActivationRuntime.get(context)
-                activation.initialize() // Só lê o código guardado neste aparelho; sem rede.
-                val settings = MessagingSettings(context)
-                OnboardingRuntimeStatus(activation.view(),
-                    NotificationManagerCompat.getEnabledListenerPackages(context).contains(context.packageName),
-                    settings.listenerConnected, settings.operationalEnabled, settings.paused)
+
+    LaunchedEffect(context, lifecycleOwner, refresh) {
+        lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            status = try {
+                readOnboardingRuntimeStatus(context)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                null
             }
-        } catch (cancelled: CancellationException) { throw cancelled }
-        catch (_: Exception) { runtimeError = true }
+        }
     }
 
-    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        Text("Comece pelo seu negócio", style = MaterialTheme.typography.headlineSmall, modifier = Modifier.semantics { heading() })
-        Text("Cadastre sua equipe e use a agenda neste aparelho. Ativação e acesso às notificações não são necessários para os agendamentos manuais.")
-        Button(onClick = onFinish, modifier = Modifier.fillMaxWidth()) { Text("Usar agenda local") }
-        Text("Você pode rever esta orientação em Instalação › Ajuda. Sair do tutorial não ativa respostas automáticas.")
-        if (progress == null && !catalogError) {
-            LinearProgressIndicator(Modifier.fillMaxWidth())
-            Text("Consultando seus cadastros locais…")
-        }
-        if (catalogError) Text("Não foi possível consultar os cadastros. Tente atualizar; seus dados não foram alterados.")
+    val loadingCatalog = progress == null && !catalogError
+    val steps = onboardingSteps(progress, status)
+    val visualStates = onboardingVisualStates(steps, loading = loadingCatalog)
+    val currentStep = if (loadingCatalog) null else onboardingCurrentStep(steps)
+    val doneCount = visualStates.count { it == EstadoPasso.FEITO }
+    val allDone = visualStates.isNotEmpty() && visualStates.all { it == EstadoPasso.FEITO }
 
-        OnboardingStep("1. Serviços", readiness(progress?.servicesReady, "Há serviço ativo cadastrado", "Cadastre um serviço ativo")) {
-            Text("Informe nome, duração e preço. Esses dados serão usados na agenda e no atendimento pelo WhatsApp.")
-            OutlinedButton(onClick = { onOpenBarbearia(BarbeariaSection.SERVICOS) }) { Text("Configurar serviços") }
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = 8.dp, bottom = 16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Text(
+                text = if (allDone) "Tudo pronto!" else "Vamos preparar sua barbearia",
+                style = MaterialTheme.typography.headlineMedium,
+                color = MaterialTheme.colorScheme.onBackground,
+                modifier = Modifier.semantics { heading() },
+            )
+            Text(
+                text = "5 passos. Leva uns 10 minutos.",
+                style = MaterialTheme.typography.bodyLarge,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
         }
-        OnboardingStep("2. Equipe e expediente", when {
-            progress == null -> "Estado ainda não consultado"
-            progress?.professionalsReady != true -> "Pendente: cadastre um profissional ativo"
-            progress?.hoursReady != true -> "Pendente: configure o expediente de um profissional ativo"
-            else -> "Cadastrado: profissional ativo com expediente"
-        }) {
-            Text("Cadastre os profissionais e seus dias e horários de trabalho. Revise folgas e bloqueios; ter expediente cadastrado não garante um horário livre.")
-            OutlinedButton(onClick = { onOpenBarbearia(BarbeariaSection.EQUIPE) }) { Text("Configurar equipe e expediente") }
+
+        Box(Modifier.padding(top = 4.dp)) {
+            GuiaProgressHeader(
+                states = visualStates,
+                currentStep = currentStep,
+                label = onboardingProgressLabel(doneCount, steps.size),
+            )
         }
-        OnboardingStep("3. Clientes e agenda", readiness(progress?.clientsReady, "Há cliente cadastrado", "Cadastre um cliente")) {
-            Text(if (progress?.localSchedulingReady == true) "Cadastros mínimos presentes. Confira a disponibilidade ao criar seu primeiro agendamento."
-                else "Depois de cadastrar serviço, profissional, expediente e cliente, crie um agendamento manual.")
-            OutlinedButton(onClick = { onNavigate(Destination.Tab(MainTab.CLIENTES)) }) { Text("Abrir clientes") }
-            OutlinedButton(onClick = { onNavigate(Destination.Tab(MainTab.AGENDA)) }) { Text("Abrir agenda") }
+
+        if (catalogError) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(
+                    text = "Não foi possível ler seus cadastros.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error,
+                    modifier = Modifier.weight(1f),
+                )
+                TextButton(
+                    onClick = { refresh++ },
+                    modifier = Modifier.heightIn(min = 48.dp),
+                ) {
+                    Text(
+                        text = "Tentar de novo",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                }
+            }
         }
-        OnboardingStep("4. Veja como o robô responde", "Exemplo de conversa, sem enviar nada") {
-            Text("Em Mensagens do robô, toque em Ver exemplo para ver uma conversa de mentira com o estilo escolhido. Nada é enviado.")
-            OutlinedButton(onClick = { onNavigate(Destination.InstalacaoItem(InstallItem.MENSAGENS)) }) { Text("Ver exemplo de conversa") }
+
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(top = 4.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            steps.forEachIndexed { index, step ->
+                val visualState = visualStates[index]
+                val openStep: () -> Unit = {
+                    when (step.destination) {
+                        OnboardingStepDestination.SERVICOS -> onOpenBarbearia(BarbeariaSection.SERVICOS)
+                        OnboardingStepDestination.EQUIPE -> onOpenBarbearia(BarbeariaSection.EQUIPE)
+                        OnboardingStepDestination.CLIENTES -> onNavigate(Destination.Tab(MainTab.CLIENTES))
+                        OnboardingStepDestination.ATIVACAO -> onNavigate(Destination.InstalacaoItem(InstallItem.ATIVACAO))
+                        OnboardingStepDestination.CONVERSAS -> onNavigate(Destination.InstalacaoItem(InstallItem.CONVERSAS))
+                    }
+                }
+                val compactLabel = if (visualState == EstadoPasso.FEITO) {
+                    "${step.title}, feito"
+                } else {
+                    "${step.title}, pendente"
+                }
+                GuiaStepCard(
+                    number = step.number,
+                    title = step.title,
+                    explanation = step.explanation,
+                    state = visualState,
+                    errorMessage = null,
+                    showFutureExplanation = false,
+                    onCompactClick = openStep,
+                    compactContentDescription = compactLabel,
+                    actionContent = {
+                        GuiaPrimaryStepButton(
+                            label = step.buttonLabel,
+                            onClick = openStep,
+                        )
+                    },
+                )
+            }
         }
-        OnboardingStep("5. Ativação", activationSummary(status?.activation, runtimeError)) {
-            Text("A automação do WhatsApp exige a ativação deste aparelho com o código que você recebe na compra. Não precisa de conta nem de internet.")
-            Text("A agenda local e a exportação continuam disponíveis sem ativação.")
-            OutlinedButton(onClick = { onNavigate(Destination.InstalacaoItem(InstallItem.ATIVACAO)) }) { Text("Abrir ativação") }
+
+        Box(
+            modifier = Modifier.fillMaxWidth(),
+            contentAlignment = Alignment.Center,
+        ) {
+            TextButton(
+                onClick = { onNavigate(Destination.InstalacaoItem(InstallItem.MENSAGENS)) },
+                modifier = Modifier.heightIn(min = 48.dp),
+            ) {
+                Text(
+                    text = "Ver como o robô responde ›",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.primary,
+                    textAlign = TextAlign.Center,
+                )
+            }
         }
-        OnboardingStep("6. Conversas com consentimento", when {
-            runtimeError -> "Não foi possível consultar o estado das mensagens"
-            status == null -> "Consultando estado local…"
-            status?.operationalConsent != true -> "Automação operacional sem consentimento"
-            status?.paused == true -> "Automação operacional pausada"
-            else -> "Consentimento registrado; confira os demais requisitos em Instalação › Conversas"
-        }) {
-            Text("Permissão de notificações: ${when (status?.permission) { true -> "concedida"; false -> "não concedida"; null -> "não consultada" }}. Serviço: ${when (status?.connected) { true -> "conectado"; false -> "desconectado"; null -> "não consultado" }}.")
-            Text("O robô responde todo mundo que escreve no seu WhatsApp Business. Quem não for cliente, você bloqueia em Conversas.")
-            Text("Mensagens próprias detectadas pausam a conversa por segurança.")
-            OutlinedButton(onClick = { onNavigate(Destination.InstalacaoItem(InstallItem.CONVERSAS)) }) { Text("Configurar conversas") }
+
+        if (allDone) {
+            GuiaPrimaryStepButton(
+                label = "Ir para a agenda",
+                onClick = onFinish,
+            )
+        } else {
+            OutlinedButton(
+                onClick = onFinish,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 56.dp),
+                shape = GuiaButtonShape,
+                border = BorderStroke(1.5.dp, MaterialTheme.colorScheme.outline),
+                colors = ButtonDefaults.outlinedButtonColors(
+                    containerColor = MaterialTheme.colorScheme.surface,
+                    contentColor = MaterialTheme.colorScheme.onSurface,
+                ),
+            ) {
+                Text(
+                    text = "Ir para a agenda",
+                    style = MaterialTheme.typography.titleMedium,
+                    textAlign = TextAlign.Center,
+                )
+            }
         }
-        TextButton(onClick = { refresh++ }) { Text("Atualizar estados locais") }
-        Button(onClick = onFinish, modifier = Modifier.fillMaxWidth()) { Text("Concluir orientação") }
+
+        Text(
+            text = "Dá para rever isto em Instalação › Ajuda.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            textAlign = TextAlign.Center,
+            modifier = Modifier.fillMaxWidth(),
+        )
     }
 }
 
-private data class OnboardingRuntimeStatus(val activation: ActivationView, val permission: Boolean,
-    val connected: Boolean, val operationalConsent: Boolean, val paused: Boolean)
+internal data class OnboardingRuntimeStatus(
+    val activation: ActivationView,
+    val permission: Boolean,
+    val connected: Boolean,
+    val operationalConsent: Boolean,
+    val paused: Boolean,
+)
 
-private fun readiness(ready: Boolean?, complete: String, pending: String): String = when (ready) {
-    true -> "Cadastrado: $complete"
-    false -> "Pendente: $pending"
-    null -> "Estado ainda não consultado"
+internal enum class OnboardingStepDestination {
+    SERVICOS,
+    EQUIPE,
+    CLIENTES,
+    ATIVACAO,
+    CONVERSAS,
 }
+
+internal data class OnboardingStepUi(
+    val number: Int,
+    val title: String,
+    val done: Boolean?,
+    val explanation: String,
+    val buttonLabel: String,
+    val destination: OnboardingStepDestination,
+)
+
+internal fun onboardingSteps(
+    progress: OnboardingProgress?,
+    status: OnboardingRuntimeStatus?,
+): List<OnboardingStepUi> = listOf(
+    OnboardingStepUi(
+        number = 1,
+        title = "Serviços",
+        done = progress?.servicesReady,
+        explanation = "Cadastre o que você oferece, com preço e duração.",
+        buttonLabel = "Cadastrar serviço",
+        destination = OnboardingStepDestination.SERVICOS,
+    ),
+    OnboardingStepUi(
+        number = 2,
+        title = "Equipe e horários",
+        done = progress?.let { it.professionalsReady && it.hoursReady },
+        explanation = if (progress?.professionalsReady == true && !progress.hoursReady) {
+            "Falta definir os dias e horários de trabalho."
+        } else {
+            "Cadastre quem atende e os dias de trabalho."
+        },
+        buttonLabel = "Cadastrar equipe",
+        destination = OnboardingStepDestination.EQUIPE,
+    ),
+    OnboardingStepUi(
+        number = 3,
+        title = "Primeiro cliente",
+        done = progress?.clientsReady,
+        explanation = "Cadastre um cliente para fazer o primeiro agendamento.",
+        buttonLabel = "Cadastrar cliente",
+        destination = OnboardingStepDestination.CLIENTES,
+    ),
+    OnboardingStepUi(
+        number = 4,
+        title = "Ativar o aparelho",
+        done = status?.activation?.automationAllowed,
+        explanation = "Use o código que veio na compra. Não precisa de internet.",
+        buttonLabel = "Ativar",
+        destination = OnboardingStepDestination.ATIVACAO,
+    ),
+    OnboardingStepUi(
+        number = 5,
+        title = "Ligar o robô no WhatsApp",
+        done = status?.let { it.permission && it.connected && it.operationalConsent && !it.paused },
+        explanation = "Deixe o robô responder seus clientes no WhatsApp Business.",
+        buttonLabel = "Ligar o robô",
+        destination = OnboardingStepDestination.CONVERSAS,
+    ),
+)
+
+internal fun onboardingCurrentStep(steps: List<OnboardingStepUi>): Int? {
+    val index = steps.indexOfFirst { it.done != true }
+    return if (index >= 0) steps[index].number else null
+}
+
+internal fun onboardingVisualStates(
+    steps: List<OnboardingStepUi>,
+    loading: Boolean,
+): List<EstadoPasso> {
+    if (loading) return List(steps.size) { EstadoPasso.FUTURO }
+    val current = onboardingCurrentStep(steps)
+    return steps.map { step ->
+        visualStateOf(step = step.number, done = step.done == true, current = current)
+    }
+}
+
+internal fun onboardingProgressLabel(doneCount: Int, total: Int): String =
+    if (doneCount == 1) "1 de $total pronto" else "$doneCount de $total prontos"
+
+private suspend fun readOnboardingRuntimeStatus(context: Context): OnboardingRuntimeStatus =
+    withContext(Dispatchers.IO) {
+        val activation = ActivationRuntime.get(context)
+        activation.initialize() // Só lê o código guardado neste aparelho; sem rede.
+        val settings = MessagingSettings(context)
+        OnboardingRuntimeStatus(
+            activation = activation.view(),
+            permission = NotificationManagerCompat.getEnabledListenerPackages(context).contains(context.packageName),
+            connected = settings.listenerConnected,
+            operationalConsent = settings.operationalEnabled,
+            paused = settings.paused,
+        )
+    }
 
 internal fun activationSummary(activation: ActivationView?, error: Boolean): String = when {
     error -> "Não foi possível consultar a ativação"
@@ -146,15 +365,4 @@ internal fun activationSummary(activation: ActivationView?, error: Boolean): Str
     activation.automationAllowed -> "Ativado neste aparelho"
     activation.problem == ActivationProblem.NO_DEVICE_ID -> "Não foi possível ler o código deste aparelho"
     else -> "Falta ativar: abra Instalação › Ativar o aparelho"
-}
-
-@Composable
-private fun OnboardingStep(title: String, state: String, content: @Composable () -> Unit) {
-    Card(Modifier.fillMaxWidth()) {
-        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text(title, style = MaterialTheme.typography.titleMedium, modifier = Modifier.semantics { heading() })
-            Text(state)
-            content()
-        }
-    }
 }

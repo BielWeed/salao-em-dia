@@ -86,10 +86,12 @@ class ShellInteractionTest : ShellHarness() {
         val activity = launch(AppNavigationState().navigate(Destination.Instalacao))
         activity.click("Ajuda")
         activity.shows(
-            "Comece pelo seu negócio",
-            "4. Veja como o robô responde",
-            "Ver exemplo de conversa",
-            "O robô responde todo mundo que escreve no seu WhatsApp Business. Quem não for cliente, você bloqueia em Conversas.",
+            "Vamos preparar sua barbearia",
+            "5 passos. Leva uns 10 minutos.",
+            "Serviços",
+            "Cadastrar serviço",
+            "Ver como o robô responde ›",
+            "Ir para a agenda",
         )
         activity.doesNotShow("4. Experimente sem WhatsApp", "Ver dados de demonstração")
         val allTexts = texts(activity)
@@ -738,12 +740,12 @@ class ShellInteractionTest : ShellHarness() {
         val started = Robolectric.buildActivity(ShellTestActivity::class.java).also { controller = it }
         ShellTestActivity.initial = null
         started.setup(); settle()
-        started.get().shows("Comece pelo seu negócio")
+        started.get().shows("Vamos preparar sua barbearia")
         started.get().click("Clientes")
         started.get().shows("Novo cliente", "Buscar por nome ou telefone")
         started.recreate(); settle()
         started.get().shows("Novo cliente", "Buscar por nome ou telefone")
-        started.get().doesNotShow("Comece pelo seu negócio")
+        started.get().doesNotShow("Vamos preparar sua barbearia")
     }
 
     @Test fun `the orientation itself survives rotation while it is open`() {
@@ -752,7 +754,7 @@ class ShellInteractionTest : ShellHarness() {
         ShellTestActivity.initial = null
         started.setup(); settle()
         started.recreate(); settle()
-        started.get().shows("Comece pelo seu negócio")
+        started.get().shows("Vamos preparar sua barbearia")
     }
 
     @Test fun `the place survives rotation`() {
@@ -870,13 +872,24 @@ class ShellInteractionTest : ShellHarness() {
         finishOnboarding(false)
         val activity = launch(null)
         activity.shows(
-            "Comece pelo seu negócio",
-            "4. Veja como o robô responde",
-            "Exemplo de conversa, sem enviar nada",
-            "Ver exemplo de conversa",
+            "Vamos preparar sua barbearia",
+            "5 passos. Leva uns 10 minutos.",
+            "0 de 5 prontos",
+            "Serviços",
+            "Cadastrar serviço",
+            "Ativar o aparelho",
+            "Ver como o robô responde ›",
+            "Ir para a agenda",
             *barLabels.toTypedArray(),
         )
-        activity.doesNotShow("Abrir o teste do robô", "4. Experimente sem WhatsApp", "Ver dados de demonstração")
+        activity.doesNotShow(
+            "Abrir o teste do robô",
+            "4. Experimente sem WhatsApp",
+            "Ver dados de demonstração",
+            "Usar agenda local",
+            "Concluir orientação",
+            "Atualizar estados locais",
+        )
         assertTrue(
             "a orientação inicial não deve citar Testar o robô; tem: ${texts(activity)}",
             texts(activity).none { it.contains("Testar o robô", ignoreCase = true) },
@@ -889,9 +902,14 @@ class ShellInteractionTest : ShellHarness() {
             "a orientação inicial não deve citar Experimente sem WhatsApp; tem: ${texts(activity)}",
             texts(activity).none { it.contains("Experimente sem WhatsApp", ignoreCase = true) },
         )
-        activity.click("Abrir ativação")
+        val activationRow = roots(activity).flatMap { it.walk().toList() }.firstOrNull { node ->
+            node.config.getOrNull(SemanticsProperties.Role) == androidx.compose.ui.semantics.Role.Button &&
+                node.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty().contains("Ativar o aparelho, pendente")
+        }
+        assertNotNull("linha compacta deve expor Role.Button e rótulo acessível", activationRow)
+        activity.click("Ativar o aparelho")
         activity.shows("Ativação")
-        activity.doesNotShow("Comece pelo seu negócio")
+        activity.doesNotShow("Vamos preparar sua barbearia")
         // do item aberto pela orientação o voltar passa pela Instalação e volta à aba de origem
         activity.onBackPressedDispatcher.onBackPressed(); settle()
         activity.shows("Para o robô funcionar", "Cópia de segurança")
@@ -901,28 +919,29 @@ class ShellInteractionTest : ShellHarness() {
 
     @Test fun `orientation buttons for services team clients and agenda land on the right tab`() {
         for ((button, marker) in listOf(
-            "Configurar serviços" to "Serviços",
-            "Configurar equipe e expediente" to "Equipe",
-            "Abrir clientes" to "Buscar por nome ou telefone",
-            "Abrir agenda" to "Semana",
-            "Ver exemplo de conversa" to "Jeito de falar",
-            "Configurar conversas" to "Robô respondendo",
+            "Cadastrar serviço" to "Serviços",
+            "Equipe e horários" to "Equipe",
+            "Primeiro cliente" to "Buscar por nome ou telefone",
+            "Ver como o robô responde ›" to "Jeito de falar",
+            "Ligar o robô no WhatsApp" to "Robô respondendo",
         )) {
             finishOnboarding(false)
             controller?.let { runCatching { it.pause().stop().destroy() } }
             val activity = launch(null)
+            activity.shows("Vamos preparar sua barbearia", button)
             activity.click(button)
             activity.shows(marker)
-            activity.doesNotShow("Comece pelo seu negócio")
+            activity.doesNotShow("Vamos preparar sua barbearia")
         }
     }
 
     @Test fun `finishing the orientation records it and lands on Hoje`() {
         finishOnboarding(false)
         val activity = launch(null)
-        activity.click("Concluir orientação")
+        activity.shows("Vamos preparar sua barbearia", "Ir para a agenda")
+        activity.click("Ir para a agenda")
         activity.shows(*barLabels.toTypedArray())
-        activity.doesNotShow("Comece pelo seu negócio")
+        activity.doesNotShow("Vamos preparar sua barbearia")
         // Depois deste toque o Robolectric não refaz o layout, e a lista de Hoje (LazyColumn) só compõe o que cabe;
         // por isso "estar em Hoje" se prova pela aba selecionada da barra, não pelo texto da tela.
         assertTrue("Hoje precisa ser a aba selecionada", activity.selectedBarTab() == "Hoje")

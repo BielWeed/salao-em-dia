@@ -1,0 +1,209 @@
+package com.barberflow.app
+
+import com.barberflow.app.activation.ActivationView
+import com.barberflow.app.instalacao.EstadoPasso
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class OnboardingStepsTest {
+    private fun progress(
+        services: Boolean = false,
+        professionals: Boolean = false,
+        hours: Boolean = false,
+        clients: Boolean = false,
+    ) = OnboardingProgress(
+        servicesReady = services,
+        professionalsReady = professionals,
+        hoursReady = hours,
+        clientsReady = clients,
+    )
+
+    private fun status(
+        activated: Boolean = false,
+        permission: Boolean = false,
+        connected: Boolean = false,
+        operationalConsent: Boolean = false,
+        paused: Boolean = true,
+    ) = OnboardingRuntimeStatus(
+        activation = ActivationView(
+            initialized = true,
+            deviceCode = "ABCD-EFGH",
+            activated = activated,
+            problem = null,
+        ),
+        permission = permission,
+        connected = connected,
+        operationalConsent = operationalConsent,
+        paused = paused,
+    )
+
+    @Test
+    fun `nothing ready makes step 1 current`() {
+        val steps = onboardingSteps(progress(), status())
+        assertEquals(1, onboardingCurrentStep(steps))
+        assertEquals(
+            listOf(
+                EstadoPasso.ATUAL,
+                EstadoPasso.FUTURO,
+                EstadoPasso.FUTURO,
+                EstadoPasso.FUTURO,
+                EstadoPasso.FUTURO,
+            ),
+            onboardingVisualStates(steps, loading = false),
+        )
+    }
+
+    @Test
+    fun `services ready advances to team step`() {
+        val steps = onboardingSteps(progress(services = true), status())
+        assertEquals(2, onboardingCurrentStep(steps))
+        assertEquals("Cadastre quem atende e os dias de trabalho.", steps[1].explanation)
+        assertEquals(
+            listOf(
+                EstadoPasso.FEITO,
+                EstadoPasso.ATUAL,
+                EstadoPasso.FUTURO,
+                EstadoPasso.FUTURO,
+                EstadoPasso.FUTURO,
+            ),
+            onboardingVisualStates(steps, loading = false),
+        )
+    }
+
+    @Test
+    fun `pro without hours asks for schedule`() {
+        val steps = onboardingSteps(progress(services = true, professionals = true, hours = false), status())
+        assertEquals(2, onboardingCurrentStep(steps))
+        assertEquals(false, steps[1].done)
+        assertEquals("Falta definir os dias e horários de trabalho.", steps[1].explanation)
+    }
+
+    @Test
+    fun `all five ready leaves no current step`() {
+        val steps = onboardingSteps(
+            progress(services = true, professionals = true, hours = true, clients = true),
+            status(activated = true, permission = true, connected = true, operationalConsent = true, paused = false),
+        )
+        assertNull(onboardingCurrentStep(steps))
+        assertTrue(steps.all { it.done == true })
+        assertEquals(
+            List(5) { EstadoPasso.FEITO },
+            onboardingVisualStates(steps, loading = false),
+        )
+    }
+
+    @Test
+    fun `null status keeps steps 4 and 5 pending`() {
+        val steps = onboardingSteps(
+            progress(services = true, professionals = true, hours = true, clients = true),
+            status = null,
+        )
+        assertNull(steps[3].done)
+        assertNull(steps[4].done)
+        assertEquals(4, onboardingCurrentStep(steps))
+        assertEquals(
+            listOf(
+                EstadoPasso.FEITO,
+                EstadoPasso.FEITO,
+                EstadoPasso.FEITO,
+                EstadoPasso.ATUAL,
+                EstadoPasso.FUTURO,
+            ),
+            onboardingVisualStates(steps, loading = false),
+        )
+    }
+
+    @Test
+    fun `step 5 needs permission consent link unpaused`() {
+        val allCadastros = progress(services = true, professionals = true, hours = true, clients = true)
+        val cases = listOf(
+            status(activated = true, permission = false, connected = true, operationalConsent = true, paused = false),
+            status(activated = true, permission = true, connected = false, operationalConsent = true, paused = false),
+            status(activated = true, permission = true, connected = true, operationalConsent = false, paused = false),
+            status(activated = true, permission = true, connected = true, operationalConsent = true, paused = true),
+        )
+        for (currentStatus in cases) {
+            val steps = onboardingSteps(allCadastros, currentStatus)
+            assertFalse("passo 5 só pode ficar pronto com todos os 4 requisitos", steps[4].done == true)
+            assertEquals(5, onboardingCurrentStep(steps))
+        }
+    }
+
+    @Test
+    fun `loading keeps all five steps neutral`() {
+        val steps = onboardingSteps(
+            progress = null,
+            status = status(activated = true, permission = true, connected = true, operationalConsent = true, paused = false),
+        )
+        assertEquals(
+            List(5) { EstadoPasso.FUTURO },
+            onboardingVisualStates(steps, loading = true),
+        )
+    }
+
+    @Test
+    fun `progress label uses singular only for one`() {
+        assertEquals("0 de 5 prontos", onboardingProgressLabel(0, 5))
+        assertEquals("1 de 5 pronto", onboardingProgressLabel(1, 5))
+        assertEquals("2 de 5 prontos", onboardingProgressLabel(2, 5))
+        assertEquals("5 de 5 prontos", onboardingProgressLabel(5, 5))
+    }
+
+    @Test
+    fun `later done step stays done while step 1 runs`() {
+        val steps = onboardingSteps(
+            progress(),
+            status(activated = true),
+        )
+        assertEquals(1, onboardingCurrentStep(steps))
+        assertEquals(
+            listOf(
+                EstadoPasso.ATUAL,
+                EstadoPasso.FUTURO,
+                EstadoPasso.FUTURO,
+                EstadoPasso.FEITO,
+                EstadoPasso.FUTURO,
+            ),
+            onboardingVisualStates(steps, loading = false),
+        )
+    }
+
+    @Test
+    fun `steps keep fixed order labels and targets`() {
+        val steps = onboardingSteps(progress(), status())
+        assertEquals(listOf(1, 2, 3, 4, 5), steps.map { it.number })
+        assertEquals(
+            listOf(
+                "Serviços",
+                "Equipe e horários",
+                "Primeiro cliente",
+                "Ativar o aparelho",
+                "Ligar o robô no WhatsApp",
+            ),
+            steps.map { it.title },
+        )
+        assertEquals(
+            listOf(
+                "Cadastrar serviço",
+                "Cadastrar equipe",
+                "Cadastrar cliente",
+                "Ativar",
+                "Ligar o robô",
+            ),
+            steps.map { it.buttonLabel },
+        )
+        assertEquals(
+            listOf(
+                OnboardingStepDestination.SERVICOS,
+                OnboardingStepDestination.EQUIPE,
+                OnboardingStepDestination.CLIENTES,
+                OnboardingStepDestination.ATIVACAO,
+                OnboardingStepDestination.CONVERSAS,
+            ),
+            steps.map { it.destination },
+        )
+    }
+}

@@ -58,7 +58,7 @@ class ShellScreensTest : ShellHarness() {
             InstallItem.ATUALIZACOES to "Versão do app",
             InstallItem.COPIA to "Fazer cópia agora",
             InstallItem.HISTORICO to "Lembretes e histórico",
-            InstallItem.AJUDA to "Comece pelo seu negócio",
+            InstallItem.AJUDA to "Vamos preparar sua barbearia",
         )
         assertEquals("todo item precisa de um teste", InstallItem.entries.toSet(), marker.keys)
         for ((item, text) in marker) {
@@ -88,26 +88,30 @@ class ShellScreensTest : ShellHarness() {
         )
     }
 
-    @Test fun `Ajuda shows step 4 about robot example and hides demo data and Experimente sem WhatsApp`() {
+    @Test fun `Ajuda shows 5 steps and hides demo texts`() {
         val activity = launch(AppNavigationState().navigate(Destination.InstalacaoItem(InstallItem.AJUDA)))
         activity.shows(
-            "Comece pelo seu negócio",
-            "1. Serviços",
-            "2. Equipe e expediente",
-            "3. Clientes e agenda",
-            "4. Veja como o robô responde",
-            "Exemplo de conversa, sem enviar nada",
-            "Em Mensagens do robô, toque em Ver exemplo para ver uma conversa de mentira com o estilo escolhido. Nada é enviado.",
-            "Ver exemplo de conversa",
-            "5. Ativação",
-            "6. Conversas com consentimento",
-            "O robô responde todo mundo que escreve no seu WhatsApp Business. Quem não for cliente, você bloqueia em Conversas.",
+            "Vamos preparar sua barbearia",
+            "5 passos. Leva uns 10 minutos.",
+            "0 de 5 prontos",
+            "Serviços",
+            "Equipe e horários",
+            "Primeiro cliente",
+            "Ativar o aparelho",
+            "Ligar o robô no WhatsApp",
+            "Ver como o robô responde ›",
+            "Ir para a agenda",
+            "Dá para rever isto em Instalação › Ajuda.",
         )
         activity.doesNotShow(
             "4. Experimente sem WhatsApp",
             "Opcional: dados de exemplo e prévia",
             "Ver dados de demonstração",
             "Adicionar dados de demonstração",
+            "Usar agenda local",
+            "Concluir orientação",
+            "Atualizar estados locais",
+            "Consultando seus cadastros locais…",
         )
         val allTexts = texts(activity)
         assertTrue(
