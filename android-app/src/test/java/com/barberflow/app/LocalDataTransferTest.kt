@@ -897,7 +897,7 @@ class LocalDataTransferTest {
     }
 
     @Test(timeout = 30_000)
-    fun `exportBackupToUri deletes created document when destination write fails`() = withDatabase { db ->
+    fun `exportBackupToUri deletes only a destination it already truncated`() = withDatabase { db ->
         seedBackup(db)
         val context = ApplicationProvider.getApplicationContext<Context>()
         val targetUri = Uri.parse("content://barberflow.test/document/empty-export")
@@ -944,7 +944,24 @@ class LocalDataTransferTest {
         }.exceptionOrNull()
 
         assertTrue("Destino indisponível deve propagar erro", unavailableFailure is IllegalStateException)
-        assertEquals(listOf(targetUri), deletedUris)
+        // Nothing was truncated: an existing backup chosen for replacement must survive.
+        assertEquals(emptyList<Uri>(), deletedUris)
+
+        val reportFailure = runCatching {
+            exportBackupToUri(
+                context = context,
+                db = db,
+                uri = targetUri,
+                exportReport = { throw IllegalStateException("leitura falhou") },
+                openOutputStream = { _, _ -> error("não deveria abrir o destino") },
+                deleteDocument = { _, uri ->
+                    deletedUris += uri
+                    true
+                },
+            )
+        }.exceptionOrNull()
+        assertTrue("Falha ao montar o backup deve propagar", reportFailure is IllegalStateException)
+        assertEquals(emptyList<Uri>(), deletedUris)
     }
 
     @Test(timeout = 30_000)

@@ -46,7 +46,7 @@ object OperationalNotificationParser {
         val peers = mutableSetOf<Pair<OperationalIdentitySource, String>>()
         var label = "Conversa"
         val parsed = mutableListOf<Triple<String, Long, Boolean>>()
-        var anonymousPeer = false
+        var anonymousName: String? = null
         for (message in messages) {
             val body = message.text?.toString() ?: return null
             if (body.isBlank() || body.length > MAX_BODY || message.timestamp <= 0) return null
@@ -59,13 +59,16 @@ object OperationalNotificationParser {
                     // The conversation shortcut still identifies the 1:1 chat, but only while our own messages stay
                     // distinguishable: a known self identity, and no anonymous sender carrying our own display name.
                     if (shortcut == null || self == null) return null
+                    // One anonymous sender per batch, always named and never with our own name: anything else is ambiguous.
                     val selfName = identityUser.name?.toString()?.trim()
-                    if (selfName.isNullOrEmpty() || person?.name?.toString()?.trim() == selfName) return null
-                    anonymousPeer = true
+                    val name = person?.name?.toString()?.trim()
+                    if (selfName.isNullOrEmpty() || name.isNullOrEmpty() || name == selfName) return null
+                    if (anonymousName != null && anonymousName != name) return null
+                    anonymousName = name
                 } else {
                     peers += identity
                 }
-                if (peers.size > 1 || (anonymousPeer && peers.isNotEmpty())) return null
+                if (peers.size > 1 || (anonymousName != null && peers.isNotEmpty())) return null
                 label = person?.name?.toString()?.take(160)?.takeIf { it.isNotBlank() } ?: "Conversa"
             }
             parsed += Triple(body, message.timestamp, own)

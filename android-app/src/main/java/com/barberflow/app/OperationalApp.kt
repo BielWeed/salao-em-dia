@@ -134,9 +134,6 @@ fun OperationalApp(db: AppDatabase, initialState: AppNavigationState? = null) {
         if (uri != null) {
             val appContext = context.applicationContext ?: context
             if (!executeInFlight.compareAndSet(false, true)) {
-                scope.launch(Dispatchers.IO + NonCancellable) {
-                    runCatching { DocumentsContract.deleteDocument(appContext.contentResolver, uri) }
-                }
                 showFeedback("Exportação não concluída. Seus dados locais permanecem disponíveis.", FeedbackKind.ERROR)
             } else {
                 busy = true
@@ -335,16 +332,20 @@ internal suspend fun exportBackupToUri(
     val appContext = context.applicationContext ?: context
     val resolver = appContext.contentResolver
     return withContext(Dispatchers.IO + NonCancellable) {
+        // Only a file we already truncated is deleted: if the user picked an existing backup to replace,
+        // a failure before opening it must keep the old backup intact.
+        var opened = false
         try {
             val report = exportReport()
             val stream = openOutputStream(resolver, uri) ?: error("Destination unavailable")
+            opened = true
             stream.bufferedWriter(Charsets.UTF_8).use { writer ->
                 writer.write(report.json)
                 writer.flush()
             }
             report.supportsRestore
         } catch (error: Exception) {
-            runCatching { deleteDocument(resolver, uri) }
+            if (opened) runCatching { deleteDocument(resolver, uri) }
             throw error
         }
     }
