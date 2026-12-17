@@ -534,6 +534,7 @@ class ConversationRobotDefectsTest {
     fun `m3 - changed service or professional warnings start directly with warning without praise intro`() = runBlocking {
         db.dao().saveConversationPreferences(ConversationPreferencesEntity(stylePresetId = ConversationStyles.PADRAO))
         db.dao().saveProfessional(ProfessionalEntity("barber2", "Pedro", active = true))
+        db.dao().saveProfessionalService(ProfessionalServiceEntity("barber2", "cut"))
         db.dao().saveWorkingHours(WorkingHoursEntity("wed2", "barber2", 3, 9 * 60, 18 * 60))
 
         // 1) Serviço alterado antes da seleção em Step.SERVICE.
@@ -612,7 +613,7 @@ class ConversationRobotDefectsTest {
         assertEquals("MAIN", db.menus().get("chat-m4-obrigado")?.kind)
         assertNotEquals(firstBookingId, db.dao().conversation("chat-m4-obrigado")!!.bookingKey)
         val thanksReply = requireNotNull(afterThanks.reply)
-        assertTrue("Deve usar a saudação normal (greeting):\n$thanksReply", thanksReply.startsWith("*Olá, Maria!* Que bom ter você por aqui. ✂️"))
+        assertTrue("Deve usar a saudação normal (greeting):\n$thanksReply", thanksReply.startsWith("*Olá, Maria!* Que bom ter você por aqui. ✨"))
         assertTrue("Deve abrir o menu principal:\n$thanksReply", thanksReply.contains("1️⃣ *Agendar horário*"))
         assertFalse("Não pode enviar texto de expired ('Faz um tempinho'):\n$thanksReply", thanksReply.contains("Faz um tempinho"))
         assertFalse("Não pode enviar texto de expired ('Vamos começar novamente'):\n$thanksReply", thanksReply.contains("Vamos começar novamente"))
@@ -626,7 +627,7 @@ class ConversationRobotDefectsTest {
         assertEquals(Step.SERVICE, afterOk.session.step)
         assertEquals("MAIN", db.menus().get("chat-m4-ok")?.kind)
         val okReply = requireNotNull(afterOk.reply)
-        assertTrue(okReply.startsWith("*Olá, Maria!* Que bom ter você por aqui. ✂️"))
+        assertTrue(okReply.startsWith("*Olá, Maria!* Que bom ter você por aqui. ✨"))
         assertTrue(okReply.contains("1️⃣ *Agendar horário*"))
         assertFalse(okReply.contains("Faz um tempinho"))
         assertFalse(okReply.contains("Vamos começar novamente"))

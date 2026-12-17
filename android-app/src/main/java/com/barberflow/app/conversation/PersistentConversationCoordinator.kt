@@ -956,7 +956,7 @@ class PersistentConversationCoordinator(
         }
         if (professionals.isEmpty()) {
             return professionalsMenu(conversationId, now, session.copy(step = Step.PROFESSIONAL, professional = null, date = null, time = null), expected.service, menusOnly)
-                .let { it.copy(reply = "Esse profissional mudou ou não está disponível.\n\n${it.reply}") }
+                .let { it.copy(reply = joinBlocks("Esse profissional mudou ou não está disponível.", it.reply), messageKey = null) }
         }
         for (professional in professionals) {
             val booking = AppointmentEntity(bookingKey, clientId, professional.id, service.id, startsAt, startsAt + service.durationMinutes * 60_000L, "CONFIRMED")
