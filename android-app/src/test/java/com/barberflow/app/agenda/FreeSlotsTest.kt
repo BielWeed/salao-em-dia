@@ -4,6 +4,7 @@ import com.barberflow.app.data.AppointmentEntity
 import com.barberflow.app.data.TimeBlockEntity
 import com.barberflow.app.data.WorkingHoursEntity
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.time.Instant
@@ -590,5 +591,110 @@ class FreeSlotsTest {
             ),
             isolatedFromOtherBarberAndDay,
         )
+    }
+
+    @Test
+    fun `index and freeSlots with 15000 old appointments match future only and honor cross-boundary booking`() {
+        val professionals = listOf(joao, lucas)
+        val workingHours = buildList {
+            for (dow in 1..7) {
+                add(hours("joao-$dow", 9, 0, 12, 0, dayOfWeek = dow, professionalId = joao))
+                add(hours("lucas-$dow", 10, 0, 13, 0, dayOfWeek = dow, professionalId = lucas))
+            }
+        }
+        val thursday = wednesday.plusDays(1)
+        val blocks = listOf(
+            TimeBlockEntity(
+                id = "joao-full-day-thu",
+                professionalId = joao,
+                startsAtEpochMs = thursday.atStartOfDay(zone).toInstant().toEpochMilli(),
+                endsAtEpochMs = thursday.plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli(),
+                reason = "Folga",
+            ),
+            block("lucas-partial-wed", LocalTime.of(10, 30), LocalTime.of(11, 30), wednesday, lucas),
+        )
+        val futureAppointments = listOf(
+            // Começa 3 dias antes de wednesday e termina dentro da janela de wednesday (09:45): bloqueia 09:00 e 09:30.
+            AppointmentEntity(
+                id = "cross-start",
+                clientId = "cli-1",
+                professionalId = joao,
+                serviceId = "svc-1",
+                startsAtEpochMs = epochMs(LocalTime.of(18, 0), wednesday.minusDays(3)),
+                endsAtEpochMs = epochMs(LocalTime.of(9, 45), wednesday),
+                status = "CONFIRMED",
+            ),
+            appointment("joao-cancelled", LocalTime.of(10, 0), LocalTime.of(10, 30), status = "CANCELLED", date = wednesday, professionalId = joao),
+            appointment("joao-confirmed", LocalTime.of(11, 0), LocalTime.of(11, 30), status = "CONFIRMED", date = wednesday, professionalId = joao),
+            appointment("lucas-confirmed", LocalTime.of(12, 0), LocalTime.of(12, 30), status = "CONFIRMED", date = thursday, professionalId = lucas),
+        )
+        val baseOld = epochMs(LocalTime.of(8, 0), wednesday.minusDays(730))
+        val oldAppointments = List(15_000) { i ->
+            val start = baseOld + i * thirtyMin
+            AppointmentEntity(
+                id = "old-$i",
+                clientId = "cli-old",
+                professionalId = professionals[i % professionals.size],
+                serviceId = "svc-1",
+                startsAtEpochMs = start,
+                endsAtEpochMs = start + thirtyMin,
+                status = if (i % 10 == 0) "CANCELLED" else "CONFIRMED",
+            )
+        }
+        val now = epochMs(LocalTime.of(8, 0), wednesday)
+        val futureIndex = FreeSlotsIndex(workingHours, blocks, futureAppointments)
+        val historyIndex = FreeSlotsIndex(workingHours, blocks, oldAppointments + futureAppointments)
+
+        for (offset in 0L..6L) {
+            val day = wednesday.plusDays(offset)
+            for (pid in professionals) {
+                val expected = futureIndex.freeSlots(day, thirtyMin, now, zone, pid)
+                assertEquals("historyIndex $day $pid", expected, historyIndex.freeSlots(day, thirtyMin, now, zone, pid))
+                assertEquals(
+                    "top-level freeSlots $day $pid",
+                    expected,
+                    freeSlots(day, thirtyMin, now, zone, workingHours, blocks, oldAppointments + futureAppointments, pid),
+                )
+                assertEquals("hasAnyFreeSlot $day $pid", expected.isNotEmpty(), historyIndex.hasAnyFreeSlot(day, thirtyMin, now, zone, pid))
+            }
+        }
+
+        // Confirma explicitamente o bloqueio de 09:00 e 09:30 pelo agendamento que começou 3 dias antes.
+        assertEquals(
+            listOf(LocalTime.of(10, 0), LocalTime.of(10, 30), LocalTime.of(11, 30)),
+            historyIndex.freeSlots(wednesday, thirtyMin, now, zone, joao),
+        )
+        // Folga de dia inteiro esconde quinta-feira de João.
+        assertFalse(historyIndex.hasAnyFreeSlot(thursday, thirtyMin, now, zone, joao))
+    }
+
+    @Test
+    fun `hasAnyFreeSlot respects excludedStartEpochMs and ambiguous DST hours`() {
+        val singleSlotHours = listOf(hours("wed-one", 10, 0, 10, 30))
+        val index = FreeSlotsIndex(singleSlotHours, emptyList(), emptyList())
+        val now = epochMs(LocalTime.of(8, 0))
+        val tenAm = epochMs(LocalTime.of(10, 0))
+
+        assertTrue(index.hasAnyFreeSlot(wednesday, thirtyMin, now, zone, joao, excludedStartEpochMs = null))
+        assertFalse(index.hasAnyFreeSlot(wednesday, thirtyMin, now, zone, joao, excludedStartEpochMs = tenAm))
+
+        val twoSlotsIndex = FreeSlotsIndex(listOf(hours("wed-two", 10, 0, 11, 0)), emptyList(), emptyList())
+        assertTrue(twoSlotsIndex.hasAnyFreeSlot(wednesday, thirtyMin, now, zone, joao, excludedStartEpochMs = tenAm))
+        assertEquals(
+            listOf(LocalTime.of(10, 30)),
+            twoSlotsIndex.freeSlots(wednesday, thirtyMin, now, zone, joao, excludedStartEpochMs = tenAm),
+        )
+
+        // Em 2026-11-01 em America/New_York, 01:00 e 01:30 são ambíguos (fall-back DST).
+        val ny = ZoneId.of("America/New_York")
+        val dstDate = LocalDate.of(2026, 11, 1)
+        val dstNow = LocalDateTime.of(dstDate, LocalTime.of(0, 0)).atZone(ny).toInstant().toEpochMilli()
+        val onlyAmbiguous = FreeSlotsIndex(
+            listOf(hours("ny-amb", 1, 0, 2, 0, dayOfWeek = dstDate.dayOfWeek.value)),
+            emptyList(),
+            emptyList(),
+        )
+        assertFalse(onlyAmbiguous.hasAnyFreeSlot(dstDate, thirtyMin, dstNow, ny, joao))
+        assertTrue(onlyAmbiguous.freeSlots(dstDate, thirtyMin, dstNow, ny, joao).isEmpty())
     }
 }

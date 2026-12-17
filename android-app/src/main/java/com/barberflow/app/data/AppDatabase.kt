@@ -199,6 +199,8 @@ data class ConversationSessionEntity(
     @Insert(onConflict = OnConflictStrategy.REPLACE) suspend fun saveSettings(value: BotSettingsEntity)
     @Query("SELECT * FROM bot_settings WHERE singleton=1") suspend fun settingsValue(): BotSettingsEntity?
     @Query("SELECT * FROM appointments ORDER BY startsAtEpochMs") fun appointments(): Flow<List<AppointmentEntity>>
+    @Query("SELECT * FROM appointments WHERE status='CONFIRMED' AND startsAtEpochMs < :end AND endsAtEpochMs > :start ORDER BY startsAtEpochMs")
+    suspend fun confirmedAppointmentsOverlapping(start: Long, end: Long): List<AppointmentEntity>
     @Query("SELECT * FROM appointments WHERE id=:id") suspend fun appointment(id: String): AppointmentEntity?
     @Query("SELECT * FROM appointments WHERE clientId=:clientId AND status='CONFIRMED' AND startsAtEpochMs>=:now ORDER BY startsAtEpochMs") suspend fun upcoming(clientId: String, now: Long): List<AppointmentEntity>
     @Query("SELECT COUNT(*) FROM appointments WHERE id != :exceptId AND professionalId=:professionalId AND status='CONFIRMED' AND startsAtEpochMs<:end AND endsAtEpochMs>:start") suspend fun conflicting(professionalId: String, start: Long, end: Long, exceptId: String): Int
@@ -221,8 +223,11 @@ data class ConversationSessionEntity(
     @Query("DELETE FROM professionals WHERE id=:id") suspend fun deleteProfessional(id: String)
     @Query("SELECT * FROM clients ORDER BY name") fun clients(): Flow<List<ClientEntity>>
     @Query("SELECT * FROM working_hours ORDER BY dayOfWeek,startMinute") fun workingHours(): Flow<List<WorkingHoursEntity>>
+    @Query("SELECT * FROM working_hours ORDER BY dayOfWeek,startMinute") suspend fun allWorkingHours(): List<WorkingHoursEntity>
     @Query("SELECT * FROM time_blocks ORDER BY startsAtEpochMs") fun timeBlocks(): Flow<List<TimeBlockEntity>>
     @Query("SELECT * FROM time_blocks ORDER BY startsAtEpochMs") suspend fun allTimeBlocks(): List<TimeBlockEntity>
+    @Query("SELECT * FROM time_blocks WHERE startsAtEpochMs < :end AND endsAtEpochMs > :start ORDER BY startsAtEpochMs")
+    suspend fun timeBlocksOverlapping(start: Long, end: Long): List<TimeBlockEntity>
     @Query("SELECT * FROM services WHERE id=:id") suspend fun service(id: String): ServiceEntity?
     @Query("SELECT * FROM professionals WHERE id=:id") suspend fun professional(id: String): ProfessionalEntity?
     @Query("SELECT * FROM clients WHERE id=:id") suspend fun client(id: String): ClientEntity?

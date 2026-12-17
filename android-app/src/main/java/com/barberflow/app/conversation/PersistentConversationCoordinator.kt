@@ -1,7 +1,7 @@
 package com.barberflow.app.conversation
 
 import androidx.room.withTransaction
-import com.barberflow.app.agenda.freeSlots
+import com.barberflow.app.agenda.FreeSlotsIndex
 import com.barberflow.app.data.*
 import com.barberflow.app.domain.performs
 import kotlinx.coroutines.flow.first
@@ -1151,8 +1151,8 @@ class PersistentConversationCoordinator(
         val enforceLink = session.mode == ConversationMode.BOOK
         val week = (0..6L).map { today.plusDays(it) }
         val days = if (durationMs > 0L) {
-            val snapshot = slotSnapshot(session, week.map { it.dayOfWeek.value }.toSet(), enforceLink)
-            week.filter { day -> snapshot.slotsFor(day, durationMs, now, zone).isNotEmpty() }
+            val snapshot = slotSnapshot(session, week.first(), week.last(), zone, enforceLink)
+            week.filter { day -> snapshot.hasAnySlotFor(day, durationMs, now, zone) }
         } else {
             week.filter { dayHasHours(session.professional.orEmpty(), session.service, it, enforceLink) }
         }
@@ -1265,57 +1265,76 @@ class PersistentConversationCoordinator(
         enforceServiceLink: Boolean,
     ): List<String> {
         val formatter = DateTimeFormatter.ofPattern("HH:mm")
-        return slotSnapshot(session, setOf(date.dayOfWeek.value), enforceServiceLink)
-            .slotsFor(date, durationMs, now, zone)
-            .map { it.format(formatter) }
+        return slotSnapshot(session, date, date, zone, enforceServiceLink).slotsFor(date, durationMs, now, zone).map { it.format(formatter) }
     }
 
-    /** Agenda data read once, so a whole week can be checked without re-reading the tables per day. */
+    /** Agenda data read once for the requested date window, pre-indexed by professional and weekday. */
     private class SlotSnapshot(
         val professionals: List<String>,
-        val workingHoursByDay: Map<Int, List<com.barberflow.app.data.WorkingHoursEntity>>,
-        val blocks: List<com.barberflow.app.data.TimeBlockEntity>,
-        val appointments: List<com.barberflow.app.data.AppointmentEntity>,
+        private val index: FreeSlotsIndex?,
         val excludedStartEpochMs: Long? = null,
     ) {
+        fun hasAnySlotFor(date: LocalDate, durationMs: Long, now: Long, zone: ZoneId): Boolean {
+            val slotIndex = index ?: return false
+            if (professionals.isEmpty() || durationMs <= 0L) return false
+            return professionals.any { pid ->
+                slotIndex.hasAnyFreeSlot(date, durationMs, now, zone, pid, excludedStartEpochMs)
+            }
+        }
+
         fun slotsFor(date: LocalDate, durationMs: Long, now: Long, zone: ZoneId): List<LocalTime> {
-            if (professionals.isEmpty()) return emptyList()
-            val workingHours = workingHoursByDay[date.dayOfWeek.value].orEmpty()
-            if (workingHours.isEmpty()) return emptyList()
-            return professionals
-                .flatMapTo(sortedSetOf<LocalTime>()) { pid ->
-                    freeSlots(date, durationMs, now, zone, workingHours, blocks, appointments, pid)
-                }
-                .filter { time ->
-                    val local = date.atTime(time)
-                    val offsets = zone.rules.getValidOffsets(local)
-                    offsets.size == 1 && (excludedStartEpochMs == null || local.toInstant(offsets.single()).toEpochMilli() != excludedStartEpochMs)
-                }
+            val slotIndex = index ?: return emptyList()
+            if (professionals.isEmpty() || durationMs <= 0L) return emptyList()
+            if (professionals.size == 1) {
+                return slotIndex.freeSlots(date, durationMs, now, zone, professionals.single(), excludedStartEpochMs)
+            }
+            return professionals.flatMapTo(sortedSetOf<LocalTime>()) { pid ->
+                slotIndex.freeSlots(date, durationMs, now, zone, pid, excludedStartEpochMs)
+            }.toList()
         }
     }
 
     private suspend fun slotSnapshot(
         session: Session,
-        daysOfWeek: Set<Int>,
+        firstDate: LocalDate,
+        lastDate: LocalDate,
+        zone: ZoneId,
         enforceServiceLink: Boolean,
     ): SlotSnapshot {
         val dao = db.dao()
         val professionals = candidateProfessionalIds(session.professional.orEmpty(), session.service, enforceServiceLink)
-        if (professionals.isEmpty()) return SlotSnapshot(emptyList(), emptyMap(), emptyList(), emptyList())
+        if (professionals.isEmpty()) return SlotSnapshot(emptyList(), null)
         val professionalSet = professionals.toSet()
-        val byDay = dao.workingHours().first()
+        val daysOfWeek = buildSet {
+            var current = firstDate
+            while (!current.isAfter(lastDate) && size < 7) {
+                add(current.dayOfWeek.value)
+                current = current.plusDays(1)
+            }
+        }
+        val relevantHours = dao.allWorkingHours()
             .filter { it.professionalId in professionalSet && it.dayOfWeek in daysOfWeek }
-            .groupBy { it.dayOfWeek }
-        if (byDay.isEmpty()) return SlotSnapshot(professionals, emptyMap(), emptyList(), emptyList())
+        if (relevantHours.isEmpty()) return SlotSnapshot(professionals, null)
+        // Folga de 1 dia em cada ponta para cobrir troca de fuso e transições de horário de verão.
+        val windowStart = firstDate.minusDays(1).atStartOfDay(zone).toInstant().toEpochMilli()
+        val windowEnd = lastDate.plusDays(2).atStartOfDay(zone).toInstant().toEpochMilli()
         val excludeId = if (session.mode == ConversationMode.RESCHEDULE) session.targetAppointmentId else null
-        val allAppointments = dao.appointments().first()
-        val target = excludeId?.let { targetId -> allAppointments.firstOrNull { it.id == targetId } }
-        val appointments = if (excludeId != null) allAppointments.filter { it.id != excludeId } else allAppointments
+        val target = excludeId?.let { dao.appointment(it) }
+        val overlappingAppointments = dao.confirmedAppointmentsOverlapping(windowStart, windowEnd)
+        val appointments = if (excludeId != null) {
+            overlappingAppointments.filter { it.id != excludeId }
+        } else {
+            overlappingAppointments
+        }
+        val blocks = dao.timeBlocksOverlapping(windowStart, windowEnd)
+        val index = FreeSlotsIndex(
+            workingHours = relevantHours,
+            blocks = blocks,
+            appointments = appointments,
+        )
         return SlotSnapshot(
             professionals = professionals,
-            workingHoursByDay = byDay,
-            blocks = dao.timeBlocks().first(),
-            appointments = appointments,
+            index = index,
             excludedStartEpochMs = target?.startsAtEpochMs,
         )
     }

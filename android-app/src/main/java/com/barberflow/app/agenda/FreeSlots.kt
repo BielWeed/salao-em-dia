@@ -8,7 +8,6 @@ import java.time.LocalDate
 import java.time.LocalTime
 import java.time.ZoneId
 
-
 /**
  * Filtra as janelas de expediente de [professionalId] no dia da semana de [date] e funde
  * janelas contíguas ou sobrepostas (`start <= previousEnd`), devolvendo os intervalos
@@ -22,21 +21,30 @@ internal fun mergedWorkingHourEpochRanges(
 ): List<Pair<Long, Long>> {
     if (professionalId.isBlank()) return emptyList()
     val dayOfWeek = date.dayOfWeek.value
-    val sortedMinutes = workingHours
-        .filter { it.professionalId == professionalId && it.dayOfWeek == dayOfWeek }
-        .sortedWith(compareBy<WorkingHoursEntity>({ it.startMinute }, { it.endMinute }))
-    if (sortedMinutes.isEmpty()) return emptyList()
+    val filtered = workingHours.filter { it.professionalId == professionalId && it.dayOfWeek == dayOfWeek }
+    if (filtered.isEmpty()) return emptyList()
+    return minuteRangesToMergedEpochRanges(mergeMinuteRanges(filtered), date, zone)
+}
 
+private fun mergeMinuteRanges(hours: List<WorkingHoursEntity>): List<Pair<Int, Int>> {
+    val sortedMinutes = hours.sortedWith(compareBy<WorkingHoursEntity>({ it.startMinute }, { it.endMinute }))
     val mergedMinutes = mutableListOf<Pair<Int, Int>>()
-    for (hours in sortedMinutes) {
+    for (entry in sortedMinutes) {
         val last = mergedMinutes.lastOrNull()
-        if (last != null && hours.startMinute <= last.second) {
-            mergedMinutes[mergedMinutes.lastIndex] = last.first to maxOf(last.second, hours.endMinute)
+        if (last != null && entry.startMinute <= last.second) {
+            mergedMinutes[mergedMinutes.lastIndex] = last.first to maxOf(last.second, entry.endMinute)
         } else {
-            mergedMinutes.add(hours.startMinute to hours.endMinute)
+            mergedMinutes.add(entry.startMinute to entry.endMinute)
         }
     }
+    return mergedMinutes
+}
 
+private fun minuteRangesToMergedEpochRanges(
+    mergedMinutes: List<Pair<Int, Int>>,
+    date: LocalDate,
+    zone: ZoneId,
+): List<Pair<Long, Long>> {
     val epochRanges = mergedMinutes
         .mapNotNull { (startMinute, endMinute) ->
             val from = date.atStartOfDay()
@@ -63,6 +71,227 @@ internal fun mergedWorkingHourEpochRanges(
         }
     }
     return mergedEpoch
+}
+
+/**
+ * Intervalos ocupados de um único profissional ordenados por início e fundidos (`start <= prevEnd`),
+ * permitindo localizar o início do dia em O(log M) e avançar o ponteiro em O(1) amortizado por candidato.
+ */
+private class BusySchedule(
+    val mergedStarts: LongArray,
+    val mergedEnds: LongArray,
+    val degenerateStarts: LongArray,
+    val degenerateEnds: LongArray,
+) {
+    val size: Int get() = mergedStarts.size
+
+    fun firstEndingAfter(epochMs: Long): Int {
+        var low = 0
+        var high = size
+        while (low < high) {
+            val mid = (low + high) ushr 1
+            if (mergedEnds[mid] <= epochMs) {
+                low = mid + 1
+            } else {
+                high = mid
+            }
+        }
+        return low
+    }
+
+    fun hasDegenerateOverlap(startEpochMs: Long, endEpochMs: Long): Boolean {
+        for (i in degenerateStarts.indices) {
+            if (degenerateStarts[i] < endEpochMs && degenerateEnds[i] > startEpochMs) {
+                return true
+            }
+        }
+        return false
+    }
+
+    companion object {
+        val EMPTY = BusySchedule(LongArray(0), LongArray(0), LongArray(0), LongArray(0))
+
+        fun fromIntervals(
+            normal: MutableList<Pair<Long, Long>>,
+            degenerate: List<Pair<Long, Long>>,
+        ): BusySchedule {
+            val mergedStarts: LongArray
+            val mergedEnds: LongArray
+            if (normal.isEmpty()) {
+                mergedStarts = LongArray(0)
+                mergedEnds = LongArray(0)
+            } else {
+                normal.sortWith(compareBy<Pair<Long, Long>>({ it.first }, { it.second }))
+                val tempStarts = LongArray(normal.size)
+                val tempEnds = LongArray(normal.size)
+                var count = 0
+                for ((start, end) in normal) {
+                    if (count > 0 && start <= tempEnds[count - 1]) {
+                        if (end > tempEnds[count - 1]) {
+                            tempEnds[count - 1] = end
+                        }
+                    } else {
+                        tempStarts[count] = start
+                        tempEnds[count] = end
+                        count++
+                    }
+                }
+                mergedStarts = if (count == tempStarts.size) tempStarts else tempStarts.copyOf(count)
+                mergedEnds = if (count == tempEnds.size) tempEnds else tempEnds.copyOf(count)
+            }
+            val degStarts = LongArray(degenerate.size) { degenerate[it].first }
+            val degEnds = LongArray(degenerate.size) { degenerate[it].second }
+            return BusySchedule(mergedStarts, mergedEnds, degStarts, degEnds)
+        }
+    }
+}
+
+private inline fun scanDaySlots(
+    date: LocalDate,
+    durationMs: Long,
+    nowEpochMs: Long,
+    zone: ZoneId,
+    dayWindows: List<Pair<Long, Long>>,
+    busy: BusySchedule,
+    excludedStartEpochMs: Long?,
+    onValidSlot: (LocalTime) -> Boolean,
+) {
+    if (dayWindows.isEmpty()) return
+    val mergedStarts = busy.mergedStarts
+    val mergedEnds = busy.mergedEnds
+    val busySize = busy.size
+    val hasDegenerate = busy.degenerateStarts.isNotEmpty()
+    val firstStart = maxOf(dayWindows.first().first, nowEpochMs)
+    var busyIndex = if (busySize > 0) busy.firstEndingAfter(firstStart) else 0
+
+    for ((from, until) in dayWindows) {
+        if (until - from < durationMs) continue
+        var start = if (from > nowEpochMs) {
+            from
+        } else {
+            if (nowEpochMs >= until || until - nowEpochMs <= durationMs) continue
+            val steps = (nowEpochMs - from) / durationMs + 1L
+            from + steps * durationMs
+        }
+        while (until - start >= durationMs) {
+            val end = start + durationMs
+            while (busyIndex < busySize && mergedEnds[busyIndex] <= start) {
+                busyIndex++
+            }
+            val occupied = (busyIndex < busySize && mergedStarts[busyIndex] < end) ||
+                (hasDegenerate && busy.hasDegenerateOverlap(start, end))
+            if (!occupied && (excludedStartEpochMs == null || start != excludedStartEpochMs)) {
+                val local = Instant.ofEpochMilli(start).atZone(zone).toLocalDateTime()
+                if (local.toLocalDate() == date && zone.rules.getValidOffsets(local).size == 1) {
+                    if (!onValidSlot(local.toLocalTime())) return
+                }
+            }
+            start = end
+        }
+    }
+}
+
+/**
+ * Índice reutilizável de expediente, folgas e agendamentos agrupados uma única vez por profissional
+ * e dia da semana, com intervalos ocupados ordenados e fundidos para evitar varrer toda a agenda
+ * a cada combinação de dia × profissional × horário candidato.
+ */
+internal class FreeSlotsIndex(
+    workingHours: List<WorkingHoursEntity>,
+    blocks: List<TimeBlockEntity>,
+    appointments: List<AppointmentEntity>,
+) {
+    private val workingMinutesByProfAndDay: Map<String, Map<Int, List<Pair<Int, Int>>>>
+    private val busyByProfessional: Map<String, BusySchedule>
+
+    init {
+        val hoursGrouped = mutableMapOf<String, MutableMap<Int, MutableList<WorkingHoursEntity>>>()
+        for (hours in workingHours) {
+            if (hours.professionalId.isBlank()) continue
+            hoursGrouped
+                .getOrPut(hours.professionalId) { mutableMapOf() }
+                .getOrPut(hours.dayOfWeek) { mutableListOf() }
+                .add(hours)
+        }
+        workingMinutesByProfAndDay = hoursGrouped.mapValues { (_, byDay) ->
+            byDay.mapValues { (_, list) -> mergeMinuteRanges(list) }
+        }
+
+        val normalByProf = mutableMapOf<String, MutableList<Pair<Long, Long>>>()
+        val degenerateByProf = mutableMapOf<String, MutableList<Pair<Long, Long>>>()
+
+        fun addBusy(professionalId: String, start: Long, end: Long) {
+            if (professionalId !in workingMinutesByProfAndDay) return
+            if (end > start) {
+                normalByProf.getOrPut(professionalId) { mutableListOf() }.add(start to end)
+            } else {
+                degenerateByProf.getOrPut(professionalId) { mutableListOf() }.add(start to end)
+            }
+        }
+
+        for (block in blocks) {
+            addBusy(block.professionalId, block.startsAtEpochMs, block.endsAtEpochMs)
+        }
+        for (appointment in appointments) {
+            if (appointment.status == STATUS_CONFIRMED) {
+                addBusy(appointment.professionalId, appointment.startsAtEpochMs, appointment.endsAtEpochMs)
+            }
+        }
+
+        val busyProfessionals = normalByProf.keys + degenerateByProf.keys
+        busyByProfessional = busyProfessionals.associateWith { pid ->
+            BusySchedule.fromIntervals(
+                normal = normalByProf[pid] ?: mutableListOf(),
+                degenerate = degenerateByProf[pid].orEmpty(),
+            )
+        }
+    }
+
+    fun freeSlots(
+        date: LocalDate,
+        durationMs: Long,
+        nowEpochMs: Long,
+        zone: ZoneId,
+        professionalId: String,
+        excludedStartEpochMs: Long? = null,
+    ): List<LocalTime> {
+        if (durationMs <= 0L || professionalId.isBlank()) return emptyList()
+        val mergedMinutes = workingMinutesByProfAndDay[professionalId]?.get(date.dayOfWeek.value)
+            ?: return emptyList()
+        val dayWindows = minuteRangesToMergedEpochRanges(mergedMinutes, date, zone)
+        if (dayWindows.isEmpty()) return emptyList()
+        val busy = busyByProfessional[professionalId] ?: BusySchedule.EMPTY
+        val result = mutableListOf<LocalTime>()
+        scanDaySlots(date, durationMs, nowEpochMs, zone, dayWindows, busy, excludedStartEpochMs) { time ->
+            if (result.lastOrNull() != time) {
+                result.add(time)
+            }
+            true
+        }
+        return result
+    }
+
+    fun hasAnyFreeSlot(
+        date: LocalDate,
+        durationMs: Long,
+        nowEpochMs: Long,
+        zone: ZoneId,
+        professionalId: String,
+        excludedStartEpochMs: Long? = null,
+    ): Boolean {
+        if (durationMs <= 0L || professionalId.isBlank()) return false
+        val mergedMinutes = workingMinutesByProfAndDay[professionalId]?.get(date.dayOfWeek.value)
+            ?: return false
+        val dayWindows = minuteRangesToMergedEpochRanges(mergedMinutes, date, zone)
+        if (dayWindows.isEmpty()) return false
+        val busy = busyByProfessional[professionalId] ?: BusySchedule.EMPTY
+        var found = false
+        scanDaySlots(date, durationMs, nowEpochMs, zone, dayWindows, busy, excludedStartEpochMs) {
+            found = true
+            false
+        }
+        return found
+    }
 }
 
 /**
@@ -99,42 +328,43 @@ fun freeSlots(
     val dayWindows = mergedWorkingHourEpochRanges(workingHours, professionalId, date, zone)
     if (dayWindows.isEmpty()) return emptyList()
 
-    val professionalBlocks = blocks.filter { it.professionalId == professionalId }
-    val confirmedAppointments = appointments.filter {
-        it.professionalId == professionalId && it.status == STATUS_CONFIRMED
-    }
-
-    val starts = sortedSetOf<Long>()
-    for ((from, until) in dayWindows) {
-        var start = from
-        while (until - start >= durationMs) {
-            val end = start + durationMs
-            if (start > nowEpochMs && isSlotFree(start, end, professionalBlocks, confirmedAppointments)) {
-                val local = Instant.ofEpochMilli(start).atZone(zone).toLocalDateTime()
-                if (local.toLocalDate() == date && zone.rules.getValidOffsets(local).size == 1) {
-                    starts.add(start)
-                }
+    val dayStart = dayWindows.first().first
+    val dayEnd = dayWindows.last().second
+    val normal = mutableListOf<Pair<Long, Long>>()
+    val degenerate = mutableListOf<Pair<Long, Long>>()
+    for (block in blocks) {
+        if (block.professionalId == professionalId &&
+            block.startsAtEpochMs < dayEnd &&
+            block.endsAtEpochMs > dayStart
+        ) {
+            if (block.endsAtEpochMs > block.startsAtEpochMs) {
+                normal.add(block.startsAtEpochMs to block.endsAtEpochMs)
+            } else {
+                degenerate.add(block.startsAtEpochMs to block.endsAtEpochMs)
             }
-            start = end
+        }
+    }
+    for (appointment in appointments) {
+        if (appointment.professionalId == professionalId &&
+            appointment.status == STATUS_CONFIRMED &&
+            appointment.startsAtEpochMs < dayEnd &&
+            appointment.endsAtEpochMs > dayStart
+        ) {
+            if (appointment.endsAtEpochMs > appointment.startsAtEpochMs) {
+                normal.add(appointment.startsAtEpochMs to appointment.endsAtEpochMs)
+            } else {
+                degenerate.add(appointment.startsAtEpochMs to appointment.endsAtEpochMs)
+            }
         }
     }
 
-    return starts
-        .map { Instant.ofEpochMilli(it).atZone(zone).toLocalTime() }
-        .distinct()
-}
-
-private fun isSlotFree(
-    startEpochMs: Long,
-    endEpochMs: Long,
-    professionalBlocks: List<TimeBlockEntity>,
-    confirmedAppointments: List<AppointmentEntity>,
-): Boolean {
-    val blocked = professionalBlocks.any { block ->
-        block.startsAtEpochMs < endEpochMs && block.endsAtEpochMs > startEpochMs
+    val busy = BusySchedule.fromIntervals(normal, degenerate)
+    val result = mutableListOf<LocalTime>()
+    scanDaySlots(date, durationMs, nowEpochMs, zone, dayWindows, busy, excludedStartEpochMs = null) { time ->
+        if (result.lastOrNull() != time) {
+            result.add(time)
+        }
+        true
     }
-    if (blocked) return false
-    return confirmedAppointments.none { appointment ->
-        appointment.startsAtEpochMs < endEpochMs && appointment.endsAtEpochMs > startEpochMs
-    }
+    return result
 }
