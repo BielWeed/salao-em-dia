@@ -4,10 +4,12 @@ import java.io.IOException
 import java.security.KeyPairGenerator
 import java.security.spec.ECGenParameterSpec
 import java.util.Base64
+import kotlinx.coroutines.CancellationException
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
 import org.junit.Test
 
 class UpdateAutoCheckerTest {
@@ -176,5 +178,41 @@ class UpdateAutoCheckerTest {
             fetcher = { throw IllegalArgumentException("Update manifest rejected") },
         )
         assertNull(securityChecker.checkIfDue())
+    }
+
+    @Test(timeout = 30_000)
+    fun `cancelled auto check does not consume the twelve hour throttle window`() {
+        val store = MemoryTimestampStore()
+        val currentNow = 4_000_000_000L
+        val expected = sampleUpdate(expiresAt = currentNow + 86_400_000L)
+        var fetchCalls = 0
+        var shouldCancel = true
+
+        val checker = UpdateAutoChecker(
+            manifestUrl = manifestUrl,
+            publicKey = publicKeyBase64,
+            store = store,
+            now = { currentNow },
+            fetcher = {
+                fetchCalls += 1
+                if (shouldCancel) throw CancellationException("left Hoje tab")
+                expected
+            },
+        )
+
+        try {
+            checker.checkIfDue()
+            fail("Esperava propagação de CancellationException")
+        } catch (_: CancellationException) {
+        }
+        assertEquals(1, fetchCalls)
+        assertEquals("Cancelamento não pode gravar lastCheckMs e queimar a janela de 12 h", 0, store.writes)
+        assertEquals(0L, store.lastMs)
+        assertTrue(checker.shouldRun(currentNow))
+
+        shouldCancel = false
+        assertEquals(expected, checker.checkIfDue())
+        assertEquals(2, fetchCalls)
+        assertEquals(currentNow, store.lastMs)
     }
 }

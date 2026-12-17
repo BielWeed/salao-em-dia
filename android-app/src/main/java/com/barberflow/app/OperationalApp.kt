@@ -1,5 +1,9 @@
 package com.barberflow.app
 
+import android.content.ContentResolver
+import android.content.Context
+import android.net.Uri
+import android.provider.DocumentsContract
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
@@ -39,10 +43,13 @@ import com.barberflow.app.ui.shell.Destination
 import com.barberflow.app.ui.shell.InstallItem
 import com.barberflow.app.ui.shell.MainTab
 import com.barberflow.app.ui.shell.ScreenColumn
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.OutputStream
 import java.time.*
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -50,6 +57,10 @@ internal const val RESTORE_COMPLETE_MESSAGE =
     "Catálogo e agenda restaurados. Automação pausada; respostas antigas não serão reenviadas."
 internal const val RESTORE_PREFERENCES_CLEANUP_NOTICE =
     "Catálogo e agenda restaurados. A automação permanece pausada, mas não foi possível limpar suas preferências. Confira o consentimento em Instalação › Conversas / Ligar o robô antes de reativar."
+internal const val ERASE_COMPLETE_MESSAGE =
+    "Dados excluídos. Automação pausada e consentimento removido."
+internal const val ERASE_PREFERENCES_CLEANUP_NOTICE =
+    "Dados excluídos. A automação permanece pausada, mas não foi possível limpar suas preferências. Confira o consentimento em Instalação › Conversas / Ligar o robô antes de reativar."
 
 /**
  * Dono do banco e das ações que gravam (exportar, restaurar, apagar, `execute`, aviso de resultado).
@@ -117,28 +128,51 @@ fun OperationalApp(db: AppDatabase, initialState: AppNavigationState? = null) {
     // Em texto (e não Uri) para sobreviver à rotação enquanto o diálogo de restaurar está aberto.
     var restoreUriText by rememberSaveable { mutableStateOf<String?>(null) }
     var appointmentActionsId by rememberSaveable { mutableStateOf<String?>(null) }
+    val executeInFlight = remember { AtomicBoolean(false) }
     val pickBackup = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> restoreUriText = uri?.toString() }
     val export = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
-        if (uri != null) scope.launch {
-            busy = true
-            try {
-                val supportsRestore = withContext(Dispatchers.IO) {
-                    val report = LocalDataTransfer(db).exportReport()
-                    val stream = context.contentResolver.openOutputStream(uri, "wt") ?: error("Destination unavailable")
-                    stream.bufferedWriter(Charsets.UTF_8).use { it.write(report.json) }
-                    report.supportsRestore
+        if (uri != null) {
+            val appContext = context.applicationContext ?: context
+            if (!executeInFlight.compareAndSet(false, true)) {
+                scope.launch(Dispatchers.IO + NonCancellable) {
+                    runCatching { DocumentsContract.deleteDocument(appContext.contentResolver, uri) }
                 }
-                showFeedback(
-                    if (supportsRestore) "Dados exportados no arquivo escolhido."
-                    else "Todos os dados foram exportados. Este arquivo excede 5 MB ou 10 mil registros e não pode ser restaurado nesta versão. Guarde-o para consulta ou migração assistida.",
-                    if (supportsRestore) FeedbackKind.SUCCESS else FeedbackKind.WARNING,
-                )
-            } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
-            catch (_: Exception) { showFeedback("Exportação não concluída. Seus dados locais permanecem disponíveis.", FeedbackKind.ERROR) }
-            finally { busy = false }
+                showFeedback("Exportação não concluída. Seus dados locais permanecem disponíveis.", FeedbackKind.ERROR)
+            } else {
+                busy = true
+                val job = try {
+                    scope.launch(start = CoroutineStart.UNDISPATCHED) {
+                        try {
+                            val supportsRestore = exportBackupToUri(appContext, db, uri)
+                            showFeedback(
+                                if (supportsRestore) "Dados exportados no arquivo escolhido."
+                                else "Todos os dados foram exportados. Este arquivo excede 5 MB ou 10 mil registros e não pode ser restaurado nesta versão. Guarde-o para consulta ou migração assistida.",
+                                if (supportsRestore) FeedbackKind.SUCCESS else FeedbackKind.WARNING,
+                            )
+                        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                            throw cancelled
+                        } catch (_: Exception) {
+                            showFeedback("Exportação não concluída. Seus dados locais permanecem disponíveis.", FeedbackKind.ERROR)
+                        } finally {
+                            if (executeInFlight.compareAndSet(true, false)) {
+                                busy = false
+                            }
+                        }
+                    }
+                } catch (failure: Throwable) {
+                    if (executeInFlight.compareAndSet(true, false)) {
+                        busy = false
+                    }
+                    throw failure
+                }
+                job.invokeOnCompletion {
+                    if (executeInFlight.compareAndSet(true, false)) {
+                        busy = false
+                    }
+                }
+            }
         }
     }
-    val executeInFlight = remember { AtomicBoolean(false) }
     val execute = operationalExecute(
         scope = scope,
         onBusyChange = { busy = it },
@@ -185,7 +219,7 @@ fun OperationalApp(db: AppDatabase, initialState: AppNavigationState? = null) {
     val copia = CopiaActions(
         restoreUri = restoreUriText?.let { android.net.Uri.parse(it) },
         onExport = { export.launch("salao-em-dia-dados.json") },
-        onPickBackup = { pickBackup.launch(arrayOf("application/json", "text/plain")) },
+        onPickBackup = { pickBackup.launch(arrayOf("application/json", "text/plain", "application/octet-stream")) },
         onRestoreDismiss = { restoreUriText = null },
         onRestoreConfirm = { uri ->
             restoreUriText = null
@@ -206,9 +240,15 @@ fun OperationalApp(db: AppDatabase, initialState: AppNavigationState? = null) {
         },
         onEraseConfirmed = {
             execute {
-                com.barberflow.app.messaging.MessagingSettings(context).clearLocalData()
-                LocalDataTransfer(db).erase(context)
-                "Dados excluídos. Automação pausada e consentimento removido."
+                val messaging = com.barberflow.app.messaging.MessagingSettings(context)
+                when (eraseAllLocalData(
+                    pauseBeforeWrite = { messaging.paused = true },
+                    erase = { LocalDataTransfer(db).erase(context) },
+                    clearPreferences = { messaging.clearLocalData() },
+                )) {
+                    RestoreCompletion.COMPLETE -> ERASE_COMPLETE_MESSAGE
+                    RestoreCompletion.PREFERENCES_CLEANUP_PENDING -> throw FeedbackNotice(ERASE_PREFERENCES_CLEANUP_NOTICE)
+                }
             }
         },
     )
@@ -277,6 +317,54 @@ fun OperationalApp(db: AppDatabase, initialState: AppNavigationState? = null) {
             onDismiss = { appointmentActionsId = null },
             appointmentsLoaded = appointmentsLoaded,
         )
+    }
+}
+
+internal suspend fun exportBackupToUri(
+    context: Context,
+    db: AppDatabase,
+    uri: Uri,
+    exportReport: suspend () -> LocalDataTransfer.ExportReport = { LocalDataTransfer(db).exportReport() },
+    openOutputStream: (ContentResolver, Uri) -> OutputStream? = { resolver, target ->
+        resolver.openOutputStream(target, "wt")
+    },
+    deleteDocument: (ContentResolver, Uri) -> Boolean = { resolver, target ->
+        DocumentsContract.deleteDocument(resolver, target)
+    },
+): Boolean {
+    val appContext = context.applicationContext ?: context
+    val resolver = appContext.contentResolver
+    return withContext(Dispatchers.IO + NonCancellable) {
+        try {
+            val report = exportReport()
+            val stream = openOutputStream(resolver, uri) ?: error("Destination unavailable")
+            stream.bufferedWriter(Charsets.UTF_8).use { writer ->
+                writer.write(report.json)
+                writer.flush()
+            }
+            report.supportsRestore
+        } catch (error: Exception) {
+            runCatching { deleteDocument(resolver, uri) }
+            throw error
+        }
+    }
+}
+
+internal suspend fun eraseAllLocalData(
+    pauseBeforeWrite: () -> Unit,
+    erase: suspend () -> Unit,
+    clearPreferences: () -> Unit,
+): RestoreCompletion = DataMaintenanceLock.withMaintenance {
+    pauseBeforeWrite()
+    erase()
+    try {
+        clearPreferences()
+        RestoreCompletion.COMPLETE
+    } catch (cancelled: kotlinx.coroutines.CancellationException) {
+        throw cancelled
+    } catch (_: Exception) {
+        // The database deletion has already committed. Never claim rollback here.
+        RestoreCompletion.PREFERENCES_CLEANUP_PENDING
     }
 }
 

@@ -21,6 +21,7 @@ import com.barberflow.app.ui.shell.Destination
 import com.barberflow.app.ui.shell.InstallItem
 import com.barberflow.app.ui.shell.MainTab
 import android.content.Context
+import android.content.Intent
 import android.os.Looper
 import android.os.PowerManager
 import android.provider.Settings
@@ -36,6 +37,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -64,6 +66,20 @@ class ShellInteractionTest : ShellHarness() {
             "Cópia de segurança não deve citar demonstração; tem: ${texts(activity)}",
             texts(activity).none { it.contains("demonstração", ignoreCase = true) },
         )
+    }
+
+    @Test fun `Restaurar copia document picker accepts json plain text and octet-stream backups`() {
+        val activity = launch(AppNavigationState().navigate(Destination.InstalacaoItem(InstallItem.COPIA)))
+        activity.shows("Restaurar cópia")
+        activity.click("Restaurar cópia")
+
+        val started = shadowOf(activity).nextStartedActivity
+        assertNotNull("Tocar em Restaurar cópia deve abrir o seletor de documentos", started)
+        assertEquals(Intent.ACTION_OPEN_DOCUMENT, started.action)
+        val mimeTypes = started.getStringArrayExtra(Intent.EXTRA_MIME_TYPES)?.toList().orEmpty()
+        assertTrue("seletor deve aceitar application/json; veio: $mimeTypes", "application/json" in mimeTypes)
+        assertTrue("seletor deve aceitar text/plain; veio: $mimeTypes", "text/plain" in mimeTypes)
+        assertTrue("seletor deve aceitar application/octet-stream; veio: $mimeTypes", "application/octet-stream" in mimeTypes)
     }
 
     @Test fun `Ajuda pill reopens the orientation`() {
@@ -333,6 +349,59 @@ class ShellInteractionTest : ShellHarness() {
         activity.click("Ativar o aparelho")
         activity.shows("Ativação")
         activity.doesNotShow(*barLabels.toTypedArray())
+    }
+
+    @Test fun `turning on robot in Instalacao while listener is disconnected shows warning notice instead of Robo ligado`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val settings = com.barberflow.app.messaging.MessagingSettings(context)
+        var keysDir: File? = null
+        try {
+            Settings.Secure.putString(context.contentResolver, Settings.Secure.ANDROID_ID, "0123456789abcdef")
+            keysDir = File(context.cacheDir, "test-keys-${System.nanoTime()}").apply { mkdirs() }
+            val keys = TestKeys(keysDir)
+            val deviceId = DeviceCode.deviceIdFor("0123456789abcdef", context.packageName)
+            val activationController = ActivationRuntime.newController(context, keys.verifier)
+            runBlocking {
+                activationController.initialize()
+                assertEquals(ActivationResult.ACTIVATED, activationController.activate(keys.issuer().issue(deviceId)))
+            }
+            ActivationRuntime.setForTest(activationController)
+
+            Settings.Secure.putString(
+                context.contentResolver,
+                "enabled_notification_listeners",
+                "${context.packageName}/com.barberflow.app.messaging.WhatsAppNotificationService",
+            )
+            settings.operationalEnabled = true
+            settings.paused = true
+            settings.setListenerConnected(false)
+
+            val activity = launch(AppNavigationState().navigate(Destination.Instalacao))
+            activity.shows("Robô ligado", "Desligado · serviço desconectado · toque para ver o passo a passo")
+
+            val switchBefore = roots(activity).flatMap { it.walk().toList() }
+                .single { it.config.contains(SemanticsProperties.ToggleableState) }
+            assertEquals(androidx.compose.ui.state.ToggleableState.Off, switchBefore.config[SemanticsProperties.ToggleableState])
+            assertFalse(switchBefore.config.contains(SemanticsProperties.Disabled))
+
+            switchBefore.config[androidx.compose.ui.semantics.SemanticsActions.OnClick].action!!.invoke()
+            settle()
+
+            activity.shows(
+                "Serviço de notificações desconectado. O robô não responde até reconectar no passo a passo “Ligar o robô”.",
+                "Pausar robô agora",
+            )
+            activity.doesNotShow("Robô ligado.")
+
+            val switchAfter = roots(activity).flatMap { it.walk().toList() }
+                .single { it.config.contains(SemanticsProperties.ToggleableState) }
+            assertEquals(androidx.compose.ui.state.ToggleableState.Off, switchAfter.config[SemanticsProperties.ToggleableState])
+            assertTrue(switchAfter.config.contains(SemanticsProperties.Disabled))
+        } finally {
+            ActivationRuntime.resetForTest()
+            settings.setListenerConnected(false)
+            keysDir?.deleteRecursively()
+        }
     }
 
     @Test fun `the locked robot row takes the owner to the item that fixes it`() {

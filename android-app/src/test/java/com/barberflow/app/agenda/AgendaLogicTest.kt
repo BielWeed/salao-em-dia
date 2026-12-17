@@ -794,4 +794,104 @@ class AgendaLogicTest {
             freeRows,
         )
     }
+
+    @Test
+    fun `freeGaps merges contiguous working hour windows into one gap and preserves seam-crossing gaps`() {
+        val thirtyMin = 30 * 60_000L
+        val nowMs = epochMs(wednesday, LocalTime.of(8, 0))
+        val contiguous = listOf(
+            hours("pm", startHour = 12, endHour = 18),
+            hours("am", startHour = 9, endHour = 12),
+        )
+
+        assertEquals(
+            listOf(FreeSlotRange(LocalTime.of(9, 0), LocalTime.of(18, 0))),
+            freeGaps(wednesday, rafael.id, zone, nowMs, contiguous, emptyList(), emptyList(), thirtyMin),
+        )
+
+        val beforeSeam = appointment("a-am", start = LocalTime.of(9, 0), durationMinutes = 160)
+        val afterSeam = appointment("a-pm", start = LocalTime.of(12, 20), durationMinutes = 340)
+        assertEquals(
+            listOf(FreeSlotRange(LocalTime.of(11, 40), LocalTime.of(12, 20))),
+            freeGaps(wednesday, rafael.id, zone, nowMs, contiguous, emptyList(), listOf(beforeSeam, afterSeam), thirtyMin),
+        )
+    }
+
+    @Test
+    fun `buildDayTimeline omits off-grid gaps when permitirEncaixe is false and keeps them when true`() {
+        val thirtyMin = 30 * 60_000L
+        val nowMs = epochMs(wednesday, LocalTime.of(8, 0))
+        val wh = listOf(hours("wh", startHour = 9, endHour = 13))
+        val blocks = listOf(
+            TimeBlockEntity(
+                id = "b1",
+                professionalId = rafael.id,
+                startsAtEpochMs = epochMs(wednesday, LocalTime.of(9, 15)),
+                endsAtEpochMs = epochMs(wednesday, LocalTime.of(9, 45)),
+                reason = "Pausa 1",
+            ),
+            TimeBlockEntity(
+                id = "b2",
+                professionalId = rafael.id,
+                startsAtEpochMs = epochMs(wednesday, LocalTime.of(10, 20)),
+                endsAtEpochMs = epochMs(wednesday, LocalTime.of(12, 0)),
+                reason = "Pausa 2",
+            ),
+        )
+
+        val withEncaixeOff = buildDayTimeline(
+            dayAppointments = emptyList(),
+            date = wednesday,
+            focusedProfessionalId = rafael.id,
+            shortestDurationMs = thirtyMin,
+            nowEpochMs = nowMs,
+            zone = zone,
+            workingHours = wh,
+            blocks = blocks,
+            allAppointments = emptyList(),
+            permitirEncaixe = false,
+        ).filterIsInstance<AgendaTimelineRow.FreeSlot>()
+
+        assertEquals(
+            listOf(
+                AgendaTimelineRow.FreeSlot(wednesday, LocalTime.of(12, 0), LocalTime.of(13, 0), rafael.id, LocalTime.of(12, 0)),
+            ),
+            withEncaixeOff,
+        )
+
+        val withEncaixeOn = buildDayTimeline(
+            dayAppointments = emptyList(),
+            date = wednesday,
+            focusedProfessionalId = rafael.id,
+            shortestDurationMs = thirtyMin,
+            nowEpochMs = nowMs,
+            zone = zone,
+            workingHours = wh,
+            blocks = blocks,
+            allAppointments = emptyList(),
+            permitirEncaixe = true,
+        ).filterIsInstance<AgendaTimelineRow.FreeSlot>()
+
+        assertEquals(
+            listOf(
+                AgendaTimelineRow.FreeSlot(wednesday, LocalTime.of(9, 45), LocalTime.of(10, 20), rafael.id, LocalTime.of(9, 45)),
+                AgendaTimelineRow.FreeSlot(wednesday, LocalTime.of(12, 0), LocalTime.of(13, 0), rafael.id, LocalTime.of(12, 0)),
+            ),
+            withEncaixeOn,
+        )
+    }
+
+    @Test
+    fun `filterClients does not match phone digits when query contains letters`() {
+        val joao2 = ClientEntity("cli-joao2", "João 2", "")
+        val maria = ClientEntity("cli-maria", "Maria", "(34) 99200-0000")
+        val carlos9 = ClientEntity("cli-carlos9", "Carlos 9", "")
+        val pedro = ClientEntity("cli-pedro", "Pedro", "(34) 98888-1111")
+        val clients = listOf(joao2, maria, carlos9, pedro)
+
+        assertEquals(listOf(joao2), filterClients(clients, "João 2"))
+        assertEquals(listOf(carlos9), filterClients(clients, "Carlos 9"))
+        assertEquals(listOf(maria), filterClients(clients, "99200"))
+        assertEquals(listOf(maria), filterClients(clients, "(34) 99200-0000"))
+    }
 }

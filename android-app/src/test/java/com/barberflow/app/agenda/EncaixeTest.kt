@@ -648,4 +648,65 @@ class EncaixeTest {
             ),
         )
     }
+
+    @Test
+    fun `encaixe cruzando emenda de janelas contiguas e aceito mas intervalo real segue recusado`() {
+        val now = epochMs(LocalTime.of(8, 0))
+        val contiguous = listOf(
+            hours("afternoon", 12, 0, 18, 0),
+            hours("morning", 9, 0, 12, 0),
+        )
+        assertEquals(
+            EncaixeResultado.Ok,
+            encaixeValido(
+                date = wednesday,
+                start = LocalTime.of(11, 30),
+                durationMs = fortyFiveMin,
+                nowEpochMs = now,
+                zone = zone,
+                workingHours = contiguous,
+                blocks = emptyList(),
+                appointments = emptyList(),
+                professionalId = joao,
+            ),
+        )
+
+        val withOneMinuteGap = listOf(
+            hours("morning", 9, 0, 12, 0),
+            hours("afternoon", 12, 1, 18, 0),
+        )
+        assertEquals(
+            EncaixeResultado.ForaDoExpediente,
+            encaixeValido(
+                date = wednesday,
+                start = LocalTime.of(11, 30),
+                durationMs = fortyFiveMin,
+                nowEpochMs = now,
+                zone = zone,
+                workingHours = withOneMinuteGap,
+                blocks = emptyList(),
+                appointments = emptyList(),
+                professionalId = joao,
+            ),
+        )
+
+        val differentProfessionals = listOf(
+            hours("joao-am", 9, 0, 12, 0, professionalId = joao),
+            hours("lucas-pm", 12, 0, 18, 0, professionalId = lucas),
+        )
+        assertEquals(
+            EncaixeResultado.ForaDoExpediente,
+            encaixeValido(
+                date = wednesday,
+                start = LocalTime.of(11, 30),
+                durationMs = fortyFiveMin,
+                nowEpochMs = now,
+                zone = zone,
+                workingHours = differentProfessionals,
+                blocks = emptyList(),
+                appointments = emptyList(),
+                professionalId = joao,
+            ),
+        )
+    }
 }

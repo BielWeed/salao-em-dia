@@ -2,6 +2,7 @@ package com.barberflow.app
 
 import android.content.Context
 import android.database.sqlite.SQLiteConstraintException
+import android.net.Uri
 import androidx.room.Room
 import androidx.room.withTransaction
 import androidx.test.core.app.ApplicationProvider
@@ -10,12 +11,15 @@ import com.barberflow.app.agenda.salvarPermitirEncaixe
 import com.barberflow.app.data.*
 import com.barberflow.app.messaging.ConversationBindings
 import com.barberflow.app.messaging.FakeMessagingAdapter
+import com.barberflow.app.messaging.MessagingSettings
 import com.barberflow.app.messaging.OperationalBatch
 import com.barberflow.app.messaging.OperationalEvent
 import com.barberflow.app.messaging.OperationalIdentitySource
 import com.barberflow.app.messaging.OperationalMessageProcessor
 import com.barberflow.app.messaging.SendResult
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.flow.first
@@ -28,6 +32,10 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import java.io.ByteArrayInputStream
+import java.io.File
+import java.io.FileOutputStream
+import java.io.IOException
+import java.io.OutputStream
 import java.time.Instant
 
 @RunWith(RobolectricTestRunner::class)
@@ -841,6 +849,196 @@ class LocalDataTransferTest {
         // erase() limpa professional_services.
         transfer.erase()
         assertTrue(db.dao().allProfessionalServices().isEmpty())
+    }
+
+    @Test(timeout = 30_000)
+    fun `exportBackupToUri writes full backup JSON even when caller coroutine is cancelled during export`() = withDatabase { db ->
+        withTimeout(15_000) {
+            seedBackup(db)
+            val context = ApplicationProvider.getApplicationContext<Context>()
+            val outFile = File(context.cacheDir, "export-cancel-${System.nanoTime()}.json")
+            val uri = Uri.fromFile(outFile)
+            val readingStarted = CompletableDeferred<Unit>()
+            val allowFinishRead = CompletableDeferred<Unit>()
+            var deleted = false
+            try {
+                val job = launch(Dispatchers.Default) {
+                    exportBackupToUri(
+                        context = context,
+                        db = db,
+                        uri = uri,
+                        exportReport = {
+                            readingStarted.complete(Unit)
+                            allowFinishRead.await()
+                            LocalDataTransfer(db).exportReport()
+                        },
+                        openOutputStream = { _, _ -> FileOutputStream(outFile) },
+                        deleteDocument = { _, _ ->
+                            deleted = true
+                            outFile.delete()
+                        },
+                    )
+                }
+                readingStarted.await()
+                // Simula recriação da Activity cancelando o escopo da UI durante a montagem da cópia.
+                job.cancel()
+                allowFinishRead.complete(Unit)
+                job.join()
+
+                assertFalse("Exportação bem-sucedida não deve apagar o arquivo criado", deleted)
+                assertTrue("Arquivo exportado não pode ficar com 0 bytes após cancelamento da Activity", outFile.length() > 0L)
+                val parsed = JSONObject(outFile.readText(Charsets.UTF_8))
+                assertEquals("Salão em Dia", parsed.getString("application"))
+                assertEquals("Pessoa fictícia", parsed.getJSONObject("tables").getJSONArray("clients").getJSONObject(0).getString("name"))
+            } finally {
+                outFile.delete()
+            }
+        }
+    }
+
+    @Test(timeout = 30_000)
+    fun `exportBackupToUri deletes created document when destination write fails`() = withDatabase { db ->
+        seedBackup(db)
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val targetUri = Uri.parse("content://barberflow.test/document/empty-export")
+        val deletedUris = mutableListOf<Uri>()
+
+        val writeFailure = runCatching {
+            exportBackupToUri(
+                context = context,
+                db = db,
+                uri = targetUri,
+                openOutputStream = { _, _ ->
+                    object : OutputStream() {
+                        override fun write(b: Int) {
+                            throw IOException("No space left on device")
+                        }
+
+                        override fun write(b: ByteArray, off: Int, len: Int) {
+                            throw IOException("No space left on device")
+                        }
+                    }
+                },
+                deleteDocument = { _, uri ->
+                    deletedUris += uri
+                    true
+                },
+            )
+        }.exceptionOrNull()
+
+        assertTrue("Falha de escrita deve propagar IOException", writeFailure is IOException)
+        assertEquals(listOf(targetUri), deletedUris)
+
+        deletedUris.clear()
+        val unavailableFailure = runCatching {
+            exportBackupToUri(
+                context = context,
+                db = db,
+                uri = targetUri,
+                openOutputStream = { _, _ -> null },
+                deleteDocument = { _, uri ->
+                    deletedUris += uri
+                    true
+                },
+            )
+        }.exceptionOrNull()
+
+        assertTrue("Destino indisponível deve propagar erro", unavailableFailure is IllegalStateException)
+        assertEquals(listOf(targetUri), deletedUris)
+    }
+
+    @Test(timeout = 30_000)
+    fun `eraseAllLocalData waits for active processing lock before pausing erasing db and clearing MessagingSettings`() = withDatabase { db ->
+        withTimeout(15_000) {
+            seedBackup(db)
+            val context = ApplicationProvider.getApplicationContext<Context>()
+            val messaging = MessagingSettings(context)
+            val prefs = context.applicationContext.getSharedPreferences("messaging_safety", Context.MODE_PRIVATE)
+            val chatId = "wa:" + "a".repeat(64)
+            try {
+                messaging.clearLocalData()
+                messaging.operationalEnabled = true
+                messaging.paused = false
+                assertTrue(messaging.claimOperationalReply(chatId, 100_000L, generation = 1L))
+                assertTrue(prefs.all.isNotEmpty())
+
+                // Simula um lote operacional do robô ainda segurando o processingMutex.
+                DataMaintenanceLock.processingMutex.lock()
+                val eraseJob = async(Dispatchers.IO) {
+                    eraseAllLocalData(
+                        pauseBeforeWrite = { messaging.paused = true },
+                        erase = { LocalDataTransfer(db).erase(context) },
+                        clearPreferences = { messaging.clearLocalData() },
+                    )
+                }
+                try {
+                    var tries = 0
+                    while (!DataMaintenanceLock.isMaintenanceActive && tries++ < 400) {
+                        Thread.sleep(5)
+                    }
+                    assertTrue("Manutenção deve aguardar o mutex de processamento", DataMaintenanceLock.isMaintenanceActive)
+                    // Enquanto o processamento segura o lock, MessagingSettings e banco não podem ter sido apagados.
+                    assertTrue("clearLocalData não pode rodar fora/antes da trava", messaging.operationalEnabled)
+                    assertFalse("pausa só ocorre após adquirir o lock de manutenção", messaging.paused)
+                    assertNotNull(db.dao().client("client"))
+
+                    // Lote em andamento finaliza e grava chaves em messaging_safety antes de liberar o lock.
+                    assertTrue(messaging.claimOperationalReply(chatId, 101_000L, generation = 1L))
+                    messaging.recordOperationalResult(SendResult.Sent)
+                } finally {
+                    DataMaintenanceLock.processingMutex.unlock()
+                }
+
+                assertEquals(RestoreCompletion.COMPLETE, eraseJob.await())
+                assertFalse(DataMaintenanceLock.isMaintenanceActive)
+                assertNull(db.dao().client("client"))
+                assertNull(db.dao().appointment("booking"))
+                assertTrue("messaging_safety não pode manter sobras após apagar tudo; tinha: ${prefs.all.keys}", prefs.all.isEmpty())
+                assertTrue(messaging.paused)
+                assertFalse(messaging.operationalEnabled)
+            } finally {
+                messaging.clearLocalData()
+            }
+        }
+    }
+
+    @Test(timeout = 30_000)
+    fun `eraseAllLocalData preserves MessagingSettings on database failure and reports cleanup pending if clear fails after erase`() = withDatabase { db ->
+        seedBackup(db)
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val messaging = MessagingSettings(context)
+        try {
+            messaging.clearLocalData()
+            messaging.operationalEnabled = true
+            messaging.paused = false
+
+            // 1) Se o banco falhar, clearLocalData não roda e o consentimento permanece preservado (robô pausado).
+            val dbFailure = runCatching {
+                eraseAllLocalData(
+                    pauseBeforeWrite = { messaging.paused = true },
+                    erase = { throw IllegalStateException("sqlite failure") },
+                    clearPreferences = { messaging.clearLocalData() },
+                )
+            }.exceptionOrNull()
+            assertTrue(dbFailure is IllegalStateException)
+            assertTrue("Consentimento em MessagingSettings não pode ser apagado quando erase falha", messaging.operationalEnabled)
+            assertTrue("Automação deve ficar pausada antes de tentar apagar o banco", messaging.paused)
+            assertNotNull(db.dao().client("client"))
+            assertFalse(DataMaintenanceLock.isMaintenanceActive)
+
+            // 2) Se o banco apagar com sucesso mas clearPreferences falhar, retorna PREFERENCES_CLEANUP_PENDING sem alegar rollback.
+            val partial = eraseAllLocalData(
+                pauseBeforeWrite = { messaging.paused = true },
+                erase = { LocalDataTransfer(db).erase(context) },
+                clearPreferences = { error("prefs write failed") },
+            )
+            assertEquals(RestoreCompletion.PREFERENCES_CLEANUP_PENDING, partial)
+            assertNull(db.dao().client("client"))
+            assertTrue(messaging.paused)
+            assertFalse(DataMaintenanceLock.isMaintenanceActive)
+        } finally {
+            messaging.clearLocalData()
+        }
     }
 
     private fun withDatabase(block: suspend (AppDatabase) -> Unit) = runBlocking {

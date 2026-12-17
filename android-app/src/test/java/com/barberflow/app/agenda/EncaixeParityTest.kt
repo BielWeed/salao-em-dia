@@ -159,4 +159,32 @@ class EncaixeParityTest {
         }
         assertEquals(EncaixeResultado.ForaDoExpediente, screenVerdict(restDay, LocalTime.of(9, 0)))
     }
+
+    @Test fun `contiguous working hour windows agree between encaixeValido and BookingStore reserve`() = runBlocking {
+        val dow = workday.dayOfWeek.value
+        val fortyFiveMin = 45 * 60_000L
+        db.dao().saveService(ServiceEntity("combo", "Corte + barba", 45, 5_500L))
+        db.dao().saveProfessional(ProfessionalEntity("barber-seam", "Carlos"))
+        db.dao().saveWorkingHours(WorkingHoursEntity("seam-pm", "barber-seam", dow, 12 * 60, 18 * 60))
+        db.dao().saveWorkingHours(WorkingHoursEntity("seam-am", "barber-seam", dow, 9 * 60, 12 * 60))
+
+        val crossTime = LocalTime.of(11, 30)
+        val verdict = encaixeValido(
+            date = workday,
+            start = crossTime,
+            durationMs = fortyFiveMin,
+            nowEpochMs = longAgo,
+            zone = zone,
+            workingHours = db.dao().workingHours().first(),
+            blocks = db.dao().timeBlocks().first(),
+            appointments = db.dao().appointments().first(),
+            professionalId = "barber-seam",
+        )
+        val start = epochMs(workday, crossTime)
+        val stored = store.reserve(
+            AppointmentEntity("seam-appt", "client", "barber-seam", "combo", start, start + fortyFiveMin, "CONFIRMED"),
+        )
+        assertEquals(EncaixeResultado.Ok, verdict)
+        assertTrue(stored)
+    }
 }

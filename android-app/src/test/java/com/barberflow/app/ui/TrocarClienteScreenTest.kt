@@ -3,10 +3,12 @@ package com.barberflow.app.ui
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
+import com.barberflow.app.agenda.agendaNowEpochMs
 import com.barberflow.app.data.AppointmentEntity
 import com.barberflow.app.data.ClientEntity
 import com.barberflow.app.data.ProfessionalEntity
 import com.barberflow.app.data.ServiceEntity
+import com.barberflow.app.data.WorkingHoursEntity
 import com.barberflow.app.ui.shell.AppNavigationState
 import com.barberflow.app.ui.shell.Destination
 import com.barberflow.app.ui.shell.MainTab
@@ -144,5 +146,75 @@ class TrocarClienteScreenTest : ShellHarness() {
         activity.click("Maria")
         activity.click("Trocar cliente")
         activity.shows("Buscar por nome", "Maria", "atual")
+    }
+
+    @Test fun `Remarcar rejects confirming a slot that became past and preserves original appointment`() {
+        val today = LocalDate.now(zone)
+        val originalStart = today.atTime(17, 0).atZone(zone).toInstant().toEpochMilli()
+        val originalEnd = originalStart + 1_800_000L
+        var fakeNow = today.atTime(13, 59, 20).atZone(zone).toInstant().toEpochMilli()
+        agendaNowEpochMs = { fakeNow }
+        try {
+            runBlocking {
+                db.dao().saveClient(ClientEntity("c1", "Maria", "11900000001"))
+                db.dao().saveProfessional(ProfessionalEntity("p1", "Rafael"))
+                db.dao().saveProfessional(ProfessionalEntity("p2", "Bruno"))
+                db.dao().saveService(ServiceEntity("s1", "Corte", 30, 5_000L))
+                db.dao().saveWorkingHours(WorkingHoursEntity("w1", "p1", today.dayOfWeek.value, 9 * 60, 18 * 60))
+                db.dao().insertAppointment(AppointmentEntity("a1", "c1", "p1", "s1", originalStart, originalEnd, "CONFIRMED"))
+            }
+
+            val activity = launch(AppNavigationState().navigate(Destination.Tab(MainTab.AGENDA)))
+            activity.shows("Maria")
+            activity.click("Maria")
+            activity.shows("Remarcar horário")
+            activity.click("Remarcar horário")
+            activity.shows("Confirmar novo horário", "14:00")
+            activity.click("14:00")
+
+            fakeNow = today.atTime(14, 0, 15).atZone(zone).toInstant().toEpochMilli()
+            activity.click("Confirmar novo horário")
+            activity.shows("Esse horário já passou. Escolha outro.")
+            Thread.sleep(150); settle()
+
+            val persisted = runBlocking { db.dao().appointment("a1") }
+            assertEquals(originalStart, persisted?.startsAtEpochMs)
+            assertEquals(originalEnd, persisted?.endsAtEpochMs)
+            activity.doesNotShow("14:00", "Agendamento atualizado.")
+        } finally {
+            agendaNowEpochMs = System::currentTimeMillis
+        }
+    }
+
+    @Test fun `Remarcar refreshes clock on resume and removes elapsed slots`() {
+        val today = LocalDate.now(zone)
+        val originalStart = today.atTime(17, 0).atZone(zone).toInstant().toEpochMilli()
+        var fakeNow = today.atTime(9, 0, 0).atZone(zone).toInstant().toEpochMilli()
+        agendaNowEpochMs = { fakeNow }
+        try {
+            runBlocking {
+                db.dao().saveClient(ClientEntity("c1", "Maria", "11900000001"))
+                db.dao().saveProfessional(ProfessionalEntity("p1", "Rafael"))
+                db.dao().saveProfessional(ProfessionalEntity("p2", "Bruno"))
+                db.dao().saveService(ServiceEntity("s1", "Corte", 30, 5_000L))
+                db.dao().saveWorkingHours(WorkingHoursEntity("w1", "p1", today.dayOfWeek.value, 9 * 60, 18 * 60))
+                db.dao().insertAppointment(AppointmentEntity("a1", "c1", "p1", "s1", originalStart, originalStart + 1_800_000L, "CONFIRMED"))
+            }
+
+            val activity = launch(AppNavigationState().navigate(Destination.Tab(MainTab.AGENDA)))
+            activity.shows("Maria")
+            activity.click("Maria")
+            activity.click("Remarcar horário")
+            activity.shows("Confirmar novo horário", "09:30", "11:30")
+
+            controller!!.pause(); settle()
+            fakeNow = today.atTime(11, 0, 0).atZone(zone).toInstant().toEpochMilli()
+            controller!!.resume(); settle()
+
+            activity.shows("11:30")
+            activity.doesNotShow("09:30", "10:00", "10:30", "11:00")
+        } finally {
+            agendaNowEpochMs = System::currentTimeMillis
+        }
     }
 }

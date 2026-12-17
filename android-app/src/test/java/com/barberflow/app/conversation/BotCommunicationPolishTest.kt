@@ -618,4 +618,39 @@ class BotCommunicationPolishTest {
         assertEquals(Step.REVIEW, cancelReview.session.step)
         assertEquals("bk-11", cancelReview.session.targetAppointmentId)
     }
+
+    @Test
+    fun `reply after completed action never duplicates completion sentence or menu hint across all styles`() = runBlocking {
+        for (style in allStyles) {
+            setStyle(style)
+            val chat = "complete-${style.id.lowercase(Locale.ROOT)}"
+            val completed = listOf("oi", "1", "1", "1", "1", "1", "1").map { send(it, chat = chat) }.last()
+            assertEquals(Step.COMPLETE, completed.session.step)
+
+            val followUp = send("Obrigado", chat = chat)
+            assertEquals(Step.COMPLETE, followUp.session.step)
+            assertFalse(followUp.unrecognizedInput)
+            val reply = requireNotNull(followUp.reply)
+            assertNoLeaksOrDanglingComma("${style.id} complete", reply)
+            assertFalse(
+                "${style.id} não pode repetir 'Esta ação já foi concluída.':\n$reply",
+                reply.contains("Esta ação já foi concluída."),
+            )
+            val expectedIntro = ConversationStyles.body("complete", style.id, style.emojis, style.formal, style.concise)
+            assertTrue("${style.id} deve manter a introdução do estilo:\n$reply", reply.startsWith(expectedIntro))
+            assertEquals(
+                "${style.id} '*menu*' deve aparecer exatamente uma vez:\n$reply",
+                1,
+                Regex(Regex.escape("*menu*")).findAll(reply).count(),
+            )
+            if (style.id == ConversationStyles.ENXUTO) {
+                assertEquals(expectedIntro, reply)
+            } else {
+                assertTrue(reply.contains("Responda *menu* para começar novamente ou *agendamentos* para consultar."))
+            }
+            if (!style.emojis) {
+                assertNoDecorativeEmojis("${style.id} complete", reply)
+            }
+        }
+    }
 }

@@ -1,7 +1,12 @@
 package com.barberflow.app.update
 
 import android.app.Application
+import android.content.Context
 import androidx.test.core.app.ApplicationProvider
+import com.barberflow.app.BuildConfig
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -35,6 +40,10 @@ class UpdateRuntimeTest {
     fun setUp() {
         UpdateRuntime.resetForTest()
         UpdateCleanup.updatesDir(app).deleteRecursively()
+        app.getSharedPreferences(SharedPrefsUpdateCheckStore.PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .clear()
+            .commit()
         val keyPair = KeyPairGenerator.getInstance("EC")
             .apply { initialize(ECGenParameterSpec("secp256r1")) }
             .generateKeyPair()
@@ -51,6 +60,10 @@ class UpdateRuntimeTest {
     fun tearDown() {
         UpdateRuntime.resetForTest()
         UpdateCleanup.updatesDir(app).deleteRecursively()
+        app.getSharedPreferences(SharedPrefsUpdateCheckStore.PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .clear()
+            .commit()
     }
 
     private fun sampleUpdate(versionCode: Int = 6, versionName: String = "0.5.0", sha256: String = "a".repeat(64)) =
@@ -305,5 +318,97 @@ class UpdateRuntimeTest {
 
         assertEquals(UpdateCheckState.NeedsPermission(update), UpdateRuntime.state.value)
         assertNull("startUpdate indo para NeedsPermission deve abandonar a sessão anterior", packageInstaller.getSessionInfo(sessionId))
+    }
+
+    @Test(timeout = 30_000)
+    fun `cancelling runStartupTasks caller does not cancel auto check or lose update banner`() = runBlocking {
+        val newerVersion = BuildConfig.VERSION_CODE + 1
+        val expected = sampleUpdate(versionCode = newerVersion, versionName = "0.9.0")
+        val fetchStarted = CountDownLatch(1)
+        val releaseFetch = CountDownLatch(1)
+        val fetchCalls = AtomicInteger(0)
+
+        UpdateRuntime.manifestFetcher = {
+            fetchCalls.incrementAndGet()
+            fetchStarted.countDown()
+            assertTrue(releaseFetch.await(5, TimeUnit.SECONDS))
+            expected
+        }
+
+        // Simula o LaunchedEffect da aba Hoje sendo cancelado ao trocar para Agenda nos primeiros instantes.
+        val callerJob = launch(Dispatchers.Default) {
+            UpdateRuntime.runStartupTasks(app)
+        }
+        assertTrue(fetchStarted.await(5, TimeUnit.SECONDS))
+        callerJob.cancel()
+        callerJob.join()
+
+        releaseFetch.countDown()
+        val settled = awaitState { it is UpdateCheckState.Available }
+        assertEquals(UpdateCheckState.Available(expected), settled)
+        assertEquals(expected, UpdateRuntime.availableBannerUpdate.value)
+        assertEquals(1, fetchCalls.get())
+        assertEquals(expected, SharedPrefsUpdateCheckStore(app).readCachedUpdate())
+    }
+
+    @Test(timeout = 30_000)
+    fun `available update persists across process restart within twelve hour throttle and clears when expired or installed`() = runBlocking {
+        val newerVersion = BuildConfig.VERSION_CODE + 1
+        val expected = sampleUpdate(versionCode = newerVersion, versionName = "0.9.0")
+        val fetchCalls = AtomicInteger(0)
+        UpdateRuntime.manifestFetcher = {
+            fetchCalls.incrementAndGet()
+            expected
+        }
+
+        // 1ª abertura: consulta a rede e guarda o aviso.
+        UpdateRuntime.runStartupTasks(app)
+        assertEquals(1, fetchCalls.get())
+        assertEquals(expected, UpdateRuntime.availableBannerUpdate.value)
+        assertEquals(UpdateCheckState.Available(expected), UpdateRuntime.state.value)
+
+        // Simula processo encerrado e reaberto 5 minutos depois (dentro da janela de 12 h).
+        UpdateRuntime.resetForTest()
+        UpdateRuntime.configProvider = { testConfig }
+        UpdateRuntime.clockMillis = { nowMs + 5L * 60_000L }
+        UpdateRuntime.manifestFetcher = {
+            fetchCalls.incrementAndGet()
+            null
+        }
+        UpdateRuntime.runStartupTasks(app)
+        assertEquals("Reabertura dentro de 12 h não deve refazer requisição de rede", 1, fetchCalls.get())
+        assertEquals("Banner de atualização deve reaparecer ao reabrir o app", expected, UpdateRuntime.availableBannerUpdate.value)
+        assertEquals(
+            "Tela Atualizações deve continuar em Available ao reabrir o app",
+            UpdateCheckState.Available(expected),
+            UpdateRuntime.state.value,
+        )
+
+        // Após atualizar o app para a versão igual/superior, o aviso em cache deve ser limpo.
+        UpdateRuntime.resetForTest()
+        UpdateRuntime.configProvider = { testConfig }
+        UpdateRuntime.clockMillis = { nowMs + 10L * 60_000L }
+        UpdateRuntime.installedVersionCodeProvider = { newerVersion }
+        UpdateRuntime.manifestFetcher = {
+            fetchCalls.incrementAndGet()
+            null
+        }
+        UpdateRuntime.runStartupTasks(app)
+        assertNull(UpdateRuntime.availableBannerUpdate.value)
+        assertNull(SharedPrefsUpdateCheckStore(app).readCachedUpdate())
+
+        // Se o aviso salvo expirou, também deve ser limpo sem aparecer.
+        SharedPrefsUpdateCheckStore(app).writeCachedUpdate(expected)
+        SharedPrefsUpdateCheckStore(app).writeLastCheckMs(expected.expiresAt - 60_000L)
+        UpdateRuntime.resetForTest()
+        UpdateRuntime.configProvider = { testConfig }
+        UpdateRuntime.clockMillis = { expected.expiresAt }
+        UpdateRuntime.manifestFetcher = {
+            fetchCalls.incrementAndGet()
+            null
+        }
+        UpdateRuntime.runStartupTasks(app)
+        assertNull(UpdateRuntime.availableBannerUpdate.value)
+        assertNull(SharedPrefsUpdateCheckStore(app).readCachedUpdate())
     }
 }

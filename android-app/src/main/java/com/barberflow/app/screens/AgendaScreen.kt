@@ -70,6 +70,7 @@ import com.barberflow.app.agenda.AgendaSectionLabel
 import com.barberflow.app.agenda.AgendaSegmentedTrackColor
 import com.barberflow.app.agenda.AgendaTimelineRow
 import com.barberflow.app.agenda.AgendaViewMode
+import com.barberflow.app.agenda.rememberPermitirEncaixe
 import com.barberflow.app.agenda.AppointmentCard
 import com.barberflow.app.agenda.SelectableChip
 import com.barberflow.app.agenda.TIME_FORMATTER
@@ -191,6 +192,7 @@ internal fun AgendaScreen(db: AppDatabase, data: AppData, host: ScreenHost) {
         )
     }
 
+    val permitirEncaixe by rememberPermitirEncaixe()
     val dayTimeline = remember(
         periodAppointments,
         viewMode,
@@ -202,6 +204,7 @@ internal fun AgendaScreen(db: AppDatabase, data: AppData, host: ScreenHost) {
         data.workingHours,
         data.timeBlocks,
         data.appointments,
+        permitirEncaixe,
     ) {
         if (viewMode == AgendaViewMode.DAY) {
             buildDayTimeline(
@@ -214,6 +217,7 @@ internal fun AgendaScreen(db: AppDatabase, data: AppData, host: ScreenHost) {
                 workingHours = data.workingHours,
                 blocks = data.timeBlocks,
                 allAppointments = data.appointments,
+                permitirEncaixe = permitirEncaixe,
             )
         } else {
             emptyList()

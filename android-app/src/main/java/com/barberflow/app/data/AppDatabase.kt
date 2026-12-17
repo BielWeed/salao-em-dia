@@ -472,9 +472,12 @@ class BookingStore(private val db: AppDatabase, private val now: () -> Long = Sy
         if (dao.blocked(value.professionalId, value.startsAtEpochMs, value.endsAtEpochMs) > 0) return false
         val zone = try { ZoneId.of(dao.settingsValue()?.timezone ?: "America/Sao_Paulo") } catch (_: java.time.DateTimeException) { return false }
         val date = Instant.ofEpochMilli(value.startsAtEpochMs).atZone(zone).toLocalDate()
-        return dao.workingHoursFor(value.professionalId, date.dayOfWeek.value).any { hours ->
-            val from = date.atStartOfDay().plusMinutes(hours.startMinute.toLong()).atZone(zone).toInstant().toEpochMilli()
-            val until = date.atStartOfDay().plusMinutes(hours.endMinute.toLong()).atZone(zone).toInstant().toEpochMilli()
+        return com.barberflow.app.agenda.mergedWorkingHourEpochRanges(
+            dao.workingHoursFor(value.professionalId, date.dayOfWeek.value),
+            value.professionalId,
+            date,
+            zone,
+        ).any { (from, until) ->
             value.startsAtEpochMs >= from && value.endsAtEpochMs <= until
         }
     }

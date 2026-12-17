@@ -7,12 +7,17 @@ import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.state.ToggleableState
 import androidx.test.core.app.ApplicationProvider
+import com.barberflow.app.activation.ActivationResult
+import com.barberflow.app.activation.ActivationRuntime
+import com.barberflow.app.activation.TestKeys
 import com.barberflow.app.data.ClientEntity
 import com.barberflow.app.data.MessagingBindingEntity
 import com.barberflow.app.messaging.MessagingSettings
 import com.barberflow.app.ui.shell.AppNavigationState
 import com.barberflow.app.ui.shell.Destination
 import com.barberflow.app.ui.shell.InstallItem
+import com.barberflow.licensing.DeviceCode
+import java.io.File
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -338,5 +343,62 @@ class OperationalConversationsPanelTest : ShellHarness() {
         activity.shows("Robô pausado.")
         assertTrue("tocar em Pausar robô agora deve gravar paused = true", settings.paused)
         activity.doesNotShow("Pausar robô agora")
+    }
+
+    @Test
+    fun `turning on robot in Conversas while listener is disconnected warns instead of showing switch on`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val settings = MessagingSettings(context)
+        var keysDir: File? = null
+        try {
+            Settings.Secure.putString(context.contentResolver, Settings.Secure.ANDROID_ID, "0123456789abcdef")
+            keysDir = File(context.cacheDir, "test-keys-${System.nanoTime()}").apply { mkdirs() }
+            val keys = TestKeys(keysDir)
+            val deviceId = DeviceCode.deviceIdFor("0123456789abcdef", context.packageName)
+            val activationController = ActivationRuntime.newController(context, keys.verifier)
+            runBlocking {
+                activationController.initialize()
+                assertEquals(ActivationResult.ACTIVATED, activationController.activate(keys.issuer().issue(deviceId)))
+            }
+            ActivationRuntime.setForTest(activationController)
+
+            Settings.Secure.putString(
+                context.contentResolver,
+                "enabled_notification_listeners",
+                "${context.packageName}/com.barberflow.app.messaging.WhatsAppNotificationService",
+            )
+            settings.operationalEnabled = true
+            settings.paused = true
+            settings.setListenerConnected(false)
+
+            val activity = launch(AppNavigationState().navigate(Destination.InstalacaoItem(InstallItem.CONVERSAS)))
+            activity.shows("Robô respondendo", "Pausado — ninguém recebe resposta")
+
+            val switchBefore = roots(activity).flatMap { it.walk().toList() }
+                .single { it.config.contains(SemanticsProperties.ToggleableState) }
+            assertEquals(ToggleableState.Off, switchBefore.config[SemanticsProperties.ToggleableState])
+            assertFalse(switchBefore.config.contains(SemanticsProperties.Disabled))
+
+            switchBefore.config[SemanticsActions.OnClick].action!!.invoke()
+            settle()
+
+            activity.shows(
+                "Serviço de notificações desconectado. O robô não responde até reconectar no passo a passo “Ligar o robô”.",
+                "Pausar robô agora",
+            )
+            activity.doesNotShow("Robô ligado para todo mundo.")
+
+            val switchAfter = roots(activity).flatMap { it.walk().toList() }
+                .single { it.config.contains(SemanticsProperties.ToggleableState) }
+            assertEquals(ToggleableState.Off, switchAfter.config[SemanticsProperties.ToggleableState])
+            assertTrue(
+                "sem serviço conectado o interruptor em Conversas não pode ficar ligado ou habilitado",
+                switchAfter.config.contains(SemanticsProperties.Disabled),
+            )
+        } finally {
+            ActivationRuntime.resetForTest()
+            settings.setListenerConnected(false)
+            keysDir?.deleteRecursively()
+        }
     }
 }

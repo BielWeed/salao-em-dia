@@ -72,12 +72,14 @@ internal fun evaluateConversationsRobotSwitch(
     permission: Boolean,
     licensed: Boolean,
     paused: Boolean,
+    serviceBound: Boolean = true,
 ): RobotMasterSwitchState {
     val prerequisitesMet = consent && permission && licensed
+    val isActive = !paused && prerequisitesMet && serviceBound
     return RobotMasterSwitchState(
-        robotOn = !paused && prerequisitesMet,
-        switchEnabled = prerequisitesMet,
-        canForcePause = !paused && !prerequisitesMet,
+        robotOn = isActive,
+        switchEnabled = if (!paused) isActive else prerequisitesMet,
+        canForcePause = !paused && !isActive,
     )
 }
 

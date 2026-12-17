@@ -1,5 +1,6 @@
 package com.barberflow.app.activation
 
+import android.util.AtomicFile
 import java.io.File
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -124,5 +125,22 @@ class ActivationStoreTest {
         nested.write("ok")
         assertEquals("ok", nested.read())
         assertTrue(File(temporary.root, "a/b/activation.v1").isFile)
+    }
+
+    @Test
+    @Config(sdk = [34])
+    fun orphanedNewFile_fromInterruptedFirstWrite_isCleanedAndReadsNull() {
+        // Queda durante a primeira gravação no Android 11+: sobra só activation.v1.new, sem base nem .bak.
+        AtomicFile(file).startWrite().use { it.write("escrita-inacabada".toByteArray(Charsets.UTF_8)) }
+        val pending = File(file.path + ".new")
+        assertTrue(pending.exists())
+        assertFalse(file.exists())
+        assertFalse(File(file.path + ".bak").exists())
+
+        assertNull(store.read())
+        assertFalse(pending.exists())
+
+        store.write("ativacao-valida")
+        assertEquals("ativacao-valida", store.read())
     }
 }

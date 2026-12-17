@@ -69,6 +69,11 @@ class ConversationReplyFormatter(private val db: AppDatabase) {
         val instructions = when (key) {
             "greeting", "expired" -> transition.reply.removePrefix(defaults.greeting).trimStart()
             "invalid" -> transition.reply.removePrefix(defaults.invalidInput).trimStart()
+            "complete" -> if (intro.contains("*menu*", ignoreCase = true)) {
+                ""
+            } else {
+                transition.reply.removePrefix("Esta ação já foi concluída.").trimStart()
+            }
             else -> transition.reply
         }
         // Cancellation places the factual summary before the next-step CTA; rescheduling already renders all fields once in rescheduled_details.

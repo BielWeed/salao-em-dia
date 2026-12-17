@@ -504,4 +504,91 @@ class FreeSlotsTest {
             ).isEmpty(),
         )
     }
+
+    @Test
+    fun `contiguous and overlapping working hour windows merge across the seam for the same barber and day`() {
+        val fortyMin = 40 * 60_000L
+        val contiguousSlots = freeSlots(
+            date = wednesday,
+            durationMs = fortyMin,
+            nowEpochMs = epochMs(LocalTime.of(8, 0)),
+            zone = zone,
+            workingHours = listOf(
+                hours("afternoon", 12, 0, 18, 0),
+                hours("morning", 9, 0, 12, 0),
+            ),
+            blocks = emptyList(),
+            appointments = emptyList(),
+            professionalId = joao,
+        )
+        assertEquals(
+            listOf(
+                LocalTime.of(9, 0),
+                LocalTime.of(9, 40),
+                LocalTime.of(10, 20),
+                LocalTime.of(11, 0),
+                LocalTime.of(11, 40),
+                LocalTime.of(12, 20),
+                LocalTime.of(13, 0),
+                LocalTime.of(13, 40),
+                LocalTime.of(14, 20),
+                LocalTime.of(15, 0),
+                LocalTime.of(15, 40),
+                LocalTime.of(16, 20),
+                LocalTime.of(17, 0),
+            ),
+            contiguousSlots,
+        )
+
+        val overlappingSlots = freeSlots(
+            date = wednesday,
+            durationMs = fortyFiveMin,
+            nowEpochMs = epochMs(LocalTime.of(8, 0)),
+            zone = zone,
+            workingHours = listOf(
+                hours("early", 9, 0, 13, 0),
+                hours("late", 12, 0, 15, 0),
+            ),
+            blocks = emptyList(),
+            appointments = emptyList(),
+            professionalId = joao,
+        )
+        assertEquals(
+            listOf(
+                LocalTime.of(9, 0),
+                LocalTime.of(9, 45),
+                LocalTime.of(10, 30),
+                LocalTime.of(11, 15),
+                LocalTime.of(12, 0),
+                LocalTime.of(12, 45),
+                LocalTime.of(13, 30),
+                LocalTime.of(14, 15),
+            ),
+            overlappingSlots,
+        )
+
+        val isolatedFromOtherBarberAndDay = freeSlots(
+            date = wednesday,
+            durationMs = fortyMin,
+            nowEpochMs = epochMs(LocalTime.of(8, 0)),
+            zone = zone,
+            workingHours = listOf(
+                hours("joao-am", 9, 0, 12, 0, professionalId = joao),
+                hours("lucas-pm", 12, 0, 18, 0, professionalId = lucas),
+                hours("joao-thu-pm", 12, 0, 18, 0, dayOfWeek = 4, professionalId = joao),
+            ),
+            blocks = emptyList(),
+            appointments = emptyList(),
+            professionalId = joao,
+        )
+        assertEquals(
+            listOf(
+                LocalTime.of(9, 0),
+                LocalTime.of(9, 40),
+                LocalTime.of(10, 20),
+                LocalTime.of(11, 0),
+            ),
+            isolatedFromOtherBarberAndDay,
+        )
+    }
 }

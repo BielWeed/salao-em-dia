@@ -427,13 +427,14 @@ fun evaluateRobotSwitch(robot: RobotStatus?): RobotSwitchState {
     }
 }
 
-/** Usa a mesma regra de [conversationAttention] para contar ativas, pausadas e sem vínculo. */
+/** Usa a mesma regra de [conversationAttention] para contar ativas, pausadas e sem vínculo (ignorando bloqueadas). */
 fun summarizeConversations(
     bindings: List<MessagingBindingEntity>,
     sessions: List<ConversationSessionEntity>,
 ): ConversationCounts {
     val (unlinked, paused) = conversationAttention(bindings, sessions)
-    val active = (bindings.size - unlinked - paused).coerceAtLeast(0)
+    val unblocked = bindings.count { !it.blocked }
+    val active = (unblocked - unlinked - paused).coerceAtLeast(0)
     return ConversationCounts(active = active, paused = paused, unlinked = unlinked)
 }
 

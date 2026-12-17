@@ -65,6 +65,9 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import com.barberflow.app.barbearia.formatPhone
 import com.barberflow.app.barbearia.isValidClientPhone
 import com.barberflow.app.data.AppDatabase
@@ -85,6 +88,7 @@ import java.time.LocalDateTime
 import java.util.UUID
 
 private const val INITIAL_VISIBLE_CLIENTS = 6
+private const val CLOCK_REFRESH_MS = 30_000L
 
 internal suspend fun manualReserveFailureMessage(
     db: AppDatabase,
@@ -117,11 +121,14 @@ internal fun NovoAgendamentoScreen(
     onBack: () -> Unit,
 ) {
     val zone = data.zone
-    var nowEpochMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
-    LaunchedEffect(Unit) {
-        while (true) {
-            delay(60_000L)
-            nowEpochMs = System.currentTimeMillis()
+    val lifecycleOwner = LocalLifecycleOwner.current
+    var nowEpochMs by remember { mutableLongStateOf(agendaNowEpochMs()) }
+    LaunchedEffect(lifecycleOwner) {
+        lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            while (true) {
+                nowEpochMs = agendaNowEpochMs()
+                delay(CLOCK_REFRESH_MS)
+            }
         }
     }
     val today = Instant.ofEpochMilli(nowEpochMs).atZone(zone).toLocalDate()
@@ -137,8 +144,19 @@ internal fun NovoAgendamentoScreen(
     var professionalId by rememberSaveable { mutableStateOf(args.professionalId.orEmpty()) }
     var filterByProfessional by rememberSaveable { mutableStateOf(args.professionalId?.isNotBlank() == true) }
     var serviceId by rememberSaveable { mutableStateOf("") }
+    var userSelectedDate by rememberSaveable {
+        mutableStateOf(parseIsoDateOrNull(args.date) != null)
+    }
     var selectedDateText by rememberSaveable {
         mutableStateOf(parseIsoDateOrDefault(args.date, today).toString())
+    }
+    LaunchedEffect(zone, today) {
+        if (!userSelectedDate) {
+            val todayText = today.toString()
+            if (selectedDateText != todayText) {
+                selectedDateText = todayText
+            }
+        }
     }
     var selectedTimeText by rememberSaveable {
         mutableStateOf(parseIsoTimeOrNull(args.time)?.format(TIME_FORMATTER).orEmpty())
@@ -559,6 +577,7 @@ internal fun NovoAgendamentoScreen(
                     enabled = !host.busy,
                     contentPadding = PaddingValues(horizontal = 24.dp),
                     onSelectDate = { picked ->
+                        userSelectedDate = true
                         selectedDateText = picked.toString()
                         encaixeError = null
                         reserveError = null
@@ -700,29 +719,39 @@ internal fun NovoAgendamentoScreen(
                             reserveError = null
                             host.execute {
                                 val start = LocalDateTime.of(date, slot).atZone(zone).toInstant()
-                                val saved = BookingStore(db).reserve(
-                                    AppointmentEntity(
-                                        id = UUID.randomUUID().toString(),
-                                        clientId = client.id,
-                                        professionalId = professional.id,
-                                        serviceId = service.id,
-                                        startsAtEpochMs = start.toEpochMilli(),
-                                        endsAtEpochMs = start.plusSeconds(service.durationMinutes * 60L).toEpochMilli(),
-                                        status = STATUS_CONFIRMED,
-                                    ),
-                                )
-                                if (saved) {
+                                val currentNow = agendaNowEpochMs()
+                                if (start.toEpochMilli() <= currentNow) {
                                     withContext(Dispatchers.Main) {
-                                        reserveError = null
-                                        onBack()
-                                    }
-                                    "Agendamento salvo."
-                                } else {
-                                    val message = manualReserveFailureMessage(db, professional.id, service.id)
-                                    withContext(Dispatchers.Main) {
-                                        reserveError = message
+                                        nowEpochMs = currentNow
+                                        selectedTimeText = ""
+                                        reserveError = PAST_SLOT_ERROR_MESSAGE
                                     }
                                     ""
+                                } else {
+                                    val saved = BookingStore(db).reserve(
+                                        AppointmentEntity(
+                                            id = UUID.randomUUID().toString(),
+                                            clientId = client.id,
+                                            professionalId = professional.id,
+                                            serviceId = service.id,
+                                            startsAtEpochMs = start.toEpochMilli(),
+                                            endsAtEpochMs = start.plusSeconds(service.durationMinutes * 60L).toEpochMilli(),
+                                            status = STATUS_CONFIRMED,
+                                        ),
+                                    )
+                                    if (saved) {
+                                        withContext(Dispatchers.Main) {
+                                            reserveError = null
+                                            onBack()
+                                        }
+                                        "Agendamento salvo."
+                                    } else {
+                                        val message = manualReserveFailureMessage(db, professional.id, service.id)
+                                        withContext(Dispatchers.Main) {
+                                            reserveError = message
+                                        }
+                                        ""
+                                    }
                                 }
                             }
                         },
@@ -753,6 +782,7 @@ internal fun NovoAgendamentoScreen(
             initialDate = selectedDate,
             onDismiss = { showDatePicker = false },
             onSelect = { picked ->
+                userSelectedDate = true
                 selectedDateText = picked.toString()
                 showDatePicker = false
                 encaixeError = null
@@ -809,7 +839,7 @@ internal fun NovoAgendamentoScreen(
             onSelect = { picked ->
                 showTimePicker = false
                 reserveError = null
-                val currentNow = System.currentTimeMillis()
+                val currentNow = agendaNowEpochMs()
                 nowEpochMs = currentNow
                 val resultado = encaixeValido(
                     date = selectedDate,

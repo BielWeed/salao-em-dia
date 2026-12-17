@@ -406,4 +406,23 @@ class PersistentConversationTest {
         assertEquals("PENDING", db.dao().outboxMessage("p2")?.state)
         assertEquals("SENT", db.dao().outboxMessage("s1")?.state)
     }
+    @Test fun `expired session still hands off to human when client asks for atendente`() = runBlocking {
+        listOf("atendente", "falar com atendente").forEachIndexed { index, phrase ->
+            val chat = "expired-human-$index"
+            val initial = coordinator.process("exp-init-$index", chat, "client", "oi", now)
+            assertEquals(Step.SERVICE, initial.session.step)
+            assertNotNull(initial.outboxId)
+
+            val handoff = coordinator.process("exp-human-$index", chat, "client", phrase, now + 31 * 60_000L)
+            assertEquals(Step.HUMAN, handoff.session.step)
+            assertNull(handoff.reply)
+            assertNull(handoff.outboxId)
+            assertEquals("HUMAN", db.dao().conversation(chat)?.step)
+            assertTrue(db.dao().pendingOutboxForConversation(chat).isEmpty())
+
+            val followUp = coordinator.process("exp-after-$index", chat, "client", "oi", now + 32 * 60_000L)
+            assertEquals(Step.HUMAN, followUp.session.step)
+            assertNull(followUp.reply)
+        }
+    }
 }

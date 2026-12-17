@@ -30,6 +30,10 @@ internal const val STATUS_CONFIRMED = "CONFIRMED"
 internal const val DEFAULT_CLIENT_NAME = "Cliente"
 internal const val DEFAULT_PROFESSIONAL_NAME = "Profissional"
 internal const val DEFAULT_SERVICE_NAME = "Serviço"
+internal const val PAST_SLOT_ERROR_MESSAGE = "Esse horário já passou. Escolha outro."
+
+@Volatile
+internal var agendaNowEpochMs: () -> Long = System::currentTimeMillis
 
 private val COMBINING_MARKS_REGEX = Regex("\\p{InCombiningDiacriticalMarks}+")
 
@@ -38,8 +42,11 @@ internal enum class AgendaViewMode { DAY, WEEK }
 internal fun parseAgendaViewMode(raw: String?): AgendaViewMode =
     AgendaViewMode.entries.firstOrNull { it.name == raw } ?: AgendaViewMode.DAY
 
+internal fun parseIsoDateOrNull(raw: String?): LocalDate? =
+    raw?.trim()?.takeIf { it.isNotEmpty() }?.let { runCatching { LocalDate.parse(it) }.getOrNull() }
+
 internal fun parseIsoDateOrDefault(raw: String?, fallback: LocalDate): LocalDate =
-    raw?.trim()?.takeIf { it.isNotEmpty() }?.let { runCatching { LocalDate.parse(it) }.getOrNull() } ?: fallback
+    parseIsoDateOrNull(raw) ?: fallback
 
 internal fun parseIsoTimeOrNull(raw: String?): LocalTime? =
     raw?.trim()?.takeIf { it.isNotEmpty() }?.let { runCatching { LocalTime.parse(it) }.getOrNull() }
@@ -166,34 +173,8 @@ private fun freeGapEpochRanges(
 ): List<Pair<Long, Long>> {
     if (minDurationMs <= 0L || professionalId.isBlank()) return emptyList()
 
-    val dayOfWeek = date.dayOfWeek.value
-    val dayWindows = workingHours
-        .filter { it.professionalId == professionalId && it.dayOfWeek == dayOfWeek }
-        .mapNotNull { hours ->
-            val from = date.atStartOfDay()
-                .plusMinutes(hours.startMinute.toLong())
-                .atZone(zone)
-                .toInstant()
-                .toEpochMilli()
-            val until = date.atStartOfDay()
-                .plusMinutes(hours.endMinute.toLong())
-                .atZone(zone)
-                .toInstant()
-                .toEpochMilli()
-            if (until > from) from to until else null
-        }
-        .sortedWith(compareBy<Pair<Long, Long>>({ it.first }, { it.second }))
-    if (dayWindows.isEmpty()) return emptyList()
-
-    val mergedWindows = mutableListOf<Pair<Long, Long>>()
-    for (window in dayWindows) {
-        val last = mergedWindows.lastOrNull()
-        if (last != null && window.first < last.second) {
-            mergedWindows[mergedWindows.lastIndex] = last.first to maxOf(last.second, window.second)
-        } else {
-            mergedWindows.add(window)
-        }
-    }
+    val mergedWindows = mergedWorkingHourEpochRanges(workingHours, professionalId, date, zone)
+    if (mergedWindows.isEmpty()) return emptyList()
 
     val remainderMs = Math.floorMod(nowEpochMs, 60_000L)
     val cutoffMs = if (remainderMs == 0L) nowEpochMs else nowEpochMs + (60_000L - remainderMs)
@@ -512,6 +493,7 @@ internal fun buildDayTimeline(
     workingHours: List<WorkingHoursEntity>,
     blocks: List<TimeBlockEntity>,
     allAppointments: List<AppointmentEntity>,
+    permitirEncaixe: Boolean = true,
 ): List<AgendaTimelineRow> {
     val bookedRows = dayAppointments.map { AgendaTimelineRow.Booked(it) }
     val freeRows = if (focusedProfessionalId != null && shortestDurationMs != null && shortestDurationMs > 0L) {
@@ -541,19 +523,23 @@ internal fun buildDayTimeline(
                 slot to LocalDateTime.of(date, slot).atZone(zone).toInstant().toEpochMilli()
             }
         }
-        gaps.map { (gapStartMs, gapEndMs) ->
+        gaps.mapNotNull { (gapStartMs, gapEndMs) ->
             val startTime = Instant.ofEpochMilli(gapStartMs).atZone(zone).toLocalTime()
             val endTime = Instant.ofEpochMilli(gapEndMs).atZone(zone).toLocalTime()
             val firstGridSlot = gridSlotEpochs.firstOrNull { (_, slotMs) ->
                 slotMs in gapStartMs until gapEndMs
             }?.first
-            AgendaTimelineRow.FreeSlot(
-                date = date,
-                time = startTime,
-                endTime = endTime,
-                professionalId = focusedProfessionalId,
-                bookingTime = firstGridSlot ?: startTime,
-            )
+            if (!permitirEncaixe && firstGridSlot == null) {
+                null
+            } else {
+                AgendaTimelineRow.FreeSlot(
+                    date = date,
+                    time = startTime,
+                    endTime = endTime,
+                    professionalId = focusedProfessionalId,
+                    bookingTime = firstGridSlot ?: startTime,
+                )
+            }
         }
     } else {
         emptyList()
@@ -624,23 +610,8 @@ fun encaixeValido(
     val startEpochMs = LocalDateTime.of(date, start).atZone(zone).toInstant().toEpochMilli()
     if (startEpochMs <= nowEpochMs) return EncaixeResultado.NoPassado
 
-    val dayOfWeek = date.dayOfWeek.value
-    val fitsWorkingHours = workingHours.any { hours ->
-        if (hours.professionalId != professionalId || hours.dayOfWeek != dayOfWeek) {
-            false
-        } else {
-            val from = date.atStartOfDay()
-                .plusMinutes(hours.startMinute.toLong())
-                .atZone(zone)
-                .toInstant()
-                .toEpochMilli()
-            val until = date.atStartOfDay()
-                .plusMinutes(hours.endMinute.toLong())
-                .atZone(zone)
-                .toInstant()
-                .toEpochMilli()
-            startEpochMs >= from && until - startEpochMs >= durationMs
-        }
+    val fitsWorkingHours = mergedWorkingHourEpochRanges(workingHours, professionalId, date, zone).any { (from, until) ->
+        startEpochMs >= from && until - startEpochMs >= durationMs
     }
     if (!fitsWorkingHours) return EncaixeResultado.ForaDoExpediente
 
@@ -787,10 +758,11 @@ internal fun filterClients(clients: List<ClientEntity>, query: String): List<Cli
     if (trimmed.isEmpty()) return clients
     val normalizedQuery = normalizeForSearch(trimmed)
     val queryDigits = trimmed.filter { it.isDigit() }
+    val matchByPhoneDigits = queryDigits.isNotEmpty() && normalizedQuery.none { it.isLetter() }
     return clients.filter { client ->
         val matchesName = normalizeForSearch(client.name).contains(normalizedQuery)
         val matchesRawPhone = normalizeForSearch(client.phone).contains(normalizedQuery)
-        val matchesDigits = queryDigits.isNotEmpty() && client.phone.filter { it.isDigit() }.contains(queryDigits)
+        val matchesDigits = matchByPhoneDigits && client.phone.filter { it.isDigit() }.contains(queryDigits)
         matchesName || matchesRawPhone || matchesDigits
     }
 }

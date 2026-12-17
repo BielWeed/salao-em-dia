@@ -528,6 +528,38 @@ class InstalacaoLogicTest {
     }
 
     @Test
+    fun `summarizeConversations excludes blocked conversations from active count`() {
+        fun binding(id: String, clientId: String?, paused: Boolean, blocked: Boolean = false) =
+            MessagingBindingEntity(id, "Contato $id", clientId, paused, 0L, blocked = blocked)
+
+        fun session(id: String, step: String) =
+            ConversationSessionEntity(id, "c", step, null, null, null, null, false, 0L, "k")
+
+        val onlyBlocked = summarizeConversations(
+            bindings = listOf(
+                binding("blk1", "c1", paused = true, blocked = true),
+                binding("blk2", null, paused = true, blocked = true),
+            ),
+            sessions = emptyList(),
+        )
+        assertEquals(ConversationCounts(active = 0, paused = 0, unlinked = 0), onlyBlocked)
+        assertEquals("Nenhuma conversa ainda", formatConversationCounts(onlyBlocked))
+
+        val mixed = summarizeConversations(
+            bindings = listOf(
+                binding("act1", "c1", paused = false),
+                binding("pau1", "c2", paused = true),
+                binding("unl1", null, paused = false),
+                binding("blk1", "c1", paused = true, blocked = true),
+                binding("blk2", "c3", paused = false, blocked = true),
+            ),
+            sessions = listOf(session("blk2", "HUMAN")),
+        )
+        assertEquals(ConversationCounts(active = 1, paused = 1, unlinked = 1), mixed)
+        assertEquals("1 ativa · 1 pausada · 1 sem vínculo", formatConversationCounts(mixed))
+    }
+
+    @Test
     fun `status labels match summary and robot activation state`() {
         assertEquals("Tudo certo", funcionamentoStatusLabel(summarizeInstallation(activeRobot, cleanOutbox, false)))
         assertEquals("Conferindo…", funcionamentoStatusLabel(summarizeInstallation(null, cleanOutbox, false)))

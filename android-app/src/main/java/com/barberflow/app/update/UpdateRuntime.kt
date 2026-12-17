@@ -22,7 +22,6 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.coroutines.coroutineContext
@@ -37,6 +36,7 @@ object UpdateRuntime {
     private val confirmLock = Any()
     private var workScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var activeJob: Job? = null
+    private var startupJob: Job? = null
 
     private val startupCleanupDone = AtomicBoolean(false)
     private val downloadActive = AtomicBoolean(false)
@@ -99,6 +99,9 @@ object UpdateRuntime {
 
     @Volatile
     internal var clockMillis: () -> Long = System::currentTimeMillis
+
+    @Volatile
+    internal var installedVersionCodeProvider: () -> Int = { BuildConfig.VERSION_CODE }
 
     init {
         UpdateInstaller.setEventListener(::handleInstallEvent)
@@ -169,44 +172,128 @@ object UpdateRuntime {
 
     /**
      * Executa faxina (1 vez por processo) e checagem automática (máx. 1 vez / 12 h, só se configurado),
-     * sempre fora da thread principal e sem propagar erro de rede.
+     * sempre em [workScope] (independente da aba atual) e sem propagar erro de rede.
      */
     suspend fun runStartupTasks(context: Context) {
+        ensureStartupTasksStarted(context).join()
+    }
+
+    internal fun ensureStartupTasksStarted(context: Context): Job {
         val appContext = context.applicationContext ?: context
         lastAppContext = appContext
-        withContext(Dispatchers.IO) {
-            ensureStartupCleanup(appContext)
-            if (BuildConfig.UPDATE_MANIFEST_URL.isBlank() || BuildConfig.UPDATE_PUBLIC_KEY.isBlank()) {
-                return@withContext
+        return synchronized(scopeLock) {
+            val existing = startupJob
+            if (existing != null && existing.isActive) {
+                existing
+            } else {
+                val job = workScope.launch(start = CoroutineStart.LAZY) {
+                    val self = coroutineContext[Job]
+                    try {
+                        executeStartupTasks(appContext)
+                    } finally {
+                        synchronized(scopeLock) {
+                            if (startupJob === self) {
+                                startupJob = null
+                            }
+                        }
+                    }
+                }
+                startupJob = job
+                job.start()
+                job
             }
-            val checker = UpdateAutoChecker(
-                manifestUrl = BuildConfig.UPDATE_MANIFEST_URL,
-                publicKey = BuildConfig.UPDATE_PUBLIC_KEY,
-                store = SharedPrefsUpdateCheckStore(appContext),
-                now = clockMillis,
-                fetcher = manifestFetcher,
-            )
-            val candidate = checker.checkIfDue()
-            if (candidate != null) {
-                _availableBannerUpdate.value = candidate
+        }
+    }
+
+    private fun executeStartupTasks(appContext: Context) {
+        ensureStartupCleanup(appContext)
+        val activeConfig = configProvider() ?: return
+        val store = SharedPrefsUpdateCheckStore(appContext)
+        var fetchSucceeded = false
+        val checker = UpdateAutoChecker(
+            manifestUrl = activeConfig.manifestUrl,
+            publicKey = activeConfig.publicKey,
+            store = store,
+            now = clockMillis,
+            fetcher = { config ->
+                manifestFetcher(config).also { fetchSucceeded = true }
+            },
+        )
+        val candidate = checker.checkIfDue()
+        if (fetchSucceeded) {
+            val nowMs = clockMillis()
+            val validCandidate = candidate?.takeIf {
+                it.versionCode > installedVersionCodeProvider() && !isUpdateExpired(it, nowMs)
+            }
+            runCatching { store.writeCachedUpdate(validCandidate) }
+            if (validCandidate != null) {
                 synchronized(scopeLock) {
-                    val current = _state.value
-                    if (current is UpdateCheckState.Idle || current is UpdateCheckState.UpToDate) {
-                        _state.value = UpdateCheckState.Available(candidate)
+                    if (!isOperationRunningLocked()) {
+                        val current = _state.value
+                        if (current is UpdateCheckState.NotConfigured ||
+                            current is UpdateCheckState.Idle ||
+                            current is UpdateCheckState.UpToDate ||
+                            current is UpdateCheckState.Available
+                        ) {
+                            _availableBannerUpdate.value = validCandidate
+                            _state.value = UpdateCheckState.Available(validCandidate)
+                        }
+                    }
+                }
+            } else {
+                synchronized(scopeLock) {
+                    if (!isOperationRunningLocked()) {
+                        _availableBannerUpdate.value = null
+                        if (_state.value is UpdateCheckState.Available) {
+                            _state.value = UpdateCheckState.UpToDate
+                        }
                     }
                 }
             }
         }
     }
 
+    private fun hydrateCachedUpdate(appContext: Context) {
+        if (configProvider() == null) return
+        val store = SharedPrefsUpdateCheckStore(appContext)
+        val cached = runCatching { store.readCachedUpdate() }.getOrNull() ?: return
+        val nowMs = clockMillis()
+        if (cached.versionCode <= installedVersionCodeProvider() || isUpdateExpired(cached, nowMs)) {
+            runCatching { store.writeCachedUpdate(null) }
+            if (_availableBannerUpdate.value == cached) {
+                _availableBannerUpdate.value = null
+            }
+            return
+        }
+        synchronized(scopeLock) {
+            if (isOperationRunningLocked()) return
+            val current = _state.value
+            if (current is UpdateCheckState.NotConfigured || current is UpdateCheckState.Idle) {
+                _availableBannerUpdate.value = cached
+                _state.value = UpdateCheckState.Available(cached)
+            }
+        }
+    }
+
+    private fun saveCachedUpdate(context: Context?, update: VerifiedUpdate) {
+        val target = context?.let { it.applicationContext ?: it } ?: lastAppContext ?: return
+        runCatching { SharedPrefsUpdateCheckStore(target).writeCachedUpdate(update) }
+    }
+
+    private fun clearCachedUpdate(context: Context?) {
+        val target = context?.let { it.applicationContext ?: it } ?: lastAppContext ?: return
+        runCatching { SharedPrefsUpdateCheckStore(target).writeCachedUpdate(null) }
+    }
+
     fun ensureStartupCleanup(context: Context) {
         val appContext = context.applicationContext ?: context
         lastAppContext = appContext
+        hydrateCachedUpdate(appContext)
         if (!downloadActive.get() && startupCleanupDone.compareAndSet(false, true)) {
             runCatching {
                 UpdateCleanup.cleanOldUpdates(
                     updatesDir = UpdateCleanup.updatesDir(appContext),
-                    installedVersionCode = BuildConfig.VERSION_CODE,
+                    installedVersionCode = installedVersionCodeProvider(),
                 )
             }
         }
@@ -229,11 +316,14 @@ object UpdateRuntime {
                     coroutineContext.ensureActive()
                     val isCurrent = synchronized(scopeLock) { activeJob === self }
                     if (isCurrent) {
+                        val targetContext = appContext ?: lastAppContext
                         if (candidate == null) {
                             _availableBannerUpdate.value = null
+                            clearCachedUpdate(targetContext)
                             _state.value = UpdateCheckState.UpToDate
                         } else {
                             _availableBannerUpdate.value = candidate
+                            saveCachedUpdate(targetContext, candidate)
                             _state.value = UpdateCheckState.Available(candidate)
                         }
                     }
@@ -271,6 +361,7 @@ object UpdateRuntime {
             if (isUpdateExpired(update, clockMillis())) {
                 abandonActiveSession(appContext)
                 _availableBannerUpdate.value = null
+                clearCachedUpdate(appContext)
                 _state.value = UpdateCheckState.Failed(UpdateErrorKind.EXPIRED)
                 return
             }
@@ -331,6 +422,7 @@ object UpdateRuntime {
                 if (isUpdateExpired(latest.update, clockMillis())) {
                     abandonActiveSession(appContext)
                     _availableBannerUpdate.value = null
+                    clearCachedUpdate(appContext)
                     _state.value = UpdateCheckState.Failed(UpdateErrorKind.EXPIRED)
                 } else {
                     beginDownloadVerifyAndInstallLocked(appContext, latest.update)
@@ -373,6 +465,7 @@ object UpdateRuntime {
                     if (_availableBannerUpdate.value == current.update) {
                         _availableBannerUpdate.value = null
                     }
+                    clearCachedUpdate(appContext)
                     checkForUpdates(appContext)
                 } else {
                     startUpdate(context, current.update)
@@ -416,6 +509,7 @@ object UpdateRuntime {
             if (_availableBannerUpdate.value == update) {
                 _availableBannerUpdate.value = null
             }
+            clearCachedUpdate(context)
         }
         _state.value = UpdateCheckState.InstallFailed(reason, update)
     }
@@ -578,6 +672,7 @@ object UpdateRuntime {
                 activeSessionId = -1
                 activeInstallUpdate = null
                 _availableBannerUpdate.value = null
+                clearCachedUpdate(lastAppContext)
                 _state.value = UpdateCheckState.Installed(update)
             }
             is InstallCallbackEvent.Failed -> {
@@ -593,6 +688,8 @@ object UpdateRuntime {
         synchronized(scopeLock) {
             activeJob?.cancel()
             activeJob = null
+            startupJob?.cancel()
+            startupJob = null
             workScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         }
         synchronized(confirmLock) {
@@ -613,6 +710,7 @@ object UpdateRuntime {
         sessionAbandoner = UpdateInstaller::abandonSession
         apkInstaller = ::defaultInstallApk
         clockMillis = System::currentTimeMillis
+        installedVersionCodeProvider = { BuildConfig.VERSION_CODE }
         _availableBannerUpdate.value = null
         _state.value = initialStateFromBuildConfig()
         UpdateInstaller.setEventListener(::handleInstallEvent)

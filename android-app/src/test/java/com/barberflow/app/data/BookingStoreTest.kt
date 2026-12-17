@@ -15,6 +15,8 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import java.time.Instant
+import java.time.LocalDateTime
+import java.time.ZoneId
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [28])
@@ -132,5 +134,35 @@ class BookingStoreTest {
         assertTrue(store.changeClient("a", "client-2"))
 
         assertEquals(listOf("a", "b1", "b2"), db.dao().upcoming("client-2", begins - 60_000L).map { it.id })
+    }
+
+    @Test fun `reserve and reschedule accept appointment crossing contiguous working hour windows`() = runBlocking {
+        val zone = ZoneId.of("America/Sao_Paulo")
+        val fortyFiveMin = 45 * 60_000L
+        db.dao().saveService(ServiceEntity("combo", "Corte + barba", 45, 5500))
+        db.dao().deleteWorkingHours("wed")
+        db.dao().saveWorkingHours(WorkingHoursEntity("wed-pm", "barber", 3, 12 * 60, 18 * 60))
+        db.dao().saveWorkingHours(WorkingHoursEntity("wed-am", "barber", 3, 9 * 60, 12 * 60))
+
+        val crossStart = LocalDateTime.of(2026, 9, 16, 11, 30).atZone(zone).toInstant().toEpochMilli()
+        assertTrue(
+            store.reserve(
+                AppointmentEntity("cross", "client", "barber", "combo", crossStart, crossStart + fortyFiveMin, "CONFIRMED"),
+            ),
+        )
+
+        val rescheduledStart = LocalDateTime.of(2026, 9, 16, 11, 45).atZone(zone).toInstant().toEpochMilli()
+        assertTrue(
+            store.reschedule("cross", rescheduledStart, rescheduledStart + fortyFiveMin, operationId = "op-cross-seam"),
+        )
+
+        assertTrue(store.cancel("cross"))
+        db.dao().deleteWorkingHours("wed-pm")
+        db.dao().saveWorkingHours(WorkingHoursEntity("wed-pm-gap", "barber", 3, 12 * 60 + 30, 18 * 60))
+        assertFalse(
+            store.reserve(
+                AppointmentEntity("cross-gap", "client", "barber", "combo", crossStart, crossStart + fortyFiveMin, "CONFIRMED"),
+            ),
+        )
     }
 }

@@ -497,4 +497,46 @@ class ConversationBugFixesTest {
         assertFalse(invalidCancel.reply!!.contains("digite *voltar* ou *atendente*"))
         assertEquals(Step.COMPLETE, send("1", chat = "rev-cancel").session.step)
     }
+
+    @Test
+    fun `empty appointments menu resets to start so next message reopens main menu without false error`() = runBlocking {
+        send("oi", chat = "empty-appts")
+        val empty = send("2", chat = "empty-appts")
+        assertEquals(Step.START, empty.session.step)
+        assertNull(db.menus().get("empty-appts"))
+        assertTrue(empty.reply!!.contains("Você ainda não tem próximos horários marcados."))
+
+        val next = send("ok", chat = "empty-appts")
+        assertEquals(Step.SERVICE, next.session.step)
+        assertFalse(next.unrecognizedInput)
+        assertEquals("MAIN", db.menus().get("empty-appts")?.kind)
+        assertTrue(next.reply!!.contains("1️⃣ *Agendar horário*"))
+        assertFalse(next.reply!!.contains("Escolha um serviço"))
+    }
+
+    @Test
+    fun `stale appointment returns to start with zero footer without unavailable duplication`() = runBlocking {
+        val original = AppointmentEntity("stale-bk", "client", "barber", "cut", now + 60 * minute, now + 90 * minute, "CONFIRMED")
+        assertTrue(BookingStore(db).reserve(original))
+
+        send("agendamentos", chat = "stale-chat")
+        send("1", chat = "stale-chat")
+        assertEquals(Step.REVIEW, send("2", chat = "stale-chat").session.step)
+
+        db.dao().updateAppointment(original.copy(startsAtEpochMs = now + 120 * minute, endsAtEpochMs = now + 150 * minute))
+
+        val stale = send("1", chat = "stale-chat")
+        assertEquals(Step.START, stale.session.step)
+        assertNull(db.menus().get("stale-chat"))
+        assertTrue(stale.reply!!.contains("Esse agendamento mudou ou não está disponível."))
+        assertTrue(stale.reply!!.contains("0️⃣ Menu principal"))
+        assertFalse(stale.reply!!.contains("Vamos escolher outro?"))
+
+        val next = send("ok", chat = "stale-chat")
+        assertEquals(Step.SERVICE, next.session.step)
+        assertFalse(next.unrecognizedInput)
+        assertEquals("MAIN", db.menus().get("stale-chat")?.kind)
+        assertTrue(next.reply!!.contains("1️⃣ *Agendar horário*"))
+        assertFalse(next.reply!!.contains("Escolha um serviço"))
+    }
 }

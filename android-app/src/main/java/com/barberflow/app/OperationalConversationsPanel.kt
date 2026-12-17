@@ -132,6 +132,7 @@ fun OperationalConversationsPanel(
                     feedback = withContext(Dispatchers.IO) { block() }
                     consent = settings.operationalEnabled
                     paused = settings.paused
+                    serviceBound = settings.listenerConnected
                 } catch (cancelled: kotlinx.coroutines.CancellationException) {
                     throw cancelled
                 } catch (_: Exception) {
@@ -189,6 +190,7 @@ fun OperationalConversationsPanel(
         permission = permission,
         licensed = licensed,
         paused = paused,
+        serviceBound = serviceBound,
     )
     val headerStatus = robotHeaderStatus(
         consent = consent,
@@ -233,6 +235,9 @@ fun OperationalConversationsPanel(
                     val hasPermission = NotificationManagerCompat.getEnabledListenerPackages(context).contains(context.packageName)
                     if (!settings.operationalEnabled || !hasPermission || !activation.view().automationAllowed) {
                         SETUP_REQUIRED_MESSAGE
+                    } else if (!settings.listenerConnected) {
+                        settings.paused = false
+                        "Serviço de notificações desconectado. O robô não responde até reconectar no passo a passo “Ligar o robô”."
                     } else {
                         settings.paused = false
                         "Robô ligado para todo mundo."

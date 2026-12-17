@@ -161,6 +161,45 @@ class ConversasPresentationTest {
     }
 
     @Test
+    fun `evaluateConversationsRobotSwitch keeps switch off and offers force pause when service is disconnected`() {
+        val disconnectedUnpaused = evaluateConversationsRobotSwitch(
+            consent = true,
+            permission = true,
+            licensed = true,
+            paused = false,
+            serviceBound = false,
+        )
+        assertEquals(
+            RobotMasterSwitchState(robotOn = false, switchEnabled = false, canForcePause = true),
+            disconnectedUnpaused,
+        )
+
+        val disconnectedPaused = evaluateConversationsRobotSwitch(
+            consent = true,
+            permission = true,
+            licensed = true,
+            paused = true,
+            serviceBound = false,
+        )
+        assertEquals(
+            RobotMasterSwitchState(robotOn = false, switchEnabled = true, canForcePause = false),
+            disconnectedPaused,
+        )
+
+        val connectedActive = evaluateConversationsRobotSwitch(
+            consent = true,
+            permission = true,
+            licensed = true,
+            paused = false,
+            serviceBound = true,
+        )
+        assertEquals(
+            RobotMasterSwitchState(robotOn = true, switchEnabled = true, canForcePause = false),
+            connectedActive,
+        )
+    }
+
+    @Test
     fun `safeConversationName never leaks technical ids and formats confirmation copy`() {
         val confirmedClient = ClientEntity("c1", "Lucas", "", nameConfirmed = true)
         val unconfirmedClient = ClientEntity("c2", "Contato Auto", "", nameConfirmed = false)

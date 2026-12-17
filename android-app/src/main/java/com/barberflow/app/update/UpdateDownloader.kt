@@ -4,6 +4,7 @@ import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.IOException
+import java.io.OutputStream
 import java.net.SocketTimeoutException
 import java.net.URI
 import java.net.URL
@@ -47,6 +48,7 @@ class UpdateDownloader(
     private val nowNanos: () -> Long = System::nanoTime,
     private val maxBytes: Long = MAX_APK_BYTES,
     private val deadlineNanos: Long = DOWNLOAD_DEADLINE_NANOS,
+    private val openOutput: (File) -> OutputStream = { FileOutputStream(it) },
 ) {
     fun download(
         update: VerifiedUpdate,
@@ -117,7 +119,18 @@ class UpdateDownloader(
                     var downloaded = 0L
 
                     connection.inputStream.use { input ->
-                        FileOutputStream(partFile).use { output ->
+                        val output = try {
+                            openOutput(partFile)
+                        } catch (e: IOException) {
+                            if (e is UpdateDownloadException) throw e
+                            throw UpdateDownloadException(
+                                UpdateDownloadFailure.STORAGE_ERROR,
+                                "Could not open temporary APK file",
+                                e,
+                            )
+                        }
+                        var primaryFailure: Throwable? = null
+                        try {
                             val buffer = ByteArray(BUFFER_SIZE)
                             while (true) {
                                 ensureActiveAndWithinDeadline(started, isCancelled)
@@ -133,10 +146,53 @@ class UpdateDownloader(
                                     )
                                 }
                                 digest.update(buffer, 0, count)
-                                output.write(buffer, 0, count)
+                                try {
+                                    output.write(buffer, 0, count)
+                                } catch (e: IOException) {
+                                    if (e is UpdateDownloadException) throw e
+                                    throw UpdateDownloadException(
+                                        UpdateDownloadFailure.STORAGE_ERROR,
+                                        "Failed to write downloaded APK",
+                                        e,
+                                    )
+                                }
                                 onProgress(DownloadProgress(bytesDownloaded = downloaded, totalBytes = totalBytes))
                             }
-                            output.flush()
+                            try {
+                                output.flush()
+                            } catch (e: IOException) {
+                                if (e is UpdateDownloadException) throw e
+                                throw UpdateDownloadException(
+                                    UpdateDownloadFailure.STORAGE_ERROR,
+                                    "Failed to flush downloaded APK",
+                                    e,
+                                )
+                            }
+                        } catch (t: Throwable) {
+                            primaryFailure = t
+                            throw t
+                        } finally {
+                            val failure = primaryFailure
+                            try {
+                                output.close()
+                            } catch (closeError: IOException) {
+                                if (failure == null) {
+                                    if (closeError is UpdateDownloadException) throw closeError
+                                    throw UpdateDownloadException(
+                                        UpdateDownloadFailure.STORAGE_ERROR,
+                                        "Failed to close downloaded APK",
+                                        closeError,
+                                    )
+                                } else {
+                                    failure.addSuppressed(closeError)
+                                }
+                            } catch (closeError: Throwable) {
+                                if (failure == null) {
+                                    throw closeError
+                                } else {
+                                    failure.addSuppressed(closeError)
+                                }
+                            }
                         }
                     }
 

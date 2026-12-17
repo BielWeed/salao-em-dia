@@ -24,7 +24,11 @@ class ActivationStorageException : Exception("Não foi possível acessar o códi
 class FileActivationStore(private val file: File) : ActivationStore {
     override fun read(): String? = synchronized(lock) {
         try {
-            if (!file.exists() && !sibling(BACKUP).exists() && !sibling(NEW).exists()) return@synchronized null
+            if (!file.exists() && !sibling(BACKUP).exists()) {
+                val pending = sibling(NEW)
+                if (pending.exists()) pending.delete()
+                return@synchronized null
+            }
             val bytes = AtomicFile(file).openRead().use { input ->
                 // Limite independente do tamanho anunciado: o arquivo pode crescer enquanto lemos.
                 val buffer = ByteArray(MAX_FILE_BYTES + 1)

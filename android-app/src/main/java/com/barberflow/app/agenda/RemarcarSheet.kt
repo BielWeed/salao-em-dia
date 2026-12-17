@@ -52,6 +52,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import com.barberflow.app.barbearia.formatPhone
 import com.barberflow.app.data.AppDatabase
 import com.barberflow.app.data.BookingStore
@@ -66,6 +69,7 @@ import java.time.LocalDateTime
 import java.util.UUID
 
 private enum class RemarcarSheetStep { SUMMARY, RESCHEDULE, CHANGE_CLIENT }
+private const val CLOCK_REFRESH_MS = 30_000L
 
 /**
  * Remarcar, trocar cliente ou cancelar um agendamento (tela 04 do desenho aprovado): ModalBottomSheet com resumo,
@@ -93,11 +97,14 @@ internal fun RemarcarSheet(
     if (!appointmentsLoaded) return
 
     val zone = data.zone
-    var nowEpochMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
-    LaunchedEffect(Unit) {
-        while (true) {
-            delay(60_000L)
-            nowEpochMs = System.currentTimeMillis()
+    val lifecycleOwner = LocalLifecycleOwner.current
+    var nowEpochMs by remember { mutableLongStateOf(agendaNowEpochMs()) }
+    LaunchedEffect(lifecycleOwner) {
+        lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            while (true) {
+                nowEpochMs = agendaNowEpochMs()
+                delay(CLOCK_REFRESH_MS)
+            }
         }
     }
     val today = Instant.ofEpochMilli(nowEpochMs).atZone(zone).toLocalDate()
@@ -107,7 +114,16 @@ internal fun RemarcarSheet(
 
     var sheetStepName by rememberSaveable(appointment.id) { mutableStateOf(RemarcarSheetStep.SUMMARY.name) }
     val sheetStep = RemarcarSheetStep.entries.firstOrNull { it.name == sheetStepName } ?: RemarcarSheetStep.SUMMARY
+    var userSelectedTargetDate by rememberSaveable(appointment.id) { mutableStateOf(false) }
     var targetDateText by rememberSaveable(appointment.id) { mutableStateOf(initialTargetDate.toString()) }
+    LaunchedEffect(zone, initialTargetDate) {
+        if (!userSelectedTargetDate) {
+            val expectedText = initialTargetDate.toString()
+            if (targetDateText != expectedText) {
+                targetDateText = expectedText
+            }
+        }
+    }
     var selectedTimeText by rememberSaveable(appointment.id) { mutableStateOf("") }
     var showDatePicker by rememberSaveable(appointment.id) { mutableStateOf(false) }
     var showTimePicker by rememberSaveable(appointment.id) { mutableStateOf(false) }
@@ -493,6 +509,7 @@ internal fun RemarcarSheet(
                         enabled = !host.busy,
                         contentPadding = PaddingValues(horizontal = 24.dp),
                         onSelectDate = { picked ->
+                            userSelectedTargetDate = true
                             targetDateText = picked.toString()
                             selectedTimeText = ""
                             encaixeError = null
@@ -549,23 +566,33 @@ internal fun RemarcarSheet(
                         rescheduleError = null
                         host.execute {
                             val newStart = LocalDateTime.of(date, slot).atZone(zone).toInstant().toEpochMilli()
-                            val updated = BookingStore(db).reschedule(
-                                id = appointment.id,
-                                start = newStart,
-                                end = newStart + originalDurationMs,
-                                operationId = opId,
-                            )
-                            if (updated) {
+                            val currentNow = agendaNowEpochMs()
+                            if (newStart <= currentNow) {
                                 withContext(Dispatchers.Main) {
-                                    rescheduleError = null
-                                    onDismiss()
-                                }
-                                "Agendamento atualizado."
-                            } else {
-                                withContext(Dispatchers.Main) {
-                                    rescheduleError = "Horário indisponível; agendamento original preservado."
+                                    nowEpochMs = currentNow
+                                    selectedTimeText = ""
+                                    rescheduleError = PAST_SLOT_ERROR_MESSAGE
                                 }
                                 ""
+                            } else {
+                                val updated = BookingStore(db).reschedule(
+                                    id = appointment.id,
+                                    start = newStart,
+                                    end = newStart + originalDurationMs,
+                                    operationId = opId,
+                                )
+                                if (updated) {
+                                    withContext(Dispatchers.Main) {
+                                        rescheduleError = null
+                                        onDismiss()
+                                    }
+                                    "Agendamento atualizado."
+                                } else {
+                                    withContext(Dispatchers.Main) {
+                                        rescheduleError = "Horário indisponível; agendamento original preservado."
+                                    }
+                                    ""
+                                }
                             }
                         }
                     },
@@ -623,6 +650,7 @@ internal fun RemarcarSheet(
             initialDate = targetDate,
             onDismiss = { showDatePicker = false },
             onSelect = { picked ->
+                userSelectedTargetDate = true
                 targetDateText = picked.toString()
                 selectedTimeText = ""
                 encaixeError = null
@@ -648,7 +676,7 @@ internal fun RemarcarSheet(
             onSelect = { picked ->
                 showTimePicker = false
                 rescheduleError = null
-                val currentNow = System.currentTimeMillis()
+                val currentNow = agendaNowEpochMs()
                 nowEpochMs = currentNow
                 val candidateEpochMs = LocalDateTime.of(targetDate, picked).atZone(zone).toInstant().toEpochMilli()
                 if (candidateEpochMs == appointment.startsAtEpochMs) {

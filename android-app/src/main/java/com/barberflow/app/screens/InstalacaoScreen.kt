@@ -211,6 +211,10 @@ internal fun InstalacaoScreen(
                             "Termine o passo a passo “Ligar o robô” aqui na Instalação."
                     }
                     ""
+                } else if (!settings.listenerConnected) {
+                    settings.paused = false
+                    notice = "Serviço de notificações desconectado. O robô não responde até reconectar no passo a passo “Ligar o robô”."
+                    ""
                 } else {
                     settings.paused = false
                     "Robô ligado."

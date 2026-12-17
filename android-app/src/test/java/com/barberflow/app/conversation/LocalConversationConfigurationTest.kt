@@ -158,4 +158,34 @@ class LocalConversationConfigurationTest {
         assertNull(db.dao().conversationMetrics("operational"))
         assertNotNull(db.dao().client("client"))
     }
+
+    @Test fun `new whatsapp client increments started metric when confirming name before completing booking`() = runBlocking {
+        settings.setMetricsConsent(true)
+        db.dao().saveClient(ClientEntity("wa-new", "Contato", "", source = "whatsapp", nameConfirmed = false))
+        val op = coordinator(real = true)
+
+        val ask = op.process("wa-1", "wa-chat", "wa-new", "Oi", now)
+        assertEquals(Step.ASK_NAME, ask.session.step)
+        assertNull(db.dao().conversationMetrics("operational"))
+
+        val invalidName = op.process("wa-2", "wa-chat", "wa-new", "12345", now)
+        assertEquals(Step.ASK_NAME, invalidName.session.step)
+        assertNull(db.dao().conversationMetrics("operational"))
+
+        val named = op.process("wa-3", "wa-chat", "wa-new", "Carlos", now)
+        assertEquals(Step.SERVICE, named.session.step)
+        assertEquals(ConversationMetricsEntity("operational", started = 1), db.dao().conversationMetrics("operational"))
+
+        assertTrue(op.process("wa-3", "wa-chat", "wa-new", "Carlos", now).duplicate)
+        assertEquals(ConversationMetricsEntity("operational", started = 1), db.dao().conversationMetrics("operational"))
+
+        val completed = listOf("1", "1", "1", "1", "1", "1").mapIndexed { index, input ->
+            op.process("wa-book-$index", "wa-chat", "wa-new", input, now)
+        }.last()
+        assertEquals(Step.COMPLETE, completed.session.step)
+        assertEquals(
+            ConversationMetricsEntity("operational", started = 1, completed = 1),
+            db.dao().conversationMetrics("operational"),
+        )
+    }
 }
