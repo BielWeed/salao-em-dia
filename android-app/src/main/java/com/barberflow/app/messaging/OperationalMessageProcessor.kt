@@ -32,7 +32,11 @@ class OperationalMessageProcessor(
     private val sdkInt: Int = Build.VERSION.SDK_INT,
 ) {
     // Shares the lock with restore/erase: a batch never writes while local data is being replaced.
-    suspend fun process(batch: OperationalBatch): SendResult? = DataMaintenanceLock.withProcessingIfIdle withLock@{
+    suspend fun process(
+        batch: OperationalBatch,
+        receivedAt: Map<String, Long> = emptyMap(),
+        carriedOwnEvents: List<OperationalEvent> = emptyList(),
+    ): SendResult? = DataMaintenanceLock.withProcessingIfIdle withLock@{
         val currentTime = now()
         if (!batch.identityHash.matches(IDENTITY_HASH_REGEX)) return@withLock null
         if (currentTime < 0) {
@@ -56,7 +60,24 @@ class OperationalMessageProcessor(
             }
             return@withLock null
         }
-        val events = batch.events.filter { currentTime - it.timestamp <= 300_000 }.sortedBy { it.timestamp }
+        // Prazo contado da chegada ao robô: quem chegou fresco ainda vale depois de esperar na fila (até 30 min).
+        val events = batch.events
+            .filter { OperationalEventAge.answerable(it.timestamp, receivedAt[it.eventKey], currentTime) }
+            .sortedBy { it.timestamp }
+        // Falas próprias de uma versão antiga da notificação que a fila substituiu: não estão em batch.events (que tem de
+        // bater com a notificação ao vivo), mas o robô precisa vê-las para pausar por "Você" e checar o eco como sempre.
+        val batchKeys = batch.events.mapTo(HashSet()) { it.eventKey }
+        val carriedOwn = carriedOwnEvents.asSequence()
+            .filter {
+                it.own && it.eventKey !in batchKeys && it.eventKey.isNotBlank() && it.body.isNotBlank() &&
+                    it.body.length <= 4096 && it.timestamp > 0 && it.timestamp <= currentTime &&
+                    OperationalEventAge.answerable(it.timestamp, receivedAt[it.eventKey], currentTime)
+            }
+            .distinctBy { it.eventKey }
+            .sortedBy { it.timestamp }
+            .take(25)
+            .toList()
+        val eventsAndCarried = events + carriedOwn
         if (events.isEmpty()) {
             if (settings != null && batch.events.any { !it.own && !it.media && !isEventSeen(it.eventKey) }) {
                 recordSilence(batch, "Mensagem com mais de 5 minutos; o robô não responde mensagens antigas")
@@ -80,7 +101,7 @@ class OperationalMessageProcessor(
             if (initialBinding != null && initialBinding.blocked) {
                 dao.cancelPendingOutbox(batch.identityHash)
                 var newInbound = false
-                for (event in events) {
+                for (event in eventsAndCarried) {
                     if (dao.insertEvent(InboundEventEntity(event.eventKey, currentTime)) != -1L && !event.own && !event.media) {
                         newInbound = true
                     }
@@ -100,7 +121,7 @@ class OperationalMessageProcessor(
                 dao.cancelPendingOutbox(batch.identityHash)
                 var ownSeen = false
                 var newInbound = false
-                for (event in events) {
+                for (event in eventsAndCarried) {
                     if (dao.insertEvent(InboundEventEntity(event.eventKey, currentTime)) != -1L) {
                         if (event.own) {
                             if ((initialBinding == null || event.timestamp > initialBinding.automationSince) &&
@@ -135,7 +156,7 @@ class OperationalMessageProcessor(
             // An own event may only become visible after a newer inbound event; the inbound watermark must not hide it.
             var unseenOwn = false
             var newOwnEcho = false
-            for (event in events.filter { it.own && it.timestamp > initialBinding.automationSince }) {
+            for (event in eventsAndCarried.filter { it.own && it.timestamp > initialBinding.automationSince }) {
                 if (dao.insertEvent(InboundEventEntity(event.eventKey, currentTime)) != -1L) {
                     if (event.media || !isRobotEcho(batch.identityHash, event.body)) {
                         unseenOwn = true

@@ -16,6 +16,7 @@ class OperationalAndroidAdapter(
     private val deliver: suspend (() -> SendResult) -> SendResult,
     private val now: () -> Long = System::currentTimeMillis,
     private val maxEventAgeMs: () -> Long = { MAX_EVENT_AGE_MS },
+    private val eventReceivedAt: Map<String, Long> = emptyMap(),
 ) : MessagingAdapter {
     private val applicationContext = context.applicationContext
     override suspend fun send(conversationId: String, body: String): SendResult {
@@ -23,7 +24,10 @@ class OperationalAndroidAdapter(
         val latest = expected.events.lastOrNull { !it.own } ?: return SendResult.Unavailable("Evento indisponível")
         val instant = now()
         val ageLimit = maxEventAgeMs().coerceIn(MAX_EVENT_AGE_MS, MAX_EVENT_AGE_MS + MAX_PACING_EXTENSION_MS)
-        if (latest.timestamp > instant || instant - latest.timestamp > ageLimit) return SendResult.Unavailable("Evento fora do prazo")
+        // Prazo contado da chegada ao robô (30 min se chegou fresca); sem hora de chegada vale os 5 min de sempre.
+        if (latest.timestamp > instant ||
+            !OperationalEventAge.answerable(latest.timestamp, eventReceivedAt[latest.eventKey], instant, ageLimit - MAX_EVENT_AGE_MS)
+        ) return SendResult.Unavailable("Evento fora do prazo")
         val action = try {
             val current = currentNotification() ?: return SendResult.Unavailable("Notificação indisponível")
             if (current.key != notificationKey) return SendResult.Unavailable("Notificação substituída")
