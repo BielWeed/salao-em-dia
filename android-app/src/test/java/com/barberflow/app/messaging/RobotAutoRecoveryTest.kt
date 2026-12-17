@@ -196,6 +196,30 @@ class RobotAutoRecoveryTest {
     }
 
     @Test
+    fun `hourly limit landing after a manual pause never turns it into a self resuming pause`() {
+        var clock = 1_700_000_000_000L
+        val settings = MessagingSettings(context, now = { clock }).apply {
+            operationalEnabled = true
+            paused = false
+        }
+        repeat(MessagingSettings.MAX_HOURLY_REPLIES) { index ->
+            assertEquals(OperationalQuotaResult.ALLOWED, settings.claimOperationalReplyOutcome("chat-$index", clock))
+        }
+
+        // A dona aperta Pausar enquanto uma resposta ja estava em andamento (paused lido fora do lock).
+        settings.paused = true
+        assertEquals(
+            OperationalQuotaResult.GLOBAL_HOURLY_LIMIT,
+            settings.claimOperationalReplyOutcome("chat-301", clock),
+        )
+        settings.pauseForGlobalHourlyLimit()
+
+        clock += 2 * MessagingSettings.HOUR_WINDOW_MS
+        assertTrue("pausa da dona nunca vira pausa que volta sozinha", settings.paused)
+        assertFalse(settings.lastDiagnostic == MessagingSettings.HOURLY_LIMIT_DIAGNOSTIC)
+    }
+
+    @Test
     fun `failure pause stays paused after two hours`() {
         var clock = 1_700_000_000_000L
         val settings = MessagingSettings(context, now = { clock }).apply {

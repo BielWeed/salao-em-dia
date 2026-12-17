@@ -180,6 +180,7 @@ class MessagingSettings(
         val evaluated = evaluateOperationalQuota(conversationId, now, generation)
         when (evaluated.result) {
             OperationalQuotaResult.GLOBAL_HOURLY_LIMIT -> {
+                if (isPausedByOtherReason()) return@synchronized OperationalQuotaResult.GLOBAL_HOURLY_LIMIT
                 val currentTime = this.now()
                 val resumeAt = computeHourlyLimitResumeAt(clockNow = currentTime, claimNow = now)
                 check(
@@ -233,6 +234,7 @@ class MessagingSettings(
     }
 
     internal fun pauseForGlobalHourlyLimit() = synchronized(operationalLock) {
+        if (isPausedByOtherReason()) return@synchronized
         val currentTime = now()
         val resumeAt = computeHourlyLimitResumeAt(clockNow = currentTime)
         val editor = preferences.edit()
@@ -405,6 +407,11 @@ class MessagingSettings(
             emptyList()
         }
     }
+
+    // A pause the owner (or a safety stop) already set must never be turned into one that resumes by itself:
+    // `paused` is read outside this lock before the claim, so the 301st claim can land right after "Pausar".
+    private fun isPausedByOtherReason(): Boolean =
+        preferences.getBoolean("paused", false) && !preferences.getBoolean(KEY_HOURLY_LIMIT_PAUSED, false)
 
     private fun releaseExpiredHourlyLimitPauseIfNeeded() {
         // Only a pause this version marked as hourly-limit is released by itself. A 0.5.x install paused with
