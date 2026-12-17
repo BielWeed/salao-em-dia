@@ -232,9 +232,9 @@ class ScreenDefectsTest : ShellHarness() {
             revokeRotated.click("Mostrar tudo")
         }
         revokeRotated.click("Descontraído")
-        revokeRotated.shows("Fechou, Carlos! Horário reservado, te esperamos!")
+        revokeRotated.shows("Fechou, Carla! Horário reservado, te esperamos!")
         val exampleRotated = recreateActivity()
-        exampleRotated.shows("Exemplo de conversa", "Fechou, Carlos! Horário reservado, te esperamos!")
+        exampleRotated.shows("Exemplo de conversa", "Fechou, Carla! Horário reservado, te esperamos!")
 
         // 4) OperationalConversationsPanel: diálogo "Trocar cliente" sobrevive à rotação
         val conversas = relaunch(AppNavigationState().navigate(Destination.InstalacaoItem(InstallItem.CONVERSAS)))

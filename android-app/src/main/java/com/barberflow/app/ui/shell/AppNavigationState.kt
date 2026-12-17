@@ -3,7 +3,7 @@ package com.barberflow.app.ui.shell
 import androidx.compose.runtime.saveable.Saver
 
 /**
- * Onde o usuário está, de qual aba ele veio, que seção da Barbearia mostrar e se a orientação inicial está aberta.
+ * Onde o usuário está, de qual aba ele veio, que seção da aba Salão mostrar e se a orientação inicial está aberta.
  * Máquina de estados pura e imutável: não conhece Compose, Android nem banco. É o que sobrevive à rotação e à
  * morte do processo ([Saver], só tipos simples) e o que o teste exercita sem precisar de tela.
  *
@@ -18,7 +18,7 @@ data class AppNavigationState(
     val barbeariaSection: BarbeariaSection = BarbeariaSection.SERVICOS,
     val showOnboarding: Boolean = false,
 ) {
-    /** Ir para [target]. Fecha a orientação inicial (como trocar de aba sempre fez) e volta a seção da Barbearia ao início. */
+    /** Ir para [target]. Fecha a orientação inicial (como trocar de aba sempre fez) e volta a seção da aba Salão ao início. */
     fun navigate(target: Destination): AppNavigationState {
         val from = (destination as? Destination.Tab)?.tab ?: origin
         return when (target) {
@@ -27,7 +27,7 @@ data class AppNavigationState(
         }
     }
 
-    /** Abre a aba Barbearia já na seção pedida (os passos Serviços e Equipe da orientação inicial). */
+    /** Abre a aba Salão já na seção pedida (os passos Serviços e Equipe da orientação inicial). */
     fun openBarbearia(section: BarbeariaSection): AppNavigationState =
         navigate(Destination.Tab(MainTab.BARBEARIA)).copy(barbeariaSection = section)
 

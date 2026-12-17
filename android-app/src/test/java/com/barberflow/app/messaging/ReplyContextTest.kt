@@ -64,7 +64,7 @@ class ReplyContextTest {
         assertFalse(result.toString().contains("private payload"))
         platform.attempts = 0
         val settings = MessagingSettings(context).apply { clearLocalData(); testRepliesEnabled = true; paused = false }
-        val event = IncomingMessage("event", "chat", "Cliente", "teste barber flow", 1000)
+        val event = IncomingMessage("event", "chat", "Cliente", "teste salão em dia", 1000)
         TestReplyProcessor(settings, adapter) { 2000 }.process(event)
         assertEquals(1, context.getSharedPreferences("messaging_safety", Context.MODE_PRIVATE).getInt("failures", 0))
         TestReplyProcessor(MessagingSettings(context), adapter) { 2000 }.process(event)

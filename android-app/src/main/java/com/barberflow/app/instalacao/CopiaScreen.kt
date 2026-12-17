@@ -141,7 +141,7 @@ internal fun CopiaPanel(busy: Boolean, actions: CopiaActions) {
             title = { Text("Restaurar substitui a agenda atual. Continuar?") },
             text = {
                 Text(
-                    text = "Os clientes, serviços, equipe e agendamentos deste celular serão substituídos pelo arquivo escolhido. Lembretes, histórico e conversas atuais serão apagados, as mensagens voltam ao padrão e o robô fica pausado. O arquivo deve ser uma cópia do Barber Flow de até 5 MB.",
+                    text = "Os clientes, serviços, equipe e agendamentos deste celular serão substituídos pelo arquivo escolhido. Lembretes, histórico e conversas atuais serão apagados, as mensagens voltam ao padrão e o robô fica pausado. O arquivo deve ser uma cópia do Salão em Dia de até 5 MB.",
                     modifier = Modifier
                         .heightIn(max = 320.dp)
                         .verticalScroll(rememberScrollState()),

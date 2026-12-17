@@ -179,7 +179,7 @@ fun OperationalApp(db: AppDatabase, initialState: AppNavigationState? = null) {
     val host = ScreenHost(busy = busy, execute = execute, navigate = navigate, onOpenAppointment = { appointmentActionsId = it })
     val copia = CopiaActions(
         restoreUri = restoreUriText?.let { android.net.Uri.parse(it) },
-        onExport = { export.launch("barber-flow-dados.json") },
+        onExport = { export.launch("salao-em-dia-dados.json") },
         onPickBackup = { pickBackup.launch(arrayOf("application/json", "text/plain")) },
         onRestoreDismiss = { restoreUriText = null },
         onRestoreConfirm = { uri ->

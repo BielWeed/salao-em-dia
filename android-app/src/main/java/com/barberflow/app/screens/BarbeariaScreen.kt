@@ -81,7 +81,7 @@ import kotlinx.coroutines.withContext
 import java.util.UUID
 
 /**
- * Barbearia (tela 06): serviços e equipe, com edição em folha e detalhe do profissional abrindo o
+ * Salão (tela 06): serviços e equipe, com edição em folha e detalhe do profissional abrindo o
  * [TeamSchedulePanel] já selecionado nele. Assinatura congelada; [section] escolhe onde rolar ao abrir.
  */
 @OptIn(ExperimentalMaterial3Api::class)
@@ -190,7 +190,7 @@ internal fun BarbeariaScreen(
         ) {
             TabHeader(
                 overline = "Serviços e equipe",
-                title = "Barbearia",
+                title = "Salão",
                 onOpenInstalacao = host::openInstalacao,
             )
 

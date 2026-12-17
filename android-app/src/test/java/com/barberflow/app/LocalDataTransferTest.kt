@@ -39,6 +39,7 @@ class LocalDataTransferTest {
             db.dao().saveService(ServiceEntity("cut", "Corte", 30, 1990))
             db.dao().saveClient(ClientEntity("client", "Pessoa fictícia", "+5511999999999"))
             val json = JSONObject(LocalDataTransfer(db).exportJson())
+            assertEquals("Salão em Dia", json.getString("application"))
             assertEquals(db.openHelper.readableDatabase.version, json.getInt("databaseVersion"))
             assertEquals(1990L, json.getJSONObject("tables").getJSONArray("services").getJSONObject(0).getLong("priceCents"))
             assertEquals("Pessoa fictícia", json.getJSONObject("tables").getJSONArray("clients").getJSONObject(0).getString("name"))
@@ -664,13 +665,14 @@ class LocalDataTransferTest {
         // 2) Arquivo de outro aplicativo ou texto comum.
         for (wrong in listOf(
             JSONObject(valid).put("application", "Outro App").toString(),
+            JSONObject(valid).put("application", "Barber Flow").toString(),
             "este arquivo não é json",
             "[1, 2, 3]",
         )) {
             val wrongError = runCatching { transfer.restoreJson(wrong) }.exceptionOrNull() as? BackupValidationException
             assertNotNull("Esperava BackupValidationException para: $wrong", wrongError)
             assertEquals(BackupValidationError.NOT_BARBER_FLOW, wrongError!!.error)
-            assertEquals("Arquivo não é uma cópia do Barber Flow.", wrongError.userMessage)
+            assertEquals("Arquivo não é uma cópia do Salão em Dia.", wrongError.userMessage)
         }
 
         // 3) Arquivo grande demais (> 5 MB) na leitura do stream e no restoreJson.

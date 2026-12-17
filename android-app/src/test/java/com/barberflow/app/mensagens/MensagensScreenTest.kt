@@ -125,7 +125,7 @@ class MensagensScreenTest : ShellHarness() {
             .joinToString("\n")
         assertTrue("Exemplo deve usar saudação do Padrão", dialogTexts.contains("Que bom ter você por aqui"))
         assertTrue("Exemplo deve usar confirmação do Padrão", dialogTexts.contains("✅ Horário confirmado"))
-        assertFalse("Exemplo não deve usar texto do Formal", dialogTexts.contains("Seja bem-vindo à nossa barbearia"))
+        assertFalse("Exemplo não deve usar texto do Formal", dialogTexts.contains("Que bom ter você no nosso salão"))
         assertFalse("Exemplo não deve usar texto do Curto e direto", dialogTexts.contains("Confirmado! Até lá."))
         assertTrue("Exemplo deve mostrar modo somente números", dialogTexts.contains("0️⃣ Menu principal"))
         assertFalse("Exemplo não deve usar texto editado salvo", dialogTexts.contains("Texto editado antigo que não deve aparecer"))
@@ -163,10 +163,10 @@ class MensagensScreenTest : ShellHarness() {
         if (texts(activity).any { it == "Mostrar tudo" }) {
             activity.click("Mostrar tudo")
         }
-        activity.shows("Carlos", "Agendar horário", "Corte", "Manhã", "Tarde", "Horário confirmado", "João", "0️⃣ Menu principal")
+        activity.shows("Carla", "Agendar horário", "Escova", "Manicure", "Coloração", "Manhã", "Tarde", "Horário confirmado", "Juliana", "0️⃣ Menu principal")
 
         activity.click("Descontraído")
-        activity.shows("Fechou, Carlos! Horário reservado, te esperamos!")
+        activity.shows("Fechou, Carla! Horário reservado, te esperamos!")
 
         activity.click("Formal")
         activity.shows("Agradecemos a preferência e aguardamos sua visita.")
@@ -192,7 +192,7 @@ class MensagensScreenTest : ShellHarness() {
         }
         activity.shows("Agradecemos a preferência e aguardamos sua visita.")
         activity.click("Descontraído")
-        activity.shows("Fechou, Carlos! Horário reservado, te esperamos!")
+        activity.shows("Fechou, Carla! Horário reservado, te esperamos!")
         activity.click("Fechar")
         activity.doesNotShow("Exemplo de conversa", "Usar este estilo")
 

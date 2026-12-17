@@ -335,7 +335,7 @@ class TestReplyProcessor(
             settings.diagnostic("Evento antigo ou data inválida; resposta ignorada.")
             return@withLock
         }
-        if (message.body.trim().lowercase(Locale.ROOT) != "teste barber flow") {
+        if (!isTestCommand(message.body)) {
             settings.diagnostic("Evento observado; não é o comando de teste.")
             return@withLock
         }
@@ -348,6 +348,9 @@ class TestReplyProcessor(
     }
     companion object {
         private val processing = Mutex()
-        const val REPLY = "Barber Flow: resposta de teste recebida. Nenhum agendamento foi criado."
+        private val TEST_COMMANDS = setOf("teste salão em dia", "teste salao em dia")
+        internal fun isTestCommand(value: CharSequence?): Boolean =
+            value?.toString()?.trim()?.lowercase(Locale.ROOT) in TEST_COMMANDS
+        const val REPLY = "Salão em Dia: resposta de teste recebida. Nenhum agendamento foi criado."
     }
 }

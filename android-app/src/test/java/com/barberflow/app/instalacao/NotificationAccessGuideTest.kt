@@ -27,12 +27,12 @@ class NotificationAccessGuideTest {
     }
 
     @Test
-    fun `disconnected instructs toggling Barber Flow off and on`() {
+    fun `disconnected instructs toggling Salao em Dia off and on`() {
         assertEquals("Como religar o serviço", notificationAccessTitle(NotificationAccessProblem.DISCONNECTED))
 
         val steps = notificationAccessSteps(NotificationAccessProblem.DISCONNECTED, sdkInt = 34)
         assertEquals(3, steps.size)
-        assertTrue(steps[1].startsWith("Desligue o Barber Flow"))
+        assertTrue(steps[1].startsWith("Desligue o Salão em Dia"))
     }
 
     @Test

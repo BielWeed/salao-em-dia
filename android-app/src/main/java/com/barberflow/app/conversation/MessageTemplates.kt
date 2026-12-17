@@ -19,11 +19,11 @@ object MessageTemplates {
     private val professional = service + "professional"
     private val all = tagLabels.keys.toSet()
     val definitions = listOf(
-        MessageTemplateDefinition("greeting", "Boas-vindas", "*Olá!* Que bom ter você por aqui. ✂️", client),
-        MessageTemplateDefinition("name_registered", "Boas-vindas após informar o nome", "Prazer, *{{client}}*! ✂️", client),
+        MessageTemplateDefinition("greeting", "Boas-vindas", "*Olá!* Que bom ter você por aqui. ✨", client),
+        MessageTemplateDefinition("name_registered", "Boas-vindas após informar o nome", "Prazer, *{{client}}*! ✨", client),
         MessageTemplateDefinition("name_invalid", "Nome não identificado", "*Não consegui identificar seu nome.*\n\nPor favor, me diga apenas o seu *nome* para eu fazer seu cadastro.", emptySet()),
         MessageTemplateDefinition("invalid", "Resposta não reconhecida", "*Não consegui entender sua escolha.* Vamos tentar de novo?", client),
-        MessageTemplateDefinition("choose_service", "Escolha do serviço", "✂️ *Vamos agendar seu horário*", client),
+        MessageTemplateDefinition("choose_service", "Escolha do serviço", "✨ *Vamos agendar seu horário*", client),
         MessageTemplateDefinition("choose_professional", "Escolha do profissional", "*Boa escolha!* Agora vamos escolher o profissional.", service),
         MessageTemplateDefinition("choose_date", "Escolha da data", "📅 *Qual dia fica melhor para você?*", professional),
         MessageTemplateDefinition("choose_time", "Escolha do horário", "⏰ *Escolha o melhor horário:*", professional + "date"),
@@ -42,9 +42,9 @@ object MessageTemplates {
         MessageTemplateDefinition("date_instruction_hybrid", "Instrução — Dias (modo híbrido)", "Responda com o *número* ou digite a data (*DD/MM*).", emptySet()),
         MessageTemplateDefinition("time_instruction_menus", "Instrução — Horários (somente menus)", "Responda com o *número* do horário.", emptySet()),
         MessageTemplateDefinition("time_instruction_hybrid", "Instrução — Horários (modo híbrido)", "Responda com o *número* ou digite o horário (*HH:mm*).", emptySet()),
-        MessageTemplateDefinition("confirmed_details", "Resumo — Confirmação", "📅 *Dia:* {{date}}\n⏰ *Hora:* {{time}}\n✂️ *Serviço:* {{service}}\n💈 *Profissional:* {{professional}}\n\nSe precisar mudar, responda *menu* e escolha *2* para remarcar ou cancelar.", all),
+        MessageTemplateDefinition("confirmed_details", "Resumo — Confirmação", "📅 *Dia:* {{date}}\n⏰ *Hora:* {{time}}\n✨ *Serviço:* {{service}}\n👤 *Profissional:* {{professional}}\n\nSe precisar mudar, responda *menu* e escolha *2* para remarcar ou cancelar.", all),
         MessageTemplateDefinition("cancelled_details", "Resumo — Cancelamento", "Para marcar outro horário, responda *menu*.", client),
-        MessageTemplateDefinition("rescheduled_details", "Resumo — Reagendamento", "📅 *Novo dia:* {{date}}\n⏰ *Novo horário:* {{time}}\n✂️ *Serviço:* {{service}}\n💈 *Profissional:* {{professional}}\n\nEsperamos você!", all),
+        MessageTemplateDefinition("rescheduled_details", "Resumo — Reagendamento", "📅 *Novo dia:* {{date}}\n⏰ *Novo horário:* {{time}}\n✨ *Serviço:* {{service}}\n👤 *Profissional:* {{professional}}\n\nEsperamos você!", all),
         MessageTemplateDefinition("review_cta_menus", "Opções — Confirmar (somente menus)", "1️⃣ *Confirmar*\n2️⃣ *Corrigir*\n0️⃣ Menu principal", emptySet()),
         MessageTemplateDefinition("review_cta_hybrid", "Opções — Confirmar (modo híbrido)", "Digite *confirmar* para concluir ou *voltar* para corrigir.", emptySet()),
         MessageTemplateDefinition("cancel_review_cta_menus", "Opções — Cancelamento (somente menus)", "1️⃣ *Confirmar cancelamento*\n2️⃣ *Voltar ao menu*", emptySet()),

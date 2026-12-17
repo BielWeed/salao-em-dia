@@ -40,7 +40,7 @@ object NotificationParser {
         val raw = notification.extras?.getParcelableArray(Notification.EXTRA_MESSAGES).orEmpty()
         val style = NotificationCompat.MessagingStyle.extractMessagingStyleFromNotification(notification)
         val last = style?.messages?.lastOrNull()
-        fun command(value: CharSequence?) = value?.toString()?.trim()?.lowercase(java.util.Locale.ROOT) == "teste barber flow"
+        fun command(value: CharSequence?) = TestReplyProcessor.isTestCommand(value)
         fun yes(value: Boolean) = if (value) "sim" else "não"
         val rawLast = raw.lastOrNull() as? Bundle
         val sender = last?.sender?.toString()?.trim().orEmpty()

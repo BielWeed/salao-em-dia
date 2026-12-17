@@ -80,7 +80,7 @@ internal fun formatTodayDateHeader(date: LocalDate): String {
     return "$weekday, ${date.dayOfMonth} DE $month"
 }
 
-/** Saudação conforme o horário local da barbearia: até 11:59 Bom dia, até 17:59 Boa tarde, depois Boa noite. */
+/** Saudação conforme o horário local do salão: até 11:59 Bom dia, até 17:59 Boa tarde, depois Boa noite. */
 internal fun greetingFor(time: LocalTime): String = when {
     time.hour < 12 -> "Bom dia"
     time.hour < 18 -> "Boa tarde"
@@ -139,7 +139,7 @@ internal fun formatDuration(minutes: Long): String = when {
 }
 
 /**
- * Resumo em linguagem simples das conversas do WhatsApp que precisam de atenção do barbeiro,
+ * Resumo em linguagem simples das conversas do WhatsApp que precisam de atenção da dona do salão,
  * ou `null` quando não há nenhuma pendente. Aguardando vínculo não gera mais alerta.
  */
 internal fun formatConversationAttention(awaitingLink: Int, pausedConversations: Int): String? {

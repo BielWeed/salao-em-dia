@@ -277,7 +277,7 @@ fun RoboGuiaScreen(
                     GuiaStepCard(
                         number = 2,
                         title = "Liberar as notificações",
-                        explanation = "Na lista que vai abrir, ligue o Barber Flow e toque em Permitir. Assim o robô consegue ver as mensagens do WhatsApp.",
+                        explanation = "Na lista que vai abrir, ligue o Salão em Dia e toque em Permitir. Assim o robô consegue ver as mensagens do WhatsApp.",
                         state = progresso.passo2,
                         errorMessage = if (progresso.passoAtual == 2) erroPasso else null,
                         actionContent = {
@@ -622,7 +622,7 @@ private fun NumeroBarbeariaCard(
                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 Text(
-                    text = "Use um número só da barbearia",
+                    text = "Use um número só do salão",
                     fontSize = 15.sp,
                     lineHeight = 20.sp,
                     fontWeight = FontWeight.Bold,
@@ -631,12 +631,12 @@ private fun NumeroBarbeariaCard(
                 )
             }
             Text(
-                text = "O robô responde todo mundo que escrever no WhatsApp Business deste celular. Use um chip só da barbearia, não o seu número pessoal, para a família e os amigos não receberem o menu.",
+                text = "O robô responde todo mundo que escrever no WhatsApp Business deste celular. Use um chip só do salão, não o seu número pessoal, para a família e os amigos não receberem o menu.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             Text(
-                text = "Para o WhatsApp confiar no número: use um chip que já tenha algum tempo de uso, preencha o perfil da barbearia no Business e nunca use este número para mandar propaganda em massa.",
+                text = "Para o WhatsApp confiar no número: use um chip que já tenha algum tempo de uso, preencha o perfil do salão no Business e nunca use este número para mandar propaganda em massa.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )

@@ -44,8 +44,8 @@ class RoboGuiaScreenTest : ShellHarness() {
 
         val activity = launch(AppNavigationState().navigate(Destination.RoboGuia))
         activity.shows(
-            "Use um número só da barbearia",
-            "Use um chip só da barbearia, não o seu número pessoal",
+            "Use um número só do salão",
+            "Use um chip só do salão, não o seu número pessoal",
             "Para o WhatsApp confiar no número",
             "Instalar WhatsApp Business",
         )
@@ -90,8 +90,8 @@ class RoboGuiaScreenTest : ShellHarness() {
 
         val activity = launch(AppNavigationState().navigate(Destination.RoboGuia))
         activity.shows(
-            "Use um número só da barbearia",
-            "Use um chip só da barbearia, não o seu número pessoal",
+            "Use um número só do salão",
+            "Use um chip só do salão, não o seu número pessoal",
             "Para o WhatsApp confiar no número",
         )
         activity.doesNotShow("Instalar WhatsApp Business")
@@ -104,6 +104,6 @@ class RoboGuiaScreenTest : ShellHarness() {
         assertFalse(isWhatsAppBusinessInstalled(context))
 
         val activity = launch(AppNavigationState().navigate(Destination.RoboGuia))
-        activity.shows("Use um número só da barbearia", "Instalar WhatsApp Business")
+        activity.shows("Use um número só do salão", "Instalar WhatsApp Business")
     }
 }

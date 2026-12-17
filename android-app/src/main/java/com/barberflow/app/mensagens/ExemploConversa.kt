@@ -27,14 +27,15 @@ private val EXEMPLO_LOCALE: Locale = Locale.forLanguageTag("pt-BR")
 private val EXEMPLO_DAY_MONTH_FORMATTER: DateTimeFormatter = DateTimeFormatter.ofPattern("dd/MM", EXEMPLO_LOCALE)
 private val EXEMPLO_FULL_DATE_FORMATTER: DateTimeFormatter = DateTimeFormatter.ofPattern("dd/MM/yyyy", EXEMPLO_LOCALE)
 
-private const val SAMPLE_CLIENT_NAME = "Carlos"
-private const val SAMPLE_SERVICE_NAME = "Corte"
-private const val SAMPLE_PROFESSIONAL_NAME = "João"
+private const val SAMPLE_CLIENT_NAME = "Carla"
+private const val SAMPLE_SERVICE_NAME = "Escova"
+private const val SAMPLE_PROFESSIONAL_NAME = "Juliana"
 private const val SAMPLE_SELECTED_TIME = "10:30"
 
 private val SAMPLE_SERVICES: List<MenuChoice> = listOf(
-    MenuChoice(id = "cut", label = SAMPLE_SERVICE_NAME, revision = "cut"),
-    MenuChoice(id = "beard", label = "Barba", revision = "beard"),
+    MenuChoice(id = "blowdry", label = SAMPLE_SERVICE_NAME, revision = "blowdry"),
+    MenuChoice(id = "manicure", label = "Manicure", revision = "manicure"),
+    MenuChoice(id = "coloring", label = "Coloração", revision = "coloring"),
 )
 
 private val SAMPLE_TIME_SLOTS: List<String> = listOf(

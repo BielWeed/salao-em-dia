@@ -132,7 +132,7 @@ class BotCommunicationPolishTest {
         val expectedGreetingPrefix = mapOf(
             ConversationStyles.PADRAO to "*Olá, Carlos!*",
             ConversationStyles.FORMAL to "*Olá, Carlos.*",
-            ConversationStyles.DESCONTRAIDO to "*E aí, Carlos!*",
+            ConversationStyles.DESCONTRAIDO to "*Oi, Carlos!*",
             ConversationStyles.ENXUTO to "*Carlos*, olá!",
         )
         val expectedConfirmedSnippet = mapOf(

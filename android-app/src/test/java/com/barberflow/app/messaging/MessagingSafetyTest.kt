@@ -16,7 +16,7 @@ import org.robolectric.annotation.Config
 class MessagingSafetyTest {
     private val context: Context get() = RuntimeEnvironment.getApplication()
     @Before fun reset() { context.getSharedPreferences("messaging_safety", 0).edit().clear().commit() }
-    private fun event(id: String = "event", chat: String = "chat") = IncomingMessage(id, chat, "Cliente", "teste barber flow", 1000)
+    private fun event(id: String = "event", chat: String = "chat", body: String = "teste salão em dia") = IncomingMessage(id, chat, "Cliente", body, 1000)
 
     @Test fun `default paused and consent disabled`() {
         val settings = MessagingSettings(context)
@@ -379,7 +379,7 @@ class MessagingSafetyTest {
         TestReplyProcessor(MessagingSettings(context), adapter) { 100000L }.process(event())
         assertEquals(1, adapter.sent.size)
         assertFalse(settings.lastDiagnostic.contains("Cliente"))
-        assertFalse(settings.lastDiagnostic.contains("teste barber flow"))
+        assertFalse(settings.lastDiagnostic.contains("teste salão em dia"))
     }
 
     @Test fun `only explicit test command replies and replies cannot cascade`() = runTest {
@@ -387,8 +387,19 @@ class MessagingSafetyTest {
         val adapter = FakeMessagingAdapter()
         val processor = TestReplyProcessor(settings, adapter) { 2000L }
         processor.process(event().copy(body = "Olá"))
+        processor.process(event("old-cmd").copy(body = "teste barber flow"))
         processor.process(event("echo").copy(body = TestReplyProcessor.REPLY))
         assertTrue(adapter.sent.isEmpty())
+
+        processor.process(event("with-accent", "chat-a", "teste salão em dia"))
+        processor.process(event("no-accent", "chat-b", "teste salao em dia"))
+        assertEquals(
+            listOf(
+                "chat-a" to "Salão em Dia: resposta de teste recebida. Nenhum agendamento foi criado.",
+                "chat-b" to "Salão em Dia: resposta de teste recebida. Nenhum agendamento foi criado.",
+            ),
+            adapter.sent,
+        )
     }
 
     @Test fun `per conversation cooldown preserves independent chats`() = runTest {

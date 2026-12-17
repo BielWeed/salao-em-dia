@@ -56,7 +56,7 @@ fun passoAtual(e: EstadoGuia): Int? = when {
 
 /** Título e explicação do passo 2 conforme a marca do aparelho. */
 fun textosDoPasso2(m: Marca): Pair<String, String> = when (m) {
-    Marca.XIAOMI -> "Deixar iniciar sozinho" to "Na tela que abrir, ligue o Barber Flow."
-    Marca.SAMSUNG -> "Tirar da lista de apps em suspensão" to "Em Bateria, deixe o Barber Flow como Sem restrições."
-    Marca.OUTRA -> "Deixar rodar em segundo plano" to "Em Bateria, escolha Sem restrições para o Barber Flow."
+    Marca.XIAOMI -> "Deixar iniciar sozinho" to "Na tela que abrir, ligue o Salão em Dia."
+    Marca.SAMSUNG -> "Tirar da lista de apps em suspensão" to "Em Bateria, deixe o Salão em Dia como Sem restrições."
+    Marca.OUTRA -> "Deixar rodar em segundo plano" to "Em Bateria, escolha Sem restrições para o Salão em Dia."
 }

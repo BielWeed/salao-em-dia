@@ -8,7 +8,7 @@ internal const val UPDATE_INSTALL_HINT =
     "O app baixa e confere a versão nova aqui mesmo; depois é só tocar em Atualizar na tela do Android."
 
 internal const val UPDATE_PRIVACY_NOTE =
-    "Ao procurar atualização, nenhum dado da barbearia ou dos clientes é enviado."
+    "Ao procurar atualização, nenhum dado do salão ou dos clientes é enviado."
 
 internal const val UPDATE_NOT_CONFIGURED_MESSAGE =
     "As atualizações automáticas ainda não foram ligadas neste aparelho. Quando houver versão nova, o suporte te envia."
@@ -43,7 +43,7 @@ internal const val UPDATE_VERIFYING_MESSAGE = "Conferindo o arquivo…"
 internal const val UPDATE_PERMISSION_TITLE = "Falta uma permissão"
 
 internal const val UPDATE_PERMISSION_HINT =
-    "Permita que o Barber Flow instale atualizações e depois volte para esta tela."
+    "Permita que o Salão em Dia instale atualizações e depois volte para esta tela."
 
 internal const val UPDATE_PERMISSION_BUTTON_LABEL = "Permitir atualizações"
 
@@ -199,7 +199,7 @@ internal fun formatInstallFailureMessage(reason: UpdateFailureReason): String {
         UpdateFailureReason.INTEGRITY_FAILED ->
             "o arquivo baixado não passou na conferência de segurança. Toque em Tentar de novo para procurar outra vez."
         UpdateFailureReason.INVALID_PACKAGE ->
-            "o arquivo baixado não é do Barber Flow. Toque em Tentar de novo para procurar outra vez."
+            "o arquivo baixado não é do Salão em Dia. Toque em Tentar de novo para procurar outra vez."
         UpdateFailureReason.INSTALL_CANCELLED -> "a instalação foi cancelada."
         UpdateFailureReason.STORAGE_FULL -> "falta espaço livre no celular."
         UpdateFailureReason.INSTALL_BLOCKED ->

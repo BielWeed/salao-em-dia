@@ -34,7 +34,7 @@ class StyledConversationTest {
 
     @Test fun `formal style reaches the real reply`() = runBlocking {
         val reply = send("oi").reply!!
-        assertTrue(reply.startsWith("*Olá, Maria.* Seja bem-vindo"))
+        assertTrue(reply.startsWith("*Olá, Maria.* Que bom ter você no nosso salão"))
         assertFalse(reply.contains("Que bom ter você por aqui"))
         assertTrue(reply.contains("1️⃣ *Agendar horário*"))
         assertFalse(reply.any { it in '\uE000'..'\uF8FF' })
@@ -42,7 +42,7 @@ class StyledConversationTest {
     @Test fun `style beats any previously saved template edit and keeps stored row untouched`() = runBlocking {
         db.templates().save(MessageTemplateEntity("greeting", "Bem-vinda, {{client}}!"))
         val reply = send("oi").reply!!
-        assertTrue(reply.contains("Seja bem-vindo"))
+        assertTrue(reply.contains("Que bom ter você no nosso salão"))
         assertFalse(reply.contains("Bem-vinda, Maria!"))
         assertTrue(reply.contains("1️⃣ *Agendar horário*"))
         assertEquals("Bem-vinda, {{client}}!", db.templates().get("greeting")?.body)
@@ -57,18 +57,18 @@ class StyledConversationTest {
             ),
         )
         val reply = send("oi").reply!!
-        assertTrue(reply.startsWith("*Olá, Maria!* Que bom ter você por aqui. ✂️"))
-        assertFalse(reply.contains("Seja bem-vindo"))
+        assertTrue(reply.startsWith("*Olá, Maria!* Que bom ter você por aqui. ✨"))
+        assertFalse(reply.contains("Que bom ter você no nosso salão"))
     }
     @Test fun `saved row equal to factory body is a restore and still receives the style`() = runBlocking {
         db.templates().save(MessageTemplateEntity("greeting", MessageTemplates.defaultBody("greeting")))
         val reply = send("oi").reply!!
-        assertTrue(reply.contains("Seja bem-vindo"))
+        assertTrue(reply.contains("Que bom ter você no nosso salão"))
     }
     @Test fun `factory defaults keep replies exactly as before presets`() = runBlocking {
         db.dao().saveConversationPreferences(ConversationPreferencesEntity())
         val reply = send("oi").reply!!
-        assertTrue(reply.startsWith("*Olá, Maria!* Que bom ter você por aqui. ✂️"))
+        assertTrue(reply.startsWith("*Olá, Maria!* Que bom ter você por aqui. ✨"))
     }
     @Test fun `style intros never duplicate the fixed question the coordinator appends`() = runBlocking {
         val walk = mapOf(

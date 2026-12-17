@@ -121,7 +121,7 @@ class ConversationBugFixesTest {
             .last()
         assertEquals(Step.START, third.session.step)
         assertEquals(
-            "Você já tem 2 horários marcados com a gente. Para marcar mais, fale direto com a barbearia.",
+            "Você já tem 2 horários marcados com a gente. Para marcar mais, fale direto com o salão.",
             third.reply,
         )
         assertEquals(2, db.dao().upcoming("wa-client", now).size)
@@ -406,7 +406,7 @@ class ConversationBugFixesTest {
         assertEquals(Step.START, limited.session.step)
         assertNull(db.menus().get("limit-chat"))
         assertEquals(
-            "Você já tem 2 horários marcados com a gente. Para marcar mais, fale direto com a barbearia.",
+            "Você já tem 2 horários marcados com a gente. Para marcar mais, fale direto com o salão.",
             limited.reply,
         )
 

@@ -42,7 +42,7 @@ class TemplateConversationTest {
         db.templates().save(MessageTemplateEntity("greeting", "Bem-vinda, {{client}}! ✂️"))
         val reply = send("oi").reply!!
         assertFalse(reply.contains("Bem-vinda, Maria!"))
-        assertTrue(reply.contains("*Olá, Maria!* Que bom ter você por aqui. ✂️"))
+        assertTrue(reply.contains("*Olá, Maria!* Que bom ter você por aqui. ✨"))
         assertTrue(reply.contains("1️⃣ *Agendar"))
         assertFalse(reply.contains("{{"))
         assertEquals("Bem-vinda, {{client}}! ✂️", db.templates().get("greeting")?.body)
@@ -52,7 +52,7 @@ class TemplateConversationTest {
         LocalConversationSettings(db).save(30, "Olá {amigo} {{client}}!", "Confira {resposta}")
         val reply = send("oi").reply!!
         assertFalse(reply.contains("Olá {amigo}"))
-        assertTrue(reply.contains("*Olá, Maria!* Que bom ter você por aqui. ✂️"))
+        assertTrue(reply.contains("*Olá, Maria!* Que bom ter você por aqui. ✨"))
         assertTrue(reply.contains("1️⃣ *Agendar"))
     }
 

@@ -49,8 +49,8 @@ class MessageTemplatesTest {
         val details = MessageTemplates.defaultBody("confirmed_details")
         assertTrue(details.contains("📅 *Dia:* {{date}}"))
         assertTrue(details.contains("⏰ *Hora:* {{time}}"))
-        assertTrue(details.contains("✂️ *Serviço:* {{service}}"))
-        assertTrue(details.contains("💈 *Profissional:* {{professional}}"))
+        assertTrue(details.contains("✨ *Serviço:* {{service}}"))
+        assertTrue(details.contains("👤 *Profissional:* {{professional}}"))
 
         val rescheduled = MessageTemplates.defaultBody("rescheduled_details")
         assertTrue(rescheduled.contains("{{date}}"))

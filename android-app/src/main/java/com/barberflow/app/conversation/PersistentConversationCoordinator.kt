@@ -514,7 +514,7 @@ class PersistentConversationCoordinator(
         }
         return Transition(
             Session(step = Step.START),
-            "Não é possível remarcar este agendamento porque $reason. Você pode cancelar o horário pelo menu ou digitar *atendente* para falar com a barbearia." + menusFooter(menusOnly),
+            "Não é possível remarcar este agendamento porque $reason. Você pode cancelar o horário pelo menu ou digitar *atendente* para falar com o salão." + menusFooter(menusOnly),
         )
     }
 
@@ -612,7 +612,7 @@ class PersistentConversationCoordinator(
             db.menus().delete(conversationId)
             return Transition(
                 Session(step = Step.START),
-                "Você já tem 2 horários marcados com a gente. Para marcar mais, fale direto com a barbearia.",
+                "Você já tem 2 horários marcados com a gente. Para marcar mais, fale direto com o salão.",
             )
         }
         val service = db.dao().service(session.service.orEmpty())

@@ -27,11 +27,13 @@ class ExemploConversaTest {
 
         assertEquals("Oi", baloes[0].texto)
         assertTrue("Balão 2 deve perguntar o nome do cliente novo", baloes[1].texto.contains("nome"))
-        assertEquals("Carlos", baloes[2].texto)
-        assertTrue("Balão 4 deve saudar Carlos e mostrar menu principal", baloes[3].texto.contains("Carlos"))
+        assertEquals("Carla", baloes[2].texto)
+        assertTrue("Balão 4 deve saudar Carla e mostrar menu principal", baloes[3].texto.contains("Carla"))
         assertTrue("Balão 4 deve trazer menu numerado", baloes[3].texto.contains("1️⃣ *Agendar horário*"))
         assertEquals("1", baloes[4].texto)
-        assertTrue("Balão 6 deve listar serviços com Corte", baloes[5].texto.contains("1️⃣ Corte"))
+        assertTrue("Balão 6 deve listar serviços com Escova", baloes[5].texto.contains("1️⃣ Escova"))
+        assertTrue("Balão 6 deve listar serviços com Manicure", baloes[5].texto.contains("2️⃣ Manicure"))
+        assertTrue("Balão 6 deve listar serviços com Coloração", baloes[5].texto.contains("3️⃣ Coloração"))
         assertTrue("Balão 6 deve trazer 0 Menu principal", baloes[5].texto.contains("0️⃣ Menu principal"))
         assertEquals("1", baloes[6].texto)
         assertTrue("Balão 8 deve oferecer Amanhã na escolha do dia", baloes[7].texto.contains("1️⃣ Amanhã"))
@@ -43,8 +45,8 @@ class ExemploConversaTest {
         assertTrue("Balão 10 deve instruir resposta só por número", baloes[9].texto.contains("Responda com o *número* do horário."))
         assertTrue("Balão 10 deve trazer 0 Menu principal", baloes[9].texto.contains("0️⃣ Menu principal"))
         assertEquals("3", baloes[10].texto)
-        assertTrue("Balão 12 deve resumir serviço e profissional", baloes[11].texto.contains("*Serviço:* Corte"))
-        assertTrue("Balão 12 deve trazer o profissional João", baloes[11].texto.contains("*Profissional:* João"))
+        assertTrue("Balão 12 deve resumir serviço e profissional", baloes[11].texto.contains("*Serviço:* Escova"))
+        assertTrue("Balão 12 deve trazer a profissional Juliana", baloes[11].texto.contains("*Profissional:* Juliana"))
         assertTrue("Balão 12 deve trazer a hora escolhida (opção 3)", baloes[11].texto.contains("*Hora:* 10:30"))
         assertTrue("Balão 12 deve oferecer confirmação numérica", baloes[11].texto.contains("1️⃣ *Confirmar*"))
         assertTrue("Balão 12 deve trazer 0 Menu principal", baloes[11].texto.contains("0️⃣ Menu principal"))
@@ -56,8 +58,8 @@ class ExemploConversaTest {
         assertTrue("Último balão deve conter o bloco visual de confirmação: $ultimo", ultimo.contains("✅ *Horário confirmado*"))
         assertTrue("Último balão deve conter o dia: $ultimo", ultimo.contains("17/09/2026"))
         assertTrue("Último balão deve conter a hora: $ultimo", ultimo.contains("10:30"))
-        assertTrue("Último balão deve conter o serviço: $ultimo", ultimo.contains("Corte"))
-        assertTrue("Último balão deve conter o profissional: $ultimo", ultimo.contains("João"))
+        assertTrue("Último balão deve conter o serviço: $ultimo", ultimo.contains("Escova"))
+        assertTrue("Último balão deve conter a profissional: $ultimo", ultimo.contains("Juliana"))
     }
 
     @Test
@@ -77,18 +79,18 @@ class ExemploConversaTest {
         assertEquals("Cada estilo deve gerar uma conversa diferente", ConversationStyles.presetIds.size, botTranscripts.toSet().size)
 
         val formal = byStyle.getValue(ConversationStyles.FORMAL)
-        assertTrue(formal[1].texto.contains("Seja bem-vindo à nossa barbearia."))
-        assertTrue(formal.last().texto.contains("Horário confirmado, Carlos."))
+        assertTrue(formal[1].texto.contains("Que bom ter você no nosso salão."))
+        assertTrue(formal.last().texto.contains("Horário confirmado, Carla."))
         assertFalse("Formal não deve exibir emojis decorativos nos cabeçalhos: ${formal[9].texto}", formal[9].texto.contains("🌅"))
         assertFalse("Formal não deve exibir emojis decorativos na confirmação: ${formal.last().texto}", formal.last().texto.contains("📅"))
 
         val descontraido = byStyle.getValue(ConversationStyles.DESCONTRAIDO)
-        assertTrue(descontraido[1].texto.contains("E aí, tudo joia?"))
-        assertTrue(descontraido.last().texto.contains("Fechou, Carlos!* Horário reservado, te esperamos!"))
+        assertTrue(descontraido[1].texto.contains("Oi, tudo bem?"))
+        assertTrue(descontraido.last().texto.contains("Fechou, Carla!* Horário reservado, te esperamos!"))
 
         val enxuto = byStyle.getValue(ConversationStyles.ENXUTO)
         assertTrue(enxuto[7].texto.contains("Qual dia?"))
-        assertTrue(enxuto.last().texto.contains("*Carlos*, confirmado! Até lá."))
+        assertTrue(enxuto.last().texto.contains("*Carla*, confirmado! Até lá."))
         assertFalse("Curto e direto não deve exibir emojis decorativos nos cabeçalhos: ${enxuto[9].texto}", enxuto[9].texto.contains("🌅"))
         assertFalse("Curto e direto não deve exibir emojis decorativos na confirmação: ${enxuto.last().texto}", enxuto.last().texto.contains("📅"))
 

@@ -23,9 +23,9 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
 
-/** As quatro abas do dia a dia do barbeiro, na ordem da barra inferior. */
+/** As quatro abas do dia a dia do salão, na ordem da barra inferior. */
 enum class MainTab(val label: String) {
-    HOJE("Hoje"), AGENDA("Agenda"), CLIENTES("Clientes"), BARBEARIA("Barbearia")
+    HOJE("Hoje"), AGENDA("Agenda"), CLIENTES("Clientes"), BARBEARIA("Salão")
 }
 
 /** Tudo que é técnico mora em Instalação; cada item abre uma tela própria. */
@@ -40,7 +40,7 @@ enum class InstallItem(val label: String) {
     AJUDA("Ajuda"),
 }
 
-/** Seção da aba Barbearia que a orientação inicial quer mostrar. */
+/** Seção da aba Salão que a orientação inicial quer mostrar. */
 enum class BarbeariaSection { SERVICOS, EQUIPE }
 
 /** Lugar nomeado do app. Substitui o antigo índice numérico de aba: nada navega por número. */

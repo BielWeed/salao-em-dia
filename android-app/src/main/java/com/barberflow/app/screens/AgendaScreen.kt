@@ -98,7 +98,7 @@ import java.util.Locale
 
 /**
  * Agenda (tela 02 do desenho aprovado): visão Dia ou Semana, faixa de dias tocáveis + calendário,
- * filtro por barbeiro, cartões de agendamento e horários livres quando há um barbeiro em foco.
+ * filtro por profissional, cartões de agendamento e horários livres quando há um profissional em foco.
  * Assinatura congelada.
  */
 @Suppress("UNUSED_PARAMETER")

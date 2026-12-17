@@ -25,16 +25,16 @@ fun notificationAccessTitle(problem: NotificationAccessProblem): String = when (
 
 fun notificationAccessSteps(problem: NotificationAccessProblem, sdkInt: Int): List<String> = when (problem) {
     NotificationAccessProblem.PERMISSION_MISSING -> buildList {
-        add("Toque em “Abrir acesso a notificações” e ligue o Barber Flow.")
+        add("Toque em “Abrir acesso a notificações” e ligue o Salão em Dia.")
         if (sdkInt >= 33) {
             add("Se aparecer “Acesso negado ao app”, toque em Fechar e depois em “Abrir informações do app”.")
             add("Toque nos três pontinhos (⋮) no canto de cima e em “Permitir configurações restritas”. Confirme com seu PIN ou digital.")
-            add("Volte em “Abrir acesso a notificações” e ligue o Barber Flow.")
+            add("Volte em “Abrir acesso a notificações” e ligue o Salão em Dia.")
         }
     }
     NotificationAccessProblem.DISCONNECTED -> listOf(
         "Toque em “Abrir acesso a notificações”.",
-        "Desligue o Barber Flow e ligue de novo. Se pedir, toque em Permitir.",
+        "Desligue o Salão em Dia e ligue de novo. Se pedir, toque em Permitir.",
         "Volte para o app: em alguns segundos o serviço aparece como conectado.",
     )
     NotificationAccessProblem.NONE -> emptyList()

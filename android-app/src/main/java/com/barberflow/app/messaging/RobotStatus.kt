@@ -39,9 +39,9 @@ data class RobotStatus(
     val paused: Boolean,
     /** Mantido por compatibilidade; aguardando vínculo deixou de existir como alerta. */
     val awaitingLink: Int = 0,
-    /** Conversas não bloqueadas que precisam do barbeiro (cadastro compartilhado, pausadas, atendimento humano ou corta-loop). */
+    /** Conversas não bloqueadas que precisam da dona do salão (cadastro compartilhado, pausadas, atendimento humano ou corta-loop). */
     val pausedConversations: Int = 0,
-    /** Conversas bloqueadas pelo barbeiro (não geram alerta). */
+    /** Conversas bloqueadas pela dona do salão (não geram alerta). */
     val blockedConversations: Int = 0,
 ) {
     val isActive: Boolean get() = !paused && operationalConsent && notificationPermission && listenerConnected && licensed
@@ -82,7 +82,7 @@ fun conversationDisplayState(
     else -> ConversationDisplayState.ROBOT_ACTIVE
 }
 
-/** Contagens atuais: conversas que precisam do barbeiro e conversas bloqueadas. */
+/** Contagens atuais: conversas que precisam da dona do salão e conversas bloqueadas. */
 data class ConversationStatusCounts(
     val needsYou: Int = 0,
     val blocked: Int = 0,

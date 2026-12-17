@@ -57,15 +57,15 @@ class BateriaGuiaTest {
     @Test
     fun `textosDoPasso2 returns brand specific title and explanation`() {
         assertEquals(
-            "Deixar iniciar sozinho" to "Na tela que abrir, ligue o Barber Flow.",
+            "Deixar iniciar sozinho" to "Na tela que abrir, ligue o Salão em Dia.",
             textosDoPasso2(Marca.XIAOMI),
         )
         assertEquals(
-            "Tirar da lista de apps em suspensão" to "Em Bateria, deixe o Barber Flow como Sem restrições.",
+            "Tirar da lista de apps em suspensão" to "Em Bateria, deixe o Salão em Dia como Sem restrições.",
             textosDoPasso2(Marca.SAMSUNG),
         )
         assertEquals(
-            "Deixar rodar em segundo plano" to "Em Bateria, escolha Sem restrições para o Barber Flow.",
+            "Deixar rodar em segundo plano" to "Em Bateria, escolha Sem restrições para o Salão em Dia.",
             textosDoPasso2(Marca.OUTRA),
         )
     }

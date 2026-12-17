@@ -33,7 +33,7 @@ class NotificationObservationTest {
     }
     @Test fun `own sender diagnostic agrees with parser normalization`() {
         val value = Notification.Builder(context, "test").setStyle(
-            Notification.MessagingStyle("Loja").addMessage("teste barber flow", 1000, " Loja ")
+            Notification.MessagingStyle("Loja").addMessage("teste salão em dia", 1000, " Loja ")
         ).build()
         val parsed = NotificationParser.parse("com.whatsapp.w4b", "key", value, 1000)
         assertNull(parsed)
@@ -57,8 +57,8 @@ class NotificationObservationTest {
             assertFalse(observed.contains("segredo"))
             assertFalse(observed.contains("Contato"))
             assertTrue(preferences.getLong("notification_observed_at", 0) > 0)
-            controller.get().onNotificationPosted(notification("teste barber flow", pkg = "com.whatsapp"))
-            controller.get().onNotificationPosted(notification("teste barber flow", summary = true))
+            controller.get().onNotificationPosted(notification("teste salão em dia", pkg = "com.whatsapp"))
+            controller.get().onNotificationPosted(notification("teste salão em dia", summary = true))
             assertEquals(observed, preferences.getString("notification_observation", ""))
             awaitBackgroundReply()
         } finally { controller.destroy() }
@@ -68,12 +68,20 @@ class NotificationObservationTest {
         preferences.edit().clear().commit()
         val controller = Robolectric.buildService(WhatsAppNotificationService::class.java).create()
         try {
-            controller.get().onNotificationPosted(notification("teste barber flow"))
+            controller.get().onNotificationPosted(notification("teste salão em dia"))
             assertTrue(preferences.getString("notification_observation", "")!!.contains("Comando reconhecido: sim"))
+            awaitBackgroundReply()
+            preferences.edit().remove("diagnostic").commit()
+            controller.get().onNotificationPosted(notification("teste salao em dia"))
+            assertTrue(preferences.getString("notification_observation", "")!!.contains("Comando reconhecido: sim"))
+            awaitBackgroundReply()
+            preferences.edit().remove("diagnostic").commit()
+            controller.get().onNotificationPosted(notification("teste barber flow"))
+            assertTrue(preferences.getString("notification_observation", "")!!.contains("Comando reconhecido: não"))
+            awaitBackgroundReply()
             val empty = StatusBarNotification("com.whatsapp.w4b", "com.whatsapp.w4b", 2, null, 0, 0, 0, Notification(), Process.myUserHandle(), 1000)
             controller.get().onNotificationPosted(empty)
             assertTrue(preferences.getString("notification_observation", "")!!.contains("Leitura segura: recusada"))
-            awaitBackgroundReply()
         } finally { controller.destroy() }
     }
 }

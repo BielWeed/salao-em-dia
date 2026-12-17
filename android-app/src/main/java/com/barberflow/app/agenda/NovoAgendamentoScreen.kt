@@ -85,7 +85,7 @@ private const val INITIAL_VISIBLE_CLIENTS = 6
 
 /**
  * Novo agendamento (tela 03 do desenho aprovado): escolhas por toque de cliente (com busca e
- * cadastro rápido), serviço, barbeiro, dia (faixa + DatePicker) e horário livre (`freeSlots`).
+ * cadastro rápido), serviço, profissional, dia (faixa + DatePicker) e horário livre (`freeSlots`).
  * Assinatura congelada. [args] pré-preenche o que o toque de origem já sabia.
  */
 @OptIn(ExperimentalLayoutApi::class)
@@ -340,7 +340,7 @@ internal fun NovoAgendamentoScreen(
             ) {
                 AgendaSectionLabel("Serviço")
                 if (activeServices.isEmpty()) {
-                    EmptySelectionHint("Nenhum serviço ativo cadastrado. Cadastre em Barbearia.")
+                    EmptySelectionHint("Nenhum serviço ativo cadastrado. Cadastre em Salão.")
                 } else {
                     FlowRow(
                         modifier = Modifier.fillMaxWidth(),
@@ -398,7 +398,7 @@ internal fun NovoAgendamentoScreen(
             ) {
                 AgendaSectionLabel("Com quem")
                 if (activeProfessionals.isEmpty()) {
-                    EmptySelectionHint("Nenhum profissional ativo cadastrado. Cadastre em Barbearia.")
+                    EmptySelectionHint("Nenhum profissional ativo cadastrado. Cadastre em Salão.")
                 } else {
                     FlowRow(
                         modifier = Modifier.fillMaxWidth(),

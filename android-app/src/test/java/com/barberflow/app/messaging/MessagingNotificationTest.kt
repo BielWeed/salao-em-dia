@@ -78,7 +78,7 @@ class MessagingNotificationTest {
     @Test fun `conversation group is not eligible for automatic reply`() {
         val value = Notification.Builder(context, "test").setStyle(
             Notification.MessagingStyle("Barbearia").setConversationTitle("Grupo")
-                .setGroupConversation(true).addMessage("teste barber flow", 1000, "Cliente")
+                .setGroupConversation(true).addMessage("teste salão em dia", 1000, "Cliente")
         ).build()
         assertNull(NotificationParser.parse("com.whatsapp.w4b", "chat", value, 2000))
     }

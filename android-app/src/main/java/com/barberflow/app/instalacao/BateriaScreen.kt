@@ -183,7 +183,7 @@ fun BateriaScreen(
                                     erroAbrirAjuste = if (abriu) {
                                         null
                                     } else {
-                                        "Não foi possível abrir o ajuste. Abra Configurações › Apps › Barber Flow."
+                                        "Não foi possível abrir o ajuste. Abra Configurações › Apps › Salão em Dia."
                                     }
                                 },
                             )
@@ -213,7 +213,7 @@ fun BateriaScreen(
                                             erroAbrirAjuste = if (abriu) {
                                                 null
                                             } else {
-                                                "Não foi possível abrir o ajuste. Abra Configurações › Apps › Barber Flow."
+                                                "Não foi possível abrir o ajuste. Abra Configurações › Apps › Salão em Dia."
                                             }
                                         },
                                         modifier = Modifier
@@ -236,7 +236,7 @@ fun BateriaScreen(
                                         erroAbrirAjuste = if (abriu) {
                                             null
                                         } else {
-                                            "Não foi possível abrir o ajuste. Abra Configurações › Apps › Barber Flow."
+                                            "Não foi possível abrir o ajuste. Abra Configurações › Apps › Salão em Dia."
                                         }
                                     },
                                 )
@@ -247,7 +247,7 @@ fun BateriaScreen(
                     GuiaStepCard(
                         number = 3,
                         title = "Travar na tela de recentes",
-                        explanation = "Abra os apps recentes, segure o Barber Flow e toque no cadeado.",
+                        explanation = "Abra os apps recentes, segure o Salão em Dia e toque no cadeado.",
                         state = estadoPasso3,
                         errorMessage = null,
                         illustration = { highlighted ->

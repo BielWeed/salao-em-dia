@@ -22,7 +22,7 @@ import kotlin.coroutines.coroutineContext
 enum class BackupValidationError(val userMessage: String) {
     FILE_TOO_LARGE("Arquivo grande demais para restaurar (limite de 5 MB)."),
     TOO_MANY_RECORDS("Esta cópia passa do limite de 10 mil registros e não pode ser restaurada nesta versão."),
-    NOT_BARBER_FLOW("Arquivo não é uma cópia do Barber Flow."),
+    NOT_BARBER_FLOW("Arquivo não é uma cópia do Salão em Dia."),
     NEWER_APP_VERSION("Esta cópia foi feita numa versão mais nova do app."),
     OLDER_UNSUPPORTED_VERSION("Esta cópia é de uma versão antiga demais e não pode ser restaurada."),
     CORRUPTED_DATA("Arquivo de cópia inválido ou corrompido. Nada foi alterado."),
@@ -122,7 +122,7 @@ class LocalDataTransfer(
                     recordCount += rows.length()
                 }
                 val json = JSONObject()
-                    .put("application", "Barber Flow")
+                    .put("application", "Salão em Dia")
                     .put("databaseVersion", db.openHelper.readableDatabase.version)
                     .put("exportedAt", Instant.ofEpochMilli(now().coerceAtLeast(0L)).toString())
                     .put("tables", tables)
@@ -185,7 +185,7 @@ class LocalDataTransfer(
             throw BackupValidationException(BackupValidationError.NOT_BARBER_FLOW, cause = e)
         }
         val application = root.opt("application") as? String
-        if (application != "Barber Flow") {
+        if (application != "Salão em Dia") {
             throw BackupValidationException(BackupValidationError.NOT_BARBER_FLOW)
         }
         val rawVersion = root.opt("databaseVersion")

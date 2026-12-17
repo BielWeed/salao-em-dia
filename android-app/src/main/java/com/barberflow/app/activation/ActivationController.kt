@@ -21,7 +21,7 @@ enum class ActivationResult { ACTIVATED, INVALID_CODE, WRONG_DEVICE, NO_DEVICE_I
  */
 data class ActivationView(
     val initialized: Boolean,
-    /** Código do aparelho já formatado para o barbeiro copiar; nulo se o aparelho não tem identificador. */
+    /** Código do aparelho já formatado para a dona do salão copiar; nulo se o aparelho não tem identificador. */
     val deviceCode: String?,
     val activated: Boolean,
     val problem: ActivationProblem?,

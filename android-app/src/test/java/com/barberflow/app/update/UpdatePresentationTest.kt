@@ -140,7 +140,7 @@ class UpdatePresentationTest {
     }
 
     @Test(timeout = 30_000)
-    fun `needs permission state guides user to allow Barber Flow to install updates`() {
+    fun `needs permission state guides user to allow Salao em Dia to install updates`() {
         val view = presentUpdateState(UpdateCheckState.NeedsPermission(sampleUpdate), installedVersionName = "0.4.0")
         assertEquals("Falta uma permissão", view.statusMessage)
         assertEquals(UpdateStatusTone.ORANGE, view.statusTone)
@@ -149,7 +149,7 @@ class UpdatePresentationTest {
         val action = view.installAction
         assertNotNull(action)
         assertEquals("Falta uma permissão", action!!.title)
-        assertTrue(action.hint.contains("Permita que o Barber Flow instale atualizações"))
+        assertTrue(action.hint.contains("Permita que o Salão em Dia instale atualizações"))
         assertEquals("Permitir atualizações", action.buttonLabel)
         assertEquals(UpdateActionKind.OPEN_PERMISSION, action.kind)
         assertFalse(view.showCheckButton)
@@ -318,6 +318,11 @@ class UpdatePresentationTest {
             UpdateFailureReason.INVALID_PACKAGE,
             classifyApkValidationFailure(ApkValidationError.PACKAGE_MISMATCH),
         )
+        assertTrue(
+            formatInstallFailureMessage(UpdateFailureReason.INVALID_PACKAGE)
+                .contains("não é do Salão em Dia"),
+        )
+        assertTrue(UPDATE_PRIVACY_NOTE.contains("do salão"))
         assertEquals(
             UpdateFailureReason.INVALID_PACKAGE,
             classifyApkValidationFailure(ApkValidationError.SIGNING_CERTIFICATE_MISMATCH),
