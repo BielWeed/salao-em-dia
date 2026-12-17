@@ -10,6 +10,7 @@ import com.barberflow.app.data.AppointmentEntity
 import com.barberflow.app.data.BotSettingsEntity
 import com.barberflow.app.data.ClientEntity
 import com.barberflow.app.data.ProfessionalEntity
+import com.barberflow.app.data.ProfessionalServiceEntity
 import com.barberflow.app.data.ReminderEntity
 import com.barberflow.app.data.ServiceEntity
 import com.barberflow.app.data.WorkingHoursEntity
@@ -205,6 +206,7 @@ class ClientesAndBookingDefectsTest : ShellHarness() {
             db.dao().saveClient(ClientEntity("c1", "Maria", "(34) 99123-4567"))
             db.dao().saveProfessional(ProfessionalEntity("p1", "Rafael"))
             db.dao().saveService(ServiceEntity("s1", "Corte", 30, 3_500L))
+            db.dao().saveProfessionalService(ProfessionalServiceEntity("p1", "s1"))
         }
 
         val activity = launch(AppNavigationState().navigate(Destination.NovoAgendamento(date = "2031-02-03")))
@@ -260,6 +262,7 @@ class ClientesAndBookingDefectsTest : ShellHarness() {
                 db.dao().saveClient(ClientEntity("c2", "Carlos", "34998887777"))
                 db.dao().saveProfessional(ProfessionalEntity("p1", "Rafael"))
                 db.dao().saveService(ServiceEntity("s1", "Corte", 30, 5_000L))
+                db.dao().saveProfessionalService(ProfessionalServiceEntity("p1", "s1"))
                 db.dao().saveWorkingHours(WorkingHoursEntity("w1", "p1", day.dayOfWeek.value, 9 * 60, 18 * 60))
                 db.dao().insertAppointment(AppointmentEntity("a1", "c1", "p1", "s1", start17, start17 + 1_800_000L, "CONFIRMED"))
                 db.dao().insertReminder(ReminderEntity("r1", "a1", start17 - 1_800_000L, "PENDING", "req-remarcar-pending"))
@@ -315,6 +318,7 @@ class ClientesAndBookingDefectsTest : ShellHarness() {
                 db.dao().saveClient(ClientEntity("c1", "Maria", "34991234567"))
                 db.dao().saveProfessional(ProfessionalEntity("p1", "Rafael"))
                 db.dao().saveService(ServiceEntity("s1", "Corte", 30, 5_000L))
+                db.dao().saveProfessionalService(ProfessionalServiceEntity("p1", "s1"))
                 db.dao().saveWorkingHours(WorkingHoursEntity("w-tue", "p1", today.minusDays(1).dayOfWeek.value, 9 * 60, 12 * 60))
                 db.dao().saveWorkingHours(WorkingHoursEntity("w-wed", "p1", today.dayOfWeek.value, 9 * 60, 12 * 60))
                 db.dao().insertAppointment(
@@ -394,6 +398,7 @@ class ClientesAndBookingDefectsTest : ShellHarness() {
                 db.dao().saveClient(ClientEntity("c5", "Érico", ""))
                 db.dao().saveProfessional(ProfessionalEntity("p1", "Rafael"))
                 db.dao().saveService(ServiceEntity("s1", "Corte", 30, 5_000L))
+                db.dao().saveProfessionalService(ProfessionalServiceEntity("p1", "s1"))
                 db.dao().insertAppointment(AppointmentEntity("a1", "c1", "p1", "s1", start, start + 1_800_000L, "CONFIRMED"))
             }
 
