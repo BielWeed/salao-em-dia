@@ -131,7 +131,7 @@ class ProfessionalServicesConversationTest {
 
         val refused = send("1")
         assertEquals(Step.PROFESSIONAL, refused.session.step)
-        assertTrue(refused.reply!!.contains("Esse profissional mudou ou não está disponível."))
+        assertTrue(refused.reply!!.contains("O profissional mudou ou não está mais disponível. Escolha novamente antes de confirmar."))
         assertTrue(db.dao().appointments().first().isEmpty())
     }
 
