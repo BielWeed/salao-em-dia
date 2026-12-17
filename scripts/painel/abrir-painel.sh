@@ -18,9 +18,9 @@ PS="C:/Windows/System32/WindowsPowerShell/v1.0/powershell.exe"
 DIR="$_ROOT/.adb/painel"; mkdir -p "$DIR"; rm -f "$DIR/decisao.json"
 esc() { sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g' -e 's/"/\&quot;/g'; }
 {
-  echo '<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><title>Barber Flow — Decisão</title>'
+  echo '<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><title>Salão em Dia — Decisão</title>'
   echo '<style>body{margin:0;font-family:system-ui,Segoe UI,sans-serif;background:#0f1220;color:#eee;display:flex;align-items:center;justify-content:center;min-height:100vh}.card{background:#1a1f35;border-radius:16px;padding:40px;max-width:640px;width:92%;box-shadow:0 10px 40px #0008}h1{margin:0 0 6px;font-size:20px;color:#f5c26b}p{font-size:22px;line-height:1.4;margin:14px 0 28px}.ops{display:flex;flex-direction:column;gap:12px}button{font-size:18px;padding:16px;border:0;border-radius:12px;background:#2b3357;color:#fff;cursor:pointer;text-align:left}button:hover{background:#3a4478}#st{margin-top:18px;color:#7dd487;min-height:24px;font-size:16px}</style></head>'
-  echo '<body><div class="card"><h1>Barber Flow — o agente precisa de uma decisão</h1>'
+  echo '<body><div class="card"><h1>Salão em Dia — o agente precisa de uma decisão</h1>'
   printf '<p>%s</p><div class="ops">' "$(printf '%s' "$PERGUNTA" | esc)"
   for op in "${OPS[@]}"; do
     printf '<button onclick="decidir(this.textContent)">%s</button>' "$(printf '%s' "$op" | esc)"

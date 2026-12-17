@@ -13,8 +13,8 @@ ADB="C:/Users/Gabriel/Documents/android_RN14/android/platform-tools/adb.exe"
 adbc_sh() { MSYS_NO_PATHCONV=1 "$ADB" ${ADB_SERIAL:+-s "$ADB_SERIAL"} shell "$@"; }
 adbc() { "$ADB" ${ADB_SERIAL:+-s "$ADB_SERIAL"} "$@"; }
 
-PKG="com.barberflow.app"
-MAIN="$PKG/.MainActivity"
+PKG="com.salaoemdia.app"
+MAIN="$PKG/com.barberflow.app.MainActivity"
 LISTENER="$PKG/com.barberflow.app.messaging.WhatsAppNotificationService"
 DIR_VER="$_ROOT/.adb/ver"
 POWERSHELL="C:/Windows/System32/WindowsPowerShell/v1.0/powershell.exe"

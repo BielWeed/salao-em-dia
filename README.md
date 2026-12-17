@@ -35,8 +35,8 @@ On Linux/macOS, inspect the environment with:
 On Windows PowerShell:
 
 ```powershell
-.\scripts\barber-flow.ps1 prerequisites
-.\scripts\barber-flow.ps1 setup
+.\scripts\salao-em-dia.ps1 prerequisites
+.\scripts\salao-em-dia.ps1 setup
 ```
 
 `setup-local.sh`/`setup` copies `.env.example` to the ignored `.env` file without overwriting an existing file. Empty external configuration must not prevent local Android builds or domain tests.
@@ -52,7 +52,7 @@ On Windows PowerShell:
 ./scripts/clean.sh                 # remove generated build/report outputs only
 ```
 
-PowerShell `.\scripts\barber-flow.ps1 check` and Bash `./scripts/check.sh` run Android unit tests, lint, and debug build. CI runs the JVM licensing tests (`:licensing-core:test` and `:license-tool:test`), Android checks (`./scripts/check.sh`), and secret scanning, uploading reports and debug APKs; remote CI execution has not been demonstrated in this local checkout.
+PowerShell `.\scripts\salao-em-dia.ps1 check` and Bash `./scripts/check.sh` run Android unit tests, lint, and debug build. CI runs the JVM licensing tests (`:licensing-core:test` and `:license-tool:test`), Android checks (`./scripts/check.sh`), and secret scanning, uploading reports and debug APKs; remote CI execution has not been demonstrated in this local checkout.
 
 ## Install and physically validate
 

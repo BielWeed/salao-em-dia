@@ -5,7 +5,7 @@ Sem canal configurado no build, a aba **Instalação → Atualizações** inform
 ```powershell
 $env:SALAO_EM_DIA_UPDATE_MANIFEST_URL = 'https://raw.githubusercontent.com/BielWeed/salao-em-dia/canal-atualizacao/manifest.json'
 $env:SALAO_EM_DIA_UPDATE_PUBLIC_KEY = '<chave pública X.509 SPKI em base64 gerada por atualizacao-chaves>'
-.\scripts\barber-flow.ps1 build
+.\scripts\salao-em-dia.ps1 build
 ```
 
 A chave do manifesto de atualização é independente da chave de ativação (`chave-venda.pk8`) e da chave de assinatura Android (`release.keystore`). **Nunca** coloque a chave privada no repositório, em variáveis de build ou no APK.

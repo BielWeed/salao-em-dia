@@ -14,26 +14,26 @@ Não é vírus. O Google Play Protect (o vigia de segurança do Android) costuma
 
 Em celulares com Android 13 ou mais novo, o sistema trava essa permissão por padrão quando o aplicativo é instalado por arquivo. Você libera uma vez nas configurações do celular:
 
-1. Abra as **Configurações** do celular e busque por **Barber Flow**.
+1. Abra as **Configurações** do celular e busque por **Salão em Dia**.
 2. Toque em **Informações do app**.
 3. Toque nos **três pontinhos (⋮)** no canto de cima da tela.
 4. Toque em **Permitir configurações restritas** e confirme com seu PIN ou digital.
-5. Volte em **Acesso a notificações**, ligue o **Barber Flow** e toque em **Permitir**.
+5. Volte em **Acesso a notificações**, ligue o **Salão em Dia** (serviço **Salão em Dia — mensagens**) e toque em **Permitir**.
 
 ## Depois de atualizar, o serviço ficou desconectado
 
 Depois de atualizar o app, o serviço de notificações pode ficar como "Desconectado". Fechar e abrir o aplicativo não resolve; é preciso religar a permissão:
 
 1. Abra **Acesso a notificações** nas configurações do celular.
-2. Desligue o **Barber Flow**.
-3. Ligue o **Barber Flow** de novo e toque em **Permitir**.
+2. Desligue o **Salão em Dia** (serviço **Salão em Dia — mensagens**).
+3. Ligue o **Salão em Dia** de novo e toque em **Permitir**.
 4. Volte ao app e confira em **Instalação** se **Serviço conectado** ficou verde.
 
 **Importante:** atualizar por cima não apaga a agenda; **desinstalar** apaga. Se o celular oferecer desinstalar o app antigo, toque em **Cancelar**.
 
 ## O app lê todas as notificações?
 
-O Android concede acesso amplo ao serviço, mas o Barber Flow deve filtrar somente pacotes configurados do WhatsApp Business e processar o mínimo necessário. A permissão pode ser revogada a qualquer momento.
+O Android concede acesso amplo ao serviço, mas o Salão em Dia deve filtrar somente pacotes configurados do WhatsApp Business e processar o mínimo necessário. A permissão pode ser revogada a qualquer momento.
 
 ## Ele inicia mensagens ou campanhas?
 
@@ -53,7 +53,7 @@ Não. O código é vitalício e vale só no aparelho para o qual foi gerado. Sem
 
 ## Posso trocar de aparelho?
 
-O código de ativação não passa de um aparelho para outro. No aparelho novo, abra Instalação › Ativação, copie o código do aparelho e mande para quem vendeu o Barber Flow, que gera um código novo. O backup transfere catálogo e agenda separadamente e não transfere a ativação; conversas antigas não são reativadas. Limites de restauração: 5 MiB e 10 mil registros.
+O código de ativação não passa de um aparelho para outro. No aparelho novo, abra Instalação › Ativação, copie o código do aparelho e mande para quem vendeu o Salão em Dia, que gera um código novo. O backup transfere catálogo e agenda separadamente e não transfere a ativação; conversas antigas não são reativadas. Limites de restauração: 5 MiB e 10 mil registros.
 
 O código do aparelho muda depois de restaurar o celular de fábrica e também quando o app é instalado com outra assinatura (por exemplo, trocar a versão de teste pela versão de venda). Reinstalar o mesmo app no mesmo celular mantém o código, e o código de ativação guardado volta a valer. Instale no perfil principal do celular, fora de Apps Duplos ou Segundo Espaço.
 

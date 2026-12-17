@@ -15,7 +15,7 @@ Formato de cada receita: Objetivo / Pré-requisitos / Comandos / Verificação d
 
 ## R2 — Abrir o app do projeto
 - Comandos: `"$ADB_CMD" shell am start -n "$MAIN"`
-- Verificação: `.foco` contém `com.barberflow.app`; R1 mostra a tela inicial.
+- Verificação: `.foco` contém `com.salaoemdia.app`; R1 mostra a tela inicial.
 - Fallback: `"$ADB_CMD" shell monkey -p "$PKG" -c android.intent.category.LAUNCHER 1`.
 
 ## R3 — Toque seguro
@@ -40,15 +40,15 @@ Formato de cada receita: Objetivo / Pré-requisitos / Comandos / Verificação d
 - 67 = del | 123 = fim da linha | 111 = ESC (fechar teclado/diálogo) | 66 = ENTER (só onde ENTER confirma, ex.: busca do WhatsApp — NUNCA para enviar mensagem).
 
 ## R7 — Reativar listener de notificações do projeto
-- Comandos: `"$ADB_CMD" shell cmd notification disallow_listener "$LISTENER"`; sleep 2; `"$ADB" -s $P shell cmd notification allow_listener $L`
-- **Na HyperOS, o cmd SÓ rebinda com o app em PRIMEIRO PLANO**: 1) `am start` do app; 2) ciclo disallow/allow; 3) `MSYS_NO_PATHCONV=1 cmd notification post -S bigtext -t teste tag "ping"` para forçar a conexão; 4) verificar. Se ainda não: toggle real em `android.settings.ACTION_NOTIFICATION_LISTENER_SETTINGS` → Barber Flow → Desativar/Permitir (dialog "Perigo": radio + OK).
-- A HyperOS pode MATAR o app em segundo plano (SmartPower) — antes de testar o bot, `am start` do app e considere `dumpsys deviceidle whitelist +com.barberflow.app`.
+- Comandos: `"$ADB_CMD" shell cmd notification disallow_listener "$LISTENER"`; sleep 2; `"$ADB_CMD" shell cmd notification allow_listener "$LISTENER"` (onde `$LISTENER` é `com.salaoemdia.app/com.barberflow.app.messaging.WhatsAppNotificationService`)
+- **Na HyperOS, o cmd SÓ rebinda com o app em PRIMEIRO PLANO**: 1) `am start` do app; 2) ciclo disallow/allow; 3) `MSYS_NO_PATHCONV=1 cmd notification post -S bigtext -t teste tag "ping"` para forçar a conexão; 4) verificar. Se ainda não: toggle real em `android.settings.ACTION_NOTIFICATION_LISTENER_SETTINGS` → Salão em Dia (serviço "Salão em Dia — mensagens") → Desativar/Permitir (dialog "Perigo": radio + OK).
+- A HyperOS pode MATAR o app em segundo plano (SmartPower) — antes de testar o bot, `am start` do app e considere `dumpsys deviceidle whitelist +com.salaoemdia.app`.
 - Verificação: `dumpsys activity service $LISTENER` mostra `SERVICE ... pid=` (0 ServiceRecord em `dumpsys activity services` é normal quando o sistema ainda não conectou).
 - Nota: às vezes o primeiro ciclo não rebinda na HyperOS — repetir uma vez (confiado em 20/09).
 
 ## R8 — Instalar o APK debug do projeto
 - Comandos: `bash scripts/install-debug-apk.sh` (já exige 1 dispositivo e usa `install -r`).
-- Verificação: `dumpsys package com.barberflow.app | grep -m1 versionName` + R2 abre a versão nova + `firstInstallTime` intacto.
+- Verificação: `dumpsys package com.salaoemdia.app | grep -m1 versionName` + R2 abre a versão nova + `firstInstallTime` intacto.
 - Fallback: falha de assinatura → relatar ao dono. PROIBIDO resolver com uninstall.
 
 ## R9 — Reabrir app após atualização (regra do listener)
@@ -58,14 +58,14 @@ Formato de cada receita: Objetivo / Pré-requisitos / Comandos / Verificação d
 - Objetivo: dev autônomo — o agente compila, instala, testa e lê os logs sem abrir a IDE.
 - Comandos (1 ciclo = 1 VER + 1 leitura de log; build sempre explícito fora do ciclo.sh):
   1. `cd android-app && cmd //c "gradlew.bat assembleDebug --console=plain"` (ou `./gradlew assembleDebug`)
-  2. `bash scripts/adb/ciclo.sh` — limpa logcat, `install -r` (valida 1 dispositivo), `am start`, VER `posdeploy` e triagem de log (AndroidRuntime:E, *:E com grep barberflow/ANR).
-- Verificação: `.foco` contém com.barberflow.app; log sem FATAL/crash; VER pós-deploy mostra a tela esperada.
+  2. `bash scripts/adb/ciclo.sh` — limpa logcat, `install -r` (valida 1 dispositivo), `am start`, VER `posdeploy` e triagem de log (AndroidRuntime:E, *:E com grep salaoemdia/barberflow/ANR).
+- Verificação: `.foco` contém `com.salaoemdia.app`; log sem FATAL/crash; VER pós-deploy mostra a tela esperada.
 - Fallback: crash no log → R11 ANTES de qualquer nova ação; erro de compilação → corrigir o Kotlin, nunca re-buildar em loop (máx. 3 ciclos).
 - PROIBIDO: pular a leitura de log pós-instalação; re-buildar sem ler o erro.
 
 ## R11 — Triagem de crash/ANR
 - Comandos: `"$ADB_CMD" logcat -d -t 400 AndroidRuntime:E CRASH:E "*:S"` | se buffer perdido: `dumpsys dropbox --print | grep -A25 data_app_crash`.
-- Fluxo: identificar a linha `com.barberflow.app` no stacktrace → mapear para o arquivo Kotlin → corrigir → voltar ao R10. Anexar o trecho do log ao relato.
+- Fluxo: identificar a linha `com.barberflow.app` (namespace Kotlin) no stacktrace → mapear para o arquivo Kotlin → corrigir → voltar ao R10. Anexar o trecho do log ao relato.
 
 ## R12 — Emulador (quando existir AVD utilizável)
 - Criar imagem/AVD via cmdline-tools do SDK (`sdkmanager "system-images;android-34;google_apis;x86_64"`; `avdmanager create avd`).
@@ -85,7 +85,7 @@ Formato de cada receita: Objetivo / Pré-requisitos / Comandos / Verificação d
 - O `gradlew` no Git Bash exige `export JAVA_HOME="C:/Program Files/Android/Android Studio/jbr"` (ou JDK 17 compatível; sem isso falha com "Please set the JAVA_HOME").
 - Não há variáveis de servidor: a chave pública de licenciamento fica versionada em `android-app/licensing-keys.json`.
 - APK sai em `android-app/build/outputs/apk/debug/android-app-debug.apk` (nome do módulo, NÃO app-debug.apk).
-- Verificação: o app abre direto na área de trabalho (sem login); a aba **Ativação** exibe o código do aparelho e aceita o código gerado por `Gerar-Codigo-de-Ativacao.bat`.
+- Verificação: o app abre direto na área de trabalho (sem login); a tela **Instalação › Ativação** exibe o código do aparelho e aceita o código gerado por `Gerar-Codigo-Salao-em-Dia.bat`.
 - Instalar no alvo: `adb -s <serial> install -r <apk>` (install-debug-apk.sh exige 1 dispositivo só — com emulador + celular, usar -s direto).
 
 ## R15 — (Obsoleta em 15/12/2026)

@@ -1,12 +1,12 @@
-# Barber Flow — Produto
+# Salão em Dia — Produto
 
 ## Visão
 
-Barber Flow é um aplicativo Android, em português brasileiro, para automatizar de forma determinística o agendamento de barbearias a partir de notificações do WhatsApp Business. O processamento operacional e os dados de agenda permanecem no aparelho; o backend é restrito a identidade, licença, dispositivos, pagamentos e, futuramente, backup opcional.
+Salão em Dia é um aplicativo Android, em português brasileiro, para automatizar de forma determinística o agendamento de salões de beleza (cabelo, unha, sobrancelha e estética) a partir de notificações do WhatsApp Business. O processamento operacional e os dados de agenda permanecem no aparelho; o backend é restrito a identidade, licença, dispositivos, pagamentos e, futuramente, backup opcional.
 
 ## Público e proposta
 
-- Barbearias pequenas que usam um celular do estabelecimento.
+- Salões de beleza pequenos (cabelo, unha, sobrancelha e estética) que usam um celular do estabelecimento.
 - Teste grátis de sete dias após a ativação real.
 - Plano mensal configurável (preço fundador sugerido: R$ 19,90) e licença vitalícia opcional.
 - Uma licença ativa por estabelecimento e dispositivo, com troca ou revogação explícita.

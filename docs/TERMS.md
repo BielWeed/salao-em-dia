@@ -2,7 +2,7 @@
 
 > **RASCUNHO — REVISÃO JURÍDICA OBRIGATÓRIA ANTES DO USO COMERCIAL.**
 
-O Barber Flow auxilia agendamentos de barbearias; o estabelecimento continua responsável por preços, disponibilidade, atendimento, base legal e exatidão dos dados. É proibido usar o produto para spam, campanhas em massa, fraude, assédio, violação de permissões ou termos de terceiros.
+O Salão em Dia auxilia agendamentos de salões de beleza; o estabelecimento continua responsável por preços, disponibilidade, atendimento, base legal e exatidão dos dados. É proibido usar o produto para spam, campanhas em massa, fraude, assédio, violação de permissões ou termos de terceiros.
 
 O teste começa na ativação real e dura sete dias conforme registro do serviço. Planos, preço, renovação, cancelamento, reembolso, tributos e licença vitalícia devem ser apresentados no checkout e preenchidos/revisados antes da venda. Expiração pausa automação, mas não deve apagar dados nem impedir exportação.
 

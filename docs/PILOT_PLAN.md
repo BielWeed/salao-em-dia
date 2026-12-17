@@ -1,4 +1,4 @@
-# Piloto com 3–5 barbearias
+# Piloto com 3–5 salões de beleza
 
 ## Objetivo
 
@@ -17,8 +17,8 @@ Escolher estabelecimentos voluntários com um aparelho dedicado/compatível e ro
 
 ## Métricas
 
-Agendamentos iniciados/concluídos, falhas, transferências, duplicações, tempo de configuração e percepção do operador. Não coletar conteúdo de mensagem desnecessário.
+Agendamentos iniciados/concluídos, falhas, transferências, duplicações, tempo de configuração e percepção da equipe. Não coletar conteúdo de mensagem desnecessário.
 
 ## Critérios
 
-Interromper imediatamente por mensagem à conversa errada, loop, reserva dupla, perda de dados ou exposição sensível. Sucesso exige zero incidente crítico, estabilidade nos aparelhos-alvo e operadores capazes de pausar/assumir atendimento. Registrar limitações por modelo e versão.
+Interromper imediatamente por mensagem à conversa errada, loop, reserva dupla, perda de dados ou exposição sensível. Sucesso exige zero incidente crítico, estabilidade nos aparelhos-alvo e equipe capaz de pausar/assumir atendimento. Registrar limitações por modelo e versão.
