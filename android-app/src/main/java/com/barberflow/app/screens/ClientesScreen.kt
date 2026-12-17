@@ -32,12 +32,14 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -76,10 +78,13 @@ import com.barberflow.app.barbearia.EMPTY_CLIENT_STATUS
 import com.barberflow.app.barbearia.buildClientStatuses
 import com.barberflow.app.barbearia.buildClientVisitSummary
 import com.barberflow.app.barbearia.filterClients
+import com.barberflow.app.barbearia.findDuplicateClientByPhone
+import com.barberflow.app.barbearia.formatDuplicatePhoneWarning
 import com.barberflow.app.barbearia.formatPhone
 import com.barberflow.app.barbearia.isValidClientPhone
 import com.barberflow.app.barbearia.nameInitials
 import com.barberflow.app.barbearia.shouldTintClientAvatar
+import com.barberflow.app.barbearia.sortClientsForDisplay
 import com.barberflow.app.data.AppDatabase
 import com.barberflow.app.data.ClientEntity
 import com.barberflow.app.ui.runInsideOverlay
@@ -99,7 +104,7 @@ internal var clientesNowEpochMs: () -> Long = System::currentTimeMillis
 @Composable
 internal fun ClientesScreen(db: AppDatabase, data: AppData, host: ScreenHost) {
     val dao = db.dao()
-    val clients = data.clients
+    val clients = remember(data.clients) { sortClientsForDisplay(data.clients) }
 
     var query by rememberSaveable { mutableStateOf("") }
     var sheetOpen by rememberSaveable { mutableStateOf(false) }
@@ -109,6 +114,7 @@ internal fun ClientesScreen(db: AppDatabase, data: AppData, host: ScreenHost) {
     var nameError by rememberSaveable { mutableStateOf(false) }
     var phoneError by rememberSaveable { mutableStateOf(false) }
     var clientSaveError by rememberSaveable { mutableStateOf<String?>(null) }
+    var duplicateClientId by rememberSaveable { mutableStateOf<String?>(null) }
 
     val lifecycleOwner = LocalLifecycleOwner.current
     var nowEpochMs by remember { mutableLongStateOf(clientesNowEpochMs()) }
@@ -132,6 +138,7 @@ internal fun ClientesScreen(db: AppDatabase, data: AppData, host: ScreenHost) {
             sheetOpen = false
             editingClientId = null
             clientSaveError = null
+            duplicateClientId = null
         }
     }
 
@@ -202,6 +209,7 @@ internal fun ClientesScreen(db: AppDatabase, data: AppData, host: ScreenHost) {
                                             nameError = false
                                             phoneError = false
                                             clientSaveError = null
+                                            duplicateClientId = null
                                             sheetOpen = true
                                         },
                                     )
@@ -223,6 +231,7 @@ internal fun ClientesScreen(db: AppDatabase, data: AppData, host: ScreenHost) {
                 nameError = false
                 phoneError = false
                 clientSaveError = null
+                duplicateClientId = null
                 sheetOpen = true
             },
             modifier = Modifier.align(Alignment.BottomEnd),
@@ -234,11 +243,42 @@ internal fun ClientesScreen(db: AppDatabase, data: AppData, host: ScreenHost) {
         val editingSummary = remember(editingClientId, data.appointments, data.zone, nowEpochMs) {
             editingClientId?.let { buildClientVisitSummary(it, data.appointments, nowEpochMs, data.zone) }
         }
+        val duplicateClient = duplicateClientId?.let { id -> clients.find { it.id == id } }
+        fun saveFormClient() {
+            val trimmedName = formName.trim()
+            val trimmedPhone = formPhone.trim()
+            val validName = trimmedName.isNotEmpty()
+            val validPhone = isValidClientPhone(trimmedPhone)
+            nameError = !validName
+            phoneError = !validPhone
+            clientSaveError = null
+            if (!validName || !validPhone) return
+            val existingId = editingClientId
+            val targetId = existingId ?: UUID.randomUUID().toString()
+            host.execute {
+                runInsideOverlay(onError = { clientSaveError = it }) {
+                    val existingSource = existingId?.let { dao.client(it)?.source }
+                    dao.saveClient(ClientEntity(targetId, trimmedName, trimmedPhone, source = existingSource, nameConfirmed = true))
+                    withContext(Dispatchers.Main) {
+                        sheetOpen = false
+                        editingClientId = null
+                        formName = ""
+                        formPhone = ""
+                        nameError = false
+                        phoneError = false
+                        clientSaveError = null
+                        duplicateClientId = null
+                    }
+                    "Cliente salvo."
+                }
+            }
+        }
         ModalBottomSheet(
             onDismissRequest = {
                 if (!host.busy) {
                     sheetOpen = false
                     clientSaveError = null
+                    duplicateClientId = null
                 }
             },
             sheetState = sheetState,
@@ -294,6 +334,7 @@ internal fun ClientesScreen(db: AppDatabase, data: AppData, host: ScreenHost) {
                     value = formPhone,
                     onValueChange = {
                         formPhone = it
+                        duplicateClientId = null
                         if (phoneError && isValidClientPhone(it)) phoneError = false
                         clientSaveError = null
                     },
@@ -320,44 +361,92 @@ internal fun ClientesScreen(db: AppDatabase, data: AppData, host: ScreenHost) {
                     )
                 }
 
-                Button(
-                    enabled = !host.busy,
-                    onClick = {
-                        val trimmedName = formName.trim()
-                        val trimmedPhone = formPhone.trim()
-                        val validName = trimmedName.isNotEmpty()
-                        val validPhone = isValidClientPhone(trimmedPhone)
-                        nameError = !validName
-                        phoneError = !validPhone
-                        clientSaveError = null
-                        if (validName && validPhone) {
-                            val existingId = editingClientId
-                            val targetId = existingId ?: UUID.randomUUID().toString()
-                            host.execute {
-                                runInsideOverlay(onError = { clientSaveError = it }) {
-                                    val existingSource = existingId?.let { dao.client(it)?.source }
-                                    dao.saveClient(ClientEntity(targetId, trimmedName, trimmedPhone, source = existingSource, nameConfirmed = true))
-                                    withContext(Dispatchers.Main) {
-                                        sheetOpen = false
-                                        editingClientId = null
-                                        formName = ""
-                                        formPhone = ""
-                                        nameError = false
-                                        phoneError = false
-                                        clientSaveError = null
-                                    }
-                                    "Cliente salvo."
-                                }
+                if (duplicateClient != null) {
+                    Surface(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .semantics { liveRegion = LiveRegionMode.Polite },
+                        shape = MaterialTheme.shapes.medium,
+                        color = MaterialTheme.colorScheme.primaryContainer,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary),
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Text(
+                                text = formatDuplicatePhoneWarning(duplicateClient.name),
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                            )
+                            Button(
+                                enabled = !host.busy,
+                                onClick = {
+                                    query = duplicateClient.name
+                                    sheetOpen = false
+                                    editingClientId = null
+                                    formName = ""
+                                    formPhone = ""
+                                    nameError = false
+                                    phoneError = false
+                                    clientSaveError = null
+                                    duplicateClientId = null
+                                },
+                                shape = MaterialTheme.shapes.medium,
+                                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                            ) {
+                                Text("Usar esse cliente", style = MaterialTheme.typography.labelLarge)
+                            }
+                            OutlinedButton(
+                                enabled = !host.busy,
+                                onClick = { saveFormClient() },
+                                shape = MaterialTheme.shapes.medium,
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary),
+                                colors = ButtonDefaults.outlinedButtonColors(
+                                    contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                                ),
+                                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                            ) {
+                                Text("Salvar mesmo assim", style = MaterialTheme.typography.labelLarge)
                             }
                         }
-                    },
-                    shape = MaterialTheme.shapes.medium,
-                    modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp),
-                ) {
-                    Text(
-                        text = if (editingClientId == null) "Adicionar cliente" else "Salvar cliente",
-                        style = MaterialTheme.typography.titleMedium,
-                    )
+                    }
+                } else {
+                    Button(
+                        enabled = !host.busy,
+                        onClick = {
+                            val trimmedName = formName.trim()
+                            val trimmedPhone = formPhone.trim()
+                            val validName = trimmedName.isNotEmpty()
+                            val validPhone = isValidClientPhone(trimmedPhone)
+                            nameError = !validName
+                            phoneError = !validPhone
+                            clientSaveError = null
+                            if (validName && validPhone) {
+                                val existingClient = editingClientId?.let { id -> clients.find { it.id == id } }
+                                val duplicate = findDuplicateClientByPhone(
+                                    phone = trimmedPhone,
+                                    clients = clients,
+                                    excludeClientId = editingClientId,
+                                    originalPhone = existingClient?.phone,
+                                )
+                                if (duplicate != null) {
+                                    duplicateClientId = duplicate.id
+                                } else {
+                                    saveFormClient()
+                                }
+                            }
+                        },
+                        shape = MaterialTheme.shapes.medium,
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp),
+                    ) {
+                        Text(
+                            text = if (editingClientId == null) "Adicionar cliente" else "Salvar cliente",
+                            style = MaterialTheme.typography.titleMedium,
+                        )
+                    }
                 }
 
                 TextButton(
@@ -365,6 +454,7 @@ internal fun ClientesScreen(db: AppDatabase, data: AppData, host: ScreenHost) {
                     onClick = {
                         sheetOpen = false
                         clientSaveError = null
+                        duplicateClientId = null
                     },
                     modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
                 ) {

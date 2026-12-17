@@ -68,8 +68,11 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
+import com.barberflow.app.barbearia.findDuplicateClientByPhone
+import com.barberflow.app.barbearia.formatDuplicatePhoneWarning
 import com.barberflow.app.barbearia.formatPhone
 import com.barberflow.app.barbearia.isValidClientPhone
+import com.barberflow.app.barbearia.sortClientsForDisplay
 import com.barberflow.app.data.AppDatabase
 import com.barberflow.app.data.AppointmentEntity
 import com.barberflow.app.data.BookingStore
@@ -142,21 +145,19 @@ internal fun NovoAgendamentoScreen(
     var newClientPhone by rememberSaveable { mutableStateOf("") }
     var newClientPhoneError by rememberSaveable { mutableStateOf(false) }
     var newClientSaveError by rememberSaveable { mutableStateOf<String?>(null) }
+    var duplicateNewClientId by rememberSaveable { mutableStateOf<String?>(null) }
 
     var professionalId by rememberSaveable { mutableStateOf(args.professionalId.orEmpty()) }
     var filterByProfessional by rememberSaveable { mutableStateOf(args.professionalId?.isNotBlank() == true) }
     var serviceId by rememberSaveable { mutableStateOf("") }
-    var userSelectedDate by rememberSaveable {
-        mutableStateOf(parseIsoDateOrNull(args.date) != null)
-    }
-    var selectedDateText by rememberSaveable {
-        mutableStateOf(parseIsoDateOrDefault(args.date, today).toString())
-    }
-    LaunchedEffect(zone, today) {
+    val initialDate = initialBookingDate(args.date, today)
+    var userSelectedDate by rememberSaveable { mutableStateOf(false) }
+    var selectedDateText by rememberSaveable { mutableStateOf(initialDate.toString()) }
+    LaunchedEffect(zone, initialDate) {
         if (!userSelectedDate) {
-            val todayText = today.toString()
-            if (selectedDateText != todayText) {
-                selectedDateText = todayText
+            val expectedText = initialDate.toString()
+            if (selectedDateText != expectedText) {
+                selectedDateText = expectedText
             }
         }
     }
@@ -237,7 +238,7 @@ internal fun NovoAgendamentoScreen(
 
     val selectedClient = data.clients.find { it.id == clientId }
     val selectedProfessional = visibleProfessionals.find { it.id == professionalId }
-    val selectedDate = parseIsoDateOrDefault(selectedDateText, today)
+    val selectedDate = parseIsoDateOrDefault(selectedDateText, initialDate)
     val selectedLocalTime = parseIsoTimeOrNull(selectedTimeText)
 
     val availableSlots = remember(
@@ -328,7 +329,8 @@ internal fun NovoAgendamentoScreen(
     }
 
     val dayChips = remember(selectedDate, today) { buildBookingDayStrip(selectedDate, today) }
-    val filteredClients = remember(data.clients, clientSearch) { filterClients(data.clients, clientSearch) }
+    val sortedClients = remember(data.clients) { sortClientsForDisplay(data.clients) }
+    val filteredClients = remember(sortedClients, clientSearch) { filterClients(sortedClients, clientSearch) }
 
     Column(
         modifier = Modifier
@@ -413,6 +415,7 @@ internal fun NovoAgendamentoScreen(
                             }
                             newClientPhoneError = false
                             newClientSaveError = null
+                            duplicateNewClientId = null
                             showNewClientDialog = true
                         },
                     )
@@ -783,6 +786,7 @@ internal fun NovoAgendamentoScreen(
     if (showDatePicker) {
         AgendaDatePickerDialog(
             initialDate = selectedDate,
+            minDate = today,
             onDismiss = { showDatePicker = false },
             onSelect = { picked ->
                 userSelectedDate = true
@@ -866,17 +870,52 @@ internal fun NovoAgendamentoScreen(
     }
 
     if (showNewClientDialog) {
+        val duplicateNewClient = duplicateNewClientId?.let { id -> sortedClients.find { it.id == id } }
+        fun saveNewClient() {
+            val trimmedName = newClientName.trim()
+            val trimmedPhone = newClientPhone.trim()
+            newClientSaveError = null
+            if (trimmedName.isEmpty()) return
+            if (!isValidClientPhone(trimmedPhone)) {
+                newClientPhoneError = true
+                return
+            }
+            newClientPhoneError = false
+            host.execute {
+                runInsideOverlay(onError = { newClientSaveError = it }) {
+                    require(trimmedName.isNotBlank())
+                    val createdId = UUID.randomUUID().toString()
+                    db.dao().saveClient(ClientEntity(createdId, trimmedName, trimmedPhone))
+                    withContext(Dispatchers.Main) {
+                        clientId = createdId
+                        clientSearch = ""
+                        reserveError = null
+                        showNewClientDialog = false
+                        newClientName = ""
+                        newClientPhone = ""
+                        newClientPhoneError = false
+                        newClientSaveError = null
+                        duplicateNewClientId = null
+                    }
+                    "Cliente salvo."
+                }
+            }
+        }
         AlertDialog(
             onDismissRequest = {
                 if (!host.busy) {
                     showNewClientDialog = false
                     newClientPhoneError = false
                     newClientSaveError = null
+                    duplicateNewClientId = null
                 }
             },
             title = { Text("Novo cliente") },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
                     OutlinedTextField(
                         value = newClientName,
                         onValueChange = {
@@ -895,6 +934,7 @@ internal fun NovoAgendamentoScreen(
                         value = newClientPhone,
                         onValueChange = {
                             newClientPhone = it
+                            duplicateNewClientId = null
                             if (newClientPhoneError && isValidClientPhone(it)) newClientPhoneError = false
                             newClientSaveError = null
                         },
@@ -919,40 +959,82 @@ internal fun NovoAgendamentoScreen(
                             modifier = Modifier.semantics { liveRegion = LiveRegionMode.Assertive },
                         )
                     }
+                    if (duplicateNewClient != null) {
+                        Surface(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .semantics { liveRegion = LiveRegionMode.Polite },
+                            shape = MaterialTheme.shapes.medium,
+                            color = MaterialTheme.colorScheme.primaryContainer,
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary),
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Text(
+                                    text = formatDuplicatePhoneWarning(duplicateNewClient.name),
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                )
+                                Button(
+                                    enabled = !host.busy,
+                                    onClick = {
+                                        clientId = duplicateNewClient.id
+                                        clientSearch = ""
+                                        reserveError = null
+                                        showNewClientDialog = false
+                                        newClientName = ""
+                                        newClientPhone = ""
+                                        newClientPhoneError = false
+                                        newClientSaveError = null
+                                        duplicateNewClientId = null
+                                    },
+                                    shape = MaterialTheme.shapes.medium,
+                                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                                ) {
+                                    Text("Usar esse cliente", style = MaterialTheme.typography.labelLarge)
+                                }
+                                OutlinedButton(
+                                    enabled = !host.busy && newClientName.isNotBlank(),
+                                    onClick = { saveNewClient() },
+                                    shape = MaterialTheme.shapes.medium,
+                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary),
+                                    colors = ButtonDefaults.outlinedButtonColors(
+                                        contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                                    ),
+                                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                                ) {
+                                    Text("Salvar mesmo assim", style = MaterialTheme.typography.labelLarge)
+                                }
+                            }
+                        }
+                    }
                 }
             },
             confirmButton = {
-                TextButton(
-                    enabled = !host.busy && newClientName.isNotBlank(),
-                    onClick = {
-                        val trimmedName = newClientName.trim()
-                        val trimmedPhone = newClientPhone.trim()
-                        newClientSaveError = null
-                        if (!isValidClientPhone(trimmedPhone)) {
-                            newClientPhoneError = true
-                            return@TextButton
-                        }
-                        newClientPhoneError = false
-                        host.execute {
-                            runInsideOverlay(onError = { newClientSaveError = it }) {
-                                require(trimmedName.isNotBlank())
-                                val createdId = UUID.randomUUID().toString()
-                                db.dao().saveClient(ClientEntity(createdId, trimmedName, trimmedPhone))
-                                withContext(Dispatchers.Main) {
-                                    clientId = createdId
-                                    clientSearch = ""
-                                    reserveError = null
-                                    showNewClientDialog = false
-                                    newClientName = ""
-                                    newClientPhone = ""
-                                    newClientPhoneError = false
-                                    newClientSaveError = null
-                                }
-                                "Cliente salvo."
+                if (duplicateNewClient == null) {
+                    TextButton(
+                        enabled = !host.busy && newClientName.isNotBlank(),
+                        onClick = {
+                            val trimmedPhone = newClientPhone.trim()
+                            newClientSaveError = null
+                            if (!isValidClientPhone(trimmedPhone)) {
+                                newClientPhoneError = true
+                                return@TextButton
                             }
-                        }
-                    },
-                ) { Text("Salvar cliente") }
+                            newClientPhoneError = false
+                            val duplicate = findDuplicateClientByPhone(trimmedPhone, sortedClients)
+                            if (duplicate != null) {
+                                duplicateNewClientId = duplicate.id
+                            } else {
+                                saveNewClient()
+                            }
+                        },
+                    ) { Text("Salvar cliente") }
+                }
             },
             dismissButton = {
                 TextButton(
@@ -961,6 +1043,7 @@ internal fun NovoAgendamentoScreen(
                         showNewClientDialog = false
                         newClientPhoneError = false
                         newClientSaveError = null
+                        duplicateNewClientId = null
                     },
                 ) { Text("Cancelar") }
             },
