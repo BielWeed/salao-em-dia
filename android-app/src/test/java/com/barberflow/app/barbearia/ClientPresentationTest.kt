@@ -125,6 +125,21 @@ class ClientPresentationTest {
     }
 
     @Test
+    fun `nameInitials skips emojis and punctuation by code point and falls back to question mark`() {
+        assertEquals("J", nameInitials("💈 João"))
+        assertEquals("JS", nameInitials("João 💈 Silva"))
+        assertEquals("?", nameInitials("💈"))
+        assertEquals("J", nameInitials("💈João"))
+        assertEquals("JS", nameInitials("💈João 🔥Silva"))
+        assertEquals("AM", nameInitials("✂️ Ana Maria"))
+        assertEquals("?", nameInitials("💈🔥"))
+        assertEquals("?", nameInitials("---"))
+        assertEquals("J", nameInitials("💈 João", maxChars = 1))
+        assertEquals("51", nameInitials("+55 11"))
+        assertEquals("𐐏S", nameInitials("𐐷 Silva"))
+    }
+
+    @Test
     fun `buildClientVisitSummary returns Novo cliente when there are no confirmed appointments`() {
         val now = epochMs(LocalDate.of(2026, 12, 16), LocalTime.of(9, 10))
 

@@ -1088,4 +1088,30 @@ class AgendaLogicTest {
             filteredRafaelTimeline.filterIsInstance<AgendaTimelineRow.FreeSlot>(),
         )
     }
+
+    @Test
+    fun `clientInitials skips emojis and punctuation by code point and falls back to C`() {
+        assertEquals("J", clientInitials("💈 João"))
+        assertEquals("JS", clientInitials("João 💈 Silva"))
+        assertEquals("C", clientInitials("💈"))
+        assertEquals("J", clientInitials("💈João"))
+        assertEquals("JS", clientInitials("💈João 🔥Silva"))
+        assertEquals("AM", clientInitials("✂️ Ana Maria"))
+        assertEquals("C", clientInitials("💈🔥"))
+        assertEquals("C", clientInitials("---"))
+        assertEquals("51", clientInitials("+55 11"))
+        assertEquals("𐐏S", clientInitials("𐐷 Silva"))
+    }
+
+    @Test
+    fun `RemarcarSheet dismiss guard blocks closing while busy and allows when idle`() {
+        var dismissCount = 0
+        assertFalse(canDismissRemarcarSheet(busy = true))
+        assertFalse(dispatchRemarcarSheetDismiss(busy = true) { dismissCount += 1 })
+        assertEquals(0, dismissCount)
+
+        assertTrue(canDismissRemarcarSheet(busy = false))
+        assertTrue(dispatchRemarcarSheetDismiss(busy = false) { dismissCount += 1 })
+        assertEquals(1, dismissCount)
+    }
 }

@@ -30,7 +30,9 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.ModalBottomSheetProperties
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.SheetValue
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -41,6 +43,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -73,6 +76,14 @@ import java.util.UUID
 
 private enum class RemarcarSheetStep { SUMMARY, RESCHEDULE, CHANGE_CLIENT }
 private const val CLOCK_REFRESH_MS = 30_000L
+
+internal fun canDismissRemarcarSheet(busy: Boolean): Boolean = !busy
+
+internal fun dispatchRemarcarSheetDismiss(busy: Boolean, onDismiss: () -> Unit): Boolean {
+    if (!canDismissRemarcarSheet(busy)) return false
+    onDismiss()
+    return true
+}
 
 /**
  * Remarcar, trocar cliente ou cancelar um agendamento (tela 04 do desenho aprovado): ModalBottomSheet com resumo,
@@ -252,11 +263,16 @@ internal fun RemarcarSheet(
     }
 
     val dayChips = remember(targetDate, today) { buildBookingDayStrip(targetDate, today) }
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val busyNow by rememberUpdatedState(host.busy)
+    val sheetState = rememberModalBottomSheetState(
+        skipPartiallyExpanded = true,
+        confirmValueChange = { target -> target != SheetValue.Hidden || canDismissRemarcarSheet(busyNow) },
+    )
 
     ModalBottomSheet(
-        onDismissRequest = onDismiss,
+        onDismissRequest = { dispatchRemarcarSheetDismiss(host.busy, onDismiss) },
         sheetState = sheetState,
+        properties = ModalBottomSheetProperties(shouldDismissOnBackPress = canDismissRemarcarSheet(host.busy)),
         containerColor = MaterialTheme.colorScheme.surface,
         contentColor = MaterialTheme.colorScheme.onSurface,
         dragHandle = { BottomSheetDefaults.DragHandle(color = AgendaDragHandleColor) },
@@ -460,7 +476,8 @@ internal fun RemarcarSheet(
                     }
                 } else {
                     TextButton(
-                        onClick = onDismiss,
+                        onClick = { dispatchRemarcarSheetDismiss(host.busy, onDismiss) },
+                        enabled = canDismissRemarcarSheet(host.busy),
                         modifier = Modifier
                             .fillMaxWidth()
                             .heightIn(min = 48.dp),
@@ -732,7 +749,7 @@ internal fun RemarcarSheet(
 
     if (confirmCancel) {
         AlertDialog(
-            onDismissRequest = { confirmCancel = false },
+            onDismissRequest = { if (!host.busy) confirmCancel = false },
             title = { Text("Cancelar este agendamento?") },
             text = { Text("O horário será liberado na agenda.") },
             confirmButton = {
@@ -769,7 +786,10 @@ internal fun RemarcarSheet(
                 ) { Text("Confirmar cancelamento") }
             },
             dismissButton = {
-                TextButton(onClick = { confirmCancel = false }) { Text("Voltar") }
+                TextButton(
+                    enabled = !host.busy,
+                    onClick = { confirmCancel = false },
+                ) { Text("Voltar") }
             },
         )
     }
@@ -782,7 +802,7 @@ internal fun RemarcarSheet(
             currentClientName = clientName,
             newClientName = targetName,
             enabled = !host.busy,
-            onDismiss = { pendingNewClientId = null },
+            onDismiss = { if (!host.busy) pendingNewClientId = null },
             onConfirm = {
                 val apptId = appointment.id
                 val targetId = targetClient.id

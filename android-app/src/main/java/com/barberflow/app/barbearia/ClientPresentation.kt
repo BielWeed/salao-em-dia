@@ -171,14 +171,28 @@ internal fun formatPhone(raw: String): String {
     }
 }
 
-/** Extrai 1 ou 2 iniciais maiúsculas para o avatar circular. */
+/** Extrai 1 ou 2 iniciais maiúsculas para o avatar circular, ignorando emojis e símbolos por code point. */
 internal fun nameInitials(name: String, maxChars: Int = 2): String {
-    val parts = name.trim().split(WHITESPACE).filter { it.isNotEmpty() }
-    if (parts.isEmpty()) return "?"
-    if (maxChars <= 1 || parts.size == 1) {
-        return parts.first().take(1).uppercase(CLIENT_LOCALE_PT_BR)
+    fun firstLetterOrDigit(part: String): String? {
+        var index = 0
+        while (index < part.length) {
+            val codePoint = Character.codePointAt(part, index)
+            if (Character.isLetterOrDigit(codePoint)) {
+                return String(Character.toChars(codePoint))
+            }
+            index += Character.charCount(codePoint)
+        }
+        return null
     }
-    return "${parts.first().take(1)}${parts.last().take(1)}".uppercase(CLIENT_LOCALE_PT_BR)
+
+    val initials = name.trim()
+        .split(WHITESPACE)
+        .mapNotNull { firstLetterOrDigit(it) }
+    if (initials.isEmpty()) return "?"
+    if (maxChars <= 1 || initials.size == 1) {
+        return initials.first().uppercase(CLIENT_LOCALE_PT_BR)
+    }
+    return "${initials.first()}${initials.last()}".uppercase(CLIENT_LOCALE_PT_BR)
 }
 
 /** Data curta em pt-BR sem ponto no mês (ex.: "28 nov", "3 dez"). */

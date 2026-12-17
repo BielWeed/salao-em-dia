@@ -416,6 +416,16 @@ private const val REMINDER_KEY_CLIENT_PREFIX = "c:"
 private const val REMINDER_KEY_HASH_ONLY_PREFIX = "ch:"
 private const val REMINDER_KEY_MAX_LENGTH = 128
 
+private fun formatScopedReminderKey(clientId: String, digest: String): String {
+    if (clientId.isBlank()) return "$REMINDER_KEY_HASH_ONLY_PREFIX$digest"
+    val prefix = "$REMINDER_KEY_CLIENT_PREFIX${clientId.length}:$clientId:"
+    return when {
+        prefix.length + digest.length <= REMINDER_KEY_MAX_LENGTH -> "$prefix$digest"
+        prefix.length + 32 <= REMINDER_KEY_MAX_LENGTH -> "$prefix${digest.substring(0, 32)}"
+        else -> "$REMINDER_KEY_HASH_ONLY_PREFIX$digest"
+    }
+}
+
 /**
  * Escopa a chave de idempotência do lembrete pelo cliente atual do agendamento sem reescrever chaves
  * antigas e respeitando o limite de 128 caracteres do índice único `reminders.requestKey`.
@@ -426,13 +436,23 @@ internal fun scopedReminderRequestKey(requestKey: String, clientId: String): Str
     val digest = MessageDigest.getInstance("SHA-256")
         .digest("${clientId.length}:$clientId:${requestKey.length}:$requestKey".toByteArray(Charsets.UTF_8))
         .joinToString("") { String.format(Locale.ROOT, "%02x", it) }
-    if (clientId.isBlank()) return "$REMINDER_KEY_HASH_ONLY_PREFIX$digest"
-    val prefix = "$REMINDER_KEY_CLIENT_PREFIX${clientId.length}:$clientId:"
-    return when {
-        prefix.length + digest.length <= REMINDER_KEY_MAX_LENGTH -> "$prefix$digest"
-        prefix.length + 32 <= REMINDER_KEY_MAX_LENGTH -> "$prefix${digest.substring(0, 32)}"
-        else -> "$REMINDER_KEY_HASH_ONLY_PREFIX$digest"
-    }
+    return formatScopedReminderKey(clientId, digest)
+}
+
+/**
+ * Escopa a chave de idempotência pelo cliente e pelo início atual do agendamento (`startsAtEpochMs`),
+ * permitindo recriar um lembrete no mesmo vencimento depois de remarcar o horário sem perder o
+ * `clientId` reconhecido por [reminderClientIdFromRequestKey] nem ultrapassar 128 caracteres.
+ */
+internal fun scopedReminderRequestKey(
+    requestKey: String,
+    clientId: String,
+    appointmentStartsAtEpochMs: Long,
+): String {
+    val digest = MessageDigest.getInstance("SHA-256")
+        .digest("s:$appointmentStartsAtEpochMs:${clientId.length}:$clientId:${requestKey.length}:$requestKey".toByteArray(Charsets.UTF_8))
+        .joinToString("") { String.format(Locale.ROOT, "%02x", it) }
+    return formatScopedReminderKey(clientId, digest)
 }
 
 /** Extrai o `clientId` gravado por [scopedReminderRequestKey], ou `null` para chaves legadas. */
@@ -457,11 +477,18 @@ class ReminderStore(private val db: AppDatabase) {
         if (appointmentId.isBlank() || dueAtEpochMs <= 0 || now < 0 || requestKey.isBlank() || requestKey.length > 128) return@withTransaction null
         val dao = db.dao()
         val appointment = dao.appointment(appointmentId) ?: return@withTransaction null
-        val scopedKey = scopedReminderRequestKey(requestKey, appointment.clientId)
+        val scopedKey = scopedReminderRequestKey(requestKey, appointment.clientId, appointment.startsAtEpochMs)
         dao.reminderByKey(scopedKey)?.let { existing ->
             return@withTransaction existing.takeIf { it.appointmentId == appointmentId && it.dueAtEpochMs == dueAtEpochMs }
         }
-        // Chave legada (sem clientId): só reaproveita enquanto pendente; encerrados antigos não bloqueiam outro cliente.
+        // Chaves legadas (sem startsAtEpochMs ou sem clientId): só reaproveitam enquanto pendentes;
+        // encerrados antigos não bloqueiam remarcação nem troca de cliente.
+        val legacyClientKey = scopedReminderRequestKey(requestKey, appointment.clientId)
+        dao.reminderByKey(legacyClientKey)?.let { legacy ->
+            if (legacy.status == "PENDING") {
+                return@withTransaction legacy.takeIf { it.appointmentId == appointmentId && it.dueAtEpochMs == dueAtEpochMs }
+            }
+        }
         dao.reminderByKey(requestKey)?.let { legacy ->
             if (legacy.status == "PENDING") {
                 return@withTransaction legacy.takeIf { it.appointmentId == appointmentId && it.dueAtEpochMs == dueAtEpochMs }

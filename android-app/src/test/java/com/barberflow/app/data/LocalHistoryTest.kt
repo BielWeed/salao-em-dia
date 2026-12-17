@@ -245,4 +245,84 @@ class LocalHistoryTest {
         assertEquals(legacyKeyDone, db.dao().reminder("legacy-done")?.requestKey)
         assertEquals(legacyKeyPending, db.dao().reminder("legacy-pending")?.requestKey)
     }
+
+    @Test fun `rescheduling cancels pending reminder and allows recreating at same due time without duplicating`() = runBlocking {
+        // Quarta-feira: expediente 09:00..18:00 em America/Sao_Paulo; now = 09:00.
+        val start15 = now + 6 * 3_600_000L
+        val start1430 = start15 - 1_800_000L
+        val due14 = start15 - 3_600_000L // 1h antes de 15:00 e 30 min antes de 14:30
+        val keyA1 = reminderRequestKey("a1", due14)
+
+        assertTrue(
+            bookings.reserve(
+                AppointmentEntity("a1", "client", "barber", "cut", start15, start15 + 1_800_000L, "CONFIRMED"),
+            ),
+        )
+        val original = reminders.create("a1", due14, keyA1, now)!!
+        assertEquals("PENDING", original.status)
+        assertTrue(original.requestKey.length <= 128)
+        assertEquals("client", reminderClientIdFromRequestKey(original.requestKey))
+
+        // Remarca de 15:00 para 14:30: lembrete anterior vira CANCELLED.
+        assertTrue(bookings.reschedule("a1", start1430, start1430 + 1_800_000L, "reschedule-1430"))
+        assertEquals("CANCELLED", db.dao().reminder(original.id)?.status)
+
+        // Recriar "30 min antes" (mesmo vencimento 14:00) cria um lembrete PENDING novo com chave distinta.
+        val recreated = reminders.create("a1", due14, keyA1, now)!!
+        assertEquals("PENDING", recreated.status)
+        assertNotEquals(original.id, recreated.id)
+        assertNotEquals(original.requestKey, recreated.requestKey)
+        assertTrue(recreated.requestKey.length <= 128)
+        assertEquals("client", reminderClientIdFromRequestKey(recreated.requestKey))
+
+        // Repetir o mesmo pedido pendente não duplica.
+        assertEquals(recreated, reminders.create("a1", due14, keyA1, now))
+        assertEquals(2, db.dao().reminders().first().size)
+
+        // Compatibilidade com chave legada sem startsAtEpochMs (v1): pendente ainda deduplica; após remarcar, permite recriar.
+        val start16 = now + 7 * 3_600_000L
+        val start1530 = start16 - 1_800_000L
+        val due15 = start16 - 3_600_000L
+        val keyA2 = reminderRequestKey("a2", due15)
+        val legacyClientScopedKey = scopedReminderRequestKey(keyA2, "client")
+        assertTrue(
+            bookings.reserve(
+                AppointmentEntity("a2", "client", "barber", "cut", start16, start16 + 1_800_000L, "CONFIRMED"),
+            ),
+        )
+        db.dao().insertReminder(ReminderEntity("legacy-v1", "a2", due15, "PENDING", legacyClientScopedKey))
+        assertEquals("legacy-v1", reminders.create("a2", due15, keyA2, now)?.id)
+
+        assertTrue(bookings.reschedule("a2", start1530, start1530 + 1_800_000L, "reschedule-1530"))
+        assertEquals("CANCELLED", db.dao().reminder("legacy-v1")?.status)
+        assertEquals(legacyClientScopedKey, db.dao().reminder("legacy-v1")?.requestKey)
+
+        val recreatedFromLegacy = reminders.create("a2", due15, keyA2, now)!!
+        assertEquals("PENDING", recreatedFromLegacy.status)
+        assertNotEquals("legacy-v1", recreatedFromLegacy.id)
+        assertTrue(recreatedFromLegacy.requestKey.length <= 128)
+        assertEquals("client", reminderClientIdFromRequestKey(recreatedFromLegacy.requestKey))
+        assertEquals(recreatedFromLegacy, reminders.create("a2", due15, keyA2, now))
+
+        // clientId longo continua respeitando o teto de 128 caracteres após remarcar.
+        val longClientId = "cli-" + "x".repeat(95)
+        db.dao().saveClient(ClientEntity(longClientId, "Cliente Longo", ""))
+        val start17 = now + 8 * 3_600_000L
+        val start1630 = start17 - 1_800_000L
+        val due16 = start17 - 3_600_000L
+        val keyA3 = reminderRequestKey("a3", due16)
+        assertTrue(
+            bookings.reserve(
+                AppointmentEntity("a3", longClientId, "barber", "cut", start17, start17 + 1_800_000L, "CONFIRMED"),
+            ),
+        )
+        val longOriginal = reminders.create("a3", due16, keyA3, now)!!
+        assertTrue(longOriginal.requestKey.length <= 128)
+        assertTrue(bookings.reschedule("a3", start1630, start1630 + 1_800_000L, "reschedule-1630"))
+        val longRecreated = reminders.create("a3", due16, keyA3, now)!!
+        assertEquals("PENDING", longRecreated.status)
+        assertNotEquals(longOriginal.id, longRecreated.id)
+        assertTrue(longRecreated.requestKey.length <= 128)
+        assertEquals(longRecreated, reminders.create("a3", due16, keyA3, now))
+    }
 }

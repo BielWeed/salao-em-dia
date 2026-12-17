@@ -803,9 +803,23 @@ private fun normalizeForSearch(text: String): String {
 }
 
 internal fun clientInitials(name: String): String {
-    val parts = name.trim().split(Regex("\\s+")).filter { it.isNotEmpty() }
-    if (parts.isEmpty()) return "C"
-    return parts.take(2).joinToString("") { it.first().uppercase(AGENDA_LOCALE) }
+    fun firstLetterOrDigit(part: String): String? {
+        var index = 0
+        while (index < part.length) {
+            val codePoint = Character.codePointAt(part, index)
+            if (Character.isLetterOrDigit(codePoint)) {
+                return String(Character.toChars(codePoint))
+            }
+            index += Character.charCount(codePoint)
+        }
+        return null
+    }
+
+    val initials = name.trim()
+        .split(Regex("\\s+"))
+        .mapNotNull { firstLetterOrDigit(it) }
+    if (initials.isEmpty()) return "C"
+    return initials.take(2).joinToString("") { it.uppercase(AGENDA_LOCALE) }
 }
 
 internal fun formatPriceBrl(priceCents: Long): String {
