@@ -360,7 +360,7 @@ fun SettingsPanel(db: AppDatabase) {
                             supportingText = {
                                 Text(
                                     if (pixKeyError) {
-                                        "Chave Pix inválida ou com dois jeitos de ler. Digite o CPF com pontos (000.000.000-00) ou o celular com DDD entre parênteses ((34) 99999-1234)."
+                                        "Chave Pix inválida ou com dois jeitos de ler. Digite o CPF com pontos (000.000.000-00), o CNPJ com pontos e barra, ou o celular com DDD entre parênteses ((34) 99999-1234)."
                                     } else if (!paymentTouched && pixKey.isNotBlank()) {
                                         "Vai como ${describePixKey(pixKey)}: $pixKey. Confira com cuidado: o dinheiro vai para esta chave."
                                     } else {

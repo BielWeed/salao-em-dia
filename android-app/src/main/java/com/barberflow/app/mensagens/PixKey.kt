@@ -2,80 +2,81 @@ package com.barberflow.app.mensagens
 
 import java.util.Locale
 
-private val UUID_REGEX = Regex("^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
-private val DDD_HYPHEN_PHONE_REGEX = Regex("^\\d{2}[ -]+9?\\d{4}-\\d{4}$")
-
-/**
- * Normaliza e valida a chave Pix informada pelo dono antes de salvar localmente.
- * Devolve a chave pronta para salvar ou `null` quando inválida.
+/*
+ * Leitura da chave Pix que o dono digita. Regra de ouro: a chave errada manda dinheiro para OUTRA pessoa,
+ * então só se aceita o que tem UMA leitura possível. Lista branca dos 5 tipos de chave do Pix
+ * (CPF, CNPJ, celular, e-mail, chave aleatória); qualquer coisa ambígua ou fora deles volta null e o dono
+ * digita de novo no formato sem dúvida (CPF com pontos, celular com DDD entre parênteses).
  */
+
+private val UUID_REGEX = Regex("^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
+private val CPF_MASK = Regex("^\\d{3}\\.\\d{3}\\.\\d{3}-\\d{2}$")
+private val CNPJ_MASK = Regex("^[0-9A-Za-z]{2}\\.[0-9A-Za-z]{3}\\.[0-9A-Za-z]{3}/[0-9A-Za-z]{4}-\\d{2}$")
+private val PHONE_CHARS = Regex("^\\+?[\\d\\s()\\-]+$")
+
+/** Devolve a chave pronta para salvar, ou `null` quando inválida ou com mais de uma leitura possível. */
 internal fun normalizePixKey(raw: String): String? {
     if (raw.any { it == '\n' || it == '\r' }) return null
     val trimmed = raw.trim()
     if (trimmed.isEmpty() || trimmed.length > 77) return null
 
-    if ('@' in trimmed && trimmed.none { it.isWhitespace() }) {
-        return trimmed.lowercase(Locale.ROOT)
+    if ('@' in trimmed) {
+        val ok = trimmed.none { it.isWhitespace() } && trimmed.count { it == '@' } == 1 &&
+            trimmed.substringAfter('@').contains('.') && trimmed.first() != '@'
+        return if (ok) trimmed.lowercase(Locale.ROOT) else null
     }
-
-    if (trimmed.startsWith('+')) {
-        val rest = trimmed.substring(1)
-        if (rest.isNotEmpty() && rest.all { it.isDigit() || it in "()- " }) {
-            val digits = rest.filter { it.isDigit() }
-            if (digits.length in 10..15) {
-                return "+$digits"
-            }
-        }
-    }
-
-    val isDddHyphenPhone = DDD_HYPHEN_PHONE_REGEX.matches(trimmed)
-
-    if (!isDddHyphenPhone && trimmed.all { it.isDigit() || it in ".- " }) {
+    if (UUID_REGEX.matches(trimmed)) return trimmed.lowercase(Locale.ROOT)
+    if (CPF_MASK.matches(trimmed)) {
         val digits = trimmed.filter { it.isDigit() }
-        if (digits.length == 11) {
-            // 11 dígitos podem ser CPF ou celular com DDD. Com ponto ou traço é CPF; só números (ou espaços)
-            // que fecham CPF E têm cara de celular são AMBÍGUOS: nunca adivinhar, porque a outra leitura é a
-            // chave de outra pessoa. O dono digita de novo com pontuação.
-            val punctuatedAsCpf = trimmed.any { it == '.' || it == '-' }
-            val looksLikeCellphone = digits[2] == '9' && digits[0] != '0'
-            if (isValidCpf(digits)) {
-                return if (punctuatedAsCpf || !looksLikeCellphone) digits else null
-            }
-            if (punctuatedAsCpf || !looksLikeCellphone) return null
+        return if (isValidCpf(digits)) digits else null
+    }
+    if (CNPJ_MASK.matches(trimmed)) {
+        val chars = trimmed.filter { it.isLetterOrDigit() }.uppercase(Locale.ROOT)
+        return if (isValidCnpj(chars)) chars else null
+    }
+    if (!PHONE_CHARS.matches(trimmed)) return null
+
+    val digits = trimmed.filter { it.isDigit() }
+    // "+" ou parênteses só existem em telefone: uma leitura só.
+    if (trimmed.startsWith('+')) return if (digits.length in 10..15) "+$digits" else null
+    if ('(' in trimmed || ')' in trimmed) return brazilianPhone(digits)
+
+    return when (digits.length) {
+        // 11 números sem máscara de CPF: se fecha CPF E tem cara de celular, é ambíguo — recusa. Só CPF, é CPF;
+        // só cara de celular, é celular.
+        11 -> when {
+            isValidCpf(digits) && looksLikeCellphone(digits) -> null
+            isValidCpf(digits) -> digits
+            else -> brazilianPhone(digits)
         }
+        // 14 números sem máscara: só CNPJ, e só se não começa com 0 (0 + operadora + celular fecharia por acaso).
+        14 -> if (digits[0] != '0' && trimmed.all { it.isDigit() } && isValidCnpj(digits)) digits else null
+        10, 12, 13 -> brazilianPhone(digits)
+        else -> null
     }
-
-    if (trimmed.all { it.isDigit() || it in ".-/ " }) {
-        val digits = trimmed.filter { it.isDigit() }
-        if (digits.length == 14) {
-            // CNPJ que começa com 0 só com pontuação: sem ela, "0 + DDD + celular" fecharia CNPJ por acaso.
-            val punctuated = trimmed.any { it == '.' || it == '/' || it == '-' }
-            if (digits[0] == '0' && !punctuated) return null
-            return if (isValidCnpj(digits)) digits else null
-        }
-    }
-
-    if (trimmed.all { it.isDigit() || it in "()- " }) {
-        val digits = trimmed.filter { it.isDigit() }
-        if (digits.length in 10..13) {
-            return if (digits.length >= 12 && digits.startsWith("55")) "+$digits" else "+55$digits"
-        }
-    }
-
-    if (UUID_REGEX.matches(trimmed)) {
-        return trimmed.lowercase(Locale.ROOT)
-    }
-
-    if (trimmed.any { it.isWhitespace() }) return null
-    return trimmed
 }
+
+/** Celular/telefone brasileiro: DDD (11–99) + 8 ou 9 dígitos, com ou sem o 55 na frente. */
+private fun brazilianPhone(digits: String): String? {
+    val national = when {
+        digits.length in 12..13 && digits.startsWith("55") -> digits.substring(2)
+        else -> digits
+    }
+    if (national.length !in 10..11 || national[0] == '0' || national[1] == '0') return null
+    if (national.length == 11 && national[2] != '9') return null
+    return "+55$national"
+}
+
+private fun looksLikeCellphone(digits: String): Boolean =
+    digits.length == 11 && digits[0] != '0' && digits[1] != '0' && digits[2] == '9'
+
 
 /** Como a chave salva vai ser lida pelo banco, para o dono conferir antes de valer. */
 internal fun describePixKey(key: String): String = when {
     '@' in key -> "E-mail"
     key.startsWith("+") -> "Celular"
     key.length == 11 && key.all { it.isDigit() } -> "CPF"
-    key.length == 14 && key.all { it.isDigit() } -> "CNPJ"
+    key.length == 14 -> "CNPJ"
     UUID_REGEX.matches(key) -> "Chave aleatória"
     else -> "Chave"
 }
@@ -91,9 +92,11 @@ internal fun isValidCpf(digits: String): Boolean {
     return check(9) == n[9] && check(10) == n[10]
 }
 
-internal fun isValidCnpj(digits: String): Boolean {
-    if (digits.length != 14 || digits.any { !it.isDigit() } || digits.all { it == digits[0] }) return false
-    val n = digits.map { it - '0' }
+/** CNPJ numérico ou alfanumérico (2026): cada caractere vale código ASCII − 48; os 2 verificadores são dígitos. */
+internal fun isValidCnpj(chars: String): Boolean {
+    if (chars.length != 14 || !chars.takeLast(2).all { it.isDigit() } || chars.any { !(it.isDigit() || it in 'A'..'Z') }) return false
+    if (chars.all { it == chars[0] }) return false
+    val n = chars.map { it.code - 48 }
     fun check(len: Int): Int {
         val weights = if (len == 12) listOf(5, 4, 3, 2, 9, 8, 7, 6, 5, 4, 3, 2) else listOf(6, 5, 4, 3, 2, 9, 8, 7, 6, 5, 4, 3, 2)
         val rest = (0 until len).sumOf { n[it] * weights[it] } % 11
