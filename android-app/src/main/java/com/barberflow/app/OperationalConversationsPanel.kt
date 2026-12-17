@@ -1,5 +1,8 @@
 package com.barberflow.app
 
+import com.barberflow.app.messaging.setPausedByOwner
+import com.barberflow.app.messaging.RobotWatchdog
+import com.barberflow.app.messaging.KeepAlive
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
@@ -320,14 +323,14 @@ fun OperationalConversationsPanel(
         canForcePause = switchState.canForcePause,
         onForcePause = {
             execute(null) {
-                settings.paused = true
+                settings.setPausedByOwner(context, true)
                 "Robô pausado." to false
             }
         },
         onToggle = { turnOn ->
             execute(null) {
                 if (!turnOn) {
-                    settings.paused = true
+                    settings.setPausedByOwner(context, true)
                     "Robô pausado." to false
                 } else if (!isAndroidSupportedForRobot()) {
                     UNSUPPORTED_ANDROID_ROBOT_MESSAGE to false
@@ -340,10 +343,14 @@ fun OperationalConversationsPanel(
                     } else if (!hasWhatsAppBusiness) {
                         "Instale o WhatsApp Business para o robô responder." to false
                     } else if (!settings.listenerConnected) {
-                        settings.paused = false
+                        settings.setPausedByOwner(context, false)
+                        RobotWatchdog.ensureArmed(context)
+                        KeepAlive.start(context)
                         "Serviço de notificações desconectado. O robô não responde até reconectar no passo a passo “Ligar o robô”." to false
                     } else {
-                        settings.paused = false
+                        settings.setPausedByOwner(context, false)
+                        RobotWatchdog.ensureArmed(context)
+                        KeepAlive.start(context)
                         "Robô ligado para todo mundo." to false
                     }
                 }

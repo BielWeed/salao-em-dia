@@ -1,0 +1,242 @@
+package com.barberflow.app.messaging
+
+import android.Manifest
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Build
+import android.util.Log
+import androidx.core.app.NotificationCompat
+import androidx.core.content.ContextCompat
+import com.barberflow.app.MainActivity
+import com.barberflow.app.R
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+
+/** Por que o robô parou (spec A). Os três primeiros tocam; a pausa da hora é só um aviso silencioso. */
+enum class RobotAlertKind { FALHAS, DESCONECTADO, PERMISSAO, PAUSA_HORA }
+
+/**
+ * O aviso à dona, no celular, quando o robô para (spec aprovada 17/12/2026).
+ *
+ * Regras que esta classe garante:
+ * - UMA notificação (mesmo id): um aviso novo substitui o anterior.
+ * - Toca UMA vez por parada: o mesmo aviso ativo nunca é repostado, nem por vigia, nem por abertura do app.
+ * - Se o último aviso COM som foi há menos de 30 minutos, o novo sai no canal silencioso.
+ * - Sem permissão, sem notificações ligadas ou com erro do sistema: não posta nada e NÃO quebra nada.
+ * - Nunca aparece nome de cliente: os textos são fixos.
+ *
+ * Nada aqui roda dentro da trava de segurança do robô: quem chama entrega o sinal fora dela (ver [drain]).
+ */
+internal class RobotAlerts(
+    context: Context,
+    private val now: () -> Long = System::currentTimeMillis,
+    private val zone: () -> ZoneId = { ZoneId.systemDefault() },
+    /** Costura de teste: troca a entrega ao sistema (para simular `SecurityException`). */
+    private val notifier: ((Int, Notification) -> Unit)? = null,
+) {
+    private val context = context.applicationContext
+    private val state = RobotWatchState(this.context, now)
+
+    /** O sistema deixa avisar? (permissão do Android 13+, e notificações do app não desligadas.) */
+    fun canPost(): Boolean = canPost(context)
+
+    /** Há um aviso que já foi entregue e ainda não foi desfeito (pela volta do robô ou pela dona)? */
+    fun hasActiveAlert(): Boolean = state.activeAlertKind != null
+
+    /**
+     * Posta o aviso. Devolve `true` só se saiu de verdade; `false` se já havia o mesmo aviso, se o robô nunca foi
+     * configurado, se o celular não deixa ou se o sistema falhou. Nada disso lança.
+     */
+    fun raise(kind: RobotAlertKind, resumeAt: Long? = null): Boolean = synchronized(LOCK) {
+        // Trava própria do aviso (nunca a `operationalLock`): vigia, serviço e telas podem pedir o mesmo aviso ao mesmo
+        // tempo e só um toca. Quem chama já está fora da trava de segurança.
+        try {
+            if (!MessagingSettings(context).operationalEnabled) return@synchronized false
+            if (kind == RobotAlertKind.PAUSA_HORA && resumeAt == null) return@synchronized false
+            if (!canPost()) return@synchronized false
+            val current = now()
+            if (kind == RobotAlertKind.PAUSA_HORA && resumeAt!! <= current) return@synchronized false
+            val alreadyShown = state.activeAlertKind == kind.name &&
+                (kind != RobotAlertKind.PAUSA_HORA || state.activeAlertResumeAt == resumeAt)
+            if (alreadyShown) return@synchronized false
+
+            val wantsSound = kind != RobotAlertKind.PAUSA_HORA
+            val lastSound = state.lastSoundAt
+            val guarded = lastSound != 0L && current - lastSound < SOUND_GUARD_MS
+            val withSound = wantsSound && !guarded
+            ensureChannels()
+            val notification = build(kind, resumeAt, current, if (withSound) CHANNEL_PARADO else CHANNEL_PAUSA)
+            deliver(notification)
+            // Só marca depois de entregar: uma falha do sistema não deixa estado preso nem gasta a guarda de som.
+            state.activeAlertKind = kind.name
+            state.activeAlertResumeAt = resumeAt ?: 0L
+            if (withSound) state.lastSoundAt = current
+            true
+        } catch (error: Exception) {
+            Log.w(TAG, "aviso do robô não saiu: ${error.javaClass.simpleName}")
+            false
+        }
+    }
+
+    /** Tira o aviso da tela e esquece que ele estava ativo (a próxima parada toca de novo). */
+    fun clear() = synchronized(LOCK) {
+        try {
+            context.getSystemService(NotificationManager::class.java)?.cancel(NOTIFICATION_ID)
+        } catch (error: Exception) {
+            Log.w(TAG, "não consegui limpar o aviso: ${error.javaClass.simpleName}")
+        }
+        state.activeAlertKind = null
+        state.activeAlertResumeAt = 0L
+    }
+
+    /** O robô voltou (ligado e conectado)? Então o aviso acabou. Pausado ou desconectado: o aviso continua. */
+    fun clearIfRunning(settings: MessagingSettings) {
+        if (settings.operationalEnabled && !settings.paused && settings.listenerConnected) clear()
+    }
+
+    /**
+     * Entrega o sinal que a trava de segurança gravou (ver [MessagingSettings.takeAlertSignal]). Tem de ser chamado
+     * FORA de `operationalLock`: postar notificação dentro da trava seguraria todo o robô esperando o sistema.
+     */
+    fun drain(settings: MessagingSettings) {
+        when (val signal = settings.takeAlertSignal() ?: return) {
+            AlertSignal.Clear -> clear()
+            AlertSignal.Failures -> raise(RobotAlertKind.FALHAS)
+            is AlertSignal.HourlyPause -> raise(RobotAlertKind.PAUSA_HORA, signal.resumeAt)
+        }
+    }
+
+    private fun deliver(notification: Notification) {
+        val send = notifier
+        if (send != null) {
+            send(NOTIFICATION_ID, notification)
+        } else {
+            context.getSystemService(NotificationManager::class.java).notify(NOTIFICATION_ID, notification)
+        }
+    }
+
+    private fun build(kind: RobotAlertKind, resumeAt: Long?, current: Long, channel: String): Notification {
+        val title: String
+        val text: String
+        when (kind) {
+            RobotAlertKind.FALHAS -> { title = TITLE_STOPPED; text = TEXT_FALHAS }
+            RobotAlertKind.DESCONECTADO -> { title = TITLE_STOPPED; text = TEXT_DESCONECTADO }
+            RobotAlertKind.PERMISSAO -> { title = TITLE_STOPPED; text = TEXT_PERMISSAO }
+            RobotAlertKind.PAUSA_HORA -> {
+                title = pauseTitle(resumeAt!!, zone())
+                text = pauseText(resumeAt, zone())
+            }
+        }
+        val open = PendingIntent.getActivity(
+            context,
+            REQUEST_OPEN_APP,
+            Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
+        val builder = NotificationCompat.Builder(context, channel)
+            .setSmallIcon(R.drawable.ic_stat_robo)
+            .setContentTitle(title)
+            .setContentText(text)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(text))
+            .setContentIntent(open)
+            .setAutoCancel(true)
+            .setOnlyAlertOnce(true)
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .setCategory(NotificationCompat.CATEGORY_STATUS)
+            .setPriority(if (channel == CHANNEL_PARADO) NotificationCompat.PRIORITY_HIGH else NotificationCompat.PRIORITY_LOW)
+        if (kind == RobotAlertKind.PAUSA_HORA) builder.setTimeoutAfter((resumeAt!! - current).coerceAtLeast(1L))
+        return builder.build()
+    }
+
+    private fun ensureChannels() {
+        val manager = context.getSystemService(NotificationManager::class.java) ?: return
+        // Criar um canal que já existe não muda nada: o que a dona ajustou nas configurações do celular vale.
+        manager.createNotificationChannel(
+            NotificationChannel(CHANNEL_PARADO, CHANNEL_PARADO_NAME, NotificationManager.IMPORTANCE_HIGH).apply {
+                lockscreenVisibility = Notification.VISIBILITY_PUBLIC
+                description = "Avisa quando o robô para de responder no WhatsApp."
+            },
+        )
+        manager.createNotificationChannel(
+            NotificationChannel(CHANNEL_PAUSA, CHANNEL_PAUSA_NAME, NotificationManager.IMPORTANCE_LOW).apply {
+                lockscreenVisibility = Notification.VISIBILITY_PUBLIC
+                setSound(null, null)
+                description = "Mostra, sem som, quando o robô fica em pausa por muitas mensagens."
+            },
+        )
+    }
+
+    companion object {
+        private const val TAG = "RobotAlerts"
+        private val LOCK = Any()
+        const val CHANNEL_PARADO = "robo_parado"
+        const val CHANNEL_PAUSA = "robo_pausa"
+        private const val CHANNEL_PARADO_NAME = "Robô parou"
+        private const val CHANNEL_PAUSA_NAME = "Pausas do robô"
+        const val NOTIFICATION_ID = 7101
+        private const val REQUEST_OPEN_APP = 7101
+        const val SOUND_GUARD_MS = 30 * 60_000L
+
+        const val TITLE_STOPPED = "O robô parou de responder no WhatsApp"
+        const val TEXT_FALHAS =
+            "Algumas respostas não saíram e ele parou por segurança. Toque aqui, confira as conversas e ligue o robô de novo."
+        const val TEXT_DESCONECTADO = "O celular desligou o robô. Toque aqui para ligar de novo."
+        const val TEXT_PERMISSAO =
+            "O celular tirou a permissão de ler as mensagens. Toque aqui e siga o passo a passo para liberar de novo."
+
+        private val CLOCK: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm")
+
+        private fun clock(epochMs: Long, zone: ZoneId): String = CLOCK.withZone(zone).format(Instant.ofEpochMilli(epochMs))
+
+        fun pauseTitle(resumeAt: Long, zone: ZoneId): String = "Robô em pausa até ${clock(resumeAt, zone)}"
+
+        fun pauseText(resumeAt: Long, zone: ZoneId): String =
+            "Chegaram muitas mensagens de uma vez. Para proteger o número do salão, ele volta sozinho às ${clock(resumeAt, zone)}. " +
+                "Quem escrever até lá fica sem resposta automática."
+
+        private fun canPost(context: Context): Boolean {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+            ) {
+                return false
+            }
+            return try {
+                context.getSystemService(NotificationManager::class.java)?.areNotificationsEnabled() ?: false
+            } catch (_: Exception) {
+                false
+            }
+        }
+
+        /**
+         * Os avisos vão chegar de verdade? Permissão do Android 13+, notificações do app ligadas e o canal que toca
+         * não bloqueado pela dona. É o que a tela mostra como "Avisos ligados/desligados" (não conta para o robô estar ativo).
+         */
+        fun areAlertsEnabled(context: Context): Boolean {
+            val app = context.applicationContext
+            if (!canPost(app)) return false
+            val channel = try {
+                app.getSystemService(NotificationManager::class.java)?.getNotificationChannel(CHANNEL_PARADO)
+            } catch (_: Exception) {
+                null
+            }
+            // Canal que toca bloqueado pela dona nas configurações do celular: o aviso não chega.
+            return channel == null || channel.importance != NotificationManager.IMPORTANCE_NONE
+        }
+    }
+}
+
+/**
+ * A dona ligou, pausou ou desligou o robô: o aviso de parada acabou de perder o sentido. O setter puro de `paused`
+ * NUNCA faz isto, porque as pausas de segurança também passam por ele e não podem apagar o aviso que acabaram de pedir.
+ */
+internal fun MessagingSettings.setPausedByOwner(context: Context, value: Boolean) {
+    paused = value
+    RobotWatchState(context).disconnectedStrikes = 0
+    RobotAlerts(context).clear()
+}

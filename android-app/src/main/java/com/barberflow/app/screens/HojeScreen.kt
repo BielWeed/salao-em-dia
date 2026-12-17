@@ -31,6 +31,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -61,6 +62,8 @@ import androidx.lifecycle.repeatOnLifecycle
 import com.barberflow.app.data.AppDatabase
 import com.barberflow.app.messaging.RobotStatus
 import com.barberflow.app.messaging.UNSUPPORTED_ANDROID_ROBOT_MESSAGE
+import com.barberflow.app.instalacao.ALERTS_OFF_TEXT
+import com.barberflow.app.messaging.rememberEnableAlerts
 import com.barberflow.app.messaging.rememberRobotStatus
 import com.barberflow.app.today.DayProgress
 import com.barberflow.app.today.UpcomingAppointmentCardModel
@@ -120,6 +123,7 @@ internal fun HojeScreen(db: AppDatabase, data: AppData, host: ScreenHost) {
         )
     }
 
+    val enableAlerts = rememberEnableAlerts()
     val openConversas = { host.navigate(Destination.InstalacaoItem(InstallItem.CONVERSAS)) }
     val openRoboGuia = { host.navigate(Destination.RoboGuia) }
     val openAtualizacoes = { host.navigate(Destination.InstalacaoItem(InstallItem.ATUALIZACOES)) }
@@ -147,6 +151,7 @@ internal fun HojeScreen(db: AppDatabase, data: AppData, host: ScreenHost) {
                     status = robot,
                     onOpenConversas = openConversas,
                     onOpenRoboGuia = openRoboGuia,
+                    onEnableAlerts = enableAlerts,
                 )
             }
 
@@ -209,6 +214,9 @@ internal data class RobotBannerModel(
     val kind: RobotBannerKind,
     val text: String,
     val actionLabel: String? = null,
+    /** Só no banner ATIVO: o robô responde, mas se parar a dona não fica sabendo (avisos desligados). */
+    val alertsOffText: String? = null,
+    val alertsActionLabel: String? = null,
 )
 
 internal fun buildRobotBannerModel(status: RobotStatus?): RobotBannerModel {
@@ -228,6 +236,9 @@ internal fun buildRobotBannerModel(status: RobotStatus?): RobotBannerModel {
         return RobotBannerModel(
             kind = RobotBannerKind.ACTIVE,
             text = "Robô respondendo no WhatsApp",
+            // O robô responde igual; só avisa a dona que, se ele parar, ela não vai ficar sabendo.
+            alertsOffText = if (status.alertsEnabled) null else ALERTS_OFF_TEXT,
+            alertsActionLabel = if (status.alertsEnabled) null else "Ligar avisos",
         )
     }
     val missingOnlyWhatsAppBusiness = !status.whatsappBusinessInstalled &&
@@ -255,6 +266,7 @@ private fun RobotStatusBanner(
     status: RobotStatus?,
     onOpenConversas: () -> Unit,
     onOpenRoboGuia: () -> Unit,
+    onEnableAlerts: () -> Unit,
 ) {
     val model = buildRobotBannerModel(status)
     when (model.kind) {
@@ -323,22 +335,35 @@ private fun RobotStatusBanner(
                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                 modifier = Modifier.heightIn(min = 40.dp),
             ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Box(
-                        Modifier
-                            .size(8.dp)
-                            .clip(CircleShape)
-                            .background(BarberColors.Ok),
-                    )
-                    Spacer(Modifier.width(10.dp))
-                    Text(
-                        text = model.text,
-                        style = MaterialTheme.typography.labelLarge,
-                        color = MaterialTheme.colorScheme.onSurface,
-                    )
+                Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Box(
+                            Modifier
+                                .size(8.dp)
+                                .clip(CircleShape)
+                                .background(BarberColors.Ok),
+                        )
+                        Spacer(Modifier.width(10.dp))
+                        Text(
+                            text = model.text,
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
+                    }
+                    // Linha secundária: o robô está bem, mas se parar a dona não fica sabendo. Um toque religa os avisos.
+                    val alertsOffText = model.alertsOffText
+                    val alertsActionLabel = model.alertsActionLabel
+                    if (alertsOffText != null && alertsActionLabel != null) {
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            text = alertsOffText,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        TextButton(onClick = onEnableAlerts, modifier = Modifier.heightIn(min = 48.dp)) {
+                            Text(text = alertsActionLabel, style = MaterialTheme.typography.labelLarge)
+                        }
+                    }
                 }
             }
         }

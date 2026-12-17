@@ -74,6 +74,8 @@ data class RobotStatus(
     val whatsappBusinessInstalled: Boolean = true,
     /** Android 9 (API 28) ou mais novo, necessário para responder notificações do WhatsApp com segurança. */
     val androidSupported: Boolean = true,
+    /** Avisos do robô (notificação no próprio celular) podem aparecer. Não entra em [isActive]: sem aviso o robô responde igual. */
+    val alertsEnabled: Boolean = true,
 ) {
     val isActive: Boolean get() =
         !paused &&
@@ -166,6 +168,13 @@ suspend fun readRobotStatus(
 ): RobotStatus = withContext(Dispatchers.IO) {
     val settings = MessagingSettings(context)
     val activation = ActivationRuntime.get(context).also { it.initialize() }
+    // Esta leitura roda a cada 1,5 s com a tela aberta: entrega aqui o aviso que a trava deixou gravado (fora dela) e,
+    // se o robô voltou, apaga o aviso. Nunca derruba a leitura.
+    try {
+        RobotAlerts(context).also { it.drain(settings); it.clearIfRunning(settings) }
+    } catch (_: RuntimeException) {
+        // O aviso é um extra: nunca derruba a leitura do estado.
+    }
     val counts = conversationStatusCounts(db.dao().messagingBindings().first(), db.dao().conversations().first())
     RobotStatus(
         licensed = activation.view().automationAllowed,
@@ -178,6 +187,7 @@ suspend fun readRobotStatus(
         blockedConversations = counts.blocked,
         whatsappBusinessInstalled = isWhatsAppBusinessInstalled(context),
         androidSupported = isAndroidSupportedForRobot(sdkInt),
+        alertsEnabled = RobotAlerts.areAlertsEnabled(context),
     )
 }
 

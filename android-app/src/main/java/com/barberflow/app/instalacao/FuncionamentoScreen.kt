@@ -54,6 +54,8 @@ import com.barberflow.app.HealthPanel
 import com.barberflow.app.data.AppDatabase
 import com.barberflow.app.messaging.DismissedConfirmationWarning
 import com.barberflow.app.messaging.MessagingSettings
+import com.barberflow.app.messaging.StoppedWithoutWarning
+import com.barberflow.app.messaging.StoppedWithoutWarningCounts
 import com.barberflow.app.messaging.rememberRobotStatus
 import com.barberflow.app.saveBusinessTimezone
 import com.barberflow.app.screens.Execute
@@ -93,6 +95,7 @@ internal fun FuncionamentoPanel(
         mutableStateOf<List<DismissedConfirmationWarning>>(settings.dismissedConfirmationWarnings)
     }
     var diagnosticNowMs by remember { mutableStateOf(System.currentTimeMillis()) }
+    var stoppedWithoutWarning by remember { mutableStateOf<StoppedWithoutWarningCounts?>(null) }
     var refreshTick by remember { mutableIntStateOf(0) }
     var healthPanelRefresh by remember { mutableIntStateOf(0) }
 
@@ -122,13 +125,20 @@ internal fun FuncionamentoPanel(
                 } catch (_: Exception) {
                     // Mantém os últimos valores conhecidos em caso de falha transitória.
                 }
+                try {
+                    stoppedWithoutWarning = withContext(Dispatchers.IO) { StoppedWithoutWarning.read(context) }
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    // Sem o contador a linha some; o resto da tela segue.
+                }
                 diagnosticNowMs = System.currentTimeMillis()
                 delay(3_000L)
             }
         }
     }
 
-    val statusLines = remember(robot, health, dismissedWarnings, zone) {
+    val statusLines = remember(robot, health, dismissedWarnings, zone, stoppedWithoutWarning) {
         buildFuncionamentoStatusLines(
             robot = robot,
             outbox = health.outbox,
@@ -136,7 +146,7 @@ internal fun FuncionamentoPanel(
             diagnosticFailed = health.failed,
             zone = zone,
             dismissedConfirmations = dismissedWarnings.size,
-        )
+        ) + buildFuncionamentoAvisosLines(robot, stoppedWithoutWarning, zone)
     }
 
     InstalacaoCard {

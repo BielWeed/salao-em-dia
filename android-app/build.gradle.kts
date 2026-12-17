@@ -190,6 +190,9 @@ android {
         versionName = "0.5.6"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         buildConfigField("String", "LICENSE_KEYS_JSON", javaLiteral(publicLicenseKeys))
+        // Modo "robô ligado" (serviço em primeiro plano, ADR-0011): reforço removível. A versão da Play Store
+        // sai com false; o robô (aviso, vigia, religar) funciona igual sem ele. Um só ponto de uso: KeepAlive.
+        buildConfigField("boolean", "KEEP_ALIVE_FGS", "true")
     }
     buildFeatures { compose = true; buildConfig = true }
     if (hasReleaseSigning) {

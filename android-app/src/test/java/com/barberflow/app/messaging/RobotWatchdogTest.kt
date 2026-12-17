@@ -1,0 +1,282 @@
+package com.barberflow.app.messaging
+
+import android.Manifest
+import android.app.AlarmManager
+import android.app.Notification
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.content.Context
+import android.content.Intent
+import android.os.SystemClock
+import android.provider.Settings
+import com.barberflow.app.AppStartup
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.Shadows.shadowOf
+import org.robolectric.annotation.Config
+
+/** O vigia (spec C): funciona com ou sem o modo "robô ligado", só religa o que está desconectado e avisa na segunda vez. */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34])
+class RobotWatchdogTest {
+    private val context: Context get() = RuntimeEnvironment.getApplication()
+    private val alarmManager: AlarmManager get() = context.getSystemService(AlarmManager::class.java)
+    private val notifications: NotificationManager get() = context.getSystemService(NotificationManager::class.java)
+    private val originalRebinder = AppStartup.listenerRebinder
+    private val originalLicense = robotLicenseProvider
+    private val originalEnabled = KeepAlive.enabled
+    private val originalStarter = KeepAlive.starter
+    private val originalBackground = RobotWatchdog.background
+    private var rebinds = 0
+    private val starts = mutableListOf<Intent>()
+    private val listener = "${RuntimeEnvironment.getApplication().packageName}/com.barberflow.app.messaging.WhatsAppNotificationService"
+
+    private fun alert(): Notification? = shadowOf(notifications).getNotification(RobotAlerts.NOTIFICATION_ID)
+    private fun grantListener(granted: Boolean) =
+        Settings.Secure.putString(context.contentResolver, "enabled_notification_listeners", if (granted) listener else "")
+    private fun alarms() = shadowOf(alarmManager).scheduledAlarms
+
+    @Before fun configuredAndDisconnected() {
+        context.getSharedPreferences("messaging_safety", Context.MODE_PRIVATE).edit().clear().commit()
+        context.getSharedPreferences("robot_watch", Context.MODE_PRIVATE).edit().clear().commit()
+        MessagingSettings(context).apply { setListenerConnected(false); operationalEnabled = true; paused = false }
+        robotLicenseProvider = { true }
+        RobotWatchdog.background = { it.run() }
+        KeepAlive.enabled = { true }
+        KeepAlive.starter = { _, intent -> starts += intent }
+        rebinds = 0
+        AppStartup.listenerRebinder = { rebinds++ }
+        grantListener(true)
+        shadowOf(RuntimeEnvironment.getApplication()).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
+    }
+
+    @After fun restore() {
+        AppStartup.listenerRebinder = originalRebinder
+        robotLicenseProvider = originalLicense
+        KeepAlive.enabled = originalEnabled
+        KeepAlive.starter = originalStarter
+        RobotWatchdog.background = originalBackground
+        MessagingSettings(context).setListenerConnected(false)
+        grantListener(false)
+    }
+
+    // ---------- o alarme ----------
+
+    @Test fun `arm schedules one inexact allow-while-idle alarm about ten minutes out to an explicit immutable receiver`() {
+        RobotWatchdog.arm(context)
+        val all = alarms()
+        assertEquals(1, all.size)
+        val alarm = all.single()
+        assertTrue("setAndAllowWhileIdle", alarm.allowWhileIdle)
+        assertEquals(AlarmManager.ELAPSED_REALTIME_WAKEUP, alarm.type)
+        val delay = alarm.triggerAtTime - SystemClock.elapsedRealtime()
+        assertTrue("cerca de 10 min, não $delay", delay in 9 * 60_000L..11 * 60_000L)
+
+        val shadow = shadowOf(alarm.operation)
+        assertTrue(shadow.isBroadcastIntent)
+        assertEquals(RobotWatchdogReceiver::class.java.name, shadow.savedIntent.component!!.className)
+        assertEquals(RobotWatchdog.ACTION_TICK, shadow.savedIntent.action)
+        assertTrue("FLAG_IMMUTABLE", shadow.flags and PendingIntent.FLAG_IMMUTABLE != 0)
+    }
+
+    @Test fun `arming twice never leaves two alarms`() {
+        RobotWatchdog.arm(context)
+        RobotWatchdog.arm(context)
+        assertEquals(1, alarms().size)
+    }
+
+    @Test fun `ensureArmed arms when nothing is scheduled and leaves a healthy alarm alone`() {
+        RobotWatchdog.ensureArmed(context)
+        assertEquals(1, alarms().size)
+        val first = alarms().single().triggerAtTime
+        shadowOf(android.os.Looper.getMainLooper()).idleFor(java.time.Duration.ofMinutes(1))
+        RobotWatchdog.ensureArmed(context)
+        assertEquals("abrir o app não empurra o vigia para depois", first, alarms().single().triggerAtTime)
+    }
+
+    @Test fun `ensureArmed re-arms when the recorded tick time has long passed`() {
+        RobotWatchdog.arm(context)
+        RobotWatchState(context).nextTickAt = System.currentTimeMillis() - 60 * 60_000L
+        shadowOf(alarmManager).scheduledAlarms.clear()
+        RobotWatchdog.ensureArmed(context)
+        assertEquals(1, alarms().size)
+    }
+
+    @Test fun `ensureArmed does nothing for a robot that is not configured`() {
+        MessagingSettings(context).clearLocalData()
+        RobotWatchdog.ensureArmed(context)
+        assertTrue(alarms().isEmpty())
+    }
+
+    @Test fun `cancel removes the alarm`() {
+        RobotWatchdog.arm(context)
+        RobotWatchdog.cancel(context)
+        assertTrue(alarms().isEmpty())
+    }
+
+    // ---------- a rodada ----------
+
+    @Test fun `a run re-arms the next one while the robot is configured and licensed`() {
+        RobotWatchdog.run(context)
+        assertEquals(1, alarms().size)
+    }
+
+    @Test fun `connected listener is never touched by a run, however many`() {
+        MessagingSettings(context).setListenerConnected(true)
+        repeat(5) { RobotWatchdog.run(context) }
+        assertEquals("recover NUNCA com o ouvinte conectado", 0, rebinds)
+        assertNull(alert())
+    }
+
+    @Test fun `disconnected with permission - first run recovers and stays quiet, second run still down raises DESCONECTADO`() {
+        RobotWatchdog.run(context)
+        assertEquals(1, rebinds)
+        assertNull("uma queda de poucos minutos não avisa", alert())
+
+        RobotWatchdog.run(context)
+        assertEquals("tenta religar de novo", 2, rebinds)
+        val raised = requireNotNull(alert())
+        assertEquals(RobotAlerts.TEXT_DESCONECTADO, raised.extras.getCharSequence(Notification.EXTRA_BIG_TEXT).toString())
+        assertEquals(RobotAlerts.CHANNEL_PARADO, raised.channelId)
+    }
+
+    @Test fun `third and fourth runs still down do not ring again`() {
+        repeat(2) { RobotWatchdog.run(context) }
+        val shadow = shadowOf(notifications)
+        assertEquals(1, shadow.size())
+        repeat(3) { RobotWatchdog.run(context) }
+        assertEquals("um toque por parada", 1, shadow.size())
+    }
+
+    @Test fun `a disconnect that came back within the interval never alerts`() {
+        RobotWatchdog.run(context) // caiu, tentou religar
+        MessagingSettings(context).setListenerConnected(true) // voltou
+        RobotWatchdog.run(context)
+        MessagingSettings(context).setListenerConnected(false) // caiu de novo, outra queda
+        RobotWatchdog.run(context)
+        assertNull("a queda nova começa a contar do zero", alert())
+        assertEquals(1, RobotWatchState(context).disconnectedStrikes)
+    }
+
+    @Test fun `without the notification permission it neither recovers nor alerts`() {
+        grantListener(false)
+        repeat(3) { RobotWatchdog.run(context) }
+        assertEquals(0, rebinds)
+        assertNull("o aviso de permissão sai de onListenerDisconnected, não do vigia (o robô pode estar só no meio da configuração)", alert())
+    }
+
+    @Test fun `a robot paused by the owner is still recovered but never alerts`() {
+        MessagingSettings(context).paused = true
+        repeat(3) { RobotWatchdog.run(context) }
+        assertEquals(3, rebinds)
+        assertNull(alert())
+    }
+
+    @Test fun `a robot never configured does nothing, is not re-armed and the keep-alive is stopped`() {
+        MessagingSettings(context).clearLocalData()
+        RobotWatchdog.arm(context) // alarme antigo
+        repeat(3) { RobotWatchdog.run(context) }
+        assertEquals(0, rebinds)
+        assertNull(alert())
+        assertTrue("sem robô configurado o vigia se desliga", alarms().isEmpty())
+        assertNotNull(shadowOf(RuntimeEnvironment.getApplication()).nextStoppedService)
+    }
+
+    @Test fun `when the license ends the watchdog stops itself and the keep-alive`() {
+        robotLicenseProvider = { false }
+        RobotWatchdog.run(context)
+        assertEquals(0, rebinds)
+        assertTrue(alarms().isEmpty())
+        assertNotNull(shadowOf(RuntimeEnvironment.getApplication()).nextStoppedService)
+    }
+
+    @Test fun `a run delivers a pending alert signal that nobody drained`() {
+        val settings = MessagingSettings(context)
+        MessagingSettings(context).setListenerConnected(true)
+        repeat(3) { settings.recordOperationalResult(SendResult.Failed("x")) }
+        RobotWatchdog.run(context)
+        assertNotNull(alert())
+    }
+
+    // ---------- o receptor ----------
+
+    @Test fun `the alarm broadcast runs the tick even without goAsync support`() {
+        RobotWatchdogReceiver().onReceive(context, Intent(RobotWatchdog.ACTION_TICK))
+        assertEquals("sem ouvinte conectado e com permissão: tentou religar", 1, rebinds)
+        assertEquals(1, alarms().size)
+    }
+
+    @Test fun `boot and package replaced arm the watchdog and start the keep-alive when the robot is configured`() {
+        for (action in listOf(Intent.ACTION_BOOT_COMPLETED, Intent.ACTION_MY_PACKAGE_REPLACED)) {
+            shadowOf(alarmManager).scheduledAlarms.clear()
+            starts.clear()
+            RobotWatchdogReceiver().onReceive(context, Intent(action))
+            assertEquals("$action arma o vigia", 1, alarms().size)
+            assertEquals("$action liga o modo", 1, starts.size)
+        }
+    }
+
+    @Test fun `after a boot the first tick already alerts when the listener never came back and permission exists`() {
+        RobotWatchdogReceiver().onReceive(context, Intent(Intent.ACTION_BOOT_COMPLETED))
+        assertNull("o boot em si não avisa", alert())
+        RobotWatchdog.run(context) // ~10 min depois, ainda desconectado
+        assertNotNull(alert())
+        assertEquals(1, rebinds)
+    }
+
+    @Test fun `after a boot with the listener back the first tick stays quiet`() {
+        RobotWatchdogReceiver().onReceive(context, Intent(Intent.ACTION_MY_PACKAGE_REPLACED))
+        MessagingSettings(context).setListenerConnected(true)
+        RobotWatchdog.run(context)
+        assertNull(alert())
+        assertEquals(0, rebinds)
+        assertEquals(0, RobotWatchState(context).disconnectedStrikes)
+    }
+
+    @Test fun `after a boot without the notification permission nothing is counted`() {
+        grantListener(false)
+        RobotWatchdogReceiver().onReceive(context, Intent(Intent.ACTION_BOOT_COMPLETED))
+        assertEquals(0, RobotWatchState(context).disconnectedStrikes)
+        RobotWatchdog.run(context)
+        assertNull(alert())
+    }
+
+    @Test fun `boot and package replaced do nothing for a robot that is not configured`() {
+        MessagingSettings(context).clearLocalData()
+        for (action in listOf(Intent.ACTION_BOOT_COMPLETED, Intent.ACTION_MY_PACKAGE_REPLACED)) {
+            RobotWatchdogReceiver().onReceive(context, Intent(action))
+        }
+        assertTrue(alarms().isEmpty())
+        assertTrue(starts.isEmpty())
+    }
+
+    @Test fun `boot without the keep-alive flag still arms the watchdog`() {
+        KeepAlive.enabled = { false }
+        RobotWatchdogReceiver().onReceive(context, Intent(Intent.ACTION_BOOT_COMPLETED))
+        assertEquals(1, alarms().size)
+        assertTrue(starts.isEmpty())
+    }
+
+    @Test fun `unknown broadcast actions are ignored`() {
+        RobotWatchdogReceiver().onReceive(context, Intent(Intent.ACTION_USER_PRESENT))
+        RobotWatchdogReceiver().onReceive(context, Intent())
+        assertTrue(alarms().isEmpty())
+        assertEquals(0, rebinds)
+    }
+
+    @Test fun `the receiver is declared in the manifest for boot and for package replaced`() {
+        for (action in listOf(Intent.ACTION_BOOT_COMPLETED, Intent.ACTION_MY_PACKAGE_REPLACED)) {
+            val found = context.packageManager.queryBroadcastReceivers(Intent(action).setPackage(context.packageName), 0)
+            assertTrue("$action sem receptor no manifest", found.any { it.activityInfo.name == RobotWatchdogReceiver::class.java.name })
+        }
+    }
+}

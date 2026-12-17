@@ -11,6 +11,8 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.barberflow.app.activation.ActivationRuntime
 import com.barberflow.app.data.AppDatabase
+import com.barberflow.app.messaging.KeepAlive
+import com.barberflow.app.messaging.RobotWatchdog
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -31,6 +33,10 @@ fun AppEntry(db: AppDatabase) {
                 // Primeiro uso do processo: lê o código guardado e limpa restos da conta antiga.
                 ActivationRuntime.get(context).initialize()
                 AppStartup.recover(context)
+                // Abrir o app é o momento certo (primeiro plano) para religar o modo "robô ligado", se a flag deixa e o
+                // robô deve rodar, e para garantir o alarme do vigia. Os dois nunca lançam.
+                KeepAlive.reconcile(context)
+                RobotWatchdog.ensureArmed(context)
             }
         } catch (cancelled: CancellationException) { throw cancelled }
         catch (_: Exception) { /* a Instalação mostra o estado da ativação; o app continua abrindo */ }

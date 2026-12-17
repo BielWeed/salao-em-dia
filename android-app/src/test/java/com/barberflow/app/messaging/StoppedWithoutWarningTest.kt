@@ -1,0 +1,167 @@
+package com.barberflow.app.messaging
+
+import android.app.Application
+import android.content.Context
+import com.barberflow.app.BuildConfig
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.Robolectric
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.annotation.Config
+
+/**
+ * Contador "parou sem avisar" (spec D): o processo morreu com o robô ligado e conectado, sem passar por
+ * onListenerDisconnected/onDestroy. Atualizar o app e reiniciar o celular NÃO são "parou sem avisar".
+ */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [28])
+class StoppedWithoutWarningTest {
+    private val context: Context get() = RuntimeEnvironment.getApplication()
+    private val watch get() = context.getSharedPreferences("robot_watch", Context.MODE_PRIVATE)
+    private val originalBoot = StoppedWithoutWarning.bootCountProvider
+    private val originalEnabled = KeepAlive.enabled
+    private var boot = 7
+    private val version = 12
+    private val at = 1_700_000_000_000L
+
+    @Before fun configured() {
+        context.getSharedPreferences("messaging_safety", Context.MODE_PRIVATE).edit().clear().commit()
+        watch.edit().clear().commit()
+        MessagingSettings(context).apply { setListenerConnected(false); operationalEnabled = true; paused = false }
+        StoppedWithoutWarning.bootCountProvider = { boot }
+        KeepAlive.enabled = { true }
+        // Primeira abertura desta versão neste celular: só registra versão e boot, nunca conta.
+        StoppedWithoutWarning.onAppCreate(context, version, at)
+        assertEquals(0, StoppedWithoutWarning.read(context).total)
+    }
+
+    @After fun restore() {
+        StoppedWithoutWarning.bootCountProvider = originalBoot
+        KeepAlive.enabled = originalEnabled
+        MessagingSettings(context).setListenerConnected(false)
+    }
+
+    /** O processo morre sem avisar: a marca "estava conectado" fica no disco e o processo seguinte começa do zero. */
+    private fun processDiesWhileConnected() {
+        MessagingSettings(context).setListenerConnected(true)
+        assertTrue(watch.getBoolean("listener_last_known_connected", false))
+    }
+
+    @Test fun `the flag follows the listener connection`() {
+        val settings = MessagingSettings(context)
+        settings.setListenerConnected(true)
+        assertTrue(watch.getBoolean("listener_last_known_connected", false))
+        settings.setListenerConnected(false)
+        assertFalse(watch.getBoolean("listener_last_known_connected", true))
+    }
+
+    @Test fun `the service writes the flag on connect, on disconnect and on destroy`() {
+        val controller = Robolectric.buildService(WhatsAppNotificationService::class.java).create()
+        val service = controller.get()
+        service.activeNotificationsProvider = { emptyArray() }
+        service.onListenerConnected()
+        assertTrue(watch.getBoolean("listener_last_known_connected", false))
+        service.onListenerDisconnected()
+        assertFalse(watch.getBoolean("listener_last_known_connected", true))
+        service.onListenerConnected()
+        controller.destroy()
+        assertFalse("destruir o serviço é parada COM aviso", watch.getBoolean("listener_last_known_connected", true))
+    }
+
+    @Test fun `process killed while connected and the robot on counts one stop without warning`() {
+        processDiesWhileConnected()
+        StoppedWithoutWarning.onAppCreate(context, version, at + 5_000L)
+        val counts = StoppedWithoutWarning.read(context)
+        assertEquals(1, counts.total)
+        assertEquals(at + 5_000L, counts.lastAt)
+        assertFalse("a marca é limpa depois de contar", watch.getBoolean("listener_last_known_connected", true))
+    }
+
+    @Test fun `counting happens once per death, not once per app creation`() {
+        processDiesWhileConnected()
+        StoppedWithoutWarning.onAppCreate(context, version, at + 1_000L)
+        StoppedWithoutWarning.onAppCreate(context, version, at + 2_000L)
+        StoppedWithoutWarning.onAppCreate(context, version, at + 3_000L)
+        assertEquals(1, StoppedWithoutWarning.read(context).total)
+    }
+
+    @Test fun `a listener that was already disconnected is not a stop without warning`() {
+        MessagingSettings(context).setListenerConnected(true)
+        MessagingSettings(context).setListenerConnected(false)
+        StoppedWithoutWarning.onAppCreate(context, version, at + 1_000L)
+        assertEquals(0, StoppedWithoutWarning.read(context).total)
+    }
+
+    @Test fun `robot paused or never configured is not counted and the flag is still cleared`() {
+        processDiesWhileConnected()
+        MessagingSettings(context).paused = true
+        StoppedWithoutWarning.onAppCreate(context, version, at + 1_000L)
+        assertEquals("a dona pausou: parar é o esperado", 0, StoppedWithoutWarning.read(context).total)
+        assertFalse(watch.getBoolean("listener_last_known_connected", true))
+
+        processDiesWhileConnected()
+        MessagingSettings(context).clearLocalData()
+        StoppedWithoutWarning.onAppCreate(context, version, at + 2_000L)
+        assertEquals(0, StoppedWithoutWarning.read(context).total)
+    }
+
+    @Test fun `an app update is not counted - the system kills the old process on purpose`() {
+        processDiesWhileConnected()
+        StoppedWithoutWarning.onAppCreate(context, version + 1, at + 1_000L)
+        assertEquals(0, StoppedWithoutWarning.read(context).total)
+        assertFalse(watch.getBoolean("listener_last_known_connected", true))
+
+        // A versão nova ficou registrada: a próxima morte já conta.
+        processDiesWhileConnected()
+        StoppedWithoutWarning.onAppCreate(context, version + 1, at + 2_000L)
+        assertEquals(1, StoppedWithoutWarning.read(context).total)
+    }
+
+    @Test fun `a phone restart is not counted either`() {
+        processDiesWhileConnected()
+        boot += 1
+        StoppedWithoutWarning.onAppCreate(context, version, at + 1_000L)
+        assertEquals(0, StoppedWithoutWarning.read(context).total)
+    }
+
+    @Test fun `the first run of this feature on an existing install is not counted`() {
+        watch.edit().clear().commit()
+        processDiesWhileConnected()
+        StoppedWithoutWarning.onAppCreate(context, version, at + 1_000L)
+        assertEquals(0, StoppedWithoutWarning.read(context).total)
+    }
+
+    @Test fun `it records whether the always-on mode was on so the two channels can be compared later`() {
+        processDiesWhileConnected()
+        StoppedWithoutWarning.onAppCreate(context, version, at + 1_000L, keepAliveOn = true)
+        processDiesWhileConnected()
+        StoppedWithoutWarning.onAppCreate(context, version, at + 2_000L, keepAliveOn = false)
+        processDiesWhileConnected()
+        StoppedWithoutWarning.onAppCreate(context, version, at + 3_000L, keepAliveOn = false)
+        val counts = StoppedWithoutWarning.read(context)
+        assertEquals(3, counts.total)
+        assertEquals(1, counts.withKeepAlive)
+        assertEquals(2, counts.withoutKeepAlive)
+        assertEquals(at + 3_000L, counts.lastAt)
+    }
+
+    @Test fun `by default the mode that was running is the build flag seen through KeepAlive`() {
+        KeepAlive.enabled = { false }
+        processDiesWhileConnected()
+        StoppedWithoutWarning.onAppCreate(context, version, at + 1_000L)
+        assertEquals(1, StoppedWithoutWarning.read(context).withoutKeepAlive)
+    }
+
+    @Test fun `Application onCreate runs the counter and survives a broken store`() {
+        processDiesWhileConnected()
+        watch.edit().putInt("last_version_code", BuildConfig.VERSION_CODE).putInt("last_boot_count", boot).commit()
+        (context as Application).onCreate()
+        assertEquals("o Application chama o contador", 1, StoppedWithoutWarning.read(context).total)
+    }
+}
