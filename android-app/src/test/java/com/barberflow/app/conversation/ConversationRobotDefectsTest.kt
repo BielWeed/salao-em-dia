@@ -10,6 +10,7 @@ import com.barberflow.app.data.BotSettingsEntity
 import com.barberflow.app.data.ClientEntity
 import com.barberflow.app.data.ConversationPreferencesEntity
 import com.barberflow.app.data.ProfessionalEntity
+import com.barberflow.app.data.ProfessionalServiceEntity
 import com.barberflow.app.data.ServiceEntity
 import com.barberflow.app.data.WorkingHoursEntity
 import kotlinx.coroutines.runBlocking
@@ -53,6 +54,8 @@ class ConversationRobotDefectsTest {
         db.dao().saveSettings(BotSettingsEntity(paused = false, timezone = "America/Sao_Paulo"))
         db.dao().saveService(ServiceEntity("cut", "Corte", 30, 1990))
         db.dao().saveProfessional(ProfessionalEntity("barber", "João"))
+        // No salão cada profissional só atende os serviços vinculados a ela.
+        db.dao().saveProfessionalService(ProfessionalServiceEntity("barber", "cut"))
         db.dao().saveWorkingHours(WorkingHoursEntity("wed", "barber", 3, 9 * 60, 18 * 60))
         db.dao().saveClient(ClientEntity("client", "Maria", "", source = null, nameConfirmed = true))
         db.dao().saveClient(ClientEntity("other", "Carlos", "", source = null, nameConfirmed = true))
@@ -205,6 +208,7 @@ class ConversationRobotDefectsTest {
     @Test
     fun `d3 - deactivated professional at review warns clearly without boa escolha or show`() = runBlocking {
         db.dao().saveProfessional(ProfessionalEntity("barber2", "Pedro", active = true))
+        db.dao().saveProfessionalService(ProfessionalServiceEntity("barber2", "cut"))
         db.dao().saveWorkingHours(WorkingHoursEntity("wed2", "barber2", 3, 9 * 60, 18 * 60))
 
         for (style in ConversationStyles.presetIds) {
@@ -260,6 +264,7 @@ class ConversationRobotDefectsTest {
     @Test
     fun `d4 - professional deactivated in TIME warns and returns to professionalsMenu without stacked warnings`() = runBlocking {
         db.dao().saveProfessional(ProfessionalEntity("barber2", "Pedro", active = true))
+        db.dao().saveProfessionalService(ProfessionalServiceEntity("barber2", "cut"))
         db.dao().saveWorkingHours(WorkingHoursEntity("wed2", "barber2", 3, 9 * 60, 18 * 60))
 
         // 1=Agendar, 1=Corte, 1=João, 1=Hoje 16/09 -> Step.TIME

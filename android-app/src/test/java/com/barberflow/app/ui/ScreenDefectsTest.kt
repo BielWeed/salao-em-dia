@@ -415,6 +415,7 @@ class ScreenDefectsTest : ShellHarness() {
             runBlocking {
                 db.dao().saveProfessional(ProfessionalEntity("p1", "Rafael"))
                 db.dao().saveService(ServiceEntity("s1", "Corte", 30, 3_500L))
+                db.dao().saveProfessionalService(ProfessionalServiceEntity("p1", "s1"))
                 db.dao().saveWorkingHours(WorkingHoursEntity("w1", "p1", 1, 9 * 60, 12 * 60))
             }
             val activity = launch(AppNavigationState().navigate(Destination.Tab(MainTab.AGENDA)))
@@ -441,6 +442,7 @@ class ScreenDefectsTest : ShellHarness() {
                 db.dao().saveSettings(BotSettingsEntity(timezone = "America/Noronha"))
                 db.dao().saveProfessional(ProfessionalEntity("p1", "Rafael"))
                 db.dao().saveService(ServiceEntity("s1", "Corte", 30, 3_500L))
+                db.dao().saveProfessionalService(ProfessionalServiceEntity("p1", "s1"))
                 db.dao().saveWorkingHours(WorkingHoursEntity("w1", "p1", 1, 9 * 60, 12 * 60))
             }
             val activity = launch(AppNavigationState().navigate(Destination.Tab(MainTab.AGENDA)))
