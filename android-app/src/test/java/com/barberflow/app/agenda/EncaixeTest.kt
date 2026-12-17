@@ -2,6 +2,7 @@ package com.barberflow.app.agenda
 
 import com.barberflow.app.data.AppointmentEntity
 import com.barberflow.app.data.ProfessionalEntity
+import com.barberflow.app.data.ProfessionalServiceEntity
 import com.barberflow.app.data.ServiceEntity
 import com.barberflow.app.data.TimeBlockEntity
 import com.barberflow.app.data.WorkingHoursEntity
@@ -586,9 +587,13 @@ class EncaixeTest {
         val service45 = ServiceEntity("s45", "Corte + barba", 45, 5500L, active = true)
         val service90 = ServiceEntity("s90", "Completo", 90, 9000L, active = true)
         val barber = ProfessionalEntity(joao, "João", active = true)
+        val links = listOf(
+            ProfessionalServiceEntity(joao, service45.id),
+            ProfessionalServiceEntity(joao, service90.id),
+        )
         val wh = listOf(hours("wed", 9, 0, 12, 0))
         val now = epochMs(LocalTime.of(8, 0))
-        val slots45 = bookingFreeSlots(wednesday, service45, barber, now, zone, wh, emptyList(), emptyList())
+        val slots45 = bookingFreeSlots(wednesday, service45, barber, now, zone, wh, emptyList(), emptyList(), links)
 
         // 09:30 está fora da grade de 45 min, mas é preservado com encaixe ligado e limpo com encaixe desligado.
         assertEquals(
@@ -605,6 +610,7 @@ class EncaixeTest {
                 workingHours = wh,
                 blocks = emptyList(),
                 appointments = emptyList(),
+                professionalServices = links,
             ),
         )
         assertNull(
@@ -620,10 +626,11 @@ class EncaixeTest {
                 workingHours = wh,
                 blocks = emptyList(),
                 appointments = emptyList(),
+                professionalServices = links,
             ),
         )
         // Com serviço de 90 min, 11:00 não cabe até 12:00 -> deve limpar mesmo com encaixe ligado.
-        val slots90 = bookingFreeSlots(wednesday, service90, barber, now, zone, wh, emptyList(), emptyList())
+        val slots90 = bookingFreeSlots(wednesday, service90, barber, now, zone, wh, emptyList(), emptyList(), links)
         assertNull(
             reconcileSelectedBookingTime(
                 currentSelected = LocalTime.of(11, 0),
@@ -637,6 +644,7 @@ class EncaixeTest {
                 workingHours = wh,
                 blocks = emptyList(),
                 appointments = emptyList(),
+                professionalServices = links,
             ),
         )
     }

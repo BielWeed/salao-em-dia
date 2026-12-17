@@ -8,6 +8,7 @@ import com.barberflow.app.data.BotSettingsEntity
 import com.barberflow.app.data.ClientEntity
 import com.barberflow.app.data.ConversationPreferencesEntity
 import com.barberflow.app.data.ProfessionalEntity
+import com.barberflow.app.data.ProfessionalServiceEntity
 import com.barberflow.app.data.ServiceEntity
 import com.barberflow.app.data.WorkingHoursEntity
 import kotlinx.coroutines.runBlocking
@@ -33,6 +34,7 @@ class ConversationMenusModeTest {
         db.dao().saveClient(ClientEntity("client", "Maria", ""))
         db.dao().saveService(ServiceEntity("cut", "Corte", 30, 1990))
         db.dao().saveProfessional(ProfessionalEntity("barber", "João"))
+        db.dao().saveProfessionalService(ProfessionalServiceEntity("barber", "cut"))
         db.dao().saveWorkingHours(WorkingHoursEntity("hours", "barber", 3, 540, 1080))
         db.dao().saveConversationPreferences(ConversationPreferencesEntity(menusOnly = true))
     }

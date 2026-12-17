@@ -6,6 +6,9 @@ import com.barberflow.app.data.ProfessionalEntity
 import com.barberflow.app.data.ServiceEntity
 import com.barberflow.app.data.TimeBlockEntity
 import com.barberflow.app.data.WorkingHoursEntity
+import com.barberflow.app.data.eligibleServicesForProfessional
+import com.barberflow.app.domain.ProfessionalServiceLink
+import com.barberflow.app.domain.performs
 import java.text.Normalizer
 import java.time.DayOfWeek
 import java.time.Instant
@@ -411,10 +414,24 @@ internal fun resolveFocusedProfessionalId(
     else -> resolveEffectiveProfessionalFilter(activeProfessionals, selectedFilterId)
 }
 
-/** Duração em ms do serviço ativo mais curto, usada como passo de horários livres na Agenda. */
-internal fun shortestActiveServiceDurationMs(services: List<ServiceEntity>): Long? =
-    services.filter { it.active && it.durationMinutes > 0 }
+/**
+ * Duração em ms do serviço ativo mais curto, usada como passo de horários livres na Agenda.
+ * Quando [professionalId] é informado, considera apenas os serviços ativos que esse profissional realiza.
+ */
+internal fun shortestActiveServiceDurationMs(
+    services: List<ServiceEntity>,
+    professionalId: String? = null,
+    professionalServices: Collection<ProfessionalServiceLink> = emptyList(),
+): Long? {
+    val candidates = if (professionalId == null) {
+        services.filter { it.active }
+    } else {
+        eligibleServicesForProfessional(services, professionalId, professionalServices)
+    }
+    return candidates
+        .filter { it.durationMinutes > 0 }
         .minOfOrNull { it.durationMinutes * 60_000L }
+}
 
 /**
  * Filtra os agendamentos do período (Dia ou Semana no fuso [zone]), aplica filtro opcional de profissional,
@@ -550,7 +567,7 @@ internal fun buildDayTimeline(
     )
 }
 
-/** Horários livres para Novo agendamento (recusa serviço ou profissional inativo). */
+/** Horários livres para Novo agendamento (recusa serviço/profissional inativo ou sem vínculo). */
 internal fun bookingFreeSlots(
     date: LocalDate,
     service: ServiceEntity?,
@@ -560,9 +577,11 @@ internal fun bookingFreeSlots(
     workingHours: List<WorkingHoursEntity>,
     blocks: List<TimeBlockEntity>,
     appointments: List<AppointmentEntity>,
+    professionalServices: Collection<ProfessionalServiceLink> = emptyList(),
 ): List<LocalTime> {
     if (service == null || !service.active || service.durationMinutes <= 0) return emptyList()
     if (professional == null || !professional.active) return emptyList()
+    if (!performs(professional.id, service.id, professionalServices)) return emptyList()
     return freeSlots(
         date = date,
         durationMs = service.durationMinutes * 60_000L,
@@ -669,12 +688,14 @@ internal fun reconcileSelectedBookingTime(
     workingHours: List<WorkingHoursEntity>,
     blocks: List<TimeBlockEntity>,
     appointments: List<AppointmentEntity>,
+    professionalServices: Collection<ProfessionalServiceLink> = emptyList(),
 ): LocalTime? {
     if (currentSelected == null) return null
-    if (currentSelected in availableSlots) return currentSelected
-    if (!permitirEncaixe) return null
     if (service == null || !service.active || service.durationMinutes <= 0) return null
     if (professional == null || !professional.active) return null
+    if (!performs(professional.id, service.id, professionalServices)) return null
+    if (currentSelected in availableSlots) return currentSelected
+    if (!permitirEncaixe) return null
     val result = encaixeValido(
         date = date,
         start = currentSelected,

@@ -10,6 +10,7 @@ import com.barberflow.app.data.BookingStore
 import com.barberflow.app.data.BotSettingsEntity
 import com.barberflow.app.data.ClientEntity
 import com.barberflow.app.data.ProfessionalEntity
+import com.barberflow.app.data.ProfessionalServiceEntity
 import com.barberflow.app.data.ServiceEntity
 import com.barberflow.app.data.WorkingHoursEntity
 import kotlinx.coroutines.CompletableDeferred
@@ -224,6 +225,7 @@ class ConcurrentClientsTest {
         db.dao().saveSettings(BotSettingsEntity(paused = true))
         db.dao().saveService(ServiceEntity("cut", "Corte", 30, 1990))
         db.dao().saveProfessional(ProfessionalEntity("barber", "João"))
+        db.dao().saveProfessionalService(ProfessionalServiceEntity("barber", "cut"))
         db.dao().saveWorkingHours(WorkingHoursEntity("wed", "barber", 3, 9 * 60, 18 * 60))
     }
 
@@ -1782,6 +1784,7 @@ class ConcurrentClientsTest {
                     db2.dao().saveSettings(BotSettingsEntity(paused = true))
                     db2.dao().saveService(ServiceEntity("cut", "Corte", 30, 1990))
                     db2.dao().saveProfessional(ProfessionalEntity("barber", "João"))
+                    db2.dao().saveProfessionalService(ProfessionalServiceEntity("barber", "cut"))
                     db2.dao().saveWorkingHours(WorkingHoursEntity("wed", "barber", 3, 9 * 60, 18 * 60))
                     db2.dao().saveClient(ClientEntity("t45-iso-c2", "Cliente Isolado 2", ""))
                     bindings2.observe(sharedChat, "Cliente Isolado 2", baseClock)

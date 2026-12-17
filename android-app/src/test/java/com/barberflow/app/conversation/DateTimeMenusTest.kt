@@ -32,6 +32,7 @@ class DateTimeMenusTest {
         db.dao().saveClient(ClientEntity("client", "Maria", ""))
         db.dao().saveService(ServiceEntity("service-private", "Corte", 30, 1990))
         db.dao().saveProfessional(ProfessionalEntity("barber-private", "João"))
+        db.dao().saveProfessionalService(ProfessionalServiceEntity("barber-private", "service-private"))
         db.dao().saveWorkingHours(WorkingHoursEntity("wed", "barber-private", 3, 540, 1080))
     }
     @After fun cleanup() { db.close(); context.deleteDatabase("dtmenus.db") }

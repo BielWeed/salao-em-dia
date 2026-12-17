@@ -34,6 +34,7 @@ class BookingActionsConversationTest {
         db.dao().saveSettings(BotSettingsEntity(paused = false))
         db.dao().saveService(ServiceEntity("cut", "Corte", 30, 1990))
         db.dao().saveProfessional(ProfessionalEntity("barber", "João"))
+        db.dao().saveProfessionalService(ProfessionalServiceEntity("barber", "cut"))
         db.dao().saveClient(ClientEntity("client", "Maria", ""))
         db.dao().saveClient(ClientEntity("other", "Outra pessoa", ""))
         db.dao().saveWorkingHours(WorkingHoursEntity("wed", "barber", 3, 9 * 60, 18 * 60))

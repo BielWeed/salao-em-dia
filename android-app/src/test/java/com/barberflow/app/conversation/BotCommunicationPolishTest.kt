@@ -9,6 +9,7 @@ import com.barberflow.app.data.BotSettingsEntity
 import com.barberflow.app.data.ClientEntity
 import com.barberflow.app.data.ConversationPreferencesEntity
 import com.barberflow.app.data.ProfessionalEntity
+import com.barberflow.app.data.ProfessionalServiceEntity
 import com.barberflow.app.data.ServiceEntity
 import com.barberflow.app.data.WorkingHoursEntity
 import kotlinx.coroutines.flow.first
@@ -98,6 +99,7 @@ class BotCommunicationPolishTest {
         db.dao().saveSettings(BotSettingsEntity(paused = false, timezone = "America/Sao_Paulo"))
         db.dao().saveService(ServiceEntity("cut", "Corte", 30, 4000))
         db.dao().saveProfessional(ProfessionalEntity("rafa", "Rafa"))
+        db.dao().saveProfessionalService(ProfessionalServiceEntity("rafa", "cut"))
         db.dao().saveWorkingHours(WorkingHoursEntity("wed", "rafa", 3, 9 * 60, 18 * 60))
         db.dao().saveWorkingHours(WorkingHoursEntity("thu", "rafa", 4, 9 * 60, 18 * 60))
         db.dao().saveClient(ClientEntity("client", "carlos eduardo", "", source = null, nameConfirmed = true))
@@ -530,6 +532,10 @@ class BotCommunicationPolishTest {
             val code = "%02d".format(Locale.ROOT, i)
             db.dao().saveProfessional(ProfessionalEntity("prof-$code", "Barbeiro $code", active = true))
             db.dao().saveWorkingHours(WorkingHoursEntity("wh-$code", "prof-$code", 3, 9 * 60, 18 * 60))
+            for (j in 1..12) {
+                val svcCode = "%02d".format(Locale.ROOT, j)
+                db.dao().saveProfessionalService(ProfessionalServiceEntity("prof-$code", "svc-$svcCode"))
+            }
         }
 
         // 1) SERVICES pagination (12 items => 9 + Ver mais, then 3 + Anteriores).

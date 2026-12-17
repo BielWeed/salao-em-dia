@@ -35,6 +35,7 @@ class LocalConversationConfigurationTest {
         db.dao().saveClient(ClientEntity("client", "Cliente", ""))
         db.dao().saveService(ServiceEntity("cut", "Corte", 30, 1990))
         db.dao().saveProfessional(ProfessionalEntity("barber", "João"))
+        db.dao().saveProfessionalService(ProfessionalServiceEntity("barber", "cut"))
         db.dao().saveWorkingHours(WorkingHoursEntity("hours", "barber", 3, 540, 1080))
     }
     @After fun teardown() { db.close() }

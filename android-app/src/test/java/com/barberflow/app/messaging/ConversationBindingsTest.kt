@@ -105,6 +105,7 @@ class ConversationBindingsTest {
     @Test fun `block cancels pending and session keeps client and bookings and survives 7 day prune`() = runBlocking {
         db.dao().saveService(ServiceEntity("cut", "Corte", 30, 1990))
         db.dao().saveProfessional(ProfessionalEntity("barber", "João"))
+        db.dao().saveProfessionalService(ProfessionalServiceEntity("barber", "cut"))
         db.dao().saveWorkingHours(WorkingHoursEntity("wed", "barber", 3, 540, 1080))
         val start = java.time.Instant.parse("2026-09-16T13:00:00Z").toEpochMilli()
         assertTrue(BookingStore(db).reserve(AppointmentEntity("bk1", "c1", "barber", "cut", start, start + 1_800_000L, "CONFIRMED")))
@@ -255,6 +256,7 @@ class ConversationBindingsTest {
     @Test fun `separate unlinks leaves active clears session menu and pending outbox keeps client and bookings and refuses blocked`() = runBlocking {
         db.dao().saveService(ServiceEntity("cut", "Corte", 30, 1990))
         db.dao().saveProfessional(ProfessionalEntity("barber", "João"))
+        db.dao().saveProfessionalService(ProfessionalServiceEntity("barber", "cut"))
         db.dao().saveWorkingHours(WorkingHoursEntity("wed", "barber", 3, 540, 1080))
         val start = java.time.Instant.parse("2026-09-16T13:00:00Z").toEpochMilli()
         assertTrue(BookingStore(db).reserve(AppointmentEntity("bk1", "c1", "barber", "cut", start, start + 1_800_000L, "CONFIRMED")))

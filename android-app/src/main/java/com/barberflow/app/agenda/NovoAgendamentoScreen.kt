@@ -71,6 +71,9 @@ import com.barberflow.app.data.AppDatabase
 import com.barberflow.app.data.AppointmentEntity
 import com.barberflow.app.data.BookingStore
 import com.barberflow.app.data.ClientEntity
+import com.barberflow.app.data.eligibleProfessionals
+import com.barberflow.app.data.eligibleServicesForProfessional
+import com.barberflow.app.domain.performs
 import com.barberflow.app.screens.AppData
 import com.barberflow.app.screens.ScreenHost
 import com.barberflow.app.ui.shell.Destination
@@ -131,30 +134,64 @@ internal fun NovoAgendamentoScreen(
 
     val activeProfessionals = remember(data.professionals) { data.professionals.filter { it.active } }
     val activeServices = remember(data.services) { data.services.filter { it.active } }
+    val preselectedProfessionalId = args.professionalId?.takeIf { it.isNotBlank() }
+    val catalogLoaded = data.servicesLoaded && data.professionalsLoaded && data.professionalServicesLoaded
+    val filterServicesByPreselected = preselectedProfessionalId != null &&
+        professionalId == preselectedProfessionalId &&
+        activeProfessionals.any { it.id == preselectedProfessionalId }
+    val visibleServices = remember(
+        activeServices,
+        filterServicesByPreselected,
+        preselectedProfessionalId,
+        data.professionalServices,
+    ) {
+        if (filterServicesByPreselected && preselectedProfessionalId != null) {
+            eligibleServicesForProfessional(activeServices, preselectedProfessionalId, data.professionalServices)
+        } else {
+            activeServices
+        }
+    }
+    val selectedService = visibleServices.find { it.id == serviceId }
+    val eligibleProfessionalsForService = remember(
+        activeProfessionals,
+        selectedService,
+        data.professionalServices,
+    ) {
+        if (selectedService != null) {
+            eligibleProfessionals(activeProfessionals, selectedService.id, data.professionalServices)
+        } else {
+            activeProfessionals
+        }
+    }
 
-    LaunchedEffect(data.professionalsLoaded, data.professionals) {
-        if (data.professionalsLoaded) {
-            if (professionalId.isNotEmpty() && activeProfessionals.none { it.id == professionalId }) {
-                professionalId = ""
-            } else if (professionalId.isEmpty() && activeProfessionals.size == 1) {
-                professionalId = activeProfessionals.first().id
+    LaunchedEffect(catalogLoaded, visibleServices, serviceId) {
+        if (catalogLoaded) {
+            if (serviceId.isNotEmpty() && visibleServices.none { it.id == serviceId }) {
+                serviceId = ""
+                selectedTimeText = ""
+            } else if (serviceId.isEmpty() && visibleServices.size == 1) {
+                serviceId = visibleServices.first().id
             }
         }
     }
 
-    LaunchedEffect(data.servicesLoaded, data.services) {
-        if (data.servicesLoaded) {
-            if (serviceId.isNotEmpty() && activeServices.none { it.id == serviceId }) {
-                serviceId = ""
-            } else if (serviceId.isEmpty() && activeServices.size == 1) {
-                serviceId = activeServices.first().id
+    LaunchedEffect(catalogLoaded, eligibleProfessionalsForService, selectedService?.id, professionalId) {
+        if (catalogLoaded) {
+            if (professionalId.isNotEmpty() && eligibleProfessionalsForService.none { it.id == professionalId }) {
+                professionalId = if (selectedService != null && eligibleProfessionalsForService.size == 1) {
+                    eligibleProfessionalsForService.first().id
+                } else {
+                    ""
+                }
+                selectedTimeText = ""
+            } else if (professionalId.isEmpty() && eligibleProfessionalsForService.size == 1) {
+                professionalId = eligibleProfessionalsForService.first().id
             }
         }
     }
 
     val selectedClient = data.clients.find { it.id == clientId }
-    val selectedProfessional = activeProfessionals.find { it.id == professionalId }
-    val selectedService = activeServices.find { it.id == serviceId }
+    val selectedProfessional = eligibleProfessionalsForService.find { it.id == professionalId }
     val selectedDate = parseIsoDateOrDefault(selectedDateText, today)
     val selectedLocalTime = parseIsoTimeOrNull(selectedTimeText)
 
@@ -167,6 +204,7 @@ internal fun NovoAgendamentoScreen(
         data.workingHours,
         data.timeBlocks,
         data.appointments,
+        data.professionalServices,
     ) {
         bookingFreeSlots(
             date = selectedDate,
@@ -177,6 +215,7 @@ internal fun NovoAgendamentoScreen(
             workingHours = data.workingHours,
             blocks = data.timeBlocks,
             appointments = data.appointments,
+            professionalServices = data.professionalServices,
         )
     }
 
@@ -191,10 +230,12 @@ internal fun NovoAgendamentoScreen(
         data.workingHours,
         data.timeBlocks,
         data.appointments,
+        data.professionalServices,
     ) {
         if (!permitirEncaixe || selectedLocalTime == null || selectedService == null ||
             !selectedService.active || selectedService.durationMinutes <= 0 ||
-            selectedProfessional == null || !selectedProfessional.active
+            selectedProfessional == null || !selectedProfessional.active ||
+            !performs(selectedProfessional.id, selectedService.id, data.professionalServices)
         ) {
             false
         } else {
@@ -219,8 +260,7 @@ internal fun NovoAgendamentoScreen(
     // ausente a lista de livres é vazia e apagaria o horário que o toque de origem já trazia.
     val hoursLoaded = selectedProfessional != null && data.workingHours.any { it.professionalId == selectedProfessional.id }
     LaunchedEffect(
-        data.servicesLoaded,
-        data.professionalsLoaded,
+        catalogLoaded,
         selectedService?.id,
         selectedProfessional?.id,
         selectedDate,
@@ -229,7 +269,7 @@ internal fun NovoAgendamentoScreen(
         hoursLoaded,
         permitirEncaixe,
     ) {
-        if (hoursLoaded && selectedService != null && selectedProfessional != null && selectedLocalTime != null) {
+        if (catalogLoaded && hoursLoaded && selectedService != null && selectedProfessional != null && selectedLocalTime != null) {
             if (readySlot == null) {
                 selectedTimeText = ""
             }
@@ -237,7 +277,7 @@ internal fun NovoAgendamentoScreen(
         if (!permitirEncaixe) {
             encaixeError = null
             showTimePicker = false
-        } else if (data.servicesLoaded && data.professionalsLoaded && (selectedService == null || selectedProfessional == null)) {
+        } else if (catalogLoaded && (selectedService == null || selectedProfessional == null)) {
             showTimePicker = false
         }
     }
@@ -341,13 +381,15 @@ internal fun NovoAgendamentoScreen(
                 AgendaSectionLabel("Serviço")
                 if (activeServices.isEmpty()) {
                     EmptySelectionHint("Nenhum serviço ativo cadastrado. Cadastre em Salão.")
+                } else if (visibleServices.isEmpty()) {
+                    EmptySelectionHint("Este profissional não faz nenhum serviço ativo. Ajuste em Salão › Equipe.")
                 } else {
                     FlowRow(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        activeServices.forEach { service ->
+                        visibleServices.forEach { service ->
                             SelectableChip(
                                 label = "${service.name} · ${service.durationMinutes} min · ${formatPriceBrl(service.priceCents)}",
                                 selected = service.id == serviceId,
@@ -356,29 +398,46 @@ internal fun NovoAgendamentoScreen(
                                     serviceId = service.id
                                     encaixeError = null
                                     reserveError = null
-                                    if (selectedProfessional != null && selectedLocalTime != null) {
+                                    val nextEligible = eligibleProfessionals(
+                                        activeProfessionals,
+                                        service.id,
+                                        data.professionalServices,
+                                    )
+                                    val nextProfessional = when {
+                                        selectedProfessional != null && nextEligible.any { it.id == selectedProfessional.id } ->
+                                            selectedProfessional
+                                        nextEligible.size == 1 -> nextEligible.first()
+                                        else -> null
+                                    }
+                                    val professionalChanged = nextProfessional?.id != professionalId
+                                    professionalId = nextProfessional?.id.orEmpty()
+                                    if (nextProfessional == null) {
+                                        selectedTimeText = ""
+                                    } else if (selectedLocalTime != null) {
                                         val nextSlots = bookingFreeSlots(
                                             date = selectedDate,
                                             service = service,
-                                            professional = selectedProfessional,
+                                            professional = nextProfessional,
                                             nowEpochMs = nowEpochMs,
                                             zone = zone,
                                             workingHours = data.workingHours,
                                             blocks = data.timeBlocks,
                                             appointments = data.appointments,
+                                            professionalServices = data.professionalServices,
                                         )
-                                        if (reconcileSelectedBookingTime(
+                                        if (professionalChanged || reconcileSelectedBookingTime(
                                                 currentSelected = selectedLocalTime,
                                                 availableSlots = nextSlots,
                                                 permitirEncaixe = permitirEncaixe,
                                                 date = selectedDate,
                                                 service = service,
-                                                professional = selectedProfessional,
+                                                professional = nextProfessional,
                                                 nowEpochMs = nowEpochMs,
                                                 zone = zone,
                                                 workingHours = data.workingHours,
                                                 blocks = data.timeBlocks,
                                                 appointments = data.appointments,
+                                                professionalServices = data.professionalServices,
                                             ) == null
                                         ) {
                                             selectedTimeText = ""
@@ -399,13 +458,15 @@ internal fun NovoAgendamentoScreen(
                 AgendaSectionLabel("Com quem")
                 if (activeProfessionals.isEmpty()) {
                     EmptySelectionHint("Nenhum profissional ativo cadastrado. Cadastre em Salão.")
+                } else if (selectedService != null && eligibleProfessionalsForService.isEmpty()) {
+                    EmptySelectionHint("Ninguém da equipe faz este serviço. Ajuste em Salão › Serviços.")
                 } else {
                     FlowRow(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        activeProfessionals.forEach { professional ->
+                        eligibleProfessionalsForService.forEach { professional ->
                             SelectableChip(
                                 label = professional.name,
                                 selected = professional.id == professionalId,
@@ -424,6 +485,7 @@ internal fun NovoAgendamentoScreen(
                                             workingHours = data.workingHours,
                                             blocks = data.timeBlocks,
                                             appointments = data.appointments,
+                                            professionalServices = data.professionalServices,
                                         )
                                         if (reconcileSelectedBookingTime(
                                                 currentSelected = selectedLocalTime,
@@ -437,6 +499,7 @@ internal fun NovoAgendamentoScreen(
                                                 workingHours = data.workingHours,
                                                 blocks = data.timeBlocks,
                                                 appointments = data.appointments,
+                                                professionalServices = data.professionalServices,
                                             ) == null
                                         ) {
                                             selectedTimeText = ""
@@ -470,6 +533,7 @@ internal fun NovoAgendamentoScreen(
                                 workingHours = data.workingHours,
                                 blocks = data.timeBlocks,
                                 appointments = data.appointments,
+                                professionalServices = data.professionalServices,
                             )
                             if (reconcileSelectedBookingTime(
                                     currentSelected = selectedLocalTime,
@@ -483,6 +547,7 @@ internal fun NovoAgendamentoScreen(
                                     workingHours = data.workingHours,
                                     blocks = data.timeBlocks,
                                     appointments = data.appointments,
+                                    professionalServices = data.professionalServices,
                                 ) == null
                             ) {
                                 selectedTimeText = ""
@@ -584,6 +649,7 @@ internal fun NovoAgendamentoScreen(
                         selectedClient != null &&
                         selectedProfessional != null &&
                         selectedService != null &&
+                        performs(selectedProfessional.id, selectedService.id, data.professionalServices) &&
                         readySlot != null
                     Button(
                         onClick = {
@@ -661,6 +727,7 @@ internal fun NovoAgendamentoScreen(
                         workingHours = data.workingHours,
                         blocks = data.timeBlocks,
                         appointments = data.appointments,
+                        professionalServices = data.professionalServices,
                     )
                     if (reconcileSelectedBookingTime(
                             currentSelected = selectedLocalTime,
@@ -674,6 +741,7 @@ internal fun NovoAgendamentoScreen(
                             workingHours = data.workingHours,
                             blocks = data.timeBlocks,
                             appointments = data.appointments,
+                            professionalServices = data.professionalServices,
                         ) == null
                     ) {
                         selectedTimeText = ""
@@ -683,7 +751,9 @@ internal fun NovoAgendamentoScreen(
         )
     }
 
-    if (showTimePicker && permitirEncaixe && selectedProfessional != null && selectedService != null) {
+    if (showTimePicker && permitirEncaixe && selectedProfessional != null && selectedService != null &&
+        performs(selectedProfessional.id, selectedService.id, data.professionalServices)
+    ) {
         val initialTime = remember(selectedDate, selectedProfessional.id, selectedLocalTime, availableSlots, data.workingHours) {
             defaultEncaixePickerTime(
                 selectedTime = selectedLocalTime,

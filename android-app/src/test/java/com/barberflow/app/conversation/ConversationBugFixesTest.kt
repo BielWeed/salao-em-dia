@@ -11,6 +11,7 @@ import com.barberflow.app.data.BotSettingsEntity
 import com.barberflow.app.data.ClientEntity
 import com.barberflow.app.data.ConversationPreferencesEntity
 import com.barberflow.app.data.ProfessionalEntity
+import com.barberflow.app.data.ProfessionalServiceEntity
 import com.barberflow.app.data.ServiceEntity
 import com.barberflow.app.data.WorkingHoursEntity
 import kotlinx.coroutines.runBlocking
@@ -59,6 +60,7 @@ class ConversationBugFixesTest {
         db.dao().saveSettings(BotSettingsEntity(paused = false, timezone = "America/Sao_Paulo"))
         db.dao().saveService(ServiceEntity("cut", "Corte", 30, 1990))
         db.dao().saveProfessional(ProfessionalEntity("barber", "João"))
+        db.dao().saveProfessionalService(ProfessionalServiceEntity("barber", "cut"))
         db.dao().saveWorkingHours(WorkingHoursEntity("wed", "barber", 3, 9 * 60, 18 * 60))
         db.dao().saveClient(ClientEntity("client", "Maria", "", source = null, nameConfirmed = true))
         db.dao().saveClient(ClientEntity("other", "Carlos", "", source = null, nameConfirmed = true))
@@ -226,6 +228,7 @@ class ConversationBugFixesTest {
     fun `defect 4 - slotFreeFor rejects slot when only other barber is off duty or selected barber became inactive`() = runBlocking {
         // Pedro está ativo, mas só trabalha na quinta (dia 4) — está de folga na quarta (dia 3).
         db.dao().saveProfessional(ProfessionalEntity("barber2", "Pedro", active = true))
+        db.dao().saveProfessionalService(ProfessionalServiceEntity("barber2", "cut"))
         db.dao().saveWorkingHours(WorkingHoursEntity("thu2", "barber2", 4, 9 * 60, 18 * 60))
 
         // Lista de profissionais: 1=João, 2=Pedro, 3=Qualquer disponível.

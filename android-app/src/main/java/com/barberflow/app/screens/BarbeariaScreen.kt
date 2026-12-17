@@ -26,6 +26,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material3.Button
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -72,12 +73,17 @@ import com.barberflow.app.barbearia.parsePriceCents
 import com.barberflow.app.data.AppDatabase
 import com.barberflow.app.data.ProfessionalEntity
 import com.barberflow.app.data.ServiceEntity
+import com.barberflow.app.data.eligibleProfessionals
+import com.barberflow.app.data.replaceServicesForProfessional
+import com.barberflow.app.data.saveProfessionalWithServices
+import com.barberflow.app.data.saveServiceWithProfessionals
 import com.barberflow.app.ui.shell.BarbeariaSection
 import com.barberflow.app.ui.shell.ScreenColumn
 import com.barberflow.app.ui.shell.SubHeader
 import com.barberflow.app.ui.shell.TabHeader
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import org.json.JSONArray
 import java.util.UUID
 
 /**
@@ -102,22 +108,37 @@ internal fun BarbeariaScreen(
     var serviceName by rememberSaveable { mutableStateOf("") }
     var serviceDuration by rememberSaveable { mutableStateOf("30") }
     var servicePrice by rememberSaveable { mutableStateOf("30,00") }
+    var serviceProfessionalIdsJson by rememberSaveable { mutableStateOf("[]") }
+    var serviceProfessionalsDirty by rememberSaveable { mutableStateOf(false) }
     var serviceNameError by rememberSaveable { mutableStateOf(false) }
     var serviceDurationError by rememberSaveable { mutableStateOf(false) }
     var servicePriceError by rememberSaveable { mutableStateOf(false) }
 
     var newProSheetOpen by rememberSaveable { mutableStateOf(false) }
     var newProName by rememberSaveable { mutableStateOf("") }
+    var newProServiceIdsJson by rememberSaveable { mutableStateOf("[]") }
     var newProNameError by rememberSaveable { mutableStateOf(false) }
 
     var selectedProfessionalId by rememberSaveable { mutableStateOf<String?>(null) }
     var editProName by rememberSaveable { mutableStateOf("") }
     var editProNameError by rememberSaveable { mutableStateOf(false) }
+    var editProServiceIdsJson by rememberSaveable { mutableStateOf("[]") }
+    var editProServicesDirty by rememberSaveable { mutableStateOf(false) }
 
     val selectedProfessional = selectedProfessionalId?.let { id -> professionals.find { it.id == id } }
     LaunchedEffect(data.professionalsLoaded, selectedProfessionalId, selectedProfessional) {
         if (data.professionalsLoaded && selectedProfessionalId != null && selectedProfessional == null) {
             selectedProfessionalId = null
+            editProServicesDirty = false
+        }
+    }
+
+    LaunchedEffect(selectedProfessional?.id, data.professionalServicesLoaded, data.professionalServices, editProServicesDirty) {
+        val proId = selectedProfessional?.id
+        if (proId != null && data.professionalServicesLoaded && !editProServicesDirty) {
+            editProServiceIdsJson = encodeIdSet(
+                data.professionalServices.filter { it.professionalId == proId }.map { it.serviceId },
+            )
         }
     }
 
@@ -126,11 +147,22 @@ internal fun BarbeariaScreen(
         if (data.servicesLoaded && serviceSheetOpen && editingServiceId != null && editingService == null) {
             serviceSheetOpen = false
             editingServiceId = null
+            serviceProfessionalsDirty = false
+        }
+    }
+
+    LaunchedEffect(serviceSheetOpen, editingServiceId, data.professionalServicesLoaded, data.professionalServices, serviceProfessionalsDirty) {
+        val svcId = editingServiceId
+        if (serviceSheetOpen && svcId != null && data.professionalServicesLoaded && !serviceProfessionalsDirty) {
+            serviceProfessionalIdsJson = encodeIdSet(
+                data.professionalServices.filter { it.serviceId == svcId }.map { it.professionalId },
+            )
         }
     }
 
     BackHandler(enabled = selectedProfessional != null) {
         selectedProfessionalId = null
+        editProServicesDirty = false
     }
 
     val scroll = rememberScrollState()
@@ -144,6 +176,7 @@ internal fun BarbeariaScreen(
     }
 
     if (selectedProfessional != null) {
+        val selectedProServiceIds = remember(editProServiceIdsJson) { decodeIdSet(editProServiceIdsJson) }
         ProfessionalDetailView(
             db = db,
             data = data,
@@ -151,6 +184,7 @@ internal fun BarbeariaScreen(
             professional = selectedProfessional,
             editName = editProName,
             nameError = editProNameError,
+            selectedServiceIds = selectedProServiceIds,
             onNameChange = {
                 editProName = it
                 if (editProNameError && it.isNotBlank()) editProNameError = false
@@ -176,7 +210,24 @@ internal fun BarbeariaScreen(
                     "Profissional atualizado. Agendamentos existentes foram preservados."
                 }
             },
-            onBack = { selectedProfessionalId = null },
+            onToggleService = { svcId, checked ->
+                val updated = if (checked) selectedProServiceIds + svcId else selectedProServiceIds - svcId
+                editProServiceIdsJson = encodeIdSet(updated)
+                editProServicesDirty = true
+            },
+            onSaveServices = {
+                val targetId = selectedProfessional.id
+                val idsToSave = decodeIdSet(editProServiceIdsJson)
+                host.execute {
+                    replaceServicesForProfessional(db, targetId, idsToSave)
+                    withContext(Dispatchers.Main) { editProServicesDirty = false }
+                    "Serviços do profissional salvos."
+                }
+            },
+            onBack = {
+                selectedProfessionalId = null
+                editProServicesDirty = false
+            },
         )
     } else if (selectedProfessionalId != null && !data.professionalsLoaded) {
         Box(Modifier.fillMaxSize())
@@ -203,6 +254,8 @@ internal fun BarbeariaScreen(
                     serviceName = ""
                     serviceDuration = "30"
                     servicePrice = "30,00"
+                    serviceProfessionalIdsJson = encodeIdSet(professionals.filter { it.active }.map { it.id })
+                    serviceProfessionalsDirty = false
                     serviceNameError = false
                     serviceDurationError = false
                     servicePriceError = false
@@ -229,13 +282,22 @@ internal fun BarbeariaScreen(
                                     color = MaterialTheme.colorScheme.surfaceVariant,
                                 )
                             }
+                            val noActiveProfessional = item.active &&
+                                data.professionalsLoaded &&
+                                data.professionalServicesLoaded &&
+                                eligibleProfessionals(professionals, item.id, data.professionalServices).isEmpty()
                             ServiceRow(
                                 service = item,
+                                noActiveProfessional = noActiveProfessional,
                                 onClick = {
                                     editingServiceId = item.id
                                     serviceName = item.name
                                     serviceDuration = item.durationMinutes.toString()
                                     servicePrice = formatPriceInput(item.priceCents)
+                                    serviceProfessionalIdsJson = encodeIdSet(
+                                        data.professionalServices.filter { it.serviceId == item.id }.map { it.professionalId },
+                                    )
+                                    serviceProfessionalsDirty = false
                                     serviceNameError = false
                                     serviceDurationError = false
                                     servicePriceError = false
@@ -255,6 +317,7 @@ internal fun BarbeariaScreen(
                 actionLabel = "+ Adicionar",
                 onAction = {
                     newProName = ""
+                    newProServiceIdsJson = encodeIdSet(services.map { it.id })
                     newProNameError = false
                     newProSheetOpen = true
                 },
@@ -283,13 +346,20 @@ internal fun BarbeariaScreen(
                             val scheduleSummary = remember(person.id, data.workingHours) {
                                 formatWorkingHoursSummary(person.id, data.workingHours)
                             }
+                            val hasNoServices = data.professionalServicesLoaded &&
+                                data.professionalServices.none { it.professionalId == person.id }
                             ProfessionalRow(
                                 professional = person,
                                 scheduleSummary = scheduleSummary,
+                                hasNoServices = hasNoServices,
                                 onClick = {
                                     selectedProfessionalId = person.id
                                     editProName = person.name
                                     editProNameError = false
+                                    editProServiceIdsJson = encodeIdSet(
+                                        data.professionalServices.filter { it.professionalId == person.id }.map { it.serviceId },
+                                    )
+                                    editProServicesDirty = false
                                 },
                             )
                         }
@@ -455,6 +525,45 @@ internal fun BarbeariaScreen(
                     modifier = Modifier.fillMaxWidth(),
                 )
 
+                val selectedServiceProIds = remember(serviceProfessionalIdsJson) { decodeIdSet(serviceProfessionalIdsJson) }
+                HorizontalDivider(color = MaterialTheme.colorScheme.surfaceVariant)
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(
+                        text = "Quem faz este serviço",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                    if (professionals.isEmpty()) {
+                        Text(
+                            text = "Nenhum profissional cadastrado ainda.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    } else {
+                        professionals.forEach { person ->
+                            val checked = person.id in selectedServiceProIds
+                            CheckableOptionRow(
+                                label = person.name,
+                                badge = if (!person.active) "Pausado" else null,
+                                checked = checked,
+                                enabled = !host.busy,
+                                onCheckedChange = { isChecked ->
+                                    val updated = if (isChecked) selectedServiceProIds + person.id else selectedServiceProIds - person.id
+                                    serviceProfessionalIdsJson = encodeIdSet(updated)
+                                    serviceProfessionalsDirty = true
+                                },
+                            )
+                        }
+                        if (professionals.none { it.active && it.id in selectedServiceProIds }) {
+                            Text(
+                                text = "Ninguém faz este serviço — o robô não oferece",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.error,
+                            )
+                        }
+                    }
+                }
+
                 if (editingService != null) {
                     HorizontalDivider(color = MaterialTheme.colorScheme.surfaceVariant)
                     Row(
@@ -513,16 +622,23 @@ internal fun BarbeariaScreen(
                         if (trimmedName.isNotEmpty() && parsedDuration != null && parsedCents != null) {
                             val existingId = editingServiceId
                             val targetId = existingId ?: UUID.randomUUID().toString()
+                            val selectedProIds = decodeIdSet(serviceProfessionalIdsJson)
                             host.execute {
                                 // Editar não pode reativar um serviço que o dono desativou: preserva o `active` do banco.
                                 val active = existingId?.let { dao.service(it)?.active } ?: true
-                                dao.saveService(ServiceEntity(targetId, trimmedName, parsedDuration, parsedCents, active))
+                                saveServiceWithProfessionals(
+                                    db = db,
+                                    service = ServiceEntity(targetId, trimmedName, parsedDuration, parsedCents, active),
+                                    professionalIds = selectedProIds,
+                                )
                                 withContext(Dispatchers.Main) {
                                     serviceSheetOpen = false
                                     editingServiceId = null
                                     serviceName = ""
                                     serviceDuration = "30"
                                     servicePrice = "30,00"
+                                    serviceProfessionalIdsJson = "[]"
+                                    serviceProfessionalsDirty = false
                                     serviceNameError = false
                                     serviceDurationError = false
                                     servicePriceError = false
@@ -596,6 +712,44 @@ internal fun BarbeariaScreen(
                     modifier = Modifier.fillMaxWidth(),
                 )
 
+                val selectedNewProServiceIds = remember(newProServiceIdsJson) { decodeIdSet(newProServiceIdsJson) }
+                HorizontalDivider(color = MaterialTheme.colorScheme.surfaceVariant)
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(
+                        text = "Serviços que faz",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                    if (services.isEmpty()) {
+                        Text(
+                            text = "Nenhum serviço cadastrado ainda.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    } else {
+                        services.forEach { service ->
+                            val checked = service.id in selectedNewProServiceIds
+                            CheckableOptionRow(
+                                label = service.name,
+                                badge = if (!service.active) "Inativo" else null,
+                                checked = checked,
+                                enabled = !host.busy,
+                                onCheckedChange = { isChecked ->
+                                    val updated = if (isChecked) selectedNewProServiceIds + service.id else selectedNewProServiceIds - service.id
+                                    newProServiceIdsJson = encodeIdSet(updated)
+                                },
+                            )
+                        }
+                        if (selectedNewProServiceIds.isEmpty()) {
+                            Text(
+                                text = "Não faz nenhum serviço ainda",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.error,
+                            )
+                        }
+                    }
+                }
+
                 Button(
                     enabled = !host.busy,
                     onClick = {
@@ -603,11 +757,17 @@ internal fun BarbeariaScreen(
                         if (trimmed.isEmpty()) {
                             newProNameError = true
                         } else {
+                            val selectedServiceIds = decodeIdSet(newProServiceIdsJson)
                             host.execute {
-                                dao.saveProfessional(ProfessionalEntity(UUID.randomUUID().toString(), trimmed, active = true))
+                                saveProfessionalWithServices(
+                                    db = db,
+                                    professional = ProfessionalEntity(UUID.randomUUID().toString(), trimmed, active = true),
+                                    serviceIds = selectedServiceIds,
+                                )
                                 withContext(Dispatchers.Main) {
                                     newProSheetOpen = false
                                     newProName = ""
+                                    newProServiceIdsJson = "[]"
                                     newProNameError = false
                                 }
                                 "Profissional salvo. Toque nele para configurar o expediente."
@@ -642,9 +802,12 @@ private fun ProfessionalDetailView(
     professional: ProfessionalEntity,
     editName: String,
     nameError: Boolean,
+    selectedServiceIds: Set<String>,
     onNameChange: (String) -> Unit,
     onSaveName: () -> Unit,
     onToggleActive: (Boolean) -> Unit,
+    onToggleService: (String, Boolean) -> Unit,
+    onSaveServices: () -> Unit,
     onBack: () -> Unit,
 ) {
     Column(Modifier.fillMaxSize()) {
@@ -727,6 +890,59 @@ private fun ProfessionalDetailView(
 
             Spacer(Modifier.height(4.dp))
 
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = MaterialTheme.shapes.medium,
+                color = MaterialTheme.colorScheme.surface,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+            ) {
+                Column(
+                    modifier = Modifier.fillMaxWidth().padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        text = "Serviços que faz",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.semantics { heading() },
+                    )
+                    if (data.services.isEmpty()) {
+                        Text(
+                            text = "Nenhum serviço cadastrado ainda.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    } else {
+                        data.services.forEach { service ->
+                            CheckableOptionRow(
+                                label = service.name,
+                                badge = if (!service.active) "Inativo" else null,
+                                checked = service.id in selectedServiceIds,
+                                enabled = !host.busy,
+                                onCheckedChange = { checked -> onToggleService(service.id, checked) },
+                            )
+                        }
+                        if (selectedServiceIds.isEmpty()) {
+                            Text(
+                                text = "Não faz nenhum serviço ainda",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.error,
+                            )
+                        }
+                        Button(
+                            enabled = !host.busy,
+                            onClick = onSaveServices,
+                            shape = MaterialTheme.shapes.medium,
+                            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                        ) {
+                            Text("Salvar serviços", style = MaterialTheme.typography.labelLarge)
+                        }
+                    }
+                }
+            }
+
+            Spacer(Modifier.height(4.dp))
+
             key(professional.id) {
                 TeamSchedulePanel(
                     db = db,
@@ -781,6 +997,7 @@ private fun SectionHeader(
 @Composable
 private fun ServiceRow(
     service: ServiceEntity,
+    noActiveProfessional: Boolean,
     onClick: () -> Unit,
 ) {
     Row(
@@ -817,6 +1034,13 @@ private fun ServiceRow(
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
+            if (noActiveProfessional) {
+                Text(
+                    text = "Ninguém faz este serviço — o robô não oferece",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error,
+                )
+            }
         }
 
         Text(
@@ -831,6 +1055,7 @@ private fun ServiceRow(
 private fun ProfessionalRow(
     professional: ProfessionalEntity,
     scheduleSummary: String,
+    hasNoServices: Boolean,
     onClick: () -> Unit,
 ) {
     Row(
@@ -883,6 +1108,13 @@ private fun ProfessionalRow(
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
+            if (hasNoServices) {
+                Text(
+                    text = "Não faz nenhum serviço ainda",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error,
+                )
+            }
         }
 
         Icon(
@@ -892,6 +1124,60 @@ private fun ProfessionalRow(
         )
     }
 }
+
+@Composable
+private fun CheckableOptionRow(
+    label: String,
+    badge: String? = null,
+    checked: Boolean,
+    enabled: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 48.dp)
+            .toggleable(
+                value = checked,
+                enabled = enabled,
+                role = Role.Checkbox,
+                onValueChange = onCheckedChange,
+            )
+            .padding(vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Checkbox(
+            checked = checked,
+            onCheckedChange = null,
+            enabled = enabled,
+        )
+        Text(
+            text = label,
+            style = MaterialTheme.typography.bodyLarge,
+            color = MaterialTheme.colorScheme.onSurface,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f, fill = false),
+        )
+        if (badge != null) {
+            StatusBadge(badge)
+        }
+    }
+}
+
+private fun encodeIdSet(ids: Collection<String>): String =
+    JSONArray(ids.distinct().sorted()).toString()
+
+private fun decodeIdSet(json: String): Set<String> = runCatching {
+    val array = JSONArray(json)
+    buildSet(array.length()) {
+        for (i in 0 until array.length()) {
+            val item = array.optString(i)
+            if (item.isNotBlank()) add(item)
+        }
+    }
+}.getOrDefault(emptySet())
 
 @Composable
 private fun StatusBadge(label: String) {

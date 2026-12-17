@@ -656,7 +656,7 @@ class LocalDataTransferTest {
         val snapshotBefore = JSONObject(valid).getJSONObject("tables").toString()
 
         // 1) Versão mais nova do app.
-        val newer = JSONObject(valid).put("databaseVersion", 12).toString()
+        val newer = JSONObject(valid).put("databaseVersion", 13).toString()
         val newerError = runCatching { transfer.restoreJson(newer) }.exceptionOrNull() as? BackupValidationException
         assertNotNull(newerError)
         assertEquals(BackupValidationError.NEWER_APP_VERSION, newerError!!.error)
@@ -756,6 +756,91 @@ class LocalDataTransferTest {
         LocalDataTransfer(db).erase(context)
 
         assertTrue("Apagar todos os dados deve limpar a preferência de encaixe (voltando ao padrão)", permitirEncaixe(context))
+    }
+
+    @Test(timeout = 30_000)
+    fun `restore of legacy backup without professional_services materializes all professional-service pairs`() = withDatabase { db ->
+        db.dao().saveService(ServiceEntity("s1", "Manicure", 45, 4500, true))
+        db.dao().saveService(ServiceEntity("s2", "Coloração", 90, 15000, true))
+        db.dao().saveProfessional(ProfessionalEntity("p1", "Ana", true))
+        db.dao().saveProfessional(ProfessionalEntity("p2", "Bia", true))
+        db.dao().saveProfessionalService(ProfessionalServiceEntity("p1", "s1"))
+        db.dao().saveSettings(BotSettingsEntity())
+
+        val transfer = LocalDataTransfer(db)
+        val legacyDoc = JSONObject(transfer.exportJson())
+        legacyDoc.put("databaseVersion", 11)
+        legacyDoc.getJSONObject("tables").remove("professional_services")
+
+        transfer.erase()
+        transfer.restoreJson(legacyDoc.toString())
+
+        assertEquals(
+            setOf(
+                ProfessionalServiceEntity("p1", "s1"),
+                ProfessionalServiceEntity("p1", "s2"),
+                ProfessionalServiceEntity("p2", "s1"),
+                ProfessionalServiceEntity("p2", "s2"),
+            ),
+            db.dao().allProfessionalServices().toSet(),
+        )
+    }
+
+    @Test(timeout = 30_000)
+    fun `export and restore of v12 backup preserves exact professional_services ignores orphan links rejects duplicates and erase clears table`() = withDatabase { db ->
+        db.dao().saveService(ServiceEntity("s1", "Manicure", 45, 4500, true))
+        db.dao().saveService(ServiceEntity("s2", "Coloração", 90, 15000, true))
+        db.dao().saveProfessional(ProfessionalEntity("p1", "Ana", true))
+        db.dao().saveProfessional(ProfessionalEntity("p2", "Bia", true))
+        db.dao().saveProfessionalService(ProfessionalServiceEntity("p1", "s1"))
+        db.dao().saveSettings(BotSettingsEntity())
+
+        val transfer = LocalDataTransfer(db)
+        val exported = transfer.exportJson()
+        val exportedJson = JSONObject(exported)
+        assertEquals(12, exportedJson.getInt("databaseVersion"))
+        assertEquals(1, exportedJson.getJSONObject("tables").getJSONArray("professional_services").length())
+
+        // Restaura links exatos (substituindo vínculos anteriores na mesma transação).
+        db.dao().saveProfessionalService(ProfessionalServiceEntity("p2", "s2"))
+        transfer.restoreJson(exported)
+        assertEquals(
+            setOf(ProfessionalServiceEntity("p1", "s1")),
+            db.dao().allProfessionalServices().toSet(),
+        )
+
+        // Ignora pares cujo profissional ou serviço não exista no arquivo.
+        val withOrphans = JSONObject(exported)
+        withOrphans.getJSONObject("tables").getJSONArray("professional_services")
+            .put(JSONObject().put("professionalId", "missing-pro").put("serviceId", "s1"))
+            .put(JSONObject().put("professionalId", "p1").put("serviceId", "missing-svc"))
+        transfer.restoreJson(withOrphans.toString())
+        assertEquals(
+            setOf(ProfessionalServiceEntity("p1", "s1")),
+            db.dao().allProfessionalServices().toSet(),
+        )
+
+        // Lista explicitamente vazia no v12 restaura sem vínculos (não materializa todos).
+        val emptyLinks = JSONObject(exported)
+        emptyLinks.getJSONObject("tables").put("professional_services", JSONArray())
+        transfer.restoreJson(emptyLinks.toString())
+        assertTrue(db.dao().allProfessionalServices().isEmpty())
+
+        // Rejeita par duplicado ou campo inválido sem tocar no banco.
+        transfer.restoreJson(exported)
+        val duplicateLinks = JSONObject(exported)
+        duplicateLinks.getJSONObject("tables").getJSONArray("professional_services")
+            .put(JSONObject().put("professionalId", "p1").put("serviceId", "s1"))
+        assertRejectedPreservingData(db, duplicateLinks.toString())
+
+        val blankField = JSONObject(exported)
+        blankField.getJSONObject("tables").getJSONArray("professional_services")
+            .put(JSONObject().put("professionalId", " ").put("serviceId", "s1"))
+        assertRejectedPreservingData(db, blankField.toString())
+
+        // erase() limpa professional_services.
+        transfer.erase()
+        assertTrue(db.dao().allProfessionalServices().isEmpty())
     }
 
     private fun withDatabase(block: suspend (AppDatabase) -> Unit) = runBlocking {

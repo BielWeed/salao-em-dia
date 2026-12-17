@@ -34,6 +34,7 @@ class LocalHistoryTest {
         db.dao().saveClient(ClientEntity("client", "Private Name", "+5511999999999"))
         db.dao().saveService(ServiceEntity("cut", "Corte", 30, 1990))
         db.dao().saveProfessional(ProfessionalEntity("barber", "João"))
+        db.dao().saveProfessionalService(ProfessionalServiceEntity("barber", "cut"))
         db.dao().saveWorkingHours(WorkingHoursEntity("hours", "barber", 3, 540, 1080))
     }
     @After fun teardown() { db.close() }
@@ -144,7 +145,7 @@ class LocalHistoryTest {
         assertNotNull(reminders.create("booking", start - 1, "pending", now))
         val backup = LocalDataTransfer(db).exportJson()
         val document = JSONObject(backup)
-        assertEquals(11, document.getInt("databaseVersion"))
+        assertEquals(12, document.getInt("databaseVersion"))
         assertEquals(1, document.getJSONObject("tables").getJSONArray("reminders").length())
         assertEquals(1, document.getJSONObject("tables").getJSONArray("local_audit_events").length())
         LocalDataTransfer(db).restoreJson(backup)

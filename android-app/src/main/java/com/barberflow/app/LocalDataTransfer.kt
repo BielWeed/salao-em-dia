@@ -44,10 +44,10 @@ class LocalDataTransfer(
         const val MAX_RESTORE_BYTES = 5 * 1024 * 1024
         const val MAX_RESTORE_RECORDS = 10_000
         private const val MIN_SUPPORTED_SCHEMA_VERSION = 2L
-        private const val MAX_SUPPORTED_SCHEMA_VERSION = 11L
+        private const val MAX_SUPPORTED_SCHEMA_VERSION = 12L
         private val WA_CONVERSATION_ID = Regex("wa:[0-9a-f]{64}")
         private val EXPORT_TABLES = listOf(
-            "services", "professionals", "clients", "working_hours", "time_blocks", "appointments",
+            "services", "professionals", "professional_services", "clients", "working_hours", "time_blocks", "appointments",
             "bot_settings", "conversation_sessions", "outbox", "messaging_bindings",
             "conversation_preferences", "conversation_metrics", "reminders", "local_audit_events",
             "conversation_menus", "message_templates",
@@ -56,8 +56,8 @@ class LocalDataTransfer(
             "conversation_menus", "message_templates", "reminders", "local_audit_events",
             "conversation_metrics", "conversation_preferences", "messaging_bindings",
             "conversation_sessions", "outbox", "inbound_events", "booking_operations",
-            "appointments", "working_hours", "time_blocks", "clients", "professionals",
-            "services", "bot_settings",
+            "appointments", "working_hours", "time_blocks", "professional_services", "clients",
+            "professionals", "services", "bot_settings",
         )
 
         /** Lê o arquivo de cópia respeitando o teto de 5 MB antes de qualquer alteração local. */
@@ -82,6 +82,7 @@ class LocalDataTransfer(
     private data class ValidatedBackup(
         val services: List<ServiceEntity>,
         val professionals: List<ProfessionalEntity>,
+        val professionalServices: List<ProfessionalServiceEntity>,
         val clients: List<ClientEntity>,
         val hours: List<WorkingHoursEntity>,
         val blocks: List<TimeBlockEntity>,
@@ -155,6 +156,9 @@ class LocalDataTransfer(
                 val dao = db.dao()
                 validated.services.forEach { dao.saveService(it) }
                 validated.professionals.forEach { dao.saveProfessional(it) }
+                if (validated.professionalServices.isNotEmpty()) {
+                    dao.saveProfessionalServices(validated.professionalServices)
+                }
                 validated.clients.forEach { dao.saveClient(it) }
                 validated.hours.forEach { dao.saveWorkingHours(it) }
                 validated.blocks.forEach { dao.saveTimeBlock(it) }
@@ -207,7 +211,7 @@ class LocalDataTransfer(
             val tables = root.opt("tables") as? JSONObject
                 ?: throw BackupValidationException(BackupValidationError.CORRUPTED_DATA)
             val requiredTables = setOf("services", "professionals", "clients", "working_hours", "time_blocks", "appointments", "bot_settings")
-            val allowedTables = requiredTables + setOf("conversation_sessions", "outbox", "messaging_bindings", "conversation_preferences", "conversation_metrics", "reminders", "local_audit_events", "conversation_menus", "message_templates")
+            val allowedTables = requiredTables + setOf("professional_services", "conversation_sessions", "outbox", "messaging_bindings", "conversation_preferences", "conversation_metrics", "reminders", "local_audit_events", "conversation_menus", "message_templates")
             val names = tables.keys().asSequence().toSet()
             require(names.containsAll(requiredTables) && allowedTables.containsAll(names)) { "Invalid backup tables" }
             var count = 0
@@ -250,6 +254,23 @@ class LocalDataTransfer(
 
             val serviceIds = uniqueIds(services.map { it.id })
             val professionalIds = uniqueIds(professionals.map { it.id })
+            val professionalServices = if (!tables.has("professional_services")) {
+                // Backups anteriores (v2..v11) não tinham a tabela: materializa todos os pares para manter compatibilidade.
+                professionals.flatMap { professional ->
+                    services.map { service ->
+                        ProfessionalServiceEntity(professionalId = professional.id, serviceId = service.id)
+                    }
+                }
+            } else {
+                val parsed = rows("professional_services").map { row ->
+                    ProfessionalServiceEntity(
+                        professionalId = row.text("professionalId"),
+                        serviceId = row.text("serviceId"),
+                    )
+                }
+                require(parsed.toSet().size == parsed.size) { "Duplicate professional service link" }
+                parsed.filter { it.professionalId in professionalIds && it.serviceId in serviceIds }
+            }
             val clientIds = uniqueIds(clients.map { it.id })
             uniqueIds(hours.map { it.id })
             uniqueIds(blocks.map { it.id })
@@ -346,6 +367,7 @@ class LocalDataTransfer(
             return ValidatedBackup(
                 services = services,
                 professionals = professionals,
+                professionalServices = professionalServices,
                 clients = clients,
                 hours = hours,
                 blocks = blocks,

@@ -31,6 +31,7 @@ class NumberedConversationTest {
         db.dao().saveClient(ClientEntity("client", "Maria", ""))
         db.dao().saveService(ServiceEntity("service-private", "Corte", 30, 1990))
         db.dao().saveProfessional(ProfessionalEntity("barber-private", "João"))
+        db.dao().saveProfessionalService(ProfessionalServiceEntity("barber-private", "service-private"))
         db.dao().saveWorkingHours(WorkingHoursEntity("wed", "barber-private", 3, 540, 1080))
     }
     @After fun cleanup() { db.close(); context.deleteDatabase("numbered.db") }
@@ -49,6 +50,7 @@ class NumberedConversationTest {
     @Test fun `service number keeps displayed identity after reorder and process restart`() = runBlocking {
         send("oi"); send("1")
         db.dao().saveService(ServiceEntity("new", "Barba", 15, 1000))
+        db.dao().saveProfessionalService(ProfessionalServiceEntity("barber-private", "new"))
         db.close(); db = open()
         assertEquals("service-private", send("1").session.service)
     }
