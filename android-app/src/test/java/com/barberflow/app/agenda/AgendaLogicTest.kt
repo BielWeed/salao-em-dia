@@ -3,6 +3,7 @@ package com.barberflow.app.agenda
 import com.barberflow.app.data.AppointmentEntity
 import com.barberflow.app.data.ClientEntity
 import com.barberflow.app.data.ProfessionalEntity
+import com.barberflow.app.data.ProfessionalServiceEntity
 import com.barberflow.app.data.ServiceEntity
 import com.barberflow.app.data.TimeBlockEntity
 import com.barberflow.app.data.WorkingHoursEntity
@@ -201,6 +202,21 @@ class AgendaLogicTest {
     }
 
     @Test
+    fun `shortest active service duration for professional uses only linked active services`() {
+        val allServices = listOf(cut, beard, combo, inactiveShort)
+        val links = listOf(
+            ProfessionalServiceEntity(rafael.id, cut.id),
+            ProfessionalServiceEntity(rafael.id, combo.id),
+            ProfessionalServiceEntity(rafael.id, inactiveShort.id),
+            ProfessionalServiceEntity(bruno.id, beard.id),
+        )
+        assertEquals(30 * 60_000L, shortestActiveServiceDurationMs(allServices, rafael.id, links))
+        assertEquals(20 * 60_000L, shortestActiveServiceDurationMs(allServices, bruno.id, links))
+        assertNull(shortestActiveServiceDurationMs(allServices, rafael.id, emptyList()))
+        assertNull(shortestActiveServiceDurationMs(allServices, rafael.id, listOf(ProfessionalServiceEntity(rafael.id, inactiveShort.id))))
+    }
+
+    @Test
     fun `filter agenda appointments separates day and week keeps cancelled marks past next up and fallbacks`() {
         val nowMs = epochMs(wednesday, LocalTime.of(9, 10))
         val monday = LocalDate.of(2026, 12, 14)
@@ -356,11 +372,19 @@ class AgendaLogicTest {
         val nowMs = epochMs(wednesday, LocalTime.of(8, 0))
         val wh = listOf(hours("wh", startHour = 9, endHour = 12))
         val conflictAt1000 = appointment("busy", start = LocalTime.of(10, 0), durationMinutes = 30)
+        val links = listOf(
+            ProfessionalServiceEntity(rafael.id, cut.id),
+            ProfessionalServiceEntity(rafael.id, combo.id),
+            ProfessionalServiceEntity(rafael.id, inactiveShort.id),
+            ProfessionalServiceEntity(inactiveBarber.id, cut.id),
+        )
 
-        assertTrue(bookingFreeSlots(wednesday, inactiveShort, rafael, nowMs, zone, wh, emptyList(), emptyList()).isEmpty())
-        assertTrue(bookingFreeSlots(wednesday, cut, inactiveBarber, nowMs, zone, wh, emptyList(), emptyList()).isEmpty())
+        assertTrue(bookingFreeSlots(wednesday, inactiveShort, rafael, nowMs, zone, wh, emptyList(), emptyList(), links).isEmpty())
+        assertTrue(bookingFreeSlots(wednesday, cut, inactiveBarber, nowMs, zone, wh, emptyList(), emptyList(), links).isEmpty())
+        assertTrue(bookingFreeSlots(wednesday, beard, rafael, nowMs, zone, wh, emptyList(), emptyList(), links).isEmpty())
+        assertTrue(bookingFreeSlots(wednesday, cut, rafael, nowMs, zone, wh, emptyList(), emptyList(), emptyList()).isEmpty())
 
-        val slotsCut = bookingFreeSlots(wednesday, cut, rafael, nowMs, zone, wh, emptyList(), listOf(conflictAt1000))
+        val slotsCut = bookingFreeSlots(wednesday, cut, rafael, nowMs, zone, wh, emptyList(), listOf(conflictAt1000), links)
         assertTrue(LocalTime.of(9, 30) in slotsCut)
         // A função viva (a que as telas usam), com o encaixe desligado: só vale o que está na grade livre.
         fun reconcile(selected: LocalTime, slots: List<LocalTime>, service: ServiceEntity) = reconcileSelectedBookingTime(
@@ -375,11 +399,29 @@ class AgendaLogicTest {
             workingHours = wh,
             blocks = emptyList(),
             appointments = listOf(conflictAt1000),
+            professionalServices = links,
         )
         assertEquals(LocalTime.of(9, 30), reconcile(LocalTime.of(9, 30), slotsCut, cut))
+        // Mesmo com encaixe ligado, par profissional-serviço sem vínculo é recusado.
+        assertNull(
+            reconcileSelectedBookingTime(
+                currentSelected = LocalTime.of(9, 30),
+                availableSlots = slotsCut,
+                permitirEncaixe = true,
+                date = wednesday,
+                service = beard,
+                professional = rafael,
+                nowEpochMs = nowMs,
+                zone = zone,
+                workingHours = wh,
+                blocks = emptyList(),
+                appointments = listOf(conflictAt1000),
+                professionalServices = links,
+            ),
+        )
 
         // Trocando para serviço de 45 min: 09:30 não cabe mais (bate no agendamento das 10:00) -> deve limpar.
-        val slotsCombo = bookingFreeSlots(wednesday, combo, rafael, nowMs, zone, wh, emptyList(), listOf(conflictAt1000))
+        val slotsCombo = bookingFreeSlots(wednesday, combo, rafael, nowMs, zone, wh, emptyList(), listOf(conflictAt1000), links)
         assertNull(reconcile(LocalTime.of(9, 30), slotsCombo, combo))
         assertEquals(LocalTime.of(9, 0), reconcile(LocalTime.of(9, 0), slotsCombo, combo))
     }

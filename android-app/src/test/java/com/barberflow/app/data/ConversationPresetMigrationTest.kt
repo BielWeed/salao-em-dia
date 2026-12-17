@@ -41,7 +41,7 @@ class ConversationPresetMigrationTest {
             }).build())
         helper.writableDatabase
         helper.close()
-        val db = Room.databaseBuilder(context, AppDatabase::class.java, name).addMigrations(AppDatabase.MIGRATION_9_10, AppDatabase.MIGRATION_10_11).build()
+        val db = Room.databaseBuilder(context, AppDatabase::class.java, name).addMigrations(AppDatabase.MIGRATION_9_10, AppDatabase.MIGRATION_10_11, AppDatabase.MIGRATION_11_12).build()
         try {
             val preferences = db.dao().conversationPreferences()!!
             assertEquals(25, preferences.timeoutMinutes)

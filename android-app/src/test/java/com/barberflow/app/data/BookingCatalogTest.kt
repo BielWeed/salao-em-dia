@@ -30,6 +30,7 @@ class BookingCatalogTest {
         store = BookingStore(db)
         db.dao().saveService(ServiceEntity("cut", "Corte", 30, 1990))
         db.dao().saveProfessional(ProfessionalEntity("barber", "João"))
+        db.dao().saveProfessionalService(ProfessionalServiceEntity("barber", "cut"))
         db.dao().saveClient(ClientEntity("client", "Maria", "+5511999999999"))
         db.dao().saveWorkingHours(WorkingHoursEntity("wed", "barber", 3, 9 * 60, 18 * 60))
     }
@@ -99,5 +100,16 @@ class BookingCatalogTest {
         assertTrue(repo.upcoming("another").isEmpty())
         assertTrue(repo.cancel("a"))
         assertTrue(repo.upcoming("client").isEmpty())
+    }
+    @Test fun `reserve refuses unlinked professional-service pair while reschedule stays allowed after unlinking`() = runBlocking {
+        db.dao().saveService(ServiceEntity("color", "Coloração", 30, 8990))
+        assertFalse(store.reserve(booking("unlinked").copy(serviceId = "color")))
+        assertNull(db.dao().appointment("unlinked"))
+
+        assertTrue(store.reserve(booking("existing")))
+        replaceServicesForProfessional(db, "barber", emptyList())
+        assertFalse(store.reserve(booking("after-unlink", start + halfHour)))
+        assertTrue(store.reschedule("existing", start + 2 * halfHour, start + 3 * halfHour, "keep-reschedulable"))
+        assertEquals(start + 2 * halfHour, db.dao().appointment("existing")!!.startsAtEpochMs)
     }
 }

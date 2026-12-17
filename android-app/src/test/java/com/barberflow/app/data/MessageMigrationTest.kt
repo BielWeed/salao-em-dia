@@ -46,7 +46,7 @@ class MessageMigrationTest {
             }).build())
         helper.writableDatabase
         helper.close()
-        val db = Room.databaseBuilder(context, AppDatabase::class.java, name).addMigrations(AppDatabase.MIGRATION_8_9, AppDatabase.MIGRATION_9_10, AppDatabase.MIGRATION_10_11).build()
+        val db = Room.databaseBuilder(context, AppDatabase::class.java, name).addMigrations(AppDatabase.MIGRATION_8_9, AppDatabase.MIGRATION_9_10, AppDatabase.MIGRATION_10_11, AppDatabase.MIGRATION_11_12).build()
         try {
             assertEquals(1000L, db.dao().appointment("kept")!!.startsAtEpochMs)
             assertEquals("Olá da minha barbearia", db.dao().conversationPreferences()!!.greeting)

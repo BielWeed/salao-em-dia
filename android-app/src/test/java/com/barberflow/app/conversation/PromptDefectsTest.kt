@@ -35,6 +35,7 @@ class PromptDefectsTest {
         db.dao().saveClient(ClientEntity("client", "Maria", ""))
         db.dao().saveService(ServiceEntity("service-private", "Corte", 30, 1990))
         db.dao().saveProfessional(ProfessionalEntity("barber-private", "João"))
+        db.dao().saveProfessionalService(ProfessionalServiceEntity("barber-private", "service-private"))
         db.dao().saveWorkingHours(WorkingHoursEntity("wed", "barber-private", 3, 540, 1080))
     }
     @After fun cleanup() { db.close(); context.deleteDatabase("prompt-defects.db") }
@@ -66,8 +67,8 @@ class PromptDefectsTest {
     }
 
     @Test fun `catalogo de profissionais vazio nao pede resposta numerica`() = runBlocking {
-        db.dao().saveProfessional(ProfessionalEntity("barber-private", "João").copy(active = false))
         send("oi"); send("1"); send("1")
+        db.dao().saveProfessional(ProfessionalEntity("barber-private", "João").copy(active = false))
         val reply = send("qualquer").reply.orEmpty()
         assertTrue(reply.contains("enhum profissional disponível"))
         assertTrue("deve oferecer o atendente:\n$reply", reply.contains("atendente"))

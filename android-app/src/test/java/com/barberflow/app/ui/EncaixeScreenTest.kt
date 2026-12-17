@@ -5,6 +5,7 @@ import androidx.test.core.app.ApplicationProvider
 import com.barberflow.app.agenda.permitirEncaixe
 import com.barberflow.app.agenda.salvarPermitirEncaixe
 import com.barberflow.app.data.ProfessionalEntity
+import com.barberflow.app.data.ProfessionalServiceEntity
 import com.barberflow.app.data.ServiceEntity
 import com.barberflow.app.data.WorkingHoursEntity
 import com.barberflow.app.ui.shell.AppNavigationState
@@ -29,6 +30,7 @@ class EncaixeScreenTest : ShellHarness() {
         // 2031-02-03 é segunda-feira; com um só serviço e um só profissional ativos, a tela já os escolhe sozinha.
         db.dao().saveProfessional(ProfessionalEntity("p1", "Rafael"))
         db.dao().saveService(ServiceEntity("s1", "Corte", 30, 5_000L))
+        db.dao().saveProfessionalService(ProfessionalServiceEntity("p1", "s1"))
         db.dao().saveWorkingHours(WorkingHoursEntity("w1", "p1", 1, 9 * 60, 18 * 60))
     }
 

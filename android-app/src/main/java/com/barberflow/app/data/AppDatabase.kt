@@ -10,6 +10,11 @@ import java.time.ZoneId
 import java.util.UUID
 import com.barberflow.app.conversation.ConversationMenuEntity
 import com.barberflow.app.conversation.ConversationMenuDao
+import com.barberflow.app.domain.ProfessionalServiceLink
+import com.barberflow.app.domain.eligibleProfessionals as domainEligibleProfessionals
+import com.barberflow.app.domain.eligibleServicesForProfessional as domainEligibleServicesForProfessional
+import com.barberflow.app.domain.offerableServices as domainOfferableServices
+import com.barberflow.app.domain.performs
 
 @Entity(tableName = "appointments", indices = [Index("professionalId"), Index("clientId")])
 data class AppointmentEntity(@PrimaryKey val id: String, val clientId: String, val professionalId: String, val serviceId: String, val startsAtEpochMs: Long, val endsAtEpochMs: Long, val status: String)
@@ -91,6 +96,35 @@ data class ProfessionalEntity(@PrimaryKey val id: String, val name: String, val 
     init { com.barberflow.app.domain.Professional(id, name, active) }
 }
 
+@Entity(
+    tableName = "professional_services",
+    primaryKeys = ["professionalId", "serviceId"],
+    foreignKeys = [
+        ForeignKey(
+            entity = ProfessionalEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["professionalId"],
+            onDelete = ForeignKey.CASCADE,
+        ),
+        ForeignKey(
+            entity = ServiceEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["serviceId"],
+            onDelete = ForeignKey.CASCADE,
+        ),
+    ],
+    indices = [Index("serviceId")],
+)
+data class ProfessionalServiceEntity(
+    override val professionalId: String,
+    override val serviceId: String,
+) : ProfessionalServiceLink {
+    init {
+        require(professionalId.isNotBlank())
+        require(serviceId.isNotBlank())
+    }
+}
+
 @Entity(tableName = "clients")
 data class ClientEntity(
     @PrimaryKey val id: String,
@@ -163,9 +197,21 @@ data class ConversationSessionEntity(
     @Query("SELECT COUNT(*) FROM appointments WHERE id != :exceptId AND professionalId=:professionalId AND status='CONFIRMED' AND startsAtEpochMs<:end AND endsAtEpochMs>:start") suspend fun conflicting(professionalId: String, start: Long, end: Long, exceptId: String): Int
     @Update suspend fun updateAppointment(value: AppointmentEntity)
     @Query("SELECT * FROM services ORDER BY name") fun services(): Flow<List<ServiceEntity>>
+    @Query("SELECT * FROM services ORDER BY name,id") suspend fun allServices(): List<ServiceEntity>
     @Query("SELECT * FROM services WHERE active=1 ORDER BY name,id") suspend fun activeServices(): List<ServiceEntity>
     @Query("SELECT * FROM professionals WHERE active=1 ORDER BY name,id") suspend fun activeProfessionals(): List<ProfessionalEntity>
     @Query("SELECT * FROM professionals ORDER BY name") fun professionals(): Flow<List<ProfessionalEntity>>
+    @Query("SELECT * FROM professionals ORDER BY name,id") suspend fun allProfessionals(): List<ProfessionalEntity>
+    @Query("SELECT * FROM professional_services ORDER BY professionalId,serviceId") fun professionalServices(): Flow<List<ProfessionalServiceEntity>>
+    @Query("SELECT * FROM professional_services ORDER BY professionalId,serviceId") suspend fun allProfessionalServices(): List<ProfessionalServiceEntity>
+    @Query("SELECT * FROM professional_services WHERE professionalId=:professionalId ORDER BY serviceId") suspend fun professionalServicesForProfessional(professionalId: String): List<ProfessionalServiceEntity>
+    @Query("SELECT * FROM professional_services WHERE serviceId=:serviceId ORDER BY professionalId") suspend fun professionalServicesForService(serviceId: String): List<ProfessionalServiceEntity>
+    @Insert(onConflict = OnConflictStrategy.IGNORE) suspend fun saveProfessionalService(value: ProfessionalServiceEntity)
+    @Insert(onConflict = OnConflictStrategy.IGNORE) suspend fun saveProfessionalServices(values: List<ProfessionalServiceEntity>)
+    @Query("DELETE FROM professional_services WHERE professionalId=:professionalId") suspend fun deleteServicesForProfessional(professionalId: String)
+    @Query("DELETE FROM professional_services WHERE serviceId=:serviceId") suspend fun deleteProfessionalsForService(serviceId: String)
+    @Query("DELETE FROM services WHERE id=:id") suspend fun deleteService(id: String)
+    @Query("DELETE FROM professionals WHERE id=:id") suspend fun deleteProfessional(id: String)
     @Query("SELECT * FROM clients ORDER BY name") fun clients(): Flow<List<ClientEntity>>
     @Query("SELECT * FROM working_hours ORDER BY dayOfWeek,startMinute") fun workingHours(): Flow<List<WorkingHoursEntity>>
     @Query("SELECT * FROM time_blocks ORDER BY startsAtEpochMs") fun timeBlocks(): Flow<List<TimeBlockEntity>>
@@ -203,10 +249,10 @@ data class ConversationSessionEntity(
 }
 
 @Database(entities=[AppointmentEntity::class, InboundEventEntity::class, OutboxEntity::class, BotSettingsEntity::class,
-    ServiceEntity::class, ProfessionalEntity::class, ClientEntity::class, WorkingHoursEntity::class,
+    ServiceEntity::class, ProfessionalEntity::class, ProfessionalServiceEntity::class, ClientEntity::class, WorkingHoursEntity::class,
     TimeBlockEntity::class, BookingOperationEntity::class, ConversationSessionEntity::class, MessagingBindingEntity::class,
     ConversationPreferencesEntity::class, ConversationMetricsEntity::class, ReminderEntity::class, AuditEventEntity::class,
-    ConversationMenuEntity::class, MessageTemplateEntity::class], version=11, exportSchema=true)
+    ConversationMenuEntity::class, MessageTemplateEntity::class], version=12, exportSchema=true)
 abstract class AppDatabase : RoomDatabase() {
     abstract fun dao(): BarberDao
     abstract fun menus(): ConversationMenuDao
@@ -220,10 +266,17 @@ abstract class AppDatabase : RoomDatabase() {
         fun open(context: Context): AppDatabase = instance ?: synchronized(this) {
             val appContext = context.applicationContext ?: context
             instance ?: Room.databaseBuilder(appContext, AppDatabase::class.java, "barber-flow.db")
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11).build().also {
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12).build().also {
                     instanceAppContext = appContext
                     instance = it
                 }
+        }
+        val MIGRATION_11_12 = object : Migration(11, 12) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("CREATE TABLE IF NOT EXISTS professional_services (professionalId TEXT NOT NULL, serviceId TEXT NOT NULL, PRIMARY KEY(professionalId, serviceId), FOREIGN KEY(professionalId) REFERENCES professionals(id) ON UPDATE NO ACTION ON DELETE CASCADE, FOREIGN KEY(serviceId) REFERENCES services(id) ON UPDATE NO ACTION ON DELETE CASCADE)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_professional_services_serviceId ON professional_services(serviceId)")
+                db.execSQL("INSERT OR IGNORE INTO professional_services(professionalId, serviceId) SELECT p.id, s.id FROM professionals p CROSS JOIN services s")
+            }
         }
         val MIGRATION_10_11 = object : Migration(10, 11) {
             override fun migrate(db: SupportSQLiteDatabase) {
@@ -389,7 +442,7 @@ class BookingStore(private val db: AppDatabase, private val now: () -> Long = Sy
         val current = db.dao().appointment(id) ?: return@withTransaction false
         if (current.status != "CONFIRMED") return@withTransaction false
         val next = current.copy(startsAtEpochMs = start, endsAtEpochMs = end)
-        if (!eligible(next, current.endsAtEpochMs - current.startsAtEpochMs) || db.dao().conflicting(current.professionalId, start, end, id) > 0) return@withTransaction false
+        if (!eligible(next, current.endsAtEpochMs - current.startsAtEpochMs, requireServiceLink = false) || db.dao().conflicting(current.professionalId, start, end, id) > 0) return@withTransaction false
         db.dao().updateAppointment(next)
         db.dao().recordOperation(operation)
         db.dao().cancelPendingReminders(id)
@@ -409,11 +462,12 @@ class BookingStore(private val db: AppDatabase, private val now: () -> Long = Sy
         true
     }
 
-    private suspend fun eligible(value: AppointmentEntity, bookedDurationMs: Long? = null): Boolean {
+    private suspend fun eligible(value: AppointmentEntity, bookedDurationMs: Long? = null, requireServiceLink: Boolean = true): Boolean {
         if (value.id.isBlank() || value.startsAtEpochMs >= value.endsAtEpochMs) return false
         val dao = db.dao()
         val service = dao.service(value.serviceId) ?: return false
         if (!service.active || dao.professional(value.professionalId)?.active != true || dao.client(value.clientId) == null) return false
+        if (requireServiceLink && !performs(value.professionalId, value.serviceId, dao.professionalServicesForProfessional(value.professionalId))) return false
         if (value.endsAtEpochMs - value.startsAtEpochMs != (bookedDurationMs ?: service.durationMinutes * 60_000L)) return false
         if (dao.blocked(value.professionalId, value.startsAtEpochMs, value.endsAtEpochMs) > 0) return false
         val zone = try { ZoneId.of(dao.settingsValue()?.timezone ?: "America/Sao_Paulo") } catch (_: java.time.DateTimeException) { return false }
@@ -424,4 +478,110 @@ class BookingStore(private val db: AppDatabase, private val now: () -> Long = Sy
             value.startsAtEpochMs >= from && value.endsAtEpochMs <= until
         }
     }
+}
+
+fun eligibleProfessionals(
+    professionals: List<ProfessionalEntity>,
+    serviceId: String,
+    links: Collection<ProfessionalServiceLink>,
+): List<ProfessionalEntity> = domainEligibleProfessionals(
+    professionals = professionals,
+    serviceId = serviceId,
+    links = links,
+    idOf = { it.id },
+    activeOf = { it.active },
+)
+
+fun eligibleServicesForProfessional(
+    services: List<ServiceEntity>,
+    professionalId: String,
+    links: Collection<ProfessionalServiceLink>,
+): List<ServiceEntity> = domainEligibleServicesForProfessional(
+    services = services,
+    professionalId = professionalId,
+    links = links,
+    idOf = { it.id },
+    activeOf = { it.active },
+)
+
+fun offerableServices(
+    services: List<ServiceEntity>,
+    professionals: List<ProfessionalEntity>,
+    links: Collection<ProfessionalServiceLink>,
+): List<ServiceEntity> = domainOfferableServices(
+    services = services,
+    professionals = professionals,
+    links = links,
+    serviceIdOf = { it.id },
+    serviceActiveOf = { it.active },
+    professionalIdOf = { it.id },
+    professionalActiveOf = { it.active },
+)
+
+suspend fun replaceServicesForProfessional(
+    db: AppDatabase,
+    professionalId: String,
+    serviceIds: Collection<String>,
+) = db.withTransaction {
+    val dao = db.dao()
+    if (dao.professional(professionalId) == null) return@withTransaction
+    val validServiceIds = dao.allServices().asSequence().map { it.id }.toHashSet()
+    dao.deleteServicesForProfessional(professionalId)
+    val links = serviceIds.asSequence()
+        .distinct()
+        .filter { it in validServiceIds }
+        .map { ProfessionalServiceEntity(professionalId = professionalId, serviceId = it) }
+        .toList()
+    if (links.isNotEmpty()) dao.saveProfessionalServices(links)
+}
+
+suspend fun replaceProfessionalsForService(
+    db: AppDatabase,
+    serviceId: String,
+    professionalIds: Collection<String>,
+) = db.withTransaction {
+    val dao = db.dao()
+    if (dao.service(serviceId) == null) return@withTransaction
+    val validProfessionalIds = dao.allProfessionals().asSequence().map { it.id }.toHashSet()
+    dao.deleteProfessionalsForService(serviceId)
+    val links = professionalIds.asSequence()
+        .distinct()
+        .filter { it in validProfessionalIds }
+        .map { ProfessionalServiceEntity(professionalId = it, serviceId = serviceId) }
+        .toList()
+    if (links.isNotEmpty()) dao.saveProfessionalServices(links)
+}
+
+suspend fun saveServiceWithProfessionals(
+    db: AppDatabase,
+    service: ServiceEntity,
+    professionalIds: Collection<String>,
+) = db.withTransaction {
+    val dao = db.dao()
+    dao.saveService(service)
+    val validProfessionalIds = dao.allProfessionals().asSequence().map { it.id }.toHashSet()
+    dao.deleteProfessionalsForService(service.id)
+    val links = professionalIds.asSequence()
+        .distinct()
+        .filter { it in validProfessionalIds }
+        .map { ProfessionalServiceEntity(professionalId = it, serviceId = service.id) }
+        .toList()
+    if (links.isNotEmpty()) dao.saveProfessionalServices(links)
+}
+
+suspend fun saveProfessionalWithServices(
+    db: AppDatabase,
+    professional: ProfessionalEntity,
+    serviceIds: Collection<String>,
+) = db.withTransaction {
+    val dao = db.dao()
+    dao.saveProfessional(professional)
+    val validServiceIds = dao.allServices().asSequence().map { it.id }.toHashSet()
+    dao.deleteServicesForProfessional(professional.id)
+    val links = serviceIds.asSequence()
+        .distinct()
+        .filter { it in validServiceIds }
+        .map { ProfessionalServiceEntity(professionalId = professional.id, serviceId = it) }
+        .toList()
+    if (links.isNotEmpty()) dao.saveProfessionalServices(links)
 }

@@ -124,7 +124,18 @@ internal fun AgendaScreen(db: AppDatabase, data: AppData, host: ScreenHost) {
     val activeProfessionals = remember(data.professionals) { data.professionals.filter { it.active } }
     val effectiveFilterId = resolveEffectiveProfessionalFilter(activeProfessionals, selectedProfessionalId)
     val focusedProfessionalId = resolveFocusedProfessionalId(activeProfessionals, selectedProfessionalId)
-    val shortestDurationMs = remember(data.services) { shortestActiveServiceDurationMs(data.services) }
+    val shortestDurationMs = remember(
+        data.services,
+        focusedProfessionalId,
+        data.professionalServices,
+        data.professionalServicesLoaded,
+    ) {
+        if (focusedProfessionalId == null || !data.professionalServicesLoaded) {
+            null
+        } else {
+            shortestActiveServiceDurationMs(data.services, focusedProfessionalId, data.professionalServices)
+        }
+    }
 
     LaunchedEffect(data.professionalsLoaded, activeProfessionals, selectedProfessionalId) {
         if (data.professionalsLoaded && selectedProfessionalId.isNotEmpty() && effectiveFilterId == null) {

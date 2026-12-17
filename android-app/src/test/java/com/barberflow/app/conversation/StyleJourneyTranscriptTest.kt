@@ -10,6 +10,7 @@ import com.barberflow.app.data.BotSettingsEntity
 import com.barberflow.app.data.ClientEntity
 import com.barberflow.app.data.ConversationPreferencesEntity
 import com.barberflow.app.data.ProfessionalEntity
+import com.barberflow.app.data.ProfessionalServiceEntity
 import com.barberflow.app.data.ServiceEntity
 import com.barberflow.app.data.WorkingHoursEntity
 import com.barberflow.app.messaging.ConversationBindings
@@ -260,6 +261,11 @@ class StyleJourneyTranscriptTest {
         dao.saveService(ServiceEntity(SERVICE_BARBA_ID, "Barba", 20, 3000L))
         dao.saveProfessional(ProfessionalEntity(PROF_RAFA_ID, "Rafa"))
         dao.saveProfessional(ProfessionalEntity(PROF_LEO_ID, "Leo"))
+        for (profId in listOf(PROF_RAFA_ID, PROF_LEO_ID)) {
+            for (svcId in listOf(SERVICE_CORTE_ID, SERVICE_BARBA_ID)) {
+                dao.saveProfessionalService(ProfessionalServiceEntity(profId, svcId))
+            }
+        }
 
         // Expediente 09:00–19:00 todos os dias (segunda=1 .. domingo=7) para ambos os profissionais.
         for (profId in listOf(PROF_RAFA_ID, PROF_LEO_ID)) {

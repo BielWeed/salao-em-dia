@@ -64,12 +64,14 @@ fun OperationalApp(db: AppDatabase, initialState: AppNavigationState? = null) {
     val scope = rememberCoroutineScope()
     val servicesOrNull: List<ServiceEntity>? by dao.services().collectAsState(initial = null)
     val professionalsOrNull: List<ProfessionalEntity>? by dao.professionals().collectAsState(initial = null)
+    val professionalServicesOrNull: List<ProfessionalServiceEntity>? by dao.professionalServices().collectAsState(initial = null)
     val clientsOrNull: List<ClientEntity>? by dao.clients().collectAsState(initial = null)
     val appointmentsOrNull: List<AppointmentEntity>? by dao.appointments().collectAsState(initial = null)
     val workingHoursOrNull: List<WorkingHoursEntity>? by dao.workingHours().collectAsState(initial = null)
     val timeBlocksOrNull: List<TimeBlockEntity>? by dao.timeBlocks().collectAsState(initial = null)
     val services = servicesOrNull.orEmpty()
     val professionals = professionalsOrNull.orEmpty()
+    val professionalServices = professionalServicesOrNull.orEmpty()
     val clients = clientsOrNull.orEmpty()
     val appointments = appointmentsOrNull.orEmpty()
     val workingHours = workingHoursOrNull.orEmpty()
@@ -77,6 +79,7 @@ fun OperationalApp(db: AppDatabase, initialState: AppNavigationState? = null) {
     val appointmentsLoaded = appointmentsOrNull != null &&
         servicesOrNull != null &&
         professionalsOrNull != null &&
+        professionalServicesOrNull != null &&
         clientsOrNull != null &&
         workingHoursOrNull != null &&
         timeBlocksOrNull != null
@@ -175,6 +178,8 @@ fun OperationalApp(db: AppDatabase, initialState: AppNavigationState? = null) {
         workingHoursLoaded = workingHoursOrNull != null,
         timeBlocksLoaded = timeBlocksOrNull != null,
         messagingBindingsLoaded = messagingBindingsOrNull != null,
+        professionalServices = professionalServices,
+        professionalServicesLoaded = professionalServicesOrNull != null,
     )
     val host = ScreenHost(busy = busy, execute = execute, navigate = navigate, onOpenAppointment = { appointmentActionsId = it })
     val copia = CopiaActions(

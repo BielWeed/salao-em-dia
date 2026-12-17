@@ -8,6 +8,7 @@ import androidx.test.core.app.ApplicationProvider
 import com.barberflow.app.data.AppointmentEntity
 import com.barberflow.app.data.ClientEntity
 import com.barberflow.app.data.ProfessionalEntity
+import com.barberflow.app.data.ProfessionalServiceEntity
 import com.barberflow.app.data.ServiceEntity
 import com.barberflow.app.data.WorkingHoursEntity
 import com.barberflow.app.ui.shell.AppNavigationState
@@ -170,6 +171,8 @@ class ShellInteractionTest : ShellHarness() {
             db.dao().saveProfessional(ProfessionalEntity("p1", "Rafael"))
             db.dao().saveProfessional(ProfessionalEntity("p2", "Bruno"))
             db.dao().saveService(ServiceEntity("s1", "Corte", 15, 5_000L))
+            db.dao().saveProfessionalService(ProfessionalServiceEntity("p1", "s1"))
+            db.dao().saveProfessionalService(ProfessionalServiceEntity("p2", "s1"))
             db.dao().saveWorkingHours(WorkingHoursEntity("w1", "p1", 1, 9 * 60, 18 * 60))
             db.dao().saveWorkingHours(WorkingHoursEntity("w2", "p2", 1, 9 * 60, 18 * 60))
         }
@@ -185,6 +188,7 @@ class ShellInteractionTest : ShellHarness() {
         runBlocking {
             db.dao().saveProfessional(ProfessionalEntity("p1", "Rafael"))
             db.dao().saveService(ServiceEntity("s1", "Corte", 15, 5_000L))
+            db.dao().saveProfessionalService(ProfessionalServiceEntity("p1", "s1"))
         }
         val activity = launch(AppNavigationState().navigate(Destination.NovoAgendamento(date = "2031-02-03", time = "14:45", professionalId = "p1")))
         activity.shows("Horários livres de Rafael")
@@ -731,6 +735,7 @@ class ShellInteractionTest : ShellHarness() {
             db.dao().saveProfessional(ProfessionalEntity("p1", "Rafael", active = true))
             db.dao().saveProfessional(ProfessionalEntity("p2", "Bruno", active = false))
             db.dao().saveService(ServiceEntity("s1", "Corte", 15, 3_500L))
+            db.dao().saveProfessionalService(ProfessionalServiceEntity("p1", "s1"))
             db.dao().saveWorkingHours(WorkingHoursEntity("w1", "p1", now.toLocalDate().dayOfWeek.value, 0, 1440))
         }
         val activity = launch(AppNavigationState().navigate(Destination.Tab(MainTab.AGENDA)))
@@ -749,6 +754,8 @@ class ShellInteractionTest : ShellHarness() {
             db.dao().saveProfessional(ProfessionalEntity("p1", "Rafael", active = true))
             db.dao().saveProfessional(ProfessionalEntity("p2", "Bruno", active = true))
             db.dao().saveService(ServiceEntity("s1", "Corte", 15, 3_500L))
+            db.dao().saveProfessionalService(ProfessionalServiceEntity("p1", "s1"))
+            db.dao().saveProfessionalService(ProfessionalServiceEntity("p2", "s1"))
             db.dao().saveWorkingHours(WorkingHoursEntity("w1", "p1", dow, 0, 1440))
             db.dao().saveWorkingHours(WorkingHoursEntity("w2", "p2", dow, 0, 1440))
         }
@@ -847,6 +854,64 @@ class ShellInteractionTest : ShellHarness() {
         assertTrue("Hoje precisa ser a aba selecionada", activity.selectedBarTab() == "Hoje")
         val context = ApplicationProvider.getApplicationContext<Context>()
         assertTrue(context.getSharedPreferences("onboarding", Context.MODE_PRIVATE).getBoolean("completed", false))
+    }
+
+    @Test fun `Barbearia warns on unlinked services and professionals and saves edited professional services`() {
+        runBlocking {
+            db.dao().saveService(ServiceEntity("s1", "Manicure", 45, 4_500L))
+            db.dao().saveService(ServiceEntity("s2", "Coloração", 90, 15_000L))
+            db.dao().saveProfessional(ProfessionalEntity("p1", "Ana"))
+            db.dao().saveProfessional(ProfessionalEntity("p2", "Bia"))
+            db.dao().saveProfessionalService(ProfessionalServiceEntity("p1", "s1"))
+        }
+        val activity = launch(AppNavigationState().navigate(Destination.Tab(MainTab.BARBEARIA)))
+        activity.shows(
+            "Manicure",
+            "Coloração",
+            "Ninguém faz este serviço — o robô não oferece",
+            "Ana",
+            "Bia",
+            "Não faz nenhum serviço ainda",
+        )
+
+        // Abre detalhe de Bia, marca Coloração e salva.
+        activity.click("Bia")
+        activity.shows("Serviços que faz", "Não faz nenhum serviço ainda", "Salvar serviços")
+        activity.click("Coloração")
+        activity.click("Salvar serviços")
+        activity.shows("Serviços do profissional salvos.")
+        val savedLinks = awaitDb({ db.dao().professionalServicesForProfessional("p2") }, { it.size == 1 })
+        assertEquals(listOf(ProfessionalServiceEntity("p2", "s2")), savedLinks)
+    }
+
+    @Test fun `Novo agendamento filters professionals by service shows specific empty hint and respects preselected professional`() {
+        runBlocking {
+            db.dao().saveService(ServiceEntity("s1", "Manicure", 45, 4_500L))
+            db.dao().saveService(ServiceEntity("s2", "Coloração", 90, 15_000L))
+            db.dao().saveService(ServiceEntity("s3", "Pedicure", 30, 5_000L))
+            db.dao().saveProfessional(ProfessionalEntity("p1", "Ana"))
+            db.dao().saveProfessional(ProfessionalEntity("p2", "Bia"))
+            db.dao().saveProfessionalService(ProfessionalServiceEntity("p1", "s1"))
+            db.dao().saveProfessionalService(ProfessionalServiceEntity("p2", "s2"))
+            db.dao().saveWorkingHours(WorkingHoursEntity("w1", "p1", 1, 9 * 60, 18 * 60))
+            db.dao().saveWorkingHours(WorkingHoursEntity("w2", "p2", 1, 9 * 60, 18 * 60))
+        }
+
+        // 1) Abertura normal: escolher Manicure mostra só Ana; trocar para Pedicure (sem ninguém) exibe aviso específico.
+        val normal = launch(AppNavigationState().navigate(Destination.NovoAgendamento(date = "2031-02-03")))
+        normal.shows("Manicure · 45 min · R$ 45", "Coloração · 90 min · R$ 150", "Pedicure · 30 min · R$ 50")
+        normal.click("Manicure · 45 min · R$ 45")
+        normal.shows("Horários livres de Ana")
+        normal.doesNotShow("Bia")
+
+        normal.click("Pedicure · 30 min · R$ 50")
+        normal.shows("Ninguém da equipe faz este serviço. Ajuste em Salão › Serviços.")
+        normal.doesNotShow("Horários livres de Ana")
+
+        // 2) Vindo da Agenda com Ana pré-escolhida: chips de serviço mostram só os que Ana faz (Manicure).
+        val fromAgenda = relaunch(AppNavigationState().navigate(Destination.NovoAgendamento(date = "2031-02-03", professionalId = "p1")))
+        fromAgenda.shows("Manicure · 45 min · R$ 45", "Horários livres de Ana")
+        fromAgenda.doesNotShow("Coloração · 90 min · R$ 150", "Pedicure · 30 min · R$ 50")
     }
 
     private fun ShellTestActivity.selectedBarTab(): String? = roots(this).flatMap { it.walk().toList() }

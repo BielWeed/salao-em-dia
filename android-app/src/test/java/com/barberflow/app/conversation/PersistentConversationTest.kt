@@ -34,6 +34,7 @@ class PersistentConversationTest {
         db.dao().saveSettings(BotSettingsEntity(paused = false))
         db.dao().saveService(ServiceEntity("cut", "Corte", 30, 1990))
         db.dao().saveProfessional(ProfessionalEntity("barber", "João"))
+        db.dao().saveProfessionalService(ProfessionalServiceEntity("barber", "cut"))
         db.dao().saveClient(ClientEntity("client", "Maria", ""))
         db.dao().saveWorkingHours(WorkingHoursEntity("wed", "barber", 3, 9 * 60, 18 * 60))
     }
@@ -128,6 +129,7 @@ class PersistentConversationTest {
     }
     @Test fun `invalid service and professional inputs cannot advance`() = runBlocking {
         db.dao().saveService(ServiceEntity("cut2", "Corte", 45, 2500))
+        db.dao().saveProfessionalService(ProfessionalServiceEntity("barber", "cut2"))
         send("oi")
         send("1")
         assertEquals(Step.SERVICE, send("Corte").session.step)
@@ -156,6 +158,7 @@ class PersistentConversationTest {
     }
     @Test fun `any professional chooses available registered professional`() = runBlocking {
         db.dao().saveProfessional(ProfessionalEntity("barber2", "Pedro"))
+        db.dao().saveProfessionalService(ProfessionalServiceEntity("barber2", "cut"))
         db.dao().saveWorkingHours(WorkingHoursEntity("wed2", "barber2", 3, 9 * 60, 18 * 60))
         db.dao().saveTimeBlock(TimeBlockEntity("off", "barber", start, start + 60 * 60_000, "Folga"))
         // Profissionais: 1=João, 2=Pedro, 3=Qualquer disponível; horários: 1=09:30, 2=10:00 (start).

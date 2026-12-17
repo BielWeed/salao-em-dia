@@ -8,6 +8,7 @@ import com.barberflow.app.data.AppointmentEntity
 import com.barberflow.app.data.BookingStore
 import com.barberflow.app.data.ClientEntity
 import com.barberflow.app.data.ProfessionalEntity
+import com.barberflow.app.data.ProfessionalServiceEntity
 import com.barberflow.app.data.ServiceEntity
 import com.barberflow.app.data.TimeBlockEntity
 import com.barberflow.app.data.WorkingHoursEntity
@@ -55,6 +56,7 @@ class EncaixeParityTest {
         store = BookingStore(db)
         db.dao().saveService(ServiceEntity("cut", "Corte", 30, 3_500L))
         db.dao().saveProfessional(ProfessionalEntity("barber", "João"))
+        db.dao().saveProfessionalService(ProfessionalServiceEntity("barber", "cut"))
         db.dao().saveClient(ClientEntity("client", "Maria", "11900000001"))
         val dow = workday.dayOfWeek.value
         db.dao().saveWorkingHours(WorkingHoursEntity("w-morning", "barber", dow, 9 * 60, 12 * 60))
