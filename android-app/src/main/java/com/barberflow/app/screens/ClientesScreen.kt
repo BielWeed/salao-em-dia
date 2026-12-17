@@ -56,8 +56,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -80,6 +82,7 @@ import com.barberflow.app.barbearia.nameInitials
 import com.barberflow.app.barbearia.shouldTintClientAvatar
 import com.barberflow.app.data.AppDatabase
 import com.barberflow.app.data.ClientEntity
+import com.barberflow.app.ui.runInsideOverlay
 import com.barberflow.app.ui.shell.TabHeader
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -105,6 +108,7 @@ internal fun ClientesScreen(db: AppDatabase, data: AppData, host: ScreenHost) {
     var formPhone by rememberSaveable { mutableStateOf("") }
     var nameError by rememberSaveable { mutableStateOf(false) }
     var phoneError by rememberSaveable { mutableStateOf(false) }
+    var clientSaveError by rememberSaveable { mutableStateOf<String?>(null) }
 
     val lifecycleOwner = LocalLifecycleOwner.current
     var nowEpochMs by remember { mutableLongStateOf(clientesNowEpochMs()) }
@@ -127,6 +131,7 @@ internal fun ClientesScreen(db: AppDatabase, data: AppData, host: ScreenHost) {
         if (data.clientsLoaded && sheetOpen && !editingStillExists) {
             sheetOpen = false
             editingClientId = null
+            clientSaveError = null
         }
     }
 
@@ -196,6 +201,7 @@ internal fun ClientesScreen(db: AppDatabase, data: AppData, host: ScreenHost) {
                                             formPhone = client.phone
                                             nameError = false
                                             phoneError = false
+                                            clientSaveError = null
                                             sheetOpen = true
                                         },
                                     )
@@ -216,6 +222,7 @@ internal fun ClientesScreen(db: AppDatabase, data: AppData, host: ScreenHost) {
                 formPhone = ""
                 nameError = false
                 phoneError = false
+                clientSaveError = null
                 sheetOpen = true
             },
             modifier = Modifier.align(Alignment.BottomEnd),
@@ -228,7 +235,12 @@ internal fun ClientesScreen(db: AppDatabase, data: AppData, host: ScreenHost) {
             editingClientId?.let { buildClientVisitSummary(it, data.appointments, nowEpochMs, data.zone) }
         }
         ModalBottomSheet(
-            onDismissRequest = { if (!host.busy) sheetOpen = false },
+            onDismissRequest = {
+                if (!host.busy) {
+                    sheetOpen = false
+                    clientSaveError = null
+                }
+            },
             sheetState = sheetState,
             containerColor = MaterialTheme.colorScheme.surface,
             shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
@@ -263,6 +275,7 @@ internal fun ClientesScreen(db: AppDatabase, data: AppData, host: ScreenHost) {
                     onValueChange = {
                         formName = it
                         if (nameError && it.isNotBlank()) nameError = false
+                        clientSaveError = null
                     },
                     label = { Text("Nome do cliente") },
                     singleLine = true,
@@ -282,6 +295,7 @@ internal fun ClientesScreen(db: AppDatabase, data: AppData, host: ScreenHost) {
                     onValueChange = {
                         formPhone = it
                         if (phoneError && isValidClientPhone(it)) phoneError = false
+                        clientSaveError = null
                     },
                     label = { Text("Telefone") },
                     placeholder = { Text("(34) 99999-9999") },
@@ -297,6 +311,15 @@ internal fun ClientesScreen(db: AppDatabase, data: AppData, host: ScreenHost) {
                     modifier = Modifier.fillMaxWidth(),
                 )
 
+                clientSaveError?.takeIf { it.isNotBlank() }?.let { message ->
+                    Text(
+                        text = message,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                        modifier = Modifier.semantics { liveRegion = LiveRegionMode.Assertive },
+                    )
+                }
+
                 Button(
                     enabled = !host.busy,
                     onClick = {
@@ -306,21 +329,25 @@ internal fun ClientesScreen(db: AppDatabase, data: AppData, host: ScreenHost) {
                         val validPhone = isValidClientPhone(trimmedPhone)
                         nameError = !validName
                         phoneError = !validPhone
+                        clientSaveError = null
                         if (validName && validPhone) {
                             val existingId = editingClientId
                             val targetId = existingId ?: UUID.randomUUID().toString()
                             host.execute {
-                                val existingSource = existingId?.let { dao.client(it)?.source }
-                                dao.saveClient(ClientEntity(targetId, trimmedName, trimmedPhone, source = existingSource, nameConfirmed = true))
-                                withContext(Dispatchers.Main) {
-                                    sheetOpen = false
-                                    editingClientId = null
-                                    formName = ""
-                                    formPhone = ""
-                                    nameError = false
-                                    phoneError = false
+                                runInsideOverlay(onError = { clientSaveError = it }) {
+                                    val existingSource = existingId?.let { dao.client(it)?.source }
+                                    dao.saveClient(ClientEntity(targetId, trimmedName, trimmedPhone, source = existingSource, nameConfirmed = true))
+                                    withContext(Dispatchers.Main) {
+                                        sheetOpen = false
+                                        editingClientId = null
+                                        formName = ""
+                                        formPhone = ""
+                                        nameError = false
+                                        phoneError = false
+                                        clientSaveError = null
+                                    }
+                                    "Cliente salvo."
                                 }
-                                "Cliente salvo."
                             }
                         }
                     },
@@ -335,7 +362,10 @@ internal fun ClientesScreen(db: AppDatabase, data: AppData, host: ScreenHost) {
 
                 TextButton(
                     enabled = !host.busy,
-                    onClick = { sheetOpen = false },
+                    onClick = {
+                        sheetOpen = false
+                        clientSaveError = null
+                    },
                     modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
                 ) {
                     Text("Cancelar", style = MaterialTheme.typography.labelLarge)

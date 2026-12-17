@@ -79,6 +79,7 @@ import com.barberflow.app.data.eligibleServicesForProfessional
 import com.barberflow.app.domain.performs
 import com.barberflow.app.screens.AppData
 import com.barberflow.app.screens.ScreenHost
+import com.barberflow.app.ui.runInsideOverlay
 import com.barberflow.app.ui.shell.Destination
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -140,6 +141,7 @@ internal fun NovoAgendamentoScreen(
     var newClientName by rememberSaveable { mutableStateOf("") }
     var newClientPhone by rememberSaveable { mutableStateOf("") }
     var newClientPhoneError by rememberSaveable { mutableStateOf(false) }
+    var newClientSaveError by rememberSaveable { mutableStateOf<String?>(null) }
 
     var professionalId by rememberSaveable { mutableStateOf(args.professionalId.orEmpty()) }
     var filterByProfessional by rememberSaveable { mutableStateOf(args.professionalId?.isNotBlank() == true) }
@@ -410,6 +412,7 @@ internal fun NovoAgendamentoScreen(
                                 newClientPhone = ""
                             }
                             newClientPhoneError = false
+                            newClientSaveError = null
                             showNewClientDialog = true
                         },
                     )
@@ -865,15 +868,21 @@ internal fun NovoAgendamentoScreen(
     if (showNewClientDialog) {
         AlertDialog(
             onDismissRequest = {
-                showNewClientDialog = false
-                newClientPhoneError = false
+                if (!host.busy) {
+                    showNewClientDialog = false
+                    newClientPhoneError = false
+                    newClientSaveError = null
+                }
             },
             title = { Text("Novo cliente") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     OutlinedTextField(
                         value = newClientName,
-                        onValueChange = { newClientName = it },
+                        onValueChange = {
+                            newClientName = it
+                            newClientSaveError = null
+                        },
                         label = { Text("Nome do cliente") },
                         singleLine = true,
                         keyboardOptions = KeyboardOptions(
@@ -887,6 +896,7 @@ internal fun NovoAgendamentoScreen(
                         onValueChange = {
                             newClientPhone = it
                             if (newClientPhoneError && isValidClientPhone(it)) newClientPhoneError = false
+                            newClientSaveError = null
                         },
                         label = { Text("Telefone") },
                         placeholder = { Text("(34) 99999-9999") },
@@ -901,6 +911,14 @@ internal fun NovoAgendamentoScreen(
                         ),
                         modifier = Modifier.fillMaxWidth(),
                     )
+                    newClientSaveError?.takeIf { it.isNotBlank() }?.let { message ->
+                        Text(
+                            text = message,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error,
+                            modifier = Modifier.semantics { liveRegion = LiveRegionMode.Assertive },
+                        )
+                    }
                 }
             },
             confirmButton = {
@@ -909,34 +927,40 @@ internal fun NovoAgendamentoScreen(
                     onClick = {
                         val trimmedName = newClientName.trim()
                         val trimmedPhone = newClientPhone.trim()
+                        newClientSaveError = null
                         if (!isValidClientPhone(trimmedPhone)) {
                             newClientPhoneError = true
                             return@TextButton
                         }
                         newClientPhoneError = false
                         host.execute {
-                            require(trimmedName.isNotBlank())
-                            val createdId = UUID.randomUUID().toString()
-                            db.dao().saveClient(ClientEntity(createdId, trimmedName, trimmedPhone))
-                            withContext(Dispatchers.Main) {
-                                clientId = createdId
-                                clientSearch = ""
-                                reserveError = null
-                                showNewClientDialog = false
-                                newClientName = ""
-                                newClientPhone = ""
-                                newClientPhoneError = false
+                            runInsideOverlay(onError = { newClientSaveError = it }) {
+                                require(trimmedName.isNotBlank())
+                                val createdId = UUID.randomUUID().toString()
+                                db.dao().saveClient(ClientEntity(createdId, trimmedName, trimmedPhone))
+                                withContext(Dispatchers.Main) {
+                                    clientId = createdId
+                                    clientSearch = ""
+                                    reserveError = null
+                                    showNewClientDialog = false
+                                    newClientName = ""
+                                    newClientPhone = ""
+                                    newClientPhoneError = false
+                                    newClientSaveError = null
+                                }
+                                "Cliente salvo."
                             }
-                            "Cliente salvo."
                         }
                     },
                 ) { Text("Salvar cliente") }
             },
             dismissButton = {
                 TextButton(
+                    enabled = !host.busy,
                     onClick = {
                         showNewClientDialog = false
                         newClientPhoneError = false
+                        newClientSaveError = null
                     },
                 ) { Text("Cancelar") }
             },

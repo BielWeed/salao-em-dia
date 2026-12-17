@@ -306,6 +306,7 @@ fun OperationalApp(db: AppDatabase, initialState: AppNavigationState? = null) {
                     onDismiss = clearFeedback,
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
+                        .imePadding()
                         .padding(start = 24.dp, end = 24.dp, bottom = 16.dp),
                 )
             }

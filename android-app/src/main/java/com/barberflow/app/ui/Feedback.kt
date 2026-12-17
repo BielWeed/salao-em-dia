@@ -54,6 +54,36 @@ internal fun feedbackLiveRegion(kind: FeedbackKind): LiveRegionMode = when (kind
 internal fun parseFeedbackKind(name: String): FeedbackKind =
     FeedbackKind.entries.firstOrNull { it.name == name } ?: FeedbackKind.SUCCESS
 
+internal fun feedbackErrorMessage(error: Exception): String = when (error) {
+    is ScheduleInputException -> error.message ?: "Confira os horários selecionados."
+    is com.barberflow.app.BackupValidationException -> error.userMessage
+    is IllegalArgumentException -> "Confira os campos: valores ou intervalo inválidos."
+    else -> "Não foi possível salvar. Seus dados anteriores foram preservados."
+}
+
+/**
+ * Executa uma ação iniciada dentro de folha inferior ou diálogo: em caso de falha, entrega a mensagem
+ * de erro para aparecer na própria folha ([onError], na thread principal) e devolve vazio para o aviso
+ * geral não aparecer atrás da janela aberta.
+ */
+internal suspend fun runInsideOverlay(
+    onError: (String) -> Unit,
+    mainDispatcher: CoroutineDispatcher = Dispatchers.Main,
+    block: suspend () -> String,
+): String = try {
+    block()
+} catch (cancelled: CancellationException) {
+    throw cancelled
+} catch (notice: FeedbackNotice) {
+    val message = notice.message.orEmpty()
+    withContext(mainDispatcher) { onError(message) }
+    ""
+} catch (error: Exception) {
+    val message = feedbackErrorMessage(error)
+    withContext(mainDispatcher) { onError(message) }
+    ""
+}
+
 internal fun operationalExecute(
     scope: CoroutineScope,
     dispatcher: CoroutineDispatcher = Dispatchers.IO,
@@ -71,14 +101,8 @@ internal fun operationalExecute(
                 throw cancelled
             } catch (notice: FeedbackNotice) {
                 onFeedback(notice.message.orEmpty(), FeedbackKind.WARNING)
-            } catch (failure: ScheduleInputException) {
-                onFeedback(failure.message ?: "Confira os horários selecionados.", FeedbackKind.ERROR)
-            } catch (invalidBackup: com.barberflow.app.BackupValidationException) {
-                onFeedback(invalidBackup.userMessage, FeedbackKind.ERROR)
-            } catch (_: IllegalArgumentException) {
-                onFeedback("Confira os campos: valores ou intervalo inválidos.", FeedbackKind.ERROR)
-            } catch (_: Exception) {
-                onFeedback("Não foi possível salvar. Seus dados anteriores foram preservados.", FeedbackKind.ERROR)
+            } catch (error: Exception) {
+                onFeedback(feedbackErrorMessage(error), FeedbackKind.ERROR)
             } finally {
                 if (inFlight.compareAndSet(true, false)) {
                     onBusyChange(false)

@@ -194,6 +194,66 @@ class FeedbackTest {
         )
     }
 
+    @Test fun `runInsideOverlay routes failures to overlay callback and leaves host feedback empty`() = runBlocking {
+        val overlayErrors = mutableListOf<String>()
+
+        val success = runInsideOverlay(
+            onError = { overlayErrors += it },
+            mainDispatcher = Dispatchers.Unconfined,
+        ) {
+            "Serviço salvo."
+        }
+        assertEquals("Serviço salvo.", success)
+        assertTrue(overlayErrors.isEmpty())
+
+        val onScheduleError = runInsideOverlay(
+            onError = { overlayErrors += it },
+            mainDispatcher = Dispatchers.Unconfined,
+        ) {
+            throw ScheduleInputException("Horário inválido.")
+        }
+        assertEquals("", onScheduleError)
+
+        val onNotice = runInsideOverlay(
+            onError = { overlayErrors += it },
+            mainDispatcher = Dispatchers.Unconfined,
+        ) {
+            throw FeedbackNotice("Aviso interno.")
+        }
+        assertEquals("", onNotice)
+
+        val onGenericError = runInsideOverlay(
+            onError = { overlayErrors += it },
+            mainDispatcher = Dispatchers.Unconfined,
+        ) {
+            throw IllegalStateException("disk full")
+        }
+        assertEquals("", onGenericError)
+
+        assertEquals(
+            listOf(
+                "Horário inválido.",
+                "Aviso interno.",
+                "Não foi possível salvar. Seus dados anteriores foram preservados.",
+            ),
+            overlayErrors,
+        )
+
+        var cancelled = false
+        try {
+            runInsideOverlay(
+                onError = { overlayErrors += it },
+                mainDispatcher = Dispatchers.Unconfined,
+            ) {
+                throw CancellationException("cancel")
+            }
+        } catch (_: CancellationException) {
+            cancelled = true
+        }
+        assertTrue("CancellationException deve ser relançada", cancelled)
+        assertEquals(3, overlayErrors.size)
+    }
+
     @Test fun `restore preferences cleanup notice points to Conversas and Ligar o robo without obsolete copy`() {
         assertTrue(RESTORE_PREFERENCES_CLEANUP_NOTICE.contains("Instalação › Conversas / Ligar o robô"))
         assertFalse(RESTORE_PREFERENCES_CLEANUP_NOTICE.contains("teste de mensagens", ignoreCase = true))
