@@ -151,11 +151,16 @@ class OperationalMessageProcessor(
                         add(DispatchItem(confirmation.id, isConfirmation = true))
                     }
                     val latestOutboxId = "reply:${latestInbound.eventKey}"
-                    if (none { it.outboxId == latestOutboxId }) {
-                        val pending = dao.outboxMessage(latestOutboxId)
-                        if (pending != null && pending.conversationId == batch.identityHash && pending.state == "PENDING" && pending.attempts < 3) {
-                            add(DispatchItem(latestOutboxId, isConfirmation = false))
-                        }
+                    val pendingPrompt = dao.outboxMessage(latestOutboxId)
+                        ?.takeIf { it.conversationId == batch.identityHash && it.state == "PENDING" && it.attempts < 3 }
+                        ?: dao.pendingOutboxForConversation(batch.identityHash)
+                            .lastOrNull {
+                                !it.deduplicationKey.startsWith(PersistentConversationCoordinator.CONFIRMATION_DEDUP_PREFIX) &&
+                                    it.id in batchOutboxIds &&
+                                    it.attempts < 3
+                            }
+                    if (pendingPrompt != null && none { it.outboxId == pendingPrompt.id }) {
+                        add(DispatchItem(pendingPrompt.id, isConfirmation = false))
                     }
                 }
                 if (pendingItems.isEmpty()) return@withTransaction TransactionOutcome.Nothing
@@ -251,7 +256,14 @@ class OperationalMessageProcessor(
                     lastReply = null
                     continue
                 }
-                val result = coordinator.process(event.eventKey, batch.identityHash, clientId, event.body, currentTime)
+                val result = coordinator.process(
+                    event.eventKey,
+                    batch.identityHash,
+                    clientId,
+                    event.body,
+                    currentTime,
+                    preservePendingPrompt = true,
+                )
                 if (!result.duplicate && result.reply != null) {
                     if (result.unrecognizedInput) {
                         streak += 1
@@ -265,7 +277,9 @@ class OperationalMessageProcessor(
                         streak = 0
                     }
                 }
-                lastReply = result.outboxId
+                if (!result.duplicate) {
+                    lastReply = result.outboxId
+                }
             }
             // A newer notification can replace this snapshot while a confirmation is being persisted.
             // Roll back the entire batch, including provisional client, booking and inbound claims, instead of committing a partial transition.
@@ -306,6 +320,9 @@ class OperationalMessageProcessor(
                 if (lastReply != null && none { it.outboxId == lastReply }) {
                     val pending = dao.outboxMessage(lastReply)
                     if (pending != null && pending.conversationId == batch.identityHash && pending.state == "PENDING" && pending.attempts < 3) {
+                        if (pending.nextAttemptAt > currentTime) {
+                            dao.resetPendingOutboxBackoff(pending.id)
+                        }
                         add(DispatchItem(lastReply, isConfirmation = false))
                     }
                 }

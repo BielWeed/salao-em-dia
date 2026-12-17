@@ -161,7 +161,15 @@ class PersistentConversationCoordinator(
 ) {
 
     /** Inbound claim, state, reservation and reply commit together or all roll back. */
-    suspend fun process(eventId: String, conversationId: String, clientId: String, text: String, now: Long, paused: Boolean = false): ProcessResult = db.withTransaction {
+    suspend fun process(
+        eventId: String,
+        conversationId: String,
+        clientId: String,
+        text: String,
+        now: Long,
+        paused: Boolean = false,
+        preservePendingPrompt: Boolean = false,
+    ): ProcessResult = db.withTransaction {
         require(eventId.isNotBlank() && conversationId.isNotBlank() && clientId.isNotBlank())
         val dao = db.dao()
         val client = requireNotNull(dao.client(clientId)) { "Cadastre o cliente antes de iniciar a conversa." }
@@ -178,16 +186,31 @@ class PersistentConversationCoordinator(
             dao.saveConversation(current.toEntity(conversationId, clientId, now, bookingKey))
             return@withTransaction ProcessResult(current)
         }
-        // A newer inbound event supersedes unsent prompts while preserving pending confirmations. Never erase evidence of an attempted send.
-        dao.cancelSupersededOutbox(conversationId)
         val preferences = dao.conversationPreferences() ?: ConversationPreferencesEntity()
         val withEmojis = ConversationStyles.usesDecorativeEmojis(preferences.stylePresetId)
         val engine = ConversationEngine(menuQuestion = text("menu_question"))
         // WhatsApp automation always operates through numbered menus (menusOnly column retained in Room).
         val menusOnly = true
         val expired = stored != null && now - stored.updatedAt > preferences.timeoutMinutes * 60_000L
+        val pendingPrompt = if (preservePendingPrompt && stored != null && !expired) {
+            dao.pendingOutboxForConversation(conversationId)
+                .lastOrNull { !it.deduplicationKey.startsWith(CONFIRMATION_DEDUP_PREFIX) && it.attempts < 3 }
+        } else null
         if (!client.nameConfirmed) {
             val normalized = normalize(text)
+            if (pendingPrompt != null &&
+                current.step == Step.ASK_NAME &&
+                normalized !in setOf("atendente", "falar com atendente")
+            ) {
+                return@withTransaction ProcessResult(
+                    session = current,
+                    reply = null,
+                    outboxId = pendingPrompt.id,
+                    unrecognizedInput = false,
+                )
+            }
+            // A newer inbound event supersedes unsent prompts while preserving pending confirmations. Never erase evidence of an attempted send.
+            dao.cancelSupersededOutbox(conversationId)
             val transition = when {
                 normalized in setOf("atendente", "falar com atendente") ->
                     engine.handle(current, text)
@@ -260,6 +283,20 @@ class PersistentConversationCoordinator(
             )
         }
         val normalizedInput = normalize(text)
+        if (pendingPrompt != null) {
+            val currentMenu = MenuSnapshot.read(db.menus().get(conversationId))
+            if (!isEffectiveInputForCurrentStep(current, text, normalizedInput, currentMenu, menusOnly)) {
+                return@withTransaction ProcessResult(
+                    session = current,
+                    reply = null,
+                    bookingId = current.completedAppointmentId(bookingKey),
+                    outboxId = pendingPrompt.id,
+                    unrecognizedInput = false,
+                )
+            }
+        }
+        // A newer inbound event supersedes unsent prompts while preserving pending confirmations. Never erase evidence of an attempted send.
+        dao.cancelSupersededOutbox(conversationId)
         val restart = normalizedInput in setOf("menu", "reiniciar") || (menusOnly && normalizedInput == "0")
         val wasComplete = current.step == Step.COMPLETE
         if (expired || restart) {
@@ -336,6 +373,56 @@ class PersistentConversationCoordinator(
         db.menus().delete(conversationId)
         db.dao().saveConversation(Session(step = Step.SERVICE).toEntity(conversationId, existing.clientId, now, UUID.randomUUID().toString()))
         true
+    }
+
+    /**
+     * Returns true when [text] is a command with effect or a valid answer for [current]/[menu].
+     * Used while a previous prompt is still PENDING so burst messages that are not valid answers
+     * are silently consumed without cancelling the unsent prompt or counting toward invalidStreak.
+     */
+    private suspend fun isEffectiveInputForCurrentStep(
+        current: Session,
+        text: String,
+        input: String,
+        menu: MenuSnapshot?,
+        menusOnly: Boolean,
+    ): Boolean {
+        if (input in setOf("atendente", "falar com atendente", "menu", "reiniciar", "voltar", "agendamentos", "meus agendamentos", "consultar")) {
+            return true
+        }
+        if (menusOnly && input == "0") return true
+        if (menu?.kind == "APPOINTMENTS") {
+            return (menu.hasMore && menu.isMoreChoice(text)) ||
+                (menu.hasPrevious && menu.isPreviousChoice(text)) ||
+                menu.choice(text) != null
+        }
+        if (menu?.kind == "ACTION") {
+            return input in setOf("1", "reagendar", "2", "cancelar")
+        }
+        return when (current.step) {
+            Step.START, Step.ASK_NAME, Step.COMPLETE, Step.CONFIRMING -> true
+            Step.SERVICE -> when (menu?.kind) {
+                null -> input in setOf("oi", "ola", "inicio")
+                "MAIN" -> input in setOf("1", "agendar", "2", "3")
+                "SERVICES" -> (menu.hasMore && menu.isMoreChoice(text)) ||
+                    (menu.hasPrevious && menu.isPreviousChoice(text)) ||
+                    menu.choice(text) != null
+                else -> false
+            }
+            Step.PROFESSIONAL -> menu?.kind == "PROFESSIONALS" && (
+                (menu.hasMore && menu.isMoreChoice(text)) ||
+                    (menu.hasPrevious && menu.isPreviousChoice(text)) ||
+                    menu.choice(text) != null
+                )
+            Step.DATE -> businessZone() == null || (menu?.kind == "DATE" && menu.choice(text.trim()) != null)
+            Step.TIME -> menu?.kind == "TIME" && (
+                (menu.hasMore && menu.isMoreChoice(text)) ||
+                    (menu.hasPrevious && menu.isPreviousChoice(text)) ||
+                    menu.choice(text.trim()) != null
+                )
+            Step.REVIEW -> if (menusOnly) input == "1" || input == "2" else input == "confirmar"
+            Step.HUMAN -> false
+        }
     }
 
     private suspend fun validatedTransition(

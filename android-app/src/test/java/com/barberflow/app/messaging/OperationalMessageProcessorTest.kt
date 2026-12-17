@@ -1019,4 +1019,202 @@ class OperationalMessageProcessorTest {
             settings.clearLocalData()
         }
     }
+
+    @Test fun `burst before first reply does not save service text as name and accepts real name after prompt is sent`() = runBlocking {
+        val newChat = "wa:" + "6".repeat(64)
+        var t = clock
+        var snapshotValid = true
+        fun deferDuringPacingProc() = OperationalMessageProcessor(
+            db = db,
+            adapter = fake,
+            enabled = { true },
+            now = { t },
+            replyPacing = ReplyPacing { snapshotValid = false },
+            snapshotCurrent = { snapshotValid },
+        )
+        fun normalProc() = OperationalMessageProcessor(db, fake, { true }, now = { t })
+        fun newBatch(vararg evs: OperationalEvent) =
+            OperationalBatch(newChat, OperationalIdentitySource.SHORTCUT, "Contato Novo", evs.toList())
+
+        // 1) "Oi" enfileira a pergunta do nome, mas durante ReplyPacing chega outro balão (snapshot muda -> Defer).
+        val e1 = OperationalEvent("burst-name-1", "Oi", t, own = false)
+        snapshotValid = true
+        assertNull(deferDuringPacingProc().process(newBatch(e1)))
+        assertTrue(fake.sent.isEmpty())
+        assertEquals(listOf("reply:burst-name-1"), db.dao().pendingOutboxForConversation(newChat).map { it.id })
+
+        // 2) "Corte e barba" chega ainda antes do envio da pergunta do nome -> consumido em silêncio.
+        t += 500L
+        val e2 = OperationalEvent("burst-name-2", "Corte e barba", t, own = false)
+        snapshotValid = true
+        assertNull(deferDuringPacingProc().process(newBatch(e1, e2)))
+        assertTrue("Nada foi enviado ainda", fake.sent.isEmpty())
+        val binding = requireNotNull(bindings.get(newChat))
+        assertFalse(binding.paused)
+        assertEquals(0, binding.invalidStreak)
+        val clientId = requireNotNull(binding.clientId)
+        val clientBeforeSend = requireNotNull(db.dao().client(clientId))
+        assertFalse("Nome não pode ser confirmado antes do envio da pergunta", clientBeforeSend.nameConfirmed)
+        assertNotEquals("Corte E Barba", clientBeforeSend.name)
+        assertEquals("ASK_NAME", db.dao().conversation(newChat)?.step)
+        val pendingBeforeSend = db.dao().pendingOutboxForConversation(newChat)
+        assertEquals(1, pendingBeforeSend.size)
+        assertEquals("reply:burst-name-1", pendingBeforeSend.single().id)
+        assertTrue(pendingBeforeSend.single().body.contains("nome", ignoreCase = true))
+        assertEquals(1, db.dao().outboxForConversation(newChat, 10).size)
+        assertTrue(hasInboundEvent("burst-name-2"))
+
+        // 3) Quando o cliente para de digitar, a mesma pergunta do nome pendente é enviada uma única vez.
+        assertEquals(SendResult.Sent, normalProc().process(newBatch(e1, e2)))
+        assertEquals(1, fake.sent.size)
+        assertTrue(fake.sent.single().second.contains("nome", ignoreCase = true))
+        assertEquals("SENT", db.dao().outboxMessage("reply:burst-name-1")?.state)
+        assertTrue(db.dao().pendingOutboxForConversation(newChat).isEmpty())
+
+        // 4) Agora que a pergunta foi enviada, "Gabriel" é gravado como nome normalmente.
+        t += 2_000L
+        val e3 = OperationalEvent("burst-name-3", "Gabriel", t, own = false)
+        assertEquals(SendResult.Sent, normalProc().process(newBatch(e1, e2, e3)))
+        val confirmed = requireNotNull(db.dao().client(clientId))
+        assertTrue(confirmed.nameConfirmed)
+        assertEquals("Gabriel", confirmed.name)
+        assertEquals("SERVICE", db.dao().conversation(newChat)?.step)
+        assertTrue(fake.sent.last().second.contains("Prazer, *Gabriel*!"))
+    }
+
+    @Test fun `five short balloons before first send keep conversation active with zero invalid streak and one pending prompt`() = runBlocking {
+        // Parte A: cliente novo (ASK_NAME) manda 5 balões antes do 1º envio (em lotes sucessivos durante ReplyPacing).
+        val newChat = "wa:" + "9".repeat(64)
+        var t = clock
+        var snapshotValid = true
+        fun deferDuringPacingProc() = OperationalMessageProcessor(
+            db = db,
+            adapter = fake,
+            enabled = { true },
+            now = { t },
+            replyPacing = ReplyPacing { snapshotValid = false },
+            snapshotCurrent = { snapshotValid },
+        )
+        val balloons = listOf("oi", "tudo bem?", "queria marcar", "corte", "amanhã")
+        val accumulated = mutableListOf<OperationalEvent>()
+        balloons.forEachIndexed { idx, body ->
+            t += 200L
+            accumulated += OperationalEvent("short-new-$idx", body, t, own = false)
+            snapshotValid = true
+            assertNull(
+                deferDuringPacingProc().process(
+                    OperationalBatch(newChat, OperationalIdentitySource.SHORTCUT, "Visitante", accumulated.toList()),
+                ),
+            )
+        }
+        assertTrue(fake.sent.isEmpty())
+        val newBinding = requireNotNull(bindings.get(newChat))
+        assertFalse("Rajada antes do 1º envio não pode pausar a conversa", newBinding.paused)
+        assertEquals(0, newBinding.invalidStreak)
+        assertEquals("ASK_NAME", db.dao().conversation(newChat)?.step)
+        assertFalse(db.dao().client(requireNotNull(newBinding.clientId))!!.nameConfirmed)
+        val pendingNew = db.dao().pendingOutboxForConversation(newChat)
+        assertEquals(1, pendingNew.size)
+        assertEquals("reply:short-new-0", pendingNew.single().id)
+        assertEquals(1, db.dao().outboxForConversation(newChat, 10).size)
+
+        // Parte B: cliente já cadastrado (MAIN) manda 5 balões curtos no mesmo lote antes do 1º envio.
+        val linkedEvents = balloons.mapIndexed { idx, body ->
+            t += 200L
+            OperationalEvent("short-linked-$idx", body, t, own = false)
+        }
+        snapshotValid = true
+        assertNull(
+            deferDuringPacingProc().process(
+                OperationalBatch(chat, OperationalIdentitySource.SHORTCUT, "Cliente", linkedEvents),
+            ),
+        )
+        assertTrue(fake.sent.isEmpty())
+        val linkedBinding = requireNotNull(bindings.get(chat))
+        assertFalse("Rajada antes do 1º envio em MAIN não pode pausar a conversa", linkedBinding.paused)
+        assertEquals(0, linkedBinding.invalidStreak)
+        assertEquals("SERVICE", db.dao().conversation(chat)?.step)
+        assertEquals("MAIN", db.menus().get(chat)?.kind)
+        val pendingLinked = db.dao().pendingOutboxForConversation(chat)
+        assertEquals(1, pendingLinked.size)
+        assertEquals("reply:short-linked-0", pendingLinked.single().id)
+        assertEquals(1, db.dao().outboxForConversation(chat, 10).size)
+    }
+
+    @Test fun `repeated invalid replies after prompt is sent still trigger loop breaker`() = runBlocking {
+        val newChat = "wa:" + "0".repeat(64)
+        var t = clock
+        fun proc() = OperationalMessageProcessor(db, fake, { true }, now = { t })
+        fun send(id: String, body: String) =
+            OperationalBatch(newChat, OperationalIdentitySource.SHORTCUT, "Novo Cliente", listOf(OperationalEvent(id, body, t, own = false)))
+
+        // 1) Primeira pergunta é efetivamente enviada (SENT).
+        assertEquals(SendResult.Sent, proc().process(send("ctrl-ask", "Oi")))
+        assertEquals("SENT", db.dao().outboxMessage("reply:ctrl-ask")?.state)
+        assertEquals("ASK_NAME", db.dao().conversation(newChat)?.step)
+        assertEquals(0, bindings.get(newChat)!!.invalidStreak)
+
+        // 2) Depois que o cliente recebeu a pergunta, 3 respostas inválidas seguidas acionam o loop breaker.
+        t += 1_000L; assertEquals(SendResult.Sent, proc().process(send("ctrl-inv-1", "12345")))
+        assertEquals(1, bindings.get(newChat)!!.invalidStreak)
+        assertFalse(bindings.get(newChat)!!.paused)
+
+        t += 1_000L; assertEquals(SendResult.Sent, proc().process(send("ctrl-inv-2", "???")))
+        assertEquals(2, bindings.get(newChat)!!.invalidStreak)
+        assertFalse(bindings.get(newChat)!!.paused)
+
+        val sentBeforeLimit = fake.sent.size
+        t += 1_000L; assertNull(proc().process(send("ctrl-inv-3", "99999")))
+        val pausedBinding = requireNotNull(bindings.get(newChat))
+        assertEquals(OperationalMessageProcessor.LOOP_BREAKER_LIMIT, pausedBinding.invalidStreak)
+        assertTrue("Após o envio da pergunta, inválidas repetidas precisam continuar acionando o loop breaker", pausedBinding.paused)
+        assertEquals(sentBeforeLimit, fake.sent.size)
+        assertTrue(db.dao().pendingOutboxForConversation(newChat).isEmpty())
+    }
+
+    @Test fun `global commands like atendente and agendamentos still take effect while prompt is pending`() = runBlocking {
+        // 1) Em ASK_NAME com pergunta do nome PENDING, "atendente" não é engolido e entrega para humano.
+        val newChat = "wa:" + "f".repeat(64)
+        var t = clock
+        var snapshotValid = true
+        fun deferDuringPacingProc() = OperationalMessageProcessor(
+            db = db,
+            adapter = fake,
+            enabled = { true },
+            now = { t },
+            replyPacing = ReplyPacing { snapshotValid = false },
+            snapshotCurrent = { snapshotValid },
+        )
+        fun normalProc() = OperationalMessageProcessor(db, fake, { true }, now = { t })
+
+        val askEvent = OperationalEvent("cmd-ask", "Oi", t, own = false)
+        snapshotValid = true
+        assertNull(deferDuringPacingProc().process(OperationalBatch(newChat, OperationalIdentitySource.SHORTCUT, "Visitante", listOf(askEvent))))
+        assertEquals("PENDING", db.dao().outboxMessage("reply:cmd-ask")?.state)
+
+        t += 500L
+        val humanEvent = OperationalEvent("cmd-human", "atendente", t, own = false)
+        assertNull(normalProc().process(OperationalBatch(newChat, OperationalIdentitySource.SHORTCUT, "Visitante", listOf(askEvent, humanEvent))))
+        assertEquals("HUMAN", db.dao().conversation(newChat)?.step)
+        assertEquals("CANCELLED", db.dao().outboxMessage("reply:cmd-ask")?.state)
+        assertTrue(db.dao().pendingOutboxForConversation(newChat).isEmpty())
+        assertTrue(fake.sent.isEmpty())
+
+        // 2) Em MAIN com menu PENDING, "agendamentos" (entrada de cancelamento/remarcação) não é engolido.
+        val bookingStart = Instant.parse("2026-09-16T14:00:00Z").toEpochMilli()
+        assertTrue(BookingStore(db).reserve(AppointmentEntity("bk-cmd", "client", "barber", "cut", bookingStart, bookingStart + 1_800_000L, "CONFIRMED")))
+        t += 500L
+        val hiEvent = OperationalEvent("cmd-main-hi", "oi", t, own = false)
+        snapshotValid = true
+        assertNull(deferDuringPacingProc().process(batch(hiEvent)))
+        assertEquals("PENDING", db.dao().outboxMessage("reply:cmd-main-hi")?.state)
+
+        t += 500L
+        val apptsEvent = OperationalEvent("cmd-appts", "agendamentos", t, own = false)
+        assertEquals(SendResult.Sent, normalProc().process(batch(hiEvent, apptsEvent)))
+        assertEquals("CANCELLED", db.dao().outboxMessage("reply:cmd-main-hi")?.state)
+        assertEquals("SENT", db.dao().outboxMessage("reply:cmd-appts")?.state)
+        assertEquals("APPOINTMENTS", db.menus().get(chat)?.kind)
+        assertTrue(fake.sent.last().second.contains("11:00"))
+    }
 }
