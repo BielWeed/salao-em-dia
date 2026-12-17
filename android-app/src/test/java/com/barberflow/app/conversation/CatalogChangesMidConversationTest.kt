@@ -9,6 +9,7 @@ import com.barberflow.app.data.BookingStore
 import com.barberflow.app.data.BotSettingsEntity
 import com.barberflow.app.data.ClientEntity
 import com.barberflow.app.data.ProfessionalEntity
+import com.barberflow.app.data.ProfessionalServiceEntity
 import com.barberflow.app.data.ServiceEntity
 import com.barberflow.app.data.WorkingHoursEntity
 import kotlinx.coroutines.runBlocking
@@ -53,6 +54,7 @@ class CatalogChangesMidConversationTest {
         db.dao().saveSettings(BotSettingsEntity(paused = false, timezone = "America/Sao_Paulo"))
         db.dao().saveService(ServiceEntity("cut", "Corte", 30, 3500L))
         db.dao().saveProfessional(ProfessionalEntity("barber", "Joao"))
+        db.dao().saveProfessionalService(ProfessionalServiceEntity("barber", "cut"))
         db.dao().saveWorkingHours(WorkingHoursEntity("wed", "barber", 3, 9 * 60, 18 * 60))
         db.dao().saveClient(ClientEntity("client", "Maria", "", source = null, nameConfirmed = true))
         db.dao().saveClient(ClientEntity("other", "Carlos", "", source = null, nameConfirmed = true))
@@ -169,6 +171,7 @@ class CatalogChangesMidConversationTest {
     fun `c3 - any professional returns to start with unavailable professional warning when all professionals are paused`() = runBlocking {
         db.dao().saveProfessional(ProfessionalEntity("barber", "João", active = true))
         db.dao().saveProfessional(ProfessionalEntity("barber2", "Pedro", active = true))
+        db.dao().saveProfessionalService(ProfessionalServiceEntity("barber2", "cut"))
         db.dao().saveWorkingHours(WorkingHoursEntity("wed2", "barber2", 3, 9 * 60, 18 * 60))
 
         // Caso A: pausa todos durante Step.DATE com "Qualquer disponível" (opção 3).
@@ -193,6 +196,7 @@ class CatalogChangesMidConversationTest {
         // Caso B: pausa todos durante Step.TIME com "Qualquer disponível".
         db.dao().saveProfessional(ProfessionalEntity("barber", "João", active = true))
         db.dao().saveProfessional(ProfessionalEntity("barber2", "Pedro", active = true))
+        db.dao().saveProfessionalService(ProfessionalServiceEntity("barber2", "cut"))
         listOf("oi", "1", "1", "3").forEach { send(it, chat = "c3-time") }
         assertEquals(Step.TIME, send("1", chat = "c3-time").session.step)
 
@@ -212,6 +216,7 @@ class CatalogChangesMidConversationTest {
         // Caso C: pausa todos durante Step.REVIEW com "Qualquer disponível".
         db.dao().saveProfessional(ProfessionalEntity("barber", "João", active = true))
         db.dao().saveProfessional(ProfessionalEntity("barber2", "Pedro", active = true))
+        db.dao().saveProfessionalService(ProfessionalServiceEntity("barber2", "cut"))
         listOf("oi", "1", "1", "3", "1").forEach { send(it, chat = "c3-review") }
         assertEquals(Step.REVIEW, send("1", chat = "c3-review").session.step)
 
@@ -282,6 +287,7 @@ class CatalogChangesMidConversationTest {
     fun `c2 - booking stops with service changed notice in professional date and time without false occupied warning`() = runBlocking {
         // Segundo serviço ("Sobrancelha") ordenado após "Corte" para manter 1️⃣ Corte.
         db.dao().saveService(ServiceEntity("eyebrow", "Sobrancelha", 15, 2000L, active = true))
+        db.dao().saveProfessionalService(ProfessionalServiceEntity("barber", "eyebrow"))
 
         // Caso 1: duração alterada em Step.TIME quando o slot de 09:30 deixaria de caber (10:00 ocupado).
         assertTrue(

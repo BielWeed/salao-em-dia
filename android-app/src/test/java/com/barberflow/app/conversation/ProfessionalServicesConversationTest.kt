@@ -135,6 +135,18 @@ class ProfessionalServicesConversationTest {
         assertTrue(db.dao().appointments().first().isEmpty())
     }
 
+    @Test fun `any professional loses the only link while choosing the day returns to start instead of empty days`() = runBlocking {
+        // Manicure -> 1=Ana, 2=Qualquer disponível. A cliente escolhe "Qualquer"; o dono tira o único vínculo.
+        listOf("oi", "1", "2", "2").forEach { send(it) }
+        replaceServicesForProfessional(db, "ana", emptyList())
+
+        val refused = send("1")
+        assertEquals(Step.START, refused.session.step)
+        assertFalse("Não pode oferecer dias vazios:\n${refused.reply}", refused.reply!!.contains("Nenhum dia disponível"))
+        assertFalse("Não pode dizer que o horário foi ocupado:\n${refused.reply}", refused.reply!!.contains("ocupado"))
+        assertTrue(db.dao().appointments().first().isEmpty())
+    }
+
     @Test fun `removing link before review confirmation refuses and returns to start`() = runBlocking {
         // Entra até REVIEW para Manicure com Ana.
         listOf("oi", "1", "2", "1", "1", "1").forEach { send(it) }
