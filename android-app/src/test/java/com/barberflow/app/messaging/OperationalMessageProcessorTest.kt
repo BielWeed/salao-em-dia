@@ -1082,6 +1082,47 @@ class OperationalMessageProcessorTest {
         assertTrue(fake.sent.last().second.contains("Prazer, *Gabriel*!"))
     }
 
+    @Test fun `real name after the name question was sent is kept even while invalid-name reply is still queued`() = runBlocking {
+        val newChat = "wa:" + "7".repeat(64)
+        var t = clock
+        var snapshotValid = true
+        fun deferDuringPacingProc() = OperationalMessageProcessor(
+            db = db,
+            adapter = fake,
+            enabled = { true },
+            now = { t },
+            replyPacing = ReplyPacing { snapshotValid = false },
+            snapshotCurrent = { snapshotValid },
+        )
+        fun normalProc() = OperationalMessageProcessor(db, fake, { true }, now = { t })
+        fun newBatch(vararg evs: OperationalEvent) =
+            OperationalBatch(newChat, OperationalIdentitySource.SHORTCUT, "Contato Novo", evs.toList())
+
+        // 1) "Oi": a pergunta do nome CHEGA ao cliente.
+        val e1 = OperationalEvent("seen-name-1", "Oi", t, own = false)
+        assertEquals(SendResult.Sent, normalProc().process(newBatch(e1)))
+        assertEquals("SENT", db.dao().outboxMessage("reply:seen-name-1")?.state)
+
+        // 2) "Bom dia" não é nome: o "não entendi" fica na fila durante a espera antes de responder.
+        t += 2_000L
+        val e2 = OperationalEvent("seen-name-2", "Bom dia", t, own = false)
+        snapshotValid = true
+        assertNull(deferDuringPacingProc().process(newBatch(e1, e2)))
+        assertEquals("PENDING", db.dao().outboxMessage("reply:seen-name-2")?.state)
+
+        // 3) Logo depois o cliente manda o nome de verdade: ele vale, e o "não entendi" é descartado.
+        t += 500L
+        val e3 = OperationalEvent("seen-name-3", "Sou o João", t, own = false)
+        assertEquals(SendResult.Sent, normalProc().process(newBatch(e1, e2, e3)))
+        val clientId = requireNotNull(bindings.get(newChat)?.clientId)
+        val client = requireNotNull(db.dao().client(clientId))
+        assertTrue(client.nameConfirmed)
+        assertEquals("João", client.name)
+        assertEquals("SERVICE", db.dao().conversation(newChat)?.step)
+        assertEquals("CANCELLED", db.dao().outboxMessage("reply:seen-name-2")?.state)
+        assertTrue(fake.sent.last().second.contains("Prazer, *João*"))
+    }
+
     @Test fun `five short balloons before first send keep conversation active with zero invalid streak and one pending prompt`() = runBlocking {
         // Parte A: cliente novo (ASK_NAME) manda 5 balões antes do 1º envio (em lotes sucessivos durante ReplyPacing).
         val newChat = "wa:" + "9".repeat(64)

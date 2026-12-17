@@ -198,9 +198,12 @@ class PersistentConversationCoordinator(
         } else null
         if (!client.nameConfirmed) {
             val normalized = normalize(text)
+            // Só engole enquanto NENHUMA pergunta do robô chegou ao cliente: depois que ele viu "qual é o
+            // seu nome?", o balão seguinte é a resposta dele, mesmo com o "não entendi" ainda na fila.
             if (pendingPrompt != null &&
                 current.step == Step.ASK_NAME &&
-                normalized !in setOf("atendente", "falar com atendente")
+                normalized !in setOf("atendente", "falar com atendente") &&
+                dao.outboxForConversation(conversationId, 100).none { it.state == "SENT" || it.state == "UNCERTAIN" }
             ) {
                 return@withTransaction ProcessResult(
                     session = current,
