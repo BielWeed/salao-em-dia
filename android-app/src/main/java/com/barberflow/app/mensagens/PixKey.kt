@@ -12,6 +12,11 @@ import java.util.Locale
 private val UUID_REGEX = Regex("^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
 private val CPF_MASK = Regex("^\\d{3}\\.\\d{3}\\.\\d{3}-\\d{2}$")
 private val CNPJ_MASK = Regex("^[0-9A-Za-z]{2}\\.[0-9A-Za-z]{3}\\.[0-9A-Za-z]{3}/[0-9A-Za-z]{4}-\\d{2}$")
+// Parte local sem ponto na ponta nem ponto duplo; domínio com rótulos não vazios e terminação de 2+ letras.
+private val EMAIL_REGEX = Regex(
+    "^[A-Za-z0-9!#$%&'*+/=?^_`{|}~-]+(\\.[A-Za-z0-9!#$%&'*+/=?^_`{|}~-]+)*@" +
+        "([A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?\\.)+[A-Za-z]{2,}$",
+)
 private val PHONE_CHARS = Regex("^\\+?[\\d\\s()\\-]+$")
 
 /** Devolve a chave pronta para salvar, ou `null` quando inválida ou com mais de uma leitura possível. */
@@ -20,11 +25,7 @@ internal fun normalizePixKey(raw: String): String? {
     val trimmed = raw.trim()
     if (trimmed.isEmpty() || trimmed.length > 77) return null
 
-    if ('@' in trimmed) {
-        val ok = trimmed.none { it.isWhitespace() } && trimmed.count { it == '@' } == 1 &&
-            trimmed.substringAfter('@').contains('.') && trimmed.first() != '@'
-        return if (ok) trimmed.lowercase(Locale.ROOT) else null
-    }
+    if ('@' in trimmed) return if (EMAIL_REGEX.matches(trimmed)) trimmed.lowercase(Locale.ROOT) else null
     if (UUID_REGEX.matches(trimmed)) return trimmed.lowercase(Locale.ROOT)
     if (CPF_MASK.matches(trimmed)) {
         val digits = trimmed.filter { it.isDigit() }
@@ -38,7 +39,11 @@ internal fun normalizePixKey(raw: String): String? {
 
     val digits = trimmed.filter { it.isDigit() }
     // "+" ou parênteses só existem em telefone: uma leitura só.
-    if (trimmed.startsWith('+')) return if (digits.length in 10..15) "+$digits" else null
+    if (trimmed.startsWith('+')) {
+        // +55 é Brasil: mesmas regras do celular sem "+" (DDD válido, 9 na frente com 11 dígitos).
+        if (digits.startsWith("55")) return brazilianPhone(digits)
+        return if (digits.length in 10..15) "+$digits" else null
+    }
     if ('(' in trimmed || ')' in trimmed) return brazilianPhone(digits)
 
     return when (digits.length) {

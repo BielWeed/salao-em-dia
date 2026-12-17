@@ -380,7 +380,9 @@ fun SettingsPanel(db: AppDatabase) {
                         enabled = canEdit,
                         onClick = {
                             if (paymentMode == "PIX") {
-                                val normalized = normalizePixKey(pixKey)
+                                // A chave já salva aparece no campo sem máscara; salvar de novo não pode recusá-la.
+                                val normalized = pixKey.trim().takeIf { it.isNotEmpty() && it == preferences.pixKey }
+                                    ?: normalizePixKey(pixKey)
                                 if (normalized == null) {
                                     pixKeyError = true
                                 } else {

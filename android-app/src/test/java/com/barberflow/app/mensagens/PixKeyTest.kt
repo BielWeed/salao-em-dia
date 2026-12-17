@@ -86,4 +86,19 @@ class PixKeyTest {
         assertEquals("CNPJ", describePixKey("12ABC34501DE35"))
         assertEquals("Chave aleatória", describePixKey("550e8400-e29b-41d4-a716-446655440000"))
     }
+
+    @Test
+    fun `malformed emails are refused`() {
+        listOf("barbearia@gmail.", "barbearia@.com", "barbearia@gmail..com", ".barbearia@gmail.com", "barba..ria@gmail.com", "barbearia@gmail.c", "barbearia@-gmail.com")
+            .forEach { assertNull(it, normalizePixKey(it)) }
+        assertEquals("joao.silva+pix@barbearia-centro.com.br", normalizePixKey("Joao.Silva+Pix@Barbearia-Centro.com.BR"))
+    }
+
+    @Test
+    fun `plus 55 follows the brazilian phone rules`() {
+        assertNull(normalizePixKey("+55 (04) 99999-1234"))
+        assertNull(normalizePixKey("+55 (34) 8999-12345"))
+        assertEquals("+5534999991234", normalizePixKey("+55 (34) 99999-1234"))
+        assertEquals("+553432101234", normalizePixKey("+55 34 3210-1234"))
+    }
 }
