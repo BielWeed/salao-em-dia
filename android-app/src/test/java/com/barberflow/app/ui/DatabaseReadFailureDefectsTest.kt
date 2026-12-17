@@ -237,7 +237,7 @@ class DatabaseReadFailureDefectsTest {
         activity.shows("PREVISTO NO DIA", *MainTab.entries.map { it.label }.toTypedArray())
         activity.doesNotShow("Não deu para abrir seus dados", "Tentar novamente")
 
-        activity.click("Barbearia")
+        activity.click("Salão")
         activity.shows("Corte Clássico")
     }
 
