@@ -513,7 +513,7 @@ class OperationalMessageProcessor(
         if (items.drop(fromIndex).none { it.isConfirmation }) return
         val clientName = db.dao().client(clientId)?.name?.trim()?.takeIf { it.isNotBlank() } ?: "cliente"
         settings?.diagnostic(
-            "Agendamento de $clientName foi marcado, mas a confirmação não foi enviada. Confira a conversa no WhatsApp.",
+            "A resposta para $clientName já foi gravada na agenda, mas não foi enviada. Confira a conversa no WhatsApp.",
         )
     }
 

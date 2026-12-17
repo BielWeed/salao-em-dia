@@ -17,6 +17,7 @@ import androidx.compose.ui.unit.dp
 import androidx.core.app.NotificationManagerCompat
 import com.barberflow.app.activation.ActivationRuntime
 import com.barberflow.app.data.AppDatabase
+import com.barberflow.app.data.DataMaintenanceLock
 import com.barberflow.app.diagnostics.*
 import com.barberflow.app.instalacao.settingsActivityLauncher
 import com.barberflow.app.instalacao.startSettingsActivitySafely
@@ -105,8 +106,12 @@ fun HealthPanel(db: AppDatabase) {
                                 scope.launch {
                                     loading = true
                                     try {
+                                        // Sob a mesma trava do envio: nunca marca como falha uma mensagem
+                                        // que está no meio do adapter.send.
                                         val updated = withContext(Dispatchers.IO) {
-                                            db.dao().acknowledgeUncertainOutbox()
+                                            DataMaintenanceLock.withProcessingIfIdle {
+                                                db.dao().acknowledgeUncertainOutbox()
+                                            } ?: 0
                                         }
                                         snapshot = capture()
                                         feedback = if (updated > 0) {

@@ -1676,7 +1676,7 @@ class OperationalMessageProcessorTest {
             assertEquals(1, db.dao().appointments().first().size)
             assertEquals(repliesBefore, fake.sent.size)
             assertEquals(
-                "Agendamento de Cliente foi marcado, mas a confirmação não foi enviada. Confira a conversa no WhatsApp.",
+                "A resposta para Cliente já foi gravada na agenda, mas não foi enviada. Confira a conversa no WhatsApp.",
                 settings.lastDiagnostic,
             )
 
