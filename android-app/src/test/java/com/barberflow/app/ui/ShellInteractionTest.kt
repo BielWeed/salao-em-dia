@@ -5,9 +5,11 @@ import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
+import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.text.AnnotatedString
 import androidx.room.withTransaction
 import androidx.test.core.app.ApplicationProvider
+import com.barberflow.app.agenda.manualReserveFailureMessage
 import com.barberflow.app.data.AppointmentEntity
 import com.barberflow.app.data.ClientEntity
 import com.barberflow.app.data.ProfessionalEntity
@@ -887,18 +889,70 @@ class ShellInteractionTest : ShellHarness() {
         assertEquals(listOf(ProfessionalServiceEntity("p2", "s2")), savedLinks)
     }
 
-    @Test fun `Novo agendamento filters professionals by service shows specific empty hint and respects preselected professional`() {
+    @Test fun `Barbearia new service sheet starts with every active professional checked and none inactive`() {
         runBlocking {
-            db.dao().saveService(ServiceEntity("s1", "Manicure", 45, 4_500L))
-            db.dao().saveService(ServiceEntity("s2", "Coloração", 90, 15_000L))
-            db.dao().saveService(ServiceEntity("s3", "Pedicure", 30, 5_000L))
-            db.dao().saveProfessional(ProfessionalEntity("p1", "Ana"))
-            db.dao().saveProfessional(ProfessionalEntity("p2", "Bia"))
-            db.dao().saveProfessionalService(ProfessionalServiceEntity("p1", "s1"))
-            db.dao().saveProfessionalService(ProfessionalServiceEntity("p2", "s2"))
-            db.dao().saveWorkingHours(WorkingHoursEntity("w1", "p1", 1, 9 * 60, 18 * 60))
-            db.dao().saveWorkingHours(WorkingHoursEntity("w2", "p2", 1, 9 * 60, 18 * 60))
+            db.dao().saveProfessional(ProfessionalEntity("p1", "Ana", active = true))
+            db.dao().saveProfessional(ProfessionalEntity("p2", "Bia", active = true))
+            db.dao().saveProfessional(ProfessionalEntity("p3", "Carla", active = false))
         }
+        val activity = launch(AppNavigationState().navigate(Destination.Tab(MainTab.BARBEARIA)))
+        activity.shows("Serviços", "Ana", "Bia", "Carla", "Pausado")
+
+        // Primeiro "+ Adicionar" abre a folha de novo serviço.
+        activity.clickAddButton(index = 0)
+        activity.shows("Novo serviço", "Quem faz este serviço", "Adicionar serviço")
+
+        val sheetRoot = activity.sheetRootWithText("Novo serviço")
+        assertEquals(ToggleableState.On, sheetRoot.checkboxState("Ana"))
+        assertEquals(ToggleableState.On, sheetRoot.checkboxState("Bia"))
+        assertEquals(ToggleableState.Off, sheetRoot.checkboxState("Carla"))
+
+        activity.setText("Nome do serviço", "Escova")
+        activity.click("Adicionar serviço")
+        activity.shows("Serviço salvo.")
+
+        val savedServices = awaitDb({ db.dao().allServices() }, { it.any { s -> s.name == "Escova" } })
+        val created = savedServices.single { it.name == "Escova" }
+        val savedLinks = runBlocking { db.dao().professionalServicesForService(created.id) }
+        assertEquals(
+            "novo serviço deve nascer vinculado apenas às profissionais ativas",
+            setOf("p1", "p2"),
+            savedLinks.map { it.professionalId }.toSet(),
+        )
+    }
+
+    @Test fun `Barbearia new professional sheet starts with every active service checked`() {
+        runBlocking {
+            db.dao().saveService(ServiceEntity("s1", "Manicure", 45, 4_500L, active = true))
+            db.dao().saveService(ServiceEntity("s2", "Coloração", 90, 15_000L, active = true))
+        }
+        val activity = launch(AppNavigationState().navigate(Destination.Tab(MainTab.BARBEARIA)))
+        activity.shows("Equipe", "Manicure", "Coloração")
+
+        // Segundo "+ Adicionar" abre a folha de novo profissional.
+        activity.clickAddButton(index = 1)
+        activity.shows("Novo profissional", "Serviços que faz", "Adicionar profissional")
+
+        val sheetRoot = activity.sheetRootWithText("Novo profissional")
+        assertEquals(ToggleableState.On, sheetRoot.checkboxState("Manicure"))
+        assertEquals(ToggleableState.On, sheetRoot.checkboxState("Coloração"))
+
+        activity.setText("Nome do profissional", "Carla")
+        activity.click("Adicionar profissional")
+        activity.shows("Cadastro salvo. Toque no nome para configurar o expediente.")
+
+        val savedPros = awaitDb({ db.dao().allProfessionals() }, { it.any { p -> p.name == "Carla" } })
+        val created = savedPros.single { it.name == "Carla" }
+        val savedLinks = runBlocking { db.dao().professionalServicesForProfessional(created.id) }
+        assertEquals(
+            "nova profissional deve nascer vinculada a todos os serviços ativos",
+            setOf("s1", "s2"),
+            savedLinks.map { it.serviceId }.toSet(),
+        )
+    }
+
+    @Test fun `Novo agendamento filters professionals by service shows specific empty hint and respects preselected professional`() {
+        seedTwoSpecialistsCatalog()
 
         // 1) Abertura normal: escolher Manicure mostra só Ana; trocar para Pedicure (sem ninguém) exibe aviso específico.
         val normal = launch(AppNavigationState().navigate(Destination.NovoAgendamento(date = "2031-02-03")))
@@ -915,6 +969,66 @@ class ShellInteractionTest : ShellHarness() {
         val fromAgenda = relaunch(AppNavigationState().navigate(Destination.NovoAgendamento(date = "2031-02-03", professionalId = "p1")))
         fromAgenda.shows("Manicure · 45 min · R$ 45", "Horários livres de Ana")
         fromAgenda.doesNotShow("Coloração · 90 min · R$ 150", "Pedicure · 30 min · R$ 50")
+    }
+
+    @Test fun `Novo agendamento without preselection filters services after tapping professional and allows switching professional`() {
+        seedTwoSpecialistsCatalog()
+
+        val activity = launch(AppNavigationState().navigate(Destination.NovoAgendamento(date = "2031-02-03")))
+        activity.shows(
+            "Manicure · 45 min · R$ 45",
+            "Coloração · 90 min · R$ 150",
+            "Pedicure · 30 min · R$ 50",
+            "Ana",
+            "Bia",
+        )
+
+        // Sem pré-escolha: tocar Bia esconde serviços que Bia não faz e mantém Ana acessível para troca.
+        activity.click("Bia")
+        activity.shows("Coloração · 90 min · R$ 150", "Horários livres de Bia", "Ana")
+        activity.doesNotShow("Manicure · 45 min · R$ 45", "Pedicure · 30 min · R$ 50")
+
+        // Trocar para Ana limpa Coloração e filtra os serviços para os que Ana faz (Manicure).
+        activity.click("Ana")
+        activity.shows("Manicure · 45 min · R$ 45", "Horários livres de Ana", "Bia")
+        activity.doesNotShow("Coloração · 90 min · R$ 150", "Pedicure · 30 min · R$ 50")
+
+        // Tocar novamente na profissional já fixada desmarca e volta a mostrar todos os serviços ativos.
+        activity.click("Ana")
+        activity.shows(
+            "Manicure · 45 min · R$ 45",
+            "Coloração · 90 min · R$ 150",
+            "Pedicure · 30 min · R$ 50",
+        )
+        activity.doesNotShow("Horários livres de Ana", "Horários livres de Bia")
+    }
+
+    @Test fun `manual reserve failure distinguishes unlinked professional from schedule conflict`() {
+        runBlocking {
+            db.dao().saveService(ServiceEntity("s1", "Manicure", 45, 4_500L, active = true))
+            db.dao().saveService(ServiceEntity("s2", "Coloração", 90, 15_000L, active = true))
+            db.dao().saveService(ServiceEntity("s3", "Inativo", 30, 3_000L, active = false))
+            db.dao().saveProfessional(ProfessionalEntity("p1", "Ana", active = true))
+            db.dao().saveProfessional(ProfessionalEntity("p2", "Bia", active = false))
+            db.dao().saveProfessionalService(ProfessionalServiceEntity("p1", "s1"))
+
+            assertEquals(
+                "Essa profissional não faz esse serviço. Escolha outro.",
+                manualReserveFailureMessage(db, professionalId = "p1", serviceId = "s2"),
+            )
+            assertEquals(
+                "Horário indisponível. Confira expediente e conflitos.",
+                manualReserveFailureMessage(db, professionalId = "p1", serviceId = "s1"),
+            )
+            assertEquals(
+                "Horário indisponível. Confira expediente e conflitos.",
+                manualReserveFailureMessage(db, professionalId = "p2", serviceId = "s2"),
+            )
+            assertEquals(
+                "Horário indisponível. Confira expediente e conflitos.",
+                manualReserveFailureMessage(db, professionalId = "p1", serviceId = "s3"),
+            )
+        }
     }
 
     @Test fun `Barbearia service suggestions fill name and duration leave price empty and hide saved services`() {
@@ -983,6 +1097,48 @@ class ShellInteractionTest : ShellHarness() {
         activity.click("Manicure")
         activity.shows("Editar serviço", "Salvar serviço")
         activity.doesNotShow("SUGESTÕES PARA SALÃO")
+    }
+
+    private fun seedTwoSpecialistsCatalog() = runBlocking {
+        db.dao().saveService(ServiceEntity("s1", "Manicure", 45, 4_500L))
+        db.dao().saveService(ServiceEntity("s2", "Coloração", 90, 15_000L))
+        db.dao().saveService(ServiceEntity("s3", "Pedicure", 30, 5_000L))
+        db.dao().saveProfessional(ProfessionalEntity("p1", "Ana"))
+        db.dao().saveProfessional(ProfessionalEntity("p2", "Bia"))
+        db.dao().saveProfessionalService(ProfessionalServiceEntity("p1", "s1"))
+        db.dao().saveProfessionalService(ProfessionalServiceEntity("p2", "s2"))
+        db.dao().saveWorkingHours(WorkingHoursEntity("w1", "p1", 1, 9 * 60, 18 * 60))
+        db.dao().saveWorkingHours(WorkingHoursEntity("w2", "p2", 1, 9 * 60, 18 * 60))
+    }
+
+    private fun ShellTestActivity.clickAddButton(index: Int) {
+        val addButtons = roots(this).asReversed().flatMap { it.walk().toList() }.filter { node ->
+            node.config.contains(SemanticsActions.OnClick) &&
+                node.walk().any { child ->
+                    child.config.getOrNull(SemanticsProperties.Text).orEmpty().any { it.text == "+ Adicionar" }
+                }
+        }
+        assertEquals("esperava os dois botões + Adicionar (Serviços e Equipe)", 2, addButtons.size)
+        val ok = addButtons[index].config[SemanticsActions.OnClick].action!!.invoke()
+        check(ok) { "o botão '+ Adicionar' ($index) recusou o toque" }
+        settle()
+    }
+
+    private fun ShellTestActivity.sheetRootWithText(marker: String): SemanticsNode =
+        roots(this).lastOrNull { root ->
+            root.walk().any { node ->
+                node.config.getOrNull(SemanticsProperties.Text).orEmpty().any { it.text == marker }
+            }
+        } ?: error("nenhuma folha contendo '$marker'; textos: ${texts(this)}")
+
+    private fun SemanticsNode.checkboxState(label: String): ToggleableState {
+        val node = walk().firstOrNull { candidate ->
+            candidate.config.contains(SemanticsProperties.ToggleableState) &&
+                candidate.walk().any { child ->
+                    child.config.getOrNull(SemanticsProperties.Text).orEmpty().any { it.text == label }
+                }
+        } ?: error("nenhuma caixa de seleção '$label' na folha")
+        return node.config[SemanticsProperties.ToggleableState]
     }
 
     private fun ShellTestActivity.findTextField(label: String): SemanticsNode =
