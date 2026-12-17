@@ -2,7 +2,7 @@
   "formatVersion": 1,
   "database": {
     "version": 12,
-    "identityHash": "4c7e9a2b1d5f8036e2c1a9f4b7d608e3",
+    "identityHash": "9e3e05adde189b44a01665799601ec4f",
     "entities": [
       {
         "tableName": "appointments",
@@ -1025,7 +1025,7 @@
     "views": [],
     "setupQueries": [
       "CREATE TABLE IF NOT EXISTS room_master_table (id INTEGER PRIMARY KEY,identity_hash TEXT)",
-      "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, '4c7e9a2b1d5f8036e2c1a9f4b7d608e3')"
+      "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, '9e3e05adde189b44a01665799601ec4f')"
     ]
   }
 }
