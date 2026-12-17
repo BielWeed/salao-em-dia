@@ -1,8 +1,13 @@
 package com.barberflow.app.barbearia
 
+import com.barberflow.app.data.AppointmentEntity
+import com.barberflow.app.data.ProfessionalEntity
+import com.barberflow.app.data.ServiceEntity
 import com.barberflow.app.data.WorkingHoursEntity
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class BarbeariaPresentationTest {
@@ -193,6 +198,84 @@ class BarbeariaPresentationTest {
         assertEquals(
             "Sex · 18h às 24h",
             formatWorkingHoursSummary("pro-1", endOfDay),
+        )
+    }
+
+    @Test
+    fun `parsePriceCents accepts exact ceiling and rejects one cent above with max price message`() {
+        assertEquals(MAX_SERVICE_PRICE_CENTS, parsePriceCents("99999,99"))
+        assertEquals(MAX_SERVICE_PRICE_CENTS, parsePriceCents("99.999,99"))
+        assertEquals(MAX_SERVICE_PRICE_CENTS, parsePriceCents("99999.99"))
+        assertEquals(MAX_SERVICE_PRICE_CENTS, parsePriceCents("R$ 99.999,99"))
+        assertNull(servicePriceErrorMessage("99999,99"))
+        assertNull(servicePriceErrorMessage("99.999,99"))
+
+        for (overLimit in listOf("100000", "100000,00", "100.000,00", "100000.00", "R$ 100.000,00", "99999999999999999999")) {
+            assertNull("valor acima do teto deveria ser recusado: $overLimit", parsePriceCents(overLimit))
+            assertEquals("O preço máximo é R$ 99.999,99.", servicePriceErrorMessage(overLimit))
+        }
+
+        for (malformed in listOf("", "   ", "abc", "-10", "35,555")) {
+            assertNull(parsePriceCents(malformed))
+            assertEquals("Informe um preço válido (ex.: 35,00).", servicePriceErrorMessage(malformed))
+        }
+    }
+
+    @Test
+    fun `duplicate catalog name check ignores case accents collapsed spaces and own id`() {
+        assertEquals("joao silva", normalizeCatalogName("  João   Silva  "))
+        assertEquals("corte classico", normalizeCatalogName("CÓRTE\tClássico"))
+
+        val services = listOf(
+            ServiceEntity("s1", "Corte Clássico", 30, 3_500L, active = true),
+            ServiceEntity("s2", "Pézinho", 15, 1_500L, active = false),
+        )
+        assertTrue(hasDuplicateServiceName("corte classico", services))
+        assertTrue(hasDuplicateServiceName("  CORTE   CLÁSSICO  ", services))
+        assertTrue(hasDuplicateServiceName("pezinho", services))
+        assertFalse(hasDuplicateServiceName("Barba", services))
+        assertFalse(hasDuplicateServiceName("corte classico", services, excludingId = "s1"))
+        assertTrue(hasDuplicateServiceName("pezinho", services, excludingId = "s1"))
+
+        val professionals = listOf(
+            ProfessionalEntity("p1", "João", active = true),
+            ProfessionalEntity("p2", "José   Carlos", active = false),
+        )
+        assertTrue(hasDuplicateProfessionalName("joao", professionals))
+        assertTrue(hasDuplicateProfessionalName("  JOÃO ", professionals))
+        assertTrue(hasDuplicateProfessionalName("Jose Carlos", professionals))
+        assertFalse(hasDuplicateProfessionalName("João Pedro", professionals))
+        assertFalse(hasDuplicateProfessionalName("joao", professionals, excludingId = "p1"))
+        assertTrue(hasDuplicateProfessionalName("JOSE CARLOS", professionals, excludingId = "p1"))
+    }
+
+    @Test
+    fun `future confirmed appointment counters ignore past exact-now cancelled and other ids`() {
+        val now = 1_700_000_000_000L
+        val appointments = listOf(
+            AppointmentEntity("a-future-1", "c1", "p1", "s1", now + 60_000L, now + 1_860_000L, "CONFIRMED"),
+            AppointmentEntity("a-future-2", "c1", "p2", "s1", now + 120_000L, now + 1_920_000L, "CONFIRMED"),
+            AppointmentEntity("a-exact-now", "c1", "p1", "s1", now, now + 1_800_000L, "CONFIRMED"),
+            AppointmentEntity("a-past", "c1", "p1", "s1", now - 60_000L, now + 1_740_000L, "CONFIRMED"),
+            AppointmentEntity("a-cancelled", "c1", "p1", "s1", now + 300_000L, now + 2_100_000L, "CANCELLED"),
+            AppointmentEntity("a-other-svc", "c1", "p1", "s2", now + 360_000L, now + 2_160_000L, "CONFIRMED"),
+        )
+
+        assertEquals(2, countFutureConfirmedAppointmentsForService("s1", appointments, now))
+        assertEquals(1, countFutureConfirmedAppointmentsForService("s2", appointments, now))
+        assertEquals(0, countFutureConfirmedAppointmentsForService("s3", appointments, now))
+
+        assertEquals(2, countFutureConfirmedAppointmentsForProfessional("p1", appointments, now))
+        assertEquals(1, countFutureConfirmedAppointmentsForProfessional("p2", appointments, now))
+        assertEquals(0, countFutureConfirmedAppointmentsForProfessional("p3", appointments, now))
+
+        assertEquals(
+            "João tem 1 horário marcado. Ele continua valendo, mas não poderá ser remarcado enquanto estiver desativado. Desativar mesmo assim?",
+            deactivateWithFutureAppointmentsMessage("João", 1),
+        )
+        assertEquals(
+            "Corte tem 2 horários marcados. Eles continuam valendo, mas não poderão ser remarcados enquanto estiver desativado. Desativar mesmo assim?",
+            deactivateWithFutureAppointmentsMessage("Corte", 2),
         )
     }
 }

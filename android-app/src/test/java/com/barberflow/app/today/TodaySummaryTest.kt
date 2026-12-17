@@ -242,4 +242,48 @@ class TodaySummaryTest {
         assertEquals("late-16", inUtc.nextAppointment?.appointmentId)
         assertEquals(LocalTime.of(2, 30), inUtc.appointments.first().startsAt)
     }
+
+    @Test
+    fun `huge legacy service prices saturate without overflowing to negative revenue`() {
+        val hugeService = ServiceEntity("svc-huge", "Legado Gigante", 30, 5_000_000_000_000_000_000L)
+        val maxService = ServiceEntity("svc-max", "Legado Max", 30, Long.MAX_VALUE)
+        val services = defaultServices + listOf(hugeService, maxService)
+
+        val entries = listOf(
+            appointment("a1", start = LocalTime.of(9, 0), serviceId = hugeService.id),
+            appointment("a2", start = LocalTime.of(10, 0), serviceId = hugeService.id),
+            appointment("a3", start = LocalTime.of(11, 0), serviceId = maxService.id),
+        )
+
+        val summary = buildTodaySummary(
+            appointments = entries,
+            services = services,
+            clients = defaultClients,
+            professionals = defaultProfessionals,
+            today = today,
+            now = LocalTime.of(8, 0),
+            zone = zone,
+        )
+
+        assertEquals(3, summary.totalAppointments)
+        assertEquals(Long.MAX_VALUE, summary.expectedRevenueCents)
+        assertTrue(summary.expectedRevenueCents >= 0L)
+        assertFalse(formatBrl(summary.expectedRevenueCents).startsWith("-"))
+
+        // Cancelados com preço enorme não entram na soma nem forçam saturação.
+        val cancelledHuge = listOf(
+            appointment("ok", start = LocalTime.of(9, 0), serviceId = haircut.id),
+            appointment("cancel-huge", start = LocalTime.of(10, 0), serviceId = maxService.id, status = APPOINTMENT_STATUS_CANCELLED),
+        )
+        val summaryWithCancelled = buildTodaySummary(
+            appointments = cancelledHuge,
+            services = services,
+            clients = defaultClients,
+            professionals = defaultProfessionals,
+            today = today,
+            now = LocalTime.of(8, 0),
+            zone = zone,
+        )
+        assertEquals(3500L, summaryWithCancelled.expectedRevenueCents)
+    }
 }

@@ -1,6 +1,22 @@
 package com.barberflow.app.barbearia
 
+import com.barberflow.app.data.AppointmentEntity
+import com.barberflow.app.data.ProfessionalEntity
+import com.barberflow.app.data.ServiceEntity
 import com.barberflow.app.data.WorkingHoursEntity
+import java.text.Normalizer
+import java.util.Locale
+
+internal const val MAX_SERVICE_PRICE_CENTS = 9_999_999L
+internal const val SERVICE_PRICE_INVALID_MESSAGE = "Informe um preço válido (ex.: 35,00)."
+internal const val SERVICE_PRICE_MAX_MESSAGE = "O preço máximo é R$ 99.999,99."
+internal const val DUPLICATE_SERVICE_NAME_MESSAGE = "Já existe um serviço com esse nome."
+internal const val DUPLICATE_PROFESSIONAL_NAME_MESSAGE = "Já existe um profissional com esse nome."
+
+private val BARBEARIA_LOCALE_PT_BR: Locale = Locale.forLanguageTag("pt-BR")
+private val CATALOG_COMBINING_DIACRITICS = Regex("\\p{InCombiningDiacriticalMarks}+")
+private val CATALOG_WHITESPACE = Regex("[\\s\\u00A0]+")
+private const val STATUS_CONFIRMED = "CONFIRMED"
 
 private val SHORT_WEEKDAYS_UPPER = listOf("Seg", "Ter", "Qua", "Qui", "Sex", "Sáb", "Dom")
 private val SHORT_WEEKDAYS_LOWER = listOf("seg", "ter", "qua", "qui", "sex", "sáb", "dom")
@@ -32,27 +48,115 @@ internal fun formatPriceInput(priceCents: Long): String {
     return "$reais,${cents.toString().padStart(2, '0')}"
 }
 
+internal sealed interface PriceParseResult {
+    data class Valid(val cents: Long) : PriceParseResult
+    data object Invalid : PriceParseResult
+    data object ExceedsMax : PriceParseResult
+}
+
 /**
- * Converte texto em reais ("35", "35,50", "35.50", "1.250,50", "R$ 35,00") para centavos não negativos.
- * Retorna `null` se vazio, negativo, com mais de duas casas decimais ou malformado.
+ * Converte texto em reais ("35", "35,50", "35.50", "1.250,50", "R$ 35,00") para centavos não negativos
+ * até [MAX_SERVICE_PRICE_CENTS] (R$ 99.999,99), diferenciando formato inválido de valor acima do teto.
  */
-internal fun parsePriceCents(raw: String): Long? {
+internal fun parsePriceResult(raw: String): PriceParseResult {
     val cleaned = REAIS_PREFIX.replace(raw.trim(), "").trim()
-    if (cleaned.isEmpty()) return null
+    if (cleaned.isEmpty()) return PriceParseResult.Invalid
     val (intPart, fracPart) = PRICE_WITH_COMMA.matchEntire(cleaned)?.let { match ->
         match.groupValues[1].replace(".", "") to match.groupValues[3]
     } ?: PRICE_WITH_DOT.matchEntire(cleaned)?.let { match ->
         match.groupValues[1] to match.groupValues[2]
     } ?: PRICE_INTEGER.matchEntire(cleaned)?.let { cleaned to "00" }
-        ?: return null
+        ?: return PriceParseResult.Invalid
 
-    val reais = intPart.toLongOrNull() ?: return null
-    val cents = fracPart.padEnd(2, '0').toLongOrNull() ?: return null
-    if (reais > Long.MAX_VALUE / 100L) return null
-    val base = reais * 100L
-    if (base > Long.MAX_VALUE - cents) return null
-    return base + cents
+    val normalizedInt = intPart.trimStart('0').ifEmpty { "0" }
+    val cents = fracPart.padEnd(2, '0').toLongOrNull() ?: return PriceParseResult.Invalid
+    val reais = normalizedInt.toLongOrNull() ?: return PriceParseResult.ExceedsMax
+    if (reais > MAX_SERVICE_PRICE_CENTS / 100L) return PriceParseResult.ExceedsMax
+    val total = reais * 100L + cents
+    if (total > MAX_SERVICE_PRICE_CENTS) return PriceParseResult.ExceedsMax
+    return PriceParseResult.Valid(total)
 }
+
+/**
+ * Converte texto em reais ("35", "35,50", "35.50", "1.250,50", "R$ 35,00") para centavos não negativos
+ * até R$ 99.999,99 (`9_999_999` centavos).
+ * Retorna `null` se vazio, negativo, com mais de duas casas decimais, acima do teto ou malformado.
+ */
+internal fun parsePriceCents(raw: String): Long? =
+    (parsePriceResult(raw) as? PriceParseResult.Valid)?.cents
+
+/** Devolve a mensagem de erro do campo de preço, ou `null` se o valor for válido. */
+internal fun servicePriceErrorMessage(raw: String): String? = when (parsePriceResult(raw)) {
+    is PriceParseResult.Valid -> null
+    PriceParseResult.ExceedsMax -> SERVICE_PRICE_MAX_MESSAGE
+    PriceParseResult.Invalid -> SERVICE_PRICE_INVALID_MESSAGE
+}
+
+/**
+ * Normaliza nome de serviço/profissional para detecção de duplicidade:
+ * colapsa espaços (inclusive nas pontas), remove acentos e ignora maiúsculas/minúsculas.
+ */
+internal fun normalizeCatalogName(name: String): String {
+    val collapsed = CATALOG_WHITESPACE.replace(name.trim(), " ")
+    val decomposed = Normalizer.normalize(collapsed, Normalizer.Form.NFD)
+    return CATALOG_COMBINING_DIACRITICS.replace(decomposed, "").lowercase(BARBEARIA_LOCALE_PT_BR)
+}
+
+/** Indica se já existe outro serviço com o mesmo nome normalizado (ignorando [excludingId] ao editar). */
+internal fun hasDuplicateServiceName(
+    candidateName: String,
+    services: List<ServiceEntity>,
+    excludingId: String? = null,
+): Boolean {
+    val normalized = normalizeCatalogName(candidateName)
+    if (normalized.isEmpty()) return false
+    return services.any { service ->
+        service.id != excludingId && normalizeCatalogName(service.name) == normalized
+    }
+}
+
+/** Indica se já existe outro profissional com o mesmo nome normalizado (ignorando [excludingId] ao editar). */
+internal fun hasDuplicateProfessionalName(
+    candidateName: String,
+    professionals: List<ProfessionalEntity>,
+    excludingId: String? = null,
+): Boolean {
+    val normalized = normalizeCatalogName(candidateName)
+    if (normalized.isEmpty()) return false
+    return professionals.any { professional ->
+        professional.id != excludingId && normalizeCatalogName(professional.name) == normalized
+    }
+}
+
+/** Conta agendamentos futuros `CONFIRMED` (`startsAtEpochMs > nowEpochMs`) de um serviço. */
+internal fun countFutureConfirmedAppointmentsForService(
+    serviceId: String,
+    appointments: List<AppointmentEntity>,
+    nowEpochMs: Long,
+): Int = appointments.count { appointment ->
+    appointment.serviceId == serviceId &&
+        appointment.status == STATUS_CONFIRMED &&
+        appointment.startsAtEpochMs > nowEpochMs
+}
+
+/** Conta agendamentos futuros `CONFIRMED` (`startsAtEpochMs > nowEpochMs`) de um profissional. */
+internal fun countFutureConfirmedAppointmentsForProfessional(
+    professionalId: String,
+    appointments: List<AppointmentEntity>,
+    nowEpochMs: Long,
+): Int = appointments.count { appointment ->
+    appointment.professionalId == professionalId &&
+        appointment.status == STATUS_CONFIRMED &&
+        appointment.startsAtEpochMs > nowEpochMs
+}
+
+/** Mensagem do diálogo de confirmação ao desativar serviço ou pausar profissional com horários futuros. */
+internal fun deactivateWithFutureAppointmentsMessage(name: String, futureCount: Int): String =
+    if (futureCount == 1) {
+        "$name tem 1 horário marcado. Ele continua valendo, mas não poderá ser remarcado enquanto estiver desativado. Desativar mesmo assim?"
+    } else {
+        "$name tem $futureCount horários marcados. Eles continuam valendo, mas não poderão ser remarcados enquanto estiver desativado. Desativar mesmo assim?"
+    }
 
 /** Valida a duração de um serviço (1 a 1440 minutos, mesma regra de `domain.Service`). */
 internal fun parseDurationMinutes(raw: String): Int? =

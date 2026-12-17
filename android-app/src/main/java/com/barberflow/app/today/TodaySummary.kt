@@ -93,8 +93,21 @@ fun buildTodaySummary(
         totalAppointments = activeEntries.size,
         nextAppointment = nextAppointment,
         appointments = dayEntries.map { it.item },
-        expectedRevenueCents = activeEntries.sumOf { it.servicePriceCents },
+        expectedRevenueCents = sumExpectedRevenueCents(activeEntries),
     )
+}
+
+private fun sumExpectedRevenueCents(entries: List<DayEntry>): Long {
+    var total = 0L
+    for (entry in entries) {
+        val price = entry.servicePriceCents.coerceAtLeast(0L)
+        total = try {
+            Math.addExact(total, price)
+        } catch (_: ArithmeticException) {
+            return Long.MAX_VALUE
+        }
+    }
+    return total
 }
 
 private data class DayEntry(
