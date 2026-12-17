@@ -33,16 +33,26 @@ internal fun normalizePixKey(raw: String): String? {
     if (!isDddHyphenPhone && trimmed.all { it.isDigit() || it in ".- " }) {
         val digits = trimmed.filter { it.isDigit() }
         if (digits.length == 11) {
-            // 11 dígitos podem ser CPF ou celular com DDD: só vira CPF se os dígitos verificadores batem.
-            if (isValidCpf(digits)) return digits
-            val looksLikeCellphone = digits[2] == '9' && trimmed.none { it == '.' }
-            if (!looksLikeCellphone) return null
+            // 11 dígitos podem ser CPF ou celular com DDD. Com ponto ou traço é CPF; só números (ou espaços)
+            // que fecham CPF E têm cara de celular são AMBÍGUOS: nunca adivinhar, porque a outra leitura é a
+            // chave de outra pessoa. O dono digita de novo com pontuação.
+            val punctuatedAsCpf = trimmed.any { it == '.' || it == '-' }
+            val looksLikeCellphone = digits[2] == '9' && digits[0] != '0'
+            if (isValidCpf(digits)) {
+                return if (punctuatedAsCpf || !looksLikeCellphone) digits else null
+            }
+            if (punctuatedAsCpf || !looksLikeCellphone) return null
         }
     }
 
     if (trimmed.all { it.isDigit() || it in ".-/ " }) {
         val digits = trimmed.filter { it.isDigit() }
-        if (digits.length == 14) return if (isValidCnpj(digits)) digits else null
+        if (digits.length == 14) {
+            // CNPJ que começa com 0 só com pontuação: sem ela, "0 + DDD + celular" fecharia CNPJ por acaso.
+            val punctuated = trimmed.any { it == '.' || it == '/' || it == '-' }
+            if (digits[0] == '0' && !punctuated) return null
+            return if (isValidCnpj(digits)) digits else null
+        }
     }
 
     if (trimmed.all { it.isDigit() || it in "()- " }) {

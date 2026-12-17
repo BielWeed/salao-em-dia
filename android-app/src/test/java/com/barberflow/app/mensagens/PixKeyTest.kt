@@ -14,8 +14,10 @@ class PixKeyTest {
     @Test
     fun `normalizes cpf with dots hyphen or spaces to digits only`() {
         assertEquals("52998224725", normalizePixKey("529.982.247-25"))
-        assertEquals("52998224725", normalizePixKey("529 982 247 25"))
-        assertEquals("52998224725", normalizePixKey("52998224725"))
+        assertEquals("11144477735", normalizePixKey("111 444 777 35"))
+        assertEquals("11144477735", normalizePixKey("11144477735"))
+        // 3º dígito 9 também lê como celular (DDD 52): sem pontuação, recusa em vez de adivinhar.
+        assertNull(normalizePixKey("52998224725"))
     }
 
     @Test
@@ -88,5 +90,23 @@ class PixKeyTest {
         assertEquals("CPF", describePixKey("52998224725"))
         assertEquals("CNPJ", describePixKey("11222333000181"))
         assertEquals("Chave aleatória", describePixKey("550e8400-e29b-41d4-a716-446655440000"))
+    }
+
+    @Test
+    fun `eleven bare digits that are both a valid cpf and a cellphone are refused instead of guessed`() {
+        assertEquals(true, isValidCpf("34999990059"))
+        assertNull(normalizePixKey("34999990059"))
+        assertNull(normalizePixKey("34 99999 0059"))
+        // Com pontuação não há dúvida.
+        assertEquals("+5534999990059", normalizePixKey("(34) 99999-0059"))
+        assertEquals("+5534999990059", normalizePixKey("34 99999-0059"))
+        assertEquals("34999990059", normalizePixKey("349.999.900-59"))
+    }
+
+    @Test
+    fun `cnpj starting with zero needs punctuation`() {
+        assertEquals(true, isValidCnpj("00000000000191"))
+        assertNull(normalizePixKey("00000000000191"))
+        assertEquals("00000000000191", normalizePixKey("00.000.000/0001-91"))
     }
 }
