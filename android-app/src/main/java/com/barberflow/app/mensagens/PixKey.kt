@@ -35,14 +35,21 @@ internal fun normalizePixKey(raw: String): String? {
         val chars = trimmed.filter { it.isLetterOrDigit() }.uppercase(Locale.ROOT)
         return if (isValidCnpj(chars)) chars else null
     }
+    // CNPJ alfanumérico (2026) colado sem máscara: 14 letras/números com pelo menos uma letra — não lê como CPF nem telefone.
+    if (trimmed.length == 14 && trimmed.all { it in '0'..'9' || it in 'A'..'Z' || it in 'a'..'z' } && trimmed.any { it.isLetter() }) {
+        val chars = trimmed.uppercase(Locale.ROOT)
+        return if (isValidCnpj(chars)) chars else null
+    }
     if (!PHONE_CHARS.matches(trimmed)) return null
 
     val digits = trimmed.filter { it.isDigit() }
     // "+" ou parênteses só existem em telefone: uma leitura só.
     if (trimmed.startsWith('+')) {
         // +55 é Brasil: mesmas regras do celular sem "+" (DDD válido, 9 na frente com 11 dígitos).
-        if (digits.startsWith("55")) return brazilianPhone(digits)
-        return if (digits.length in 10..15) "+$digits" else null
+        // Com +55 o DDD é obrigatório: "+55 99999-1234" viraria DDD 55 e mandaria o Pix para outra pessoa.
+        if (digits.startsWith("55")) return if (digits.length in 12..13) brazilianPhone(digits) else null
+        // Nenhum código de país começa com 0 (E.164: +[1-9]...).
+        return if (digits.length in 10..15 && digits[0] != '0') "+$digits" else null
     }
     if ('(' in trimmed || ')' in trimmed) return brazilianPhone(digits)
 

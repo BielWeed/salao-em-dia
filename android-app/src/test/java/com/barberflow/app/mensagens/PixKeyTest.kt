@@ -101,4 +101,26 @@ class PixKeyTest {
         assertEquals("+5534999991234", normalizePixKey("+55 (34) 99999-1234"))
         assertEquals("+553432101234", normalizePixKey("+55 34 3210-1234"))
     }
+
+    @Test
+    fun `plus 55 without area code is refused instead of reading 55 as the area code`() {
+        assertNull(normalizePixKey("+55 99999-1234"))
+        assertNull(normalizePixKey("+55 3210-1234"))
+        assertNull(normalizePixKey("+5599999-1234"))
+    }
+
+    @Test
+    fun `foreign phone starting with zero after plus is refused`() {
+        assertNull(normalizePixKey("+034 99999-1234"))
+        assertNull(normalizePixKey("+00123456789"))
+        assertEquals("+351912345678", normalizePixKey("+351 912 345 678"))
+    }
+
+    @Test
+    fun `alphanumeric cnpj pasted without mask is accepted only with valid check digits`() {
+        assertEquals("12ABC34501DE35", normalizePixKey("12ABC34501DE35"))
+        assertEquals("12ABC34501DE35", normalizePixKey(" 12abc34501de35 "))
+        assertNull(normalizePixKey("12ABC34501DE36"))
+        assertNull(normalizePixKey("ABCDEFGHIJKLMN"))
+    }
 }
