@@ -9,6 +9,7 @@ import com.barberflow.app.data.BookingStore
 import com.barberflow.app.data.BotSettingsEntity
 import com.barberflow.app.data.ClientEntity
 import com.barberflow.app.data.ProfessionalEntity
+import com.barberflow.app.data.ProfessionalServiceEntity
 import com.barberflow.app.data.ServiceEntity
 import com.barberflow.app.data.TimeBlockEntity
 import com.barberflow.app.data.WorkingHoursEntity
@@ -110,6 +111,7 @@ class SlotWindowPerformanceAndParityTest {
         val ids = names.indices.map { "pro-${it + 1}" }
         ids.zip(names).forEach { (id, name) ->
             dao.saveProfessional(ProfessionalEntity(id, name, active = true))
+            dao.saveProfessionalService(ProfessionalServiceEntity(id, "cut"))
         }
 
         // Quarta (3, Hoje 16/09): 09:00..18:00 para todos os 6 (17 candidatos -> testa paginação).
@@ -295,6 +297,7 @@ class SlotWindowPerformanceAndParityTest {
             dao.saveClient(ClientEntity("other", "Carlos", ""))
             dao.saveService(ServiceEntity("cut", "Corte", 30, 3500))
             dao.saveProfessional(ProfessionalEntity("pro-1", "João"))
+            dao.saveProfessionalService(ProfessionalServiceEntity("pro-1", "cut"))
             dao.saveWorkingHours(WorkingHoursEntity("wed", "pro-1", 3, 9 * 60, 12 * 60))
             dao.saveWorkingHours(WorkingHoursEntity("thu", "pro-1", 4, 9 * 60, 12 * 60))
 
@@ -372,6 +375,7 @@ class SlotWindowPerformanceAndParityTest {
             dao.saveClient(ClientEntity("other", "Carlos", ""))
             dao.saveService(ServiceEntity("cut", "Corte", 30, 3500))
             dao.saveProfessional(ProfessionalEntity("pro-1", "João"))
+            dao.saveProfessionalService(ProfessionalServiceEntity("pro-1", "cut"))
             for (dow in 1..7) {
                 dao.saveWorkingHours(WorkingHoursEntity("am-$dow", "pro-1", dow, 8 * 60, 10 * 60))
                 dao.saveWorkingHours(WorkingHoursEntity("pm-$dow", "pro-1", dow, 20 * 60, 22 * 60))
@@ -425,6 +429,7 @@ class SlotWindowPerformanceAndParityTest {
             dao.saveClient(ClientEntity("other", "Carlos", ""))
             dao.saveService(ServiceEntity("cut", "Corte", 30, 3500))
             dao.saveProfessional(ProfessionalEntity("pro-1", "João"))
+            dao.saveProfessionalService(ProfessionalServiceEntity("pro-1", "cut"))
             dao.saveWorkingHours(WorkingHoursEntity("wed-one", "pro-1", 3, 10 * 60, 10 * 60 + 30))
             dao.saveWorkingHours(WorkingHoursEntity("thu-two", "pro-1", 4, 9 * 60, 10 * 60))
             insertOldHistory(db, listOf("pro-1"), appointmentCount = 15_000, blockCount = 100)
