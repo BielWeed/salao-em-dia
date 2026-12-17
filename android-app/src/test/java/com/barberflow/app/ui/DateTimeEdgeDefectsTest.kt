@@ -11,6 +11,7 @@ import com.barberflow.app.data.AppointmentEntity
 import com.barberflow.app.data.BotSettingsEntity
 import com.barberflow.app.data.ClientEntity
 import com.barberflow.app.data.ProfessionalEntity
+import com.barberflow.app.data.ProfessionalServiceEntity
 import com.barberflow.app.data.ServiceEntity
 import com.barberflow.app.data.WorkingHoursEntity
 import com.barberflow.app.messaging.MessagingSettings
@@ -243,6 +244,7 @@ class DateTimeEdgeDefectsTest : ShellHarness() {
             runBlocking {
                 db.dao().saveProfessional(ProfessionalEntity("p1", "Rafael"))
                 db.dao().saveService(ServiceEntity("s1", "Corte", 30, 5_000L))
+                db.dao().saveProfessionalService(ProfessionalServiceEntity("p1", "s1"))
                 for (dow in 1..4) {
                     db.dao().saveWorkingHours(WorkingHoursEntity("w-$dow", "p1", dow, 9 * 60, 12 * 60))
                 }
@@ -302,6 +304,7 @@ class DateTimeEdgeDefectsTest : ShellHarness() {
                 db.dao().saveClient(ClientEntity("c1", "Maria", "34991234567"))
                 db.dao().saveProfessional(ProfessionalEntity("p1", "Rafael"))
                 db.dao().saveService(ServiceEntity("s1", "Corte", 30, 5_000L))
+                db.dao().saveProfessionalService(ProfessionalServiceEntity("p1", "s1"))
                 for (dow in 1..4) {
                     db.dao().saveWorkingHours(WorkingHoursEntity("w-$dow", "p1", dow, 9 * 60, 12 * 60))
                 }
@@ -370,6 +373,7 @@ class DateTimeEdgeDefectsTest : ShellHarness() {
                 db.dao().saveClient(ClientEntity("c1", "Maria", "34991234567"))
                 db.dao().saveProfessional(ProfessionalEntity("p1", "Rafael"))
                 db.dao().saveService(ServiceEntity("s1", "Corte", 30, 5_000L))
+                db.dao().saveProfessionalService(ProfessionalServiceEntity("p1", "s1"))
                 db.dao().saveWorkingHours(WorkingHoursEntity("w-dst-1", "p1", dstDay.dayOfWeek.value, 1 * 60, 6 * 60))
             }
 
@@ -414,6 +418,7 @@ class DateTimeEdgeDefectsTest : ShellHarness() {
             runBlocking {
                 db.dao().deleteWorkingHours("w-dst-2")
                 db.dao().saveService(ServiceEntity("s1", "Corte", 45, 5_000L))
+                db.dao().saveProfessionalService(ProfessionalServiceEntity("p1", "s1"))
                 db.dao().saveWorkingHours(WorkingHoursEntity("w-dst-3", "p1", dstDay.dayOfWeek.value, 2 * 60 + 30, 4 * 60 + 15))
                 db.dao().updateAppointment(
                     AppointmentEntity("a1", "c1", "p1", "s1", start0330, start0330 + 45 * 60_000L, "CONFIRMED"),
