@@ -376,7 +376,15 @@ class WhatsAppNotificationService : NotificationListenerService() {
         }
     }
 
-    override fun onListenerConnected() { settings.setListenerConnected(true) }
+    override fun onListenerConnected() {
+        settings.setListenerConnected(true)
+        val active = try {
+            activeNotificationsProvider?.invoke() ?: activeNotifications
+        } catch (_: RuntimeException) {
+            null
+        } ?: return
+        active.sortedBy { it.postTime }.forEach { handlePosted(it) }
+    }
     override fun onListenerDisconnected() {
         settings.setListenerConnected(false)
         settings.diagnostic(LISTENER_DISCONNECTED_DIAGNOSTIC)
@@ -399,6 +407,10 @@ class WhatsAppNotificationService : NotificationListenerService() {
     }
 
     override fun onNotificationPosted(sbn: StatusBarNotification?) {
+        handlePosted(sbn)
+    }
+
+    private fun handlePosted(sbn: StatusBarNotification?) {
         val value = sbn ?: return
         if (value.packageName != "com.whatsapp.w4b") return
         if (value.user != Process.myUserHandle()) return
