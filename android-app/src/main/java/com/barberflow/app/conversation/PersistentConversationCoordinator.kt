@@ -591,7 +591,8 @@ class PersistentConversationCoordinator(
         if (!BookingStore(db).reschedule(target.id, startsAt, endsAt, operationId)) {
             return Transition(session.copy(step = Step.TIME, time = null), "", menuPrefix = "O agendamento original foi mantido. Esse horário ficou indisponível.")
         }
-        val serviceName = db.dao().service(target.serviceId)?.name ?: "Serviço"
+        val service = db.dao().service(target.serviceId)
+        val serviceName = service?.name ?: "Serviço"
         val profName = db.dao().professional(target.professionalId)?.name ?: "Profissional"
         val detailsValues = buildMap {
             confirmedClientName(clientId)?.let { fullName ->
@@ -599,9 +600,11 @@ class PersistentConversationCoordinator(
                 extractFirstName(fullName)?.let { put("name", it) }
             }
             put("service", serviceName)
+            service?.priceCents?.let(::formatServicePrice)?.let { put("price", it) }
             put("professional", profName)
             put("date", displayDate(session.date))
             put("time", session.time.orEmpty())
+            service?.let { formatServiceDuration(it.durationMinutes, session.time) }?.let { put("duration", it) }
         }
         return Transition(
             session.copy(step = Step.COMPLETE),
@@ -667,9 +670,11 @@ class PersistentConversationCoordinator(
                         extractFirstName(fullName)?.let { put("name", it) }
                     }
                     put("service", service.name)
+                    formatServicePrice(service.priceCents)?.let { put("price", it) }
                     put("professional", professional.name)
                     put("date", displayDate(session.date))
                     put("time", session.time.orEmpty())
+                    formatServiceDuration(service.durationMinutes, session.time)?.let { put("duration", it) }
                 }
                 val details = styledText("confirmed_details", preferences, detailsValues)
                 return Transition(session.copy(step = Step.COMPLETE, professional = professional.id), details, messageKey = "confirmed")
@@ -1041,8 +1046,12 @@ class PersistentConversationCoordinator(
             "Esse agendamento mudou ou não está disponível. Digite agendamentos para consultar a lista atualizada.${menusFooter(menusOnly)}",
         )
     }
-    private fun serviceChoice(value: ServiceEntity) = MenuChoice(value.id, value.name,
-        org.json.JSONArray(listOf(value.id, value.name, value.durationMinutes, value.priceCents, value.active)).toString())
+    private fun serviceChoice(value: ServiceEntity) = MenuChoice(
+        value.id,
+        value.name,
+        org.json.JSONArray(listOf(value.id, value.name, value.durationMinutes, value.priceCents, value.active)).toString(),
+        formatServiceDetail(value.priceCents, value.durationMinutes),
+    )
     private fun professionalChoice(value: ProfessionalEntity) = MenuChoice(value.id, value.name,
         org.json.JSONArray(listOf(value.id, value.name, value.active)).toString())
     private suspend fun bookingChoice(value: AppointmentEntity): MenuChoice {

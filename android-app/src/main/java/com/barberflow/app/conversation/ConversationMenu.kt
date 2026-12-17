@@ -5,9 +5,46 @@ import androidx.room.Entity
 import androidx.room.PrimaryKey
 import androidx.room.Query
 import androidx.room.Upsert
+import com.barberflow.app.today.formatBrl
 import org.json.JSONArray
 import org.json.JSONException
 import org.json.JSONObject
+
+/** Formata preço em reais (pt-BR) somente para valores positivos; preço <= 0 retorna null. */
+internal fun formatServicePrice(priceCents: Long): String? =
+    if (priceCents > 0L) formatBrl(priceCents) else null
+
+/**
+ * Duração prevista para o resumo: "cerca de 1 h (termina por volta de 15:00)".
+ * Duração <= 0 retorna null (a linha some). Sem horário de início válido, mostra só "cerca de 1 h".
+ */
+internal fun formatServiceDuration(durationMinutes: Int, startTime: String?): String? {
+    if (durationMinutes <= 0) return null
+    val hours = durationMinutes / 60
+    val minutes = durationMinutes % 60
+    val span = when {
+        hours == 0 -> "$minutes min"
+        minutes == 0 -> "$hours h"
+        else -> "$hours h $minutes min"
+    }
+    val end = startTime?.takeIf { it.isNotBlank() }?.let {
+        try { java.time.LocalTime.parse(it).plusMinutes(durationMinutes.toLong()).format(java.time.format.DateTimeFormatter.ofPattern("HH:mm")) }
+        catch (_: java.time.DateTimeException) { null }
+    }
+    return if (end != null) "cerca de $span (termina por volta de $end)" else "cerca de $span"
+}
+
+/** Especificação exibida na linha do menu de serviços ("— R$ 35 · 30 min", "· 30 min", "— R$ 35" ou ""). */
+internal fun formatServiceDetail(priceCents: Long, durationMinutes: Int): String {
+    val price = formatServicePrice(priceCents)
+    val duration = if (durationMinutes > 0) "$durationMinutes min" else null
+    return when {
+        price != null && duration != null -> "— $price · $duration"
+        price != null -> "— $price"
+        duration != null -> "· $duration"
+        else -> ""
+    }
+}
 
 @Entity(tableName = "conversation_menus")
 data class ConversationMenuEntity(@PrimaryKey val conversationId: String, val kind: String, val itemsJson: String, val createdAt: Long)
@@ -20,10 +57,37 @@ interface ConversationMenuDao {
 }
 
 /** The number is the position in this committed snapshot, never in a newly queried catalog. */
-internal data class MenuChoice(val id: String, val label: String, val revision: String) {
-    fun json(): JSONObject = JSONObject().put("id", id).put("label", label).put("revision", revision)
+internal data class MenuChoice(
+    val id: String,
+    val label: String,
+    val revision: String,
+    val detail: String = "",
+) {
+    fun displayLabel(): String = if (detail.isBlank()) label else "$label $detail"
+    fun json(): JSONObject = JSONObject()
+        .put("id", id)
+        .put("label", label)
+        .put("revision", revision)
+        .apply { if (detail.isNotEmpty()) put("detail", detail) }
+
+    /** `detail` só entra na exibição do menu; a identidade da escolha continua sendo `(id, label, revision)`. */
+    override fun equals(other: Any?): Boolean =
+        this === other || (other is MenuChoice && id == other.id && label == other.label && revision == other.revision)
+
+    override fun hashCode(): Int {
+        var result = id.hashCode()
+        result = 31 * result + label.hashCode()
+        result = 31 * result + revision.hashCode()
+        return result
+    }
+
     companion object {
-        fun read(value: JSONObject) = MenuChoice(value.getString("id"), value.getString("label"), value.getString("revision"))
+        fun read(value: JSONObject) = MenuChoice(
+            value.getString("id"),
+            value.getString("label"),
+            value.getString("revision"),
+            if (value.isNull("detail")) "" else value.optString("detail", ""),
+        )
     }
 }
 
@@ -38,7 +102,7 @@ internal data class MenuSnapshot(
     val hasPrevious: Boolean = false,
 ) {
     fun lines(): String {
-        val optionLines = items.mapIndexed { index, item -> "${MenuCopy.numberPrefix(index + 1)} ${item.label}" }.joinToString("\n")
+        val optionLines = items.mapIndexed { index, item -> "${MenuCopy.numberPrefix(index + 1)} ${item.displayLabel()}" }.joinToString("\n")
         val navigation = buildList {
             moreOptionNumber()?.let { add("${MenuCopy.numberPrefix(it)} ${MenuCopy.MORE_OPTIONS_LABEL}") }
             previousOptionNumber()?.let { add("${MenuCopy.numberPrefix(it)} ${MenuCopy.PREVIOUS_OPTIONS_LABEL}") }

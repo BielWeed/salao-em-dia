@@ -48,7 +48,7 @@ class ConversationFrozenCopyTest {
             "*Olá, Maria!* Que bom ter você por aqui. ✨\n\nComo podemos ajudar?\n\n1️⃣ *Agendar horário*\n2️⃣ *Consultar ou alterar agendamento*\n3️⃣ *Falar com atendente*\n\nResponda com o *número* da opção.",
             send("oi", menusOnly = true).reply)
         assertEquals(
-            "✨ *Vamos agendar seu horário*\n\nQual serviço você deseja?\n\n1️⃣ Corte\n\nResponda com o *número* do serviço.\n0️⃣ Menu principal",
+            "✨ *Vamos agendar seu horário*\n\nQual serviço você deseja?\n\n1️⃣ Corte — R$ 19,90 · 30 min\n\nResponda com o *número* do serviço.\n0️⃣ Menu principal",
             send("1", menusOnly = true).reply)
         assertEquals(
             "*Boa escolha!* Agora vamos escolher o profissional.\n\nCom quem você quer agendar?\n\n1️⃣ João\n2️⃣ Qualquer disponível\n\nResponda com o *número* do profissional.\n0️⃣ Menu principal",
@@ -63,7 +63,7 @@ class ConversationFrozenCopyTest {
             "📅 *Confira os detalhes antes de confirmar:*\n\n*Serviço:* Corte\n*Profissional:* João\n*Dia:* 16/09/2026\n*Hora:* 09:30\n\n1️⃣ *Confirmar*\n2️⃣ *Corrigir*\n0️⃣ Menu principal",
             send("1", menusOnly = true).reply)
         assertEquals(
-            "✅ *Horário confirmado*, *Maria*! Te esperamos por aqui.\n\n📅 *Dia:* 16/09/2026\n⏰ *Hora:* 09:30\n✨ *Serviço:* Corte\n👤 *Profissional:* João\n\nSe precisar mudar, responda *menu* e escolha *2* para remarcar ou cancelar.",
+            "✅ *Horário confirmado*, *Maria*! Te esperamos por aqui.\n\n📅 *Dia:* 16/09/2026\n⏰ *Hora:* 09:30\n✨ *Serviço:* Corte\n💰 *Valor total:* R$ 19,90\n⏱️ *Duração:* cerca de 30 min (termina por volta de 10:00)\n👤 *Profissional:* João\n\nSe precisar mudar, responda *menu* e escolha *2* para remarcar ou cancelar.",
             send("1", menusOnly = true).reply)
     }
 
@@ -73,7 +73,7 @@ class ConversationFrozenCopyTest {
             "*Olá, Maria!* Que bom ter você por aqui. ✨\n\nComo podemos ajudar?\n\n1️⃣ *Agendar horário*\n2️⃣ *Consultar ou alterar agendamento*\n3️⃣ *Falar com atendente*\n\nResponda com o *número* da opção.",
             send("oi", menusOnly = false).reply)
         assertEquals(
-            "✨ *Vamos agendar seu horário*\n\nQual serviço você deseja?\n\n1️⃣ Corte\n\nResponda com o *número* do serviço.\n0️⃣ Menu principal",
+            "✨ *Vamos agendar seu horário*\n\nQual serviço você deseja?\n\n1️⃣ Corte — R$ 19,90 · 30 min\n\nResponda com o *número* do serviço.\n0️⃣ Menu principal",
             send("1", menusOnly = false).reply)
         assertEquals(
             "*Boa escolha!* Agora vamos escolher o profissional.\n\nCom quem você quer agendar?\n\n1️⃣ João\n2️⃣ Qualquer disponível\n\nResponda com o *número* do profissional.\n0️⃣ Menu principal",
@@ -88,7 +88,7 @@ class ConversationFrozenCopyTest {
             "📅 *Confira os detalhes antes de confirmar:*\n\n*Serviço:* Corte\n*Profissional:* João\n*Dia:* 16/09/2026\n*Hora:* 09:30\n\n1️⃣ *Confirmar*\n2️⃣ *Corrigir*\n0️⃣ Menu principal",
             send("1", menusOnly = false).reply)
         assertEquals(
-            "✅ *Horário confirmado*, *Maria*! Te esperamos por aqui.\n\n📅 *Dia:* 16/09/2026\n⏰ *Hora:* 09:30\n✨ *Serviço:* Corte\n👤 *Profissional:* João\n\nSe precisar mudar, responda *menu* e escolha *2* para remarcar ou cancelar.",
+            "✅ *Horário confirmado*, *Maria*! Te esperamos por aqui.\n\n📅 *Dia:* 16/09/2026\n⏰ *Hora:* 09:30\n✨ *Serviço:* Corte\n💰 *Valor total:* R$ 19,90\n⏱️ *Duração:* cerca de 30 min (termina por volta de 10:00)\n👤 *Profissional:* João\n\nSe precisar mudar, responda *menu* e escolha *2* para remarcar ou cancelar.",
             send("1", menusOnly = false).reply)
     }
 

@@ -13,9 +13,11 @@ object MessageTemplates {
         "professional" to "Profissional",
         "date" to "Data",
         "time" to "Horário",
+        "price" to "Valor",
+        "duration" to "Duração",
     )
     private val client = setOf("client", "name")
-    private val service = client + "service"
+    private val service = client + setOf("service", "price")
     private val professional = service + "professional"
     private val all = tagLabels.keys.toSet()
     val definitions = listOf(
@@ -42,9 +44,9 @@ object MessageTemplates {
         MessageTemplateDefinition("date_instruction_hybrid", "Instrução — Dias (modo híbrido)", "Responda com o *número* ou digite a data (*DD/MM*).", emptySet()),
         MessageTemplateDefinition("time_instruction_menus", "Instrução — Horários (somente menus)", "Responda com o *número* do horário.", emptySet()),
         MessageTemplateDefinition("time_instruction_hybrid", "Instrução — Horários (modo híbrido)", "Responda com o *número* ou digite o horário (*HH:mm*).", emptySet()),
-        MessageTemplateDefinition("confirmed_details", "Resumo — Confirmação", "📅 *Dia:* {{date}}\n⏰ *Hora:* {{time}}\n✨ *Serviço:* {{service}}\n👤 *Profissional:* {{professional}}\n\nSe precisar mudar, responda *menu* e escolha *2* para remarcar ou cancelar.", all),
+        MessageTemplateDefinition("confirmed_details", "Resumo — Confirmação", "📅 *Dia:* {{date}}\n⏰ *Hora:* {{time}}\n✨ *Serviço:* {{service}}\n💰 *Valor total:* {{price}}\n⏱️ *Duração:* {{duration}}\n👤 *Profissional:* {{professional}}\n\nSe precisar mudar, responda *menu* e escolha *2* para remarcar ou cancelar.", all),
         MessageTemplateDefinition("cancelled_details", "Resumo — Cancelamento", "Para marcar outro horário, responda *menu*.", client),
-        MessageTemplateDefinition("rescheduled_details", "Resumo — Reagendamento", "📅 *Novo dia:* {{date}}\n⏰ *Novo horário:* {{time}}\n✨ *Serviço:* {{service}}\n👤 *Profissional:* {{professional}}\n\nEsperamos você!", all),
+        MessageTemplateDefinition("rescheduled_details", "Resumo — Reagendamento", "📅 *Novo dia:* {{date}}\n⏰ *Novo horário:* {{time}}\n✨ *Serviço:* {{service}}\n💰 *Valor total:* {{price}}\n⏱️ *Duração:* {{duration}}\n👤 *Profissional:* {{professional}}\n\nEsperamos você!", all),
         MessageTemplateDefinition("review_cta_menus", "Opções — Confirmar (somente menus)", "1️⃣ *Confirmar*\n2️⃣ *Corrigir*\n0️⃣ Menu principal", emptySet()),
         MessageTemplateDefinition("review_cta_hybrid", "Opções — Confirmar (modo híbrido)", "Digite *confirmar* para concluir ou *voltar* para corrigir.", emptySet()),
         MessageTemplateDefinition("cancel_review_cta_menus", "Opções — Cancelamento (somente menus)", "1️⃣ *Confirmar cancelamento*\n2️⃣ *Voltar ao menu*", emptySet()),
@@ -57,6 +59,9 @@ object MessageTemplates {
         MessageTemplateDefinition("no_slots_warning", "Aviso — Dia sem horários livres", "Sem horários livres nesse dia. Escolha outro dia:", emptySet())
     )
     private val token = Regex("\\{\\{([a-z]+)\\}\\}")
+    private val extraBlankLines = Regex("\n{3,}")
+    /** Linhas com estes marcadores somem inteiras quando o valor falta (serviço sem preço ou sem duração). */
+    private val OPTIONAL_TAGS = listOf("price", "duration")
     fun defaultBody(key: String): String = definitions.first { it.key == key }.body
 
     /** A saved row equal to the factory body is a restore, not an edit: the text style still applies. */
@@ -66,6 +71,15 @@ object MessageTemplates {
         if (body.isBlank() || body.length > 1000 || body.any { (it.code < 32 && it != '\n' && it != '\t') || it in '\uE000'..'\uF8FF' }) return false
         if (token.findAll(body).any { it.groupValues[1] !in definition.tags }) return false
         return token.replace(body, "").none { it == '{' || it == '}' }
+    }
+    private fun stripMissingPriceLines(text: String, values: Map<String, String>): String {
+        val missing = OPTIONAL_TAGS.filter { values[it].isNullOrBlank() && text.contains("{{$it}}") }
+        if (missing.isEmpty()) return text
+        return text.split('\n')
+            .filterNot { line -> missing.any { line.contains("{{$it}}") } }
+            .joinToString("\n")
+            .replace(extraBlankLines, "\n\n")
+            .trim('\n')
     }
     /**
      * Single replacement pass: customer values can never inject another placeholder.
@@ -77,13 +91,15 @@ object MessageTemplates {
         // Existing preferences predate templates: braces in them are literal text.
         if (overrideBody == null && fallback != null) return fallback
         val candidate = overrideBody ?: styleBody ?: default
-        fun usable(text: String) = validate(key, text) && token.findAll(text).none { values[it.groupValues[1]].isNullOrBlank() }
-        // Tag-bearing factory bodies (promoted frozen copy) must never leak braces when a value is missing.
-        val chosen = when {
-            usable(candidate) -> candidate
-            usable(default) -> default
-            else -> ""
+        fun prepare(text: String): String? {
+            if (!validate(key, text)) return null
+            val effective = stripMissingPriceLines(text, values)
+            if (effective.isBlank()) return null
+            if (token.findAll(effective).any { values[it.groupValues[1]].isNullOrBlank() }) return null
+            return effective
         }
+        // Tag-bearing factory bodies (promoted frozen copy) must never leak braces when a value is missing.
+        val chosen = prepare(candidate) ?: prepare(default) ?: ""
         return token.replace(chosen) { values.getValue(it.groupValues[1]).take(240) }
     }
 }

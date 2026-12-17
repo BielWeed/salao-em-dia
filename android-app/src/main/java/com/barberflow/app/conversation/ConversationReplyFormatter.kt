@@ -50,11 +50,15 @@ class ConversationReplyFormatter(private val db: AppDatabase) {
         val values = buildMap {
             confirmedClient?.let { put("client", it) }
             firstName?.let { put("name", it) }
-            db.dao().service(session.service ?: target?.serviceId.orEmpty())?.name?.let { put("service", it) }
+            val service = db.dao().service(session.service ?: target?.serviceId.orEmpty())
+            service?.name?.let { put("service", it) }
+            service?.priceCents?.let(::formatServicePrice)?.let { put("price", it) }
             if (session.professional == "qualquer") put("professional", "qualquer profissional disponível")
             else db.dao().professional(session.professional ?: target?.professionalId.orEmpty())?.name?.let { put("professional", it) }
             date?.let { put("date", it) }
-            (session.time ?: targetTime?.format(DateTimeFormatter.ofPattern("HH:mm")))?.let { put("time", it) }
+            val time = session.time ?: targetTime?.format(DateTimeFormatter.ofPattern("HH:mm"))
+            time?.let { put("time", it) }
+            service?.let { formatServiceDuration(it.durationMinutes, time) }?.let { put("duration", it) }
         }
         val defaults = ConversationPreferencesEntity()
         val styleBody = ConversationStyles.body(
