@@ -186,8 +186,8 @@ android {
         applicationId = "com.salaoemdia.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 16
-        versionName = "0.5.10"
+        versionCode = 17
+        versionName = "0.5.11"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         buildConfigField("String", "LICENSE_KEYS_JSON", javaLiteral(publicLicenseKeys))
         // Modo "robô ligado" (serviço em primeiro plano, ADR-0011): reforço removível. A versão da Play Store
