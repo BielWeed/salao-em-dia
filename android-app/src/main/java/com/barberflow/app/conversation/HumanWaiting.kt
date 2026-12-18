@@ -9,6 +9,11 @@ import com.barberflow.app.data.OutboxEntity
  * - o aviso do pedido (`handoff:`), uma vez, na hora do pedido;
  * - o lembrete (`wait:`), no máximo a cada 10 minutos e 3 por espera.
  *
+ * Pedir o barbeiro logo depois de confirmar um horário (mesmo lote, ou com a confirmação ainda na fila): o horário JÁ está
+ * na agenda, então o cliente precisa da confirmação. Ela NÃO sai como uma segunda resposta (o WhatsApp troca ou fecha a
+ * notificação logo após a primeira e a segunda se perderia): sai NA MESMA mensagem do aviso, a confirmação, uma linha em
+ * branco e o aviso. A linha `handoff:` é a que sai (e a que abre a espera); a(s) `confirm:` terminam junto com ela.
+ *
  * A fila (`outbox`) não tem coluna de hora, e o esquema não muda: a hora vai DENTRO da chave de deduplicação,
  * `handoff:<conversa>:<epochMs>:<evento>` e `wait:<conversa>:<epochMs>:<evento>` (o evento garante chave única no mesmo
  * milissegundo). "Última mensagem do robô" é a maior hora entre essas linhas que contam. Nunca se usa o `updatedAt` da
@@ -33,6 +38,10 @@ object HumanWaiting {
     /** Linha da fila que pode sair mesmo com a conversa em HUMAN. */
     fun isNotice(deduplicationKey: String?): Boolean =
         deduplicationKey != null && (deduplicationKey.startsWith(HANDOFF_PREFIX) || deduplicationKey.startsWith(WAIT_PREFIX))
+
+    /** Confirmação de um horário já gravado na agenda (marcar, cancelar ou remarcar). */
+    fun isBookingConfirmation(deduplicationKey: String?): Boolean =
+        deduplicationKey != null && deduplicationKey.startsWith(PersistentConversationCoordinator.CONFIRMATION_DEDUP_PREFIX)
 
     /** Só o "0" sozinho (sem espaços em volta) devolve ao robô. */
     fun isReturnCommand(body: String): Boolean = body.trim() == "0"

@@ -373,7 +373,11 @@ class PersistentConversationCoordinator(
             else -> transition
         }
         val next = transition.session
-        if (next.step == Step.HUMAN) dao.cancelPendingOutbox(conversationId)
+        // Pedir o barbeiro cancela o que o robô ainda ia perguntar. No robô de verdade NÃO cancela a confirmação de um horário que
+        // acabou de ser gravado na agenda (deste lote ou de um lote anterior): ela sai na mesma mensagem do aviso do pedido.
+        if (next.step == Step.HUMAN) {
+            if (operational) dao.cancelSupersededOutbox(conversationId) else dao.cancelPendingOutbox(conversationId)
+        }
         if (next.step in setOf(Step.HUMAN, Step.COMPLETE)) db.menus().delete(conversationId)
         dao.saveConversation(next.toEntity(conversationId, clientId, now, bookingKey))
         if (preferences.metricsConsent) {

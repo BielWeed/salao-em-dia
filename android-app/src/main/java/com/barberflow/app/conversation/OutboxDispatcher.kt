@@ -2,6 +2,7 @@ package com.barberflow.app.conversation
 
 import com.barberflow.app.data.AppDatabase
 import com.barberflow.app.data.DataMaintenanceLock
+import com.barberflow.app.data.OutboxEntity
 import com.barberflow.app.messaging.MessagingAdapter
 import com.barberflow.app.messaging.MessagingSettings
 import com.barberflow.app.messaging.SendResult
@@ -37,8 +38,18 @@ class OutboxDispatcher(
     private fun humanBlocks(deduplicationKey: String, step: String?): Boolean =
         if (HumanWaiting.isNotice(deduplicationKey)) step != "HUMAN" else step == "HUMAN"
 
-    suspend fun dispatch(id: String): SendResult? {
-        val message = db.withTransaction {
+    /** O aviso reivindicado e as confirmações de horário que foram reivindicadas JUNTO com ele (a mesma mensagem). */
+    private class Claim(val message: OutboxEntity, val partners: List<OutboxEntity>)
+
+    /**
+     * Despacha a linha [id]. Com [withConfirmations] (só vale se [id] é um aviso do pedido de barbeiro), as confirmações de horário
+     * indicadas saem NA MESMA mensagem: confirmação(ões), uma linha em branco e o aviso. É UM envio ao adaptador, e as linhas
+     * andam juntas: reivindicadas na mesma transação, devolvidas ou terminadas juntas. O aviso passa a guardar o texto que de
+     * fato foi entregue (é com ele que o eco do robô é reconhecido). Uma confirmação que deixou de estar pendente (o dono
+     * cancelou o horário enquanto a resposta esperava) fica FORA do texto: o aviso sai sozinho.
+     */
+    suspend fun dispatch(id: String, withConfirmations: List<String> = emptyList()): SendResult? {
+        val claim = db.withTransaction {
             val dao = db.dao()
             if (DataMaintenanceLock.isMaintenanceActive) return@withTransaction null
             val item = dao.outboxMessage(id) ?: return@withTransaction null
@@ -52,41 +63,67 @@ class OutboxDispatcher(
             if (dao.claimOutbox(id, claimedAt) != 1) return@withTransaction null
             // Aviso/lembrete adiado: a janela de 10 min conta de quando a linha SAI, não de quando foi criada.
             HumanWaiting.rekeyedAt(item.conversationId, item.deduplicationKey, claimedAt)?.let { dao.rekeyClaimedOutbox(id, it) }
-            item
+            val wanted = if (HumanWaiting.isNotice(item.deduplicationKey)) withConfirmations.distinct().filter { it != id } else emptyList()
+            val partners = wanted.mapNotNull { partnerId ->
+                dao.outboxMessage(partnerId)?.takeIf {
+                    it.conversationId == item.conversationId && HumanWaiting.isBookingConfirmation(it.deduplicationKey) &&
+                        dao.claimOutbox(partnerId, claimedAt) == 1
+                }
+            }
+            Claim(item, partners)
         } ?: return null
+        val message = claim.message
+        val claimedPartners = claim.partners
+        suspend fun forGroup(action: suspend (String) -> Unit) {
+            action(id)
+            for (partner in claimedPartners) action(partner.id)
+        }
         // Consent/license may have changed while the durable claim was being committed.
         if (DataMaintenanceLock.isMaintenanceActive) {
-            db.dao().unclaimOutbox(id)
+            forGroup { db.dao().unclaimOutbox(it) }
             return null
         }
         val conversation = db.dao().conversation(message.conversationId)
         if (pauseGate(message.conversationId) || conversation?.paused == true || humanBlocks(message.deduplicationKey, conversation?.step)) {
-            db.dao().finishOutbox(id, "CANCELLED")
+            forGroup { db.dao().finishOutbox(it, "CANCELLED") }
             return null
         }
         if (deferGate(message.conversationId) || DataMaintenanceLock.isMaintenanceActive) {
-            db.dao().unclaimOutbox(id)
+            forGroup { db.dao().unclaimOutbox(it) }
             return null
         }
         if (db.dao().outboxMessage(id)?.state != "UNCERTAIN") {
             return null
         }
+        // Uma confirmação cancelada depois da reivindicação (o dono cancelou o horário) não vai no texto.
+        val partners = claimedPartners.filter { db.dao().outboxMessage(it.id)?.state == "UNCERTAIN" }
+        val body = (partners.map { it.body } + message.body).joinToString("\n\n")
+        if (partners.isNotEmpty()) db.dao().setClaimedOutboxBody(id, body)
         // Claim before the external side effect. Process death or uncertain failure must never replay it.
-        val result = try { withContext(OutboxSend(id)) { adapter.send(message.conversationId, message.body) } }
+        val result = try { withContext(OutboxSend(id)) { adapter.send(message.conversationId, body) } }
         catch (cancelled: CancellationException) { throw cancelled }
         catch (_: Exception) { return SendResult.Failed("Resultado incerto; verifique a conversa antes de qualquer novo envio.") }
         val quotaBlocked = MessagingSettings.isQuotaUnavailable(result)
-        if (retryUnavailable && !quotaBlocked && result is SendResult.Unavailable && message.attempts < 2) {
-            val delay = if (message.attempts == 0) 1_000L else 5_000L
+        val attemptsBefore = maxOf(message.attempts, partners.maxOfOrNull { it.attempts } ?: 0)
+        if (retryUnavailable && !quotaBlocked && result is SendResult.Unavailable && attemptsBefore < 2) {
+            val delay = if (attemptsBefore == 0) 1_000L else 5_000L
             val next = Math.addExact(now(), delay)
-            db.dao().retryOutbox(id, next)
+            db.withTransaction {
+                // Nada foi entregue: o aviso volta com o próprio texto, e a próxima tentativa monta o texto de novo.
+                if (partners.isNotEmpty()) db.dao().setClaimedOutboxBody(id, message.body)
+                db.dao().retryOutbox(id, next)
+                for (partner in partners) db.dao().retryOutbox(partner.id, next)
+            }
         } else {
             val terminalState = when {
                 result is SendResult.Sent -> "SENT"
                 result is SendResult.Unavailable && (quotaBlocked || cancelOnUnavailable) -> "CANCELLED"
                 else -> "FAILED"
             }
-            db.dao().finishOutbox(id, terminalState)
+            db.withTransaction {
+                db.dao().finishOutbox(id, terminalState)
+                for (partner in partners) db.dao().finishOutbox(partner.id, terminalState)
+            }
         }
         return result
     }

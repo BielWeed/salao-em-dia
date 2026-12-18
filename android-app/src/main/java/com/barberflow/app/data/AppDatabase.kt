@@ -277,8 +277,14 @@ data class ConversationSessionEntity(
     @Query("UPDATE outbox SET state='CANCELLED' WHERE conversationId=:id AND state='PENDING'") suspend fun cancelPendingOutbox(id: String)
     /** Avisos e lembretes do pedido de barbeiro (`handoff:`/`wait:`), do mais novo para o mais antigo. A hora vive na chave. */
     @Query("SELECT * FROM outbox WHERE conversationId=:id AND (deduplicationKey LIKE 'handoff:%' OR deduplicationKey LIKE 'wait:%') ORDER BY rowid DESC LIMIT 50") suspend fun humanNoticeRows(id: String): List<OutboxEntity>
-    /** Cancela o que está pendente, MENOS o aviso e o lembrete do pedido de barbeiro (esses só se cancelam por decisão própria). */
-    @Query("UPDATE outbox SET state='CANCELLED' WHERE conversationId=:id AND state='PENDING' AND deduplicationKey NOT LIKE 'handoff:%' AND deduplicationKey NOT LIKE 'wait:%'") suspend fun cancelPendingOutboxExceptHumanNotices(id: String)
+    /**
+     * Cancela o que está pendente, MENOS o aviso e o lembrete do pedido de barbeiro (esses só se cancelam por decisão própria) e
+     * as confirmações de horário já gravado (`confirm:`): elas saem na mesma mensagem do aviso, ou o processador as cancela por
+     * conta própria quando não são deste lote.
+     */
+    @Query("UPDATE outbox SET state='CANCELLED' WHERE conversationId=:id AND state='PENDING' AND deduplicationKey NOT LIKE 'handoff:%' AND deduplicationKey NOT LIKE 'wait:%' AND deduplicationKey NOT LIKE 'confirm:%'") suspend fun cancelPendingOutboxExceptHumanNoticesAndConfirmations(id: String)
+    /** O texto que de fato foi entregue ao WhatsApp numa linha reivindicada (o aviso que leva a confirmação do horário junto). */
+    @Query("UPDATE outbox SET body=:body WHERE id=:id AND state='UNCERTAIN'") suspend fun setClaimedOutboxBody(id: String, body: String): Int
     @Query("UPDATE outbox SET state='CANCELLED' WHERE state='PENDING'") suspend fun cancelAllPendingOutbox()
     @Query("SELECT * FROM outbox WHERE id=:id") suspend fun outboxMessage(id: String): OutboxEntity?
     /** A hora de um aviso/lembrete do pedido de barbeiro vive na chave; ao reivindicar a linha, ela passa a ser a hora do envio. */

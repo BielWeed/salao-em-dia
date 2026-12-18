@@ -275,7 +275,7 @@ class OperationalMessageProcessor(
                         }
                         TransactionOutcome.Dispatch(
                             binding = initialBinding.copy(clientId = existingClient),
-                            items = pendingItems,
+                            items = if (stillWaitingForBarber) confirmationsInsideNotice(pendingItems) else pendingItems,
                         )
                     }
                     OperationalQuotaResult.CONVERSATION_MINUTE_LIMIT,
@@ -383,8 +383,9 @@ class OperationalMessageProcessor(
                 } else if (loopPaused || session?.paused == true || session?.step == "HUMAN") {
                     // Handoff or loop breaker is an intentional transition, not a stale external snapshot. Preserve it and consume history.
                     dao.insertEvent(InboundEventEntity(event.eventKey, currentTime))
-                    // O aviso do pedido deste lote (ou um adiado) não se cancela: o resto da fila pendente sim.
-                    dao.cancelPendingOutboxExceptHumanNotices(batch.identityHash)
+                    // O aviso do pedido deste lote (ou um adiado) e as confirmações de horário não se cancelam aqui: o resto da fila
+                    // pendente sim. As confirmações que não são deste lote são canceladas mais abaixo, ao montar o envio.
+                    dao.cancelPendingOutboxExceptHumanNoticesAndConfirmations(batch.identityHash)
                     if (waiting && reminderPending) {
                         reminderPending = false
                         val id = "reply:${event.eventKey}"
@@ -439,16 +440,39 @@ class OperationalMessageProcessor(
             )
             dao.saveMessagingBinding(savedBinding)
             val finalSession = dao.conversation(batch.identityHash)
+            val batchOutboxIds = events.asSequence()
+                .filter { !it.own && !it.media && it.timestamp > generation }
+                .map { "reply:${it.eventKey}" }
+                .toSet()
             if (savedBinding.paused || finalSession?.paused == true || finalSession?.step == "HUMAN") {
-                // Esperando o barbeiro e sem pausa: sai SÓ o aviso/lembrete (do lote, ou o adiado que ainda estava pendente).
+                // Esperando o barbeiro e sem pausa: sai UMA mensagem, o aviso/lembrete (do lote, ou o adiado que ainda estava
+                // pendente), e com ele a confirmação de um horário já gravado neste lote, se houver.
                 val stillWaiting = finalSession?.step == "HUMAN" && finalSession.paused != true && !savedBinding.paused
                 val noticeId = if (stillWaiting) humanNoticeId ?: waitingPlan?.carry?.id else null
                 val notice = noticeId?.let { dao.outboxMessage(it) }
                     ?.takeIf { it.conversationId == batch.identityHash && it.state == "PENDING" && it.attempts < 3 && HumanWaiting.isNotice(it.deduplicationKey) }
                 if (notice != null) {
-                    dao.cancelPendingOutboxExceptHumanNotices(batch.identityHash)
+                    // O horário já está na agenda: a confirmação vai junto do aviso. Confirmação que não é deste lote é velha e cai.
+                    val confirmations = eligiblePendingConfirmations(batch.identityHash, batchOutboxIds)
+                    dao.cancelPendingOutboxExceptHumanNoticesAndConfirmations(batch.identityHash)
+                    for (row in dao.pendingConfirmations(batch.identityHash)) {
+                        if (confirmations.none { it.id == row.id }) dao.cancelOutboxById(row.id)
+                    }
+                    for (confirmation in confirmations) {
+                        if (confirmation.nextAttemptAt > currentTime) dao.resetPendingOutboxBackoff(confirmation.id)
+                    }
                     if (notice.nextAttemptAt > currentTime) dao.resetPendingOutboxBackoff(notice.id)
-                    return@withTransaction TransactionOutcome.Dispatch(savedBinding, listOf(DispatchItem(notice.id, isConfirmation = false, isNotice = true)))
+                    return@withTransaction TransactionOutcome.Dispatch(
+                        savedBinding,
+                        listOf(
+                            DispatchItem(
+                                notice.id,
+                                isConfirmation = confirmations.isNotEmpty(),
+                                isNotice = true,
+                                confirmationIds = confirmations.map { it.id },
+                            ),
+                        ),
+                    )
                 }
                 dao.cancelPendingOutbox(batch.identityHash)
                 val reason = when {
@@ -458,10 +482,6 @@ class OperationalMessageProcessor(
                 }
                 return@withTransaction TransactionOutcome.Silent(reason)
             }
-            val batchOutboxIds = events.asSequence()
-                .filter { !it.own && !it.media && it.timestamp > generation }
-                .map { "reply:${it.eventKey}" }
-                .toSet()
             val eligibleConfirmations = eligiblePendingConfirmations(batch.identityHash, batchOutboxIds)
             val dispatchItems = buildList {
                 for (confirmation in eligibleConfirmations) {
@@ -525,7 +545,7 @@ class OperationalMessageProcessor(
                         DispatchGate.Ready -> Unit
                         is DispatchGate.Cancel -> {
                             for (j in index until outcome.items.size) {
-                                db.dao().cancelOutboxById(outcome.items[j].outboxId)
+                                cancelItem(outcome.items[j])
                             }
                             if (!anySent) recordSilence(batch, gate.reason)
                             return@withLock finalResult
@@ -549,7 +569,7 @@ class OperationalMessageProcessor(
                             DispatchGate.Ready -> Unit
                             is DispatchGate.Cancel -> {
                                 for (j in index until outcome.items.size) {
-                                    db.dao().cancelOutboxById(outcome.items[j].outboxId)
+                                    cancelItem(outcome.items[j])
                                 }
                                 if (!anySent) recordSilence(batch, gate.reason)
                                 return@withLock finalResult
@@ -570,7 +590,7 @@ class OperationalMessageProcessor(
                         now = now,
                         cancelOnUnavailable = isSecondaryAfterSent,
                         deferGate = deferGate,
-                    ).dispatch(item.outboxId)
+                    ).dispatch(item.outboxId, item.confirmationIds)
                     if (result == SendResult.Sent) {
                         anySent = true
                         finalResult = SendResult.Sent
@@ -608,6 +628,23 @@ class OperationalMessageProcessor(
                 finalResult
             }
         }
+    }
+
+    private suspend fun cancelItem(item: DispatchItem) {
+        db.dao().cancelOutboxById(item.outboxId)
+        for (id in item.confirmationIds) db.dao().cancelOutboxById(id)
+    }
+
+    /**
+     * Conversa esperando o barbeiro: a confirmação do horário e o aviso do pedido são UMA mensagem. Duas respostas em seguida
+     * perderiam a segunda (o WhatsApp troca ou fecha a notificação depois da primeira).
+     */
+    private fun confirmationsInsideNotice(items: List<DispatchItem>): List<DispatchItem> {
+        val notice = items.firstOrNull { it.isNotice } ?: return items
+        val confirmations = items.filter { it.isConfirmation && !it.isNotice }
+        if (confirmations.isEmpty()) return items
+        val merged = notice.copy(isConfirmation = true, confirmationIds = confirmations.map { it.outboxId })
+        return listOf(merged) + items.filter { it !== notice && it !in confirmations }
     }
 
     private suspend fun deliverOwnerNotices(notices: List<OwnerNotice>) {
@@ -785,7 +822,16 @@ class OperationalMessageProcessor(
         data class Cancel(val reason: String) : DispatchGate
     }
 
-    private data class DispatchItem(val outboxId: String, val isConfirmation: Boolean, val isNotice: Boolean = false)
+    /**
+     * [confirmationIds]: confirmações de horário já gravado que saem NA MESMA mensagem deste aviso (só com [isNotice]); o item
+     * conta como confirmação ([isConfirmation]) para o resto do despacho, mas o gate é o do aviso (conversa esperando o barbeiro).
+     */
+    private data class DispatchItem(
+        val outboxId: String,
+        val isConfirmation: Boolean,
+        val isNotice: Boolean = false,
+        val confirmationIds: List<String> = emptyList(),
+    )
 
     private sealed interface TransactionOutcome {
         data object Nothing : TransactionOutcome
