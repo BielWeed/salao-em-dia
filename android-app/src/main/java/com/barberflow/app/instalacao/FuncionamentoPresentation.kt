@@ -247,7 +247,7 @@ fun formatLastBackupLabel(epochMs: Long?, zone: ZoneId = ZoneId.of("America/Sao_
 
 /**
  * Linhas novas do cartão "Como está o robô" (spec A e D): os avisos no celular estão ligados? e quantas vezes o
- * celular parou o robô sem avisar. Ficam numa função à parte para [buildFuncionamentoStatusLines] seguir igual.
+ * celular parou o robô sem avisar (esta, por decisão da dona em 17/12, fica escondida nas Ferramentas de suporte). Ficam numa função à parte para [buildFuncionamentoStatusLines] seguir igual.
  *
  * `robot == null` (ainda lendo) não mostra a linha de avisos: nada de inventar estado. Sem contagem lida, nada de número.
  * O texto do contador é nosso (a spec só pede que apareça): troque aqui se a dona preferir outra frase.
@@ -276,7 +276,7 @@ internal fun buildFuncionamentoAvisosLines(
     if (stopped != null) {
         lines += if (stopped.total <= 0) {
             FuncionamentoStatusLine(
-                id = "stopped_without_warning",
+                id = STOPPED_WITHOUT_WARNING_LINE_ID,
                 text = "O celular ainda não parou o robô sem avisar",
                 tone = FuncionamentoStatusTone.OK,
             )
@@ -288,7 +288,7 @@ internal fun buildFuncionamentoAvisosLines(
                 ""
             }
             FuncionamentoStatusLine(
-                id = "stopped_without_warning",
+                id = STOPPED_WITHOUT_WARNING_LINE_ID,
                 text = "O celular parou o robô sem avisar $times$last",
                 tone = FuncionamentoStatusTone.ATTENTION,
             )
@@ -296,6 +296,9 @@ internal fun buildFuncionamentoAvisosLines(
     }
     return lines
 }
+
+/** Id da linha do contador "parou sem avisar": a tela a mostra dentro das Ferramentas de suporte, não no cartão principal. */
+internal const val STOPPED_WITHOUT_WARNING_LINE_ID = "stopped_without_warning"
 
 /** A frase aprovada para "os avisos estão desligados": a mesma no banner de Hoje e aqui. */
 internal const val ALERTS_OFF_TEXT = "Avisos desligados: se o robô parar, você não fica sabendo."

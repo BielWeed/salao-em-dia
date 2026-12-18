@@ -138,7 +138,12 @@ internal fun FuncionamentoPanel(
         }
     }
 
-    val statusLines = remember(robot, health, dismissedWarnings, zone, stoppedWithoutWarning) {
+    val avisosLines = remember(robot, stoppedWithoutWarning, zone) {
+        buildFuncionamentoAvisosLines(robot, stoppedWithoutWarning, zone)
+    }
+    // "Avisos ligados/desligados" fica no cartão principal. O contador "parou sem avisar" é de suporte: a dona pediu que
+    // ficasse escondido (17/12), então só aparece dentro de "Ferramentas de suporte", recolhido por padrão.
+    val statusLines = remember(robot, health, dismissedWarnings, zone, avisosLines) {
         buildFuncionamentoStatusLines(
             robot = robot,
             outbox = health.outbox,
@@ -146,8 +151,9 @@ internal fun FuncionamentoPanel(
             diagnosticFailed = health.failed,
             zone = zone,
             dismissedConfirmations = dismissedWarnings.size,
-        ) + buildFuncionamentoAvisosLines(robot, stoppedWithoutWarning, zone)
+        ) + avisosLines.filter { it.id != STOPPED_WITHOUT_WARNING_LINE_ID }
     }
+    val stoppedWithoutWarningLine = avisosLines.firstOrNull { it.id == STOPPED_WITHOUT_WARNING_LINE_ID }
 
     InstalacaoCard {
         Column(
@@ -418,6 +424,7 @@ internal fun FuncionamentoPanel(
                         .padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(16.dp),
                 ) {
+                    if (stoppedWithoutWarningLine != null) StatusLineRow(line = stoppedWithoutWarningLine)
                     HealthPanel(
                         db = db,
                         zone = zone,

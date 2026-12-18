@@ -420,6 +420,12 @@ class WhatsAppNotificationService : NotificationListenerService() {
     internal var activeNotificationsProvider: (() -> Array<StatusBarNotification>?)? = null
     internal var operationalAttemptHandler: (suspend (QueuedOperationalWork) -> RetryDirective?)? = null
     internal var rebindRequester: ((ComponentName) -> Unit)? = null
+
+    /** Costura de teste: lê se o acesso às notificações está liberado (lança `RuntimeException` quando o sistema falha). */
+    @Volatile
+    internal var listenerAccessReader: () -> Boolean = {
+        NotificationManagerCompat.getEnabledListenerPackages(this).contains(packageName)
+    }
     internal val operationalDispatcherFatalHandled: Boolean get() = operationalDispatcher?.isFatalHandled == true
     private fun serial(user: UserHandle): Long = profileSerialProvider?.invoke(user) ?: try {
         getSystemService(UserManager::class.java).getSerialNumberForUser(user)
@@ -545,11 +551,13 @@ class WhatsAppNotificationService : NotificationListenerService() {
         onFatalError = {
             Log.e("BarberFlow", "Falha operacional; automação interrompida sem repetição de envio.")
             try {
-                // Se a dona já tinha pausado, não há novidade para avisar.
-                val wasRunning = !settings.paused
-                settings.paused = true
+                // Se a dona já tinha pausado, não há novidade para avisar. A pausa da hora conta como "rodando": o erro
+                // fatal a troca por uma pausa que não volta sozinha, e o aviso quieto "volta às HH:mm" ficaria mentindo.
+                val wasRunning = settings.pauseForSafety()
                 settings.diagnostic("Automação pausada após falha. Confira a conversa antes de retomar.")
-                if (wasRunning) RobotAlerts(applicationContext).raise(RobotAlertKind.FALHAS)
+                if (wasRunning) {
+                    RobotAlerts(applicationContext).raise(RobotAlertKind.FALHAS) { settings.alertStillApplies(RobotAlertKind.FALHAS) }
+                }
             } catch (_: RuntimeException) {
                 fatalPauseFailed = true
                 settings.setListenerConnected(false)
@@ -605,21 +613,24 @@ class WhatsAppNotificationService : NotificationListenerService() {
     override fun onListenerDisconnected() {
         settings.setListenerConnected(false)
         settings.diagnostic(LISTENER_DISCONNECTED_DIAGNOSTIC)
-        val hasPermission = try {
-            NotificationManagerCompat.getEnabledListenerPackages(this).contains(packageName)
+        // `null` = o sistema falhou ao responder: NÃO é "permissão tirada". Sem prova, não avisa e ainda pede para religar.
+        val hasPermission: Boolean? = try {
+            listenerAccessReader()
         } catch (_: RuntimeException) {
-            false
+            null
         }
-        if (!hasPermission) {
+        if (hasPermission == false) {
             // O celular tirou a permissão de ler as mensagens: sem ela o Android não religa nada sozinho, então avisa já.
             // Robô pausado pela dona ou nunca ligado: não há o que avisar.
             try {
-                if (settings.operationalEnabled && !settings.paused) RobotAlerts(applicationContext).raise(RobotAlertKind.PERMISSAO)
+                if (settings.operationalEnabled && !settings.paused) {
+                    RobotAlerts(applicationContext).raise(RobotAlertKind.PERMISSAO) { settings.alertStillApplies(RobotAlertKind.PERMISSAO) }
+                }
             } catch (error: RuntimeException) {
                 Log.w("BarberFlow", "Aviso de permissão não entregue: ${error.javaClass.simpleName}")
             }
         }
-        if (hasPermission) {
+        if (hasPermission != false) {
             val component = ComponentName(this, WhatsAppNotificationService::class.java)
             try {
                 val customRebind = rebindRequester

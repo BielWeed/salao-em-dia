@@ -48,6 +48,7 @@ class RobotWatchdogTest {
     @Before fun configuredAndDisconnected() {
         context.getSharedPreferences("messaging_safety", Context.MODE_PRIVATE).edit().clear().commit()
         context.getSharedPreferences("robot_watch", Context.MODE_PRIVATE).edit().clear().commit()
+        KeepAlive.resetPendingForTest()
         MessagingSettings(context).apply { setListenerConnected(false); operationalEnabled = true; paused = false }
         robotLicenseProvider = { true }
         RobotWatchdog.background = { it.run() }
@@ -167,11 +168,37 @@ class RobotWatchdogTest {
         assertEquals(1, RobotWatchState(context).disconnectedStrikes)
     }
 
-    @Test fun `without the notification permission it neither recovers nor alerts`() {
+    @Test fun `without the notification permission it never tries to recover, and raises the permission alert once`() {
         grantListener(false)
-        repeat(3) { RobotWatchdog.run(context) }
+        RobotWatchdog.run(context)
         assertEquals(0, rebinds)
-        assertNull("o aviso de permissão sai de onListenerDisconnected, não do vigia (o robô pode estar só no meio da configuração)", alert())
+        val raised = requireNotNull(alert())
+        assertEquals(RobotAlerts.TEXT_PERMISSAO, raised.extras.getCharSequence(Notification.EXTRA_BIG_TEXT).toString())
+        assertEquals(RobotAlerts.CHANNEL_PARADO, raised.channelId)
+
+        repeat(3) { RobotWatchdog.run(context) }
+        assertEquals("um toque por parada", 1, shadowOf(notifications).size())
+        assertEquals(0, rebinds)
+    }
+
+    @Test fun `the permission alert from the watchdog never fires for a paused robot or one that is not configured`() {
+        grantListener(false)
+        MessagingSettings(context).paused = true // configurando ou pausado pela dona: o robô liga com a permissão em mãos
+        repeat(3) { RobotWatchdog.run(context) }
+        assertNull(alert())
+
+        MessagingSettings(context).clearLocalData()
+        repeat(3) { RobotWatchdog.run(context) }
+        assertNull(alert())
+    }
+
+    @Test fun `the permission alert from the watchdog is dropped when the owner pauses right before it posts`() {
+        grantListener(false)
+        val settings = MessagingSettings(context)
+        // Mesma regra de entrega que o vigia usa: a condição é conferida de novo na hora de postar.
+        settings.paused = true
+        assertFalse(RobotAlerts(context).raise(RobotAlertKind.PERMISSAO) { settings.alertStillApplies(RobotAlertKind.PERMISSAO) })
+        assertNull(alert())
     }
 
     @Test fun `a robot paused by the owner is still recovered but never alerts`() {
@@ -247,7 +274,19 @@ class RobotWatchdogTest {
         RobotWatchdogReceiver().onReceive(context, Intent(Intent.ACTION_BOOT_COMPLETED))
         assertEquals(0, RobotWatchState(context).disconnectedStrikes)
         RobotWatchdog.run(context)
-        assertNull(alert())
+        assertEquals("robô ligado e sem permissão: é o aviso de permissão, não o de desconexão", RobotAlerts.TEXT_PERMISSAO,
+            requireNotNull(alert()).extras.getCharSequence(Notification.EXTRA_BIG_TEXT).toString())
+        assertEquals(0, RobotWatchState(context).disconnectedStrikes)
+    }
+
+    @Test fun `after a boot with the listener already connected nothing is counted against it`() {
+        MessagingSettings(context).setListenerConnected(true)
+        RobotWatchdogReceiver().onReceive(context, Intent(Intent.ACTION_BOOT_COMPLETED))
+        assertEquals("o Android já religou o ouvinte antes do aviso de boot chegar", 0, RobotWatchState(context).disconnectedStrikes)
+        assertEquals(1, alarms().size)
+        MessagingSettings(context).setListenerConnected(false) // uma queda curta junto da primeira rodada
+        RobotWatchdog.run(context)
+        assertNull("sem a tolerância de duas rodadas seria um falso alarme", alert())
     }
 
     @Test fun `boot and package replaced do nothing for a robot that is not configured`() {

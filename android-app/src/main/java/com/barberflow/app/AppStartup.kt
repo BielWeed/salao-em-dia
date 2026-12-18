@@ -69,7 +69,9 @@ internal object AppStartup {
                 val resolver = context.contentResolver
                 val current = Settings.Secure.getString(resolver, "enabled_notification_listeners") ?: ""
                 // Só religa o que o barbeiro já liberou: se ele desligou (ou nunca ligou) o acesso, abrir o app não liga.
-                if (shouldToggleListener(current, component)) {
+                // E só se ele continua desconectado: o Android pode tê-lo religado desde que quem chamou conferiu, e
+                // alternar a configuração derrubaria uma conexão saudável (e o aviso de "permissão" sairia falso).
+                if (shouldToggleListener(current, component) && !MessagingSettings(context).listenerConnected) {
                     val (without, withSelf) = listenerToggleValues(current, component)
                     Settings.Secure.putString(resolver, "enabled_notification_listeners", without)
                     Settings.Secure.putString(resolver, "enabled_notification_listeners", withSelf)
@@ -98,8 +100,12 @@ internal object AppStartup {
      * healthy listener must never toggle secure settings and drop the active connection.
      */
     fun recover(context: Context) {
-        if (!MessagingSettings(context).listenerConnected) {
-            rebindListener(context)
+        // A conferência e o religamento na mesma trava: dois "recover" ao mesmo tempo (vigia e abertura do app) não
+        // religam duas vezes, e quem entra depois enxerga a conexão que o primeiro conseguiu.
+        synchronized(rebindLock) {
+            if (!MessagingSettings(context).listenerConnected) {
+                rebindListener(context)
+            }
         }
     }
 }

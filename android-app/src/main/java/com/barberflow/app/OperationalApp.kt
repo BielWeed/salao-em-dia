@@ -395,7 +395,11 @@ internal fun OperationalApp(
                     validateStream = { transfer.validateBackupStream(it) },
                     pauseBeforeWrite = { messaging.paused = true },
                     restoreValidated = { transfer.restoreValidated(it) },
-                    clearPreferences = { messaging.clearLocalData() },
+                    clearPreferences = {
+                        // O robô vai ficar desligado: o aviso de parada, o modo "robô ligado" e o vigia saem junto.
+                        com.barberflow.app.messaging.stopRobotExtras(appContext)
+                        messaging.clearLocalData()
+                    },
                 )) {
                     RestoreCompletion.COMPLETE -> RESTORE_COMPLETE_MESSAGE
                     RestoreCompletion.PREFERENCES_CLEANUP_PENDING -> throw FeedbackNotice(RESTORE_PREFERENCES_CLEANUP_NOTICE)
@@ -408,7 +412,10 @@ internal fun OperationalApp(
                 when (eraseAllLocalData(
                     pauseBeforeWrite = { messaging.paused = true },
                     erase = { LocalDataTransfer(db).erase(context) },
-                    clearPreferences = { messaging.clearLocalData() },
+                    clearPreferences = {
+                        com.barberflow.app.messaging.stopRobotExtras(context)
+                        messaging.clearLocalData()
+                    },
                 )) {
                     RestoreCompletion.COMPLETE -> ERASE_COMPLETE_MESSAGE
                     RestoreCompletion.PREFERENCES_CLEANUP_PENDING -> throw FeedbackNotice(ERASE_PREFERENCES_CLEANUP_NOTICE)

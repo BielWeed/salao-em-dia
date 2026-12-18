@@ -195,22 +195,30 @@ class AvisosDoRoboScreenTest : ShellHarness() {
 
     // ---------- Funcionamento ----------
 
-    @Test fun `Funcionamento shows the alerts state and the stopped-without-warning counter`() {
+    @Test fun `Funcionamento shows the alerts state on the main card and keeps the stopped-without-warning counter hidden in the support tools`() {
         readyRobot(paused = false)
         shadowOf(context as android.app.Application).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
         val activity = launch(AppNavigationState().navigate(Destination.InstalacaoItem(InstallItem.FUNCIONAMENTO)))
-        activity.shows(
-            "Avisos ligados: o celular te avisa se o robô parar",
-            "O celular ainda não parou o robô sem avisar",
+        activity.shows("Avisos ligados: o celular te avisa se o robô parar", "Ferramentas de suporte")
+        assertTrue(
+            "recolhido: a frase do contador não existe na tela (decisão da dona, 17/12)",
+            texts(activity).none { it.contains("sem avisar") },
         )
+
+        activity.click("Ferramentas de suporte")
+        activity.shows("O celular ainda não parou o robô sem avisar")
+        activity.shows("Avisos ligados: o celular te avisa se o robô parar")
 
         shadowOf(context.getSystemService(NotificationManager::class.java)).setNotificationsEnabled(false)
         RobotWatchState(context).recordStoppedWithoutWarning(1_700_000_000_000L, keepAliveOn = true)
         val after = relaunch(AppNavigationState().navigate(Destination.InstalacaoItem(InstallItem.FUNCIONAMENTO)))
-        after.shows(
-            "Avisos desligados: se o robô parar, você não fica sabendo.",
-            "O celular parou o robô sem avisar 1 vez",
-        )
+        after.shows("Avisos desligados: se o robô parar, você não fica sabendo.", "Ferramentas de suporte")
+        assertTrue("de novo recolhido: escondido", texts(after).none { it.contains("sem avisar") })
+        after.click("Ferramentas de suporte")
+        after.shows("O celular parou o robô sem avisar 1 vez")
         assertEquals(1, StoppedWithoutWarning.read(context).total)
+
+        after.click("Ferramentas de suporte")
+        assertTrue("recolher esconde de novo", texts(after).none { it.contains("sem avisar") })
     }
 }

@@ -136,6 +136,27 @@ class RobotAlertsTest {
         assertEquals("a pausa da hora nunca toca", 0L, RobotAlertsLastSound.read(context))
     }
 
+    @Test fun `a ringing alert that replaces a silent one on the same id is not marked only-alert-once, a silent one is`() {
+        assertTrue(alerts().raise(RobotAlertKind.PAUSA_HORA, resumeAt = clock + 40 * minute))
+        assertTrue("a pausa da hora fica quieta", requireNotNull(posted()).flags and Notification.FLAG_ONLY_ALERT_ONCE != 0)
+
+        assertTrue(alerts().raise(RobotAlertKind.PERMISSAO))
+        val ringing = requireNotNull(posted())
+        assertEquals(RobotAlerts.CHANNEL_PARADO, ringing.channelId)
+        assertEquals(
+            "trocar o aviso quieto pelo grave no mesmo id tem de poder tocar",
+            0,
+            ringing.flags and Notification.FLAG_ONLY_ALERT_ONCE,
+        )
+    }
+
+    @Test fun `a clock set back never silences the alerts - only a sound in the last 30 minutes does`() {
+        RobotWatchState(context).lastSoundAt = clock + 20 * minute // tocou "no futuro": o relógio voltou
+        assertTrue(alerts().raise(RobotAlertKind.DESCONECTADO))
+        assertEquals(RobotAlerts.CHANNEL_PARADO, requireNotNull(posted()).channelId)
+        assertEquals("o toque novo vira a referência", clock, RobotWatchState(context).lastSoundAt)
+    }
+
     // ---------- um toque por parada; guarda de 30 min ----------
 
     @Test fun `rings once per stop and never repeats on a timer`() {

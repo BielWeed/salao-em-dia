@@ -54,6 +54,7 @@ class RobotWithoutKeepAliveTest {
     private val originalRebinder = AppStartup.listenerRebinder
     private val originalBackground = RobotWatchdog.background
     private lateinit var db: AppDatabase
+    private val starterCalls = mutableListOf<Intent>()
     private val chat = "wa:" + "b".repeat(64)
     private val clock = Instant.parse("2026-09-16T12:00:00Z").toEpochMilli()
     private val listener = "${RuntimeEnvironment.getApplication().packageName}/com.barberflow.app.messaging.WhatsAppNotificationService"
@@ -62,7 +63,10 @@ class RobotWithoutKeepAliveTest {
         context.getSharedPreferences("messaging_safety", Context.MODE_PRIVATE).edit().clear().commit()
         context.getSharedPreferences("robot_watch", Context.MODE_PRIVATE).edit().clear().commit()
         KeepAlive.enabled = { false } // a versão da Play Store
-        KeepAlive.starter = { _, _ -> error("o modo robô ligado foi usado com a flag desligada") }
+        starterCalls.clear()
+        KeepAlive.resetPendingForTest()
+        // Registra em vez de lançar: um starter que lança é engolido pelo catch de KeepAlive.start e o teste não veria nada.
+        KeepAlive.starter = { _, intent -> starterCalls += intent }
         robotLicenseProvider = { true }
         RobotWatchdog.background = { it.run() }
         shadowOf(RuntimeEnvironment.getApplication()).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
@@ -91,7 +95,12 @@ class RobotWithoutKeepAliveTest {
     }
 
     private fun alert(): Notification? = shadowOf(manager).getNotification(RobotAlerts.NOTIFICATION_ID)
-    private fun noServiceStarted() = assertNull("nenhum serviço em primeiro plano foi pedido", shadowOf(RuntimeEnvironment.getApplication()).nextStartedService)
+    private fun noServiceStarted() {
+        assertTrue("o starter foi chamado ${starterCalls.size} vez(es) com a flag desligada", starterCalls.isEmpty())
+        assertNull("nenhum serviço em primeiro plano foi iniciado", shadowOf(RuntimeEnvironment.getApplication()).nextStartedService)
+        assertNull("nenhum serviço foi parado (a flag desligada não toca no serviço)", shadowOf(RuntimeEnvironment.getApplication()).nextStoppedService)
+        assertNull("e nenhuma falha do modo foi gravada", RobotWatchState(context).keepAliveFailure)
+    }
 
     private fun sbn(body: String, at: Long): StatusBarNotification {
         val self = Person.Builder().setName("Loja").setKey("self").build()
@@ -115,6 +124,21 @@ class RobotWithoutKeepAliveTest {
         KeepAlive.reconcile(context)
         assertTrue(!settings.paused)
         noServiceStarted()
+    }
+
+    @Test fun `stop and reconcile with a dead license also leave the service alone when the flag is off`() {
+        MessagingSettings(context).apply { operationalEnabled = true; paused = false }
+        KeepAlive.stop(context)
+        robotLicenseProvider = { false }
+        KeepAlive.reconcile(context) // com a flag ligada isto pararia o serviço
+        noServiceStarted()
+    }
+
+    @Test fun `the same calls with the flag ON do reach the starter, so the checks above can fail`() {
+        KeepAlive.enabled = { true }
+        MessagingSettings(context).apply { operationalEnabled = true; paused = false }
+        KeepAlive.start(context)
+        assertEquals("controle: com a flag ligada o starter é chamado", 1, starterCalls.size)
     }
 
     @Test fun `the listener reads the notification and queues the reply without the always-on mode`() {

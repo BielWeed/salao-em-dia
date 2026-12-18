@@ -4,7 +4,10 @@ import android.content.Context
 import android.os.Looper
 import android.provider.Settings
 import androidx.test.core.app.ApplicationProvider
+import com.barberflow.app.messaging.KeepAlive
 import com.barberflow.app.messaging.MessagingSettings
+import com.barberflow.app.messaging.RobotWatchdog
+import com.barberflow.app.messaging.robotLicenseProvider
 import com.barberflow.app.ui.FreshSandboxRunner
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -68,6 +71,84 @@ class AppStartupRecoveryTest {
             assertEquals(2, calls.get())
         } finally {
             AppStartup.listenerRebinder = previousRebinder
+            Settings.Secure.putString(context.contentResolver, "enabled_notification_listeners", "")
+            settings.setListenerConnected(false)
+        }
+    }
+
+    @Test
+    fun `performRebindListener does not toggle the secure setting when the listener connected in the meantime`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val settings = MessagingSettings(context)
+        shadowOf(context as android.app.Application).grantPermissions(android.Manifest.permission.WRITE_SECURE_SETTINGS)
+        val component = "${context.packageName}/com.barberflow.app.messaging.WhatsAppNotificationService"
+        val before = "$component:outro.pacote/outro.Classe"
+        try {
+            Settings.Secure.putString(context.contentResolver, "enabled_notification_listeners", before)
+            settings.setListenerConnected(true) // o Android religou entre a conferência e o religamento
+            AppStartup.performRebindListener(context)
+            assertEquals("ouvinte saudável: a configuração não pode ser mexida", before, Settings.Secure.getString(context.contentResolver, "enabled_notification_listeners"))
+
+            settings.setListenerConnected(false)
+            AppStartup.performRebindListener(context)
+            assertEquals("desconectado: a alternância acontece (o próprio sai e volta no fim)", "outro.pacote/outro.Classe:$component", Settings.Secure.getString(context.contentResolver, "enabled_notification_listeners"))
+        } finally {
+            Settings.Secure.putString(context.contentResolver, "enabled_notification_listeners", "")
+            settings.setListenerConnected(false)
+        }
+    }
+
+    @Test
+    fun `returning to the foreground re-arms the watchdog and asks for the keep-alive again`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val settings = MessagingSettings(context)
+        val previousRebinder = AppStartup.listenerRebinder
+        val previousEnabled = KeepAlive.enabled
+        val previousStarter = KeepAlive.starter
+        val previousLicense = robotLicenseProvider
+        val starts = java.util.concurrent.CopyOnWriteArrayList<android.content.Intent>()
+        val controller = Robolectric.buildActivity(MainActivity::class.java)
+        try {
+            AppStartup.listenerRebinder = { }
+            KeepAlive.enabled = { true }
+            KeepAlive.starter = { _, intent -> starts += intent }
+            robotLicenseProvider = { true }
+            settings.operationalEnabled = true
+            settings.paused = false
+            Settings.Secure.putString(
+                context.contentResolver,
+                "enabled_notification_listeners",
+                "${context.packageName}/com.barberflow.app.messaging.WhatsAppNotificationService",
+            )
+            settings.setListenerConnected(true)
+            controller.setup()
+            idleMain()
+            Thread.sleep(200)
+            idleMain()
+
+            // Uma abertura anterior já tinha feito tudo isto; aqui o Android matou o serviço e o alarme sumiu.
+            RobotWatchdog.cancel(context)
+            KeepAlive.resetPendingForTest()
+            starts.clear()
+            controller.pause()
+            idleMain()
+            controller.resume()
+            idleMain()
+
+            fun alarms() = shadowOf(context.getSystemService(android.app.AlarmManager::class.java)).scheduledAlarms
+            val deadline = System.currentTimeMillis() + 5_000L
+            while ((alarms().isEmpty() || starts.isEmpty()) && System.currentTimeMillis() < deadline) {
+                Thread.sleep(25)
+                idleMain()
+            }
+            assertEquals("voltar ao app arma o vigia de novo", 1, alarms().size)
+            assertTrue("e pede o modo robô ligado de novo", starts.isNotEmpty())
+        } finally {
+            runCatching { controller.pause().stop().destroy() }
+            AppStartup.listenerRebinder = previousRebinder
+            KeepAlive.enabled = previousEnabled
+            KeepAlive.starter = previousStarter
+            robotLicenseProvider = previousLicense
             Settings.Secure.putString(context.contentResolver, "enabled_notification_listeners", "")
             settings.setListenerConnected(false)
         }

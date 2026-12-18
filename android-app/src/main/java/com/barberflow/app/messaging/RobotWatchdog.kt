@@ -17,8 +17,11 @@ import java.util.concurrent.Executors
  * - Ouvinte desconectado e com permissão: pede ao Android para religar ([AppStartup.recover], que nunca mexe em
  *   ouvinte conectado). Se na rodada seguinte ainda está desconectado, avisa a dona ([RobotAlertKind.DESCONECTADO]).
  * - Ouvinte conectado: não faz nada além de rearmar o próximo alarme.
- * - Sem a permissão de ler notificações: não faz nada. O aviso de permissão sai de `onListenerDisconnected` (o robô
- *   pode estar só no meio da configuração, e avisar aqui seria falso alarme).
+ * - Sem a permissão de ler notificações, com o robô ligado (não pausado): avisa a dona na hora
+ *   ([RobotAlertKind.PERMISSAO]), porque o Android não religa nada sem a permissão e, com o processo morto, ninguém
+ *   chamaria `onListenerDisconnected`. Não é "no meio da configuração": todo caminho que liga o robô (guia, Instalação,
+ *   painel de Conversas) exige a permissão, e durante a configuração o robô está pausado. Pausado ou nunca ligado: nada.
+ *   Não consegui LER a lista de permissões (erro do sistema): nada, nem avisa nem tenta religar.
  * - Robô nunca ligado, ou licença acabou: se desliga (cancela o alarme e para o modo "robô ligado").
  *
  * Sem WorkManager nem dependência nova: `setAndAllowWhileIdle` é inexato (no modo soneca o Android pode atrasar uns
@@ -107,9 +110,21 @@ internal object RobotWatchdog {
                 state.disconnectedStrikes = 0
                 return
             }
-            if (!hasListenerAccess(app)) return
+            when (listenerAccess(app)) {
+                null -> return // o sistema falhou ao responder: sem prova de que a permissão sumiu
+                false -> {
+                    // Robô ligado e sem permissão: parado para sempre até a dona liberar. Pausado: ela já sabe.
+                    if (!settings.paused) {
+                        RobotAlerts(app).raise(RobotAlertKind.PERMISSAO) { settings.alertStillApplies(RobotAlertKind.PERMISSAO) }
+                    }
+                    return
+                }
+                true -> Unit
+            }
             // Pausada pela dona ou por segurança: ela já sabe, e não é queda. Só religa, em silêncio.
-            if (state.disconnectedStrikes >= 1 && !settings.paused) RobotAlerts(app).raise(RobotAlertKind.DESCONECTADO)
+            if (state.disconnectedStrikes >= 1 && !settings.paused) {
+                RobotAlerts(app).raise(RobotAlertKind.DESCONECTADO) { settings.alertStillApplies(RobotAlertKind.DESCONECTADO) }
+            }
             state.disconnectedStrikes = state.disconnectedStrikes + 1
             AppStartup.recover(app)
         } catch (error: Exception) {
@@ -127,7 +142,9 @@ internal object RobotWatchdog {
         try {
             if (!MessagingSettings(app).operationalEnabled) return
             val state = RobotWatchState(app)
-            state.disconnectedStrikes = if (hasListenerAccess(app)) 1 else 0
+            // Só conta a primeira "queda" se o ouvinte realmente não voltou: o Android costuma religá-lo ANTES de o
+            // aviso de boot/atualização chegar aqui, e contar 1 com ele já conectado tiraria a tolerância de duas rodadas.
+            state.disconnectedStrikes = if (listenerAccess(app) == true && !MessagingSettings(app).listenerConnected) 1 else 0
             arm(app)
             KeepAlive.start(app)
         } catch (error: Exception) {
@@ -135,10 +152,11 @@ internal object RobotWatchdog {
         }
     }
 
-    private fun hasListenerAccess(context: Context): Boolean = try {
+    /** `true`/`false` = o sistema respondeu; `null` = ele falhou e não sei (nunca tratar como "permissão tirada"). */
+    private fun listenerAccess(context: Context): Boolean? = try {
         NotificationManagerCompat.getEnabledListenerPackages(context).contains(context.packageName)
     } catch (_: RuntimeException) {
-        false
+        null
     }
 }
 

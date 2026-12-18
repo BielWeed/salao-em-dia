@@ -11,8 +11,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.barberflow.app.activation.ActivationRuntime
 import com.barberflow.app.data.AppDatabase
-import com.barberflow.app.messaging.KeepAlive
-import com.barberflow.app.messaging.RobotWatchdog
+import com.barberflow.app.messaging.reconcileRobotExtras
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -35,8 +34,7 @@ fun AppEntry(db: AppDatabase) {
                 AppStartup.recover(context)
                 // Abrir o app é o momento certo (primeiro plano) para religar o modo "robô ligado", se a flag deixa e o
                 // robô deve rodar, e para garantir o alarme do vigia. Os dois nunca lançam.
-                KeepAlive.reconcile(context)
-                RobotWatchdog.ensureArmed(context)
+                reconcileRobotExtras(context)
             }
         } catch (cancelled: CancellationException) { throw cancelled }
         catch (_: Exception) { /* a Instalação mostra o estado da ativação; o app continua abrindo */ }
@@ -52,6 +50,9 @@ fun AppEntry(db: AppDatabase) {
                         scope.launch(Dispatchers.IO) {
                             try {
                                 AppStartup.rebindListenerIfDisconnected(context)
+                                // O Android pode ter recusado o modo "robô ligado" em segundo plano ou apagado o alarme
+                                // do vigia enquanto o app ficou aberto na pilha: voltar a ele é o momento de refazer.
+                                reconcileRobotExtras(context)
                             } catch (cancelled: CancellationException) {
                                 throw cancelled
                             } catch (_: Exception) {

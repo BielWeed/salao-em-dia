@@ -53,7 +53,9 @@ internal class RobotAlerts(
      * Posta o aviso. Devolve `true` só se saiu de verdade; `false` se já havia o mesmo aviso, se o robô nunca foi
      * configurado, se o celular não deixa ou se o sistema falhou. Nada disso lança.
      */
-    fun raise(kind: RobotAlertKind, resumeAt: Long? = null): Boolean = synchronized(LOCK) {
+    fun raise(kind: RobotAlertKind, resumeAt: Long? = null, stillValid: (() -> Boolean)? = null): Boolean = synchronized(LOCK) {
+        // `stillValid`: quem decidiu avisar pode ter ficado para trás (sinal retirado, dona pausou/religou). Conferido
+        // aqui, dentro da trava do aviso e logo antes de notificar, nunca antes de pegá-la.
         // Trava própria do aviso (nunca a `operationalLock`): vigia, serviço e telas podem pedir o mesmo aviso ao mesmo
         // tempo e só um toca. Quem chama já está fora da trava de segurança.
         try {
@@ -66,9 +68,12 @@ internal class RobotAlerts(
                 (kind != RobotAlertKind.PAUSA_HORA || state.activeAlertResumeAt == resumeAt)
             if (alreadyShown) return@synchronized false
 
+            if (stillValid != null && !stillValid()) return@synchronized false
+
             val wantsSound = kind != RobotAlertKind.PAUSA_HORA
             val lastSound = state.lastSoundAt
-            val guarded = lastSound != 0L && current - lastSound < SOUND_GUARD_MS
+            // Relógio que voltou (ajuste manual, rede): "tocou no futuro" não é "tocou há pouco". Sem isto, tudo ficava mudo.
+            val guarded = lastSound != 0L && current >= lastSound && current - lastSound < SOUND_GUARD_MS
             val withSound = wantsSound && !guarded
             ensureChannels()
             val notification = build(kind, resumeAt, current, if (withSound) CHANNEL_PARADO else CHANNEL_PAUSA)
@@ -85,7 +90,14 @@ internal class RobotAlerts(
     }
 
     /** Tira o aviso da tela e esquece que ele estava ativo (a próxima parada toca de novo). */
-    fun clear() = synchronized(LOCK) {
+    fun clear() = synchronized(LOCK) { clearLocked() }
+
+    /** Tira só a pausa da hora. O sinal de "a pausa da hora acabou" nunca pode apagar um aviso de OUTRO tipo (Gemini 1 e 2). */
+    private fun clearHourlyPauseOnly() = synchronized(LOCK) {
+        if (state.activeAlertKind == RobotAlertKind.PAUSA_HORA.name) clearLocked()
+    }
+
+    private fun clearLocked() {
         try {
             context.getSystemService(NotificationManager::class.java)?.cancel(NOTIFICATION_ID)
         } catch (error: Exception) {
@@ -96,8 +108,10 @@ internal class RobotAlerts(
     }
 
     /** O robô voltou (ligado e conectado)? Então o aviso acabou. Pausado ou desconectado: o aviso continua. */
-    fun clearIfRunning(settings: MessagingSettings) {
-        if (settings.operationalEnabled && !settings.paused && settings.listenerConnected) clear()
+    fun clearIfRunning(settings: MessagingSettings) = synchronized(LOCK) {
+        // A condição é lida DENTRO da trava do aviso: um aviso de permissão ou de falha postado entre a leitura e o
+        // cancelamento não pode ser apagado por uma leitura velha (a tela de Hoje lê a cada 1,5 s).
+        if (settings.operationalEnabled && !settings.paused && settings.listenerConnected) clearLocked()
     }
 
     /**
@@ -105,10 +119,16 @@ internal class RobotAlerts(
      * FORA de `operationalLock`: postar notificação dentro da trava seguraria todo o robô esperando o sistema.
      */
     fun drain(settings: MessagingSettings) {
-        when (val signal = settings.takeAlertSignal() ?: return) {
-            AlertSignal.Clear -> clear()
-            AlertSignal.Failures -> raise(RobotAlertKind.FALHAS)
-            is AlertSignal.HourlyPause -> raise(RobotAlertKind.PAUSA_HORA, signal.resumeAt)
+        deliverSignal(settings, settings.takeAlertSignal() ?: return)
+    }
+
+    /** Entrega um sinal já retirado. Separado de [drain] para o teste reproduzir a janela entre retirar e entregar. */
+    internal fun deliverSignal(settings: MessagingSettings, signal: AlertSignal) {
+        when (signal) {
+            AlertSignal.Clear -> clearHourlyPauseOnly()
+            AlertSignal.Failures -> raise(RobotAlertKind.FALHAS) { settings.alertStillApplies(RobotAlertKind.FALHAS) }
+            is AlertSignal.HourlyPause ->
+                raise(RobotAlertKind.PAUSA_HORA, signal.resumeAt) { settings.alertStillApplies(RobotAlertKind.PAUSA_HORA, signal.resumeAt) }
         }
     }
 
@@ -146,7 +166,7 @@ internal class RobotAlerts(
             .setStyle(NotificationCompat.BigTextStyle().bigText(text))
             .setContentIntent(open)
             .setAutoCancel(true)
-            .setOnlyAlertOnce(true)
+            .setOnlyAlertOnce(channel != CHANNEL_PARADO)
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .setCategory(NotificationCompat.CATEGORY_STATUS)
             .setPriority(if (channel == CHANNEL_PARADO) NotificationCompat.PRIORITY_HIGH else NotificationCompat.PRIORITY_LOW)

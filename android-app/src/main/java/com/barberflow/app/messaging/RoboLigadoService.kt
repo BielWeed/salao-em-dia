@@ -28,10 +28,15 @@ class RoboLigadoService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (!enterForeground()) {
+        val entered = enterForeground()
+        // O prazo do `startForeground` foi tratado (deu certo ou foi recusado): este início não está mais pendente, e
+        // `KeepAlive.stop` volta a poder parar o serviço.
+        KeepAlive.startHandled()
+        if (!entered) {
             // O Android recusou (ex.: início em segundo plano no Android 12+). Anota para a próxima abertura do app
-            // tentar de novo e sai quieto: o robô segue funcionando sem este modo.
-            stopSelf()
+            // tentar de novo e sai quieto: o robô segue funcionando sem este modo. Com o `startId`: um início mais
+            // novo já na fila não pode ser derrubado por este.
+            stopper(this, startId)
             return START_NOT_STICKY
         }
         // Só DEPOIS do prazo cumprido: o robô ainda deve rodar? (lê a licença, então fora da thread principal).
@@ -39,8 +44,12 @@ class RoboLigadoService : Service() {
             Runnable {
                 try {
                     if (!robotShouldRun(applicationContext)) {
-                        ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
-                        stopSelf()
+                        // `stopSelfResult(startId)` só para se ESTE início ainda é o último. Se um início mais novo
+                        // chegou enquanto a licença era lida (a dona ativou e ligou o robô), devolve `false` e o
+                        // serviço segue, com o primeiro plano do início novo intacto: `stopSelf()` cego o derrubava.
+                        if (stopper(this, startId)) {
+                            ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
+                        }
                     }
                 } catch (error: Exception) {
                     Log.w(TAG, "não consegui conferir o robô: ${error.javaClass.simpleName}")
@@ -118,6 +127,9 @@ class RoboLigadoService : Service() {
         /** Costura de teste: o `startForeground` de verdade (via ServiceCompat, que cuida das versões do Android). */
         @Volatile internal var foregroundStarter: (Service, Int, Notification, Int) -> Unit =
             { service, id, notification, type -> ServiceCompat.startForeground(service, id, notification, type) }
+
+        /** Costura de teste: `stopSelfResult(startId)`. STUB (red): ainda não usada. */
+        @Volatile internal var stopper: (Service, Int) -> Boolean = { service, startId -> service.stopSelfResult(startId) }
 
         private val worker = Executors.newSingleThreadExecutor { task -> Thread(task, "robo-ligado").apply { isDaemon = true } }
 

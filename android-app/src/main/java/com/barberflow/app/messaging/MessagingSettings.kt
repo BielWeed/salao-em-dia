@@ -273,6 +273,40 @@ class MessagingSettings(
         OperationalQuotaResult.ALLOWED
     }
 
+    /**
+     * O aviso `kind` ainda faz sentido AGORA? É conferido por quem vai postar, já dentro da trava do aviso
+     * ([RobotAlerts]) e logo antes de falar com o sistema: entre gravar o sinal e entregá-lo a dona pode ter pausado,
+     * religado ou apagado tudo, e um aviso velho tocando com o robô já em outro estado é pior que nenhum.
+     * Só lê; ordem de travas fixa: a do aviso, depois esta (nada aqui dentro chama [RobotAlerts]).
+     */
+    internal fun alertStillApplies(kind: RobotAlertKind, resumeAt: Long? = null): Boolean = synchronized(operationalLock) {
+        if (!preferences.getBoolean("operational", false)) return@synchronized false
+        when (kind) {
+            // Parada por segurança (falhas, erro fatal, fila indisponível): vale enquanto o robô segue parado.
+            RobotAlertKind.FALHAS -> preferences.getBoolean("paused", true)
+            RobotAlertKind.PAUSA_HORA -> {
+                val expected = resumeAt ?: return@synchronized false
+                preferences.getBoolean("paused", true) &&
+                    preferences.getBoolean(KEY_HOURLY_LIMIT_PAUSED, false) &&
+                    preferences.getLong(KEY_HOURLY_LIMIT_RESUME_AT, -1L) == expected &&
+                    expected > now()
+            }
+            // Robô ligado que perdeu a conexão ou a permissão: só vale se ele ainda está ligado (não pausado).
+            RobotAlertKind.DESCONECTADO, RobotAlertKind.PERMISSAO -> !paused
+        }
+    }
+
+    /**
+     * Pausa de segurança que a dona não pediu. Devolve `true` se o robô "estava rodando" para efeito de aviso: ligado,
+     * OU em pausa da hora (que volta sozinha; trocá-la por uma pausa permanente é novidade que a dona precisa saber).
+     * Lê e grava na mesma trava, para não haver janela entre uma coisa e outra.
+     */
+    internal fun pauseForSafety(): Boolean = synchronized(operationalLock) {
+        val wasRunning = !paused || isPausedForGlobalHourlyLimit()
+        paused = true
+        wasRunning
+    }
+
     internal fun pauseForGlobalHourlyLimit() = synchronized(operationalLock) {
         if (isPausedByOtherReason()) return@synchronized
         val currentTime = now()
@@ -316,7 +350,10 @@ class MessagingSettings(
         val editor = preferences.edit().putInt("op_failures", failures)
         if (failures >= 3) {
             // So avisa a dona se o robo estava LIGADO: se ela ja o tinha pausado (ou ja estava parado), nao ha novidade.
-            if (!preferences.getBoolean("paused", true)) editor.putString(KEY_ALERT_SIGNAL, SIGNAL_FAILURES)
+            // A pausa da hora conta como "ligado": a 3a falha a troca por uma pausa que NAO volta sozinha, e o aviso
+            // quieto "volta sozinho as HH:mm" ficaria na bandeja mentindo. Le a marca da hora ANTES de apaga-la abaixo.
+            val wasRunningOrHourly = !preferences.getBoolean("paused", true) || isPausedForGlobalHourlyLimit()
+            if (wasRunningOrHourly) editor.putString(KEY_ALERT_SIGNAL, SIGNAL_FAILURES)
             editor.putBoolean("paused", true)
             editor.putBoolean(KEY_FAILURE_PAUSED, true)
             editor.putBoolean(KEY_HOURLY_LIMIT_PAUSED, false)

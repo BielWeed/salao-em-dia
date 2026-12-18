@@ -107,6 +107,119 @@ class RobotAlertTriggersTest {
         assertNull("a dona já ligou de novo: não avisa de uma parada que acabou", posted())
     }
 
+    @Test fun `third failure during the hourly pause becomes a failure pause with a ringing alert that replaces the silent one`() {
+        val settings = settings()
+        settings.pauseForGlobalHourlyLimit()
+        alerts().drain(settings)
+        assertEquals(RobotAlerts.CHANNEL_PAUSA, requireNotNull(posted()).channelId)
+
+        repeat(2) { settings.recordOperationalResult(SendResult.Failed("x")) }
+        assertNull("duas falhas ainda não dão sinal novo", settings.takeAlertSignal())
+
+        settings.recordOperationalResult(SendResult.Failed("x"))
+        alerts().drain(settings)
+        val replaced = requireNotNull(posted())
+        assertEquals(RobotAlerts.TEXT_FALHAS, replaced.bigText())
+        assertEquals("o robô parou de vez: toca", RobotAlerts.CHANNEL_PARADO, replaced.channelId)
+        assertEquals("FALHAS", RobotWatchState(context).activeAlertKind)
+    }
+
+    @Test fun `a pause by failures already in force signals nothing new even if it started as an hourly pause`() {
+        val settings = settings()
+        settings.pauseForGlobalHourlyLimit()
+        repeat(3) { settings.recordOperationalResult(SendResult.Failed("x")) }
+        assertEquals(AlertSignal.Failures, settings.takeAlertSignal())
+        settings.recordOperationalResult(SendResult.Failed("y"))
+        assertNull(settings.takeAlertSignal())
+    }
+
+    // ---------- o sinal de "limpar" nunca apaga um aviso de OUTRO tipo (Gemini 1 e 2) ----------
+
+    @Test fun `a clear left behind by the hourly release does not delete a permission alert raised after it`() {
+        val settings = settings()
+        settings.pauseForGlobalHourlyLimit()
+        alerts().drain(settings)
+        clock += 61 * minute
+        assertFalse("ler `paused` solta a pausa vencida e deixa o sinal de limpar gravado", settings.paused)
+        assertTrue(alerts().raise(RobotAlertKind.PERMISSAO))
+
+        alerts().drain(settings)
+        assertEquals(RobotAlerts.TEXT_PERMISSAO, requireNotNull(posted()).bigText())
+        assertEquals("PERMISSAO", RobotWatchState(context).activeAlertKind)
+    }
+
+    @Test fun `a clear left behind by the hourly release does not make the same disconnected alert ring twice`() {
+        val settings = settings()
+        settings.pauseForGlobalHourlyLimit()
+        alerts().drain(settings)
+        clock += 61 * minute
+        assertFalse(settings.paused)
+        assertTrue(alerts().raise(RobotAlertKind.DESCONECTADO))
+
+        alerts().drain(settings)
+        assertFalse("a mesma parada não toca de novo", alerts().raise(RobotAlertKind.DESCONECTADO))
+        assertEquals(1, shadowOf(manager).size())
+        assertNotNull(posted())
+    }
+
+    @Test fun `the hourly release still clears the hourly alert itself`() {
+        val settings = settings()
+        settings.pauseForGlobalHourlyLimit()
+        alerts().drain(settings)
+        clock += 61 * minute
+        assertFalse(settings.paused)
+        alerts().drain(settings)
+        assertNull(posted())
+        assertNull(RobotWatchState(context).activeAlertKind)
+    }
+
+    @Test fun `a late clear never wipes a failure alert that was posted after it was taken`() {
+        val settings = settings()
+        settings.pauseForGlobalHourlyLimit()
+        alerts().drain(settings)
+        clock += 61 * minute
+        assertFalse(settings.paused)
+        val lateClear = requireNotNull(settings.takeAlertSignal())
+        assertEquals(AlertSignal.Clear, lateClear)
+
+        repeat(3) { settings.recordOperationalResult(SendResult.Failed("x")) }
+        alerts().drain(settings)
+        assertEquals(RobotAlerts.TEXT_FALHAS, requireNotNull(posted()).bigText())
+
+        alerts().deliverSignal(settings, lateClear)
+        assertEquals("o sinal atrasado não apaga o aviso novo", RobotAlerts.TEXT_FALHAS, requireNotNull(posted()).bigText())
+    }
+
+    @Test fun `a failure signal taken before the owner resumed is not delivered afterwards`() {
+        val settings = settings()
+        repeat(3) { settings.recordOperationalResult(SendResult.Failed("x")) }
+        val taken = requireNotNull(settings.takeAlertSignal())
+        settings.setPausedByOwner(context, false)
+
+        alerts().deliverSignal(settings, taken)
+        assertNull("a dona já religou: não toca", posted())
+    }
+
+    @Test fun `an hourly signal taken before the owner paused or resumed is not delivered afterwards`() {
+        val settings = settings()
+        settings.pauseForGlobalHourlyLimit()
+        val taken = requireNotNull(settings.takeAlertSignal())
+        settings.setPausedByOwner(context, false)
+
+        alerts().deliverSignal(settings, taken)
+        assertNull(posted())
+    }
+
+    @Test fun `a permission or disconnected alert is dropped when the owner paused in the meantime`() {
+        val settings = settings()
+        settings.paused = true
+        assertFalse(alerts().raise(RobotAlertKind.PERMISSAO) { settings.alertStillApplies(RobotAlertKind.PERMISSAO) })
+        assertFalse(alerts().raise(RobotAlertKind.DESCONECTADO) { settings.alertStillApplies(RobotAlertKind.DESCONECTADO) })
+        assertNull(posted())
+        settings.paused = false
+        assertTrue(alerts().raise(RobotAlertKind.PERMISSAO) { settings.alertStillApplies(RobotAlertKind.PERMISSAO) })
+    }
+
     // ---------- gatilho 5: limite de 300 por hora (pausa silenciosa) ----------
 
     @Test fun `pauseForGlobalHourlyLimit signals a silent alert that times out when the robot resumes`() {
@@ -254,6 +367,33 @@ class RobotAlertTriggersTest {
         }
     }
 
+    @Test(timeout = 30_000) fun `a fatal worker error during the hourly pause raises the failure alert and replaces the silent one`() {
+        // Relógio de verdade: o serviço lê a pausa da hora com o relógio do sistema.
+        val real = MessagingSettings(context)
+        real.pauseForGlobalHourlyLimit()
+        RobotAlerts(context).drain(real)
+        assertEquals(RobotAlerts.CHANNEL_PAUSA, requireNotNull(posted()).channelId)
+
+        val controller = Robolectric.buildService(WhatsAppNotificationService::class.java).create()
+        try {
+            val service = controller.get()
+            service.profileSerialProvider = { 7L }
+            service.operationalAttemptHandler = { throw IllegalStateException("falha do disco") }
+            service.activeNotificationsProvider = { arrayOf(sbn(1, "oi", System.currentTimeMillis())) }
+            // O robô está em pausa da hora: o serviço ainda enfileira, e o erro fatal derruba o que sobrava.
+            service.onListenerConnected()
+
+            val deadline = System.currentTimeMillis() + 10_000L
+            while (posted()?.channelId != RobotAlerts.CHANNEL_PARADO) {
+                check(System.currentTimeMillis() < deadline) { "o erro fatal durante a pausa da hora ficou sem aviso" }
+                Thread.sleep(10)
+            }
+            assertEquals(RobotAlerts.TEXT_FALHAS, requireNotNull(posted()).bigText())
+        } finally {
+            controller.destroy()
+        }
+    }
+
     @Test(timeout = 30_000) fun `queue unavailable pauses the robot and raises the failure alert`() {
         val controller = Robolectric.buildService(WhatsAppNotificationService::class.java).create()
         val service = controller.get()
@@ -281,6 +421,36 @@ class RobotAlertTriggersTest {
             controller.get().onListenerDisconnected()
             assertEquals(RobotAlerts.TEXT_PERMISSAO, requireNotNull(posted()).bigText())
             assertEquals(RobotAlerts.CHANNEL_PARADO, requireNotNull(posted()).channelId)
+        } finally {
+            controller.destroy()
+        }
+    }
+
+    @Test fun `a failure reading the access list is not a revoked permission - no alert and the rebind is still requested`() {
+        val controller = Robolectric.buildService(WhatsAppNotificationService::class.java).create()
+        try {
+            val service = controller.get()
+            var rebinds = 0
+            service.rebindRequester = { rebinds++ }
+            service.listenerAccessReader = { throw SecurityException("binder morreu") }
+            service.onListenerDisconnected()
+            assertNull("erro de leitura não é permissão tirada", posted())
+            assertEquals("e o pedido de religar não some", 1, rebinds)
+        } finally {
+            controller.destroy()
+        }
+    }
+
+    @Test fun `a revoked permission asks nothing of Android and raises the alert`() {
+        val controller = Robolectric.buildService(WhatsAppNotificationService::class.java).create()
+        try {
+            val service = controller.get()
+            var rebinds = 0
+            service.rebindRequester = { rebinds++ }
+            service.listenerAccessReader = { false }
+            service.onListenerDisconnected()
+            assertEquals(RobotAlerts.TEXT_PERMISSAO, requireNotNull(posted()).bigText())
+            assertEquals(0, rebinds)
         } finally {
             controller.destroy()
         }
