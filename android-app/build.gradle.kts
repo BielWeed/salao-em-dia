@@ -237,6 +237,9 @@ tasks.withType<Test>().configureEach {
     // os 2 GB no CI e no PC, sempre perto do fim de um lote. Lote de 25 classes reduz o acúmulo sem subir o pico de RAM.
     maxHeapSize = "2g"
     forkEvery = 25
+    // 18/12/2026: no CI (4 núcleos, 16 GB) a suíte serial chegou perto do teto de 15 min. Dois processos de teste em
+    // paralelo, só no CI (no PC continua um, para não travar a máquina). Medido no Barber Flow: 17m43 -> 11m32.
+    if (System.getenv("CI") == "true") maxParallelForks = 2
     systemProperty("robolectric.logging.enabled", "true")
     testLogging {
         events("started", "passed", "skipped", "failed")
