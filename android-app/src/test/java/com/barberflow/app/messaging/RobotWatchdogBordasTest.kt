@@ -1,0 +1,174 @@
+package com.barberflow.app.messaging
+
+import android.Manifest
+import android.app.AlarmManager
+import android.app.Notification
+import android.app.NotificationManager
+import android.content.Context
+import android.content.Intent
+import android.provider.Settings
+import com.barberflow.app.AppStartup
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.Shadows.shadowOf
+import org.robolectric.annotation.Config
+
+/**
+ * Bordas do vigia que a suíte principal ([RobotWatchdogTest]) não cobria: aviso que sobrou gravado depois de reiniciar o
+ * celular, aviso falso que ficou preso quando o ouvinte já tinha voltado, e relógio que andou para trás.
+ */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34])
+class RobotWatchdogBordasTest {
+    private val context: Context get() = RuntimeEnvironment.getApplication()
+    private val alarmManager: AlarmManager get() = context.getSystemService(AlarmManager::class.java)
+    private val notifications: NotificationManager get() = context.getSystemService(NotificationManager::class.java)
+    private val originalRebinder = AppStartup.listenerRebinder
+    private val originalLicense = robotLicenseProvider
+    private val originalEnabled = KeepAlive.enabled
+    private val originalStarter = KeepAlive.starter
+    private val originalBackground = RobotWatchdog.background
+    private val originalBootCount = StoppedWithoutWarning.bootCountProvider
+    private val listener = "${RuntimeEnvironment.getApplication().packageName}/com.barberflow.app.messaging.WhatsAppNotificationService"
+
+    private fun alert(): Notification? = shadowOf(notifications).getNotification(RobotAlerts.NOTIFICATION_ID)
+    private fun alarms() = shadowOf(alarmManager).scheduledAlarms
+    private fun grantListener(granted: Boolean) =
+        Settings.Secure.putString(context.contentResolver, "enabled_notification_listeners", if (granted) listener else "")
+
+    @Before fun configuredAndDisconnected() {
+        context.getSharedPreferences("messaging_safety", Context.MODE_PRIVATE).edit().clear().commit()
+        context.getSharedPreferences("robot_watch", Context.MODE_PRIVATE).edit().clear().commit()
+        KeepAlive.resetPendingForTest()
+        MessagingSettings(context).apply { setListenerConnected(false); operationalEnabled = true; paused = false }
+        robotLicenseProvider = { true }
+        RobotWatchdog.background = { it.run() }
+        KeepAlive.enabled = { true }
+        KeepAlive.starter = { _, _ -> }
+        AppStartup.listenerRebinder = { }
+        grantListener(true)
+        shadowOf(RuntimeEnvironment.getApplication()).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
+    }
+
+    @After fun restore() {
+        AppStartup.listenerRebinder = originalRebinder
+        robotLicenseProvider = originalLicense
+        KeepAlive.enabled = originalEnabled
+        KeepAlive.starter = originalStarter
+        RobotWatchdog.background = originalBackground
+        StoppedWithoutWarning.bootCountProvider = originalBootCount
+        MessagingSettings(context).setListenerConnected(false)
+        grantListener(false)
+    }
+
+    // ---------- celular reiniciado: a bandeja nasce vazia, o "já avisei" não pode sobreviver ----------
+
+    @Test fun `after a reboot the stop alert that was on the tray before it is raised again when the listener never came back`() {
+        assertTrue(RobotAlerts(context).raise(RobotAlertKind.DESCONECTADO))
+        assertNotNull(alert())
+        notifications.cancelAll() // o Android esvazia a bandeja ao reiniciar; o que o app gravou continua no disco
+
+        RobotWatchdogReceiver().onReceive(context, Intent(Intent.ACTION_BOOT_COMPLETED))
+        RobotWatchdog.run(context) // ~10 min depois, o ouvinte continua desconectado
+
+        val raised = requireNotNull(alert())
+        assertEquals(RobotAlerts.TEXT_DESCONECTADO, raised.extras.getCharSequence(Notification.EXTRA_BIG_TEXT).toString())
+    }
+
+    @Test fun `a package update keeps the recorded stop alert, because the tray survives an update`() {
+        assertTrue(RobotAlerts(context).raise(RobotAlertKind.DESCONECTADO))
+
+        RobotWatchdogReceiver().onReceive(context, Intent(Intent.ACTION_MY_PACKAGE_REPLACED))
+
+        assertEquals("DESCONECTADO", RobotWatchState(context).activeAlertKind)
+        RobotWatchdog.run(context)
+        assertEquals("o aviso que já está na bandeja não é repostado", 1, shadowOf(notifications).size())
+    }
+
+    @Test fun `a boot count that changed since the last start forgets the recorded stop alert even without a boot broadcast`() {
+        StoppedWithoutWarning.bootCountProvider = { 7 }
+        StoppedWithoutWarning.onAppCreate(context, 12)
+        assertTrue(RobotAlerts(context).raise(RobotAlertKind.PERMISSAO))
+        assertEquals("PERMISSAO", RobotWatchState(context).activeAlertKind)
+
+        StoppedWithoutWarning.onAppCreate(context, 12) // mesmo boot: nada muda
+        assertEquals("PERMISSAO", RobotWatchState(context).activeAlertKind)
+
+        StoppedWithoutWarning.bootCountProvider = { 8 } // celular reiniciado e o aviso de boot nunca chegou (MIUI, Samsung)
+        StoppedWithoutWarning.onAppCreate(context, 12)
+        assertNull(RobotWatchState(context).activeAlertKind)
+        assertEquals(0L, RobotWatchState(context).activeAlertResumeAt)
+    }
+
+    // ---------- ouvinte que voltou: aviso de queda velho não fica preso ----------
+
+    @Test fun `a run that finds the listener connected takes away a stop alert nobody cleared`() {
+        assertTrue(RobotAlerts(context).raise(RobotAlertKind.DESCONECTADO))
+        MessagingSettings(context).setListenerConnected(true) // voltou sem passar por onListenerConnected (corrida)
+
+        RobotWatchdog.run(context)
+
+        assertNull("o robô responde: o aviso de queda não pode ficar na bandeja", alert())
+        assertNull(RobotWatchState(context).activeAlertKind)
+    }
+
+    @Test fun `a run that finds the listener connected leaves an alert alone while the robot is paused`() {
+        assertTrue(RobotAlerts(context).raise(RobotAlertKind.DESCONECTADO))
+        MessagingSettings(context).apply { setListenerConnected(true); paused = true }
+
+        RobotWatchdog.run(context)
+
+        assertNotNull("pausado pela dona ou por segurança: o aviso continua valendo", alert())
+    }
+
+    // ---------- o ouvinte já voltou: o aviso de queda ou de permissão perdeu o sentido ----------
+
+    @Test fun `disconnected and permission alerts are dropped once the listener is already connected`() {
+        val settings = MessagingSettings(context)
+        settings.setListenerConnected(true)
+
+        assertFalse(RobotAlerts(context).raise(RobotAlertKind.DESCONECTADO) { settings.alertStillApplies(RobotAlertKind.DESCONECTADO) })
+        assertFalse(RobotAlerts(context).raise(RobotAlertKind.PERMISSAO) { settings.alertStillApplies(RobotAlertKind.PERMISSAO) })
+        assertNull(alert())
+
+        settings.setListenerConnected(false)
+        assertTrue(RobotAlerts(context).raise(RobotAlertKind.DESCONECTADO) { settings.alertStillApplies(RobotAlertKind.DESCONECTADO) })
+        assertNotNull(alert())
+    }
+
+    @Test fun `a safety stop alert still applies with the listener connected, because the robot is paused`() {
+        val settings = MessagingSettings(context)
+        repeat(3) { settings.recordOperationalResult(SendResult.Failed("x")) }
+        settings.setListenerConnected(true)
+        assertTrue(settings.alertStillApplies(RobotAlertKind.FALHAS))
+    }
+
+    // ---------- relógio que anda para trás ----------
+
+    @Test fun `ensureArmed re-arms when the clock moved backwards and the recorded tick time is far in the future`() {
+        RobotWatchdog.arm(context)
+        RobotWatchState(context).nextTickAt = System.currentTimeMillis() + 3 * 3_600_000L
+        RobotWatchdog.ensureArmed(context)
+        assertEquals("continua um alarme só", 1, alarms().size)
+        assertTrue(
+            "o horário gravado volta a ser o de agora + 10 min",
+            RobotWatchState(context).nextTickAt - System.currentTimeMillis() <= RobotWatchdog.INTERVAL_MS,
+        )
+    }
+
+    @Test fun `ensureArmed does not push a healthy alarm that is simply due in ten minutes`() {
+        RobotWatchdog.arm(context)
+        val first = alarms().single().triggerAtTime
+        RobotWatchdog.ensureArmed(context)
+        assertEquals(first, alarms().single().triggerAtTime)
+    }
+}

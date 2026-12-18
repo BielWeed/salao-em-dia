@@ -221,7 +221,7 @@ class PersistentConversationCoordinator(
             if (pendingPrompt != null &&
                 current.step == Step.ASK_NAME &&
                 normalized !in setOf("atendente", "falar com atendente") &&
-                dao.outboxForConversation(conversationId, 100).none { it.state == "SENT" || it.state == "UNCERTAIN" }
+                !nameQuestionReachedClient(conversationId)
             ) {
                 return@withTransaction ProcessResult(
                     session = current,
@@ -421,6 +421,17 @@ class PersistentConversationCoordinator(
             bookingChange = bookingChange,
         )
     }
+
+    /**
+     * Alguma resposta do robô desta fase da conversa já chegou ao cliente (SENT, ou UNCERTAIN: pode ter chegado)? Só vale o que
+     * saiu DEPOIS do último pedido de barbeiro, e o aviso/lembrete desse pedido não conta: o cliente que pediu o barbeiro na
+     * primeira mensagem, ou que voltou com "0", nunca viu a pergunta do nome só porque o robô lhe disse "já avisei o barbeiro".
+     * A fila vem da linha mais nova para a mais antiga.
+     */
+    private suspend fun nameQuestionReachedClient(conversationId: String): Boolean =
+        db.dao().outboxForConversation(conversationId, 100)
+            .takeWhile { !it.deduplicationKey.startsWith(HumanWaiting.HANDOFF_PREFIX) }
+            .any { !HumanWaiting.isNotice(it.deduplicationKey) && (it.state == "SENT" || it.state == "UNCERTAIN") }
 
     /** Compara o antes com o depois: só devolve mudança quando a loja realmente mudou (reserve/cancel/reschedule são idempotentes). */
     private suspend fun realBookingChange(command: Command?, before: AppointmentEntity?, completedId: String?): BookingChange? = when (command) {
@@ -1000,6 +1011,9 @@ class PersistentConversationCoordinator(
         val startsAt = slot(session.date, session.time)
         if (startsAt == null || startsAt <= now) return Transition(session.copy(step = Step.TIME, time = null), "", menuPrefix = "Esse horário já passou. O agendamento original foi mantido.")
         val endsAt = startsAt + (target.endsAtEpochMs - target.startsAtEpochMs)
+        if (startsAt == target.startsAtEpochMs) {
+            return Transition(session.copy(step = Step.TIME, time = null), "", menuPrefix = "Esse já é o horário do seu agendamento. Escolha outro horário.")
+        }
         if (!BookingStore(db).reschedule(target.id, startsAt, endsAt, operationId)) {
             return Transition(session.copy(step = Step.TIME, time = null), "", menuPrefix = "O agendamento original foi mantido. Esse horário ficou indisponível.")
         }

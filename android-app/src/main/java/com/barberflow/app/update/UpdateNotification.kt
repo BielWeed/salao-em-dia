@@ -13,6 +13,7 @@ import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import com.barberflow.app.MainActivity
 import com.barberflow.app.R
+import com.barberflow.app.messaging.RobotAlerts
 
 /**
  * Notificação no celular quando sai uma nova versão verificada do app.
@@ -49,6 +50,9 @@ internal class UpdateNotification(
             val lastNotified = store.readLastNotifiedVersionCode()
             if (update.versionCode <= lastNotified) return@synchronized false
             ensureChannel()
+            // Canal desligado pelo dono: o Android descarta o aviso sem erro. Não marca a versão como avisada, para ela ser
+            // avisada se ele religar o canal.
+            if (RobotAlerts.isChannelBlocked(context, CHANNEL_ID)) return@synchronized false
             val notification = buildNotification()
             deliver(notification)
             // Só grava depois de entregar: falha de permissão ou do sistema não queima o aviso da versão.

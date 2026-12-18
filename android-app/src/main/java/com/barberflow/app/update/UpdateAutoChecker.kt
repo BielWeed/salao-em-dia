@@ -66,6 +66,13 @@ class SharedPrefsUpdateCheckStore(context: Context) : UpdateCheckTimestampStore 
         prefs.edit().putLong(KEY_LAST_BACKGROUND_CHECK_MS, timestampMs).apply()
     }
 
+    /** Instante da última checagem em segundo plano que terminou com sucesso (usado pela abertura do app). */
+    fun readLastBackgroundSuccessMs(): Long = prefs.getLong(KEY_LAST_BACKGROUND_SUCCESS_MS, 0L)
+
+    fun writeLastBackgroundSuccessMs(timestampMs: Long) {
+        prefs.edit().putLong(KEY_LAST_BACKGROUND_SUCCESS_MS, timestampMs).apply()
+    }
+
     /** Último `versionCode` para o qual uma notificação de nova versão foi entregue ao sistema. */
     fun readLastNotifiedVersionCode(): Int = prefs.getInt(KEY_LAST_NOTIFIED_VERSION_CODE, 0)
 
@@ -98,6 +105,7 @@ class SharedPrefsUpdateCheckStore(context: Context) : UpdateCheckTimestampStore 
         internal const val PREFS_NAME: String = "barber_flow_update_prefs"
         internal const val KEY_LAST_CHECK_MS: String = "last_auto_check_ms"
         internal const val KEY_LAST_BACKGROUND_CHECK_MS: String = "last_background_check_ms"
+        internal const val KEY_LAST_BACKGROUND_SUCCESS_MS: String = "last_background_success_ms"
         internal const val KEY_LAST_NOTIFIED_VERSION_CODE: String = "last_notified_version_code"
         internal const val KEY_NOTIFICATION_CLEARED: String = "update_notification_cleared"
         internal const val KEY_LAST_BACKGROUND_DIAGNOSTIC: String = "last_background_diagnostic"

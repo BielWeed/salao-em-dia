@@ -75,8 +75,12 @@ internal class RobotAlerts(
             // Relógio que voltou (ajuste manual, rede): "tocou no futuro" não é "tocou há pouco". Sem isto, tudo ficava mudo.
             val guarded = lastSound != 0L && current >= lastSound && current - lastSound < SOUND_GUARD_MS
             val withSound = wantsSound && !guarded
+            val channel = if (withSound) CHANNEL_PARADO else CHANNEL_PAUSA
             ensureChannels()
-            val notification = build(kind, resumeAt, current, if (withSound) CHANNEL_PARADO else CHANNEL_PAUSA)
+            // Canal desligado pelo dono nas configurações do celular: o Android descarta o aviso sem erro. Não é "avisei":
+            // gravar o aviso ativo e a guarda de som aqui deixaria a mesma parada muda depois que ele religar o canal.
+            if (isChannelBlocked(context, channel)) return@synchronized false
+            val notification = build(kind, resumeAt, current, channel)
             deliver(notification)
             // Só marca depois de entregar: uma falha do sistema não deixa estado preso nem gasta a guarda de som.
             state.activeAlertKind = kind.name
@@ -87,6 +91,16 @@ internal class RobotAlerts(
             Log.w(TAG, "aviso do robô não saiu: ${error.javaClass.simpleName}")
             false
         }
+    }
+
+    /**
+     * O celular reiniciou: a bandeja nasceu vazia, então um aviso que o app lembra ter postado já não existe. Esquece o
+     * "já avisei" SEM mexer na bandeja (um aviso postado agora, por este processo, continua lá) e sem mexer na guarda de
+     * som de 30 min. Sem isto, o vigia achava que a dona já sabia e nunca mais avisava daquela parada.
+     */
+    fun forgetAfterReboot() = synchronized(LOCK) {
+        state.activeAlertKind = null
+        state.activeAlertResumeAt = 0L
     }
 
     /** Tira o aviso da tela e esquece que ele estava ativo (a próxima parada toca de novo). */
@@ -231,6 +245,17 @@ internal class RobotAlerts(
             } catch (_: Exception) {
                 false
             }
+        }
+
+        /**
+         * O dono desligou este canal nas configurações do celular (importância "nenhuma")? Canal que ainda não existe, ou
+         * uma falha ao perguntar ao sistema, contam como NÃO bloqueado: na dúvida, avisa como sempre avisou.
+         */
+        internal fun isChannelBlocked(context: Context, channelId: String): Boolean = try {
+            context.getSystemService(NotificationManager::class.java)?.getNotificationChannel(channelId)?.importance ==
+                NotificationManager.IMPORTANCE_NONE
+        } catch (_: Exception) {
+            false
         }
 
         /**

@@ -83,13 +83,19 @@ class ConversationBindings(
     }
     /** Atomically switches which registered customer owns this conversation, discarding in-flight session state. */
     suspend fun relink(id: String, clientId: String, now: Long = System.currentTimeMillis()): Boolean =
-        relinkInTransaction(id, clientId, now).also { if (it) onLeftWaiting(id) }
-    private suspend fun relinkInTransaction(id: String, clientId: String, now: Long): Boolean = db.withTransaction {
+        when (relinkInTransaction(id, clientId, now)) {
+            RelinkOutcome.REJECTED -> false
+            // Confirmou o cliente que já era: nada mudou, a conversa segue esperando o barbeiro e o aviso fica.
+            RelinkOutcome.UNCHANGED -> true
+            RelinkOutcome.CHANGED -> { onLeftWaiting(id); true }
+        }
+    private enum class RelinkOutcome { REJECTED, UNCHANGED, CHANGED }
+    private suspend fun relinkInTransaction(id: String, clientId: String, now: Long): RelinkOutcome = db.withTransaction {
         require(now >= 0)
-        val current = get(id) ?: return@withTransaction false
-        if (db.dao().client(clientId) == null) return@withTransaction false
-        if (clientLinkedElsewhere(id, clientId)) return@withTransaction false
-        if (current.clientId == clientId) return@withTransaction true
+        val current = get(id) ?: return@withTransaction RelinkOutcome.REJECTED
+        if (db.dao().client(clientId) == null) return@withTransaction RelinkOutcome.REJECTED
+        if (clientLinkedElsewhere(id, clientId)) return@withTransaction RelinkOutcome.REJECTED
+        if (current.clientId == clientId) return@withTransaction RelinkOutcome.UNCHANGED
         val session = db.dao().conversation(id)
         val keepPaused = current.paused || session?.paused == true || session?.step == "HUMAN"
         db.dao().cancelPendingOutbox(id)
@@ -104,7 +110,7 @@ class ConversationBindings(
                 lastProcessedAt = current.lastProcessedAt.coerceAtMost(now),
             ),
         )
-        true
+        RelinkOutcome.CHANGED
     }
     /**
      * Pauses automation for a single conversation. When [needsAttention] is true (e.g., per-conversation rate limit),

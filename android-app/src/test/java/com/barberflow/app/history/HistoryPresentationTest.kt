@@ -339,4 +339,20 @@ class HistoryPresentationTest {
         assertEquals("Horário: Hoje às 17:00", byId["r-pending-new"]?.appointmentLabel)
         assertEquals("Horário: Hoje às 17:00", byId["r-legacy-zero"]?.appointmentLabel)
     }
+
+    @Test
+    fun `create reminder feedback says the time moved only when nothing was created because it moved`() {
+        assertEquals("Lembrete criado. Ele aparece nesta tela." to false, reminderCreateFeedback("PENDING", appointmentMoved = false))
+        // Um lembrete que já existe e foi devolvido nunca vira "mudou o horário", mesmo se o agendamento mudou depois.
+        assertEquals(false, reminderCreateFeedback("PENDING", appointmentMoved = true).second)
+        assertTrue(reminderCreateFeedback("DONE", appointmentMoved = true).first.startsWith("Já existe um lembrete encerrado"))
+        val moved = reminderCreateFeedback(null, appointmentMoved = true)
+        assertTrue(moved.second)
+        assertEquals("O horário desse agendamento mudou agora há pouco. Confira o horário novo e crie o lembrete de novo.", moved.first)
+        // Sem mudança de horário, o erro antigo (horário do lembrete no passado, agendamento cancelado) continua o mesmo.
+        assertEquals(
+            "Não deu para criar o lembrete. O horário do lembrete precisa estar no futuro." to true,
+            reminderCreateFeedback(null, appointmentMoved = false),
+        )
+    }
 }

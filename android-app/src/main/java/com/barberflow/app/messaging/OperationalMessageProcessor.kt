@@ -237,6 +237,7 @@ class OperationalMessageProcessor(
                 if (latestInbound.timestamp != initialBinding.lastProcessedAt) return@withTransaction TransactionOutcome.Nothing
                 val batchOutboxIds = inboundEvents.asSequence().map { "reply:${it.eventKey}" }.toSet()
                 val shouldResetBackoff = resetBackoffOnEmpty || ignoredInbound.isNotEmpty() || newOwnEcho
+                val stillWaitingForBarber = dao.conversation(batch.identityHash)?.let { it.step == "HUMAN" && !it.paused } == true
                 val pendingRows = buildList {
                     for (confirmation in eligiblePendingConfirmations(batch.identityHash, batchOutboxIds)) {
                         add(confirmation to true)
@@ -249,6 +250,12 @@ class OperationalMessageProcessor(
                                 !it.deduplicationKey.startsWith(PersistentConversationCoordinator.CONFIRMATION_DEDUP_PREFIX) &&
                                     it.id in batchOutboxIds &&
                                     it.attempts < 3
+                            }
+                        // Aviso/lembrete do pedido de barbeiro que veio de carona num balão posterior e já foi tentado uma vez
+                        // (notificação indisponível): é a mesma resposta, tentada de novo, mesmo sem o "atendente" original no lote.
+                        ?: dao.pendingOutboxForConversation(batch.identityHash)
+                            .lastOrNull {
+                                stillWaitingForBarber && HumanWaiting.isNotice(it.deduplicationKey) && it.attempts in 1..2
                             }
                     if (pendingPrompt != null && none { it.first.id == pendingPrompt.id }) {
                         add(pendingPrompt to false)
@@ -604,7 +611,7 @@ class OperationalMessageProcessor(
     }
 
     private suspend fun deliverOwnerNotices(notices: List<OwnerNotice>) {
-        for (notice in notices) {
+        for (notice in consolidateOwnerNotices(notices)) {
             try {
                 onOwnerNotice(notice)
             } catch (cancelled: kotlinx.coroutines.CancellationException) {

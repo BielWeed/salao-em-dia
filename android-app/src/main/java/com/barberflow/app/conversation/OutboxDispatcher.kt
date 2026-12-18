@@ -48,7 +48,10 @@ class OutboxDispatcher(
             ) {
                 return@withTransaction null
             }
-            if (dao.claimOutbox(id, now()) != 1) return@withTransaction null
+            val claimedAt = now()
+            if (dao.claimOutbox(id, claimedAt) != 1) return@withTransaction null
+            // Aviso/lembrete adiado: a janela de 10 min conta de quando a linha SAI, não de quando foi criada.
+            HumanWaiting.rekeyedAt(item.conversationId, item.deduplicationKey, claimedAt)?.let { dao.rekeyClaimedOutbox(id, it) }
             item
         } ?: return null
         // Consent/license may have changed while the durable claim was being committed.

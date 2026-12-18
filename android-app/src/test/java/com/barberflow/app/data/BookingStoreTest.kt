@@ -259,4 +259,28 @@ class BookingStoreTest {
         // Preço negativo é recusado.
         assertFalse(store.reserve(booking("neg", begins + 4 * duration).copy(priceCents = -100L)))
     }
+
+    @Test fun `rescheduling to the very same time changes nothing and returns false`() = runBlocking {
+        assertTrue(store.reserve(booking("a")))
+        db.dao().saveMessagingBinding(MessagingBindingEntity("wa:x", "X", "client", paused = false, lastSeenAt = 1))
+        db.dao().enqueue(OutboxEntity("reply:confirm-a", "wa:x", "Horário confirmado", "confirm:ev1|a:a"))
+        db.dao().insertReminder(ReminderEntity("r1", "a", begins - 30 * 60_000L, "PENDING", "reminder-a", begins))
+        val auditBefore = db.dao().auditEvents().first().size
+
+        assertFalse(store.reschedule("a", begins, begins + duration, "op-same-time"))
+
+        assertEquals("a confirmação em espera segue indo ao cliente", "PENDING", db.dao().outboxMessage("reply:confirm-a")?.state)
+        assertEquals("o lembrete segue valendo", "PENDING", db.dao().reminder("r1")?.status)
+        assertEquals("o histórico não ganha uma remarcação que não houve", auditBefore, db.dao().auditEvents().first().size)
+        assertNull("a operação não fica registrada", db.dao().bookingOperation("op-same-time"))
+        assertEquals(begins, db.dao().appointment("a")?.startsAtEpochMs)
+
+        // O limite do outro lado: remarcar de verdade continua valendo, repetir a mesma operação continua sendo aceito,
+        // e voltar ao horário em que ele JÁ está (agora o novo) é que vira "nada a fazer".
+        val moved = begins + duration
+        assertTrue(store.reschedule("a", moved, moved + duration, "op-move"))
+        assertTrue("repetição da mesma operação (queda do app) segue idempotente", store.reschedule("a", moved, moved + duration, "op-move"))
+        assertFalse(store.reschedule("a", moved, moved + duration, "op-move-again"))
+        assertEquals(1, db.dao().auditEvents().first().count { it.kind == "RESCHEDULED" })
+    }
 }

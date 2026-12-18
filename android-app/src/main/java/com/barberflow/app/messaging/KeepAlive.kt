@@ -156,8 +156,8 @@ internal var robotLicenseProvider: (Context) -> Boolean = ::readLicenseFromActiv
 
 /**
  * Apagar os dados locais ou restaurar uma cópia desliga o robô: o aviso de parada, o modo "robô ligado" e o vigia
- * não podem ficar na bandeja/rodando até o próximo alarme. Cada passo nunca lança. Chamar ANTES de `clearLocalData`
- * (e nunca de dentro de uma trava de `MessagingSettings`).
+ * não podem ficar na bandeja/rodando até o próximo alarme. Cada passo nunca lança. Chamar DEPOIS de `clearLocalData`,
+ * por [clearLocalDataAndStopRobotExtras] (e nunca de dentro de uma trava de `MessagingSettings`).
  */
 internal fun stopRobotExtras(context: Context) {
     val app = context.applicationContext
@@ -170,6 +170,21 @@ internal fun stopRobotExtras(context: Context) {
     OwnerNoticeDelivery.cancelAll(app)
     RobotWatchdog.cancel(app)
     KeepAlive.stop(app)
+}
+
+/**
+ * Apagar os dados ou restaurar uma cópia: limpa as preferências do robô e DEPOIS para os extras (aviso, vigia, modo
+ * "robô ligado"). A ordem importa: [KeepAlive.stop] não para um serviço cujo início ainda está pendente (derrubaria o
+ * processo no Android 10 e 11) e confia que o serviço, ao subir, confira [robotShouldRun] e se desligue. Com as
+ * preferências ainda sujas essa conferência dava "deve rodar" e o aviso fixo "Robô ligado" ficava preso na barra de
+ * status. O `finally` garante que os extras param mesmo que a limpeza falhe (o erro continua subindo).
+ */
+internal fun clearLocalDataAndStopRobotExtras(context: Context, clearLocalData: () -> Unit) {
+    try {
+        clearLocalData()
+    } finally {
+        stopRobotExtras(context)
+    }
 }
 
 /**

@@ -217,7 +217,8 @@ object UpdateRuntime {
         val checker = UpdateAutoChecker(
             manifestUrl = activeConfig.manifestUrl,
             publicKey = activeConfig.publicKey,
-            store = store,
+            // A janela de 1 h conta também a consulta que o vigia acabou de fazer em segundo plano.
+            store = StartupCheckTimestampStore(store, clockMillis),
             now = clockMillis,
             fetcher = { config ->
                 manifestFetcher(config).also { fetchSucceeded = true }
@@ -328,6 +329,11 @@ object UpdateRuntime {
         runCatching { SharedPrefsUpdateCheckStore(target).writeCachedUpdate(update) }
     }
 
+    private fun recordCheckDone(context: Context?) {
+        val target = context?.let { it.applicationContext ?: it } ?: lastAppContext ?: return
+        runCatching { SharedPrefsUpdateCheckStore(target).writeLastCheckMs(clockMillis()) }
+    }
+
     private fun clearCachedUpdate(context: Context?) {
         val target = context?.let { it.applicationContext ?: it } ?: lastAppContext ?: return
         runCatching { SharedPrefsUpdateCheckStore(target).writeCachedUpdate(null) }
@@ -397,6 +403,9 @@ object UpdateRuntime {
                         if (activeJob === self) {
                             activeJob = null
                             val targetContext = appContext ?: lastAppContext
+                            // Consulta manual que chegou ao fim: abrir o app e o vigia não repetem a rede dentro da hora.
+                            // Só no sucesso: com falha de rede a próxima abertura ainda tenta.
+                            recordCheckDone(targetContext)
                             if (candidate == null) {
                                 _availableBannerUpdate.value = null
                                 clearCachedUpdate(targetContext)

@@ -100,6 +100,17 @@ internal fun computeReminderDueEpochMs(appointmentStartsAtEpochMs: Long, leadMin
     return due.takeIf { it > 0L }
 }
 
+/**
+ * Mensagem (e se é erro) depois de tocar em "Criar lembrete". [status] é o do lembrete devolvido (`null` = não criou);
+ * [appointmentMoved] diz que o agendamento mudou de horário depois que a tela o mostrou.
+ */
+internal fun reminderCreateFeedback(status: String?, appointmentMoved: Boolean): Pair<String, Boolean> = when {
+    status == "PENDING" -> "Lembrete criado. Ele aparece nesta tela." to false
+    status == "DONE" || status == "CANCELLED" -> "Já existe um lembrete encerrado para esse horário. Escolha outro tempo antes." to true
+    appointmentMoved -> "O horário desse agendamento mudou agora há pouco. Confira o horário novo e crie o lembrete de novo." to true
+    else -> "Não deu para criar o lembrete. O horário do lembrete precisa estar no futuro." to true
+}
+
 /** Chave determinística SHA-256 usada para evitar lembretes duplicados no mesmo vencimento. */
 internal fun reminderRequestKey(appointmentId: String, dueAtEpochMs: Long): String =
     MessageDigest.getInstance("SHA-256")

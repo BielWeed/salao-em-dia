@@ -357,4 +357,27 @@ class LocalHistoryTest {
         val newReminder = reminders.create("apt-rem", rescheduledStart - 1_800_000L, "rem-new", now)!!
         assertEquals(rescheduledStart, newReminder.appointmentStartsAtEpochMs)
     }
+
+    @Test fun `reminder asked for a start time the robot already moved is not created, and the right start still is`() = runBlocking {
+        assertTrue(bookings.reserve(booking()))
+        val dueFor10 = start - 1_800_000L // "30 min antes" do horário que a tela mostrava
+        val key = reminderRequestKey("booking", dueFor10)
+        // O robô remarca para mais tarde um instante antes do toque do dono.
+        val later = start + 3 * 3_600_000L
+        assertTrue(bookings.reschedule("booking", later, later + 1_800_000L, "robot-moved-it"))
+
+        assertNull(reminders.create("booking", dueFor10, key, now, expectedStartsAtEpochMs = start))
+        assertTrue("nenhum lembrete com vencimento velho foi gravado", db.dao().reminders().first().isEmpty())
+
+        // Com o horário certo, o lembrete nasce guardando o horário novo.
+        val right = reminders.create("booking", later - 1_800_000L, reminderRequestKey("booking", later - 1_800_000L), now, expectedStartsAtEpochMs = later)!!
+        assertEquals("PENDING", right.status)
+        assertEquals(later, right.appointmentStartsAtEpochMs)
+        // Repetir o mesmo toque (mesmo horário esperado) devolve o mesmo lembrete, sem duplicar.
+        assertEquals(right, reminders.create("booking", later - 1_800_000L, reminderRequestKey("booking", later - 1_800_000L), now, expectedStartsAtEpochMs = later))
+        assertEquals(1, db.dao().reminders().first().size)
+        // Agendamento que já foi cancelado também não ganha lembrete, com ou sem horário esperado.
+        assertTrue(bookings.cancel("booking"))
+        assertNull(reminders.create("booking", later - 600_000L, "after-cancel", now, expectedStartsAtEpochMs = later))
+    }
 }

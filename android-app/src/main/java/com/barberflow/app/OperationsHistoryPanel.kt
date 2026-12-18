@@ -84,6 +84,7 @@ import com.barberflow.app.history.buildHistoryScreenModel
 import com.barberflow.app.history.computeReminderDueEpochMs
 import com.barberflow.app.history.isValidReminderLeadMinutes
 import com.barberflow.app.history.parseCustomReminderLeadMinutes
+import com.barberflow.app.history.reminderCreateFeedback
 import com.barberflow.app.history.reminderRequestKey
 import com.barberflow.app.instalacao.GuiaAllDoneBannerBackground
 import com.barberflow.app.instalacao.GuiaAllDoneBannerBorder
@@ -452,11 +453,11 @@ internal fun OperationsHistoryPanel(
                             } else {
                                 val key = reminderRequestKey(booking.id, due)
                                 execute(onResult = showCreateFeedback) {
-                                    when (store.create(booking.id, due, key, System.currentTimeMillis())?.status) {
-                                        "PENDING" -> "Lembrete criado. Ele aparece nesta tela." to false
-                                        "DONE", "CANCELLED" -> "Já existe um lembrete encerrado para esse horário. Escolha outro tempo antes." to true
-                                        else -> "Não deu para criar o lembrete. O horário do lembrete precisa estar no futuro." to true
-                                    }
+                                    // O horário que a tela viu vai junto: se o robô remarcou nesse meio-tempo, o lembrete não nasce com vencimento velho.
+                                    val created = store.create(booking.id, due, key, System.currentTimeMillis(), expectedStartsAtEpochMs = booking.startsAtEpochMs)
+                                    val moved = created == null &&
+                                        db.dao().appointment(booking.id)?.let { it.startsAtEpochMs != booking.startsAtEpochMs } == true
+                                    reminderCreateFeedback(created?.status, moved)
                                 }
                             }
                         }

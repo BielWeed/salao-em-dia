@@ -397,9 +397,12 @@ class UpdateBackgroundCheckTest {
             openFetches.incrementAndGet()
             null
         }
+        // setUp() gera chave nova: o manifesto tem de ser assinado de novo, senão a consulta do vigia FALHA
+        // (assinatura inválida) e só a falha seria contada — exatamente o que a abertura não pode aproveitar.
+        val freshBody = signedManifest(versionCode = installedVersion)
         UpdateBackgroundCheck.connectionOpener = {
             bgFetches.incrementAndGet()
-            FakeConnection(200, body, body.length.toLong())
+            FakeConnection(200, freshBody, freshBody.length.toLong())
         }
 
         val t1 = clock
@@ -423,8 +426,13 @@ class UpdateBackgroundCheckTest {
         assertEquals("carimbo da abertura segue intacto", t1, store.readLastCheckMs())
         assertEquals(t2, store.readLastBackgroundCheckMs())
 
-        // Nova abertura após vencer o intervalo da abertura segue seu próprio ciclo sem tocar o carimbo do vigia.
-        val t3 = maxOf(t2 + 10L * 60_000L, t1 + UpdateAutoChecker.INTERVAL_MS)
+        // A abertura também conta a consulta que o vigia acabou de fazer (t2): 10 min depois dela não consulta de novo.
+        clock = t2 + 10L * 60_000L
+        UpdateRuntime.runStartupTasks(context)
+        assertEquals("o vigia consultou há 10 min: abrir o app não repete a rede", 1, openFetches.get())
+
+        // Nova abertura 1 h depois da consulta mais recente (a do vigia) segue seu ciclo sem tocar o carimbo do vigia.
+        val t3 = t2 + UpdateAutoChecker.INTERVAL_MS
         clock = t3
         UpdateRuntime.runStartupTasks(context)
         assertEquals(2, openFetches.get())
@@ -581,6 +589,120 @@ class UpdateBackgroundCheckTest {
         assertTrue(UpdateNotification.canPost(context))
         RobotWatchdog.run(context)
         assertNotNull(updateNotification())
+    }
+
+    // ---------- janela de 1 h: abertura do app, vigia e "Procurar atualização" não repetem a rede ----------
+
+    @Test(timeout = 30_000)
+    fun `opening the app a minute after the watchdog already checked does not fetch again`() = runBlocking {
+        val body = signedManifest(versionCode = installedVersion)
+        val backgroundFetches = AtomicInteger(0)
+        val openFetches = AtomicInteger(0)
+        UpdateBackgroundCheck.connectionOpener = {
+            backgroundFetches.incrementAndGet()
+            FakeConnection(200, body, body.length.toLong())
+        }
+        UpdateRuntime.manifestFetcher = {
+            openFetches.incrementAndGet()
+            null
+        }
+        val t0 = clock
+
+        RobotWatchdog.run(context)
+        assertEquals(1, backgroundFetches.get())
+
+        clock = t0 + 60_000L
+        UpdateRuntime.runStartupTasks(context)
+        assertEquals("o vigia acabou de consultar: abrir o app não repete a rede", 0, openFetches.get())
+
+        clock = t0 + UpdateAutoChecker.INTERVAL_MS
+        UpdateRuntime.runStartupTasks(context)
+        assertEquals("passada 1 h, a abertura consulta", 1, openFetches.get())
+        assertEquals(clock, store.readLastCheckMs())
+    }
+
+    @Test(timeout = 30_000)
+    fun `a failed watchdog check does not stop the app from checking when it opens`() = runBlocking {
+        val backgroundFetches = AtomicInteger(0)
+        val openFetches = AtomicInteger(0)
+        UpdateBackgroundCheck.connectionOpener = {
+            backgroundFetches.incrementAndGet()
+            throw IOException("sem internet")
+        }
+        UpdateRuntime.manifestFetcher = {
+            openFetches.incrementAndGet()
+            null
+        }
+        val t0 = clock
+
+        RobotWatchdog.run(context)
+        assertEquals(1, backgroundFetches.get())
+        assertEquals("falha ainda grava o carimbo próprio do vigia", t0, store.readLastBackgroundCheckMs())
+        assertEquals("falha não grava carimbo de sucesso do vigia", 0L, store.readLastBackgroundSuccessMs())
+
+        clock = t0 + 5L * 60_000L
+        RobotWatchdog.run(context)
+        assertEquals("o vigia continua respeitando 1 h depois de falhar", 1, backgroundFetches.get())
+
+        UpdateRuntime.runStartupTasks(context)
+        assertEquals("vigia falhou em t0: abrir o app 5 min depois deve consultar", 1, openFetches.get())
+        assertEquals(clock, store.readLastCheckMs())
+    }
+
+    @Test(timeout = 30_000)
+    fun `a watchdog stamp in the future because the clock went back never blocks the app opening`() = runBlocking {
+        val openFetches = AtomicInteger(0)
+        UpdateRuntime.manifestFetcher = {
+            openFetches.incrementAndGet()
+            null
+        }
+        store.writeLastBackgroundCheckMs(clock + 24L * 60L * 60_000L)
+        store.writeLastBackgroundSuccessMs(clock + 24L * 60L * 60_000L)
+
+        UpdateRuntime.runStartupTasks(context)
+
+        assertEquals(1, openFetches.get())
+    }
+
+    @Test(timeout = 30_000)
+    fun `a manual check counts as checked for the app opening and for the watchdog`() = runBlocking {
+        val manualFetches = AtomicInteger(0)
+        val backgroundFetches = AtomicInteger(0)
+        val body = signedManifest(versionCode = installedVersion)
+        UpdateRuntime.manifestFetcher = {
+            manualFetches.incrementAndGet()
+            null
+        }
+        UpdateBackgroundCheck.connectionOpener = {
+            backgroundFetches.incrementAndGet()
+            FakeConnection(200, body, body.length.toLong())
+        }
+        val t0 = clock
+
+        UpdateRuntime.checkForUpdates(context)
+        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10)
+        while (UpdateRuntime.state.value !is UpdateCheckState.UpToDate && System.nanoTime() < deadline) Thread.sleep(10)
+        assertEquals(UpdateCheckState.UpToDate, UpdateRuntime.state.value)
+        assertEquals(1, manualFetches.get())
+        assertEquals("a checagem manual grava o carimbo da abertura", t0, store.readLastCheckMs())
+
+        clock = t0 + 60_000L
+        UpdateRuntime.runStartupTasks(context)
+        RobotWatchdog.run(context)
+        assertEquals("a abertura não repete a consulta que a dona acabou de pedir", 1, manualFetches.get())
+        assertEquals("o vigia também não", 0, backgroundFetches.get())
+    }
+
+    @Test(timeout = 30_000)
+    fun `a failed manual check does not count as checked`() = runBlocking {
+        UpdateRuntime.manifestFetcher = { throw IOException("sem rede") }
+
+        UpdateRuntime.checkForUpdates(context)
+        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10)
+        while (UpdateRuntime.state.value !is UpdateCheckState.Failed && System.nanoTime() < deadline) Thread.sleep(10)
+        assertTrue(UpdateRuntime.state.value is UpdateCheckState.Failed)
+
+        assertEquals("falhou: a próxima abertura ainda pode tentar", 0L, store.readLastCheckMs())
     }
 
     private class FakeConnection(

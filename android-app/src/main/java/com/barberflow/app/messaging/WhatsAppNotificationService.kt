@@ -11,6 +11,7 @@ import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import com.barberflow.app.activation.ActivationRuntime
+import com.barberflow.app.conversation.HumanWaiting
 import com.barberflow.app.data.AppDatabase
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -401,7 +402,10 @@ internal suspend fun findOperationalPendingRetryAt(
         .toSet()
     if (batchOutboxIds.isEmpty()) return null
     return db.dao().pendingOutboxForConversation(batch.identityHash)
-        .firstOrNull { it.id in batchOutboxIds && it.attempts in 1..2 && it.nextAttemptAt > 0L }
+        // O aviso/lembrete do pedido de barbeiro que saiu de carona neste lote tem o id do balão em que foi criado, não o de agora.
+        .firstOrNull {
+            (it.id in batchOutboxIds || HumanWaiting.isNotice(it.deduplicationKey)) && it.attempts in 1..2 && it.nextAttemptAt > 0L
+        }
         ?.nextAttemptAt
 }
 

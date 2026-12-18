@@ -647,6 +647,13 @@ internal fun RemarcarSheet(
                                             onDismiss()
                                         }
                                     formatRescheduleSuccessMessage(hadPendingReminder)
+                                    } else if (db.dao().appointment(appointment.id)?.let { it.status == STATUS_CONFIRMED && it.startsAtEpochMs == newStart } == true) {
+                                        // O robô remarcou para este mesmo horário um instante antes do toque: o que o dono queria já está valendo.
+                                        withContext(Dispatchers.Main) {
+                                            rescheduleError = null
+                                            onDismiss()
+                                        }
+                                        formatRescheduleSuccessMessage(false)
                                     } else {
                                         withContext(Dispatchers.Main) {
                                             rescheduleError = "Horário indisponível; agendamento original preservado."

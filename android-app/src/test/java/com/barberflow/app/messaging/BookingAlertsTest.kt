@@ -8,6 +8,7 @@ import android.content.Context
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import com.barberflow.app.MainActivity
+import com.barberflow.app.conversation.BookingChange
 import com.barberflow.app.conversation.BookingChangeKind
 import com.barberflow.app.conversation.PersistentConversationCoordinator
 import com.barberflow.app.data.AppDatabase
@@ -262,6 +263,85 @@ class BookingAlertsTest {
         assertEquals("Horário remarcado: João Silva", notification.title())
         fun fmt(ms: Long) = Instant.ofEpochMilli(ms).atZone(zone).let { "%02d/%02d às %02d:%02d".format(it.dayOfMonth, it.monthValue, it.hour, it.minute) }
         assertEquals("${fmt(appointment.startsAtEpochMs)} → ${fmt(moved.startsAtEpochMs)}", notification.bigText())
+    }
+
+    // ---------- várias mudanças do mesmo horário no mesmo lote ----------
+
+    /** Várias mensagens do cliente numa rajada só: o robô processa tudo numa transação e avisa depois. */
+    private suspend fun sayInOneBatch(vararg bodies: String) {
+        val events = bodies.mapIndexed { i, body -> OperationalEvent("burst-${t + i}", body, t + 1000L * (i + 1), own = false) }
+        t += 1000L * bodies.size
+        processor().process(OperationalBatch(chat, OperationalIdentitySource.SHORTCUT, "Contato", events))
+    }
+
+    @Test fun `a client who books and reschedules in the same burst gets one notice, at the final time`() = runBlocking {
+        sayAll("oi", "1", "1", "1", "1", "1")
+        assertEquals("REVIEW", db.dao().conversation(chat)?.step)
+        // Confirma o horário e, na mesma rajada, remarca esse mesmo horário.
+        sayInOneBatch("1", "agendamentos", "1", "1", "1", "1", "1")
+        val appointment = db.dao().appointments().first().single { it.status == "CONFIRMED" }
+        val booked = Instant.ofEpochMilli(appointment.startsAtEpochMs)
+        assertEquals("o horário foi remarcado de verdade dentro do lote", 2, db.dao().auditEvents().first().count { it.appointmentId == appointment.id })
+        assertEquals("um aviso só, não um de marcado e outro de remarcado", 1, delivered)
+        assertEquals(1, notifications().size)
+        val notice = requireNotNull(posted("novo:${appointment.id}"))
+        val at = booked.atZone(zone)
+        assertEquals("Quarta-feira 16/09 às %02d:%02d · Corte com Marcos".format(at.hour, at.minute), notice.bigText())
+        assertNull(notifications().firstOrNull { it.title().startsWith("Horário remarcado") })
+    }
+
+    private fun change(kind: BookingChangeKind, id: String, previous: Long? = null) =
+        OwnerNotice.BookingChanged(BookingChange(kind, id, previous))
+
+    @Test fun `a burst is consolidated into what the owner needs to know, one notice per appointment`() {
+        val a = epoch("2026-09-16", "10:00")
+        val b = epoch("2026-09-16", "11:00")
+        // marcado + remarcado = um marcado só (o horário final vem do banco)
+        assertEquals(
+            listOf(change(BookingChangeKind.BOOKED, "a1")),
+            consolidateOwnerNotices(listOf(change(BookingChangeKind.BOOKED, "a1"), change(BookingChangeKind.RESCHEDULED, "a1", a))),
+        )
+        // remarcado A->B + B->C = remarcado A->C
+        assertEquals(
+            listOf(change(BookingChangeKind.RESCHEDULED, "a1", a)),
+            consolidateOwnerNotices(listOf(change(BookingChangeKind.RESCHEDULED, "a1", a), change(BookingChangeKind.RESCHEDULED, "a1", b))),
+        )
+        // marcado + cancelado = nada
+        assertEquals(
+            emptyList<OwnerNotice>(),
+            consolidateOwnerNotices(listOf(change(BookingChangeKind.BOOKED, "a1"), change(BookingChangeKind.CANCELLED, "a1", a))),
+        )
+        // remarcado + cancelado = cancelado, liberando o horário que o dono conhecia
+        assertEquals(
+            listOf(change(BookingChangeKind.CANCELLED, "a1", a)),
+            consolidateOwnerNotices(listOf(change(BookingChangeKind.RESCHEDULED, "a1", a), change(BookingChangeKind.CANCELLED, "a1", b))),
+        )
+        // horários diferentes não se misturam, e o que não é de horário passa na mesma ordem
+        val request = OwnerNotice.BarberRequested("wa:x", 5L)
+        assertEquals(
+            listOf(change(BookingChangeKind.BOOKED, "a1"), request, change(BookingChangeKind.CANCELLED, "a2", b)),
+            consolidateOwnerNotices(
+                listOf(change(BookingChangeKind.BOOKED, "a1"), request, change(BookingChangeKind.CANCELLED, "a2", b), change(BookingChangeKind.RESCHEDULED, "a1", a)),
+            ),
+        )
+        assertEquals(emptyList<OwnerNotice>(), consolidateOwnerNotices(emptyList()))
+    }
+
+    @Test fun `a reschedule that ended back at the original time posts nothing`() = runBlocking {
+        val appointment = reserve("bk-back", "16:00")
+        // A->B e B->A no mesmo lote: o consolidado é "remarcado, partindo do A", e o horário final no banco é o próprio A.
+        val consolidated = consolidateOwnerNotices(
+            listOf(
+                change(BookingChangeKind.RESCHEDULED, appointment.id, appointment.startsAtEpochMs),
+                change(BookingChangeKind.RESCHEDULED, appointment.id, epoch("2026-09-16", "17:00")),
+            ),
+        )
+        assertEquals(1, consolidated.size)
+        OwnerNoticeDelivery.deliver(context, db, consolidated.single())
+        assertTrue(notifications().isEmpty())
+        // E um remarcado de verdade, com o horário final diferente, continua avisando.
+        OwnerNoticeDelivery.deliver(context, db, change(BookingChangeKind.RESCHEDULED, appointment.id, epoch("2026-09-16", "17:00")))
+        assertEquals(1, notifications().size)
     }
 
     // ---------- nunca derruba o robô ----------

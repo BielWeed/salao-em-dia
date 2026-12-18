@@ -241,4 +241,26 @@ class BookingActionsConversationTest {
         )
         assertFalse(refusedB.reply!!.contains("Informe"))
     }
+    @Test fun `reschedule confirmation to own current time explains it is already booked instead of unavailable`() = runBlocking {
+        // mine foi reservado no setUp às 10:00 (now + 60 min) em America/Sao_Paulo.
+        assertEquals(Step.DATE, startRescheduleFirst().session.step)
+        assertEquals(Step.TIME, send("1").session.step)
+        assertEquals(Step.REVIEW, send("1").session.step)
+
+        // menusOnly está fixo em true em PersistentConversationCoordinator (recusa hora digitada em Step.TIME);
+        // ajustamos a sessão em REVIEW para o próprio horário atual (10:00) para exercitar a guarda em confirmExisting.
+        val armed = requireNotNull(db.dao().conversation("chat"))
+        db.dao().saveConversation(armed.copy(time = "10:00"))
+
+        val result = send("1")
+        assertEquals(Step.TIME, result.session.step)
+        assertNull(result.session.time)
+        val reply = requireNotNull(result.reply)
+        assertTrue("Deve avisar que já é o horário do agendamento:\n$reply", reply.contains("Esse já é o horário do seu agendamento."))
+        assertFalse("Não pode dizer que o horário ficou indisponível:\n$reply", reply.contains("ficou indisponível"))
+        val kept = requireNotNull(db.dao().appointment("mine"))
+        assertEquals("CONFIRMED", kept.status)
+        assertEquals(now + 60 * minute, kept.startsAtEpochMs)
+        assertEquals(now + 90 * minute, kept.endsAtEpochMs)
+    }
 }

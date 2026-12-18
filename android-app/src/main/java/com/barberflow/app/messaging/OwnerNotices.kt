@@ -50,6 +50,53 @@ internal data class BookingNotice(
     val zone: ZoneId,
 )
 
+/**
+ * Um lote do WhatsApp (várias mensagens seguidas) pode marcar e remarcar, ou remarcar duas vezes, o MESMO horário. Como o
+ * aviso lê o horário final no banco, entregar cada evento solto avisaria duas vezes e com o horário errado. Aqui o lote vira
+ * o que o dono precisa saber, no máximo UM aviso por agendamento, na posição do primeiro evento dele:
+ * - marcado + remarcado -> marcado, no horário final;
+ * - remarcado A->B + B->C -> remarcado A->C (o horário final vem do banco; se voltou ao A, [OwnerNoticeDelivery] não avisa);
+ * - marcado + cancelado -> nada (o dono nunca soube desse horário);
+ * - remarcado + cancelado -> cancelado, liberando o horário que o dono conhecia (o A).
+ * Avisos que não são de horário passam como estão, na mesma ordem.
+ */
+internal fun consolidateOwnerNotices(notices: List<OwnerNotice>): List<OwnerNotice> {
+    val folded = LinkedHashMap<String, BookingChange?>()
+    for (notice in notices) {
+        if (notice !is OwnerNotice.BookingChanged) continue
+        val change = notice.change
+        folded[change.appointmentId] = if (change.appointmentId in folded) mergeBookingChange(folded[change.appointmentId], change) else change
+    }
+    val emitted = HashSet<String>()
+    val result = ArrayList<OwnerNotice>(notices.size)
+    for (notice in notices) {
+        if (notice !is OwnerNotice.BookingChanged) {
+            result += notice
+            continue
+        }
+        val id = notice.change.appointmentId
+        if (!emitted.add(id)) continue
+        folded[id]?.let { result += OwnerNotice.BookingChanged(it) }
+    }
+    return result
+}
+
+private fun mergeBookingChange(earlier: BookingChange?, next: BookingChange): BookingChange? {
+    if (earlier == null) return next
+    return when (earlier.kind) {
+        BookingChangeKind.BOOKED -> when (next.kind) {
+            BookingChangeKind.CANCELLED -> null
+            else -> earlier
+        }
+        BookingChangeKind.RESCHEDULED -> when (next.kind) {
+            BookingChangeKind.RESCHEDULED -> earlier
+            BookingChangeKind.CANCELLED -> BookingChange(BookingChangeKind.CANCELLED, next.appointmentId, earlier.previousStartsAtEpochMs ?: next.previousStartsAtEpochMs)
+            BookingChangeKind.BOOKED -> next
+        }
+        BookingChangeKind.CANCELLED -> next
+    }
+}
+
 /** Lê o que falta no banco (já gravado) e entrega o aviso. Nunca lança, para nada daqui derrubar o robô. */
 internal object OwnerNoticeDelivery {
     private const val TAG = "OwnerNoticeDelivery"
@@ -87,6 +134,8 @@ internal object OwnerNoticeDelivery {
         val expected = if (change.kind == BookingChangeKind.CANCELLED) "CANCELLED" else "CONFIRMED"
         // O horário pode ter mudado de novo entre a gravação e agora: avisa só o estado que ainda é verdade.
         if (appointment.status != expected) return
+        // Remarcou e voltou ao mesmo horário dentro do lote: para o dono nada mudou, e "10:00 → 10:00" não ajuda ninguém.
+        if (change.kind == BookingChangeKind.RESCHEDULED && change.previousStartsAtEpochMs == appointment.startsAtEpochMs) return
         val client = dao.client(appointment.clientId)
         val binding = dao.bindingsForClient(appointment.clientId).firstOrNull()
         val name = when {

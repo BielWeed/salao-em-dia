@@ -32,6 +32,8 @@ import java.util.concurrent.Executors
 internal object RobotWatchdog {
     const val ACTION_TICK = "com.salaoemdia.app.ROBOT_WATCHDOG_TICK"
     const val INTERVAL_MS = 10 * 60_000L
+    /** Um carimbo do próximo alarme mais distante que isto só pode vir de um relógio que andou para trás. */
+    private const val MAX_AHEAD_MS = 2 * INTERVAL_MS
     private const val REQUEST_CODE = 7103
     private const val TAG = "RobotWatchdog"
 
@@ -70,7 +72,11 @@ internal object RobotWatchdog {
         try {
             if (!MessagingSettings(app).operationalEnabled) return
             val missing = pendingIntent(app, PendingIntent.FLAG_NO_CREATE) == null
-            val overdue = System.currentTimeMillis() > RobotWatchState(app).nextTickAt + INTERVAL_MS
+            val now = System.currentTimeMillis()
+            val next = RobotWatchState(app).nextTickAt
+            // Atrasado há muito (alarme perdido) OU marcado para muito longe no futuro: o relógio do celular andou para
+            // trás depois de armar (ajuste manual, rede), e esperar o relógio alcançar o carimbo deixaria o robô sem vigia.
+            val overdue = now > next + INTERVAL_MS || next - now > MAX_AHEAD_MS
             if (missing || overdue) arm(app)
         } catch (error: Exception) {
             Log.w(TAG, "não consegui conferir o vigia: ${error.javaClass.simpleName}")
@@ -127,6 +133,9 @@ internal object RobotWatchdog {
         RobotAlerts(app).drain(settings)
         if (settings.listenerConnected) {
             state.disconnectedStrikes = 0
+            // O robô responde: um aviso de queda ou de permissão que ficou na bandeja (postado numa corrida com a
+            // reconexão) perdeu o sentido. Pausado: o aviso continua valendo, `clearIfRunning` confere.
+            RobotAlerts(app).clearIfRunning(settings)
             return
         }
         when (listenerAccess(app)) {
@@ -152,13 +161,23 @@ internal object RobotWatchdog {
      * Celular reiniciado ou app atualizado: rearma o vigia e liga o modo "robô ligado". Se a dona já tinha dado a
      * permissão, o primeiro alarme (daqui a ~10 minutos) já conta como segunda rodada: o próprio Android religa o
      * ouvinte logo depois do boot ou da atualização, e se 10 minutos depois ele ainda não voltou, avisa.
+     *
+     * [rebooted]: foi o celular que reiniciou (a bandeja nasceu vazia). Numa atualização do app a bandeja continua como
+     * estava, então o aviso de parada que ela já mostra não pode ser esquecido.
      */
-    fun onBootOrUpdate(context: Context) {
+    fun onBootOrUpdate(context: Context, rebooted: Boolean = false) {
         val app = context.applicationContext
         try {
             UpdateNotification.clearIfInstalled(app)
         } catch (error: Exception) {
             Log.w(TAG, "limpeza de aviso de atualização no boot falhou: ${error.javaClass.simpleName}")
+        }
+        if (rebooted) {
+            try {
+                RobotAlerts(app).forgetAfterReboot()
+            } catch (error: Exception) {
+                Log.w(TAG, "não consegui esquecer o aviso de antes do boot: ${error.javaClass.simpleName}")
+            }
         }
         try {
             if (!MessagingSettings(app).operationalEnabled) return
@@ -187,7 +206,8 @@ class RobotWatchdogReceiver : BroadcastReceiver() {
         val action = intent.action
         val work: () -> Unit = when (action) {
             RobotWatchdog.ACTION_TICK -> { { RobotWatchdog.run(context) } }
-            Intent.ACTION_BOOT_COMPLETED, Intent.ACTION_MY_PACKAGE_REPLACED -> { { RobotWatchdog.onBootOrUpdate(context) } }
+            Intent.ACTION_BOOT_COMPLETED -> { { RobotWatchdog.onBootOrUpdate(context, rebooted = true) } }
+            Intent.ACTION_MY_PACKAGE_REPLACED -> { { RobotWatchdog.onBootOrUpdate(context) } }
             else -> return
         }
         // goAsync mantém o receptor vivo enquanto a thread de fundo termina; fora de uma entrega real do Android
