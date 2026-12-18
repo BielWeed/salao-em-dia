@@ -187,6 +187,7 @@ class ConversationMenusModeTest {
         for (i in 1..10) {
             val code = "%02d".format(java.util.Locale.ROOT, i)
             db.dao().saveService(ServiceEntity("svc-$code", "Serviço $code " + "X".repeat(289), 30, 3500))
+            db.dao().saveProfessionalService(ProfessionalServiceEntity("barber", "svc-$code")) // Salão: profissional só atende o serviço vinculado
         }
         send("oi")
         val services = send("1")
