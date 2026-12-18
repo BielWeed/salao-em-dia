@@ -102,6 +102,7 @@ internal fun ExemploConversaDialog(
     busy: Boolean,
     onUseStyle: (StylePresetSelection) -> Unit,
     onDismiss: () -> Unit,
+    businessName: String = "",
 ) {
     val styleOptions = remember { stylePresetOptions() }
     val normalizedInitial = remember(initialStylePresetId) {
@@ -110,10 +111,11 @@ internal fun ExemploConversaDialog(
     var selectedPresetId by rememberSaveable { mutableStateOf(normalizedInitial) }
 
     val hoje = remember { LocalDate.now() }
-    val baloes = remember(selectedPresetId, hoje) {
+    val baloes = remember(selectedPresetId, hoje, businessName) {
         exemploConversa(
             estilo = selectedPresetId,
             hoje = hoje,
+            nomeBarbearia = businessName,
         )
     }
 

@@ -10,6 +10,7 @@ import com.barberflow.app.conversation.formatServiceDuration
 import com.barberflow.app.conversation.formatServicePrice
 import com.barberflow.app.conversation.joinBlocks
 import com.barberflow.app.conversation.paginateTimeSlots
+import com.barberflow.app.conversation.prependBusinessName
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
 import java.time.format.TextStyle
@@ -78,6 +79,7 @@ private val DEFAULT_EXEMPLO_TODAY: LocalDate = LocalDate.of(2026, 9, 16)
 fun exemploConversa(
     estilo: String,
     hoje: LocalDate = DEFAULT_EXEMPLO_TODAY,
+    nomeBarbearia: String = "",
 ): List<BalaoExemplo> {
     val selection = presetSelectionFor(estilo)
 
@@ -145,7 +147,7 @@ fun exemploConversa(
     )
 
     val askNameReply = joinBlocks(
-        rendered("greeting"),
+        prependBusinessName(rendered("greeting"), nomeBarbearia),
         "Antes de começarmos, qual é o seu *nome*?",
     )
     val welcomeMenuReply = joinBlocks(

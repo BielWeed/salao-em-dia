@@ -46,9 +46,12 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.barberflow.app.conversation.ConversationStyles
 import com.barberflow.app.data.AppDatabase
+import com.barberflow.app.data.BUSINESS_NAME_MAX_LENGTH
 import com.barberflow.app.data.ConversationMetricsEntity
 import com.barberflow.app.data.ConversationPreferencesEntity
 import com.barberflow.app.data.LocalConversationSettings
+import com.barberflow.app.data.businessNameOf
+import com.barberflow.app.data.normalizeBusinessName
 import com.barberflow.app.instalacao.GuiaCardFutureBackground
 import com.barberflow.app.instalacao.GuiaPrimaryStepButton
 import com.barberflow.app.instalacao.InstalacaoCard
@@ -67,6 +70,7 @@ import kotlinx.coroutines.launch
 import java.util.concurrent.atomic.AtomicBoolean
 
 private enum class SettingsFeedbackTarget {
+    BUSINESS_NAME,
     STYLE,
     PAYMENT,
     TIMEOUT_SAVE,
@@ -90,6 +94,8 @@ fun SettingsPanel(
     var readError by remember(db) { mutableStateOf(false) }
     var refresh by remember { mutableIntStateOf(0) }
     var busy by remember { mutableStateOf(false) }
+    var businessNameFeedback by rememberSaveable { mutableStateOf("") }
+    var businessNameFeedbackIsError by rememberSaveable { mutableStateOf(false) }
     var feedback by rememberSaveable { mutableStateOf("") }
     var feedbackIsError by rememberSaveable { mutableStateOf(false) }
     var paymentFeedback by rememberSaveable { mutableStateOf("") }
@@ -99,6 +105,9 @@ fun SettingsPanel(
     var timeoutFeedbackAfterReset by rememberSaveable { mutableStateOf(false) }
     var metricsFeedback by rememberSaveable { mutableStateOf("") }
     var metricsFeedbackIsError by rememberSaveable { mutableStateOf(false) }
+
+    var businessNameTouched by rememberSaveable { mutableStateOf(false) }
+    var businessName by rememberSaveable { mutableStateOf("") }
 
     var presetTouched by rememberSaveable { mutableStateOf(false) }
     var stylePresetId by rememberSaveable { mutableStateOf(ConversationStyles.PADRAO) }
@@ -128,6 +137,9 @@ fun SettingsPanel(
             }.collect { (configuration, counters) ->
                 preferences = configuration
                 metrics = counters
+                if (!businessNameTouched) {
+                    businessName = businessNameOf(configuration.frameTitle)
+                }
                 if (!presetTouched) {
                     stylePresetId = presetSelectionFor(configuration.stylePresetId).stylePresetId
                 }
@@ -150,6 +162,8 @@ fun SettingsPanel(
     }
 
     fun clearAllFeedback() {
+        businessNameFeedback = ""
+        businessNameFeedbackIsError = false
         feedback = ""
         feedbackIsError = false
         paymentFeedback = ""
@@ -163,6 +177,10 @@ fun SettingsPanel(
     fun showFeedback(target: SettingsFeedbackTarget, message: String, isError: Boolean) {
         clearAllFeedback()
         when (target) {
+            SettingsFeedbackTarget.BUSINESS_NAME -> {
+                businessNameFeedback = message
+                businessNameFeedbackIsError = isError
+            }
             SettingsFeedbackTarget.STYLE -> {
                 feedback = message
                 feedbackIsError = isError
@@ -239,6 +257,8 @@ fun SettingsPanel(
     val timeoutValid = timeout.trim().toIntOrNull() in 1..120
     val canEdit = !loading && !readError && !busy
     val savedStylePresetId = presetSelectionFor(preferences.stylePresetId).stylePresetId
+    val hasUnsavedBusinessName = !loading && !readError && businessNameTouched &&
+        normalizeBusinessName(businessName) != businessNameOf(preferences.frameTitle)
     val hasUnsavedPreset = !loading && !readError && presetTouched && stylePresetId != savedStylePresetId
     val hasUnsavedPayment = !loading && !readError && paymentTouched && (
         paymentMode != preferences.paymentMode ||
@@ -246,7 +266,7 @@ fun SettingsPanel(
         )
     val hasUnsavedTimeout = !loading && !readError && timeoutTouched &&
         timeout.trim() != preferences.timeoutMinutes.toString()
-    val hasUnsavedChanges = hasUnsavedPreset || hasUnsavedPayment || hasUnsavedTimeout
+    val hasUnsavedChanges = hasUnsavedBusinessName || hasUnsavedPreset || hasUnsavedPayment || hasUnsavedTimeout
 
     val backDispatcher = LocalOnBackPressedDispatcherOwner.current?.onBackPressedDispatcher
     BackHandler(enabled = hasUnsavedChanges && !allowExitWithoutSaving) {
@@ -320,7 +340,82 @@ fun SettingsPanel(
         }
 
         if (!loading && !readError) {
-            // 1) Cartão "Jeito de falar": só os 4 estilos prontos, "Ver exemplo" e "Salvar"
+            // 1) Cartão "Seu salão": nome opcional exibido no começo das boas-vindas
+            InstalacaoCard {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(14.dp),
+                ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(
+                            text = "Seu salão",
+                            style = MaterialTheme.typography.titleLarge,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.semantics { heading() },
+                        )
+                        Text(
+                            text = "O nome aparece no começo da mensagem de boas-vindas do robô. Deixe vazio para não mostrar.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+
+                    OutlinedTextField(
+                        value = businessName,
+                        onValueChange = {
+                            businessNameTouched = true
+                            businessName = it.take(BUSINESS_NAME_MAX_LENGTH)
+                            businessNameFeedback = ""
+                        },
+                        label = { Text("Nome do salão") },
+                        supportingText = {
+                            Text("Exemplo: Salão da Ana")
+                        },
+                        enabled = canEdit,
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+
+                    if (hasUnsavedBusinessName) {
+                        UnsavedChangesHint()
+                    }
+
+                    GuiaPrimaryStepButton(
+                        label = "Salvar nome",
+                        enabled = canEdit,
+                        onClick = {
+                            val normalized = normalizeBusinessName(businessName)
+                            val successMessage = if (normalized.isEmpty()) {
+                                "Nome do salão removido. Não aparece mais nas boas-vindas."
+                            } else {
+                                "Nome do salão salvo. Já vale para as próximas mensagens."
+                            }
+                            execute(
+                                target = SettingsFeedbackTarget.BUSINESS_NAME,
+                                success = successMessage,
+                                onSuccess = {
+                                    businessNameTouched = false
+                                    businessName = normalized
+                                },
+                            ) {
+                                settings.saveBusinessName(normalized)
+                            }
+                        },
+                    )
+
+                    if (businessNameFeedback.isNotBlank()) {
+                        MensagensStatusBanner(
+                            message = businessNameFeedback,
+                            isError = businessNameFeedbackIsError,
+                            onDismiss = { businessNameFeedback = "" },
+                        )
+                    }
+                }
+            }
+
+            // 2) Cartão "Jeito de falar": só os 4 estilos prontos, "Ver exemplo" e "Salvar"
             InstalacaoCard {
                 Column(
                     modifier = Modifier
@@ -813,6 +908,7 @@ fun SettingsPanel(
         ExemploConversaDialog(
             initialStylePresetId = stylePresetId,
             busy = busy,
+            businessName = businessName,
             onUseStyle = { chosen ->
                 val picked = presetSelectionFor(chosen.stylePresetId)
                 presetTouched = true

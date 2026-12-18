@@ -3,6 +3,8 @@ package com.barberflow.app.conversation
 import com.barberflow.app.data.AppDatabase
 import com.barberflow.app.data.ConversationPreferencesEntity
 import com.barberflow.app.data.effectivePriceCents
+import com.barberflow.app.data.businessNameOf
+import com.barberflow.app.data.normalizeBusinessName
 import java.text.Normalizer
 import java.time.Instant
 import java.time.LocalDate
@@ -38,6 +40,13 @@ internal fun whatsappBold(raw: String, fallback: String = ""): String {
     val clean = raw.replace("*", "").replace(Regex("\\s+"), " ").trim()
         .ifEmpty { fallback.replace("*", "").replace(Regex("\\s+"), " ").trim() }
     return if (clean.isEmpty()) "" else "*$clean*"
+}
+
+/** Prefixa `*<nome>*\n` na saudação quando o nome do salão está preenchido; vazio mantém o texto intacto. */
+internal fun prependBusinessName(greeting: String, businessName: String): String {
+    val normalized = normalizeBusinessName(businessName)
+    if (normalized.isEmpty()) return greeting
+    return if (greeting.isEmpty()) "*$normalized*" else "*$normalized*\n$greeting"
 }
 
 /** Formats inside the same transaction as the reservation and its immutable outbox entry. */
@@ -79,7 +88,8 @@ class ConversationReplyFormatter(private val db: AppDatabase) {
             concise = preferences.styleConcise,
             withClientName = firstName != null,
         )
-        val intro = MessageTemplates.render(key, overrideBody = null, values = values, fallback = null, styleBody = styleBody)
+        val renderedIntro = MessageTemplates.render(key, overrideBody = null, values = values, fallback = null, styleBody = styleBody)
+        val intro = if (key == "greeting") prependBusinessName(renderedIntro, businessNameOf(preferences.frameTitle)) else renderedIntro
         val instructions = when (key) {
             "greeting", "expired" -> transition.reply.removePrefix(defaults.greeting).trimStart()
             "invalid" -> transition.reply.removePrefix(defaults.invalidInput).trimStart()
