@@ -81,7 +81,10 @@ import com.barberflow.app.instalacao.NotificationAccessProblem
 import com.barberflow.app.instalacao.RoboGuiaScreen
 import com.barberflow.app.instalacao.notificationAccessProblem
 import com.barberflow.app.instalacao.startSettingsActivitySafely
+import com.barberflow.app.messaging.BarberRequestAlerts
+import com.barberflow.app.messaging.CLIENT_LINKED_ELSEWHERE_MESSAGE
 import com.barberflow.app.messaging.ConversationBindings
+import com.barberflow.app.messaging.ReturnToRobotResult
 import com.barberflow.app.messaging.ConversationDisplayState
 import com.barberflow.app.messaging.MessagingSettings
 import com.barberflow.app.messaging.UNSUPPORTED_ANDROID_ROBOT_MESSAGE
@@ -99,8 +102,6 @@ import java.util.concurrent.atomic.AtomicBoolean
 private const val CONVERSAS_UI_PREFS = "conversas_ui"
 private const val KEY_EVERYONE_BANNER_DISMISSED = "everyone_banner_dismissed"
 private const val SETUP_REQUIRED_MESSAGE = "Termine o passo a passo “Ligar o robô” na Instalação."
-private const val CLIENT_LINKED_ELSEWHERE_MESSAGE =
-    "Esse cliente já está ligado a outra conversa. Cada cliente só pode ter uma conversa, para ninguém ver o horário de outra pessoa. Use \"Separar do cliente\" para o robô cadastrar essa pessoa de novo."
 private const val NOTIFICATION_SETTINGS_FALLBACK_MESSAGE =
     "Não foi possível abrir. Abra as Configurações do celular e procure “Acesso a notificações”."
 private const val APP_DETAILS_FALLBACK_MESSAGE =
@@ -117,7 +118,11 @@ fun OperationalConversationsPanel(
     val lifecycleOwner = LocalLifecycleOwner.current
     val settings = remember { MessagingSettings(context) }
     val uiPrefs = remember { context.applicationContext.getSharedPreferences(CONVERSAS_UI_PREFS, Context.MODE_PRIVATE) }
-    val bindings = remember { ConversationBindings(db) }
+    // Qualquer ação que tire a conversa da espera (devolver, bloquear, separar...) também tira o aviso dela do celular.
+    val bindings = remember(db) {
+        val alerts = BarberRequestAlerts(context)
+        ConversationBindings(db, onLeftWaiting = { alerts.cancel(it) })
+    }
     val readRetryState = remember(db) { mutableIntStateOf(0) }
     var readFailedAttempt by remember(db) { mutableIntStateOf(-1) }
     val readRetry = readRetryState.intValue
@@ -490,11 +495,9 @@ fun OperationalConversationsPanel(
                             requestBlock(conversation.conversationId, displayName)
                         } else {
                             execute(conversation.conversationId) {
-                                val clientId = conversation.clientId
-                                when {
-                                    clientId != null && bindings.clientLinkedElsewhere(conversation.conversationId, clientId) ->
-                                        CLIENT_LINKED_ELSEWHERE_MESSAGE to true
-                                    bindings.resume(conversation.conversationId) -> "Conversa devolvida ao robô." to false
+                                when (bindings.returnToRobot(conversation.conversationId)) {
+                                    ReturnToRobotResult.CLIENT_LINKED_ELSEWHERE -> CLIENT_LINKED_ELSEWHERE_MESSAGE to true
+                                    ReturnToRobotResult.RETURNED -> "Conversa devolvida ao robô." to false
                                     else -> "Não foi possível devolver ao robô." to true
                                 }
                             }

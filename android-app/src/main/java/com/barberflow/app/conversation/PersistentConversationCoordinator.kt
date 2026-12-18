@@ -14,6 +14,20 @@ import java.time.format.ResolverStyle
 import java.util.Locale
 import java.util.UUID
 
+/** O que o robô fez com um horário de verdade (para avisar o dono no celular depois da gravação). */
+enum class BookingChangeKind { BOOKED, CANCELLED, RESCHEDULED }
+
+/**
+ * Um agendamento que o robô acabou de criar, cancelar ou remarcar. Só existe quando a loja realmente mudou
+ * (nunca num COMPLETE que apenas carrega a reserva anterior). [previousStartsAtEpochMs] é o início ANTES da mudança
+ * (cancelar e remarcar), lido antes de gravar.
+ */
+data class BookingChange(
+    val kind: BookingChangeKind,
+    val appointmentId: String,
+    val previousStartsAtEpochMs: Long? = null,
+)
+
 data class ProcessResult(
     val session: Session,
     val reply: String? = null,
@@ -21,6 +35,10 @@ data class ProcessResult(
     val bookingId: String? = null,
     val outboxId: String? = null,
     val unrecognizedInput: Boolean = false,
+    /** O cliente pediu um atendente nesta mensagem (transição para HUMAN). Só no robô de verdade. */
+    val humanRequested: Boolean = false,
+    /** Mudança real de agendamento nesta mensagem. Só no robô de verdade. */
+    val bookingChange: BookingChange? = null,
 )
 
 private val REJECTED_NAME_PREFIXES = listOf(
@@ -283,6 +301,7 @@ class PersistentConversationCoordinator(
                 reply,
                 outboxId = outboxId,
                 unrecognizedInput = reply != null && transition.unrecognizedInput,
+                humanRequested = operational && current.step != Step.HUMAN && next.step == Step.HUMAN,
             )
         }
         val normalizedInput = normalize(text)
@@ -330,6 +349,15 @@ class PersistentConversationCoordinator(
         val confirmationAction = transition.command is Command.ConfirmBooking ||
             transition.command is Command.CancelBooking ||
             transition.command is Command.RescheduleBooking
+        // Estado do agendamento ANTES de gravar: é o que separa uma mudança de verdade (aviso ao dono) de um COMPLETE
+        // que só repete uma reserva antiga. Só no robô de verdade; o simulador não lê nada a mais.
+        val commandBeforeConfirm = transition.command
+        val appointmentBefore = if (!operational) null else when (commandBeforeConfirm) {
+            is Command.ConfirmBooking -> dao.appointment(bookingKey)
+            is Command.CancelBooking, is Command.RescheduleBooking ->
+                transition.session.targetAppointmentId?.let { dao.appointment(it) }
+            null -> null
+        }
         transition = when (transition.command) {
             is Command.ConfirmBooking -> confirm(transition, clientId, bookingKey, now, conversationId, menusOnly, preferences)
             is Command.CancelBooking, is Command.RescheduleBooking -> confirmExisting(transition, clientId, bookingKey, now, conversationId, menusOnly, preferences)
@@ -375,13 +403,35 @@ class PersistentConversationCoordinator(
             check(dao.enqueue(OutboxEntity(id, conversationId, it, deduplicationKey)) != -1L) { "Reply key already exists" }
             id
         }
+        val bookingChange = if (operational && isConfirmation) {
+            realBookingChange(commandBeforeConfirm, appointmentBefore, completedAppointmentId)
+        } else null
         ProcessResult(
             next,
             reply,
             bookingId = completedAppointmentId,
             outboxId = outboxId,
             unrecognizedInput = reply != null && transition.unrecognizedInput,
+            humanRequested = operational && current.step != Step.HUMAN && next.step == Step.HUMAN,
+            bookingChange = bookingChange,
         )
+    }
+
+    /** Compara o antes com o depois: só devolve mudança quando a loja realmente mudou (reserve/cancel/reschedule são idempotentes). */
+    private suspend fun realBookingChange(command: Command?, before: AppointmentEntity?, completedId: String?): BookingChange? = when (command) {
+        is Command.ConfirmBooking ->
+            if (before == null && !completedId.isNullOrBlank()) BookingChange(BookingChangeKind.BOOKED, completedId) else null
+        is Command.CancelBooking ->
+            if (before != null && before.status == "CONFIRMED" && db.dao().appointment(before.id)?.status == "CANCELLED") {
+                BookingChange(BookingChangeKind.CANCELLED, before.id, before.startsAtEpochMs)
+            } else null
+        is Command.RescheduleBooking -> {
+            val after = before?.let { db.dao().appointment(it.id) }
+            if (before != null && after != null && before.status == "CONFIRMED" && after.status == "CONFIRMED" &&
+                after.startsAtEpochMs != before.startsAtEpochMs
+            ) BookingChange(BookingChangeKind.RESCHEDULED, before.id, before.startsAtEpochMs) else null
+        }
+        null -> null
     }
 
     /** This is an operator action. No inbound message may resume a human-controlled session. */

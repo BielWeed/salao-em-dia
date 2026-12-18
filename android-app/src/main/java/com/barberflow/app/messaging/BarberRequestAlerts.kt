@@ -1,0 +1,211 @@
+package com.barberflow.app.messaging
+
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.util.Log
+import androidx.core.app.NotificationCompat
+import com.barberflow.app.MainActivity
+import com.barberflow.app.R
+import com.barberflow.app.conversation.extractFirstName
+import com.barberflow.app.data.AppDatabase
+import com.barberflow.app.ui.shell.MainTab
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import java.util.concurrent.Executors
+
+/**
+ * Aviso no celular quando um cliente pede para falar com o barbeiro (plano aprovado 18/12/2026).
+ *
+ * Regras que esta classe garante:
+ * - Uma notificação POR CONVERSA (`tag = conversationId`, id 7105): o mesmo pedido de novo substitui o primeiro.
+ * - Nunca lança para dentro do robô: sem permissão, com notificações desligadas ou com erro do sistema, não posta e segue.
+ * - Na tela bloqueada só aparece a versão genérica, sem o nome do cliente (`VISIBILITY_PRIVATE` + versão pública).
+ * - Toque e "Ver cliente" abrem a tela Clientes; "Já atendi, devolver ao robô" vai para [ReturnToRobotReceiver].
+ * - Cada conversa tem as próprias intenções (`data` única), explícitas e imutáveis: uma notificação nunca age sobre outra.
+ */
+internal class BarberRequestAlerts(
+    context: Context,
+    /** Costura de teste: troca a entrega ao sistema (para simular `SecurityException`). */
+    private val notifier: ((String?, Int, Notification) -> Unit)? = null,
+) {
+    private val context: Context = context.applicationContext ?: context
+
+    /** Devolve `true` só se a notificação saiu de verdade. Nunca lança. */
+    fun raise(conversationId: String, displayName: String): Boolean = try {
+        if (!RobotAlerts.canPost(context)) {
+            false
+        } else {
+            ensureChannel()
+            deliver(conversationId, build(conversationId, displayName))
+            true
+        }
+    } catch (error: Exception) {
+        Log.w(TAG, "aviso de pedido do barbeiro não saiu: ${error.javaClass.simpleName}")
+        false
+    }
+
+    /** Tira o aviso desta conversa da bandeja. Nunca lança. */
+    fun cancel(conversationId: String) {
+        try {
+            context.getSystemService(NotificationManager::class.java)?.cancel(conversationId, NOTIFICATION_ID)
+        } catch (error: Exception) {
+            Log.w(TAG, "não consegui limpar o aviso de pedido do barbeiro: ${error.javaClass.simpleName}")
+        }
+    }
+
+    private fun deliver(conversationId: String, notification: Notification) {
+        val send = notifier
+        if (send != null) {
+            send(conversationId, NOTIFICATION_ID, notification)
+        } else {
+            val manager = context.getSystemService(NotificationManager::class.java)
+                ?: throw IllegalStateException("NotificationManager unavailable")
+            manager.notify(conversationId, NOTIFICATION_ID, notification)
+        }
+    }
+
+    private fun build(conversationId: String, displayName: String): Notification {
+        val title = title(displayName)
+        val text = text(extractFirstName(displayName))
+        val data = dataFor(conversationId)
+        val open = PendingIntent.getActivity(
+            context,
+            requestCode(conversationId),
+            MainActivity.openTabIntent(context, MainTab.CLIENTES, data),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
+        val giveBack = PendingIntent.getBroadcast(
+            context,
+            requestCode(conversationId),
+            ReturnToRobotReceiver.intentFor(context, conversationId),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
+        val generic = NotificationCompat.Builder(context, CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_stat_robo)
+            .setContentTitle(PUBLIC_TITLE)
+            .build()
+        return NotificationCompat.Builder(context, CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_stat_robo)
+            .setContentTitle(title)
+            .setContentText(text)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(text))
+            .setContentIntent(open)
+            .addAction(NotificationCompat.Action.Builder(0, ACTION_VIEW, open).build())
+            // Desfaz o silêncio do robô naquela conversa: no Android 12+ pede o desbloqueio do celular antes.
+            .addAction(NotificationCompat.Action.Builder(0, ACTION_GIVE_BACK, giveBack).setAuthenticationRequired(true).build())
+            .setAutoCancel(true)
+            .setOnlyAlertOnce(true)
+            .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+            .setPublicVersion(generic)
+            .setCategory(NotificationCompat.CATEGORY_MESSAGE)
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .build()
+    }
+
+    private fun ensureChannel() {
+        val manager = context.getSystemService(NotificationManager::class.java) ?: return
+        // Criar um canal que já existe não muda nada: o que o dono ajustou nas configurações do celular vale.
+        manager.createNotificationChannel(
+            NotificationChannel(CHANNEL_ID, CHANNEL_NAME, NotificationManager.IMPORTANCE_HIGH).apply {
+                lockscreenVisibility = Notification.VISIBILITY_PRIVATE
+                description = "Avisa quando um cliente pede para falar com o barbeiro e o robô para de responder."
+            },
+        )
+    }
+
+    companion object {
+        private const val TAG = "BarberRequestAlerts"
+        const val CHANNEL_ID = "pedido_barbeiro"
+        const val CHANNEL_NAME = "Cliente pediu o barbeiro"
+        const val NOTIFICATION_ID = 7105
+        const val PUBLIC_TITLE = "Um cliente quer falar com o barbeiro"
+        const val ACTION_VIEW = "Ver cliente"
+        const val ACTION_GIVE_BACK = "Já atendi, devolver ao robô"
+
+        fun title(name: String): String = "$name quer falar com o barbeiro"
+
+        fun text(firstName: String?): String =
+            "O robô parou de responder ${firstName ?: "essa pessoa"}. Responda no WhatsApp e, quando terminar, devolva ao robô na tela Clientes."
+
+        /** `data` única por conversa: sem isso o Android trataria as intenções de duas conversas como a mesma. */
+        internal fun dataFor(conversationId: String): Uri =
+            Uri.Builder().scheme("barberflow").authority("pedido-barbeiro").appendPath(conversationId).build()
+
+        private fun requestCode(conversationId: String): Int = NOTIFICATION_ID * 31 + conversationId.hashCode()
+    }
+}
+
+/**
+ * O botão "Já atendi, devolver ao robô" da notificação. Não exportado: só recebe a intenção imutável que o próprio app
+ * pôs na notificação. Valida a ação e o formato do id ANTES de abrir o banco e roda o MESMO caminho seguro do cartão
+ * da tela Clientes ([ConversationBindings.returnToRobot] com `requireWaitingForBarber`): nunca desbloqueia, nunca tira
+ * a pausa geral do robô, não age durante restauração ou apagamento e, se não conseguir devolver, deixa o aviso lá.
+ */
+class ReturnToRobotReceiver : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent) {
+        if (intent.action != ACTION_RETURN_TO_ROBOT) return
+        val conversationId = intent.getStringExtra(EXTRA_CONVERSATION_ID) ?: return
+        if (!ID_REGEX.matches(conversationId)) return
+        val app = context.applicationContext ?: context
+        // goAsync mantém o receptor vivo enquanto o trabalho de fundo termina (limite curto: a devolução é uma gravação
+        // pequena). Fora de uma entrega real do Android (chamada direta nos testes) ele devolve null.
+        val pending = goAsync()
+        background(
+            Runnable {
+                try {
+                    runBlocking { withTimeout(TIMEOUT_MS) { handle(app, conversationId) } }
+                } catch (cancelled: CancellationException) {
+                    Log.w(TAG, "devolução ao robô demorou demais; nada foi feito")
+                } catch (error: Exception) {
+                    Log.w(TAG, "devolução ao robô não concluída: ${error.javaClass.simpleName}")
+                } finally {
+                    pending?.finish()
+                }
+            },
+        )
+    }
+
+    private suspend fun handle(context: Context, conversationId: String) {
+        val alerts = BarberRequestAlerts(context)
+        val bindings = ConversationBindings(databaseProvider(context), onLeftWaiting = { alerts.cancel(it) })
+        when (bindings.returnToRobot(conversationId, requireWaitingForBarber = true)) {
+            // Devolveu: o próprio gancho já tirou o aviso.
+            ReturnToRobotResult.RETURNED -> Unit
+            // A conversa já não espera mais o barbeiro (devolvida, bloqueada, apagada): o aviso ficou velho.
+            ReturnToRobotResult.NOT_WAITING -> alerts.cancel(conversationId)
+            // Cliente em duas conversas, manutenção ou falha: continua esperando, o aviso continua.
+            ReturnToRobotResult.CLIENT_LINKED_ELSEWHERE, ReturnToRobotResult.MAINTENANCE, ReturnToRobotResult.FAILED -> Unit
+        }
+    }
+
+    companion object {
+        private const val TAG = "ReturnToRobotReceiver"
+        const val ACTION_RETURN_TO_ROBOT = "com.barberflow.app.action.RETURN_TO_ROBOT"
+        const val EXTRA_CONVERSATION_ID = "com.barberflow.app.extra.CONVERSATION_ID"
+        private const val TIMEOUT_MS = 8_000L
+        private val ID_REGEX = Regex("wa:[0-9a-f]{64}")
+        private val worker = Executors.newSingleThreadExecutor { task -> Thread(task, "devolver-ao-robo").apply { isDaemon = true } }
+
+        @Volatile internal var background: (Runnable) -> Unit = { task -> worker.execute(task) }
+        @Volatile internal var databaseProvider: (Context) -> AppDatabase = { AppDatabase.open(it) }
+
+        internal fun resetForTest() {
+            background = { task -> worker.execute(task) }
+            databaseProvider = { AppDatabase.open(it) }
+        }
+
+        /** Intenção explícita, com `data` única por conversa (o Android compara por ela e não pelos extras). */
+        fun intentFor(context: Context, conversationId: String): Intent =
+            Intent(context, ReturnToRobotReceiver::class.java)
+                .setAction(ACTION_RETURN_TO_ROBOT)
+                .setData(BarberRequestAlerts.dataFor(conversationId))
+                .putExtra(EXTRA_CONVERSATION_ID, conversationId)
+    }
+}

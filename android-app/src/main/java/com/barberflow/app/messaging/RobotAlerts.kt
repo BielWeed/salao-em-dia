@@ -220,7 +220,7 @@ internal class RobotAlerts(
             "Chegaram muitas mensagens de uma vez. Para proteger o número do salão, ele volta sozinho às ${clock(resumeAt, zone)}. " +
                 "Quem escrever até lá fica sem resposta automática."
 
-        private fun canPost(context: Context): Boolean {
+        internal fun canPost(context: Context): Boolean {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
                 ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
             ) {
@@ -246,7 +246,14 @@ internal class RobotAlerts(
                 null
             }
             // Canal que toca bloqueado pela dona nas configurações do celular: o aviso não chega.
-            return channel == null || channel.importance != NotificationManager.IMPORTANCE_NONE
+            if (channel != null && channel.importance == NotificationManager.IMPORTANCE_NONE) return false
+            // O aviso "cliente pediu o barbeiro" tem canal próprio: bloqueado, o dono não fica sabendo do pedido.
+            val request = try {
+                app.getSystemService(NotificationManager::class.java)?.getNotificationChannel(BarberRequestAlerts.CHANNEL_ID)
+            } catch (_: Exception) {
+                null
+            }
+            return request == null || request.importance != NotificationManager.IMPORTANCE_NONE
         }
     }
 }

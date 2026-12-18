@@ -3,6 +3,7 @@ package com.barberflow.app
 import android.content.Context
 import android.content.Intent
 import android.graphics.Color
+import android.net.Uri
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
@@ -10,10 +11,12 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import com.barberflow.app.data.AppDatabase
 import com.barberflow.app.ui.shell.Destination
 import com.barberflow.app.ui.shell.InstallItem
+import com.barberflow.app.ui.shell.MainTab
 import dagger.hilt.android.AndroidEntryPoint
 import javax.inject.Inject
 
@@ -21,6 +24,8 @@ import javax.inject.Inject
 class MainActivity : ComponentActivity() {
     @Inject lateinit var database: AppDatabase
     private var openUpdatesRequest by mutableIntStateOf(0)
+    private var openTabRequest by mutableIntStateOf(0)
+    private var openTabName by mutableStateOf<String?>(null)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -28,11 +33,21 @@ class MainActivity : ComponentActivity() {
         if (initialOpenUpdates) {
             intent?.removeExtra(EXTRA_OPEN_UPDATES)
         }
+        val initialOpenTab = if (savedInstanceState == null) requestedTab(intent) else null
+        if (initialOpenTab != null) {
+            intent?.removeExtra(EXTRA_OPEN_TAB)
+        }
         addOnNewIntentListener { newIntent ->
             setIntent(newIntent)
             if (wantsOpenUpdates(newIntent)) {
                 newIntent.removeExtra(EXTRA_OPEN_UPDATES)
                 openUpdatesRequest += 1
+            }
+            val tab = requestedTab(newIntent)
+            if (tab != null) {
+                newIntent.removeExtra(EXTRA_OPEN_TAB)
+                openTabName = tab.name
+                openTabRequest += 1
             }
         }
         // Android 15 já desenha sob as barras do sistema. O app só tem tema claro: ícones escuros nas duas barras.
@@ -43,18 +58,39 @@ class MainActivity : ComponentActivity() {
         setContent {
             AppEntry(
                 db = database,
-                initialDestination = if (initialOpenUpdates) {
-                    Destination.InstalacaoItem(InstallItem.ATUALIZACOES)
-                } else {
-                    null
+                initialDestination = when {
+                    initialOpenUpdates -> Destination.InstalacaoItem(InstallItem.ATUALIZACOES)
+                    initialOpenTab != null -> Destination.Tab(initialOpenTab)
+                    else -> null
                 },
                 openUpdatesRequest = openUpdatesRequest,
+                openTabRequest = openTabRequest,
+                openTab = openTabName?.let { name -> MainTab.entries.firstOrNull { it.name == name } },
             )
         }
     }
 
     companion object {
         const val EXTRA_OPEN_UPDATES: String = "com.salaoemdia.app.EXTRA_OPEN_UPDATES"
+
+        /** Nome de uma aba ([MainTab.name]) que a notificação quer abrir (Clientes para o pedido do barbeiro, Hoje para horários). */
+        const val EXTRA_OPEN_TAB: String = "com.barberflow.app.EXTRA_OPEN_TAB"
+
+        /** Abre o app numa aba. [data] só torna a intenção única por notificação (o Android compara por ela e não pelos extras). */
+        fun openTabIntent(context: Context, tab: MainTab, data: Uri? = null): Intent =
+            Intent(context, MainActivity::class.java)
+                .putExtra(EXTRA_OPEN_TAB, tab.name)
+                .setData(data)
+                .addFlags(
+                    Intent.FLAG_ACTIVITY_NEW_TASK or
+                        Intent.FLAG_ACTIVITY_SINGLE_TOP or
+                        Intent.FLAG_ACTIVITY_CLEAR_TOP,
+                )
+
+        internal fun requestedTab(intent: Intent?): MainTab? {
+            val name = intent?.getStringExtra(EXTRA_OPEN_TAB) ?: return null
+            return MainTab.entries.firstOrNull { it.name == name }
+        }
 
         fun openUpdatesIntent(context: Context): Intent =
             Intent(context, MainActivity::class.java)

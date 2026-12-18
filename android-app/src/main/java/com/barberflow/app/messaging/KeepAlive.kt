@@ -166,6 +166,8 @@ internal fun stopRobotExtras(context: Context) {
     } catch (error: RuntimeException) {
         Log.w("KeepAlive", "não consegui limpar o aviso: ${error.javaClass.simpleName}")
     }
+    // Avisos de cliente e de horário são dado de cliente: não ficam na bandeja depois de apagar ou restaurar.
+    OwnerNoticeDelivery.cancelAll(app)
     RobotWatchdog.cancel(app)
     KeepAlive.stop(app)
 }

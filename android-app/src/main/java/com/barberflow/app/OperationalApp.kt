@@ -151,6 +151,8 @@ fun OperationalApp(
     db: AppDatabase,
     initialState: AppNavigationState? = null,
     openUpdatesRequest: Int = 0,
+    openTabRequest: Int = 0,
+    openTab: MainTab? = null,
 ) {
     val defaultFlows = remember(db) { OperationalDataFlows.from(db) }
     OperationalApp(
@@ -158,6 +160,8 @@ fun OperationalApp(
         initialState = initialState,
         dataFlows = defaultFlows,
         openUpdatesRequest = openUpdatesRequest,
+        openTabRequest = openTabRequest,
+        openTab = openTab,
     )
 }
 
@@ -167,6 +171,8 @@ internal fun OperationalApp(
     initialState: AppNavigationState? = null,
     dataFlows: OperationalDataFlows,
     openUpdatesRequest: Int = 0,
+    openTabRequest: Int = 0,
+    openTab: MainTab? = null,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -305,6 +311,17 @@ internal fun OperationalApp(
             handledOpenUpdatesRequest = openUpdatesRequest
             appointmentActionsId = null
             go(nav.navigate(Destination.InstalacaoItem(InstallItem.ATUALIZACOES)))
+        }
+    }
+    var handledOpenTabRequest by remember { mutableIntStateOf(0) }
+    LaunchedEffect(openTabRequest) {
+        if (openTabRequest > handledOpenTabRequest) {
+            handledOpenTabRequest = openTabRequest
+            val tab = openTab
+            if (tab != null) {
+                appointmentActionsId = null
+                go(nav.navigate(Destination.Tab(tab)))
+            }
         }
     }
     // Sair do passo a passo pela barra inferior conclui o primeiro uso; os botões dos passos usam `navigate`/`openBarbeariaSection` e não concluem.

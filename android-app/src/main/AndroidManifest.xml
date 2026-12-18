@@ -28,6 +28,8 @@
             <intent-filter><action android:name="android.service.notification.NotificationListenerService"/></intent-filter>
         </service>
         <receiver android:name=".update.UpdateInstallReceiver" android:exported="false"/>
+        <!-- Botão "Já atendi, devolver ao robô" da notificação de pedido do barbeiro. Não exportado: só a intenção imutável do próprio app chega aqui. -->
+        <receiver android:name=".messaging.ReturnToRobotReceiver" android:exported="false"/>
         <service android:name=".messaging.RoboLigadoService" android:exported="false" android:foregroundServiceType="specialUse">
             <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE" android:value="Mantém o atendimento automático do WhatsApp Business do salão"/>
         </service>

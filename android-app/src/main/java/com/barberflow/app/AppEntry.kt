@@ -14,6 +14,7 @@ import com.barberflow.app.data.AppDatabase
 import com.barberflow.app.messaging.reconcileRobotExtras
 import com.barberflow.app.ui.shell.AppNavigationState
 import com.barberflow.app.ui.shell.Destination
+import com.barberflow.app.ui.shell.MainTab
 import com.barberflow.app.update.UpdateNotification
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -29,6 +30,8 @@ fun AppEntry(
     db: AppDatabase,
     initialDestination: Destination? = null,
     openUpdatesRequest: Int = 0,
+    openTabRequest: Int = 0,
+    openTab: MainTab? = null,
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -82,6 +85,8 @@ fun AppEntry(
             db = db,
             initialState = initialNavState,
             openUpdatesRequest = openUpdatesRequest,
+            openTabRequest = openTabRequest,
+            openTab = openTab,
         )
     }
 }

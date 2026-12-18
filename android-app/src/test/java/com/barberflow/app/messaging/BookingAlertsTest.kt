@@ -1,0 +1,284 @@
+package com.barberflow.app.messaging
+
+import android.Manifest
+import android.app.Notification
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.content.Context
+import androidx.room.Room
+import androidx.test.core.app.ApplicationProvider
+import com.barberflow.app.MainActivity
+import com.barberflow.app.conversation.BookingChangeKind
+import com.barberflow.app.conversation.PersistentConversationCoordinator
+import com.barberflow.app.data.AppDatabase
+import com.barberflow.app.data.AppointmentEntity
+import com.barberflow.app.data.BookingStore
+import com.barberflow.app.data.BotSettingsEntity
+import com.barberflow.app.data.ClientEntity
+import com.barberflow.app.data.ProfessionalEntity
+import com.barberflow.app.data.ServiceEntity
+import com.barberflow.app.data.WorkingHoursEntity
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
+import org.robolectric.annotation.Config
+import java.time.Instant
+import java.time.LocalDateTime
+import java.time.ZoneId
+
+/**
+ * O aviso no celular dos horários que o robô marca, cancela ou remarca (plano 18/12): só mudança real, depois da
+ * gravação, um aviso por tipo de evento, sem nome na tela bloqueada.
+ */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34])
+class BookingAlertsTest {
+    private val context = ApplicationProvider.getApplicationContext<Context>()
+    private val app: android.app.Application get() = context as android.app.Application
+    private val manager: NotificationManager get() = context.getSystemService(NotificationManager::class.java)
+    private val zone = ZoneId.of("America/Sao_Paulo")
+    private lateinit var db: AppDatabase
+    private lateinit var bindings: ConversationBindings
+    private val chat = "wa:" + "a".repeat(64)
+    // 16/09/2026 09:00 em Brasília (quarta-feira).
+    private val start = Instant.parse("2026-09-16T12:00:00Z").toEpochMilli()
+    private var t = start
+    private val fake = FakeMessagingAdapter()
+    private var delivered = 0
+
+    private fun open() = Room.databaseBuilder(context, AppDatabase::class.java, "booking-alerts-test.db").build()
+    private fun epoch(day: String, time: String): Long =
+        LocalDateTime.parse("${day}T$time").atZone(zone).toInstant().toEpochMilli()
+
+    private fun processor(
+        snapshotCurrent: suspend () -> Boolean = { true },
+        sink: suspend (OwnerNotice) -> Unit = { notice ->
+            delivered++
+            OwnerNoticeDelivery.deliver(context, db, notice)
+        },
+    ) = OperationalMessageProcessor(db, fake, { true }, now = { t }, snapshotCurrent = snapshotCurrent, onOwnerNotice = sink)
+
+    /** Uma mensagem do cliente, um segundo depois da anterior. */
+    private suspend fun say(body: String, key: String = "e-${t + 1000}", p: OperationalMessageProcessor = processor()) {
+        t += 1000
+        p.process(OperationalBatch(chat, OperationalIdentitySource.SHORTCUT, "Contato", listOf(OperationalEvent(key, body, t, own = false))))
+    }
+
+    private suspend fun sayAll(vararg bodies: String) = bodies.forEach { say(it) }
+
+    private fun notifications() = shadowOf(manager).allNotifications
+    private fun Notification.title() = extras.getCharSequence(Notification.EXTRA_TITLE).toString()
+    private fun Notification.bigText() = extras.getCharSequence(Notification.EXTRA_BIG_TEXT).toString()
+    private fun posted(tag: String): Notification? = shadowOf(manager).getNotification(tag, BookingAlerts.NOTIFICATION_ID)
+
+    @Before fun setup() = runBlocking {
+        context.deleteDatabase("booking-alerts-test.db")
+        context.getSharedPreferences("messaging_safety", Context.MODE_PRIVATE).edit().clear().commit()
+        MessagingSettings(context).apply { operationalEnabled = true; paused = false }
+        shadowOf(app).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
+        db = open()
+        bindings = ConversationBindings(db)
+        db.dao().saveSettings(BotSettingsEntity(paused = true))
+        db.dao().saveClient(ClientEntity("client", "João Silva", ""))
+        db.dao().saveService(ServiceEntity("cut", "Corte", 30, 1990))
+        db.dao().saveProfessional(ProfessionalEntity("barber", "Marcos"))
+        db.dao().saveWorkingHours(WorkingHoursEntity("wed", "barber", 3, 9 * 60, 18 * 60))
+        bindings.observe(chat, "Contato", start)
+        assertTrue(bindings.link(chat, "client"))
+        assertTrue(bindings.resume(chat, 0))
+    }
+
+    @After fun teardown() {
+        db.close()
+        context.deleteDatabase("booking-alerts-test.db")
+    }
+
+    private suspend fun bookThroughTheRobot(): AppointmentEntity {
+        sayAll("oi", "1", "1", "1", "1", "1")
+        assertEquals("REVIEW", db.dao().conversation(chat)?.step)
+        say("1", key = "confirm-booking")
+        return db.dao().appointments().first().single { it.status == "CONFIRMED" }
+    }
+
+    private suspend fun reserve(id: String, time: String): AppointmentEntity {
+        val at = epoch("2026-09-16", time)
+        val appointment = AppointmentEntity(id, "client", "barber", "cut", at, at + 30 * 60_000L, "CONFIRMED")
+        assertTrue(BookingStore(db).reserve(appointment))
+        return appointment
+    }
+
+    // ---------- os textos aprovados ----------
+
+    @Test fun `approved texts, word for word`() {
+        val at = epoch("2026-12-18", "15:30") // sexta-feira
+        val booked = BookingNotice(BookingChangeKind.BOOKED, "a1", "Maria Souza", at, null, "Corte", "Marcos", zone)
+        assertEquals("Novo horário: Maria Souza", BookingAlerts.title(BookingChangeKind.BOOKED, "Maria Souza"))
+        assertEquals("Sexta-feira 18/12 às 15:30 · Corte com Marcos", BookingAlerts.text(booked))
+        val cancelled = booked.copy(kind = BookingChangeKind.CANCELLED, previousStartsAtEpochMs = at)
+        assertEquals("Horário cancelado: Maria Souza", BookingAlerts.title(BookingChangeKind.CANCELLED, "Maria Souza"))
+        assertEquals("18/12 às 15:30 ficou livre", BookingAlerts.text(cancelled))
+        val rescheduled = booked.copy(
+            kind = BookingChangeKind.RESCHEDULED, previousStartsAtEpochMs = epoch("2026-12-17", "10:00"), startsAtEpochMs = at,
+        )
+        assertEquals("Horário remarcado: Maria Souza", BookingAlerts.title(BookingChangeKind.RESCHEDULED, "Maria Souza"))
+        assertEquals("17/12 às 10:00 → 18/12 às 15:30", BookingAlerts.text(rescheduled))
+        assertEquals("Novo horário marcado pelo robô", BookingAlerts.publicTitle(BookingChangeKind.BOOKED))
+    }
+
+    @Test fun `tags are separate per kind of event, the rescheduled one carries the new start`() {
+        val at = epoch("2026-12-18", "15:30")
+        val base = BookingNotice(BookingChangeKind.BOOKED, "a1", "Maria", at, null, "Corte", "Marcos", zone)
+        assertEquals("novo:a1", BookingAlerts.tagFor(base))
+        assertEquals("cancelado:a1", BookingAlerts.tagFor(base.copy(kind = BookingChangeKind.CANCELLED)))
+        assertEquals("remarcado:a1:$at", BookingAlerts.tagFor(base.copy(kind = BookingChangeKind.RESCHEDULED)))
+    }
+
+    // ---------- marcar ----------
+
+    @Test fun `a booking made by the robot posts one notice with the channel, the texts and Hoje as the target`() = runBlocking {
+        val appointment = bookThroughTheRobot()
+        assertEquals(1, delivered)
+        val notification = requireNotNull(posted("novo:${appointment.id}"))
+        assertEquals("Novo horário: João Silva", notification.title())
+        val at = Instant.ofEpochMilli(appointment.startsAtEpochMs).atZone(zone)
+        val hhmm = "%02d:%02d".format(at.hour, at.minute)
+        assertEquals("Quarta-feira 16/09 às $hhmm · Corte com Marcos", notification.bigText())
+        assertEquals("agenda_robo", notification.channelId)
+        val channel = requireNotNull(manager.getNotificationChannel("agenda_robo"))
+        assertEquals("Horários marcados pelo robô", channel.name.toString())
+        assertEquals(NotificationManager.IMPORTANCE_DEFAULT, channel.importance)
+        val open = shadowOf(requireNotNull(notification.contentIntent))
+        assertTrue(open.isActivityIntent)
+        assertEquals(MainActivity::class.java.name, open.savedIntent.component!!.className)
+        assertEquals("HOJE", open.savedIntent.getStringExtra(MainActivity.EXTRA_OPEN_TAB))
+        assertTrue(open.flags and PendingIntent.FLAG_IMMUTABLE != 0)
+        assertNotNull("intenção única por aviso", open.savedIntent.data)
+        assertEquals(Notification.VISIBILITY_PRIVATE, notification.visibility)
+        assertEquals("Novo horário marcado pelo robô", notification.publicVersion.extras.getCharSequence(Notification.EXTRA_TITLE).toString())
+        assertFalse(notification.setOnlyAlertOnceFlag())
+    }
+
+    private fun Notification.setOnlyAlertOnceFlag(): Boolean = (flags and Notification.FLAG_ONLY_ALERT_ONCE) == 0
+
+    @Test fun `a replayed event posts nothing more and thanks after the booking is not a booking`() = runBlocking {
+        val appointment = bookThroughTheRobot()
+        assertEquals(1, delivered)
+        // O mesmo evento de confirmação chegando de novo (reconexão): já gravado, nada a avisar.
+        say("1", key = "confirm-booking")
+        assertEquals(1, delivered)
+        // "obrigado" depois de marcado mantém a sessão em COMPLETE com a reserva anterior: não é um horário novo.
+        say("obrigado")
+        say("valeu")
+        assertEquals(1, delivered)
+        assertEquals(1, notifications().size)
+        assertNotNull(posted("novo:${appointment.id}"))
+    }
+
+    @Test fun `a booking that fails because the slot got taken posts nothing`() = runBlocking {
+        sayAll("oi", "1", "1", "1", "1", "1")
+        val chosen = requireNotNull(db.dao().conversation(chat))
+        // Outra pessoa ocupa o horário escolhido antes do "1" de confirmar.
+        val taken = epoch(requireNotNull(chosen.date), requireNotNull(chosen.time))
+        db.dao().insertAppointment(AppointmentEntity("rival", "client", "barber", "cut", taken, taken + 30 * 60_000L, "CONFIRMED"))
+        say("1", key = "confirm-booking")
+        assertEquals(0, delivered)
+        assertTrue(notifications().isEmpty())
+    }
+
+    @Test fun `a batch that rolls back after the booking never notifies`() = runBlocking {
+        sayAll("oi", "1", "1", "1", "1", "1")
+        say("1", key = "confirm-rollback", p = processor(snapshotCurrent = { db.appointmentsCount() == 0 }))
+        assertEquals("o agendamento foi desfeito junto com o lote", 0, db.appointmentsCount())
+        assertEquals(0, delivered)
+        assertTrue(notifications().isEmpty())
+    }
+
+    private suspend fun AppDatabase.appointmentsCount(): Int = dao().appointments().first().count { it.status == "CONFIRMED" }
+
+    @Test fun `the simulator coordinator never reports a booking change`() = runBlocking {
+        val simulator = PersistentConversationCoordinator(db, operational = false, pauseGate = { false })
+        var last: com.barberflow.app.conversation.ProcessResult? = null
+        for ((i, body) in listOf("oi", "1", "1", "1", "1", "1", "1").withIndex()) {
+            last = simulator.process("sim-$i", "sim-chat", "client", body, start + i * 1000L)
+        }
+        assertEquals("COMPLETE", requireNotNull(last).session.step.name)
+        assertNull(last.bookingChange)
+        assertTrue(db.dao().appointments().first().any { it.status == "CONFIRMED" })
+    }
+
+    // ---------- cancelar ----------
+
+    @Test fun `a cancellation by the robot posts its own notice and does not replace the booking notice`() = runBlocking {
+        val appointment = bookThroughTheRobot()
+        // Uma conversa COMPLETE só recomeça quando a sessão expira; aqui a sessão velha some, como no uso real depois de um tempo.
+        db.dao().deleteConversation(chat)
+        sayAll("oi", "2", "1", "2")
+        assertEquals("REVIEW", db.dao().conversation(chat)?.step)
+        say("1", key = "confirm-cancel")
+        assertEquals("CANCELLED", db.dao().appointment(appointment.id)?.status)
+        assertEquals(2, delivered)
+        val cancelled = requireNotNull(posted("cancelado:${appointment.id}"))
+        assertEquals("Horário cancelado: João Silva", cancelled.title())
+        val at = Instant.ofEpochMilli(appointment.startsAtEpochMs).atZone(zone)
+        assertEquals("16/09 às %02d:%02d ficou livre".format(at.hour, at.minute), cancelled.bigText())
+        assertNotNull("o aviso de marcado continua separado", posted("novo:${appointment.id}"))
+        assertEquals(2, notifications().size)
+    }
+
+    @Test fun `confirming a cancel that someone already did, in the app, is not a new event`() = runBlocking {
+        val appointment = reserve("bk-cancel", "16:00")
+        sayAll("oi", "2", "1", "2")
+        assertEquals("REVIEW", db.dao().conversation(chat)?.step)
+        // O dono cancela pelo app enquanto o cliente ainda decide.
+        assertTrue(BookingStore(db).cancel(appointment.id))
+        say("1", key = "confirm-cancel")
+        assertEquals(0, delivered)
+        assertTrue(notifications().isEmpty())
+    }
+
+    // ---------- remarcar ----------
+
+    @Test fun `a reschedule by the robot shows the old and the new time under its own tag`() = runBlocking {
+        val appointment = reserve("bk-move", "16:00")
+        sayAll("oi", "2", "1", "1", "1", "1")
+        assertEquals("REVIEW", db.dao().conversation(chat)?.step)
+        say("1", key = "confirm-move")
+        val moved = requireNotNull(db.dao().appointment(appointment.id))
+        assertTrue(moved.startsAtEpochMs != appointment.startsAtEpochMs)
+        assertEquals(1, delivered)
+        val notification = requireNotNull(posted("remarcado:${appointment.id}:${moved.startsAtEpochMs}"))
+        assertEquals("Horário remarcado: João Silva", notification.title())
+        fun fmt(ms: Long) = Instant.ofEpochMilli(ms).atZone(zone).let { "%02d/%02d às %02d:%02d".format(it.dayOfMonth, it.monthValue, it.hour, it.minute) }
+        assertEquals("${fmt(appointment.startsAtEpochMs)} → ${fmt(moved.startsAtEpochMs)}", notification.bigText())
+    }
+
+    // ---------- nunca derruba o robô ----------
+
+    @Test fun `without permission or with a system error nothing is posted and nothing is thrown`() {
+        val at = epoch("2026-12-18", "15:30")
+        val notice = BookingNotice(BookingChangeKind.BOOKED, "a1", "Maria", at, null, "Corte", "Marcos", zone)
+        shadowOf(app).denyPermissions(Manifest.permission.POST_NOTIFICATIONS)
+        assertFalse(BookingAlerts(context).raise(notice))
+        assertTrue(notifications().isEmpty())
+        shadowOf(app).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
+        assertFalse(BookingAlerts(context) { _, _, _ -> throw SecurityException("negado") }.raise(notice))
+        assertTrue(BookingAlerts(context).raise(notice))
+        assertEquals(1, notifications().size)
+    }
+
+    @Test fun `a failing sink never breaks the booking itself`() = runBlocking {
+        sayAll("oi", "1", "1", "1", "1", "1")
+        say("1", key = "confirm-booking", p = processor(sink = { throw IllegalStateException("sistema falhou") }))
+        assertEquals(1, db.appointmentsCount())
+    }
+}
