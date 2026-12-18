@@ -121,7 +121,7 @@ fun OperationalConversationsPanel(
     // Qualquer ação que tire a conversa da espera (devolver, bloquear, separar...) também tira o aviso dela do celular.
     val bindings = remember(db) {
         val alerts = BarberRequestAlerts(context)
-        ConversationBindings(db, onLeftWaiting = { alerts.cancel(it) })
+        ConversationBindings(db, onLeftWaiting = { alerts.ownerReturned(it) })
     }
     val readRetryState = remember(db) { mutableIntStateOf(0) }
     var readFailedAttempt by remember(db) { mutableIntStateOf(-1) }

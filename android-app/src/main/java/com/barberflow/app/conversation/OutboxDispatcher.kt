@@ -7,6 +7,18 @@ import com.barberflow.app.messaging.MessagingSettings
 import com.barberflow.app.messaging.SendResult
 import androidx.room.withTransaction
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.withContext
+import kotlin.coroutines.AbstractCoroutineContextElement
+import kotlin.coroutines.CoroutineContext
+
+/**
+ * Diz, pelo contexto da corrotina, QUAL linha da fila está saindo agora. O despachante o coloca em volta de `adapter.send`;
+ * as camadas de baixo (`ConversationBindings.deliverIfCurrent`) leem para saber se a linha é a única que HUMAN deixa passar.
+ * Assim a interface `MessagingAdapter` não muda.
+ */
+class OutboxSend(val outboxId: String) : AbstractCoroutineContextElement(OutboxSend) {
+    companion object Key : CoroutineContext.Key<OutboxSend>
+}
 
 class OutboxDispatcher(
     private val db: AppDatabase,
@@ -57,7 +69,7 @@ class OutboxDispatcher(
             return null
         }
         // Claim before the external side effect. Process death or uncertain failure must never replay it.
-        val result = try { adapter.send(message.conversationId, message.body) }
+        val result = try { withContext(OutboxSend(id)) { adapter.send(message.conversationId, message.body) } }
         catch (cancelled: CancellationException) { throw cancelled }
         catch (_: Exception) { return SendResult.Failed("Resultado incerto; verifique a conversa antes de qualquer novo envio.") }
         val quotaBlocked = MessagingSettings.isQuotaUnavailable(result)

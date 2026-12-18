@@ -189,7 +189,7 @@ internal fun ClientesScreen(db: AppDatabase, data: AppData, host: ScreenHost) {
     // O MESMO caminho seguro do botão da notificação; devolver também tira o aviso desta conversa do celular.
     val returnBindings = remember(db, appContext) {
         val alerts = BarberRequestAlerts(appContext)
-        ConversationBindings(db, onLeftWaiting = { alerts.cancel(it) })
+        ConversationBindings(db, onLeftWaiting = { alerts.ownerReturned(it) })
     }
 
     val editingStillExists = remember(clients, editingClientId) {

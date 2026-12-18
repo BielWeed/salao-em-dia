@@ -37,13 +37,16 @@ internal class BarberRequestAlerts(
 ) {
     private val context: Context = context.applicationContext ?: context
 
-    /** Devolve `true` só se a notificação saiu de verdade. Nunca lança. */
-    fun raise(conversationId: String, displayName: String): Boolean = try {
+    /**
+     * Devolve `true` só se a notificação saiu de verdade. Nunca lança.
+     * [silent]: fica na bandeja (o dono sempre vê quem espera) mas sem som nem vibração, para o celular não tocar de novo.
+     */
+    fun raise(conversationId: String, displayName: String, silent: Boolean = false): Boolean = try {
         if (!RobotAlerts.canPost(context)) {
             false
         } else {
             ensureChannel()
-            deliver(conversationId, build(conversationId, displayName))
+            deliver(conversationId, build(conversationId, displayName, silent))
             true
         }
     } catch (error: Exception) {
@@ -71,7 +74,20 @@ internal class BarberRequestAlerts(
         }
     }
 
-    private fun build(conversationId: String, displayName: String): Notification {
+    /**
+     * O DONO devolveu a conversa (botão da notificação, cartão da tela Clientes, tela Conversas): tira o aviso e zera o limite
+     * de 30 min dessa conversa, para um novo pedido do mesmo cliente tocar de novo. Não é o "0" do cliente (esse só tira o aviso).
+     */
+    fun ownerReturned(conversationId: String) {
+        cancel(conversationId)
+        try {
+            BarberRequestThrottle(context).forget(conversationId)
+        } catch (error: Exception) {
+            Log.w(TAG, "não consegui zerar o limite de avisos: ${error.javaClass.simpleName}")
+        }
+    }
+
+    private fun build(conversationId: String, displayName: String, silent: Boolean = false): Notification {
         val title = title(displayName)
         val text = text(extractFirstName(displayName))
         val data = dataFor(conversationId)
@@ -105,7 +121,8 @@ internal class BarberRequestAlerts(
             .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
             .setPublicVersion(generic)
             .setCategory(NotificationCompat.CATEGORY_MESSAGE)
-            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setPriority(if (silent) NotificationCompat.PRIORITY_LOW else NotificationCompat.PRIORITY_HIGH)
+            .setSilent(silent)
             .build()
     }
 
@@ -174,7 +191,7 @@ class ReturnToRobotReceiver : BroadcastReceiver() {
 
     private suspend fun handle(context: Context, conversationId: String) {
         val alerts = BarberRequestAlerts(context)
-        val bindings = ConversationBindings(databaseProvider(context), onLeftWaiting = { alerts.cancel(it) })
+        val bindings = ConversationBindings(databaseProvider(context), onLeftWaiting = { alerts.ownerReturned(it) })
         when (bindings.returnToRobot(conversationId, requireWaitingForBarber = true)) {
             // Devolveu: o próprio gancho já tirou o aviso.
             ReturnToRobotResult.RETURNED -> Unit

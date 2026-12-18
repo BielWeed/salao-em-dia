@@ -72,11 +72,13 @@ internal object OwnerNoticeDelivery {
         val dao = db.dao()
         val binding = dao.messagingBinding(conversationId) ?: return
         val client = binding.clientId?.let { dao.client(it) }
-        // Cliente que alterna "atendente" e "0" não faz o celular do dono tocar sem parar: 1 aviso por conversa a cada 30 min.
+        // Cliente que alterna "atendente" e "0" não faz o celular do dono tocar sem parar: o aviso TOCA no máximo 1 vez por
+        // conversa a cada 30 min. Dentro da janela ele continua aparecendo na bandeja, só que sem som nem vibração.
         val throttle = BarberRequestThrottle(context)
-        if (!throttle.allows(conversationId, at)) return
+        val rings = throttle.allows(conversationId, at)
         // A mesma regra de nome da tela Conversas: nome confirmado do cadastro, senão o rótulo do contato (nunca o nome provisório).
-        if (BarberRequestAlerts(context).raise(conversationId, safeConversationName(binding, client))) throttle.record(conversationId, at)
+        val posted = BarberRequestAlerts(context).raise(conversationId, safeConversationName(binding, client), silent = !rings)
+        if (posted && rings) throttle.record(conversationId, at)
     }
 
     private suspend fun deliverBooking(context: Context, db: AppDatabase, change: BookingChange) {
@@ -254,7 +256,7 @@ internal class BookingAlerts(
 }
 
 /**
- * Limite de 1 aviso "quer falar com o barbeiro" por conversa a cada 30 minutos.
+ * Limite de 1 TOQUE do aviso "quer falar com o barbeiro" por conversa a cada 30 minutos (dentro da janela o aviso sai silencioso).
  *
  * Fica em SharedPreferences (não em memória): sobrevive a reinício do serviço, e o app limpo/restaurado zera junto com os
  * dados (ver [OwnerNoticeDelivery.cancelAll]). A chave é o identificador da conversa, que já é um hash e não tem telefone.
@@ -275,6 +277,11 @@ internal class BarberRequestThrottle(context: Context) {
             if (key.startsWith(KEY_PREFIX) && value is Long && at - value >= WINDOW_MS) editor.remove(key)
         }
         editor.putLong(KEY_PREFIX + conversationId, at).apply()
+    }
+
+    /** O dono devolveu a conversa: o próximo pedido dela volta a tocar. */
+    fun forget(conversationId: String) {
+        preferences.edit().remove(KEY_PREFIX + conversationId).apply()
     }
 
     fun clear() {

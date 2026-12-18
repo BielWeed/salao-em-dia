@@ -1,5 +1,8 @@
 package com.barberflow.app.messaging
 
+import com.barberflow.app.conversation.HumanWaiting
+import com.barberflow.app.conversation.OutboxSend
+import kotlinx.coroutines.currentCoroutineContext
 import com.barberflow.app.data.AppDatabase
 import com.barberflow.app.data.DataMaintenanceLock
 import androidx.room.withTransaction
@@ -205,11 +208,16 @@ class ConversationBindings(
     }
     /** Serializes the final effect with operator rebind/pause/block transactions. Claim is committed separately. */
     suspend fun deliverIfCurrent(expected: ConversationBinding, permitted: () -> Boolean, effect: () -> SendResult): SendResult = db.withTransaction {
+        val outboxId = currentCoroutineContext()[OutboxSend]?.outboxId
         val current = get(expected.conversationId)
         val session = db.dao().conversation(expected.conversationId)
-        // HUMAN cala o robô, menos o aviso/lembrete do pedido de barbeiro que o despachante já reivindicou (UNCERTAIN, em voo):
-        // só o despachante chama o envio, e ele só reivindica essas linhas com a conversa ainda em HUMAN.
-        val handoffInFlight = session?.step == "HUMAN" && db.dao().humanNoticesInFlight(expected.conversationId) > 0
+        // HUMAN cala o robô, menos o aviso/lembrete do pedido de barbeiro que está sendo enviado AGORA: a linha que o despachante
+        // reivindicou ([OutboxSend], levada pelo contexto da corrotina até aqui) tem de ser `handoff:`/`wait:` da própria conversa e estar reivindicada (UNCERTAIN). Uma linha velha esquecida em
+        // UNCERTAIN por uma queda, ou qualquer outra resposta, não abre esta camada.
+        val handoffInFlight = session?.step == "HUMAN" && outboxId != null &&
+            db.dao().outboxMessage(outboxId)?.let {
+                it.conversationId == expected.conversationId && it.state == "UNCERTAIN" && HumanWaiting.isNotice(it.deduplicationKey)
+            } == true
         if (current == null || current.blocked || current.paused || current.clientId == null || current.clientId != expected.clientId ||
             current.automationSince != expected.automationSince || session?.paused == true || (session?.step == "HUMAN" && !handoffInFlight) ||
             clientLinkedElsewhere(expected.conversationId, current.clientId) || !permitted()) {

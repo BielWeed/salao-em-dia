@@ -17,6 +17,9 @@ import com.barberflow.app.data.WorkingHoursEntity
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
+import com.barberflow.app.conversation.OutboxSend
+import android.app.Notification
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -104,7 +107,7 @@ class BarberWaitingRepliesTest {
         settings = MessagingSettings(context).apply { operationalEnabled = true; paused = false; setListenerConnected(true) }
         shadowOf(app).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
         db = open()
-        bindings = ConversationBindings(db, onLeftWaiting = { BarberRequestAlerts(context).cancel(it) })
+        bindings = ConversationBindings(db, onLeftWaiting = { BarberRequestAlerts(context).ownerReturned(it) })
         db.dao().saveSettings(BotSettingsEntity(paused = true))
         db.dao().saveClient(ClientEntity("client", "João Silva", ""))
         db.dao().saveClient(ClientEntity("client2", "Pedro Lima", ""))
@@ -509,24 +512,33 @@ class BarberWaitingRepliesTest {
 
     // ---------- a porta de envio de producao ----------
 
-    @Test fun `deliverIfCurrent lets a claimed handoff notice through a HUMAN session, and nothing else`() = runBlocking {
+    @Test fun `deliverIfCurrent lets only the row being sent through a HUMAN session, and only when it is a claimed handoff or wait row`() = runBlocking {
         db.dao().saveConversation(ConversationSessionEntity(chat, "client", "HUMAN", null, null, null, null, false, clock, "bk"))
         val binding = requireNotNull(bindings.get(chat))
         var effects = 0
-        suspend fun attempt() = bindings.deliverIfCurrent(binding, { true }) { effects++; SendResult.Sent }
+        suspend fun attempt(sending: String?) =
+            if (sending == null) bindings.deliverIfCurrent(binding, { true }) { effects++; SendResult.Sent }
+            else withContext(OutboxSend(sending)) { bindings.deliverIfCurrent(binding, { true }) { effects++; SendResult.Sent } }
 
-        assertTrue("sem aviso em voo, HUMAN continua calando", attempt() is SendResult.Unavailable)
-        db.dao().enqueue(OutboxEntity("reply:x", chat, "qualquer", "reply:x", state = "UNCERTAIN", attempts = 1))
-        assertTrue("uma resposta comum em voo não abre a porta", attempt() is SendResult.Unavailable)
+        assertTrue("sem linha em voo, HUMAN continua calando", attempt(null) is SendResult.Unavailable)
+        // Linha velha esquecida em UNCERTAIN por uma queda: existe, mas NÃO é a que está saindo.
+        db.dao().enqueue(OutboxEntity("reply:stale", chat, confirmation, "handoff:$chat:$clock:stale", state = "UNCERTAIN", attempts = 1))
+        db.dao().enqueue(OutboxEntity("reply:normal", chat, "menu", "reply:normal", state = "UNCERTAIN", attempts = 1))
+        assertTrue("uma resposta comum não abre a porta, mesmo com aviso velho em UNCERTAIN", attempt("reply:normal") is SendResult.Unavailable)
+        assertTrue("sem dizer qual linha sai, a linha velha não abre a porta", attempt(null) is SendResult.Unavailable)
         db.dao().enqueue(OutboxEntity("reply:y", chat, confirmation, "handoff:$chat:$clock:y", state = "UNCERTAIN", attempts = 1))
-        assertEquals(SendResult.Sent, attempt())
+        assertEquals(SendResult.Sent, attempt("reply:y"))
         assertEquals(1, effects)
+        db.dao().enqueue(OutboxEntity("reply:pending", chat, confirmation, "handoff:$chat:$clock:p", state = "PENDING"))
+        assertTrue("linha que não foi reivindicada não abre a porta", attempt("reply:pending") is SendResult.Unavailable)
+        db.dao().enqueue(OutboxEntity("reply:other", otherChat, confirmation, "handoff:$otherChat:$clock:o", state = "UNCERTAIN", attempts = 1))
+        assertTrue("linha de outra conversa não abre a porta", attempt("reply:other") is SendResult.Unavailable)
 
         db.dao().saveMessagingBinding(binding.copy(paused = true))
-        assertTrue("o barbeiro respondeu: nem o aviso passa", attempt() is SendResult.Unavailable)
+        assertTrue("o barbeiro respondeu: nem o aviso passa", attempt("reply:y") is SendResult.Unavailable)
         db.dao().saveMessagingBinding(binding.copy(paused = false))
         db.dao().saveConversation(ConversationSessionEntity(chat, "client", "HUMAN", null, null, null, null, true, clock, "bk"))
-        assertTrue("sessão pausada pelo dono: nem o aviso passa", attempt() is SendResult.Unavailable)
+        assertTrue("sessão pausada pelo dono: nem o aviso passa", attempt("reply:y") is SendResult.Unavailable)
         assertEquals(1, effects)
     }
 
@@ -545,22 +557,46 @@ class BarberWaitingRepliesTest {
         assertEquals(reminder, sent().last())
     }
 
-    @Test fun `asking and zero over and over within minutes raises the owner alert once and never resets the quota`() = runBlocking {
+    private fun rings(n: Notification?) = n != null && n.groupAlertBehavior == Notification.GROUP_ALERT_ALL
+
+    @Test fun `asking and zero over and over within minutes always shows who waits but rings the phone once and never resets the quota`() = runBlocking {
         val generation = bindings.get(chat)!!.automationSince
         clientSays("a1", "atendente", 0)
-        assertNotNull(posted())
+        assertTrue("o primeiro pedido toca", rings(posted()))
         clientSays("z1", "0", 1)
-        assertNull(posted())
+        assertNull("o cliente voltou ao robô: nada espera", posted())
         clientSays("a2", "atendente", 2)
-        assertNull("o mesmo cliente não faz o celular tocar de novo em 30 min", posted())
+        assertNotNull("o cliente está esperando: o aviso tem de estar na bandeja", posted())
+        assertFalse("mas dentro dos 30 min não toca de novo", rings(posted()))
         clientSays("z2", "0", 3)
         clientSays("a3", "atendente", 4)
-        assertNull(posted())
+        assertNotNull(posted())
+        assertFalse(rings(posted()))
         assertEquals("o \"0\" do cliente não anda a geração", generation, bindings.get(chat)!!.automationSince)
-        assertEquals(listOf(confirmation), sent().filter { it == confirmation }.distinct())
-        // Passados 30 min o aviso volta a poder tocar.
+        // Passados 30 min do último toque, volta a tocar.
         clientSays("z3", "0", 5)
         clientSays("a4", "atendente", 40)
+        assertTrue(rings(posted()))
+    }
+
+    @Test fun `when the owner gives the conversation back, the same client asking again within 30 minutes rings again`() = runBlocking {
+        clientSays("a1", "atendente", 0)
+        assertTrue(rings(posted()))
+        t = clock + 5 * 60_000L
+        assertEquals(ReturnToRobotResult.RETURNED, bindings.returnToRobot(chat, requireWaitingForBarber = true, now = t))
+        assertNull(posted())
+        clientSays("a2", "atendente", 20)
+        assertEquals("HUMAN", db.dao().conversation(chat)?.step)
+        assertTrue("o dono devolveu: o novo pedido volta a tocar", rings(posted()))
+    }
+
+    @Test fun `the owner returning one conversation does not reset the ring limit of another`() = runBlocking {
+        clientSays("a1", "atendente", 0)
+        clientSays("o1", "atendente", 1, otherChat)
+        assertEquals(ReturnToRobotResult.RETURNED, bindings.returnToRobot(otherChat, requireWaitingForBarber = true, now = clock + 120_000L))
+        clientSays("z1", "0", 3)
+        clientSays("a2", "atendente", 4)
+        assertFalse("a outra conversa não reiniciou o limite desta", rings(posted()))
         assertNotNull(posted())
     }
 
