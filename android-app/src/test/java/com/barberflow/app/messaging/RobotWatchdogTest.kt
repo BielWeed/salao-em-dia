@@ -208,6 +208,24 @@ class RobotWatchdogTest {
         assertNull(alert())
     }
 
+    @Test fun `the watchdog, boot and package replaced never unpause a robot paused by the owner or for safety`() {
+        val pauses: List<Pair<String, () -> Unit>> = listOf(
+            "pausa da dona" to { MessagingSettings(context).paused = true },
+            "pausa de segurança" to { MessagingSettings(context).pauseForSafety() },
+        )
+        for ((label, pause) in pauses) {
+            MessagingSettings(context).paused = false
+            pause()
+            assertTrue("$label: começa pausado", MessagingSettings(context).paused)
+            repeat(3) { RobotWatchdog.run(context) }
+            assertTrue("$label: o vigia não tira a pausa", MessagingSettings(context).paused)
+            RobotWatchdogReceiver().onReceive(context, Intent(Intent.ACTION_BOOT_COMPLETED))
+            RobotWatchdogReceiver().onReceive(context, Intent(Intent.ACTION_MY_PACKAGE_REPLACED))
+            RobotWatchdog.run(context)
+            assertTrue("$label: religar o celular ou atualizar o app não tira a pausa", MessagingSettings(context).paused)
+        }
+    }
+
     @Test fun `a robot never configured does nothing, is not re-armed and the keep-alive is stopped`() {
         MessagingSettings(context).clearLocalData()
         RobotWatchdog.arm(context) // alarme antigo
