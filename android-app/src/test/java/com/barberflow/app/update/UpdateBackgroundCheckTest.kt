@@ -52,7 +52,7 @@ import javax.net.ssl.HttpsURLConnection
 
 /**
  * Checagem em segundo plano (carona no vigia do robô) e notificação de nova versão:
- * uma notificação por versionCode, falhas silenciosas sem quebrar o vigia, janela de 6 h
+ * uma notificação por versionCode, falhas silenciosas sem quebrar o vigia, janela de 1 h
  * própria respeitando checagem na abertura, toque levando à tela de atualização, limpeza
  * após atualizar e respeito total à permissão POST_NOTIFICATIONS.
  */
@@ -236,20 +236,20 @@ class UpdateBackgroundCheckTest {
         assertFalse("nunca baixa APK sozinho", UpdateCleanup.updatesDir(context).exists())
         assertTrue("nunca inicia sessão de instalação sozinho", context.packageManager.packageInstaller.mySessions.isEmpty())
 
-        // 2ª rodada logo depois (dentro das 6 h): nem vai à rede nem repete.
+        // 2ª rodada logo depois (dentro de 1 h): nem vai à rede nem repete.
         RobotWatchdog.run(context)
         assertEquals(1, fetches.get())
 
-        // Mesmo depois de 6 h e mesmo se a dona dispensou a notificação da bandeja, a MESMA versão v1 não repete.
+        // Mesmo depois de 1 h e mesmo se a dona dispensou a notificação da bandeja, a MESMA versão v1 não repete.
         notifications.cancel(UpdateNotification.NOTIFICATION_ID)
         assertNull(updateNotification())
         clock += UpdateBackgroundCheck.INTERVAL_MS
         RobotWatchdog.run(context)
-        assertEquals("após 6 h consulta a rede de novo", 2, fetches.get())
+        assertEquals("após 1 h consulta a rede de novo", 2, fetches.get())
         assertNull("mesma versão v1 já foi avisada: não repete", updateNotification())
         assertEquals(v1, store.readLastNotifiedVersionCode())
 
-        // Sai uma versão maior (v2): após mais 6 h volta a notificar.
+        // Sai uma versão maior (v2): após mais 1 h volta a notificar.
         currentBody = signedManifest(versionCode = v2, versionName = "0.7.0")
         clock += UpdateBackgroundCheck.INTERVAL_MS
         RobotWatchdog.run(context)
@@ -361,10 +361,10 @@ class UpdateBackgroundCheckTest {
         assertTrue(alarms().isEmpty())
     }
 
-    // ---------- janela de 6 h independente das 12 h + checagem na abertura conta ----------
+    // ---------- janela de 1 h própria do vigia + checagem na abertura conta ----------
 
     @Test(timeout = 30_000)
-    fun `six hour interval uses its own timestamp, counts check on open, and recovers if clock moves backwards`() = runBlocking {
+    fun `one hour interval uses its own timestamp, counts check on open, and recovers if clock moves backwards`() = runBlocking {
         val fetches = AtomicInteger(0)
         val body = signedManifest(versionCode = installedVersion) // versão atual -> sem notificação, só mede frequência
         UpdateBackgroundCheck.connectionOpener = {
@@ -372,24 +372,24 @@ class UpdateBackgroundCheckTest {
             FakeConnection(200, body, body.length.toLong())
         }
 
-        // 1) Checagem em segundo plano respeita 6 h e não mexe no carimbo das 12 h da abertura.
+        // 1) Checagem em segundo plano respeita 1 h e não mexe no carimbo da abertura.
         val t0 = clock
         RobotWatchdog.run(context)
         assertEquals(1, fetches.get())
         assertEquals(t0, store.readLastBackgroundCheckMs())
-        assertEquals("não reutiliza o carimbo de 12 h da abertura", 0L, store.readLastCheckMs())
+        assertEquals("não reutiliza o carimbo de 1 h da abertura", 0L, store.readLastCheckMs())
 
         clock = t0 + UpdateBackgroundCheck.INTERVAL_MS - 1L
         RobotWatchdog.run(context)
-        assertEquals("antes de 6 h não consulta de novo", 1, fetches.get())
+        assertEquals("antes de 1 h não consulta de novo", 1, fetches.get())
 
         clock = t0 + UpdateBackgroundCheck.INTERVAL_MS
         RobotWatchdog.run(context)
-        assertEquals("exatamente 6 h depois consulta de novo", 2, fetches.get())
+        assertEquals("exatamente 1 h depois consulta de novo", 2, fetches.get())
         assertEquals(clock, store.readLastBackgroundCheckMs())
         assertEquals(0L, store.readLastCheckMs())
 
-        // 2) Uma checagem ao abrir o app (12 h) também conta como "checado" para a janela de 6 h.
+        // 2) Uma checagem ao abrir o app também conta como "checado" para a janela de 1 h do vigia.
         setUp()
         val openFetches = AtomicInteger(0)
         val bgFetches = AtomicInteger(0)
@@ -408,30 +408,33 @@ class UpdateBackgroundCheckTest {
         assertEquals(t1, store.readLastCheckMs())
         assertEquals(0L, store.readLastBackgroundCheckMs())
 
-        clock = t1 + 60L * 60_000L
+        clock = t1 + 10L * 60_000L
         RobotWatchdog.run(context)
-        assertEquals("1 h depois da abertura não consulta no vigia", 0, bgFetches.get())
+        assertEquals("10 min depois da abertura não consulta no vigia", 0, bgFetches.get())
 
         clock = t1 + UpdateBackgroundCheck.INTERVAL_MS - 1L
         RobotWatchdog.run(context)
-        assertEquals("5h59m59s depois da abertura ainda não consulta", 0, bgFetches.get())
+        assertEquals("1 ms antes de completar o intervalo do vigia ainda não consulta", 0, bgFetches.get())
 
-        clock = t1 + UpdateBackgroundCheck.INTERVAL_MS
+        val t2 = t1 + UpdateBackgroundCheck.INTERVAL_MS
+        clock = t2
         RobotWatchdog.run(context)
-        assertEquals("6 h depois da abertura o vigia consulta", 1, bgFetches.get())
+        assertEquals("após o intervalo da abertura o vigia consulta", 1, bgFetches.get())
         assertEquals("carimbo da abertura segue intacto", t1, store.readLastCheckMs())
-        assertEquals(clock, store.readLastBackgroundCheckMs())
+        assertEquals(t2, store.readLastBackgroundCheckMs())
 
-        // 12 h depois da 1ª abertura, a checagem na abertura segue seu próprio ciclo de 12 h.
-        clock = t1 + UpdateAutoChecker.INTERVAL_MS
+        // Nova abertura após vencer o intervalo da abertura segue seu próprio ciclo sem tocar o carimbo do vigia.
+        val t3 = maxOf(t2 + 10L * 60_000L, t1 + UpdateAutoChecker.INTERVAL_MS)
+        clock = t3
         UpdateRuntime.runStartupTasks(context)
         assertEquals(2, openFetches.get())
-        assertEquals(clock, store.readLastCheckMs())
+        assertEquals(t3, store.readLastCheckMs())
+        assertEquals("carimbo do vigia segue intacto após a abertura", t2, store.readLastBackgroundCheckMs())
 
-        // E 10 min depois dessa nova abertura, o vigia enxerga que acabou de checar e pula.
-        clock += 10L * 60_000L
+        // Mesmo depois de vencer o carimbo próprio do vigia (t2), a abertura recente (t3) faz o vigia pular.
+        clock = maxOf(t3 + 10L * 60_000L, t2 + UpdateBackgroundCheck.INTERVAL_MS)
         RobotWatchdog.run(context)
-        assertEquals(1, bgFetches.get())
+        assertEquals("abertura recente faz o vigia pular mesmo após vencer o próprio carimbo", 1, bgFetches.get())
 
         // 3) Relógio voltando para trás não trava permanentemente nem vira tempestade a cada 10 min.
         store.writeLastBackgroundCheckMs(clock + 24L * 60L * 60_000L)
@@ -478,7 +481,7 @@ class UpdateBackgroundCheckTest {
                 FakeConnection(200, body, body.length.toLong())
             }
 
-            // A) Limpa no vigia, mesmo DENTRO da janela de 6 h (sem precisar ir à rede).
+            // A) Limpa no vigia, mesmo DENTRO da janela de 1 h (sem precisar ir à rede).
             RobotWatchdog.run(context)
             assertNotNull(updateNotification())
             assertEquals(1, fetches.get())
@@ -490,7 +493,7 @@ class UpdateBackgroundCheckTest {
             UpdateRuntime.ensureStartupCleanup(context)
             assertNotNull("abrir na versão antiga também mantém o aviso", updateNotification())
 
-            // Atualizou para versão igual à avisada: próxima rodada do vigia (ainda < 6 h) já limpa!
+            // Atualizou para versão igual à avisada: próxima rodada do vigia (ainda < 1 h) já limpa!
             installedVersion = advertised
             clock += 10L * 60_000L
             RobotWatchdog.run(context)

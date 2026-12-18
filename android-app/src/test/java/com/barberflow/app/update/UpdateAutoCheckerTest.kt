@@ -70,7 +70,7 @@ class UpdateAutoCheckerTest {
     }
 
     @Test(timeout = 30_000)
-    fun `auto check respects twelve hour throttle and runs again once twelve hours pass`() {
+    fun `auto check respects one hour throttle and runs again once one hour passes`() {
         val store = MemoryTimestampStore()
         var currentNow = 1_000_000_000L
         var fetchCalls = 0
@@ -95,13 +95,13 @@ class UpdateAutoCheckerTest {
         assertEquals(1, fetchCalls)
         assertEquals(currentNow, store.lastMs)
 
-        // 11h 59m 59s depois: ainda bloqueado.
+        // 1 ms antes de completar 1 h: ainda bloqueado.
         currentNow += UpdateAutoChecker.INTERVAL_MS - 1L
         assertFalse(checker.shouldRun())
         assertNull(checker.checkIfDue())
         assertEquals(1, fetchCalls)
 
-        // Exatamente 12h depois da 1ª checagem: roda de novo.
+        // Exatamente 1 h depois da 1ª checagem: roda de novo.
         currentNow += 1L
         assertTrue(checker.shouldRun())
         assertEquals(expected, checker.checkIfDue())
@@ -110,7 +110,7 @@ class UpdateAutoCheckerTest {
     }
 
     @Test(timeout = 30_000)
-    fun `network failure during auto check is swallowed silently and still throttled for twelve hours`() {
+    fun `network failure during auto check is swallowed silently and still throttled for one hour`() {
         val store = MemoryTimestampStore()
         var currentNow = 2_000_000_000L
         var fetchCalls = 0
@@ -129,8 +129,8 @@ class UpdateAutoCheckerTest {
         assertNull(checker.checkIfDue())
         assertEquals(1, fetchCalls)
 
-        // Reabrir o app 1 hora depois offline não tenta de novo.
-        currentNow += 3_600_000L
+        // Reabrir o app antes de completar 1 h offline não tenta de novo.
+        currentNow += UpdateAutoChecker.INTERVAL_MS - 1L
         assertNull(checker.checkIfDue())
         assertEquals(1, fetchCalls)
     }
@@ -181,7 +181,7 @@ class UpdateAutoCheckerTest {
     }
 
     @Test(timeout = 30_000)
-    fun `cancelled auto check does not consume the twelve hour throttle window`() {
+    fun `cancelled auto check does not consume the one hour throttle window`() {
         val store = MemoryTimestampStore()
         val currentNow = 4_000_000_000L
         val expected = sampleUpdate(expiresAt = currentNow + 86_400_000L)
@@ -206,7 +206,7 @@ class UpdateAutoCheckerTest {
         } catch (_: CancellationException) {
         }
         assertEquals(1, fetchCalls)
-        assertEquals("Cancelamento não pode gravar lastCheckMs e queimar a janela de 12 h", 0, store.writes)
+        assertEquals("Cancelamento não pode gravar lastCheckMs e queimar a janela de 1 h", 0, store.writes)
         assertEquals(0L, store.lastMs)
         assertTrue(checker.shouldRun(currentNow))
 
@@ -214,5 +214,13 @@ class UpdateAutoCheckerTest {
         assertEquals(expected, checker.checkIfDue())
         assertEquals(2, fetchCalls)
         assertEquals(currentNow, store.lastMs)
+    }
+
+    // Decisão do dono (18/12): versão nova publicada tem de aparecer em até ~1 h, não em 6–12 h.
+    // Os outros testes usam a constante e passariam com qualquer valor; este trava o número.
+    @Test
+    fun `update checks run at most one hour apart both on open and in the background`() {
+        assertEquals(60L * 60_000L, UpdateAutoChecker.INTERVAL_MS)
+        assertEquals(60L * 60_000L, UpdateBackgroundCheck.INTERVAL_MS)
     }
 }

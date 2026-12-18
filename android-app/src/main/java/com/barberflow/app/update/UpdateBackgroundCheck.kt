@@ -23,7 +23,7 @@ import javax.net.ssl.HttpsURLConnection
  * - Usa [UpdateClient] com timeouts curtos (3 s conexão, 3 s leitura, 5 s teto HTTP) somados a um teto
  *   rígido de 6 s via executor daemon limitado ([networkExecutor] + `Future.get`), protegendo o orçamento
  *   de ~10 s do `goAsync()` mesmo se o DNS travar ignorando o `connectTimeout`.
- * - Frequência máxima de 1 vez a cada 6 h em carimbo próprio (`last_background_check_ms`); uma checagem
+ * - Frequência máxima de 1 vez a cada 1 h em carimbo próprio (`last_background_check_ms`); uma checagem
  *   recente ao abrir o app (`last_auto_check_ms`) também conta como checado sem misturar os dois carimbos.
  * - Canal não configurado, rede fora, 404 (ex.: repositório ainda sem canal), assinatura inválida ou
  *   timeout falham em silêncio: sem notificação, sem erro na tela e sem jamais quebrar o vigia.
@@ -32,7 +32,7 @@ import javax.net.ssl.HttpsURLConnection
 internal object UpdateBackgroundCheck {
     private const val TAG = "UpdateBackgroundCheck"
 
-    const val INTERVAL_MS: Long = 6L * 60L * 60L * 1000L
+    const val INTERVAL_MS: Long = 1L * 60L * 60L * 1000L
     const val CONNECT_TIMEOUT_MS: Int = 3_000
     const val READ_TIMEOUT_MS: Int = 3_000
     const val HTTP_DEADLINE_NANOS: Long = 5_000_000_000L
@@ -67,7 +67,7 @@ internal object UpdateBackgroundCheck {
     internal var notificationNotifier: ((Int, Notification) -> Unit)? = null
 
     /**
-     * Executa a limpeza de notificação já instalada e, se o canal estiver configurado e o intervalo de 6 h
+     * Executa a limpeza de notificação já instalada e, se o canal estiver configurado e o intervalo de 1 h
      * tiver vencido, consulta o manifesto assinado e avisa no celular caso haja versão mais nova.
      *
      * Nunca lança e nunca adquire travas do robô. Devolve `true` apenas quando uma notificação foi postada.
@@ -77,7 +77,7 @@ internal object UpdateBackgroundCheck {
             val appContext = context.applicationContext ?: context
             val installedVersion = UpdateRuntime.installedVersionCodeProvider()
             val notifications = UpdateNotification(appContext, notifier = notificationNotifier)
-            // Mesmo dentro da janela de 6 h ou com canal desligado, limpa notificação de versão já instalada.
+            // Mesmo dentro da janela de 1 h ou com canal desligado, limpa notificação de versão já instalada.
             notifications.clearIfInstalled(installedVersion)
 
             val activeConfig = UpdateRuntime.configProvider() ?: return false
@@ -196,7 +196,7 @@ internal object UpdateBackgroundCheck {
  * Adaptador de carimbo para [UpdateAutoChecker] no modo segundo plano:
  * - leitura: considera tanto a última checagem em segundo plano quanto uma checagem recente ao abrir o app
  *   (ignorando carimbos no futuro caso o relógio do aparelho tenha voltado);
- * - escrita: grava apenas `last_background_check_ms`, preservando intacta a janela de 12 h da abertura.
+ * - escrita: grava apenas `last_background_check_ms`, preservando intacta a janela de 1 h da abertura.
  */
 private class BackgroundCheckTimestampStore(
     private val store: SharedPrefsUpdateCheckStore,

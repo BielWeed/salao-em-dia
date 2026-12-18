@@ -28,7 +28,7 @@ import kotlin.coroutines.coroutineContext
 
 /**
  * Coordena no processo o ciclo completo de atualizações dentro do app:
- * faxina de arquivos antigos ao abrir, checagem automática silenciosa (máx. 1 vez / 12 h),
+ * faxina de arquivos antigos ao abrir, checagem automática silenciosa (máx. 1 vez / 1 h),
  * consulta manual, download com progresso, conferência do APK e instalação via `PackageInstaller`.
  */
 object UpdateRuntime {
@@ -175,7 +175,7 @@ object UpdateRuntime {
         activeJob?.isActive == true || downloadActive.get() || isBusyState(_state.value)
 
     /**
-     * Executa faxina (1 vez por processo) e checagem automática (máx. 1 vez / 12 h, só se configurado),
+     * Executa faxina (1 vez por processo) e checagem automática (máx. 1 vez / 1 h, só se configurado),
      * sempre em [workScope] (independente da aba atual) e sem propagar erro de rede.
      */
     suspend fun runStartupTasks(context: Context) {
@@ -848,7 +848,7 @@ object UpdateRuntime {
 }
 
 /**
- * Roda faxina + checagem automática (12 h, silenciosa e só se configurado) ao entrar na tela inicial
+ * Roda faxina + checagem automática (1 h, silenciosa e só se configurado) ao entrar na tela inicial
  * e expõe a versão disponível para o aviso discreto "Nova versão disponível".
  */
 @Composable

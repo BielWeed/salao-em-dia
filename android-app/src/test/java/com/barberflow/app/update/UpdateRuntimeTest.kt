@@ -353,7 +353,7 @@ class UpdateRuntimeTest {
     }
 
     @Test(timeout = 30_000)
-    fun `available update persists across process restart within twelve hour throttle and clears when expired or installed`() = runBlocking {
+    fun `available update persists across process restart within one hour throttle and clears when expired or installed`() = runBlocking {
         val newerVersion = BuildConfig.VERSION_CODE + 1
         val expected = sampleUpdate(versionCode = newerVersion, versionName = "0.9.0")
         val fetchCalls = AtomicInteger(0)
@@ -368,7 +368,7 @@ class UpdateRuntimeTest {
         assertEquals(expected, UpdateRuntime.availableBannerUpdate.value)
         assertEquals(UpdateCheckState.Available(expected), UpdateRuntime.state.value)
 
-        // Simula processo encerrado e reaberto 5 minutos depois (dentro da janela de 12 h).
+        // Simula processo encerrado e reaberto 5 minutos depois (dentro da janela de 1 h).
         UpdateRuntime.resetForTest()
         UpdateRuntime.configProvider = { testConfig }
         UpdateRuntime.clockMillis = { nowMs + 5L * 60_000L }
@@ -377,7 +377,7 @@ class UpdateRuntimeTest {
             null
         }
         UpdateRuntime.runStartupTasks(app)
-        assertEquals("Reabertura dentro de 12 h não deve refazer requisição de rede", 1, fetchCalls.get())
+        assertEquals("Reabertura dentro de 1 h não deve refazer requisição de rede", 1, fetchCalls.get())
         assertEquals("Banner de atualização deve reaparecer ao reabrir o app", expected, UpdateRuntime.availableBannerUpdate.value)
         assertEquals(
             "Tela Atualizações deve continuar em Available ao reabrir o app",
@@ -433,7 +433,7 @@ class UpdateRuntimeTest {
             expiresAt = currentNow + 7L * 86_400_000L,
         )
 
-        // 1) Após Failed(NETWORK), a checagem de 12 h publica Available e o banner.
+        // 1) Após Failed(NETWORK), a checagem de 1 h publica Available e o banner.
         UpdateRuntime.manifestFetcher = { throw IOException("offline") }
         UpdateRuntime.checkForUpdates(app)
         assertEquals(UpdateCheckState.Failed(UpdateErrorKind.NETWORK), awaitState { it is UpdateCheckState.Failed })
@@ -445,7 +445,7 @@ class UpdateRuntimeTest {
         assertEquals(UpdateCheckState.Available(firstNewer), UpdateRuntime.state.value)
         assertEquals(firstNewer, UpdateRuntime.availableBannerUpdate.value)
 
-        // 2) Após InstallFailed (sem cache salvo), a próxima checagem de 12 h publica Available e o banner.
+        // 2) Após InstallFailed (sem cache salvo), a próxima checagem de 1 h publica Available e o banner.
         val store = SharedPrefsUpdateCheckStore(app)
         store.writeCachedUpdate(null)
         UpdateRuntime.setAvailableUpdateForTest(null)
@@ -462,7 +462,7 @@ class UpdateRuntimeTest {
         assertEquals(UpdateCheckState.Available(secondNewer), UpdateRuntime.state.value)
         assertEquals(secondNewer, UpdateRuntime.availableBannerUpdate.value)
 
-        // 3) Dentro da janela de 12 h, hydrateCachedUpdate também recupera de Failed e InstallFailed sem rede.
+        // 3) Dentro da janela de 1 h, hydrateCachedUpdate também recupera de Failed e InstallFailed sem rede.
         store.writeCachedUpdate(secondNewer)
         store.writeLastCheckMs(currentNow)
         val autoFetchCalls = AtomicInteger(0)
@@ -477,7 +477,7 @@ class UpdateRuntimeTest {
             null
         }
         UpdateRuntime.runStartupTasks(app)
-        assertEquals("Dentro de 12 h a hidratação não deve refazer requisição de rede", 0, autoFetchCalls.get())
+        assertEquals("Dentro de 1 h a hidratação não deve refazer requisição de rede", 0, autoFetchCalls.get())
         assertEquals(UpdateCheckState.Available(secondNewer), UpdateRuntime.state.value)
         assertEquals(secondNewer, UpdateRuntime.availableBannerUpdate.value)
 
@@ -551,7 +551,7 @@ class UpdateRuntimeTest {
             UpdateRuntime.state.value,
         )
 
-        // 3) Passam 12 h (oldUpdate já venceu) e sai newerUpdate -> executeStartupTasks troca o alvo para newerUpdate.
+        // 3) Passa 1 h (oldUpdate já venceu) e sai newerUpdate -> executeStartupTasks troca o alvo para newerUpdate.
         currentNow += UpdateAutoChecker.INTERVAL_MS
         assertTrue(isUpdateExpired(oldUpdate, currentNow))
         UpdateRuntime.manifestFetcher = { newerUpdate }

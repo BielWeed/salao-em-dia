@@ -20,7 +20,7 @@ O repositório GitHub `BielWeed/salao-em-dia` é público:
 
 ## Como funciona dentro do app
 
-1. **Checagem automática silenciosa:** ao abrir o app (no máximo 1 vez a cada 12 horas, somente quando o canal está configurado), `UpdateAutoChecker` consulta o manifesto fora da thread principal. Se houver versão mais nova válida, exibe um aviso discreto na tela inicial; qualquer falha de rede, validade ou segurança é ignorada silenciosamente na checagem automática e nenhum download começa sozinho.
+1. **Checagem automática silenciosa:** ao abrir o app (no máximo 1 vez a cada 1 hora, somente quando o canal está configurado), `UpdateAutoChecker` consulta o manifesto fora da thread principal; com o robô ligado, `UpdateBackgroundCheck` também consulta em segundo plano no máximo 1 vez a cada 1 hora (aproveitando o vigia do robô). Se houver versão mais nova válida, exibe um aviso discreto na tela inicial (e uma notificação única por versão quando detectada em segundo plano); qualquer falha de rede, validade ou segurança é ignorada silenciosamente na checagem automática e nenhum download começa sozinho.
 2. **Verificação do manifesto (`UpdateVerifier`):**
    - Envelope JSON com exatamente `payload` e `signature` em Base64 padrão.
    - Assinatura `SHA256withECDSA` (ASN.1 DER, curva EC P-256 / `secp256r1`) sobre os bytes UTF-8 exatos do `payload`.
