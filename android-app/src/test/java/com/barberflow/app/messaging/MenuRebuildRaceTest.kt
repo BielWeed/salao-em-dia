@@ -255,6 +255,7 @@ class MenuRebuildRaceTest : BarberWaitingTestBase() {
         for (i in 1..11) {
             val code = "%02d".format(Locale.ROOT, i)
             db.dao().saveService(ServiceEntity("svc-$code", "Serviço $code", 30, 2000))
+            db.dao().saveProfessionalService(ProfessionalServiceEntity("barber", "svc-$code")) // Salão: profissional só atende o serviço vinculado
         }
         clientSays("sp1", "oi", 0)
         clientSays("sp2", "1", 1)
@@ -297,6 +298,7 @@ class MenuRebuildRaceTest : BarberWaitingTestBase() {
         for (i in 1..11) {
             val code = "%02d".format(Locale.ROOT, i)
             db.dao().saveService(ServiceEntity("svc-$code", "Serviço $code", 30, 2000))
+            db.dao().saveProfessionalService(ProfessionalServiceEntity("barber", "svc-$code")) // Salão: profissional só atende o serviço vinculado
         }
         clientSays("sb1", "oi", 0)
         clientSays("sb2", "1", 1)
@@ -323,6 +325,7 @@ class MenuRebuildRaceTest : BarberWaitingTestBase() {
         for (i in 1..10) {
             val code = "%02d".format(Locale.ROOT, i)
             db.dao().saveProfessional(ProfessionalEntity("prof-$code", "Barbeiro $code", active = true))
+            db.dao().saveProfessionalService(ProfessionalServiceEntity("prof-$code", "cut")) // Salão: profissional só atende o serviço vinculado
             db.dao().saveWorkingHours(WorkingHoursEntity("wh-$code", "prof-$code", 3, 9 * 60, 18 * 60))
         }
         clientSays("pp1", "oi", 0)

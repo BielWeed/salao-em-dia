@@ -268,6 +268,7 @@ class BookingActionsConversationTest {
         assertTrue(BookingStore(db).cancel("mine"))
         db.dao().saveService(ServiceEntity("combo", "Corte Degradê + Barba Navalhada + Sobrancelha", 60, 8500))
         db.dao().saveProfessional(ProfessionalEntity("pro-long", "João Carlos Silva Ferreira"))
+        db.dao().saveProfessionalService(ProfessionalServiceEntity("pro-long", "combo")) // Salão: profissional só atende o serviço vinculado
         db.dao().saveWorkingHours(WorkingHoursEntity("wed-long", "pro-long", 3, 9 * 60, 18 * 60))
         assertTrue(
             BookingStore(db).reserve(
