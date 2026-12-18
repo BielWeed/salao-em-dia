@@ -1,0 +1,168 @@
+package com.barberflow.app.update
+
+import android.Manifest
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.content.Context
+import android.content.pm.PackageManager
+import android.os.Build
+import android.util.Log
+import androidx.core.app.NotificationCompat
+import androidx.core.content.ContextCompat
+import com.barberflow.app.MainActivity
+import com.barberflow.app.R
+
+/**
+ * Notificação no celular quando sai uma nova versão verificada do app.
+ *
+ * Regras:
+ * - Canal próprio (`versao_nova`, "Atualizações do app", IMPORTANCE_DEFAULT) e ID próprio (7104).
+ * - Aparece UMA vez por `versionCode`: não repete nas rodadas seguintes; só volta a avisar se sair versão maior.
+ * - O toque abre a [MainActivity] direto na tela de Atualizações (`UpdatePanel`), sem baixar nem instalar sozinha.
+ * - Limpa sozinha quando a versão instalada atinge ou passa a versão avisada.
+ * - Sem permissão `POST_NOTIFICATIONS`, notificações desligadas ou `SecurityException`: não posta nada e nunca quebra.
+ * - Sem nenhum dado de cliente; texto fixo com `VISIBILITY_PUBLIC`.
+ */
+internal class UpdateNotification(
+    context: Context,
+    /** Costura de teste: substitui a entrega ao `NotificationManager` (ex.: para simular `SecurityException`). */
+    private val notifier: ((Int, Notification) -> Unit)? = null,
+) {
+    private val context: Context = context.applicationContext ?: context
+    private val store = SharedPrefsUpdateCheckStore(this.context)
+
+    fun canPost(): Boolean = canPost(context)
+
+    /**
+     * Posta a notificação se [update] for mais nova que [installedVersionCode] e que a última versão avisada.
+     * Devolve `true` apenas quando a notificação foi efetivamente entregue ao sistema. Nunca lança.
+     */
+    fun notifyIfNew(
+        update: VerifiedUpdate,
+        installedVersionCode: Int = UpdateRuntime.installedVersionCodeProvider(),
+    ): Boolean = synchronized(LOCK) {
+        try {
+            if (update.versionCode <= installedVersionCode) return@synchronized false
+            if (!canPost()) return@synchronized false
+            val lastNotified = store.readLastNotifiedVersionCode()
+            if (update.versionCode <= lastNotified) return@synchronized false
+            ensureChannel()
+            val notification = buildNotification()
+            deliver(notification)
+            // Só grava depois de entregar: falha de permissão ou do sistema não queima o aviso da versão.
+            store.writeLastNotifiedVersionCode(update.versionCode)
+            true
+        } catch (error: Exception) {
+            Log.w(TAG, "aviso de nova versão não saiu: ${error.javaClass.simpleName}")
+            false
+        }
+    }
+
+    /** Limpa a notificação quando a versão já instalada é maior ou igual à versão avisada. Nunca lança. */
+    fun clearIfInstalled(
+        installedVersionCode: Int = UpdateRuntime.installedVersionCodeProvider(),
+    ): Boolean = synchronized(LOCK) {
+        try {
+            val lastNotified = store.readLastNotifiedVersionCode()
+            if (lastNotified <= 0 || installedVersionCode < lastNotified) {
+                return@synchronized false
+            }
+            if (store.isNotificationCleared()) {
+                return@synchronized false
+            }
+            context.getSystemService(NotificationManager::class.java)?.cancel(NOTIFICATION_ID)
+            store.markNotificationCleared()
+            true
+        } catch (error: Exception) {
+            Log.w(TAG, "não consegui limpar o aviso de nova versão: ${error.javaClass.simpleName}")
+            false
+        }
+    }
+
+    /** Limpa o aviso atual na bandeja (ex.: após instalação concluída dentro do app). Nunca lança. */
+    fun clear() = synchronized(LOCK) {
+        try {
+            context.getSystemService(NotificationManager::class.java)?.cancel(NOTIFICATION_ID)
+        } catch (error: Exception) {
+            Log.w(TAG, "não consegui limpar o aviso de nova versão: ${error.javaClass.simpleName}")
+        }
+        store.markNotificationCleared()
+    }
+
+    private fun deliver(notification: Notification) {
+        val send = notifier
+        if (send != null) {
+            send(NOTIFICATION_ID, notification)
+        } else {
+            val manager = context.getSystemService(NotificationManager::class.java)
+                ?: throw IllegalStateException("NotificationManager unavailable")
+            manager.notify(NOTIFICATION_ID, notification)
+        }
+    }
+
+    private fun ensureChannel() {
+        val manager = context.getSystemService(NotificationManager::class.java) ?: return
+        manager.createNotificationChannel(
+            NotificationChannel(CHANNEL_ID, CHANNEL_NAME, NotificationManager.IMPORTANCE_DEFAULT).apply {
+                lockscreenVisibility = Notification.VISIBILITY_PUBLIC
+                description = "Avisa quando sair uma nova versão do $APP_NAME."
+            },
+        )
+    }
+
+    private fun buildNotification(): Notification {
+        val open = PendingIntent.getActivity(
+            context,
+            REQUEST_OPEN_UPDATE,
+            MainActivity.openUpdatesIntent(context),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
+        return NotificationCompat.Builder(context, CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_stat_robo)
+            .setContentTitle(TITLE)
+            .setContentText(TEXT)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(TEXT))
+            .setContentIntent(open)
+            .setAutoCancel(true)
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .setCategory(NotificationCompat.CATEGORY_STATUS)
+            .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+            .build()
+    }
+
+    companion object {
+        private const val TAG = "UpdateNotification"
+        private val LOCK = Any()
+
+        /** Ponto único do nome do app neste aviso (para facilitar portar para outros apps da família). */
+        const val APP_NAME: String = "Salão em Dia"
+
+        const val CHANNEL_ID: String = "versao_nova"
+        const val CHANNEL_NAME: String = "Atualizações do app"
+        const val NOTIFICATION_ID: Int = 7104
+        private const val REQUEST_OPEN_UPDATE: Int = 7104
+
+        const val TITLE: String = "Nova versão do $APP_NAME"
+        const val TEXT: String = "Toque para atualizar o app. Leva menos de um minuto."
+
+        fun canPost(context: Context): Boolean {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+            ) {
+                return false
+            }
+            return try {
+                context.getSystemService(NotificationManager::class.java)?.areNotificationsEnabled() ?: false
+            } catch (_: Exception) {
+                false
+            }
+        }
+
+        fun clearIfInstalled(
+            context: Context,
+            installedVersionCode: Int = UpdateRuntime.installedVersionCodeProvider(),
+        ): Boolean = UpdateNotification(context).clearIfInstalled(installedVersionCode)
+    }
+}

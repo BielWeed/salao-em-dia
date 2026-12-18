@@ -333,9 +333,39 @@ object UpdateRuntime {
         runCatching { SharedPrefsUpdateCheckStore(target).writeCachedUpdate(null) }
     }
 
+    internal fun publishBackgroundUpdate(context: Context, update: VerifiedUpdate) {
+        val appContext = context.applicationContext ?: context
+        lastAppContext = appContext
+        val nowMs = clockMillis()
+        if (update.versionCode <= installedVersionCodeProvider() || isUpdateExpired(update, nowMs)) return
+        runCatching { SharedPrefsUpdateCheckStore(appContext).writeCachedUpdate(update) }
+        synchronized(scopeLock) {
+            if (isOperationRunningLocked()) return
+            when (val current = _state.value) {
+                is UpdateCheckState.NotConfigured,
+                is UpdateCheckState.Idle,
+                is UpdateCheckState.UpToDate,
+                is UpdateCheckState.Available,
+                is UpdateCheckState.Failed,
+                is UpdateCheckState.InstallFailed -> {
+                    _availableBannerUpdate.value = update
+                    _state.value = UpdateCheckState.Available(update)
+                }
+                is UpdateCheckState.NeedsPermission -> {
+                    _availableBannerUpdate.value = update
+                    if (update != current.update) {
+                        _state.value = current.copy(update = update)
+                    }
+                }
+                else -> Unit
+            }
+        }
+    }
+
     fun ensureStartupCleanup(context: Context) {
         val appContext = context.applicationContext ?: context
         lastAppContext = appContext
+        UpdateNotification.clearIfInstalled(appContext, installedVersionCodeProvider())
         hydrateCachedUpdate(appContext)
         if (!downloadActive.get() && startupCleanupDone.compareAndSet(false, true)) {
             runCatching {
@@ -752,6 +782,7 @@ object UpdateRuntime {
                 activeInstallUpdate = null
                 _availableBannerUpdate.value = null
                 clearCachedUpdate(lastAppContext)
+                lastAppContext?.let { UpdateNotification(it).clear() }
                 _state.value = UpdateCheckState.Installed(update)
             }
             is InstallCallbackEvent.Failed -> {
@@ -794,6 +825,7 @@ object UpdateRuntime {
         installedVersionCodeProvider = { BuildConfig.VERSION_CODE }
         _availableBannerUpdate.value = null
         _state.value = initialStateFromBuildConfig()
+        UpdateBackgroundCheck.resetForTest()
         UpdateInstaller.setEventListener(::handleInstallEvent)
     }
 

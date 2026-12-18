@@ -12,6 +12,9 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.barberflow.app.activation.ActivationRuntime
 import com.barberflow.app.data.AppDatabase
 import com.barberflow.app.messaging.reconcileRobotExtras
+import com.barberflow.app.ui.shell.AppNavigationState
+import com.barberflow.app.ui.shell.Destination
+import com.barberflow.app.update.UpdateNotification
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -22,7 +25,11 @@ import kotlinx.coroutines.withContext
  * (Instalação › Ativar o aparelho); agenda, clientes e exportação nunca dependem dela.
  */
 @Composable
-fun AppEntry(db: AppDatabase) {
+fun AppEntry(
+    db: AppDatabase,
+    initialDestination: Destination? = null,
+    openUpdatesRequest: Int = 0,
+) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val scope = rememberCoroutineScope()
@@ -35,6 +42,8 @@ fun AppEntry(db: AppDatabase) {
                 // Abrir o app é o momento certo (primeiro plano) para religar o modo "robô ligado", se a flag deixa e o
                 // robô deve rodar, e para garantir o alarme do vigia. Os dois nunca lançam.
                 reconcileRobotExtras(context)
+                // Se o app abriu já na versão avisada (ou superior), limpa a notificação de atualização da bandeja.
+                UpdateNotification.clearIfInstalled(context)
             }
         } catch (cancelled: CancellationException) { throw cancelled }
         catch (_: Exception) { /* a Instalação mostra o estado da ativação; o app continua abrindo */ }
@@ -67,5 +76,12 @@ fun AppEntry(db: AppDatabase) {
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
-    BarberTheme { OperationalApp(db) }
+    val initialNavState = initialDestination?.let { AppNavigationState().navigate(it) }
+    BarberTheme {
+        OperationalApp(
+            db = db,
+            initialState = initialNavState,
+            openUpdatesRequest = openUpdatesRequest,
+        )
+    }
 }

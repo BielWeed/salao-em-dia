@@ -59,14 +59,54 @@ class SharedPrefsUpdateCheckStore(context: Context) : UpdateCheckTimestampStore 
         editor.apply()
     }
 
+    /** Instante da última checagem em segundo plano (carimbo próprio, independente das 12 h da abertura). */
+    fun readLastBackgroundCheckMs(): Long = prefs.getLong(KEY_LAST_BACKGROUND_CHECK_MS, 0L)
+
+    fun writeLastBackgroundCheckMs(timestampMs: Long) {
+        prefs.edit().putLong(KEY_LAST_BACKGROUND_CHECK_MS, timestampMs).apply()
+    }
+
+    /** Último `versionCode` para o qual uma notificação de nova versão foi entregue ao sistema. */
+    fun readLastNotifiedVersionCode(): Int = prefs.getInt(KEY_LAST_NOTIFIED_VERSION_CODE, 0)
+
+    fun writeLastNotifiedVersionCode(versionCode: Int) {
+        prefs.edit()
+            .putInt(KEY_LAST_NOTIFIED_VERSION_CODE, versionCode)
+            .putBoolean(KEY_NOTIFICATION_CLEARED, false)
+            .apply()
+    }
+
+    fun isNotificationCleared(): Boolean = prefs.getBoolean(KEY_NOTIFICATION_CLEARED, false)
+
+    fun markNotificationCleared() {
+        prefs.edit().putBoolean(KEY_NOTIFICATION_CLEARED, true).apply()
+    }
+
+    fun readLastBackgroundDiagnostic(): String? = prefs.getString(KEY_LAST_BACKGROUND_DIAGNOSTIC, null)
+
+    fun writeLastBackgroundDiagnostic(diagnostic: String?) {
+        val editor = prefs.edit()
+        if (diagnostic == null) {
+            editor.remove(KEY_LAST_BACKGROUND_DIAGNOSTIC)
+        } else {
+            editor.putString(KEY_LAST_BACKGROUND_DIAGNOSTIC, diagnostic.take(MAX_DIAGNOSTIC_LENGTH))
+        }
+        editor.apply()
+    }
+
     companion object {
         internal const val PREFS_NAME: String = "barber_flow_update_prefs"
         internal const val KEY_LAST_CHECK_MS: String = "last_auto_check_ms"
+        internal const val KEY_LAST_BACKGROUND_CHECK_MS: String = "last_background_check_ms"
+        internal const val KEY_LAST_NOTIFIED_VERSION_CODE: String = "last_notified_version_code"
+        internal const val KEY_NOTIFICATION_CLEARED: String = "update_notification_cleared"
+        internal const val KEY_LAST_BACKGROUND_DIAGNOSTIC: String = "last_background_diagnostic"
         internal const val KEY_CACHED_VERSION_CODE: String = "cached_update_version_code"
         internal const val KEY_CACHED_VERSION_NAME: String = "cached_update_version_name"
         internal const val KEY_CACHED_DOWNLOAD_URL: String = "cached_update_download_url"
         internal const val KEY_CACHED_SHA256: String = "cached_update_sha256"
         internal const val KEY_CACHED_EXPIRES_AT: String = "cached_update_expires_at"
+        private const val MAX_DIAGNOSTIC_LENGTH: Int = 120
         private val VERSION_NAME_REGEX = Regex("[0-9A-Za-z][0-9A-Za-z.+_-]{0,39}")
         private val SHA256_REGEX = Regex("[a-f0-9]{64}")
     }

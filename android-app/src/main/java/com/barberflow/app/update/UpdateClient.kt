@@ -4,16 +4,36 @@ import java.net.URL
 import javax.net.ssl.HttpsURLConnection
 
 /** One explicit GET, bounded bytes/time, TLS platform trust, no redirects or credentials. */
-class UpdateClient(private val configuration: UpdateConfiguration,
-    private val open: (URL) -> HttpsURLConnection = { it.openConnection() as HttpsURLConnection }
+class UpdateClient(
+    private val configuration: UpdateConfiguration,
+    private val open: (URL) -> HttpsURLConnection = { it.openConnection() as HttpsURLConnection },
 ) {
+    private var connectTimeoutMs: Int = DEFAULT_CONNECT_TIMEOUT_MS
+    private var readTimeoutMs: Int = DEFAULT_READ_TIMEOUT_MS
+    private var deadlineNanos: Long = DEFAULT_DEADLINE_NANOS
+
+    constructor(
+        configuration: UpdateConfiguration,
+        connectTimeoutMs: Int,
+        readTimeoutMs: Int,
+        deadlineNanos: Long,
+        open: (URL) -> HttpsURLConnection = { it.openConnection() as HttpsURLConnection },
+    ) : this(configuration, open) {
+        require(connectTimeoutMs > 0 && readTimeoutMs > 0 && deadlineNanos > 0L) {
+            "Update timeouts must be positive"
+        }
+        this.connectTimeoutMs = connectTimeoutMs
+        this.readTimeoutMs = readTimeoutMs
+        this.deadlineNanos = deadlineNanos
+    }
+
     fun check(packageName: String, currentVersion: Int, now: () -> Long = System::currentTimeMillis): VerifiedUpdate? {
         val started = System.nanoTime()
         val connection = open(URL(configuration.manifestUrl))
         try {
             connection.instanceFollowRedirects = false
-            connection.connectTimeout = 15000
-            connection.readTimeout = 15000
+            connection.connectTimeout = connectTimeoutMs
+            connection.readTimeout = readTimeoutMs
             connection.requestMethod = "GET"
             connection.useCaches = false
             connection.setRequestProperty("Accept", "application/json")
@@ -25,7 +45,7 @@ class UpdateClient(private val configuration: UpdateConfiguration,
                 val buffer = ByteArray(2048)
                 while (true) {
                     val count = input.read(buffer)
-                    require(System.nanoTime() - started <= 30_000_000_000L) { "Update deadline exceeded" }
+                    require(System.nanoTime() - started <= deadlineNanos) { "Update deadline exceeded" }
                     if (count == -1) break
                     require(output.size() + count <= UpdateVerifier.MAX_BYTES) { "Manifest too large" }
                     output.write(buffer, 0, count)
@@ -34,5 +54,11 @@ class UpdateClient(private val configuration: UpdateConfiguration,
             }
             return UpdateVerifier(configuration).verify(bytes.toString(Charsets.UTF_8), packageName, currentVersion, now())
         } finally { connection.disconnect() }
+    }
+
+    companion object {
+        const val DEFAULT_CONNECT_TIMEOUT_MS: Int = 15_000
+        const val DEFAULT_READ_TIMEOUT_MS: Int = 15_000
+        const val DEFAULT_DEADLINE_NANOS: Long = 30_000_000_000L
     }
 }

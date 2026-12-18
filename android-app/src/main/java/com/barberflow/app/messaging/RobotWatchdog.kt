@@ -9,6 +9,8 @@ import android.os.SystemClock
 import android.util.Log
 import androidx.core.app.NotificationManagerCompat
 import com.barberflow.app.AppStartup
+import com.barberflow.app.update.UpdateBackgroundCheck
+import com.barberflow.app.update.UpdateNotification
 import java.util.concurrent.Executors
 
 /**
@@ -92,6 +94,7 @@ internal object RobotWatchdog {
     /** Uma rodada do vigia. Roda FORA da thread principal. Nunca lança. */
     fun run(context: Context) {
         val app = context.applicationContext
+        var robotActive = false
         try {
             if (!robotShouldRun(app)) {
                 cancel(app)
@@ -100,36 +103,49 @@ internal object RobotWatchdog {
                 RobotAlerts(app).clear()
                 return
             }
+            robotActive = true
             // Rearma primeiro: se qualquer coisa abaixo falhar, o vigia não se perde.
             arm(app)
-            val settings = MessagingSettings(app)
-            val state = RobotWatchState(app)
-            // Algum aviso que ficou gravado sem ninguém entregar (o processo morreu entre a pausa e o aviso).
-            RobotAlerts(app).drain(settings)
-            if (settings.listenerConnected) {
-                state.disconnectedStrikes = 0
-                return
-            }
-            when (listenerAccess(app)) {
-                null -> return // o sistema falhou ao responder: sem prova de que a permissão sumiu
-                false -> {
-                    // Robô ligado e sem permissão: parado para sempre até a dona liberar. Pausado: ela já sabe.
-                    if (!settings.paused) {
-                        RobotAlerts(app).raise(RobotAlertKind.PERMISSAO) { settings.alertStillApplies(RobotAlertKind.PERMISSAO) }
-                    }
-                    return
-                }
-                true -> Unit
-            }
-            // Pausada pela dona ou por segurança: ela já sabe, e não é queda. Só religa, em silêncio.
-            if (state.disconnectedStrikes >= 1 && !settings.paused) {
-                RobotAlerts(app).raise(RobotAlertKind.DESCONECTADO) { settings.alertStillApplies(RobotAlertKind.DESCONECTADO) }
-            }
-            state.disconnectedStrikes = state.disconnectedStrikes + 1
-            AppStartup.recover(app)
+            runRobotChecks(app)
         } catch (error: Exception) {
             Log.w(TAG, "rodada do vigia falhou: ${error.javaClass.simpleName}")
         }
+        if (robotActive) {
+            // Fora de qualquer trava e isolado em try/catch: uma falha de atualização nunca derruba o vigia.
+            try {
+                UpdateBackgroundCheck.runIfDue(app)
+            } catch (error: Exception) {
+                Log.w(TAG, "checagem de atualização no vigia falhou: ${error.javaClass.simpleName}")
+            }
+        }
+    }
+
+    private fun runRobotChecks(app: Context) {
+        val settings = MessagingSettings(app)
+        val state = RobotWatchState(app)
+        // Algum aviso que ficou gravado sem ninguém entregar (o processo morreu entre a pausa e o aviso).
+        RobotAlerts(app).drain(settings)
+        if (settings.listenerConnected) {
+            state.disconnectedStrikes = 0
+            return
+        }
+        when (listenerAccess(app)) {
+            null -> return // o sistema falhou ao responder: sem prova de que a permissão sumiu
+            false -> {
+                // Robô ligado e sem permissão: parado para sempre até a dona liberar. Pausado: ela já sabe.
+                if (!settings.paused) {
+                    RobotAlerts(app).raise(RobotAlertKind.PERMISSAO) { settings.alertStillApplies(RobotAlertKind.PERMISSAO) }
+                }
+                return
+            }
+            true -> Unit
+        }
+        // Pausada pela dona ou por segurança: ela já sabe, e não é queda. Só religa, em silêncio.
+        if (state.disconnectedStrikes >= 1 && !settings.paused) {
+            RobotAlerts(app).raise(RobotAlertKind.DESCONECTADO) { settings.alertStillApplies(RobotAlertKind.DESCONECTADO) }
+        }
+        state.disconnectedStrikes = state.disconnectedStrikes + 1
+        AppStartup.recover(app)
     }
 
     /**
@@ -139,6 +155,11 @@ internal object RobotWatchdog {
      */
     fun onBootOrUpdate(context: Context) {
         val app = context.applicationContext
+        try {
+            UpdateNotification.clearIfInstalled(app)
+        } catch (error: Exception) {
+            Log.w(TAG, "limpeza de aviso de atualização no boot falhou: ${error.javaClass.simpleName}")
+        }
         try {
             if (!MessagingSettings(app).operationalEnabled) return
             val state = RobotWatchState(app)
