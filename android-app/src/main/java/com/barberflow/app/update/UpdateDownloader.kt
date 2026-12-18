@@ -226,6 +226,9 @@ class UpdateDownloader(
             if (t is IOException) {
                 throw UpdateDownloadException(UpdateDownloadFailure.NETWORK_ERROR, "Download I/O error", t)
             }
+            if (t is AssertionError) {
+                throw UpdateDownloadException(UpdateDownloadFailure.NETWORK_ERROR, "Download HTTPS assertion error", t)
+            }
             throw t
         }
     }

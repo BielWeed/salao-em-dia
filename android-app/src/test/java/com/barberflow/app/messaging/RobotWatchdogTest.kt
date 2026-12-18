@@ -10,6 +10,7 @@ import android.content.Intent
 import android.os.SystemClock
 import android.provider.Settings
 import com.barberflow.app.AppStartup
+import com.barberflow.app.MainActivity
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -242,6 +243,57 @@ class RobotWatchdogTest {
         assertEquals(0, rebinds)
         assertTrue(alarms().isEmpty())
         assertNotNull(shadowOf(RuntimeEnvironment.getApplication()).nextStoppedService)
+    }
+
+    @Test fun `when license is lost with robot enabled watchdog posts one activation alert opening Activation before cancelling`() {
+        RobotWatchdog.arm(context)
+        assertEquals(1, alarms().size)
+        robotLicenseProvider = { false }
+
+        RobotWatchdog.run(context)
+
+        assertEquals(0, rebinds)
+        assertTrue("o vigia se desliga depois de avisar", alarms().isEmpty())
+        assertNotNull(shadowOf(RuntimeEnvironment.getApplication()).nextStoppedService)
+
+        val raised = requireNotNull(alert())
+        assertEquals(RobotAlerts.CHANNEL_PARADO, raised.channelId)
+        assertEquals(RobotAlerts.TITLE_STOPPED, raised.extras.getCharSequence(Notification.EXTRA_TITLE).toString())
+        assertEquals(
+            "O Salão em Dia não está ativado neste aparelho; o robô parou. Toque para ativar.",
+            raised.extras.getCharSequence(Notification.EXTRA_BIG_TEXT).toString(),
+        )
+        val pending = requireNotNull(raised.contentIntent)
+        val shadowPending = shadowOf(pending)
+        assertTrue(shadowPending.isActivityIntent)
+        assertEquals(MainActivity::class.java.name, shadowPending.savedIntent.component!!.className)
+        assertTrue("toque deve abrir Ativação", MainActivity.wantsOpenActivation(shadowPending.savedIntent))
+        assertTrue("FLAG_IMMUTABLE", shadowPending.flags and PendingIntent.FLAG_IMMUTABLE != 0)
+
+        // Uma segunda rodada sem licença não reposta o mesmo aviso.
+        RobotWatchdog.run(context)
+        assertEquals("um toque só por perda de ativação", 1, shadowOf(notifications).size())
+
+        // Sem licença, clearIfRunning não pode apagar o aviso de ativação mesmo com o ouvinte conectado.
+        val settings = MessagingSettings(context)
+        settings.setListenerConnected(true)
+        RobotAlerts(context).clearIfRunning(settings, licensed = false)
+        assertNotNull("aviso de ativação continua até ativar", alert())
+
+        // Ao ativar o aparelho, clearActivationAlert remove o aviso (sem tocar em outros tipos de aviso).
+        RobotAlerts(context).clearActivationAlert()
+        assertNull("aviso de ativação limpo após ativar", alert())
+
+        RobotAlerts(context).raise(RobotAlertKind.DESCONECTADO)
+        assertNotNull(alert())
+        RobotAlerts(context).clearActivationAlert()
+        assertNotNull("clearActivationAlert não apaga aviso de outro tipo", alert())
+        RobotAlerts(context).clear()
+
+        // Sem robô configurado, não pode postar aviso de ativação.
+        settings.clearLocalData()
+        RobotWatchdog.run(context)
+        assertNull("robô nunca ligado não posta aviso de ativação", alert())
     }
 
     @Test fun `a run delivers a pending alert signal that nobody drained`() {

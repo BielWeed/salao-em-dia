@@ -36,6 +36,8 @@ import com.barberflow.app.instalacao.EtapaInstalacao
 import com.barberflow.app.instalacao.GuiaPrimaryStepButton
 import com.barberflow.app.instalacao.proximaEtapa
 import com.barberflow.app.instalacao.rotuloBotaoFinal
+import com.barberflow.app.messaging.RobotAlerts
+import com.barberflow.app.messaging.reconcileRobotExtras
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -173,7 +175,19 @@ fun ActivationPanel(
                             val result = withContext(Dispatchers.Default) { active.activate(input) }
                             feedback = activationMessage(result)
                             feedbackIsError = result != ActivationResult.ACTIVATED
-                            if (result == ActivationResult.ACTIVATED) input = ""
+                            if (result == ActivationResult.ACTIVATED) {
+                                input = ""
+                                withContext(Dispatchers.IO) {
+                                    try {
+                                        RobotAlerts(context).clearActivationAlert()
+                                        reconcileRobotExtras(context)
+                                    } catch (cancelled: CancellationException) {
+                                        throw cancelled
+                                    } catch (_: Exception) {
+                                        // Melhor esforço: a ativação já foi gravada e a próxima abertura reconcilia.
+                                    }
+                                }
+                            }
                         } catch (cancelled: CancellationException) { throw cancelled }
                         catch (_: Exception) {
                             feedback = activationMessage(ActivationResult.STORAGE)

@@ -1,12 +1,18 @@
 package com.barberflow.app.update
 
+import android.app.AlarmManager
 import android.app.Notification
+import android.app.PendingIntent
+import android.content.BroadcastReceiver
 import android.content.Context
+import android.content.Intent
+import android.os.SystemClock
 import android.util.Log
 import com.barberflow.app.BuildConfig
 import java.net.URL
 import java.util.concurrent.Callable
 import java.util.concurrent.ExecutionException
+import java.util.concurrent.Executors
 import java.util.concurrent.SynchronousQueue
 import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
@@ -32,13 +38,24 @@ import javax.net.ssl.HttpsURLConnection
 internal object UpdateBackgroundCheck {
     private const val TAG = "UpdateBackgroundCheck"
 
+    const val ACTION_CHECK: String = "com.salaoemdia.app.UPDATE_CHECK_TICK"
     const val INTERVAL_MS: Long = 1L * 60L * 60L * 1000L
+    const val ALARM_INTERVAL_MS: Long = 4L * 60L * 60L * 1000L
     const val CONNECT_TIMEOUT_MS: Int = 3_000
     const val READ_TIMEOUT_MS: Int = 3_000
     const val HTTP_DEADLINE_NANOS: Long = 5_000_000_000L
     const val HARD_TIMEOUT_MS: Long = 6_000L
+    private const val ALARM_REQUEST_CODE: Int = 7107
 
     private val inFlight = AtomicBoolean(false)
+
+    private val alarmWorker = Executors.newSingleThreadExecutor { task ->
+        Thread(task, "atualizacao-alarme").apply { isDaemon = true }
+    }
+
+    /** Costura de teste: roda na hora. Por padrão, thread própria fora da thread principal. */
+    @Volatile
+    internal var alarmBackground: (Runnable) -> Unit = { task -> alarmWorker.execute(task) }
 
     private val networkExecutor = ThreadPoolExecutor(
         0,
@@ -65,6 +82,61 @@ internal object UpdateBackgroundCheck {
     /** Costura de teste: substitui a entrega ao `NotificationManager` no [UpdateNotification]. */
     @Volatile
     internal var notificationNotifier: ((Int, Notification) -> Unit)? = null
+
+    private fun alarmPendingIntent(context: Context, flags: Int): PendingIntent? =
+        PendingIntent.getBroadcast(
+            context,
+            ALARM_REQUEST_CODE,
+            Intent(context, UpdateCheckReceiver::class.java).setAction(ACTION_CHECK),
+            flags or PendingIntent.FLAG_IMMUTABLE,
+        )
+
+    /**
+     * Agenda o alarme inexato próprio de checagem de nova versão (~4 h), independente do robô e sem pedir
+     * permissão de alarme exato. Não faz nada quando o canal de atualização não está configurado.
+     */
+    fun armAlarm(context: Context) {
+        val app = context.applicationContext ?: context
+        if (UpdateRuntime.configProvider() == null) return
+        try {
+            val alarms = app.getSystemService(AlarmManager::class.java) ?: return
+            val pending = alarmPendingIntent(app, PendingIntent.FLAG_UPDATE_CURRENT) ?: return
+            alarms.setInexactRepeating(
+                AlarmManager.ELAPSED_REALTIME_WAKEUP,
+                SystemClock.elapsedRealtime() + ALARM_INTERVAL_MS,
+                ALARM_INTERVAL_MS,
+                pending,
+            )
+        } catch (error: Exception) {
+            Log.w(TAG, "não consegui armar o alarme de atualização: ${error.javaClass.simpleName}")
+        }
+    }
+
+    /** Garante o alarme de atualização armado sem empurrar um alarme já agendado para depois. */
+    fun ensureAlarmArmed(context: Context) {
+        val app = context.applicationContext ?: context
+        if (UpdateRuntime.configProvider() == null) return
+        try {
+            if (alarmPendingIntent(app, PendingIntent.FLAG_NO_CREATE) == null) {
+                armAlarm(app)
+            }
+        } catch (error: Exception) {
+            Log.w(TAG, "não consegui conferir o alarme de atualização: ${error.javaClass.simpleName}")
+        }
+    }
+
+    fun cancelAlarm(context: Context) {
+        val app = context.applicationContext ?: context
+        try {
+            val pending = alarmPendingIntent(app, PendingIntent.FLAG_NO_CREATE)
+            if (pending != null) {
+                app.getSystemService(AlarmManager::class.java)?.cancel(pending)
+                pending.cancel()
+            }
+        } catch (error: Exception) {
+            Log.w(TAG, "não consegui cancelar o alarme de atualização: ${error.javaClass.simpleName}")
+        }
+    }
 
     /**
      * Executa a limpeza de notificação já instalada e, se o canal estiver configurado e o intervalo de 1 h
@@ -190,6 +262,36 @@ internal object UpdateBackgroundCheck {
         manifestFetcher = null
         fetchTimeoutMs = HARD_TIMEOUT_MS
         notificationNotifier = null
+        alarmBackground = { task -> alarmWorker.execute(task) }
+    }
+}
+
+/**
+ * Recebe o alarme inexato próprio de checagem de nova versão e os avisos de boot/atualização do app.
+ * Não exportado: só o alarme explícito do próprio app e o sistema entregam eventos aqui. Roda mesmo com o robô desligado.
+ */
+class UpdateCheckReceiver : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent) {
+        val work: () -> Unit = when (intent.action) {
+            UpdateBackgroundCheck.ACTION_CHECK -> { { UpdateBackgroundCheck.runIfDue(context) } }
+            Intent.ACTION_BOOT_COMPLETED, Intent.ACTION_MY_PACKAGE_REPLACED -> {
+                {
+                    UpdateNotification.clearIfInstalled(context)
+                    UpdateBackgroundCheck.armAlarm(context)
+                }
+            }
+            else -> return
+        }
+        val pending = goAsync()
+        UpdateBackgroundCheck.alarmBackground(
+            Runnable {
+                try {
+                    work()
+                } finally {
+                    pending?.finish()
+                }
+            },
+        )
     }
 }
 
@@ -214,13 +316,23 @@ internal class StartupCheckTimestampStore(
     override fun writeLastCheckMs(timestampMs: Long) {
         store.writeLastCheckMs(timestampMs)
     }
+
+    override fun readLastFailureMs(): Long {
+        val currentNow = now()
+        return store.readLastFailureMs().takeIf { it in 1L..currentNow } ?: 0L
+    }
+
+    override fun writeLastFailureMs(timestampMs: Long) {
+        store.writeLastFailureMs(timestampMs)
+    }
 }
 
 /**
  * Adaptador de carimbo para [UpdateAutoChecker] no modo segundo plano:
- * - leitura: considera tanto a última checagem em segundo plano quanto uma checagem recente ao abrir o app
+ * - leitura: considera tanto a última checagem com sucesso em segundo plano quanto uma checagem recente ao abrir o app
  *   (ignorando carimbos no futuro caso o relógio do aparelho tenha voltado);
- * - escrita: grava apenas `last_background_check_ms`, preservando intacta a janela de 1 h da abertura.
+ * - escrita: grava sucesso em `last_background_check_ms` e falha em `last_background_failure_ms`, preservando intacta
+ *   a janela da abertura.
  */
 private class BackgroundCheckTimestampStore(
     private val store: SharedPrefsUpdateCheckStore,
@@ -235,5 +347,14 @@ private class BackgroundCheckTimestampStore(
 
     override fun writeLastCheckMs(timestampMs: Long) {
         store.writeLastBackgroundCheckMs(timestampMs)
+    }
+
+    override fun readLastFailureMs(): Long {
+        val currentNow = now()
+        return store.readLastBackgroundFailureMs().takeIf { it in 1L..currentNow } ?: 0L
+    }
+
+    override fun writeLastFailureMs(timestampMs: Long) {
+        store.writeLastBackgroundFailureMs(timestampMs)
     }
 }

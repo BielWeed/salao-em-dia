@@ -175,4 +175,18 @@ class RobotStatusTest {
         assertEquals(RobotBannerKind.CHECKING, checkingBanner.kind)
         assertNull(checkingBanner.actionLabel)
     }
+
+    @Test fun `Hoje robot banner points to Activation when unlicensed`() {
+        for (candidate in listOf(
+            ok.copy(licensed = false),
+            ok.copy(licensed = false, paused = true, whatsappBusinessInstalled = false, alertsEnabled = false),
+        )) {
+            val banner = buildRobotBannerModel(candidate)
+            assertEquals(RobotBannerKind.MISSING_ACTIVATION, banner.kind)
+            assertEquals("Ative o aparelho para o robô responder", banner.text)
+            assertEquals("Ativar", banner.actionLabel)
+            assertNull(banner.alertsOffText)
+            assertNull(banner.alertsActionLabel)
+        }
+    }
 }

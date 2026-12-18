@@ -2002,4 +2002,197 @@ class OperationalMessageProcessorTest {
         assertTrue("Confirmação cancelada de outra conversa não pode contar como eco", bindings.get(chat)!!.paused)
         assertTrue(fake.sent.isEmpty())
     }
+
+    @Test fun `100 media-only contacts do not consume unknown binding cap and owner speech in unseen chat still pauses`() = runBlocking {
+        repeat(100) { n ->
+            val mediaChat = "wa:" + (n + 1).toString(16).padStart(64, '0')
+            val mediaBatch = OperationalBatch(
+                identityHash = mediaChat,
+                identitySource = OperationalIdentitySource.SHORTCUT,
+                displayLabel = "Mídia $n",
+                events = listOf(
+                    OperationalEvent("n6-media-$n", "📷 Foto", clock, own = false, media = true, mediaFromBodyOnly = true),
+                ),
+            )
+            assertNull(processor().process(mediaBatch))
+            assertNull("Contato novo que só mandou mídia não pode ocupar vínculo desconhecido", bindings.get(mediaChat))
+        }
+        assertEquals(0, db.dao().unknownBindingCount())
+
+        // 101º contato novo manda texto e precisa ser atendido normalmente.
+        val freshTextChat = "wa:" + "9".repeat(64)
+        val textBatch = OperationalBatch(
+            identityHash = freshTextChat,
+            identitySource = OperationalIdentitySource.SHORTCUT,
+            displayLabel = "Cliente Novo",
+            events = listOf(event("n6-text-101", "Oi", time = clock)),
+        )
+        assertEquals(SendResult.Sent, processor().process(textBatch))
+        assertNotNull(bindings.get(freshTextChat)?.clientId)
+
+        // Fala do dono em conversa que ainda não existe precisa criar vínculo já pausado e calar o robô.
+        val ownerFirstChat = "wa:" + "8".repeat(64)
+        val ownerBatch = OperationalBatch(
+            identityHash = ownerFirstChat,
+            identitySource = OperationalIdentitySource.SHORTCUT,
+            displayLabel = "Contato Manual",
+            events = listOf(event("n6-own-first", "Fala amigo, já te atendo", own = true, time = clock - 1_000L)),
+        )
+        assertNull(processor().process(ownerBatch))
+        val pausedBinding = requireNotNull(bindings.get(ownerFirstChat))
+        assertTrue("Fala do dono em conversa nova precisa pausar", pausedBinding.paused)
+
+        val repliesBefore = fake.sent.size
+        assertNull(
+            processor().process(
+                OperationalBatch(
+                    identityHash = ownerFirstChat,
+                    identitySource = OperationalIdentitySource.SHORTCUT,
+                    displayLabel = "Contato Manual",
+                    events = listOf(event("n6-after-own", "Oi", own = false, time = clock)),
+                ),
+            ),
+        )
+        assertEquals(repliesBefore, fake.sent.size)
+
+        // Conversa já existente continua atualizando nome e lastSeenAt ao receber só mídia.
+        val later = clock + 5_000L
+        assertNull(
+            OperationalMessageProcessor(db, fake, { true }, now = { later }).process(
+                OperationalBatch(
+                    identityHash = chat,
+                    identitySource = OperationalIdentitySource.SHORTCUT,
+                    displayLabel = "Cliente Renomeado",
+                    events = listOf(
+                        OperationalEvent("n6-existing-media", "📷 Foto", later, own = false, media = true, mediaFromBodyOnly = true),
+                    ),
+                ),
+            ),
+        )
+        assertEquals("Cliente Renomeado", bindings.get(chat)!!.displayLabel)
+        assertEquals(later, bindings.get(chat)!!.lastSeenAt)
+    }
+
+    @Test fun `failed confirmation records unsent barber warning once while uncertain confirmation relies on uncertain outbox alert`() = runBlocking {
+        val settings = MessagingSettings(context).apply {
+            setListenerConnected(false)
+            clearLocalData()
+            operationalEnabled = true
+            paused = false
+            setListenerConnected(true)
+        }
+        try {
+            // Parte A: confirmação falha imediatamente com SendResult.Failed -> grava aviso ao barbeiro 1 vez e cancela secundária.
+            val setupA = listOf("oi", "1", "1", "1", "1", "2")
+            processor().process(batch(*setupA.mapIndexed { i, text -> event("n5-a-setup-$i", text, time = clock - 20 + i) }.toTypedArray()))
+            assertEquals("REVIEW", db.dao().conversation(chat)?.step)
+
+            val failingAdapter = object : MessagingAdapter {
+                override suspend fun send(conversationId: String, body: String) =
+                    SendResult.Failed("A ação de resposta expirou")
+            }
+            val failedBatch = batch(
+                event("n5-fail-confirm", "1", time = clock - 1),
+                event("n5-fail-extra", "obrigado", time = clock),
+            )
+            val failedResult = OperationalMessageProcessor(db, failingAdapter, { true }, now = { clock }, settings = settings)
+                .process(failedBatch)
+            assertTrue(failedResult is SendResult.Failed)
+            assertEquals(1, db.dao().appointments().first().size)
+            assertEquals("FAILED", db.dao().outboxMessage("reply:n5-fail-confirm")?.state)
+            assertEquals("CANCELLED", db.dao().outboxMessage("reply:n5-fail-extra")?.state)
+            val expectedWarningA =
+                "A resposta para Cliente já foi gravada na agenda, mas não foi enviada. Confira a conversa no WhatsApp."
+            assertEquals(
+                listOf(DismissedConfirmationWarning(expectedWarningA, clock)),
+                settings.dismissedConfirmationWarnings,
+            )
+            assertEquals(expectedWarningA, settings.lastDiagnostic)
+
+            // Reprocessar o mesmo lote não gera segundo aviso.
+            assertNull(
+                OperationalMessageProcessor(db, fake, { true }, now = { clock + 1_000L }, settings = settings)
+                    .process(failedBatch),
+            )
+            assertEquals(
+                listOf(DismissedConfirmationWarning(expectedWarningA, clock)),
+                settings.dismissedConfirmationWarnings,
+            )
+
+            // Parte B: confirmação esgotando 3 tentativas Unavailable -> só avisa na 3ª (quando vira FAILED).
+            settings.clearDismissedConfirmationWarnings()
+            val chatB = "wa:" + "b".repeat(64)
+            db.dao().saveClient(ClientEntity("client-n5-b", "Lucas", ""))
+            bindings.observe(chatB, "Lucas", clock - 30)
+            assertTrue(bindings.link(chatB, "client-n5-b"))
+            assertTrue(bindings.resume(chatB, 0))
+            fun batchB(vararg evs: OperationalEvent) =
+                OperationalBatch(chatB, OperationalIdentitySource.SHORTCUT, "Lucas", evs.toList())
+            val setupB = listOf("oi", "1", "1", "1", "1", "1")
+            processor().process(batchB(*setupB.mapIndexed { i, text -> event("n5-b-setup-$i", text, time = clock - 20 + i) }.toTypedArray()))
+            assertEquals("REVIEW", db.dao().conversation(chatB)?.step)
+
+            val unavailableAdapter = object : MessagingAdapter {
+                override suspend fun send(conversationId: String, body: String) =
+                    SendResult.Unavailable("Sem ação de resposta compatível")
+            }
+            fun procBAt(at: Long) = OperationalMessageProcessor(db, unavailableAdapter, { true }, now = { at }, settings = settings)
+            val unavailBatch = batchB(
+                event("n5-unavail-confirm", "1", time = clock - 1),
+                event("n5-unavail-extra", "obrigado", time = clock),
+            )
+            assertTrue(procBAt(clock).process(unavailBatch) is SendResult.Unavailable)
+            assertEquals("PENDING", db.dao().outboxMessage("reply:n5-unavail-confirm")?.state)
+            assertTrue("1ª tentativa ainda vai tentar de novo: não deve avisar", settings.dismissedConfirmationWarnings.isEmpty())
+
+            assertTrue(procBAt(clock + 1_000L).process(unavailBatch) is SendResult.Unavailable)
+            assertEquals("PENDING", db.dao().outboxMessage("reply:n5-unavail-confirm")?.state)
+            assertTrue("2ª tentativa ainda vai tentar de novo: não deve avisar", settings.dismissedConfirmationWarnings.isEmpty())
+
+            assertTrue(procBAt(clock + 6_000L).process(unavailBatch) is SendResult.Unavailable)
+            assertEquals("FAILED", db.dao().outboxMessage("reply:n5-unavail-confirm")?.state)
+            assertEquals("CANCELLED", db.dao().outboxMessage("reply:n5-unavail-extra")?.state)
+            val expectedWarningB =
+                "A resposta para Lucas já foi gravada na agenda, mas não foi enviada. Confira a conversa no WhatsApp."
+            assertEquals(
+                listOf(DismissedConfirmationWarning(expectedWarningB, clock + 6_000L)),
+                settings.dismissedConfirmationWarnings,
+            )
+
+            // Parte C: confirmação que estoura em voo fica UNCERTAIN -> cancela secundária, mas não grava aviso de "não foi enviada"
+            // (o envio pode ter saído e outbox.uncertain já acende o alerta dedicado de conferência).
+            settings.clearDismissedConfirmationWarnings()
+            val chatC = "wa:" + "c".repeat(64)
+            db.dao().saveClient(ClientEntity("client-n5-c", "Marcos", ""))
+            bindings.observe(chatC, "Marcos", clock - 30)
+            assertTrue(bindings.link(chatC, "client-n5-c"))
+            assertTrue(bindings.resume(chatC, 0))
+            fun batchC(vararg evs: OperationalEvent) =
+                OperationalBatch(chatC, OperationalIdentitySource.SHORTCUT, "Marcos", evs.toList())
+            val setupC = listOf("oi", "1", "1", "1", "1", "1")
+            processor().process(batchC(*setupC.mapIndexed { i, text -> event("n5-c-setup-$i", text, time = clock - 20 + i) }.toTypedArray()))
+            assertEquals("REVIEW", db.dao().conversation(chatC)?.step)
+
+            val throwingAdapter = object : MessagingAdapter {
+                override suspend fun send(conversationId: String, body: String): SendResult =
+                    throw IllegalStateException("falha em voo")
+            }
+            val uncertainBatch = batchC(
+                event("n5-unc-confirm", "1", time = clock - 1),
+                event("n5-unc-extra", "obrigado", time = clock),
+            )
+            val uncResult = OperationalMessageProcessor(db, throwingAdapter, { true }, now = { clock }, settings = settings)
+                .process(uncertainBatch)
+            assertTrue(uncResult is SendResult.Failed)
+            assertEquals("UNCERTAIN", db.dao().outboxMessage("reply:n5-unc-confirm")?.state)
+            assertEquals("CANCELLED", db.dao().outboxMessage("reply:n5-unc-extra")?.state)
+            assertTrue(
+                "UNCERTAIN pode ter saído e já tem alerta próprio em outbox.uncertain",
+                settings.dismissedConfirmationWarnings.isEmpty(),
+            )
+        } finally {
+            settings.setListenerConnected(false)
+            settings.clearLocalData()
+        }
+    }
 }

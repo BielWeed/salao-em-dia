@@ -90,7 +90,9 @@ class UpdateNotificationNavigationTest {
         UpdateRuntime.configProvider = { config }
         UpdateRuntime.clockMillis = { nowMs }
         UpdateRuntime.manifestFetcher = { null }
-        SharedPrefsUpdateCheckStore(context).writeCachedUpdate(update)
+        val store = SharedPrefsUpdateCheckStore(context)
+        store.writeCachedUpdate(update)
+        store.writeLastBackgroundSuccessMs(nowMs)
         assertTrue(UpdateNotification(context).notifyIfNew(update, BuildConfig.VERSION_CODE))
 
         val posted = requireNotNull(shadowOf(notifications).getNotification(UpdateNotification.NOTIFICATION_ID))

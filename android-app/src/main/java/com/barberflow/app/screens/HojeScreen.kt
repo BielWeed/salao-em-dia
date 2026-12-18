@@ -124,6 +124,7 @@ internal fun HojeScreen(db: AppDatabase, data: AppData, host: ScreenHost) {
     }
 
     val enableAlerts = rememberEnableAlerts()
+    val openAtivacao = { host.navigate(Destination.InstalacaoItem(InstallItem.ATIVACAO)) }
     val openConversas = { host.navigate(Destination.InstalacaoItem(InstallItem.CONVERSAS)) }
     val openRoboGuia = { host.navigate(Destination.RoboGuia) }
     val openAtualizacoes = { host.navigate(Destination.InstalacaoItem(InstallItem.ATUALIZACOES)) }
@@ -149,6 +150,7 @@ internal fun HojeScreen(db: AppDatabase, data: AppData, host: ScreenHost) {
             item(key = "robot-status") {
                 RobotStatusBanner(
                     status = robot,
+                    onOpenAtivacao = openAtivacao,
                     onOpenConversas = openConversas,
                     onOpenRoboGuia = openRoboGuia,
                     onEnableAlerts = enableAlerts,
@@ -208,7 +210,7 @@ internal fun HojeScreen(db: AppDatabase, data: AppData, host: ScreenHost) {
     }
 }
 
-internal enum class RobotBannerKind { CHECKING, UNSUPPORTED_ANDROID, ACTIVE, MISSING_WHATSAPP_BUSINESS, OFF }
+internal enum class RobotBannerKind { CHECKING, UNSUPPORTED_ANDROID, ACTIVE, MISSING_ACTIVATION, MISSING_WHATSAPP_BUSINESS, OFF }
 
 internal data class RobotBannerModel(
     val kind: RobotBannerKind,
@@ -241,6 +243,13 @@ internal fun buildRobotBannerModel(status: RobotStatus?): RobotBannerModel {
             alertsActionLabel = if (status.alertsEnabled) null else "Ligar avisos",
         )
     }
+    if (!status.licensed) {
+        return RobotBannerModel(
+            kind = RobotBannerKind.MISSING_ACTIVATION,
+            text = "Ative o aparelho para o robô responder",
+            actionLabel = "Ativar",
+        )
+    }
     val missingOnlyWhatsAppBusiness = !status.whatsappBusinessInstalled &&
         !status.paused &&
         status.operationalConsent &&
@@ -264,6 +273,7 @@ internal fun buildRobotBannerModel(status: RobotStatus?): RobotBannerModel {
 @Composable
 private fun RobotStatusBanner(
     status: RobotStatus?,
+    onOpenAtivacao: () -> Unit,
     onOpenConversas: () -> Unit,
     onOpenRoboGuia: () -> Unit,
     onEnableAlerts: () -> Unit,
@@ -364,6 +374,44 @@ private fun RobotStatusBanner(
                             Text(text = alertsActionLabel, style = MaterialTheme.typography.labelLarge)
                         }
                     }
+                }
+            }
+        }
+
+        RobotBannerKind.MISSING_ACTIVATION -> {
+            Surface(
+                onClick = onOpenAtivacao,
+                shape = RoundedCornerShape(24.dp),
+                color = MaterialTheme.colorScheme.primaryContainer,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp),
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Box(
+                        Modifier
+                            .size(8.dp)
+                            .clip(CircleShape)
+                            .background(MaterialTheme.colorScheme.primary),
+                    )
+                    Spacer(Modifier.width(10.dp))
+                    Text(
+                        text = model.text,
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Spacer(Modifier.width(12.dp))
+                    Text(
+                        text = model.actionLabel.orEmpty(),
+                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                    )
                 }
             }
         }

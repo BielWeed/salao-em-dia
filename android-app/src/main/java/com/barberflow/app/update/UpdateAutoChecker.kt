@@ -7,6 +7,8 @@ import kotlinx.coroutines.CancellationException
 interface UpdateCheckTimestampStore {
     fun readLastCheckMs(): Long
     fun writeLastCheckMs(timestampMs: Long)
+    fun readLastFailureMs(): Long = 0L
+    fun writeLastFailureMs(timestampMs: Long) {}
     fun readCachedUpdate(): VerifiedUpdate? = null
     fun writeCachedUpdate(update: VerifiedUpdate?) {}
 }
@@ -19,6 +21,14 @@ class SharedPrefsUpdateCheckStore(context: Context) : UpdateCheckTimestampStore 
 
     override fun writeLastCheckMs(timestampMs: Long) {
         prefs.edit().putLong(KEY_LAST_CHECK_MS, timestampMs).apply()
+    }
+
+    override fun readLastFailureMs(): Long = prefs.getLong(KEY_LAST_FAILURE_MS, 0L)
+
+    override fun writeLastFailureMs(timestampMs: Long) {
+        val editor = prefs.edit()
+        if (timestampMs <= 0L) editor.remove(KEY_LAST_FAILURE_MS) else editor.putLong(KEY_LAST_FAILURE_MS, timestampMs)
+        editor.apply()
     }
 
     override fun readCachedUpdate(): VerifiedUpdate? {
@@ -73,6 +83,19 @@ class SharedPrefsUpdateCheckStore(context: Context) : UpdateCheckTimestampStore 
         prefs.edit().putLong(KEY_LAST_BACKGROUND_SUCCESS_MS, timestampMs).apply()
     }
 
+    /** Instante da última falha em segundo plano (janela curta de nova tentativa, sem queimar a janela de 1 h). */
+    fun readLastBackgroundFailureMs(): Long = prefs.getLong(KEY_LAST_BACKGROUND_FAILURE_MS, 0L)
+
+    fun writeLastBackgroundFailureMs(timestampMs: Long) {
+        val editor = prefs.edit()
+        if (timestampMs <= 0L) {
+            editor.remove(KEY_LAST_BACKGROUND_FAILURE_MS)
+        } else {
+            editor.putLong(KEY_LAST_BACKGROUND_FAILURE_MS, timestampMs)
+        }
+        editor.apply()
+    }
+
     /** Último `versionCode` para o qual uma notificação de nova versão foi entregue ao sistema. */
     fun readLastNotifiedVersionCode(): Int = prefs.getInt(KEY_LAST_NOTIFIED_VERSION_CODE, 0)
 
@@ -104,8 +127,10 @@ class SharedPrefsUpdateCheckStore(context: Context) : UpdateCheckTimestampStore 
     companion object {
         internal const val PREFS_NAME: String = "barber_flow_update_prefs"
         internal const val KEY_LAST_CHECK_MS: String = "last_auto_check_ms"
+        internal const val KEY_LAST_FAILURE_MS: String = "last_auto_failure_ms"
         internal const val KEY_LAST_BACKGROUND_CHECK_MS: String = "last_background_check_ms"
         internal const val KEY_LAST_BACKGROUND_SUCCESS_MS: String = "last_background_success_ms"
+        internal const val KEY_LAST_BACKGROUND_FAILURE_MS: String = "last_background_failure_ms"
         internal const val KEY_LAST_NOTIFIED_VERSION_CODE: String = "last_notified_version_code"
         internal const val KEY_NOTIFICATION_CLEARED: String = "update_notification_cleared"
         internal const val KEY_LAST_BACKGROUND_DIAGNOSTIC: String = "last_background_diagnostic"
@@ -132,6 +157,7 @@ class UpdateAutoChecker(
     private val store: UpdateCheckTimestampStore,
     private val now: () -> Long = System::currentTimeMillis,
     private val intervalMs: Long = INTERVAL_MS,
+    private val failureRetryIntervalMs: Long = FAILURE_RETRY_INTERVAL_MS,
     private val fetcher: (UpdateConfiguration) -> VerifiedUpdate?,
 ) {
     private fun parseConfiguration(): UpdateConfiguration? {
@@ -143,10 +169,15 @@ class UpdateAutoChecker(
 
     fun shouldRun(nowMs: Long = now()): Boolean {
         if (!isConfigured()) return false
-        val last = store.readLastCheckMs()
-        if (last <= 0L) return true
-        if (nowMs < last) return true
-        return (nowMs - last) >= intervalMs
+        val lastSuccess = store.readLastCheckMs()
+        if (lastSuccess > 0L && nowMs >= lastSuccess && (nowMs - lastSuccess) < intervalMs) {
+            return false
+        }
+        val lastFailure = store.readLastFailureMs()
+        if (lastFailure > 0L && nowMs >= lastFailure && (nowMs - lastFailure) < failureRetryIntervalMs) {
+            return false
+        }
+        return true
     }
 
     fun checkIfDue(): VerifiedUpdate? {
@@ -156,16 +187,20 @@ class UpdateAutoChecker(
         return try {
             val candidate = fetcher(config)
             store.writeLastCheckMs(currentNow)
+            if (store.readLastFailureMs() != 0L) {
+                store.writeLastFailureMs(0L)
+            }
             if (candidate != null && isUpdateExpired(candidate, currentNow)) null else candidate
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Exception) {
-            store.writeLastCheckMs(currentNow)
+            store.writeLastFailureMs(currentNow)
             null
         }
     }
 
     companion object {
         const val INTERVAL_MS: Long = 1L * 60L * 60L * 1000L
+        const val FAILURE_RETRY_INTERVAL_MS: Long = 15L * 60L * 1000L
     }
 }

@@ -15,7 +15,9 @@ import com.barberflow.app.messaging.reconcileRobotExtras
 import com.barberflow.app.ui.shell.AppNavigationState
 import com.barberflow.app.ui.shell.Destination
 import com.barberflow.app.ui.shell.MainTab
+import com.barberflow.app.update.UpdateBackgroundCheck
 import com.barberflow.app.update.UpdateNotification
+import com.barberflow.app.update.UpdateRuntime
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -30,6 +32,7 @@ fun AppEntry(
     db: AppDatabase,
     initialDestination: Destination? = null,
     openUpdatesRequest: Int = 0,
+    openActivationRequest: Int = 0,
     openTabRequest: Int = 0,
     openTab: MainTab? = null,
 ) {
@@ -47,6 +50,8 @@ fun AppEntry(
                 reconcileRobotExtras(context)
                 // Se o app abriu já na versão avisada (ou superior), limpa a notificação de atualização da bandeja.
                 UpdateNotification.clearIfInstalled(context)
+                // Alarme inexato próprio de atualização (independe de robô/ativação).
+                UpdateBackgroundCheck.ensureAlarmArmed(context)
             }
         } catch (cancelled: CancellationException) { throw cancelled }
         catch (_: Exception) { /* a Instalação mostra o estado da ativação; o app continua abrindo */ }
@@ -65,6 +70,8 @@ fun AppEntry(
                                 // O Android pode ter recusado o modo "robô ligado" em segundo plano ou apagado o alarme
                                 // do vigia enquanto o app ficou aberto na pilha: voltar a ele é o momento de refazer.
                                 reconcileRobotExtras(context)
+                                UpdateBackgroundCheck.ensureAlarmArmed(context)
+                                UpdateRuntime.ensureStartupTasksStarted(context)
                             } catch (cancelled: CancellationException) {
                                 throw cancelled
                             } catch (_: Exception) {
@@ -85,6 +92,7 @@ fun AppEntry(
             db = db,
             initialState = initialNavState,
             openUpdatesRequest = openUpdatesRequest,
+            openActivationRequest = openActivationRequest,
             openTabRequest = openTabRequest,
             openTab = openTab,
         )

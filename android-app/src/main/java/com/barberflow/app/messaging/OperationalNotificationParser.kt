@@ -46,6 +46,12 @@ internal val WHATSAPP_NON_TEXT_EXACT_BODIES = setOf(
     "voce apagou esta mensagem",
     "this message was deleted",
     "you deleted this message",
+    "se eliminó este mensaje",
+    "eliminaste este mensaje",
+    "mensaje eliminado",
+    "esta mensagem foi eliminada",
+    "eliminaste esta mensagem",
+    "apagou esta mensagem",
 )
 
 object OperationalNotificationParser {
@@ -67,13 +73,20 @@ object OperationalNotificationParser {
         "\uD83C\uDFA5", // 🎥 Vídeo
         "\uD83D\uDCF9", // 📹 Vídeo
         "\uD83C\uDF9E", // 🎞 GIF
+        "\uD83D\uDC7E", // 👾 GIF
         "\uD83C\uDFA4", // 🎤 Mensagem de voz
         "\uD83C\uDFB5", // 🎵 Áudio
+        "\uD83C\uDFA7", // 🎧 Áudio
         "\uD83D\uDC9F", // 💟 Figurinha
         "\uD83D\uDCC4", // 📄 Documento
+        "\uD83D\uDCCA", // 📊 Enquete
         "\uD83D\uDCCD", // 📍 Localização
         "\uD83D\uDC64", // 👤 Contato
         "\uD83D\uDEAB", // 🚫 Mensagem apagada
+    )
+
+    private val REACTION_PREFIX = Regex(
+        "^(?:reagiu\\s+com\\s+\\S+\\s+[aà]|reacted\\s+\\S+\\s+to|reaccion[oó]\\s+con\\s+\\S+\\s+a)(?::|\\s+[\"\u201C\u00AB])",
     )
 
     /** Metadata identifies an app conversation, not an authenticated customer. A local binding is still required. */
@@ -141,6 +154,10 @@ object OperationalNotificationParser {
             val body = rawBody?.takeIf { it.isNotBlank() }
                 ?: if (hasMediaData) {
                     (message.dataMimeType ?: rawMime)?.trim()?.takeIf { it.isNotEmpty() && it.length <= MAX_BODY } ?: "media"
+                } else if (!own) {
+                    // Mensagem vazia/só espaços invisíveis do cliente (ou anexo sem mime/uri) é ignorada sozinha,
+                    // sem derrubar o lote. Fala própria sem texto/mime falha fechado para não responder por cima do dono.
+                    continue
                 } else {
                     return null
                 }
@@ -172,7 +189,7 @@ object OperationalNotificationParser {
         if (trimmed.isEmpty()) return false
         if (NON_TEXT_PREFIXES.any { trimmed.startsWith(it) }) return true
         val normalized = trimmed.replace("\uFE0F", "").trimEnd('.').lowercase(Locale.ROOT)
-        return normalized in WHATSAPP_NON_TEXT_EXACT_BODIES
+        return normalized in WHATSAPP_NON_TEXT_EXACT_BODIES || REACTION_PREFIX.containsMatchIn(normalized)
     }
 
     private fun personIdentity(person: Person): Pair<OperationalIdentitySource, String>? {

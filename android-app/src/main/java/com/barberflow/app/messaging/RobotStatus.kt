@@ -168,16 +168,17 @@ suspend fun readRobotStatus(
 ): RobotStatus = withContext(Dispatchers.IO) {
     val settings = MessagingSettings(context)
     val activation = ActivationRuntime.get(context).also { it.initialize() }
+    val licensed = activation.view().automationAllowed
     // Esta leitura roda a cada 1,5 s com a tela aberta: entrega aqui o aviso que a trava deixou gravado (fora dela) e,
     // se o robô voltou, apaga o aviso. Nunca derruba a leitura.
     try {
-        RobotAlerts(context).also { it.drain(settings); it.clearIfRunning(settings) }
+        RobotAlerts(context).also { it.drain(settings); it.clearIfRunning(settings, licensed = licensed) }
     } catch (_: RuntimeException) {
         // O aviso é um extra: nunca derruba a leitura do estado.
     }
     val counts = conversationStatusCounts(db.dao().messagingBindings().first(), db.dao().conversations().first())
     RobotStatus(
-        licensed = activation.view().automationAllowed,
+        licensed = licensed,
         notificationPermission = NotificationManagerCompat.getEnabledListenerPackages(context).contains(context.packageName),
         listenerConnected = settings.listenerConnected,
         operationalConsent = settings.operationalEnabled,

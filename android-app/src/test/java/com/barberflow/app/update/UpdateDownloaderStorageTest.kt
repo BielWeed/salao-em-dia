@@ -148,6 +148,48 @@ class UpdateDownloaderStorageTest {
         assertFalse(File(updatesDir, "11.apk.part").exists())
     }
 
+    @Test(timeout = 30_000)
+    fun `assertion error from HTTPS stack during open or read becomes NETWORK_ERROR and deletes part file`() {
+        val updatesDir = tempFolder.newFolder("updates-https-assertion")
+
+        val openAssertionDownloader = UpdateDownloader(
+            updatesDir = updatesDir,
+            open = { throw AssertionError("getsockname failed: EBADF") },
+        )
+        try {
+            openAssertionDownloader.download(sampleUpdate(versionCode = 12))
+            fail("Esperava UpdateDownloadException(NETWORK_ERROR) ao capturar AssertionError em open()")
+        } catch (error: UpdateDownloadException) {
+            assertEquals(UpdateDownloadFailure.NETWORK_ERROR, error.failure)
+            assertTrue(error.cause is AssertionError)
+            assertEquals(UpdateFailureReason.DOWNLOAD_NETWORK, classifyDownloadFailure(error))
+        }
+        assertFalse(File(updatesDir, "12.apk.part").exists())
+
+        val readAssertionStream = object : InputStream() {
+            override fun read(): Int = throw AssertionError("ssl read assertion")
+            override fun read(b: ByteArray, off: Int, len: Int): Int = throw AssertionError("ssl read assertion")
+        }
+        val connection = FakeHttpsConnection(
+            bodyStream = readAssertionStream,
+            contentLengthValue = samplePayload.size.toLong(),
+        )
+        val readAssertionDownloader = UpdateDownloader(
+            updatesDir = updatesDir,
+            open = { connection },
+        )
+        try {
+            readAssertionDownloader.download(sampleUpdate(versionCode = 13))
+            fail("Esperava UpdateDownloadException(NETWORK_ERROR) ao capturar AssertionError em read()")
+        } catch (error: UpdateDownloadException) {
+            assertEquals(UpdateDownloadFailure.NETWORK_ERROR, error.failure)
+            assertTrue(error.cause is AssertionError)
+            assertEquals(UpdateFailureReason.DOWNLOAD_NETWORK, classifyDownloadFailure(error))
+        }
+        assertTrue(connection.disconnected)
+        assertFalse(File(updatesDir, "13.apk.part").exists())
+    }
+
     private class FakeHttpsConnection(
         private val responseCodeValue: Int = 200,
         private val bodyStream: InputStream,

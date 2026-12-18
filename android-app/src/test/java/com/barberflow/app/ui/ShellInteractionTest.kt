@@ -374,14 +374,43 @@ class ShellInteractionTest : ShellHarness() {
 
     // --- Hoje ---
 
-    @Test fun `Hoje never says the robot is on without proof, and Ligar goes to Conversas`() {
-        val activity = launch(AppNavigationState())
-        // num aparelho novo (sem ativação, sem permissão, sem consentimento) o robô não pode aparecer como ligado
-        activity.shows("Robô desligado no WhatsApp", "Ligar")
-        activity.doesNotShow("Robô respondendo no WhatsApp")
-        activity.click("Ligar")
-        activity.shows("Robô respondendo")
-        activity.doesNotShow(*barLabels.toTypedArray())
+    @Test fun `Hoje never says the robot is on without proof, Ativar goes to Ativacao without license, and Ligar goes to Conversas when licensed`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val settings = com.barberflow.app.messaging.MessagingSettings(context)
+        var keysDir: File? = null
+        try {
+            val fresh = launch(AppNavigationState())
+            // num aparelho novo (sem ativação) o robô não pode aparecer como ligado e o banner aponta para Ativação
+            fresh.shows("Ative o aparelho para o robô responder", "Ativar")
+            fresh.doesNotShow("Robô respondendo no WhatsApp")
+            fresh.click("Ativar")
+            fresh.shows("Ativação", "Código deste aparelho")
+            fresh.doesNotShow(*barLabels.toTypedArray())
+
+            // num aparelho ativado com robô desligado, o banner aponta para Conversas
+            Settings.Secure.putString(context.contentResolver, Settings.Secure.ANDROID_ID, "0123456789abcdef")
+            keysDir = File(context.cacheDir, "test-keys-${System.nanoTime()}").apply { mkdirs() }
+            val keys = TestKeys(keysDir)
+            val deviceId = DeviceCode.deviceIdFor("0123456789abcdef", context.packageName)
+            val activationController = ActivationRuntime.newController(context, keys.verifier)
+            runBlocking {
+                activationController.initialize()
+                assertEquals(ActivationResult.ACTIVATED, activationController.activate(keys.issuer().issue(deviceId)))
+            }
+            ActivationRuntime.setForTest(activationController)
+            settings.paused = true
+
+            val licensedOff = relaunch(AppNavigationState())
+            licensedOff.shows("Robô desligado no WhatsApp", "Ligar")
+            licensedOff.doesNotShow("Robô respondendo no WhatsApp")
+            licensedOff.click("Ligar")
+            licensedOff.shows("Robô respondendo")
+            licensedOff.doesNotShow(*barLabels.toTypedArray())
+        } finally {
+            ActivationRuntime.resetForTest()
+            settings.clearLocalData()
+            keysDir?.deleteRecursively()
+        }
     }
 
     @Config(sdk = [34], qualifiers = "w360dp-h800dp") // tela alta: a lista de Hoje só compõe o que cabe na janela

@@ -331,7 +331,11 @@ object UpdateRuntime {
 
     private fun recordCheckDone(context: Context?) {
         val target = context?.let { it.applicationContext ?: it } ?: lastAppContext ?: return
-        runCatching { SharedPrefsUpdateCheckStore(target).writeLastCheckMs(clockMillis()) }
+        runCatching {
+            val store = SharedPrefsUpdateCheckStore(target)
+            store.writeLastCheckMs(clockMillis())
+            store.writeLastFailureMs(0L)
+        }
     }
 
     private fun clearCachedUpdate(context: Context?) {

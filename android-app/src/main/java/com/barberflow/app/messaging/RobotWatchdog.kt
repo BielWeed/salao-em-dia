@@ -102,11 +102,18 @@ internal object RobotWatchdog {
         val app = context.applicationContext
         var robotActive = false
         try {
-            if (!robotShouldRun(app)) {
+            if (!MessagingSettings(app).operationalEnabled) {
                 cancel(app)
                 KeepAlive.stop(app)
                 // Robô desligado de vez (ou dados apagados): um aviso de parada que sobrou na bandeja perdeu o sentido.
                 RobotAlerts(app).clear()
+                return
+            }
+            if (!robotLicenseProvider(app)) {
+                // Perdeu a ativação com o robô configurado: avisa UMA vez antes de desligar o vigia e o modo ligado.
+                RobotAlerts(app).raise(RobotAlertKind.ATIVACAO)
+                cancel(app)
+                KeepAlive.stop(app)
                 return
             }
             robotActive = true
@@ -135,7 +142,7 @@ internal object RobotWatchdog {
             state.disconnectedStrikes = 0
             // O robô responde: um aviso de queda ou de permissão que ficou na bandeja (postado numa corrida com a
             // reconexão) perdeu o sentido. Pausado: o aviso continua valendo, `clearIfRunning` confere.
-            RobotAlerts(app).clearIfRunning(settings)
+            RobotAlerts(app).clearIfRunning(settings, licensed = true)
             return
         }
         when (listenerAccess(app)) {

@@ -164,6 +164,12 @@ internal class UpdateNotification(
             }
         }
 
+        /** Os avisos de nova versão vão chegar de verdade (permissão, notificações ligadas e canal não bloqueado)? */
+        fun areAlertsEnabled(context: Context): Boolean {
+            val app = context.applicationContext ?: context
+            return canPost(app) && !RobotAlerts.isChannelBlocked(app, CHANNEL_ID)
+        }
+
         fun clearIfInstalled(
             context: Context,
             installedVersionCode: Int = UpdateRuntime.installedVersionCodeProvider(),

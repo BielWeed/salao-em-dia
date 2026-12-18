@@ -40,5 +40,12 @@
                 <action android:name="android.intent.action.MY_PACKAGE_REPLACED"/>
             </intent-filter>
         </receiver>
+        <!-- Atualizações: alarme inexato próprio (explícito) + rearmar depois de reiniciar ou atualizar o app, independente do robô. -->
+        <receiver android:name=".update.UpdateCheckReceiver" android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED"/>
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED"/>
+            </intent-filter>
+        </receiver>
     </application>
 </manifest>

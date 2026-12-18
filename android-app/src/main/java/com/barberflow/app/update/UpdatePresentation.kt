@@ -57,6 +57,11 @@ internal const val UPDATE_INSTALLED_MESSAGE = "Atualização concluída."
 
 internal const val UPDATE_BANNER_TITLE = "Nova versão disponível"
 
+internal const val UPDATE_ALERTS_OFF_TEXT =
+    "Avisos desligados: quando sair versão nova, você não recebe notificação."
+
+internal const val UPDATE_ALERTS_ACTION_LABEL = "Ligar avisos"
+
 /** Mensagem interna lançada por [UpdateVerifier.verify] quando a verificação de segurança falha. */
 private const val VERIFIER_REJECTION_MESSAGE = "Update manifest rejected"
 

@@ -433,4 +433,104 @@ class OperationalNotificationParserTest {
         val value = Notification.Builder(context, "test").addAction(action).build()
         assertNull(OperationalNotificationParser.replyAction("com.whatsapp.w4b", 7, value) { 7 })
     }
+
+    @Test fun `reactions in PT-BR EN and ES are flagged as non-text while normal text with reagiu stays text`() {
+        val reactions = listOf(
+            "Reagiu com 👍 a: \"Horário confirmado\"",
+            "Reagiu com ❤️ a: \"Linha 1\nLinha 2\"",
+            "Reacted 👍 to: \"Confirmed\"",
+            "Reacted 😂 to \"See you there\"",
+            "Reaccionó con 👍 a: \"Confirmado\"",
+            "Reaccionó con ❤️ a \"Hola\"",
+        )
+        reactions.forEachIndexed { idx, body ->
+            val event = requireBatch(notification(listOf(message(body, 4000L + idx)))).events.single()
+            assertTrue("Reação '$body' deve ser tratada como mídia/não-texto", event.media)
+            assertTrue("Reação '$body' sem anexo real vem só do texto", event.mediaFromBodyOnly)
+            assertFalse(event.own)
+        }
+
+        val normalTexts = listOf(
+            "Ele reagiu com 👍 a: \"oi\"",
+            "Meu amigo reagiu bem ao corte",
+            "Reagiu com calma a situação",
+            "Reacted well to the haircut",
+            "Reaccionó con calma a la noticia",
+            "Oi\nReagiu com 👍 a: \"oi\"",
+        )
+        normalTexts.forEachIndexed { idx, body ->
+            val event = requireBatch(notification(listOf(message(body, 4100L + idx)))).events.single()
+            assertFalse("Texto comum '$body' não pode ser tratado como reação/mídia", event.media)
+            assertFalse(event.mediaFromBodyOnly)
+        }
+    }
+
+    @Test fun `poll audio with headphone emoji and GIF with caption are flagged as non-text`() {
+        val nonText = listOf(
+            "\uD83D\uDCCA Qual dia preferem?",
+            "\uD83D\uDCCA\uFE0F Enquete",
+            "\uD83C\uDFA7 audio.mp3",
+            "\uD83D\uDC7E GIF olha esse corte",
+        )
+        nonText.forEachIndexed { idx, body ->
+            val event = requireBatch(notification(listOf(message(body, 4200L + idx)))).events.single()
+            assertTrue("Marcador '$body' deve ser tratado como mídia/não-texto", event.media)
+            assertTrue(event.mediaFromBodyOnly)
+        }
+
+        val normalTexts = listOf(
+            "Quero marcar \uD83D\uDCCA",
+            "Ouvi \uD83C\uDFA7 hoje",
+        )
+        normalTexts.forEachIndexed { idx, body ->
+            val event = requireBatch(notification(listOf(message(body, 4250L + idx)))).events.single()
+            assertFalse("Emoji no meio do texto '$body' continua sendo texto", event.media)
+        }
+    }
+
+    @Test fun `deleted messages in Spanish and PT-PT without prohibition emoji are flagged as non-text`() {
+        val deleted = listOf(
+            "Se eliminó este mensaje",
+            "Se eliminó este mensaje.",
+            "Eliminaste este mensaje",
+            "Mensaje eliminado",
+            "Esta mensagem foi eliminada.",
+            "Eliminaste esta mensagem",
+            "Apagou esta mensagem",
+        )
+        deleted.forEachIndexed { idx, body ->
+            val event = requireBatch(notification(listOf(message(body, 4300L + idx)))).events.single()
+            assertTrue("Mensagem apagada '$body' deve ser tratada como mídia/não-texto", event.media)
+            assertTrue(event.mediaFromBodyOnly)
+        }
+
+        val plain = requireBatch(notification(listOf(message("Acho que apagou esta mensagem ontem", 4350L)))).events.single()
+        assertFalse("Frase contendo texto de apagada continua sendo texto", plain.media)
+    }
+
+    @Test fun `blank or invisible space client message is skipped without dropping siblings while blank own message still fails closed`() {
+        val mixed = requireBatch(
+            notification(
+                listOf(
+                    message("oi", 1000, peer),
+                    message("\u3000", 2000, peer),
+                    message("\u2000", 2500, peer),
+                    message("", 2700, peer),
+                    message("1", 3000, peer),
+                ),
+            ),
+        )
+        assertEquals(listOf("oi", "1"), mixed.events.map { it.body })
+        assertEquals(listOf(false, false), mixed.events.map { it.own })
+
+        // Sozinha, mensagem só de espaço invisível continua devolvendo null.
+        assertNull(parse(notification(listOf(message("\u3000", 1000, peer)))))
+
+        // Fala própria em branco sem mime/uri continua falhando fechado para nunca responder por cima do dono.
+        assertNull(parse(notification(listOf(message("\u3000", 1000, self), message("oi", 2000, peer)))))
+
+        // Lote ambíguo com outro remetente continua recusado mesmo se a mensagem dele for espaço invisível.
+        val other = person("Outro", "other")
+        assertNull(parse(notification(listOf(message("\u3000", 1000, other), message("oi", 2000, peer)))))
+    }
 }

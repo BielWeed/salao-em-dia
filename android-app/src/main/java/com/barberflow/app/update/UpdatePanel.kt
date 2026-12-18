@@ -21,12 +21,15 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -48,26 +51,39 @@ import com.barberflow.app.instalacao.GuiaButtonShape
 import com.barberflow.app.instalacao.GuiaCardShape
 import com.barberflow.app.instalacao.GuiaPrimaryStepButton
 import com.barberflow.app.instalacao.InstalacaoCard
+import com.barberflow.app.messaging.rememberEnableAlerts
 import com.barberflow.app.ui.theme.BarberColors
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
+import kotlinx.coroutines.CancellationException
 
 @Composable
 fun UpdatePanel() {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val state by UpdateRuntime.state.collectAsState()
+    var updateAlertsEnabled by remember(context) {
+        mutableStateOf(UpdateNotification.areAlertsEnabled(context))
+    }
+    val enableAlerts = rememberEnableAlerts {
+        updateAlertsEnabled = UpdateNotification.areAlertsEnabled(context)
+    }
 
     LaunchedEffect(Unit) {
-        withContext(Dispatchers.IO) {
-            UpdateRuntime.ensureStartupCleanup(context)
+        try {
+            UpdateRuntime.runStartupTasks(context)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            // Checagem automática nunca trava a tela nem exibe erro de rede.
         }
     }
 
     DisposableEffect(lifecycleOwner, context) {
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
-                Lifecycle.Event.ON_RESUME -> UpdateRuntime.onResumeInUpdatePanel(context)
+                Lifecycle.Event.ON_RESUME -> {
+                    updateAlertsEnabled = UpdateNotification.areAlertsEnabled(context)
+                    UpdateRuntime.onResumeInUpdatePanel(context)
+                }
                 Lifecycle.Event.ON_PAUSE -> UpdateRuntime.onPauseInUpdatePanel()
                 else -> Unit
             }
@@ -90,6 +106,8 @@ fun UpdatePanel() {
         UpdateVersionCard(
             presentation = presentation,
             statusLiveRegion = statusLiveRegion(state),
+            showAlertsOffNotice = !updateAlertsEnabled,
+            onEnableAlerts = enableAlerts,
         )
 
         val installAction = presentation.installAction
@@ -153,6 +171,8 @@ fun UpdatePanel() {
 private fun UpdateVersionCard(
     presentation: UpdatePresentation,
     statusLiveRegion: LiveRegionMode?,
+    showAlertsOffNotice: Boolean,
+    onEnableAlerts: () -> Unit,
 ) {
     val dotColor = statusDotColor(presentation.statusTone)
     val textColor = statusTextColor(presentation.statusTone)
@@ -234,6 +254,29 @@ private fun UpdateVersionCard(
                         color = MaterialTheme.colorScheme.primary,
                         trackColor = MaterialTheme.colorScheme.surfaceVariant,
                     )
+                }
+            }
+
+            if (showAlertsOffNotice) {
+                HorizontalDivider(
+                    thickness = 1.dp,
+                    color = MaterialTheme.colorScheme.surfaceVariant,
+                )
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    Text(
+                        text = UPDATE_ALERTS_OFF_TEXT,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    TextButton(
+                        onClick = onEnableAlerts,
+                        modifier = Modifier.heightIn(min = 48.dp),
+                    ) {
+                        Text(
+                            text = UPDATE_ALERTS_ACTION_LABEL,
+                            style = MaterialTheme.typography.labelLarge,
+                        )
+                    }
                 }
             }
         }

@@ -73,9 +73,9 @@ internal fun rememberAskAlertsPermission(onAnswered: () -> Unit = {}): () -> Uni
 
 /** O botão "Ligar avisos": pergunta se o Android ainda deixa, senão abre a configuração do app. Nunca insiste sozinho. */
 @Composable
-internal fun rememberEnableAlerts(): () -> Unit {
+internal fun rememberEnableAlerts(onAnswered: () -> Unit = {}): () -> Unit {
     val context = LocalContext.current
-    val ask = rememberAskAlertsPermission()
+    val ask = rememberAskAlertsPermission(onAnswered = onAnswered)
     return remember(context, ask) {
         {
             when (currentAlertsAction(context, alertsEnabled = false)) {

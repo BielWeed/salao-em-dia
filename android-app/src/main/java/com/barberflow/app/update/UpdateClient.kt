@@ -1,5 +1,6 @@
 package com.barberflow.app.update
 
+import java.io.IOException
 import java.net.URL
 import javax.net.ssl.HttpsURLConnection
 
@@ -29,31 +30,35 @@ class UpdateClient(
 
     fun check(packageName: String, currentVersion: Int, now: () -> Long = System::currentTimeMillis): VerifiedUpdate? {
         val started = System.nanoTime()
-        val connection = open(URL(configuration.manifestUrl))
-        try {
-            connection.instanceFollowRedirects = false
-            connection.connectTimeout = connectTimeoutMs
-            connection.readTimeout = readTimeoutMs
-            connection.requestMethod = "GET"
-            connection.useCaches = false
-            connection.setRequestProperty("Accept", "application/json")
-            connection.setRequestProperty("User-Agent", UpdateDownloader.USER_AGENT)
-            require(connection.responseCode == 200) { "Update endpoint unavailable" }
-            require(connection.contentLengthLong <= UpdateVerifier.MAX_BYTES) { "Manifest too large" }
-            val bytes = connection.inputStream.use { input ->
-                val output = java.io.ByteArrayOutputStream()
-                val buffer = ByteArray(2048)
-                while (true) {
-                    val count = input.read(buffer)
-                    require(System.nanoTime() - started <= deadlineNanos) { "Update deadline exceeded" }
-                    if (count == -1) break
-                    require(output.size() + count <= UpdateVerifier.MAX_BYTES) { "Manifest too large" }
-                    output.write(buffer, 0, count)
+        val bytes = try {
+            val connection = open(URL(configuration.manifestUrl))
+            try {
+                connection.instanceFollowRedirects = false
+                connection.connectTimeout = connectTimeoutMs
+                connection.readTimeout = readTimeoutMs
+                connection.requestMethod = "GET"
+                connection.useCaches = false
+                connection.setRequestProperty("Accept", "application/json")
+                connection.setRequestProperty("User-Agent", UpdateDownloader.USER_AGENT)
+                require(connection.responseCode == 200) { "Update endpoint unavailable" }
+                require(connection.contentLengthLong <= UpdateVerifier.MAX_BYTES) { "Manifest too large" }
+                connection.inputStream.use { input ->
+                    val output = java.io.ByteArrayOutputStream()
+                    val buffer = ByteArray(2048)
+                    while (true) {
+                        val count = input.read(buffer)
+                        require(System.nanoTime() - started <= deadlineNanos) { "Update deadline exceeded" }
+                        if (count == -1) break
+                        require(output.size() + count <= UpdateVerifier.MAX_BYTES) { "Manifest too large" }
+                        output.write(buffer, 0, count)
+                    }
+                    output.toByteArray()
                 }
-                output.toByteArray()
-            }
-            return UpdateVerifier(configuration).verify(bytes.toString(Charsets.UTF_8), packageName, currentVersion, now())
-        } finally { connection.disconnect() }
+            } finally { connection.disconnect() }
+        } catch (error: AssertionError) {
+            throw IOException("HTTPS stack assertion failed", error)
+        }
+        return UpdateVerifier(configuration).verify(bytes.toString(Charsets.UTF_8), packageName, currentVersion, now())
     }
 
     companion object {

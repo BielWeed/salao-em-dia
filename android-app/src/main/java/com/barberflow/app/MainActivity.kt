@@ -24,6 +24,7 @@ import javax.inject.Inject
 class MainActivity : ComponentActivity() {
     @Inject lateinit var database: AppDatabase
     private var openUpdatesRequest by mutableIntStateOf(0)
+    private var openActivationRequest by mutableIntStateOf(0)
     private var openTabRequest by mutableIntStateOf(0)
     private var openTabName by mutableStateOf<String?>(null)
 
@@ -32,6 +33,10 @@ class MainActivity : ComponentActivity() {
         val initialOpenUpdates = savedInstanceState == null && wantsOpenUpdates(intent)
         if (initialOpenUpdates) {
             intent?.removeExtra(EXTRA_OPEN_UPDATES)
+        }
+        val initialOpenActivation = savedInstanceState == null && wantsOpenActivation(intent)
+        if (initialOpenActivation) {
+            intent?.removeExtra(EXTRA_OPEN_ACTIVATION)
         }
         val initialOpenTab = if (savedInstanceState == null) requestedTab(intent) else null
         if (initialOpenTab != null) {
@@ -42,6 +47,10 @@ class MainActivity : ComponentActivity() {
             if (wantsOpenUpdates(newIntent)) {
                 newIntent.removeExtra(EXTRA_OPEN_UPDATES)
                 openUpdatesRequest += 1
+            }
+            if (wantsOpenActivation(newIntent)) {
+                newIntent.removeExtra(EXTRA_OPEN_ACTIVATION)
+                openActivationRequest += 1
             }
             val tab = requestedTab(newIntent)
             if (tab != null) {
@@ -60,10 +69,12 @@ class MainActivity : ComponentActivity() {
                 db = database,
                 initialDestination = when {
                     initialOpenUpdates -> Destination.InstalacaoItem(InstallItem.ATUALIZACOES)
+                    initialOpenActivation -> Destination.InstalacaoItem(InstallItem.ATIVACAO)
                     initialOpenTab != null -> Destination.Tab(initialOpenTab)
                     else -> null
                 },
                 openUpdatesRequest = openUpdatesRequest,
+                openActivationRequest = openActivationRequest,
                 openTabRequest = openTabRequest,
                 openTab = openTabName?.let { name -> MainTab.entries.firstOrNull { it.name == name } },
             )
@@ -72,6 +83,7 @@ class MainActivity : ComponentActivity() {
 
     companion object {
         const val EXTRA_OPEN_UPDATES: String = "com.salaoemdia.app.EXTRA_OPEN_UPDATES"
+        const val EXTRA_OPEN_ACTIVATION: String = "com.salaoemdia.app.EXTRA_OPEN_ACTIVATION"
 
         /** Nome de uma aba ([MainTab.name]) que a notificação quer abrir (Clientes para o pedido do barbeiro, Hoje para horários). */
         const val EXTRA_OPEN_TAB: String = "com.barberflow.app.EXTRA_OPEN_TAB"
@@ -103,5 +115,17 @@ class MainActivity : ComponentActivity() {
 
         internal fun wantsOpenUpdates(intent: Intent?): Boolean =
             intent?.getBooleanExtra(EXTRA_OPEN_UPDATES, false) == true
+
+        fun openActivationIntent(context: Context): Intent =
+            Intent(context, MainActivity::class.java)
+                .putExtra(EXTRA_OPEN_ACTIVATION, true)
+                .addFlags(
+                    Intent.FLAG_ACTIVITY_NEW_TASK or
+                        Intent.FLAG_ACTIVITY_SINGLE_TOP or
+                        Intent.FLAG_ACTIVITY_CLEAR_TOP,
+                )
+
+        internal fun wantsOpenActivation(intent: Intent?): Boolean =
+            intent?.getBooleanExtra(EXTRA_OPEN_ACTIVATION, false) == true
     }
 }

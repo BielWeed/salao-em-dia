@@ -121,6 +121,8 @@ class UpdateBackgroundCheckTest {
     fun setUp() {
         UpdateRuntime.resetForTest()
         UpdateBackgroundCheck.resetForTest()
+        UpdateBackgroundCheck.cancelAlarm(context)
+        UpdateBackgroundCheck.alarmBackground = { it.run() }
         UpdateCleanup.updatesDir(context).deleteRecursively()
         context.getSharedPreferences(SharedPrefsUpdateCheckStore.PREFS_NAME, Context.MODE_PRIVATE)
             .edit().clear().commit()
@@ -166,6 +168,7 @@ class UpdateBackgroundCheckTest {
     @After
     fun tearDown() {
         UpdateRuntime.resetForTest()
+        UpdateBackgroundCheck.cancelAlarm(context)
         UpdateBackgroundCheck.resetForTest()
         UpdateCleanup.updatesDir(context).deleteRecursively()
         context.getSharedPreferences(SharedPrefsUpdateCheckStore.PREFS_NAME, Context.MODE_PRIVATE)
@@ -637,12 +640,13 @@ class UpdateBackgroundCheckTest {
 
         RobotWatchdog.run(context)
         assertEquals(1, backgroundFetches.get())
-        assertEquals("falha ainda grava o carimbo próprio do vigia", t0, store.readLastBackgroundCheckMs())
+        assertEquals("falha não pode queimar o carimbo de sucesso de 1 h do vigia", 0L, store.readLastBackgroundCheckMs())
+        assertEquals("falha grava o carimbo curto de falha do vigia", t0, store.readLastBackgroundFailureMs())
         assertEquals("falha não grava carimbo de sucesso do vigia", 0L, store.readLastBackgroundSuccessMs())
 
         clock = t0 + 5L * 60_000L
         RobotWatchdog.run(context)
-        assertEquals("o vigia continua respeitando 1 h depois de falhar", 1, backgroundFetches.get())
+        assertEquals("5 min depois da falha o vigia ainda aguarda os 15 min", 1, backgroundFetches.get())
 
         UpdateRuntime.runStartupTasks(context)
         assertEquals("vigia falhou em t0: abrir o app 5 min depois deve consultar", 1, openFetches.get())
@@ -704,6 +708,149 @@ class UpdateBackgroundCheckTest {
 
         assertEquals("falhou: a próxima abertura ainda pode tentar", 0L, store.readLastCheckMs())
     }
+
+    // ---------- L1: alarme inexato próprio de atualização (independe de robô/ativação) ----------
+
+    @Test(timeout = 30_000)
+    fun `L1 independent update alarm arms on boot and package replaced and notifies even with robot off and unlicensed`() {
+        MessagingSettings(context).clearLocalData()
+        robotLicenseProvider = { false }
+        val v1 = installedVersion + 1
+        val body = signedManifest(versionCode = v1, versionName = "0.7.1")
+        val fetches = AtomicInteger(0)
+        UpdateBackgroundCheck.connectionOpener = {
+            fetches.incrementAndGet()
+            FakeConnection(200, body, body.length.toLong())
+        }
+
+        // Manifest declara UpdateCheckReceiver (privado) para BOOT_COMPLETED e MY_PACKAGE_REPLACED.
+        for (action in listOf(Intent.ACTION_BOOT_COMPLETED, Intent.ACTION_MY_PACKAGE_REPLACED)) {
+            val found = context.packageManager.queryBroadcastReceivers(Intent(action).setPackage(context.packageName), 0)
+            assertTrue("$action sem UpdateCheckReceiver no manifest", found.any { it.activityInfo.name == UpdateCheckReceiver::class.java.name })
+        }
+
+        // Boot e atualização do pacote armam o alarme inexato próprio mesmo sem robô e sem licença.
+        for (action in listOf(Intent.ACTION_BOOT_COMPLETED, Intent.ACTION_MY_PACKAGE_REPLACED)) {
+            UpdateBackgroundCheck.cancelAlarm(context)
+            shadowOf(alarmManager).scheduledAlarms.clear()
+            UpdateCheckReceiver().onReceive(context, Intent(action))
+            assertEquals("$action deve armar o alarme de atualização", 1, alarms().size)
+            val alarm = alarms().single()
+            assertEquals(AlarmManager.ELAPSED_REALTIME_WAKEUP, alarm.type)
+            assertTrue(
+                "intervalo deve ficar entre 3 h e 6 h; veio ${alarm.interval}",
+                alarm.interval in (3L * 3_600_000L)..(6L * 3_600_000L),
+            )
+            val shadow = shadowOf(alarm.operation)
+            assertTrue(shadow.isBroadcastIntent)
+            assertEquals(UpdateCheckReceiver::class.java.name, shadow.savedIntent.component!!.className)
+            assertEquals(UpdateBackgroundCheck.ACTION_CHECK, shadow.savedIntent.action)
+            assertTrue("FLAG_IMMUTABLE obrigatório", shadow.flags and PendingIntent.FLAG_IMMUTABLE != 0)
+        }
+
+        // Disparo do alarme próprio checa e notifica mesmo com robô desligado e sem licença.
+        UpdateCheckReceiver().onReceive(context, Intent(UpdateBackgroundCheck.ACTION_CHECK))
+        assertEquals(1, fetches.get())
+        assertNotNull("mesmo com robô desligado e sem ativação, o aviso de nova versão chega", updateNotification())
+        assertEquals(v1, store.readLastNotifiedVersionCode())
+
+        // Se o vigia do robô também rodar dentro da mesma hora, o filtro de 1 h evita tráfego duplicado.
+        MessagingSettings(context).apply { operationalEnabled = true; paused = false }
+        robotLicenseProvider = { true }
+        RobotWatchdog.run(context)
+        assertEquals("filtro de 1 h evita tráfego duplicado entre alarme próprio e vigia", 1, fetches.get())
+    }
+
+    @Test(timeout = 30_000)
+    fun `L1 ensureAlarmArmed arms once when configured and does nothing when update channel is not configured`() {
+        UpdateRuntime.configProvider = { null }
+        UpdateBackgroundCheck.ensureAlarmArmed(context)
+        assertTrue("canal não configurado não agenda alarme", alarms().isEmpty())
+
+        UpdateRuntime.configProvider = { testConfig }
+        UpdateBackgroundCheck.ensureAlarmArmed(context)
+        assertEquals(1, alarms().size)
+        val firstTrigger = alarms().single().triggerAtTime
+        UpdateBackgroundCheck.ensureAlarmArmed(context)
+        assertEquals("reabrir não duplica nem empurra o alarme", 1, alarms().size)
+        assertEquals(firstTrigger, alarms().single().triggerAtTime)
+    }
+
+    // ---------- L3: falha passageira tenta de novo em 15 min (não queima 1 h) ----------
+
+    @Test(timeout = 30_000)
+    fun `L3 failed background and startup checks allow retry after 15 minutes and only success holds for 1 hour`() =
+        runBlocking {
+            val v1 = installedVersion + 1
+            val body = signedManifest(versionCode = v1, versionName = "0.7.2")
+            var failBg = true
+            val bgFetches = AtomicInteger(0)
+            UpdateBackgroundCheck.connectionOpener = {
+                bgFetches.incrementAndGet()
+                if (failBg) throw IOException("falha rápida de rede")
+                FakeConnection(200, body, body.length.toLong())
+            }
+
+            val t0 = clock
+            assertFalse(UpdateBackgroundCheck.runIfDue(context))
+            assertEquals(1, bgFetches.get())
+            assertEquals(0L, store.readLastBackgroundCheckMs())
+            assertEquals(t0, store.readLastBackgroundFailureMs())
+
+            // 14 min depois da falha: ainda não repete.
+            clock = t0 + UpdateAutoChecker.FAILURE_RETRY_INTERVAL_MS - 1L
+            assertFalse(UpdateBackgroundCheck.runIfDue(context))
+            assertEquals(1, bgFetches.get())
+
+            // 15 min depois da falha: tenta de novo e notifica.
+            failBg = false
+            clock = t0 + UpdateAutoChecker.FAILURE_RETRY_INTERVAL_MS
+            assertTrue(UpdateBackgroundCheck.runIfDue(context))
+            assertEquals(2, bgFetches.get())
+            assertNotNull(updateNotification())
+            assertEquals(clock, store.readLastBackgroundCheckMs())
+            assertEquals(0L, store.readLastBackgroundFailureMs())
+
+            // Depois do sucesso, respeita a janela cheia de 1 h.
+            clock += 30L * 60_000L
+            assertFalse(UpdateBackgroundCheck.runIfDue(context))
+            assertEquals(2, bgFetches.get())
+
+            // Mesmo comportamento na checagem de abertura (startup).
+            setUp()
+            val expected = VerifiedUpdate(
+                versionCode = v1,
+                versionName = "0.7.2",
+                downloadUrl = "https://updates.example.test/v$v1.apk",
+                sha256 = "a".repeat(64),
+                expiresAt = clock + 30L * 86_400_000L,
+            )
+            var failOpen = true
+            val openFetches = AtomicInteger(0)
+            UpdateRuntime.manifestFetcher = {
+                openFetches.incrementAndGet()
+                if (failOpen) throw IOException("oscilação")
+                expected
+            }
+
+            val t1 = clock
+            UpdateRuntime.runStartupTasks(context)
+            assertEquals(1, openFetches.get())
+            assertEquals(0L, store.readLastCheckMs())
+            assertEquals(t1, store.readLastFailureMs())
+
+            clock = t1 + UpdateAutoChecker.FAILURE_RETRY_INTERVAL_MS - 1L
+            UpdateRuntime.runStartupTasks(context)
+            assertEquals(1, openFetches.get())
+
+            failOpen = false
+            clock = t1 + UpdateAutoChecker.FAILURE_RETRY_INTERVAL_MS
+            UpdateRuntime.runStartupTasks(context)
+            assertEquals(2, openFetches.get())
+            assertEquals(expected, UpdateRuntime.availableBannerUpdate.value)
+            assertEquals(clock, store.readLastCheckMs())
+            assertEquals(0L, store.readLastFailureMs())
+        }
 
     private class FakeConnection(
         private val code: Int,

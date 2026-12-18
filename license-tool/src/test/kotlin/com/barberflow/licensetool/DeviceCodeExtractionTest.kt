@@ -1,0 +1,150 @@
+package com.barberflow.licensetool
+
+import com.barberflow.licensing.DeviceCode
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.io.PrintStream
+import java.nio.charset.StandardCharsets
+import java.util.UUID
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+
+/**
+ * Garante que o gerador de ativação ([Main.kt]) aceita o código do aparelho colado direto do
+ * WhatsApp (incluindo o texto de "Enviar pelo WhatsApp", negrito/itálico/tachado e quebras de
+ * linha), mantendo [DeviceCode.parse] estrito e rejeitando lixo ou múltiplos códigos.
+ */
+class DeviceCodeExtractionTest {
+    @Rule
+    @JvmField
+    val tempFolder = TemporaryFolder()
+
+    // UUIDs fixos de teste — nunca colocar um código real de aparelho aqui.
+    private val firstDeviceId: UUID = UUID.fromString("11111111-2222-4333-8444-555555555555")
+    private val secondDeviceId: UUID = UUID.fromString("aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee")
+    private val firstCode: String = DeviceCode.format(firstDeviceId)
+    private val secondCode: String = DeviceCode.format(secondDeviceId)
+
+    @Test
+    fun `extracts code from exact WhatsApp share text while keeping DeviceCode parse strict`() {
+        val shareText = "Código do meu aparelho (Salão em Dia): $firstCode"
+
+        assertNull("DeviceCode.parse deve continuar estrito", DeviceCode.parse(shareText))
+        assertEquals(firstDeviceId, parseDeviceCodeInput(shareText))
+    }
+
+    @Test
+    fun `accepts WhatsApp formatting markers and line breaks around or inside the code`() {
+        val withBold = "*$firstCode*"
+        val withItalic = "_${firstCode.lowercase()}_"
+        val withStrikethrough = "~$firstCode~"
+        val shareWithBoldAndPunctuation = "Código do meu aparelho (Salão em Dia): *$firstCode*."
+        val shareWithLineBreakBefore = "Código do meu aparelho (Salão em Dia):\n$firstCode"
+        val brokenAfterDash = "${firstCode.substring(0, 15)}\n${firstCode.substring(15)}"
+        val brokenReplacingDash = "${firstCode.substring(0, 14)}\n${firstCode.substring(15)}"
+        val spacesAndLineBreak = firstCode.replace('-', ' ').replaceRange(14, 15, "\n")
+        val forwardedBubble = "[10:32, 18/12/2026] Barbeiro: Código do meu aparelho (Salão em Dia): $firstCode"
+        val repeatedSameCode = "Código: $firstCode (confirmando: ${firstCode.lowercase()})"
+
+        assertEquals(firstDeviceId, parseDeviceCodeInput(firstCode))
+        assertEquals(firstDeviceId, parseDeviceCodeInput(withBold))
+        assertEquals(firstDeviceId, parseDeviceCodeInput(withItalic))
+        assertEquals(firstDeviceId, parseDeviceCodeInput(withStrikethrough))
+        assertEquals(firstDeviceId, parseDeviceCodeInput(shareWithBoldAndPunctuation))
+        assertEquals(firstDeviceId, parseDeviceCodeInput(shareWithLineBreakBefore))
+        assertEquals(firstDeviceId, parseDeviceCodeInput(brokenAfterDash))
+        assertEquals(firstDeviceId, parseDeviceCodeInput(brokenReplacingDash))
+        assertEquals(firstDeviceId, parseDeviceCodeInput(spacesAndLineBreak))
+        assertEquals(firstDeviceId, parseDeviceCodeInput(forwardedBubble))
+        assertEquals(firstDeviceId, parseDeviceCodeInput(repeatedSameCode))
+        // Palavra de 4 letras antes do código separado por espaço: a janela deslocada não pode vencer a certa.
+        val spaced = firstCode.replace("-", " ")
+        assertEquals(firstDeviceId, parseDeviceCodeInput("aqui $spaced"))
+        assertEquals(firstDeviceId, parseDeviceCodeInput("$spaced fim"))
+        assertEquals(firstDeviceId, parseDeviceCodeInput("meu codigo novo aqui $spaced pode ser"))
+    }
+
+    @Test
+    fun `rejects garbage, typos, glued characters, extra groups, and two different codes`() {
+        val wrongChar = if (firstCode[0] == 'A') 'B' else 'A'
+        val typoCode = wrongChar + firstCode.substring(1)
+
+        assertNull(parseDeviceCodeInput(""))
+        assertNull(parseDeviceCodeInput("   \n\t  "))
+        assertNull(parseDeviceCodeInput("Olá, quero ativar o Salão em Dia no meu celular"))
+        assertNull(parseDeviceCodeInput("Código do meu aparelho (Salão em Dia): $typoCode"))
+        assertNull(parseDeviceCodeInput("X$firstCode"))
+        assertNull(parseDeviceCodeInput("${firstCode}Y"))
+        assertNull(parseDeviceCodeInput("$firstCode-AAAA"))
+        assertNull(parseDeviceCodeInput("$firstCode\n$secondCode"))
+        assertNull(parseDeviceCodeInput("Código 1: $firstCode / Código 2: $secondCode"))
+        assertNull(parseDeviceCodeInput("$firstCode e AAAA-BBBB-CCCC-DDDD-EEEE-FFFF-GGGG"))
+        assertNull(parseDeviceCodeInput("a".repeat(5_000) + firstCode))
+    }
+
+    @Test
+    fun `cli gerar accepts WhatsApp bubble text and rejects garbage or multiple codes`() {
+        val vaultDir = File(tempFolder.root, "cofre-m1")
+        KeyVault(vaultDir).create("bf-teste-m1")
+
+        // 1) Mensagem exata do botão "Enviar pelo WhatsApp" em argumento único.
+        val shareResult = runTool(
+            "gerar",
+            "Código do meu aparelho (Salão em Dia): $firstCode",
+            "--pasta",
+            vaultDir.absolutePath,
+        )
+        assertEquals("stderr: ${shareResult.err}", 0, shareResult.exitCode)
+        assertTrue("stdout deve ser o token JWT limpo", shareResult.out.trim().startsWith("eyJhbGciOiJFUzI1NiIs"))
+        assertEquals("", shareResult.err.trim())
+        val registerText = File(vaultDir, KeyVault.REGISTER_FILE).readText(StandardCharsets.UTF_8)
+        assertTrue("registro.csv deve gravar o código formatado", registerText.contains(firstCode))
+
+        // 2) Texto dividido em vários argumentos com negrito do WhatsApp.
+        val splitResult = runTool(
+            "gerar",
+            "Código",
+            "do",
+            "meu",
+            "aparelho",
+            "(Salão",
+            "em",
+            "Dia):",
+            "*$firstCode*",
+            "--pasta",
+            vaultDir.absolutePath,
+        )
+        assertEquals("stderr: ${splitResult.err}", 0, splitResult.exitCode)
+        assertTrue(splitResult.out.trim().startsWith("eyJhbGciOiJFUzI1NiIs"))
+
+        // 3) Lixo e dois códigos diferentes continuam retornando código de saída 2.
+        val garbageResult = runTool("gerar", "mensagem sem codigo nenhum", "--pasta", vaultDir.absolutePath)
+        assertEquals(2, garbageResult.exitCode)
+        assertTrue(garbageResult.err.contains("Código do aparelho inválido"))
+
+        val twoCodesResult = runTool("gerar", "$firstCode $secondCode", "--pasta", vaultDir.absolutePath)
+        assertEquals(2, twoCodesResult.exitCode)
+        assertTrue(twoCodesResult.err.contains("Código do aparelho inválido"))
+    }
+
+    private data class CliResult(val exitCode: Int, val out: String, val err: String)
+
+    private fun runTool(vararg args: String): CliResult {
+        val outBuf = ByteArrayOutputStream()
+        val errBuf = ByteArrayOutputStream()
+        val exitCode = runCli(
+            args = args.toList().toTypedArray(),
+            out = PrintStream(outBuf, true, StandardCharsets.UTF_8.name()),
+            err = PrintStream(errBuf, true, StandardCharsets.UTF_8.name()),
+        )
+        return CliResult(
+            exitCode = exitCode,
+            out = outBuf.toString(StandardCharsets.UTF_8.name()),
+            err = errBuf.toString(StandardCharsets.UTF_8.name()),
+        )
+    }
+}
