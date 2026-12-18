@@ -60,4 +60,75 @@ class MessageTemplatesTest {
             assertTrue("${def.key} must fit max template length", def.body.length <= 1000)
         }
     }
+    @Test fun `missing optional tag never strips a line that also carries required booking tags`() {
+        val values = mapOf(
+            "service" to "Corte",
+            "date" to "16/09/2026",
+            "time" to "10:00",
+            "professional" to "João",
+        )
+        val mixed = "Confirmado: {{service}} ({{price}}) dia {{date}} às {{time}}\nEsperamos você!"
+        assertTrue(MessageTemplates.validate("confirmed_details", mixed))
+        val rendered = MessageTemplates.render("confirmed_details", mixed, values)
+        assertEquals(MessageTemplates.render("confirmed_details", null, values), rendered)
+        assertNotEquals("Esperamos você!", rendered)
+        assertTrue(rendered.contains("Corte"))
+        assertTrue(rendered.contains("16/09/2026"))
+        assertTrue(rendered.contains("10:00"))
+        assertTrue(rendered.contains("João"))
+        assertFalse(rendered.contains("{{"))
+
+        val mixedOptional = "Valor: {{price}} · Duração: {{duration}}\nAté lá!"
+        val withDuration = MessageTemplates.render("confirmed_details", mixedOptional, values + ("duration" to "30 min"))
+        assertEquals(MessageTemplates.render("confirmed_details", null, values + ("duration" to "30 min")), withDuration)
+        assertTrue(withDuration.contains("30 min"))
+        assertFalse(withDuration.contains("{{"))
+    }
+    @Test fun `stripping missing optional line trims surrounding horizontal whitespace`() {
+        val values = mapOf(
+            "service" to "Corte",
+            "date" to "16/09/2026",
+            "time" to "10:00",
+            "professional" to "João",
+        )
+        val withLeadingSpaces = "   \n💰 *Valor:* {{price}}\n*Serviço:* {{service}}"
+        assertEquals("*Serviço:* Corte", MessageTemplates.render("confirmed_details", withLeadingSpaces, values))
+
+        val withTrailingSpaces = "*Serviço:* {{service}}\n💰 *Valor:* {{price}}\n   "
+        assertEquals("*Serviço:* Corte", MessageTemplates.render("confirmed_details", withTrailingSpaces, values))
+    }
+    @Test fun `validate rejects formatting-only and invisible-only bodies`() {
+        val rejected = listOf(
+            "*", "***", "_", "___", "~", "~~~", "`", "```", "* _ ~ `",
+            "\uFE0F", "\u200B", "\u200C", "\u200D", "\u2060", "\u200B\uFE0F\u2060", "*\u200B*",
+        )
+        for (body in rejected) {
+            assertFalse("Corpo só de formatação/invisível deve ser recusado: '$body'", MessageTemplates.validate("name_invalid", body))
+        }
+        val values = mapOf("service" to "Corte", "date" to "16/09/2026", "time" to "10:00", "professional" to "João")
+        val strippedToFormatting = MessageTemplates.render("confirmed_details", "***\n{{price}}", values)
+        assertNotEquals("***", strippedToFormatting)
+        assertTrue(strippedToFormatting.contains("Corte"))
+    }
+    @Test fun `validate rejects media placeholders after trimming while allowing normal marker texts`() {
+        val placeholders = listOf(
+            "📷 Foto",
+            "  📷 Foto  ",
+            "📷\uFE0F Foto",
+            "GIF",
+            " gif ",
+            "🎤 Áudio",
+            "📄 Documento",
+            "🎥 Vídeo",
+            "Figurinha",
+            "  Figurinha  ",
+            "📍 Localização",
+            "Esta mensagem foi apagada",
+        )
+        for (body in placeholders) {
+            assertFalse("Placeholder de mídia deve ser recusado: '$body'", MessageTemplates.validate("greeting", body))
+        }
+        assertTrue(MessageTemplates.validate("greeting", "📍 Endereço: Rua das Flores, 123"))
+        assertTrue(MessageTemplates.validate("greeting", "Olá! *Bem-vindo* ✂️"))
+    }
 }

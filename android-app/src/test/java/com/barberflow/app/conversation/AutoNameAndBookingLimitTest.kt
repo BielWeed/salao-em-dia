@@ -214,4 +214,49 @@ class AutoNameAndBookingLimitTest {
         assertEquals("Ana Paula", db.dao().client("wa-client-2")!!.name)
         assertTrue(db.dao().client("wa-client-2")!!.nameConfirmed)
     }
+
+    @Test fun `ask name rejects all robot commands and hands off atendente with punctuation article or accent`() = runBlocking {
+        listOf(
+            "Atendente",
+            "Atendente!",
+            "Falar com atendente",
+            "Falar com o atendente",
+            "Reagendar",
+            "Reiniciar",
+            "Agendamentos",
+            "Meus agendamentos",
+            "Consultar",
+            "Confirmar",
+            "Início",
+            "inicio",
+        ).forEach { rejected ->
+            assertNull("Comando do robô não deve ser aceito como nome: '$rejected'", parseClientName(rejected))
+        }
+        assertEquals("Reinaldo", parseClientName("Reinaldo"))
+        assertEquals("Inácio", parseClientName("Inácio"))
+        assertEquals("Fábio", parseClientName("Fábio"))
+
+        listOf("Atendente!", "Atendente.", "Falar com atendente!", "Falar com o atendente", "atêndente").forEachIndexed { idx, phrase ->
+            val clientId = "wa-human-$idx"
+            val chat = "wa-chat-human-$idx"
+            db.dao().saveClient(ClientEntity(clientId, "Contato $idx", "", source = "whatsapp", nameConfirmed = false))
+            assertEquals(Step.ASK_NAME, send(chat, clientId, "oi").session.step)
+            val handoff = send(chat, clientId, phrase)
+            assertEquals("[$phrase] deve transferir para HUMAN", Step.HUMAN, handoff.session.step)
+            val saved = db.dao().client(clientId)!!
+            assertFalse("[$phrase] não pode confirmar o nome", saved.nameConfirmed)
+            assertEquals("Contato $idx", saved.name)
+        }
+
+        listOf("Reagendar", "Reiniciar", "Agendamentos", "Meus agendamentos", "Consultar", "Confirmar", "Início").forEachIndexed { idx, command ->
+            val clientId = "wa-cmd-$idx"
+            val chat = "wa-chat-cmd-$idx"
+            db.dao().saveClient(ClientEntity(clientId, "Contato cmd $idx", "", source = "whatsapp", nameConfirmed = false))
+            assertEquals(Step.ASK_NAME, send(chat, clientId, "oi").session.step)
+            val rejected = send(chat, clientId, command)
+            assertEquals("[$command] deve permanecer em ASK_NAME", Step.ASK_NAME, rejected.session.step)
+            assertTrue("[$command] deve contar como entrada não reconhecida", rejected.unrecognizedInput)
+            assertFalse("[$command] não pode confirmar o nome", db.dao().client(clientId)!!.nameConfirmed)
+        }
+    }
 }

@@ -100,6 +100,7 @@ internal data class MenuSnapshot(
     val page: Int = 0,
     val hasMore: Boolean = false,
     val hasPrevious: Boolean = false,
+    val rebuiltOutboxId: String? = null,
 ) {
     fun lines(): String {
         val optionLines = items.mapIndexed { index, item -> "${MenuCopy.numberPrefix(index + 1)} ${item.displayLabel()}" }.joinToString("\n")
@@ -150,6 +151,7 @@ internal data class MenuSnapshot(
         if (kind == "TIME" || page > 0) json.put("page", page)
         if (hasMore) json.put("hasMore", true)
         if (hasPrevious) json.put("hasPrevious", true)
+        rebuiltOutboxId?.let { json.put("rebuiltOutboxId", it) }
         return ConversationMenuEntity(id, kind, json.toString(), now)
     }
     companion object {
@@ -167,6 +169,7 @@ internal data class MenuSnapshot(
                     json.optInt("page", 0).coerceAtLeast(0),
                     json.optBoolean("hasMore", false),
                     json.optBoolean("hasPrevious", false),
+                    if (json.isNull("rebuiltOutboxId")) null else json.optString("rebuiltOutboxId", "").ifEmpty { null },
                 )
             } catch (_: JSONException) { null }
         }

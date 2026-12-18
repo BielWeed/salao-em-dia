@@ -1,5 +1,9 @@
 package com.barberflow.app.conversation
 
+import com.barberflow.app.messaging.WHATSAPP_NON_TEXT_EXACT_BODIES
+import java.text.Normalizer
+import java.util.Locale
+
 data class MessageTemplateDefinition(val key: String, val label: String, val body: String, val tags: Set<String>)
 data class MessageDraft(val body: String, val baseline: String) {
     fun refresh(saved: String): MessageDraft = if (body != baseline) this else MessageDraft(saved, saved)
@@ -64,8 +68,32 @@ object MessageTemplates {
     )
     private val token = Regex("\\{\\{([a-z]+)\\}\\}")
     private val extraBlankLines = Regex("\n{3,}")
+    private val horizontalSpaces = Regex("[ \t]+")
     /** Linhas com estes marcadores somem inteiras quando o valor falta (serviço sem preço, sem duração ou pagamento na barbearia). */
     private val OPTIONAL_TAGS = listOf("price", "duration", "pix")
+    private val MEDIA_PLACEHOLDERS = WHATSAPP_NON_TEXT_EXACT_BODIES + setOf(
+        "\uD83D\uDCF7 foto", // 📷 Foto
+        "\uD83C\uDFA4 áudio", // 🎤 Áudio
+        "\uD83C\uDFA4 audio",
+        "\uD83C\uDFA4 mensagem de voz", // 🎤 Mensagem de voz
+        "\uD83C\uDFB5 áudio", // 🎵 Áudio
+        "\uD83C\uDFB5 audio",
+        "\uD83D\uDCC4 documento", // 📄 Documento
+        "\uD83C\uDFA5 vídeo", // 🎥 Vídeo
+        "\uD83C\uDFA5 video",
+        "\uD83D\uDCF9 vídeo", // 📹 Vídeo
+        "\uD83D\uDCF9 video",
+        "\uD83C\uDF9E gif", // 🎞 GIF
+        "figurinha",
+        "\uD83D\uDC9F figurinha", // 💟 Figurinha
+        "\uD83D\uDCCD localização", // 📍 Localização
+        "\uD83D\uDCCD localizacao",
+        "\uD83D\uDC64 contato", // 👤 Contato
+        "\uD83D\uDEAB mensagem apagada", // 🚫 Mensagem apagada
+    )
+    private fun isFormattingOrInvisible(ch: Char): Boolean =
+        ch == '*' || ch == '_' || ch == '~' || ch == '`' ||
+            ch == '\uFE0F' || ch in '\u200B'..'\u200F' || ch == '\u2060' || ch == '\uFEFF'
     fun defaultBody(key: String): String = definitions.first { it.key == key }.body
 
     /** A saved row equal to the factory body is a restore, not an edit: the text style still applies. */
@@ -73,17 +101,28 @@ object MessageTemplates {
     fun validate(key: String, body: String): Boolean {
         val definition = definitions.firstOrNull { it.key == key } ?: return false
         if (body.isBlank() || body.length > 1000 || body.any { (it.code < 32 && it != '\n' && it != '\t') || it in '\uE000'..'\uF8FF' }) return false
+        val visible = body.filterNot(::isFormattingOrInvisible)
+        if (visible.isBlank()) return false
+        val normalized = Normalizer.normalize(visible, Normalizer.Form.NFC)
+            .trim()
+            .replace(horizontalSpaces, " ")
+            .trimEnd('.')
+            .lowercase(Locale.ROOT)
+        if (normalized in MEDIA_PLACEHOLDERS) return false
         if (token.findAll(body).any { it.groupValues[1] !in definition.tags }) return false
         return token.replace(body, "").none { it == '{' || it == '}' }
     }
     private fun stripMissingOptionalLines(text: String, values: Map<String, String>): String {
-        val missing = OPTIONAL_TAGS.filter { values[it].isNullOrBlank() && text.contains("{{$it}}") }
+        val missing = OPTIONAL_TAGS.filterTo(HashSet()) { values[it].isNullOrBlank() && text.contains("{{$it}}") }
         if (missing.isEmpty()) return text
         return text.split('\n')
-            .filterNot { line -> missing.any { line.contains("{{$it}}") } }
+            .filterNot { line ->
+                val tags = token.findAll(line).map { it.groupValues[1] }.toSet()
+                tags.size == 1 && tags.single() in missing
+            }
             .joinToString("\n")
             .replace(extraBlankLines, "\n\n")
-            .trim('\n')
+            .trim()
     }
     /**
      * Single replacement pass: customer values can never inject another placeholder.
@@ -98,7 +137,7 @@ object MessageTemplates {
         fun prepare(text: String): String? {
             if (!validate(key, text)) return null
             val effective = stripMissingOptionalLines(text, values)
-            if (effective.isBlank()) return null
+            if (!validate(key, effective)) return null
             if (token.findAll(effective).any { values[it.groupValues[1]].isNullOrBlank() }) return null
             return effective
         }

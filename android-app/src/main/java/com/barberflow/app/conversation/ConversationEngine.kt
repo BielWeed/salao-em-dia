@@ -12,6 +12,7 @@ data class Transition(
     val menuPrefix: String? = null,
     val unrecognizedInput: Boolean = false,
     val menuRendered: Boolean = false,
+    val menuRebuilt: Boolean = false,
 )
 sealed interface Command {
     data class ConfirmBooking(val service: String, val professional: String, val date: String, val time: String): Command
@@ -26,7 +27,8 @@ class ConversationEngine(private val greeting: String = "Olá!", private val inv
     fun handle(current: Session, raw: String): Transition {
         val input = raw.trim().lowercase().replace(Regex("\\s+"), " ")
         if (current.paused || current.step == Step.HUMAN) return Transition(current, "")
-        if (input in setOf("atendente", "falar com atendente")) return Transition(current.copy(step=Step.HUMAN), "Certo. Um atendente continuará por aqui.")
+        if (input in setOf("atendente", "falar com atendente", "falar com o atendente", "falar com a atendente", "falar com um atendente"))
+            return Transition(current.copy(step=Step.HUMAN), "Certo. Um atendente continuará por aqui.")
         if (input in setOf("reiniciar", "menu")) return menu(Session())
         if (input == "voltar") return back(current)
         if (input.isBlank()) return invalid(current)

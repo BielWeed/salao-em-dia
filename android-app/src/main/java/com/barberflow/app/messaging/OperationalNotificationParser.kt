@@ -36,6 +36,18 @@ data class OperationalBatch(
     val events: List<OperationalEvent>,
 )
 
+/** Corpos exatos que o WhatsApp usa para mídia ou mensagem apagada (em minúsculas, sem `\uFE0F` nem ponto final). */
+internal val WHATSAPP_NON_TEXT_EXACT_BODIES = setOf(
+    "gif",
+    "\uD83D\uDC7E gif", // 👾 GIF
+    "mensagem apagada",
+    "esta mensagem foi apagada",
+    "você apagou esta mensagem",
+    "voce apagou esta mensagem",
+    "this message was deleted",
+    "you deleted this message",
+)
+
 object OperationalNotificationParser {
     private const val PACKAGE = "com.whatsapp.w4b"
     private const val MAX_EVENTS = 25
@@ -62,17 +74,6 @@ object OperationalNotificationParser {
         "\uD83D\uDCCD", // 📍 Localização
         "\uD83D\uDC64", // 👤 Contato
         "\uD83D\uDEAB", // 🚫 Mensagem apagada
-    )
-
-    private val NON_TEXT_EXACT_BODIES = setOf(
-        "gif",
-        "\uD83D\uDC7E gif", // 👾 GIF
-        "mensagem apagada",
-        "esta mensagem foi apagada",
-        "você apagou esta mensagem",
-        "voce apagou esta mensagem",
-        "this message was deleted",
-        "you deleted this message",
     )
 
     /** Metadata identifies an app conversation, not an authenticated customer. A local binding is still required. */
@@ -166,7 +167,7 @@ object OperationalNotificationParser {
         if (trimmed.isEmpty()) return false
         if (NON_TEXT_PREFIXES.any { trimmed.startsWith(it) }) return true
         val normalized = trimmed.replace("\uFE0F", "").trimEnd('.').lowercase(Locale.ROOT)
-        return normalized in NON_TEXT_EXACT_BODIES
+        return normalized in WHATSAPP_NON_TEXT_EXACT_BODIES
     }
 
     private fun personIdentity(person: Person): Pair<OperationalIdentitySource, String>? {

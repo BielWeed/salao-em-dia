@@ -130,6 +130,28 @@ class BotCommunicationPolishTest {
     }
 
     @Test
+    fun `extractFirstName and parseClientName normalize NFD accents and trim edge hyphens and apostrophes`() {
+        assertEquals("João", extractFirstName("Joa\u0303o Silva"))
+        assertEquals("Élder", extractFirstName("E\u0301lder Silva"))
+        assertEquals("Carlos", extractFirstName("-Carlos Silva"))
+        assertEquals("Carlos", extractFirstName("Carlos-"))
+        assertEquals("Ana", extractFirstName("'Ana' Paula"))
+        assertEquals("Ana-clara", extractFirstName("Ana-Clara"))
+        assertEquals("D'ávila", extractFirstName("D'Ávila"))
+        assertNull(extractFirstName("---a---"))
+        assertNull(extractFirstName("---"))
+
+        assertEquals("João", parseClientName("Joa\u0303o"))
+        assertEquals("Carlos", parseClientName("-Carlos"))
+        assertEquals("Carlos", parseClientName("Carlos-"))
+        assertEquals("Ana", parseClientName("'Ana'"))
+        assertEquals("Ana Clara", parseClientName("Ana -Clara"))
+        assertEquals("Ana-clara D'ávila", parseClientName("Ana-Clara D'Ávila"))
+        assertNull(parseClientName("---a---"))
+        assertNull(parseClientName("Carlos - Silva"))
+    }
+
+    @Test
     fun `returning client is greeted and confirmed by first name in each style voice and not in middle menus`() = runBlocking {
         val expectedGreetingPrefix = mapOf(
             ConversationStyles.PADRAO to "*Olá, Carlos!*",

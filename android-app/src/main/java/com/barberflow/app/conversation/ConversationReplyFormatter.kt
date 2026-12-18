@@ -3,6 +3,7 @@ package com.barberflow.app.conversation
 import com.barberflow.app.data.AppDatabase
 import com.barberflow.app.data.ConversationPreferencesEntity
 import com.barberflow.app.data.effectivePriceCents
+import java.text.Normalizer
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
@@ -18,11 +19,11 @@ private val PT_BR_LOCALE: Locale = Locale.forLanguageTag("pt-BR")
  */
 internal fun extractFirstName(raw: String): String? {
     if (raw.any { it == '\n' || it == '\r' || it.code < 32 }) return null
-    val cleaned = raw.trim().replace(Regex("\\s+"), " ")
+    val cleaned = Normalizer.normalize(raw, Normalizer.Form.NFC).trim().replace(Regex("\\s+"), " ")
     if (cleaned.isEmpty()) return null
     if (cleaned.startsWith("wa:", ignoreCase = true)) return null
     if (PHONE_DIGIT_RUN.containsMatchIn(cleaned)) return null
-    val first = cleaned.substringBefore(" ")
+    val first = cleaned.substringBefore(" ").trim { it == '-' || it == '\'' }
     if (first.length !in 2..40) return null
     if (first.none { it.isLetter() } || first.any { it.isDigit() }) return null
     if (!first.all { it.isLetter() || it == '-' || it == '\'' }) return null
