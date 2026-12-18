@@ -1265,7 +1265,7 @@ class OperationalMessageProcessorTest {
         assertTrue(fake.sent.last().second.contains("11:00"))
     }
 
-    @Test fun `media and deleted inbound events are ignored without setting name or pausing while own media still pauses`() = runBlocking {
+    @Test fun `media and deleted inbound events are ignored without setting name or pausing while the owner's real attachment still pauses`() = runBlocking {
         // 1) Foto em ASK_NAME não vira nome, não conta streak e fica marcada como vista.
         val newChat = "wa:" + "e".repeat(64)
         var t = clock
@@ -1337,14 +1337,18 @@ class OperationalMessageProcessorTest {
         assertEquals(repliesBeforeMedia + 1, fake.sent.size)
         assertEquals("SERVICES", db.menus().get(chat)?.kind)
 
-        // 3) Mídia própria (own=true) continua pausando a conversa como atendimento do barbeiro.
+        // 3) ANEXO REAL do dono (own=true, media=true, mediaFromBodyOnly=false: a notificação traz mime/uri) continua pausando
+        // a conversa como atendimento do barbeiro. Marcador só no texto, sem anexo, é outra regra (OwnMarkerEchoTest).
         t += 1_000L
         assertNull(
             proc().process(
-                sendTo(chat, "Cliente", OperationalEvent("own-photo", "📷 Foto", t, own = true, media = true)),
+                sendTo(
+                    chat, "Cliente",
+                    OperationalEvent("own-photo", "📷 Foto", t, own = true, media = true, mediaFromBodyOnly = false),
+                ),
             ),
         )
-        assertTrue("Mídia enviada pelo barbeiro deve pausar a conversa", bindings.get(chat)!!.paused)
+        assertTrue("Anexo real enviado pelo barbeiro deve pausar a conversa", bindings.get(chat)!!.paused)
     }
 
     @Test fun `edited message at same timestamp is ignored without confirming while distinct same second message still replies`() = runBlocking {

@@ -18,7 +18,17 @@ data class OperationalEvent(
     val timestamp: Long,
     val own: Boolean,
     val media: Boolean = false,
-)
+    /**
+     * `media` veio SO do texto (começa com um marcador do WhatsApp, como "📷 Foto" ou "📍 ..."), sem anexo real na notificação
+     * (nenhum mime/uri). Texto não prova anexo: o eco de uma resposta do robô que COMEÇA com um marcador cai aqui, e o
+     * processador compara o texto com a fila antes de tratá-lo como fala do dono. `false` = anexo real (ou não é mídia).
+     */
+    val mediaFromBodyOnly: Boolean = false,
+) {
+    init {
+        require(!mediaFromBodyOnly || media) { "mediaFromBodyOnly exige media" }
+    }
+}
 data class OperationalBatch(
     val identityHash: String,
     val identitySource: OperationalIdentitySource,
@@ -37,6 +47,7 @@ object OperationalNotificationParser {
         val timestamp: Long,
         val own: Boolean,
         val media: Boolean,
+        val mediaFromBodyOnly: Boolean,
     )
 
     private val NON_TEXT_PREFIXES = listOf(
@@ -129,18 +140,20 @@ object OperationalNotificationParser {
                 if (peers.size > 1 || (anonymousName != null && peers.isNotEmpty())) return null
                 label = person?.name?.toString()?.take(160)?.takeIf { it.isNotBlank() } ?: "Conversa"
             }
-            parsed += ParsedMessage(body, message.timestamp, own, media)
+            // Anexo real = a notificação traz mime/uri (hasMediaData). Só o texto parecer mídia não conta como anexo.
+            parsed += ParsedMessage(body, message.timestamp, own, media, mediaFromBodyOnly = media && !hasMediaData)
         }
         val source = if (shortcut != null) OperationalIdentitySource.SHORTCUT else peers.singleOrNull()?.first ?: return null
         val value = shortcut ?: peers.single().second
         val conversation = "wa:" + digest(packageName, profileSerial.toString(), source.name, value)
-        val events = parsed.sortedBy { it.timestamp }.map { (body, timestamp, own, media) ->
+        val events = parsed.sortedBy { it.timestamp }.map { (body, timestamp, own, media, mediaFromBodyOnly) ->
             OperationalEvent(
                 digest(conversation, timestamp.toString(), own.toString(), body),
                 body,
                 timestamp,
                 own,
                 media,
+                mediaFromBodyOnly,
             )
         }.distinctBy { it.eventKey }
         return OperationalBatch(conversation, source, label, events)

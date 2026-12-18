@@ -136,7 +136,7 @@ class OperationalMessageProcessor(
                     if (dao.insertEvent(InboundEventEntity(event.eventKey, currentTime)) != -1L) {
                         if (event.own) {
                             if ((initialBinding == null || event.timestamp > initialBinding.automationSince) &&
-                                (event.media || !isRobotEcho(batch.identityHash, event.body))
+                                isHumanOwnSpeech(batch.identityHash, event)
                             ) {
                                 ownSeen = true
                             }
@@ -186,7 +186,7 @@ class OperationalMessageProcessor(
             var newOwnEcho = false
             for (event in eventsAndCarried.filter { it.own && it.timestamp > initialBinding.automationSince }) {
                 if (dao.insertEvent(InboundEventEntity(event.eventKey, currentTime)) != -1L) {
-                    if (event.media || !isRobotEcho(batch.identityHash, event.body)) {
+                    if (isHumanOwnSpeech(batch.identityHash, event)) {
                         unseenOwn = true
                     } else {
                         newOwnEcho = true
@@ -637,6 +637,17 @@ class OperationalMessageProcessor(
         db.openHelper.writableDatabase.query(
             SimpleSQLiteQuery("SELECT 1 FROM inbound_events WHERE eventKey = ? LIMIT 1", arrayOf<Any>(eventKey)),
         ).use { cursor -> cursor.moveToFirst() }
+
+    /**
+     * O dono falou de verdade nesta fala própria? Anexo REAL dele (a notificação traz mime/uri) sempre vale: o robô nunca
+     * envia anexo. Qualquer outra coisa, inclusive texto que só COMEÇA com um marcador do WhatsApp ("📍 Endereço..."),
+     * vale só se NÃO for o eco de algo que o robô enviou: sem essa comparação, o eco de uma resposta do robô que começa
+     * com marcador calava a conversa com "Você respondeu".
+     */
+    private suspend fun isHumanOwnSpeech(conversationId: String, event: OperationalEvent): Boolean {
+        if (event.media && !event.mediaFromBodyOnly) return true
+        return !isRobotEcho(conversationId, event.body)
+    }
 
     private suspend fun isRobotEcho(conversationId: String, body: String): Boolean {
         val normalized = normalizeBody(body)

@@ -21,6 +21,7 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import com.barberflow.app.conversation.OutboxSend
 import android.app.Notification
+import androidx.core.app.NotificationCompat
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -559,7 +560,24 @@ class BarberWaitingRepliesTest {
         assertEquals(reminder, sent().last())
     }
 
-    private fun rings(n: Notification?) = n != null && n.groupAlertBehavior == Notification.GROUP_ALERT_ALL
+    /**
+     * Toca (som/vibração) ou não: pergunta ao PRÓPRIO Android. `Notification.suppressAlertingDueToGrouping()` é a regra que o
+     * NotificationManagerService aplica (resumo/filho do grupo × `groupAlertBehavior`), e o Robolectric roda o código real do
+     * framework. Olhar só `groupAlertBehavior` aprovava aviso com comportamento "só o resumo toca" mas SEM grupo, que o
+     * sistema ainda deixaria tocar. O método é oculto (@hide): se sumir numa versão nova, o teste falha alto em vez de passar.
+     */
+    private fun rings(n: Notification?): Boolean {
+        if (n == null) return false
+        val suppressed = Notification::class.java.getMethod("suppressAlertingDueToGrouping").invoke(n) as Boolean
+        return !suppressed
+    }
+
+    /** Aviso silencioso de verdade: fica na bandeja, não toca, e é pelo grupo "silent" que o sistema o cala. */
+    private fun assertQuietButShown(message: String, n: Notification?) {
+        assertNotNull("$message: o aviso tem de estar na bandeja", n)
+        assertFalse("$message: não pode tocar", rings(n))
+        assertEquals("$message: calado pelo grupo silencioso", NotificationCompat.GROUP_KEY_SILENT, n!!.group)
+    }
 
     @Test fun `asking and zero over and over within minutes always shows who waits but rings the phone once and never resets the quota`() = runBlocking {
         val generation = bindings.get(chat)!!.automationSince
@@ -568,12 +586,10 @@ class BarberWaitingRepliesTest {
         clientSays("z1", "0", 1)
         assertNull("o cliente voltou ao robô: nada espera", posted())
         clientSays("a2", "atendente", 2)
-        assertNotNull("o cliente está esperando: o aviso tem de estar na bandeja", posted())
-        assertFalse("mas dentro dos 30 min não toca de novo", rings(posted()))
+        assertQuietButShown("dentro dos 30 min", posted())
         clientSays("z2", "0", 3)
         clientSays("a3", "atendente", 4)
-        assertNotNull(posted())
-        assertFalse(rings(posted()))
+        assertQuietButShown("de novo dentro dos 30 min", posted())
         assertEquals("o \"0\" do cliente não anda a geração", generation, bindings.get(chat)!!.automationSince)
         // Passados 30 min do último toque, volta a tocar.
         clientSays("z3", "0", 5)
@@ -598,8 +614,7 @@ class BarberWaitingRepliesTest {
         assertEquals(ReturnToRobotResult.RETURNED, bindings.returnToRobot(otherChat, requireWaitingForBarber = true, now = clock + 120_000L))
         clientSays("z1", "0", 3)
         clientSays("a2", "atendente", 4)
-        assertFalse("a outra conversa não reiniciou o limite desta", rings(posted()))
-        assertNotNull(posted())
+        assertQuietButShown("a outra conversa não reiniciou o limite desta", posted())
     }
 
     @Test fun `ping-pong between atendente and zero cannot beat the per-conversation quota`() = runBlocking {

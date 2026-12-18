@@ -318,6 +318,8 @@ class OperationalNotificationParserTest {
         assertTrue(mimeBatch.events[1].body.isNotBlank())
         assertTrue(mimeBatch.events[2].media)
         assertTrue(mimeBatch.events[2].own)
+        // Anexo REAL (mime/uri na notificação) nunca é "só texto": mesmo com legenda que começa com marcador ("📷 Foto").
+        assertTrue("anexo real não é só texto", mimeBatch.events.none { it.mediaFromBodyOnly })
 
         val nonTextMarkers = listOf(
             "📷 Foto",
@@ -338,6 +340,7 @@ class OperationalNotificationParserTest {
         nonTextMarkers.forEachIndexed { idx, marker ->
             val parsed = requireBatch(notification(listOf(message(marker, 2000L + idx))))
             assertTrue("Esperava media=true para marcador '$marker'", parsed.events.single().media)
+            assertTrue("Marcador '$marker' sem anexo real vem só do texto", parsed.events.single().mediaFromBodyOnly)
             assertFalse(parsed.events.single().own)
         }
 
@@ -345,6 +348,31 @@ class OperationalNotificationParserTest {
         plainTexts.forEachIndexed { idx, text ->
             val parsed = requireBatch(notification(listOf(message(text, 3000L + idx))))
             assertFalse("Texto comum '$text' não deve ser marcado como mídia", parsed.events.single().media)
+            assertFalse(parsed.events.single().mediaFromBodyOnly)
+        }
+    }
+
+    @Test fun `a marker echoed as You with no attachment is media from body only, and a real attachment of the owner is not`() {
+        val you = person("Você")
+        val onlyText = Notification.MessagingStyle.Message("📍 Endereço: Rua das Flores, 123", 2000, you)
+        val withFile = Notification.MessagingStyle.Message("📍 Endereço: Rua das Flores, 123", 2001, you)
+            .setData("image/jpeg", Uri.parse("content://com.whatsapp.w4b/media/9"))
+        val noCaptionFile = Notification.MessagingStyle.Message("", 2002, you)
+            .setData("audio/ogg", Uri.parse("content://com.whatsapp.w4b/media/10"))
+        val batch = requireBatch(notification(listOf(onlyText, withFile, noCaptionFile), user = you))
+        assertEquals(listOf(true, true, true), batch.events.map { it.own })
+        assertEquals(listOf(true, true, true), batch.events.map { it.media })
+        assertEquals(listOf(true, false, false), batch.events.map { it.mediaFromBodyOnly })
+    }
+
+    @Test fun `media from body only requires media`() {
+        assertTrue(OperationalEvent("k", "📍 oi", 1, own = true, media = true, mediaFromBodyOnly = true).mediaFromBodyOnly)
+        assertFalse(OperationalEvent("k", "oi", 1, own = true).mediaFromBodyOnly)
+        assertFalse("anexo real de mão: padrão é não ser só texto", OperationalEvent("k", "oi", 1, own = true, media = true).mediaFromBodyOnly)
+        try {
+            OperationalEvent("k", "oi", 1, own = true, media = false, mediaFromBodyOnly = true)
+            fail("mediaFromBodyOnly sem media deve ser recusado")
+        } catch (_: IllegalArgumentException) {
         }
     }
 
