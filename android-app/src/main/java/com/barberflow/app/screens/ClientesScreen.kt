@@ -212,6 +212,10 @@ internal fun ClientesScreen(db: AppDatabase, data: AppData, host: ScreenHost) {
         val rowWidth = (maxWidth - CLIENTS_LIST_HORIZONTAL_PADDING * 2 - CLIENT_ROW_PADDING * 2).coerceAtLeast(0.dp)
         val stackStatus = rowWidth.value / fontScale.coerceAtLeast(1f) < 200f
         val statusMaxWidth = (rowWidth * 0.38f).coerceAtLeast(72.dp)
+        // Cartão "Esperando o barbeiro": avatar 40 + vãos 24 + respiro do botão 48 ≈ 112dp fixos; o texto do botão
+        // (~120dp) e um mínimo legível para o nome (~110dp) crescem com a fonte. Sem esse espaço, o botão desce para
+        // baixo do nome — senão, num celular de 360dp, o nome virava "…" e não dava para saber de quem é cada botão.
+        val stackWaitingButton = rowWidth.value < 112f + 230f * fontScale.coerceAtLeast(1f)
 
         LazyColumn(
             modifier = Modifier.fillMaxSize().imePadding(),
@@ -235,7 +239,7 @@ internal fun ClientesScreen(db: AppDatabase, data: AppData, host: ScreenHost) {
                         waiting = waiting,
                         nowEpochMs = nowEpochMs,
                         busy = host.busy,
-                        stackButton = stackStatus,
+                        stackButton = stackWaitingButton,
                         onReturn = { request ->
                             host.execute {
                                 when (returnBindings.returnToRobot(request.conversationId, requireWaitingForBarber = true)) {

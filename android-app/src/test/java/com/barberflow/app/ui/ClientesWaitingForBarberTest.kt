@@ -261,6 +261,15 @@ class ClientesWaitingForBarberTest {
         }
     }
 
+    @Test fun `on a 360dp phone the return button goes below the name so the name is never squeezed`() {
+        val sessions = listOf(human(chatMaria, "c1", now - 12 * 60_000L))
+        val activity = launch(data(listOf(binding(chatMaria, maria)), sessions))
+        val button = activity.returnButtons().single()
+        val density = activity.resources.displayMetrics.density
+        // Empilhado = botão na largura toda da linha (360 - 2x24 - 2x16 = 280dp), e o nome fica com a linha inteira acima.
+        assertTrue("botão com ${button.size.width / density}dp: ainda divide a linha com o nome", button.size.width >= 270 * density)
+    }
+
     @Test fun `with the biggest font the buttons stay at least 48dp tall and the names keep their width`() {
         val sessions = listOf(human(chatMaria, "c1", now - 12 * 60_000L), human(chatJose, "c2", now - 60_000L))
         val activity = launch(data(listOf(binding(chatMaria, maria), binding(chatJose, jose)), sessions), fontScale = 2f)
