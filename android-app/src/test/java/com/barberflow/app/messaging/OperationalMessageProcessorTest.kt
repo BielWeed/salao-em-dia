@@ -225,7 +225,7 @@ class OperationalMessageProcessorTest {
         assertEquals("HUMAN", db.dao().conversation(chat)?.step)
         // Só o aviso do pedido sai (texto aprovado); a mensagem seguinte do mesmo lote não vira resposta nem cancela o aviso.
         assertEquals(1, fake.sent.size)
-        assertTrue(fake.sent.single().second.startsWith("Certo! Já avisei o barbeiro."))
+        assertTrue(fake.sent.single().second.startsWith("Certo! Já avisei a equipe do salão."))
         assertTrue(db.dao().pendingOutboxForConversation(chat).isEmpty())
         assertEquals(-1L, db.dao().insertEvent(InboundEventEntity("later-menu", clock)))
     }
@@ -1245,7 +1245,7 @@ class OperationalMessageProcessorTest {
         assertTrue(db.dao().pendingOutboxForConversation(newChat).isEmpty())
         // A pergunta pendente morre, e só o aviso do pedido de barbeiro sai.
         assertEquals(1, fake.sent.size)
-        assertTrue(fake.sent.single().second.startsWith("Certo! Já avisei o barbeiro."))
+        assertTrue(fake.sent.single().second.startsWith("Certo! Já avisei a equipe do salão."))
 
         // 2) Em MAIN com menu PENDING, "agendamentos" (entrada de cancelamento/remarcação) não é engolido.
         val bookingStart = Instant.parse("2026-09-16T14:00:00Z").toEpochMilli()

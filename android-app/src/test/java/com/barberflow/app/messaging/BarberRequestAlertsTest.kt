@@ -35,7 +35,7 @@ import org.robolectric.annotation.Config
 import java.time.Instant
 
 /**
- * O aviso no celular "X quer falar com o barbeiro" (plano 18/12): só no robô de verdade, uma vez por pedido, depois
+ * O aviso no celular "X quer falar com alguém do salão" (plano 18/12): só no robô de verdade, uma vez por pedido, depois
  * da gravação, e o botão "Já atendi" nunca desfaz uma pausa do dono, um bloqueio nem uma manutenção em andamento.
  */
 @RunWith(RobolectricTestRunner::class)
@@ -108,7 +108,7 @@ class BarberRequestAlertsTest {
         assertEquals("HUMAN", db.dao().conversation(chat)?.step)
 
         val notification = requireNotNull(posted())
-        assertEquals("João Silva quer falar com o barbeiro", notification.title())
+        assertEquals("João Silva quer falar com alguém do salão", notification.title())
         assertEquals(
             "O robô parou de responder João. Responda no WhatsApp e, quando terminar, devolva ao robô na tela Clientes.",
             notification.bigText(),
@@ -116,7 +116,7 @@ class BarberRequestAlertsTest {
         assertEquals("pedido_barbeiro", notification.channelId)
         assertEquals(R.drawable.ic_stat_robo, notification.icon)
         val channel = requireNotNull(manager.getNotificationChannel("pedido_barbeiro"))
-        assertEquals("Cliente pediu o barbeiro", channel.name.toString())
+        assertEquals("Cliente pediu atendimento", channel.name.toString())
         assertEquals(NotificationManager.IMPORTANCE_HIGH, channel.importance)
 
         val open = shadowOf(requireNotNull(notification.contentIntent))
@@ -159,7 +159,7 @@ class BarberRequestAlertsTest {
         val notification = requireNotNull(posted())
         assertEquals(Notification.VISIBILITY_PRIVATE, notification.visibility)
         val publicVersion = requireNotNull(notification.publicVersion)
-        assertEquals("Um cliente quer falar com o barbeiro", publicVersion.extras.getCharSequence(Notification.EXTRA_TITLE).toString())
+        assertEquals("Uma cliente quer falar com alguém do salão", publicVersion.extras.getCharSequence(Notification.EXTRA_TITLE).toString())
         assertNull(publicVersion.extras.getCharSequence(Notification.EXTRA_BIG_TEXT))
     }
 
@@ -175,7 +175,7 @@ class BarberRequestAlertsTest {
         bindings.observe(otherChat, "Marcos Alves", clock + 1)
         processor().process(batch(otherChat, event("ask2", "atendente")))
         val notification = requireNotNull(posted(otherChat))
-        assertEquals("Marcos Alves quer falar com o barbeiro", notification.title())
+        assertEquals("Marcos Alves quer falar com alguém do salão", notification.title())
         assertTrue(notification.bigText().startsWith("O robô parou de responder Marcos."))
     }
 

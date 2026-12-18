@@ -37,7 +37,7 @@ internal data class AppData(
     val messagingBindingsLoaded: Boolean = true,
     val professionalServices: List<ProfessionalServiceEntity> = emptyList(),
     val professionalServicesLoaded: Boolean = true,
-    /** Sessões das conversas do robô; só o cartão "Esperando o barbeiro" da tela Clientes lê. */
+    /** Sessões das conversas do robô; só o cartão "Esperando atendimento" da tela Clientes lê. */
     val conversations: List<ConversationSessionEntity> = emptyList(),
     val conversationsLoaded: Boolean = true,
 )

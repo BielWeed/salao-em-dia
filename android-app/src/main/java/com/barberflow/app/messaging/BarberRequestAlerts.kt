@@ -132,7 +132,7 @@ internal class BarberRequestAlerts(
         manager.createNotificationChannel(
             NotificationChannel(CHANNEL_ID, CHANNEL_NAME, NotificationManager.IMPORTANCE_HIGH).apply {
                 lockscreenVisibility = Notification.VISIBILITY_PRIVATE
-                description = "Avisa quando um cliente pede para falar com o barbeiro e o robô para de responder."
+                description = "Avisa quando uma cliente pede para falar com alguém do salão e o robô para de responder."
             },
         )
     }
@@ -140,13 +140,13 @@ internal class BarberRequestAlerts(
     companion object {
         private const val TAG = "BarberRequestAlerts"
         const val CHANNEL_ID = "pedido_barbeiro"
-        const val CHANNEL_NAME = "Cliente pediu o barbeiro"
+        const val CHANNEL_NAME = "Cliente pediu atendimento"
         const val NOTIFICATION_ID = 7105
-        const val PUBLIC_TITLE = "Um cliente quer falar com o barbeiro"
+        const val PUBLIC_TITLE = "Uma cliente quer falar com alguém do salão"
         const val ACTION_VIEW = "Ver cliente"
         const val ACTION_GIVE_BACK = "Já atendi, devolver ao robô"
 
-        fun title(name: String): String = "$name quer falar com o barbeiro"
+        fun title(name: String): String = "$name quer falar com alguém do salão"
 
         fun text(firstName: String?): String =
             "O robô parou de responder ${firstName ?: "essa pessoa"}. Responda no WhatsApp e, quando terminar, devolva ao robô na tela Clientes."

@@ -58,8 +58,8 @@ class BarberWaitingRepliesTest {
     private var expected: ConversationBinding? = null
 
     private val confirmation =
-        "Certo! Já avisei o barbeiro. Ele vai te responder por aqui em breve. Se quiser voltar ao atendimento automático, é só mandar o número 0."
-    private val reminder = "O barbeiro já foi avisado e vai te responder em breve. Para voltar ao atendimento automático, mande 0."
+        "Certo! Já avisei a equipe do salão. Vamos te responder por aqui em breve. Se quiser voltar ao atendimento automático, é só mandar o número 0."
+    private val reminder = "A equipe do salão já foi avisada e vai te responder em breve. Para voltar ao atendimento automático, mande 0."
 
     /** O mesmo caminho do aparelho: o envio só sai se `deliverIfCurrent` deixar (vínculo, pausa, sessão). */
     private val gated = object : MessagingAdapter {

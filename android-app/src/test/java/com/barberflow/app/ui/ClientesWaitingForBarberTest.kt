@@ -186,8 +186,8 @@ class ClientesWaitingForBarberTest {
     @Test fun `without anyone waiting there is no card and no amber status`() {
         val activity = launch(data(listOf(binding(chatMaria, maria)), emptyList()))
         assertTrue(texts(activity).any { it == "Maria Souza" })
-        assertTrue(texts(activity).none { it.startsWith("Esperando o barbeiro") })
-        assertEquals(0, activity.count("Robô parado — esperando o barbeiro"))
+        assertTrue(texts(activity).none { it.startsWith("Esperando atendimento") })
+        assertEquals(0, activity.count("Robô parado — esperando atendimento"))
         assertTrue(activity.returnButtons().isEmpty())
     }
 
@@ -195,13 +195,13 @@ class ClientesWaitingForBarberTest {
         val sessions = listOf(human(chatMaria, "c1", now - 12 * 60_000L), human(chatJose, "c2", now - 3 * 3_600_000L))
         val activity = launch(data(listOf(binding(chatMaria, maria), binding(chatJose, jose)), sessions))
         val on = texts(activity)
-        assertTrue("título com a contagem: $on", "Esperando o barbeiro (2)" in on)
+        assertTrue("título com a contagem: $on", "Esperando atendimento (2)" in on)
         assertTrue("Pediram para falar com uma pessoa. O robô não responde eles até você devolver." in on)
         assertTrue("Pediu há 12 min" in on)
         assertTrue("Pediu há 3 h" in on)
         assertEquals(2, on.count { it == "Devolver ao robô" })
         // Linha na lista: o estado de sempre dá lugar ao aviso âmbar, nos dois clientes.
-        assertEquals(2, activity.count("Robô parado — esperando o barbeiro"))
+        assertEquals(2, activity.count("Robô parado — esperando atendimento"))
         // Quem espera há mais tempo aparece primeiro.
         val titleOrder = on.filter { it == "José Lima" || it == "Maria Souza" }
         assertEquals("José Lima", titleOrder.first())
@@ -215,8 +215,8 @@ class ClientesWaitingForBarberTest {
             human(chatOther, "c3", now - 60_000L).copy(step = "SERVICE"),
         )
         val activity = launch(data(bindings, sessions))
-        assertTrue("Esperando o barbeiro (1)" in texts(activity))
-        assertEquals(1, activity.count("Robô parado — esperando o barbeiro"))
+        assertTrue("Esperando atendimento (1)" in texts(activity))
+        assertEquals(1, activity.count("Robô parado — esperando atendimento"))
         assertEquals(1, activity.returnButtons().size)
     }
 
@@ -225,8 +225,8 @@ class ClientesWaitingForBarberTest {
         val bindings = listOf(binding(chatMaria, maria), other)
         val sessions = listOf(human(other.conversationId, "c1", now - 60_000L))
         val activity = launch(data(bindings, sessions))
-        assertTrue("Esperando o barbeiro (1)" in texts(activity))
-        assertEquals("a linha da Maria deve estar marcada", 1, activity.count("Robô parado — esperando o barbeiro"))
+        assertTrue("Esperando atendimento (1)" in texts(activity))
+        assertEquals("a linha da Maria deve estar marcada", 1, activity.count("Robô parado — esperando atendimento"))
     }
 
     @Test fun `the button hands the conversation back through the shared safe path`() {
@@ -280,7 +280,7 @@ class ClientesWaitingForBarberTest {
             assertTrue("botão com ${button.size.height}px (< 48dp)", button.size.height >= 48 * density - 1)
             assertTrue(button.size.width > 0)
         }
-        assertEquals(2, activity.count("Robô parado — esperando o barbeiro"))
-        assertFalse(texts(activity).none { it == "Esperando o barbeiro (2)" })
+        assertEquals(2, activity.count("Robô parado — esperando atendimento"))
+        assertFalse(texts(activity).none { it == "Esperando atendimento (2)" })
     }
 }

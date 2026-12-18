@@ -212,7 +212,7 @@ internal fun ClientesScreen(db: AppDatabase, data: AppData, host: ScreenHost) {
         val rowWidth = (maxWidth - CLIENTS_LIST_HORIZONTAL_PADDING * 2 - CLIENT_ROW_PADDING * 2).coerceAtLeast(0.dp)
         val stackStatus = rowWidth.value / fontScale.coerceAtLeast(1f) < 200f
         val statusMaxWidth = (rowWidth * 0.38f).coerceAtLeast(72.dp)
-        // Cartão "Esperando o barbeiro": avatar 40 + vãos 24 + respiro do botão 48 ≈ 112dp fixos; o texto do botão
+        // Cartão "Esperando atendimento": avatar 40 + vãos 24 + respiro do botão 48 ≈ 112dp fixos; o texto do botão
         // (~120dp) e um mínimo legível para o nome (~110dp) crescem com a fonte. Sem esse espaço, o botão desce para
         // baixo do nome — senão, num celular de 360dp, o nome virava "…" e não dava para saber de quem é cada botão.
         val stackWaitingButton = rowWidth.value < 112f + 230f * fontScale.coerceAtLeast(1f)
@@ -245,7 +245,7 @@ internal fun ClientesScreen(db: AppDatabase, data: AppData, host: ScreenHost) {
                                 when (returnBindings.returnToRobot(request.conversationId, requireWaitingForBarber = true)) {
                                     ReturnToRobotResult.RETURNED -> "Conversa devolvida ao robô."
                                     ReturnToRobotResult.CLIENT_LINKED_ELSEWHERE -> throw FeedbackNotice(CLIENT_LINKED_ELSEWHERE_MESSAGE)
-                                    ReturnToRobotResult.NOT_WAITING -> throw FeedbackNotice("Essa conversa já não está esperando o barbeiro.")
+                                    ReturnToRobotResult.NOT_WAITING -> throw FeedbackNotice("Essa conversa já não está esperando atendimento.")
                                     ReturnToRobotResult.MAINTENANCE ->
                                         throw FeedbackNotice("Espere a cópia ou o apagamento de dados terminar e tente de novo.")
                                     ReturnToRobotResult.FAILED -> throw FeedbackNotice("Não foi possível devolver ao robô.")
@@ -903,7 +903,7 @@ private fun ClientRow(
     }
 }
 
-/** "● Robô parado — esperando o barbeiro", em âmbar, sob o telefone do cliente. */
+/** "● Robô parado — esperando atendimento", em âmbar, sob o telefone do cliente. */
 @Composable
 private fun WaitingStatusLine() {
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -918,7 +918,7 @@ private fun WaitingStatusLine() {
     }
 }
 
-internal const val WAITING_STATUS_TEXT = "Robô parado — esperando o barbeiro"
+internal const val WAITING_STATUS_TEXT = "Robô parado — esperando atendimento"
 internal const val WAITING_HELP_TEXT = "Pediram para falar com uma pessoa. O robô não responde eles até você devolver."
 internal const val WAITING_RETURN_LABEL = "Devolver ao robô"
 
@@ -947,7 +947,7 @@ private fun WaitingForBarberCard(
         ) {
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text(
-                    text = "Esperando o barbeiro (${waiting.size})",
+                    text = "Esperando atendimento (${waiting.size})",
                     style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
                     color = BarberColors.WaitingTitle,
                     modifier = Modifier.semantics { heading() },

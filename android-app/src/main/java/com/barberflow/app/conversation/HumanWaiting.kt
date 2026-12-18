@@ -16,8 +16,8 @@ import com.barberflow.app.data.OutboxEntity
  */
 object HumanWaiting {
     const val CONFIRMATION =
-        "Certo! Já avisei o barbeiro. Ele vai te responder por aqui em breve. Se quiser voltar ao atendimento automático, é só mandar o número 0."
-    const val REMINDER = "O barbeiro já foi avisado e vai te responder em breve. Para voltar ao atendimento automático, mande 0."
+        "Certo! Já avisei a equipe do salão. Vamos te responder por aqui em breve. Se quiser voltar ao atendimento automático, é só mandar o número 0."
+    const val REMINDER = "A equipe do salão já foi avisada e vai te responder em breve. Para voltar ao atendimento automático, mande 0."
 
     const val REMINDER_INTERVAL_MS = 10 * 60_000L
 

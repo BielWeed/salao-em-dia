@@ -758,7 +758,7 @@ class StyleJourneyTranscriptTest {
 
         // Pede atendente: a conversa vai a HUMAN e o robô avisa UMA vez que o barbeiro foi chamado (texto aprovado pelo dono).
         val handoff = requireNotNull(driver.send("atendente"))
-        assertTrue(handoff.startsWith("Certo! Já avisei o barbeiro."))
+        assertTrue(handoff.startsWith("Certo! Já avisei a equipe do salão."))
         assertEquals("HUMAN", db.dao().conversation(driver.chatId)?.step)
         assertTrue(db.dao().pendingOutboxForConversation(driver.chatId).isEmpty())
 

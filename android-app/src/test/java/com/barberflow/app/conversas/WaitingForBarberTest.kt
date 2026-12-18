@@ -8,7 +8,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/** Quem aparece em "Esperando o barbeiro" e como o tempo é escrito (plano 18/12, parte B). */
+/** Quem aparece em "Esperando atendimento" e como o tempo é escrito (plano 18/12, parte B). */
 class WaitingForBarberTest {
     private val now = 1_800_000_000_000L
     private fun binding(id: String, client: String?, label: String = "Contato", paused: Boolean = false, blocked: Boolean = false) =
@@ -69,7 +69,7 @@ class WaitingForBarberTest {
     }
 
     @Test fun `without a reliable time the text has no time at all`() {
-        val fallback = "Pediu para falar com o barbeiro"
+        val fallback = "Pediu para falar com alguém do salão"
         assertEquals(fallback, formatAskedAgo(null, now))
         assertEquals(fallback, formatAskedAgo(0L, now))
         assertEquals(fallback, formatAskedAgo(1_000L, now)) // 1970: relógio sintético

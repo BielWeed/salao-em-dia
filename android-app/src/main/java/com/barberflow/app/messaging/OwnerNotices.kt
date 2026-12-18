@@ -256,7 +256,7 @@ internal class BookingAlerts(
 }
 
 /**
- * Limite de 1 TOQUE do aviso "quer falar com o barbeiro" por conversa a cada 30 minutos (dentro da janela o aviso sai silencioso).
+ * Limite de 1 TOQUE do aviso "quer falar com alguém do salão" por conversa a cada 30 minutos (dentro da janela o aviso sai silencioso).
  *
  * Fica em SharedPreferences (não em memória): sobrevive a reinício do serviço, e o app limpo/restaurado zera junto com os
  * dados (ver [OwnerNoticeDelivery.cancelAll]). A chave é o identificador da conversa, que já é um hash e não tem telefone.

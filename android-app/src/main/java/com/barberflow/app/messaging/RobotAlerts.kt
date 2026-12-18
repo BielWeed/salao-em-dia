@@ -247,7 +247,7 @@ internal class RobotAlerts(
             }
             // Canal que toca bloqueado pela dona nas configurações do celular: o aviso não chega.
             if (channel != null && channel.importance == NotificationManager.IMPORTANCE_NONE) return false
-            // O aviso "cliente pediu o barbeiro" tem canal próprio: bloqueado, o dono não fica sabendo do pedido.
+            // O aviso "cliente pediu atendimento" tem canal próprio: bloqueado, o dono não fica sabendo do pedido.
             val request = try {
                 app.getSystemService(NotificationManager::class.java)?.getNotificationChannel(BarberRequestAlerts.CHANNEL_ID)
             } catch (_: Exception) {
