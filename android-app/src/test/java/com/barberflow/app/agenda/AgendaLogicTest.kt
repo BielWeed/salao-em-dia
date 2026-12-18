@@ -938,6 +938,18 @@ class AgendaLogicTest {
     }
 
     @Test
+    fun `filterClients preserves explicit plus prefix for partial +55 and foreign phone queries`() {
+        val maria = ClientEntity("cli-maria", "Maria", "(34) 99123-4567")
+        val rafaelClient = ClientEntity("cli-rafael", "Rafael", "(11) 91202-5500")
+        val john = ClientEntity("cli-john", "John", "+1 202 555 0143")
+
+        assertEquals(listOf(maria), filterClients(listOf(maria, rafaelClient, john), "+55 34 991"))
+        assertEquals(listOf(maria), filterClients(listOf(maria, rafaelClient, john), "+55 034 991"))
+        assertTrue(filterClients(listOf(maria, rafaelClient), "+1 202").isEmpty())
+        assertEquals(listOf(john), filterClients(listOf(maria, rafaelClient, john), "+1 202"))
+    }
+
+    @Test
     fun `formatRescheduleSuccessMessage warns only when a pending reminder was cancelled`() {
         assertEquals(
             "Agendamento atualizado.",

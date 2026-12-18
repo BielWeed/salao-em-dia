@@ -40,6 +40,39 @@ class ServicePriceMessagingTest {
     }
 
     @Test
+    fun `menu with 300-character names keeps every line at most 80 chars with ellipsis and intact surrogates`() {
+        val longService = "S".repeat(300)
+        val longProfessional = "P".repeat(300)
+        val longEmojiName = "A".repeat(74) + "😀" + "B".repeat(224)
+
+        val servicesMenu = MenuSnapshot(
+            kind = "SERVICES",
+            items = listOf(
+                MenuChoice("s1", longService, "r1", formatServiceDetail(3500L, 30)),
+                MenuChoice("s2", longEmojiName, "r2"),
+            ),
+        )
+        val serviceLines = servicesMenu.lines().split('\n')
+        assertEquals(2, serviceLines.size)
+        for (line in serviceLines) {
+            assertTrue("Linha passou de 80 caracteres (${line.length}): $line", line.length <= MAX_MENU_LINE_LENGTH)
+            assertTrue("Nome longo precisa de reticências: $line", line.contains("…"))
+        }
+        assertTrue("Serviço mantém prefixo numérico", serviceLines[0].startsWith("1️⃣ "))
+        assertTrue("Serviço mantém preço e duração", serviceLines[0].endsWith("— R$ 35 · 30 min"))
+        assertTrue("Emoji no corte não deixa surrogate órfão", serviceLines[1].none { it.isSurrogate() })
+
+        val professionalsMenu = MenuSnapshot(
+            kind = "PROFESSIONALS",
+            items = listOf(MenuChoice("p1", longProfessional, "r1")),
+        )
+        val profLine = professionalsMenu.lines()
+        assertTrue("Linha de profissional passou de 80 caracteres (${profLine.length}): $profLine", profLine.length <= MAX_MENU_LINE_LENGTH)
+        assertTrue(profLine.startsWith("1️⃣ "))
+        assertTrue(profLine.endsWith("…"))
+    }
+
+    @Test
     fun `menu choice equality ignores detail`() {
         val withDetail = MenuChoice("cut", "Corte", "rev1", detail = "— R$ 35 · 30 min")
         val legacy = MenuChoice("cut", "Corte", "rev1")

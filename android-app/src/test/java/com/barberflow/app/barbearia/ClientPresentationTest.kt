@@ -4,6 +4,7 @@ import com.barberflow.app.data.AppointmentEntity
 import com.barberflow.app.data.ClientEntity
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -685,5 +686,80 @@ class ClientPresentationTest {
             ),
         )
         assertEquals(listOf("c", "a", "b"), tieBreak.map { it.id })
+    }
+
+    @Test
+    fun `explicit +55 requires area code and is never read as DDD 55 while preserving non-plus and foreign phones`() {
+        val maria = ClientEntity("c1", "Maria", "(34) 99123-4567")
+        val ddd55 = ClientEntity("c2", "Sulista", "(55) 99123-4567")
+        val fixoDdd55 = ClientEntity("c3", "Fixo RS", "(55) 3212-4567")
+        val legadoSemDdd = ClientEntity("c4", "Legado", "+55 99123-4567")
+
+        // +55 sem DDD não vira DDD 55 em formatação, validação nem chave de comparação
+        assertNotEquals("(55) 99123-4567", formatPhone("+55 99123-4567"))
+        assertEquals("+55 99123-4567", formatPhone("+55 99123-4567"))
+        assertNotEquals("(55) 3212-4567", formatPhone("+55 3212-4567"))
+        assertEquals("+55 3212-4567", formatPhone("+55 3212-4567"))
+        assertEquals("+55991234567", formatPhone("+55991234567"))
+
+        assertFalse(isValidClientPhone("+55 99123-4567"))
+        assertFalse(isValidClientPhone("+55991234567"))
+        assertFalse(isValidClientPhone("+55 3212-4567"))
+        assertFalse(isValidClientPhone("+55 123456"))
+        assertFalse(isValidClientPhone("+55 034 123-4567"))
+        assertFalse(isValidClientPhone("+55 00 99123-4567"))
+        assertFalse(isValidClientPhone("+55 34 99123-45678"))
+        assertFalse(isValidClientPhone("+55 004 99123-4567"))
+        assertFalse(isValidClientPhone("+55 034 99123-45678"))
+
+        // +55 com DDD (12–13 dígitos ou 13–14 com 0 de tronco) continua válido, formatado e comparável
+        assertTrue(isValidClientPhone("+55 34 99123-4567"))
+        assertTrue(isValidClientPhone("+55 34 3212-4567"))
+        assertTrue(isValidClientPhone("+55 034 99123-4567"))
+        assertTrue(isValidClientPhone("+55 034 3212-4567"))
+        assertTrue(isValidClientPhone("+55 (55) 99123-4567"))
+        assertEquals("(34) 99123-4567", formatPhone("+55 34 99123-4567"))
+        assertEquals("(34) 99123-4567", formatPhone("+55 034 99123-4567"))
+        assertEquals("(34) 3212-4567", formatPhone("+55 034 3212-4567"))
+        assertEquals("(55) 99123-4567", formatPhone("+55 (55) 99123-4567"))
+
+        assertNotEquals("55991234567", phoneComparisonKey("+55 99123-4567"))
+        assertEquals("", phoneComparisonKey("+55 99123-4567"))
+        assertEquals("", phoneComparisonKey("+55 3212-4567"))
+        assertEquals(maria, findDuplicateClientByPhone("+55 34 99123-4567", listOf(maria)))
+        assertEquals(maria, findDuplicateClientByPhone("+55 034 99123-4567", listOf(maria, ddd55)))
+        assertNull(findDuplicateClientByPhone("+55 99123-4567", listOf(ddd55)))
+        assertNull(findDuplicateClientByPhone("+55 99123-4567", listOf(maria, ddd55)))
+        assertNull(findDuplicateClientByPhone("+55 3212-4567", listOf(fixoDdd55)))
+        assertNull(findDuplicateClientByPhone("(55) 99123-4567", listOf(legadoSemDdd)))
+        assertEquals(ddd55, findDuplicateClientByPhone("+55 55 99123-4567", listOf(maria, ddd55)))
+
+        // Busca por dígitos não lê "+55" de registro legado como DDD 55, mas ainda encontra pelos dígitos locais
+        assertTrue(phoneMatchesDigitQuery("+55 99123-4567", "991234567"))
+        assertTrue(phoneMatchesDigitQuery("+55 99123-4567", "+55 991"))
+        assertFalse(phoneMatchesDigitQuery("+55 99123-4567", "55 991"))
+        assertFalse(phoneMatchesDigitQuery("+55 99123-4567", "+55 55 991"))
+
+        // Regressão: telefones sem "+" e estrangeiros permanecem inalterados
+        assertTrue(isValidClientPhone("(34) 99123-4567"))
+        assertTrue(isValidClientPhone("34991234567"))
+        assertTrue(isValidClientPhone("5534991234567"))
+        assertTrue(isValidClientPhone("(55) 99123-4567"))
+        assertTrue(isValidClientPhone("55991234567"))
+        assertTrue(isValidClientPhone("+1 202 555 0143"))
+        assertEquals("(34) 99123-4567", formatPhone("(34) 99123-4567"))
+        assertEquals("(34) 99123-4567", formatPhone("34991234567"))
+        assertEquals("(34) 99123-4567", formatPhone("5534991234567"))
+        assertEquals("(55) 99123-4567", formatPhone("(55) 99123-4567"))
+        assertEquals("(55) 99123-4567", formatPhone("55991234567"))
+        assertEquals("+1 202 555 0143", formatPhone("+1 202 555 0143"))
+        assertEquals(maria, findDuplicateClientByPhone("5534991234567", listOf(maria, ddd55)))
+        assertEquals(ddd55, findDuplicateClientByPhone("55991234567", listOf(maria, ddd55)))
+    }
+
+    @Test fun `phone error text tells the owner to add the area code after +55`() {
+        assertEquals("Com +55, coloque o DDD: por exemplo +55 34 99999-9999.", clientPhoneErrorText("+55 99123-4567"))
+        assertEquals("Informe de 8 a 15 dígitos, sem letras, ou deixe em branco.", clientPhoneErrorText("12a"))
+        assertEquals("Informe de 8 a 15 dígitos, sem letras, ou deixe em branco.", clientPhoneErrorText("123"))
     }
 }

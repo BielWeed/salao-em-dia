@@ -72,6 +72,7 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
+import com.barberflow.app.barbearia.clientPhoneErrorText
 import com.barberflow.app.barbearia.findDuplicateClientByPhone
 import com.barberflow.app.barbearia.formatDuplicatePhoneWarning
 import com.barberflow.app.barbearia.formatPhone
@@ -977,7 +978,7 @@ internal fun NovoAgendamentoScreen(
                         supportingText = if (newClientPhoneError) {
                             {
                                 Text(
-                                    text = "Informe de 8 a 15 dígitos, sem letras, ou deixe em branco.",
+                                    text = clientPhoneErrorText(newClientPhone),
                                     modifier = Modifier.semantics { liveRegion = LiveRegionMode.Assertive },
                                 )
                             }

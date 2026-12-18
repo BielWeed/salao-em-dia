@@ -1,6 +1,8 @@
 package com.barberflow.app.ui
 
 import android.content.Context
+import android.os.Looper
+import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.InternalComposeUiApi
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.SemanticsActions
@@ -31,6 +33,7 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowDialog
 import java.time.LocalDate
@@ -55,6 +58,16 @@ import kotlin.math.abs
 @RunWith(FreshSandboxRunner::class)
 @Config(sdk = [34], qualifiers = "w320dp-h640dp")
 class LargeFontNarrowScreenDefectsTest : ShellHarness() {
+
+    @OptIn(InternalComposeUiApi::class, ExperimentalComposeUiApi::class)
+    private fun ShellTestActivity.forceLayoutAndIdle() {
+        shadowOf(Looper.getMainLooper()).idle()
+        settle()
+        val windows = listOf(window.decorView) +
+            ShadowDialog.getShownDialogs().filter { it.isShowing }.mapNotNull { it.window?.decorView }
+        windows.filter { it.isAttachedToWindow }.mapNotNull { findRoot(it) }.forEach { it.measureAndLayoutForTest() }
+        shadowOf(Looper.getMainLooper()).idle()
+    }
 
     @OptIn(InternalComposeUiApi::class)
     private fun unmergedRoots(activity: ShellTestActivity): List<SemanticsNode> {
@@ -299,7 +312,20 @@ class LargeFontNarrowScreenDefectsTest : ShellHarness() {
 
         ShellTestActivity.fontScale = 2f
         val activity = launch(AppNavigationState().navigate(Destination.InstalacaoItem(InstallItem.CONVERSAS)))
-        activity.shows("Robô respondendo", "Robô atendendo", "Você assumiu", "Precisa de você")
+        // Aguarda a leitura assíncrona de status (que insere "Ligar o robô" e o cartão de ajuda de notificações
+        // no topo) e os Flows do Room antes de medir/rolar, evitando que o cartão de Carlos desloque depois.
+        activity.shows(
+            "Robô respondendo",
+            "Ligar o robô",
+            "Como liberar as notificações",
+            "Robô atendendo",
+            "Você assumiu",
+            "Precisa de você",
+            "Carlos",
+            "WhatsApp: João Zap",
+            "Devolver ao robô",
+        )
+        activity.forceLayoutAndIdle()
 
         // 1) Resumo de 3 estados sem corte nos rótulos
         for (summaryLabel in listOf("Robô atendendo", "Você assumiu", "Precisa de você")) {
@@ -330,13 +356,20 @@ class LargeFontNarrowScreenDefectsTest : ShellHarness() {
             "Esse cliente já está ligado a outra conversa. Cada cliente só pode ter uma conversa, para ninguém ver o horário de outra pessoa. Use \"Separar do cliente\" para o robô cadastrar essa pessoa de novo."
         activity.click("Devolver ao robô")
         activity.shows(expectedRefusal)
+        activity.forceLayoutAndIdle()
+
+        var refusalNode = activity.findUnmergedTextNode(expectedRefusal)
+        if (refusalNode.boundsInRoot.height <= 0f || refusalNode.boundsInRoot.top < 0f) {
+            activity.scrollUntilVisible(expectedRefusal)
+            activity.forceLayoutAndIdle()
+            refusalNode = activity.findUnmergedTextNode(expectedRefusal)
+        }
 
         val density = activity.resources.displayMetrics.density
         val buttonBounds = roots(activity).first().walk().first { node ->
             node.config.contains(SemanticsActions.OnClick) &&
                 node.walk().any { child -> child.config.getOrNull(SemanticsProperties.Text).orEmpty().any { it.text == "Devolver ao robô" } }
         }.boundsInRoot
-        val refusalNode = activity.findUnmergedTextNode(expectedRefusal)
         val refusalBounds = refusalNode.boundsInRoot
 
         assertEquals(

@@ -10,6 +10,27 @@ import android.os.Bundle
 import androidx.core.app.NotificationCompat
 import java.security.MessageDigest
 
+internal const val MAX_OUTBOUND_BODY_LENGTH = 4000
+
+/**
+ * Corta [text] para no máximo [maxChars] unidades UTF-16 terminando com "…" quando excede o limite,
+ * sem nunca partir um par substituto (emoji/caractere fora do BMP) ao meio.
+ */
+internal fun truncateWithEllipsis(text: String, maxChars: Int): String {
+    if (maxChars <= 0) return ""
+    if (text.length <= maxChars) return text
+    if (maxChars == 1) return "…"
+    var cut = maxChars - 1
+    while (cut > 0 && text[cut - 1].isHighSurrogate()) {
+        cut -= 1
+    }
+    return text.substring(0, cut) + "…"
+}
+
+/** Guarda final de envio: nenhuma resposta do robô sai com mais de [MAX_OUTBOUND_BODY_LENGTH] caracteres. */
+internal fun truncateOutboundBody(body: String): String =
+    truncateWithEllipsis(body, MAX_OUTBOUND_BODY_LENGTH)
+
 object NotificationParser {
     /** Fail closed when a notification cannot distinguish inbound messages from our own replies. */
     @Suppress("DEPRECATION", "UNUSED_PARAMETER")
@@ -60,8 +81,9 @@ object NotificationParser {
         .firstOrNull { (_, input) -> input.allowFreeFormInput }
 
     fun reply(context: Context, action: Notification.Action, input: RemoteInput, body: String): SendResult = try {
+        val safeBody = truncateOutboundBody(body)
         val intent = Intent()
-        RemoteInput.addResultsToIntent(arrayOf(input), intent, Bundle().apply { putCharSequence(input.resultKey, body) })
+        RemoteInput.addResultsToIntent(arrayOf(input), intent, Bundle().apply { putCharSequence(input.resultKey, safeBody) })
         action.actionIntent.send(context, 0, intent)
         SendResult.Sent
     } catch (_: PendingIntent.CanceledException) {

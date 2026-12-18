@@ -108,16 +108,7 @@ object OperationalNotificationParser {
             @Suppress("DEPRECATION")
             val rawUri = rawBundle?.getParcelable<Uri>("uri")
             val hasMediaData = message.dataMimeType != null || message.dataUri != null || rawMime != null || rawUri != null
-            val rawBody = message.text?.toString()
-            if (rawBody != null && rawBody.length > MAX_BODY) return null
-            val body = rawBody?.takeIf { it.isNotBlank() }
-                ?: if (hasMediaData) {
-                    (message.dataMimeType ?: rawMime)?.trim()?.takeIf { it.isNotEmpty() && it.length <= MAX_BODY } ?: "media"
-                } else {
-                    return null
-                }
             if (message.timestamp <= 0) return null
-            val media = hasMediaData || isNonTextBody(body)
             val person = message.person
             val identity = person?.let { personIdentity(it) }
             val senderName = person?.name?.toString()?.trim()
@@ -141,9 +132,23 @@ object OperationalNotificationParser {
                 if (peers.size > 1 || (anonymousName != null && peers.isNotEmpty())) return null
                 label = person?.name?.toString()?.take(160)?.takeIf { it.isNotBlank() } ?: "Conversa"
             }
+            val fullBody = message.text?.toString()
+            // Mensagem do cliente acima de MAX_BODY é ignorada sozinha, sem derrubar o lote nem as mensagens curtas dele.
+            // Fala própria acima de MAX_BODY nunca é eco do robô (todo envio sai com no máximo MAX_OUTBOUND_BODY_LENGTH):
+            // é o dono escrevendo. Ela segue cortada, para o robô reconhecer a fala do dono e se calar.
+            if (fullBody != null && fullBody.length > MAX_BODY && !own) continue
+            val rawBody = fullBody?.let { if (it.length > MAX_BODY) truncateWithEllipsis(it, MAX_BODY) else it }
+            val body = rawBody?.takeIf { it.isNotBlank() }
+                ?: if (hasMediaData) {
+                    (message.dataMimeType ?: rawMime)?.trim()?.takeIf { it.isNotEmpty() && it.length <= MAX_BODY } ?: "media"
+                } else {
+                    return null
+                }
+            val media = hasMediaData || isNonTextBody(body)
             // Anexo real = a notificação traz mime/uri (hasMediaData). Só o texto parecer mídia não conta como anexo.
             parsed += ParsedMessage(body, message.timestamp, own, media, mediaFromBodyOnly = media && !hasMediaData)
         }
+        if (parsed.isEmpty()) return null
         val source = if (shortcut != null) OperationalIdentitySource.SHORTCUT else peers.singleOrNull()?.first ?: return null
         val value = shortcut ?: peers.single().second
         val conversation = "wa:" + digest(packageName, profileSerial.toString(), source.name, value)

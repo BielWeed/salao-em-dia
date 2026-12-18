@@ -3,9 +3,11 @@ package com.barberflow.app.conversation
 import com.barberflow.app.data.AppDatabase
 import com.barberflow.app.data.DataMaintenanceLock
 import com.barberflow.app.data.OutboxEntity
+import com.barberflow.app.messaging.MAX_OUTBOUND_BODY_LENGTH
 import com.barberflow.app.messaging.MessagingAdapter
 import com.barberflow.app.messaging.MessagingSettings
 import com.barberflow.app.messaging.SendResult
+import com.barberflow.app.messaging.truncateOutboundBody
 import androidx.room.withTransaction
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.withContext
@@ -64,11 +66,23 @@ class OutboxDispatcher(
             // Aviso/lembrete adiado: a janela de 10 min conta de quando a linha SAI, não de quando foi criada.
             HumanWaiting.rekeyedAt(item.conversationId, item.deduplicationKey, claimedAt)?.let { dao.rekeyClaimedOutbox(id, it) }
             val wanted = if (HumanWaiting.isNotice(item.deduplicationKey)) withConfirmations.distinct().filter { it != id } else emptyList()
-            val partners = wanted.mapNotNull { partnerId ->
+            val candidates = wanted.mapNotNull { partnerId ->
                 dao.outboxMessage(partnerId)?.takeIf {
-                    it.conversationId == item.conversationId && HumanWaiting.isBookingConfirmation(it.deduplicationKey) &&
-                        dao.claimOutbox(partnerId, claimedAt) == 1
+                    it.conversationId == item.conversationId &&
+                        HumanWaiting.isBookingConfirmation(it.deduplicationKey) &&
+                        it.state == "PENDING" &&
+                        it.nextAttemptAt <= claimedAt &&
+                        it.attempts < 3
                 }
+            }
+            // Se o texto combinado passar do limite seguro (4000), envia SÓ o aviso e mantém a confirmação como linha própria.
+            val partners = if (
+                candidates.isNotEmpty() &&
+                combinedFitsLimit(candidates.map { it.body }, item.body)
+            ) {
+                candidates.filter { partner -> dao.claimOutbox(partner.id, claimedAt) == 1 }
+            } else {
+                emptyList()
             }
             Claim(item, partners)
         } ?: return null
@@ -97,8 +111,10 @@ class OutboxDispatcher(
         }
         // Uma confirmação cancelada depois da reivindicação (o dono cancelou o horário) não vai no texto.
         val partners = claimedPartners.filter { db.dao().outboxMessage(it.id)?.state == "UNCERTAIN" }
-        val body = (partners.map { it.body } + message.body).joinToString("\n\n")
-        if (partners.isNotEmpty()) db.dao().setClaimedOutboxBody(id, body)
+        val rawBody = (partners.map { it.body } + message.body).joinToString("\n\n")
+        val body = truncateOutboundBody(rawBody)
+        val bodyOverwritten = body != message.body
+        if (bodyOverwritten) db.dao().setClaimedOutboxBody(id, body)
         // Claim before the external side effect. Process death or uncertain failure must never replay it.
         val result = try { withContext(OutboxSend(id)) { adapter.send(message.conversationId, body) } }
         catch (cancelled: CancellationException) { throw cancelled }
@@ -110,7 +126,7 @@ class OutboxDispatcher(
             val next = Math.addExact(now(), delay)
             db.withTransaction {
                 // Nada foi entregue: o aviso volta com o próprio texto, e a próxima tentativa monta o texto de novo.
-                if (partners.isNotEmpty()) db.dao().setClaimedOutboxBody(id, message.body)
+                if (bodyOverwritten) db.dao().setClaimedOutboxBody(id, message.body)
                 db.dao().retryOutbox(id, next)
                 for (partner in partners) db.dao().retryOutbox(partner.id, next)
             }
@@ -126,5 +142,17 @@ class OutboxDispatcher(
             }
         }
         return result
+    }
+
+    companion object {
+        /** Confere se confirmações + aviso unidos por `"\n\n"` cabem no limite seguro de envio ([MAX_OUTBOUND_BODY_LENGTH]). */
+        internal fun combinedFitsLimit(confirmationBodies: List<String>, noticeBody: String): Boolean {
+            var total = noticeBody.length.toLong()
+            for (confirmation in confirmationBodies) {
+                total += 2L + confirmation.length.toLong()
+                if (total > MAX_OUTBOUND_BODY_LENGTH.toLong()) return false
+            }
+            return total <= MAX_OUTBOUND_BODY_LENGTH.toLong()
+        }
     }
 }

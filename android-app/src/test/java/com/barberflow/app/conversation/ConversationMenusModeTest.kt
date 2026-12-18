@@ -181,4 +181,28 @@ class ConversationMenusModeTest {
         assertEquals("Carlos Silva", saved.name)
         assertTrue(saved.nameConfirmed)
     }
+
+    @Test fun `menu with ten 300-character services keeps every option line at most 80 chars and reply under 4000`() = runBlocking {
+        db.dao().saveService(ServiceEntity("cut", "Corte", 30, 1990, active = false))
+        for (i in 1..10) {
+            val code = "%02d".format(java.util.Locale.ROOT, i)
+            db.dao().saveService(ServiceEntity("svc-$code", "Serviço $code " + "X".repeat(289), 30, 3500))
+        }
+        send("oi")
+        val services = send("1")
+        assertEquals(Step.SERVICE, services.session.step)
+        val reply = requireNotNull(services.reply)
+        assertTrue("Menu inteiro precisa ficar bem abaixo de 4000 caracteres (${reply.length})", reply.length <= 4000)
+        val optionLines = reply.lines().filter { line ->
+            (1..10).any { n -> line.startsWith("${MenuCopy.numberPrefix(n)} ") }
+        }
+        assertEquals(10, optionLines.size)
+        for (line in optionLines) {
+            assertTrue("Linha passou de 80 caracteres (${line.length}): $line", line.length <= MAX_MENU_LINE_LENGTH)
+            assertTrue("Linha longa precisa de reticências: $line", line.contains("…"))
+        }
+        val picked = send("1")
+        assertEquals(Step.PROFESSIONAL, picked.session.step)
+        assertEquals("svc-01", picked.session.service)
+    }
 }

@@ -66,13 +66,29 @@ internal const val MAX_PHONE_DIGITS = 15
 
 /**
  * Valida o telefone do cliente: vazio continua permitido; se preenchido, não aceita letras
- * e exige de 8 a 15 dígitos (0-9).
+ * e exige de 8 a 15 dígitos (0-9). Quando começa explicitamente com `+55`, exige DDD
+ * brasileiro (12–13 dígitos contando o `55`, ou 13–14 dígitos com `0` antes do DDD).
  */
 internal fun isValidClientPhone(raw: String): Boolean {
     val trimmed = raw.trim()
     if (trimmed.isEmpty()) return true
     if (trimmed.any { it.isLetter() }) return false
-    return digitsOnly(trimmed).length in MIN_PHONE_DIGITS..MAX_PHONE_DIGITS
+    val digits = digitsOnly(trimmed)
+    if (startsWithExplicitBrazilDdi(trimmed, digits)) {
+        return hasValidExplicitBrazilDdiDigits(digits)
+    }
+    return digits.length in MIN_PHONE_DIGITS..MAX_PHONE_DIGITS
+}
+
+/** Texto de erro do campo Telefone: com +55 sem DDD, diz o que falta em vez de falar em quantidade de dígitos. */
+internal fun clientPhoneErrorText(raw: String): String {
+    val trimmed = raw.trim()
+    val digits = digitsOnly(trimmed)
+    return if (trimmed.none { it.isLetter() } && startsWithExplicitBrazilDdi(trimmed, digits) && !hasValidExplicitBrazilDdiDigits(digits)) {
+        "Com +55, coloque o DDD: por exemplo +55 34 99999-9999."
+    } else {
+        "Informe de 8 a 15 dígitos, sem letras, ou deixe em branco."
+    }
 }
 
 /** Remove o DDI brasileiro `55` quando o número tem 12 ou 13 dígitos começando com `55` (mesma regra de [formatPhone]). */
@@ -98,6 +114,17 @@ private fun startsWithExplicitBrazilDdi(trimmed: String, digits: String): Boolea
     trimmed.startsWith("+") &&
         digits.startsWith("55") &&
         trimmed.drop(1).trimStart().startsWith("55")
+
+/**
+ * Com `+55` explícito o DDD é obrigatório (12–13 dígitos contando o `55`, ou 13–14 dígitos com
+ * `0` de tronco antes do DDD), evitando ler o DDI `55` como DDD 55.
+ */
+private fun hasValidExplicitBrazilDdiDigits(digits: String): Boolean = when {
+    !digits.startsWith("55") -> false
+    digits.length in 12..13 && isBrazilianDdd(digits, startIndex = 2) -> true
+    digits.length in 13..14 && digits.startsWith("550") && isBrazilianDdd(digits, startIndex = 3) -> true
+    else -> false
+}
 
 private fun stripComparisonBrazilDdi(
     trimmed: String,
@@ -173,6 +200,9 @@ internal fun phoneComparisonKey(raw: String, stripExplicitPlus55: Boolean = fals
     val digits = digitsOnly(trimmed)
     if (digits.isEmpty()) return ""
     if (isForeignPhone(trimmed, digits)) return digits
+    if (!stripExplicitPlus55 && startsWithExplicitBrazilDdi(trimmed, digits) && !hasValidExplicitBrazilDdiDigits(digits)) {
+        return ""
+    }
 
     val withoutDdi = stripComparisonBrazilDdi(trimmed, digits, stripExplicitPlus55)
     val withoutTrunkZero = stripComparisonTrunkZero(withoutDdi, allowPartialPrefix = stripExplicitPlus55)
@@ -223,7 +253,20 @@ internal fun phoneMatchesDigitQuery(phone: String, queryDigits: String): Boolean
     }
 
     val phoneKey = phoneComparisonKey(trimmedPhone)
-    if (phoneKey.isEmpty()) return false
+    if (phoneKey.isEmpty()) {
+        if (startsWithExplicitBrazilDdi(trimmedPhone, rawPhoneDigits)) {
+            val phoneAfterDdi = rawPhoneDigits.drop(2)
+            if (phoneAfterDdi.isEmpty()) return false
+            if (startsWithExplicitBrazilDdi(trimmedQuery, rawQueryDigits)) {
+                val queryAfterDdi = rawQueryDigits.drop(2)
+                return queryAfterDdi.isEmpty() || phoneAfterDdi.startsWith(queryAfterDdi)
+            }
+            if (!trimmedQuery.startsWith("+")) {
+                return phoneAfterDdi.contains(rawQueryDigits)
+            }
+        }
+        return false
+    }
     val phoneWithoutNinth = stripMobileNinthDigitForSearch(phoneKey)
 
     if (startsWithExplicitBrazilDdi(trimmedQuery, rawQueryDigits)) {
@@ -325,7 +368,18 @@ internal fun formatPhone(raw: String): String {
     if (trimmed.isEmpty()) return ""
     if (trimmed.any { it.isLetter() }) return trimmed
     val digits = digitsOnly(trimmed)
-    if (trimmed.startsWith("+") && !digits.startsWith("55")) return trimmed
+    if (trimmed.startsWith("+")) {
+        if (!startsWithExplicitBrazilDdi(trimmed, digits) || !hasValidExplicitBrazilDdiDigits(digits)) {
+            return trimmed
+        }
+        val afterDdi = digits.drop(2)
+        val local = if (afterDdi.startsWith("0")) afterDdi.drop(1) else afterDdi
+        return when (local.length) {
+            11 -> "(${local.substring(0, 2)}) ${local.substring(2, 7)}-${local.substring(7)}"
+            10 -> "(${local.substring(0, 2)}) ${local.substring(2, 6)}-${local.substring(6)}"
+            else -> trimmed
+        }
+    }
     val local = stripBrazilDdi(digits)
     return when (local.length) {
         11 -> "(${local.substring(0, 2)}) ${local.substring(2, 7)}-${local.substring(7)}"

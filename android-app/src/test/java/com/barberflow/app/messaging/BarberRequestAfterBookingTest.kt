@@ -294,4 +294,101 @@ class BarberRequestAfterBookingTest : BarberWaitingTestBase() {
         assertEquals(listOf("Horario a confirmado\n\n$confirmation"), sent())
         assertEquals("SENT", db.dao().outboxMessage("reply:a")?.state)
     }
+
+    @Test fun `when combined confirmation and notice exceeds 4000 chars the dispatcher sends only the notice and keeps confirmation pending`() = runBlocking {
+        db.dao().saveConversation(ConversationSessionEntity(chat, "client", "HUMAN", null, null, null, null, false, clock, "bk"))
+        val bigConfirmation = "C".repeat(MAX_OUTBOUND_BODY_LENGTH - confirmation.length - 1)
+        assertEquals(MAX_OUTBOUND_BODY_LENGTH + 1, bigConfirmation.length + 2 + confirmation.length)
+        db.dao().enqueue(OutboxEntity("reply:big", chat, bigConfirmation, "confirm:big|a:big"))
+        db.dao().enqueue(OutboxEntity("reply:n", chat, confirmation, HumanWaiting.handoffKey(chat, clock, "n")))
+
+        val result = OutboxDispatcher(db, fake, pauseGate = { false }, now = { t }).dispatch("reply:n", listOf("reply:big"))
+        assertEquals(SendResult.Sent, result)
+        assertEquals("passou de 4000: sai SÓ o aviso", listOf(confirmation), sent())
+        val noticeRow = requireNotNull(db.dao().outboxMessage("reply:n"))
+        assertEquals("SENT", noticeRow.state)
+        assertEquals("o corpo gravado no aviso continua sendo só o aviso", confirmation, noticeRow.body)
+        val confirmRow = requireNotNull(db.dao().outboxMessage("reply:big"))
+        assertEquals("a confirmação permanece como linha própria pendente", "PENDING", confirmRow.state)
+        assertEquals(0, confirmRow.attempts)
+        assertEquals(bigConfirmation, confirmRow.body)
+    }
+
+    @Test fun `when combined confirmation and notice is exactly 4000 chars it still sends as one combined message`() = runBlocking {
+        db.dao().saveConversation(ConversationSessionEntity(chat, "client", "HUMAN", null, null, null, null, false, clock, "bk"))
+        val exactConfirmation = "C".repeat(MAX_OUTBOUND_BODY_LENGTH - confirmation.length - 2)
+        assertEquals(MAX_OUTBOUND_BODY_LENGTH, exactConfirmation.length + 2 + confirmation.length)
+        db.dao().enqueue(OutboxEntity("reply:fit", chat, exactConfirmation, "confirm:fit|a:fit"))
+        db.dao().enqueue(OutboxEntity("reply:n", chat, confirmation, HumanWaiting.handoffKey(chat, clock, "n")))
+
+        val result = OutboxDispatcher(db, fake, pauseGate = { false }, now = { t }).dispatch("reply:n", listOf("reply:fit"))
+        assertEquals(SendResult.Sent, result)
+        assertEquals(listOf("$exactConfirmation\n\n$confirmation"), sent())
+        assertEquals("SENT", db.dao().outboxMessage("reply:n")?.state)
+        assertEquals("SENT", db.dao().outboxMessage("reply:fit")?.state)
+    }
+
+    @Test fun `end to end E1 over 4000 chars sends only the notice, keeps confirmation as its own row, and replay never duplicates or cancels it`() = runBlocking {
+        goToReview()
+        t += 2000
+        var valid = true
+        proc(pacing = ReplyPacing { valid = false }, snapshotCurrent = { valid }).process(batch(event("c1", "1", t)))
+        assertTrue(sent().isEmpty())
+        assertEquals("PENDING", db.dao().outboxMessage("reply:c1")?.state)
+
+        // Simula confirmação de horário cujo texto somado ao aviso passaria de 4000 caracteres.
+        val bigConfirmation = "C".repeat(3950)
+        db.openHelper.writableDatabase.execSQL(
+            "UPDATE outbox SET body = ? WHERE id = ?",
+            arrayOf<Any>(bigConfirmation, "reply:c1"),
+        )
+
+        t += 2000
+        val events = arrayOf(event("c1", "1", t - 2000), event("c2", "atendente", t))
+        deliver(*events)
+
+        assertEquals("E1 > 4000: envia SÓ o aviso", listOf(confirmation), sent())
+        val noticeRow = requireNotNull(db.dao().outboxMessage("reply:c2"))
+        assertEquals("SENT", noticeRow.state)
+        assertEquals(confirmation, noticeRow.body)
+        val confirmRow = requireNotNull(db.dao().outboxMessage("reply:c1"))
+        assertEquals("a confirmação fica como linha própria pendente", "PENDING", confirmRow.state)
+        assertEquals(0, confirmRow.attempts)
+        assertEquals(bigConfirmation, confirmRow.body)
+        assertEquals("HUMAN", db.dao().conversation(chat)?.step)
+
+        // Reenvio da mesma notificação não duplica o aviso nem cancela a linha própria da confirmação.
+        t += 5000
+        deliver(*events)
+        assertEquals(listOf(confirmation), sent())
+        assertEquals("PENDING", db.dao().outboxMessage("reply:c1")?.state)
+    }
+
+    @Test fun `replaying a deferred E1 batch over 4000 chars sends only the notice and keeps confirmation pending`() = runBlocking {
+        goToReview()
+        t += 2000
+        val events = arrayOf(event("c1", "1", t - 1), event("c2", "atendente", t))
+        var valid = true
+        proc(pacing = ReplyPacing { valid = false }, snapshotCurrent = { valid }).process(batch(*events))
+        assertTrue(sent().isEmpty())
+        assertEquals("PENDING", db.dao().outboxMessage("reply:c1")?.state)
+        assertEquals("PENDING", db.dao().outboxMessage("reply:c2")?.state)
+
+        val bigConfirmation = "C".repeat(3950)
+        db.openHelper.writableDatabase.execSQL(
+            "UPDATE outbox SET body = ? WHERE id = ?",
+            arrayOf<Any>(bigConfirmation, "reply:c1"),
+        )
+
+        // Reprocessa o mesmo lote já com os eventos lidos (caminho confirmationsInsideNotice).
+        t += 5000
+        deliver(*events)
+        assertEquals(listOf(confirmation), sent())
+        assertEquals("SENT", db.dao().outboxMessage("reply:c2")?.state)
+        assertEquals(confirmation, db.dao().outboxMessage("reply:c2")?.body)
+        val confirmRow = requireNotNull(db.dao().outboxMessage("reply:c1"))
+        assertEquals("PENDING", confirmRow.state)
+        assertEquals(0, confirmRow.attempts)
+        assertEquals(bigConfirmation, confirmRow.body)
+    }
 }

@@ -97,6 +97,7 @@ import com.barberflow.app.barbearia.ClientStatusLabel
 import com.barberflow.app.barbearia.EMPTY_CLIENT_STATUS
 import com.barberflow.app.barbearia.buildClientStatuses
 import com.barberflow.app.barbearia.buildClientVisitSummary
+import com.barberflow.app.barbearia.clientPhoneErrorText
 import com.barberflow.app.barbearia.filterClients
 import com.barberflow.app.barbearia.findDuplicateClientByPhone
 import com.barberflow.app.barbearia.formatDuplicatePhoneWarning
@@ -479,7 +480,7 @@ internal fun ClientesScreen(db: AppDatabase, data: AppData, host: ScreenHost) {
                     supportingText = if (phoneError) {
                         {
                             Text(
-                                text = "Informe de 8 a 15 dígitos, sem letras, ou deixe em branco.",
+                                text = clientPhoneErrorText(formPhone),
                                 modifier = Modifier.semantics { liveRegion = LiveRegionMode.Assertive },
                             )
                         }

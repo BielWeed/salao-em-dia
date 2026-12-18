@@ -262,20 +262,35 @@ class OperationalMessageProcessor(
                     }
                 }
                 if (pendingRows.isEmpty()) return@withTransaction TransactionOutcome.Nothing
+                val bodiesById = pendingRows.associate { (row, _) -> row.id to row.body }
+                val rawItems = pendingRows.map { (row, isConfirmation) ->
+                    DispatchItem(row.id, isConfirmation = isConfirmation, isNotice = HumanWaiting.isNotice(row.deduplicationKey))
+                }
+                val dispatchItems = if (stillWaitingForBarber) {
+                    confirmationsInsideNotice(rawItems, bodiesById)
+                } else {
+                    rawItems
+                }
+                if (dispatchItems.isEmpty()) return@withTransaction TransactionOutcome.Nothing
                 if (!snapshotCurrent()) throw StaleBatchException()
                 val quota = settings?.checkOperationalQuota(batch.identityHash, currentTime, initialBinding.automationSince)
                     ?: OperationalQuotaResult.ALLOWED
                 return@withTransaction when (quota) {
                     OperationalQuotaResult.ALLOWED -> {
-                        val pendingItems = pendingRows.map { (row, isConfirmation) ->
-                            if (shouldResetBackoff && row.nextAttemptAt > currentTime) {
+                        val idsToDispatch = buildSet {
+                            for (item in dispatchItems) {
+                                add(item.outboxId)
+                                addAll(item.confirmationIds)
+                            }
+                        }
+                        for ((row, _) in pendingRows) {
+                            if (row.id in idsToDispatch && shouldResetBackoff && row.nextAttemptAt > currentTime) {
                                 dao.resetPendingOutboxBackoff(row.id)
                             }
-                            DispatchItem(row.id, isConfirmation = isConfirmation, isNotice = HumanWaiting.isNotice(row.deduplicationKey))
                         }
                         TransactionOutcome.Dispatch(
                             binding = initialBinding.copy(clientId = existingClient),
-                            items = if (stillWaitingForBarber) confirmationsInsideNotice(pendingItems) else pendingItems,
+                            items = dispatchItems,
                         )
                     }
                     OperationalQuotaResult.CONVERSATION_MINUTE_LIMIT,
@@ -452,13 +467,22 @@ class OperationalMessageProcessor(
                 val notice = noticeId?.let { dao.outboxMessage(it) }
                     ?.takeIf { it.conversationId == batch.identityHash && it.state == "PENDING" && it.attempts < 3 && HumanWaiting.isNotice(it.deduplicationKey) }
                 if (notice != null) {
-                    // O horário já está na agenda: a confirmação vai junto do aviso. Confirmação que não é deste lote é velha e cai.
+                    // O horário já está na agenda: a confirmação vai junto do aviso, desde que o texto combinado caiba no limite.
+                    // Se passar do limite seguro, sai SÓ o aviso e a confirmação permanece na própria linha. Confirmação velha cai.
                     val confirmations = eligiblePendingConfirmations(batch.identityHash, batchOutboxIds)
                     dao.cancelPendingOutboxExceptHumanNoticesAndConfirmations(batch.identityHash)
                     for (row in dao.pendingConfirmations(batch.identityHash)) {
                         if (confirmations.none { it.id == row.id }) dao.cancelOutboxById(row.id)
                     }
-                    for (confirmation in confirmations) {
+                    val combinedConfirmations = if (
+                        confirmations.isNotEmpty() &&
+                        OutboxDispatcher.combinedFitsLimit(confirmations.map { it.body }, notice.body)
+                    ) {
+                        confirmations
+                    } else {
+                        emptyList()
+                    }
+                    for (confirmation in combinedConfirmations) {
                         if (confirmation.nextAttemptAt > currentTime) dao.resetPendingOutboxBackoff(confirmation.id)
                     }
                     if (notice.nextAttemptAt > currentTime) dao.resetPendingOutboxBackoff(notice.id)
@@ -467,9 +491,9 @@ class OperationalMessageProcessor(
                         listOf(
                             DispatchItem(
                                 notice.id,
-                                isConfirmation = confirmations.isNotEmpty(),
+                                isConfirmation = combinedConfirmations.isNotEmpty(),
                                 isNotice = true,
-                                confirmationIds = confirmations.map { it.id },
+                                confirmationIds = combinedConfirmations.map { it.id },
                             ),
                         ),
                     )
@@ -638,13 +662,23 @@ class OperationalMessageProcessor(
     /**
      * Conversa esperando o barbeiro: a confirmação do horário e o aviso do pedido são UMA mensagem. Duas respostas em seguida
      * perderiam a segunda (o WhatsApp troca ou fecha a notificação depois da primeira).
+     * Se o texto combinado passar do limite seguro de envio, sai SÓ o aviso e a confirmação fica na própria linha da fila.
      */
-    private fun confirmationsInsideNotice(items: List<DispatchItem>): List<DispatchItem> {
-        val notice = items.firstOrNull { it.isNotice } ?: return items
+    private fun confirmationsInsideNotice(
+        items: List<DispatchItem>,
+        bodiesById: Map<String, String>,
+    ): List<DispatchItem> {
+        val notice = items.firstOrNull { it.isNotice } ?: return items.filterNot { it.isConfirmation }
         val confirmations = items.filter { it.isConfirmation && !it.isNotice }
         if (confirmations.isEmpty()) return items
-        val merged = notice.copy(isConfirmation = true, confirmationIds = confirmations.map { it.outboxId })
-        return listOf(merged) + items.filter { it !== notice && it !in confirmations }
+        val noticeBody = bodiesById[notice.outboxId].orEmpty()
+        val confirmationBodies = confirmations.map { bodiesById[it.outboxId].orEmpty() }
+        val effectiveNotice = if (OutboxDispatcher.combinedFitsLimit(confirmationBodies, noticeBody)) {
+            notice.copy(isConfirmation = true, confirmationIds = confirmations.map { it.outboxId })
+        } else {
+            notice.copy(isConfirmation = false, confirmationIds = emptyList())
+        }
+        return listOf(effectiveNotice) + items.filter { it !== notice && it !in confirmations }
     }
 
     private suspend fun deliverOwnerNotices(notices: List<OwnerNotice>) {
@@ -705,7 +739,10 @@ class OperationalMessageProcessor(
                     row.attempts > 0 &&
                     (row.deduplicationKey.startsWith(PersistentConversationCoordinator.CONFIRMATION_DEDUP_PREFIX) ||
                         HumanWaiting.isNotice(row.deduplicationKey)))
-            echoCandidate && normalizeBody(row.body) == normalized
+            echoCandidate && (
+                normalizeBody(row.body) == normalized ||
+                    (row.body.length > MAX_OUTBOUND_BODY_LENGTH && normalizeBody(truncateOutboundBody(row.body)) == normalized)
+                )
         }
     }
 

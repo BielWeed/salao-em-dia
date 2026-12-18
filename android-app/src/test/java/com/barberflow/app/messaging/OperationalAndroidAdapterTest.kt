@@ -184,4 +184,39 @@ class OperationalAndroidAdapterTest {
         assertTrue("CancellationException não pode ser convertida em Unavailable", cancellation is CancellationException)
         assertTrue(shadowOf(context).broadcastIntents.isEmpty())
     }
+    @Test fun `final send guard truncates bodies over 4000 chars with ellipsis without splitting surrogate pairs`() = runBlocking {
+        val current = notification()
+        val batch = OperationalNotificationParser.parse(current.packageName, 7, current.notification)!!
+        val adapter = OperationalAndroidAdapter(context, batch, current.key, { current }, { 7 }, { true }, { effect -> effect() }, { 2000 })
+
+        // Limite exato (4000): passa sem cortar.
+        val exact = "x".repeat(MAX_OUTBOUND_BODY_LENGTH)
+        assertEquals(SendResult.Sent, adapter.send(batch.identityHash, exact))
+        assertEquals(exact, RemoteInput.getResultsFromIntent(shadowOf(context).broadcastIntents.last()).getCharSequence("reply"))
+
+        // Acima de 4000: corta para 4000 terminando em "…".
+        val oversized = "y".repeat(5000)
+        assertEquals(SendResult.Sent, adapter.send(batch.identityHash, oversized))
+        val delivered = RemoteInput.getResultsFromIntent(shadowOf(context).broadcastIntents.last()).getCharSequence("reply")!!.toString()
+        assertEquals(MAX_OUTBOUND_BODY_LENGTH, delivered.length)
+        assertTrue(delivered.endsWith("…"))
+        assertEquals("y".repeat(3999) + "…", delivered)
+
+        // Par substituto (emoji 😀 = \uD83D\uDE00) atravessando o corte em 3998..3999: nunca parte o par ao meio.
+        val splitBoundary = "a".repeat(3998) + "😀" + "z"
+        assertEquals(4001, splitBoundary.length)
+        assertEquals(SendResult.Sent, adapter.send(batch.identityHash, splitBoundary))
+        val safeEmoji = RemoteInput.getResultsFromIntent(shadowOf(context).broadcastIntents.last()).getCharSequence("reply")!!.toString()
+        assertEquals(3999, safeEmoji.length)
+        assertEquals("a".repeat(3998) + "…", safeEmoji)
+        assertFalse("não pode deixar high surrogate órfão", safeEmoji.any { it.isSurrogate() })
+
+        // Par substituto terminando em 3997..3998 (antes do corte): é mantido inteiro + "…".
+        val intactBoundary = "a".repeat(3997) + "😀" + "zz"
+        assertEquals(4001, intactBoundary.length)
+        assertEquals(SendResult.Sent, adapter.send(batch.identityHash, intactBoundary))
+        val intactEmoji = RemoteInput.getResultsFromIntent(shadowOf(context).broadcastIntents.last()).getCharSequence("reply")!!.toString()
+        assertEquals(4000, intactEmoji.length)
+        assertEquals("a".repeat(3997) + "😀…", intactEmoji)
+    }
 }

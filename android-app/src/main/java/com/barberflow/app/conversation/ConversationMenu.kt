@@ -5,10 +5,15 @@ import androidx.room.Entity
 import androidx.room.PrimaryKey
 import androidx.room.Query
 import androidx.room.Upsert
+import com.barberflow.app.messaging.truncateWithEllipsis
 import com.barberflow.app.today.formatBrl
 import org.json.JSONArray
 import org.json.JSONException
 import org.json.JSONObject
+
+/** Limite de caracteres por linha exibida no menu numerado (evita mensagens acima de 4096 com nomes longos). */
+internal const val MAX_MENU_LINE_LENGTH = 80
+private val MENU_LINE_BREAKS = Regex("[\r\n]+")
 
 /** Formata preço em reais (pt-BR) somente para valores positivos; preço <= 0 retorna null. */
 internal fun formatServicePrice(priceCents: Long): String? =
@@ -63,7 +68,18 @@ internal data class MenuChoice(
     val revision: String,
     val detail: String = "",
 ) {
-    fun displayLabel(): String = if (detail.isBlank()) label else "$label $detail"
+    fun displayLabel(maxLength: Int = MAX_MENU_LINE_LENGTH): String {
+        val cleanLabel = MENU_LINE_BREAKS.replace(label, " ")
+        val cleanDetail = MENU_LINE_BREAKS.replace(detail, " ")
+        if (cleanDetail.isBlank()) return truncateWithEllipsis(cleanLabel, maxLength)
+        val suffix = " $cleanDetail"
+        val labelBudget = maxLength - suffix.length
+        return if (labelBudget >= 2) {
+            "${truncateWithEllipsis(cleanLabel, labelBudget)}$suffix"
+        } else {
+            truncateWithEllipsis("$cleanLabel$suffix", maxLength)
+        }
+    }
     fun json(): JSONObject = JSONObject()
         .put("id", id)
         .put("label", label)
@@ -103,7 +119,11 @@ internal data class MenuSnapshot(
     val rebuiltOutboxId: String? = null,
 ) {
     fun lines(): String {
-        val optionLines = items.mapIndexed { index, item -> "${MenuCopy.numberPrefix(index + 1)} ${item.displayLabel()}" }.joinToString("\n")
+        val optionLines = items.mapIndexed { index, item ->
+            val prefix = "${MenuCopy.numberPrefix(index + 1)} "
+            val available = (MAX_MENU_LINE_LENGTH - prefix.length).coerceAtLeast(1)
+            "$prefix${item.displayLabel(available)}"
+        }.joinToString("\n")
         val navigation = buildList {
             moreOptionNumber()?.let { add("${MenuCopy.numberPrefix(it)} ${MenuCopy.MORE_OPTIONS_LABEL}") }
             previousOptionNumber()?.let { add("${MenuCopy.numberPrefix(it)} ${MenuCopy.PREVIOUS_OPTIONS_LABEL}") }

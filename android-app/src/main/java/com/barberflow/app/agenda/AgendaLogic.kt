@@ -1,7 +1,5 @@
 package com.barberflow.app.agenda
 
-import com.barberflow.app.barbearia.digitsOnly
-import com.barberflow.app.barbearia.phoneMatchesDigitQuery
 import com.barberflow.app.data.AppointmentEntity
 import com.barberflow.app.data.ClientEntity
 import com.barberflow.app.data.ProfessionalEntity
@@ -12,7 +10,6 @@ import com.barberflow.app.data.effectivePriceCents
 import com.barberflow.app.data.eligibleServicesForProfessional
 import com.barberflow.app.domain.ProfessionalServiceLink
 import com.barberflow.app.domain.performs
-import java.text.Normalizer
 import java.time.DayOfWeek
 import java.time.Instant
 import java.time.LocalDate
@@ -38,7 +35,6 @@ internal const val PAST_SLOT_ERROR_MESSAGE = "Esse horário já passou. Escolha 
 @Volatile
 internal var agendaNowEpochMs: () -> Long = System::currentTimeMillis
 
-private val COMBINING_MARKS_REGEX = Regex("\\p{InCombiningDiacriticalMarks}+")
 private val WHITESPACE_REGEX = Regex("\\s+")
 
 internal enum class AgendaViewMode { DAY, WEEK }
@@ -804,25 +800,9 @@ internal fun rescheduleFreeSlots(
     }
 }
 
-/** Filtra clientes por nome (ignorando acentos e maiúsculas) ou por telefone (com ou sem DDI 55). */
-internal fun filterClients(clients: List<ClientEntity>, query: String): List<ClientEntity> {
-    val trimmed = query.trim()
-    if (trimmed.isEmpty()) return clients
-    val normalizedQuery = normalizeForSearch(trimmed)
-    val queryDigits = digitsOnly(trimmed)
-    val matchByPhoneDigits = queryDigits.isNotEmpty() && normalizedQuery.none { it.isLetter() }
-    return clients.filter { client ->
-        val matchesName = normalizeForSearch(client.name).contains(normalizedQuery)
-        val matchesRawPhone = normalizeForSearch(client.phone).contains(normalizedQuery)
-        val matchesDigits = matchByPhoneDigits && phoneMatchesDigitQuery(client.phone, queryDigits)
-        matchesName || matchesRawPhone || matchesDigits
-    }
-}
-
-private fun normalizeForSearch(text: String): String {
-    val decomposed = Normalizer.normalize(text, Normalizer.Form.NFD)
-    return COMBINING_MARKS_REGEX.replace(decomposed, "").lowercase(AGENDA_LOCALE)
-}
+/** Filtra clientes por nome ou telefone sem diferenciar acento, maiúscula, máscara, DDI 55, zero de tronco ou 9º dígito. */
+internal fun filterClients(clients: List<ClientEntity>, query: String): List<ClientEntity> =
+    com.barberflow.app.barbearia.filterClients(clients, query)
 
 internal fun clientInitials(name: String): String {
     fun firstLetterOrDigit(part: String): String? {
