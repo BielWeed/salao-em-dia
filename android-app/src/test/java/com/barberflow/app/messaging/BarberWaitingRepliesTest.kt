@@ -1,0 +1,609 @@
+package com.barberflow.app.messaging
+
+import android.Manifest
+import android.app.NotificationManager
+import android.content.Context
+import androidx.room.Room
+import androidx.test.core.app.ApplicationProvider
+import com.barberflow.app.conversation.PersistentConversationCoordinator
+import com.barberflow.app.data.AppDatabase
+import com.barberflow.app.data.BotSettingsEntity
+import com.barberflow.app.data.ClientEntity
+import com.barberflow.app.data.ConversationSessionEntity
+import com.barberflow.app.data.OutboxEntity
+import com.barberflow.app.data.ProfessionalEntity
+import com.barberflow.app.data.ServiceEntity
+import com.barberflow.app.data.WorkingHoursEntity
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.runBlocking
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
+import org.robolectric.annotation.Config
+import java.time.Instant
+
+/**
+ * Cliente pediu o barbeiro (decisao do dono, 18/12/2026): o robo AVISA o cliente uma vez, lembra no maximo a cada 10 min
+ * enquanto o barbeiro nao responde, devolve ao menu com "0", e fica MUDO de vez quando o barbeiro responde no WhatsApp.
+ *
+ * Os textos abaixo sao copiados do que o dono aprovou, de proposito: se alguem mexer na copia, este teste quebra.
+ * O envio passa pela MESMA porta de producao (`ConversationBindings.deliverIfCurrent`), nao por um adaptador solto.
+ */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34])
+class BarberWaitingRepliesTest {
+    private val context = ApplicationProvider.getApplicationContext<Context>()
+    private val app: android.app.Application get() = context as android.app.Application
+    private val manager: NotificationManager get() = context.getSystemService(NotificationManager::class.java)
+    private lateinit var db: AppDatabase
+    private lateinit var bindings: ConversationBindings
+    private lateinit var settings: MessagingSettings
+    private val chat = "wa:" + "a".repeat(64)
+    private val otherChat = "wa:" + "b".repeat(64)
+    private val clock = Instant.parse("2026-09-16T12:00:00Z").toEpochMilli()
+    private var t = clock
+    private val fake = FakeMessagingAdapter()
+    private var expected: ConversationBinding? = null
+
+    private val confirmation =
+        "Certo! Já avisei o barbeiro. Ele vai te responder por aqui em breve. Se quiser voltar ao atendimento automático, é só mandar o número 0."
+    private val reminder = "O barbeiro já foi avisado e vai te responder em breve. Para voltar ao atendimento automático, mande 0."
+
+    /** O mesmo caminho do aparelho: o envio só sai se `deliverIfCurrent` deixar (vínculo, pausa, sessão). */
+    private val gated = object : MessagingAdapter {
+        override suspend fun send(conversationId: String, body: String): SendResult = deliverOperationalReply(
+            bindings = bindings,
+            settings = settings,
+            expected = expected,
+            conversationId = conversationId,
+            now = { t },
+            extraPermitted = { true },
+            effect = {
+                fake.sent += conversationId to body
+                SendResult.Sent
+            },
+        )
+    }
+
+    private fun open() = Room.databaseBuilder(context, AppDatabase::class.java, "barber-waiting-replies-test.db").build()
+    private fun event(id: String, body: String, time: Long = t, own: Boolean = false) = OperationalEvent(id, body, time, own)
+    private fun batch(vararg events: OperationalEvent, chatId: String = chat) =
+        OperationalBatch(chatId, OperationalIdentitySource.SHORTCUT, "Contato", events.toList())
+
+    private fun proc(
+        enabled: suspend () -> Boolean = { !settings.paused },
+        pacing: ReplyPacing = ReplyPacing.None,
+        snapshotCurrent: suspend () -> Boolean = { true },
+        sink: suspend (OwnerNotice) -> Unit = { notice -> OwnerNoticeDelivery.deliver(context, db, notice) },
+    ) = OperationalMessageProcessor(
+        db, gated, enabled, now = { t }, onDispatch = { expected = it }, settings = settings,
+        replyPacing = pacing, snapshotCurrent = snapshotCurrent, onOwnerNotice = sink,
+    )
+
+    private fun sent(): List<String> = fake.sent.map { it.second }
+    private fun posted(chatId: String = chat) = shadowOf(manager).getNotification(chatId, BarberRequestAlerts.NOTIFICATION_ID)
+
+    /** Avança o relógio e entrega UMA mensagem do cliente. */
+    private suspend fun clientSays(id: String, body: String, atMinutes: Long, chatId: String = chat) {
+        t = clock + atMinutes * 60_000L
+        proc().process(batch(event(id, body, t), chatId = chatId))
+    }
+
+    @Before fun setup() = runBlocking {
+        context.deleteDatabase("barber-waiting-replies-test.db")
+        context.getSharedPreferences("messaging_safety", Context.MODE_PRIVATE).edit().clear().commit()
+        settings = MessagingSettings(context).apply { operationalEnabled = true; paused = false; setListenerConnected(true) }
+        shadowOf(app).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
+        db = open()
+        bindings = ConversationBindings(db, onLeftWaiting = { BarberRequestAlerts(context).cancel(it) })
+        db.dao().saveSettings(BotSettingsEntity(paused = true))
+        db.dao().saveClient(ClientEntity("client", "João Silva", ""))
+        db.dao().saveClient(ClientEntity("client2", "Pedro Lima", ""))
+        db.dao().saveService(ServiceEntity("cut", "Corte", 30, 1990))
+        db.dao().saveProfessional(ProfessionalEntity("barber", "João"))
+        db.dao().saveWorkingHours(WorkingHoursEntity("wed", "barber", 3, 9 * 60, 18 * 60))
+        for ((id, client) in listOf(chat to "client", otherChat to "client2")) {
+            bindings.observe(id, "Contato", clock)
+            assertTrue(bindings.link(id, client))
+            assertTrue(bindings.resume(id, 0))
+        }
+    }
+
+    @After fun teardown() {
+        settings.setListenerConnected(false)
+        db.close()
+        context.deleteDatabase("barber-waiting-replies-test.db")
+        context.getSharedPreferences("messaging_safety", Context.MODE_PRIVATE).edit().clear().commit()
+    }
+
+    // ---------- (a) o pedido ----------
+
+    @Test fun `a request sends exactly the approved confirmation once, goes to HUMAN and raises the owner notice once`() = runBlocking {
+        clientSays("ask", "atendente", 0)
+        assertEquals("HUMAN", db.dao().conversation(chat)?.step)
+        assertEquals(listOf(confirmation), sent())
+        assertEquals("SENT", db.dao().outboxMessage("reply:ask")?.state)
+        assertNotNull("o aviso 7105 do dono continua saindo uma vez", posted())
+        assertEquals(1, shadowOf(manager).allNotifications.size)
+    }
+
+    @Test fun `the menu option 3 and the words falar com atendente get the same confirmation`() = runBlocking {
+        clientSays("hi", "oi", 0)
+        clientSays("three", "3", 1)
+        assertEquals("HUMAN", db.dao().conversation(chat)?.step)
+        assertEquals(confirmation, sent().last())
+        clientSays("ask2", "falar com atendente", 0, otherChat)
+        assertEquals(confirmation, sent().last())
+        assertEquals("HUMAN", db.dao().conversation(otherChat)?.step)
+    }
+
+    @Test fun `a request while the name is still unknown also gets the confirmation`() = runBlocking {
+        val fresh = "wa:" + "d".repeat(64)
+        bindings.observe(fresh, "Visitante", clock)
+        clientSays("n1", "oi", 0, fresh)
+        assertEquals("ASK_NAME", db.dao().conversation(fresh)?.step)
+        val before = sent().size
+        clientSays("n2", "atendente", 1, fresh)
+        assertEquals("HUMAN", db.dao().conversation(fresh)?.step)
+        assertEquals(before + 1, sent().size)
+        assertEquals(confirmation, sent().last())
+    }
+
+    @Test fun `messages that follow the request inside the same batch do not cancel the confirmation nor add a reminder`() = runBlocking {
+        t = clock
+        proc().process(batch(event("ask", "atendente", clock - 3), event("more", "oi", clock - 2), event("more2", "alguém aí?", clock)))
+        assertEquals(listOf(confirmation), sent())
+        assertEquals("HUMAN", db.dao().conversation(chat)?.step)
+    }
+
+    @Test fun `asking and sending zero in the same batch goes back to the robot with no owner notice and the menu goes out`() = runBlocking {
+        t = clock
+        proc().process(batch(event("ask", "atendente", clock - 1), event("zero", "0", clock)))
+        assertFalse(db.dao().conversation(chat)?.step == "HUMAN")
+        assertEquals("só o menu sai, o aviso do pedido foi cancelado", 1, sent().size)
+        assertTrue(sent().single() != confirmation)
+        assertEquals("CANCELLED", db.dao().outboxMessage("reply:ask")?.state)
+        assertNull("nenhum 7105", posted())
+        assertEquals(0, shadowOf(manager).allNotifications.size)
+    }
+
+    @Test fun `a request whose confirmation was deferred keeps it for the next batch instead of cancelling or counting it as sent`() = runBlocking {
+        t = clock
+        var valid = true
+        proc(pacing = ReplyPacing { valid = false }, snapshotCurrent = { valid }).process(batch(event("ask", "atendente", clock)))
+        assertTrue(sent().isEmpty())
+        assertEquals("PENDING", db.dao().outboxMessage("reply:ask")?.state)
+        // O cliente manda outro balão dentro dos 10 min: o aviso adiado sai (uma vez) e não vira lembrete.
+        clientSays("bubble", "alô?", 1)
+        assertEquals(listOf(confirmation), sent())
+        assertEquals("SENT", db.dao().outboxMessage("reply:ask")?.state)
+        assertNull(db.dao().outboxMessage("reply:bubble"))
+    }
+
+    @Test fun `a request followed by another bubble in the same batch keeps the confirmation and adds no reminder row`() = runBlocking {
+        t = clock
+        proc().process(batch(event("ask", "atendente", clock - 1), event("bubble", "alô?", clock)))
+        assertEquals(listOf(confirmation), sent())
+        assertEquals("SENT", db.dao().outboxMessage("reply:ask")?.state)
+        assertNull(db.dao().outboxMessage("reply:bubble"))
+        assertEquals(1, shadowOf(manager).allNotifications.size)
+    }
+
+    // ---------- (b) o lembrete a cada 10 minutos ----------
+
+    @Test fun `a message 2 minutes later is silent and one 11 minutes later gets exactly one reminder`() = runBlocking {
+        clientSays("ask", "atendente", 0)
+        clientSays("m2", "oi", 2)
+        assertEquals(listOf(confirmation), sent())
+        clientSays("m11", "tem alguém aí?", 11)
+        assertEquals(listOf(confirmation, reminder), sent())
+        assertEquals("SENT", db.dao().outboxMessage("reply:m11")?.state)
+    }
+
+    @Test fun `the reminder waits a full 10 minutes counted from the robot's last message, boundary included`() = runBlocking {
+        clientSays("ask", "atendente", 0)
+        t = clock + 10 * 60_000L - 1
+        proc().process(batch(event("almost", "oi", t)))
+        assertEquals("1 ms antes dos 10 min continua em silêncio", listOf(confirmation), sent())
+        t = clock + 10 * 60_000L
+        proc().process(batch(event("exact", "oi?", t)))
+        assertEquals(listOf(confirmation, reminder), sent())
+        // O lembrete conta como mensagem do robô: o próximo só 10 min depois DELE.
+        clientSays("after-reminder", "ei", 15)
+        assertEquals(2, sent().size)
+        clientSays("next", "ei de novo", 20)
+        assertEquals(listOf(confirmation, reminder, reminder), sent())
+    }
+
+    @Test fun `a burst of messages inside the window stays in silence and a burst after it gets a single reminder`() = runBlocking {
+        clientSays("ask", "atendente", 0)
+        t = clock + 3 * 60_000L
+        proc().process(batch(event("b1", "oi", t - 2), event("b2", "oi", t - 1), event("b3", "oi", t)))
+        assertEquals(1, sent().size)
+        t = clock + 30 * 60_000L
+        proc().process(batch(event("c1", "oi", t - 2), event("c2", "oi", t - 1), event("c3", "oi", t)))
+        assertEquals(listOf(confirmation, reminder), sent())
+    }
+
+    @Test fun `replaying the batch that produced a reminder never sends it twice`() = runBlocking {
+        clientSays("ask", "atendente", 0)
+        t = clock + 11 * 60_000L
+        val same = batch(event("m11", "oi", t))
+        proc().process(same)
+        proc().process(same)
+        assertEquals(listOf(confirmation, reminder), sent())
+    }
+
+    @Test fun `a conversation that was already waiting before this feature gets the reminder on its first message`() = runBlocking {
+        db.dao().saveConversation(ConversationSessionEntity(chat, "client", "HUMAN", null, null, null, null, false, clock - 3_600_000L, "legacy"))
+        assertTrue(db.dao().outboxMessages().isEmpty())
+        clientSays("legacy", "oi", 0)
+        assertEquals(listOf(reminder), sent())
+        assertEquals(clock - 3_600_000L, db.dao().conversation(chat)?.updatedAt)
+    }
+
+    // ---------- (c) o "0" ----------
+
+    @Test fun `zero while waiting returns the conversation to the robot with the normal menu and clears the owner notice`() = runBlocking {
+        clientSays("first", "oi", 0)
+        val normalMenu = sent().single()
+        clientSays("ask", "atendente", 1)
+        assertNotNull(posted())
+        val pausedBefore = settings.paused
+        clientSays("zero", "0", 3)
+        assertFalse("saiu do atendimento humano", db.dao().conversation(chat)?.step == "HUMAN")
+        assertEquals("o menu normal, o mesmo do começo", normalMenu, sent().last())
+        assertEquals(3, sent().size)
+        assertNull("o aviso 7105 sai da bandeja", posted())
+        assertEquals("a pausa geral nunca é mexida", pausedBefore, settings.paused)
+        assertFalse(settings.paused)
+        assertFalse(bindings.get(chat)!!.blocked)
+        assertFalse(bindings.get(chat)!!.paused)
+        // E o robô de fato voltou: a próxima escolha anda no menu.
+        clientSays("one", "1", 4)
+        assertEquals("SERVICES", db.menus().get(chat)?.kind)
+        assertTrue(sent().last().contains("Corte"))
+    }
+
+    @Test fun `only a lone zero returns the robot, spaces around it are trimmed`() = runBlocking {
+        clientSays("ask", "atendente", 0)
+        clientSays("zz", "00", 11)
+        assertEquals("HUMAN", db.dao().conversation(chat)?.step)
+        clientSays("sentence", "0 por favor", 22)
+        assertEquals("HUMAN", db.dao().conversation(chat)?.step)
+        clientSays("zero", "  0  ", 23)
+        assertFalse(db.dao().conversation(chat)?.step == "HUMAN")
+    }
+
+    @Test fun `zero is accepted even when the 10 minute window is still open, and it is not a reminder`() = runBlocking {
+        clientSays("ask", "atendente", 0)
+        clientSays("zero", "0", 1)
+        assertEquals(2, sent().size)
+        assertTrue("o menu, não o lembrete", sent().last() != reminder)
+        assertNull(posted())
+    }
+
+    @Test fun `a zero that is rolled back leaves the conversation waiting and the notice posted`() = runBlocking {
+        clientSays("ask", "atendente", 0)
+        t = clock + 60_000L
+        var stale = false
+        proc(snapshotCurrent = { !stale || db.dao().conversation(chat)?.step == "HUMAN" }).also { stale = true }
+            .process(batch(event("zero", "0", t)))
+        assertEquals("HUMAN", db.dao().conversation(chat)?.step)
+        assertNotNull("lote desfeito não tira o aviso", posted())
+        assertEquals(listOf(confirmation), sent())
+    }
+
+    // ---------- (d) o barbeiro respondeu: silêncio de vez ----------
+
+    @Test fun `once the barber answers on WhatsApp the robot stays silent and zero does not bring it back`() = runBlocking {
+        clientSays("ask", "atendente", 0)
+        t = clock + 60_000L
+        proc().process(batch(event("barber", "Oi, já vou te atender", t, own = true)))
+        assertTrue("o barbeiro respondeu: a conversa fica pausada", bindings.get(chat)!!.paused)
+        assertEquals("HUMAN", db.dao().conversation(chat)?.step)
+        clientSays("late", "oi", 15)
+        clientSays("zero", "0", 16)
+        clientSays("late2", "alô", 40)
+        assertEquals(listOf(confirmation), sent())
+        assertEquals("HUMAN", db.dao().conversation(chat)?.step)
+        assertTrue(bindings.get(chat)!!.paused)
+        assertNotNull("o aviso fica até o dono devolver", posted())
+    }
+
+    @Test fun `the owner's return button is what brings the robot back after the barber answered`() = runBlocking {
+        clientSays("ask", "atendente", 0)
+        t = clock + 60_000L
+        proc().process(batch(event("barber", "Oi, já vou te atender", t, own = true)))
+        t = clock + 5 * 60_000L
+        assertEquals(ReturnToRobotResult.RETURNED, bindings.returnToRobot(chat, requireWaitingForBarber = true, now = t))
+        clientSays("back", "oi", 6)
+        assertEquals(2, sent().size)
+        assertFalse(db.dao().conversation(chat)?.step == "HUMAN")
+    }
+
+    @Test fun `the barber speaking in the same batch as a client message wins over the reminder`() = runBlocking {
+        clientSays("ask", "atendente", 0)
+        t = clock + 12 * 60_000L
+        proc().process(batch(event("barber", "já respondo", t - 1, own = true), event("client", "oi", t)))
+        assertEquals(listOf(confirmation), sent())
+        assertTrue(bindings.get(chat)!!.paused)
+    }
+
+    // ---------- (e) a armadilha: a fala do próprio robô NÃO é o barbeiro ----------
+
+    @Test fun `the echo of the robot's own confirmation does not pause the conversation`() = runBlocking {
+        clientSays("ask", "atendente", 0)
+        assertEquals("o robô realmente enviou antes do eco", listOf(confirmation), sent())
+        t = clock + 2_000L
+        // A notificação do WhatsApp mostra a fala do robô como "Você: ..." e junto vem a próxima mensagem do cliente.
+        proc().process(batch(event("echo-1", confirmation, t - 1, own = true), event("m2", "oi", t)))
+        assertFalse("eco do robô não é o barbeiro", bindings.get(chat)!!.paused)
+        assertEquals("HUMAN", db.dao().conversation(chat)?.step)
+        assertEquals("a mensagem dentro dos 10 min segue em silêncio", 1, sent().size)
+        // Eco sozinho, num lote só dele.
+        t = clock + 3_000L
+        proc().process(batch(event("echo-2", confirmation, t, own = true)))
+        assertFalse(bindings.get(chat)!!.paused)
+    }
+
+    @Test fun `the echo of a reminder does not pause either, and a real barber message right after still does`() = runBlocking {
+        clientSays("ask", "atendente", 0)
+        clientSays("m11", "oi", 11)
+        assertEquals(listOf(confirmation, reminder), sent())
+        t = clock + 11 * 60_000L + 1_000L
+        proc().process(batch(event("echo-r", reminder, t, own = true)))
+        assertFalse(bindings.get(chat)!!.paused)
+        t += 1_000L
+        proc().process(batch(event("barber", "Já te respondo", t, own = true)))
+        assertTrue(bindings.get(chat)!!.paused)
+    }
+
+    @Test fun `the echo is recognised even when it comes back with the same text but different spacing`() = runBlocking {
+        clientSays("ask", "atendente", 0)
+        t = clock + 2_000L
+        proc().process(batch(event("echo", "  " + confirmation.replace(". Ele", ".  Ele") + "\n", t, own = true)))
+        assertFalse(bindings.get(chat)!!.paused)
+    }
+
+    // ---------- (f) tudo que já silencia o robô continua silenciando ----------
+
+    @Test fun `with the global pause on, nothing is sent for a request, a reminder or a zero`() = runBlocking {
+        settings.paused = true
+        clientSays("ask", "atendente", 0)
+        assertTrue(sent().isEmpty())
+        assertNull("sem robô ligado nem a conversa vai a HUMAN", db.dao().conversation(chat))
+        assertTrue(db.dao().outboxMessages().isEmpty())
+
+        settings.paused = false
+        clientSays("ask2", "atendente", 1)
+        assertEquals(listOf(confirmation), sent())
+        settings.paused = true
+        clientSays("m11", "oi", 12)
+        clientSays("zero", "0", 13)
+        assertEquals(listOf(confirmation), sent())
+        assertEquals("HUMAN", db.dao().conversation(chat)?.step)
+        assertTrue("a pausa geral não foi mexida", settings.paused)
+    }
+
+    @Test fun `a global pause that lands while the confirmation waits for pacing cancels it`() = runBlocking {
+        t = clock
+        proc(pacing = ReplyPacing { settings.paused = true }).process(batch(event("ask", "atendente", clock)))
+        assertTrue(sent().isEmpty())
+        assertEquals("CANCELLED", db.dao().outboxMessage("reply:ask")?.state)
+        assertEquals("HUMAN", db.dao().conversation(chat)?.step)
+    }
+
+    @Test fun `a request answered by the owner before the confirmation is sent never sends the stale confirmation`() = runBlocking {
+        t = clock
+        proc(pacing = ReplyPacing {
+            assertEquals(ReturnToRobotResult.RETURNED, bindings.returnToRobot(chat, requireWaitingForBarber = true, now = t))
+        }).process(batch(event("ask", "atendente", clock)))
+        assertTrue(sent().isEmpty())
+        assertEquals("CANCELLED", db.dao().outboxMessage("reply:ask")?.state)
+        assertNull(db.dao().conversation(chat))
+    }
+
+    @Test fun `a confirmation is not sent when the conversation was paused by the owner meanwhile`() = runBlocking {
+        t = clock
+        proc(pacing = ReplyPacing { bindings.pause(chat) }).process(batch(event("ask", "atendente", clock)))
+        assertTrue(sent().isEmpty())
+        assertEquals("HUMAN", db.dao().conversation(chat)?.step)
+    }
+
+    @Test fun `a reminder is held back by the per-conversation quota like any other reply`() = runBlocking {
+        clientSays("ask", "atendente", 0)
+        repeat(MessagingSettings.MAX_CONVERSATION_MINUTE_REPLIES) {
+            settings.claimOperationalReply(chat, clock + 11 * 60_000L, 1)
+        }
+        val before = sent().size
+        clientSays("m11", "oi", 11)
+        assertEquals(before, sent().size)
+        assertEquals("HUMAN", db.dao().conversation(chat)?.step)
+        assertNull(db.dao().outboxMessage("reply:m11")?.takeIf { it.state == "SENT" })
+    }
+
+    // ---------- (g) evento repetido nunca gera resposta ----------
+
+    @Test fun `a replayed request batch sends nothing more and the notice is not repeated`() = runBlocking {
+        t = clock
+        val same = batch(event("ask", "atendente", clock))
+        proc().process(same)
+        proc().process(same)
+        assertEquals(listOf(confirmation), sent())
+        assertEquals(1, db.dao().outboxMessages().size)
+    }
+
+    @Test fun `the coordinator reports a duplicate request without a reply`() = runBlocking {
+        val coordinator = PersistentConversationCoordinator(db, operational = true, pauseGate = { false })
+        val first = coordinator.process("dup-ask", "sim-chat", "client", "atendente", clock)
+        assertTrue(first.humanRequested)
+        assertEquals(confirmation, first.reply)
+        assertEquals("reply:dup-ask", first.outboxId)
+        val second = coordinator.process("dup-ask", "sim-chat", "client", "atendente", clock)
+        assertTrue(second.duplicate)
+        assertNull(second.reply)
+        assertNull(second.outboxId)
+        assertEquals(1, db.dao().outboxMessages().size)
+    }
+
+    @Test fun `the simulator never produces the confirmation`() = runBlocking {
+        val simulator = PersistentConversationCoordinator(db, operational = false, pauseGate = { false })
+        val result = simulator.process("sim-ask", "sim-chat", "client", "atendente", clock)
+        assertEquals("HUMAN", result.session.step.name)
+        assertNull(result.reply)
+        assertNull(result.outboxId)
+        assertTrue(db.dao().outboxMessages().isEmpty())
+    }
+
+    @Test fun `two instances racing on the same request send the confirmation once`() = runBlocking {
+        t = clock
+        val same = batch(event("race", "atendente", clock))
+        coroutineScope {
+            val one = async { proc().process(same) }
+            val two = async { proc().process(same) }
+            one.await(); two.await()
+        }
+        assertEquals(listOf(confirmation), sent())
+    }
+
+    // ---------- (h) "Pediu há X" não anda ----------
+
+    @Test fun `neither the reminders nor the client's messages move the time of the request`() = runBlocking {
+        clientSays("ask", "atendente", 0)
+        val asked = requireNotNull(db.dao().conversation(chat)).updatedAt
+        clientSays("m2", "oi", 2)
+        clientSays("m11", "oi", 11)
+        clientSays("m25", "oi", 25)
+        assertEquals(listOf(confirmation, reminder, reminder), sent())
+        assertEquals(asked, requireNotNull(db.dao().conversation(chat)).updatedAt)
+    }
+
+    // ---------- (i) bloqueada ----------
+
+    @Test fun `a blocked conversation gets nothing, not even for a zero, and stays blocked`() = runBlocking {
+        val blockedChat = "wa:" + "c".repeat(64)
+        bindings.observe(blockedChat, "Spam", clock)
+        assertTrue(bindings.link(blockedChat, "client2").let { true } || true)
+        db.dao().saveMessagingBinding(
+            ConversationBinding(blockedChat, "Spam", "client2", paused = true, lastSeenAt = clock, blocked = true),
+        )
+        db.dao().saveConversation(ConversationSessionEntity(blockedChat, "client2", "HUMAN", null, null, null, null, false, clock - 60_000L, "bk"))
+        // client2 também está ligado a `otherChat`; o que importa aqui é a trava de bloqueio vir antes de tudo.
+        clientSays("b1", "oi", 20, blockedChat)
+        clientSays("b2", "0", 21, blockedChat)
+        assertTrue(sent().isEmpty())
+        assertEquals("HUMAN", db.dao().conversation(blockedChat)?.step)
+        assertTrue(bindings.get(blockedChat)!!.blocked)
+        assertTrue(db.dao().outboxMessages().isEmpty())
+    }
+
+    // ---------- a porta de envio de producao ----------
+
+    @Test fun `deliverIfCurrent lets a claimed handoff notice through a HUMAN session, and nothing else`() = runBlocking {
+        db.dao().saveConversation(ConversationSessionEntity(chat, "client", "HUMAN", null, null, null, null, false, clock, "bk"))
+        val binding = requireNotNull(bindings.get(chat))
+        var effects = 0
+        suspend fun attempt() = bindings.deliverIfCurrent(binding, { true }) { effects++; SendResult.Sent }
+
+        assertTrue("sem aviso em voo, HUMAN continua calando", attempt() is SendResult.Unavailable)
+        db.dao().enqueue(OutboxEntity("reply:x", chat, "qualquer", "reply:x", state = "UNCERTAIN", attempts = 1))
+        assertTrue("uma resposta comum em voo não abre a porta", attempt() is SendResult.Unavailable)
+        db.dao().enqueue(OutboxEntity("reply:y", chat, confirmation, "handoff:$chat:$clock:y", state = "UNCERTAIN", attempts = 1))
+        assertEquals(SendResult.Sent, attempt())
+        assertEquals(1, effects)
+
+        db.dao().saveMessagingBinding(binding.copy(paused = true))
+        assertTrue("o barbeiro respondeu: nem o aviso passa", attempt() is SendResult.Unavailable)
+        db.dao().saveMessagingBinding(binding.copy(paused = false))
+        db.dao().saveConversation(ConversationSessionEntity(chat, "client", "HUMAN", null, null, null, null, true, clock, "bk"))
+        assertTrue("sessão pausada pelo dono: nem o aviso passa", attempt() is SendResult.Unavailable)
+        assertEquals(1, effects)
+    }
+
+    // ---------- decisões do crítico de desenho (D2, D3, D7, D8) ----------
+
+    @Test fun `at most 3 reminders per wait, then silence until a new request`() = runBlocking {
+        clientSays("ask", "atendente", 0)
+        for (i in 1..6) clientSays("w$i", "oi", 11L * i)
+        assertEquals(1 + 3, sent().size)
+        assertEquals(listOf(confirmation, reminder, reminder, reminder), sent())
+        // "0" ainda devolve ao robô, e um pedido novo abre uma espera nova com os 3 lembretes de volta.
+        clientSays("zero", "0", 80)
+        clientSays("ask2", "atendente", 81)
+        assertEquals(confirmation, sent().last())
+        clientSays("n1", "oi", 93)
+        assertEquals(reminder, sent().last())
+    }
+
+    @Test fun `asking and zero over and over within minutes raises the owner alert once and never resets the quota`() = runBlocking {
+        val generation = bindings.get(chat)!!.automationSince
+        clientSays("a1", "atendente", 0)
+        assertNotNull(posted())
+        clientSays("z1", "0", 1)
+        assertNull(posted())
+        clientSays("a2", "atendente", 2)
+        assertNull("o mesmo cliente não faz o celular tocar de novo em 30 min", posted())
+        clientSays("z2", "0", 3)
+        clientSays("a3", "atendente", 4)
+        assertNull(posted())
+        assertEquals("o \"0\" do cliente não anda a geração", generation, bindings.get(chat)!!.automationSince)
+        assertEquals(listOf(confirmation), sent().filter { it == confirmation }.distinct())
+        // Passados 30 min o aviso volta a poder tocar.
+        clientSays("z3", "0", 5)
+        clientSays("a4", "atendente", 40)
+        assertNotNull(posted())
+    }
+
+    @Test fun `ping-pong between atendente and zero cannot beat the per-conversation quota`() = runBlocking {
+        t = clock
+        var i = 0
+        repeat(10) {
+            t += 10
+            proc().process(batch(event("p${i++}", "atendente", t)))
+            t += 10
+            proc().process(batch(event("p${i++}", "0", t)))
+        }
+        assertTrue("a cota por conversa segue valendo: ${sent().size}", sent().size <= MessagingSettings.MAX_CONVERSATION_MINUTE_REPLIES)
+    }
+
+    @Test fun `no operational quota means zero stays in HUMAN, keeps the notice and sends nothing`() = runBlocking {
+        clientSays("ask", "atendente", 0)
+        val generation = bindings.get(chat)!!.automationSince
+        repeat(MessagingSettings.MAX_CONVERSATION_MINUTE_REPLIES) { settings.claimOperationalReply(chat, clock + 60_000L, generation) }
+        val before = sent().size
+        clientSays("zero", "0", 1)
+        assertEquals(before, sent().size)
+        assertEquals("HUMAN", db.dao().conversation(chat)?.step)
+        assertNotNull("o aviso 7105 continua", posted())
+    }
+
+    @Test fun `zero from a client whose name is still unknown goes to the name question, not past it`() = runBlocking {
+        val fresh = "wa:" + "d".repeat(64)
+        bindings.observe(fresh, "Visitante", clock)
+        clientSays("n1", "oi", 0, fresh)
+        clientSays("n2", "atendente", 1, fresh)
+        assertEquals("HUMAN", db.dao().conversation(fresh)?.step)
+        clientSays("n3", "0", 2, fresh)
+        assertEquals("ASK_NAME", db.dao().conversation(fresh)?.step)
+        assertTrue(sent().last().contains("qual é o seu *nome*"))
+    }
+
+    @Test fun `human wait rows keep their time in the key so the last robot message is readable without a schema change`() = runBlocking {
+        clientSays("ask", "atendente", 0)
+        clientSays("w", "oi", 11)
+        val rows = db.dao().humanNoticeRows(chat)
+        assertEquals(2, rows.size)
+        assertEquals("wait:$chat:${clock + 11 * 60_000L}:w", rows[0].deduplicationKey)
+        assertEquals("handoff:$chat:$clock:ask", rows[1].deduplicationKey)
+    }
+}

@@ -275,6 +275,11 @@ data class ConversationSessionEntity(
     @Query("UPDATE outbox SET state='CANCELLED' WHERE state IN ('PENDING', 'UNCERTAIN') AND deduplicationKey LIKE 'confirm:%' AND (instr(deduplicationKey, '|a:') = 0 OR substr(deduplicationKey, -length('|a:' || :appointmentId)) = ('|a:' || :appointmentId)) AND (conversationId IN (SELECT conversationId FROM messaging_bindings WHERE clientId=:clientId) OR conversationId IN (SELECT conversationId FROM conversation_sessions WHERE clientId=:clientId))") suspend fun cancelConfirmationsForAppointment(clientId: String, appointmentId: String): Int
     @Query("UPDATE outbox SET nextAttemptAt=0 WHERE id=:id AND state='PENDING'") suspend fun resetPendingOutboxBackoff(id: String): Int
     @Query("UPDATE outbox SET state='CANCELLED' WHERE conversationId=:id AND state='PENDING'") suspend fun cancelPendingOutbox(id: String)
+    /** Avisos e lembretes do pedido de barbeiro (`handoff:`/`wait:`), do mais novo para o mais antigo. A hora vive na chave. */
+    @Query("SELECT * FROM outbox WHERE conversationId=:id AND (deduplicationKey LIKE 'handoff:%' OR deduplicationKey LIKE 'wait:%') ORDER BY rowid DESC LIMIT 50") suspend fun humanNoticeRows(id: String): List<OutboxEntity>
+    /** Cancela o que está pendente, MENOS o aviso e o lembrete do pedido de barbeiro (esses só se cancelam por decisão própria). */
+    @Query("UPDATE outbox SET state='CANCELLED' WHERE conversationId=:id AND state='PENDING' AND deduplicationKey NOT LIKE 'handoff:%' AND deduplicationKey NOT LIKE 'wait:%'") suspend fun cancelPendingOutboxExceptHumanNotices(id: String)
+    @Query("SELECT COUNT(*) FROM outbox WHERE conversationId=:id AND state='UNCERTAIN' AND (deduplicationKey LIKE 'handoff:%' OR deduplicationKey LIKE 'wait:%')") suspend fun humanNoticesInFlight(id: String): Int
     @Query("UPDATE outbox SET state='CANCELLED' WHERE state='PENDING'") suspend fun cancelAllPendingOutbox()
     @Query("SELECT * FROM outbox WHERE id=:id") suspend fun outboxMessage(id: String): OutboxEntity?
     @Query("UPDATE outbox SET state='UNCERTAIN', attempts=attempts+1 WHERE id=:id AND state='PENDING' AND nextAttemptAt<=:now AND attempts<3") suspend fun claimOutbox(id: String, now: Long): Int

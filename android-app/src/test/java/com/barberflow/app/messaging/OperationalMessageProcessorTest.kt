@@ -223,7 +223,9 @@ class OperationalMessageProcessorTest {
     @Test fun `human handoff within batch stays committed despite later inbound messages`() = runBlocking {
         processor().process(batch(event("human", "atendente", time = clock - 1), event("later-menu", "oi")))
         assertEquals("HUMAN", db.dao().conversation(chat)?.step)
-        assertTrue(fake.sent.isEmpty())
+        // Só o aviso do pedido sai (texto aprovado); a mensagem seguinte do mesmo lote não vira resposta nem cancela o aviso.
+        assertEquals(1, fake.sent.size)
+        assertTrue(fake.sent.single().second.startsWith("Certo! Já avisei o barbeiro."))
         assertTrue(db.dao().pendingOutboxForConversation(chat).isEmpty())
         assertEquals(-1L, db.dao().insertEvent(InboundEventEntity("later-menu", clock)))
     }
@@ -661,10 +663,10 @@ class OperationalMessageProcessorTest {
 
     @Test fun `relink after customer requested human keeps robot silent until explicit resume`() = runBlocking {
         db.dao().saveClient(ClientEntity("other-client", "Outro Cliente", ""))
-        assertNull(processor().process(batch(event("ask-human", "atendente", time = clock - 2_000L))))
+        assertEquals(SendResult.Sent, processor().process(batch(event("ask-human", "atendente", time = clock - 2_000L))))
         assertEquals("HUMAN", db.dao().conversation(chat)?.step)
         assertFalse(bindings.get(chat)!!.paused)
-        assertTrue(fake.sent.isEmpty())
+        assertEquals("só o aviso do pedido", 1, fake.sent.size)
 
         assertTrue(bindings.relink(chat, "other-client", clock - 1_000L))
         assertTrue(bindings.get(chat)!!.paused)
@@ -673,7 +675,7 @@ class OperationalMessageProcessorTest {
             "Robô deve continuar em silêncio após Trocar cliente em conversa HUMAN",
             processor().process(batch(event("after-relink", "alguém aí?", time = clock))),
         )
-        assertTrue(fake.sent.isEmpty())
+        assertEquals("nada além do aviso do pedido", 1, fake.sent.size)
     }
 
     @Test fun `robot echo sent outbox does not pause`() = runBlocking {
@@ -1237,11 +1239,13 @@ class OperationalMessageProcessorTest {
 
         t += 500L
         val humanEvent = OperationalEvent("cmd-human", "atendente", t, own = false)
-        assertNull(normalProc().process(OperationalBatch(newChat, OperationalIdentitySource.SHORTCUT, "Visitante", listOf(askEvent, humanEvent))))
+        assertEquals(SendResult.Sent, normalProc().process(OperationalBatch(newChat, OperationalIdentitySource.SHORTCUT, "Visitante", listOf(askEvent, humanEvent))))
         assertEquals("HUMAN", db.dao().conversation(newChat)?.step)
         assertEquals("CANCELLED", db.dao().outboxMessage("reply:cmd-ask")?.state)
         assertTrue(db.dao().pendingOutboxForConversation(newChat).isEmpty())
-        assertTrue(fake.sent.isEmpty())
+        // A pergunta pendente morre, e só o aviso do pedido de barbeiro sai.
+        assertEquals(1, fake.sent.size)
+        assertTrue(fake.sent.single().second.startsWith("Certo! Já avisei o barbeiro."))
 
         // 2) Em MAIN com menu PENDING, "agendamentos" (entrada de cancelamento/remarcação) não é engolido.
         val bookingStart = Instant.parse("2026-09-16T14:00:00Z").toEpochMilli()

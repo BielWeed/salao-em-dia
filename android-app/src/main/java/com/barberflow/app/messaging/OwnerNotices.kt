@@ -28,8 +28,11 @@ import java.time.format.TextStyle
  * depois que ela gravou ([OperationalMessageProcessor]): lote desfeito não avisa, evento repetido não avisa.
  */
 sealed interface OwnerNotice {
-    /** O cliente desta conversa pediu um atendente (a conversa foi para HUMAN). */
-    data class BarberRequested(val conversationId: String) : OwnerNotice
+    /** O cliente desta conversa pediu um atendente (a conversa foi para HUMAN). [at] é a hora do lote, para o limite de 1 aviso por 30 min. */
+    data class BarberRequested(val conversationId: String, val at: Long = System.currentTimeMillis()) : OwnerNotice
+
+    /** O próprio cliente mandou "0" e a conversa voltou ao robô: o aviso do pedido sai da bandeja (só depois da gravação). */
+    data class LeftWaiting(val conversationId: String) : OwnerNotice
 
     /** O robô criou, cancelou ou remarcou um horário de verdade. */
     data class BookingChanged(val change: BookingChange) : OwnerNotice
@@ -54,7 +57,8 @@ internal object OwnerNoticeDelivery {
     suspend fun deliver(context: Context, db: AppDatabase, notice: OwnerNotice) {
         try {
             when (notice) {
-                is OwnerNotice.BarberRequested -> deliverBarberRequest(context, db, notice.conversationId)
+                is OwnerNotice.BarberRequested -> deliverBarberRequest(context, db, notice.conversationId, notice.at)
+                is OwnerNotice.LeftWaiting -> BarberRequestAlerts(context).cancel(notice.conversationId)
                 is OwnerNotice.BookingChanged -> deliverBooking(context, db, notice.change)
             }
         } catch (cancelled: CancellationException) {
@@ -64,12 +68,15 @@ internal object OwnerNoticeDelivery {
         }
     }
 
-    private suspend fun deliverBarberRequest(context: Context, db: AppDatabase, conversationId: String) {
+    private suspend fun deliverBarberRequest(context: Context, db: AppDatabase, conversationId: String, at: Long) {
         val dao = db.dao()
         val binding = dao.messagingBinding(conversationId) ?: return
         val client = binding.clientId?.let { dao.client(it) }
+        // Cliente que alterna "atendente" e "0" não faz o celular do dono tocar sem parar: 1 aviso por conversa a cada 30 min.
+        val throttle = BarberRequestThrottle(context)
+        if (!throttle.allows(conversationId, at)) return
         // A mesma regra de nome da tela Conversas: nome confirmado do cadastro, senão o rótulo do contato (nunca o nome provisório).
-        BarberRequestAlerts(context).raise(conversationId, safeConversationName(binding, client))
+        if (BarberRequestAlerts(context).raise(conversationId, safeConversationName(binding, client))) throttle.record(conversationId, at)
     }
 
     private suspend fun deliverBooking(context: Context, db: AppDatabase, change: BookingChange) {
@@ -109,6 +116,7 @@ internal object OwnerNoticeDelivery {
     fun cancelAll(context: Context) {
         try {
             val manager = context.getSystemService(NotificationManager::class.java) ?: return
+            BarberRequestThrottle(context).clear()
             for (active in manager.activeNotifications) {
                 if (active.id == BarberRequestAlerts.NOTIFICATION_ID || active.id == BookingAlerts.NOTIFICATION_ID) {
                     manager.cancel(active.tag, active.id)
@@ -242,5 +250,40 @@ internal class BookingAlerts(
                 }
             }
         }
+    }
+}
+
+/**
+ * Limite de 1 aviso "quer falar com o barbeiro" por conversa a cada 30 minutos.
+ *
+ * Fica em SharedPreferences (não em memória): sobrevive a reinício do serviço, e o app limpo/restaurado zera junto com os
+ * dados (ver [OwnerNoticeDelivery.cancelAll]). A chave é o identificador da conversa, que já é um hash e não tem telefone.
+ * Só guarda a hora; entradas com mais de 30 min são varridas a cada gravação, então o arquivo nunca cresce.
+ */
+internal class BarberRequestThrottle(context: Context) {
+    private val preferences = (context.applicationContext ?: context).getSharedPreferences(FILE, Context.MODE_PRIVATE)
+
+    fun allows(conversationId: String, at: Long): Boolean {
+        val last = preferences.getLong(KEY_PREFIX + conversationId, Long.MIN_VALUE)
+        // Relógio recuado: o aviso ao dono vale mais que o limite, deixa passar.
+        return last == Long.MIN_VALUE || at < last || at - last >= WINDOW_MS
+    }
+
+    fun record(conversationId: String, at: Long) {
+        val editor = preferences.edit()
+        for ((key, value) in preferences.all) {
+            if (key.startsWith(KEY_PREFIX) && value is Long && at - value >= WINDOW_MS) editor.remove(key)
+        }
+        editor.putLong(KEY_PREFIX + conversationId, at).apply()
+    }
+
+    fun clear() {
+        preferences.edit().clear().apply()
+    }
+
+    companion object {
+        const val WINDOW_MS = 30 * 60_000L
+        private const val FILE = "barber_request_throttle"
+        private const val KEY_PREFIX = "last_"
     }
 }

@@ -17,13 +17,23 @@ class OutboxDispatcher(
     private val cancelOnUnavailable: Boolean = false,
     private val deferGate: suspend (String) -> Boolean = { false },
 ) {
+    /**
+     * HUMAN cala o robô, com UMA exceção: o aviso e o lembrete do pedido de barbeiro (`handoff:`/`wait:`) saem enquanto a
+     * conversa ainda está em HUMAN. Esses mesmos, se a conversa já NÃO está mais em HUMAN (o dono devolveu), ficaram velhos
+     * e não saem. Qualquer outra linha segue barrada em HUMAN.
+     */
+    private fun humanBlocks(deduplicationKey: String, step: String?): Boolean =
+        if (HumanWaiting.isNotice(deduplicationKey)) step != "HUMAN" else step == "HUMAN"
+
     suspend fun dispatch(id: String): SendResult? {
         val message = db.withTransaction {
             val dao = db.dao()
             if (DataMaintenanceLock.isMaintenanceActive) return@withTransaction null
             val item = dao.outboxMessage(id) ?: return@withTransaction null
             val conversation = dao.conversation(item.conversationId)
-            if (pauseGate(item.conversationId) || deferGate(item.conversationId) || conversation?.paused == true || conversation?.step == "HUMAN") {
+            if (pauseGate(item.conversationId) || deferGate(item.conversationId) || conversation?.paused == true ||
+                humanBlocks(item.deduplicationKey, conversation?.step)
+            ) {
                 return@withTransaction null
             }
             if (dao.claimOutbox(id, now()) != 1) return@withTransaction null
@@ -35,7 +45,7 @@ class OutboxDispatcher(
             return null
         }
         val conversation = db.dao().conversation(message.conversationId)
-        if (pauseGate(message.conversationId) || conversation?.paused == true || conversation?.step == "HUMAN") {
+        if (pauseGate(message.conversationId) || conversation?.paused == true || humanBlocks(message.deduplicationKey, conversation?.step)) {
             db.dao().finishOutbox(id, "CANCELLED")
             return null
         }

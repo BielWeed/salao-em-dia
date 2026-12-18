@@ -207,8 +207,11 @@ class ConversationBindings(
     suspend fun deliverIfCurrent(expected: ConversationBinding, permitted: () -> Boolean, effect: () -> SendResult): SendResult = db.withTransaction {
         val current = get(expected.conversationId)
         val session = db.dao().conversation(expected.conversationId)
+        // HUMAN cala o robô, menos o aviso/lembrete do pedido de barbeiro que o despachante já reivindicou (UNCERTAIN, em voo):
+        // só o despachante chama o envio, e ele só reivindica essas linhas com a conversa ainda em HUMAN.
+        val handoffInFlight = session?.step == "HUMAN" && db.dao().humanNoticesInFlight(expected.conversationId) > 0
         if (current == null || current.blocked || current.paused || current.clientId == null || current.clientId != expected.clientId ||
-            current.automationSince != expected.automationSince || session?.paused == true || session?.step == "HUMAN" ||
+            current.automationSince != expected.automationSince || session?.paused == true || (session?.step == "HUMAN" && !handoffInFlight) ||
             clientLinkedElsewhere(expected.conversationId, current.clientId) || !permitted()) {
             SendResult.Unavailable("Vínculo ou autorização alterados")
         } else effect()

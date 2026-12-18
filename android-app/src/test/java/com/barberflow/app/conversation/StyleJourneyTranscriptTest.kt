@@ -756,12 +756,13 @@ class StyleJourneyTranscriptTest {
         val menu = requireNotNull(driver.send("oi"))
         assertTrue(menu.contains("3️⃣ *Falar com atendente*"))
 
-        // Pede atendente: coordenador transita para HUMAN sem responder e cancela pendências.
-        assertNull(driver.send("atendente", expectReply = false))
+        // Pede atendente: a conversa vai a HUMAN e o robô avisa UMA vez que o barbeiro foi chamado (texto aprovado pelo dono).
+        val handoff = requireNotNull(driver.send("atendente"))
+        assertTrue(handoff.startsWith("Certo! Já avisei o barbeiro."))
         assertEquals("HUMAN", db.dao().conversation(driver.chatId)?.step)
         assertTrue(db.dao().pendingOutboxForConversation(driver.chatId).isEmpty())
 
-        // Mensagens posteriores do cliente não recebem mais resposta automática.
+        // Mensagens seguintes, dentro de 10 min do aviso, não recebem resposta automática.
         assertNull(driver.send("oi", expectReply = false))
         assertEquals("HUMAN", db.dao().conversation(driver.chatId)?.step)
 
@@ -771,7 +772,7 @@ class StyleJourneyTranscriptTest {
         return JourneyTranscript(
             number = 8,
             title = "Pedir atendente (transferência para humano)",
-            contextNote = "Após o cliente digitar \"atendente\", o robô entra em modo HUMAN e deixa de responder inclusive a \"oi\" e \"menu\".",
+            contextNote = "Após o cliente digitar \"atendente\", o robô avisa que chamou o barbeiro, entra em modo HUMAN e fica calado (lembra no máximo a cada 10 min) inclusive para \"oi\" e \"menu\".",
             exchanges = driver.exchanges.toList(),
         )
     }

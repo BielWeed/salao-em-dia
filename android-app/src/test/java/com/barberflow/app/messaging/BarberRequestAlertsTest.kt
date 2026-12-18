@@ -270,7 +270,7 @@ class BarberRequestAlertsTest {
 
     @Test fun `a failing sink or a denied permission never breaks the robot`() = runBlocking {
         val result = processor(sink = { throw IllegalStateException("sistema falhou") }).process(batch(chat, event("ask", "atendente")))
-        assertNull(result)
+        assertEquals("o aviso falhar não derruba o envio ao cliente", SendResult.Sent, result)
         assertEquals("HUMAN", db.dao().conversation(chat)?.step)
 
         shadowOf(app).denyPermissions(Manifest.permission.POST_NOTIFICATIONS)
@@ -370,7 +370,7 @@ class BarberRequestAlertsTest {
 
     @Test fun `the receiver gives the conversation back, cancels the notice and the robot answers again`() = runBlocking {
         processor().process(batch(chat, event("ask", "atendente", clock - 10)))
-        assertTrue(fake.sent.isEmpty())
+        assertEquals("só o aviso ao cliente saiu", 1, fake.sent.size)
         receive()
         assertNull(posted())
         assertFalse(requireNotNull(bindings.get(chat)).paused)
@@ -379,7 +379,7 @@ class BarberRequestAlertsTest {
         val real = System.currentTimeMillis()
         val later = OperationalMessageProcessor(db, fake, { true }, now = { real + 2_000L })
         assertEquals(SendResult.Sent, later.process(batch(chat, event("again", "oi", real + 1_000L))))
-        assertEquals(1, fake.sent.size)
+        assertEquals(2, fake.sent.size)
     }
 
     @Test fun `the receiver never lifts the owner global pause`() = runBlocking {
