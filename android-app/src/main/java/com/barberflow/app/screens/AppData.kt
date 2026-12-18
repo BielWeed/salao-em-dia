@@ -3,6 +3,7 @@ package com.barberflow.app.screens
 import com.barberflow.app.data.AppointmentEntity
 import com.barberflow.app.data.BotSettingsEntity
 import com.barberflow.app.data.ClientEntity
+import com.barberflow.app.data.ConversationSessionEntity
 import com.barberflow.app.data.MessagingBindingEntity
 import com.barberflow.app.data.ProfessionalEntity
 import com.barberflow.app.data.ProfessionalServiceEntity
@@ -36,6 +37,9 @@ internal data class AppData(
     val messagingBindingsLoaded: Boolean = true,
     val professionalServices: List<ProfessionalServiceEntity> = emptyList(),
     val professionalServicesLoaded: Boolean = true,
+    /** Sessões das conversas do robô; só o cartão "Esperando o barbeiro" da tela Clientes lê. */
+    val conversations: List<ConversationSessionEntity> = emptyList(),
+    val conversationsLoaded: Boolean = true,
 )
 
 /** O que a tela pode pedir ao host: gravar com aviso de resultado, ir a outro lugar, abrir um agendamento. */

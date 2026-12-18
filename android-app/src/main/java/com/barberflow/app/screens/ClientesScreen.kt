@@ -72,6 +72,7 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
@@ -105,8 +106,17 @@ import com.barberflow.app.barbearia.nameInitials
 import com.barberflow.app.barbearia.shouldTintClientAvatar
 import com.barberflow.app.barbearia.sortClientsForDisplay
 import com.barberflow.app.data.AppDatabase
+import com.barberflow.app.conversas.WaitingForBarber
+import com.barberflow.app.conversas.formatAskedAgo
+import com.barberflow.app.conversas.waitingForBarber
 import com.barberflow.app.data.ClientEntity
+import com.barberflow.app.messaging.BarberRequestAlerts
+import com.barberflow.app.messaging.CLIENT_LINKED_ELSEWHERE_MESSAGE
+import com.barberflow.app.messaging.ConversationBindings
+import com.barberflow.app.messaging.ReturnToRobotResult
+import com.barberflow.app.ui.FeedbackNotice
 import com.barberflow.app.ui.runInsideOverlay
+import com.barberflow.app.ui.theme.BarberColors
 import com.barberflow.app.ui.shell.TabHeader
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -169,6 +179,18 @@ internal fun ClientesScreen(db: AppDatabase, data: AppData, host: ScreenHost) {
         buildClientStatuses(data.appointments, nowEpochMs, data.zone)
     }
     val filteredClients = remember(clients, query) { filterClients(clients, query) }
+    // Quem pediu o barbeiro e está parado esperando: cartão no topo e aviso na linha do cliente. Um cliente pode ter mais
+    // de uma conversa; basta UMA em pedido para marcá-lo (nada de associateBy descartando as outras).
+    val waiting = remember(data.messagingBindings, data.conversations, data.clients) {
+        waitingForBarber(data.messagingBindings, data.conversations, data.clients)
+    }
+    val waitingClientIds = remember(waiting) { waiting.mapNotNullTo(HashSet()) { it.clientId } }
+    val appContext = LocalContext.current.applicationContext
+    // O MESMO caminho seguro do botão da notificação; devolver também tira o aviso desta conversa do celular.
+    val returnBindings = remember(db, appContext) {
+        val alerts = BarberRequestAlerts(appContext)
+        ConversationBindings(db, onLeftWaiting = { alerts.cancel(it) })
+    }
 
     val editingStillExists = remember(clients, editingClientId) {
         editingClientId == null || clients.any { it.id == editingClientId }
@@ -206,6 +228,29 @@ internal fun ClientesScreen(db: AppDatabase, data: AppData, host: ScreenHost) {
                     title = "Clientes",
                     onOpenInstalacao = host::openInstalacao,
                 )
+            }
+            if (waiting.isNotEmpty()) {
+                item(key = "waiting-for-barber", contentType = "waiting") {
+                    WaitingForBarberCard(
+                        waiting = waiting,
+                        nowEpochMs = nowEpochMs,
+                        busy = host.busy,
+                        stackButton = stackStatus,
+                        onReturn = { request ->
+                            host.execute {
+                                when (returnBindings.returnToRobot(request.conversationId, requireWaitingForBarber = true)) {
+                                    ReturnToRobotResult.RETURNED -> "Conversa devolvida ao robô."
+                                    ReturnToRobotResult.CLIENT_LINKED_ELSEWHERE -> throw FeedbackNotice(CLIENT_LINKED_ELSEWHERE_MESSAGE)
+                                    ReturnToRobotResult.NOT_WAITING -> throw FeedbackNotice("Essa conversa já não está esperando o barbeiro.")
+                                    ReturnToRobotResult.MAINTENANCE ->
+                                        throw FeedbackNotice("Espere a cópia ou o apagamento de dados terminar e tente de novo.")
+                                    ReturnToRobotResult.FAILED -> throw FeedbackNotice("Não foi possível devolver ao robô.")
+                                }
+                            }
+                        },
+                        modifier = Modifier.padding(top = 12.dp),
+                    )
+                }
             }
             item(key = "search") {
                 Box(Modifier.fillMaxWidth().padding(top = 12.dp)) {
@@ -266,6 +311,7 @@ internal fun ClientesScreen(db: AppDatabase, data: AppData, host: ScreenHost) {
                             client = client,
                             formattedPhone = formattedPhone,
                             status = status,
+                            waiting = client.id in waitingClientIds,
                             stackStatus = stackStatus,
                             statusMaxWidth = statusMaxWidth,
                             onClick = {
@@ -747,6 +793,7 @@ private fun ClientRow(
     client: ClientEntity,
     formattedPhone: String,
     status: ClientStatusLabel,
+    waiting: Boolean,
     stackStatus: Boolean,
     statusMaxWidth: Dp,
     onClick: () -> Unit,
@@ -778,7 +825,9 @@ private fun ClientRow(
                 .size(40.dp)
                 .clip(CircleShape)
                 .background(
-                    if (tintAvatar) {
+                    if (waiting) {
+                        BarberColors.WaitingAvatar
+                    } else if (tintAvatar) {
                         MaterialTheme.colorScheme.primaryContainer
                     } else {
                         MaterialTheme.colorScheme.surfaceVariant
@@ -792,7 +841,9 @@ private fun ClientRow(
                     fontSize = 15.sp,
                     fontWeight = FontWeight.Medium,
                 ),
-                color = if (tintAvatar) {
+                color = if (waiting) {
+                    BarberColors.WaitingTitle
+                } else if (tintAvatar) {
                     MaterialTheme.colorScheme.onPrimaryContainer
                 } else {
                     MaterialTheme.colorScheme.onSurfaceVariant
@@ -820,7 +871,10 @@ private fun ClientRow(
                 maxLines = if (stackStatus) 2 else 1,
                 overflow = TextOverflow.Ellipsis,
             )
-            if (stackStatus && status.text.isNotEmpty()) {
+            if (waiting) {
+                // No lugar do estado de sempre: o que o dono precisa saber agora é que o robô está parado nessa pessoa.
+                WaitingStatusLine()
+            } else if (stackStatus && status.text.isNotEmpty()) {
                 Text(
                     text = status.text,
                     style = statusStyle,
@@ -831,7 +885,7 @@ private fun ClientRow(
             }
         }
 
-        if (!stackStatus && status.text.isNotEmpty()) {
+        if (!waiting && !stackStatus && status.text.isNotEmpty()) {
             Text(
                 text = status.text,
                 style = statusStyle,
@@ -841,6 +895,143 @@ private fun ClientRow(
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.widthIn(max = statusMaxWidth),
             )
+        }
+    }
+}
+
+/** "● Robô parado — esperando o barbeiro", em âmbar, sob o telefone do cliente. */
+@Composable
+private fun WaitingStatusLine() {
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        Box(Modifier.size(8.dp).clip(CircleShape).background(BarberColors.WaitingDot))
+        Text(
+            text = WAITING_STATUS_TEXT,
+            style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp, fontWeight = FontWeight.Medium),
+            color = BarberColors.WaitingText,
+            maxLines = 3,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+internal const val WAITING_STATUS_TEXT = "Robô parado — esperando o barbeiro"
+internal const val WAITING_HELP_TEXT = "Pediram para falar com uma pessoa. O robô não responde eles até você devolver."
+internal const val WAITING_RETURN_LABEL = "Devolver ao robô"
+
+/**
+ * Cartão do topo da tela Clientes (desenho aprovado 18/12): quem pediu o barbeiro e está esperando, cada um com o botão
+ * "Devolver ao robô". Os botões têm no mínimo 48dp e descem para baixo do nome quando a letra está grande ou a tela estreita.
+ */
+@Composable
+private fun WaitingForBarberCard(
+    waiting: List<WaitingForBarber>,
+    nowEpochMs: Long,
+    busy: Boolean,
+    stackButton: Boolean,
+    onReturn: (WaitingForBarber) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Surface(
+        modifier = modifier.fillMaxWidth(),
+        shape = CLIENTS_CARD_SHAPE_SINGLE,
+        color = BarberColors.WaitingCard,
+        border = BorderStroke(1.dp, BarberColors.WaitingBorder),
+    ) {
+        Column(
+            modifier = Modifier.fillMaxWidth().padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(
+                    text = "Esperando o barbeiro (${waiting.size})",
+                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                    color = BarberColors.WaitingTitle,
+                    modifier = Modifier.semantics { heading() },
+                )
+                Text(
+                    text = WAITING_HELP_TEXT,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = BarberColors.WaitingHelp,
+                )
+            }
+            waiting.forEachIndexed { index, request ->
+                if (index > 0) HorizontalDivider(thickness = 1.dp, color = BarberColors.WaitingBorder.copy(alpha = 0.4f))
+                WaitingForBarberRow(
+                    request = request,
+                    askedAgo = formatAskedAgo(request.requestedAt, nowEpochMs),
+                    busy = busy,
+                    stackButton = stackButton,
+                    onReturn = { onReturn(request) },
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun WaitingForBarberRow(
+    request: WaitingForBarber,
+    askedAgo: String,
+    busy: Boolean,
+    stackButton: Boolean,
+    onReturn: () -> Unit,
+) {
+    val initials = remember(request.name) { nameInitials(request.name) }
+    @Composable
+    fun Identity(modifier: Modifier) {
+        Row(modifier = modifier, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            Box(
+                modifier = Modifier.size(40.dp).clip(CircleShape).background(BarberColors.WaitingAvatar),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = initials,
+                    style = MaterialTheme.typography.titleMedium.copy(fontSize = 15.sp, fontWeight = FontWeight.Medium),
+                    color = BarberColors.WaitingTitle,
+                    maxLines = 1,
+                    softWrap = false,
+                )
+            }
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    text = request.name,
+                    style = MaterialTheme.typography.titleMedium,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = askedAgo,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = BarberColors.WaitingHelp,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+    }
+    @Composable
+    fun ReturnButton(modifier: Modifier) {
+        Button(
+            onClick = onReturn,
+            enabled = !busy,
+            modifier = modifier
+                .heightIn(min = 48.dp)
+                .semantics { contentDescription = "$WAITING_RETURN_LABEL: ${request.name}" },
+            colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary, contentColor = Color.White),
+        ) {
+            Text(WAITING_RETURN_LABEL, maxLines = 2, textAlign = TextAlign.Center)
+        }
+    }
+    if (stackButton) {
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Identity(Modifier.fillMaxWidth())
+            ReturnButton(Modifier.fillMaxWidth())
+        }
+    } else {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            Identity(Modifier.weight(1f))
+            ReturnButton(Modifier)
         }
     }
 }

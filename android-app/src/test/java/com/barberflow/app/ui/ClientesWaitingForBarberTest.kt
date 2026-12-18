@@ -1,0 +1,277 @@
+package com.barberflow.app.ui
+
+import android.content.Context
+import android.os.Looper
+import android.view.View
+import android.view.ViewGroup
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.ExperimentalComposeUiApi
+import androidx.compose.ui.InternalComposeUiApi
+import androidx.compose.ui.node.RootForTest
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsNode
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.getOrNull
+import androidx.compose.ui.unit.Density
+import androidx.room.Room
+import androidx.test.core.app.ApplicationProvider
+import com.barberflow.app.data.AppDatabase
+import com.barberflow.app.data.ClientEntity
+import com.barberflow.app.data.ConversationSessionEntity
+import com.barberflow.app.data.MessagingBindingEntity
+import com.barberflow.app.messaging.ConversationBindings
+import com.barberflow.app.screens.AppData
+import com.barberflow.app.screens.ClientesScreen
+import com.barberflow.app.screens.ScreenHost
+import com.barberflow.app.screens.clientesNowEpochMs
+import kotlinx.coroutines.runBlocking
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.Robolectric
+import org.robolectric.Shadows.shadowOf
+import org.robolectric.android.controller.ActivityController
+import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowDialog
+import java.time.Duration
+import java.time.ZoneId
+
+/**
+ * Plano 18/12, parte B: a tela Clientes mostra quem pediu o barbeiro, em um cartão no topo e na linha de cada cliente,
+ * com o botão "Devolver ao robô" que usa o mesmo caminho seguro do botão da notificação.
+ */
+@RunWith(FreshSandboxRunner::class)
+@Config(sdk = [34], qualifiers = "w360dp-h900dp")
+class ClientesWaitingForBarberTest {
+    private val zone = ZoneId.of("America/Sao_Paulo")
+    private val now = 1_800_000_000_000L
+    private val chatMaria = "wa:" + "a".repeat(64)
+    private val chatJose = "wa:" + "b".repeat(64)
+    private val chatOther = "wa:" + "c".repeat(64)
+
+    private lateinit var db: AppDatabase
+    private var controller: ActivityController<ClientesSheetBusyTestActivity>? = null
+    private val results = mutableListOf<Result<String>>()
+
+    @Before fun setUp() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        db = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java).allowMainThreadQueries().build()
+        db.openHelper.writableDatabase
+        clientesNowEpochMs = { now }
+    }
+
+    @After fun tearDown() {
+        clientesNowEpochMs = System::currentTimeMillis
+        controller?.let { runCatching { it.pause().stop().destroy() } }
+        shadowOf(Looper.getMainLooper()).idle()
+        controller = null
+        ClientesSheetBusyTestActivity.contentProvider = null
+        db.close()
+    }
+
+    private val maria = ClientEntity("c1", "Maria Souza", "34991234567", nameConfirmed = true)
+    private val jose = ClientEntity("c2", "José Lima", "34998765432", nameConfirmed = true)
+    private val paula = ClientEntity("c3", "Paula Reis", "34990001111", nameConfirmed = true)
+
+    private fun binding(chat: String, client: ClientEntity?, label: String = "Contato", blocked: Boolean = false, paused: Boolean = false) =
+        MessagingBindingEntity(chat, label, client?.id, paused, now, blocked = blocked)
+
+    private fun human(chat: String, client: String, askedAt: Long) =
+        ConversationSessionEntity(chat, client, "HUMAN", null, null, null, null, false, askedAt, "k-$chat")
+
+    private fun data(
+        bindings: List<MessagingBindingEntity>,
+        sessions: List<ConversationSessionEntity>,
+        clients: List<ClientEntity> = listOf(maria, jose, paula),
+    ) = AppData(
+        services = emptyList(), professionals = emptyList(), clients = clients, appointments = emptyList(),
+        workingHours = emptyList(), timeBlocks = emptyList(), messagingBindings = bindings, botSettings = null, zone = zone,
+        conversations = sessions,
+    )
+
+    private fun launch(data: AppData, fontScale: Float? = null, width: String? = null): ClientesSheetBusyTestActivity {
+        val screen: @Composable () -> Unit = {
+            ClientesScreen(
+                db = db,
+                data = data,
+                host = ScreenHost(
+                    busy = false,
+                    execute = { block -> results += runCatching { runBlocking { block() } } },
+                    navigate = {},
+                    onOpenAppointment = {},
+                ),
+            )
+        }
+        ClientesSheetBusyTestActivity.contentProvider = if (fontScale == null) screen else {
+            {
+                val base = LocalDensity.current
+                CompositionLocalProvider(LocalDensity provides Density(base.density, fontScale)) { screen() }
+            }
+        }
+        val started = Robolectric.buildActivity(ClientesSheetBusyTestActivity::class.java).setup()
+        controller = started
+        settle()
+        return started.get()
+    }
+
+    private fun settle() {
+        repeat(3) {
+            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(100))
+            flushPendingLayout()
+        }
+    }
+
+    @OptIn(InternalComposeUiApi::class, ExperimentalComposeUiApi::class)
+    private fun flushPendingLayout() {
+        val activity = controller?.get() ?: return
+        val windows = listOf(activity.window.decorView) +
+            ShadowDialog.getShownDialogs().filter { it.isShowing }.mapNotNull { it.window?.decorView }
+        windows.filter { it.isAttachedToWindow }.mapNotNull { findRoot(it) }.forEach { it.measureAndLayoutForTest() }
+    }
+
+    @OptIn(InternalComposeUiApi::class)
+    private fun findRoot(view: View): RootForTest? {
+        if (view is RootForTest) return view
+        if (view is ViewGroup) for (i in 0 until view.childCount) findRoot(view.getChildAt(i))?.let { return it }
+        return null
+    }
+
+    @OptIn(InternalComposeUiApi::class)
+    private fun nodes(activity: ClientesSheetBusyTestActivity): List<SemanticsNode> =
+        listOf(activity.window.decorView).mapNotNull { findRoot(it)?.semanticsOwner?.unmergedRootSemanticsNode }
+            .flatMap { it.walk().toList() }
+            .also { check(it.isNotEmpty()) { "Compose não montou" } }
+
+    private fun SemanticsNode.walk(): Sequence<SemanticsNode> = sequence {
+        yield(this@walk)
+        children.forEach { yieldAll(it.walk()) }
+    }
+
+    private fun texts(activity: ClientesSheetBusyTestActivity): List<String> =
+        nodes(activity).flatMap { it.config.getOrNull(SemanticsProperties.Text).orEmpty().map { text -> text.text } }
+
+    private fun ClientesSheetBusyTestActivity.count(text: String) = texts(this).count { it == text }
+
+    private fun ClientesSheetBusyTestActivity.returnButtons(): List<SemanticsNode> =
+        nodes(this).filter { node ->
+            node.config.contains(SemanticsActions.OnClick) &&
+                node.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty().any { it.startsWith("Devolver ao robô") }
+        }
+
+    private fun ClientesSheetBusyTestActivity.clickReturn(description: String) {
+        val node = returnButtons().firstOrNull { node -> node.config[SemanticsProperties.ContentDescription].any { it.contains(description) } }
+            ?: error("nenhum botão '$description'; botões: ${returnButtons().map { it.config[SemanticsProperties.ContentDescription] }}")
+        assertTrue(node.config[SemanticsActions.OnClick].action!!.invoke())
+        settle()
+    }
+
+    private fun seedConversations() = runBlocking {
+        for (client in listOf(maria, jose, paula)) db.dao().saveClient(client)
+        val bindings = ConversationBindings(db)
+        for ((chat, client) in listOf(chatMaria to maria, chatJose to jose)) {
+            bindings.observe(chat, client.name, now)
+            check(bindings.link(chat, client.id))
+            check(bindings.resume(chat, 0))
+            db.dao().saveConversation(human(chat, client.id, now - 12 * 60_000L))
+        }
+    }
+
+    @Test fun `without anyone waiting there is no card and no amber status`() {
+        val activity = launch(data(listOf(binding(chatMaria, maria)), emptyList()))
+        assertTrue(texts(activity).any { it == "Maria Souza" })
+        assertTrue(texts(activity).none { it.startsWith("Esperando o barbeiro") })
+        assertEquals(0, activity.count("Robô parado — esperando o barbeiro"))
+        assertTrue(activity.returnButtons().isEmpty())
+    }
+
+    @Test fun `the card lists everyone waiting with the time, the help line and one button each`() {
+        val sessions = listOf(human(chatMaria, "c1", now - 12 * 60_000L), human(chatJose, "c2", now - 3 * 3_600_000L))
+        val activity = launch(data(listOf(binding(chatMaria, maria), binding(chatJose, jose)), sessions))
+        val on = texts(activity)
+        assertTrue("título com a contagem: $on", "Esperando o barbeiro (2)" in on)
+        assertTrue("Pediram para falar com uma pessoa. O robô não responde eles até você devolver." in on)
+        assertTrue("Pediu há 12 min" in on)
+        assertTrue("Pediu há 3 h" in on)
+        assertEquals(2, on.count { it == "Devolver ao robô" })
+        // Linha na lista: o estado de sempre dá lugar ao aviso âmbar, nos dois clientes.
+        assertEquals(2, activity.count("Robô parado — esperando o barbeiro"))
+        // Quem espera há mais tempo aparece primeiro.
+        val titleOrder = on.filter { it == "José Lima" || it == "Maria Souza" }
+        assertEquals("José Lima", titleOrder.first())
+    }
+
+    @Test fun `only waiting clients get the amber status, blocked and finished ones do not`() {
+        val bindings = listOf(binding(chatMaria, maria), binding(chatJose, jose, blocked = true), binding(chatOther, paula))
+        val sessions = listOf(
+            human(chatMaria, "c1", now - 60_000L),
+            human(chatJose, "c2", now - 60_000L),
+            human(chatOther, "c3", now - 60_000L).copy(step = "SERVICE"),
+        )
+        val activity = launch(data(bindings, sessions))
+        assertTrue("Esperando o barbeiro (1)" in texts(activity))
+        assertEquals(1, activity.count("Robô parado — esperando o barbeiro"))
+        assertEquals(1, activity.returnButtons().size)
+    }
+
+    @Test fun `a client with two conversations is marked when only the second one waits`() {
+        val other = binding("wa:" + "d".repeat(64), maria, label = "Maria 2")
+        val bindings = listOf(binding(chatMaria, maria), other)
+        val sessions = listOf(human(other.conversationId, "c1", now - 60_000L))
+        val activity = launch(data(bindings, sessions))
+        assertTrue("Esperando o barbeiro (1)" in texts(activity))
+        assertEquals("a linha da Maria deve estar marcada", 1, activity.count("Robô parado — esperando o barbeiro"))
+    }
+
+    @Test fun `the button hands the conversation back through the shared safe path`() {
+        seedConversations()
+        val (bindings, sessions) = runBlocking {
+            val store = ConversationBindings(db)
+            listOf(requireNotNull(store.get(chatMaria)), requireNotNull(store.get(chatJose))) to
+                listOf(requireNotNull(db.dao().conversation(chatMaria)), requireNotNull(db.dao().conversation(chatJose)))
+        }
+        val activity = launch(data(bindings, sessions))
+        activity.clickReturn("Maria Souza")
+        assertEquals("Conversa devolvida ao robô.", results.single().getOrThrow())
+        runBlocking {
+            assertNull("a conversa foi apagada", db.dao().conversation(chatMaria))
+            assertEquals("a outra continua esperando", "HUMAN", db.dao().conversation(chatJose)?.step)
+        }
+    }
+
+    @Test fun `a conversation that is not waiting anymore, or blocked, is told so and nothing changes`() {
+        seedConversations()
+        val stale = runBlocking { listOf(requireNotNull(db.dao().conversation(chatMaria))) }
+        val bindings = runBlocking { listOf(requireNotNull(ConversationBindings(db).get(chatMaria))) }
+        val activity = launch(data(bindings, stale))
+        // A tela ainda mostra o cartão, mas o banco já mudou: alguém bloqueou a conversa.
+        runBlocking { check(ConversationBindings(db).block(chatMaria)) }
+        activity.clickReturn("Maria Souza")
+        val failure = results.single().exceptionOrNull()
+        assertTrue("devia avisar com FeedbackNotice: $failure", failure is FeedbackNotice)
+        runBlocking {
+            // Continua bloqueada: devolver nunca desbloqueia.
+            assertTrue(requireNotNull(ConversationBindings(db).get(chatMaria)).blocked)
+        }
+    }
+
+    @Test fun `with the biggest font the buttons stay at least 48dp tall and the names keep their width`() {
+        val sessions = listOf(human(chatMaria, "c1", now - 12 * 60_000L), human(chatJose, "c2", now - 60_000L))
+        val activity = launch(data(listOf(binding(chatMaria, maria), binding(chatJose, jose)), sessions), fontScale = 2f)
+        val buttons = activity.returnButtons()
+        assertEquals(2, buttons.size)
+        val density = activity.resources.displayMetrics.density
+        for (button in buttons) {
+            assertTrue("botão com ${button.size.height}px (< 48dp)", button.size.height >= 48 * density - 1)
+            assertTrue(button.size.width > 0)
+        }
+        assertEquals(2, activity.count("Robô parado — esperando o barbeiro"))
+        assertFalse(texts(activity).none { it == "Esperando o barbeiro (2)" })
+    }
+}
