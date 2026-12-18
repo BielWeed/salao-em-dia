@@ -32,6 +32,9 @@ object KeepAlive {
 
     /** Quantos pedidos de início o serviço ainda não atendeu (quem atende é [RoboLigadoService], com `startForeground`). */
     private val pendingStarts = AtomicInteger(0)
+
+    /** Pedir e parar sob a MESMA trava: conferir "há início pendente?" e chamar `stopService` viram um passo só. */
+    private val startStopLock = Any()
     @Volatile private var lastStartAt = 0L
 
     /**
@@ -65,16 +68,23 @@ object KeepAlive {
         if (!enabled()) return
         val app = context.applicationContext
         if (!MessagingSettings(app).operationalEnabled) return
-        // Marca ANTES de pedir: um stop concorrente já enxerga o início a caminho.
-        pendingStarts.incrementAndGet()
-        lastStartAt = clock()
-        try {
-            starter(app, Intent(app, RoboLigadoService::class.java))
+        val failure: Exception? = synchronized(startStopLock) {
+            // Marca ANTES de pedir: um stop concorrente já enxerga o início a caminho.
+            pendingStarts.incrementAndGet()
+            lastStartAt = clock()
+            try {
+                starter(app, Intent(app, RoboLigadoService::class.java))
+                null
+            } catch (error: Exception) {
+                startHandled() // recusado: não vai haver `startForeground` para atender este pedido
+                error
+            }
+        }
+        if (failure == null) {
             RobotWatchState(app).clearKeepAliveFailure()
-        } catch (error: Exception) {
-            startHandled() // recusado: não vai haver `startForeground` para atender este pedido
-            Log.w(TAG, "modo robô ligado recusado: ${error.javaClass.simpleName}")
-            RobotWatchState(app).recordKeepAliveFailure("${error.javaClass.simpleName}: ${error.message.orEmpty()}")
+        } else {
+            Log.w(TAG, "modo robô ligado recusado: ${failure.javaClass.simpleName}")
+            RobotWatchState(app).recordKeepAliveFailure("${failure.javaClass.simpleName}: ${failure.message.orEmpty()}")
         }
     }
 
@@ -87,15 +97,17 @@ object KeepAlive {
      */
     fun stop(context: Context) {
         if (!enabled()) return
-        if (isStartPending()) {
-            Log.i(TAG, "início do modo robô ligado pendente: o serviço se desliga sozinho depois do startForeground")
-            return
-        }
         val app = context.applicationContext
-        try {
-            app.stopService(Intent(app, RoboLigadoService::class.java))
-        } catch (error: Exception) {
-            Log.w(TAG, "não consegui parar o modo robô ligado: ${error.javaClass.simpleName}")
+        synchronized(startStopLock) {
+            if (isStartPending()) {
+                Log.i(TAG, "início do modo robô ligado pendente: o serviço se desliga sozinho depois do startForeground")
+                return
+            }
+            try {
+                app.stopService(Intent(app, RoboLigadoService::class.java))
+            } catch (error: Exception) {
+                Log.w(TAG, "não consegui parar o modo robô ligado: ${error.javaClass.simpleName}")
+            }
         }
     }
 

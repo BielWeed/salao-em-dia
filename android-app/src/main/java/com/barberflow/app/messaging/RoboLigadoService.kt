@@ -128,7 +128,7 @@ class RoboLigadoService : Service() {
         @Volatile internal var foregroundStarter: (Service, Int, Notification, Int) -> Unit =
             { service, id, notification, type -> ServiceCompat.startForeground(service, id, notification, type) }
 
-        /** Costura de teste: `stopSelfResult(startId)`. STUB (red): ainda não usada. */
+        /** Costura de teste: `stopSelfResult(startId)` (usada ao se desligar depois da conferência e quando o `startForeground` é recusado). */
         @Volatile internal var stopper: (Service, Int) -> Boolean = { service, startId -> service.stopSelfResult(startId) }
 
         private val worker = Executors.newSingleThreadExecutor { task -> Thread(task, "robo-ligado").apply { isDaemon = true } }
