@@ -4,6 +4,7 @@ import androidx.room.withTransaction
 import com.barberflow.app.agenda.FreeSlotsIndex
 import com.barberflow.app.data.*
 import com.barberflow.app.domain.performs
+import com.barberflow.app.messaging.truncateWithEllipsis
 import java.text.Normalizer
 import java.time.Instant
 import java.time.LocalDate
@@ -631,9 +632,11 @@ class PersistentConversationCoordinator(
                 if (serviceSnapshot != null && canSelectFromMenu) {
                     if (serviceSnapshot.hasMore && serviceSnapshot.isMoreChoice(text)) {
                         return servicesMenu(conversationId, now, menusOnly, page = serviceSnapshot.page + 1)
+                            .let { it.copy(menuRebuilt = it.session.step == Step.SERVICE) }
                     }
                     if (serviceSnapshot.hasPrevious && serviceSnapshot.isPreviousChoice(text)) {
                         return servicesMenu(conversationId, now, menusOnly, page = (serviceSnapshot.page - 1).coerceAtLeast(0))
+                            .let { it.copy(menuRebuilt = it.session.step == Step.SERVICE) }
                     }
                 }
                 val services = offerableActiveServices()
@@ -684,9 +687,11 @@ class PersistentConversationCoordinator(
                 if (professionalSnapshot != null && canSelectFromMenu) {
                     if (professionalSnapshot.hasMore && professionalSnapshot.isMoreChoice(text)) {
                         return professionalsMenu(conversationId, now, current, professionalSnapshot.service, menusOnly, page = professionalSnapshot.page + 1)
+                            .let { it.copy(menuRebuilt = it.session.step == Step.PROFESSIONAL) }
                     }
                     if (professionalSnapshot.hasPrevious && professionalSnapshot.isPreviousChoice(text)) {
                         return professionalsMenu(conversationId, now, current, professionalSnapshot.service, menusOnly, page = (professionalSnapshot.page - 1).coerceAtLeast(0))
+                            .let { it.copy(menuRebuilt = it.session.step == Step.PROFESSIONAL) }
                     }
                 }
                 val serviceId = current.service ?: menu?.service?.id.orEmpty()
@@ -926,9 +931,11 @@ class PersistentConversationCoordinator(
             if (canSelectFromMenu) {
                 if (snapshot.hasMore && snapshot.isMoreChoice(text)) {
                     return appointmentsMenu(conversationId, clientId, now, menusOnly, page = snapshot.page + 1)
+                        .let { it.copy(menuRebuilt = it.session.step == Step.SERVICE) }
                 }
                 if (snapshot.hasPrevious && snapshot.isPreviousChoice(text)) {
                     return appointmentsMenu(conversationId, clientId, now, menusOnly, page = (snapshot.page - 1).coerceAtLeast(0))
+                        .let { it.copy(menuRebuilt = it.session.step == Step.SERVICE) }
                 }
                 val choice = snapshot.choice(text)
                 if (choice != null) {
@@ -987,6 +994,7 @@ class PersistentConversationCoordinator(
         }
         if (snapshot?.kind == "ACTION") {
             if (input == "voltar") return appointmentsMenu(conversationId, clientId, now, menusOnly)
+                .let { it.copy(menuRebuilt = it.session.step == Step.SERVICE) }
             if (menusOnly && input == "0") return mainMenu(conversationId, now, engine)
             // Exact words stay accepted (they are unambiguous); only extra text after them asks for the number.
             val action = when (input) { "1", "reagendar" -> "reagendar"; "2", "cancelar" -> "cancelar"; else -> null }
@@ -1855,8 +1863,8 @@ class PersistentConversationCoordinator(
         booking.id == expected.id && bookingRevision(booking) == expected.revision
     private suspend fun bookingChoice(value: AppointmentEntity): MenuChoice {
         val at = Instant.ofEpochMilli(value.startsAtEpochMs).atZone(businessZone() ?: ZoneId.of("America/Sao_Paulo"))
-        val service = db.dao().service(value.serviceId)?.name ?: "Serviço"
-        val professional = db.dao().professional(value.professionalId)?.name ?: "Profissional"
+        val service = truncateWithEllipsis(db.dao().service(value.serviceId)?.name ?: "Serviço", 28)
+        val professional = truncateWithEllipsis(db.dao().professional(value.professionalId)?.name ?: "Profissional", 20)
         return MenuChoice(
             value.id,
             "$service com $professional, ${at.format(DateTimeFormatter.ofPattern("dd/MM/yyyy 'às' HH:mm"))}",

@@ -263,4 +263,45 @@ class BookingActionsConversationTest {
         assertEquals(now + 60 * minute, kept.startsAtEpochMs)
         assertEquals(now + 90 * minute, kept.endsAtEpochMs)
     }
+
+    @Test fun `appointments list truncates long service and professional names preserving date and time for both bookings`() = runBlocking {
+        assertTrue(BookingStore(db).cancel("mine"))
+        db.dao().saveService(ServiceEntity("combo", "Corte Degradê + Barba Navalhada + Sobrancelha", 60, 8500))
+        db.dao().saveProfessional(ProfessionalEntity("pro-long", "João Carlos Silva Ferreira"))
+        db.dao().saveWorkingHours(WorkingHoursEntity("wed-long", "pro-long", 3, 9 * 60, 18 * 60))
+        assertTrue(
+            BookingStore(db).reserve(
+                AppointmentEntity("combo-1", "client", "pro-long", "combo", now + 60 * minute, now + 120 * minute, "CONFIRMED"),
+            ),
+        )
+        assertTrue(
+            BookingStore(db).reserve(
+                AppointmentEntity("combo-2", "client", "pro-long", "combo", now + 240 * minute, now + 300 * minute, "CONFIRMED"),
+            ),
+        )
+
+        val list = send("agendamentos")
+        val reply = requireNotNull(list.reply)
+        val line1 = reply.lineSequence().first { it.startsWith("1️⃣ ") }
+        val line2 = reply.lineSequence().first { it.startsWith("2️⃣ ") }
+        assertNotEquals("Os dois horários do mesmo combo devem aparecer distintos:\n$reply", line1, line2)
+        assertTrue("Linha 1 não pode ultrapassar $MAX_MENU_LINE_LENGTH chars (${line1.length}): $line1", line1.length <= MAX_MENU_LINE_LENGTH)
+        assertTrue("Linha 2 não pode ultrapassar $MAX_MENU_LINE_LENGTH chars (${line2.length}): $line2", line2.length <= MAX_MENU_LINE_LENGTH)
+        assertTrue("Linha 1 deve preservar data e hora: $line1", line1.endsWith("16/09/2026 às 10:00"))
+        assertTrue("Linha 2 deve preservar data e hora: $line2", line2.endsWith("16/09/2026 às 13:00"))
+
+        val retry = send("99")
+        assertTrue(retry.unrecognizedInput)
+        assertTrue(retry.reply!!.contains("16/09/2026 às 10:00"))
+        assertTrue(retry.reply.contains("16/09/2026 às 13:00"))
+
+        val action = send("2")
+        assertEquals("ACTION", db.menus().get("chat")?.kind)
+        assertTrue(action.reply!!.contains("16/09/2026 às 13:00"))
+
+        val cancelReview = send("2")
+        assertEquals(Step.REVIEW, cancelReview.session.step)
+        assertEquals("combo-2", cancelReview.session.targetAppointmentId)
+        assertTrue(cancelReview.reply!!.contains("16/09/2026 às 13:00"))
+    }
 }

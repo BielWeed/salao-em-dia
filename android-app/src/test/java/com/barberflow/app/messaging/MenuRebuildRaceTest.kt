@@ -1,7 +1,9 @@
 package com.barberflow.app.messaging
 
+import com.barberflow.app.conversation.MenuSnapshot
 import com.barberflow.app.data.AppointmentEntity
 import com.barberflow.app.data.ClientEntity
+import com.barberflow.app.data.ProfessionalEntity
 import com.barberflow.app.data.ServiceEntity
 import com.barberflow.app.data.TimeBlockEntity
 import com.barberflow.app.data.WorkingHoursEntity
@@ -12,6 +14,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.util.Locale
 
 /** numero digitado do menu que ESTA na tela, com o menu reconstruido ainda na fila. */
 class MenuRebuildRaceTest : BarberWaitingTestBase() {
@@ -245,5 +248,167 @@ class MenuRebuildRaceTest : BarberWaitingTestBase() {
         val session = db.dao().conversation(chat)
         assertEquals("TIME", session?.step)
         assertNull("o segundo 1 foi digitado olhando o resumo, nao a lista nova", session?.time)
+    }
+
+    @Test fun `services pagination - burst 10 then 1 does not select page 2 item until page 2 is sent`() = runBlocking {
+        db.dao().saveService(ServiceEntity("cut", "Corte", 30, 1990, active = false))
+        for (i in 1..11) {
+            val code = "%02d".format(Locale.ROOT, i)
+            db.dao().saveService(ServiceEntity("svc-$code", "Serviço $code", 30, 2000))
+        }
+        clientSays("sp1", "oi", 0)
+        clientSays("sp2", "1", 1)
+        assertTrue(sent().last(), sent().last().contains("1️⃣ Serviço 01"))
+        assertTrue(sent().last(), sent().last().contains("🔟 Ver mais"))
+        assertFalse(sent().last(), sent().last().contains("Serviço 10"))
+
+        val before = sent().size
+        var snapshotValid = true
+        t = clock + 2 * 60_000L
+        val evMore = event("sp3", "10", t - 1)
+        val evPick = event("sp4", "1", t)
+        assertNull(
+            proc(
+                pacing = ReplyPacing { snapshotValid = false },
+                snapshotCurrent = { snapshotValid },
+            ).process(batch(evMore, evPick)),
+        )
+        assertEquals("SERVICE", db.dao().conversation(chat)?.step)
+        assertNull("enquanto a pagina 2 esta PENDING, 1 nao escolhe svc-10", db.dao().conversation(chat)?.service)
+        assertEquals("PENDING", db.dao().outboxMessage("reply:sp3")?.state)
+        assertEquals(before, sent().size)
+
+        assertEquals(SendResult.Sent, proc().process(batch(evMore, evPick)))
+        assertEquals("SERVICE", db.dao().conversation(chat)?.step)
+        assertNull("o 1 do burst nao selecionou svc-10", db.dao().conversation(chat)?.service)
+        assertEquals("SENT", db.dao().outboxMessage("reply:sp3")?.state)
+        assertEquals(before + 1, sent().size)
+        assertTrue(sent().last(), sent().last().contains("1️⃣ Serviço 10"))
+        assertTrue(sent().last(), sent().last().contains("3️⃣ Anteriores"))
+
+        clientSays("sp5", "1", 3)
+        val afterSent = db.dao().conversation(chat)
+        assertEquals("PROFESSIONAL", afterSent?.step)
+        assertEquals("depois de SENT, 1 seleciona o primeiro item da pagina 2", "svc-10", afterSent?.service)
+    }
+
+    @Test fun `services pagination - burst previous then 1 does not select page 1 item until page 1 is sent`() = runBlocking {
+        db.dao().saveService(ServiceEntity("cut", "Corte", 30, 1990, active = false))
+        for (i in 1..11) {
+            val code = "%02d".format(Locale.ROOT, i)
+            db.dao().saveService(ServiceEntity("svc-$code", "Serviço $code", 30, 2000))
+        }
+        clientSays("sb1", "oi", 0)
+        clientSays("sb2", "1", 1)
+        clientSays("sb3", "10", 2)
+        assertTrue(sent().last(), sent().last().contains("1️⃣ Serviço 10"))
+        assertTrue(sent().last(), sent().last().contains("3️⃣ Anteriores"))
+
+        val before = sent().size
+        t = clock + 3 * 60_000L
+        proc().process(batch(event("sb4", "3", t - 1), event("sb5", "1", t)))
+        assertEquals("SERVICE", db.dao().conversation(chat)?.step)
+        assertNull("o 1 do burst nao escolhe svc-01 antes de a pagina 1 sair", db.dao().conversation(chat)?.service)
+        assertEquals(before + 1, sent().size)
+        assertTrue(sent().last(), sent().last().contains("1️⃣ Serviço 01"))
+        assertEquals("SENT", db.dao().outboxMessage("reply:sb4")?.state)
+
+        clientSays("sb6", "1", 4)
+        assertEquals("PROFESSIONAL", db.dao().conversation(chat)?.step)
+        assertEquals("svc-01", db.dao().conversation(chat)?.service)
+    }
+
+    @Test fun `professionals pagination - burst more or previous then 1 does not select unseen page item until sent`() = runBlocking {
+        db.dao().saveProfessional(ProfessionalEntity("barber", "João", active = false))
+        for (i in 1..10) {
+            val code = "%02d".format(Locale.ROOT, i)
+            db.dao().saveProfessional(ProfessionalEntity("prof-$code", "Barbeiro $code", active = true))
+            db.dao().saveWorkingHours(WorkingHoursEntity("wh-$code", "prof-$code", 3, 9 * 60, 18 * 60))
+        }
+        clientSays("pp1", "oi", 0)
+        clientSays("pp2", "1", 1)
+        clientSays("pp3", "1", 2)
+        assertEquals("PROFESSIONAL", db.dao().conversation(chat)?.step)
+        assertTrue(sent().last(), sent().last().contains("1️⃣ Barbeiro 01"))
+        assertTrue(sent().last(), sent().last().contains("🔟 Ver mais"))
+
+        val beforeMore = sent().size
+        t = clock + 3 * 60_000L
+        proc().process(batch(event("pp4", "10", t - 1), event("pp5", "1", t)))
+        assertEquals("PROFESSIONAL", db.dao().conversation(chat)?.step)
+        assertNull("o 1 do burst nao escolhe prof-10", db.dao().conversation(chat)?.professional)
+        assertEquals(beforeMore + 1, sent().size)
+        assertTrue(sent().last(), sent().last().contains("1️⃣ Barbeiro 10"))
+        assertTrue(sent().last(), sent().last().contains("3️⃣ Anteriores"))
+
+        val beforePrev = sent().size
+        t = clock + 4 * 60_000L
+        proc().process(batch(event("pp6", "3", t - 1), event("pp7", "1", t)))
+        assertEquals("PROFESSIONAL", db.dao().conversation(chat)?.step)
+        assertNull("o 1 do burst nao escolhe prof-01", db.dao().conversation(chat)?.professional)
+        assertEquals(beforePrev + 1, sent().size)
+        assertTrue(sent().last(), sent().last().contains("1️⃣ Barbeiro 01"))
+
+        clientSays("pp8", "10", 5)
+        clientSays("pp9", "1", 6)
+        val picked = db.dao().conversation(chat)
+        assertEquals("DATE", picked?.step)
+        assertEquals("prof-10", picked?.professional)
+    }
+
+    @Test fun `appointments pagination and action voltar - burst then 1 does not select unseen page item until sent`() = runBlocking {
+        for (i in 1..11) {
+            val code = "%02d".format(Locale.ROOT, i)
+            val start = clock + i * 60 * 60_000L
+            db.dao().insertAppointment(
+                AppointmentEntity("bk-$code", "client", "barber", "cut", start, start + 30 * 60_000L, "CONFIRMED"),
+            )
+        }
+        clientSays("ap1", "oi", 0)
+        clientSays("ap2", "2", 1)
+        assertTrue(sent().last(), sent().last().contains("10:00"))
+        assertTrue(sent().last(), sent().last().contains("🔟 Ver mais"))
+
+        val beforeMore = sent().size
+        t = clock + 2 * 60_000L
+        proc().process(batch(event("ap3", "10", t - 1), event("ap4", "1", t)))
+        val page2Menu = MenuSnapshot.read(db.menus().get(chat))
+        assertEquals("APPOINTMENTS", page2Menu?.kind)
+        assertEquals(1, page2Menu?.page)
+        assertEquals(beforeMore + 1, sent().size)
+        assertTrue(sent().last(), sent().last().contains("19:00"))
+        assertTrue(sent().last(), sent().last().contains("3️⃣ Anteriores"))
+        assertFalse(sent().last(), sent().last().contains("1️⃣ *Reagendar*"))
+
+        val beforePrev = sent().size
+        t = clock + 3 * 60_000L
+        proc().process(batch(event("ap5", "3", t - 1), event("ap6", "1", t)))
+        val page1Menu = MenuSnapshot.read(db.menus().get(chat))
+        assertEquals("APPOINTMENTS", page1Menu?.kind)
+        assertEquals(0, page1Menu?.page)
+        assertEquals(beforePrev + 1, sent().size)
+        assertTrue(sent().last(), sent().last().contains("10:00"))
+        assertFalse(sent().last(), sent().last().contains("1️⃣ *Reagendar*"))
+
+        clientSays("ap7", "10", 4)
+        clientSays("ap8", "1", 5)
+        val actionMenu = MenuSnapshot.read(db.menus().get(chat))
+        assertEquals("ACTION", actionMenu?.kind)
+        assertEquals("bk-10", actionMenu?.target?.id)
+
+        val beforeBack = sent().size
+        t = clock + 6 * 60_000L
+        proc().process(batch(event("ap9", "voltar", t - 1), event("ap10", "1", t)))
+        val backMenu = MenuSnapshot.read(db.menus().get(chat))
+        assertEquals("APPOINTMENTS", backMenu?.kind)
+        assertEquals(0, backMenu?.page)
+        assertEquals(beforeBack + 1, sent().size)
+        assertTrue(sent().last(), sent().last().contains("10:00"))
+        assertFalse("o 1 do burst apos voltar nao abre ACTION", sent().last().contains("1️⃣ *Reagendar*"))
+
+        clientSays("ap11", "1", 7)
+        val pickedAfterBack = MenuSnapshot.read(db.menus().get(chat))
+        assertEquals("ACTION", pickedAfterBack?.kind)
+        assertEquals("bk-01", pickedAfterBack?.target?.id)
     }
 }

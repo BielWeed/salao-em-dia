@@ -8,6 +8,7 @@ import androidx.core.content.ContextCompat
 import com.barberflow.app.BuildConfig
 import com.barberflow.app.activation.ActivationProblem
 import com.barberflow.app.activation.ActivationRuntime
+import com.barberflow.app.data.DataMaintenanceLock
 import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.runBlocking
 
@@ -170,6 +171,7 @@ internal fun stopRobotExtras(context: Context) {
     OwnerNoticeDelivery.cancelAll(app)
     RobotWatchdog.cancel(app)
     KeepAlive.stop(app)
+    DataMaintenanceLock.notifyMaintenanceReset()
 }
 
 /**

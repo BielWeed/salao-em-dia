@@ -662,6 +662,62 @@ class LocalDataTransferTest {
     }
 
     @Test(timeout = 30_000)
+    fun `restore discards unlinked paused bindings from legacy v5 to v10 backups but preserves them from v11 onwards`() = withDatabase { db ->
+        seedBackup(db)
+        val linkedId = "wa:" + "d".repeat(64)
+        val unlinkedPausedId = "wa:" + "e".repeat(64)
+        val dao = db.dao()
+        dao.saveMessagingBinding(
+            MessagingBindingEntity(
+                conversationId = linkedId,
+                displayLabel = "Cliente Vinculado",
+                clientId = "client",
+                paused = false,
+                lastSeenAt = 1_500L,
+            ),
+        )
+        dao.saveMessagingBinding(
+            MessagingBindingEntity(
+                conversationId = unlinkedPausedId,
+                displayLabel = "Sem Vinculo Pausado",
+                clientId = null,
+                paused = true,
+                lastSeenAt = 2_000L,
+                blocked = false,
+            ),
+        )
+
+        val transfer = LocalDataTransfer(db)
+        val exported = transfer.exportJson()
+
+        // Cópias v5..v10 salvavam todas as conversas sem vínculo com paused = 1: ao restaurar, são descartadas.
+        val legacyV10 = JSONObject(exported).put("databaseVersion", 10)
+        val v10Rows = legacyV10.getJSONObject("tables").getJSONArray("messaging_bindings")
+        for (i in 0 until v10Rows.length()) {
+            v10Rows.getJSONObject(i).remove("blocked")
+            v10Rows.getJSONObject(i).remove("invalidStreak")
+        }
+        transfer.restoreJson(legacyV10.toString())
+        assertNull("cópia v10 deve descartar conversa sem vínculo pausada", dao.messagingBinding(unlinkedPausedId))
+        assertNotNull("vínculo com cliente continua restaurado na v10", dao.messagingBinding(linkedId))
+
+        val legacyV5 = JSONObject(legacyV10.toString()).put("databaseVersion", 5)
+        transfer.restoreJson(legacyV5.toString())
+        assertNull("cópia v5 deve descartar conversa sem vínculo pausada", dao.messagingBinding(unlinkedPausedId))
+        assertNotNull("vínculo com cliente continua restaurado na v5", dao.messagingBinding(linkedId))
+
+        // A partir da v11, pausa em conversa sem vínculo é intencional ("Você assumiu") e volta pausada.
+        val v11 = JSONObject(exported).put("databaseVersion", 11)
+        transfer.restoreJson(v11.toString())
+        val restoredV11 = requireNotNull(dao.messagingBinding(unlinkedPausedId))
+        assertNull(restoredV11.clientId)
+        assertTrue(restoredV11.paused)
+        assertFalse(restoredV11.blocked)
+        assertEquals("Sem Vinculo Pausado", restoredV11.displayLabel)
+        assertNotNull(dao.messagingBinding(linkedId))
+    }
+
+    @Test(timeout = 30_000)
     fun `restore clamps future automationSince from backup so conversation is not permanently deaf`() = withDatabase { db ->
         val fixedNow = Instant.parse("2026-09-16T12:00:00Z").toEpochMilli()
         val futureClock = fixedNow + 86_400_000L

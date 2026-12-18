@@ -5,6 +5,7 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import java.util.concurrent.CopyOnWriteArraySet
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.coroutines.AbstractCoroutineContextElement
 import kotlin.coroutines.CoroutineContext
@@ -25,10 +26,28 @@ object DataMaintenanceLock {
 
     val processingMutex: Mutex = Mutex()
     private val activeMaintenanceCount = AtomicInteger(0)
+    private val maintenanceHooks = CopyOnWriteArraySet<() -> Unit>()
 
     /** `true` enquanto restaurar cópia ou apagar dados está em andamento (ou aguardando a trava). */
     val isMaintenanceActive: Boolean
         get() = activeMaintenanceCount.get() > 0
+
+    internal fun addMaintenanceHook(hook: () -> Unit) {
+        maintenanceHooks.add(hook)
+    }
+
+    internal fun removeMaintenanceHook(hook: () -> Unit) {
+        maintenanceHooks.remove(hook)
+    }
+
+    internal fun notifyMaintenanceReset() {
+        for (hook in maintenanceHooks) {
+            try {
+                hook()
+            } catch (_: RuntimeException) {
+            }
+        }
+    }
 
     /**
      * Executa [block] sob exclusão de manutenção e [NonCancellable].
@@ -44,8 +63,12 @@ object DataMaintenanceLock {
             activeMaintenanceCount.incrementAndGet()
             try {
                 processingMutex.withLock {
-                    withContext(MaintenanceContextElement) {
-                        block()
+                    try {
+                        withContext(MaintenanceContextElement) {
+                            block()
+                        }
+                    } finally {
+                        notifyMaintenanceReset()
                     }
                 }
             } finally {

@@ -246,6 +246,41 @@ class BarberRequestAfterBookingTest : BarberWaitingTestBase() {
         assertEquals(after, sent().size)
     }
 
+    @Test fun `confirming, asking for the barber and returning with zero in the same batch still delivers the confirmation once`() = runBlocking {
+        goToReview()
+        t += 3000
+        val events = arrayOf(event("c1", "1", t - 2), event("c2", "atendente", t - 1), event("c3", "0", t))
+        deliver(*events)
+        assertEquals("CONFIRMED", booked().status)
+        assertEquals("SERVICE", db.dao().conversation(chat)?.step)
+        assertEquals("SENT", db.dao().outboxMessage("reply:c1")?.state)
+        assertEquals("CANCELLED", db.dao().outboxMessage("reply:c2")?.state)
+        assertEquals("CANCELLED", db.dao().outboxMessage("reply:c3")?.state)
+        assertEquals("so a confirmacao sai quando a notificacao fecha apos o primeiro envio", 1, sent().size)
+        assertTrue(sent().single(), sent().single().contains("Horário confirmado") && sent().single().contains("09:30"))
+        assertNull("o cliente desistiu no mesmo lote: nao ha aviso de espera", posted())
+        deliver(*events)
+        assertEquals("reenvio do lote nao duplica a confirmacao", 1, sent().size)
+    }
+
+    @Test fun `confirming, asking for the barber and returning with zero via proc sends confirmation once before the menu`() = runBlocking {
+        goToReview()
+        t += 3000
+        val same = batch(event("c1", "1", t - 2), event("c2", "atendente", t - 1), event("c3", "0", t))
+        proc().process(same)
+        assertEquals("CONFIRMED", booked().status)
+        assertEquals("SERVICE", db.dao().conversation(chat)?.step)
+        assertEquals("SENT", db.dao().outboxMessage("reply:c1")?.state)
+        assertEquals("CANCELLED", db.dao().outboxMessage("reply:c2")?.state)
+        assertEquals("SENT", db.dao().outboxMessage("reply:c3")?.state)
+        assertEquals(2, sent().size)
+        assertEquals(1, sent().count { it.contains("Horário confirmado") && it.contains("09:30") })
+        assertTrue(sent().last(), sent().last().contains("1️⃣ *Agendar horário*"))
+        assertNull(posted())
+        proc().process(same)
+        assertEquals("reenvio do lote nao duplica a confirmacao nem o menu", 2, sent().size)
+    }
+
     // --- o despachante, direto: a mesma mensagem leva varias confirmacoes e o aviso ---
 
     private suspend fun seedPair(vararg confirmIds: String) {
