@@ -305,6 +305,9 @@ class UpdateBackgroundCheckTest {
                 val bad = signedManifest(versionCode = installedVersion + 1, tamperSignature = true)
                 UpdateBackgroundCheck.connectionOpener = { FakeConnection(200, bad, bad.length.toLong()) }
             },
+            "Error da plataforma na rede (AssertionError do HttpsURLConnection)" to {
+                UpdateBackgroundCheck.connectionOpener = { throw AssertionError("getsockname failed: EBADF") }
+            },
             "canal 404 / repositório ausente" to {
                 UpdateBackgroundCheck.connectionOpener = { FakeConnection(404, "Not Found", 9L) }
             },

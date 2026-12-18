@@ -162,7 +162,10 @@ internal object UpdateBackgroundCheck {
             throw timeout
         } catch (execution: ExecutionException) {
             val cause = execution.cause
-            if (cause is Error) throw cause
+            // Só a falta de memória/pilha da própria máquina virtual sobe. Qualquer outro `Error` da rede (já houve
+            // `AssertionError` saindo do HttpsURLConnection da plataforma) vira falha comum: a checagem de versão é um
+            // extra pendurado no vigia e nunca pode derrubar o processo do robô.
+            if (cause is VirtualMachineError) throw cause
             throw (cause as? Exception) ?: RuntimeException(cause)
         } catch (interrupted: InterruptedException) {
             future.cancel(true)
