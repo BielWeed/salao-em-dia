@@ -3261,4 +3261,165 @@ class OperationalMessageProcessorTest {
         assertTrue(hasInboundEvent("med-rep-1"))
         assertEquals("SENT", db.dao().outboxMessage("reply:txt-rep-1")?.state)
     }
+
+    @Test fun `repeated 1 with pending confirmation and quota REJECTED does not mark repeat seen or advance lastProcessedAt and dispatches once when ALLOWED`() = runBlocking {
+        val settings = MessagingSettings(context).apply {
+            setListenerConnected(false)
+            clearLocalData()
+            operationalEnabled = true
+            paused = false
+            setListenerConnected(true)
+        }
+        try {
+            advanceSteps("rep-rej-a-", listOf("oi", "1", "1", "1", "1", "2"))
+            assertEquals("REVIEW", db.dao().conversation(chat)?.step)
+            val repliesBefore = fake.sent.size
+
+            val unavailable = object : MessagingAdapter {
+                override suspend fun send(conversationId: String, body: String) =
+                    SendResult.Unavailable("Notificação indisponível")
+            }
+            val c1 = event("rep-rej-c1", "1", time = clock - 2)
+            assertTrue(
+                OperationalMessageProcessor(db, unavailable, { true }, now = { clock - 2 }, settings = settings)
+                    .process(batch(c1)) is SendResult.Unavailable,
+            )
+            val pendingBefore = requireNotNull(db.dao().outboxMessage("reply:rep-rej-c1"))
+            assertEquals("PENDING", pendingBefore.state)
+            assertEquals(1, pendingBefore.attempts)
+            assertEquals(clock + 998L, pendingBefore.nextAttemptAt)
+            assertEquals(1, db.dao().appointments().first().size)
+            assertEquals(repliesBefore, fake.sent.size)
+            assertEquals(clock - 2, bindings.get(chat)?.lastProcessedAt)
+
+            // Cota temporariamente REJECTED antes do fim do backoff (quotaUnlockAt < nextAttemptAt).
+            val gen = requireNotNull(bindings.get(chat)).automationSince
+            val quotaUnlockAt = clock + 500L
+            assertEquals(
+                OperationalQuotaResult.ALLOWED,
+                settings.claimOperationalReplyOutcome(chat, quotaUnlockAt, gen),
+            )
+            assertEquals(
+                OperationalQuotaResult.REJECTED,
+                settings.checkOperationalQuota(chat, clock, gen),
+            )
+
+            val c2 = event("rep-rej-c2", "1", time = clock - 1)
+            val rejected = OperationalMessageProcessor(
+                db = db,
+                adapter = fake,
+                enabled = { true },
+                now = { clock },
+                settings = settings,
+            ).process(batch(c1, c2))
+            assertNull(rejected)
+            assertEquals(repliesBefore, fake.sent.size)
+            assertFalse("Repetição não pode ficar gravada como vista quando a cota devolve REJECTED", hasInboundEvent("rep-rej-c2"))
+            assertEquals("lastProcessedAt não pode avançar quando a cota devolve REJECTED", clock - 2, bindings.get(chat)?.lastProcessedAt)
+            val pendingAfterReject = requireNotNull(db.dao().outboxMessage("reply:rep-rej-c1"))
+            assertEquals("PENDING", pendingAfterReject.state)
+            assertEquals(clock + 998L, pendingAfterReject.nextAttemptAt)
+            assertNull(db.dao().outboxMessage("reply:rep-rej-c2"))
+            assertEquals("Limite temporário de envio; o robô não respondeu (Cliente)", settings.lastDiagnostic)
+
+            // Quando a cota libera, a repetição ainda não vista reaciona o reset de backoff e despacha a confirmação uma única vez.
+            assertEquals(
+                OperationalQuotaResult.ALLOWED,
+                settings.checkOperationalQuota(chat, quotaUnlockAt, gen),
+            )
+            val sent = OperationalMessageProcessor(
+                db = db,
+                adapter = fake,
+                enabled = { true },
+                now = { quotaUnlockAt },
+                settings = settings,
+            ).process(batch(c1, c2))
+            assertEquals(SendResult.Sent, sent)
+            val newReplies = fake.sent.drop(repliesBefore).map { it.second }
+            assertEquals("Deve despachar a confirmação pendente uma única vez: $newReplies", 1, newReplies.size)
+            assertTrue(newReplies.single().contains("Horário confirmado"))
+            assertFalse(newReplies.any { it.contains("Esta ação já foi concluída") })
+            assertEquals("SENT", db.dao().outboxMessage("reply:rep-rej-c1")?.state)
+            assertNull(db.dao().outboxMessage("reply:rep-rej-c2"))
+            assertTrue(hasInboundEvent("rep-rej-c2"))
+            assertEquals(clock - 1, bindings.get(chat)?.lastProcessedAt)
+        } finally {
+            settings.setListenerConnected(false)
+            settings.clearLocalData()
+        }
+    }
+
+    @Test fun `original and repeat in same batch with quota REJECTED records neither event and replies once when ALLOWED`() = runBlocking {
+        val settings = MessagingSettings(context).apply {
+            setListenerConnected(false)
+            clearLocalData()
+            operationalEnabled = true
+            paused = false
+            setListenerConnected(true)
+        }
+        try {
+            advanceSteps("rep-rej-c-", listOf("oi", "1", "1", "1", "1", "2"))
+            assertEquals("REVIEW", db.dao().conversation(chat)?.step)
+            val repliesBefore = fake.sent.size
+            val lastProcessedBefore = requireNotNull(bindings.get(chat)).lastProcessedAt
+
+            val gen = requireNotNull(bindings.get(chat)).automationSince
+            val quotaUnlockAt = clock + 5_000L
+            assertEquals(
+                OperationalQuotaResult.ALLOWED,
+                settings.claimOperationalReplyOutcome(chat, quotaUnlockAt, gen),
+            )
+            assertEquals(
+                OperationalQuotaResult.REJECTED,
+                settings.checkOperationalQuota(chat, clock, gen),
+            )
+
+            val c1 = event("rep-rej-norm-1", "1", time = clock - 1)
+            val c2 = event("rep-rej-norm-2", "1", time = clock)
+            val rejected = OperationalMessageProcessor(
+                db = db,
+                adapter = fake,
+                enabled = { true },
+                now = { clock },
+                settings = settings,
+            ).process(batch(c1, c2))
+            assertNull(rejected)
+            assertEquals("REVIEW", db.dao().conversation(chat)?.step)
+            assertTrue(db.dao().appointments().first().isEmpty())
+            assertEquals(repliesBefore, fake.sent.size)
+            assertFalse("Evento original não pode ficar gravado quando a cota devolve REJECTED", hasInboundEvent("rep-rej-norm-1"))
+            assertFalse("Evento repetido não pode ficar gravado quando a cota devolve REJECTED", hasInboundEvent("rep-rej-norm-2"))
+            assertEquals(lastProcessedBefore, bindings.get(chat)?.lastProcessedAt)
+            assertNull(db.dao().outboxMessage("reply:rep-rej-norm-1"))
+            assertNull(db.dao().outboxMessage("reply:rep-rej-norm-2"))
+            assertEquals("Limite temporário de envio; o robô não respondeu (Cliente)", settings.lastDiagnostic)
+
+            assertEquals(
+                OperationalQuotaResult.ALLOWED,
+                settings.checkOperationalQuota(chat, quotaUnlockAt, gen),
+            )
+            val sent = OperationalMessageProcessor(
+                db = db,
+                adapter = fake,
+                enabled = { true },
+                now = { quotaUnlockAt },
+                settings = settings,
+            ).process(batch(c1, c2))
+            assertEquals(SendResult.Sent, sent)
+            assertEquals("COMPLETE", db.dao().conversation(chat)?.step)
+            assertEquals(1, db.dao().appointments().first().size)
+            val newReplies = fake.sent.drop(repliesBefore).map { it.second }
+            assertEquals("Deve enviar apenas uma resposta de confirmação: $newReplies", 1, newReplies.size)
+            assertTrue(newReplies.single().contains("Horário confirmado"))
+            assertFalse(newReplies.any { it.contains("Esta ação já foi concluída") })
+            assertTrue(hasInboundEvent("rep-rej-norm-1"))
+            assertTrue(hasInboundEvent("rep-rej-norm-2"))
+            assertEquals(clock, bindings.get(chat)?.lastProcessedAt)
+            assertEquals("SENT", db.dao().outboxMessage("reply:rep-rej-norm-1")?.state)
+            assertNull(db.dao().outboxMessage("reply:rep-rej-norm-2"))
+        } finally {
+            settings.setListenerConnected(false)
+            settings.clearLocalData()
+        }
+    }
 }

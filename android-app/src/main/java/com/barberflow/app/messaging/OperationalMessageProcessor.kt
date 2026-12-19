@@ -399,28 +399,28 @@ class OperationalMessageProcessor(
                     prevAwaitingReply = false
                 }
             }
-            if (ignoredInbound.isNotEmpty()) {
-                if (!snapshotCurrent()) throw StaleBatchException()
-                for (event in ignoredInbound) {
-                    dao.insertEvent(InboundEventEntity(event.eventKey, currentTime))
-                }
-            }
             if (eligibleInbound.isEmpty()) {
-                val existingClient = initialBinding.clientId ?: return@withTransaction TransactionOutcome.Nothing
-                val effectiveBinding = if (repeatedInbound.isNotEmpty()) {
-                    val nextProcessedAt = maxOf(initialBinding.lastProcessedAt, repeatedInbound.maxOf { it.timestamp })
-                    if (nextProcessedAt > initialBinding.lastProcessedAt) {
-                        initialBinding.copy(lastProcessedAt = nextProcessedAt).also { dao.saveMessagingBinding(it) }
-                    } else {
-                        initialBinding
-                    }
-                } else {
-                    initialBinding
+                val existingClient = initialBinding.clientId
+                if (existingClient == null) {
+                    recordIgnoredInbound(ignoredInbound, currentTime)
+                    return@withTransaction TransactionOutcome.Nothing
                 }
+                val nextProcessedAt = if (repeatedInbound.isNotEmpty()) {
+                    maxOf(initialBinding.lastProcessedAt, repeatedInbound.maxOf { it.timestamp })
+                } else {
+                    initialBinding.lastProcessedAt
+                }
+                val advancedBinding = if (nextProcessedAt > initialBinding.lastProcessedAt) {
+                    initialBinding.copy(lastProcessedAt = nextProcessedAt)
+                } else {
+                    null
+                }
+                val effectiveBinding = advancedBinding ?: initialBinding
                 val inboundEvents = inboundInWindow.filter { !it.media }
                 val batchOutboxIds = inboundEvents.asSequence().map { "reply:${it.eventKey}" }.toSet()
                 val latestInbound = inboundEvents.lastOrNull()
                 if (latestInbound == null || latestInbound.timestamp != effectiveBinding.lastProcessedAt) {
+                    recordIgnoredInbound(ignoredInbound, currentTime, advancedBinding)
                     // Balão de confirmação apagado (vira mídia/placeholder no mesmo segundo) ou substituído só por mídia.
                     val latestSeenTimestamp = inboundInWindow.lastOrNull()?.timestamp
                     if (latestSeenTimestamp != null && latestSeenTimestamp >= effectiveBinding.lastProcessedAt) {
@@ -475,7 +475,10 @@ class OperationalMessageProcessor(
                         add(pendingPrompt to false)
                     }
                 }
-                if (pendingRows.isEmpty()) return@withTransaction TransactionOutcome.Nothing
+                if (pendingRows.isEmpty()) {
+                    recordIgnoredInbound(ignoredInbound, currentTime, advancedBinding)
+                    return@withTransaction TransactionOutcome.Nothing
+                }
                 val bodiesById = pendingRows.associate { (row, _) -> row.id to row.body }
                 val rawItems = pendingRows.map { (row, isConfirmation) ->
                     DispatchItem(row.id, isConfirmation = isConfirmation, isNotice = HumanWaiting.isNotice(row.deduplicationKey))
@@ -485,12 +488,16 @@ class OperationalMessageProcessor(
                 } else {
                     rawItems
                 }
-                if (dispatchItems.isEmpty()) return@withTransaction TransactionOutcome.Nothing
+                if (dispatchItems.isEmpty()) {
+                    recordIgnoredInbound(ignoredInbound, currentTime, advancedBinding)
+                    return@withTransaction TransactionOutcome.Nothing
+                }
                 if (!snapshotCurrent()) throw StaleBatchException()
                 val quota = settings?.checkOperationalQuota(batch.identityHash, currentTime, initialBinding.automationSince)
                     ?: OperationalQuotaResult.ALLOWED
                 return@withTransaction when (quota) {
                     OperationalQuotaResult.ALLOWED -> {
+                        recordIgnoredInbound(ignoredInbound, currentTime, advancedBinding)
                         val idsToDispatch = buildSet {
                             for (item in dispatchItems) {
                                 add(item.outboxId)
@@ -510,12 +517,16 @@ class OperationalMessageProcessor(
                     }
                     OperationalQuotaResult.CONVERSATION_MINUTE_LIMIT,
                     OperationalQuotaResult.CONVERSATION_HOURLY_LIMIT -> {
+                        recordIgnoredInbound(ignoredInbound, currentTime)
                         val nextStreak = maxOf(effectiveBinding.invalidStreak, LOOP_BREAKER_LIMIT)
                         dao.saveMessagingBinding(effectiveBinding.copy(paused = true, invalidStreak = nextStreak, pausedAt = quotaPausedAt(batch.identityHash, currentTime)))
                         dao.cancelPendingOutbox(batch.identityHash)
                         TransactionOutcome.ConversationQuotaPaused(quota, effectiveBinding.automationSince)
                     }
-                    OperationalQuotaResult.GLOBAL_HOURLY_LIMIT -> TransactionOutcome.GlobalQuotaPaused
+                    OperationalQuotaResult.GLOBAL_HOURLY_LIMIT -> {
+                        recordIgnoredInbound(ignoredInbound, currentTime, advancedBinding)
+                        TransactionOutcome.GlobalQuotaPaused
+                    }
                     OperationalQuotaResult.REJECTED ->
                         TransactionOutcome.Silent("Limite temporário de envio; o robô não respondeu")
                 }
@@ -531,6 +542,7 @@ class OperationalMessageProcessor(
             if (initialSession?.paused == true || (initialSession?.step == "HUMAN" && !waitingNeedsAction)) {
                 if (!snapshotCurrent()) throw StaleBatchException()
                 dao.cancelPendingOutbox(batch.identityHash)
+                for (event in ignoredInbound) dao.insertEvent(InboundEventEntity(event.eventKey, currentTime))
                 for (event in eligibleInbound) dao.insertEvent(InboundEventEntity(event.eventKey, currentTime))
                 val maxInboundTimestamp = maxOf(
                     eligibleInbound.maxOf { it.timestamp },
@@ -565,6 +577,7 @@ class OperationalMessageProcessor(
                 OperationalQuotaResult.REJECTED ->
                     return@withTransaction TransactionOutcome.Silent("Limite temporário de envio; o robô não respondeu")
             }
+            recordIgnoredInbound(ignoredInbound, currentTime)
             val activeBinding = if (initialBinding.clientId == null) {
                 val provisionalId = UUID.randomUUID().toString()
                 val provisionalName = batch.displayLabel.trim().take(40).ifBlank { "Cliente WhatsApp" }
@@ -925,6 +938,22 @@ class OperationalMessageProcessor(
     private suspend fun cancelItem(item: DispatchItem) {
         db.dao().cancelOutboxById(item.outboxId)
         for (id in item.confirmationIds) db.dao().cancelOutboxById(id)
+    }
+
+    private suspend fun recordIgnoredInbound(
+        ignoredInbound: List<OperationalEvent>,
+        currentTime: Long,
+        bindingToSave: ConversationBinding? = null,
+    ) {
+        if (ignoredInbound.isEmpty() && bindingToSave == null) return
+        if (!snapshotCurrent()) throw StaleBatchException()
+        val dao = db.dao()
+        for (event in ignoredInbound) {
+            dao.insertEvent(InboundEventEntity(event.eventKey, currentTime))
+        }
+        if (bindingToSave != null) {
+            dao.saveMessagingBinding(bindingToSave)
+        }
     }
 
     /**
