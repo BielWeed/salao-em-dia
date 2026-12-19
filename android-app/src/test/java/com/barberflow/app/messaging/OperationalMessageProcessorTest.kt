@@ -30,6 +30,15 @@ class OperationalMessageProcessorTest {
     private fun event(id: String, body: String = "oi", own: Boolean = false, time: Long = clock) = OperationalEvent(id, body, time, own)
     private fun batch(vararg events: OperationalEvent) = OperationalBatch(chat, OperationalIdentitySource.SHORTCUT, "Cliente", events.toList())
     private fun processor(gate: suspend () -> Boolean = { true }) = OperationalMessageProcessor(db, fake, gate, now = { clock })
+    private suspend fun advanceSteps(
+        prefix: String,
+        steps: List<String>,
+        batchOf: (OperationalEvent) -> OperationalBatch = { batch(it) },
+    ) {
+        steps.forEachIndexed { i, text ->
+            processor().process(batchOf(event("$prefix$i", text, time = clock - 20 + i)))
+        }
+    }
     private fun hasInboundEvent(eventKey: String): Boolean =
         db.openHelper.writableDatabase.query(
             SimpleSQLiteQuery("SELECT 1 FROM inbound_events WHERE eventKey = ? LIMIT 1", arrayOf<Any>(eventKey)),
@@ -76,7 +85,7 @@ class OperationalMessageProcessorTest {
     @Test fun `ordered batch advances all transitions but dispatches only last reply`() = runBlocking {
         assertEquals(
             SendResult.Sent,
-            processor().process(batch(event("e3", "1", time = clock), event("e1", "oi", time = clock - 2), event("e2", "1", time = clock - 1))),
+            processor().process(batch(event("e3", "1", time = clock), event("e1", "oi", time = clock - 2), event("e2", "agendar", time = clock - 1))),
         )
         assertEquals("PROFESSIONAL", db.dao().conversation(chat)?.step)
         assertEquals(1, fake.sent.size)
@@ -111,8 +120,7 @@ class OperationalMessageProcessorTest {
     }
 
     @Test fun `unseen own event pauses entire batch before earlier confirmation can book`() = runBlocking {
-        val setup = listOf("oi", "1", "1", "1", "1", "2")
-        processor().process(batch(*setup.mapIndexed { i, text -> event("setup$i", text, time = clock - 20 + i) }.toTypedArray()))
+        advanceSteps("setup", listOf("oi", "1", "1", "1", "1", "2"))
         assertEquals("REVIEW", db.dao().conversation(chat)?.step)
         val count = fake.sent.size
         db.dao().enqueue(OutboxEntity("pending", chat, "aguarde", "pending"))
@@ -173,8 +181,7 @@ class OperationalMessageProcessorTest {
     }
 
     @Test fun `confirmation observed while disabled never replays after enabling`() = runBlocking {
-        val setup = listOf("oi", "1", "1", "1", "1", "2")
-        processor().process(batch(*setup.mapIndexed { i, text -> event("setup$i", text, time = clock - 20 + i) }.toTypedArray()))
+        advanceSteps("setup", listOf("oi", "1", "1", "1", "1", "2"))
         val ignored = event("disabled-confirm", "1", time = clock - 1)
         processor { false }.process(batch(ignored))
         assertEquals("REVIEW", db.dao().conversation(chat)?.step)
@@ -200,8 +207,7 @@ class OperationalMessageProcessorTest {
     }
 
     @Test fun `snapshot invalidated during confirmation rolls back reservation state and claims`() = runBlocking {
-        val setup = listOf("oi", "1", "1", "1", "1", "2")
-        processor().process(batch(*setup.mapIndexed { i, text -> event("setup$i", text, time = clock - 20 + i) }.toTypedArray()))
+        advanceSteps("setup", listOf("oi", "1", "1", "1", "1", "2"))
         val gate: suspend () -> Boolean = { db.dao().appointments().first().isEmpty() }
         processor(gate).process(batch(event("snapshot-confirm", "1")))
         assertTrue(db.dao().appointments().first().isEmpty())
@@ -212,8 +218,7 @@ class OperationalMessageProcessorTest {
     }
 
     @Test fun `older batch cannot confirm after newer event advances watermark`() = runBlocking {
-        val setup = listOf("oi", "1", "1", "1", "1", "2")
-        processor().process(batch(*setup.mapIndexed { i, text -> event("setup$i", text, time = clock - 20 + i) }.toTypedArray()))
+        advanceSteps("setup", listOf("oi", "1", "1", "1", "1", "2"))
         processor().process(batch(event("newer-invalid", "inválido", time = clock)))
         processor().process(batch(event("delayed-confirm", "1", time = clock - 1)))
         assertTrue(db.dao().appointments().first().isEmpty())
@@ -521,8 +526,7 @@ class OperationalMessageProcessorTest {
     }
 
     @Test fun `stale notification snapshot never records inbound events or cancels outbox so newer batch processes both messages`() = runBlocking {
-        val setup = listOf("oi", "1", "1", "1", "1", "2")
-        processor().process(batch(*setup.mapIndexed { i, text -> event("setup$i", text, time = clock - 20 + i) }.toTypedArray()))
+        advanceSteps("setup", listOf("oi", "1", "1", "1", "1", "2"))
         assertEquals("REVIEW", db.dao().conversation(chat)?.step)
         val repliesBefore = fake.sent.size
 
@@ -574,8 +578,7 @@ class OperationalMessageProcessorTest {
     }
 
     @Test fun `snapshot becoming stale during confirmation rolls back booking and inbound event without burning message`() = runBlocking {
-        val setup = listOf("oi", "1", "1", "1", "1", "2")
-        processor().process(batch(*setup.mapIndexed { i, text -> event("setup$i", text, time = clock - 20 + i) }.toTypedArray()))
+        advanceSteps("setup", listOf("oi", "1", "1", "1", "1", "2"))
         assertEquals("REVIEW", db.dao().conversation(chat)?.step)
 
         val confirmEvent = event("mid-stale-confirm", "1", time = clock - 1)
@@ -1659,8 +1662,7 @@ class OperationalMessageProcessorTest {
 
     @Test fun `edited message at same timestamp is ignored without confirming while distinct same second message still replies`() = runBlocking {
         // 1) Em TIME, cliente escolhe "2" (avança para REVIEW) no timestamp T; ao editar para "1" no mesmo T, NÃO confirma.
-        val setup = listOf("oi", "1", "1", "1", "1")
-        processor().process(batch(*setup.mapIndexed { i, text -> event("edit-setup-$i", text, time = clock - 20 + i) }.toTypedArray()))
+        advanceSteps("edit-setup-", listOf("oi", "1", "1", "1", "1"))
         assertEquals("TIME", db.dao().conversation(chat)?.step)
 
         val editTs = clock - 5L
@@ -1781,8 +1783,7 @@ class OperationalMessageProcessorTest {
     }
 
     @Test fun `notification update without new text during backoff resets confirmation backoff and sends`() = runBlocking {
-        val setup = listOf("oi", "1", "1", "1", "1", "2")
-        processor().process(batch(*setup.mapIndexed { i, text -> event("e1-setup-$i", text, time = clock - 20 + i) }.toTypedArray()))
+        advanceSteps("e1-setup-", listOf("oi", "1", "1", "1", "1", "2"))
         assertEquals("REVIEW", db.dao().conversation(chat)?.step)
 
         val unavailable = object : MessagingAdapter {
@@ -1817,8 +1818,7 @@ class OperationalMessageProcessorTest {
         assertTrue(bindings.resume(chat2, 0))
         fun batch2(vararg evs: OperationalEvent) =
             OperationalBatch(chat2, OperationalIdentitySource.SHORTCUT, "Cliente 2", evs.toList())
-        val setup2 = listOf("oi", "1", "1", "1", "1", "1")
-        processor().process(batch2(*setup2.mapIndexed { i, text -> event("e1-setup2-$i", text, time = clock - 20 + i) }.toTypedArray()))
+        advanceSteps("e1-setup2-", listOf("oi", "1", "1", "1", "1", "1")) { batch2(it) }
         assertEquals("REVIEW", db.dao().conversation(chat2)?.step)
 
         val evConfirm2 = event("e1-confirm-2", "1", time = t1)
@@ -1842,8 +1842,7 @@ class OperationalMessageProcessorTest {
     }
 
     @Test fun `snapshot change between claim and send unclaims confirmation to pending so next batch sends it`() = runBlocking {
-        val setup = listOf("oi", "1", "1", "1", "1", "2")
-        processor().process(batch(*setup.mapIndexed { i, text -> event("e3-setup-$i", text, time = clock - 20 + i) }.toTypedArray()))
+        advanceSteps("e3-setup-", listOf("oi", "1", "1", "1", "1", "2"))
         assertEquals("REVIEW", db.dao().conversation(chat)?.step)
 
         val repliesBefore = fake.sent.size
@@ -1881,13 +1880,12 @@ class OperationalMessageProcessorTest {
         }
         val prefs = context.getSharedPreferences("messaging_safety", Context.MODE_PRIVATE)
         try {
-            val setup = listOf("oi", "1", "1", "1", "1", "2")
-            processor().process(batch(*setup.mapIndexed { i, text -> event("e4-setup-$i", text, time = clock - 20 + i) }.toTypedArray()))
+            advanceSteps("e4-setup-", listOf("oi", "1", "1", "1", "1", "2"))
             assertEquals("REVIEW", db.dao().conversation(chat)?.step)
 
             val t1 = clock - 1L
             val t2 = clock
-            val combined = batch(event("e4-confirm", "1", time = t1), event("e4-extra", "1", time = t2))
+            val combined = batch(event("e4-confirm", "1", time = t1), event("e4-extra", "obrigado", time = t2))
             val unavailable = object : MessagingAdapter {
                 override suspend fun send(conversationId: String, body: String) =
                     SendResult.Unavailable("Sem ação de resposta compatível")
@@ -1967,8 +1965,7 @@ class OperationalMessageProcessorTest {
             setListenerConnected(true)
         }
         try {
-            val setup = listOf("oi", "1", "1", "1", "1", "2")
-            processor().process(batch(*setup.mapIndexed { i, text -> event("e2-setup-$i", text, time = clock - 20 + i) }.toTypedArray()))
+            advanceSteps("e2-setup-", listOf("oi", "1", "1", "1", "1", "2"))
             assertEquals("REVIEW", db.dao().conversation(chat)?.step)
 
             // Parte A: notificação sumiu durante a espera humana -> registra o aviso com o nome salvo do cliente.
@@ -2004,8 +2001,7 @@ class OperationalMessageProcessorTest {
             assertTrue(bindings.resume(chatB, 0))
             fun batchB(vararg evs: OperationalEvent) =
                 OperationalBatch(chatB, OperationalIdentitySource.SHORTCUT, "Lucas", evs.toList())
-            val setupB = listOf("oi", "1", "1", "1", "1", "1")
-            processor().process(batchB(*setupB.mapIndexed { i, text -> event("e2-setupB-$i", text, time = clock - 20 + i) }.toTypedArray()))
+            advanceSteps("e2-setupB-", listOf("oi", "1", "1", "1", "1", "1")) { batchB(it) }
             assertEquals("REVIEW", db.dao().conversation(chatB)?.step)
 
             settings.diagnostic("Nenhum evento")
@@ -2106,8 +2102,7 @@ class OperationalMessageProcessorTest {
             assertEquals("Robô retomado.", settings.lastDiagnostic)
 
             // Parte 2 (N2b): aviso de confirmação gravada mas não enviada sobrevive ao próximo Sent de outro cliente.
-            val setup = listOf("oi", "1", "1", "1", "1", "2")
-            processor().process(batch(*setup.mapIndexed { i, text -> event("n2b-setup-$i", text, time = clock - 20 + i) }.toTypedArray()))
+            advanceSteps("n2b-setup-", listOf("oi", "1", "1", "1", "1", "2"))
             assertEquals("REVIEW", db.dao().conversation(chat)?.step)
 
             var snapshotValid = true
@@ -2178,8 +2173,7 @@ class OperationalMessageProcessorTest {
             setListenerConnected(true)
         }
         try {
-            val setup = listOf("oi", "1", "1", "1", "1", "2")
-            processor().process(batch(*setup.mapIndexed { i, text -> event("race-setup-$i", text, time = clock - 20 + i) }.toTypedArray()))
+            advanceSteps("race-setup-", listOf("oi", "1", "1", "1", "1", "2"))
             assertEquals("REVIEW", db.dao().conversation(chat)?.step)
 
             var sentConfirmationBody = ""
@@ -2389,8 +2383,7 @@ class OperationalMessageProcessorTest {
         }
         try {
             // Parte A: confirmação falha imediatamente com SendResult.Failed -> grava aviso ao barbeiro 1 vez e cancela secundária.
-            val setupA = listOf("oi", "1", "1", "1", "1", "2")
-            processor().process(batch(*setupA.mapIndexed { i, text -> event("n5-a-setup-$i", text, time = clock - 20 + i) }.toTypedArray()))
+            advanceSteps("n5-a-setup-", listOf("oi", "1", "1", "1", "1", "2"))
             assertEquals("REVIEW", db.dao().conversation(chat)?.step)
 
             val failingAdapter = object : MessagingAdapter {
@@ -2434,8 +2427,7 @@ class OperationalMessageProcessorTest {
             assertTrue(bindings.resume(chatB, 0))
             fun batchB(vararg evs: OperationalEvent) =
                 OperationalBatch(chatB, OperationalIdentitySource.SHORTCUT, "Lucas", evs.toList())
-            val setupB = listOf("oi", "1", "1", "1", "1", "1")
-            processor().process(batchB(*setupB.mapIndexed { i, text -> event("n5-b-setup-$i", text, time = clock - 20 + i) }.toTypedArray()))
+            advanceSteps("n5-b-setup-", listOf("oi", "1", "1", "1", "1", "1")) { batchB(it) }
             assertEquals("REVIEW", db.dao().conversation(chatB)?.step)
 
             val unavailableAdapter = object : MessagingAdapter {
@@ -2475,8 +2467,7 @@ class OperationalMessageProcessorTest {
             assertTrue(bindings.resume(chatC, 0))
             fun batchC(vararg evs: OperationalEvent) =
                 OperationalBatch(chatC, OperationalIdentitySource.SHORTCUT, "Marcos", evs.toList())
-            val setupC = listOf("oi", "1", "1", "1", "1", "1")
-            processor().process(batchC(*setupC.mapIndexed { i, text -> event("n5-c-setup-$i", text, time = clock - 20 + i) }.toTypedArray()))
+            advanceSteps("n5-c-setup-", listOf("oi", "1", "1", "1", "1", "1")) { batchC(it) }
             assertEquals("REVIEW", db.dao().conversation(chatC)?.step)
 
             val throwingAdapter = object : MessagingAdapter {
@@ -2511,8 +2502,7 @@ class OperationalMessageProcessorTest {
             setListenerConnected(true)
         }
         try {
-            val setup = listOf("oi", "1", "1", "1", "1", "2")
-            processor().process(batch(*setup.mapIndexed { i, text -> event("b1-setup-$i", text, time = clock - 20 + i) }.toTypedArray()))
+            advanceSteps("b1-setup-", listOf("oi", "1", "1", "1", "1", "2"))
             assertEquals("REVIEW", db.dao().conversation(chat)?.step)
 
             var snapshotValid = true
@@ -3112,5 +3102,164 @@ class OperationalMessageProcessorTest {
         assertEquals("SERVICE", db.dao().conversation(chat)?.step)
         assertEquals(1, fake.sent.size)
         assertEquals(listOf(OwnerNotice.LeftWaiting(chat, resetThrottle = true) to false), notices)
+    }
+
+    // ---------- Defeito B: repetição da mesma mensagem antes de resposta ----------
+
+    @Test fun `repeated 1 in same batch at REVIEW confirms once without already-completed message and marks second seen`() = runBlocking {
+        advanceSteps("rep-rev-", listOf("oi", "1", "1", "1", "1", "2"))
+        assertEquals("REVIEW", db.dao().conversation(chat)?.step)
+        val repliesBefore = fake.sent.size
+
+        val result = processor().process(
+            batch(
+                event("rep-c1", "1", time = clock - 1),
+                event("rep-c2", "1", time = clock),
+            ),
+        )
+
+        assertEquals(SendResult.Sent, result)
+        assertEquals("COMPLETE", db.dao().conversation(chat)?.step)
+        assertEquals(1, db.dao().appointments().first().size)
+        val newReplies = fake.sent.drop(repliesBefore).map { it.second }
+        assertEquals("Deve enviar apenas uma resposta de confirmação: $newReplies", 1, newReplies.size)
+        assertTrue(newReplies.single().contains("Horário confirmado"))
+        assertFalse(newReplies.any { it.contains("Esta ação já foi concluída") })
+        assertTrue(hasInboundEvent("rep-c1"))
+        assertTrue("Segunda mensagem repetida deve ficar gravada como vista", hasInboundEvent("rep-c2"))
+        assertEquals("SENT", db.dao().outboxMessage("reply:rep-c1")?.state)
+        assertNull(db.dao().outboxMessage("reply:rep-c2"))
+    }
+
+    @Test fun `repeated 1 with robot echo between them processes both messages`() = runBlocking {
+        assertEquals(SendResult.Sent, processor().process(batch(event("echo-rep-hi", "oi", time = clock - 10))))
+        val mainMenuReply = fake.sent.last().second
+
+        val result = processor().process(
+            batch(
+                event("echo-rep-1a", "1", time = clock - 3),
+                event("echo-rep-mid", mainMenuReply, own = true, time = clock - 2),
+                event("echo-rep-1b", "1", time = clock - 1),
+            ),
+        )
+
+        assertEquals(SendResult.Sent, result)
+        assertFalse(bindings.get(chat)!!.paused)
+        assertEquals("PROFESSIONAL", db.dao().conversation(chat)?.step)
+        assertEquals("CANCELLED", db.dao().outboxMessage("reply:echo-rep-1a")?.state)
+        assertEquals("SENT", db.dao().outboxMessage("reply:echo-rep-1b")?.state)
+    }
+
+    @Test fun `seen previous 1 whose reply is already SENT without echo in snapshot still processes new 1`() = runBlocking {
+        assertEquals(SendResult.Sent, processor().process(batch(event("sent-rep-hi", "oi", time = clock - 10))))
+        val m1 = event("sent-rep-1a", "1", time = clock - 5)
+        assertEquals(SendResult.Sent, processor().process(batch(m1)))
+        assertEquals("SERVICES", db.menus().get(chat)?.kind)
+        assertEquals("SENT", db.dao().outboxMessage("reply:sent-rep-1a")?.state)
+
+        val m2 = event("sent-rep-1b", "1", time = clock - 1)
+        assertEquals(SendResult.Sent, processor().process(batch(m1, m2)))
+        assertEquals("PROFESSIONAL", db.dao().conversation(chat)?.step)
+        assertEquals("SENT", db.dao().outboxMessage("reply:sent-rep-1b")?.state)
+    }
+
+    @Test fun `seen previous 1 with reply still PENDING in pacing ignores repeated 1 and dispatches only original confirmation`() = runBlocking {
+        advanceSteps("pend-rep-", listOf("oi", "1", "1", "1", "1", "2"))
+        assertEquals("REVIEW", db.dao().conversation(chat)?.step)
+        val repliesBefore = fake.sent.size
+
+        val c1 = event("pend-rep-c1", "1", time = clock - 2)
+        var snapshotValid = true
+        val deferred = OperationalMessageProcessor(
+            db = db,
+            adapter = fake,
+            enabled = { true },
+            now = { clock - 2 },
+            replyPacing = ReplyPacing { snapshotValid = false },
+            snapshotCurrent = { snapshotValid },
+        ).process(batch(c1))
+        assertNull(deferred)
+        assertEquals("PENDING", db.dao().outboxMessage("reply:pend-rep-c1")?.state)
+        assertEquals(1, db.dao().appointments().first().size)
+        assertEquals(repliesBefore, fake.sent.size)
+
+        val c2 = event("pend-rep-c2", "1", time = clock - 1)
+        assertEquals(SendResult.Sent, processor().process(batch(c1, c2)))
+        val newReplies = fake.sent.drop(repliesBefore).map { it.second }
+        assertEquals("Deve enviar só a confirmação pendente sem segunda resposta: $newReplies", 1, newReplies.size)
+        assertTrue(newReplies.single().contains("Horário confirmado"))
+        assertFalse(newReplies.any { it.contains("Esta ação já foi concluída") })
+        assertEquals("SENT", db.dao().outboxMessage("reply:pend-rep-c1")?.state)
+        assertNull(db.dao().outboxMessage("reply:pend-rep-c2"))
+        assertTrue(hasInboundEvent("pend-rep-c2"))
+        assertEquals(clock - 1, bindings.get(chat)?.lastProcessedAt)
+    }
+
+    @Test fun `repeated oi and Oi with trim and case difference in same batch generates only one reply`() = runBlocking {
+        val result = processor().process(
+            batch(
+                event("case-rep-1", "oi", time = clock - 2),
+                event("case-rep-2", "Oi ", time = clock - 1),
+            ),
+        )
+
+        assertEquals(SendResult.Sent, result)
+        assertEquals(1, fake.sent.size)
+        assertEquals("SERVICE", db.dao().conversation(chat)?.step)
+        assertEquals("SENT", db.dao().outboxMessage("reply:case-rep-1")?.state)
+        assertNull(db.dao().outboxMessage("reply:case-rep-2"))
+        assertTrue(hasInboundEvent("case-rep-2"))
+    }
+
+    @Test fun `distinct messages 1 and 2 in same batch are both processed`() = runBlocking {
+        advanceSteps("dist-rep-", listOf("oi", "1", "1", "1", "1", "2"))
+        assertEquals("REVIEW", db.dao().conversation(chat)?.step)
+        val repliesBefore = fake.sent.size
+
+        val result = processor().process(
+            batch(
+                event("dist-rep-1", "1", time = clock - 1),
+                event("dist-rep-2", "2", time = clock),
+            ),
+        )
+
+        assertEquals(SendResult.Sent, result)
+        assertEquals("SENT", db.dao().outboxMessage("reply:dist-rep-1")?.state)
+        assertEquals("SENT", db.dao().outboxMessage("reply:dist-rep-2")?.state)
+        assertEquals(2, fake.sent.size - repliesBefore)
+
+        // Também em etapas de menu: "1" (Hoje) e "2" (10:00) no mesmo lote avançam ambos.
+        val otherChat = "wa:" + "d".repeat(64)
+        db.dao().saveClient(ClientEntity("client-dist", "Outro", ""))
+        bindings.observe(otherChat, "Outro", clock - 30)
+        assertTrue(bindings.link(otherChat, "client-dist"))
+        assertTrue(bindings.resume(otherChat, 0))
+        fun otherBatch(vararg evs: OperationalEvent) =
+            OperationalBatch(otherChat, OperationalIdentitySource.SHORTCUT, "Outro", evs.toList())
+        advanceSteps("dist-menu-", listOf("oi", "1", "1", "1")) { otherBatch(it) }
+        assertEquals("DATE", db.dao().conversation(otherChat)?.step)
+
+        assertEquals(
+            SendResult.Sent,
+            processor().process(otherBatch(event("dist-m1", "1", time = clock - 1), event("dist-m2", "2", time = clock))),
+        )
+        assertEquals("REVIEW", db.dao().conversation(otherChat)?.step)
+        assertEquals("10:00", db.dao().conversation(otherChat)?.time)
+        assertEquals("CANCELLED", db.dao().outboxMessage("reply:dist-m1")?.state)
+        assertEquals("SENT", db.dao().outboxMessage("reply:dist-m2")?.state)
+    }
+
+    @Test fun `media event never suppresses a following text event with the same body`() = runBlocking {
+        val result = processor().process(
+            batch(
+                OperationalEvent("med-rep-1", "oi", clock - 2, own = false, media = true),
+                OperationalEvent("txt-rep-1", "oi", clock - 1, own = false, media = false),
+            ),
+        )
+
+        assertEquals(SendResult.Sent, result)
+        assertEquals(1, fake.sent.size)
+        assertTrue(hasInboundEvent("med-rep-1"))
+        assertEquals("SENT", db.dao().outboxMessage("reply:txt-rep-1")?.state)
     }
 }

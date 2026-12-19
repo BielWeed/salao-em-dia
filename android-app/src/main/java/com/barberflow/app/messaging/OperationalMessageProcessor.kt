@@ -11,6 +11,7 @@ import com.barberflow.app.data.AppDatabase
 import com.barberflow.app.data.ClientEntity
 import com.barberflow.app.data.InboundEventEntity
 import com.barberflow.app.data.OutboxEntity
+import java.util.Locale
 import java.util.UUID
 
 class OperationalMessageProcessor(
@@ -310,26 +311,93 @@ class OperationalMessageProcessor(
             // Same-timestamp messages (WhatsApp may truncate timestamps to whole seconds) stay eligible only when
             // another already-seen inbound event with the same timestamp is still in the batch; otherwise a new key
             // at lastProcessedAt is an in-place edit or deletion of the last message and is recorded as seen and ignored.
+            // An inbound text repeating the immediately previous customer text without a robot reply in between
+            // (no own echo between them, and previous was either unseen in this batch or still PENDING in outbox)
+            // is also recorded as seen and ignored so duplicate taps never trigger a second reply.
             val inboundInWindow = events.filter { !it.own && it.timestamp > initialBinding.automationSince }
             val seenInboundKeys = inboundInWindow.asSequence().map { it.eventKey }.filter { isEventSeen(it) }.toSet()
             val seenInboundTimestamps = inboundInWindow.asSequence()
                 .filter { it.eventKey in seenInboundKeys }
                 .map { it.timestamp }
                 .toSet()
+            val ownInEvents = events.withIndex()
+                .filter { it.value.own && it.value.timestamp > initialBinding.automationSince }
+            val ownInCarried = carriedOwn.filter { it.timestamp > initialBinding.automationSince }
+            fun hasOwnBetween(prev: OperationalEvent, prevIdx: Int, curr: OperationalEvent, currIdx: Int): Boolean {
+                val inBatch = ownInEvents.any { (ownIdx, own) ->
+                    (own.timestamp > prev.timestamp || (own.timestamp == prev.timestamp && ownIdx > prevIdx)) &&
+                        (own.timestamp < curr.timestamp || (own.timestamp == curr.timestamp && ownIdx < currIdx))
+                }
+                if (inBatch) return true
+                return ownInCarried.any { own -> own.timestamp in prev.timestamp..curr.timestamp }
+            }
             val ignoredInbound = mutableListOf<OperationalEvent>()
+            val repeatedInbound = mutableListOf<OperationalEvent>()
             val eligibleInbound = mutableListOf<OperationalEvent>()
-            for (event in inboundInWindow) {
-                if (event.eventKey in seenInboundKeys) continue
+            var prevCustomer: OperationalEvent? = null
+            var prevCustomerIdx = -1
+            var prevAwaitingReply = false
+            for ((eventIdx, event) in events.withIndex()) {
+                if (event.own || event.timestamp <= initialBinding.automationSince) continue
+                val normalizedBody = if (event.media) "" else normalizeRepeatBody(event.body)
+                if (event.eventKey in seenInboundKeys) {
+                    if (event.media || normalizedBody.isEmpty()) {
+                        prevCustomer = null
+                        prevCustomerIdx = -1
+                        prevAwaitingReply = false
+                    } else {
+                        val outbox = dao.outboxMessage("reply:${event.eventKey}")
+                            ?.takeIf { it.conversationId == batch.identityHash }
+                        val prior = prevCustomer
+                        val continuedPendingRepeat = outbox == null &&
+                            prior != null &&
+                            prevAwaitingReply &&
+                            normalizeRepeatBody(prior.body) == normalizedBody &&
+                            !hasOwnBetween(prior, prevCustomerIdx, event, eventIdx)
+                        prevCustomer = event
+                        prevCustomerIdx = eventIdx
+                        prevAwaitingReply = (outbox?.state == "PENDING" && outbox.attempts < 3) || continuedPendingRepeat
+                    }
+                    continue
+                }
                 if (event.media) {
                     ignoredInbound += event
+                    prevCustomer = null
+                    prevCustomerIdx = -1
+                    prevAwaitingReply = false
                     continue
                 }
                 if (event.timestamp < initialBinding.lastProcessedAt) continue
                 if (event.timestamp == initialBinding.lastProcessedAt && event.timestamp !in seenInboundTimestamps) {
                     ignoredInbound += event
+                    prevCustomer = null
+                    prevCustomerIdx = -1
+                    prevAwaitingReply = false
+                    continue
+                }
+                val prior = prevCustomer
+                val isUnansweredRepeat = normalizedBody.isNotEmpty() &&
+                    prior != null &&
+                    prevAwaitingReply &&
+                    normalizeRepeatBody(prior.body) == normalizedBody &&
+                    !hasOwnBetween(prior, prevCustomerIdx, event, eventIdx)
+                if (isUnansweredRepeat) {
+                    ignoredInbound += event
+                    repeatedInbound += event
+                    prevCustomer = event
+                    prevCustomerIdx = eventIdx
                     continue
                 }
                 eligibleInbound += event
+                if (normalizedBody.isNotEmpty()) {
+                    prevCustomer = event
+                    prevCustomerIdx = eventIdx
+                    prevAwaitingReply = true
+                } else {
+                    prevCustomer = null
+                    prevCustomerIdx = -1
+                    prevAwaitingReply = false
+                }
             }
             if (ignoredInbound.isNotEmpty()) {
                 if (!snapshotCurrent()) throw StaleBatchException()
@@ -339,13 +407,23 @@ class OperationalMessageProcessor(
             }
             if (eligibleInbound.isEmpty()) {
                 val existingClient = initialBinding.clientId ?: return@withTransaction TransactionOutcome.Nothing
+                val effectiveBinding = if (repeatedInbound.isNotEmpty()) {
+                    val nextProcessedAt = maxOf(initialBinding.lastProcessedAt, repeatedInbound.maxOf { it.timestamp })
+                    if (nextProcessedAt > initialBinding.lastProcessedAt) {
+                        initialBinding.copy(lastProcessedAt = nextProcessedAt).also { dao.saveMessagingBinding(it) }
+                    } else {
+                        initialBinding
+                    }
+                } else {
+                    initialBinding
+                }
                 val inboundEvents = inboundInWindow.filter { !it.media }
                 val batchOutboxIds = inboundEvents.asSequence().map { "reply:${it.eventKey}" }.toSet()
                 val latestInbound = inboundEvents.lastOrNull()
-                if (latestInbound == null || latestInbound.timestamp != initialBinding.lastProcessedAt) {
+                if (latestInbound == null || latestInbound.timestamp != effectiveBinding.lastProcessedAt) {
                     // Balão de confirmação apagado (vira mídia/placeholder no mesmo segundo) ou substituído só por mídia.
                     val latestSeenTimestamp = inboundInWindow.lastOrNull()?.timestamp
-                    if (latestSeenTimestamp != null && latestSeenTimestamp >= initialBinding.lastProcessedAt) {
+                    if (latestSeenTimestamp != null && latestSeenTimestamp >= effectiveBinding.lastProcessedAt) {
                         val confirmationResult = eligiblePendingConfirmations(batch.identityHash, batchOutboxIds)
                         if (confirmationResult.cancelledUnwarned) {
                             if (!snapshotCurrent()) throw StaleBatchException()
@@ -425,17 +503,17 @@ class OperationalMessageProcessor(
                             }
                         }
                         TransactionOutcome.Dispatch(
-                            binding = initialBinding.copy(clientId = existingClient),
+                            binding = effectiveBinding.copy(clientId = existingClient),
                             items = dispatchItems,
                             carriedOutboxId = carriedRetryId,
                         )
                     }
                     OperationalQuotaResult.CONVERSATION_MINUTE_LIMIT,
                     OperationalQuotaResult.CONVERSATION_HOURLY_LIMIT -> {
-                        val nextStreak = maxOf(initialBinding.invalidStreak, LOOP_BREAKER_LIMIT)
-                        dao.saveMessagingBinding(initialBinding.copy(paused = true, invalidStreak = nextStreak, pausedAt = quotaPausedAt(batch.identityHash, currentTime)))
+                        val nextStreak = maxOf(effectiveBinding.invalidStreak, LOOP_BREAKER_LIMIT)
+                        dao.saveMessagingBinding(effectiveBinding.copy(paused = true, invalidStreak = nextStreak, pausedAt = quotaPausedAt(batch.identityHash, currentTime)))
                         dao.cancelPendingOutbox(batch.identityHash)
-                        TransactionOutcome.ConversationQuotaPaused(quota, initialBinding.automationSince)
+                        TransactionOutcome.ConversationQuotaPaused(quota, effectiveBinding.automationSince)
                     }
                     OperationalQuotaResult.GLOBAL_HOURLY_LIMIT -> TransactionOutcome.GlobalQuotaPaused
                     OperationalQuotaResult.REJECTED ->
@@ -454,8 +532,12 @@ class OperationalMessageProcessor(
                 if (!snapshotCurrent()) throw StaleBatchException()
                 dao.cancelPendingOutbox(batch.identityHash)
                 for (event in eligibleInbound) dao.insertEvent(InboundEventEntity(event.eventKey, currentTime))
+                val maxInboundTimestamp = maxOf(
+                    eligibleInbound.maxOf { it.timestamp },
+                    repeatedInbound.maxOfOrNull { it.timestamp } ?: 0L,
+                )
                 dao.saveMessagingBinding(
-                    initialBinding.copy(lastProcessedAt = maxOf(initialBinding.lastProcessedAt, eligibleInbound.maxOf { it.timestamp })),
+                    initialBinding.copy(lastProcessedAt = maxOf(initialBinding.lastProcessedAt, maxInboundTimestamp)),
                 )
                 return@withTransaction TransactionOutcome.Silent(
                     "Conversa com o dono; o robô volta 1 hora depois da sua última mensagem, ou quando você devolver",
@@ -585,8 +667,12 @@ class OperationalMessageProcessor(
             if (currentBinding.blocked || currentBinding.clientId != clientId || currentBinding.automationSince != generation ||
                 currentBinding.paused || bindings.clientLinkedElsewhere(batch.identityHash, clientId))
                 throw StaleBatchException()
+            val maxInboundTimestamp = maxOf(
+                eligibleInbound.maxOf { it.timestamp },
+                repeatedInbound.maxOfOrNull { it.timestamp } ?: 0L,
+            )
             val savedBinding = currentBinding.copy(
-                lastProcessedAt = maxOf(currentBinding.lastProcessedAt, eligibleInbound.maxOf { it.timestamp }),
+                lastProcessedAt = maxOf(currentBinding.lastProcessedAt, maxInboundTimestamp),
                 invalidStreak = streak,
                 paused = currentBinding.paused || loopPaused,
                 pausedAt = if (!currentBinding.paused && loopPaused) currentTime else currentBinding.pausedAt,
@@ -976,6 +1062,9 @@ class OperationalMessageProcessor(
             .joinToString("\n") { line -> line.replace(HORIZONTAL_SPACES, " ").trim() }
             .replace(REPEATED_BLANK_LINES, "\n\n")
             .trim()
+
+    private fun normalizeRepeatBody(body: String): String =
+        body.trim().lowercase(Locale.ROOT)
 
     private data class PendingConfirmationsResult(
         val eligible: List<OutboxEntity>,

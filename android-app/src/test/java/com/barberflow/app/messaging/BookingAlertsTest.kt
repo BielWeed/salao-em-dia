@@ -278,7 +278,7 @@ class BookingAlertsTest {
         sayAll("oi", "1", "1", "1", "1", "1")
         assertEquals("REVIEW", db.dao().conversation(chat)?.step)
         // Confirma o horário (resumo já saiu) e, na mesma rajada, tenta remarcar antes de ver o novo resumo.
-        sayInOneBatch("1", "agendamentos", "1", "1", "1", "1", "1")
+        sayInOneBatch("1", "agendamentos", "1", "reagendar", "1", "2", "1")
         val appointment = db.dao().appointments().first().single { it.status == "CONFIRMED" }
         assertEquals("a remarcação não pode gravar antes de o resumo sair", "REVIEW", db.dao().conversation(chat)?.step)
         assertEquals("só a marcação inicial foi gravada no lote", 1, db.dao().auditEvents().first().count { it.appointmentId == appointment.id })

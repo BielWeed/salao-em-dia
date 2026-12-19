@@ -200,16 +200,16 @@ class MenuRebuildRaceTest : BarberWaitingTestBase() {
 
         val before = sent().size
         t = clock + 4 * 60_000L
-        proc().process(batch(event("b5", "1", t - 1), event("b6", "1", t)))
+        proc().process(batch(event("b5", "1", t - 1), event("b6", "2", t)))
 
         val session = db.dao().conversation(chat)
         assertEquals("REVIEW", session?.step)
         assertEquals("2026-09-16", session?.date)
-        assertEquals("09:30", session?.time)
+        assertEquals("10:00", session?.time)
         assertEquals("so a resposta final sai no lote", before + 1, sent().size)
         assertEquals("CANCELLED", db.dao().outboxMessage("reply:b5")?.state)
         assertEquals("SENT", db.dao().outboxMessage("reply:b6")?.state)
-        assertTrue(sent().last(), sent().last().contains("*Hora:* 09:30"))
+        assertTrue(sent().last(), sent().last().contains("*Hora:* 10:00"))
     }
 
     @Test fun `unchanged time list - burst after invalid input still accepts 1 from the same list`() = runBlocking {
