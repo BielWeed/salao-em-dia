@@ -69,4 +69,24 @@ internal class TestKeys(dir: File, val kid: String = "bf-teste-ativacao") {
             .put("plan", plan).put("status", status)
             .put("issuedAt", issuedAt.toString()).put("expiresAt", expiresAt.toString()),
     )
+
+    /**
+     * Código PAGO com prazo como o gerador do dono o emite (plano `monthly`, status `active`, preso ao aparelho):
+     * assinado à mão para o teste escolher `issuedAt`/`expiresAt`, `licenseId` ou status forjado.
+     */
+    fun paidToken(
+        device: UUID,
+        issuedAt: Instant,
+        expiresAt: Instant,
+        licenseId: UUID = UUID.randomUUID(),
+        status: String = "active",
+        plan: String = "monthly",
+    ): String = trialToken(
+        device = device,
+        issuedAt = issuedAt,
+        expiresAt = expiresAt,
+        licenseId = licenseId,
+        status = status,
+        plan = plan,
+    )
 }

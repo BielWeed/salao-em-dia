@@ -38,6 +38,7 @@ import com.barberflow.app.instalacao.EtapaInstalacao
 import com.barberflow.app.instalacao.GuiaPrimaryStepButton
 import com.barberflow.app.instalacao.proximaEtapa
 import com.barberflow.app.instalacao.rotuloBotaoFinal
+import com.barberflow.app.messaging.PaidReminder
 import com.barberflow.app.messaging.RobotAlerts
 import com.barberflow.app.messaging.TrialReminder
 import com.barberflow.app.messaging.reconcileRobotExtras
@@ -46,6 +47,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.time.Instant
 import java.time.ZoneId
 
 /** Texto mostrado depois de tentar ativar. Função pura: os textos são congelados em teste. */
@@ -58,37 +60,48 @@ internal fun activationMessage(result: ActivationResult): String = when (result)
     ActivationResult.TRIAL_EXPIRED -> "Este código de teste já venceu. Peça um novo para quem te vendeu."
     ActivationResult.ALREADY_PERMANENT -> "Este aparelho já está ativado para sempre; o código de teste não é necessário."
     ActivationResult.TRIAL_NOT_NEWER -> "Este aparelho já tem um teste grátis que dura o mesmo tempo ou mais. Nada foi mudado."
+    ActivationResult.PAID_EXPIRED -> "Este código já venceu. Peça um novo para quem te vendeu."
+    ActivationResult.PAID_NOT_NEWER -> "Este aparelho já tem um plano pago que dura o mesmo tempo ou mais. Nada foi mudado."
+    ActivationResult.ALREADY_PAID -> "Este aparelho já tem plano pago; o código de teste não é necessário."
+    ActivationResult.PAID_ALREADY_PERMANENT -> "Este aparelho já está ativado para sempre; este código não é necessário."
 }
 
-/** Aviso quando o que já estava guardado no aparelho não vale (arquivo ilegível, corrompido, de outro aparelho). */
-internal fun activationProblemMessage(problem: ActivationProblem): String = when (problem) {
+/** Aviso quando o que já estava guardado no aparelho não vale (arquivo ilegível, corrompido, de outro aparelho ou vencido). */
+internal fun activationProblemMessage(
+    problem: ActivationProblem,
+    expiresAt: Instant? = null,
+    zone: ZoneId = DEFAULT_STORE_ZONE,
+): String = when (problem) {
     ActivationProblem.NO_DEVICE_ID -> activationMessage(ActivationResult.NO_DEVICE_ID)
     ActivationProblem.WRONG_DEVICE -> activationMessage(ActivationResult.WRONG_DEVICE)
     ActivationProblem.INVALID_CODE -> "O código guardado neste aparelho não vale. Cole o código de ativação de novo."
     ActivationProblem.STORAGE -> "Não foi possível ler o código guardado neste aparelho. Cole o código de ativação de novo."
     ActivationProblem.TRIAL_EXPIRED -> TRIAL_EXPIRED_MESSAGE
+    ActivationProblem.PAID_EXPIRED -> paidExpiredMessage(expiresAt, zone)
 }
 
 /** Mensagem enviada pelo WhatsApp: só o código do aparelho (nunca o código de ativação). */
 internal fun deviceShareText(deviceCode: String): String = "Código do meu aparelho (Salão em Dia): $deviceCode"
 
-/** O que a tela diz depois de ativar: com teste grátis, até quando vale (o dia no fuso do negócio). */
+/** O que a tela diz depois de ativar: com plano com prazo, até quando vale (o dia no fuso do negócio). */
 internal fun activationSuccessMessage(view: ActivationView, zone: ZoneId): String {
-    val endsAt = view.trialExpiresAt
-    return if (view.trialActive && endsAt != null) {
-        "Pronto! Teste grátis ativado até ${formatTrialEndDay(endsAt, zone)}."
-    } else {
-        activationMessage(ActivationResult.ACTIVATED)
+    val endsAt = view.expiresAt
+    return when {
+        view.trialActive && endsAt != null -> "Pronto! Teste grátis ativado até ${formatTrialEndDay(endsAt, zone)}."
+        view.paidActive && endsAt != null -> "Pronto! Plano pago ativado até ${formatTrialEndDay(endsAt, zone)}."
+        else -> activationMessage(ActivationResult.ACTIVATED)
     }
 }
 
-/** A linha de estado do topo da tela de Ativação (a faixa do teste grátis). */
+/** A linha de estado do topo da tela de Ativação (teste grátis, plano pago ou permanente). */
 internal fun activationStatusLine(view: ActivationView, zone: ZoneId): String {
-    val endsAt = view.trialExpiresAt
+    val endsAt = view.expiresAt
     return when {
         view.trialActive && endsAt != null -> trialStatusText(endsAt, zone)
+        view.paidActive && endsAt != null -> paidStatusText(endsAt, zone)
         view.activated -> "Ativado neste aparelho ✓"
         view.trialExpired -> TRIAL_OVER_STATUS
+        view.paidExpired -> PAID_OVER_STATUS
         else -> "Ainda não ativado: o robô do WhatsApp fica desligado até ativar"
     }
 }
@@ -153,7 +166,7 @@ fun ActivationPanel(
             ?.takeUnless { it == ActivationProblem.NO_DEVICE_ID && deviceCode == null }
             ?.let {
                 Text(
-                    text = activationProblemMessage(it),
+                    text = activationProblemMessage(it, state.expiresAt, zone),
                     color = MaterialTheme.colorScheme.error,
                     modifier = Modifier.semantics { liveRegion = LiveRegionMode.Assertive },
                 )
@@ -185,8 +198,8 @@ fun ActivationPanel(
             Text("Mande este código para quem te vendeu o Salão em Dia. Você recebe de volta o código de ativação.")
         }
 
-        // O campo de colar fica à vista também durante o teste (ativo ou vencido): é onde se cola o código da compra.
-        val permanent = state.activated && state.plan != ActivationPlan.TRIAL
+        // O campo de colar fica à vista também durante teste ou plano pago (ativo ou vencido): renovação ou permanente.
+        val permanent = state.activated && state.plan == ActivationPlan.LIFETIME
         if (!permanent && deviceCode != null) {
             OutlinedTextField(
                 value = input,
@@ -230,8 +243,12 @@ fun ActivationPanel(
                                 withContext(Dispatchers.IO) {
                                     try {
                                         RobotAlerts(context).clearActivationAlert()
-                                        // Ativado para sempre: o lembrete de "o teste termina" perdeu o sentido.
-                                        if (active.view().plan == ActivationPlan.LIFETIME) TrialReminder(context).cancel()
+                                        // Ativado para sempre ou plano pago novo: lembretes da licença anterior perderam o sentido.
+                                        val currentPlan = active.view().plan
+                                        if (currentPlan == ActivationPlan.LIFETIME || currentPlan == ActivationPlan.PAID) {
+                                            TrialReminder(context).cancel()
+                                            PaidReminder(context).cancel()
+                                        }
                                         reconcileRobotExtras(context)
                                     } catch (cancelled: CancellationException) {
                                         throw cancelled

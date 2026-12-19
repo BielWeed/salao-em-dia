@@ -429,5 +429,89 @@ class ActivationPanelScreenTest {
             assertTrue(activation.view().automationAllowed)
         }
     }
+
+    // ---- plano pago com prazo na tela de Ativação ----
+
+    private val paidStart = java.time.Instant.parse("2026-03-18T15:00:00Z") // quarta, 18/03/2026 12:00 em SP
+
+    @Test(timeout = 60_000)
+    fun `during a paid plan the status always shows the end day and the activation field stays visible`() {
+        withTrialRuntime { keys, deviceId, activation ->
+            trialNow = paidStart
+            val issued = keys.issuer(issuedAt = paidStart).issuePaid(deviceId, 1, null) // vence sábado, 18/04 às 23:59:59 SP
+            kotlinx.coroutines.runBlocking {
+                activation.initialize()
+                assertEquals(ActivationResult.ACTIVATED, activation.activate(issued.token))
+            }
+            val texts = awaitLoaded(launch())
+            assertTrue("Status sempre mostra até quando; textos: $texts", texts.any { it == "Plano pago até sábado, 18/04" })
+            assertFalse("Não diz 'Ativado ✓' durante plano com prazo; textos: $texts", texts.any { it.startsWith("Ativado neste aparelho") })
+            assertTrue("Campo de colar segue à vista para renovar ou virar permanente; textos: $texts", texts.any { it == "Código de ativação" })
+            assertTrue(texts.any { it == "Colar" })
+            assertTrue(texts.any { it == "Ativar" })
+        }
+    }
+
+    @Test(timeout = 60_000)
+    fun `when a paid plan ends with the screen open it switches to the ended message without restarting`() {
+        withTrialRuntime { keys, deviceId, activation ->
+            trialNow = paidStart
+            val issued = keys.issuer(issuedAt = paidStart).issuePaid(deviceId, 1, null)
+            kotlinx.coroutines.runBlocking {
+                activation.initialize()
+                assertEquals(ActivationResult.ACTIVATED, activation.activate(issued.token))
+            }
+            val activity = launch()
+            awaitText(activity, "Plano pago até sábado, 18/04")
+            trialNow = issued.expiresAt.plusSeconds(5)
+            val texts = awaitText(activity, PAID_OVER_STATUS)
+            assertTrue(
+                "Frase do fim do plano com a data; textos: $texts",
+                texts.any {
+                    it == "Seu plano terminou em 18/04. Seus dados estão salvos. O atendimento automático parou. Para continuar, fale com a gente."
+                },
+            )
+            assertTrue("Código do aparelho à vista; textos: $texts", texts.any { it == DeviceCode.format(deviceId) })
+            assertTrue("Botão de enviar o código; textos: $texts", texts.any { it == "Enviar pelo WhatsApp" })
+            assertTrue("Campo de colar renovação; textos: $texts", texts.any { it == "Código de ativação" })
+        }
+    }
+
+    @Test(timeout = 60_000)
+    fun `pasting valid paid, expired paid, and trial over paid show the exact approved messages`() {
+        withTrialRuntime { keys, deviceId, activation ->
+            trialNow = paidStart
+            kotlinx.coroutines.runBlocking { activation.initialize() }
+            val activity = launch()
+            awaitLoaded(activity)
+
+            // 1) Código pago vencido: recusado e nada gravado.
+            val expiredPaid = keys.paidToken(
+                deviceId,
+                paidStart.minus(Duration.ofDays(40)),
+                paidStart.minus(Duration.ofDays(10)),
+            )
+            setText(activity, "Código de ativação", expiredPaid)
+            click(activity, "Ativar")
+            awaitText(activity, "Este código já venceu. Peça um novo para quem te vendeu.")
+            assertFalse(activation.view().automationAllowed)
+            assertNull(activation.view().plan)
+
+            // 2) Código pago válido (do gerador real): ativa e mostra até quando.
+            val issued = keys.issuer(issuedAt = paidStart).issuePaid(deviceId, 1, null)
+            setText(activity, "Código de ativação", issued.token)
+            click(activity, "Ativar")
+            val activeTexts = awaitText(activity, "Pronto! Plano pago ativado até sábado, 18/04.")
+            assertTrue(activeTexts.any { it == "Plano pago até sábado, 18/04" })
+            assertTrue(activation.view().paidActive)
+
+            // 3) Código de teste por cima de pago: recusado com a frase aprovada.
+            val trialCode = keys.trialToken(deviceId, paidStart, paidStart.plus(Duration.ofDays(7)))
+            setText(activity, "Código de ativação", trialCode)
+            click(activity, "Ativar")
+            awaitText(activity, "Este aparelho já tem plano pago; o código de teste não é necessário.")
+            assertTrue(activation.view().paidActive)
+        }
+    }
 }
 

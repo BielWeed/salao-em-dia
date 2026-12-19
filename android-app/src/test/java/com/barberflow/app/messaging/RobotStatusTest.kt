@@ -245,4 +245,47 @@ class RobotStatusTest {
         assertFalse(plain.sharesDeviceCode)
         assertEquals(RobotBannerKind.UNSUPPORTED_ANDROID, buildRobotBannerModel(expired.copy(androidSupported = false)).kind)
     }
+
+    // ---- plano pago com prazo na tela inicial ----
+
+    private val paidEnd = Instant.parse("2026-04-19T02:59:59Z") // sábado, 18/04, 23:59:59 em São Paulo
+
+    @Test fun `paid banner shows only in the last five days, always highlighted, in the business zone`() {
+        // Com mais de 5 dias (paidEndingSoon = false): nenhuma faixa no painel.
+        assertNull(buildTrialBanner(ok.copy(paidEndsAt = paidEnd, paidEndingSoon = false), saoPaulo))
+        // Nos últimos 5 dias (paidEndingSoon = true): faixa em destaque com a frase exata.
+        assertEquals(
+            TrialBannerModel("Seu plano termina sábado, 18/04. Fale com a gente para renovar.", "Ver", highlighted = true),
+            buildTrialBanner(ok.copy(paidEndsAt = paidEnd, paidEndingSoon = true), saoPaulo),
+        )
+        // Controle negativo: o fuso do negócio manda, não o UTC.
+        assertEquals(
+            "Seu plano termina domingo, 19/04. Fale com a gente para renovar.",
+            buildTrialBanner(ok.copy(paidEndsAt = paidEnd, paidEndingSoon = true), ZoneOffset.UTC)?.text,
+        )
+        // Vencido: não aparece como faixa de plano ativo.
+        assertNull(buildTrialBanner(ok.copy(licensed = false, paidEndsAt = paidEnd, paidEndingSoon = true, paidExpired = true), saoPaulo))
+    }
+
+    @Test fun `Hoje expired paid plan shows the ended sentence with business-zone date and the same share button`() {
+        val expired = ok.copy(licensed = false, paidEndsAt = paidEnd, paidExpired = true, deviceCode = "ABCD-EFGH")
+        val expectedSp =
+            "Seu plano terminou em 18/04. Seus dados estão salvos. O atendimento automático parou. Para continuar, fale com a gente."
+        val banner = buildRobotBannerModel(expired, saoPaulo)
+        assertEquals(RobotBannerKind.MISSING_ACTIVATION, banner.kind)
+        assertEquals(expectedSp, banner.text)
+        assertEquals("Enviar meu código", banner.actionLabel)
+        assertTrue(banner.sharesDeviceCode)
+        // Controle negativo: fuso UTC mudaria o dia para 19/04.
+        assertEquals(
+            "Seu plano terminou em 19/04. Seus dados estão salvos. O atendimento automático parou. Para continuar, fale com a gente.",
+            buildRobotBannerModel(expired, ZoneOffset.UTC).text,
+        )
+        // Sem deviceCode: botão cai para "Ativar" (mesma estrutura do fim do teste).
+        val noCode = buildRobotBannerModel(expired.copy(deviceCode = null), saoPaulo)
+        assertEquals(expectedSp, noCode.text)
+        assertEquals("Ativar", noCode.actionLabel)
+        assertFalse(noCode.sharesDeviceCode)
+        assertEquals(RobotBannerKind.UNSUPPORTED_ANDROID, buildRobotBannerModel(expired.copy(androidSupported = false), saoPaulo).kind)
+    }
 }

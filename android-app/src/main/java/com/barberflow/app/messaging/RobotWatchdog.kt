@@ -32,9 +32,11 @@ import kotlinx.coroutines.runBlocking
  *   painel de Conversas) exige a permissão, e durante a configuração o robô está pausado. Pausado ou nunca ligado: nada.
  *   Não consegui LER a lista de permissões (erro do sistema): nada, nem avisa nem tenta religar.
  * - Robô nunca ligado, ou licença acabou: se desliga (cancela o alarme e para o modo "robô ligado"). Se o que acabou foi
- *   o teste grátis, o aviso diz isso ([RobotAlertKind.TESTE_VENCIDO]) em vez de "não está ativado".
- * - Teste grátis: a cada rodada grava o maior instante já visto (o relógio atrasado não devolve dias) e, faltando 2 dias
- *   ou menos, entrega o lembrete único ([TrialReminder]).
+ *   o teste grátis ([RobotAlertKind.TESTE_VENCIDO]) ou o plano pago ([RobotAlertKind.PLANO_VENCIDO]), o aviso diz isso
+ *   em vez de "não está ativado".
+ * - Planos com prazo (teste grátis e plano pago): a cada rodada grava o maior instante já visto (o relógio atrasado não
+ *   devolve dias) e entrega o lembrete único quando entra na janela (2 dias para teste [TrialReminder]; 5 dias para
+ *   plano pago [PaidReminder]).
  *
  * Sem WorkManager nem dependência nova: `setAndAllowWhileIdle` é inexato (no modo soneca o Android pode atrasar uns
  * 10 a 15 minutos) e isso basta para "avisar em até algumas dezenas de minutos".
@@ -123,10 +125,15 @@ internal object RobotWatchdog {
             if (!robotLicenseProvider(app)) {
                 // Perdeu a ativação com o robô ligado: avisa UMA vez antes de desligar o vigia e o modo ligado.
                 // Com o robô já pausado pela dona, apenas desliga o vigia e o modo ligado sem levantar alarme.
-                // Teste grátis que acabou tem aviso próprio: "não está ativado" seria mentira para quem testou.
+                // Teste grátis ou plano pago que acabou tem aviso próprio: "não está ativado" seria mentira.
                 if (!settings.paused) {
-                    val trialEnded = trialRound(app)?.trialExpired == true
-                    RobotAlerts(app).raise(if (trialEnded) RobotAlertKind.TESTE_VENCIDO else RobotAlertKind.ATIVACAO)
+                    val view = licenseRound(app)
+                    val kind = when {
+                        view?.trialExpired == true -> RobotAlertKind.TESTE_VENCIDO
+                        view?.paidExpired == true -> RobotAlertKind.PLANO_VENCIDO
+                        else -> RobotAlertKind.ATIVACAO
+                    }
+                    RobotAlerts(app).raise(kind)
                 }
                 cancel(app)
                 KeepAlive.stop(app)
@@ -140,7 +147,7 @@ internal object RobotWatchdog {
             Log.w(TAG, "rodada do vigia falhou: ${error.javaClass.simpleName}")
         }
         if (robotActive) {
-            trialRound(app)
+            licenseRound(app)
             // Fora de qualquer trava e isolado em try/catch: uma falha de atualização nunca derruba o vigia.
             try {
                 UpdateBackgroundCheck.runIfDue(app)
@@ -151,20 +158,24 @@ internal object RobotWatchdog {
     }
 
     /**
-     * Rodada do teste grátis, fora de qualquer trava do robô: grava o maior instante já visto e entrega o lembrete único.
-     * Devolve a vista da ativação (para o chamador saber se o teste acabou) ou `null` se não deu para ler. Nunca lança.
+     * Rodada dos planos com prazo, fora de qualquer trava do robô: grava o maior instante já visto e entrega o
+     * lembrete único (teste grátis a 2 dias ou plano pago a 5 dias). Devolve a vista da ativação (para o chamador
+     * saber se o teste ou plano acabou) ou `null` se não deu para ler. Nunca lança.
      */
-    private fun trialRound(app: Context): ActivationView? = try {
+    private fun licenseRound(app: Context): ActivationView? = try {
         runBlocking {
             val activation = ActivationRuntime.get(app)
             activation.initialize()
             activation.checkpointClock()
             val view = activation.view()
-            TrialReminder(app, zone = { businessZone(app) }).notifyIfDue(view, activation.effectiveNow())
+            val effectiveNow = activation.effectiveNow()
+            val storeZone = { businessZone(app) }
+            TrialReminder(app, zone = storeZone).notifyIfDue(view, effectiveNow)
+            PaidReminder(app, zone = storeZone).notifyIfDue(view, effectiveNow)
             view
         }
     } catch (error: Exception) {
-        Log.w(TAG, "rodada do teste grátis falhou: ${error.javaClass.simpleName}")
+        Log.w(TAG, "rodada da licença falhou: ${error.javaClass.simpleName}")
         null
     }
 

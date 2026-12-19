@@ -159,14 +159,15 @@ class ActivationControllerTest {
         assertEquals(ActivationResult.INVALID_CODE, c.activate(impostor.issuer().issue(device)))
     }
 
-    @Test fun monthlyToken_isInvalid() = runBlocking {
-        // O teste grátis (plano trial) passou a ser aceito: ver ActivationTrialTest. O mensal continua recusado.
+    @Test fun monthlyWithWrongStatusOrNoExpiry_isInvalid() = runBlocking {
+        // O plano pago com prazo (plan monthly, status active, expiresAt válido) é aceito: ver ActivationPaidTest.
+        // Status diferentes de "active" ou sem vencimento continuam recusados (inclusive de outro aparelho).
         val future = "2099-01-01T00:00:00Z"
         val tokens = listOf(
-            keys.handSigned(keys.claims(device, "monthly", "active", future)),
             keys.handSigned(keys.claims(device, "monthly", "past_due", future)),
-            // plano de outro aparelho também não vira WRONG_DEVICE: não é um produto vendável
-            keys.handSigned(keys.claims(otherDevice, "monthly", "active", future)),
+            keys.handSigned(keys.claims(device, "monthly", "trialing", future)),
+            keys.handSigned(keys.claims(device, "monthly", "active", null)),
+            keys.handSigned(keys.claims(otherDevice, "monthly", "past_due", future)),
         )
         for (token in tokens) {
             val store = FakeStore()

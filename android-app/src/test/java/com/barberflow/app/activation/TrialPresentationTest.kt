@@ -61,4 +61,40 @@ class TrialPresentationTest {
         assertFalse("vencido nunca é 'termina logo'", isTrialEndingSoon(endsAt, endsAt))
         assertFalse(isTrialEndingSoon(endsAt, endsAt.plusSeconds(1)))
     }
+
+    // ---- plano pago com prazo ----
+
+    /** 23:59:59 de sábado, 18/04/2026 em São Paulo = 02:59:59 UTC de domingo, 19/04/2026. */
+    private val paidEndsAt = Instant.parse("2026-04-19T02:59:59Z")
+
+    @Test fun `paid texts use the business zone date word for word`() {
+        assertEquals("Plano pago até sábado, 18/04", paidStatusText(paidEndsAt, saoPaulo))
+        assertEquals("Seu plano termina sábado, 18/04. Fale com a gente para renovar.", paidBannerText(paidEndsAt, saoPaulo))
+        assertEquals("Seu plano termina sábado, 18/04", paidReminderTitle(paidEndsAt, saoPaulo))
+        assertEquals("Plano pago acabou", PAID_OVER_STATUS)
+        assertEquals(
+            "Seu plano terminou em 18/04. Seus dados estão salvos. O atendimento automático parou. Para continuar, fale com a gente.",
+            paidExpiredMessage(paidEndsAt, saoPaulo),
+        )
+        assertEquals(
+            "Seu plano terminou. Seus dados estão salvos. O atendimento automático parou. Para continuar, fale com a gente.",
+            paidExpiredMessage(null, saoPaulo),
+        )
+        // Controle negativo: no UTC o mesmo instante já virou domingo, 19/04.
+        assertEquals("Plano pago até domingo, 19/04", paidStatusText(paidEndsAt, ZoneOffset.UTC))
+        assertEquals(
+            "Seu plano terminou em 19/04. Seus dados estão salvos. O atendimento automático parou. Para continuar, fale com a gente.",
+            paidExpiredMessage(paidEndsAt, ZoneOffset.UTC),
+        )
+    }
+
+    @Test fun `paid ending soon means five days or less and still valid`() {
+        val window = Duration.ofDays(5)
+        assertTrue(isPaidEndingSoon(paidEndsAt, paidEndsAt.minus(window)))
+        assertTrue(isPaidEndingSoon(paidEndsAt, paidEndsAt.minusSeconds(1)))
+        assertFalse(isPaidEndingSoon(paidEndsAt, paidEndsAt.minus(window).minusSeconds(1)))
+        assertFalse(isPaidEndingSoon(paidEndsAt, paidEndsAt.minus(Duration.ofDays(25))))
+        assertFalse("vencido nunca é 'termina logo'", isPaidEndingSoon(paidEndsAt, paidEndsAt))
+        assertFalse(isPaidEndingSoon(paidEndsAt, paidEndsAt.plusSeconds(1)))
+    }
 }

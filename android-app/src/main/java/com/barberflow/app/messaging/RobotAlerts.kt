@@ -19,7 +19,7 @@ import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 
 /** Por que o robô parou (spec A). Os avisos graves tocam; a pausa da hora é só um aviso silencioso. */
-enum class RobotAlertKind { FALHAS, DESCONECTADO, PERMISSAO, PAUSA_HORA, ATIVACAO, TESTE_VENCIDO }
+enum class RobotAlertKind { FALHAS, DESCONECTADO, PERMISSAO, PAUSA_HORA, ATIVACAO, TESTE_VENCIDO, PLANO_VENCIDO }
 
 /**
  * O aviso à dona, no celular, quando o robô para (spec aprovada 17/12/2026).
@@ -175,12 +175,17 @@ internal class RobotAlerts(
             RobotAlertKind.PERMISSAO -> { title = TITLE_STOPPED; text = TEXT_PERMISSAO }
             RobotAlertKind.ATIVACAO -> { title = TITLE_STOPPED; text = TEXT_ATIVACAO }
             RobotAlertKind.TESTE_VENCIDO -> { title = TITLE_STOPPED; text = TEXT_TESTE_VENCIDO }
+            RobotAlertKind.PLANO_VENCIDO -> { title = TITLE_STOPPED; text = TEXT_PLANO_VENCIDO }
             RobotAlertKind.PAUSA_HORA -> {
                 title = pauseTitle(resumeAt!!, zone())
                 text = pauseText(resumeAt, zone())
             }
         }
-        val (requestCode, contentIntent) = if (kind == RobotAlertKind.ATIVACAO || kind == RobotAlertKind.TESTE_VENCIDO) {
+        val (requestCode, contentIntent) = if (
+            kind == RobotAlertKind.ATIVACAO ||
+            kind == RobotAlertKind.TESTE_VENCIDO ||
+            kind == RobotAlertKind.PLANO_VENCIDO
+        ) {
             REQUEST_OPEN_ACTIVATION to MainActivity.openActivationIntent(context)
         } else {
             REQUEST_OPEN_APP to Intent(context, MainActivity::class.java)
@@ -229,9 +234,11 @@ internal class RobotAlerts(
     companion object {
         private const val TAG = "RobotAlerts"
 
-        /** Os dois avisos que dizem "falta licença": só a ativação de verdade os desfaz, nunca a volta do ouvinte. */
+        /** Os avisos que dizem "falta licença": só a ativação de verdade os desfaz, nunca a volta do ouvinte. */
         private fun isActivationKind(kindName: String?): Boolean =
-            kindName == RobotAlertKind.ATIVACAO.name || kindName == RobotAlertKind.TESTE_VENCIDO.name
+            kindName == RobotAlertKind.ATIVACAO.name ||
+                kindName == RobotAlertKind.TESTE_VENCIDO.name ||
+                kindName == RobotAlertKind.PLANO_VENCIDO.name
         private val LOCK = Any()
         const val CHANNEL_PARADO = "robo_parado"
         const val CHANNEL_PAUSA = "robo_pausa"
@@ -252,6 +259,8 @@ internal class RobotAlerts(
             "O Salão em Dia não está ativado neste aparelho; o robô parou. Toque para ativar."
         const val TEXT_TESTE_VENCIDO =
             "Seu teste grátis acabou; o atendimento automático parou. Toque aqui para continuar."
+        const val TEXT_PLANO_VENCIDO =
+            "Seu plano acabou; o atendimento automático parou. Toque aqui para continuar."
 
         private val CLOCK: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm")
 

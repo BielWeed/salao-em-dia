@@ -167,6 +167,16 @@ class TrialReminderTest {
         assertTrue(reminder().notifyIfDue(view(), withinTwoDays))
     }
 
+    @Test fun `a paid plan ending in two days never triggers the trial reminder`() {
+        // O plano pago tem o seu próprio lembrete (PaidReminder, 5 dias); o do teste não pode disparar por ele.
+        val paid = ActivationView(
+            initialized = true, deviceCode = "ABCD-EFGH", activated = true, problem = null,
+            plan = ActivationPlan.PAID, expiresAt = endsAt, licenseId = license,
+        )
+        assertFalse(reminder().notifyIfDue(paid, withinTwoDays))
+        assertNull(posted())
+    }
+
     @Test fun `cancel removes only the reminder`() {
         reminder().notifyIfDue(view(), withinTwoDays)
         RobotAlerts(context).raise(RobotAlertKind.ATIVACAO)

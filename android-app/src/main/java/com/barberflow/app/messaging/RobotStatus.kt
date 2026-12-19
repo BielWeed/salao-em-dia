@@ -14,6 +14,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import com.barberflow.app.activation.ActivationRuntime
+import com.barberflow.app.activation.isPaidEndingSoon
 import com.barberflow.app.activation.isTrialEndingSoon
 import com.barberflow.app.data.AppDatabase
 import com.barberflow.app.data.ConversationSessionEntity
@@ -84,8 +85,14 @@ data class RobotStatus(
     val trialEndingSoon: Boolean = false,
     /** O teste grátis guardado neste aparelho já venceu (o robô parou, os dados continuam). */
     val trialExpired: Boolean = false,
-    /** Código do aparelho já formatado (botão de enviar pelo WhatsApp na faixa de teste vencido). */
+    /** Código do aparelho já formatado (botão de enviar pelo WhatsApp na faixa de teste/plano vencido). */
     val deviceCode: String? = null,
+    /** Fim do plano pago (ativo OU vencido, para a frase "Seu plano terminou em dd/MM"; `null` fora de plano pago). */
+    val paidEndsAt: Instant? = null,
+    /** Faltam 5 dias ou menos para o plano pago ativo acabar (só aí a faixa do painel aparece). */
+    val paidEndingSoon: Boolean = false,
+    /** O plano pago guardado neste aparelho já venceu (o robô parou, os dados continuam). */
+    val paidExpired: Boolean = false,
 ) {
     val isActive: Boolean get() =
         !paused &&
@@ -180,8 +187,11 @@ suspend fun readRobotStatus(
     val activation = ActivationRuntime.get(context).also { it.initialize() }
     val view = activation.view()
     val licensed = view.automationAllowed
+    val effectiveNow = activation.effectiveNow()
     // Só um teste ATIVO tem data de término para a faixa; vencido mostra a frase de "teste acabou" (trialExpired).
-    val trialEndsAt = if (view.trialActive) view.trialExpiresAt else null
+    val trialEndsAt = if (view.trialActive) view.expiresAt else null
+    // Plano pago guarda o vencimento tanto ativo (faixa dos últimos 5 dias) quanto vencido ("terminou em dd/MM").
+    val paidEndsAt = if (view.paidActive || view.paidExpired) view.expiresAt else null
     // Esta leitura roda a cada 1,5 s com a tela aberta: entrega aqui o aviso que a trava deixou gravado (fora dela) e,
     // se o robô voltou, apaga o aviso. Nunca derruba a leitura.
     try {
@@ -203,9 +213,12 @@ suspend fun readRobotStatus(
         androidSupported = isAndroidSupportedForRobot(sdkInt),
         alertsEnabled = RobotAlerts.areAlertsEnabled(context),
         trialEndsAt = trialEndsAt,
-        trialEndingSoon = trialEndsAt != null && isTrialEndingSoon(trialEndsAt, activation.effectiveNow()),
+        trialEndingSoon = trialEndsAt != null && isTrialEndingSoon(trialEndsAt, effectiveNow),
         trialExpired = view.trialExpired,
         deviceCode = view.deviceCode,
+        paidEndsAt = paidEndsAt,
+        paidEndingSoon = view.paidActive && paidEndsAt != null && isPaidEndingSoon(paidEndsAt, effectiveNow),
+        paidExpired = view.paidExpired,
     )
 }
 
