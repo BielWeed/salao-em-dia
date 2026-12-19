@@ -430,6 +430,41 @@ class ActivationPanelScreenTest {
         }
     }
 
+    @Test(timeout = 60_000)
+    fun `extending the trial with a later trial code removes the old trial reminder from the tray`() {
+        withTrialRuntime { keys, deviceId, activation ->
+            val context = ApplicationProvider.getApplicationContext<Context>()
+            val notifications = context.getSystemService(NotificationManager::class.java)
+            activateTrialNow(keys, deviceId, activation)
+            shadowOf(RuntimeEnvironment.getApplication()).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
+            // O lembrete do teste antigo ("termina sábado, 26/12") está na bandeja.
+            trialNow = trialEnd.minus(java.time.Duration.ofDays(1))
+            assertTrue(com.barberflow.app.messaging.TrialReminder(context).notifyIfDue(activation.view(), trialNow))
+            assertNotNull(shadowOf(notifications).getNotification(com.barberflow.app.messaging.TrialReminder.NOTIFICATION_ID))
+            try {
+                val activity = launch()
+                awaitLoaded(activity)
+                val laterEnd = trialEnd.plus(java.time.Duration.ofDays(7))
+                setText(activity, "Código de ativação", keys.trialToken(deviceId, trialNow, laterEnd))
+                click(activity, "Ativar")
+                awaitText(activity, "Pronto! Teste grátis ativado até sábado, 02/01.")
+                val deadline = System.currentTimeMillis() + 5_000L
+                while (shadowOf(notifications).getNotification(com.barberflow.app.messaging.TrialReminder.NOTIFICATION_ID) != null &&
+                    System.currentTimeMillis() < deadline
+                ) {
+                    Thread.sleep(25)
+                    settle()
+                }
+                assertNull(
+                    "o lembrete com a data antiga não pode ficar na bandeja depois do teste prorrogado",
+                    shadowOf(notifications).getNotification(com.barberflow.app.messaging.TrialReminder.NOTIFICATION_ID),
+                )
+            } finally {
+                notifications.cancelAll()
+            }
+        }
+    }
+
     // ---- plano pago com prazo na tela de Ativação ----
 
     private val paidStart = java.time.Instant.parse("2026-03-18T15:00:00Z") // quarta, 18/03/2026 12:00 em SP

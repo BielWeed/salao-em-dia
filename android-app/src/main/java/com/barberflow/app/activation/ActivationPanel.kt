@@ -243,12 +243,10 @@ fun ActivationPanel(
                                 withContext(Dispatchers.IO) {
                                     try {
                                         RobotAlerts(context).clearActivationAlert()
-                                        // Ativado para sempre ou plano pago novo: lembretes da licença anterior perderam o sentido.
-                                        val currentPlan = active.view().plan
-                                        if (currentPlan == ActivationPlan.LIFETIME || currentPlan == ActivationPlan.PAID) {
-                                            TrialReminder(context).cancel()
-                                            PaidReminder(context).cancel()
-                                        }
+                                        // Código novo (permanente, pago ou teste prorrogado): o lembrete da licença anterior,
+                                        // com a data antiga, perdeu o sentido. O da licença nova volta sozinho quando chegar a hora.
+                                        TrialReminder(context).cancel()
+                                        PaidReminder(context).cancel()
                                         reconcileRobotExtras(context)
                                     } catch (cancelled: CancellationException) {
                                         throw cancelled
