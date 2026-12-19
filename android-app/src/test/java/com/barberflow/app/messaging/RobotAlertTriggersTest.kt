@@ -396,22 +396,41 @@ class RobotAlertTriggersTest {
 
     @Test(timeout = 30_000) fun `queue unavailable pauses the robot and raises the failure alert`() {
         val controller = Robolectric.buildService(WhatsAppNotificationService::class.java).create()
-        val service = controller.get()
-        service.profileSerialProvider = { 7L }
-        controller.destroy() // sem fila: serviceDestroyed = true
-        service.onNotificationPosted(sbn(2, "oi", System.currentTimeMillis()))
-        assertTrue(settings().paused)
-        assertEquals(RobotAlerts.TEXT_FALHAS, requireNotNull(posted()).bigText())
+        try {
+            val service = controller.get()
+            service.profileSerialProvider = { 7L }
+            service.closeOperationalDispatcherForTest() // fila indisponível com serviço ainda vivo
+            service.onNotificationPosted(sbn(2, "oi", System.currentTimeMillis()))
+            assertTrue(settings().paused)
+            assertEquals(RobotAlerts.TEXT_FALHAS, requireNotNull(posted()).bigText())
+        } finally {
+            controller.destroy()
+        }
     }
 
     @Test(timeout = 30_000) fun `queue unavailable while the owner already paused stays silent`() {
         settings().paused = true
         val controller = Robolectric.buildService(WhatsAppNotificationService::class.java).create()
+        try {
+            val service = controller.get()
+            service.profileSerialProvider = { 7L }
+            service.closeOperationalDispatcherForTest()
+            service.onNotificationPosted(sbn(3, "oi", System.currentTimeMillis()))
+            assertNull(posted())
+        } finally {
+            controller.destroy()
+        }
+    }
+
+    @Test(timeout = 30_000) fun `late notification on destroyed service does not pause robot or raise failure alert`() {
+        val controller = Robolectric.buildService(WhatsAppNotificationService::class.java).create()
         val service = controller.get()
         service.profileSerialProvider = { 7L }
-        controller.destroy()
-        service.onNotificationPosted(sbn(3, "oi", System.currentTimeMillis()))
-        assertNull(posted())
+        controller.destroy() // instância destruída recebendo notificação atrasada do Handler
+        service.onNotificationPosted(sbn(4, "oi atrasado", System.currentTimeMillis()))
+        assertFalse("notificação atrasada após onDestroy não pode pausar o robô", settings().paused)
+        assertNull("notificação atrasada após onDestroy não pode levantar aviso FALHAS", posted())
+        assertFalse("não pode registrar pausa", settings().lastDiagnostic.startsWith("Pausado"))
     }
 
     @Test fun `listener lost with the notification permission revoked raises the permission alert right away`() {

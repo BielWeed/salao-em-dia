@@ -3422,4 +3422,139 @@ class OperationalMessageProcessorTest {
             settings.clearLocalData()
         }
     }
+
+    // ---------- nº8b: mensagem editada durante a espera com 0 tentativas ----------
+
+    @Test fun `edited message during pacing rescues pending prompt with zero attempts without duplicating on replay`() = runBlocking {
+        // Parte A: cliente vinculado manda "oi" e edita durante o ReplyPacing (mesmo timestamp, nova chave).
+        val editTs = clock - 2_000L
+        val original = event("edit-wait-orig", "oi", time = editTs)
+        var snapshotValid = true
+        val deferredProc = OperationalMessageProcessor(
+            db = db,
+            adapter = fake,
+            enabled = { true },
+            now = { editTs },
+            replyPacing = ReplyPacing { snapshotValid = false },
+            snapshotCurrent = { snapshotValid },
+        )
+        assertNull(deferredProc.process(batch(original)))
+        val pending = requireNotNull(db.dao().outboxMessage("reply:edit-wait-orig"))
+        assertEquals("PENDING", pending.state)
+        assertEquals(0, pending.attempts)
+        assertEquals(editTs, bindings.get(chat)?.lastProcessedAt)
+        assertEquals("SERVICE", db.dao().conversation(chat)?.step)
+        assertTrue(fake.sent.isEmpty())
+
+        val edited = event("edit-wait-replaced", "oii", time = editTs)
+        val editedBatch = batch(edited)
+        val rescueProc = processor()
+        assertEquals(SendResult.Sent, rescueProc.process(editedBatch))
+        assertEquals("reply:edit-wait-orig", rescueProc.lastCarriedOutboxId)
+        assertEquals(1, fake.sent.size)
+        assertTrue(fake.sent.single().second.contains("1️⃣ *Agendar horário*"))
+        assertEquals("SENT", db.dao().outboxMessage("reply:edit-wait-orig")?.state)
+        assertNull(db.dao().outboxMessage("reply:edit-wait-replaced"))
+        assertTrue(hasInboundEvent("edit-wait-replaced"))
+
+        // Reprocessar a notificação editada não duplica a resposta.
+        assertNull(processor().process(editedBatch))
+        assertEquals(1, fake.sent.size)
+
+        // Parte B: cliente novo em ASK_NAME edita durante o pacing, e o resgate também sofre Defer antes do envio;
+        // ao reprocessar (ex.: reconexão do ouvinte), a pergunta do nome com 0 tentativas ainda é entregue.
+        val newChat = "wa:" + "e".repeat(64)
+        val askTs = clock - 3_000L
+        val firstAsk = OperationalEvent("edit-ask-orig", "Oi", askTs, own = false)
+        fun newBatch(vararg evs: OperationalEvent) =
+            OperationalBatch(newChat, OperationalIdentitySource.SHORTCUT, "Visitante", evs.toList())
+        var askSnapshotValid = true
+        val askDeferredProc = OperationalMessageProcessor(
+            db = db,
+            adapter = fake,
+            enabled = { true },
+            now = { askTs },
+            replyPacing = ReplyPacing { askSnapshotValid = false },
+            snapshotCurrent = { askSnapshotValid },
+        )
+        assertNull(askDeferredProc.process(newBatch(firstAsk)))
+        assertEquals("ASK_NAME", db.dao().conversation(newChat)?.step)
+        assertEquals("PENDING", db.dao().outboxMessage("reply:edit-ask-orig")?.state)
+        assertEquals(0, db.dao().outboxMessage("reply:edit-ask-orig")?.attempts)
+
+        val editedAsk = OperationalEvent("edit-ask-replaced", "Oi, boa tarde", askTs, own = false)
+        val editedAskBatch = newBatch(editedAsk)
+        askSnapshotValid = true
+        assertNull(askDeferredProc.process(editedAskBatch))
+        assertEquals("PENDING", db.dao().outboxMessage("reply:edit-ask-orig")?.state)
+        assertEquals(0, db.dao().outboxMessage("reply:edit-ask-orig")?.attempts)
+        assertTrue(hasInboundEvent("edit-ask-replaced"))
+
+        val sentAskProc = processor()
+        assertEquals(SendResult.Sent, sentAskProc.process(editedAskBatch))
+        assertEquals("reply:edit-ask-orig", sentAskProc.lastCarriedOutboxId)
+        assertEquals("SENT", db.dao().outboxMessage("reply:edit-ask-orig")?.state)
+        assertEquals(2, fake.sent.size)
+        assertTrue(fake.sent.last().second.contains("qual é o seu *nome*", ignoreCase = true))
+
+        // Depois que a pergunta do nome saiu, o nome enviado pelo cliente é confirmado normalmente.
+        val nameEvent = OperationalEvent("edit-ask-name", "Lucas", clock, own = false)
+        assertEquals(SendResult.Sent, processor().process(newBatch(editedAsk, nameEvent)))
+        val clientId = requireNotNull(bindings.get(newChat)?.clientId)
+        val confirmed = requireNotNull(db.dao().client(clientId))
+        assertTrue(confirmed.nameConfirmed)
+        assertEquals("Lucas", confirmed.name)
+    }
+
+    @Test fun `edited message during pacing rescues pending review via Unavailable retry without confirming booking`() = runBlocking {
+        advanceSteps("edit-rev-", listOf("oi", "1", "1", "1", "1"))
+        assertEquals("TIME", db.dao().conversation(chat)?.step)
+        val repliesBefore = fake.sent.size
+
+        // Em TIME, cliente escolhe "2" (10:00 -> REVIEW), mas a resposta fica adiada no ReplyPacing (0 tentativas).
+        val editTs = clock - 5L
+        var nowMs = clock
+        var snapshotValid = true
+        val pickTwo = event("edit-rev-pick", "2", time = editTs)
+        assertNull(
+            OperationalMessageProcessor(
+                db = db,
+                adapter = fake,
+                enabled = { true },
+                now = { nowMs },
+                replyPacing = ReplyPacing { snapshotValid = false },
+                snapshotCurrent = { snapshotValid },
+            ).process(batch(pickTwo)),
+        )
+        assertEquals("REVIEW", db.dao().conversation(chat)?.step)
+        assertEquals("PENDING", db.dao().outboxMessage("reply:edit-rev-pick")?.state)
+        assertEquals(0, db.dao().outboxMessage("reply:edit-rev-pick")?.attempts)
+        assertTrue(db.dao().appointments().first().isEmpty())
+        assertEquals(repliesBefore, fake.sent.size)
+
+        // Cliente edita "2" para "1" no mesmo segundo: a edição não confirma o horário, mas resgata o resumo pendente;
+        // se essa tentativa der Unavailable, agenda retry e entrega o resumo depois do backoff.
+        val editedBatch = batch(event("edit-rev-edited", "1", time = editTs))
+        val unavailable = object : MessagingAdapter {
+            override suspend fun send(conversationId: String, body: String) =
+                SendResult.Unavailable("Notificação indisponível")
+        }
+        val firstRescue = OperationalMessageProcessor(db, unavailable, { true }, now = { nowMs })
+        assertTrue(firstRescue.process(editedBatch) is SendResult.Unavailable)
+        assertEquals("reply:edit-rev-pick", firstRescue.lastCarriedOutboxId)
+        val afterUnavail = requireNotNull(db.dao().outboxMessage("reply:edit-rev-pick"))
+        assertEquals("PENDING", afterUnavail.state)
+        assertEquals(1, afterUnavail.attempts)
+        assertEquals(afterUnavail.nextAttemptAt, findOperationalPendingRetryAt(db, editedBatch, firstRescue.lastCarriedOutboxId))
+        assertTrue("Mensagem editada para '1' no mesmo segundo não pode confirmar agendamento", db.dao().appointments().first().isEmpty())
+        assertEquals("REVIEW", db.dao().conversation(chat)?.step)
+
+        nowMs = afterUnavail.nextAttemptAt
+        assertEquals(SendResult.Sent, OperationalMessageProcessor(db, fake, { true }, now = { nowMs }).process(editedBatch))
+        assertEquals("SENT", db.dao().outboxMessage("reply:edit-rev-pick")?.state)
+        assertTrue(db.dao().appointments().first().isEmpty())
+        assertEquals("REVIEW", db.dao().conversation(chat)?.step)
+        assertEquals(repliesBefore + 1, fake.sent.size)
+        assertTrue(fake.sent.last().second.contains("*Hora:* 10:00"))
+    }
 }

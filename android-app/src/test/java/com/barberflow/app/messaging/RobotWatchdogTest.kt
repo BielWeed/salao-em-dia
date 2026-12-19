@@ -132,6 +132,40 @@ class RobotWatchdogTest {
         assertEquals(1, alarms().size)
     }
 
+    @Test fun `run arms the next alarm before reading the license and keeps it if the license check throws`() {
+        RobotWatchdog.arm(context)
+        shadowOf(alarmManager).scheduledAlarms.clear()
+        var alarmsDuringLicenseCheck = -1
+        robotLicenseProvider = {
+            alarmsDuringLicenseCheck = alarms().size
+            throw IllegalStateException("leitura de licença falhou")
+        }
+
+        RobotWatchdog.run(context)
+
+        assertEquals("o próximo alarme já deve estar armado antes de ler a licença", 1, alarmsDuringLicenseCheck)
+        assertEquals("mesmo se a leitura de licença falhar, o vigia continua armado", 1, alarms().size)
+        assertTrue("nextTickAt foi renovado para o próximo alarme", RobotWatchState(context).nextTickAt > System.currentTimeMillis())
+    }
+
+    @Test fun `a fired tick clears nextTickAt right away so ensureArmed re-arms even with the old PendingIntent still alive`() {
+        // No Android o PendingIntent continua existindo depois que o alarme dispara (FLAG_NO_CREATE não prova alarme
+        // armado). Aqui o PendingIntent fica vivo de propósito (alarme ainda listado), como no aparelho.
+        RobotWatchdog.arm(context)
+        val first = alarms().single().triggerAtTime
+        shadowOf(android.os.Looper.getMainLooper()).idleFor(java.time.Duration.ofMinutes(1))
+
+        // Simula o executor de fundo travado: o tick chega, mas a rodada não roda.
+        RobotWatchdog.background = { }
+        RobotWatchdogReceiver().onReceive(context, Intent(RobotWatchdog.ACTION_TICK))
+        assertEquals("início do tick zera nextTickAt", 0L, RobotWatchState(context).nextTickAt)
+
+        RobotWatchdog.ensureArmed(context)
+
+        assertTrue("ensureArmed percebe nextTickAt zerado e rearma", alarms().single().triggerAtTime > first)
+        assertTrue(RobotWatchState(context).nextTickAt > System.currentTimeMillis())
+    }
+
     @Test fun `connected listener is never touched by a run, however many`() {
         MessagingSettings(context).setListenerConnected(true)
         repeat(5) { RobotWatchdog.run(context) }
@@ -149,6 +183,41 @@ class RobotWatchdogTest {
         val raised = requireNotNull(alert())
         assertEquals(RobotAlerts.TEXT_DESCONECTADO, raised.extras.getCharSequence(Notification.EXTRA_BIG_TEXT).toString())
         assertEquals(RobotAlerts.CHANNEL_PARADO, raised.channelId)
+    }
+
+    @Test fun `watchdog tries to recover before raising DESCONECTADO and stays quiet if recovery reconnects`() {
+        RobotWatchState(context).disconnectedStrikes = 1
+        var hadAlertDuringRecover = false
+        AppStartup.listenerRebinder = {
+            rebinds++
+            hadAlertDuringRecover = alert() != null
+            MessagingSettings(context).setListenerConnected(true)
+        }
+
+        RobotWatchdog.run(context)
+
+        assertEquals("tentou religar", 1, rebinds)
+        assertFalse("não pode levantar aviso antes de tentar religar", hadAlertDuringRecover)
+        assertNull("se o recover reconectou o ouvinte, não levanta aviso DESCONECTADO", alert())
+        assertEquals(0, RobotWatchState(context).disconnectedStrikes)
+    }
+
+    @Test fun `watchdog calls recover before raising DESCONECTADO even when recovery does not reconnect`() {
+        RobotWatchState(context).disconnectedStrikes = 1
+        var hadAlertDuringRecover = false
+        AppStartup.listenerRebinder = {
+            rebinds++
+            hadAlertDuringRecover = alert() != null
+        }
+
+        RobotWatchdog.run(context)
+
+        assertEquals(1, rebinds)
+        assertFalse("recover tem de rodar antes de postar o aviso DESCONECTADO", hadAlertDuringRecover)
+        assertEquals(
+            RobotAlerts.TEXT_DESCONECTADO,
+            requireNotNull(alert()).extras.getCharSequence(Notification.EXTRA_BIG_TEXT).toString(),
+        )
     }
 
     @Test fun `third and fourth runs still down do not ring again`() {
@@ -352,17 +421,43 @@ class RobotWatchdogTest {
     @Test fun `after a boot the first tick already alerts when the listener never came back and permission exists`() {
         RobotWatchdogReceiver().onReceive(context, Intent(Intent.ACTION_BOOT_COMPLETED))
         assertNull("o boot em si não avisa", alert())
+        assertEquals("o boot já tenta religar o ouvinte desconectado", 1, rebinds)
         RobotWatchdog.run(context) // ~10 min depois, ainda desconectado
         assertNotNull(alert())
-        assertEquals(1, rebinds)
+        assertEquals("tenta religar de novo na primeira rodada antes de avisar", 2, rebinds)
+    }
+
+    @Test fun `boot and package replaced recover a disconnected listener with permission right away`() {
+        for (action in listOf(Intent.ACTION_BOOT_COMPLETED, Intent.ACTION_MY_PACKAGE_REPLACED)) {
+            rebinds = 0
+            MessagingSettings(context).setListenerConnected(false)
+            grantListener(true)
+            RobotWatchdogReceiver().onReceive(context, Intent(action))
+            assertEquals("$action deve tentar religar ouvinte desconectado com permissão", 1, rebinds)
+        }
+
+        // Ouvinte já conectado: nunca toca nele no boot ou atualização.
+        rebinds = 0
+        MessagingSettings(context).setListenerConnected(true)
+        RobotWatchdogReceiver().onReceive(context, Intent(Intent.ACTION_BOOT_COMPLETED))
+        RobotWatchdogReceiver().onReceive(context, Intent(Intent.ACTION_MY_PACKAGE_REPLACED))
+        assertEquals("ouvinte conectado não sofre rebind no boot/atualização", 0, rebinds)
+
+        // Sem permissão: nunca tenta religar no boot ou atualização.
+        MessagingSettings(context).setListenerConnected(false)
+        grantListener(false)
+        RobotWatchdogReceiver().onReceive(context, Intent(Intent.ACTION_BOOT_COMPLETED))
+        RobotWatchdogReceiver().onReceive(context, Intent(Intent.ACTION_MY_PACKAGE_REPLACED))
+        assertEquals("sem permissão não tenta religar no boot/atualização", 0, rebinds)
     }
 
     @Test fun `after a boot with the listener back the first tick stays quiet`() {
         RobotWatchdogReceiver().onReceive(context, Intent(Intent.ACTION_MY_PACKAGE_REPLACED))
+        assertEquals("a atualização já tenta religar enquanto está desconectado", 1, rebinds)
         MessagingSettings(context).setListenerConnected(true)
         RobotWatchdog.run(context)
         assertNull(alert())
-        assertEquals(0, rebinds)
+        assertEquals("com o ouvinte de volta, a primeira rodada não toca nele", 1, rebinds)
         assertEquals(0, RobotWatchState(context).disconnectedStrikes)
     }
 

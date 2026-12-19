@@ -455,20 +455,20 @@ class OperationalMessageProcessor(
                                     it.id in batchOutboxIds &&
                                     it.attempts < 3
                             }
-                        // Aviso/lembrete do pedido de barbeiro que veio de carona num balão posterior e já foi tentado uma vez
-                        // (notificação indisponível): é a mesma resposta, tentada de novo, mesmo sem o "atendente" original no lote.
+                        // Aviso/lembrete do pedido de barbeiro ainda pendente (inclusive com 0 tentativas, quando a
+                        // mensagem foi editada durante a espera ou o envio ficou adiado): sai mesmo sem a chave original.
                         ?: dao.pendingOutboxForConversation(batch.identityHash)
                             .lastOrNull {
-                                stillWaitingForBarber && HumanWaiting.isNotice(it.deduplicationKey) && it.attempts in 1..2
+                                stillWaitingForBarber && HumanWaiting.isNotice(it.deduplicationKey) && it.attempts < 3
                             }
-                        // Prompt preservado (lista reconstruída, pergunta do nome) que veio de carona num balão posterior
-                        // e já foi tentado uma vez (notificação indisponível): é a mesma resposta, tentada de novo.
+                        // Prompt pendente (resposta de mensagem editada na espera, lista reconstruída, pergunta do nome),
+                        // inclusive com 0 tentativas: é a mesma resposta, mesmo sem a chave original no lote.
                         ?: dao.pendingOutboxForConversation(batch.identityHash)
                             .lastOrNull {
                                 activePromptSession &&
                                     !it.deduplicationKey.startsWith(PersistentConversationCoordinator.CONFIRMATION_DEDUP_PREFIX) &&
                                     !HumanWaiting.isNotice(it.deduplicationKey) &&
-                                    it.attempts in 1..2
+                                    it.attempts < 3
                             }
                     if (pendingPrompt != null && none { it.first.id == pendingPrompt.id }) {
                         if (pendingPrompt.id !in batchOutboxIds) carriedRetryId = pendingPrompt.id

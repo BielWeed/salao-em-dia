@@ -52,7 +52,7 @@ class BarberCarriedNoticeRetryTest : BarberWaitingTestBase() {
         assertEquals(listOf(confirmation), sent())
     }
 
-    @Test fun `a notice that was never attempted is not resurrected by replaying an old notification`() = runBlocking {
+    @Test fun `a notice with zero attempts is not resurrected by an older notification and goes out when the current notification is reprocessed`() = runBlocking {
         askDeferred()
         t = clock + 60_000L
         var valid = true
@@ -62,9 +62,31 @@ class BarberCarriedNoticeRetryTest : BarberWaitingTestBase() {
         assertEquals(0, db.dao().outboxMessage("reply:e1")?.attempts)
         assertNull(findOperationalPendingRetryAt(db, second))
         t += 1_000L
-        proc().process(second)
-        assertTrue("só um balão NOVO do cliente leva o aviso adiado", sent().isEmpty())
+        // Notificação anterior ao watermark atual não ressuscita o aviso.
+        proc().process(batch(event("e1", "atendente", clock)))
+        assertTrue("notificação antiga não ressuscita aviso pendente", sent().isEmpty())
+        assertEquals("PENDING", db.dao().outboxMessage("reply:e1")?.state)
+        // Reprocessar a notificação atual (ex.: reconexão durante a espera) entrega o aviso uma única vez.
+        assertEquals(SendResult.Sent, proc().process(second))
+        assertEquals(listOf(confirmation), sent())
+        assertEquals("SENT", db.dao().outboxMessage("reply:e1")?.state)
+        assertNull(proc().process(second))
         clientSays("e3", "alô", 2)
+        assertEquals(listOf(confirmation), sent())
+    }
+
+    @Test fun `edited attendant request during pacing delivers pending notice with zero attempts once`() = runBlocking {
+        askDeferred()
+        assertEquals(0, db.dao().outboxMessage("reply:e1")?.attempts)
+        t = clock + 1_000L
+        // Edição no WhatsApp: mesmo timestamp da mensagem original com nova chave.
+        val edited = batch(event("e1-edit", "atendente por favor", clock))
+        assertEquals(SendResult.Sent, proc().process(edited))
+        assertEquals(listOf(confirmation), sent())
+        assertEquals("SENT", db.dao().outboxMessage("reply:e1")?.state)
+        assertNull(db.dao().outboxMessage("reply:e1-edit"))
+        // Reprocessar a notificação editada não duplica o aviso.
+        assertNull(proc().process(edited))
         assertEquals(listOf(confirmation), sent())
     }
 

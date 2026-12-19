@@ -236,4 +236,98 @@ class ListenerReconnectTest {
             settings.clearLocalData()
         }
     }
+
+    @Test(timeout = 30_000)
+    fun `onListenerConnected rereads the tray shortly after a failed first read`() {
+        val settings = MessagingSettings(context).apply {
+            setListenerConnected(false)
+            clearLocalData()
+            operationalEnabled = true
+            paused = false
+        }
+        val controller = Robolectric.buildService(WhatsAppNotificationService::class.java).create()
+        try {
+            val service = controller.get()
+            assertEquals(listOf(1_000L, 3_000L), service.reconnectSweepRetryDelaysMs)
+            service.reconnectSweepRetryDelaysMs = listOf(40L, 80L)
+            service.profileSerialProvider = { 7L }
+            service.rebindRequester = { }
+            val sbn = operationalNotification(id = 10, body = "oi após falha transitória", postTime = 1_000L, shortcut = "chat-retry-1")
+            val reads = AtomicInteger(0)
+            // 1ª leitura falha (exceção), 2ª vem nula, 3ª funciona: as duas formas de falha caem na releitura.
+            service.activeNotificationsProvider = {
+                when (reads.incrementAndGet()) {
+                    1 -> throw SecurityException("ouvinte ainda não vinculado")
+                    2 -> null
+                    else -> arrayOf(sbn)
+                }
+            }
+            val handled = CopyOnWriteArrayList<QueuedOperationalWork>()
+            val latch = CountDownLatch(1)
+            service.operationalAttemptHandler = { work ->
+                handled += work
+                latch.countDown()
+                null
+            }
+
+            service.onListenerConnected()
+
+            assertTrue("a releitura recupera o que estava na bandeja", latch.await(5, TimeUnit.SECONDS))
+            assertEquals(sbn.key, handled.first().notificationKey)
+            assertFalse(settings.paused)
+        } finally {
+            controller.destroy()
+            settings.setListenerConnected(false)
+            settings.clearLocalData()
+        }
+    }
+
+    @Test(timeout = 30_000)
+    fun `onListenerDisconnected cancels pending reconnect sweep retry`() {
+        val settings = MessagingSettings(context).apply {
+            setListenerConnected(false)
+            clearLocalData()
+            operationalEnabled = true
+            paused = false
+        }
+        val controller = Robolectric.buildService(WhatsAppNotificationService::class.java).create()
+        try {
+            val service = controller.get()
+            service.reconnectSweepRetryDelaysMs = listOf(40L, 300L)
+            service.listenerAccessReader = { true }
+            service.rebindRequester = { }
+            val reads = AtomicInteger(0)
+            val firstRetryHappened = CountDownLatch(1)
+            service.activeNotificationsProvider = {
+                when (reads.incrementAndGet()) {
+                    1 -> null
+                    2 -> {
+                        firstRetryHappened.countDown()
+                        emptyArray()
+                    }
+                    else -> null
+                }
+            }
+
+            // Controle: sem desconectar, a releitura realmente dispara.
+            service.onListenerConnected()
+            assertTrue("releitura deve disparar quando continua conectado", firstRetryHappened.await(5, TimeUnit.SECONDS))
+            assertEquals(2, reads.get())
+
+            // Agora desconecta logo após a falha inicial: a nova releitura pendente precisa ser cancelada.
+            service.reconnectSweepRetryDelaysMs = listOf(150L, 300L)
+            service.onListenerConnected()
+            assertEquals(3, reads.get())
+
+            service.onListenerDisconnected()
+            Thread.sleep(350)
+
+            assertEquals("releitura pendente deve ser cancelada ao desconectar", 3, reads.get())
+            assertFalse(settings.listenerConnected)
+        } finally {
+            controller.destroy()
+            settings.setListenerConnected(false)
+            settings.clearLocalData()
+        }
+    }
 }
