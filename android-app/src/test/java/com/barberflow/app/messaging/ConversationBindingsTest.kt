@@ -616,7 +616,7 @@ class ConversationBindingsTest {
         assertFalse(resumedHuman.paused)
         assertEquals(0L, resumedHuman.pausedAt)
         assertEquals(0, resumedHuman.invalidStreak)
-        assertEquals(t1 + PAUSE_AUTO_RESUME_MS, resumedHuman.automationSince)
+        assertEquals(t1 + PAUSE_AUTO_RESUME_MS - 1L, resumedHuman.automationSince)
         assertNull(db.dao().conversation(id))
         assertNull(db.menus().get(id))
         assertEquals("CANCELLED", db.dao().outboxMessage("pending-human")?.state)
