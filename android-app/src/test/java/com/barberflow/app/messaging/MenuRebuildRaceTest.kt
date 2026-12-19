@@ -624,4 +624,73 @@ class MenuRebuildRaceTest : BarberWaitingTestBase() {
         assertEquals("REVIEW", db.dao().conversation(chat)?.step)
         assertEquals("10:00", db.dao().conversation(chat)?.time)
     }
+
+    @Test fun `failed review summary is sent again and the next 1 never books`() = runBlocking {
+        clientSays("fr1", "oi", 0)
+        clientSays("fr2", "1", 1)
+        clientSays("fr3", "1", 2)
+        clientSays("fr4", "1", 3)
+        clientSays("fr5", "1", 4)
+        assertEquals("TIME", db.dao().conversation(chat)?.step)
+        assertTrue(sent().last(), sent().last().contains("1️⃣ 09:30"))
+        assertTrue(sent().last(), sent().last().contains("2️⃣ 10:00"))
+
+        val before = sent().size
+        t = clock + 5 * 60_000L
+        assertTrue(proc(adapter = FakeMessagingAdapter(fail = true)).process(batch(event("fr6", "2", t))) is SendResult.Failed)
+        assertTrue("nenhum agendamento criado antes do resumo sair", db.dao().appointments().first().isEmpty())
+        assertEquals("REVIEW", db.dao().conversation(chat)?.step)
+        assertEquals("10:00", db.dao().conversation(chat)?.time)
+        assertEquals("FAILED", db.dao().outboxMessage("reply:fr6")?.state)
+        assertEquals(before, sent().size)
+
+        clientSays("fr7", "1", 6)
+        assertTrue("1 depois de resumo FAILED nao grava na agenda", db.dao().appointments().first().isEmpty())
+        assertEquals("REVIEW", db.dao().conversation(chat)?.step)
+        assertEquals("10:00", db.dao().conversation(chat)?.time)
+        assertEquals(0, bindings.get(chat)?.invalidStreak)
+        assertEquals("SENT", db.dao().outboxMessage("reply:fr7")?.state)
+        assertEquals(before + 1, sent().size)
+        assertTrue(sent().last(), sent().last().contains("*Hora:* 10:00"))
+        assertTrue(sent().last(), sent().last().contains("1️⃣ *Confirmar*"))
+
+        clientSays("fr8", "1", 7)
+        assertEquals("COMPLETE", db.dao().conversation(chat)?.step)
+        val booked = db.dao().appointments().first().single()
+        assertEquals("CONFIRMED", booked.status)
+        assertEquals(clock + 60 * 60_000L, booked.startsAtEpochMs)
+    }
+
+    @Test fun `failed cancel review is sent again and 1 never cancels`() = runBlocking {
+        val start = clock + 2 * 60 * 60_000L
+        db.dao().insertAppointment(
+            AppointmentEntity("bk-cancel-fail", "client", "barber", "cut", start, start + 30 * 60_000L, "CONFIRMED"),
+        )
+        clientSays("fc1", "oi", 0)
+        clientSays("fc2", "2", 1)
+        clientSays("fc3", "1", 2)
+        assertEquals("ACTION", MenuSnapshot.read(db.menus().get(chat))?.kind)
+        assertTrue(sent().last(), sent().last().contains("2️⃣ *Cancelar*"))
+
+        val before = sent().size
+        t = clock + 3 * 60_000L
+        assertTrue(proc(adapter = FakeMessagingAdapter(fail = true)).process(batch(event("fc4", "2", t))) is SendResult.Failed)
+        assertEquals("CONFIRMED", db.dao().appointment("bk-cancel-fail")?.status)
+        assertEquals("REVIEW", db.dao().conversation(chat)?.step)
+        assertEquals("FAILED", db.dao().outboxMessage("reply:fc4")?.state)
+        assertEquals(before, sent().size)
+
+        clientSays("fc5", "1", 4)
+        assertEquals("CONFIRMED", db.dao().appointment("bk-cancel-fail")?.status)
+        assertEquals("REVIEW", db.dao().conversation(chat)?.step)
+        assertEquals(0, bindings.get(chat)?.invalidStreak)
+        assertEquals("SENT", db.dao().outboxMessage("reply:fc5")?.state)
+        assertEquals(before + 1, sent().size)
+        assertTrue(sent().last(), sent().last().contains("Cancelar *"))
+        assertTrue(sent().last(), sent().last().contains("1️⃣ *Confirmar cancelamento*"))
+
+        clientSays("fc6", "1", 5)
+        assertEquals("CANCELLED", db.dao().appointment("bk-cancel-fail")?.status)
+        assertEquals("COMPLETE", db.dao().conversation(chat)?.step)
+    }
 }

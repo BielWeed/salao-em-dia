@@ -890,6 +890,24 @@ class PersistentConversationCoordinator(
             }
             Step.REVIEW -> {
                 val reviewCta = text(if (current.mode == ConversationMode.CANCEL) "cancel_review_cta_menus" else "review_cta_menus")
+                val canConfirmReview = !preservePendingPrompt || rebuiltMenuReachedClient(conversationId, menu)
+                if (menusOnly && input == "1" && !canConfirmReview) {
+                    // Resumo não chegou ao cliente (envio falhou ou foi cancelado): reenvia o mesmo resumo sem gravar na agenda.
+                    return if (current.mode == ConversationMode.CANCEL) {
+                        val target = menu?.target
+                        val booking = current.targetAppointmentId?.let { db.dao().appointment(it) }
+                        if (target == null || booking == null || !validBooking(booking, clientId, now) || !bookingMatchesChoice(booking, target)) {
+                            staleAppointment(conversationId, menusOnly)
+                        } else {
+                            beginAction(conversationId, "cancelar", booking, target, menusOnly)
+                        }
+                    } else {
+                        current.time?.takeIf { it.isNotBlank() }?.let { time ->
+                            reviewFor(engine, current.copy(step = Step.TIME, time = null), time, menusOnly)
+                                .takeIf { it.session.step == Step.REVIEW }
+                        } ?: engine.invalid(current, reviewCta)
+                    }
+                }
                 val reviewTransition = when {
                     menusOnly && input == "1" -> engine.handle(current, "confirmar")
                     menusOnly && input == "2" -> if (current.mode == ConversationMode.CANCEL) {
