@@ -9,6 +9,7 @@ import androidx.core.app.NotificationCompat
 import com.barberflow.app.MainActivity
 import com.barberflow.app.R
 import com.barberflow.app.activation.ActivationView
+import com.barberflow.app.activation.isReminderHour
 import com.barberflow.app.activation.isTrialEndingSoon
 import com.barberflow.app.activation.trialReminderTitle
 import java.time.Instant
@@ -42,6 +43,8 @@ internal class TrialReminder(
             val endsAt = view.trialExpiresAt ?: return@synchronized false
             val licenseId = view.trialLicenseId?.toString() ?: return@synchronized false
             if (!isTrialEndingSoon(endsAt, now)) return@synchronized false
+            // O canal toca alto: de madrugada espera a próxima rodada depois das 9h (revisão Opus 19/12).
+            if (!isReminderHour(now, zone())) return@synchronized false
             if (preferences.getString(KEY_NOTIFIED_LICENSE, null) == licenseId) return@synchronized false
             if (!RobotAlerts.canPost(context)) return@synchronized false
             RobotAlerts(context).ensureChannels()

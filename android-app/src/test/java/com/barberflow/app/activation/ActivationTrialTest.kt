@@ -447,6 +447,19 @@ class ActivationTrialTest {
         assertTrue(fresh.view().automationAllowed)
     }
 
+    @Test fun phoneClockBeforeThePermanentWasIssued_permanentStillUnlocks() = runBlocking {
+        // Celular com a data em 2020 (bateria tirada, relógio zerado): o permanente usa o relógio fixo e libera.
+        val issued = permanent()
+        now = Instant.parse("2020-01-01T00:00:00Z")
+        val c = controller(SharedStore(issued), FakeClockStore())
+        c.initialize()
+        assertTrue(c.view().automationAllowed)
+        val fresh = controller(SharedStore(), FakeClockStore())
+        fresh.initialize()
+        assertEquals(ActivationResult.ACTIVATED, fresh.activate(issued))
+        assertTrue(fresh.view().automationAllowed)
+    }
+
     @Test fun maiorAgoraVisto2099_makesAnyTrialExpired_butNeverTouchesAPermanent() = runBlocking {
         val clockStore = FakeClockStore(Instant.parse("2099-01-01T00:00:00Z"))
         val c = controller(SharedStore(), clockStore)

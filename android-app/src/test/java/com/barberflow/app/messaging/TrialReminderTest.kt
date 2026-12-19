@@ -115,6 +115,22 @@ class TrialReminderTest {
         assertNull("não reaparece", posted())
     }
 
+    @Test fun `never rings at night - waits for 9h in the business zone and then posts once`() {
+        // A janela de 48 h abre às 23:59:59 de 24/12 (SP); o vigia passaria logo depois da meia-noite.
+        val r = reminder()
+        assertFalse("00:05 de 25/12 em SP", r.notifyIfDue(view(), Instant.parse("2026-12-25T03:05:00Z")))
+        assertFalse("08:59 de 25/12 em SP", r.notifyIfDue(view(), Instant.parse("2026-12-25T11:59:00Z")))
+        assertNull("nada na bandeja de madrugada", posted())
+        assertTrue("09:00 de 25/12 em SP", r.notifyIfDue(view(), Instant.parse("2026-12-25T12:00:00Z")))
+        assertFalse("só uma vez", r.notifyIfDue(view(), Instant.parse("2026-12-25T12:10:00Z")))
+    }
+
+    @Test fun `after 21h it waits for the next morning`() {
+        val r = reminder()
+        assertFalse("21:00 de 25/12 em SP", r.notifyIfDue(view(), Instant.parse("2026-12-26T00:00:00Z")))
+        assertTrue("20:59 de 25/12 em SP", r.notifyIfDue(view(), Instant.parse("2026-12-25T23:59:00Z")))
+    }
+
     @Test fun `a longer trial is a new license and gets its own single notice`() {
         assertTrue(reminder().notifyIfDue(view(), withinTwoDays))
         val extended = endsAt.plus(Duration.ofDays(2))

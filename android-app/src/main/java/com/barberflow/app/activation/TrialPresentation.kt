@@ -48,6 +48,9 @@ internal fun trialStatusText(endsAt: Instant, zone: ZoneId): String =
 internal fun trialReminderTitle(endsAt: Instant, zone: ZoneId): String =
     "Seu teste grátis termina ${formatTrialEndDay(endsAt, zone)}"
 
+/** Lembrete só em horário de gente: das 9h às 20h59 no fuso do negócio (o canal do aviso toca alto). */
+internal fun isReminderHour(now: Instant, zone: ZoneId): Boolean = now.atZone(zone).hour in 9..20
+
 /** Verdadeiro só enquanto o teste ainda vale E faltam 2 dias (48 h) ou menos. */
 internal fun isTrialEndingSoon(endsAt: Instant, now: Instant): Boolean {
     if (!endsAt.isAfter(now)) return false

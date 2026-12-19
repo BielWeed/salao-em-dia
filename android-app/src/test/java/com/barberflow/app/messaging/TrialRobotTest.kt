@@ -125,7 +125,7 @@ class TrialRobotTest {
 
     @Test fun `watchdog round with two days left posts the reminder once, with its own id`() {
         val expires = activateTrial()
-        now = expires.minus(Duration.ofHours(30))
+        now = expires.minus(Duration.ofHours(24)) // 09:00 de 25/12 em SP (de madrugada o lembrete espera)
         RobotWatchdog.run(context)
         assertEquals("Seu teste grátis termina sábado, 26/12", reminder()!!.extras.getCharSequence(Notification.EXTRA_TITLE).toString())
         assertNull("o espaço do aviso de parada (7101) não é usado", alert())
