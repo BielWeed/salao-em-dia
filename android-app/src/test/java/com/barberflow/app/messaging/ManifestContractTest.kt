@@ -28,6 +28,13 @@ class ManifestContractTest {
         assertFalse(manifest.contains("USE_EXACT_ALARM"))
     }
 
+    @Test fun `manifest declares WAKE_LOCK for replies while the screen is off`() {
+        assertTrue(
+            "falta android.permission.WAKE_LOCK",
+            manifest.contains("""<uses-permission android:name="android.permission.WAKE_LOCK"/>"""),
+        )
+    }
+
     @Test fun `RoboLigadoService is a private specialUse foreground service in the same process with the approved subtype`() {
         val service = Regex("""<service android:name="\.messaging\.RoboLigadoService"[^>]*>.*?</service>""", RegexOption.DOT_MATCHES_ALL)
             .find(manifest)?.value ?: error("RoboLigadoService não está no manifesto")

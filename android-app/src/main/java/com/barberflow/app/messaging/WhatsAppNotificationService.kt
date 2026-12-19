@@ -2,6 +2,7 @@ package com.barberflow.app.messaging
 
 import android.app.Notification
 import android.content.ComponentName
+import android.os.PowerManager
 import android.os.Process
 import android.os.UserHandle
 import android.os.UserManager
@@ -62,6 +63,7 @@ internal class OperationalEventDispatcher(
     private val capacity: Int = MAX_QUEUE_CAPACITY,
     private val maxReceipts: Int = MAX_RECEIPTS,
     private val onFatalError: (Exception) -> Unit = {},
+    private val keepAwake: suspend (Long, suspend () -> Unit) -> Unit = { _, block -> block() },
     private val processAttempt: suspend (QueuedOperationalWork) -> RetryDirective?,
 ) {
     private val lock = Any()
@@ -272,10 +274,12 @@ internal class OperationalEventDispatcher(
         val retryJob = scope.launch(start = CoroutineStart.LAZY) {
             val self = coroutineContext[Job]
             try {
-                delay(waitMs)
-                // Guard against minor nanoTime vs wall-clock skew so claimOutbox sees now() >= nextAttemptAt.
-                val remaining = retryAt - now()
-                if (remaining in 1L..50L) delay(remaining)
+                keepAwake(waitMs + RETRY_WAKE_LOCK_BUFFER_MS) {
+                    delay(waitMs)
+                    // Guard against minor nanoTime vs wall-clock skew so claimOutbox sees now() >= nextAttemptAt.
+                    val remaining = retryAt - now()
+                    if (remaining in 1L..50L) delay(remaining)
+                }
                 if (!closed.get() && self != null) requeueRetry(nextWork, self)
             } finally {
                 if (self != null) pendingRetries.remove(conversationId, self)
@@ -329,6 +333,7 @@ internal class OperationalEventDispatcher(
         internal const val MAX_QUEUE_CAPACITY = 2_048
         internal const val MAX_RETRIES = 2
         internal const val MAX_RETRY_DELAY_MS = 5_000L
+        private const val RETRY_WAKE_LOCK_BUFFER_MS = 5_000L
         private const val MAX_CARRIED_OWN_EVENTS = 25
         private const val MAX_RECEIPTS = 65_536
         /** Conversations whose own events are remembered after the worker took them; each is forgotten after 30 min. */
@@ -625,6 +630,33 @@ class WhatsAppNotificationService : NotificationListenerService() {
         )
     }
 
+    private suspend fun <T> withCpuAwake(
+        timeoutMs: Long = WAKE_LOCK_TIMEOUT_MS,
+        block: suspend () -> T,
+    ): T {
+        val wakeLock: PowerManager.WakeLock? = try {
+            val powerManager: PowerManager? = getSystemService(PowerManager::class.java)
+            val lock = powerManager?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, WAKE_LOCK_TAG)
+            if (lock != null) {
+                lock.setReferenceCounted(false)
+                lock.acquire(timeoutMs)
+            }
+            lock
+        } catch (_: RuntimeException) {
+            null
+        }
+        return try {
+            block()
+        } finally {
+            if (wakeLock != null) {
+                try {
+                    if (wakeLock.isHeld) wakeLock.release()
+                } catch (_: RuntimeException) {
+                }
+            }
+        }
+    }
+
     private fun createOperationalDispatcher(): OperationalEventDispatcher = OperationalEventDispatcher(
         scope = scope,
         onFatalError = {
@@ -643,7 +675,8 @@ class WhatsAppNotificationService : NotificationListenerService() {
                 Log.e("BarberFlow", "Não foi possível persistir a pausa; serviço interrompido.")
             }
         },
-        processAttempt = { work -> operationalAttemptHandler?.invoke(work) ?: processOperationalAttempt(work) },
+        keepAwake = { timeoutMs, block -> withCpuAwake(timeoutMs, block) },
+        processAttempt = { work -> withCpuAwake { operationalAttemptHandler?.invoke(work) ?: processOperationalAttempt(work) } },
     )
 
     private fun ensureOperationalDispatcher(): OperationalEventDispatcher? = synchronized(dispatcherLock) {
@@ -819,6 +852,8 @@ class WhatsAppNotificationService : NotificationListenerService() {
     }
 
     companion object {
+        private const val WAKE_LOCK_TAG = "BarberFlow:resposta"
+        private const val WAKE_LOCK_TIMEOUT_MS = 30_000L
         private val activeInstanceLock = Any()
         @Volatile internal var activeInstance: WhatsAppNotificationService? = null
     }

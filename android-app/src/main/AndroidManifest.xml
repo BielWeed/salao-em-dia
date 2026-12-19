@@ -15,6 +15,8 @@
     <!-- Modo "robô ligado" (RoboLigadoService, removível pela flag BuildConfig.KEEP_ALIVE_FGS). -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE"/>
+    <!-- Mantém a CPU acordada durante a cadência e o envio da resposta com a tela apagada. -->
+    <uses-permission android:name="android.permission.WAKE_LOCK"/>
     <queries>
         <package android:name="com.whatsapp.w4b"/>
     </queries>
