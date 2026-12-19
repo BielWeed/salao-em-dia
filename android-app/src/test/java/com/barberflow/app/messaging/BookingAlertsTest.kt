@@ -274,20 +274,28 @@ class BookingAlertsTest {
         processor().process(OperationalBatch(chat, OperationalIdentitySource.SHORTCUT, "Contato", events))
     }
 
-    @Test fun `a client who books and reschedules in the same burst gets one notice, at the final time`() = runBlocking {
+    @Test fun `a client who books and sends a reschedule burst in the same batch stops at review until the summary is sent`() = runBlocking {
         sayAll("oi", "1", "1", "1", "1", "1")
         assertEquals("REVIEW", db.dao().conversation(chat)?.step)
-        // Confirma o horário e, na mesma rajada, remarca esse mesmo horário.
+        // Confirma o horário (resumo já saiu) e, na mesma rajada, tenta remarcar antes de ver o novo resumo.
         sayInOneBatch("1", "agendamentos", "1", "1", "1", "1", "1")
         val appointment = db.dao().appointments().first().single { it.status == "CONFIRMED" }
-        val booked = Instant.ofEpochMilli(appointment.startsAtEpochMs)
-        assertEquals("o horário foi remarcado de verdade dentro do lote", 2, db.dao().auditEvents().first().count { it.appointmentId == appointment.id })
-        assertEquals("um aviso só, não um de marcado e outro de remarcado", 1, delivered)
+        assertEquals("a remarcação não pode gravar antes de o resumo sair", "REVIEW", db.dao().conversation(chat)?.step)
+        assertEquals("só a marcação inicial foi gravada no lote", 1, db.dao().auditEvents().first().count { it.appointmentId == appointment.id })
+        assertEquals(1, delivered)
         assertEquals(1, notifications().size)
         val notice = requireNotNull(posted("novo:${appointment.id}"))
-        val at = booked.atZone(zone)
-        assertEquals("Quarta-feira 16/09 às %02d:%02d · Corte com Marcos".format(at.hour, at.minute), notice.bigText())
+        val originalAt = Instant.ofEpochMilli(appointment.startsAtEpochMs).atZone(zone)
+        assertEquals("Quarta-feira 16/09 às %02d:%02d · Corte com Marcos".format(originalAt.hour, originalAt.minute), notice.bigText())
         assertNull(notifications().firstOrNull { it.title().startsWith("Horário remarcado") })
+
+        // Depois que o resumo da remarcação saiu, confirmar "1" remarca de verdade e avisa o dono.
+        say("1", key = "confirm-reschedule-after-review")
+        val moved = requireNotNull(db.dao().appointment(appointment.id))
+        assertTrue(moved.startsAtEpochMs != appointment.startsAtEpochMs)
+        assertEquals(2, db.dao().auditEvents().first().count { it.appointmentId == appointment.id })
+        assertEquals(2, delivered)
+        assertNotNull(posted("remarcado:${appointment.id}:${moved.startsAtEpochMs}"))
     }
 
     private fun change(kind: BookingChangeKind, id: String, previous: Long? = null) =

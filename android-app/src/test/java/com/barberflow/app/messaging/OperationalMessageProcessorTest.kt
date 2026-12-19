@@ -1127,6 +1127,109 @@ class OperationalMessageProcessorTest {
         assertTrue(fake.sent.last().second.contains("Prazer, *João*"))
     }
 
+    @Test fun `chatty burst after name question was sent does not trip loop breaker and keeps real name`() = runBlocking {
+        val newChat = "wa:" + "8".repeat(64)
+        var t = clock
+        var snapshotValid = true
+        fun deferDuringPacingProc() = OperationalMessageProcessor(
+            db = db,
+            adapter = fake,
+            enabled = { true },
+            now = { t },
+            replyPacing = ReplyPacing { snapshotValid = false },
+            snapshotCurrent = { snapshotValid },
+        )
+        fun normalProc() = OperationalMessageProcessor(db, fake, { true }, now = { t })
+        fun newBatch(vararg evs: OperationalEvent) =
+            OperationalBatch(newChat, OperationalIdentitySource.SHORTCUT, "Contato Novo", evs.toList())
+
+        val e1 = OperationalEvent("chatty-name-1", "Oi", t, own = false)
+        assertEquals(SendResult.Sent, normalProc().process(newBatch(e1)))
+        assertEquals("SENT", db.dao().outboxMessage("reply:chatty-name-1")?.state)
+        assertEquals("ASK_NAME", db.dao().conversation(newChat)?.step)
+
+        t += 2_000L
+        val e2 = OperationalEvent("chatty-name-2", "Bom dia", t, own = false)
+        snapshotValid = true
+        assertNull(deferDuringPacingProc().process(newBatch(e1, e2)))
+        assertEquals("PENDING", db.dao().outboxMessage("reply:chatty-name-2")?.state)
+        assertEquals(1, bindings.get(newChat)!!.invalidStreak)
+        assertFalse(bindings.get(newChat)!!.paused)
+
+        t += 500L
+        val e3 = OperationalEvent("chatty-name-3", "Tudo bem?", t, own = false)
+        snapshotValid = true
+        assertNull(deferDuringPacingProc().process(newBatch(e1, e2, e3)))
+        assertEquals("PENDING", db.dao().outboxMessage("reply:chatty-name-2")?.state)
+        assertNull(db.dao().outboxMessage("reply:chatty-name-3"))
+        assertEquals(1, bindings.get(newChat)!!.invalidStreak)
+        assertFalse(bindings.get(newChat)!!.paused)
+
+        t += 500L
+        val e4 = OperationalEvent("chatty-name-4", "Quero marcar corte", t, own = false)
+        snapshotValid = true
+        assertNull(deferDuringPacingProc().process(newBatch(e1, e2, e3, e4)))
+        assertEquals("PENDING", db.dao().outboxMessage("reply:chatty-name-2")?.state)
+        assertNull(db.dao().outboxMessage("reply:chatty-name-4"))
+        assertEquals(1, bindings.get(newChat)!!.invalidStreak)
+        assertFalse(bindings.get(newChat)!!.paused)
+
+        t += 500L
+        val e5 = OperationalEvent("chatty-name-5", "Gabriel", t, own = false)
+        assertEquals(SendResult.Sent, normalProc().process(newBatch(e1, e2, e3, e4, e5)))
+        val binding = requireNotNull(bindings.get(newChat))
+        assertFalse("Rajada tagarela não pode pausar a conversa", binding.paused)
+        assertEquals(0, binding.invalidStreak)
+        val client = requireNotNull(db.dao().client(requireNotNull(binding.clientId)))
+        assertTrue(client.nameConfirmed)
+        assertEquals("Gabriel", client.name)
+        assertEquals("SERVICE", db.dao().conversation(newChat)?.step)
+        assertEquals("CANCELLED", db.dao().outboxMessage("reply:chatty-name-2")?.state)
+        assertTrue(fake.sent.last().second.contains("Prazer, *Gabriel*!"))
+    }
+
+    @Test fun `failed name question is asked again instead of taking next text as name`() = runBlocking {
+        val newChat = "wa:" + "4".repeat(64)
+        var t = clock
+        val failingAdapter = object : MessagingAdapter {
+            override suspend fun send(conversationId: String, body: String) =
+                SendResult.Failed("A ação de resposta expirou")
+        }
+        fun failingProc() = OperationalMessageProcessor(db, failingAdapter, { true }, now = { t })
+        fun normalProc() = OperationalMessageProcessor(db, fake, { true }, now = { t })
+        fun newBatch(vararg evs: OperationalEvent) =
+            OperationalBatch(newChat, OperationalIdentitySource.SHORTCUT, "Visitante", evs.toList())
+
+        val e1 = OperationalEvent("fail-name-1", "Oi", t, own = false)
+        assertTrue(failingProc().process(newBatch(e1)) is SendResult.Failed)
+        assertEquals("FAILED", db.dao().outboxMessage("reply:fail-name-1")?.state)
+        assertEquals("ASK_NAME", db.dao().conversation(newChat)?.step)
+        val clientId = requireNotNull(bindings.get(newChat)?.clientId)
+        assertFalse(db.dao().client(clientId)!!.nameConfirmed)
+        assertTrue(fake.sent.isEmpty())
+
+        t += 2_000L
+        val e2 = OperationalEvent("fail-name-2", "Corte", t, own = false)
+        assertEquals(SendResult.Sent, normalProc().process(newBatch(e1, e2)))
+        val stillUnconfirmed = requireNotNull(db.dao().client(clientId))
+        assertFalse("Texto não pode virar nome se a pergunta do nome falhou", stillUnconfirmed.nameConfirmed)
+        assertNotEquals("Corte", stillUnconfirmed.name)
+        assertEquals("ASK_NAME", db.dao().conversation(newChat)?.step)
+        assertEquals(0, bindings.get(newChat)!!.invalidStreak)
+        assertEquals("SENT", db.dao().outboxMessage("reply:fail-name-2")?.state)
+        assertEquals(1, fake.sent.size)
+        assertTrue(fake.sent.single().second.contains("qual é o seu *nome*"))
+
+        t += 2_000L
+        val e3 = OperationalEvent("fail-name-3", "Gabriel", t, own = false)
+        assertEquals(SendResult.Sent, normalProc().process(newBatch(e1, e2, e3)))
+        val confirmed = requireNotNull(db.dao().client(clientId))
+        assertTrue(confirmed.nameConfirmed)
+        assertEquals("Gabriel", confirmed.name)
+        assertEquals("SERVICE", db.dao().conversation(newChat)?.step)
+        assertTrue(fake.sent.last().second.contains("Prazer, *Gabriel*!"))
+    }
+
     @Test fun `five short balloons before first send keep conversation active with zero invalid streak and one pending prompt`() = runBlocking {
         // Parte A: cliente novo (ASK_NAME) manda 5 balões antes do 1º envio (em lotes sucessivos durante ReplyPacing).
         val newChat = "wa:" + "9".repeat(64)

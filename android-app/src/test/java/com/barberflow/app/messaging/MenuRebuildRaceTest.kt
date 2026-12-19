@@ -8,6 +8,7 @@ import com.barberflow.app.data.ServiceEntity
 import com.barberflow.app.data.TimeBlockEntity
 import com.barberflow.app.data.WorkingHoursEntity
 import com.barberflow.app.data.ProfessionalServiceEntity
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -413,5 +414,214 @@ class MenuRebuildRaceTest : BarberWaitingTestBase() {
         val pickedAfterBack = MenuSnapshot.read(db.menus().get(chat))
         assertEquals("ACTION", pickedAfterBack?.kind)
         assertEquals("bk-01", pickedAfterBack?.target?.id)
+    }
+
+    @Test fun `burst 1 after unsent cancel review never cancels the booking`() = runBlocking {
+        val start = clock + 2 * 60 * 60_000L
+        db.dao().insertAppointment(
+            AppointmentEntity("bk-cancel-race", "client", "barber", "cut", start, start + 30 * 60_000L, "CONFIRMED"),
+        )
+        clientSays("cr1", "oi", 0)
+        clientSays("cr2", "2", 1)
+        clientSays("cr3", "1", 2)
+        assertEquals("ACTION", MenuSnapshot.read(db.menus().get(chat))?.kind)
+        assertTrue(sent().last(), sent().last().contains("2️⃣ *Cancelar*"))
+
+        val before = sent().size
+        var snapshotValid = true
+        t = clock + 3 * 60_000L
+        val evCancel = event("cr4", "2", t)
+        assertNull(
+            proc(
+                pacing = ReplyPacing { snapshotValid = false },
+                snapshotCurrent = { snapshotValid },
+            ).process(batch(evCancel)),
+        )
+        assertEquals("REVIEW", db.dao().conversation(chat)?.step)
+        assertEquals("PENDING", db.dao().outboxMessage("reply:cr4")?.state)
+        assertEquals(before, sent().size)
+
+        t = clock + 3 * 60_000L + 500L
+        val evConfirm = event("cr5", "1", t)
+        snapshotValid = true
+        assertNull(
+            proc(
+                pacing = ReplyPacing { snapshotValid = false },
+                snapshotCurrent = { snapshotValid },
+            ).process(batch(evCancel, evConfirm)),
+        )
+        assertEquals("CONFIRMED", db.dao().appointment("bk-cancel-race")?.status)
+        assertEquals("REVIEW", db.dao().conversation(chat)?.step)
+        assertEquals("PENDING", db.dao().outboxMessage("reply:cr4")?.state)
+        assertNull(db.dao().outboxMessage("reply:cr5"))
+        assertEquals(before, sent().size)
+
+        assertEquals(SendResult.Sent, proc().process(batch(evCancel, evConfirm)))
+        assertEquals("CONFIRMED", db.dao().appointment("bk-cancel-race")?.status)
+        assertEquals("REVIEW", db.dao().conversation(chat)?.step)
+        assertEquals("SENT", db.dao().outboxMessage("reply:cr4")?.state)
+        assertEquals(before + 1, sent().size)
+        assertTrue(sent().last(), sent().last().contains("Cancelar *"))
+
+        clientSays("cr6", "1", 4)
+        assertEquals("CANCELLED", db.dao().appointment("bk-cancel-race")?.status)
+        assertEquals("COMPLETE", db.dao().conversation(chat)?.step)
+    }
+
+    @Test fun `burst 2 then 1 on time list never books before review is sent`() = runBlocking {
+        clientSays("tr1", "oi", 0)
+        clientSays("tr2", "1", 1)
+        clientSays("tr3", "1", 2)
+        clientSays("tr4", "1", 3)
+        clientSays("tr5", "1", 4)
+        assertEquals("TIME", db.dao().conversation(chat)?.step)
+        assertTrue(sent().last(), sent().last().contains("1️⃣ 09:30"))
+        assertTrue(sent().last(), sent().last().contains("2️⃣ 10:00"))
+
+        val before = sent().size
+        var snapshotValid = true
+        t = clock + 5 * 60_000L
+        val evPick = event("tr6", "2", t)
+        assertNull(
+            proc(
+                pacing = ReplyPacing { snapshotValid = false },
+                snapshotCurrent = { snapshotValid },
+            ).process(batch(evPick)),
+        )
+        assertEquals("REVIEW", db.dao().conversation(chat)?.step)
+        assertEquals("10:00", db.dao().conversation(chat)?.time)
+        assertEquals("PENDING", db.dao().outboxMessage("reply:tr6")?.state)
+        assertEquals(before, sent().size)
+
+        t = clock + 5 * 60_000L + 500L
+        val evConfirm = event("tr7", "1", t)
+        snapshotValid = true
+        assertNull(
+            proc(
+                pacing = ReplyPacing { snapshotValid = false },
+                snapshotCurrent = { snapshotValid },
+            ).process(batch(evPick, evConfirm)),
+        )
+        assertTrue("nenhum agendamento criado antes do resumo sair", db.dao().appointments().first().isEmpty())
+        assertEquals("REVIEW", db.dao().conversation(chat)?.step)
+        assertEquals("10:00", db.dao().conversation(chat)?.time)
+        assertEquals("PENDING", db.dao().outboxMessage("reply:tr6")?.state)
+        assertNull(db.dao().outboxMessage("reply:tr7"))
+        assertEquals(before, sent().size)
+
+        assertEquals(SendResult.Sent, proc().process(batch(evPick, evConfirm)))
+        assertTrue("ainda nenhum agendamento criado", db.dao().appointments().first().isEmpty())
+        assertEquals("REVIEW", db.dao().conversation(chat)?.step)
+        assertEquals("10:00", db.dao().conversation(chat)?.time)
+        assertEquals("SENT", db.dao().outboxMessage("reply:tr6")?.state)
+        assertEquals(before + 1, sent().size)
+        assertTrue(sent().last(), sent().last().contains("*Hora:* 10:00"))
+
+        clientSays("tr8", "1", 6)
+        assertEquals("COMPLETE", db.dao().conversation(chat)?.step)
+        assertEquals(1, db.dao().appointments().first().count { it.status == "CONFIRMED" })
+    }
+
+    @Test fun `burst after booking-limit refusal keeps the refusal`() = runBlocking {
+        db.dao().saveClient(ClientEntity("client", "João Silva", "", source = "whatsapp", nameConfirmed = true))
+        val start1 = clock + 60 * 60_000L
+        val start2 = clock + 120 * 60_000L
+        db.dao().insertAppointment(AppointmentEntity("lim-1", "client", "barber", "cut", start1, start1 + 30 * 60_000L, "CONFIRMED"))
+        db.dao().insertAppointment(AppointmentEntity("lim-2", "client", "barber", "cut", start2, start2 + 30 * 60_000L, "CONFIRMED"))
+
+        clientSays("bl1", "oi", 0)
+        assertEquals("MAIN", MenuSnapshot.read(db.menus().get(chat))?.kind)
+
+        val before = sent().size
+        var snapshotValid = true
+        t = clock + 60_000L
+        val evOne = event("bl2", "1", t)
+        assertNull(
+            proc(
+                pacing = ReplyPacing { snapshotValid = false },
+                snapshotCurrent = { snapshotValid },
+            ).process(batch(evOne)),
+        )
+        assertEquals("START", db.dao().conversation(chat)?.step)
+        assertEquals("PENDING", db.dao().outboxMessage("reply:bl2")?.state)
+        assertEquals(before, sent().size)
+
+        t = clock + 60_000L + 500L
+        val evExtra = event("bl3", "quero marcar", t)
+        snapshotValid = true
+        assertNull(
+            proc(
+                pacing = ReplyPacing { snapshotValid = false },
+                snapshotCurrent = { snapshotValid },
+            ).process(batch(evOne, evExtra)),
+        )
+        assertEquals("START", db.dao().conversation(chat)?.step)
+        assertEquals("PENDING", db.dao().outboxMessage("reply:bl2")?.state)
+        assertNull(db.dao().outboxMessage("reply:bl3"))
+        assertEquals(before, sent().size)
+
+        assertEquals(SendResult.Sent, proc().process(batch(evOne, evExtra)))
+        assertEquals("SENT", db.dao().outboxMessage("reply:bl2")?.state)
+        assertEquals(before + 1, sent().size)
+        assertTrue(sent().last(), sent().last().contains("Você já tem 2 horários"))
+        assertFalse(sent().last(), sent().last().contains("1️⃣ *Agendar horário*"))
+
+        clientSays("bl4", "oi", 2)
+        assertEquals("MAIN", MenuSnapshot.read(db.menus().get(chat))?.kind)
+        assertTrue(sent().last(), sent().last().contains("1️⃣ *Agendar horário*"))
+    }
+
+    @Test fun `burst 2 after correct never picks from the reopened time list`() = runBlocking {
+        clientSays("cc1", "oi", 0)
+        clientSays("cc2", "1", 1)
+        clientSays("cc3", "1", 2)
+        clientSays("cc4", "1", 3)
+        clientSays("cc5", "1", 4)
+        clientSays("cc6", "1", 5)
+        assertEquals("REVIEW", db.dao().conversation(chat)?.step)
+        assertEquals("09:30", db.dao().conversation(chat)?.time)
+
+        val before = sent().size
+        var snapshotValid = true
+        t = clock + 6 * 60_000L
+        val evCorrect = event("cc7", "2", t)
+        assertNull(
+            proc(
+                pacing = ReplyPacing { snapshotValid = false },
+                snapshotCurrent = { snapshotValid },
+            ).process(batch(evCorrect)),
+        )
+        assertEquals("TIME", db.dao().conversation(chat)?.step)
+        assertNull(db.dao().conversation(chat)?.time)
+        assertEquals("PENDING", db.dao().outboxMessage("reply:cc7")?.state)
+        assertEquals(before, sent().size)
+
+        t = clock + 6 * 60_000L + 500L
+        val evPick = event("cc8", "2", t)
+        snapshotValid = true
+        assertNull(
+            proc(
+                pacing = ReplyPacing { snapshotValid = false },
+                snapshotCurrent = { snapshotValid },
+            ).process(batch(evCorrect, evPick)),
+        )
+        assertEquals("TIME", db.dao().conversation(chat)?.step)
+        assertNull("segundo 2 em rajada nao pode escolher da lista reaberta nao vista", db.dao().conversation(chat)?.time)
+        assertEquals("PENDING", db.dao().outboxMessage("reply:cc7")?.state)
+        assertNull(db.dao().outboxMessage("reply:cc8"))
+        assertEquals(before, sent().size)
+
+        assertEquals(SendResult.Sent, proc().process(batch(evCorrect, evPick)))
+        val session = db.dao().conversation(chat)
+        assertEquals("TIME", session?.step)
+        assertNull("apos envio da lista reaberta, time segue nulo", session?.time)
+        assertEquals("SENT", db.dao().outboxMessage("reply:cc7")?.state)
+        assertEquals(before + 1, sent().size)
+        assertTrue(sent().last(), sent().last().contains("1️⃣ 09:30"))
+        assertTrue(sent().last(), sent().last().contains("2️⃣ 10:00"))
+
+        clientSays("cc9", "2", 7)
+        assertEquals("REVIEW", db.dao().conversation(chat)?.step)
+        assertEquals("10:00", db.dao().conversation(chat)?.time)
     }
 }

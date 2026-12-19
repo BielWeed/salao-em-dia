@@ -223,12 +223,12 @@ class PersistentConversationCoordinator(
         if (!client.nameConfirmed) {
             val normalized = normalize(text)
             val attendant = attendantCommand(normalized)
-            // Só engole enquanto a pergunta do nome DESTA sessão/cliente ainda não chegou ao cliente: depois que
-            // ele viu "qual é o seu nome?", o balão seguinte é a resposta dele, mesmo com o "não entendi" ainda na fila.
+            // Engole enquanto a pergunta do nome DESTA sessão/cliente ainda não chegou ao cliente, ou enquanto há um
+            // "não entendi" na fila e o balão seguinte também não é nome: o nome válido continua passando.
             if (pendingPrompt != null &&
                 current.step == Step.ASK_NAME &&
                 attendant == null &&
-                !nameQuestionReachedClient(conversationId, clientId, bookingKey)
+                (!nameQuestionReachedClient(conversationId, clientId, bookingKey) || parseClientName(text) == null)
             ) {
                 return@withTransaction ProcessResult(
                     session = current,
@@ -242,7 +242,9 @@ class PersistentConversationCoordinator(
             val transition = when {
                 attendant != null ->
                     engine.handle(current, attendant)
-                current.step == Step.ASK_NAME && !expired -> {
+                current.step == Step.ASK_NAME &&
+                    !expired &&
+                    (!preservePendingPrompt || nameQuestionReachedClient(conversationId, clientId, bookingKey)) -> {
                     val parsedName = parseClientName(text)
                     if (parsedName != null) {
                         dao.saveClient(client.copy(name = parsedName, nameConfirmed = true))
@@ -527,7 +529,7 @@ class PersistentConversationCoordinator(
             return input in setOf("1", "reagendar", "2", "cancelar")
         }
         return when (current.step) {
-            Step.START, Step.ASK_NAME, Step.COMPLETE, Step.CONFIRMING -> true
+            Step.ASK_NAME, Step.COMPLETE, Step.CONFIRMING -> true
             Step.SERVICE -> when (menu?.kind) {
                 null -> input in setOf("oi", "ola", "inicio")
                 "MAIN" -> input in setOf("1", "agendar", "2", "3")
@@ -555,8 +557,9 @@ class PersistentConversationCoordinator(
                     (menu.hasPrevious && menu.isPreviousChoice(text)) ||
                     menu.choice(text.trim()) != null
                 )
-            Step.REVIEW -> if (menusOnly) input == "1" || input == "2" else input == "confirmar"
-            Step.HUMAN -> false
+            Step.REVIEW -> rebuiltMenuReachedClient(conversationId, menu) &&
+                (if (menusOnly) input == "1" || input == "2" else input == "confirmar")
+            Step.START, Step.HUMAN -> false
         }
     }
 
@@ -896,7 +899,7 @@ class PersistentConversationCoordinator(
                             ?: inactiveSelectedProfessionalId(current)?.let { inactiveId ->
                                 inactiveProfessionalTransition(conversationId, now, current, menu, inactiveId, menusOnly, withEmojis)
                             }
-                            ?: engine.handle(current, "voltar")
+                            ?: engine.handle(current, "voltar").copy(menuRebuilt = true)
                     }
                     menusOnly -> engine.invalid(current, reviewCta)
                     else -> engine.handle(current, text)
@@ -1177,6 +1180,7 @@ class PersistentConversationCoordinator(
                 Session(step = Step.REVIEW, mode = ConversationMode.CANCEL, targetAppointmentId = booking.id),
                 joinBlocks("Cancelar ${whatsappBold(target.label)}?", cta),
                 messageKey = "review",
+                menuRebuilt = true,
             )
         }
         inactiveRescheduleRefusal(conversationId, booking.serviceId, booking.professionalId, menusOnly)?.let { return it }
@@ -1819,7 +1823,7 @@ class PersistentConversationCoordinator(
                     "*Hora:* $time",
                 ).joinToString("\n")
                 val cta = text(if (menusOnly) "review_cta_menus" else "review_cta_hybrid")
-                result.copy(reply = joinBlocks(summary, cta), messageKey = "review")
+                result.copy(reply = joinBlocks(summary, cta), messageKey = "review", menuRebuilt = true)
             }
         }
     private suspend fun appointmentsMenu(id: String, clientId: String, now: Long, menusOnly: Boolean, page: Int = 0): Transition {
