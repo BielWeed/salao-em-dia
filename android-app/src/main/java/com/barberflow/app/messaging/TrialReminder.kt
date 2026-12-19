@@ -103,7 +103,7 @@ internal class TrialReminder(
     companion object {
         private const val TAG = "TrialReminder"
         private val LOCK = Any()
-        /** Livre: 7101 aviso de parada, 7102 robô ligado, 7104 atualização, 7105 pedido da loja, 7106 pedido da adega. */
+        /** Livre: 7101 aviso de parada, 7102 robô ligado, 7104 atualização, 7105 pedido de atendimento, 7106 agenda do robô. */
         const val NOTIFICATION_ID = 7109
         private const val REQUEST_OPEN_ACTIVATION = 7109
         internal const val PREFS_FILE = "trial_reminder"
