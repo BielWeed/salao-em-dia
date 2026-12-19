@@ -9,9 +9,16 @@ import android.os.SystemClock
 import android.util.Log
 import androidx.core.app.NotificationManagerCompat
 import com.barberflow.app.AppStartup
+import com.barberflow.app.activation.ActivationRuntime
+import com.barberflow.app.activation.ActivationView
+import com.barberflow.app.data.DEFAULT_STORE_ZONE
+import com.barberflow.app.data.resolveStoreTimeZone
+import com.barberflow.app.data.AppDatabase
 import com.barberflow.app.update.UpdateBackgroundCheck
 import com.barberflow.app.update.UpdateNotification
+import java.time.ZoneId
 import java.util.concurrent.Executors
+import kotlinx.coroutines.runBlocking
 
 /**
  * O vigia do robô (spec C): um alarme a cada ~10 minutos que funciona COM ou SEM o modo "robô ligado".
@@ -24,7 +31,10 @@ import java.util.concurrent.Executors
  *   chamaria `onListenerDisconnected`. Não é "no meio da configuração": todo caminho que liga o robô (guia, Instalação,
  *   painel de Conversas) exige a permissão, e durante a configuração o robô está pausado. Pausado ou nunca ligado: nada.
  *   Não consegui LER a lista de permissões (erro do sistema): nada, nem avisa nem tenta religar.
- * - Robô nunca ligado, ou licença acabou: se desliga (cancela o alarme e para o modo "robô ligado").
+ * - Robô nunca ligado, ou licença acabou: se desliga (cancela o alarme e para o modo "robô ligado"). Se o que acabou foi
+ *   o teste grátis, o aviso diz isso ([RobotAlertKind.TESTE_VENCIDO]) em vez de "não está ativado".
+ * - Teste grátis: a cada rodada grava o maior instante já visto (o relógio atrasado não devolve dias) e, faltando 2 dias
+ *   ou menos, entrega o lembrete único ([TrialReminder]).
  *
  * Sem WorkManager nem dependência nova: `setAndAllowWhileIdle` é inexato (no modo soneca o Android pode atrasar uns
  * 10 a 15 minutos) e isso basta para "avisar em até algumas dezenas de minutos".
@@ -111,7 +121,9 @@ internal object RobotWatchdog {
             }
             if (!robotLicenseProvider(app)) {
                 // Perdeu a ativação com o robô configurado: avisa UMA vez antes de desligar o vigia e o modo ligado.
-                RobotAlerts(app).raise(RobotAlertKind.ATIVACAO)
+                // Teste grátis que acabou tem aviso próprio: "não está ativado" seria mentira para quem testou.
+                val trialEnded = trialRound(app)?.trialExpired == true
+                RobotAlerts(app).raise(if (trialEnded) RobotAlertKind.TESTE_VENCIDO else RobotAlertKind.ATIVACAO)
                 cancel(app)
                 KeepAlive.stop(app)
                 return
@@ -124,6 +136,7 @@ internal object RobotWatchdog {
             Log.w(TAG, "rodada do vigia falhou: ${error.javaClass.simpleName}")
         }
         if (robotActive) {
+            trialRound(app)
             // Fora de qualquer trava e isolado em try/catch: uma falha de atualização nunca derruba o vigia.
             try {
                 UpdateBackgroundCheck.runIfDue(app)
@@ -131,6 +144,31 @@ internal object RobotWatchdog {
                 Log.w(TAG, "checagem de atualização no vigia falhou: ${error.javaClass.simpleName}")
             }
         }
+    }
+
+    /**
+     * Rodada do teste grátis, fora de qualquer trava do robô: grava o maior instante já visto e entrega o lembrete único.
+     * Devolve a vista da ativação (para o chamador saber se o teste acabou) ou `null` se não deu para ler. Nunca lança.
+     */
+    private fun trialRound(app: Context): ActivationView? = try {
+        runBlocking {
+            val activation = ActivationRuntime.get(app)
+            activation.initialize()
+            activation.checkpointClock()
+            val view = activation.view()
+            TrialReminder(app, zone = { businessZone(app) }).notifyIfDue(view, activation.effectiveNow())
+            view
+        }
+    } catch (error: Exception) {
+        Log.w(TAG, "rodada do teste grátis falhou: ${error.javaClass.simpleName}")
+        null
+    }
+
+    /** Fuso do negócio para o dia no lembrete; qualquer falha cai no padrão de São Paulo. */
+    private fun businessZone(app: Context): ZoneId = try {
+        runBlocking { resolveStoreTimeZone(AppDatabase.open(app)) }
+    } catch (_: Exception) {
+        DEFAULT_STORE_ZONE
     }
 
     private fun runRobotChecks(app: Context) {

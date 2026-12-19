@@ -159,14 +159,14 @@ class ActivationControllerTest {
         assertEquals(ActivationResult.INVALID_CODE, c.activate(impostor.issuer().issue(device)))
     }
 
-    @Test fun trialOrMonthlyToken_isInvalid() = runBlocking {
+    @Test fun monthlyToken_isInvalid() = runBlocking {
+        // O teste grátis (plano trial) passou a ser aceito: ver ActivationTrialTest. O mensal continua recusado.
         val future = "2099-01-01T00:00:00Z"
         val tokens = listOf(
-            keys.handSigned(keys.claims(device, "trial", "trialing", future)),
             keys.handSigned(keys.claims(device, "monthly", "active", future)),
             keys.handSigned(keys.claims(device, "monthly", "past_due", future)),
             // plano de outro aparelho também não vira WRONG_DEVICE: não é um produto vendável
-            keys.handSigned(keys.claims(otherDevice, "trial", "trialing", future)),
+            keys.handSigned(keys.claims(otherDevice, "monthly", "active", future)),
         )
         for (token in tokens) {
             val store = FakeStore()
@@ -178,9 +178,10 @@ class ActivationControllerTest {
         }
     }
 
-    @Test fun storedTrialToken_neverUnlocks() = runBlocking {
-        val trial = keys.handSigned(keys.claims(device, "trial", "trialing", "2099-01-01T00:00:00Z"))
-        val c = controller(FakeStore(trial))
+    @Test fun storedTrialWithAForgedStatus_neverUnlocks() = runBlocking {
+        // Teste de verdade é "trialing"; o mesmo plano com outro status não é um código que o gerador emita.
+        val forged = keys.handSigned(keys.claims(device, "trial", "active", "2099-01-01T00:00:00Z"))
+        val c = controller(FakeStore(forged))
         c.initialize()
         assertFalse(c.view().automationAllowed)
         assertEquals(ActivationProblem.INVALID_CODE, c.view().problem)

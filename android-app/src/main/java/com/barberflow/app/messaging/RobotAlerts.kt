@@ -19,7 +19,7 @@ import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 
 /** Por que o robô parou (spec A). Os avisos graves tocam; a pausa da hora é só um aviso silencioso. */
-enum class RobotAlertKind { FALHAS, DESCONECTADO, PERMISSAO, PAUSA_HORA, ATIVACAO }
+enum class RobotAlertKind { FALHAS, DESCONECTADO, PERMISSAO, PAUSA_HORA, ATIVACAO, TESTE_VENCIDO }
 
 /**
  * O aviso à dona, no celular, quando o robô para (spec aprovada 17/12/2026).
@@ -121,9 +121,9 @@ internal class RobotAlerts(
         state.activeAlertResumeAt = 0L
     }
 
-    /** Tira só o aviso de ativação (quando o aparelho acabou de ser ativado). */
+    /** Tira só o aviso de ativação, ou de teste vencido (quando o aparelho acabou de ser ativado). */
     fun clearActivationAlert() = synchronized(LOCK) {
-        if (state.activeAlertKind == RobotAlertKind.ATIVACAO.name) clearLocked()
+        if (isActivationKind(state.activeAlertKind)) clearLocked()
     }
 
     /** O robô voltou (ligado e conectado)? Então o aviso acabou. Pausado ou desconectado: o aviso continua. */
@@ -133,7 +133,7 @@ internal class RobotAlerts(
         if (settings.operationalEnabled &&
             !settings.paused &&
             settings.listenerConnected &&
-            (licensed || state.activeAlertKind != RobotAlertKind.ATIVACAO.name)
+            (licensed || !isActivationKind(state.activeAlertKind))
         ) {
             clearLocked()
         }
@@ -174,12 +174,13 @@ internal class RobotAlerts(
             RobotAlertKind.DESCONECTADO -> { title = TITLE_STOPPED; text = TEXT_DESCONECTADO }
             RobotAlertKind.PERMISSAO -> { title = TITLE_STOPPED; text = TEXT_PERMISSAO }
             RobotAlertKind.ATIVACAO -> { title = TITLE_STOPPED; text = TEXT_ATIVACAO }
+            RobotAlertKind.TESTE_VENCIDO -> { title = TITLE_STOPPED; text = TEXT_TESTE_VENCIDO }
             RobotAlertKind.PAUSA_HORA -> {
                 title = pauseTitle(resumeAt!!, zone())
                 text = pauseText(resumeAt, zone())
             }
         }
-        val (requestCode, contentIntent) = if (kind == RobotAlertKind.ATIVACAO) {
+        val (requestCode, contentIntent) = if (kind == RobotAlertKind.ATIVACAO || kind == RobotAlertKind.TESTE_VENCIDO) {
             REQUEST_OPEN_ACTIVATION to MainActivity.openActivationIntent(context)
         } else {
             REQUEST_OPEN_APP to Intent(context, MainActivity::class.java)
@@ -206,7 +207,8 @@ internal class RobotAlerts(
         return builder.build()
     }
 
-    private fun ensureChannels() {
+    /** Também usado pelo lembrete do teste grátis, que sai pelo mesmo canal que toca. */
+    internal fun ensureChannels() {
         val manager = context.getSystemService(NotificationManager::class.java) ?: return
         // Criar um canal que já existe não muda nada: o que a dona ajustou nas configurações do celular vale.
         manager.createNotificationChannel(
@@ -226,6 +228,10 @@ internal class RobotAlerts(
 
     companion object {
         private const val TAG = "RobotAlerts"
+
+        /** Os dois avisos que dizem "falta licença": só a ativação de verdade os desfaz, nunca a volta do ouvinte. */
+        private fun isActivationKind(kindName: String?): Boolean =
+            kindName == RobotAlertKind.ATIVACAO.name || kindName == RobotAlertKind.TESTE_VENCIDO.name
         private val LOCK = Any()
         const val CHANNEL_PARADO = "robo_parado"
         const val CHANNEL_PAUSA = "robo_pausa"
@@ -244,6 +250,8 @@ internal class RobotAlerts(
             "O celular tirou a permissão de ler as mensagens. Toque aqui e siga o passo a passo para liberar de novo."
         const val TEXT_ATIVACAO =
             "O Salão em Dia não está ativado neste aparelho; o robô parou. Toque para ativar."
+        const val TEXT_TESTE_VENCIDO =
+            "Seu teste grátis acabou; o atendimento automático parou. Toque aqui para continuar."
 
         private val CLOCK: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm")
 

@@ -1,6 +1,7 @@
 package com.barberflow.app.activation
 
 import android.content.ActivityNotFoundException
+import android.content.Context
 import android.content.Intent
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -32,17 +33,20 @@ import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.unit.dp
+import com.barberflow.app.data.DEFAULT_STORE_ZONE
 import com.barberflow.app.instalacao.EtapaInstalacao
 import com.barberflow.app.instalacao.GuiaPrimaryStepButton
 import com.barberflow.app.instalacao.proximaEtapa
 import com.barberflow.app.instalacao.rotuloBotaoFinal
 import com.barberflow.app.messaging.RobotAlerts
+import com.barberflow.app.messaging.TrialReminder
 import com.barberflow.app.messaging.reconcileRobotExtras
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.time.ZoneId
 
 /** Texto mostrado depois de tentar ativar. Função pura: os textos são congelados em teste. */
 internal fun activationMessage(result: ActivationResult): String = when (result) {
@@ -51,6 +55,9 @@ internal fun activationMessage(result: ActivationResult): String = when (result)
     ActivationResult.WRONG_DEVICE -> "Este código é de outro aparelho. Mande o código deste aparelho para quem te vendeu."
     ActivationResult.NO_DEVICE_ID -> "Não foi possível ler o código deste aparelho."
     ActivationResult.STORAGE -> "Não foi possível salvar. Tente de novo."
+    ActivationResult.TRIAL_EXPIRED -> "Este código de teste já venceu. Peça um novo para quem te vendeu."
+    ActivationResult.ALREADY_PERMANENT -> "Este aparelho já está ativado para sempre; o código de teste não é necessário."
+    ActivationResult.TRIAL_NOT_NEWER -> "Este aparelho já tem um teste grátis que dura o mesmo tempo ou mais. Nada foi mudado."
 }
 
 /** Aviso quando o que já estava guardado no aparelho não vale (arquivo ilegível, corrompido, de outro aparelho). */
@@ -59,10 +66,51 @@ internal fun activationProblemMessage(problem: ActivationProblem): String = when
     ActivationProblem.WRONG_DEVICE -> activationMessage(ActivationResult.WRONG_DEVICE)
     ActivationProblem.INVALID_CODE -> "O código guardado neste aparelho não vale. Cole o código de ativação de novo."
     ActivationProblem.STORAGE -> "Não foi possível ler o código guardado neste aparelho. Cole o código de ativação de novo."
+    ActivationProblem.TRIAL_EXPIRED -> TRIAL_EXPIRED_MESSAGE
 }
 
 /** Mensagem enviada pelo WhatsApp: só o código do aparelho (nunca o código de ativação). */
 internal fun deviceShareText(deviceCode: String): String = "Código do meu aparelho (Salão em Dia): $deviceCode"
+
+/** O que a tela diz depois de ativar: com teste grátis, até quando vale (o dia no fuso do negócio). */
+internal fun activationSuccessMessage(view: ActivationView, zone: ZoneId): String {
+    val endsAt = view.trialExpiresAt
+    return if (view.trialActive && endsAt != null) {
+        "Pronto! Teste grátis ativado até ${formatTrialEndDay(endsAt, zone)}."
+    } else {
+        activationMessage(ActivationResult.ACTIVATED)
+    }
+}
+
+/** A linha de estado do topo da tela de Ativação (a faixa do teste grátis). */
+internal fun activationStatusLine(view: ActivationView, zone: ZoneId): String {
+    val endsAt = view.trialExpiresAt
+    return when {
+        view.trialActive && endsAt != null -> trialStatusText(endsAt, zone)
+        view.activated -> "Ativado neste aparelho ✓"
+        view.trialExpired -> TRIAL_OVER_STATUS
+        else -> "Ainda não ativado: o robô do WhatsApp fica desligado até ativar"
+    }
+}
+
+/**
+ * Abre o "Enviar pelo WhatsApp" com o código do aparelho. `false` se não há aplicativo para receber: quem chamou
+ * mostra o caminho de reserva (o botão Copiar da tela de Ativação). Nunca lança.
+ */
+internal fun shareDeviceCode(context: Context, deviceCode: String): Boolean {
+    val send = Intent(Intent.ACTION_SEND).apply {
+        type = "text/plain"
+        putExtra(Intent.EXTRA_TEXT, deviceShareText(deviceCode))
+    }
+    return try {
+        context.startActivity(Intent.createChooser(send, "Enviar pelo WhatsApp"))
+        true
+    } catch (_: ActivityNotFoundException) {
+        false
+    } catch (_: RuntimeException) {
+        false
+    }
+}
 
 internal const val ACTIVATION_NO_DEVICE_CODE_HINT =
     "Sem o código deste aparelho, não dá para ativar agora. Feche e abra o app de novo ou reinicie o celular."
@@ -72,6 +120,8 @@ fun ActivationPanel(
     etapasPendentes: List<EtapaInstalacao>? = emptyList(),
     onProximo: ((EtapaInstalacao) -> Unit)? = null,
     onVoltar: (() -> Unit)? = null,
+    /** Fuso do negócio (`bot_settings.timezone`): é o dia que a faixa do teste grátis mostra. */
+    zone: ZoneId = DEFAULT_STORE_ZONE,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -97,8 +147,7 @@ fun ActivationPanel(
             Text("Lendo a ativação deste aparelho…")
             return@Column
         }
-        Text(if (state.activated) "Ativado neste aparelho ✓"
-            else "Ainda não ativado: o robô do WhatsApp fica desligado até ativar")
+        Text(activationStatusLine(state, zone))
         val deviceCode = state.deviceCode
         state.problem
             ?.takeUnless { it == ActivationProblem.NO_DEVICE_ID && deviceCode == null }
@@ -127,12 +176,7 @@ fun ActivationPanel(
                     feedbackIsError = false
                 }) { Text("Copiar") }
                 OutlinedButton(onClick = {
-                    val send = Intent(Intent.ACTION_SEND).apply {
-                        type = "text/plain"
-                        putExtra(Intent.EXTRA_TEXT, deviceShareText(deviceCode))
-                    }
-                    try { context.startActivity(Intent.createChooser(send, "Enviar pelo WhatsApp")) }
-                    catch (_: ActivityNotFoundException) {
+                    if (!shareDeviceCode(context, deviceCode)) {
                         feedback = "Nenhum aplicativo disponível para enviar. Use o botão Copiar."
                         feedbackIsError = true
                     }
@@ -141,7 +185,9 @@ fun ActivationPanel(
             Text("Mande este código para quem te vendeu o Salão em Dia. Você recebe de volta o código de ativação.")
         }
 
-        if (!state.activated && deviceCode != null) {
+        // O campo de colar fica à vista também durante o teste (ativo ou vencido): é onde se cola o código da compra.
+        val permanent = state.activated && state.plan != ActivationPlan.TRIAL
+        if (!permanent && deviceCode != null) {
             OutlinedTextField(
                 value = input,
                 onValueChange = { input = it },
@@ -173,13 +219,19 @@ fun ActivationPanel(
                         try {
                             // Normalizar o texto e conferir a assinatura (ECDSA) não pertencem à thread principal.
                             val result = withContext(Dispatchers.Default) { active.activate(input) }
-                            feedback = activationMessage(result)
+                            feedback = if (result == ActivationResult.ACTIVATED) {
+                                activationSuccessMessage(active.view(), zone)
+                            } else {
+                                activationMessage(result)
+                            }
                             feedbackIsError = result != ActivationResult.ACTIVATED
                             if (result == ActivationResult.ACTIVATED) {
                                 input = ""
                                 withContext(Dispatchers.IO) {
                                     try {
                                         RobotAlerts(context).clearActivationAlert()
+                                        // Ativado para sempre: o lembrete de "o teste termina" perdeu o sentido.
+                                        if (active.view().plan == ActivationPlan.LIFETIME) TrialReminder(context).cancel()
                                         reconcileRobotExtras(context)
                                     } catch (cancelled: CancellationException) {
                                         throw cancelled

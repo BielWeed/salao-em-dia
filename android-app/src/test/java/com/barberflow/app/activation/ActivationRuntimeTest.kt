@@ -243,4 +243,83 @@ class ActivationRuntimeTest {
         assertEquals(DeviceCode.format(expectedId), c.view().deviceCode)
         assertTrue(c.view().automationAllowed)
     }
+
+    // ---- teste grátis ponta a ponta com os arquivos reais (emenda 4) ----
+
+    private val trialStart = java.time.Instant.parse("2026-12-19T12:00:00Z")
+
+    @Test fun fileBacked_trial_savesClockInItsOwnFile_andSurvivesRestartAndDeactivate(): Unit = runBlocking {
+        val id = DeviceCode.deviceIdFor("0123456789abcdef", context.packageName)
+        var now = trialStart
+        val first = ActivationRuntime.newController(context, keys.verifier) { now }
+        first.initialize()
+        val expires = trialStart.plus(java.time.Duration.ofDays(7))
+        assertEquals(ActivationResult.ACTIVATED, first.activate(keys.trialToken(id, trialStart, expires)))
+        val clockFile = File(context.noBackupFilesDir, "activation-clock.v1")
+        assertTrue("o relógio do teste mora em arquivo próprio", clockFile.isFile)
+        assertTrue(File(context.noBackupFilesDir, "activation.v1").isFile)
+
+        now = expires.plus(java.time.Duration.ofHours(1))
+        assertFalse(first.view().automationAllowed)
+        first.checkpointClock()
+        now = trialStart.plus(java.time.Duration.ofDays(1)) // relógio atrasado + processo novo
+        val restarted = ActivationRuntime.newController(context, keys.verifier) { now }
+        restarted.initialize()
+        assertFalse(restarted.view().automationAllowed)
+        assertEquals(ActivationProblem.TRIAL_EXPIRED, restarted.view().problem)
+
+        restarted.deactivate()
+        assertFalse(File(context.noBackupFilesDir, "activation.v1").exists())
+        assertTrue("apagar o código não apaga o relógio", clockFile.isFile)
+    }
+
+    @Test fun fileBacked_permanent_neverCreatesNorReadsTheClockFile(): Unit = runBlocking {
+        val id = DeviceCode.deviceIdFor("0123456789abcdef", context.packageName)
+        val clockFile = File(context.noBackupFilesDir, "activation-clock.v1")
+        clockFile.parentFile!!.mkdirs()
+        clockFile.deleteRecursively()
+        val first = ActivationRuntime.newController(context, keys.verifier)
+        first.initialize()
+        assertEquals(ActivationResult.ACTIVATED, first.activate(keys.issuer().issue(id)))
+        first.checkpointClock()
+        assertFalse("permanente não grava relógio nenhum", clockFile.exists())
+
+        // E um arquivo de relógio estragado ou absurdo não toca no permanente.
+        val hostile = listOf(
+            "lixo" to "isto não é um instante".toByteArray(),
+            "2099" to "4070908800000".toByteArray(),
+            "vazio" to ByteArray(0),
+        )
+        for ((name, bytes) in hostile) {
+            clockFile.writeBytes(bytes)
+            val restarted = ActivationRuntime.newController(context, keys.verifier)
+            restarted.initialize()
+            assertTrue(name, restarted.view().automationAllowed)
+        }
+        clockFile.delete()
+        // pasta no lugar do arquivo do relógio
+        clockFile.mkdirs()
+        val restarted = ActivationRuntime.newController(context, keys.verifier)
+        restarted.initialize()
+        assertTrue("pasta no lugar do relógio", restarted.view().automationAllowed)
+        clockFile.delete()
+        Unit
+    }
+
+    @Test fun fileBacked_permanentOverTrial_replacesTheFile_andTheRobotComesBack(): Unit = runBlocking {
+        val id = DeviceCode.deviceIdFor("0123456789abcdef", context.packageName)
+        var now = trialStart
+        val c = ActivationRuntime.newController(context, keys.verifier) { now }
+        c.initialize()
+        val expires = trialStart.plus(java.time.Duration.ofDays(7))
+        val trialCode = keys.trialToken(id, trialStart, expires)
+        assertEquals(ActivationResult.ACTIVATED, c.activate(trialCode))
+        now = expires.plus(java.time.Duration.ofDays(3))
+        assertFalse(c.view().automationAllowed)
+        val forever = keys.issuer().issue(id)
+        assertEquals(ActivationResult.ACTIVATED, c.activate(forever))
+        assertEquals(forever, File(context.noBackupFilesDir, "activation.v1").readText())
+        assertTrue(c.view().automationAllowed)
+        Unit
+    }
 }

@@ -442,6 +442,7 @@ internal fun InstalacaoItemScreen(
                         etapasPendentes = etapasPendentes,
                         onProximo = onProximoEtapa,
                         onVoltar = safeOnBack,
+                        zone = data.zone,
                     )
                     InstallItem.CONVERSAS -> OperationalConversationsPanel(
                         db = db,

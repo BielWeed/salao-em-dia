@@ -1,10 +1,12 @@
 package com.barberflow.app.activation
 
 import com.barberflow.app.licensing.LicenseVerifier
+import com.barberflow.app.licensing.VerifiedLicense
 import com.barberflow.licensing.DeviceCode
 import java.time.Instant
 import java.util.Base64
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.sync.Mutex
@@ -12,9 +14,15 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 
-enum class ActivationProblem { NO_DEVICE_ID, STORAGE, INVALID_CODE, WRONG_DEVICE }
+enum class ActivationProblem { NO_DEVICE_ID, STORAGE, INVALID_CODE, WRONG_DEVICE, TRIAL_EXPIRED }
 
-enum class ActivationResult { ACTIVATED, INVALID_CODE, WRONG_DEVICE, NO_DEVICE_ID, STORAGE }
+enum class ActivationResult {
+    ACTIVATED, INVALID_CODE, WRONG_DEVICE, NO_DEVICE_ID, STORAGE,
+    TRIAL_EXPIRED, ALREADY_PERMANENT, TRIAL_NOT_NEWER,
+}
+
+/** Que tipo de licença o código guardado é (`null` na vista = nenhum código guardado). */
+enum class ActivationPlan { LIFETIME, TRIAL }
 
 /**
  * Retrato imutável do que a interface e o robô do WhatsApp precisam saber.
@@ -26,8 +34,13 @@ data class ActivationView(
     val deviceCode: String?,
     val activated: Boolean,
     val problem: ActivationProblem?,
+    val plan: ActivationPlan? = null,
+    val trialExpiresAt: Instant? = null,
+    val trialLicenseId: UUID? = null,
 ) {
     val automationAllowed: Boolean get() = activated
+    val trialActive: Boolean get() = activated && plan == ActivationPlan.TRIAL
+    val trialExpired: Boolean get() = !activated && problem == ActivationProblem.TRIAL_EXPIRED
 }
 
 /**
@@ -110,25 +123,48 @@ private fun tokenIn(block: String): String? {
  * `initialize`/`activate`/`deactivate` fazem E/S (fora da thread principal) e trocam um retrato
  * imutável; `view()` só lê esse retrato (sem E/S) e guarda o último resultado da verificação por
  * token + aparelho, então é barato o bastante para ser chamado a cada notificação.
+ *
+ * Teste grátis (desenho 19/12/2026): o código de TESTE (plano `trial`) é aceito além do permanente.
+ * - O permanente é conferido SEMPRE primeiro e com o relógio fixo [ACTIVATION_CLOCK]: nada do teste (relógio,
+ *   arquivo do relógio, vencimento) pode trancar quem já pagou.
+ * - O teste depende do relógio, mas "agora" nunca anda para trás: vale o maior entre o relógio do celular, o maior
+ *   instante já visto (`seen`, só em memória aqui e num arquivo À PARTE) e o `issuedAt` do próprio código.
+ * - `view()` nunca grava em disco. O instante visto é gravado em `initialize`, `activate` e [checkpointClock] (vigia).
  */
-class ActivationController(
+class ActivationController internal constructor(
     private val store: ActivationStore,
     private val verifier: LicenseVerifier,
     private val deviceId: () -> UUID?,
+    private val clockStore: ActivationClockStore,
+    private val clock: () -> Instant,
 ) {
+    constructor(store: ActivationStore, verifier: LicenseVerifier, deviceId: () -> UUID?) :
+        this(store, verifier, deviceId, MemoryActivationClockStore(), Instant::now)
+
     private data class State(
         val initialized: Boolean = false,
         val token: String? = null,
         val storageProblem: Boolean = false,
     )
 
-    private data class Cached(val state: State, val deviceId: UUID?, val view: ActivationView)
+    /** [activeTrialUntil]: vencimento do teste ATIVO que esta vista mostra; é até aí que o cache vale. */
+    private data class Cached(val state: State, val deviceId: UUID?, val view: ActivationView, val activeTrialUntil: Instant?)
 
-    private enum class Check { OK, WRONG_DEVICE, INVALID }
+    private sealed interface Classified {
+        data class Lifetime(val license: VerifiedLicense) : Classified
+        data class Trial(val license: VerifiedLicense, val expiresAt: Instant) : Classified
+        data object WrongDevice : Classified
+        data object Invalid : Classified
+    }
 
     private val mutex = Mutex()
     @Volatile private var state = State()
     @Volatile private var cached: Cached? = null
+
+    /** Maior instante já visto (ms). Fora do [State] de propósito: `view()` roda sem trava e não pode trocar o retrato. */
+    private val seen = AtomicLong(0L)
+    /** Último valor que sei que está no arquivo do relógio (lido ou gravado). */
+    @Volatile private var persistedSeen = 0L
 
     /**
      * Lê o código guardado. Idempotente quando saudável; enquanto o problema for `STORAGE` tenta de
@@ -145,30 +181,91 @@ class ActivationController(
                     State(initialized = true, storageProblem = true)
                 }
             }
+            withContext(Dispatchers.IO) { loadClock() }
+            view() // já conta o instante de agora para o teste guardado
+            withContext(Dispatchers.IO) { persistClockIfChanged() }
         }
     }
 
     fun view(): ActivationView {
         val current = state
         val id = currentDeviceId()
-        cached?.let { if (it.state == current && it.deviceId == id) return it.view }
-        val computed = compute(current, id)
-        cached = Cached(current, id, computed)
+        val rawNow = clock()
+        cached?.let { hit ->
+            if (hit.state == current && hit.deviceId == id) {
+                val until = hit.activeTrialUntil ?: return hit.view
+                observe(rawNow, until)
+                // O cache de um teste ATIVO vale só até o vencimento: depois disso, recalcula (nada de "válido preso").
+                if (later(rawNow, seenInstant()).isBefore(until)) return hit.view
+            }
+        }
+        val computed = compute(current, id, rawNow)
+        cached = Cached(current, id, computed, if (computed.trialActive) computed.trialExpiresAt else null)
         return computed
     }
 
-    /** Verifica antes de gravar; só grava o que verificou. Nunca lança. */
+    /**
+     * "Agora" que o teste usa: nunca antes do maior instante já visto. Só leitura (sem E/S).
+     * Para a tela decidir "faltam 2 dias", e para o lembrete do vigia.
+     */
+    fun effectiveNow(): Instant = later(clock(), seenInstant())
+
+    /**
+     * Grava o maior instante já visto, se mudou (a rodada do vigia chama; a tela nunca). Nunca lança. Sem teste
+     * guardado o valor não se mexe, então não há o que gravar.
+     */
+    suspend fun checkpointClock() {
+        mutex.withLock {
+            view()
+            withContext(NonCancellable + Dispatchers.IO) { persistClockIfChanged() }
+        }
+    }
+
+    /**
+     * Verifica antes de gravar; só grava o que verificou. Nunca lança.
+     *
+     * Código de TESTE: o que vale é o arquivo AGORA (relido aqui, dentro da trava), nunca o retrato em memória. Se a
+     * leitura falhar, recusa (`STORAGE`) em vez de gravar às cegas por cima de um permanente que não deu para ler.
+     */
     suspend fun activate(input: String): ActivationResult = mutex.withLock {
         val id = currentDeviceId() ?: return@withLock ActivationResult.NO_DEVICE_ID
         val token = normalizeActivationInput(input)
         if (token.isEmpty()) return@withLock ActivationResult.INVALID_CODE
-        when (check(token, id)) {
-            Check.INVALID -> return@withLock ActivationResult.INVALID_CODE
-            Check.WRONG_DEVICE -> return@withLock ActivationResult.WRONG_DEVICE
-            Check.OK -> Unit
+        when (val found = classifySafely(token, id)) {
+            Classified.Invalid -> ActivationResult.INVALID_CODE
+            Classified.WrongDevice -> ActivationResult.WRONG_DEVICE
+            is Classified.Lifetime -> write(token, trialExpiresAt = null)
+            is Classified.Trial -> activateTrial(token, found, id)
         }
-        // Gravar e publicar o estado andam juntos e NÃO podem ser cancelados no meio: girar a tela ou sair
-        // durante o fsync gravava o arquivo mas deixava o processo inteiro em "Ainda não ativado".
+    }
+
+    private suspend fun activateTrial(token: String, found: Classified.Trial, id: UUID): ActivationResult {
+        val onDisk = withContext(Dispatchers.IO) {
+            try {
+                Result.success(store.read())
+            } catch (_: Exception) {
+                Result.failure(ActivationStorageException())
+            }
+        }
+        if (onDisk.isFailure) return ActivationResult.STORAGE
+        var storedTrial: Classified.Trial? = null
+        onDisk.getOrNull()?.let { raw ->
+            when (val stored = classifySafely(raw, id)) {
+                is Classified.Lifetime -> return ActivationResult.ALREADY_PERMANENT
+                is Classified.Trial -> storedTrial = stored
+                else -> Unit // vazio, lixo, de outro aparelho: pode ser coberto
+            }
+        }
+        val rawNow = clock()
+        val effective = later(later(rawNow, seenInstant()), found.license.issuedAt)
+        if (!found.expiresAt.isAfter(effective)) return ActivationResult.TRIAL_EXPIRED
+        storedTrial?.let { if (!found.expiresAt.isAfter(it.expiresAt)) return ActivationResult.TRIAL_NOT_NEWER }
+        return write(token, trialExpiresAt = found.expiresAt)
+    }
+
+    /** Gravar e publicar o estado andam juntos e NÃO podem ser cancelados no meio. */
+    private suspend fun write(token: String, trialExpiresAt: Instant?): ActivationResult {
+        // Girar a tela ou sair durante o fsync gravava o arquivo mas deixava o processo inteiro em "Ainda não ativado".
         val stored = withContext(NonCancellable) {
             val written = withContext(Dispatchers.IO) {
                 try {
@@ -178,16 +275,22 @@ class ActivationController(
                     false
                 }
             }
-            if (written) state = State(initialized = true, token = token)
+            if (written) {
+                state = State(initialized = true, token = token)
+                if (trialExpiresAt != null) {
+                    observe(clock(), trialExpiresAt)
+                    withContext(Dispatchers.IO) { persistClockIfChanged() }
+                }
+            }
             written
         }
-        if (!stored) return@withLock ActivationResult.STORAGE
-        ActivationResult.ACTIVATED
+        return if (stored) ActivationResult.ACTIVATED else ActivationResult.STORAGE
     }
 
     /**
      * Esquece o código. Se o arquivo não puder ser apagado, `view()` mostra `STORAGE` (travado) só até a
-     * próxima `initialize()`, que relê o arquivo e, com o código ainda lá, volta a liberar.
+     * próxima `initialize()`, que relê o arquivo e, com o código ainda lá, volta a liberar. O arquivo do relógio
+     * NÃO é apagado: sair e entrar de novo não devolve dias do teste.
      */
     suspend fun deactivate() {
         mutex.withLock {
@@ -211,39 +314,113 @@ class ActivationController(
         null
     }
 
-    private fun compute(current: State, id: UUID?): ActivationView {
+    // ---- o relógio do teste ----
+
+    private fun later(a: Instant, b: Instant): Instant = if (a.isAfter(b)) a else b
+
+    private fun seenInstant(): Instant = Instant.ofEpochMilli(seen.get())
+
+    /** Registra o instante de agora, sem passar do vencimento do teste em jogo (o teto da emenda 5). */
+    private fun observe(rawNow: Instant, cap: Instant) {
+        val capped = if (rawNow.isAfter(cap)) cap else rawNow
+        val millis = capped.toEpochMilli()
+        seen.accumulateAndGet(millis) { current, candidate -> if (candidate > current) candidate else current }
+    }
+
+    private fun loadClock() {
+        val loaded = try {
+            clockStore.read()
+        } catch (_: Exception) {
+            null // ilegível = ausente
+        } ?: return
+        val millis = loaded.toEpochMilli()
+        seen.accumulateAndGet(millis) { current, candidate -> if (candidate > current) candidate else current }
+        if (millis > persistedSeen) persistedSeen = millis
+    }
+
+    private fun persistClockIfChanged() {
+        val current = seen.get()
+        if (current <= persistedSeen) return
+        try {
+            clockStore.write(Instant.ofEpochMilli(current))
+            persistedSeen = current
+        } catch (_: Exception) {
+            // Melhor esforço: a próxima rodada tenta de novo; o teste nunca depende deste arquivo para funcionar.
+        }
+    }
+
+    // ---- a conferência ----
+
+    private fun compute(current: State, id: UUID?, rawNow: Instant): ActivationView {
         val code = id?.let { runCatching { DeviceCode.format(it) }.getOrNull() }
         if (!current.initialized) return ActivationView(false, code, false, null)
         if (current.storageProblem) return ActivationView(true, code, false, ActivationProblem.STORAGE)
         if (id == null || code == null) return ActivationView(true, null, false, ActivationProblem.NO_DEVICE_ID)
         val token = current.token ?: return ActivationView(true, code, false, null)
-        return when (check(token, id)) {
-            Check.OK -> ActivationView(true, code, true, null)
-            Check.WRONG_DEVICE -> ActivationView(true, code, false, ActivationProblem.WRONG_DEVICE)
-            Check.INVALID -> ActivationView(true, code, false, ActivationProblem.INVALID_CODE)
+        return when (val found = classifySafely(token, id)) {
+            is Classified.Lifetime -> ActivationView(true, code, true, null, plan = ActivationPlan.LIFETIME)
+            is Classified.Trial -> trialView(found, code, rawNow)
+            Classified.WrongDevice -> ActivationView(true, code, false, ActivationProblem.WRONG_DEVICE)
+            Classified.Invalid -> ActivationView(true, code, false, ActivationProblem.INVALID_CODE)
         }
     }
 
-    private fun check(token: String, id: UUID): Check = try {
-        if (isLifetime(token, id)) {
-            Check.OK
-        } else {
-            // Assinatura e chave certas, mas de outro aparelho? A conferência continua sendo do
-            // LicenseVerifier: só lemos o deviceId declarado para perguntar a ele com esse id.
-            val claimed = claimedDeviceId(token)
-            if (claimed != null && claimed != id && isLifetime(token, claimed)) Check.WRONG_DEVICE else Check.INVALID
-        }
+    private fun trialView(found: Classified.Trial, code: String, rawNow: Instant): ActivationView {
+        observe(rawNow, found.expiresAt)
+        val effective = later(later(rawNow, seenInstant()), found.license.issuedAt)
+        val live = found.expiresAt.isAfter(effective)
+        return ActivationView(
+            initialized = true,
+            deviceCode = code,
+            activated = live,
+            problem = if (live) null else ActivationProblem.TRIAL_EXPIRED,
+            plan = ActivationPlan.TRIAL,
+            trialExpiresAt = found.expiresAt,
+            trialLicenseId = found.license.licenseId,
+        )
+    }
+
+    private fun classifySafely(token: String, id: UUID): Classified = try {
+        classify(token, id)
     } catch (_: Exception) {
-        Check.INVALID
+        Classified.Invalid
     }
 
-    private fun isLifetime(token: String, id: UUID): Boolean =
-        verifier.verify(token, id, id, ACTIVATION_CLOCK)?.plan == "lifetime"
+    /**
+     * Que código é este, para ESTE aparelho? Só assinatura e aparelho, sem olhar relógio nenhum. O permanente vem
+     * primeiro e com o relógio fixo; o teste é verificado com `now = issuedAt` declarado (a assinatura cobre o
+     * `issuedAt`, então declarar outro quebra a assinatura) e o vencimento é comparado depois, com o "agora" efetivo:
+     * assim "vencido" (assinado de verdade) e "falsificado" não se confundem.
+     */
+    private fun classify(token: String, id: UUID): Classified {
+        verifier.verify(token, id, id, ACTIVATION_CLOCK)?.takeIf { it.plan == "lifetime" }
+            ?.let { return Classified.Lifetime(it) }
+        val declared = declaredClaims(token) ?: return Classified.Invalid
+        trialFor(token, id, declared.issuedAt)?.let { return it }
+        // Assinatura e chave certas, mas de outro aparelho? A conferência continua sendo do LicenseVerifier:
+        // só lemos o deviceId declarado para perguntar a ele com esse id.
+        val claimed = declared.deviceId
+        if (claimed != id) {
+            val lifetimeOfOther = verifier.verify(token, claimed, claimed, ACTIVATION_CLOCK)?.plan == "lifetime"
+            if (lifetimeOfOther || trialFor(token, claimed, declared.issuedAt) != null) return Classified.WrongDevice
+        }
+        return Classified.Invalid
+    }
 
-    private fun claimedDeviceId(token: String): UUID? = try {
+    private fun trialFor(token: String, id: UUID, issuedAt: Instant): Classified.Trial? {
+        val license = verifier.verify(token, id, id, issuedAt) ?: return null
+        val expiresAt = license.expiresAt ?: return null
+        if (license.plan != "trial" || license.status != "trialing") return null
+        return Classified.Trial(license, expiresAt)
+    }
+
+    private class Declared(val deviceId: UUID, val issuedAt: Instant)
+
+    /** Lê (sem confiar) o aparelho e o `issuedAt` que o código diz ter; quem confere é o [LicenseVerifier]. */
+    private fun declaredClaims(token: String): Declared? = try {
         val payload = token.split('.')[1]
         val json = JSONObject(String(Base64.getUrlDecoder().decode(payload), Charsets.UTF_8))
-        UUID.fromString(json.getString("deviceId"))
+        Declared(UUID.fromString(json.getString("deviceId")), Instant.parse(json.getString("issuedAt")))
     } catch (_: Exception) {
         null
     }

@@ -14,9 +14,11 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import com.barberflow.app.activation.ActivationRuntime
+import com.barberflow.app.activation.isTrialEndingSoon
 import com.barberflow.app.data.AppDatabase
 import com.barberflow.app.data.ConversationSessionEntity
 import com.barberflow.app.data.MessagingBindingEntity
+import java.time.Instant
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -76,6 +78,14 @@ data class RobotStatus(
     val androidSupported: Boolean = true,
     /** Avisos do robô (notificação no próprio celular) podem aparecer. Não entra em [isActive]: sem aviso o robô responde igual. */
     val alertsEnabled: Boolean = true,
+    /** Fim do teste grátis ativo (`null` fora de teste ou com teste vencido). */
+    val trialEndsAt: Instant? = null,
+    /** Faltam 2 dias ou menos para o teste grátis ativo acabar. */
+    val trialEndingSoon: Boolean = false,
+    /** O teste grátis guardado neste aparelho já venceu (o robô parou, os dados continuam). */
+    val trialExpired: Boolean = false,
+    /** Código do aparelho já formatado (botão de enviar pelo WhatsApp na faixa de teste vencido). */
+    val deviceCode: String? = null,
 ) {
     val isActive: Boolean get() =
         !paused &&
@@ -168,7 +178,10 @@ suspend fun readRobotStatus(
 ): RobotStatus = withContext(Dispatchers.IO) {
     val settings = MessagingSettings(context)
     val activation = ActivationRuntime.get(context).also { it.initialize() }
-    val licensed = activation.view().automationAllowed
+    val view = activation.view()
+    val licensed = view.automationAllowed
+    // Só um teste ATIVO tem data de término para a faixa; vencido mostra a frase de "teste acabou" (trialExpired).
+    val trialEndsAt = if (view.trialActive) view.trialExpiresAt else null
     // Esta leitura roda a cada 1,5 s com a tela aberta: entrega aqui o aviso que a trava deixou gravado (fora dela) e,
     // se o robô voltou, apaga o aviso. Nunca derruba a leitura.
     try {
@@ -189,6 +202,10 @@ suspend fun readRobotStatus(
         whatsappBusinessInstalled = isWhatsAppBusinessInstalled(context),
         androidSupported = isAndroidSupportedForRobot(sdkInt),
         alertsEnabled = RobotAlerts.areAlertsEnabled(context),
+        trialEndsAt = trialEndsAt,
+        trialEndingSoon = trialEndsAt != null && isTrialEndingSoon(trialEndsAt, activation.effectiveNow()),
+        trialExpired = view.trialExpired,
+        deviceCode = view.deviceCode,
     )
 }
 

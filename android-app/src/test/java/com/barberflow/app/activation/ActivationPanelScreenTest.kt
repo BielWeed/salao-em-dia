@@ -296,4 +296,138 @@ class ActivationPanelScreenTest {
             keysDir?.deleteRecursively()
         }
     }
+
+    // ---- teste grátis na tela de Ativação (desenho 19/12/2026, emenda 1) ----
+
+    private val trialStart = java.time.Instant.parse("2026-12-19T12:00:00Z")
+    private val trialEnd = trialStart.plus(Duration.ofDays(7)) // sábado, 26/12, 09:00 em São Paulo
+    private var trialNow = trialStart
+
+    /** Monta a ativação real com relógio falso e entrega o aparelho e as chaves. */
+    private fun withTrialRuntime(block: (keys: TestKeys, deviceId: java.util.UUID, controller: ActivationController) -> Unit) {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        var keysDir: File? = null
+        try {
+            Settings.Secure.putString(context.contentResolver, Settings.Secure.ANDROID_ID, "0123456789abcdef")
+            keysDir = File(context.cacheDir, "test-keys-${System.nanoTime()}").apply { mkdirs() }
+            val keys = TestKeys(keysDir)
+            val deviceId = DeviceCode.deviceIdFor("0123456789abcdef", context.packageName)
+            trialNow = trialStart
+            val activation = ActivationController(
+                MemoryActivationStore(), keys.verifier, { deviceId }, MemoryClockStore(),
+            ) { trialNow }
+            ActivationRuntime.setForTest(activation)
+            block(keys, deviceId, activation)
+        } finally {
+            keysDir?.deleteRecursively()
+        }
+    }
+
+    private fun activateTrialNow(keys: TestKeys, deviceId: java.util.UUID, activation: ActivationController) {
+        kotlinx.coroutines.runBlocking {
+            activation.initialize()
+            assertEquals(ActivationResult.ACTIVATED, activation.activate(keys.trialToken(deviceId, trialStart, trialEnd)))
+        }
+    }
+
+    @Test(timeout = 60_000)
+    fun `during the trial the status shows the end day and the activation field stays visible`() {
+        withTrialRuntime { keys, deviceId, activation ->
+            activateTrialNow(keys, deviceId, activation)
+            val texts = awaitLoaded(launch())
+            assertTrue("Faixa com dia e data; textos: $texts", texts.any { it == "Teste grátis até sábado, 26/12" })
+            assertFalse("Não diz 'Ativado ✓' durante o teste; textos: $texts", texts.any { it.startsWith("Ativado neste aparelho") })
+            assertTrue("Campo de colar segue à vista; textos: $texts", texts.any { it == "Código de ativação" })
+            assertTrue(texts.any { it == "Colar" })
+            assertTrue(texts.any { it == "Ativar" })
+            assertTrue("Botão de enviar o código do aparelho; textos: $texts", texts.any { it == "Enviar pelo WhatsApp" })
+        }
+    }
+
+    @Test(timeout = 60_000)
+    fun `when the trial ends with the screen open the panel changes to the ended state without restarting`() {
+        withTrialRuntime { keys, deviceId, activation ->
+            activateTrialNow(keys, deviceId, activation)
+            val activity = launch()
+            awaitText(activity, "Teste grátis até sábado, 26/12")
+            trialNow = trialEnd.plusSeconds(5)
+            val texts = awaitText(activity, TRIAL_OVER_STATUS)
+            assertTrue("Frase do desenho; textos: $texts", texts.any { it == TRIAL_EXPIRED_MESSAGE })
+            assertTrue("Código do aparelho à vista; textos: $texts", texts.any { it == DeviceCode.format(deviceId) })
+            assertTrue("Botão de enviar o código do aparelho; textos: $texts", texts.any { it == "Enviar pelo WhatsApp" })
+            assertTrue("Campo de colar o permanente; textos: $texts", texts.any { it == "Código de ativação" })
+            assertFalse(texts.any { it.startsWith("Ativado neste aparelho") })
+        }
+    }
+
+    @Test(timeout = 60_000)
+    fun `pasting the permanent code over an ended trial activates it for good`() {
+        withTrialRuntime { keys, deviceId, activation ->
+            activateTrialNow(keys, deviceId, activation)
+            trialNow = trialEnd.plus(Duration.ofDays(3))
+            val activity = launch()
+            awaitText(activity, TRIAL_OVER_STATUS)
+            setText(activity, "Código de ativação", keys.issuer().issue(deviceId))
+            click(activity, "Ativar")
+            val texts = awaitText(activity, activationMessage(ActivationResult.ACTIVATED))
+            assertTrue(texts.any { it.startsWith("Ativado neste aparelho") })
+            assertFalse("O campo some depois do permanente; textos: $texts", texts.any { it == "Código de ativação" })
+            assertTrue(activation.view().automationAllowed)
+        }
+    }
+
+    @Test(timeout = 60_000)
+    fun `a trial code pasted over a permanent answers already activated and keeps the permanent`() {
+        withTrialRuntime { keys, deviceId, activation ->
+            kotlinx.coroutines.runBlocking {
+                activation.initialize()
+                assertEquals(ActivationResult.ACTIVATED, activation.activate(keys.issuer().issue(deviceId)))
+            }
+            val activity = launch()
+            awaitText(activity, "Ativado neste aparelho")
+            // O campo some com o permanente; o teste é colado por quem chega com a tela em estado antigo.
+            kotlinx.coroutines.runBlocking {
+                assertEquals(
+                    ActivationResult.ALREADY_PERMANENT,
+                    activation.activate(keys.trialToken(deviceId, trialStart, trialEnd)),
+                )
+            }
+            assertEquals(ActivationPlan.LIFETIME, activation.view().plan)
+            assertTrue(activation.view().automationAllowed)
+            assertEquals(
+                "Este aparelho já está ativado para sempre; o código de teste não é necessário.",
+                activationMessage(ActivationResult.ALREADY_PERMANENT),
+            )
+        }
+    }
+
+    @Test(timeout = 60_000)
+    fun `an expired trial code pasted on the screen says it expired and writes nothing`() {
+        withTrialRuntime { keys, deviceId, activation ->
+            kotlinx.coroutines.runBlocking { activation.initialize() }
+            val activity = launch()
+            awaitLoaded(activity)
+            val expired = keys.trialToken(deviceId, trialStart.minus(Duration.ofDays(10)), trialStart.minus(Duration.ofDays(3)))
+            setText(activity, "Código de ativação", expired)
+            click(activity, "Ativar")
+            awaitText(activity, "Este código de teste já venceu. Peça um novo para quem te vendeu.")
+            assertFalse(activation.view().automationAllowed)
+            assertNull("nada foi guardado", activation.view().plan)
+        }
+    }
+
+    @Test(timeout = 60_000)
+    fun `pasting a valid trial code activates it and says until when`() {
+        withTrialRuntime { keys, deviceId, activation ->
+            kotlinx.coroutines.runBlocking { activation.initialize() }
+            val activity = launch()
+            awaitLoaded(activity)
+            setText(activity, "Código de ativação", keys.trialToken(deviceId, trialStart, trialEnd))
+            click(activity, "Ativar")
+            val texts = awaitText(activity, "Pronto! Teste grátis ativado até sábado, 26/12.")
+            assertTrue(texts.any { it == "Teste grátis até sábado, 26/12" })
+            assertTrue(activation.view().automationAllowed)
+        }
+    }
 }
+

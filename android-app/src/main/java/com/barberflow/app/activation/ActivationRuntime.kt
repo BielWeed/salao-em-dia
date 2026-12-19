@@ -9,6 +9,7 @@ import java.io.File
 import java.security.KeyFactory
 import java.security.PublicKey
 import java.security.spec.X509EncodedKeySpec
+import java.time.Instant
 import java.util.Base64
 import java.util.UUID
 import org.json.JSONObject
@@ -19,6 +20,9 @@ import org.json.JSONObject
  */
 object ActivationRuntime {
     private const val FILE_NAME = "activation.v1"
+
+    /** Maior instante já visto, só para o teste grátis. Arquivo À PARTE do código: o permanente nunca o lê. */
+    internal const val CLOCK_FILE_NAME = "activation-clock.v1"
     private var instance: ActivationController? = null
 
     @Synchronized fun get(context: Context): ActivationController {
@@ -34,13 +38,20 @@ object ActivationRuntime {
         }
     }
 
-    internal fun newController(app: Context, verifier: LicenseVerifier): ActivationController {
+    internal fun newController(
+        app: Context,
+        verifier: LicenseVerifier,
+        clock: () -> Instant = Instant::now,
+    ): ActivationController {
         // O identificador válido não muda durante o processo, mas null/falha nunca fica guardado.
         val deviceIdCache = NonNullDeviceIdCache { deviceIdOrNull(app) }
         return ActivationController(
-            LazyActivationStore { FileActivationStore(File(app.noBackupFilesDir, FILE_NAME)) },
-            verifier,
-        ) { deviceIdCache.get() }
+            store = LazyActivationStore { FileActivationStore(File(app.noBackupFilesDir, FILE_NAME)) },
+            verifier = verifier,
+            deviceId = { deviceIdCache.get() },
+            clockStore = LazyClockStore { FileActivationClockStore(File(app.noBackupFilesDir, CLOCK_FILE_NAME)) },
+            clock = clock,
+        )
     }
 
     @Synchronized internal fun resetForTest() {
@@ -91,6 +102,18 @@ private class LazyActivationStore(private val create: () -> ActivationStore) : A
     override fun read(): String? = store().read()
     override fun write(value: String) = store().write(value)
     override fun clear() = store().clear()
+}
+
+/** Igual ao [LazyActivationStore], para o arquivo do relógio: monta só quando usado e tenta de novo se falhar. */
+private class LazyClockStore(private val create: () -> ActivationClockStore) : ActivationClockStore {
+    @Volatile private var delegate: ActivationClockStore? = null
+
+    private fun store(): ActivationClockStore = delegate ?: synchronized(this) {
+        delegate ?: create().also { delegate = it }
+    }
+
+    override fun read(): Instant? = store().read()
+    override fun write(value: Instant) = store().write(value)
 }
 
 /** Guarda o identificador do aparelho só depois de lê-lo com sucesso; `null` é tentado de novo. */

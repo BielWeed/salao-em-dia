@@ -51,4 +51,22 @@ internal class TestKeys(dir: File, val kid: String = "bf-teste-ativacao") {
             .put("plan", plan).put("status", status)
             .put("issuedAt", "2026-12-15T15:30:00Z")
             .put("expiresAt", expiresAt ?: JSONObject.NULL)
+
+    /**
+     * Código de TESTE como o gerador do dono o emite (plano `trial`, status `trialing`, preso ao aparelho):
+     * assinado à mão para o teste escolher `issuedAt`/`expiresAt` e a identidade da licença.
+     */
+    fun trialToken(
+        device: UUID,
+        issuedAt: Instant,
+        expiresAt: Instant,
+        licenseId: UUID = UUID.randomUUID(),
+        status: String = "trialing",
+        plan: String = "trial",
+    ): String = handSigned(
+        JSONObject().put("version", 1).put("licenseId", licenseId.toString())
+            .put("businessId", device.toString()).put("deviceId", device.toString())
+            .put("plan", plan).put("status", status)
+            .put("issuedAt", issuedAt.toString()).put("expiresAt", expiresAt.toString()),
+    )
 }

@@ -294,7 +294,7 @@ class MessagingSettings(
             // Robô ligado que perdeu a conexão ou a permissão: só vale se ele ainda está ligado (não pausado) E o ouvinte
             // continua desconectado: quem decidiu avisar pode ter perdido a corrida para `onListenerConnected`.
             RobotAlertKind.DESCONECTADO, RobotAlertKind.PERMISSAO -> !paused && !listenerConnected
-            RobotAlertKind.ATIVACAO -> true
+            RobotAlertKind.ATIVACAO, RobotAlertKind.TESTE_VENCIDO -> true
         }
     }
 

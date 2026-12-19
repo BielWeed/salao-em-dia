@@ -143,4 +143,48 @@ class ActivationStoreTest {
         store.write("ativacao-valida")
         assertEquals("ativacao-valida", store.read())
     }
+
+    // ---- o arquivo do relógio do teste grátis (emenda 4) ----
+
+    @Test fun clockFile_missing_readsNull_andRoundTripSurvivesNewInstance() {
+        val clockFile = File(temporary.root, "activation-clock.v1")
+        val clock = FileActivationClockStore(clockFile)
+        assertNull(clock.read())
+        val moment = java.time.Instant.parse("2026-12-24T03:04:05.678Z")
+        clock.write(moment)
+        assertEquals(moment, FileActivationClockStore(clockFile).read())
+        clock.write(moment.plusSeconds(60))
+        assertEquals(moment.plusSeconds(60), clock.read())
+    }
+
+    @Test fun clockFile_unreadable_isTreatedAsAbsent_neverThrows() {
+        val clockFile = File(temporary.root, "activation-clock.v1")
+        val clock = FileActivationClockStore(clockFile)
+        val garbage = listOf(
+            "lixo" to "isto não é um instante".toByteArray(),
+            "vazio" to ByteArray(0),
+            "binário" to byteArrayOf(0, -1, -2, 0x7f, 0xC3.toByte()),
+            "gigante" to ByteArray(200_000) { '7'.code.toByte() },
+            "número fora do intervalo" to "99999999999999999999999".toByteArray(),
+            "negativo" to "-5".toByteArray(),
+        )
+        for ((name, bytes) in garbage) {
+            clockFile.writeBytes(bytes)
+            assertNull(name, clock.read())
+        }
+        // uma pasta no lugar do arquivo: read continua devolvendo null, sem lançar
+        clockFile.delete()
+        clockFile.mkdirs()
+        assertNull(clock.read())
+    }
+
+    @Test fun clockFile_isNotTheActivationFile() {
+        // Os dois arquivos nunca se misturam: gravar um não cria nem altera o outro.
+        val clockFile = File(temporary.root, "activation-clock.v1")
+        FileActivationClockStore(clockFile).write(java.time.Instant.parse("2026-12-24T00:00:00Z"))
+        assertNull(store.read())
+        assertFalse(file.exists())
+        store.write("token")
+        assertEquals(java.time.Instant.parse("2026-12-24T00:00:00Z"), FileActivationClockStore(clockFile).read())
+    }
 }
