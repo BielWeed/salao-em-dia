@@ -348,7 +348,9 @@ class RealPhoneR6Test : BarberWaitingTestBase() {
         assertEquals("CANCELLED", db.dao().outboxMessage("reply:b2-d-confirm")?.state)
         assertTrue(settings.dismissedConfirmationWarnings.isEmpty())
 
-        // Controle 2: se o proprio cliente cancela o horario pelo robo no lote novo, a confirmacao anterior ja caiu pelo cancelamento e nao gera aviso falso.
+        // Controle 2: o cliente tenta cancelar o proprio horario numa rajada logo depois do "1". O cancelamento nao
+        // vale sem o resumo "Cancelar ...?" ter chegado a ele, entao o horario continua marcado e o ✅ nunca saiu:
+        // aqui o aviso ao barbeiro e verdadeiro.
         val chatSelfCancel = "wa:" + "d".repeat(64)
         db.dao().saveClient(ClientEntity("client-b2-cancel", "Pedro Alves", ""))
         bindings.observe(chatSelfCancel, "Pedro Alves", t)
@@ -376,9 +378,16 @@ class RealPhoneR6Test : BarberWaitingTestBase() {
         }
         assertEquals(SendResult.Sent, proc().process(batch(*cancelEvents.toTypedArray(), chatId = chatSelfCancel)))
         assertEquals("CANCELLED", db.dao().outboxMessage("reply:b2-c-confirm")?.state)
-        assertTrue(
-            "cancelamento do proprio horario pelo robo nao deve gerar aviso de confirmacao nao enviada",
-            settings.dismissedConfirmationWarnings.isEmpty(),
+        assertEquals(
+            "a rajada nao cancela o horario antes de o resumo chegar ao cliente",
+            "CONFIRMED",
+            db.dao().appointments().first().single { it.clientId == "client-b2-cancel" }.status,
+        )
+        assertEquals("REVIEW", db.dao().conversation(chatSelfCancel)?.step)
+        assertEquals(
+            "horario de pe e ✅ nao enviado: o barbeiro e avisado",
+            1,
+            settings.dismissedConfirmationWarnings.size,
         )
     }
 
