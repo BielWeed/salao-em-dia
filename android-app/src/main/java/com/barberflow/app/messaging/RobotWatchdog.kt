@@ -124,9 +124,10 @@ internal object RobotWatchdog {
             }
             if (!robotLicenseProvider(app)) {
                 // Perdeu a ativação com o robô ligado: avisa UMA vez antes de desligar o vigia e o modo ligado.
-                // Com o robô já pausado pela dona, apenas desliga o vigia e o modo ligado sem levantar alarme.
+                // Com o robô já pausado pela dona, apenas desliga o vigia e o modo ligado sem levantar alarme. A pausa
+                // do limite da hora volta sozinha: ali o robô ficaria calado sem licença e sem aviso, então avisa.
                 // Teste grátis ou plano pago que acabou tem aviso próprio: "não está ativado" seria mentira.
-                if (!settings.paused) {
+                if (!settings.paused || settings.pausedOnlyForHourlyLimit()) {
                     val view = licenseRound(app)
                     val kind = when {
                         view?.trialExpired == true -> RobotAlertKind.TESTE_VENCIDO

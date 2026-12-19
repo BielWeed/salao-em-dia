@@ -310,6 +310,19 @@ class RobotWatchdogTest {
         assertNotNull(shadowOf(RuntimeEnvironment.getApplication()).nextStoppedService)
     }
 
+    @Test fun `no license during the hourly-limit pause still alarms, since that pause ends by itself`() {
+        val settings = MessagingSettings(context)
+        settings.pauseForGlobalHourlyLimit()
+        assertTrue(settings.paused)
+        RobotWatchdog.arm(context)
+        robotLicenseProvider = { false }
+
+        RobotWatchdog.run(context)
+
+        assertNotNull("pausa da hora volta sozinha: sem licença o robô ficaria calado sem aviso", alert())
+        assertTrue("o vigia continua se desligando sem licença", alarms().isEmpty())
+    }
+
     @Test fun `a run delivers a pending alert signal that nobody drained`() {
         val settings = MessagingSettings(context)
         MessagingSettings(context).setListenerConnected(true)

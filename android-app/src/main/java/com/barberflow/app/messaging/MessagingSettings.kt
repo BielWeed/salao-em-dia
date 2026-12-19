@@ -324,6 +324,9 @@ class MessagingSettings(
         wasRunning
     }
 
+    /** Em pausa só pelo limite da hora, que volta sozinha: para efeito de aviso, o robô conta como ligado. */
+    internal fun pausedOnlyForHourlyLimit(): Boolean = synchronized(operationalLock) { isPausedForGlobalHourlyLimit() }
+
     internal fun pauseForGlobalHourlyLimit() = synchronized(operationalLock) {
         if (isPausedByOtherReason()) return@synchronized
         val currentTime = now()
