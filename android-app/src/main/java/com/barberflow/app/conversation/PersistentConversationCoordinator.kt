@@ -1375,14 +1375,35 @@ class PersistentConversationCoordinator(
         if (startsAt == null || startsAt <= now) {
             return Transition(session.copy(step = Step.TIME, time = null), "", menuPrefix = "Esse horário já passou.", menuRebuilt = true)
         }
-        for (professional in professionals) {
+        val durationMs = service.durationMinutes * 60_000L
+        // Em "qualquer", tenta primeiro quem oferece esse início na própria grade (mantendo ordem alfabética como desempate);
+        // ordena sem filtrar para preservar o fallback se a reserva do preferido falhar.
+        val candidates = if (expectedProfessional.id == "qualquer" && professionals.size >= 2) {
+            val zone = businessZone()
+            if (zone != null && durationMs > 0L) {
+                val chosen = Instant.ofEpochMilli(startsAt).atZone(zone)
+                val date = chosen.toLocalDate()
+                val time = chosen.toLocalTime()
+                // Salão: a lista de "qualquer" já é só de quem faz o serviço; a grade olha o mesmo grupo.
+                val snapshot = slotSnapshot(session, date, date, zone, enforceServiceLink = true)
+                val (preferred, others) = professionals.partition {
+                    snapshot.offers(it.id, date, time, durationMs, now, zone)
+                }
+                preferred + others
+            } else {
+                professionals
+            }
+        } else {
+            professionals
+        }
+        for (professional in candidates) {
             val booking = AppointmentEntity(
                 bookingKey,
                 clientId,
                 professional.id,
                 service.id,
                 startsAt,
-                startsAt + service.durationMinutes * 60_000L,
+                startsAt + durationMs,
                 "CONFIRMED",
                 priceCents = service.priceCents,
             )
@@ -1795,6 +1816,19 @@ class PersistentConversationCoordinator(
             return professionals.flatMapTo(sortedSetOf<LocalTime>()) { pid ->
                 slotIndex.freeSlots(date, durationMs, now, zone, pid, excludedStartEpochMs)
             }.toList()
+        }
+
+        fun offers(
+            professionalId: String,
+            date: LocalDate,
+            time: LocalTime,
+            durationMs: Long,
+            now: Long,
+            zone: ZoneId,
+        ): Boolean {
+            val slotIndex = index ?: return false
+            if (durationMs <= 0L) return false
+            return time in slotIndex.freeSlots(date, durationMs, now, zone, professionalId, excludedStartEpochMs)
         }
     }
 

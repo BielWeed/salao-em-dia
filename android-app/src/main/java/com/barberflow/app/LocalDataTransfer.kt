@@ -74,6 +74,7 @@ class LocalDataTransfer(
         private val RESTORED_TABLES = REQUIRED_TABLES + setOf(
             "professional_services", "messaging_bindings", "conversation_preferences",
         )
+        private val EMPTY_EXPORT_TABLES = setOf("outbox", "local_audit_events")
         private val ALLOWED_TABLES = EXPORT_TABLES.toSet()
         private val WIPE_TABLES = listOf(
             "conversation_menus", "message_templates", "reminders", "local_audit_events",
@@ -307,9 +308,9 @@ class LocalDataTransfer(
                 for (name in EXPORT_TABLES) {
                     val countsForRestore = name in RESTORED_TABLES
                     writer.name(name).beginArray()
-                    if (name == "outbox") {
-                        // A fila de respostas do robô cresce sem purga e nunca é restaurada;
-                        // manter a chave vazia preserva compatibilidade sem estourar o limite de 25 MB.
+                    if (name in EMPTY_EXPORT_TABLES) {
+                        // A fila de respostas do robô e os eventos de auditoria crescem sem purga e nunca são restaurados;
+                        // manter as chaves vazias preserva compatibilidade sem estourar o limite de 25 MB.
                         writer.endArray()
                         continue
                     }
@@ -900,7 +901,7 @@ class LocalDataTransfer(
                 conversationId = raw.conversationId,
                 displayLabel = raw.displayLabel,
                 clientId = resolvedClientId,
-                paused = true,
+                paused = raw.blocked || raw.wasPaused,
                 lastSeenAt = raw.lastSeenAt,
                 // Nunca herda automationSince no futuro (relógio adiantado) nem reprocessa histórico anterior ao restore.
                 automationSince = nowMs,

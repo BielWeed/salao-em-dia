@@ -70,21 +70,51 @@ class ConversationBindingsTest {
         assertEquals("SENT", db.dao().outboxMessage("SENT")!!.state)
         assertTrue(bindings.link(id, "c2"))
     }
-    @Test fun `restore never reactivates confirmed conversation bindings`() = runBlocking {
+    @Test fun `restore preserves saved pause state for linked paused and blocked conversation bindings`() = runBlocking {
+        val blockedId = "wa:" + "c".repeat(64)
         bindings.observe(id, "Maria", 10)
         assertTrue(bindings.link(id, "c1"))
         assertTrue(bindings.resume(id, 20))
         assertFalse(bindings.get(id)!!.paused)
+
+        bindings.observe(other, "Maria Pausada", 10)
+        assertTrue(bindings.link(other, "c2"))
+        assertTrue(bindings.resume(other, 20))
+        assertTrue(bindings.pause(other))
+        assertTrue(bindings.get(other)!!.paused)
+
+        bindings.observe(blockedId, "Bloqueado", 10)
+        assertTrue(bindings.block(blockedId))
+
         val backup = LocalDataTransfer(db).exportJson()
         LocalDataTransfer(db).restoreJson(backup)
+
         val restored = requireNotNull(bindings.get(id))
         assertEquals("c1", restored.clientId)
         assertEquals("Maria", restored.displayLabel)
-        assertTrue(restored.paused)
+        assertFalse(restored.paused)
         assertFalse(restored.blocked)
         assertEquals(0L, restored.lastProcessedAt)
         assertEquals(0, restored.invalidStreak)
+
+        val restoredPaused = requireNotNull(bindings.get(other))
+        assertEquals("c2", restoredPaused.clientId)
+        assertEquals("Maria Pausada", restoredPaused.displayLabel)
+        assertTrue(restoredPaused.paused)
+        assertFalse(restoredPaused.blocked)
+        assertEquals(0L, restoredPaused.lastProcessedAt)
+        assertEquals(0, restoredPaused.invalidStreak)
+
+        val restoredBlocked = requireNotNull(bindings.get(blockedId))
+        assertNull(restoredBlocked.clientId)
+        assertEquals("Bloqueado", restoredBlocked.displayLabel)
+        assertTrue(restoredBlocked.paused)
+        assertTrue(restoredBlocked.blocked)
+        assertEquals(0L, restoredBlocked.lastProcessedAt)
+        assertEquals(0, restoredBlocked.invalidStreak)
+
         assertNotNull(db.dao().client("c1"))
+        assertNotNull(db.dao().client("c2"))
     }
     @Test fun `resume discards stale selections resets invalid streak and refuses blocked binding`() = runBlocking {
         bindings.observe(id, "Maria", 10)
