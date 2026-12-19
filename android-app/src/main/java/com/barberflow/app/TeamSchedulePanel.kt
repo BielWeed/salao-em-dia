@@ -16,9 +16,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalConfiguration
 import android.content.res.Configuration
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.stateDescription
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -222,7 +224,10 @@ fun TeamSchedulePanel(db: AppDatabase, professionals: List<ProfessionalEntity>, 
     if (readError) {
         Card(modifier = Modifier.fillMaxWidth()) {
             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("Não foi possível ler os horários agora. Nada foi apagado.")
+                Text(
+                    text = "Não foi possível ler os horários agora. Nada foi apagado.",
+                    modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                )
                 OutlinedButton(
                     enabled = !busy,
                     onClick = { readRetryState.intValue += 1 },

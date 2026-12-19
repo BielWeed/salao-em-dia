@@ -13,6 +13,7 @@ import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.text.AnnotatedString
 import androidx.test.core.app.ApplicationProvider
 import com.barberflow.app.activation.ActivationRuntime
+import com.barberflow.app.agenda.PAST_SLOT_ERROR_MESSAGE
 import com.barberflow.app.agenda.agendaNowEpochMs
 import com.barberflow.app.data.AppointmentEntity
 import com.barberflow.app.data.ClientEntity
@@ -600,6 +601,95 @@ class AccessibilityDefectsTest : ShellHarness() {
         } finally {
             agendaNowEpochMs = System::currentTimeMillis
             hojeNowEpochMs = System::currentTimeMillis
+        }
+    }
+
+    @Test
+    fun `TalkBack fixes announce lead-time and reserve errors assertively, read errors politely, clean onboarding link and hide pro initials`() {
+        val zone = ZoneId.of("America/Sao_Paulo")
+        val monday = LocalDate.of(2031, 2, 3)
+        var fakeNow = LocalDateTime.of(monday, LocalTime.of(8, 0)).atZone(zone).toInstant().toEpochMilli()
+        agendaNowEpochMs = { fakeNow }
+        try {
+            runBlocking {
+                db.dao().saveClient(ClientEntity("c1", "Maria", "34991234567"))
+                db.dao().saveProfessional(ProfessionalEntity("p1", "Rafael"))
+                db.dao().saveService(ServiceEntity("s1", "Corte", 30, 5_000L))
+                db.dao().saveWorkingHours(WorkingHoursEntity("w1", "p1", 1, 9 * 60, 12 * 60))
+            }
+
+            // 1) OperationsHistoryPanel: erro de antecedência personalizada com liveRegion Assertive
+            val hist = launch(AppNavigationState().navigate(Destination.InstalacaoItem(InstallItem.HISTORICO)))
+            hist.shows("Outro")
+            hist.click("Outro")
+            hist.shows("Quantos minutos antes?")
+            hist.setText("Quantos minutos antes?", "0")
+            hist.assertLiveRegion(
+                "Digite um número entre 1 e 10080 minutos (até 7 dias).",
+                LiveRegionMode.Assertive,
+            )
+            hist.setText("Quantos minutos antes?", "60")
+            hist.doesNotShow("Digite um número entre 1 e 10080 minutos (até 7 dias).")
+
+            // 2) NovoAgendamentoScreen: erro de reserva/salvamento com liveRegion Assertive
+            val novo = relaunch(
+                AppNavigationState().navigate(
+                    Destination.NovoAgendamento(date = monday.toString(), time = "09:00", professionalId = "p1"),
+                ),
+            )
+            novo.shows("Maria", "09:00 às 09:30", "Confirmar agendamento")
+            novo.click("Maria")
+            novo.shows("Trocar")
+            fakeNow = LocalDateTime.of(monday, LocalTime.of(9, 30)).atZone(zone).toInstant().toEpochMilli()
+            novo.click("Confirmar agendamento")
+            novo.assertLiveRegion(PAST_SLOT_ERROR_MESSAGE, LiveRegionMode.Assertive)
+
+            // 4) OnboardingPanel: "Ver como o robô responde ›" sem "›" na contentDescription e mesclado como botão
+            val ajuda = relaunch(AppNavigationState().navigate(Destination.InstalacaoItem(InstallItem.AJUDA)))
+            ajuda.shows("Ver como o robô responde ›")
+            val robotLink = roots(ajuda).first().walk().firstOrNull { node ->
+                node.config.contains(SemanticsActions.OnClick) &&
+                    node.config.getOrNull(SemanticsProperties.Text).orEmpty().any { it.text == "Ver como o robô responde ›" }
+            }
+            assertNotNull("esperava botão 'Ver como o robô responde ›' no OnboardingPanel", robotLink)
+            assertEquals(Role.Button, robotLink!!.config.getOrNull(SemanticsProperties.Role))
+            assertEquals(
+                listOf("Ver como o robô responde"),
+                robotLink.config.getOrNull(SemanticsProperties.ContentDescription),
+            )
+            assertTrue("botão 'Ver como o robô responde ›' deve mesclar descendentes", robotLink.children.isEmpty())
+
+            // 5) BarbeariaScreen ProfessionalRow: inicial decorativa oculta do TalkBack
+            val barbearia = relaunch(AppNavigationState().navigate(Destination.Tab(MainTab.BARBEARIA)))
+            barbearia.shows("Rafael")
+            val proRow = roots(barbearia).first().walk().firstOrNull { node ->
+                node.config.contains(SemanticsActions.OnClick) &&
+                    node.config.getOrNull(SemanticsProperties.Text).orEmpty().any { it.text == "Rafael" }
+            }
+            assertNotNull("esperava linha clicável do profissional Rafael", proRow)
+            val proRowTexts = proRow!!.config.getOrNull(SemanticsProperties.Text).orEmpty().map { it.text }
+            assertFalse("inicial decorativa 'R' não deve aparecer na linha de Rafael; textos=$proRowTexts", "R" in proRowTexts)
+            assertEquals("Rafael", proRowTexts.first())
+
+            // 3) Cartões de erro de leitura com liveRegion Polite (SettingsPanel e OperationalConversationsPanel)
+            controller?.let { runCatching { it.pause().stop().destroy() } }
+            controller = null
+            settle()
+            db.openHelper.writableDatabase.execSQL("DROP TABLE conversation_preferences")
+            val msgsError = launch(AppNavigationState().navigate(Destination.InstalacaoItem(InstallItem.MENSAGENS)))
+            msgsError.assertLiveRegion("Não foi possível carregar as opções das mensagens.", LiveRegionMode.Polite)
+
+            controller?.let { runCatching { it.pause().stop().destroy() } }
+            controller = null
+            settle()
+            db.openHelper.writableDatabase.execSQL("DROP TABLE conversation_sessions")
+            val convError = launch(AppNavigationState().navigate(Destination.InstalacaoItem(InstallItem.CONVERSAS)))
+            convError.assertLiveRegion(
+                "Não foi possível carregar as conversas agora. Nada foi apagado.",
+                LiveRegionMode.Polite,
+            )
+        } finally {
+            agendaNowEpochMs = System::currentTimeMillis
         }
     }
 }

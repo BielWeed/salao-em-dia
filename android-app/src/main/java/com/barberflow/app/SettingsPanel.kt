@@ -321,6 +321,7 @@ fun SettingsPanel(
                         text = "Não foi possível carregar as opções das mensagens.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
                     )
                     MensagensSecondaryButton(
                         label = "Tentar novamente",

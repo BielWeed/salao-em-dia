@@ -427,6 +427,11 @@ internal fun OperationsHistoryPanel(
                                     } else {
                                         "De $MIN_REMINDER_LEAD_MINUTES a $MAX_REMINDER_LEAD_MINUTES minutos (até 7 dias)."
                                     },
+                                    modifier = if (customLeadHasError) {
+                                        Modifier.semantics { liveRegion = LiveRegionMode.Assertive }
+                                    } else {
+                                        Modifier
+                                    },
                                 )
                             },
                             modifier = Modifier.fillMaxWidth(),
