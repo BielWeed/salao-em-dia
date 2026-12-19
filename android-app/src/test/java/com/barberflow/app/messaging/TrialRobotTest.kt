@@ -162,6 +162,18 @@ class TrialRobotTest {
         assertEquals("sem repetir o toque", 1, shadowOf(notifications).size())
     }
 
+    @Test fun `expired trial with the robot paused by the owner - the watchdog turns off without any alarm`() {
+        val expires = activateTrial()
+        MessagingSettings(context).paused = true
+        RobotWatchdog.arm(context)
+        now = expires.plusSeconds(1)
+
+        RobotWatchdog.run(context)
+
+        assertNull("robô pausado pela dona: nem aviso de teste vencido nem de ativação", alert())
+        assertTrue("o vigia se desliga mesmo assim", alarms().isEmpty())
+    }
+
     @Test fun `not a trial - the old not-activated alert is untouched`() {
         now = t0
         RobotWatchdog.run(context) // nada guardado: licença falsa

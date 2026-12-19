@@ -14,6 +14,7 @@ import com.barberflow.app.data.BotSettingsEntity
 import com.barberflow.app.data.ClientEntity
 import com.barberflow.app.data.DataMaintenanceLock
 import com.barberflow.app.data.ProfessionalEntity
+import com.barberflow.app.data.ProfessionalServiceEntity
 import com.barberflow.app.data.ServiceEntity
 import com.barberflow.app.data.WorkingHoursEntity
 import com.barberflow.licensing.DeviceCode
@@ -330,6 +331,7 @@ class RealPhoneServiceR6Test {
             dao.saveClient(ClientEntity("client-b6", "João Silva", ""))
             dao.saveService(ServiceEntity("cut", "Corte", 30, 1990))
             dao.saveProfessional(ProfessionalEntity("barber", "João"))
+            dao.saveProfessionalService(ProfessionalServiceEntity("barber", "cut")) // Salão: profissional só atende o serviço vinculado
             for (day in 1..7) {
                 dao.saveWorkingHours(WorkingHoursEntity("day-$day", "barber", day, 0, 24 * 60))
             }
