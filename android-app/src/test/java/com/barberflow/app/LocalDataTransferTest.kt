@@ -261,7 +261,8 @@ class LocalDataTransferTest {
         val tables = JSONObject(String(overLimitBytes, Charsets.UTF_8)).getJSONObject("tables")
         assertEquals(LocalDataTransfer.MAX_RESTORE_RECORDS, tables.getJSONArray("clients").length())
         assertEquals(1, tables.getJSONArray("services").length())
-        assertEquals(100, tables.getJSONArray("outbox").length())
+        assertTrue(tables.has("outbox"))
+        assertEquals(0, tables.getJSONArray("outbox").length())
         val validationError = runCatching {
             LocalDataTransfer(db).validateBackupStream(ByteArrayInputStream(overLimitBytes))
         }.exceptionOrNull() as? BackupValidationException
@@ -1113,11 +1114,11 @@ class LocalDataTransferTest {
             assertEquals(existingContent, existingFile.readText(Charsets.UTF_8))
             assertEquals(tempsBefore, stagedTempFiles())
 
-            // 3) Falha real do SQLite no meio de LocalDataTransfer.exportToStream (tabela outbox ausente).
+            // 3) Falha real do SQLite no meio de LocalDataTransfer.exportToStream (tabela conversation_sessions ausente).
             val brokenDb = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java).build()
             try {
                 seedBackup(brokenDb)
-                brokenDb.openHelper.writableDatabase.execSQL("DROP TABLE outbox")
+                brokenDb.openHelper.writableDatabase.execSQL("DROP TABLE conversation_sessions")
                 val realDbFailure = runCatching {
                     exportBackupToUri(
                         context = context,
@@ -1452,6 +1453,86 @@ class LocalDataTransferTest {
             assertEquals(BotSettingsEntity(paused = true, timezone = "America/Sao_Paulo"), db.dao().settingsValue())
         } finally {
             backupFile.delete()
+        }
+    }
+
+    @Test(timeout = 60_000)
+    fun `export of a shop with years of robot replies stays restorable`() = withDatabase { sourceDb ->
+        val outboxRows = 10_000
+        val replyParagraph = "Olá! Seu horário foi confirmado na Barbearia Exemplo.\n" +
+            "Dia: quarta-feira, 16/09 às 14:30 · Serviço: Corte + Barba · Profissional: Rafael · Valor: R$ 55,00.\n" +
+            "Se precisar mudar, responda menu e escolha 2 para remarcar ou cancelar.\n"
+        val replyBody = replyParagraph.repeat(12)
+        val rawOutboxBytes = outboxRows.toLong() * replyBody.toByteArray(Charsets.UTF_8).size.toLong()
+        assertTrue(
+            "Os textos da outbox sozinhos já devem ultrapassar o limite de 25 MB; veio $rawOutboxBytes",
+            rawOutboxBytes > LocalDataTransfer.MAX_RESTORE_BYTES.toLong(),
+        )
+
+        val conversationId = "wa:" + "1".repeat(64)
+        seedBackup(sourceDb)
+        sourceDb.withTransaction {
+            sourceDb.dao().saveClient(ClientEntity("client-2", "Carlos Silva", "+5511988888888"))
+            sourceDb.dao().insertAppointment(
+                AppointmentEntity("booking-2", "client-2", "barber", "cut", 3_000_000L, 4_800_000L, "CONFIRMED"),
+            )
+            val writable = sourceDb.openHelper.writableDatabase
+            writable.compileStatement(
+                "INSERT INTO outbox (id, conversationId, body, deduplicationKey, state, attempts, nextAttemptAt) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            ).use { stmt ->
+                for (i in 0 until outboxRows) {
+                    stmt.bindString(1, "reply:ev-$i")
+                    stmt.bindString(2, conversationId)
+                    stmt.bindString(3, replyBody)
+                    stmt.bindString(4, "reply:ev-$i")
+                    stmt.bindString(5, "SENT")
+                    stmt.bindLong(6, 1L)
+                    stmt.bindLong(7, 0L)
+                    stmt.executeInsert()
+                }
+            }
+        }
+        assertEquals(outboxRows, countTableRows(sourceDb, "outbox"))
+
+        val out = ByteArrayOutputStream()
+        val summary = LocalDataTransfer(sourceDb).exportToStream(out)
+        assertTrue("Cópia com anos de respostas do robô deve continuar restaurável", summary.supportsRestore)
+        assertTrue(
+            "Tamanho da cópia deve ficar abaixo de 25 MB; veio ${summary.byteCount}",
+            summary.byteCount < LocalDataTransfer.MAX_RESTORE_BYTES.toLong(),
+        )
+        assertEquals("Exportar não pode apagar linhas da outbox no banco local", outboxRows, countTableRows(sourceDb, "outbox"))
+
+        val exportedBytes = out.toByteArray()
+        assertEquals(exportedBytes.size.toLong(), summary.byteCount)
+        val tables = JSONObject(String(exportedBytes, Charsets.UTF_8)).getJSONObject("tables")
+        assertTrue("A chave outbox deve permanecer presente no JSON", tables.has("outbox"))
+        assertEquals(0, tables.getJSONArray("outbox").length())
+
+        val freshDb = Room.inMemoryDatabaseBuilder(
+            ApplicationProvider.getApplicationContext<Context>(),
+            AppDatabase::class.java,
+        ).build()
+        try {
+            assertEquals(0, countTableRows(freshDb, "clients"))
+            assertEquals(0, countTableRows(freshDb, "appointments"))
+            LocalDataTransfer(freshDb).restoreStream(ByteArrayInputStream(exportedBytes))
+
+            assertEquals(2, freshDb.dao().clients().first().size)
+            assertEquals("Pessoa fictícia", freshDb.dao().client("client")?.name)
+            assertEquals("Carlos Silva", freshDb.dao().client("client-2")?.name)
+            assertEquals(2, freshDb.dao().appointments().first().size)
+            assertEquals(
+                AppointmentEntity("booking", "client", "barber", "cut", 1000L, 2701000L, "CONFIRMED"),
+                freshDb.dao().appointment("booking"),
+            )
+            assertEquals(
+                AppointmentEntity("booking-2", "client-2", "barber", "cut", 3_000_000L, 4_800_000L, "CONFIRMED"),
+                freshDb.dao().appointment("booking-2"),
+            )
+            assertEquals(0, countTableRows(freshDb, "outbox"))
+        } finally {
+            freshDb.close()
         }
     }
 

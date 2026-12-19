@@ -307,6 +307,12 @@ class LocalDataTransfer(
                 for (name in EXPORT_TABLES) {
                     val countsForRestore = name in RESTORED_TABLES
                     writer.name(name).beginArray()
+                    if (name == "outbox") {
+                        // A fila de respostas do robô cresce sem purga e nunca é restaurada;
+                        // manter a chave vazia preserva compatibilidade sem estourar o limite de 25 MB.
+                        writer.endArray()
+                        continue
+                    }
                     readable.query("SELECT * FROM $name").use { cursor ->
                         val columns = cursor.columnNames
                         val columnCount = columns.size
