@@ -202,8 +202,8 @@ class ConversationBindings(
 
     /**
      * Retoma a conversa dentro da transação do chamador se a pausa já passou de 1 hora (ver [pauseExpired]).
-     * Usa `pausedAt + PAUSE_AUTO_RESUME_MS` como geração para processar mensagens posteriores à expiração
-     * neste mesmo lote e ignorar mensagens de dentro da hora pausada.
+     * Usa como geração 1 ms antes do segundo em que `pausedAt + PAUSE_AUTO_RESUME_MS` cai (o WhatsApp trunca horários
+     * no segundo), para processar mensagens posteriores à expiração neste mesmo lote e ignorar as de dentro da hora pausada.
      */
     internal suspend fun autoResumeIfExpired(id: String, now: Long): Boolean = db.withTransaction {
         require(now >= 0)

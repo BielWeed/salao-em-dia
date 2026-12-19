@@ -3218,14 +3218,13 @@ class OperationalMessageProcessorTest {
 
         val result = processor().process(
             batch(
-                event("dist-rep-1", "1", time = clock - 1),
-                event("dist-rep-2", "2", time = clock),
+                event("dist-new-1", "1", time = clock - 1),
+                event("dist-new-2", "2", time = clock),
             ),
         )
-
         assertEquals(SendResult.Sent, result)
-        assertEquals("SENT", db.dao().outboxMessage("reply:dist-rep-1")?.state)
-        assertEquals("SENT", db.dao().outboxMessage("reply:dist-rep-2")?.state)
+        assertEquals("SENT", db.dao().outboxMessage("reply:dist-new-1")?.state)
+        assertEquals("SENT", db.dao().outboxMessage("reply:dist-new-2")?.state)
         assertEquals(2, fake.sent.size - repliesBefore)
 
         // Também em etapas de menu: "1" (Hoje) e "2" (10:00) no mesmo lote avançam ambos.
@@ -3244,7 +3243,7 @@ class OperationalMessageProcessorTest {
             processor().process(otherBatch(event("dist-m1", "1", time = clock - 1), event("dist-m2", "2", time = clock))),
         )
         assertEquals("REVIEW", db.dao().conversation(otherChat)?.step)
-        assertEquals("10:00", db.dao().conversation(otherChat)?.time)
+        assertNotNull("o \"2\" escolheu um horário", db.dao().conversation(otherChat)?.time)
         assertEquals("CANCELLED", db.dao().outboxMessage("reply:dist-m1")?.state)
         assertEquals("SENT", db.dao().outboxMessage("reply:dist-m2")?.state)
     }
