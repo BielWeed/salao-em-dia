@@ -368,11 +368,11 @@ internal suspend fun deliverOperationalReply(
     )
     return when (quotaOutcome) {
         OperationalQuotaResult.CONVERSATION_MINUTE_LIMIT -> {
-            bindings.pause(conversationId, needsAttention = true)
+            bindings.pause(conversationId, needsAttention = true, now = now())
             SendResult.Unavailable(MessagingSettings.CONVERSATION_MINUTE_PAUSE_REASON)
         }
         OperationalQuotaResult.CONVERSATION_HOURLY_LIMIT -> {
-            bindings.pause(conversationId, needsAttention = true)
+            bindings.pause(conversationId, needsAttention = true, now = now())
             SendResult.Unavailable(MessagingSettings.CONVERSATION_HOURLY_PAUSE_REASON)
         }
         OperationalQuotaResult.GLOBAL_HOURLY_LIMIT ->

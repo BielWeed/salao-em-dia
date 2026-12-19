@@ -3,6 +3,7 @@ package com.barberflow.app.conversas
 import com.barberflow.app.data.ClientEntity
 import com.barberflow.app.data.ConversationSessionEntity
 import com.barberflow.app.data.MessagingBindingEntity
+import com.barberflow.app.messaging.PAUSE_AUTO_RESUME_MS
 import com.barberflow.app.messaging.UNSUPPORTED_ANDROID_ROBOT_MESSAGE
 import com.barberflow.app.messaging.isAndroidSupportedForRobot
 import org.junit.Assert.assertEquals
@@ -373,5 +374,28 @@ class ConversasPresentationTest {
         )
         assertEquals(RobotHeaderTone.ON, header28.tone)
         assertEquals("Respondendo quem escrever", header28.statusText)
+    }
+
+    @Test
+    fun `summarizeConversationStates counts expired pauses as robotActive instead of ownerTookOver or needsYou`() {
+        val t0 = 1_700_000_000_000L
+        val bindings = listOf(
+            MessagingBindingEntity("wa:1", "Dono", "c1", paused = true, lastSeenAt = t0, pausedAt = t0),
+            MessagingBindingEntity("wa:2", "Cota", "c2", paused = true, lastSeenAt = t0, invalidStreak = 3, pausedAt = t0),
+            MessagingBindingEntity("wa:3", "Permanente", "c3", paused = true, lastSeenAt = t0, pausedAt = 0L),
+            MessagingBindingEntity("wa:4", "Esperando", "c4", paused = false, lastSeenAt = t0, pausedAt = 0L),
+        )
+        val sessions = mapOf(
+            "wa:4" to ConversationSessionEntity("wa:4", "c4", "HUMAN", null, null, null, null, false, t0, "k4"),
+        )
+
+        assertEquals(
+            ConversasSummaryCounts(robotActive = 0, ownerTookOver = 2, needsYou = 2),
+            summarizeConversationStates(bindings, sessions, now = t0 + PAUSE_AUTO_RESUME_MS - 1L),
+        )
+        assertEquals(
+            ConversasSummaryCounts(robotActive = 2, ownerTookOver = 1, needsYou = 1),
+            summarizeConversationStates(bindings, sessions, now = t0 + PAUSE_AUTO_RESUME_MS),
+        )
     }
 }

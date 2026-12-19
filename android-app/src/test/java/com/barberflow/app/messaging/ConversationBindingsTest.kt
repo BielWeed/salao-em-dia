@@ -417,4 +417,118 @@ class ConversationBindingsTest {
         bindings.observe(other, "Maria Zap", 20)
         assertEquals("Maria Zap", bindings.get(other)!!.displayLabel)
     }
+
+    @Test fun `pauseExpired respects exact 60 minute boundary, permanent zero, unpaused and blocked`() {
+        val pausedAt = 1_700_000_000_000L
+        val base = MessagingBindingEntity(id, "Maria", "c1", paused = true, lastSeenAt = pausedAt, pausedAt = pausedAt)
+
+        assertEquals(60 * 60_000L, PAUSE_AUTO_RESUME_MS)
+        assertFalse("60 min - 1 ms ainda está pausada", pauseExpired(base, pausedAt + PAUSE_AUTO_RESUME_MS - 1L))
+        assertTrue("exatamente 60 min já expirou", pauseExpired(base, pausedAt + PAUSE_AUTO_RESUME_MS))
+        assertTrue("61 min já expirou", pauseExpired(base, pausedAt + PAUSE_AUTO_RESUME_MS + 60_000L))
+        assertFalse("pausedAt = 0 é pausa permanente (link/unlink)", pauseExpired(base.copy(pausedAt = 0L), pausedAt + PAUSE_AUTO_RESUME_MS * 10))
+        assertFalse("conversa bloqueada nunca expira", pauseExpired(base.copy(blocked = true), pausedAt + PAUSE_AUTO_RESUME_MS * 10))
+        assertFalse("conversa não pausada não está expirada", pauseExpired(base.copy(paused = false), pausedAt + PAUSE_AUTO_RESUME_MS * 10))
+    }
+
+    @Test fun `pause records pausedAt while link, unlink, block, resume, unblock and separate reset pausedAt to zero`() = runBlocking {
+        val t0 = 1_700_000_000_000L
+        bindings.observe(id, "Maria", t0)
+        assertTrue(bindings.link(id, "c1"))
+        assertTrue(bindings.get(id)!!.paused)
+        assertEquals("link cria pausa permanente (pausedAt = 0)", 0L, bindings.get(id)!!.pausedAt)
+        assertFalse(pauseExpired(bindings.get(id)!!, t0 + PAUSE_AUTO_RESUME_MS * 2))
+
+        assertTrue(bindings.resume(id, t0 + 1_000L))
+        assertEquals(0L, bindings.get(id)!!.pausedAt)
+
+        assertTrue(bindings.pause(id, now = t0 + 2_000L))
+        assertEquals(t0 + 2_000L, bindings.get(id)!!.pausedAt)
+
+        // unlink sobre uma conversa com pausa temporária volta para pausa permanente (pausedAt = 0).
+        assertTrue(bindings.unlink(id))
+        assertTrue(bindings.get(id)!!.paused)
+        assertEquals(0L, bindings.get(id)!!.pausedAt)
+        assertFalse(pauseExpired(bindings.get(id)!!, t0 + PAUSE_AUTO_RESUME_MS * 2))
+
+        // link sobre conversa pausada mantém pausedAt = 0.
+        assertTrue(bindings.link(id, "c1"))
+        assertEquals(0L, bindings.get(id)!!.pausedAt)
+
+        // block limpa pausedAt para 0 e unblock mantém 0.
+        assertTrue(bindings.pause(id, now = t0 + 3_000L))
+        assertTrue(bindings.block(id))
+        assertEquals(0L, bindings.get(id)!!.pausedAt)
+        assertTrue(bindings.unblock(id, t0 + 4_000L))
+        assertEquals(0L, bindings.get(id)!!.pausedAt)
+
+        // separate limpa pausedAt para 0.
+        assertTrue(bindings.pause(id, now = t0 + 5_000L))
+        assertTrue(bindings.separate(id, t0 + 6_000L))
+        assertEquals(0L, bindings.get(id)!!.pausedAt)
+    }
+
+    @Test fun `autoResumeIfExpired resumes at expiry generation clearing session and outbox and refuses exceptions`() = runBlocking {
+        val t0 = 1_700_000_000_000L
+        bindings.observe(id, "Maria", t0)
+        assertTrue(bindings.link(id, "c1"))
+        assertTrue(bindings.resume(id, t0))
+        assertTrue(bindings.pause(id, needsAttention = true, now = t0 + 1_000L))
+        db.dao().saveConversation(ConversationSessionEntity(id, "c1", "HUMAN", null, null, null, null, false, t0, "bk-exp"))
+        db.menus().save(ConversationMenuEntity(id, "MAIN", "[]", t0))
+        db.dao().enqueue(OutboxEntity("pending-exp", id, "oi", "pending-exp"))
+
+        // 1 ms antes da hora: não retoma.
+        assertFalse(bindings.autoResumeIfExpired(id, t0 + 1_000L + PAUSE_AUTO_RESUME_MS - 1L))
+        assertTrue(bindings.get(id)!!.paused)
+        assertNotNull(db.dao().conversation(id))
+
+        // 61 min depois: retoma com geração igual a pausedAt + 1h (não now).
+        val afterHour = t0 + 1_000L + PAUSE_AUTO_RESUME_MS + 60_000L
+        assertTrue(bindings.autoResumeIfExpired(id, afterHour))
+        val resumed = requireNotNull(bindings.get(id))
+        assertFalse(resumed.paused)
+        assertEquals(0L, resumed.pausedAt)
+        assertEquals(0, resumed.invalidStreak)
+        assertEquals(t0 + 1_000L + PAUSE_AUTO_RESUME_MS, resumed.automationSince)
+        assertNull(db.dao().conversation(id))
+        assertNull(db.menus().get(id))
+        assertEquals("CANCELLED", db.dao().outboxMessage("pending-exp")?.state)
+
+        // Recusa: bloqueada, cliente duplicado, cliente ausente e pausedAt = 0.
+        db.dao().saveMessagingBinding(resumed.copy(paused = true, pausedAt = 0L))
+        assertFalse(bindings.autoResumeIfExpired(id, afterHour + PAUSE_AUTO_RESUME_MS * 2))
+
+        db.dao().saveMessagingBinding(resumed.copy(paused = true, blocked = true, pausedAt = t0))
+        assertFalse(bindings.autoResumeIfExpired(id, afterHour + PAUSE_AUTO_RESUME_MS * 2))
+
+        db.dao().saveMessagingBinding(resumed.copy(paused = true, blocked = false, clientId = "missing", pausedAt = t0))
+        assertFalse(bindings.autoResumeIfExpired(id, afterHour + PAUSE_AUTO_RESUME_MS * 2))
+
+        bindings.observe(other, "Outra", t0)
+        db.dao().saveMessagingBinding(resumed.copy(paused = true, blocked = false, clientId = "c1", pausedAt = t0))
+        db.dao().saveMessagingBinding(bindings.get(other)!!.copy(clientId = "c1", paused = false, blocked = false))
+        assertFalse(bindings.autoResumeIfExpired(id, afterHour + PAUSE_AUTO_RESUME_MS * 2))
+        assertTrue(bindings.get(id)!!.paused)
+    }
+
+    @Test fun `relink does not resurrect an expired pause and keeps active pause timestamp`() = runBlocking {
+        val t0 = 1_700_000_000_000L
+        bindings.observe(id, "Maria", t0)
+        assertTrue(bindings.link(id, "c1"))
+        assertTrue(bindings.resume(id, t0))
+        assertTrue(bindings.pause(id, now = t0))
+
+        // Dentro da hora: relink mantém paused e pausedAt.
+        assertTrue(bindings.relink(id, "c2", t0 + 30 * 60_000L))
+        val activeAfterRelink = requireNotNull(bindings.get(id))
+        assertTrue(activeAfterRelink.paused)
+        assertEquals(t0, activeAfterRelink.pausedAt)
+
+        // Depois de 1 hora: relink não transforma pausa expirada em pausa permanente.
+        assertTrue(bindings.relink(id, "c1", t0 + PAUSE_AUTO_RESUME_MS + 60_000L))
+        val expiredAfterRelink = requireNotNull(bindings.get(id))
+        assertFalse(expiredAfterRelink.paused)
+        assertEquals(0L, expiredAfterRelink.pausedAt)
+    }
 }

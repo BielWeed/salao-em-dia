@@ -33,6 +33,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -143,10 +144,12 @@ internal fun InstalacaoScreen(
     }.collectAsState(emptyList())
     var health by remember(db) { mutableStateOf(InstallationHealth()) }
     var healthRefresh by remember { mutableIntStateOf(0) }
+    var nowEpochMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
 
     LaunchedEffect(db, owner, healthRefresh) {
         owner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
             while (true) {
+                nowEpochMs = System.currentTimeMillis()
                 health = try {
                     readInstallationHealth(context, db)
                 } catch (cancelled: CancellationException) {
@@ -191,8 +194,8 @@ internal fun InstalacaoScreen(
         }
     }
     val switchState = remember(robot) { evaluateRobotSwitch(robot) }
-    val conversationCounts = remember(data.messagingBindings, sessions) {
-        summarizeConversations(data.messagingBindings, sessions)
+    val conversationCounts = remember(data.messagingBindings, sessions, nowEpochMs) {
+        summarizeConversations(data.messagingBindings, sessions, nowEpochMs)
     }
     val conversationSubtitle = remember(conversationCounts, sessionsFailed) {
         if (sessionsFailed) "Não foi possível conferir as conversas"

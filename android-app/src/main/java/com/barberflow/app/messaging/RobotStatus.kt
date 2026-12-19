@@ -130,14 +130,21 @@ fun conversationDisplayState(
     binding: MessagingBindingEntity,
     session: ConversationSessionEntity?,
     sharedClients: Set<String> = emptySet(),
-): ConversationDisplayState = when {
-    binding.blocked -> ConversationDisplayState.BLOCKED
-    binding.clientId != null && binding.clientId in sharedClients ->
-        ConversationDisplayState.NEEDS_YOU
-    binding.invalidStreak >= OperationalMessageProcessor.LOOP_BREAKER_LIMIT || session?.step == "HUMAN" ->
-        ConversationDisplayState.NEEDS_YOU
-    binding.paused -> ConversationDisplayState.OWNER_TOOK_OVER
-    else -> ConversationDisplayState.ROBOT_ACTIVE
+    now: Long = System.currentTimeMillis(),
+): ConversationDisplayState {
+    val expired = pauseExpired(binding, now)
+    val effectivePaused = binding.paused && !expired
+    val effectiveInvalidStreak = if (expired) 0 else binding.invalidStreak
+    val waitingHuman = session?.step == "HUMAN" && !expired
+    return when {
+        binding.blocked -> ConversationDisplayState.BLOCKED
+        binding.clientId != null && binding.clientId in sharedClients ->
+            ConversationDisplayState.NEEDS_YOU
+        effectiveInvalidStreak >= OperationalMessageProcessor.LOOP_BREAKER_LIMIT || waitingHuman ->
+            ConversationDisplayState.NEEDS_YOU
+        effectivePaused -> ConversationDisplayState.OWNER_TOOK_OVER
+        else -> ConversationDisplayState.ROBOT_ACTIVE
+    }
 }
 
 /** Contagens atuais: conversas que precisam da dona do salão e conversas bloqueadas. */
@@ -149,30 +156,36 @@ data class ConversationStatusCounts(
 fun conversationStatusCounts(
     bindings: List<MessagingBindingEntity>,
     sessions: List<ConversationSessionEntity>,
+    now: Long = System.currentTimeMillis(),
 ): ConversationStatusCounts {
     val sharedClients = sharedClientIds(bindings)
-    val human = sessions.asSequence().filter { it.step == "HUMAN" }.map { it.conversationId }.toHashSet()
-    val blocked = bindings.count { it.blocked }
-    val needsYou = bindings.count { binding ->
-        !binding.blocked && (
-            (binding.clientId != null && binding.clientId in sharedClients) ||
-                binding.paused ||
-                binding.invalidStreak >= OperationalMessageProcessor.LOOP_BREAKER_LIMIT ||
-                binding.conversationId in human
-            )
+    val sessionsByConversation = sessions.associateBy { it.conversationId }
+    var needsYou = 0
+    var blocked = 0
+    for (binding in bindings) {
+        when (conversationDisplayState(binding, sessionsByConversation[binding.conversationId], sharedClients, now)) {
+            ConversationDisplayState.BLOCKED -> blocked++
+            ConversationDisplayState.OWNER_TOOK_OVER, ConversationDisplayState.NEEDS_YOU -> needsYou++
+            ConversationDisplayState.ROBOT_ACTIVE -> Unit
+        }
     }
     return ConversationStatusCounts(needsYou = needsYou, blocked = blocked)
 }
 
 /** Compatibilidade com `instalacao/InstalacaoLogic.kt`: retorna `(semVínculo, pausadasOuHumanas)` ignorando bloqueados. */
-fun conversationAttention(bindings: List<MessagingBindingEntity>, sessions: List<ConversationSessionEntity>): Pair<Int, Int> {
+fun conversationAttention(
+    bindings: List<MessagingBindingEntity>,
+    sessions: List<ConversationSessionEntity>,
+    now: Long = System.currentTimeMillis(),
+): Pair<Int, Int> {
     val awaiting = bindings.count { !it.blocked && it.clientId == null }
     // Conjunto antes do laço: esta conta roda a cada 1,5 s com a tela Hoje aberta o dia inteiro.
     val sharedClients = sharedClientIds(bindings)
-    val human = sessions.asSequence().filter { it.step == "HUMAN" }.map { it.conversationId }.toHashSet()
+    val sessionsByConversation = sessions.associateBy { it.conversationId }
     val stopped = bindings.count { binding ->
         !binding.blocked && binding.clientId != null &&
-            (binding.clientId in sharedClients || binding.paused || binding.invalidStreak >= OperationalMessageProcessor.LOOP_BREAKER_LIMIT || binding.conversationId in human)
+            conversationDisplayState(binding, sessionsByConversation[binding.conversationId], sharedClients, now) !=
+            ConversationDisplayState.ROBOT_ACTIVE
     }
     return awaiting to stopped
 }
@@ -182,6 +195,7 @@ suspend fun readRobotStatus(
     context: Context,
     db: AppDatabase,
     sdkInt: Int = robotSdkIntProvider(),
+    now: Long = System.currentTimeMillis(),
 ): RobotStatus = withContext(Dispatchers.IO) {
     val settings = MessagingSettings(context)
     val activation = ActivationRuntime.get(context).also { it.initialize() }
@@ -199,7 +213,7 @@ suspend fun readRobotStatus(
     } catch (_: RuntimeException) {
         // O aviso é um extra: nunca derruba a leitura do estado.
     }
-    val counts = conversationStatusCounts(db.dao().messagingBindings().first(), db.dao().conversations().first())
+    val counts = conversationStatusCounts(db.dao().messagingBindings().first(), db.dao().conversations().first(), now)
     RobotStatus(
         licensed = licensed,
         notificationPermission = NotificationManagerCompat.getEnabledListenerPackages(context).contains(context.packageName),

@@ -698,4 +698,32 @@ class BarberWaitingRepliesTest {
         assertEquals("wait:$chat:${clock + 11 * 60_000L}:w", rows[0].deduplicationKey)
         assertEquals("handoff:$chat:$clock:ask", rows[1].deduplicationKey)
     }
+
+    @Test fun `one hour after the barber answers a human request, auto-resume clears session, removes the phone notice and resets ring throttle`() = runBlocking {
+        clientSays("ask-1", "atendente", 0)
+        assertNotNull(posted())
+        assertTrue(rings(posted()))
+
+        t = clock + 5 * 60_000L
+        proc().process(batch(event("barber-1", "Oi, já estou vendo aqui", t, own = true)))
+        assertTrue(bindings.get(chat)!!.paused)
+        assertEquals(t, bindings.get(chat)!!.pausedAt)
+        assertEquals("HUMAN", db.dao().conversation(chat)?.step)
+        assertNotNull("dentro da hora o aviso continua na bandeja", posted())
+        assertFalse("antes da retomada, a janela de som de 30 min ainda está ativa", BarberRequestThrottle(context).allows(chat, clock + 10 * 60_000L))
+
+        // 61 minutos depois da fala do barbeiro: volta ao robô, apaga o aviso da bandeja e envia o menu.
+        clientSays("after-hour", "oi", 66)
+        assertFalse(bindings.get(chat)!!.paused)
+        assertEquals(0L, bindings.get(chat)!!.pausedAt)
+        assertEquals("SERVICE", db.dao().conversation(chat)?.step)
+        assertNull("retomada automática apaga o aviso 7105 igual ao Devolver", posted())
+        assertTrue("retomada automática também limpa o throttle via ownerReturned", BarberRequestThrottle(context).allows(chat, clock + 10 * 60_000L))
+        assertTrue(sent().last().contains("1️⃣ *Agendar horário*"))
+
+        // Novo pedido logo depois volta a tocar o celular.
+        clientSays("ask-2", "atendente", 67)
+        assertEquals("HUMAN", db.dao().conversation(chat)?.step)
+        assertTrue(rings(posted()))
+    }
 }

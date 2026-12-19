@@ -9,6 +9,13 @@ import androidx.room.withTransaction
 
 typealias ConversationBinding = com.barberflow.app.data.MessagingBindingEntity
 
+/** Pausa por conversa (fala do dono ou limite/anti-loop) expira sozinha 1 hora depois. */
+internal const val PAUSE_AUTO_RESUME_MS = 60 * 60_000L
+
+/** Verdadeiro quando a pausa desta conversa já passou de 1 hora e pode voltar sozinha ao robô (`pausedAt = 0` nunca expira). */
+internal fun pauseExpired(binding: ConversationBinding, now: Long): Boolean =
+    binding.paused && !binding.blocked && binding.pausedAt > 0 && now - binding.pausedAt >= PAUSE_AUTO_RESUME_MS
+
 internal const val CLIENT_LINKED_ELSEWHERE_MESSAGE =
     "Esse cliente já está ligado a outra conversa. Cada cliente só pode ter uma conversa, para ninguém ver o horário de outra pessoa. Use \"Separar do cliente\" para o robô cadastrar essa pessoa de novo."
 
@@ -67,6 +74,7 @@ class ConversationBindings(
                 lastProcessedAt = 0,
                 blocked = false,
                 invalidStreak = 0,
+                pausedAt = 0,
             )
         dao.saveMessagingBinding(updated)
     }
@@ -77,7 +85,7 @@ class ConversationBindings(
         val current = get(id) ?: return@withTransaction false
         if (db.dao().client(clientId) == null || current.clientId != null && current.clientId != clientId) return@withTransaction false
         if (clientLinkedElsewhere(id, clientId)) return@withTransaction false
-        db.dao().saveMessagingBinding(current.copy(clientId = clientId, paused = true, invalidStreak = 0))
+        db.dao().saveMessagingBinding(current.copy(clientId = clientId, paused = true, invalidStreak = 0, pausedAt = 0L))
         db.dao().cancelPendingOutbox(id)
         true
     }
@@ -97,7 +105,9 @@ class ConversationBindings(
         if (clientLinkedElsewhere(id, clientId)) return@withTransaction RelinkOutcome.REJECTED
         if (current.clientId == clientId) return@withTransaction RelinkOutcome.UNCHANGED
         val session = db.dao().conversation(id)
-        val keepPaused = current.paused || session?.paused == true || session?.step == "HUMAN"
+        val expiredPause = pauseExpired(current, now)
+        val activePause = current.paused && !expiredPause
+        val keepPaused = activePause || (!expiredPause && (session?.paused == true || session?.step == "HUMAN"))
         db.dao().cancelPendingOutbox(id)
         db.dao().deleteConversation(id)
         db.menus().delete(id)
@@ -106,6 +116,7 @@ class ConversationBindings(
                 clientId = clientId,
                 paused = keepPaused,
                 invalidStreak = 0,
+                pausedAt = if (activePause) current.pausedAt else 0L,
                 automationSince = nextGeneration(current.automationSince, now),
                 lastProcessedAt = current.lastProcessedAt.coerceAtMost(now),
             ),
@@ -116,14 +127,15 @@ class ConversationBindings(
      * Pauses automation for a single conversation. When [needsAttention] is true (e.g., per-conversation rate limit),
      * raises invalidStreak to LOOP_BREAKER_LIMIT so the existing UI surfaces it under "Precisa de você".
      */
-    suspend fun pause(id: String, needsAttention: Boolean = false): Boolean = db.withTransaction {
+    suspend fun pause(id: String, needsAttention: Boolean = false, now: Long = System.currentTimeMillis()): Boolean = db.withTransaction {
+        require(now >= 0)
         val current = get(id) ?: return@withTransaction false
         val nextStreak = if (needsAttention) {
             maxOf(current.invalidStreak, OperationalMessageProcessor.LOOP_BREAKER_LIMIT)
         } else {
             current.invalidStreak
         }
-        db.dao().saveMessagingBinding(current.copy(paused = true, invalidStreak = nextStreak))
+        db.dao().saveMessagingBinding(current.copy(paused = true, invalidStreak = nextStreak, pausedAt = now))
         db.dao().cancelPendingOutbox(id)
         true
     }
@@ -161,13 +173,31 @@ class ConversationBindings(
         return result
     }
 
+    /**
+     * Retoma a conversa dentro da transação do chamador se a pausa já passou de 1 hora (ver [pauseExpired]).
+     * Usa `pausedAt + PAUSE_AUTO_RESUME_MS` como geração para processar mensagens posteriores à expiração
+     * neste mesmo lote e ignorar mensagens de dentro da hora pausada.
+     */
+    internal suspend fun autoResumeIfExpired(id: String, now: Long): Boolean = db.withTransaction {
+        require(now >= 0)
+        val current = get(id) ?: return@withTransaction false
+        if (!pauseExpired(current, now)) return@withTransaction false
+        val expiry = current.pausedAt + PAUSE_AUTO_RESUME_MS
+        resumeRowInTransaction(current, expiry)
+    }
+
     private suspend fun resumeInTransaction(id: String, now: Long): Boolean = db.withTransaction {
         require(now >= 0)
         val current = get(id) ?: return@withTransaction false
-        if (current.blocked) return@withTransaction false
-        if (current.clientId != null && db.dao().client(current.clientId) == null) return@withTransaction false
+        resumeRowInTransaction(current, now)
+    }
+
+    private suspend fun resumeRowInTransaction(current: ConversationBinding, generationNow: Long): Boolean {
+        if (current.blocked) return false
+        val id = current.conversationId
+        if (current.clientId != null && db.dao().client(current.clientId) == null) return false
         // Never hand a shared customer record back to the robot: the other conversation would see this one's bookings.
-        if (current.clientId != null && clientLinkedElsewhere(id, current.clientId)) return@withTransaction false
+        if (current.clientId != null && clientLinkedElsewhere(id, current.clientId)) return false
         db.dao().cancelPendingOutbox(id)
         // A deliberate operator restart cannot resurrect a previous customer's selections.
         db.dao().deleteConversation(id)
@@ -176,17 +206,18 @@ class ConversationBindings(
             current.copy(
                 paused = false,
                 invalidStreak = 0,
-                automationSince = nextGeneration(current.automationSince, now),
-                lastProcessedAt = current.lastProcessedAt.coerceAtMost(now),
+                pausedAt = 0L,
+                automationSince = nextGeneration(current.automationSince, generationNow),
+                lastProcessedAt = current.lastProcessedAt.coerceAtMost(generationNow),
             ),
         )
-        true
+        return true
     }
     /** Blocks this conversation without deleting the customer record or existing appointments. */
     suspend fun block(id: String): Boolean = blockInTransaction(id).also { if (it) onLeftWaiting(id) }
     private suspend fun blockInTransaction(id: String): Boolean = db.withTransaction {
         val current = get(id) ?: return@withTransaction false
-        db.dao().saveMessagingBinding(current.copy(blocked = true, paused = true, invalidStreak = 0))
+        db.dao().saveMessagingBinding(current.copy(blocked = true, paused = true, invalidStreak = 0, pausedAt = 0L))
         db.dao().cancelPendingOutbox(id)
         db.dao().deleteConversation(id)
         db.menus().delete(id)
@@ -206,6 +237,7 @@ class ConversationBindings(
                 blocked = false,
                 paused = false,
                 invalidStreak = 0,
+                pausedAt = 0L,
                 automationSince = nextGeneration(current.automationSince, now),
                 lastProcessedAt = current.lastProcessedAt.coerceAtMost(now),
             ),
@@ -233,7 +265,7 @@ class ConversationBindings(
     suspend fun unlink(id: String): Boolean = unlinkInTransaction(id).also { if (it) onLeftWaiting(id) }
     private suspend fun unlinkInTransaction(id: String): Boolean = db.withTransaction {
         val current = get(id) ?: return@withTransaction false
-        db.dao().saveMessagingBinding(current.copy(clientId = null, paused = true, invalidStreak = 0))
+        db.dao().saveMessagingBinding(current.copy(clientId = null, paused = true, invalidStreak = 0, pausedAt = 0L))
         db.dao().cancelPendingOutbox(id)
         db.dao().deleteConversation(id)
         db.menus().delete(id)
@@ -254,6 +286,7 @@ class ConversationBindings(
                 clientId = null,
                 paused = false,
                 invalidStreak = 0,
+                pausedAt = 0L,
                 automationSince = nextGeneration(current.automationSince, now),
                 lastProcessedAt = current.lastProcessedAt.coerceAtMost(now),
             ),

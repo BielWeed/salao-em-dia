@@ -31,8 +31,12 @@ sealed interface OwnerNotice {
     /** O cliente desta conversa pediu um atendente (a conversa foi para HUMAN). [at] é a hora do lote, para o limite de 1 aviso por 30 min. */
     data class BarberRequested(val conversationId: String, val at: Long = System.currentTimeMillis()) : OwnerNotice
 
-    /** O próprio cliente mandou "0" e a conversa voltou ao robô: o aviso do pedido sai da bandeja (só depois da gravação). */
-    data class LeftWaiting(val conversationId: String) : OwnerNotice
+    /**
+     * A conversa deixou de esperar o barbeiro (cliente mandou "0" ou a pausa de 1 hora expirou sozinha):
+     * o aviso do pedido sai da bandeja só depois da gravação. Com [resetThrottle] (retomada automática após 1 h),
+     * age igual ao "Devolver ao robô" (`ownerReturned`), limpando também a janela de som de 30 min.
+     */
+    data class LeftWaiting(val conversationId: String, val resetThrottle: Boolean = false) : OwnerNotice
 
     /** O robô criou, cancelou ou remarcou um horário de verdade. */
     data class BookingChanged(val change: BookingChange) : OwnerNotice
@@ -105,7 +109,11 @@ internal object OwnerNoticeDelivery {
         try {
             when (notice) {
                 is OwnerNotice.BarberRequested -> deliverBarberRequest(context, db, notice.conversationId, notice.at)
-                is OwnerNotice.LeftWaiting -> BarberRequestAlerts(context).cancel(notice.conversationId)
+                is OwnerNotice.LeftWaiting -> if (notice.resetThrottle) {
+                    BarberRequestAlerts(context).ownerReturned(notice.conversationId)
+                } else {
+                    BarberRequestAlerts(context).cancel(notice.conversationId)
+                }
                 is OwnerNotice.BookingChanged -> deliverBooking(context, db, notice.change)
             }
         } catch (cancelled: CancellationException) {

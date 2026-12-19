@@ -109,6 +109,7 @@ data class MessagingBindingEntity(
     val lastProcessedAt: Long = 0,
     @ColumnInfo(defaultValue = "0") val blocked: Boolean = false,
     @ColumnInfo(defaultValue = "0") val invalidStreak: Int = 0,
+    @ColumnInfo(defaultValue = "0") val pausedAt: Long = 0,
 )
 
 @Entity(tableName = "services")
@@ -302,7 +303,7 @@ data class ConversationSessionEntity(
     ServiceEntity::class, ProfessionalEntity::class, ProfessionalServiceEntity::class, ClientEntity::class, WorkingHoursEntity::class,
     TimeBlockEntity::class, BookingOperationEntity::class, ConversationSessionEntity::class, MessagingBindingEntity::class,
     ConversationPreferencesEntity::class, ConversationMetricsEntity::class, ReminderEntity::class, AuditEventEntity::class,
-    ConversationMenuEntity::class, MessageTemplateEntity::class], version=14, exportSchema=true)
+    ConversationMenuEntity::class, MessageTemplateEntity::class], version=15, exportSchema=true)
 abstract class AppDatabase : RoomDatabase() {
     abstract fun dao(): BarberDao
     abstract fun menus(): ConversationMenuDao
@@ -316,10 +317,16 @@ abstract class AppDatabase : RoomDatabase() {
         fun open(context: Context): AppDatabase = instance ?: synchronized(this) {
             val appContext = context.applicationContext ?: context
             instance ?: Room.databaseBuilder(appContext, AppDatabase::class.java, "barber-flow.db")
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12, MIGRATION_12_13, MIGRATION_13_14).build().also {
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12, MIGRATION_12_13, MIGRATION_13_14, MIGRATION_14_15).build().also {
                     instanceAppContext = appContext
                     instance = it
                 }
+        }
+        val MIGRATION_14_15 = object : Migration(14, 15) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE messaging_bindings ADD COLUMN pausedAt INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("UPDATE messaging_bindings SET pausedAt = CAST(strftime('%s','now') AS INTEGER) * 1000 WHERE paused = 1 AND blocked = 0")
+            }
         }
         val MIGRATION_13_14 = object : Migration(13, 14) {
             override fun migrate(db: SupportSQLiteDatabase) {

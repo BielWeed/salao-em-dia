@@ -30,6 +30,7 @@ internal fun waitingForBarber(
     bindings: List<MessagingBindingEntity>,
     sessions: List<ConversationSessionEntity>,
     clients: List<ClientEntity>,
+    now: Long = System.currentTimeMillis(),
 ): List<WaitingForBarber> {
     val humanByConversation = sessions.asSequence().filter { it.step == "HUMAN" }.associateBy { it.conversationId }
     if (humanByConversation.isEmpty()) return emptyList()
@@ -38,7 +39,7 @@ internal fun waitingForBarber(
     return bindings.asSequence()
         .filter { binding ->
             val session = humanByConversation[binding.conversationId] ?: return@filter false
-            conversationDisplayState(binding, session, shared) == ConversationDisplayState.NEEDS_YOU
+            conversationDisplayState(binding, session, shared, now) == ConversationDisplayState.NEEDS_YOU
         }
         .map { binding ->
             val session = humanByConversation.getValue(binding.conversationId)

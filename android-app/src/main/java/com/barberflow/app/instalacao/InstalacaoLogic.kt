@@ -510,8 +510,9 @@ fun evaluateRobotSwitch(robot: RobotStatus?): RobotSwitchState {
 fun summarizeConversations(
     bindings: List<MessagingBindingEntity>,
     sessions: List<ConversationSessionEntity>,
+    now: Long = System.currentTimeMillis(),
 ): ConversationCounts {
-    val (unlinked, paused) = conversationAttention(bindings, sessions)
+    val (unlinked, paused) = conversationAttention(bindings, sessions, now)
     val unblocked = bindings.count { !it.blocked }
     val active = (unblocked - unlinked - paused).coerceAtLeast(0)
     return ConversationCounts(active = active, paused = paused, unlinked = unlinked)

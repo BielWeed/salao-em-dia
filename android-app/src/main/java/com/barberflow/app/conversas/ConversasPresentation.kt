@@ -153,13 +153,14 @@ internal fun formatLastMessageRelative(lastSeenAtMs: Long, nowMs: Long): String?
 internal fun summarizeConversationStates(
     bindings: List<MessagingBindingEntity>,
     sessionsByConversation: Map<String, ConversationSessionEntity>,
+    now: Long = System.currentTimeMillis(),
 ): ConversasSummaryCounts {
     val sharedClients = sharedClientIds(bindings)
     var robotActive = 0
     var ownerTookOver = 0
     var needsYou = 0
     for (binding in bindings) {
-        when (conversationDisplayState(binding, sessionsByConversation[binding.conversationId], sharedClients)) {
+        when (conversationDisplayState(binding, sessionsByConversation[binding.conversationId], sharedClients, now)) {
             ConversationDisplayState.ROBOT_ACTIVE -> robotActive++
             ConversationDisplayState.OWNER_TOOK_OVER -> ownerTookOver++
             ConversationDisplayState.NEEDS_YOU -> needsYou++

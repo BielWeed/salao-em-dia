@@ -90,7 +90,7 @@ class OperationalMessageProcessorTest {
         bindings.observe(blockedChat, "Spam", clock - 10)
         assertTrue(bindings.block(blockedChat))
         processor { false }.process(batch(event("disabled")))
-        bindings.pause(chat)
+        bindings.pause(chat, now = clock)
         processor().process(batch(event("paused")))
         bindings.unlink(chat)
         processor().process(batch(event("unlinked")))
@@ -910,7 +910,7 @@ class OperationalMessageProcessorTest {
             )
             assertTrue(bindings.get(chat)!!.paused)
             assertEquals(
-                "Você respondeu nesta conversa; o robô parou de responder nela (Cliente)",
+                "Você respondeu nesta conversa; o robô volta nela 1 hora depois da sua última mensagem (Cliente)",
                 settings.lastDiagnostic,
             )
         } finally {
@@ -947,11 +947,11 @@ class OperationalMessageProcessorTest {
             assertTrue(settings.lastDiagnostic.endsWith("(Cliente)"))
 
             // Conversa pausada
-            assertTrue(bindings.pause(chat))
+            assertTrue(bindings.pause(chat, now = clock))
             val pausedEvent = event("paused-1", "oi", time = clock - 5)
             assertNull(proc().process(batch(pausedEvent)))
             assertEquals(
-                "Conversa com o dono; o robô não responde até você devolver (Cliente)",
+                "Conversa com o dono; o robô volta 1 hora depois da sua última mensagem, ou quando você devolver (Cliente)",
                 settings.lastDiagnostic,
             )
 
@@ -2045,7 +2045,7 @@ class OperationalMessageProcessorTest {
             assertTrue("Mensagem diferente do barbeiro deve continuar pausando a conversa", bindings.get(chat)!!.paused)
             assertEquals(repliesBeforeBarber, fake.sent.size)
             assertEquals(
-                "Você respondeu nesta conversa; o robô parou de responder nela (Cliente)",
+                "Você respondeu nesta conversa; o robô volta nela 1 hora depois da sua última mensagem (Cliente)",
                 settings.lastDiagnostic,
             )
         } finally {
@@ -2395,5 +2395,378 @@ class OperationalMessageProcessorTest {
             ),
         )
         assertTrue(bindings.get(chat)!!.paused)
+    }
+
+    @Test fun `owner message pauses with pausedAt and a second owner message 50 min later renews the hour`() = runBlocking {
+        var t = clock
+        val minute = 60_000L
+        fun proc() = OperationalMessageProcessor(db, fake, { true }, now = { t })
+
+        assertNull(proc().process(batch(event("own-1", "Já te respondo", own = true, time = t))))
+        val firstPause = requireNotNull(bindings.get(chat))
+        assertTrue(firstPause.paused)
+        assertEquals(clock, firstPause.pausedAt)
+
+        // 50 minutos depois: segunda mensagem do dono renova a contagem de 1 hora.
+        t = clock + 50 * minute
+        assertNull(proc().process(batch(event("own-2", "Pode vir às 14h", own = true, time = t))))
+        val renewed = requireNotNull(bindings.get(chat))
+        assertTrue(renewed.paused)
+        assertEquals(clock + 50 * minute, renewed.pausedAt)
+
+        // 65 minutos depois da 1ª (15 min depois da 2ª): ainda está pausada.
+        t = clock + 65 * minute
+        assertNull(proc().process(batch(event("c-still-paused", "Beleza", time = t))))
+        assertTrue(bindings.get(chat)!!.paused)
+        assertTrue(fake.sent.isEmpty())
+
+        // 61 minutos depois da 2ª (111 min depois da 1ª): volta sozinha e responde.
+        t = clock + 111 * minute
+        assertEquals(SendResult.Sent, proc().process(batch(event("c-after-renewed", "oi", time = t))))
+        val resumed = requireNotNull(bindings.get(chat))
+        assertFalse(resumed.paused)
+        assertEquals(0L, resumed.pausedAt)
+        assertEquals(1, fake.sent.size)
+    }
+
+    @Test fun `customer message 59 min after owner stays silent and 61 min after auto-resumes and restarts session`() = runBlocking {
+        val settings = MessagingSettings(context).apply {
+            setListenerConnected(false)
+            clearLocalData()
+            operationalEnabled = true
+            paused = false
+            setListenerConnected(true)
+        }
+        try {
+            var t = clock
+            val minute = 60_000L
+            fun proc() = OperationalMessageProcessor(db, fake, { true }, now = { t }, settings = settings)
+
+            // Inicia sessão no meio do fluxo de agendamento antes de o dono assumir.
+            assertEquals(SendResult.Sent, proc().process(batch(event("start-hi", "oi", time = t))))
+            t += 1_000L
+            assertEquals(SendResult.Sent, proc().process(batch(event("start-1", "1", time = t))))
+            assertEquals("SERVICES", db.menus().get(chat)?.kind)
+            val repliesBefore = fake.sent.size
+
+            // Dono fala manualmente em t0.
+            t += 1_000L
+            val pausedAt = t
+            assertNull(proc().process(batch(event("owner-takeover", "Eu te atendo por aqui", own = true, time = t))))
+            assertEquals(pausedAt, bindings.get(chat)!!.pausedAt)
+            assertEquals(
+                "Você respondeu nesta conversa; o robô volta nela 1 hora depois da sua última mensagem (Cliente)",
+                settings.lastDiagnostic,
+            )
+
+            // 59 min depois: continua em silêncio com o novo texto.
+            t = pausedAt + 59 * minute
+            assertNull(proc().process(batch(event("c-59", "oi", time = t))))
+            assertEquals(repliesBefore, fake.sent.size)
+            assertTrue(bindings.get(chat)!!.paused)
+            assertEquals(
+                "Conversa com o dono; o robô volta 1 hora depois da sua última mensagem, ou quando você devolver (Cliente)",
+                settings.lastDiagnostic,
+            )
+
+            // 61 min depois: retoma sozinho, zera pausedAt, reinicia sessão/menu e responde.
+            t = pausedAt + 61 * minute
+            assertEquals(SendResult.Sent, proc().process(batch(event("c-61", "oi", time = t))))
+            val resumed = requireNotNull(bindings.get(chat))
+            assertFalse(resumed.paused)
+            assertEquals(0L, resumed.pausedAt)
+            assertEquals(pausedAt + PAUSE_AUTO_RESUME_MS, resumed.automationSince)
+            assertEquals(repliesBefore + 1, fake.sent.size)
+            assertEquals("MAIN", db.menus().get(chat)?.kind)
+            assertTrue("sessão reiniciada envia o menu principal", fake.sent.last().second.contains("1️⃣ *Agendar horário*"))
+        } finally {
+            settings.setListenerConnected(false)
+            settings.clearLocalData()
+        }
+    }
+
+    @Test fun `batch after expiry with messages inside the hour and after the hour answers only the one after the hour`() = runBlocking {
+        var t = clock
+        val minute = 60_000L
+        fun proc() = OperationalMessageProcessor(db, fake, { true }, now = { t })
+
+        assertNull(proc().process(batch(event("owner-0", "Fala amigo", own = true, time = t))))
+        val pausedAt = t
+
+        // Mensagem vista durante a hora pausada (58 min -> dentro de MAX_EVENT_AGE_MS quando o lote das 61 min chegar).
+        t = pausedAt + 58 * minute
+        val insideSeen = event("inside-seen", "1", time = t)
+        assertNull(proc().process(batch(insideSeen)))
+        assertTrue(fake.sent.isEmpty())
+
+        // Em 61 min chega um lote com a vista de 58 min, uma não vista de 59 min ("atendente") e uma nova de 61 min ("oi").
+        // Como automationSince = pausedAt + 60 min, só a mensagem de 61 min é processada.
+        t = pausedAt + 61 * minute
+        val insideUnseen = event("inside-unseen", "atendente", time = pausedAt + 59 * minute)
+        val afterHour = event("after-hour", "oi", time = t)
+        assertEquals(SendResult.Sent, proc().process(batch(insideSeen, insideUnseen, afterHour)))
+
+        assertEquals(1, fake.sent.size)
+        assertEquals("SERVICE", db.dao().conversation(chat)?.step)
+        assertNotEquals("mensagem de dentro da hora não pode levar para HUMAN", "HUMAN", db.dao().conversation(chat)?.step)
+        assertTrue(fake.sent.single().second.contains("1️⃣ *Agendar horário*"))
+        assertNull(db.dao().outboxMessage("reply:inside-unseen"))
+        assertEquals("SENT", db.dao().outboxMessage("reply:after-hour")?.state)
+    }
+
+    @Test fun `batch at 61 min containing a new owner message renews pause instead of resuming`() = runBlocking {
+        var t = clock
+        val minute = 60_000L
+        fun proc() = OperationalMessageProcessor(db, fake, { true }, now = { t })
+
+        assertNull(proc().process(batch(event("own-first", "Já vejo", own = true, time = t))))
+        val pausedAt = t
+
+        t = pausedAt + 61 * minute
+        assertNull(
+            proc().process(
+                batch(
+                    event("own-new", "Pronto, confirmado!", own = true, time = t - 1_000L),
+                    event("client-at-61", "oi", time = t),
+                ),
+            ),
+        )
+        val renewed = requireNotNull(bindings.get(chat))
+        assertTrue("nova fala do dono no lote das 61 min renova a pausa sem retomar", renewed.paused)
+        assertEquals(t, renewed.pausedAt)
+        assertTrue(fake.sent.isEmpty())
+        assertNull(db.dao().conversation(chat))
+    }
+
+    @Test fun `blocked, client linked elsewhere, missing client and link-unlink pauses never auto-resume`() = runBlocking {
+        val minute = 60_000L
+        val t0 = clock
+        val t61 = t0 + 61 * minute
+        fun procAt(at: Long) = OperationalMessageProcessor(db, fake, { true }, now = { at })
+
+        // 1) Conversa bloqueada.
+        val blockedChat = "wa:" + "b".repeat(64)
+        bindings.observe(blockedChat, "Bloqueado", t0)
+        assertTrue(bindings.block(blockedChat))
+        assertNull(
+            procAt(t61).process(
+                OperationalBatch(blockedChat, OperationalIdentitySource.SHORTCUT, "Bloqueado", listOf(event("blk-61", "oi", time = t61))),
+            ),
+        )
+        assertTrue(bindings.get(blockedChat)!!.blocked)
+        assertTrue(bindings.get(blockedChat)!!.paused)
+
+        // 2) Cliente ligado a outra conversa.
+        val dupA = "wa:" + "c".repeat(64)
+        val dupB = "wa:" + "d".repeat(64)
+        db.dao().saveClient(ClientEntity("shared-exp", "Carlos", ""))
+        db.dao().saveMessagingBinding(MessagingBindingEntity(dupA, "Carlos A", "shared-exp", paused = true, lastSeenAt = t0, pausedAt = t0))
+        db.dao().saveMessagingBinding(MessagingBindingEntity(dupB, "Carlos B", "shared-exp", paused = false, lastSeenAt = t0))
+        assertNull(
+            procAt(t61).process(
+                OperationalBatch(dupA, OperationalIdentitySource.SHORTCUT, "Carlos A", listOf(event("dup-61", "oi", time = t61))),
+            ),
+        )
+        assertTrue(bindings.get(dupA)!!.paused)
+
+        // 3) Cliente apagado / inexistente.
+        val missingChat = "wa:" + "e".repeat(64)
+        db.dao().saveMessagingBinding(MessagingBindingEntity(missingChat, "Fantasma", "deleted-client", paused = true, lastSeenAt = t0, pausedAt = t0))
+        assertNull(
+            procAt(t61).process(
+                OperationalBatch(missingChat, OperationalIdentitySource.SHORTCUT, "Fantasma", listOf(event("miss-61", "oi", time = t61))),
+            ),
+        )
+        assertTrue(bindings.get(missingChat)!!.paused)
+
+        // 4) Pausa permanente de link() e unlink() (pausedAt = 0).
+        val linkedChat = "wa:" + "f".repeat(64)
+        db.dao().saveClient(ClientEntity("c-link", "Pedro", ""))
+        bindings.observe(linkedChat, "Pedro", t0)
+        assertTrue(bindings.link(linkedChat, "c-link"))
+        assertEquals(0L, bindings.get(linkedChat)!!.pausedAt)
+        assertNull(
+            procAt(t61).process(
+                OperationalBatch(linkedChat, OperationalIdentitySource.SHORTCUT, "Pedro", listOf(event("link-61", "oi", time = t61))),
+            ),
+        )
+        assertTrue(bindings.get(linkedChat)!!.paused)
+
+        assertTrue(bindings.unlink(linkedChat))
+        assertEquals(0L, bindings.get(linkedChat)!!.pausedAt)
+        assertNull(
+            procAt(t61 + minute).process(
+                OperationalBatch(linkedChat, OperationalIdentitySource.SHORTCUT, "Pedro", listOf(event("unlink-62", "oi", time = t61 + minute))),
+            ),
+        )
+        assertTrue(bindings.get(linkedChat)!!.paused)
+        assertTrue("nenhuma das exceções pode responder", fake.sent.isEmpty())
+    }
+
+    @Test fun `rate-limit and loop-breaker pauses record pausedAt and auto-resume after 1 hour`() = runBlocking {
+        val settings = MessagingSettings(context).apply {
+            setListenerConnected(false)
+            clearLocalData()
+            operationalEnabled = true
+            paused = false
+            setListenerConnected(true)
+        }
+        try {
+            var t = clock
+            val minute = 60_000L
+            fun proc() = OperationalMessageProcessor(db, fake, { true }, now = { t }, settings = settings)
+
+            // Parte A: pausa por limite de cota por conversa (pré-checagem no processador).
+            val gen = bindings.get(chat)!!.automationSince
+            repeat(MessagingSettings.MAX_CONVERSATION_MINUTE_REPLIES) {
+                assertEquals(OperationalQuotaResult.ALLOWED, settings.claimOperationalReplyOutcome(chat, t, gen))
+            }
+            assertNull(proc().process(batch(event("rl-hit", "oi", time = t))))
+            val quotaPaused = requireNotNull(bindings.get(chat))
+            assertTrue(quotaPaused.paused)
+            assertEquals(OperationalMessageProcessor.LOOP_BREAKER_LIMIT, quotaPaused.invalidStreak)
+            assertEquals(t, quotaPaused.pausedAt)
+
+            // 59 min depois: ainda pausada.
+            t = clock + 59 * minute
+            assertNull(proc().process(batch(event("rl-59", "oi", time = t))))
+            assertTrue(bindings.get(chat)!!.paused)
+            assertTrue(fake.sent.isEmpty())
+
+            // 61 min depois: expira, sobe geração (libera cota) e responde normalmente.
+            t = clock + 61 * minute
+            assertEquals(SendResult.Sent, proc().process(batch(event("rl-61", "oi", time = t))))
+            val afterQuota = requireNotNull(bindings.get(chat))
+            assertFalse(afterQuota.paused)
+            assertEquals(0L, afterQuota.pausedAt)
+            assertEquals(0, afterQuota.invalidStreak)
+            assertEquals(1, fake.sent.size)
+
+            // Parte B: pausa por limite via deliverOperationalReply (caminho de entrega do serviço).
+            val serviceChat = "wa:" + "1".repeat(64)
+            db.dao().saveClient(ClientEntity("c-svc", "Lucas", ""))
+            bindings.observe(serviceChat, "Lucas", t)
+            assertTrue(bindings.link(serviceChat, "c-svc"))
+            assertTrue(bindings.resume(serviceChat, t))
+            val expectedSvc = requireNotNull(bindings.get(serviceChat))
+            repeat(MessagingSettings.MAX_CONVERSATION_MINUTE_REPLIES) {
+                assertEquals(OperationalQuotaResult.ALLOWED, settings.claimOperationalReplyOutcome(serviceChat, t, expectedSvc.automationSince))
+            }
+            val deliverAt = t
+            val deliveryResult = deliverOperationalReply(
+                bindings = bindings,
+                settings = settings,
+                expected = expectedSvc,
+                conversationId = serviceChat,
+                now = { deliverAt },
+                extraPermitted = { true },
+                effect = { SendResult.Sent },
+            )
+            assertTrue(deliveryResult is SendResult.Unavailable)
+            val svcPaused = requireNotNull(bindings.get(serviceChat))
+            assertTrue(svcPaused.paused)
+            assertEquals(OperationalMessageProcessor.LOOP_BREAKER_LIMIT, svcPaused.invalidStreak)
+            assertEquals(deliverAt, svcPaused.pausedAt)
+
+            // Parte C: anti-loop (3 mensagens inválidas seguidas) também grava pausedAt e expira em 1 hora.
+            t += 1_000L
+            assertEquals(SendResult.Sent, proc().process(batch(event("lp-1", "invalido 1", time = t))))
+            t += 1_000L
+            assertEquals(SendResult.Sent, proc().process(batch(event("lp-2", "invalido 2", time = t))))
+            t += 1_000L
+            val loopAt = t
+            assertNull(proc().process(batch(event("lp-3", "invalido 3", time = t))))
+            val loopPaused = requireNotNull(bindings.get(chat))
+            assertTrue(loopPaused.paused)
+            assertEquals(OperationalMessageProcessor.LOOP_BREAKER_LIMIT, loopPaused.invalidStreak)
+            assertEquals(loopAt, loopPaused.pausedAt)
+
+            t = loopAt + 61 * minute
+            val repliesBeforeLoopResume = fake.sent.size
+            assertEquals(SendResult.Sent, proc().process(batch(event("lp-after", "oi", time = t))))
+            val afterLoop = requireNotNull(bindings.get(chat))
+            assertFalse(afterLoop.paused)
+            assertEquals(0L, afterLoop.pausedAt)
+            assertEquals(0, afterLoop.invalidStreak)
+            assertEquals(repliesBeforeLoopResume + 1, fake.sent.size)
+        } finally {
+            settings.setListenerConnected(false)
+            settings.clearLocalData()
+        }
+    }
+
+    @Test fun `auto-resume clears HUMAN session and emits LeftWaiting after commit while unanswered HUMAN never expires`() = runBlocking {
+        var t = clock
+        val minute = 60_000L
+        val notices = mutableListOf<Pair<OwnerNotice, Boolean>>()
+        fun proc() = OperationalMessageProcessor(
+            db = db,
+            adapter = fake,
+            enabled = { true },
+            now = { t },
+            onOwnerNotice = { notice -> notices += notice to db.inTransaction() },
+        )
+
+        // 1) Cliente pede barbeiro e o barbeiro NÃO responde (binding.paused = false): 61 min depois segue em HUMAN.
+        assertEquals(SendResult.Sent, proc().process(batch(event("ask-1", "atendente", time = t))))
+        assertEquals("HUMAN", db.dao().conversation(chat)?.step)
+        assertFalse(bindings.get(chat)!!.paused)
+        t += 61 * minute
+        assertEquals(SendResult.Sent, proc().process(batch(event("still-human", "alguém aí?", time = t))))
+        assertEquals("sem resposta do dono, HUMAN não expira sozinho", "HUMAN", db.dao().conversation(chat)?.step)
+        assertTrue(notices.none { it.first is OwnerNotice.LeftWaiting })
+
+        // 2) Agora o barbeiro responde (paused = true, pausedAt = t): 61 min depois expira, limpa sessão e emite LeftWaiting fora da transação.
+        t += minute
+        val barberAt = t
+        assertNull(proc().process(batch(event("barber-ans", "Oi, já falo com você", own = true, time = t))))
+        assertTrue(bindings.get(chat)!!.paused)
+        assertEquals(barberAt, bindings.get(chat)!!.pausedAt)
+        assertEquals("HUMAN", db.dao().conversation(chat)?.step)
+
+        notices.clear()
+        t = barberAt + 61 * minute
+        assertEquals(SendResult.Sent, proc().process(batch(event("after-barber-hour", "oi", time = t))))
+        assertFalse(bindings.get(chat)!!.paused)
+        assertEquals(0L, bindings.get(chat)!!.pausedAt)
+        assertEquals("SERVICE", db.dao().conversation(chat)?.step)
+        assertEquals(listOf(OwnerNotice.LeftWaiting(chat, resetThrottle = true) to false), notices)
+    }
+
+    @Test fun `owner speech with no binding yet sets pausedAt and expires after 1 hour`() = runBlocking {
+        val freshChat = "wa:" + "9".repeat(64)
+        val minute = 60_000L
+        val t0 = clock
+        assertNull(
+            OperationalMessageProcessor(db, fake, { false }, now = { t0 }).process(
+                OperationalBatch(
+                    freshChat,
+                    OperationalIdentitySource.SHORTCUT,
+                    "Novo Contato",
+                    listOf(event("fresh-own", "Já te chamo", own = true, time = t0)),
+                ),
+            ),
+        )
+        val created = requireNotNull(bindings.get(freshChat))
+        assertTrue(created.paused)
+        assertEquals(t0, created.pausedAt)
+
+        val t61 = t0 + 61 * minute
+        assertEquals(
+            SendResult.Sent,
+            OperationalMessageProcessor(db, fake, { true }, now = { t61 }).process(
+                OperationalBatch(
+                    freshChat,
+                    OperationalIdentitySource.SHORTCUT,
+                    "Novo Contato",
+                    listOf(event("fresh-hi", "oi", time = t61)),
+                ),
+            ),
+        )
+        val resumed = requireNotNull(bindings.get(freshChat))
+        assertFalse(resumed.paused)
+        assertEquals(0L, resumed.pausedAt)
+        assertNotNull(resumed.clientId)
+        assertTrue(fake.sent.last().second.contains("nome", ignoreCase = true))
     }
 }

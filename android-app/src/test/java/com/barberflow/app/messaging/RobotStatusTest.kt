@@ -288,4 +288,45 @@ class RobotStatusTest {
         assertFalse(noCode.sharesDeviceCode)
         assertEquals(RobotBannerKind.UNSUPPORTED_ANDROID, buildRobotBannerModel(expired.copy(androidSupported = false), saoPaulo).kind)
     }
+
+    @Test fun `expired pause shows as active and is excluded from paused and attention counts while exceptions stay paused`() {
+        val t0 = 1_700_000_000_000L
+        val beforeExpiry = t0 + PAUSE_AUTO_RESUME_MS - 1L
+        val atExpiry = t0 + PAUSE_AUTO_RESUME_MS
+
+        val ownerPaused = MessagingBindingEntity("wa:1", "João", "c1", paused = true, lastSeenAt = t0, pausedAt = t0)
+        val rateLimited = MessagingBindingEntity("wa:2", "Maria", "c2", paused = true, lastSeenAt = t0, invalidStreak = 3, pausedAt = t0)
+        val humanAnswered = MessagingBindingEntity("wa:3", "Pedro", "c3", paused = true, lastSeenAt = t0, pausedAt = t0)
+        val humanUnanswered = MessagingBindingEntity("wa:4", "Ana", "c4", paused = false, lastSeenAt = t0, pausedAt = 0L)
+        val permanentPaused = MessagingBindingEntity("wa:5", "Lucas", "c5", paused = true, lastSeenAt = t0, pausedAt = 0L)
+        val blocked = MessagingBindingEntity("wa:6", "Spam", "c6", paused = true, lastSeenAt = t0, blocked = true, pausedAt = 0L)
+        val sharedA = MessagingBindingEntity("wa:7", "Dup A", "c-dup", paused = true, lastSeenAt = t0, pausedAt = t0)
+        val sharedB = MessagingBindingEntity("wa:8", "Dup B", "c-dup", paused = false, lastSeenAt = t0, pausedAt = 0L)
+
+        val sessions = listOf(
+            ConversationSessionEntity("wa:3", "c3", "HUMAN", null, null, null, null, false, t0, "k3"),
+            ConversationSessionEntity("wa:4", "c4", "HUMAN", null, null, null, null, false, t0, "k4"),
+        )
+        val all = listOf(ownerPaused, rateLimited, humanAnswered, humanUnanswered, permanentPaused, blocked, sharedA, sharedB)
+        val shared = sharedClientIds(all)
+
+        // 1 ms antes de completar 1 hora: ownerPaused, rateLimited e humanAnswered continuam pausados / precisando do dono.
+        assertEquals(ConversationDisplayState.OWNER_TOOK_OVER, conversationDisplayState(ownerPaused, null, shared, beforeExpiry))
+        assertEquals(ConversationDisplayState.NEEDS_YOU, conversationDisplayState(rateLimited, null, shared, beforeExpiry))
+        assertEquals(ConversationDisplayState.NEEDS_YOU, conversationDisplayState(humanAnswered, sessions[0], shared, beforeExpiry))
+        assertEquals(ConversationStatusCounts(needsYou = 7, blocked = 1), conversationStatusCounts(all, sessions, beforeExpiry))
+        assertEquals(0 to 7, conversationAttention(all, sessions, beforeExpiry))
+
+        // Em 60 min exatos: ownerPaused, rateLimited e humanAnswered aparecem como ativos; exceções continuam fora da regra.
+        assertEquals(ConversationDisplayState.ROBOT_ACTIVE, conversationDisplayState(ownerPaused, null, shared, atExpiry))
+        assertEquals(ConversationDisplayState.ROBOT_ACTIVE, conversationDisplayState(rateLimited, null, shared, atExpiry))
+        assertEquals(ConversationDisplayState.ROBOT_ACTIVE, conversationDisplayState(humanAnswered, sessions[0], shared, atExpiry))
+        assertEquals(ConversationDisplayState.NEEDS_YOU, conversationDisplayState(humanUnanswered, sessions[1], shared, atExpiry))
+        assertEquals(ConversationDisplayState.OWNER_TOOK_OVER, conversationDisplayState(permanentPaused, null, shared, atExpiry))
+        assertEquals(ConversationDisplayState.BLOCKED, conversationDisplayState(blocked, null, shared, atExpiry))
+        assertEquals(ConversationDisplayState.NEEDS_YOU, conversationDisplayState(sharedA, null, shared, atExpiry))
+        assertEquals(ConversationDisplayState.NEEDS_YOU, conversationDisplayState(sharedB, null, shared, atExpiry))
+        assertEquals(ConversationStatusCounts(needsYou = 4, blocked = 1), conversationStatusCounts(all, sessions, atExpiry))
+        assertEquals(0 to 4, conversationAttention(all, sessions, atExpiry))
+    }
 }

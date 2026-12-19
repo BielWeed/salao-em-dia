@@ -3,6 +3,7 @@ package com.barberflow.app.conversas
 import com.barberflow.app.data.ClientEntity
 import com.barberflow.app.data.ConversationSessionEntity
 import com.barberflow.app.data.MessagingBindingEntity
+import com.barberflow.app.messaging.PAUSE_AUTO_RESUME_MS
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -74,5 +75,18 @@ class WaitingForBarberTest {
         assertEquals(fallback, formatAskedAgo(0L, now))
         assertEquals(fallback, formatAskedAgo(1_000L, now)) // 1970: relógio sintético
         assertEquals(fallback, formatAskedAgo(now + 3_600_000L, now)) // no futuro
+    }
+
+    @Test fun `answered HUMAN conversation leaves waiting list after 1 hour while unanswered and permanent stay`() {
+        val t0 = now - PAUSE_AUTO_RESUME_MS
+        val bindings = listOf(
+            MessagingBindingEntity("answered-expired", "Maria", "c1", paused = true, lastSeenAt = t0, pausedAt = t0),
+            MessagingBindingEntity("answered-active", "Carlos", "c2", paused = true, lastSeenAt = t0, pausedAt = now - 30 * 60_000L),
+            MessagingBindingEntity("unanswered", "João", "c3", paused = false, lastSeenAt = t0, pausedAt = 0L),
+            MessagingBindingEntity("permanent", "Ana", "c4", paused = true, lastSeenAt = t0, pausedAt = 0L),
+        )
+        val sessions = bindings.mapIndexed { idx, b -> session(b.conversationId, at = t0 + idx * 1_000L) }
+        val list = waitingForBarber(bindings, sessions, clients, now = now)
+        assertEquals(listOf("answered-active", "unanswered", "permanent"), list.map { it.conversationId })
     }
 }

@@ -82,10 +82,10 @@ class AppointmentPriceAndReminderMigrationTest {
         helper.close()
 
         val db = Room.databaseBuilder(context, AppDatabase::class.java, name)
-            .addMigrations(AppDatabase.MIGRATION_13_14)
+            .addMigrations(AppDatabase.MIGRATION_13_14, AppDatabase.MIGRATION_14_15)
             .build()
         try {
-            assertEquals(14, db.openHelper.readableDatabase.version)
+            assertEquals(15, db.openHelper.readableDatabase.version)
 
             val priced = requireNotNull(db.dao().appointment("a-priced"))
             assertEquals(

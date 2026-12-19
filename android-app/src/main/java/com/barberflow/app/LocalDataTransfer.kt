@@ -57,7 +57,7 @@ class LocalDataTransfer(
         const val MAX_RESTORE_BYTES = 25 * 1024 * 1024
         const val MAX_RESTORE_RECORDS = 60_000
         private const val MIN_SUPPORTED_SCHEMA_VERSION = 2L
-        private const val MAX_SUPPORTED_SCHEMA_VERSION = 14L
+        private const val MAX_SUPPORTED_SCHEMA_VERSION = 15L
         private const val STREAM_BUFFER_BYTES = 16 * 1024
         private val WA_CONVERSATION_ID = Regex("wa:[0-9a-f]{64}")
         private val VALID_APPOINTMENT_STATUSES = setOf("CONFIRMED", "CANCELLED")
@@ -320,6 +320,8 @@ class LocalDataTransfer(
                         while (cursor.moveToNext()) {
                             writer.beginObject()
                             for (index in 0 until columnCount) {
+                                // pausedAt não entra no formato da cópia (compatibilidade com versões anteriores; o restore reinicia a janela).
+                                if (name == "messaging_bindings" && columns[index] == "pausedAt") continue
                                 writer.name(columns[index])
                                 when (cursor.getType(index)) {
                                     Cursor.FIELD_TYPE_NULL -> writer.nullValue()
@@ -908,6 +910,8 @@ class LocalDataTransfer(
                 lastProcessedAt = 0L,
                 blocked = raw.blocked,
                 invalidStreak = 0,
+                // Pausa restaurada recomeça o prazo de 1 hora a partir da restauração; conversa bloqueada nunca expira.
+                pausedAt = if (!raw.blocked && raw.wasPaused) nowMs else 0L,
             )
         }
         val professionalServices = parsed.professionalServices

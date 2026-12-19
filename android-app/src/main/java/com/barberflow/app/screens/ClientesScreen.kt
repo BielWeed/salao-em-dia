@@ -218,8 +218,8 @@ internal fun ClientesScreen(db: AppDatabase, data: AppData, host: ScreenHost) {
     val filteredClients = remember(clients, query) { filterClients(clients, query) }
     // Quem pediu o barbeiro e está parado esperando: cartão no topo e aviso na linha do cliente. Um cliente pode ter mais
     // de uma conversa; basta UMA em pedido para marcá-lo (nada de associateBy descartando as outras).
-    val waiting = remember(data.messagingBindings, data.conversations, data.clients) {
-        waitingForBarber(data.messagingBindings, data.conversations, data.clients)
+    val waiting = remember(data.messagingBindings, data.conversations, data.clients, nowEpochMs) {
+        waitingForBarber(data.messagingBindings, data.conversations, data.clients, nowEpochMs)
     }
     val waitingClientIds = remember(waiting) { waiting.mapNotNullTo(HashSet()) { it.clientId } }
     val appContext = LocalContext.current.applicationContext
