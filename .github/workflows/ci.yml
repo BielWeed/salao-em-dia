@@ -44,6 +44,8 @@ jobs:
           test ! -f android-app/gradlew || chmod +x android-app/gradlew
       - name: Unit tests, lint, and debug APK
         run: |
+          # Memoria do runner a cada minuto (sem JVM extra), para saber se uma queda foi falta de RAM.
+          (while sleep 60; do free -m | awk 'NR==2{print "MEM usado="$3"MB disponivel="$7"MB"}'; done) &
           ./scripts/check.sh
       - name: Upload reports and APK
         if: always()
