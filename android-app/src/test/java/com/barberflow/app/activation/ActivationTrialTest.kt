@@ -447,6 +447,21 @@ class ActivationTrialTest {
         assertTrue(fresh.view().automationAllowed)
     }
 
+    @Test fun realGeneratorTrialToken_activatesAndEndsAtTheGeneratorExpiry() = runBlocking {
+        // Contrato com o gerador do PC (license-tool `issueTrial`), não só com o token montado no teste.
+        val issued = keys.issuer(issuedAt = now).issueTrial(device, 7)
+        val c = controller(SharedStore(), FakeClockStore())
+        c.initialize()
+        assertEquals(ActivationResult.ACTIVATED, c.activate(issued.token))
+        assertEquals(ActivationPlan.TRIAL, c.view().plan)
+        assertEquals(issued.expiresAt, c.view().trialExpiresAt)
+        now = issued.expiresAt.minusSeconds(1)
+        assertTrue(c.view().automationAllowed)
+        now = issued.expiresAt
+        assertFalse(c.view().automationAllowed)
+        assertEquals(ActivationProblem.TRIAL_EXPIRED, c.view().problem)
+    }
+
     @Test fun phoneClockBeforeThePermanentWasIssued_permanentStillUnlocks() = runBlocking {
         // Celular com a data em 2020 (bateria tirada, relógio zerado): o permanente usa o relógio fixo e libera.
         val issued = permanent()
