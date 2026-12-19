@@ -631,6 +631,8 @@ internal fun RemarcarSheet(
                         val date = targetDate
                         val opId = operationId
                         val apptId = appointment.id
+                        // Depois do aviso "o cliente mudou este horário", o barbeiro já está vendo o horário novo: o próximo toque vale.
+                        if (rescheduleError == APPOINTMENT_TIME_CHANGED_MESSAGE) seenStartsAtEpochMs = appointment.startsAtEpochMs
                         val expectedStart = seenStartsAtEpochMs
                         val durationMs = originalDurationMs
                         rescheduleError = null
@@ -726,6 +728,8 @@ internal fun RemarcarSheet(
                         changeClientError = null
                     },
                     onSelectClient = { picked ->
+                        // Mesmo caso do remarcar: depois do aviso, a confirmação passa a mostrar e conferir o horário atual.
+                        if (changeClientError == APPOINTMENT_TIME_CHANGED_MESSAGE) seenStartsAtEpochMs = appointment.startsAtEpochMs
                         changeClientError = null
                         pendingNewClientId = picked.id
                     },

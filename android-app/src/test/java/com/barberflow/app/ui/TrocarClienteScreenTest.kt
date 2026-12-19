@@ -352,6 +352,13 @@ class TrocarClienteScreenTest : ShellHarness() {
                 assertEquals("PENDING", db.dao().outboxMessage("reply:move-1")?.state)
                 assertEquals("PENDING", db.dao().reminder("rem-move-1")?.status)
             }
+            // Depois do aviso o barbeiro já vê o horário novo: tocar de novo remarca de verdade (sem laço de recusa).
+            rescheduleActivity.click("Confirmar novo horário")
+            rescheduleActivity.doesNotShow(movedMessage)
+            runBlocking {
+                val start11 = LocalDateTime.of(day, LocalTime.of(11, 0)).atZone(zone).toInstant().toEpochMilli()
+                assertEquals(start11, db.dao().appointment("a1")?.startsAtEpochMs)
+            }
 
             // 2) Cancelar: robô move para amanhã 10:00 enquanto o diálogo de cancelamento está aberto.
             runBlocking {
@@ -416,6 +423,12 @@ class TrocarClienteScreenTest : ShellHarness() {
                 assertEquals("PENDING", db.dao().outboxMessage("reply:move-3")?.state)
                 assertEquals("PENDING", db.dao().reminder("rem-move-3")?.status)
             }
+            // Escolher o cliente de novo depois do aviso: a confirmação mostra o horário atual e a troca acontece.
+            changeActivity.click("Pedro")
+            changeActivity.shows("Passar o horário de 13/02 às 10:00 de João para Pedro?", "Passar horário")
+            changeActivity.click("Passar horário")
+            changeActivity.shows("Horário passado para Pedro.")
+            assertEquals("c2", runBlocking { db.dao().appointment("a1")?.clientId })
         } finally {
             agendaNowEpochMs = System::currentTimeMillis
         }
