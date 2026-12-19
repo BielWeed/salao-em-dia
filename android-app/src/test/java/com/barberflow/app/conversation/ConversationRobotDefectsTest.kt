@@ -21,6 +21,7 @@ import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -839,6 +840,7 @@ class ConversationRobotDefectsTest {
         val savedMenu = MenuSnapshot.read(db.menus().get("chat-blocked-prof"))
         assertEquals("PROFESSIONALS", savedMenu?.kind)
         assertEquals("cut", savedMenu?.service?.id)
+        assertNotNull("a lista refeita fica presa ao envio dela (menuRebuilt)", savedMenu?.rebuiltOutboxId)
         val reply = requireNotNull(blocked.reply)
         assertTrue(
             "Deve avisar que João não tem horário livre nos próximos 7 dias:\n$reply",
