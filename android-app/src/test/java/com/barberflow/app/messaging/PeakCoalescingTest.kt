@@ -551,7 +551,8 @@ class PeakCoalescingTest {
     }
 
     @Test fun `carried own event older than the window is ignored like any old event`() = runBlocking {
-        val oldHuman = event("owner-old", "oi, sou eu", own = true, time = clock - 40 * minute)
+        // Fala do dono vale por 1 hora (prazo da pausa); com 70 min já é velha e o robô segue.
+        val oldHuman = event("owner-old", "oi, sou eu", own = true, time = clock - 70 * minute)
         val m2 = event("m2", "oi", time = clock - 1)
         val result = processorAt(clock).process(
             batch(m2),

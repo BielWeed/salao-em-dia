@@ -2429,6 +2429,29 @@ class OperationalMessageProcessorTest {
         assertEquals(1, fake.sent.size)
     }
 
+    @Test fun `owner message 35 min old that only shows up with the customer's next message still renews the hour`() = runBlocking {
+        var t = clock
+        val minute = 60_000L
+        fun proc() = OperationalMessageProcessor(db, fake, { true }, now = { t })
+
+        assertNull(proc().process(batch(event("own-a", "Já te respondo", own = true, time = t))))
+        assertEquals(clock, bindings.get(chat)!!.pausedAt)
+
+        // O dono respondeu de novo aos 40 min, mas o robô só vê essa fala aos 75 min, junto da mensagem nova do cliente.
+        t = clock + 75 * minute
+        assertNull(
+            proc().process(
+                batch(
+                    event("own-b", "Pode vir às 14h", own = true, time = clock + 40 * minute),
+                    event("c-75", "Beleza, obrigado", time = t),
+                ),
+            ),
+        )
+        assertTrue("a fala de 35 min atrás renova a pausa", bindings.get(chat)!!.paused)
+        assertTrue(bindings.get(chat)!!.pausedAt >= clock + 40 * minute)
+        assertTrue(fake.sent.isEmpty())
+    }
+
     @Test fun `customer message 59 min after owner stays silent and 61 min after auto-resumes and restarts session`() = runBlocking {
         val settings = MessagingSettings(context).apply {
             setListenerConnected(false)

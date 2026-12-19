@@ -146,6 +146,8 @@ class LocalDataTransfer(
         val wasPaused: Boolean,
         val blocked: Boolean,
         val lastSeenAt: Long,
+        /** null = cópia anterior à v14 (sem o campo); 0 = pausa que só sai com "Devolver"; > 0 = pausa de 1 hora. */
+        val pausedAt: Long? = null,
     )
 
     private class ParsedTables(
@@ -320,8 +322,6 @@ class LocalDataTransfer(
                         while (cursor.moveToNext()) {
                             writer.beginObject()
                             for (index in 0 until columnCount) {
-                                // pausedAt não entra no formato da cópia (compatibilidade com versões anteriores; o restore reinicia a janela).
-                                if (name == "messaging_bindings" && columns[index] == "pausedAt") continue
                                 writer.name(columns[index])
                                 when (cursor.getType(index)) {
                                     Cursor.FIELD_TYPE_NULL -> writer.nullValue()
@@ -910,8 +910,9 @@ class LocalDataTransfer(
                 lastProcessedAt = 0L,
                 blocked = raw.blocked,
                 invalidStreak = 0,
-                // Pausa restaurada recomeça o prazo de 1 hora a partir da restauração; conversa bloqueada nunca expira.
-                pausedAt = if (!raw.blocked && raw.wasPaused) nowMs else 0L,
+                // Pausa de 1 hora restaurada recomeça o prazo a partir da restauração; pausa que só sai com "Devolver"
+                // (pausedAt = 0 na cópia) continua assim; cópia antiga sem o campo trata a pausa como de 1 hora; bloqueada nunca expira.
+                pausedAt = if (!raw.blocked && raw.wasPaused && (raw.pausedAt == null || raw.pausedAt > 0L)) nowMs else 0L,
             )
         }
         val professionalServices = parsed.professionalServices
@@ -1189,6 +1190,7 @@ class LocalDataTransfer(
         var wasPaused = false
         var blocked = false
         var lastSeenAt = 0L
+        var pausedAt: Long? = null
         while (stream.hasNext()) {
             when (stream.nextName()) {
                 "conversationId" -> conversationId = readStrictString(stream, "conversationId")
@@ -1206,6 +1208,7 @@ class LocalDataTransfer(
                 "automationSince" -> if (!skipIfNull(stream)) readStrictLong(stream, "automationSince")
                 "lastProcessedAt" -> if (!skipIfNull(stream)) readStrictLong(stream, "lastProcessedAt")
                 "invalidStreak" -> if (!skipIfNull(stream)) readStrictInt(stream, "invalidStreak")
+                "pausedAt" -> pausedAt = if (skipIfNull(stream)) null else readStrictLong(stream, "pausedAt")
                 else -> stream.skipValue()
             }
         }
@@ -1220,6 +1223,7 @@ class LocalDataTransfer(
             wasPaused = wasPaused,
             blocked = blocked,
             lastSeenAt = lastSeenAt,
+            pausedAt = pausedAt,
         )
     }
 

@@ -10,7 +10,7 @@ import androidx.room.withTransaction
 typealias ConversationBinding = com.barberflow.app.data.MessagingBindingEntity
 
 /** Pausa por conversa (fala do dono ou limite/anti-loop) expira sozinha 1 hora depois. */
-internal const val PAUSE_AUTO_RESUME_MS = 60 * 60_000L
+internal const val PAUSE_AUTO_RESUME_MS = OperationalEventAge.OWN_OBSERVABLE_MS
 
 /** Verdadeiro quando a pausa desta conversa já passou de 1 hora e pode voltar sozinha ao robô (`pausedAt = 0` nunca expira). */
 internal fun pauseExpired(binding: ConversationBinding, now: Long): Boolean =
@@ -135,7 +135,14 @@ class ConversationBindings(
         } else {
             current.invalidStreak
         }
-        db.dao().saveMessagingBinding(current.copy(paused = true, invalidStreak = nextStreak, pausedAt = now))
+        // Limite (needsAttention) com pedido de barbeiro ainda sem resposta (vínculo não pausado + HUMAN) nunca volta sozinho.
+        val waitingUnanswered = needsAttention && !current.paused && db.dao().conversation(id)?.step == "HUMAN"
+        val pausedAt = when {
+            waitingUnanswered -> 0L
+            needsAttention && current.paused -> current.pausedAt
+            else -> now
+        }
+        db.dao().saveMessagingBinding(current.copy(paused = true, invalidStreak = nextStreak, pausedAt = pausedAt))
         db.dao().cancelPendingOutbox(id)
         true
     }

@@ -929,7 +929,7 @@ class ConcurrentClientsTest {
                         assertTrue("Fast auto-reply bot conversation must be paused", fastBinding.paused)
                         assertEquals(
                             ConversationDisplayState.NEEDS_YOU,
-                            conversationDisplayState(fastBinding, db.dao().conversation(fastBotChat)),
+                            conversationDisplayState(fastBinding, db.dao().conversation(fastBotChat), now = fastBinding.pausedAt),
                         )
                         assertEquals(
                             MessagingSettings.CONVERSATION_MINUTE_PAUSE_REASON,
@@ -967,7 +967,7 @@ class ConcurrentClientsTest {
                         assertTrue("Slow auto-reply bot conversation must be paused", slowBinding.paused)
                         assertEquals(
                             ConversationDisplayState.NEEDS_YOU,
-                            conversationDisplayState(slowBinding, db.dao().conversation(slowBotChat)),
+                            conversationDisplayState(slowBinding, db.dao().conversation(slowBotChat), now = slowBinding.pausedAt),
                         )
                         assertEquals(
                             MessagingSettings.CONVERSATION_HOURLY_PAUSE_REASON,
@@ -1098,7 +1098,7 @@ class ConcurrentClientsTest {
                 assertTrue(pausedBinding.paused)
                 assertEquals(
                     ConversationDisplayState.NEEDS_YOU,
-                    conversationDisplayState(pausedBinding, db.dao().conversation(convVictimChat)),
+                    conversationDisplayState(pausedBinding, db.dao().conversation(convVictimChat), now = pausedBinding.pausedAt),
                 )
                 assertEquals(
                     MessagingSettings.CONVERSATION_HOURLY_PAUSE_REASON,
@@ -1279,7 +1279,7 @@ class ConcurrentClientsTest {
                 assertTrue(spamBinding.paused)
                 assertEquals(
                     ConversationDisplayState.NEEDS_YOU,
-                    conversationDisplayState(spamBinding, db.dao().conversation(spamChat)),
+                    conversationDisplayState(spamBinding, db.dao().conversation(spamChat), now = spamBinding.pausedAt),
                 )
                 assertEquals(MessagingSettings.CONVERSATION_MINUTE_PAUSE_REASON, settings.conversationPauseReason(spamChat))
                 assertFalse("Per-minute limit on one chat must never pause robot globally", settings.paused)

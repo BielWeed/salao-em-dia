@@ -403,7 +403,7 @@ class OperationalMessageProcessor(
                     OperationalQuotaResult.CONVERSATION_MINUTE_LIMIT,
                     OperationalQuotaResult.CONVERSATION_HOURLY_LIMIT -> {
                         val nextStreak = maxOf(initialBinding.invalidStreak, LOOP_BREAKER_LIMIT)
-                        dao.saveMessagingBinding(initialBinding.copy(paused = true, invalidStreak = nextStreak, pausedAt = currentTime))
+                        dao.saveMessagingBinding(initialBinding.copy(paused = true, invalidStreak = nextStreak, pausedAt = quotaPausedAt(batch.identityHash, currentTime)))
                         dao.cancelPendingOutbox(batch.identityHash)
                         TransactionOutcome.ConversationQuotaPaused(quota, initialBinding.automationSince)
                     }
@@ -440,7 +440,7 @@ class OperationalMessageProcessor(
                 OperationalQuotaResult.CONVERSATION_HOURLY_LIMIT -> {
                     if (!snapshotCurrent()) throw StaleBatchException()
                     val nextStreak = maxOf(initialBinding.invalidStreak, LOOP_BREAKER_LIMIT)
-                    dao.saveMessagingBinding(initialBinding.copy(paused = true, invalidStreak = nextStreak, pausedAt = currentTime))
+                    dao.saveMessagingBinding(initialBinding.copy(paused = true, invalidStreak = nextStreak, pausedAt = quotaPausedAt(batch.identityHash, currentTime)))
                     dao.cancelPendingOutbox(batch.identityHash)
                     for (event in events) dao.insertEvent(InboundEventEntity(event.eventKey, currentTime))
                     return@withTransaction TransactionOutcome.ConversationQuotaPaused(quota, initialBinding.automationSince)
@@ -1074,6 +1074,14 @@ class OperationalMessageProcessor(
         ) : TransactionOutcome
     }
     private class StaleBatchException : RuntimeException()
+
+    /**
+     * Pausa por limite: conta 1 hora da pausa, MENOS quando o cliente pediu o barbeiro e ainda espera (sessão HUMAN):
+     * o vínculo não estava pausado, então ninguém respondeu o pedido; pausedAt = 0 nunca volta sozinho. Quando o barbeiro
+     * responder, a fala dele grava a hora (ver [ConversationBindings.pause]).
+     */
+    private suspend fun quotaPausedAt(conversationId: String, currentTime: Long): Long =
+        if (db.dao().conversation(conversationId)?.step == "HUMAN") 0L else currentTime
 
     companion object {
         // The service may be recreated while a callback is finishing. Serialize all instances in this process.

@@ -468,6 +468,26 @@ class ConversationBindingsTest {
         assertEquals(0L, bindings.get(id)!!.pausedAt)
     }
 
+    @Test fun `rate-limit pause on an unanswered barber request never expires until the barber answers`() = runBlocking {
+        val t0 = 1_700_000_000_000L
+        bindings.observe(id, "Maria", t0)
+        assertTrue(bindings.link(id, "c1"))
+        assertTrue(bindings.resume(id, t0))
+        // Cliente pediu o barbeiro (HUMAN) e o vínculo não está pausado: ninguém respondeu ainda.
+        db.dao().saveConversation(ConversationSessionEntity(id, "c1", "HUMAN", null, null, null, null, false, t0, "bk-h"))
+        assertTrue(bindings.pause(id, needsAttention = true, now = t0 + 1_000L))
+        assertEquals("pedido sem resposta não ganha prazo", 0L, bindings.get(id)!!.pausedAt)
+        assertFalse(pauseExpired(bindings.get(id)!!, t0 + PAUSE_AUTO_RESUME_MS * 5))
+        assertFalse(bindings.autoResumeIfExpired(id, t0 + PAUSE_AUTO_RESUME_MS * 5))
+        // Outro limite em cima não cria prazo.
+        assertTrue(bindings.pause(id, needsAttention = true, now = t0 + 2_000L))
+        assertEquals(0L, bindings.get(id)!!.pausedAt)
+        // O barbeiro respondeu: agora a hora vale a partir da fala dele.
+        assertTrue(bindings.pause(id, now = t0 + 3_000L))
+        assertEquals(t0 + 3_000L, bindings.get(id)!!.pausedAt)
+        assertTrue(pauseExpired(bindings.get(id)!!, t0 + 3_000L + PAUSE_AUTO_RESUME_MS))
+    }
+
     @Test fun `autoResumeIfExpired resumes at expiry generation clearing session and outbox and refuses exceptions`() = runBlocking {
         val t0 = 1_700_000_000_000L
         bindings.observe(id, "Maria", t0)

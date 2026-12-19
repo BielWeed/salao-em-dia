@@ -218,14 +218,14 @@ internal class OperationalEventDispatcher(
         val iterator = ownMemory.entries.iterator()
         while (iterator.hasNext()) {
             val oldest = iterator.next().value
-            val expired = rememberedAt - oldest.rememberedAt > OperationalEventAge.ANSWER_LIMIT_MS
+            val expired = rememberedAt - oldest.rememberedAt > OperationalEventAge.OWN_OBSERVABLE_MS
             if (ownMemory.size > MAX_REMEMBERED_CONVERSATIONS || expired) iterator.remove() else break
         }
     }
 
     private fun forgetOwn(conversationId: String, arrivedAt: Long): RememberedOwn? {
         val remembered = ownMemory.remove(conversationId) ?: return null
-        return remembered.takeIf { arrivedAt - it.rememberedAt <= OperationalEventAge.ANSWER_LIMIT_MS }
+        return remembered.takeIf { arrivedAt - it.rememberedAt <= OperationalEventAge.OWN_OBSERVABLE_MS }
     }
 
     private fun carryOwnEvents(
@@ -244,7 +244,7 @@ internal class OperationalEventDispatcher(
         }
         return candidates
             .asSequence()
-            .filter { it.eventKey !in live && arrivedAt - it.timestamp <= OperationalEventAge.ANSWER_LIMIT_MS }
+            .filter { it.eventKey !in live && arrivedAt - it.timestamp <= OperationalEventAge.OWN_OBSERVABLE_MS }
             .distinctBy { it.eventKey }
             .sortedBy { it.timestamp }
             .toList()

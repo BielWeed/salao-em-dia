@@ -1931,10 +1931,15 @@ class LocalDataTransferTest {
     }
 
     @Test(timeout = 30_000)
-    fun `export omits pausedAt and restore sets pausedAt to restore time for paused unblocked bindings only`() = withDatabase { db ->
+    fun `export carries pausedAt and restore restarts the hour only for expiring pauses`() = withDatabase { db ->
         seedBackup(db)
         db.dao().saveClient(ClientEntity("c2", "Carlos", ""))
         db.dao().saveClient(ClientEntity("c3", "Bloqueado", ""))
+        db.dao().saveClient(ClientEntity("c4", "Permanente", ""))
+        val permanentChat = "wa:" + "4".repeat(64)
+        db.dao().saveMessagingBinding(
+            MessagingBindingEntity(permanentChat, "Permanente", "c4", paused = true, lastSeenAt = 400L, pausedAt = 0L),
+        )
         val pausedChat = "wa:" + "1".repeat(64)
         val activeChat = "wa:" + "2".repeat(64)
         val blockedChat = "wa:" + "3".repeat(64)
@@ -1956,7 +1961,7 @@ class LocalDataTransferTest {
         val exportedBindings = root.getJSONObject("tables").getJSONArray("messaging_bindings")
         assertTrue(exportedBindings.length() >= 3)
         for (i in 0 until exportedBindings.length()) {
-            assertFalse("pausedAt não deve entrar no arquivo de cópia", exportedBindings.getJSONObject(i).has("pausedAt"))
+            assertTrue("pausedAt entra no arquivo de cópia", exportedBindings.getJSONObject(i).has("pausedAt"))
         }
 
         val restoreTransfer = LocalDataTransfer(db, now = { restoreNow })
@@ -1977,6 +1982,23 @@ class LocalDataTransferTest {
         assertTrue(restoredBlocked.paused)
         assertTrue(restoredBlocked.blocked)
         assertEquals(0L, restoredBlocked.pausedAt)
+
+        // Pausa que só sai com "Devolver" continua sem prazo depois de restaurar.
+        val restoredPermanent = requireNotNull(db.dao().messagingBinding(permanentChat))
+        assertTrue(restoredPermanent.paused)
+        assertEquals(0L, restoredPermanent.pausedAt)
+
+        // Cópia antiga (sem o campo): pausa vira de 1 hora a partir da restauração, como na atualização do app.
+        val oldStyle = JSONObject(exported)
+        val oldBindings = oldStyle.getJSONObject("tables").getJSONArray("messaging_bindings")
+        for (i in 0 until oldBindings.length()) oldBindings.getJSONObject(i).remove("pausedAt")
+        val laterRestore = 1_700_090_000_000L
+        val oldTransfer = LocalDataTransfer(db, now = { laterRestore })
+        oldTransfer.erase()
+        oldTransfer.restoreJson(oldStyle.toString())
+        assertEquals(laterRestore, requireNotNull(db.dao().messagingBinding(permanentChat)).pausedAt)
+        assertEquals(laterRestore, requireNotNull(db.dao().messagingBinding(pausedChat)).pausedAt)
+        assertEquals(0L, requireNotNull(db.dao().messagingBinding(blockedChat)).pausedAt)
     }
 
     private fun withDatabase(block: suspend (AppDatabase) -> Unit) = runBlocking {
