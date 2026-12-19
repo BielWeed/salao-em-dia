@@ -6,6 +6,7 @@ import java.security.interfaces.ECPrivateKey
 import java.security.spec.ECGenParameterSpec
 import java.security.spec.ECParameterSpec
 import java.time.Instant
+import java.time.LocalDate
 import java.time.LocalTime
 import java.time.ZoneId
 import java.util.Base64
@@ -13,8 +14,8 @@ import java.util.Locale
 import java.util.UUID
 
 /**
- * Emite códigos de ativação vitalícios e de teste grátis (tokens ES256 compactos) compatíveis com o
- * LicenseVerifier do aplicativo Android.
+ * Emite códigos de ativação vitalícios, de teste grátis e pagos com prazo (tokens ES256 compactos)
+ * compatíveis com o LicenseVerifier do aplicativo Android.
  */
 class ActivationIssuer(
     private val kid: String,
@@ -60,6 +61,27 @@ class ActivationIssuer(
             expiresAt = expiresAt,
         )
         return TrialActivation(token = token, issuedAt = issuedAt, expiresAt = expiresAt)
+    }
+
+    /**
+     * Gera o código PAGO com prazo (mensal/trimestral/semestral): mesmo formato e mesma chave/kid do permanente e do
+     * teste, com `plan="monthly"`, `status="active"` e `expiresAt` no fim do dia (23:59:59 em America/Sao_Paulo) de
+     * [months] MESES DE CALENDÁRIO depois da data-base: o maior entre hoje (em São Paulo) e a data do vencimento
+     * anterior [previousValidExpiresAt], se ele ainda não venceu (renovação soma). Quem chama passa só o vencimento
+     * de código PAGO do mesmo aparelho (nunca a sobra de teste) e `null` para "contar de hoje". [months] só vale 1, 3 ou 6.
+     */
+    fun issuePaid(deviceId: UUID, months: Int, previousValidExpiresAt: Instant? = null): PaidActivation {
+        require(months in ALLOWED_PAID_MONTHS) { "A duração do plano pago deve ser 1, 3 ou 6 meses." }
+        val issuedAt = clock()
+        val expiresAt = paidExpiresAt(issuedAt, months, previousValidExpiresAt)
+        val token = sign(
+            deviceId = deviceId,
+            plan = "monthly",
+            status = "active",
+            issuedAt = issuedAt,
+            expiresAt = expiresAt,
+        )
+        return PaidActivation(token = token, issuedAt = issuedAt, expiresAt = expiresAt)
     }
 
     private fun sign(
@@ -119,14 +141,42 @@ class ActivationIssuer(
         const val MIN_TRIAL_DAYS = 1
         const val MAX_TRIAL_DAYS = 30
 
-        /** Fuso do negócio: o "dia" do teste e o aviso de teste repetido contam neste fuso. */
+        /** Durações aceitas no plano pago: mensal, trimestral e semestral. */
+        val ALLOWED_PAID_MONTHS: Set<Int> = setOf(1, 3, 6)
+
+        /** Fuso do negócio: o "dia" do teste, o vencimento do plano pago e o aviso de teste repetido contam neste fuso. */
         val BUSINESS_ZONE: ZoneId = ZoneId.of("America/Sao_Paulo")
     }
 }
 
+/** Fim do dia (23:59:59, fuso do negócio) da data local [date]: a mesma função para o teste e para o plano pago. */
+internal fun endOfBusinessDay(date: LocalDate, zone: ZoneId = ActivationIssuer.BUSINESS_ZONE): Instant =
+    date.atTime(LocalTime.of(23, 59, 59)).atZone(zone).toInstant()
+
 /** Fim do dia (23:59:59, fuso do negócio) de [days] dias depois do dia em que [issuedAt] cai nesse fuso. */
 internal fun trialExpiresAt(issuedAt: Instant, days: Int, zone: ZoneId = ActivationIssuer.BUSINESS_ZONE): Instant =
-    issuedAt.atZone(zone).toLocalDate().plusDays(days.toLong()).atTime(LocalTime.of(23, 59, 59)).atZone(zone).toInstant()
+    endOfBusinessDay(issuedAt.atZone(zone).toLocalDate().plusDays(days.toLong()), zone)
+
+/**
+ * Fim do dia (23:59:59, fuso do negócio) de [months] meses de calendário depois da data-base: o maior entre o dia de
+ * [issuedAt] nesse fuso e a data local de [previousValidExpiresAt] (só conta se ainda não venceu em [issuedAt]; no
+ * instante exato do vencimento o app já recusa o código, então já está vencido). Dia 31 em mês curto vira o último
+ * dia do mês (comportamento de [LocalDate.plusMonths]).
+ */
+internal fun paidExpiresAt(
+    issuedAt: Instant,
+    months: Int,
+    previousValidExpiresAt: Instant? = null,
+    zone: ZoneId = ActivationIssuer.BUSINESS_ZONE,
+): Instant {
+    val today = issuedAt.atZone(zone).toLocalDate()
+    val base = if (previousValidExpiresAt != null && previousValidExpiresAt.isAfter(issuedAt)) {
+        maxOf(today, previousValidExpiresAt.atZone(zone).toLocalDate())
+    } else {
+        today
+    }
+    return endOfBusinessDay(base.plusMonths(months.toLong()), zone)
+}
 
 internal fun requireP256(params: ECParameterSpec) {
     val p256 = AlgorithmParameters.getInstance("EC").apply {
@@ -141,3 +191,5 @@ internal fun requireP256(params: ECParameterSpec) {
 }
 
 data class TrialActivation(val token: String, val issuedAt: Instant, val expiresAt: Instant)
+
+data class PaidActivation(val token: String, val issuedAt: Instant, val expiresAt: Instant)

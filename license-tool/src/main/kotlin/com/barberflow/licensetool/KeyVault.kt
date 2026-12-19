@@ -107,8 +107,9 @@ class KeyVault(private val dir: File) {
     /**
      * Acrescenta uma linha no registro local (`registro.csv`) com o código de ativação emitido.
      * O arquivo é UTF-8 com BOM (escrito só na criação) para o Excel do Windows ler os acentos
-     * do nome do cliente; `cliente` é opcional. As colunas `tipo` (`permanente`|`teste`) e `vence`
-     * (ISO do `expiresAt`, vazio no permanente) ficam NO FIM da linha. Arquivo antigo de 5 colunas
+     * do nome do cliente; `cliente` é opcional. As colunas `tipo`
+     * (`permanente`|`teste`|`mensal`|`trimestral`|`semestral`) e `vence` (ISO do `expiresAt`, vazio no
+     * permanente) ficam NO FIM da linha. Arquivo antigo de 5 colunas
      * continua recebendo linhas e o cabeçalho dele NÃO é reescrito (só arquivo novo ganha o de 7).
      */
     fun record(
@@ -120,7 +121,7 @@ class KeyVault(private val dir: File) {
         vence: String = "",
         emitidoEm: Instant = Instant.now(),
     ) {
-        require(tipo == TYPE_PERMANENT || tipo == TYPE_TRIAL) { "Tipo de registro inválido." }
+        require(tipo in VALID_TYPES) { "Tipo de registro inválido." }
         Files.createDirectories(dir.toPath())
         val needsHeader = !registerFile.exists() || registerFile.length() == 0L
         val timestamp = emitidoEm.truncatedTo(ChronoUnit.SECONDS).toString()
@@ -163,6 +164,13 @@ class KeyVault(private val dir: File) {
      */
     fun previousTrials(deviceId: UUID): TrialHistory = TrialRegisterReader.read(registerFile.toPath(), deviceId)
 
+    /**
+     * Lê no `registro.csv` o plano PAGO mais longo (`monthly`) e se há código permanente (`lifetime`) do aparelho.
+     * Chamar ANTES de [record]. Diferente de [previousTrials], o que não puder ser lido NÃO vira "sem histórico":
+     * vira [PaidHistory.Unreadable] e quem chama não deve gerar o código.
+     */
+    fun paidHistory(deviceId: UUID): PaidHistory = PaidRegisterReader.read(registerFile.toPath(), deviceId)
+
     /** Uma célula por linha: quebras viram espaço; vírgula e aspas pedem aspas e dobram as aspas. */
     private fun csvCell(value: String): String {
         val clean = value.replace("\r\n", " ").replace('\r', ' ').replace('\n', ' ')
@@ -180,6 +188,10 @@ class KeyVault(private val dir: File) {
         const val CSV_HEADER = "data,cliente,codigo_aparelho,license_id,codigo_ativacao,tipo,vence"
         const val TYPE_PERMANENT = "permanente"
         const val TYPE_TRIAL = "teste"
+        const val TYPE_MONTHLY = "mensal"
+        const val TYPE_QUARTERLY = "trimestral"
+        const val TYPE_SEMIANNUAL = "semestral"
+        private val VALID_TYPES = setOf(TYPE_PERMANENT, TYPE_TRIAL, TYPE_MONTHLY, TYPE_QUARTERLY, TYPE_SEMIANNUAL)
         private const val UTF8_BOM = "\uFEFF"
     }
 }

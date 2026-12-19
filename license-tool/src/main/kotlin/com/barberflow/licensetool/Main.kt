@@ -24,6 +24,15 @@ private const val TRIAL_DAYS_RANGE_MESSAGE = "Informe um número inteiro de 1 a 
 private const val TRIAL_CHECK_FAILED_MESSAGE =
     "Não consegui conferir no registro.csv se este aparelho já fez teste antes. O código será gerado mesmo assim."
 
+private const val PAID_ONLY_GERAR_MESSAGE = "As opções --meses, --do-zero e --consultar só se aplicam ao comando gerar."
+private const val PAID_MONTHS_MESSAGE = "Informe 1 (mensal), 3 (trimestral) ou 6 (semestral)."
+
+// Sem acento de propósito: é texto que o dono lê na tela do .bat (console do Windows), como o aviso de teste repetido.
+private const val PAID_REGISTER_UNREADABLE_MESSAGE =
+    "Nao consegui ler o registro de vendas. Feche o Excel e tente de novo."
+private const val ALREADY_PERMANENT_WARNING_MESSAGE =
+    "Este aparelho ja e permanente; o app vai recusar este codigo."
+
 private const val MAX_DEVICE_CODE_INPUT_CHARS = 4_096
 
 private val BR_DATE: DateTimeFormatter = DateTimeFormatter.ofPattern("dd/MM/yyyy", Locale.ROOT)
@@ -62,6 +71,9 @@ internal fun runCli(
     var customDir: File? = null
     var cliente: String? = null
     var teste = false
+    var mesesRaw: String? = null
+    var doZero = false
+    var consultar = false
     var apkPath: String? = null
     var metadataPath: String? = null
     var downloadUrl: String? = null
@@ -106,6 +118,31 @@ internal fun runCli(
             }
             arg == "--teste" -> {
                 teste = true
+                index += 1
+            }
+            arg == "--do-zero" -> {
+                doZero = true
+                index += 1
+            }
+            arg == "--consultar" -> {
+                consultar = true
+                index += 1
+            }
+            arg == "--meses" -> {
+                if (index + 1 >= args.size || args[index + 1].isBlank() || args[index + 1].startsWith("--")) {
+                    err.println("Faltou informar o valor depois de --meses.")
+                    return 1
+                }
+                mesesRaw = args[index + 1]
+                index += 2
+            }
+            arg.startsWith("--meses=") -> {
+                val value = arg.removePrefix("--meses=")
+                if (value.isBlank()) {
+                    err.println("Faltou informar o valor depois de --meses=.")
+                    return 1
+                }
+                mesesRaw = value
                 index += 1
             }
             arg == "--apk" || arg == "--metadata" || arg == "--url" ||
@@ -170,12 +207,17 @@ internal fun runCli(
     val hasManifestOnlyOptions = apkPath != null || metadataPath != null || downloadUrl != null ||
         anteriorPath != null || saidaPath != null || chavePublica != null
     val hasManifestOptions = hasManifestOnlyOptions || diasRaw != null
+    val hasPaidOptions = mesesRaw != null || doZero || consultar
 
     return try {
         when (positional[0]) {
             "nova-chave" -> {
                 if (teste) {
                     err.println(TEST_ONLY_GERAR_MESSAGE)
+                    return 1
+                }
+                if (hasPaidOptions) {
+                    err.println(PAID_ONLY_GERAR_MESSAGE)
                     return 1
                 }
                 if (hasManifestOptions) {
@@ -185,16 +227,52 @@ internal fun runCli(
                 handleNewKey(positional, vaultDir, vault, out, err)
             }
             "gerar" -> {
-                // `--dias` em `gerar` só existe junto com `--teste` (no manifesto ele continua com outro sentido).
-                if (hasManifestOnlyOptions || (diasRaw != null && !teste)) {
+                if (hasManifestOnlyOptions) {
                     err.println("Opções de manifesto não se aplicam ao comando gerar.")
                     return 1
                 }
-                handleGenerate(positional, cliente.orEmpty(), teste, diasRaw, vault, clock, out, err)
+                if (mesesRaw != null && teste) {
+                    err.println("Não é possível usar --meses junto com --teste.")
+                    return 1
+                }
+                if (mesesRaw != null && diasRaw != null) {
+                    err.println("Não é possível usar --meses junto com --dias.")
+                    return 1
+                }
+                // `--dias` em `gerar` só existe junto com `--teste` (no manifesto ele continua com outro sentido).
+                if (diasRaw != null && !teste) {
+                    err.println("Opções de manifesto não se aplicam ao comando gerar.")
+                    return 1
+                }
+                if ((consultar || doZero) && mesesRaw == null) {
+                    err.println("As opções --consultar e --do-zero só podem ser usadas junto com --meses.")
+                    return 1
+                }
+                if (consultar && doZero) {
+                    err.println("Não é possível usar --consultar junto com --do-zero.")
+                    return 1
+                }
+                handleGenerate(
+                    positional = positional,
+                    cliente = cliente.orEmpty(),
+                    teste = teste,
+                    diasRaw = diasRaw,
+                    mesesRaw = mesesRaw,
+                    doZero = doZero,
+                    consultar = consultar,
+                    vault = vault,
+                    clock = clock,
+                    out = out,
+                    err = err,
+                )
             }
             "atualizacao-chaves" -> {
                 if (teste) {
                     err.println(TEST_ONLY_GERAR_MESSAGE)
+                    return 1
+                }
+                if (hasPaidOptions) {
+                    err.println(PAID_ONLY_GERAR_MESSAGE)
                     return 1
                 }
                 if (positional.size != 1 || cliente != null || hasManifestOptions) {
@@ -206,6 +284,10 @@ internal fun runCli(
             "atualizacao-manifesto" -> {
                 if (teste) {
                     err.println(TEST_ONLY_GERAR_MESSAGE)
+                    return 1
+                }
+                if (hasPaidOptions) {
+                    err.println(PAID_ONLY_GERAR_MESSAGE)
                     return 1
                 }
                 if (positional.size != 1 || cliente != null) {
@@ -279,6 +361,9 @@ private fun handleGenerate(
     cliente: String,
     teste: Boolean,
     diasRaw: String?,
+    mesesRaw: String?,
+    doZero: Boolean,
+    consultar: Boolean,
     vault: KeyVault,
     clock: () -> Instant,
     out: PrintStream,
@@ -298,6 +383,16 @@ private fun handleGenerate(
         days
     }
 
+    // Só "1", "3" ou "6", escritos assim: "01", "+1" e " 1" não valem (toIntOrNull aceitaria os três).
+    val paidMonths: Int? = if (mesesRaw == null) {
+        null
+    } else if (mesesRaw in PAID_MONTHS_TEXT) {
+        mesesRaw.toInt()
+    } else {
+        err.println("Valor inválido para --meses: '$mesesRaw'. $PAID_MONTHS_MESSAGE")
+        return 1
+    }
+
     if (positional.size < 2) {
         err.println(INVALID_DEVICE_CODE_MESSAGE)
         return 2
@@ -307,6 +402,29 @@ private fun handleGenerate(
     if (deviceId == null) {
         err.println(INVALID_DEVICE_CODE_MESSAGE)
         return 2
+    }
+
+    // Plano pago: SEM saber o que o registro já diz do aparelho, nada é gerado (diferente do teste, que só avisa).
+    // Registro inexistente é "sem histórico"; trancado pelo Excel, ilegível ou grande demais é recusa.
+    val paidHistory: PaidHistory.Loaded? = if (paidMonths == null) {
+        null
+    } else {
+        when (val history = vault.paidHistory(deviceId)) {
+            PaidHistory.Unreadable -> {
+                err.println(PAID_REGISTER_UNREADABLE_MESSAGE)
+                return 1
+            }
+            is PaidHistory.Loaded -> history
+        }
+    }
+
+    if (paidMonths != null && consultar) {
+        // Só olha: não carrega a chave, não emite e não grava. O .bat lê estas duas linhas para perguntar S/N.
+        val now = clock()
+        val previous = paidHistory?.latestPaidExpiresAt?.takeIf { it.isAfter(now) }
+        out.println("ATE=${previous?.let { BR_DATE.format(it.atZone(ActivationIssuer.BUSINESS_ZONE)) }.orEmpty()}")
+        out.println("NOVO=${BR_DATE.format(paidExpiresAt(now, paidMonths, previous).atZone(ActivationIssuer.BUSINESS_ZONE))}")
+        return 0
     }
 
     val (kid, privateKey) = vault.load()
@@ -321,9 +439,20 @@ private fun handleGenerate(
     val token: String
     val issuedAt: Instant
     var expiresAt: Instant? = null
-    if (trialDays == null) {
+    val recordType: String
+    if (paidMonths != null) {
+        // Renovação SOMA a partir do plano pago ainda válido do aparelho; `--do-zero` conta de hoje. O que já
+        // venceu é descartado dentro de paidExpiresAt, e a sobra de TESTE nunca entra (o leitor só olha "monthly").
+        val previous = if (doZero) null else paidHistory?.latestPaidExpiresAt
+        val paid = issuer.issuePaid(deviceId, paidMonths, previous)
+        token = paid.token
+        issuedAt = paid.issuedAt
+        expiresAt = paid.expiresAt
+        recordType = paidRecordType(paidMonths)
+    } else if (trialDays == null) {
         issuedAt = clock()
         token = issuer.issue(deviceId)
+        recordType = KeyVault.TYPE_PERMANENT
     } else {
         // A conferência vem ANTES de gravar a linha nova, senão o teste de agora se acusaria a si mesmo.
         // Só avisa, nunca bloqueia: o dono decide.
@@ -346,6 +475,7 @@ private fun handleGenerate(
         token = trial.token
         issuedAt = trial.issuedAt
         expiresAt = trial.expiresAt
+        recordType = KeyVault.TYPE_TRIAL
     }
 
     // O registro é a memória do que foi vendido: sem gravá-lo, nenhum código sai (o token só existe
@@ -356,7 +486,7 @@ private fun handleGenerate(
             licenseId = licenseId.toString(),
             token = token,
             cliente = cliente,
-            tipo = if (expiresAt == null) KeyVault.TYPE_PERMANENT else KeyVault.TYPE_TRIAL,
+            tipo = recordType,
             vence = expiresAt?.toString().orEmpty(),
             emitidoEm = issuedAt,
         )
@@ -368,13 +498,30 @@ private fun handleGenerate(
         return 1
     }
 
+    // stderr, não stdout: o .bat copia o stdout inteiro para a área de transferência.
+    if (paidMonths != null && paidHistory?.hasLifetime == true) {
+        err.println(ALREADY_PERMANENT_WARNING_MESSAGE)
+    }
     if (expiresAt != null) {
-        // stderr, não stdout: o .bat copia o stdout inteiro para a área de transferência.
-        err.println("Teste grátis vence em ${BR_DATE.format(expiresAt.atZone(ActivationIssuer.BUSINESS_ZONE))} às 23:59 (horário de Brasília).")
+        val expiryDate = BR_DATE.format(expiresAt.atZone(ActivationIssuer.BUSINESS_ZONE))
+        if (paidMonths != null) {
+            err.println("Plano pago vence em $expiryDate as 23:59")
+        } else {
+            err.println("Teste grátis vence em $expiryDate às 23:59 (horário de Brasília).")
+        }
     }
     // Imprime apenas o código de ativação para o .bat copiar limpo para a área de transferência.
     out.println(token)
     return 0
+}
+
+private val PAID_MONTHS_TEXT = ActivationIssuer.ALLOWED_PAID_MONTHS.map { it.toString() }.toSet()
+
+private fun paidRecordType(months: Int): String = when (months) {
+    1 -> KeyVault.TYPE_MONTHLY
+    3 -> KeyVault.TYPE_QUARTERLY
+    6 -> KeyVault.TYPE_SEMIANNUAL
+    else -> throw IllegalArgumentException("Duração de plano pago inválida: $months.")
 }
 
 /**
@@ -470,7 +617,7 @@ private fun handleUpdateManifest(
 private fun printUsage(err: PrintStream) {
     err.println("Uso:")
     err.println("  nova-chave <identificador> [--pasta <diretorio>]")
-    err.println("  gerar [--teste [--dias <1 a 30>]] <codigo-do-aparelho> [--cliente <nome>] [--pasta <diretorio>]")
+    err.println("  gerar [--teste [--dias <1 a 30>] | --meses <1|3|6> [--do-zero | --consultar]] <codigo-do-aparelho> [--cliente <nome>] [--pasta <diretorio>]")
     err.println("  atualizacao-chaves [--pasta <diretorio>]")
     err.println("  atualizacao-manifesto --apk <arquivo> --metadata <output-metadata.json> --url <downloadUrl> [--dias 120] [--anterior <manifest.json>] [--chave-publica <base64>] --saida <manifest.json> [--pasta <diretorio>]")
 }
