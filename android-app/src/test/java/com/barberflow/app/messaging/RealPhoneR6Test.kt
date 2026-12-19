@@ -1,5 +1,7 @@
 package com.barberflow.app.messaging
 
+import com.barberflow.app.data.BookingStore
+
 import com.barberflow.app.data.AppointmentEntity
 import com.barberflow.app.data.ClientEntity
 import kotlinx.coroutines.CompletableDeferred
@@ -388,6 +390,37 @@ class RealPhoneR6Test : BarberWaitingTestBase() {
             "horario de pe e ✅ nao enviado: o barbeiro e avisado",
             1,
             settings.dismissedConfirmationWarnings.size,
+        )
+
+        // Controle 3: o barbeiro cancela o horario na agenda enquanto o ✅ ainda espera; o lote seguinte sem o "1"
+        // nao pode avisar "confirmacao nao enviada", porque o horario ja nao existe.
+        settings.clearDismissedConfirmationWarnings()
+        val chatAgenda = "wa:" + "e".repeat(64)
+        db.dao().saveClient(ClientEntity("client-b2-agenda", "Rita Souza", ""))
+        bindings.observe(chatAgenda, "Rita Souza", t)
+        assertTrue(bindings.link(chatAgenda, "client-b2-agenda"))
+        assertTrue(bindings.resume(chatAgenda, 0))
+        for ((i, body) in listOf("oi", "1", "1", "1", "1", "4").withIndex()) {
+            t += 1_000L
+            proc().process(batch(event("b2-a-pre$i", body, t), chatId = chatAgenda))
+        }
+        assertEquals("REVIEW", db.dao().conversation(chatAgenda)?.step)
+        t += 1_000L
+        var snapshotValidA = true
+        assertNull(
+            proc(
+                pacing = ReplyPacing { snapshotValidA = false },
+                snapshotCurrent = { snapshotValidA },
+            ).process(batch(event("b2-a-confirm", "1", t), chatId = chatAgenda)),
+        )
+        assertEquals("PENDING", db.dao().outboxMessage("reply:b2-a-confirm")?.state)
+        val agendaBooking = db.dao().appointments().first().single { it.clientId == "client-b2-agenda" && it.status == "CONFIRMED" }
+        assertTrue(BookingStore(db).cancel(agendaBooking.id))
+        t += 1_000L
+        proc().process(batch(event("b2-a-valeu", "valeu", t), chatId = chatAgenda))
+        assertTrue(
+            "horario cancelado pelo barbeiro na agenda nao gera aviso de confirmacao nao enviada",
+            settings.dismissedConfirmationWarnings.isEmpty(),
         )
     }
 
