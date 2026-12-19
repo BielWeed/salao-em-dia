@@ -325,7 +325,11 @@ abstract class AppDatabase : RoomDatabase() {
         val MIGRATION_14_15 = object : Migration(14, 15) {
             override fun migrate(db: SupportSQLiteDatabase) {
                 db.execSQL("ALTER TABLE messaging_bindings ADD COLUMN pausedAt INTEGER NOT NULL DEFAULT 0")
-                db.execSQL("UPDATE messaging_bindings SET pausedAt = CAST(strftime('%s','now') AS INTEGER) * 1000 WHERE paused = 1 AND blocked = 0")
+                db.execSQL(
+                    "UPDATE messaging_bindings SET pausedAt = CAST(strftime('%s','now') AS INTEGER) * 1000 " +
+                        "WHERE paused = 1 AND blocked = 0 " +
+                        "AND NOT (invalidStreak >= 3 AND EXISTS (SELECT 1 FROM conversation_sessions s WHERE s.conversationId = messaging_bindings.conversationId AND s.step = 'HUMAN'))",
+                )
             }
         }
         val MIGRATION_13_14 = object : Migration(13, 14) {

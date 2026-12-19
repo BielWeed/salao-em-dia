@@ -131,4 +131,108 @@ class PauseAutoResumeMigrationTest {
             context.deleteDatabase(name)
         }
     }
+
+    @Test
+    fun `v14 migration keeps pausedAt zero for HUMAN limit pause while stamping normal and owner-answered pauses`() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val name = "pause-auto-resume-15-human.db"
+        context.deleteDatabase(name)
+        val path = "schemas/com.barberflow.app.data.AppDatabase/14.json"
+        val schema = JSONObject(listOf(File(path), File("android-app/$path")).first { it.isFile }.readText()).getJSONObject("database")
+        val humanLimitChat = "wa:" + "a".repeat(64)
+        val humanAnsweredChat = "wa:" + "b".repeat(64)
+        val serviceLimitChat = "wa:" + "c".repeat(64)
+        val commonPausedChat = "wa:" + "d".repeat(64)
+
+        val helper = FrameworkSQLiteOpenHelperFactory().create(
+            SupportSQLiteOpenHelper.Configuration.builder(context).name(name)
+                .callback(object : SupportSQLiteOpenHelper.Callback(14) {
+                    override fun onCreate(db: SupportSQLiteDatabase) {
+                        val entities = schema.getJSONArray("entities")
+                        for (i in 0 until entities.length()) {
+                            val entity = entities.getJSONObject(i)
+                            val table = entity.getString("tableName")
+                            db.execSQL(entity.getString("createSql").replace("\${TABLE_NAME}", table))
+                            val indices = entity.getJSONArray("indices")
+                            for (j in 0 until indices.length()) {
+                                db.execSQL(indices.getJSONObject(j).getString("createSql").replace("\${TABLE_NAME}", table))
+                            }
+                        }
+                        db.execSQL("INSERT INTO clients VALUES ('c1','Ana','11900000001',NULL,1)")
+                        db.execSQL("INSERT INTO clients VALUES ('c2','Bruno','11900000002',NULL,1)")
+                        db.execSQL("INSERT INTO clients VALUES ('c3','Carla','11900000003',NULL,1)")
+                        db.execSQL("INSERT INTO clients VALUES ('c4','Diego','11900000004',NULL,1)")
+
+                        db.execSQL(
+                            "INSERT INTO messaging_bindings(conversationId,displayLabel,clientId,paused,lastSeenAt,automationSince,lastProcessedAt,blocked,invalidStreak) VALUES (?,?,?,?,?,?,?,?,?)",
+                            arrayOf(humanLimitChat, "Ana", "c1", 1, 1000L, 500L, 900L, 0, 3),
+                        )
+                        db.execSQL(
+                            "INSERT INTO conversation_sessions(conversationId,clientId,step,service,professional,date,time,paused,updatedAt,bookingKey,mode,targetAppointmentId) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+                            arrayOf(humanLimitChat, "c1", "HUMAN", null, null, null, null, 0, 1000L, "bk-human-limit", "BOOK", null),
+                        )
+
+                        db.execSQL(
+                            "INSERT INTO messaging_bindings(conversationId,displayLabel,clientId,paused,lastSeenAt,automationSince,lastProcessedAt,blocked,invalidStreak) VALUES (?,?,?,?,?,?,?,?,?)",
+                            arrayOf(humanAnsweredChat, "Bruno", "c2", 1, 2000L, 600L, 1900L, 0, 0),
+                        )
+                        db.execSQL(
+                            "INSERT INTO conversation_sessions(conversationId,clientId,step,service,professional,date,time,paused,updatedAt,bookingKey,mode,targetAppointmentId) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+                            arrayOf(humanAnsweredChat, "c2", "HUMAN", null, null, null, null, 0, 2000L, "bk-human-ans", "BOOK", null),
+                        )
+
+                        db.execSQL(
+                            "INSERT INTO messaging_bindings(conversationId,displayLabel,clientId,paused,lastSeenAt,automationSince,lastProcessedAt,blocked,invalidStreak) VALUES (?,?,?,?,?,?,?,?,?)",
+                            arrayOf(serviceLimitChat, "Carla", "c3", 1, 3000L, 700L, 2900L, 0, 3),
+                        )
+                        db.execSQL(
+                            "INSERT INTO conversation_sessions(conversationId,clientId,step,service,professional,date,time,paused,updatedAt,bookingKey,mode,targetAppointmentId) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+                            arrayOf(serviceLimitChat, "c3", "SERVICE", null, null, null, null, 0, 3000L, "bk-svc-limit", "BOOK", null),
+                        )
+
+                        db.execSQL(
+                            "INSERT INTO messaging_bindings(conversationId,displayLabel,clientId,paused,lastSeenAt,automationSince,lastProcessedAt,blocked,invalidStreak) VALUES (?,?,?,?,?,?,?,?,?)",
+                            arrayOf(commonPausedChat, "Diego", "c4", 1, 4000L, 800L, 3900L, 0, 0),
+                        )
+                    }
+
+                    override fun onUpgrade(db: SupportSQLiteDatabase, oldVersion: Int, newVersion: Int) = Unit
+                }).build(),
+        )
+        helper.writableDatabase
+        helper.close()
+
+        val before = System.currentTimeMillis()
+        val db = Room.databaseBuilder(context, AppDatabase::class.java, name)
+            .addMigrations(AppDatabase.MIGRATION_14_15)
+            .build()
+        try {
+            assertEquals(15, db.openHelper.readableDatabase.version)
+            val after = System.currentTimeMillis()
+            val expectedRange = (before - 1_000L)..(after + 1_000L)
+
+            val humanLimit = requireNotNull(db.dao().messagingBinding(humanLimitChat))
+            assertEquals("pedido HUMAN com streak >= 3 deve permanecer permanente (pausedAt = 0)", 0L, humanLimit.pausedAt)
+            assertTrue(humanLimit.paused)
+            assertEquals(3, humanLimit.invalidStreak)
+
+            val humanAnswered = requireNotNull(db.dao().messagingBinding(humanAnsweredChat))
+            assertTrue("pedido HUMAN já respondido pelo dono (streak < 3) recebe janela de 1 h; veio ${humanAnswered.pausedAt}", humanAnswered.pausedAt in expectedRange)
+            assertTrue(humanAnswered.paused)
+            assertEquals(0, humanAnswered.invalidStreak)
+
+            val serviceLimit = requireNotNull(db.dao().messagingBinding(serviceLimitChat))
+            assertTrue("limite fora de HUMAN continua carimbado; veio ${serviceLimit.pausedAt}", serviceLimit.pausedAt in expectedRange)
+            assertTrue(serviceLimit.paused)
+            assertEquals(3, serviceLimit.invalidStreak)
+
+            val commonPaused = requireNotNull(db.dao().messagingBinding(commonPausedChat))
+            assertTrue("pausa comum continua carimbada; veio ${commonPaused.pausedAt}", commonPaused.pausedAt in expectedRange)
+            assertTrue(commonPaused.paused)
+            assertEquals(0, commonPaused.invalidStreak)
+        } finally {
+            db.close()
+            context.deleteDatabase(name)
+        }
+    }
 }

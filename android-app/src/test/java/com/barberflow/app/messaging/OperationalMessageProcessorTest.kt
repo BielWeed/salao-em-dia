@@ -2498,7 +2498,7 @@ class OperationalMessageProcessorTest {
             val resumed = requireNotNull(bindings.get(chat))
             assertFalse(resumed.paused)
             assertEquals(0L, resumed.pausedAt)
-            assertEquals(pausedAt + PAUSE_AUTO_RESUME_MS, resumed.automationSince)
+            assertEquals(pausedAt + PAUSE_AUTO_RESUME_MS - 1L, resumed.automationSince)
             assertEquals(repliesBefore + 1, fake.sent.size)
             assertEquals("MAIN", db.menus().get(chat)?.kind)
             assertTrue("sessão reiniciada envia o menu principal", fake.sent.last().second.contains("1️⃣ *Agendar horário*"))
@@ -2791,5 +2791,123 @@ class OperationalMessageProcessorTest {
         assertEquals(0L, resumed.pausedAt)
         assertNotNull(resumed.clientId)
         assertTrue(fake.sent.last().second.contains("nome", ignoreCase = true))
+    }
+
+    @Test fun `relink mid-pause ignores pre-relink owner speech after the hour and answers customer`() = runBlocking {
+        val minute = 60_000L
+        var t = clock
+        fun proc() = OperationalMessageProcessor(db, fake, { true }, now = { t })
+        db.dao().saveClient(ClientEntity("client2", "Outro Cliente", ""))
+
+        // Dono pausa a conversa em t0.
+        assertNull(proc().process(batch(event("own-start", "Já te respondo", own = true, time = t))))
+        assertTrue(bindings.get(chat)!!.paused)
+        assertEquals(clock, bindings.get(chat)!!.pausedAt)
+
+        // Aos 30 min (no meio da pausa), dono troca o cliente: automationSince > pausedAt, pausedAt preservado.
+        val relinkAt = clock + 30 * minute
+        assertTrue(bindings.relink(chat, "client2", relinkAt))
+        val afterRelink = requireNotNull(bindings.get(chat))
+        assertTrue(afterRelink.paused)
+        assertEquals(clock, afterRelink.pausedAt)
+        assertEquals(relinkAt, afterRelink.automationSince)
+        assertEquals("client2", afterRelink.clientId)
+
+        // Aos 61 min chega uma fala do dono anterior ao relink (aos 15 min: > pausedAt, < automationSince) junto da mensagem do cliente.
+        t = clock + 61 * minute
+        val result = proc().process(
+            batch(
+                event("own-before-relink", "Te aviso já", own = true, time = clock + 15 * minute),
+                event("client-after-hour", "oi", own = false, time = t),
+            ),
+        )
+        assertEquals("fala do dono anterior ao relink não pode bloquear retomada nem silenciar o cliente", SendResult.Sent, result)
+        val resumed = requireNotNull(bindings.get(chat))
+        assertFalse(resumed.paused)
+        assertEquals(0L, resumed.pausedAt)
+        assertEquals("client2", resumed.clientId)
+        assertEquals("client2", db.dao().conversation(chat)?.clientId)
+        assertEquals(1, fake.sent.size)
+        assertTrue(fake.sent.single().second.contains("1️⃣ *Agendar horário*"))
+
+        // Controle negativo: fala do dono POSTERIOR ao relink (> automationSince) continua bloqueando a retomada e renovando a pausa.
+        val chat2 = "wa:" + "2".repeat(64)
+        db.dao().saveClient(ClientEntity("client3", "Terceiro Cliente", ""))
+        bindings.observe(chat2, "Cliente 2", clock)
+        assertTrue(bindings.link(chat2, "client"))
+        assertTrue(bindings.resume(chat2, 0))
+        fun batch2(vararg events: OperationalEvent) =
+            OperationalBatch(chat2, OperationalIdentitySource.SHORTCUT, "Cliente 2", events.toList())
+
+        t = clock
+        assertNull(proc().process(batch2(event("own-c2-start", "Já te atendo", own = true, time = t))))
+        assertTrue(bindings.relink(chat2, "client3", relinkAt))
+
+        val repliesBefore = fake.sent.size
+        t = clock + 61 * minute
+        assertNull(
+            proc().process(
+                batch2(
+                    event("own-after-relink", "Pode deixar que eu vejo", own = true, time = clock + 40 * minute),
+                    event("client2-after-hour", "oi", own = false, time = t),
+                ),
+            ),
+        )
+        val stillPaused = requireNotNull(bindings.get(chat2))
+        assertTrue("fala do dono após o relink deve renovar a pausa", stillPaused.paused)
+        assertEquals(t, stillPaused.pausedAt)
+        assertEquals(repliesBefore, fake.sent.size)
+    }
+
+    @Test fun `migrated unanswered HUMAN limit pause with non-zero pausedAt stays silent after 1 hour until owner answers`() = runBlocking {
+        val minute = 60_000L
+        var t = clock
+        val notices = mutableListOf<Pair<OwnerNotice, Boolean>>()
+        fun proc() = OperationalMessageProcessor(
+            db = db,
+            adapter = fake,
+            enabled = { true },
+            now = { t },
+            onOwnerNotice = { notice -> notices += notice to db.inTransaction() },
+        )
+
+        // Simula linha com pausedAt > 0 sobre pedido HUMAN pausado por limite (como deixada pela migration antiga).
+        db.dao().saveConversation(ConversationSessionEntity(chat, "client", "HUMAN", null, null, null, null, false, clock, "bk-mig-proc"))
+        db.dao().saveMessagingBinding(
+            bindings.get(chat)!!.copy(
+                paused = true,
+                invalidStreak = OperationalMessageProcessor.LOOP_BREAKER_LIMIT,
+                pausedAt = clock,
+            ),
+        )
+
+        // 61 min depois, sem resposta do dono: NÃO retoma automaticamente.
+        t = clock + 61 * minute
+        assertNull(proc().process(batch(event("client-still-waiting", "oi", own = false, time = t))))
+        assertTrue(fake.sent.isEmpty())
+        assertTrue(bindings.get(chat)!!.paused)
+        assertEquals(OperationalMessageProcessor.LOOP_BREAKER_LIMIT, bindings.get(chat)!!.invalidStreak)
+        assertEquals("HUMAN", db.dao().conversation(chat)?.step)
+        assertTrue(notices.none { it.first is OwnerNotice.LeftWaiting })
+
+        // Aos 62 min o dono responde: streak zera e pausa passa a contar 1 h a partir da resposta dele.
+        t = clock + 62 * minute
+        val ownerAnsweredAt = t
+        assertNull(proc().process(batch(event("owner-answers-after-limit", "Oi, já estou vendo aqui", own = true, time = t))))
+        val afterOwner = requireNotNull(bindings.get(chat))
+        assertTrue(afterOwner.paused)
+        assertEquals(0, afterOwner.invalidStreak)
+        assertEquals(ownerAnsweredAt, afterOwner.pausedAt)
+
+        // 61 min depois da resposta do dono: retoma automaticamente, limpa HUMAN e envia o menu.
+        t = ownerAnsweredAt + 61 * minute
+        assertEquals(SendResult.Sent, proc().process(batch(event("client-after-owner-hour", "oi", own = false, time = t))))
+        val resumed = requireNotNull(bindings.get(chat))
+        assertFalse(resumed.paused)
+        assertEquals(0L, resumed.pausedAt)
+        assertEquals(0, resumed.invalidStreak)
+        assertEquals("SERVICE", db.dao().conversation(chat)?.step)
+        assertEquals(1, fake.sent.size)
+        assertEquals(listOf(OwnerNotice.LeftWaiting(chat, resetThrottle = true) to false), notices)
     }
 }

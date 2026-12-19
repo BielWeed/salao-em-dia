@@ -431,6 +431,20 @@ class ConversationBindingsTest {
         assertFalse("conversa não pausada não está expirada", pauseExpired(base.copy(paused = false), pausedAt + PAUSE_AUTO_RESUME_MS * 10))
     }
 
+    @Test fun `auto resume generation starts before the whole second in which the hour ended`() = runBlocking {
+        // WhatsApp pode entregar o horário truncado no segundo: mensagem às 11:00:00.800 chega como 11:00:00.000.
+        val t0 = 1_700_000_000_500L
+        bindings.observe(id, "Maria", t0 - 10_000L)
+        assertTrue(bindings.resume(id, t0 - 5_000L))
+        assertTrue(bindings.pause(id, now = t0))
+        val expirySecond = ((t0 + PAUSE_AUTO_RESUME_MS) / 1000L) * 1000L
+        assertTrue(bindings.autoResumeIfExpired(id, t0 + PAUSE_AUTO_RESUME_MS + 300L))
+        val resumed = bindings.get(id)!!
+        assertFalse(resumed.paused)
+        assertTrue("mensagem com horário truncado no segundo da virada entra na nova geração", expirySecond > resumed.automationSince)
+        assertTrue("mensagem de dentro da hora pausada continua fora", t0 + PAUSE_AUTO_RESUME_MS - 2_000L <= resumed.automationSince)
+    }
+
     @Test fun `pause records pausedAt while link, unlink, block, resume, unblock and separate reset pausedAt to zero`() = runBlocking {
         val t0 = 1_700_000_000_000L
         bindings.observe(id, "Maria", t0)
@@ -474,18 +488,88 @@ class ConversationBindingsTest {
         assertTrue(bindings.link(id, "c1"))
         assertTrue(bindings.resume(id, t0))
         // Cliente pediu o barbeiro (HUMAN) e o vínculo não está pausado: ninguém respondeu ainda.
-        db.dao().saveConversation(ConversationSessionEntity(id, "c1", "HUMAN", null, null, null, null, false, t0, "bk-h"))
+        val humanSession = ConversationSessionEntity(id, "c1", "HUMAN", null, null, null, null, false, t0, "bk-h")
+        db.dao().saveConversation(humanSession)
         assertTrue(bindings.pause(id, needsAttention = true, now = t0 + 1_000L))
         assertEquals("pedido sem resposta não ganha prazo", 0L, bindings.get(id)!!.pausedAt)
-        assertFalse(pauseExpired(bindings.get(id)!!, t0 + PAUSE_AUTO_RESUME_MS * 5))
+        assertEquals(OperationalMessageProcessor.LOOP_BREAKER_LIMIT, bindings.get(id)!!.invalidStreak)
+        assertFalse(pauseExpired(bindings.get(id)!!, t0 + PAUSE_AUTO_RESUME_MS * 5, humanSession))
         assertFalse(bindings.autoResumeIfExpired(id, t0 + PAUSE_AUTO_RESUME_MS * 5))
         // Outro limite em cima não cria prazo.
         assertTrue(bindings.pause(id, needsAttention = true, now = t0 + 2_000L))
         assertEquals(0L, bindings.get(id)!!.pausedAt)
-        // O barbeiro respondeu: agora a hora vale a partir da fala dele.
+        // O barbeiro respondeu: zera o streak e a hora passa a valer a partir da fala dele.
         assertTrue(bindings.pause(id, now = t0 + 3_000L))
-        assertEquals(t0 + 3_000L, bindings.get(id)!!.pausedAt)
-        assertTrue(pauseExpired(bindings.get(id)!!, t0 + 3_000L + PAUSE_AUTO_RESUME_MS))
+        val afterBarber = requireNotNull(bindings.get(id))
+        assertEquals(0, afterBarber.invalidStreak)
+        assertEquals(t0 + 3_000L, afterBarber.pausedAt)
+        assertTrue(pauseExpired(afterBarber, t0 + 3_000L + PAUSE_AUTO_RESUME_MS, humanSession))
+        assertTrue(bindings.autoResumeIfExpired(id, t0 + 3_000L + PAUSE_AUTO_RESUME_MS))
+        assertFalse(bindings.get(id)!!.paused)
+        assertNull(db.dao().conversation(id))
+    }
+
+    @Test fun `unanswered HUMAN limit pause with non-zero pausedAt from migration stays permanent until owner answers and through relink`() = runBlocking {
+        val t0 = 1_700_000_000_000L
+        bindings.observe(id, "Maria", t0)
+        assertTrue(bindings.link(id, "c1"))
+        assertTrue(bindings.resume(id, t0))
+        val humanSession = ConversationSessionEntity(id, "c1", "HUMAN", null, null, null, null, false, t0, "bk-mig")
+        db.dao().saveConversation(humanSession)
+        // Simula linha com pausedAt > 0 deixada por uma migration antiga sobre pedido HUMAN pausado por limite.
+        db.dao().saveMessagingBinding(
+            bindings.get(id)!!.copy(
+                paused = true,
+                invalidStreak = OperationalMessageProcessor.LOOP_BREAKER_LIMIT,
+                pausedAt = t0,
+            ),
+        )
+
+        val migrated = requireNotNull(bindings.get(id))
+        assertTrue(isUnansweredHumanLimitPause(migrated, humanSession))
+        assertFalse(pauseExpired(migrated, t0 + PAUSE_AUTO_RESUME_MS, humanSession))
+        assertFalse(bindings.autoResumeIfExpired(id, t0 + PAUSE_AUTO_RESUME_MS))
+        assertTrue(bindings.get(id)!!.paused)
+        assertEquals(OperationalMessageProcessor.LOOP_BREAKER_LIMIT, bindings.get(id)!!.invalidStreak)
+        assertEquals("HUMAN", db.dao().conversation(id)?.step)
+
+        // Relink sobre essa linha mantém a pausa como permanente (pausedAt = 0), mesmo depois de 1 h.
+        db.dao().saveClient(ClientEntity("c3", "Carlos", ""))
+        bindings.observe(other, "Outro", t0)
+        assertTrue(bindings.link(other, "c2"))
+        assertTrue(bindings.resume(other, t0))
+        db.dao().saveConversation(ConversationSessionEntity(other, "c2", "HUMAN", null, null, null, null, false, t0, "bk-other-mig"))
+        db.dao().saveMessagingBinding(
+            bindings.get(other)!!.copy(
+                paused = true,
+                invalidStreak = OperationalMessageProcessor.LOOP_BREAKER_LIMIT,
+                pausedAt = t0,
+            ),
+        )
+        assertTrue(bindings.relink(other, "c3", t0 + PAUSE_AUTO_RESUME_MS + 60_000L))
+        val relinked = requireNotNull(bindings.get(other))
+        assertEquals("c3", relinked.clientId)
+        assertTrue("relink em pedido HUMAN sem resposta pausado por limite deve manter pausa", relinked.paused)
+        assertEquals("relink em pedido HUMAN sem resposta pausado por limite deve tornar pausa permanente", 0L, relinked.pausedAt)
+        assertEquals(0, relinked.invalidStreak)
+        assertNull(db.dao().conversation(other))
+        assertFalse(pauseExpired(relinked, t0 + PAUSE_AUTO_RESUME_MS * 5, null))
+
+        // Quando o dono responde depois do limite (needsAttention = false), streak zera e volta em 1 h normalmente.
+        val answeredAt = t0 + 10_000L
+        assertTrue(bindings.pause(id, needsAttention = false, now = answeredAt))
+        val afterOwner = requireNotNull(bindings.get(id))
+        assertEquals(0, afterOwner.invalidStreak)
+        assertEquals(answeredAt, afterOwner.pausedAt)
+        assertFalse(isUnansweredHumanLimitPause(afterOwner, humanSession))
+        assertFalse(bindings.autoResumeIfExpired(id, answeredAt + PAUSE_AUTO_RESUME_MS - 1L))
+        assertTrue(pauseExpired(afterOwner, answeredAt + PAUSE_AUTO_RESUME_MS, humanSession))
+        assertTrue(bindings.autoResumeIfExpired(id, answeredAt + PAUSE_AUTO_RESUME_MS))
+        val resumed = requireNotNull(bindings.get(id))
+        assertFalse(resumed.paused)
+        assertEquals(0L, resumed.pausedAt)
+        assertEquals(0, resumed.invalidStreak)
+        assertNull(db.dao().conversation(id))
     }
 
     @Test fun `autoResumeIfExpired resumes at expiry generation clearing session and outbox and refuses exceptions`() = runBlocking {
@@ -493,8 +577,10 @@ class ConversationBindingsTest {
         bindings.observe(id, "Maria", t0)
         assertTrue(bindings.link(id, "c1"))
         assertTrue(bindings.resume(id, t0))
+
+        // Cenário 1: pausa por limite (needsAttention = true) em sessão comum (não HUMAN) retoma após 1 h.
         assertTrue(bindings.pause(id, needsAttention = true, now = t0 + 1_000L))
-        db.dao().saveConversation(ConversationSessionEntity(id, "c1", "HUMAN", null, null, null, null, false, t0, "bk-exp"))
+        db.dao().saveConversation(ConversationSessionEntity(id, "c1", "SERVICE", null, null, null, null, false, t0, "bk-exp"))
         db.menus().save(ConversationMenuEntity(id, "MAIN", "[]", t0))
         db.dao().enqueue(OutboxEntity("pending-exp", id, "oi", "pending-exp"))
 
@@ -510,25 +596,59 @@ class ConversationBindingsTest {
         assertFalse(resumed.paused)
         assertEquals(0L, resumed.pausedAt)
         assertEquals(0, resumed.invalidStreak)
-        assertEquals(t0 + 1_000L + PAUSE_AUTO_RESUME_MS, resumed.automationSince)
+        assertEquals("geração = 1 ms antes do segundo da virada", t0 + 1_000L + PAUSE_AUTO_RESUME_MS - 1L, resumed.automationSince)
         assertNull(db.dao().conversation(id))
         assertNull(db.menus().get(id))
         assertEquals("CANCELLED", db.dao().outboxMessage("pending-exp")?.state)
 
-        // Recusa: bloqueada, cliente duplicado, cliente ausente e pausedAt = 0.
-        db.dao().saveMessagingBinding(resumed.copy(paused = true, pausedAt = 0L))
-        assertFalse(bindings.autoResumeIfExpired(id, afterHour + PAUSE_AUTO_RESUME_MS * 2))
+        // Cenário 2: pedido HUMAN respondido pelo dono (needsAttention = false -> streak 0) retoma após 1 h e limpa a sessão HUMAN.
+        val t1 = afterHour + 1_000L
+        db.dao().saveConversation(ConversationSessionEntity(id, "c1", "HUMAN", null, null, null, null, false, t1, "bk-human-ans"))
+        db.menus().save(ConversationMenuEntity(id, "MAIN", "[]", t1))
+        db.dao().enqueue(OutboxEntity("pending-human", id, "oi", "pending-human"))
+        assertTrue(bindings.pause(id, needsAttention = false, now = t1))
+        assertEquals(0, bindings.get(id)!!.invalidStreak)
 
-        db.dao().saveMessagingBinding(resumed.copy(paused = true, blocked = true, pausedAt = t0))
-        assertFalse(bindings.autoResumeIfExpired(id, afterHour + PAUSE_AUTO_RESUME_MS * 2))
+        assertFalse(bindings.autoResumeIfExpired(id, t1 + PAUSE_AUTO_RESUME_MS - 1L))
+        val afterHumanHour = t1 + PAUSE_AUTO_RESUME_MS + 60_000L
+        assertTrue(bindings.autoResumeIfExpired(id, afterHumanHour))
+        val resumedHuman = requireNotNull(bindings.get(id))
+        assertFalse(resumedHuman.paused)
+        assertEquals(0L, resumedHuman.pausedAt)
+        assertEquals(0, resumedHuman.invalidStreak)
+        assertEquals(t1 + PAUSE_AUTO_RESUME_MS, resumedHuman.automationSince)
+        assertNull(db.dao().conversation(id))
+        assertNull(db.menus().get(id))
+        assertEquals("CANCELLED", db.dao().outboxMessage("pending-human")?.state)
 
-        db.dao().saveMessagingBinding(resumed.copy(paused = true, blocked = false, clientId = "missing", pausedAt = t0))
-        assertFalse(bindings.autoResumeIfExpired(id, afterHour + PAUSE_AUTO_RESUME_MS * 2))
+        // Recusa: pausedAt = 0, bloqueada, cliente ausente, HUMAN pausado por limite (mesmo com pausedAt > 0) e cliente duplicado.
+        db.dao().saveMessagingBinding(resumedHuman.copy(paused = true, pausedAt = 0L))
+        assertFalse(bindings.autoResumeIfExpired(id, afterHumanHour + PAUSE_AUTO_RESUME_MS * 2))
+
+        db.dao().saveMessagingBinding(resumedHuman.copy(paused = true, blocked = true, pausedAt = t0))
+        assertFalse(bindings.autoResumeIfExpired(id, afterHumanHour + PAUSE_AUTO_RESUME_MS * 2))
+
+        db.dao().saveMessagingBinding(resumedHuman.copy(paused = true, blocked = false, clientId = "missing", pausedAt = t0))
+        assertFalse(bindings.autoResumeIfExpired(id, afterHumanHour + PAUSE_AUTO_RESUME_MS * 2))
+
+        db.dao().saveConversation(ConversationSessionEntity(id, "c1", "HUMAN", null, null, null, null, false, t0, "bk-human-limit"))
+        db.dao().saveMessagingBinding(
+            resumedHuman.copy(
+                paused = true,
+                blocked = false,
+                clientId = "c1",
+                invalidStreak = OperationalMessageProcessor.LOOP_BREAKER_LIMIT,
+                pausedAt = t0,
+            ),
+        )
+        assertFalse(bindings.autoResumeIfExpired(id, afterHumanHour + PAUSE_AUTO_RESUME_MS * 2))
+        assertTrue(bindings.get(id)!!.paused)
+        db.dao().deleteConversation(id)
 
         bindings.observe(other, "Outra", t0)
-        db.dao().saveMessagingBinding(resumed.copy(paused = true, blocked = false, clientId = "c1", pausedAt = t0))
+        db.dao().saveMessagingBinding(resumedHuman.copy(paused = true, blocked = false, clientId = "c1", invalidStreak = 0, pausedAt = t0))
         db.dao().saveMessagingBinding(bindings.get(other)!!.copy(clientId = "c1", paused = false, blocked = false))
-        assertFalse(bindings.autoResumeIfExpired(id, afterHour + PAUSE_AUTO_RESUME_MS * 2))
+        assertFalse(bindings.autoResumeIfExpired(id, afterHumanHour + PAUSE_AUTO_RESUME_MS * 2))
         assertTrue(bindings.get(id)!!.paused)
     }
 

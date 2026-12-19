@@ -172,16 +172,18 @@ class OperationalMessageProcessor(
                 }
             }
             // Pausa de 1 hora por conversa (fala do dono ou limite/anti-loop): retoma de forma preguiçosa na próxima mensagem,
-            // a menos que o próprio lote traga uma fala NOVA do dono mais recente que pausedAt (nesse caso, renova a hora).
+            // a menos que o próprio lote traga uma fala NOVA do dono posterior a pausedAt e à geração atual (nesse caso, renova a hora).
             val initialBinding = if (
                 loadedBinding != null &&
-                pauseExpired(loadedBinding, currentTime) &&
+                loadedBinding.paused &&
+                pauseExpired(loadedBinding, currentTime, dao.conversation(batch.identityHash)) &&
                 wasEnabled &&
                 enabled()
             ) {
+                val ownerSpeechCutoff = maxOf(loadedBinding.pausedAt, loadedBinding.automationSince)
                 val hasNewOwnerSpeech = eventsAndCarried.any { event ->
                     event.own &&
-                        event.timestamp > loadedBinding.pausedAt &&
+                        event.timestamp > ownerSpeechCutoff &&
                         !isEventSeen(event.eventKey) &&
                         isHumanOwnSpeech(batch.identityHash, event)
                 }
@@ -218,8 +220,9 @@ class OperationalMessageProcessor(
                 }
                 if (initialBinding != null) {
                     when {
-                        ownSeen -> bindings.pause(batch.identityHash, now = currentTime)
+                        // Cliente ligado a duas conversas pausa sem prazo, mesmo que o dono também tenha falado agora.
                         duplicateLinkedClient -> bindings.pause(batch.identityHash, now = 0L)
+                        ownSeen -> bindings.pause(batch.identityHash, now = currentTime)
                     }
                 }
                 // Sem vínculo ainda (robô desligado/pausado não registra contato novo) mas o dono falou: o evento acabou de ir

@@ -4,6 +4,7 @@ import com.barberflow.app.conversation.HumanWaiting
 import com.barberflow.app.conversation.OutboxSend
 import kotlinx.coroutines.currentCoroutineContext
 import com.barberflow.app.data.AppDatabase
+import com.barberflow.app.data.ConversationSessionEntity
 import com.barberflow.app.data.DataMaintenanceLock
 import androidx.room.withTransaction
 
@@ -12,9 +13,24 @@ typealias ConversationBinding = com.barberflow.app.data.MessagingBindingEntity
 /** Pausa por conversa (fala do dono ou limite/anti-loop) expira sozinha 1 hora depois. */
 internal const val PAUSE_AUTO_RESUME_MS = OperationalEventAge.OWN_OBSERVABLE_MS
 
-/** Verdadeiro quando a pausa desta conversa já passou de 1 hora e pode voltar sozinha ao robô (`pausedAt = 0` nunca expira). */
-internal fun pauseExpired(binding: ConversationBinding, now: Long): Boolean =
-    binding.paused && !binding.blocked && binding.pausedAt > 0 && now - binding.pausedAt >= PAUSE_AUTO_RESUME_MS
+/** Verdadeiro quando o pedido de barbeiro ainda sem resposta foi pausado por limite (nunca expira sozinho). */
+internal fun isUnansweredHumanLimitPause(
+    binding: ConversationBinding,
+    session: ConversationSessionEntity?,
+): Boolean =
+    session?.step == "HUMAN" && binding.invalidStreak >= OperationalMessageProcessor.LOOP_BREAKER_LIMIT
+
+/** Verdadeiro quando a pausa desta conversa já passou de 1 hora e pode voltar sozinha ao robô (`pausedAt = 0` ou pedido de barbeiro sem resposta pausado por limite nunca expiram). */
+internal fun pauseExpired(
+    binding: ConversationBinding,
+    now: Long,
+    session: ConversationSessionEntity? = null,
+): Boolean =
+    binding.paused &&
+        !binding.blocked &&
+        binding.pausedAt > 0 &&
+        !isUnansweredHumanLimitPause(binding, session) &&
+        now - binding.pausedAt >= PAUSE_AUTO_RESUME_MS
 
 internal const val CLIENT_LINKED_ELSEWHERE_MESSAGE =
     "Esse cliente já está ligado a outra conversa. Cada cliente só pode ter uma conversa, para ninguém ver o horário de outra pessoa. Use \"Separar do cliente\" para o robô cadastrar essa pessoa de novo."
@@ -105,7 +121,8 @@ class ConversationBindings(
         if (clientLinkedElsewhere(id, clientId)) return@withTransaction RelinkOutcome.REJECTED
         if (current.clientId == clientId) return@withTransaction RelinkOutcome.UNCHANGED
         val session = db.dao().conversation(id)
-        val expiredPause = pauseExpired(current, now)
+        val unansweredHumanLimit = isUnansweredHumanLimitPause(current, session)
+        val expiredPause = pauseExpired(current, now, session)
         val activePause = current.paused && !expiredPause
         val keepPaused = activePause || (!expiredPause && (session?.paused == true || session?.step == "HUMAN"))
         db.dao().cancelPendingOutbox(id)
@@ -116,7 +133,7 @@ class ConversationBindings(
                 clientId = clientId,
                 paused = keepPaused,
                 invalidStreak = 0,
-                pausedAt = if (activePause) current.pausedAt else 0L,
+                pausedAt = if (activePause && !unansweredHumanLimit) current.pausedAt else 0L,
                 automationSince = nextGeneration(current.automationSince, now),
                 lastProcessedAt = current.lastProcessedAt.coerceAtMost(now),
             ),
@@ -133,10 +150,13 @@ class ConversationBindings(
         val nextStreak = if (needsAttention) {
             maxOf(current.invalidStreak, OperationalMessageProcessor.LOOP_BREAKER_LIMIT)
         } else {
-            current.invalidStreak
+            0
         }
-        // Limite (needsAttention) com pedido de barbeiro ainda sem resposta (vínculo não pausado + HUMAN) nunca volta sozinho.
-        val waitingUnanswered = needsAttention && !current.paused && db.dao().conversation(id)?.step == "HUMAN"
+        // Limite (needsAttention) com pedido de barbeiro ainda sem resposta (vínculo não pausado + HUMAN, ou já em pausa por limite + HUMAN) nunca volta sozinho.
+        val session = if (needsAttention) db.dao().conversation(id) else null
+        val waitingUnanswered = needsAttention &&
+            session?.step == "HUMAN" &&
+            (!current.paused || isUnansweredHumanLimitPause(current, session))
         val pausedAt = when {
             waitingUnanswered -> 0L
             needsAttention && current.paused -> current.pausedAt
@@ -188,9 +208,14 @@ class ConversationBindings(
     internal suspend fun autoResumeIfExpired(id: String, now: Long): Boolean = db.withTransaction {
         require(now >= 0)
         val current = get(id) ?: return@withTransaction false
-        if (!pauseExpired(current, now)) return@withTransaction false
+        val session = db.dao().conversation(id)
+        if (!pauseExpired(current, now, session)) return@withTransaction false
+        // O WhatsApp pode entregar o horário da mensagem truncado no segundo: a geração começa 1 ms antes do segundo em que a
+        // hora venceu, para não perder a mensagem do cliente mandada logo depois da virada (ex.: pausa às 10:00:00.500,
+        // mensagem às 11:00:00.800 com horário 11:00:00.000).
         val expiry = current.pausedAt + PAUSE_AUTO_RESUME_MS
-        resumeRowInTransaction(current, expiry)
+        val generation = ((expiry / 1000L) * 1000L - 1L).coerceAtLeast(0L)
+        resumeRowInTransaction(current, generation)
     }
 
     private suspend fun resumeInTransaction(id: String, now: Long): Boolean = db.withTransaction {

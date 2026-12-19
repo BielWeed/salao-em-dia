@@ -329,4 +329,50 @@ class RobotStatusTest {
         assertEquals(ConversationStatusCounts(needsYou = 4, blocked = 1), conversationStatusCounts(all, sessions, atExpiry))
         assertEquals(0 to 4, conversationAttention(all, sessions, atExpiry))
     }
+
+    @Test fun `unanswered HUMAN limit pause with non-zero pausedAt stays NEEDS_YOU after 1 hour until owner resets streak`() {
+        val t0 = 1_700_000_000_000L
+        val atExpiry = t0 + PAUSE_AUTO_RESUME_MS
+        val muchLater = t0 + PAUSE_AUTO_RESUME_MS * 5
+
+        val humanLimitLegacy = MessagingBindingEntity(
+            conversationId = "wa:human-limit",
+            displayLabel = "Maria",
+            clientId = "c1",
+            paused = true,
+            lastSeenAt = t0,
+            invalidStreak = OperationalMessageProcessor.LOOP_BREAKER_LIMIT,
+            pausedAt = t0,
+        )
+        val humanSession = ConversationSessionEntity(
+            conversationId = "wa:human-limit",
+            clientId = "c1",
+            step = "HUMAN",
+            service = null,
+            professional = null,
+            date = null,
+            time = null,
+            paused = false,
+            updatedAt = t0,
+            bookingKey = "k-hl",
+        )
+
+        assertEquals(ConversationDisplayState.NEEDS_YOU, conversationDisplayState(humanLimitLegacy, humanSession, now = atExpiry))
+        assertEquals(ConversationDisplayState.NEEDS_YOU, conversationDisplayState(humanLimitLegacy, humanSession, now = muchLater))
+        assertEquals(
+            ConversationStatusCounts(needsYou = 1, blocked = 0),
+            conversationStatusCounts(listOf(humanLimitLegacy), listOf(humanSession), now = muchLater),
+        )
+        assertEquals(0 to 1, conversationAttention(listOf(humanLimitLegacy), listOf(humanSession), now = muchLater))
+
+        // Controle: depois que o dono responde (streak zerado), a mesma pausa volta a ser ativa ao completar 1 h.
+        val answeredByOwner = humanLimitLegacy.copy(invalidStreak = 0)
+        assertEquals(ConversationDisplayState.NEEDS_YOU, conversationDisplayState(answeredByOwner, humanSession, now = atExpiry - 1L))
+        assertEquals(ConversationDisplayState.ROBOT_ACTIVE, conversationDisplayState(answeredByOwner, humanSession, now = atExpiry))
+        assertEquals(
+            ConversationStatusCounts(needsYou = 0, blocked = 0),
+            conversationStatusCounts(listOf(answeredByOwner), listOf(humanSession), now = atExpiry),
+        )
+        assertEquals(0 to 0, conversationAttention(listOf(answeredByOwner), listOf(humanSession), now = atExpiry))
+    }
 }

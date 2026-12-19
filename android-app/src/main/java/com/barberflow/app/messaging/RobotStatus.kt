@@ -132,7 +132,7 @@ fun conversationDisplayState(
     sharedClients: Set<String> = emptySet(),
     now: Long = System.currentTimeMillis(),
 ): ConversationDisplayState {
-    val expired = pauseExpired(binding, now)
+    val expired = pauseExpired(binding, now, session)
     val effectivePaused = binding.paused && !expired
     val effectiveInvalidStreak = if (expired) 0 else binding.invalidStreak
     val waitingHuman = session?.step == "HUMAN" && !expired
