@@ -116,16 +116,19 @@ class KeyVaultTest {
 
         val rows = readCsv(File(dir, KeyVault.REGISTER_FILE))
         assertEquals(3, rows.size)
-        assertEquals(listOf("data", "cliente", "codigo_aparelho", "license_id", "codigo_ativacao"), rows[0])
-        assertEquals("data,cliente,codigo_aparelho,license_id,codigo_ativacao", KeyVault.CSV_HEADER)
+        assertEquals(
+            listOf("data", "cliente", "codigo_aparelho", "license_id", "codigo_ativacao", "tipo", "vence"),
+            rows[0],
+        )
+        assertEquals("data,cliente,codigo_aparelho,license_id,codigo_ativacao,tipo,vence", KeyVault.CSV_HEADER)
 
-        assertEquals(5, rows[1].size)
+        assertEquals(7, rows[1].size)
         Instant.parse(rows[1][0])
-        assertEquals(listOf("", code1, lic1, "tok.um.sig"), rows[1].drop(1))
+        assertEquals(listOf("", code1, lic1, "tok.um.sig", "permanente", ""), rows[1].drop(1))
 
-        assertEquals(5, rows[2].size)
+        assertEquals(7, rows[2].size)
         Instant.parse(rows[2][0])
-        assertEquals(listOf("Barbearia do João", code2, lic2, "tok.dois.sig"), rows[2].drop(1))
+        assertEquals(listOf("Barbearia do João", code2, lic2, "tok.dois.sig", "permanente", ""), rows[2].drop(1))
     }
 
     @Test
@@ -156,7 +159,7 @@ class KeyVaultTest {
 
         val rows = readCsv(File(dir, KeyVault.REGISTER_FILE))
         assertEquals("cabeçalho + 4 registros, uma linha cada", 5, rows.size)
-        for (row in rows) assertEquals(5, row.size)
+        for (row in rows) assertEquals(7, row.size)
         assertEquals("Silva, Barbearia Centro", rows[1][1])
         assertEquals("Zé \"Tesoura\" & Cia", rows[2][1])
         assertEquals("linha um linha dois linha tres", rows[3][1])

@@ -6,6 +6,7 @@ import java.io.IOException
 import java.io.PrintStream
 import java.nio.file.FileSystemException
 import java.time.Instant
+import java.time.format.DateTimeFormatter
 import java.util.Locale
 import java.util.UUID
 import kotlin.system.exitProcess
@@ -18,7 +19,14 @@ private const val REGISTER_LOCKED_MESSAGE =
 private const val REGISTER_FAILED_MESSAGE =
     "Não foi possível gravar o registro.csv. Nenhum código foi gerado."
 
+private const val TEST_ONLY_GERAR_MESSAGE = "A opção --teste só se aplica ao comando gerar."
+private const val TRIAL_DAYS_RANGE_MESSAGE = "Informe um número inteiro de 1 a 30 dias."
+private const val TRIAL_CHECK_FAILED_MESSAGE =
+    "Não consegui conferir no registro.csv se este aparelho já fez teste antes. O código será gerado mesmo assim."
+
 private const val MAX_DEVICE_CODE_INPUT_CHARS = 4_096
+
+private val BR_DATE: DateTimeFormatter = DateTimeFormatter.ofPattern("dd/MM/yyyy", Locale.ROOT)
 
 /**
  * Uma sequência de 7 grupos de 4 caracteres alfanuméricos ASCII separados por hífen ou espaço/quebra de linha.
@@ -53,6 +61,7 @@ internal fun runCli(
 ): Int {
     var customDir: File? = null
     var cliente: String? = null
+    var teste = false
     var apkPath: String? = null
     var metadataPath: String? = null
     var downloadUrl: String? = null
@@ -93,6 +102,10 @@ internal fun runCli(
             }
             arg.startsWith("--cliente=") -> {
                 cliente = arg.removePrefix("--cliente=")
+                index += 1
+            }
+            arg == "--teste" -> {
+                teste = true
                 index += 1
             }
             arg == "--apk" || arg == "--metadata" || arg == "--url" ||
@@ -154,12 +167,17 @@ internal fun runCli(
 
     val vaultDir = customDir ?: defaultDirProvider()
     val vault = KeyVault(vaultDir)
-    val hasManifestOptions = apkPath != null || metadataPath != null || downloadUrl != null ||
-        diasRaw != null || anteriorPath != null || saidaPath != null || chavePublica != null
+    val hasManifestOnlyOptions = apkPath != null || metadataPath != null || downloadUrl != null ||
+        anteriorPath != null || saidaPath != null || chavePublica != null
+    val hasManifestOptions = hasManifestOnlyOptions || diasRaw != null
 
     return try {
         when (positional[0]) {
             "nova-chave" -> {
+                if (teste) {
+                    err.println(TEST_ONLY_GERAR_MESSAGE)
+                    return 1
+                }
                 if (hasManifestOptions) {
                     err.println("Opções de manifesto não se aplicam ao comando nova-chave.")
                     return 1
@@ -167,13 +185,18 @@ internal fun runCli(
                 handleNewKey(positional, vaultDir, vault, out, err)
             }
             "gerar" -> {
-                if (hasManifestOptions) {
+                // `--dias` em `gerar` só existe junto com `--teste` (no manifesto ele continua com outro sentido).
+                if (hasManifestOnlyOptions || (diasRaw != null && !teste)) {
                     err.println("Opções de manifesto não se aplicam ao comando gerar.")
                     return 1
                 }
-                handleGenerate(positional, cliente.orEmpty(), vault, out, err)
+                handleGenerate(positional, cliente.orEmpty(), teste, diasRaw, vault, clock, out, err)
             }
             "atualizacao-chaves" -> {
+                if (teste) {
+                    err.println(TEST_ONLY_GERAR_MESSAGE)
+                    return 1
+                }
                 if (positional.size != 1 || cliente != null || hasManifestOptions) {
                     err.println("Uso: atualizacao-chaves [--pasta <diretorio>]")
                     return 1
@@ -181,6 +204,10 @@ internal fun runCli(
                 handleUpdateKeys(vaultDir, out)
             }
             "atualizacao-manifesto" -> {
+                if (teste) {
+                    err.println(TEST_ONLY_GERAR_MESSAGE)
+                    return 1
+                }
                 if (positional.size != 1 || cliente != null) {
                     err.println("Uso: atualizacao-manifesto --apk <arquivo> --metadata <output-metadata.json> --url <downloadUrl> [--dias 120] [--anterior <manifest.json>] [--chave-publica <base64>] --saida <manifest.json> [--pasta <diretorio>]")
                     return 1
@@ -250,10 +277,27 @@ private fun handleNewKey(
 private fun handleGenerate(
     positional: List<String>,
     cliente: String,
+    teste: Boolean,
+    diasRaw: String?,
     vault: KeyVault,
+    clock: () -> Instant,
     out: PrintStream,
     err: PrintStream,
 ): Int {
+    // Validar a duração ANTES de qualquer coisa: valor ruim não emite, não registra e não lê o cofre.
+    val trialDays: Int? = if (!teste) {
+        null
+    } else if (diasRaw == null) {
+        ActivationIssuer.DEFAULT_TRIAL_DAYS
+    } else {
+        val days = diasRaw.toIntOrNull()
+        if (days == null || days !in ActivationIssuer.MIN_TRIAL_DAYS..ActivationIssuer.MAX_TRIAL_DAYS) {
+            err.println("Valor inválido para --dias: '$diasRaw'. $TRIAL_DAYS_RANGE_MESSAGE")
+            return 1
+        }
+        days
+    }
+
     if (positional.size < 2) {
         err.println(INVALID_DEVICE_CODE_MESSAGE)
         return 2
@@ -267,11 +311,42 @@ private fun handleGenerate(
 
     val (kid, privateKey) = vault.load()
     val licenseId = UUID.randomUUID()
-    val token = ActivationIssuer(
+    val issuer = ActivationIssuer(
         kid = kid,
         privateKey = privateKey,
+        clock = clock,
         ids = { licenseId },
-    ).issue(deviceId)
+    )
+
+    val token: String
+    val issuedAt: Instant
+    var expiresAt: Instant? = null
+    if (trialDays == null) {
+        issuedAt = clock()
+        token = issuer.issue(deviceId)
+    } else {
+        // A conferência vem ANTES de gravar a linha nova, senão o teste de agora se acusaria a si mesmo.
+        // Só avisa, nunca bloqueia: o dono decide.
+        when (val history = vault.previousTrials(deviceId)) {
+            TrialHistory.None -> Unit
+            TrialHistory.Unknown -> err.println(TRIAL_CHECK_FAILED_MESSAGE)
+            is TrialHistory.Found -> {
+                val last = BR_DATE.format(history.latestIssuedAt.atZone(ActivationIssuer.BUSINESS_ZONE))
+                err.println(
+                    if (history.count == 1) {
+                        "Atenção: este aparelho já fez teste em $last. O código foi gerado mesmo assim."
+                    } else {
+                        "Atenção: este aparelho já fez teste ${history.count} vezes (o último em $last). " +
+                            "O código foi gerado mesmo assim."
+                    },
+                )
+            }
+        }
+        val trial = issuer.issueTrial(deviceId, trialDays)
+        token = trial.token
+        issuedAt = trial.issuedAt
+        expiresAt = trial.expiresAt
+    }
 
     // O registro é a memória do que foi vendido: sem gravá-lo, nenhum código sai (o token só existe
     // em memória até aqui). Excel aberto no registro.csv trava a gravação no Windows.
@@ -281,6 +356,9 @@ private fun handleGenerate(
             licenseId = licenseId.toString(),
             token = token,
             cliente = cliente,
+            tipo = if (expiresAt == null) KeyVault.TYPE_PERMANENT else KeyVault.TYPE_TRIAL,
+            vence = expiresAt?.toString().orEmpty(),
+            emitidoEm = issuedAt,
         )
     } catch (_: FileSystemException) {
         err.println(REGISTER_LOCKED_MESSAGE)
@@ -290,6 +368,10 @@ private fun handleGenerate(
         return 1
     }
 
+    if (expiresAt != null) {
+        // stderr, não stdout: o .bat copia o stdout inteiro para a área de transferência.
+        err.println("Teste grátis vence em ${BR_DATE.format(expiresAt.atZone(ActivationIssuer.BUSINESS_ZONE))} às 23:59 (horário de Brasília).")
+    }
     // Imprime apenas o código de ativação para o .bat copiar limpo para a área de transferência.
     out.println(token)
     return 0
@@ -388,7 +470,7 @@ private fun handleUpdateManifest(
 private fun printUsage(err: PrintStream) {
     err.println("Uso:")
     err.println("  nova-chave <identificador> [--pasta <diretorio>]")
-    err.println("  gerar <codigo-do-aparelho> [--cliente <nome>] [--pasta <diretorio>]")
+    err.println("  gerar [--teste [--dias <1 a 30>]] <codigo-do-aparelho> [--cliente <nome>] [--pasta <diretorio>]")
     err.println("  atualizacao-chaves [--pasta <diretorio>]")
     err.println("  atualizacao-manifesto --apk <arquivo> --metadata <output-metadata.json> --url <downloadUrl> [--dias 120] [--anterior <manifest.json>] [--chave-publica <base64>] --saida <manifest.json> [--pasta <diretorio>]")
 }

@@ -6,13 +6,15 @@ import java.security.interfaces.ECPrivateKey
 import java.security.spec.ECGenParameterSpec
 import java.security.spec.ECParameterSpec
 import java.time.Instant
+import java.time.LocalTime
+import java.time.ZoneId
 import java.util.Base64
 import java.util.Locale
 import java.util.UUID
 
 /**
- * Emite códigos de ativação vitalícios (tokens ES256 compactos) compatíveis com o LicenseVerifier
- * do aplicativo Android.
+ * Emite códigos de ativação vitalícios e de teste grátis (tokens ES256 compactos) compatíveis com o
+ * LicenseVerifier do aplicativo Android.
  */
 class ActivationIssuer(
     private val kid: String,
@@ -31,10 +33,44 @@ class ActivationIssuer(
      * Gera o token compacto `header.claims.signature` (Base64URL sem padding e assinatura JOSE r||s
      * de 64 bytes) preso ao `deviceId` informado.
      */
-    fun issue(deviceId: UUID): String {
+    fun issue(deviceId: UUID): String = sign(
+        deviceId = deviceId,
+        plan = "lifetime",
+        status = "active",
+        issuedAt = clock(),
+        expiresAt = null,
+    )
+
+    /**
+     * Gera o código de TESTE grátis: mesmo formato e mesma chave/kid do permanente, com `plan="trial"`,
+     * `status="trialing"` e `expiresAt` no fim do dia (23:59:59 em America/Sao_Paulo) de [days] dias depois
+     * do dia da emissão, para o robô não parar no meio de um dia. [days] só vale de 1 a 30.
+     */
+    fun issueTrial(deviceId: UUID, days: Int = DEFAULT_TRIAL_DAYS): TrialActivation {
+        require(days in MIN_TRIAL_DAYS..MAX_TRIAL_DAYS) {
+            "A duração do teste grátis deve ficar entre $MIN_TRIAL_DAYS e $MAX_TRIAL_DAYS dias."
+        }
+        val issuedAt = clock()
+        val expiresAt = trialExpiresAt(issuedAt, days)
+        val token = sign(
+            deviceId = deviceId,
+            plan = "trial",
+            status = "trialing",
+            issuedAt = issuedAt,
+            expiresAt = expiresAt,
+        )
+        return TrialActivation(token = token, issuedAt = issuedAt, expiresAt = expiresAt)
+    }
+
+    private fun sign(
+        deviceId: UUID,
+        plan: String,
+        status: String,
+        issuedAt: Instant,
+        expiresAt: Instant?,
+    ): String {
         val licenseId = ids().toString().lowercase(Locale.ROOT)
         val deviceText = deviceId.toString().lowercase(Locale.ROOT)
-        val issuedAt = clock().toString()
 
         val headerJson = """{"alg":"ES256","typ":"JWT","kid":"${jsonEscape(kid)}"}"""
         val claimsJson = buildString {
@@ -42,10 +78,14 @@ class ActivationIssuer(
             append(",\"licenseId\":\"").append(licenseId).append('"')
             append(",\"businessId\":\"").append(deviceText).append('"')
             append(",\"deviceId\":\"").append(deviceText).append('"')
-            append(",\"plan\":\"lifetime\"")
-            append(",\"status\":\"active\"")
-            append(",\"issuedAt\":\"").append(issuedAt).append('"')
-            append(",\"expiresAt\":null}")
+            append(",\"plan\":\"").append(plan).append('"')
+            append(",\"status\":\"").append(status).append('"')
+            append(",\"issuedAt\":\"").append(issuedAt.toString()).append('"')
+            if (expiresAt == null) {
+                append(",\"expiresAt\":null}")
+            } else {
+                append(",\"expiresAt\":\"").append(expiresAt.toString()).append("\"}")
+            }
         }
 
         val encoder = Base64.getUrlEncoder().withoutPadding()
@@ -73,7 +113,20 @@ class ActivationIssuer(
             }
         }
     }
+
+    companion object {
+        const val DEFAULT_TRIAL_DAYS = 7
+        const val MIN_TRIAL_DAYS = 1
+        const val MAX_TRIAL_DAYS = 30
+
+        /** Fuso do negócio: o "dia" do teste e o aviso de teste repetido contam neste fuso. */
+        val BUSINESS_ZONE: ZoneId = ZoneId.of("America/Sao_Paulo")
+    }
 }
+
+/** Fim do dia (23:59:59, fuso do negócio) de [days] dias depois do dia em que [issuedAt] cai nesse fuso. */
+internal fun trialExpiresAt(issuedAt: Instant, days: Int, zone: ZoneId = ActivationIssuer.BUSINESS_ZONE): Instant =
+    issuedAt.atZone(zone).toLocalDate().plusDays(days.toLong()).atTime(LocalTime.of(23, 59, 59)).atZone(zone).toInstant()
 
 internal fun requireP256(params: ECParameterSpec) {
     val p256 = AlgorithmParameters.getInstance("EC").apply {
@@ -86,3 +139,5 @@ internal fun requireP256(params: ECParameterSpec) {
             params.cofactor == p256.cofactor,
     ) { "A chave precisa usar a curva EC P-256 (secp256r1)." }
 }
+
+data class TrialActivation(val token: String, val issuedAt: Instant, val expiresAt: Instant)

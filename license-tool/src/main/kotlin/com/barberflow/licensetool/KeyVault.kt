@@ -12,6 +12,7 @@ import java.security.spec.PKCS8EncodedKeySpec
 import java.time.Instant
 import java.time.temporal.ChronoUnit
 import java.util.Base64
+import java.util.UUID
 
 /**
  * Cofre local da chave de venda e do registro de códigos de ativação emitidos.
@@ -106,12 +107,23 @@ class KeyVault(private val dir: File) {
     /**
      * Acrescenta uma linha no registro local (`registro.csv`) com o código de ativação emitido.
      * O arquivo é UTF-8 com BOM (escrito só na criação) para o Excel do Windows ler os acentos
-     * do nome do cliente; `cliente` é opcional.
+     * do nome do cliente; `cliente` é opcional. As colunas `tipo` (`permanente`|`teste`) e `vence`
+     * (ISO do `expiresAt`, vazio no permanente) ficam NO FIM da linha. Arquivo antigo de 5 colunas
+     * continua recebendo linhas e o cabeçalho dele NÃO é reescrito (só arquivo novo ganha o de 7).
      */
-    fun record(deviceCode: String, licenseId: String, token: String, cliente: String = "") {
+    fun record(
+        deviceCode: String,
+        licenseId: String,
+        token: String,
+        cliente: String = "",
+        tipo: String = TYPE_PERMANENT,
+        vence: String = "",
+        emitidoEm: Instant = Instant.now(),
+    ) {
+        require(tipo == TYPE_PERMANENT || tipo == TYPE_TRIAL) { "Tipo de registro inválido." }
         Files.createDirectories(dir.toPath())
         val needsHeader = !registerFile.exists() || registerFile.length() == 0L
-        val timestamp = Instant.now().truncatedTo(ChronoUnit.SECONDS).toString()
+        val timestamp = emitidoEm.truncatedTo(ChronoUnit.SECONDS).toString()
 
         val payload = buildString {
             if (needsHeader) {
@@ -128,6 +140,10 @@ class KeyVault(private val dir: File) {
             append(csvCell(licenseId))
             append(',')
             append(csvCell(token))
+            append(',')
+            append(csvCell(tipo))
+            append(',')
+            append(csvCell(vence))
             append('\n')
         }
 
@@ -139,6 +155,13 @@ class KeyVault(private val dir: File) {
             StandardOpenOption.APPEND,
         )
     }
+
+    /**
+     * Confere no `registro.csv` se o aparelho já fez teste grátis. Chamar ANTES de [record], para o teste
+     * que está sendo emitido não aparecer como "anterior". Nunca lança: o que não der para ler vira
+     * [TrialHistory.Unknown].
+     */
+    fun previousTrials(deviceId: UUID): TrialHistory = TrialRegisterReader.read(registerFile.toPath(), deviceId)
 
     /** Uma célula por linha: quebras viram espaço; vírgula e aspas pedem aspas e dobram as aspas. */
     private fun csvCell(value: String): String {
@@ -154,7 +177,9 @@ class KeyVault(private val dir: File) {
         const val PRIVATE_KEY_FILE = "chave-venda.pk8"
         const val KID_FILE = "chave-venda.kid"
         const val REGISTER_FILE = "registro.csv"
-        const val CSV_HEADER = "data,cliente,codigo_aparelho,license_id,codigo_ativacao"
+        const val CSV_HEADER = "data,cliente,codigo_aparelho,license_id,codigo_ativacao,tipo,vence"
+        const val TYPE_PERMANENT = "permanente"
+        const val TYPE_TRIAL = "teste"
         private const val UTF8_BOM = "\uFEFF"
     }
 }
