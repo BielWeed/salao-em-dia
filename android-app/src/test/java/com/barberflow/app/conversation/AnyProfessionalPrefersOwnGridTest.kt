@@ -9,6 +9,7 @@ import com.barberflow.app.data.BookingStore
 import com.barberflow.app.data.BotSettingsEntity
 import com.barberflow.app.data.ClientEntity
 import com.barberflow.app.data.ProfessionalEntity
+import com.barberflow.app.data.ProfessionalServiceEntity
 import com.barberflow.app.data.ServiceEntity
 import com.barberflow.app.data.WorkingHoursEntity
 import kotlinx.coroutines.runBlocking
@@ -69,6 +70,9 @@ class AnyProfessionalPrefersOwnGridTest {
         dao.saveClient(ClientEntity("other", "Carlos", "", source = null, nameConfirmed = true))
         dao.saveProfessional(ProfessionalEntity("pro-a", "André"))
         dao.saveProfessional(ProfessionalEntity("pro-b", "Bruno"))
+        // Salão: profissional só atende o serviço vinculado.
+        dao.saveProfessionalService(ProfessionalServiceEntity("pro-a", "cut"))
+        dao.saveProfessionalService(ProfessionalServiceEntity("pro-b", "cut"))
     }
 
     @After
@@ -180,6 +184,7 @@ class AnyProfessionalPrefersOwnGridTest {
         // Três barbeiros: André (09:00..12:00), Bruno (09:15..12:15), Carlos (09:15..12:15).
         // Menu de profissionais: 1=André, 2=Bruno, 3=Carlos, 4=Qualquer disponível.
         db.dao().saveProfessional(ProfessionalEntity("pro-c", "Carlos"))
+        db.dao().saveProfessionalService(ProfessionalServiceEntity("pro-c", "cut"))
         db.dao().saveWorkingHours(WorkingHoursEntity("wed-a", "pro-a", 3, 9 * 60, 12 * 60))
         db.dao().saveWorkingHours(WorkingHoursEntity("wed-b", "pro-b", 3, 9 * 60 + 15, 12 * 60 + 15))
         db.dao().saveWorkingHours(WorkingHoursEntity("wed-c", "pro-c", 3, 9 * 60 + 15, 12 * 60 + 15))
