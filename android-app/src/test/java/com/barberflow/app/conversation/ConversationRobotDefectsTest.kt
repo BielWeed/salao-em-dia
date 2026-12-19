@@ -823,6 +823,7 @@ class ConversationRobotDefectsTest {
     fun `specific professional without free days returns to professional menu keeping the service`() = runBlocking {
         db.dao().saveProfessional(ProfessionalEntity("barber2", "Pedro", active = true))
         db.dao().saveWorkingHours(WorkingHoursEntity("wed2", "barber2", 3, 9 * 60, 18 * 60))
+        db.dao().saveProfessionalService(ProfessionalServiceEntity("barber2", "cut")) // Salão: profissional só atende o serviço vinculado
         val dayMs = 24 * 60 * minute
         db.dao().saveTimeBlock(TimeBlockEntity("vac-joao", "barber", now - dayMs, now + 8 * dayMs, "Férias"))
 
@@ -863,9 +864,33 @@ class ConversationRobotDefectsTest {
     }
 
     @Test
+    fun `Salao - free professional who does not do the service is not offered when the chosen one has no days`() = runBlocking {
+        // Pedro tem horário livre, mas NÃO faz o corte: sem vínculo, o robô não pode mandar o cliente escolher outro profissional.
+        db.dao().saveProfessional(ProfessionalEntity("barber2", "Pedro", active = true))
+        db.dao().saveWorkingHours(WorkingHoursEntity("wed2", "barber2", 3, 9 * 60, 18 * 60))
+        val dayMs = 24 * 60 * minute
+        db.dao().saveTimeBlock(TimeBlockEntity("vac-joao", "barber", now - dayMs, now + 8 * dayMs, "Férias"))
+
+        send("oi", chat = "chat-unlinked-prof")
+        send("1", chat = "chat-unlinked-prof")
+        val profMenu = send("1", chat = "chat-unlinked-prof")
+        assertEquals(Step.PROFESSIONAL, profMenu.session.step)
+        val profReply = requireNotNull(profMenu.reply)
+        assertFalse("Pedro não faz o corte e não pode ser listado:\n$profReply", profReply.contains("Pedro"))
+
+        val blocked = send("1", chat = "chat-unlinked-prof")
+        assertEquals(Step.START, blocked.session.step)
+        val reply = requireNotNull(blocked.reply)
+        assertTrue("Sem ninguém que faça o serviço, é o aviso de nenhum dia:\n$reply", reply.contains("Nenhum dia disponível nos próximos 7 dias"))
+        assertFalse("Não pode oferecer outro profissional:\n$reply", reply.contains("Escolha outro profissional"))
+        assertTrue(db.dao().appointments().first().isEmpty())
+    }
+
+    @Test
     fun `all professionals blocked and reschedule with blocked professional still return to START`() = runBlocking {
         db.dao().saveProfessional(ProfessionalEntity("barber2", "Pedro", active = true))
         db.dao().saveWorkingHours(WorkingHoursEntity("wed2", "barber2", 3, 9 * 60, 18 * 60))
+        db.dao().saveProfessionalService(ProfessionalServiceEntity("barber2", "cut")) // Salão: profissional só atende o serviço vinculado
         val dayMs = 24 * 60 * minute
         db.dao().saveTimeBlock(TimeBlockEntity("vac-joao", "barber", now - dayMs, now + 8 * dayMs, "Férias"))
         db.dao().saveTimeBlock(TimeBlockEntity("vac-pedro", "barber2", now - dayMs, now + 8 * dayMs, "Férias"))
