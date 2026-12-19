@@ -476,4 +476,65 @@ class TimeSlotsPaginationTest {
         assertTrue(review.reply!!.contains("*Hora:* 09:30"))
         assertEquals(Step.COMPLETE, send("1", lastChat).session.step)
     }
+
+    @Test fun `emoji keycap 10 pages forward in time list and refuses 00 1 hora and typed time`() = runBlocking {
+        assertEquals(1, menuOptionNumber("1️⃣"))
+        assertEquals(1, menuOptionNumber("1\u20E3"))
+        assertEquals(9, menuOptionNumber(" 9️⃣ "))
+        assertEquals(10, menuOptionNumber("🔟"))
+        assertEquals(10, menuOptionNumber("  🔟  "))
+        assertEquals(0, menuOptionNumber("0️⃣"))
+        assertEquals(0, menuOptionNumber("0\u20E3"))
+        assertNull(menuOptionNumber("1️⃣ hora"))
+        assertNull(menuOptionNumber("1 hora"))
+        assertNull(menuOptionNumber("10:00"))
+        assertNull(menuOptionNumber("🔟 horas"))
+
+        val page1 = reachTimeMenu("chat-emoji-time")
+        assertEquals(Step.TIME, page1.session.step)
+        assertTrue(requireNotNull(page1.reply).contains("🔟 Ver mais horários"))
+        val snapshot1 = requireNotNull(MenuSnapshot.read(db.menus().get("chat-emoji-time")))
+        assertTrue(snapshot1.isMoreChoice("🔟"))
+        assertFalse(snapshot1.isMoreChoice("00"))
+        assertFalse(snapshot1.isMoreChoice("1️⃣ hora"))
+        assertEquals("09:30", snapshot1.choice("1️⃣")?.id)
+        assertNull(snapshot1.choice("00"))
+        assertNull(snapshot1.choice("1️⃣ hora"))
+        assertNull(snapshot1.choice("10:00"))
+
+        val refusedDoubleZero = send("00", "chat-emoji-time")
+        assertEquals(Step.TIME, refusedDoubleZero.session.step)
+        assertTrue(refusedDoubleZero.unrecognizedInput)
+        assertTrue(requireNotNull(refusedDoubleZero.reply).contains("1️⃣ 09:30"))
+
+        val refusedWithText = send("1️⃣ hora", "chat-emoji-time")
+        assertEquals(Step.TIME, refusedWithText.session.step)
+        assertTrue(refusedWithText.unrecognizedInput)
+        assertTrue(requireNotNull(refusedWithText.reply).contains("1️⃣ 09:30"))
+
+        val refusedTypedTime = send("10:00", "chat-emoji-time")
+        assertEquals(Step.TIME, refusedTypedTime.session.step)
+        assertTrue(refusedTypedTime.unrecognizedInput)
+        assertTrue(requireNotNull(refusedTypedTime.reply).contains("1️⃣ 09:30"))
+
+        val page2 = send("🔟", "chat-emoji-time")
+        val reply2 = requireNotNull(page2.reply)
+        assertEquals(Step.TIME, page2.session.step)
+        assertFalse(page2.unrecognizedInput)
+        assertTrue(reply2.contains("1️⃣ 14:00"))
+        assertTrue(reply2.contains("9️⃣ Ver mais horários\n🔟 Horários anteriores"))
+
+        val backToPage1 = send("🔟", "chat-emoji-time")
+        val replyBack = requireNotNull(backToPage1.reply)
+        assertEquals(Step.TIME, backToPage1.session.step)
+        assertFalse(backToPage1.unrecognizedInput)
+        assertTrue(replyBack.contains("1️⃣ 09:30"))
+        assertTrue(replyBack.contains("🔟 Ver mais horários"))
+
+        val backToPage2 = send("🔟", "chat-emoji-time")
+        assertEquals(Step.TIME, backToPage2.session.step)
+        val review = send("1️⃣", "chat-emoji-time")
+        assertEquals(Step.REVIEW, review.session.step)
+        assertTrue(requireNotNull(review.reply).contains("*Hora:* 14:00"))
+    }
 }

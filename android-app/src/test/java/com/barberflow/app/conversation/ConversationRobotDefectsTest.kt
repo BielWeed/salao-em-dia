@@ -12,8 +12,10 @@ import com.barberflow.app.data.ConversationPreferencesEntity
 import com.barberflow.app.data.ProfessionalEntity
 import com.barberflow.app.data.ProfessionalServiceEntity
 import com.barberflow.app.data.ServiceEntity
+import com.barberflow.app.data.TimeBlockEntity
 import com.barberflow.app.data.WorkingHoursEntity
 import com.barberflow.app.mensagens.parseWhatsAppMarkdown
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -814,5 +816,82 @@ class ConversationRobotDefectsTest {
         val parsedSummary = parseWhatsAppMarkdown(summaryLine)
         assertFalse("Resumo de cancelamento não pode vazar '*': ${parsedSummary.text}", parsedSummary.text.contains('*'))
         assertEquals(2, parsedSummary.spanStyles.size)
+    }
+
+    @Test
+    fun `specific professional without free days returns to professional menu keeping the service`() = runBlocking {
+        db.dao().saveProfessional(ProfessionalEntity("barber2", "Pedro", active = true))
+        db.dao().saveWorkingHours(WorkingHoursEntity("wed2", "barber2", 3, 9 * 60, 18 * 60))
+        val dayMs = 24 * 60 * minute
+        db.dao().saveTimeBlock(TimeBlockEntity("vac-joao", "barber", now - dayMs, now + 8 * dayMs, "Férias"))
+
+        send("oi", chat = "chat-blocked-prof")
+        send("1", chat = "chat-blocked-prof")
+        val profMenu = send("1", chat = "chat-blocked-prof")
+        assertEquals(Step.PROFESSIONAL, profMenu.session.step)
+        assertEquals("cut", profMenu.session.service)
+
+        val blocked = send("1", chat = "chat-blocked-prof")
+        assertEquals(Step.PROFESSIONAL, blocked.session.step)
+        assertEquals("cut", blocked.session.service)
+        assertNull(blocked.session.professional)
+        assertFalse(blocked.unrecognizedInput)
+        val savedMenu = MenuSnapshot.read(db.menus().get("chat-blocked-prof"))
+        assertEquals("PROFESSIONALS", savedMenu?.kind)
+        assertEquals("cut", savedMenu?.service?.id)
+        val reply = requireNotNull(blocked.reply)
+        assertTrue(
+            "Deve avisar que João não tem horário livre nos próximos 7 dias:\n$reply",
+            reply.contains("*João* não tem horário livre nos próximos 7 dias. Escolha outro profissional:"),
+        )
+        assertTrue("Deve listar o outro profissional (Pedro):\n$reply", reply.contains("2️⃣ Pedro"))
+        assertFalse("Não pode usar aviso de ninguém disponível:\n$reply", reply.contains("Nenhum dia disponível nos próximos 7 dias"))
+        assertFalse("Não pode repetir pergunta padrão de profissional:\n$reply", reply.contains("Com quem você quer agendar?"))
+        assertFalse("Não pode incluir elogio choose_professional:\n$reply", reply.contains("Boa escolha", ignoreCase = true))
+        assertTrue(db.dao().appointments().first().isEmpty())
+
+        val dateMenu = send("2", chat = "chat-blocked-prof")
+        assertEquals(Step.DATE, dateMenu.session.step)
+        assertEquals("cut", dateMenu.session.service)
+        assertEquals("barber2", dateMenu.session.professional)
+        assertEquals("DATE", db.menus().get("chat-blocked-prof")?.kind)
+        val dateReply = requireNotNull(dateMenu.reply)
+        assertTrue("Deve exibir a lista de dias de Pedro:\n$dateReply", dateReply.contains("1️⃣ Hoje 16/09"))
+        assertTrue(db.dao().appointments().first().isEmpty())
+    }
+
+    @Test
+    fun `all professionals blocked and reschedule with blocked professional still return to START`() = runBlocking {
+        db.dao().saveProfessional(ProfessionalEntity("barber2", "Pedro", active = true))
+        db.dao().saveWorkingHours(WorkingHoursEntity("wed2", "barber2", 3, 9 * 60, 18 * 60))
+        val dayMs = 24 * 60 * minute
+        db.dao().saveTimeBlock(TimeBlockEntity("vac-joao", "barber", now - dayMs, now + 8 * dayMs, "Férias"))
+        db.dao().saveTimeBlock(TimeBlockEntity("vac-pedro", "barber2", now - dayMs, now + 8 * dayMs, "Férias"))
+
+        listOf("oi", "1", "1").forEach { send(it, chat = "chat-all-blocked") }
+        val allBlocked = send("1", chat = "chat-all-blocked")
+        assertEquals(Step.START, allBlocked.session.step)
+        assertNull(db.menus().get("chat-all-blocked"))
+        assertEquals(
+            "Nenhum dia disponível nos próximos 7 dias. Digite *atendente* para pedir ajuda.\n0️⃣ Menu principal",
+            allBlocked.reply,
+        )
+
+        db.dao().deleteTimeBlock("vac-pedro")
+        val futureStart = now + 14 * dayMs + 30 * minute
+        assertTrue(
+            BookingStore(db).reserve(
+                AppointmentEntity("bk-resched-blocked", "client", "barber", "cut", futureStart, futureStart + 30 * minute, "CONFIRMED"),
+            ),
+        )
+        send("agendamentos", chat = "chat-resched-blocked")
+        send("1", chat = "chat-resched-blocked")
+        val reschedBlocked = send("1", chat = "chat-resched-blocked")
+        assertEquals(Step.START, reschedBlocked.session.step)
+        assertNull(db.menus().get("chat-resched-blocked"))
+        assertEquals(
+            "Nenhum dia disponível nos próximos 7 dias. Digite *atendente* para pedir ajuda.\n0️⃣ Menu principal",
+            reschedBlocked.reply,
+        )
     }
 }

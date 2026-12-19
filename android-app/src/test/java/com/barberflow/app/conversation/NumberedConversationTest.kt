@@ -144,4 +144,37 @@ class NumberedConversationTest {
         db.openHelper.writableDatabase.execSQL("DROP TRIGGER reject_menu_reply")
         assertTrue(PersistentConversationCoordinator(db).process("menu-retry", "chat", "client", "1", now).reply!!.contains("1️⃣ Corte"))
     }
+    @Test fun `emoji keycap 1 picks first service and 00 or 1 hora are refused`() = runBlocking {
+        send("oi")
+        val services = send("1️⃣")
+        assertEquals(Step.SERVICE, services.session.step)
+        assertEquals("SERVICES", db.menus().get("chat")?.kind)
+
+        val refusedDoubleZero = send("00")
+        assertEquals(Step.SERVICE, refusedDoubleZero.session.step)
+        assertNull(refusedDoubleZero.session.service)
+        assertTrue(refusedDoubleZero.unrecognizedInput)
+
+        val refusedEmojiText = send("1️⃣ hora")
+        assertEquals(Step.SERVICE, refusedEmojiText.session.step)
+        assertNull(refusedEmojiText.session.service)
+        assertTrue(refusedEmojiText.unrecognizedInput)
+
+        val refusedPlainText = send("1 hora")
+        assertEquals(Step.SERVICE, refusedPlainText.session.step)
+        assertNull(refusedPlainText.session.service)
+        assertTrue(refusedPlainText.unrecognizedInput)
+
+        val pickedService = send("1️⃣")
+        assertEquals(Step.PROFESSIONAL, pickedService.session.step)
+        assertEquals("service-private", pickedService.session.service)
+        assertFalse(pickedService.unrecognizedInput)
+
+        val pickedProfessional = send("1\u20E3")
+        assertEquals(Step.DATE, pickedProfessional.session.step)
+        assertEquals("barber-private", pickedProfessional.session.professional)
+        assertEquals(Step.TIME, send("1️⃣").session.step)
+        assertEquals(Step.REVIEW, send("1️⃣").session.step)
+        assertEquals(Step.COMPLETE, send("1️⃣").session.step)
+    }
 }

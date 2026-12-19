@@ -647,7 +647,7 @@ class PersistentConversationCoordinator(
                     }
                 }
                 val services = offerableActiveServices()
-                val selected = if (text.trim().toIntOrNull() != null) {
+                val selected = if (menuOptionNumber(text) != null) {
                     if (serviceSnapshot == null || !canSelectFromMenu) null else serviceSnapshot.choice(text)
                 } else if (menusOnly) null
                 else services.filter { it.id == text.trim() || normalize(it.name) == input }.singleOrNull()?.let(::serviceChoice)
@@ -703,7 +703,7 @@ class PersistentConversationCoordinator(
                 }
                 val serviceId = current.service ?: menu?.service?.id.orEmpty()
                 val professionals = eligibleProfessionalsForService(serviceId)
-                val selected = if (text.trim().toIntOrNull() != null) {
+                val selected = if (menuOptionNumber(text) != null) {
                     if (professionalSnapshot != null && canSelectFromMenu) professionalSnapshot.choice(text) else null
                 } else if (menusOnly) null
                 else if (input == "qualquer") ANY_PROFESSIONAL_CHOICE
@@ -789,7 +789,7 @@ class PersistentConversationCoordinator(
                     val day = try { LocalDate.parse(chosen.id) } catch (_: java.time.DateTimeException) { null }
                     if (day == null || day < today || !dayHasHours(current.professional.orEmpty(), current.service, day, current.mode == ConversationMode.BOOK)) {
                         dateMenu(conversationId, now, current, text("unavailable_day_warning"), menusOnly)
-                            .let { it.copy(menuRebuilt = it.session.step == Step.DATE) }
+                            .let { it.copy(menuRebuilt = it.menuRebuilt || it.session.step == Step.DATE) }
                     } else {
                         Transition(current.copy(step = Step.TIME, date = chosen.id, time = null), "")
                     }
@@ -1562,7 +1562,15 @@ class PersistentConversationCoordinator(
         val body = joinBlocks(text("service_question"), lines, instruction)
         return Transition(Session(step = Step.SERVICE), body, messageKey = "choose_service")
     }
-    private suspend fun professionalsMenu(id: String, now: Long, current: Session, service: MenuChoice?, menusOnly: Boolean, page: Int = 0): Transition {
+    private suspend fun professionalsMenu(
+        id: String,
+        now: Long,
+        current: Session,
+        service: MenuChoice?,
+        menusOnly: Boolean,
+        page: Int = 0,
+        header: String? = null,
+    ): Transition {
         // Salão: só entra quem faz o serviço escolhido.
         val serviceId = current.service ?: service?.id.orEmpty()
         val menu = buildProfessionalsSnapshot(eligibleProfessionalsForService(serviceId), service, page)
@@ -1580,8 +1588,13 @@ class PersistentConversationCoordinator(
         } else {
             "Responda com o *número* ou digite *voltar*."
         }
-        val body = joinBlocks(text("professional_question"), lines, instruction)
-        return Transition(current.copy(step = Step.PROFESSIONAL, professional = null, date = null, time = null), body, messageKey = "choose_professional")
+        val body = joinBlocks(header ?: text("professional_question"), lines, instruction)
+        return Transition(
+            current.copy(step = Step.PROFESSIONAL, professional = null, date = null, time = null),
+            body,
+            messageKey = if (header == null) "choose_professional" else null,
+            menuRendered = header != null,
+        )
     }
     private suspend fun dayHasHours(
         professionalId: String,
@@ -1592,6 +1605,20 @@ class PersistentConversationCoordinator(
         val dao = db.dao()
         val professionals = candidateProfessionalIds(professionalId, serviceId, enforceServiceLink)
         return professionals.any { dao.workingHoursFor(it, date.dayOfWeek.value).isNotEmpty() }
+    }
+    private suspend fun availableDaysFor(
+        session: Session,
+        week: List<LocalDate>,
+        durationMs: Long,
+        now: Long,
+        zone: ZoneId,
+        enforceServiceLink: Boolean,
+    ): List<LocalDate> = if (durationMs > 0L) {
+        // Salão: com o vínculo ligado (agendar), só conta quem faz o serviço escolhido.
+        val snapshot = slotSnapshot(session, week.first(), week.last(), zone, enforceServiceLink)
+        week.filter { day -> snapshot.hasAnySlotFor(day, durationMs, now, zone) }
+    } else {
+        week.filter { dayHasHours(session.professional.orEmpty(), session.service, it, enforceServiceLink) }
     }
     private suspend fun dateMenu(
         id: String,
@@ -1608,13 +1635,32 @@ class PersistentConversationCoordinator(
         val durationMs = sessionDurationMs(session)
         val enforceLink = session.mode == ConversationMode.BOOK
         val week = (0..6L).map { today.plusDays(it) }
-        val days = if (durationMs > 0L) {
-            val snapshot = slotSnapshot(session, week.first(), week.last(), zone, enforceLink)
-            week.filter { day -> snapshot.hasAnySlotFor(day, durationMs, now, zone) }
-        } else {
-            week.filter { dayHasHours(session.professional.orEmpty(), session.service, it, enforceLink) }
-        }
+        val days = availableDaysFor(session, week, durationMs, now, zone, enforceLink)
         if (days.isEmpty()) {
+            val specificProfessionalId = session.professional?.takeIf { it.isNotBlank() && it != "qualquer" }
+            if (session.mode == ConversationMode.BOOK &&
+                specificProfessionalId != null &&
+                availableDaysFor(session.copy(professional = "qualquer"), week, durationMs, now, zone, enforceLink).isNotEmpty()
+            ) {
+                val expected = MenuSnapshot.read(db.menus().get(id))
+                val selectedService = expected?.service ?: session.service?.let { db.dao().service(it) }?.let(::serviceChoice)
+                val rawName = db.dao().professional(specificProfessionalId)?.name
+                    ?: expected?.professional?.takeIf { it.id == specificProfessionalId }?.label
+                val boldName = whatsappBold(rawName.orEmpty())
+                val noDaysNotice = if (boldName.isNotEmpty()) {
+                    "$boldName não tem horário livre nos próximos 7 dias. Escolha outro profissional:"
+                } else {
+                    "Esse profissional não tem horário livre nos próximos 7 dias. Escolha outro profissional:"
+                }
+                return professionalsMenu(
+                    id = id,
+                    now = now,
+                    current = session,
+                    service = selectedService,
+                    menusOnly = menusOnly,
+                    header = joinBlocks(prefix.orEmpty(), noDaysNotice),
+                ).let { it.copy(menuRendered = true, menuRebuilt = it.session.step == Step.PROFESSIONAL) }
+            }
             db.menus().delete(id)
             return Transition(
                 Session(step = Step.START),
@@ -1667,7 +1713,7 @@ class PersistentConversationCoordinator(
                 prefix = prefix,
                 menusOnly = menusOnly,
                 nonEmptyNotice = text("no_slots_warning"),
-            ).let { it.copy(menuRebuilt = it.session.step == Step.DATE) }
+            ).let { it.copy(menuRebuilt = it.menuRebuilt || it.session.step == Step.DATE) }
         }
         val pages = paginateTimeSlots(allSlots)
         var noFurtherSlots = false

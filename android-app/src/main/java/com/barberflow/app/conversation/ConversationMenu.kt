@@ -15,6 +15,18 @@ import org.json.JSONObject
 internal const val MAX_MENU_LINE_LENGTH = 80
 private val MENU_LINE_BREAKS = Regex("[\r\n]+")
 
+/**
+ * Lê o número de opção de menu digitado pelo cliente, aceitando os keycaps exibidos pelo robô
+ * (0️⃣…9️⃣, com ou sem U+FE0F, e 🔟 -> 10). Textos com conteúdo extra retornam null.
+ */
+internal fun menuOptionNumber(text: String): Int? {
+    val cleaned = text.trim()
+        .replace("\uFE0F", "")
+        .replace("\u20E3", "")
+    if (cleaned == "\uD83D\uDD1F") return 10
+    return cleaned.toIntOrNull()
+}
+
 /** Formata preço em reais (pt-BR) somente para valores positivos; preço <= 0 retorna null. */
 internal fun formatServicePrice(priceCents: Long): String? =
     if (priceCents > 0L) formatBrl(priceCents) else null
@@ -132,10 +144,10 @@ internal data class MenuSnapshot(
     }
     /** Next free option number for "Ver mais" (0 is reserved for the main menu). */
     fun moreOptionNumber(): Int? = if (hasMore) items.size + 1 else null
-    fun isMoreChoice(text: String): Boolean = moreOptionNumber()?.let { text.trim().toIntOrNull() == it } == true
+    fun isMoreChoice(text: String): Boolean = moreOptionNumber()?.let { menuOptionNumber(text) == it } == true
     /** Next free option number for "Anteriores" (immediately after "Ver mais", if present). */
     fun previousOptionNumber(): Int? = if (hasPrevious) items.size + (if (hasMore) 2 else 1) else null
-    fun isPreviousChoice(text: String): Boolean = previousOptionNumber()?.let { text.trim().toIntOrNull() == it } == true
+    fun isPreviousChoice(text: String): Boolean = previousOptionNumber()?.let { menuOptionNumber(text) == it } == true
     /** Formats time slots grouped into Manhã (< 12:00), Tarde (12:00–17:59) and Noite (18:00+), omitting empty groups. */
     fun timeLines(withEmojis: Boolean = true): String {
         val morning = mutableListOf<String>()
@@ -162,7 +174,7 @@ internal data class MenuSnapshot(
         }
         return sections.joinToString("\n\n")
     }
-    fun choice(text: String): MenuChoice? = text.trim().toIntOrNull()?.let { if (it > 0) items.getOrNull(it - 1) else null }
+    fun choice(text: String): MenuChoice? = menuOptionNumber(text)?.let { if (it > 0) items.getOrNull(it - 1) else null }
     fun entity(id: String, now: Long): ConversationMenuEntity {
         val json = JSONObject().put("items", JSONArray().also { array -> items.forEach { array.put(it.json()) } })
         service?.let { json.put("service", it.json()) }

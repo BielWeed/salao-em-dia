@@ -5,6 +5,7 @@ import android.app.NotificationManager
 import android.content.Context
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
+import com.barberflow.app.conversation.HumanWaiting
 import com.barberflow.app.conversation.PersistentConversationCoordinator
 import com.barberflow.app.data.AppDatabase
 import com.barberflow.app.data.BotSettingsEntity
@@ -288,6 +289,44 @@ class BarberWaitingRepliesTest {
         assertEquals("HUMAN", db.dao().conversation(chat)?.step)
         clientSays("zero", "  0  ", 23)
         assertFalse(db.dao().conversation(chat)?.step == "HUMAN")
+    }
+
+    @Test fun `emoji zero keycap returns the conversation from HUMAN like 0 while 00 and trailing text stay refused`() = runBlocking {
+        assertTrue(HumanWaiting.isReturnCommand("0"))
+        assertTrue(HumanWaiting.isReturnCommand("0️⃣"))
+        assertTrue(HumanWaiting.isReturnCommand("0\u20E3"))
+        assertTrue(HumanWaiting.isReturnCommand("  0️⃣  "))
+        assertFalse(HumanWaiting.isReturnCommand("00"))
+        assertFalse(HumanWaiting.isReturnCommand("0️⃣0️⃣"))
+        assertFalse(HumanWaiting.isReturnCommand("0️⃣ hora"))
+        assertFalse(HumanWaiting.isReturnCommand("1️⃣ hora"))
+
+        clientSays("first", "oi", 0)
+        val normalMenu = sent().single()
+        clientSays("ask", "atendente", 1)
+        assertEquals("HUMAN", db.dao().conversation(chat)?.step)
+        assertNotNull(posted())
+
+        clientSays("zz", "00", 2)
+        assertEquals("HUMAN", db.dao().conversation(chat)?.step)
+        clientSays("extra", "1️⃣ hora", 3)
+        assertEquals("HUMAN", db.dao().conversation(chat)?.step)
+        clientSays("zero-extra", "0️⃣ hora", 4)
+        assertEquals("HUMAN", db.dao().conversation(chat)?.step)
+
+        clientSays("emoji-zero", "0️⃣", 5)
+        assertFalse("0️⃣ deve devolver ao atendimento automático", db.dao().conversation(chat)?.step == "HUMAN")
+        assertEquals(normalMenu, sent().last())
+        assertNull("o aviso 7105 sai da bandeja", posted())
+
+        clientSays("o-first", "oi", 6, otherChat)
+        val otherMenu = sent().last()
+        clientSays("o-ask", "atendente", 7, otherChat)
+        assertEquals("HUMAN", db.dao().conversation(otherChat)?.step)
+        clientSays("o-zero", "0\u20E3", 8, otherChat)
+        assertFalse("0⃣ deve devolver ao atendimento automático", db.dao().conversation(otherChat)?.step == "HUMAN")
+        assertEquals(otherMenu, sent().last())
+        assertNull(posted(otherChat))
     }
 
     @Test fun `zero is accepted even when the 10 minute window is still open, and it is not a reminder`() = runBlocking {
