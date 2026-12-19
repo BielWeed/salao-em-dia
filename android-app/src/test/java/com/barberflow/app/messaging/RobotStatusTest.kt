@@ -4,7 +4,10 @@ import com.barberflow.app.conversationDisplayName
 import com.barberflow.app.data.ClientEntity
 import com.barberflow.app.data.ConversationSessionEntity
 import com.barberflow.app.data.MessagingBindingEntity
+import com.barberflow.app.activation.TRIAL_EXPIRED_MESSAGE
 import com.barberflow.app.screens.RobotBannerKind
+import com.barberflow.app.screens.TrialBannerModel
+import com.barberflow.app.screens.buildTrialBanner
 import com.barberflow.app.screens.buildRobotBannerModel
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -192,5 +195,54 @@ class RobotStatusTest {
             assertNull(banner.alertsActionLabel)
         }
     }
-}
 
+    // ---- teste grátis na tela Hoje (desenho 19/12/2026, emendas 1 e 10) ----
+
+    private val saoPaulo = ZoneId.of("America/Sao_Paulo")
+    private val trialEnd = Instant.parse("2026-12-27T02:59:59Z") // sábado, 26/12, 23:59:59 em São Paulo
+
+    @Test fun `trial banner shows the end day in the business zone, highlighted only with two days or less`() {
+        assertEquals(
+            TrialBannerModel("Teste grátis: termina sábado, 26/12", "Ver", highlighted = false),
+            buildTrialBanner(ok.copy(trialEndsAt = trialEnd), saoPaulo),
+        )
+        assertEquals(
+            TrialBannerModel("Teste grátis: termina sábado, 26/12", "Ver", highlighted = true),
+            buildTrialBanner(ok.copy(trialEndsAt = trialEnd, trialEndingSoon = true), saoPaulo),
+        )
+        // Controle: o dia depende do fuso do negócio, não do UTC.
+        assertEquals(
+            "Teste grátis: termina domingo, 27/12",
+            buildTrialBanner(ok.copy(trialEndsAt = trialEnd), ZoneOffset.UTC)?.text,
+        )
+    }
+
+    @Test fun `no trial banner outside an active trial`() {
+        assertNull(buildTrialBanner(null, saoPaulo))
+        assertNull(buildTrialBanner(ok, saoPaulo))
+        assertNull(buildTrialBanner(ok.copy(licensed = false, trialExpired = true), saoPaulo))
+    }
+
+    @Test fun `Hoje expired trial shows the design sentence and offers to send the device code`() {
+        val expired = ok.copy(licensed = false, trialExpired = true, deviceCode = "ABCD-EFGH")
+        assertEquals(
+            "Seu teste acabou. Seus dados estão salvos. O atendimento automático parou. Para continuar, fale com a gente.",
+            TRIAL_EXPIRED_MESSAGE,
+        )
+        val banner = buildRobotBannerModel(expired)
+        assertEquals(RobotBannerKind.MISSING_ACTIVATION, banner.kind)
+        assertEquals(TRIAL_EXPIRED_MESSAGE, banner.text)
+        assertEquals("Enviar meu código", banner.actionLabel)
+        assertTrue(banner.sharesDeviceCode)
+        // Sem o código do aparelho não há o que enviar: o toque leva à Ativação.
+        val noCode = buildRobotBannerModel(expired.copy(deviceCode = null))
+        assertEquals(TRIAL_EXPIRED_MESSAGE, noCode.text)
+        assertEquals("Ativar", noCode.actionLabel)
+        assertFalse(noCode.sharesDeviceCode)
+        // Controle: sem teste vencido continua o texto de sempre, sem compartilhar.
+        val plain = buildRobotBannerModel(ok.copy(licensed = false))
+        assertEquals("Ative o aparelho para o robô responder", plain.text)
+        assertFalse(plain.sharesDeviceCode)
+        assertEquals(RobotBannerKind.UNSUPPORTED_ANDROID, buildRobotBannerModel(expired.copy(androidSupported = false)).kind)
+    }
+}

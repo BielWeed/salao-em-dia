@@ -43,9 +43,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.TextMeasurer
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -60,6 +62,9 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import com.barberflow.app.data.AppDatabase
+import com.barberflow.app.activation.TRIAL_EXPIRED_MESSAGE
+import com.barberflow.app.activation.shareDeviceCode
+import com.barberflow.app.activation.trialBannerText
 import com.barberflow.app.messaging.RobotStatus
 import com.barberflow.app.messaging.UNSUPPORTED_ANDROID_ROBOT_MESSAGE
 import com.barberflow.app.instalacao.ALERTS_OFF_TEXT
@@ -77,6 +82,7 @@ import com.barberflow.app.ui.theme.BarberColors
 import com.barberflow.app.update.UPDATE_BANNER_TITLE
 import com.barberflow.app.update.rememberAvailableUpdate
 import kotlinx.coroutines.delay
+import java.time.ZoneId
 
 /** Trilha da barra de progresso e divisória interna sobre o cartão escuro (#2A1E26). */
 private val DarkCardTrack = Color(0xFF4A3844)
@@ -157,6 +163,13 @@ internal fun HojeScreen(db: AppDatabase, data: AppData, host: ScreenHost) {
                 )
             }
 
+            // Teste grátis em andamento: faixa fixa com o dia em que termina (destaque faltando 2 dias ou menos).
+            buildTrialBanner(robot, data.zone)?.let { banner ->
+                item(key = "trial-banner") {
+                    TrialBanner(model = banner, onClick = openAtivacao)
+                }
+            }
+
             if (availableUpdate != null) {
                 item(key = "update-available") {
                     UpdateAvailableBanner(onClick = openAtualizacoes)
@@ -219,7 +232,22 @@ internal data class RobotBannerModel(
     /** Só no banner ATIVO: o robô responde, mas se parar a dona não fica sabendo (avisos desligados). */
     val alertsOffText: String? = null,
     val alertsActionLabel: String? = null,
+    /** Teste vencido: o toque abre o "Enviar pelo WhatsApp" do código do aparelho em vez de só abrir a Ativação. */
+    val sharesDeviceCode: Boolean = false,
 )
+
+/** Faixa do teste grátis ATIVO na tela Hoje: a data de término no fuso do negócio, em destaque com 2 dias ou menos. */
+internal data class TrialBannerModel(val text: String, val actionLabel: String, val highlighted: Boolean)
+
+internal fun buildTrialBanner(status: RobotStatus?, zone: ZoneId): TrialBannerModel? {
+    val endsAt = status?.trialEndsAt ?: return null
+    if (status.trialExpired) return null
+    return TrialBannerModel(
+        text = trialBannerText(endsAt, zone),
+        actionLabel = "Ver",
+        highlighted = status.trialEndingSoon,
+    )
+}
 
 internal fun buildRobotBannerModel(status: RobotStatus?): RobotBannerModel {
     if (status == null) {
@@ -244,6 +272,16 @@ internal fun buildRobotBannerModel(status: RobotStatus?): RobotBannerModel {
         )
     }
     if (!status.licensed) {
+        if (status.trialExpired) {
+            // Teste vencido: nada foi apagado, só o robô parou. O botão é o que já existe, de enviar o código do aparelho.
+            val canShare = status.deviceCode != null
+            return RobotBannerModel(
+                kind = RobotBannerKind.MISSING_ACTIVATION,
+                text = TRIAL_EXPIRED_MESSAGE,
+                actionLabel = if (canShare) "Enviar meu código" else "Ativar",
+                sharesDeviceCode = canShare,
+            )
+        }
         return RobotBannerModel(
             kind = RobotBannerKind.MISSING_ACTIVATION,
             text = "Ative o aparelho para o robô responder",
@@ -279,6 +317,7 @@ private fun RobotStatusBanner(
     onEnableAlerts: () -> Unit,
 ) {
     val model = buildRobotBannerModel(status)
+    val context = LocalContext.current
     when (model.kind) {
         RobotBannerKind.CHECKING -> {
             Surface(
@@ -380,7 +419,11 @@ private fun RobotStatusBanner(
 
         RobotBannerKind.MISSING_ACTIVATION -> {
             Surface(
-                onClick = onOpenAtivacao,
+                onClick = {
+                    val code = status?.deviceCode
+                    // Sem aplicativo para enviar, cai na tela de Ativação, que tem o botão Copiar.
+                    if (!(model.sharesDeviceCode && code != null && shareDeviceCode(context, code))) onOpenAtivacao()
+                },
                 shape = RoundedCornerShape(24.dp),
                 color = MaterialTheme.colorScheme.primaryContainer,
                 modifier = Modifier
@@ -1066,6 +1109,49 @@ private fun EmptyUpcomingCard(hasAppointmentsToday: Boolean) {
                 },
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+    }
+}
+
+@Composable
+private fun TrialBanner(model: TrialBannerModel, onClick: () -> Unit) {
+    val highlighted = model.highlighted
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(24.dp),
+        color = if (highlighted) BarberColors.WaitingCard else MaterialTheme.colorScheme.primaryContainer,
+        border = if (highlighted) BorderStroke(1.5.dp, BarberColors.WaitingBorder) else null,
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 48.dp)
+            // Cor sozinha não basta para quem não a enxerga: o leitor de tela também diz que está em destaque.
+            .semantics { if (highlighted) stateDescription = "Em destaque" },
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box(
+                Modifier
+                    .size(8.dp)
+                    .clip(CircleShape)
+                    .background(if (highlighted) BarberColors.WaitingDot else MaterialTheme.colorScheme.primary),
+            )
+            Spacer(Modifier.width(10.dp))
+            Text(
+                text = model.text,
+                style = MaterialTheme.typography.labelLarge,
+                color = if (highlighted) BarberColors.WaitingTitle else MaterialTheme.colorScheme.onSurface,
+                modifier = Modifier.weight(1f),
+            )
+            Spacer(Modifier.width(12.dp))
+            Text(
+                text = model.actionLabel,
+                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                color = if (highlighted) BarberColors.WaitingTitle else MaterialTheme.colorScheme.onPrimaryContainer,
             )
         }
     }
