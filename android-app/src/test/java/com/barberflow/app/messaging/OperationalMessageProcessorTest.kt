@@ -1083,7 +1083,7 @@ class OperationalMessageProcessorTest {
         }
     }
 
-    @Test fun `finalizeOperationalAttempt schedules retry for futureSkewRetryAt until MAX_RETRIES without counting failure`() = runBlocking {
+    @Test fun `finalizeOperationalAttempt schedules retry for futureSkewRetryAt until MAX_SKEW_RETRIES without counting failure`() = runBlocking {
         val settings = MessagingSettings(context).apply {
             setListenerConnected(false)
             clearLocalData()
@@ -1099,12 +1099,12 @@ class OperationalMessageProcessorTest {
             val retryAt = requireNotNull(proc.futureSkewRetryAt)
             settings.diagnostic("Nenhum evento")
 
-            // attempt = 0 e 1 (< MAX_RETRIES): devolve RetryDirective sem contar falha nem gravar diagnóstico.
+            // skewAttempt = 0 e 1 (< MAX_SKEW_RETRIES): devolve RetryDirective(futureSkew = true) sem contar falha nem gravar diagnóstico.
             assertEquals(
-                RetryDirective(retryAt),
+                RetryDirective(retryAt, futureSkew = true),
                 finalizeOperationalAttempt(
                     result = null,
-                    work = QueuedOperationalWork(skewedBatch, "k-skew", attempt = 0),
+                    work = QueuedOperationalWork(skewedBatch, "k-skew", attempt = 0, skewAttempt = 0),
                     settings = settings,
                     canRetry = { true },
                     findPendingRetryAt = { null },
@@ -1113,10 +1113,10 @@ class OperationalMessageProcessorTest {
                 ),
             )
             assertEquals(
-                RetryDirective(retryAt),
+                RetryDirective(retryAt, futureSkew = true),
                 finalizeOperationalAttempt(
                     result = null,
-                    work = QueuedOperationalWork(skewedBatch, "k-skew", attempt = 1),
+                    work = QueuedOperationalWork(skewedBatch, "k-skew", attempt = OperationalEventDispatcher.MAX_RETRIES, skewAttempt = 1),
                     settings = settings,
                     canRetry = { true },
                     findPendingRetryAt = { null },
@@ -1131,7 +1131,7 @@ class OperationalMessageProcessorTest {
             assertNull(
                 finalizeOperationalAttempt(
                     result = null,
-                    work = QueuedOperationalWork(skewedBatch, "k-skew", attempt = 0),
+                    work = QueuedOperationalWork(skewedBatch, "k-skew", skewAttempt = 0),
                     settings = settings,
                     canRetry = { false },
                     findPendingRetryAt = { null },
@@ -1142,11 +1142,11 @@ class OperationalMessageProcessorTest {
             assertEquals(0, prefs.getInt("op_failures", 0))
             assertEquals("Nenhum evento", settings.lastDiagnostic)
 
-            // attempt == MAX_RETRIES: devolve null, grava diagnóstico e continua sem contar falha operacional.
+            // skewAttempt == MAX_SKEW_RETRIES: devolve null, grava diagnóstico e continua sem contar falha operacional.
             assertNull(
                 finalizeOperationalAttempt(
                     result = null,
-                    work = QueuedOperationalWork(skewedBatch, "k-skew", attempt = OperationalEventDispatcher.MAX_RETRIES),
+                    work = QueuedOperationalWork(skewedBatch, "k-skew", skewAttempt = OperationalEventDispatcher.MAX_SKEW_RETRIES),
                     settings = settings,
                     canRetry = { true },
                     findPendingRetryAt = { null },
@@ -1164,7 +1164,7 @@ class OperationalMessageProcessorTest {
             assertNull(
                 finalizeOperationalAttempt(
                     result = null,
-                    work = QueuedOperationalWork(skewedBatch, "k-skew", attempt = OperationalEventDispatcher.MAX_RETRIES),
+                    work = QueuedOperationalWork(skewedBatch, "k-skew", skewAttempt = OperationalEventDispatcher.MAX_SKEW_RETRIES),
                     settings = settings,
                     canRetry = { true },
                     findPendingRetryAt = { null },

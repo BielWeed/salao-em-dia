@@ -38,6 +38,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 import java.io.File
+import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
@@ -571,6 +572,424 @@ class RealPhoneServiceR6Test {
             memoryDb.close()
             settings.setListenerConnected(false)
             settings.clearLocalData()
+        }
+    }
+
+    @Test(timeout = 30_000)
+    fun `future skew retry uses separate counter so Unavailable still gets two retries for 3 sends total`() = runBlocking {
+        val settings = MessagingSettings(context).apply {
+            setListenerConnected(false)
+            clearLocalData()
+            operationalEnabled = true
+            paused = false
+            setListenerConnected(true)
+        }
+        val prefs = context.getSharedPreferences("messaging_safety", android.content.Context.MODE_PRIVATE)
+        val memoryDb = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java).build().also {
+            it.openHelper.writableDatabase
+        }
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        try {
+            val dao = memoryDb.dao()
+            dao.saveSettings(BotSettingsEntity(paused = true))
+            dao.saveClient(ClientEntity("client-skew-u", "Cliente", ""))
+            dao.saveService(ServiceEntity("cut", "Corte", 30, 1990))
+            dao.saveProfessional(ProfessionalEntity("barber", "João"))
+            for (day in 1..7) {
+                dao.saveWorkingHours(WorkingHoursEntity("skew-u-day-$day", "barber", day, 0, 24 * 60))
+            }
+            val chat = "wa:" + "c".repeat(64)
+            val baseNow = System.currentTimeMillis()
+            val bindings = ConversationBindings(memoryDb)
+            bindings.observe(chat, "Cliente", baseNow - 60_000L)
+            assertTrue(bindings.link(chat, "client-skew-u"))
+            assertTrue(bindings.resume(chat, 0))
+
+            val clockStartNanos = AtomicLong(-1L)
+            fun testNow(): Long {
+                val started = clockStartNanos.get()
+                return if (started < 0L) baseNow else baseNow + (System.nanoTime() - started) / 1_000_000L
+            }
+
+            val sendAttempts = AtomicInteger(0)
+            val delivered = CopyOnWriteArrayList<Pair<String, String>>()
+            val flakyAdapter = object : MessagingAdapter {
+                override suspend fun send(conversationId: String, body: String): SendResult {
+                    return if (sendAttempts.incrementAndGet() <= 2) {
+                        SendResult.Unavailable("Sem ação de resposta")
+                    } else {
+                        delivered += conversationId to body
+                        SendResult.Sent
+                    }
+                }
+            }
+
+            val seenCounters = CopyOnWriteArrayList<Pair<Int, Int>>()
+            val failuresDuringRetries = CopyOnWriteArrayList<Int>()
+            val finished = CompletableDeferred<SendResult?>()
+
+            val dispatcher = OperationalEventDispatcher(
+                scope = scope,
+                now = { testNow() },
+                processAttempt = { work ->
+                    seenCounters += work.attempt to work.skewAttempt
+                    val processor = OperationalMessageProcessor(
+                        db = memoryDb,
+                        adapter = flakyAdapter,
+                        enabled = { true },
+                        now = { testNow() },
+                        settings = settings,
+                        resetBackoffOnEmpty = work.attempt == 0,
+                    )
+                    val result = processor.process(work.batch, work.receivedAt, work.carriedOwnEvents)
+                    clockStartNanos.compareAndSet(-1L, System.nanoTime())
+                    val directive = finalizeOperationalAttempt(
+                        result = result,
+                        work = work,
+                        settings = settings,
+                        canRetry = { true },
+                        findPendingRetryAt = { findOperationalPendingRetryAt(memoryDb, work.batch, processor.lastCarriedOutboxId) },
+                        futureSkewRetryAt = processor.futureSkewRetryAt,
+                        onFutureSkewExhausted = { processor.recordFutureSkewSilence(work.batch) },
+                    )
+                    if (result is SendResult.Unavailable) {
+                        failuresDuringRetries += prefs.getInt("op_failures", 0)
+                    }
+                    if (directive == null) {
+                        finished.complete(result)
+                    }
+                    directive
+                },
+            )
+            try {
+                val skewedBatch = OperationalBatch(
+                    identityHash = chat,
+                    identitySource = OperationalIdentitySource.SHORTCUT,
+                    displayLabel = "Cliente",
+                    events = listOf(OperationalEvent("skew-u-1", "oi", baseNow + 200L, own = false)),
+                )
+                assertTrue(dispatcher.enqueue(skewedBatch, "k-skew-u"))
+                val finalResult = withTimeout(20_000) { finished.await() }
+
+                assertEquals(SendResult.Sent, finalResult)
+                assertEquals(listOf(0 to 0, 0 to 1, 1 to 1, 2 to 1), seenCounters.toList())
+                assertEquals(
+                    "espera de relogio nao pode roubar nenhuma das 2 novas tentativas de Unavailable (3 envios no total)",
+                    3,
+                    sendAttempts.get(),
+                )
+                assertEquals(listOf(0, 0), failuresDuringRetries.toList())
+                assertEquals(1, delivered.count { it.first == chat })
+                assertEquals("SENT", dao.outboxMessage("reply:skew-u-1")?.state)
+                assertEquals(3, dao.outboxMessage("reply:skew-u-1")?.attempts)
+                assertEquals(0, prefs.getInt("op_failures", 0))
+                assertFalse(settings.paused)
+            } finally {
+                dispatcher.stopAndJoin()
+            }
+        } finally {
+            scope.cancel()
+            memoryDb.close()
+            settings.setListenerConnected(false)
+            settings.clearLocalData()
+        }
+    }
+
+    @Test(timeout = 30_000)
+    fun `exhausting future skew retries in dispatcher records FUTURE_TIMESTAMP_SILENCE_REASON once`() = runBlocking {
+        val settings = MessagingSettings(context).apply {
+            setListenerConnected(false)
+            clearLocalData()
+            operationalEnabled = true
+            paused = false
+            setListenerConnected(true)
+            diagnostic("Nenhum evento")
+        }
+        val prefs = context.getSharedPreferences("messaging_safety", android.content.Context.MODE_PRIVATE)
+        val memoryDb = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java).build().also {
+            it.openHelper.writableDatabase
+        }
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        try {
+            val dao = memoryDb.dao()
+            dao.saveSettings(BotSettingsEntity(paused = true))
+            dao.saveClient(ClientEntity("client-skew-ex", "Cliente", ""))
+            dao.saveService(ServiceEntity("cut", "Corte", 30, 1990))
+            dao.saveProfessional(ProfessionalEntity("barber", "João"))
+            for (day in 1..7) {
+                dao.saveWorkingHours(WorkingHoursEntity("skew-ex-day-$day", "barber", day, 0, 24 * 60))
+            }
+            val chat = "wa:" + "d".repeat(64)
+            val baseNow = System.currentTimeMillis()
+            val bindings = ConversationBindings(memoryDb)
+            bindings.observe(chat, "Cliente", baseNow - 60_000L)
+            assertTrue(bindings.link(chat, "client-skew-ex"))
+            assertTrue(bindings.resume(chat, 0))
+
+            val frozenClock = AtomicLong(baseNow)
+            val fake = FakeMessagingAdapter()
+            val seenCounters = CopyOnWriteArrayList<Pair<Int, Int>>()
+            val diagnosticsBeforeExhausted = CopyOnWriteArrayList<String>()
+            val exhaustedCalls = AtomicInteger(0)
+            val done = CompletableDeferred<Unit>()
+
+            val dispatcher = OperationalEventDispatcher(
+                scope = scope,
+                now = { frozenClock.get() },
+                processAttempt = { work ->
+                    seenCounters += work.attempt to work.skewAttempt
+                    val processor = OperationalMessageProcessor(
+                        db = memoryDb,
+                        adapter = fake,
+                        enabled = { true },
+                        now = { frozenClock.get() },
+                        settings = settings,
+                    )
+                    val result = processor.process(work.batch, work.receivedAt, work.carriedOwnEvents)
+                    if (work.skewAttempt < OperationalEventDispatcher.MAX_SKEW_RETRIES) {
+                        diagnosticsBeforeExhausted += settings.lastDiagnostic
+                    }
+                    val directive = finalizeOperationalAttempt(
+                        result = result,
+                        work = work,
+                        settings = settings,
+                        canRetry = { true },
+                        findPendingRetryAt = { findOperationalPendingRetryAt(memoryDb, work.batch, processor.lastCarriedOutboxId) },
+                        futureSkewRetryAt = processor.futureSkewRetryAt,
+                        onFutureSkewExhausted = {
+                            exhaustedCalls.incrementAndGet()
+                            processor.recordFutureSkewSilence(work.batch)
+                        },
+                    )
+                    if (directive == null) done.complete(Unit)
+                    directive
+                },
+            )
+            try {
+                val skewedBatch = OperationalBatch(
+                    identityHash = chat,
+                    identitySource = OperationalIdentitySource.SHORTCUT,
+                    displayLabel = "Cliente",
+                    events = listOf(OperationalEvent("skew-ex-1", "oi", baseNow + 20L, own = false)),
+                )
+                assertTrue(dispatcher.enqueue(skewedBatch, "k-skew-ex"))
+                withTimeout(10_000) { done.await() }
+                delay(250)
+
+                assertEquals(listOf(0 to 0, 0 to 1, 0 to 2), seenCounters.toList())
+                assertEquals(listOf("Nenhum evento", "Nenhum evento"), diagnosticsBeforeExhausted.toList())
+                assertEquals("diagnostico deve ser registrado exatamente uma vez ao esgotar", 1, exhaustedCalls.get())
+                assertEquals(
+                    "${OperationalMessageProcessor.FUTURE_TIMESTAMP_SILENCE_REASON} (Cliente)",
+                    settings.lastDiagnostic,
+                )
+                assertTrue(fake.sent.isEmpty())
+                assertEquals(0, prefs.getInt("op_failures", 0))
+                assertFalse(settings.paused)
+            } finally {
+                dispatcher.stopAndJoin()
+            }
+        } finally {
+            scope.cancel()
+            memoryDb.close()
+            settings.setListenerConnected(false)
+            settings.clearLocalData()
+        }
+    }
+
+    @Test(timeout = 30_000)
+    fun `resetBackoffOnEmpty remains true on the first real processing after a future skew wait`() = runBlocking {
+        val settings = MessagingSettings(context).apply {
+            setListenerConnected(false)
+            clearLocalData()
+            operationalEnabled = true
+            paused = false
+            setListenerConnected(true)
+        }
+        val memoryDb = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java).build().also {
+            it.openHelper.writableDatabase
+        }
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        try {
+            val dao = memoryDb.dao()
+            dao.saveSettings(BotSettingsEntity(paused = true))
+            dao.saveClient(ClientEntity("client-skew-rb", "Cliente", ""))
+            dao.saveService(ServiceEntity("cut", "Corte", 30, 1990))
+            dao.saveProfessional(ProfessionalEntity("barber", "João"))
+            for (day in 1..7) {
+                dao.saveWorkingHours(WorkingHoursEntity("skew-rb-day-$day", "barber", day, 0, 24 * 60))
+            }
+            val chat = "wa:" + "e".repeat(64)
+            val t0 = System.currentTimeMillis()
+            val bindings = ConversationBindings(memoryDb)
+            bindings.observe(chat, "Cliente", t0 - 60_000L)
+            assertTrue(bindings.link(chat, "client-skew-rb"))
+            assertTrue(bindings.resume(chat, 0))
+
+            val batch = OperationalBatch(
+                identityHash = chat,
+                identitySource = OperationalIdentitySource.SHORTCUT,
+                displayLabel = "Cliente",
+                events = listOf(OperationalEvent("skew-rb-1", "oi", t0, own = false)),
+            )
+            val unavailable = object : MessagingAdapter {
+                override suspend fun send(conversationId: String, body: String) =
+                    SendResult.Unavailable("Notificação indisponível")
+            }
+            assertTrue(
+                OperationalMessageProcessor(memoryDb, unavailable, { true }, now = { t0 }, settings = settings)
+                    .process(batch) is SendResult.Unavailable,
+            )
+            assertTrue(
+                OperationalMessageProcessor(memoryDb, unavailable, { true }, now = { t0 + 1_000L }, settings = settings)
+                    .process(batch) is SendResult.Unavailable,
+            )
+            val pendingBefore = requireNotNull(dao.outboxMessage("reply:skew-rb-1"))
+            assertEquals("PENDING", pendingBefore.state)
+            assertEquals(2, pendingBefore.attempts)
+            assertEquals(t0 + 6_000L, pendingBefore.nextAttemptAt)
+
+            val skewStart = t0 - 150L
+            val clockStartNanos = AtomicLong(-1L)
+            fun testNow(): Long {
+                val started = clockStartNanos.get()
+                return if (started < 0L) skewStart else skewStart + (System.nanoTime() - started) / 1_000_000L
+            }
+
+            val fake = FakeMessagingAdapter()
+            val seenWork = CopyOnWriteArrayList<QueuedOperationalWork>()
+            val resetFlags = CopyOnWriteArrayList<Boolean>()
+            val sentAtMs = AtomicLong(-1L)
+            val done = CompletableDeferred<SendResult?>()
+
+            val dispatcher = OperationalEventDispatcher(
+                scope = scope,
+                now = { testNow() },
+                processAttempt = { work ->
+                    seenWork += work
+                    val resetBackoff = work.attempt == 0
+                    resetFlags += resetBackoff
+                    val processor = OperationalMessageProcessor(
+                        db = memoryDb,
+                        adapter = fake,
+                        enabled = { true },
+                        now = { testNow() },
+                        settings = settings,
+                        resetBackoffOnEmpty = resetBackoff,
+                    )
+                    val result = processor.process(work.batch, work.receivedAt, work.carriedOwnEvents)
+                    clockStartNanos.compareAndSet(-1L, System.nanoTime())
+                    if (result == SendResult.Sent) sentAtMs.set(testNow())
+                    val directive = finalizeOperationalAttempt(
+                        result = result,
+                        work = work,
+                        settings = settings,
+                        canRetry = { true },
+                        findPendingRetryAt = { findOperationalPendingRetryAt(memoryDb, work.batch, processor.lastCarriedOutboxId) },
+                        futureSkewRetryAt = processor.futureSkewRetryAt,
+                        onFutureSkewExhausted = { processor.recordFutureSkewSilence(work.batch) },
+                    )
+                    if (directive == null) done.complete(result)
+                    directive
+                },
+            )
+            try {
+                assertTrue(dispatcher.enqueue(batch, "k-skew-rb"))
+                val finalResult = withTimeout(10_000) { done.await() }
+
+                assertEquals(SendResult.Sent, finalResult)
+                assertEquals(listOf(0 to 0, 0 to 1), seenWork.map { it.attempt to it.skewAttempt })
+                assertEquals(listOf(true, true), resetFlags.toList())
+                assertTrue(
+                    "resetBackoffOnEmpty deve zerar o backoff pendente no primeiro processamento real apos o relogio: sentAt=${sentAtMs.get()} nextAttemptAt=${pendingBefore.nextAttemptAt}",
+                    sentAtMs.get() in t0 until pendingBefore.nextAttemptAt,
+                )
+                assertEquals("SENT", dao.outboxMessage("reply:skew-rb-1")?.state)
+                assertEquals(1, fake.sent.count { it.first == chat })
+            } finally {
+                dispatcher.stopAndJoin()
+            }
+        } finally {
+            scope.cancel()
+            memoryDb.close()
+            settings.setListenerConnected(false)
+            settings.clearLocalData()
+        }
+    }
+
+    @Test(timeout = 30_000)
+    fun `scheduleRetry allows FUTURE_SKEW_BUFFER_MS above MAX_RETRY_DELAY_MS only for futureSkew directives`() = runBlocking {
+        val fakeClock = AtomicLong(100_000L)
+        val chatNormalExact = "wa:" + "1".repeat(64)
+        val chatNormalOver = "wa:" + "2".repeat(64)
+        val chatSkewExact = "wa:" + "3".repeat(64)
+        val chatSkewOver = "wa:" + "4".repeat(64)
+        val directives = mapOf(
+            chatNormalExact to RetryDirective(fakeClock.get() + OperationalEventDispatcher.MAX_RETRY_DELAY_MS),
+            chatNormalOver to RetryDirective(fakeClock.get() + 60_000L),
+            chatSkewExact to RetryDirective(
+                fakeClock.get() + OperationalEventDispatcher.MAX_RETRY_DELAY_MS + OperationalMessageProcessor.FUTURE_SKEW_BUFFER_MS,
+                futureSkew = true,
+            ),
+            chatSkewOver to RetryDirective(fakeClock.get() + 60_000L, futureSkew = true),
+        )
+        val recordedTimeouts = CopyOnWriteArrayList<Long>()
+        val retriedWork = CopyOnWriteArrayList<QueuedOperationalWork>()
+        val done = Channel<QueuedOperationalWork>(Channel.UNLIMITED)
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val dispatcher = OperationalEventDispatcher(
+            scope = scope,
+            now = { fakeClock.get() },
+            keepAwake = { timeoutMs, _ -> recordedTimeouts += timeoutMs },
+            processAttempt = { work ->
+                if (work.attempt == 0 && work.skewAttempt == 0) {
+                    directives.getValue(work.batch.identityHash)
+                } else {
+                    retriedWork += work
+                    done.send(work)
+                    null
+                }
+            },
+        )
+        try {
+            for (chat in listOf(chatNormalExact, chatNormalOver, chatSkewExact, chatSkewOver)) {
+                assertTrue(
+                    dispatcher.enqueue(
+                        OperationalBatch(
+                            identityHash = chat,
+                            identitySource = OperationalIdentitySource.SHORTCUT,
+                            displayLabel = "Cliente",
+                            events = listOf(OperationalEvent("ev-$chat", "oi", fakeClock.get(), own = false)),
+                        ),
+                        "k-$chat",
+                    ),
+                )
+                withTimeout(10_000) { done.receive() }
+            }
+
+            assertEquals(4, recordedTimeouts.size)
+            val normalExact = recordedTimeouts[0]
+            val normalOver = recordedTimeouts[1]
+            val skewExact = recordedTimeouts[2]
+            val skewOver = recordedTimeouts[3]
+            assertEquals("diretiva normal deve manter o teto MAX_RETRY_DELAY_MS", normalExact, normalOver)
+            assertEquals(
+                "diretiva futureSkew nao pode cortar FUTURE_SKEW_BUFFER_MS acima de MAX_RETRY_DELAY_MS",
+                OperationalMessageProcessor.FUTURE_SKEW_BUFFER_MS,
+                skewExact - normalExact,
+            )
+            assertEquals(
+                "diretiva futureSkew deve ter teto MAX_RETRY_DELAY_MS + FUTURE_SKEW_BUFFER_MS",
+                skewExact,
+                skewOver,
+            )
+            assertEquals(
+                listOf(1 to 0, 1 to 0, 0 to 1, 0 to 1),
+                retriedWork.map { it.attempt to it.skewAttempt },
+            )
+        } finally {
+            dispatcher.stopAndJoin()
+            scope.cancel()
         }
     }
 }

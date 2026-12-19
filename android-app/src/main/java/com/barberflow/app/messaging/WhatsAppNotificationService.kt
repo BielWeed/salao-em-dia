@@ -41,9 +41,13 @@ internal data class QueuedOperationalWork(
     val receivedAt: Map<String, Long> = emptyMap(),
     /** Own events of snapshots this one replaced in the queue; not part of `batch.events`, which must match the live notification. */
     val carriedOwnEvents: List<OperationalEvent> = emptyList(),
+    val skewAttempt: Int = 0,
 )
 
-internal data class RetryDirective(val nextAttemptAt: Long)
+internal data class RetryDirective(
+    val nextAttemptAt: Long,
+    val futureSkew: Boolean = false,
+)
 
 /**
  * Decouples operational notification consumption from per-conversation retry backoff so one
@@ -101,8 +105,14 @@ internal class OperationalEventDispatcher(
             val work = nextWork() ?: break
             try {
                 val retry = processAttempt(work)
-                if (retry != null && work.attempt < MAX_RETRIES && !closed.get()) {
-                    scheduleRetry(work.copy(attempt = work.attempt + 1), retry.nextAttemptAt)
+                if (retry != null && !closed.get()) {
+                    if (retry.futureSkew) {
+                        if (work.skewAttempt < MAX_SKEW_RETRIES) {
+                            scheduleRetry(work.copy(skewAttempt = work.skewAttempt + 1), retry)
+                        }
+                    } else if (work.attempt < MAX_RETRIES) {
+                        scheduleRetry(work.copy(attempt = work.attempt + 1), retry)
+                    }
                 }
             } catch (cancelled: CancellationException) {
                 throw cancelled
@@ -174,6 +184,7 @@ internal class OperationalEventDispatcher(
                 attempt = 0,
                 receivedAt = receipts,
                 carriedOwnEvents = carried,
+                skewAttempt = 0,
             )
         }
         wake.trySend(Unit)
@@ -268,9 +279,15 @@ internal class OperationalEventDispatcher(
         wake.trySend(Unit)
     }
 
-    private fun scheduleRetry(nextWork: QueuedOperationalWork, retryAt: Long) {
+    private fun scheduleRetry(nextWork: QueuedOperationalWork, retry: RetryDirective) {
         val conversationId = nextWork.batch.identityHash
-        val waitMs = (retryAt - now()).coerceIn(1L, MAX_RETRY_DELAY_MS)
+        val retryAt = retry.nextAttemptAt
+        val maxDelayMs = if (retry.futureSkew) {
+            MAX_RETRY_DELAY_MS + OperationalMessageProcessor.FUTURE_SKEW_BUFFER_MS
+        } else {
+            MAX_RETRY_DELAY_MS
+        }
+        val waitMs = (retryAt - now()).coerceIn(1L, maxDelayMs)
         val retryJob = scope.launch(start = CoroutineStart.LAZY) {
             val self = coroutineContext[Job]
             try {
@@ -332,6 +349,7 @@ internal class OperationalEventDispatcher(
         /** Conversations waiting (not notifications). */
         internal const val MAX_QUEUE_CAPACITY = 2_048
         internal const val MAX_RETRIES = 2
+        internal const val MAX_SKEW_RETRIES = 2
         internal const val MAX_RETRY_DELAY_MS = 5_000L
         private const val RETRY_WAKE_LOCK_BUFFER_MS = 5_000L
         private const val MAX_CARRIED_OWN_EVENTS = 25
@@ -397,10 +415,10 @@ internal suspend fun finalizeOperationalAttempt(
     onFutureSkewExhausted: (suspend () -> Unit)? = null,
 ): RetryDirective? {
     if (result == null && futureSkewRetryAt != null) {
-        if (work.attempt < OperationalEventDispatcher.MAX_RETRIES && canRetry()) {
-            return RetryDirective(futureSkewRetryAt)
+        if (work.skewAttempt < OperationalEventDispatcher.MAX_SKEW_RETRIES && canRetry()) {
+            return RetryDirective(futureSkewRetryAt, futureSkew = true)
         }
-        if (work.attempt >= OperationalEventDispatcher.MAX_RETRIES) {
+        if (work.skewAttempt >= OperationalEventDispatcher.MAX_SKEW_RETRIES) {
             if (onFutureSkewExhausted != null) {
                 onFutureSkewExhausted()
             } else if (work.batch.events.any { !it.own && !it.media }) {
@@ -416,7 +434,7 @@ internal suspend fun finalizeOperationalAttempt(
         work.attempt < OperationalEventDispatcher.MAX_RETRIES &&
         canRetry()
     ) {
-        findPendingRetryAt()?.let(::RetryDirective)
+        findPendingRetryAt()?.let { RetryDirective(it) }
     } else {
         null
     }
