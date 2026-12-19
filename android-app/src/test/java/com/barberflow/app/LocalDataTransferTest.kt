@@ -1459,7 +1459,7 @@ class LocalDataTransferTest {
     @Test(timeout = 60_000)
     fun `export of a shop with years of robot replies stays restorable`() = withDatabase { sourceDb ->
         val outboxRows = 10_000
-        val replyParagraph = "Olá! Seu horário foi confirmado na Barbearia Exemplo.\n" +
+        val replyParagraph = "Olá! Seu horário foi confirmado no Salão Exemplo.\n" +
             "Dia: quarta-feira, 16/09 às 14:30 · Serviço: Corte + Barba · Profissional: Rafael · Valor: R$ 55,00.\n" +
             "Se precisar mudar, responda menu e escolha 2 para remarcar ou cancelar.\n"
         val replyBody = replyParagraph.repeat(12)
