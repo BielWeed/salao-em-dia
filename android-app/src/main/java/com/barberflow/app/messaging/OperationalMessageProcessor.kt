@@ -40,6 +40,11 @@ class OperationalMessageProcessor(
     internal var lastCarriedOutboxId: String? = null
         private set
 
+    /** Instante seguro para reprocessar um lote recusado só por pequeno adiantamento do relógio (<= MAX_RETRY_DELAY_MS). */
+    @Volatile
+    internal var futureSkewRetryAt: Long? = null
+        private set
+
     // Shares the lock with restore/erase: a batch never writes while local data is being replaced.
     suspend fun process(
         batch: OperationalBatch,
@@ -47,6 +52,7 @@ class OperationalMessageProcessor(
         carriedOwnEvents: List<OperationalEvent> = emptyList(),
     ): SendResult? = DataMaintenanceLock.withProcessingIfIdle withLock@{
         lastCarriedOutboxId = null
+        futureSkewRetryAt = null
         val currentTime = now()
         if (!batch.identityHash.matches(IDENTITY_HASH_REGEX)) return@withLock null
         if (currentTime < 0) {
@@ -61,11 +67,32 @@ class OperationalMessageProcessor(
         ) return@withLock null
         // A fala do dono carregada de uma versão antiga da notificação vale o mesmo: relógio recuado = não se sabe se ela
         // veio antes ou depois da mensagem; na dúvida o robô não responde (o lote inteiro é recusado, como no caso abaixo).
-        val carriedFromFuture = carriedOwnEvents.any { it.own && it.timestamp > currentTime }
-        if (carriedFromFuture || batch.events.any { it.timestamp <= 0 || it.timestamp > currentTime }) {
-            if (settings != null && batch.events.any { !it.own && !it.media && !isEventSeen(it.eventKey) }) {
-                val reason = if (carriedFromFuture || batch.events.any { it.timestamp > currentTime }) {
-                    "Mensagem com horário adiantado em relação ao relógio; o robô não respondeu"
+        val hasInvalidTimestamp = batch.events.any { it.timestamp <= 0 }
+        var maxFutureTimestamp = Long.MIN_VALUE
+        for (event in batch.events) {
+            if (event.timestamp > currentTime && event.timestamp > maxFutureTimestamp) {
+                maxFutureTimestamp = event.timestamp
+            }
+        }
+        for (event in carriedOwnEvents) {
+            if (event.own && event.timestamp > currentTime && event.timestamp > maxFutureTimestamp) {
+                maxFutureTimestamp = event.timestamp
+            }
+        }
+        val hasFutureTimestamp = maxFutureTimestamp > currentTime
+        if (hasInvalidTimestamp || hasFutureTimestamp) {
+            val retryableFutureSkew = !hasInvalidTimestamp &&
+                hasFutureTimestamp &&
+                (maxFutureTimestamp - currentTime) <= OperationalEventDispatcher.MAX_RETRY_DELAY_MS
+            if (retryableFutureSkew) {
+                futureSkewRetryAt = if (maxFutureTimestamp > Long.MAX_VALUE - FUTURE_SKEW_BUFFER_MS) {
+                    Long.MAX_VALUE
+                } else {
+                    maxFutureTimestamp + FUTURE_SKEW_BUFFER_MS
+                }
+            } else if (settings != null && batch.events.any { !it.own && !it.media && !isEventSeen(it.eventKey) }) {
+                val reason = if (hasFutureTimestamp) {
+                    FUTURE_TIMESTAMP_SILENCE_REASON
                 } else {
                     "Mensagem com horário inválido; o robô não respondeu"
                 }
@@ -853,6 +880,12 @@ class OperationalMessageProcessor(
         settings?.diagnostic("$reason ($label)")
     }
 
+    internal fun recordFutureSkewSilence(batch: OperationalBatch) {
+        if (settings != null && batch.events.any { !it.own && !it.media && !isEventSeen(it.eventKey) }) {
+            recordSilence(batch, FUTURE_TIMESTAMP_SILENCE_REASON)
+        }
+    }
+
     private suspend fun recordDismissedConfirmationIfNeeded(
         clientId: String,
         items: List<DispatchItem>,
@@ -1089,6 +1122,9 @@ class OperationalMessageProcessor(
     companion object {
         // The service may be recreated while a callback is finishing. Serialize all instances in this process.
         internal const val LOOP_BREAKER_LIMIT = 3
+        internal const val FUTURE_SKEW_BUFFER_MS = 50L
+        internal const val FUTURE_TIMESTAMP_SILENCE_REASON =
+            "Mensagem com horário adiantado em relação ao relógio; o robô não respondeu"
         private const val ROBOT_ECHO_LOOKBACK = 30
         private val IDENTITY_HASH_REGEX = Regex("wa:[0-9a-f]{64}")
         private val HORIZONTAL_SPACES = Regex("[ \t]+")

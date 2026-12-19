@@ -393,7 +393,23 @@ internal suspend fun finalizeOperationalAttempt(
     settings: MessagingSettings,
     canRetry: suspend () -> Boolean,
     findPendingRetryAt: suspend () -> Long?,
+    futureSkewRetryAt: Long? = null,
+    onFutureSkewExhausted: (suspend () -> Unit)? = null,
 ): RetryDirective? {
+    if (result == null && futureSkewRetryAt != null) {
+        if (work.attempt < OperationalEventDispatcher.MAX_RETRIES && canRetry()) {
+            return RetryDirective(futureSkewRetryAt)
+        }
+        if (work.attempt >= OperationalEventDispatcher.MAX_RETRIES) {
+            if (onFutureSkewExhausted != null) {
+                onFutureSkewExhausted()
+            } else if (work.batch.events.any { !it.own && !it.media }) {
+                val label = work.batch.displayLabel.trim().ifBlank { "Conversa" }
+                settings.diagnostic("${OperationalMessageProcessor.FUTURE_TIMESTAMP_SILENCE_REASON} ($label)")
+            }
+        }
+        return null
+    }
     val retry = if (
         result is SendResult.Unavailable &&
         !MessagingSettings.isQuotaUnavailable(result) &&
@@ -627,6 +643,8 @@ class WhatsAppNotificationService : NotificationListenerService() {
             settings = settings,
             canRetry = { authorized() && currentMatches() },
             findPendingRetryAt = { findOperationalPendingRetryAt(db, batch, processor.lastCarriedOutboxId) },
+            futureSkewRetryAt = processor.futureSkewRetryAt,
+            onFutureSkewExhausted = { processor.recordFutureSkewSilence(batch) },
         )
     }
 

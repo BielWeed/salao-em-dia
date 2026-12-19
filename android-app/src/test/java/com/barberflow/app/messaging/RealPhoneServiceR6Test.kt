@@ -444,4 +444,133 @@ class RealPhoneServiceR6Test {
             keysDir.deleteRecursively()
         }
     }
+
+    // ---------- Defeito A: retry no dispatcher para adiantamento pequeno do relógio ----------
+
+    @Test(timeout = 30_000)
+    fun `future skew retry in dispatcher reprocesses after delay and newer snapshot supersedes pending retry`() = runBlocking {
+        val settings = MessagingSettings(context).apply {
+            setListenerConnected(false)
+            clearLocalData()
+            operationalEnabled = true
+            paused = false
+            setListenerConnected(true)
+        }
+        val prefs = context.getSharedPreferences("messaging_safety", android.content.Context.MODE_PRIVATE)
+        val memoryDb = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java).build().also {
+            it.openHelper.writableDatabase
+        }
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        try {
+            val dao = memoryDb.dao()
+            dao.saveSettings(BotSettingsEntity(paused = true))
+            dao.saveClient(ClientEntity("client-skew", "Cliente", ""))
+            dao.saveService(ServiceEntity("cut", "Corte", 30, 1990))
+            dao.saveProfessional(ProfessionalEntity("barber", "João"))
+            for (day in 1..7) {
+                dao.saveWorkingHours(WorkingHoursEntity("skew-day-$day", "barber", day, 0, 24 * 60))
+            }
+            val chatA = "wa:" + "a".repeat(64)
+            val chatB = "wa:" + "b".repeat(64)
+            dao.saveClient(ClientEntity("client-skew-b", "Outro", ""))
+            val bindings = ConversationBindings(memoryDb)
+            val baseNow = System.currentTimeMillis()
+            bindings.observe(chatA, "Cliente", baseNow - 60_000L)
+            assertTrue(bindings.link(chatA, "client-skew"))
+            assertTrue(bindings.resume(chatA, 0))
+            bindings.observe(chatB, "Outro", baseNow - 60_000L)
+            assertTrue(bindings.link(chatB, "client-skew-b"))
+            assertTrue(bindings.resume(chatB, 0))
+
+            val fake = FakeMessagingAdapter()
+            val chatAAttempts = AtomicInteger(0)
+            val chatADone = CompletableDeferred<SendResult?>()
+            val chatBFirstDone = CompletableDeferred<Unit>()
+            val chatBDone = CompletableDeferred<QueuedOperationalWork>()
+            val chatBAttempts = AtomicInteger(0)
+
+            val dispatcher = OperationalEventDispatcher(
+                scope = scope,
+                now = System::currentTimeMillis,
+                processAttempt = { work ->
+                    val processor = OperationalMessageProcessor(
+                        db = memoryDb,
+                        adapter = fake,
+                        enabled = { true },
+                        now = System::currentTimeMillis,
+                        settings = settings,
+                    )
+                    val result = processor.process(work.batch, work.receivedAt, work.carriedOwnEvents)
+                    val directive = finalizeOperationalAttempt(
+                        result = result,
+                        work = work,
+                        settings = settings,
+                        canRetry = { true },
+                        findPendingRetryAt = { findOperationalPendingRetryAt(memoryDb, work.batch, processor.lastCarriedOutboxId) },
+                        futureSkewRetryAt = processor.futureSkewRetryAt,
+                        onFutureSkewExhausted = { processor.recordFutureSkewSilence(work.batch) },
+                    )
+                    if (work.batch.identityHash == chatA) {
+                        chatAAttempts.incrementAndGet()
+                        if (result == SendResult.Sent) chatADone.complete(result)
+                    } else if (work.batch.identityHash == chatB) {
+                        if (chatBAttempts.incrementAndGet() == 1) {
+                            chatBFirstDone.complete(Unit)
+                        } else if (result == SendResult.Sent) {
+                            chatBDone.complete(work)
+                        }
+                    }
+                    directive
+                },
+            )
+            try {
+                // Parte 1: evento 500 ms no futuro em chatA -> tentativa 0 agenda retry e tentativa 1 responde.
+                val skewedAt = System.currentTimeMillis() + 500L
+                val batchA = OperationalBatch(
+                    identityHash = chatA,
+                    identitySource = OperationalIdentitySource.SHORTCUT,
+                    displayLabel = "Cliente",
+                    events = listOf(OperationalEvent("skew-svc-a1", "oi", skewedAt, own = false)),
+                )
+                assertTrue(dispatcher.enqueue(batchA, "k-skew-a"))
+                val finalA = withTimeout(10_000) { chatADone.await() }
+                assertEquals(SendResult.Sent, finalA)
+                assertTrue("deve ter precisado de nova tentativa apos o atraso: ${chatAAttempts.get()}", chatAAttempts.get() >= 2)
+                assertEquals(1, fake.sent.count { it.first == chatA })
+                assertEquals(0, prefs.getInt("op_failures", 0))
+                assertFalse(settings.paused)
+
+                // Parte 2: retry por adiantamento em chatB é cancelado se chegar snapshot mais novo antes do timer vencer.
+                val delayedAt = System.currentTimeMillis() + 3_500L
+                val oldBatchB = OperationalBatch(
+                    identityHash = chatB,
+                    identitySource = OperationalIdentitySource.SHORTCUT,
+                    displayLabel = "Outro",
+                    events = listOf(OperationalEvent("skew-svc-b-old", "oi", delayedAt, own = false)),
+                )
+                assertTrue(dispatcher.enqueue(oldBatchB, "k-skew-b-old"))
+                withTimeout(10_000) { chatBFirstDone.await() }
+                delay(50)
+
+                val freshBatchB = OperationalBatch(
+                    identityHash = chatB,
+                    identitySource = OperationalIdentitySource.SHORTCUT,
+                    displayLabel = "Outro",
+                    events = listOf(OperationalEvent("skew-svc-b-fresh", "oi", System.currentTimeMillis() - 10L, own = false)),
+                )
+                assertTrue(dispatcher.enqueue(freshBatchB, "k-skew-b-fresh"))
+                val handledB = withTimeout(10_000) { chatBDone.await() }
+                assertEquals("snapshot mais novo deve vencer com attempt 0", 0, handledB.attempt)
+                assertEquals(freshBatchB, handledB.batch)
+                assertEquals(1, fake.sent.count { it.first == chatB })
+            } finally {
+                dispatcher.stopAndJoin()
+            }
+        } finally {
+            scope.cancel()
+            memoryDb.close()
+            settings.setListenerConnected(false)
+            settings.clearLocalData()
+        }
+    }
 }

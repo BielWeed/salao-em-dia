@@ -931,8 +931,8 @@ class OperationalMessageProcessorTest {
             fun proc(gate: suspend () -> Boolean = { true }) =
                 OperationalMessageProcessor(db, fake, gate, now = { clock }, settings = settings)
 
-            // Relógio adiantado
-            assertNull(proc().process(batch(event("ahead", "oi", time = clock + 1_000L))))
+            // Relógio adiantado (acima de MAX_RETRY_DELAY_MS: sem nova tentativa, grava diagnóstico)
+            assertNull(proc().process(batch(event("ahead", "oi", time = clock + 60_000L))))
             assertTrue(settings.lastDiagnostic.contains("adiantado", ignoreCase = true))
             assertTrue(settings.lastDiagnostic.endsWith("(Cliente)"))
 
@@ -967,6 +967,209 @@ class OperationalMessageProcessorTest {
             settings.diagnostic("Estado ativo")
             assertNull(proc().process(batch(activeEvent)))
             assertEquals("Estado ativo", settings.lastDiagnostic)
+        } finally {
+            settings.setListenerConnected(false)
+            settings.clearLocalData()
+        }
+    }
+
+    // ---------- Defeito A: adiantamento pequeno do relógio ----------
+
+    @Test fun `small future clock skew refuses batch exposes futureSkewRetryAt without diagnostic and replies after that instant`() = runBlocking {
+        val settings = MessagingSettings(context).apply {
+            setListenerConnected(false)
+            clearLocalData()
+            operationalEnabled = true
+            paused = false
+            setListenerConnected(true)
+        }
+        try {
+            var prepTime = clock - 30_000L
+            for ((i, text) in listOf("oi", "1", "1", "1", "1", "2").withIndex()) {
+                prepTime += 1_000L
+                assertEquals(
+                    SendResult.Sent,
+                    OperationalMessageProcessor(db, fake, { true }, now = { prepTime })
+                        .process(batch(event("skew-prep-$i", text, time = prepTime))),
+                )
+            }
+            assertEquals("REVIEW", db.dao().conversation(chat)?.step)
+            val repliesBefore = fake.sent.size
+            settings.diagnostic("Nenhum evento")
+
+            var nowMs = clock
+            val confirmEvent = event("skew-confirm", "1", time = clock + 800L)
+            val proc = OperationalMessageProcessor(db, fake, { true }, now = { nowMs }, settings = settings)
+            assertNull(proc.process(batch(confirmEvent)))
+            val expectedRetryAt = confirmEvent.timestamp + OperationalMessageProcessor.FUTURE_SKEW_BUFFER_MS
+            assertEquals(expectedRetryAt, proc.futureSkewRetryAt)
+            assertEquals("Adiantamento pequeno com nova tentativa não deve gravar diagnóstico", "Nenhum evento", settings.lastDiagnostic)
+            assertTrue(db.dao().appointments().first().isEmpty())
+            assertEquals(repliesBefore, fake.sent.size)
+            assertFalse(hasInboundEvent("skew-confirm"))
+
+            nowMs = expectedRetryAt
+            assertEquals(SendResult.Sent, proc.process(batch(confirmEvent)))
+            assertNull(proc.futureSkewRetryAt)
+            assertEquals(1, db.dao().appointments().first().size)
+            assertEquals(repliesBefore + 1, fake.sent.size)
+            assertTrue(fake.sent.last().second.contains("Horário confirmado"))
+
+            // carriedOwnEvents levemente no futuro também recusa e expõe futureSkewRetryAt até esse instante passar.
+            val carriedNow = clock + 10_000L
+            val carriedOwner = event("skew-carried-own", "Já respondi", own = true, time = carriedNow + 800L)
+            val clientAfter = event("skew-carried-client", "menu", time = carriedNow)
+            var carriedClock = carriedNow
+            val carriedProc = OperationalMessageProcessor(db, fake, { true }, now = { carriedClock }, settings = settings)
+            settings.diagnostic("Nenhum evento")
+            assertNull(carriedProc.process(batch(clientAfter), carriedOwnEvents = listOf(carriedOwner)))
+            assertEquals(carriedOwner.timestamp + OperationalMessageProcessor.FUTURE_SKEW_BUFFER_MS, carriedProc.futureSkewRetryAt)
+            assertEquals("Nenhum evento", settings.lastDiagnostic)
+            assertFalse(bindings.get(chat)!!.paused)
+
+            carriedClock = requireNotNull(carriedProc.futureSkewRetryAt)
+            assertNull(carriedProc.process(batch(clientAfter), carriedOwnEvents = listOf(carriedOwner)))
+            assertNull(carriedProc.futureSkewRetryAt)
+            assertTrue("Após o instante do evento próprio, a fala do dono pausa normalmente", bindings.get(chat)!!.paused)
+        } finally {
+            settings.setListenerConnected(false)
+            settings.clearLocalData()
+        }
+    }
+
+    @Test fun `large future skew of 60s and mixed invalid timestamp expose no retry and record diagnostic`() = runBlocking {
+        val settings = MessagingSettings(context).apply {
+            setListenerConnected(false)
+            clearLocalData()
+            operationalEnabled = true
+            paused = false
+            setListenerConnected(true)
+        }
+        try {
+            // 60 s no futuro: sem nova tentativa e diagnóstico gravado.
+            val proc60s = OperationalMessageProcessor(db, fake, { true }, now = { clock }, settings = settings)
+            assertNull(proc60s.process(batch(event("skew-60s", "oi", time = clock + 60_000L))))
+            assertNull(proc60s.futureSkewRetryAt)
+            assertTrue(settings.lastDiagnostic.contains("adiantado", ignoreCase = true))
+            assertTrue(settings.lastDiagnostic.endsWith("(Cliente)"))
+
+            // Fronteira exata (MAX_RETRY_DELAY_MS = 5000 ms) vs 1 ms acima.
+            settings.diagnostic("Nenhum evento")
+            val procExact = OperationalMessageProcessor(db, fake, { true }, now = { clock }, settings = settings)
+            assertNull(procExact.process(batch(event("skew-5s", "oi", time = clock + OperationalEventDispatcher.MAX_RETRY_DELAY_MS))))
+            assertEquals(
+                clock + OperationalEventDispatcher.MAX_RETRY_DELAY_MS + OperationalMessageProcessor.FUTURE_SKEW_BUFFER_MS,
+                procExact.futureSkewRetryAt,
+            )
+            assertEquals("Nenhum evento", settings.lastDiagnostic)
+
+            val procOver = OperationalMessageProcessor(db, fake, { true }, now = { clock }, settings = settings)
+            assertNull(procOver.process(batch(event("skew-over", "oi", time = clock + OperationalEventDispatcher.MAX_RETRY_DELAY_MS + 1L))))
+            assertNull(procOver.futureSkewRetryAt)
+            assertTrue(settings.lastDiagnostic.contains("adiantado", ignoreCase = true))
+
+            // Adiantamento pequeno misturado com timestamp <= 0: nunca agenda retry.
+            settings.diagnostic("Nenhum evento")
+            val procMixed = OperationalMessageProcessor(db, fake, { true }, now = { clock }, settings = settings)
+            assertNull(procMixed.process(batch(event("skew-zero", "oi", time = 0L), event("skew-small", "oi", time = clock + 800L))))
+            assertNull(procMixed.futureSkewRetryAt)
+            assertTrue(settings.lastDiagnostic.contains("adiantado", ignoreCase = true))
+        } finally {
+            settings.setListenerConnected(false)
+            settings.clearLocalData()
+        }
+    }
+
+    @Test fun `finalizeOperationalAttempt schedules retry for futureSkewRetryAt until MAX_RETRIES without counting failure`() = runBlocking {
+        val settings = MessagingSettings(context).apply {
+            setListenerConnected(false)
+            clearLocalData()
+            operationalEnabled = true
+            paused = false
+            setListenerConnected(true)
+        }
+        val prefs = context.getSharedPreferences("messaging_safety", Context.MODE_PRIVATE)
+        try {
+            val skewedBatch = batch(event("fin-skew", "1", time = clock + 800L))
+            val proc = OperationalMessageProcessor(db, fake, { true }, now = { clock }, settings = settings)
+            assertNull(proc.process(skewedBatch))
+            val retryAt = requireNotNull(proc.futureSkewRetryAt)
+            settings.diagnostic("Nenhum evento")
+
+            // attempt = 0 e 1 (< MAX_RETRIES): devolve RetryDirective sem contar falha nem gravar diagnóstico.
+            assertEquals(
+                RetryDirective(retryAt),
+                finalizeOperationalAttempt(
+                    result = null,
+                    work = QueuedOperationalWork(skewedBatch, "k-skew", attempt = 0),
+                    settings = settings,
+                    canRetry = { true },
+                    findPendingRetryAt = { null },
+                    futureSkewRetryAt = retryAt,
+                    onFutureSkewExhausted = { proc.recordFutureSkewSilence(skewedBatch) },
+                ),
+            )
+            assertEquals(
+                RetryDirective(retryAt),
+                finalizeOperationalAttempt(
+                    result = null,
+                    work = QueuedOperationalWork(skewedBatch, "k-skew", attempt = 1),
+                    settings = settings,
+                    canRetry = { true },
+                    findPendingRetryAt = { null },
+                    futureSkewRetryAt = retryAt,
+                    onFutureSkewExhausted = { proc.recordFutureSkewSilence(skewedBatch) },
+                ),
+            )
+            assertEquals(0, prefs.getInt("op_failures", 0))
+            assertEquals("Nenhum evento", settings.lastDiagnostic)
+
+            // canRetry = false (ex.: snapshot trocado ou robô pausado): devolve null sem contar falha nem gravar diagnóstico.
+            assertNull(
+                finalizeOperationalAttempt(
+                    result = null,
+                    work = QueuedOperationalWork(skewedBatch, "k-skew", attempt = 0),
+                    settings = settings,
+                    canRetry = { false },
+                    findPendingRetryAt = { null },
+                    futureSkewRetryAt = retryAt,
+                    onFutureSkewExhausted = { proc.recordFutureSkewSilence(skewedBatch) },
+                ),
+            )
+            assertEquals(0, prefs.getInt("op_failures", 0))
+            assertEquals("Nenhum evento", settings.lastDiagnostic)
+
+            // attempt == MAX_RETRIES: devolve null, grava diagnóstico e continua sem contar falha operacional.
+            assertNull(
+                finalizeOperationalAttempt(
+                    result = null,
+                    work = QueuedOperationalWork(skewedBatch, "k-skew", attempt = OperationalEventDispatcher.MAX_RETRIES),
+                    settings = settings,
+                    canRetry = { true },
+                    findPendingRetryAt = { null },
+                    futureSkewRetryAt = retryAt,
+                    onFutureSkewExhausted = { proc.recordFutureSkewSilence(skewedBatch) },
+                ),
+            )
+            assertEquals(0, prefs.getInt("op_failures", 0))
+            assertFalse(settings.paused)
+            assertTrue(settings.lastDiagnostic.contains("adiantado", ignoreCase = true))
+            assertTrue(settings.lastDiagnostic.endsWith("(Cliente)"))
+
+            // Também funciona sem callback explícito quando finalizeOperationalAttempt é chamado diretamente.
+            settings.diagnostic("Nenhum evento")
+            assertNull(
+                finalizeOperationalAttempt(
+                    result = null,
+                    work = QueuedOperationalWork(skewedBatch, "k-skew", attempt = OperationalEventDispatcher.MAX_RETRIES),
+                    settings = settings,
+                    canRetry = { true },
+                    findPendingRetryAt = { null },
+                    futureSkewRetryAt = retryAt,
+                ),
+            )
+            assertEquals(0, prefs.getInt("op_failures", 0))
+            assertTrue(settings.lastDiagnostic.contains("adiantado", ignoreCase = true))
         } finally {
             settings.setListenerConnected(false)
             settings.clearLocalData()
