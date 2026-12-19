@@ -3,8 +3,20 @@ package com.barberflow.app.messaging
 import android.app.Notification
 import android.app.Person
 import android.os.Process
+import android.provider.Settings
 import android.service.notification.StatusBarNotification
+import androidx.room.Room
+import com.barberflow.app.activation.ActivationResult
+import com.barberflow.app.activation.ActivationRuntime
+import com.barberflow.app.activation.TestKeys
+import com.barberflow.app.data.AppDatabase
+import com.barberflow.app.data.BotSettingsEntity
+import com.barberflow.app.data.ClientEntity
 import com.barberflow.app.data.DataMaintenanceLock
+import com.barberflow.app.data.ProfessionalEntity
+import com.barberflow.app.data.ServiceEntity
+import com.barberflow.app.data.WorkingHoursEntity
+import com.barberflow.licensing.DeviceCode
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -12,6 +24,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
@@ -23,7 +36,9 @@ import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
+import java.io.File
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 
 /**
@@ -281,6 +296,150 @@ class RealPhoneServiceR6Test {
             controller.destroy()
             settings.setListenerConnected(false)
             settings.clearLocalData()
+        }
+    }
+
+    // ---------- B6: bandeja ilegível não pode virar aviso falso de confirmação dispensada ----------
+
+    @Test(timeout = 30_000)
+    fun `unreadable tray does not record dismissed confirmation warning`() = runBlocking {
+        File(context.noBackupFilesDir, "activation.v1").delete()
+        ActivationRuntime.resetForTest()
+        val keysDir = File(context.cacheDir, "b6-keys-${System.nanoTime()}").apply { mkdirs() }
+        Settings.Secure.putString(context.contentResolver, Settings.Secure.ANDROID_ID, "0123456789abcdef")
+        val keys = TestKeys(keysDir)
+        val deviceId = DeviceCode.deviceIdFor("0123456789abcdef", context.packageName)
+        val activation = ActivationRuntime.newController(context, keys.verifier)
+        activation.initialize()
+        assertEquals(ActivationResult.ACTIVATED, activation.activate(keys.issuer().issue(deviceId)))
+        ActivationRuntime.setForTest(activation)
+
+        val settings = MessagingSettings(context).apply {
+            setListenerConnected(false)
+            clearLocalData()
+            operationalEnabled = true
+            paused = false
+        }
+        val memoryDb = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java).build().also {
+            it.openHelper.writableDatabase
+        }
+        val controller = Robolectric.buildService(WhatsAppNotificationService::class.java).create()
+        try {
+            val dao = memoryDb.dao()
+            dao.saveSettings(BotSettingsEntity(paused = true))
+            dao.saveClient(ClientEntity("client-b6", "João Silva", ""))
+            dao.saveService(ServiceEntity("cut", "Corte", 30, 1990))
+            dao.saveProfessional(ProfessionalEntity("barber", "João"))
+            for (day in 1..7) {
+                dao.saveWorkingHours(WorkingHoursEntity("day-$day", "barber", day, 0, 24 * 60))
+            }
+
+            val now = System.currentTimeMillis()
+            val self = Person.Builder().setName("Loja").setKey("self").build()
+            val peer = Person.Builder().setName("João Silva").setKey("peer-b6").build()
+            fun makeSbn(id: Int, shortcut: String, body: String, at: Long): StatusBarNotification =
+                StatusBarNotification(
+                    "com.whatsapp.w4b",
+                    "com.whatsapp.w4b",
+                    id,
+                    null,
+                    0,
+                    0,
+                    0,
+                    Notification.Builder(context, "test")
+                        .setSmallIcon(android.R.drawable.ic_dialog_info)
+                        .setShortcutId(shortcut)
+                        .setStyle(
+                            Notification.MessagingStyle(self)
+                                .setGroupConversation(false)
+                                .addMessage(Notification.MessagingStyle.Message(body, at, peer)),
+                        )
+                        .build(),
+                    Process.myUserHandle(),
+                    at,
+                )
+
+            val confirmSbn = makeSbn(1, "chat-b6", "1", now - 1_000L)
+            val confirmBatch = requireNotNull(
+                OperationalNotificationParser.parse("com.whatsapp.w4b", 7L, confirmSbn.notification),
+            )
+            val chatId = confirmBatch.identityHash
+            val confirmEventKey = confirmBatch.events.single().eventKey
+
+            val bindings = ConversationBindings(memoryDb)
+            bindings.observe(chatId, "João Silva", now - 30_000L)
+            assertTrue(bindings.link(chatId, "client-b6"))
+            assertTrue(bindings.resume(chatId, 0))
+
+            // Leva a conversa até REVIEW (escolhendo o 2º dia no menu de datas para sempre haver horário futuro).
+            val setupAdapter = FakeMessagingAdapter()
+            var setupTime = now - 20_000L
+            for ((index, body) in listOf("oi", "1", "1", "1", "2", "1").withIndex()) {
+                setupTime += 1_000L
+                val stepBatch = OperationalBatch(
+                    identityHash = chatId,
+                    identitySource = OperationalIdentitySource.SHORTCUT,
+                    displayLabel = "João Silva",
+                    events = listOf(OperationalEvent("b6-pre-$index", body, setupTime, own = false)),
+                )
+                OperationalMessageProcessor(memoryDb, setupAdapter, { true }, now = { setupTime }).process(stepBatch)
+            }
+            assertEquals("REVIEW", dao.conversation(chatId)?.step)
+
+            val service = controller.get()
+            service.databaseProvider = { memoryDb }
+            service.profileSerialProvider = { 7L }
+            service.activeNotificationsProvider = { emptyArray() }
+            service.onListenerConnected()
+
+            val failTray = AtomicBoolean(false)
+            val trayErrors = AtomicInteger(0)
+            val twoErrorsSeen = CompletableDeferred<Unit>()
+            val sentinelChecked = CompletableDeferred<Unit>()
+
+            service.replyPacing = ReplyPacing { failTray.set(true) }
+            service.activeNotificationsProvider = {
+                if (failTray.get()) {
+                    if (trayErrors.incrementAndGet() >= 2) twoErrorsSeen.complete(Unit)
+                    throw SecurityException("ouvinte indisponível")
+                }
+                arrayOf(confirmSbn)
+            }
+
+            service.onNotificationPosted(confirmSbn)
+            withTimeout(10_000) { twoErrorsSeen.await() }
+
+            // Item sentinela na mesma fila serial: só começa depois que o processamento do confirmSbn terminou.
+            service.activeNotificationsProvider = {
+                sentinelChecked.complete(Unit)
+                emptyArray()
+            }
+            service.onNotificationPosted(makeSbn(2, "chat-b6-sentinel", "oi", now))
+            withTimeout(10_000) { sentinelChecked.await() }
+
+            assertEquals(1, dao.appointments().first().count { it.status == "CONFIRMED" })
+            assertEquals("PENDING", dao.outboxMessage("reply:$confirmEventKey")?.state)
+            assertTrue(
+                "bandeja ilegível (SecurityException) não pode gravar aviso de confirmação dispensada: ${settings.dismissedConfirmationWarnings}",
+                settings.dismissedConfirmationWarnings.isEmpty(),
+            )
+
+            // Função pura: bandeja nula/exceção = Unreadable; bandeja legível sem a chave = Missing; presente = Found.
+            assertEquals(TrayNotificationLookup.Unreadable, lookupTrayNotification(confirmSbn.key, { null }))
+            assertEquals(
+                TrayNotificationLookup.Unreadable,
+                lookupTrayNotification(confirmSbn.key, { throw SecurityException("sem bandeja") }),
+            )
+            assertEquals(TrayNotificationLookup.Missing, lookupTrayNotification(confirmSbn.key, { emptyArray() }))
+            assertEquals(TrayNotificationLookup.Found(confirmSbn), lookupTrayNotification(confirmSbn.key, { arrayOf(confirmSbn) }))
+        } finally {
+            controller.destroy()
+            memoryDb.close()
+            settings.setListenerConnected(false)
+            settings.clearLocalData()
+            ActivationRuntime.resetForTest()
+            File(context.noBackupFilesDir, "activation.v1").delete()
+            keysDir.deleteRecursively()
         }
     }
 }

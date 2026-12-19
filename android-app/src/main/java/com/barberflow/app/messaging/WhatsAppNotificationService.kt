@@ -431,6 +431,36 @@ internal suspend fun findOperationalPendingRetryAt(
         ?.nextAttemptAt
 }
 
+internal sealed interface TrayNotificationLookup {
+    data class Found(val notification: StatusBarNotification) : TrayNotificationLookup
+    data object Missing : TrayNotificationLookup
+    data object Unreadable : TrayNotificationLookup
+}
+
+/**
+ * Separa "li a bandeja e a notificação não está mais lá" ([TrayNotificationLookup.Missing]) de
+ * "não consegui ler a bandeja" ([TrayNotificationLookup.Unreadable]: `activeNotifications` nulo ou exceção).
+ * Só `Missing` conta como notificação dispensada pelo dono/WhatsApp.
+ */
+internal fun lookupTrayNotification(
+    notificationKey: String,
+    readActiveNotifications: () -> Array<StatusBarNotification>?,
+    onUnreadable: () -> Unit = {},
+): TrayNotificationLookup = try {
+    val active = readActiveNotifications()
+    if (active == null) {
+        TrayNotificationLookup.Unreadable
+    } else {
+        val found = active.firstOrNull { it.key == notificationKey }
+        if (found != null) TrayNotificationLookup.Found(found) else TrayNotificationLookup.Missing
+    }
+} catch (cancelled: CancellationException) {
+    throw cancelled
+} catch (_: RuntimeException) {
+    onUnreadable()
+    TrayNotificationLookup.Unreadable
+}
+
 class WhatsAppNotificationService : NotificationListenerService() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val events = Channel<Pair<IncomingMessage, Notification>>(32)
@@ -513,14 +543,18 @@ class WhatsAppNotificationService : NotificationListenerService() {
         }
         val batch = work.batch
         val notificationKey = work.notificationKey
-        fun currentNotification(): StatusBarNotification? = try {
-            (activeNotificationsProvider?.invoke() ?: activeNotifications)?.firstOrNull { it.key == notificationKey }
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (_: RuntimeException) {
-            settings.diagnostic("Notificações do Android indisponíveis no momento.")
-            null
-        }
+        fun lookupCurrentNotification(): TrayNotificationLookup = lookupTrayNotification(
+            notificationKey = notificationKey,
+            readActiveNotifications = {
+                val provider = activeNotificationsProvider
+                if (provider != null) provider() else activeNotifications
+            },
+            onUnreadable = {
+                settings.diagnostic("Notificações do Android indisponíveis no momento.")
+            },
+        )
+        fun currentNotification(): StatusBarNotification? =
+            (lookupCurrentNotification() as? TrayNotificationLookup.Found)?.notification
         fun currentMatches(): Boolean = try {
             val current = currentNotification()
             if (current == null || current.user != Process.myUserHandle()) {
@@ -577,7 +611,7 @@ class WhatsAppNotificationService : NotificationListenerService() {
             settings = settings,
             replyPacing = pacedRunner,
             snapshotCurrent = { currentMatches() },
-            notificationDismissed = { currentNotification() == null },
+            notificationDismissed = { lookupCurrentNotification() === TrayNotificationLookup.Missing },
             resetBackoffOnEmpty = work.attempt == 0,
             onOwnerNotice = { notice -> OwnerNoticeDelivery.deliver(applicationContext, db, notice) },
         )

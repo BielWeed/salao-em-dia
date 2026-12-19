@@ -2298,4 +2298,102 @@ class OperationalMessageProcessorTest {
             settings.clearLocalData()
         }
     }
+
+    @Test fun `unavailable confirmation after dismissal between gate and send records warning`() = runBlocking {
+        val settings = MessagingSettings(context).apply {
+            setListenerConnected(false)
+            clearLocalData()
+            operationalEnabled = true
+            paused = false
+            setListenerConnected(true)
+        }
+        try {
+            val setup = listOf("oi", "1", "1", "1", "1", "2")
+            processor().process(batch(*setup.mapIndexed { i, text -> event("b1-setup-$i", text, time = clock - 20 + i) }.toTypedArray()))
+            assertEquals("REVIEW", db.dao().conversation(chat)?.step)
+
+            var snapshotValid = true
+            var dismissed = false
+            val dismissedBetweenGateAndSend = object : MessagingAdapter {
+                override suspend fun send(conversationId: String, body: String): SendResult {
+                    // A notificação some exatamente entre o gate (OutboxDispatcher) e a entrega.
+                    snapshotValid = false
+                    dismissed = true
+                    return SendResult.Unavailable("Notificação indisponível")
+                }
+            }
+            val result = OperationalMessageProcessor(
+                db = db,
+                adapter = dismissedBetweenGateAndSend,
+                enabled = { true },
+                now = { clock },
+                settings = settings,
+                snapshotCurrent = { snapshotValid },
+                notificationDismissed = { dismissed },
+            ).process(batch(event("b1-confirm", "1", time = clock)))
+
+            assertEquals(SendResult.Unavailable("Notificação indisponível"), result)
+            assertEquals(1, db.dao().appointments().first().size)
+            val row = requireNotNull(db.dao().outboxMessage("reply:b1-confirm"))
+            assertEquals("regra de nova tentativa preservada: linha volta a PENDING", "PENDING", row.state)
+            assertEquals(1, row.attempts)
+            assertEquals(clock + 1_000L, row.nextAttemptAt)
+            val expectedWarning =
+                "A resposta para Cliente já foi gravada na agenda, mas não foi enviada. Confira a conversa no WhatsApp."
+            assertEquals(
+                listOf(DismissedConfirmationWarning(expectedWarning, clock)),
+                settings.dismissedConfirmationWarnings,
+            )
+            assertEquals(expectedWarning, settings.lastDiagnostic)
+        } finally {
+            settings.setListenerConnected(false)
+            settings.clearLocalData()
+        }
+    }
+
+    @Test fun `echo of reply acknowledged with Ja conferi does not pause conversation`() = runBlocking {
+        val throwingAdapter = object : MessagingAdapter {
+            override suspend fun send(conversationId: String, body: String): SendResult =
+                throw IllegalStateException("falha em voo")
+        }
+        val first = OperationalMessageProcessor(db, throwingAdapter, { true }, now = { clock - 2 })
+            .process(batch(event("b4-hi", "oi", time = clock - 2)))
+        assertTrue(first is SendResult.Failed)
+        val uncertainRow = requireNotNull(db.dao().outboxMessage("reply:b4-hi"))
+        assertEquals("UNCERTAIN", uncertainRow.state)
+        assertEquals(1, uncertainRow.attempts)
+
+        // Barbeiro toca "Já conferi": a linha UNCERTAIN vira FAILED mantendo attempts > 0.
+        assertEquals(1, db.dao().acknowledgeUncertainOutbox())
+        val failedRow = requireNotNull(db.dao().outboxMessage("reply:b4-hi"))
+        assertEquals("FAILED", failedRow.state)
+        assertEquals(1, failedRow.attempts)
+
+        // Eco da própria resposta chega depois: não pode pausar a conversa como fala humana.
+        val afterEcho = processor().process(
+            batch(
+                event("b4-echo", failedRow.body, own = true, time = clock - 1),
+                event("b4-next", "1", time = clock),
+            ),
+        )
+        assertEquals(SendResult.Sent, afterEcho)
+        assertFalse("eco de resposta marcada com Já conferi não pode pausar a conversa", bindings.get(chat)!!.paused)
+        assertTrue(hasInboundEvent("b4-echo"))
+        assertEquals(1, fake.sent.size)
+        assertEquals("SERVICES", db.menus().get(chat)?.kind)
+
+        // Controle: linha FAILED sem nenhuma tentativa de envio (attempts == 0) não conta como eco.
+        assertNotEquals(
+            -1L,
+            db.dao().enqueue(
+                OutboxEntity("failed-never-tried", chat, "Texto nunca tentado", "failed-never-tried", state = "FAILED", attempts = 0),
+            ),
+        )
+        assertNull(
+            processor().process(
+                batch(event("b4-own-zero-attempts", "Texto nunca tentado", own = true, time = clock)),
+            ),
+        )
+        assertTrue(bindings.get(chat)!!.paused)
+    }
 }

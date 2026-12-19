@@ -275,4 +275,179 @@ class RealPhoneR6Test : BarberWaitingTestBase() {
         assertEquals(1, sent().size)
         assertTrue(sent().single().contains("nome", ignoreCase = true))
     }
+
+    // ---------- B2: confirmacao pendente descartada por lote novo / editado / apagado ----------
+
+    @Test fun `pending confirmation missing from the new batch warns the barber`() = runBlocking {
+        goToReview()
+        t += 1_000L
+        val confirmEvent = event("b2-confirm", "1", t)
+        var snapshotValid = true
+        assertNull(
+            proc(
+                pacing = ReplyPacing { snapshotValid = false },
+                snapshotCurrent = { snapshotValid },
+            ).process(batch(confirmEvent)),
+        )
+        assertEquals(1, db.dao().appointments().first().count { it.status == "CONFIRMED" })
+        assertEquals("PENDING", db.dao().outboxMessage("reply:b2-confirm")?.state)
+        assertTrue(sent().isEmpty())
+        assertTrue(settings.dismissedConfirmationWarnings.isEmpty())
+
+        // Novo lote traz apenas "valeu" (sem o "1"): a confirmacao pendente morre e o barbeiro precisa ser avisado.
+        t += 1_000L
+        val thanksEvent = event("b2-valeu", "valeu", t)
+        assertEquals(SendResult.Sent, proc().process(batch(thanksEvent)))
+        assertEquals("CANCELLED", db.dao().outboxMessage("reply:b2-confirm")?.state)
+        val expectedWarning =
+            "A resposta para João Silva já foi gravada na agenda, mas não foi enviada. Confira a conversa no WhatsApp."
+        assertEquals(
+            listOf(DismissedConfirmationWarning(expectedWarning, t)),
+            settings.dismissedConfirmationWarnings,
+        )
+
+        // Controle 1: se a confirmacao ja gerou aviso de notificacao dispensada, cancelar depois nao avisa de novo.
+        settings.clearDismissedConfirmationWarnings()
+        val chatDismissed = "wa:" + "c".repeat(64)
+        db.dao().saveClient(ClientEntity("client-b2-dismissed", "Carlos Lima", ""))
+        bindings.observe(chatDismissed, "Carlos Lima", t)
+        assertTrue(bindings.link(chatDismissed, "client-b2-dismissed"))
+        assertTrue(bindings.resume(chatDismissed, 0))
+        for ((i, body) in listOf("oi", "1", "1", "1", "1", "2").withIndex()) {
+            t += 1_000L
+            proc().process(batch(event("b2-d-pre$i", body, t), chatId = chatDismissed))
+        }
+        assertEquals("REVIEW", db.dao().conversation(chatDismissed)?.step)
+
+        t += 1_000L
+        val dismissedConfirm = event("b2-d-confirm", "1", t)
+        var snapshotValidD = true
+        var dismissedD = false
+        val dismissedProc = OperationalMessageProcessor(
+            db = db,
+            adapter = gated,
+            enabled = { !settings.paused },
+            now = { t },
+            onDispatch = { expected = it },
+            settings = settings,
+            replyPacing = ReplyPacing {
+                snapshotValidD = false
+                dismissedD = true
+            },
+            snapshotCurrent = { snapshotValidD },
+            notificationDismissed = { dismissedD },
+        )
+        assertNull(dismissedProc.process(batch(dismissedConfirm, chatId = chatDismissed)))
+        assertEquals("PENDING", db.dao().outboxMessage("reply:b2-d-confirm")?.state)
+        assertEquals(1, settings.dismissedConfirmationWarnings.size)
+
+        // Barbeiro tocou "Ja conferi": quando o lote novo sem o "1" cancela a linha, nao reabre o aviso.
+        assertEquals(1, settings.clearDismissedConfirmationWarnings())
+        t += 1_000L
+        assertEquals(SendResult.Sent, proc().process(batch(event("b2-d-valeu", "valeu", t), chatId = chatDismissed)))
+        assertEquals("CANCELLED", db.dao().outboxMessage("reply:b2-d-confirm")?.state)
+        assertTrue(settings.dismissedConfirmationWarnings.isEmpty())
+
+        // Controle 2: se o proprio cliente cancela o horario pelo robo no lote novo, a confirmacao anterior ja caiu pelo cancelamento e nao gera aviso falso.
+        val chatSelfCancel = "wa:" + "d".repeat(64)
+        db.dao().saveClient(ClientEntity("client-b2-cancel", "Pedro Alves", ""))
+        bindings.observe(chatSelfCancel, "Pedro Alves", t)
+        assertTrue(bindings.link(chatSelfCancel, "client-b2-cancel"))
+        assertTrue(bindings.resume(chatSelfCancel, 0))
+        for ((i, body) in listOf("oi", "1", "1", "1", "1", "3").withIndex()) {
+            t += 1_000L
+            proc().process(batch(event("b2-c-pre$i", body, t), chatId = chatSelfCancel))
+        }
+        assertEquals("REVIEW", db.dao().conversation(chatSelfCancel)?.step)
+
+        t += 1_000L
+        var snapshotValidC = true
+        assertNull(
+            proc(
+                pacing = ReplyPacing { snapshotValidC = false },
+                snapshotCurrent = { snapshotValidC },
+            ).process(batch(event("b2-c-confirm", "1", t), chatId = chatSelfCancel)),
+        )
+        assertEquals("PENDING", db.dao().outboxMessage("reply:b2-c-confirm")?.state)
+
+        val cancelEvents = listOf("menu", "2", "1", "2", "1").mapIndexed { idx, body ->
+            t += 1_000L
+            event("b2-c-cancel-$idx", body, t)
+        }
+        assertEquals(SendResult.Sent, proc().process(batch(*cancelEvents.toTypedArray(), chatId = chatSelfCancel)))
+        assertEquals("CANCELLED", db.dao().outboxMessage("reply:b2-c-confirm")?.state)
+        assertTrue(
+            "cancelamento do proprio horario pelo robo nao deve gerar aviso de confirmacao nao enviada",
+            settings.dismissedConfirmationWarnings.isEmpty(),
+        )
+    }
+
+    @Test fun `edited or deleted confirmation during pacing cancels pending row and warns the barber`() = runBlocking {
+        // Parte A: cliente edita o "1" durante a espera (mesmo timestamp, nova chave).
+        goToReview()
+        t += 1_000L
+        val editTs = t
+        var snapshotValid = true
+        assertNull(
+            proc(
+                pacing = ReplyPacing { snapshotValid = false },
+                snapshotCurrent = { snapshotValid },
+            ).process(batch(event("b2-edit-1", "1", editTs))),
+        )
+        assertEquals(1, db.dao().appointments().first().count { it.status == "CONFIRMED" })
+        assertEquals("PENDING", db.dao().outboxMessage("reply:b2-edit-1")?.state)
+        assertTrue(settings.dismissedConfirmationWarnings.isEmpty())
+
+        assertNull(proc().process(batch(event("b2-edit-replaced", "opa", editTs))))
+        assertEquals("CANCELLED", db.dao().outboxMessage("reply:b2-edit-1")?.state)
+        assertTrue(sent().isEmpty())
+        val expectedEditWarning =
+            "A resposta para João Silva já foi gravada na agenda, mas não foi enviada. Confira a conversa no WhatsApp."
+        assertEquals(
+            listOf(DismissedConfirmationWarning(expectedEditWarning, editTs)),
+            settings.dismissedConfirmationWarnings,
+        )
+
+        // Parte B: cliente apaga o "1" durante a espera (mesmo timestamp, marcador de mensagem apagada/midia).
+        settings.clearDismissedConfirmationWarnings()
+        val chatDel = "wa:" + "e".repeat(64)
+        db.dao().saveClient(ClientEntity("client-b2-del", "Maria Souza", ""))
+        bindings.observe(chatDel, "Maria Souza", t)
+        assertTrue(bindings.link(chatDel, "client-b2-del"))
+        assertTrue(bindings.resume(chatDel, 0))
+        for ((i, body) in listOf("oi", "1", "1", "1", "1", "2").withIndex()) {
+            t += 1_000L
+            proc().process(batch(event("b2-del-pre$i", body, t), chatId = chatDel))
+        }
+        assertEquals("REVIEW", db.dao().conversation(chatDel)?.step)
+
+        t += 1_000L
+        val delTs = t
+        var snapshotValidDel = true
+        assertNull(
+            proc(
+                pacing = ReplyPacing { snapshotValidDel = false },
+                snapshotCurrent = { snapshotValidDel },
+            ).process(batch(event("b2-del-1", "1", delTs), chatId = chatDel)),
+        )
+        assertEquals("PENDING", db.dao().outboxMessage("reply:b2-del-1")?.state)
+        assertTrue(settings.dismissedConfirmationWarnings.isEmpty())
+
+        val deletedEvent = OperationalEvent(
+            eventKey = "b2-del-gone",
+            body = "🚫 Mensagem apagada",
+            timestamp = delTs,
+            own = false,
+            media = true,
+            mediaFromBodyOnly = true,
+        )
+        assertNull(proc().process(batch(deletedEvent, chatId = chatDel)))
+        assertEquals("CANCELLED", db.dao().outboxMessage("reply:b2-del-1")?.state)
+        val expectedDelWarning =
+            "A resposta para Maria Souza já foi gravada na agenda, mas não foi enviada. Confira a conversa no WhatsApp."
+        assertEquals(
+            listOf(DismissedConfirmationWarning(expectedDelWarning, delTs)),
+            settings.dismissedConfirmationWarnings,
+        )
+    }
 }

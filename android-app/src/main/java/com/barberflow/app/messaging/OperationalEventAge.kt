@@ -25,4 +25,12 @@ internal object OperationalEventAge {
         }
         return now - timestamp <= limit + extraMs
     }
+
+    /**
+     * Fala própria ("Você"): dispensa a regra de chegada de 5 min (se o ouvinte ficou fora e voltou depois, o robô
+     * ainda precisa enxergar que o barbeiro já respondeu para não falar por cima). Mantém o teto de 30 min contados do
+     * horário da fala; relógio adiantado, `automationSince` e deduplicação ficam com o processador.
+     */
+    fun observableOwn(timestamp: Long, now: Long): Boolean =
+        now - timestamp <= ANSWER_LIMIT_MS
 }

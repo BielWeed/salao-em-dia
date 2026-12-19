@@ -296,6 +296,20 @@ class RobotWatchdogTest {
         assertNull("robô nunca ligado não posta aviso de ativação", alert())
     }
 
+    @Test fun `no license with paused robot turns watchdog off without alarm`() {
+        MessagingSettings(context).paused = true
+        RobotWatchdog.arm(context)
+        assertEquals(1, alarms().size)
+        robotLicenseProvider = { false }
+
+        RobotWatchdog.run(context)
+
+        assertEquals(0, rebinds)
+        assertNull("robô pausado sem licença não levanta alarme de ativação", alert())
+        assertTrue("o vigia continua se desligando sem licença", alarms().isEmpty())
+        assertNotNull(shadowOf(RuntimeEnvironment.getApplication()).nextStoppedService)
+    }
+
     @Test fun `a run delivers a pending alert signal that nobody drained`() {
         val settings = MessagingSettings(context)
         MessagingSettings(context).setListenerConnected(true)

@@ -562,6 +562,39 @@ class PeakCoalescingTest {
         assertFalse(bindings.get(chat)!!.paused)
     }
 
+    @Test fun `owner reply seen 6 minutes late after a listener outage still pauses the conversation`() = runBlocking {
+        val t1000 = Instant.parse("2026-09-16T13:00:00Z").toEpochMilli() // 10:00 America/Sao_Paulo
+        val t100030 = t1000 + 30_000L
+        val t100630 = t1000 + 6 * minute + 30_000L
+        val oi = event("outage-oi", "oi", own = false, time = t1000)
+        val owner = event("outage-owner", "Pode deixar que eu te atendo", own = true, time = t100030)
+        val client = event("outage-client", "tudo bem?", own = false, time = t100630)
+        val received = mapOf(
+            oi.eventKey to t100630,
+            owner.eventKey to t100630,
+            client.eventKey to t100630,
+        )
+
+        val result = processorAt(t100630).process(batch(oi, owner, client), receivedAt = received)
+
+        assertNull("fala do barbeiro vista 6 min depois de queda do ouvinte precisa calar o robô", result)
+        assertTrue(bindings.get(chat)!!.paused)
+        assertTrue(hasInboundEvent(owner.eventKey))
+        assertTrue(fake.sent.isEmpty())
+        assertFalse(hasReplyRow("reply:${client.eventKey}"))
+
+        // Após devolver ao robô, a mesma fala já registrada (e anterior a automationSince) não pausa de novo.
+        assertTrue(bindings.resume(chat, t100630))
+        val later = t100630 + 1_000L
+        val followUp = event("outage-after-resume", "oi", own = false, time = later)
+        val afterResume = processorAt(later).process(
+            batch(owner, followUp),
+            receivedAt = mapOf(owner.eventKey to t100630, followUp.eventKey to later),
+        )
+        assertEquals(SendResult.Sent, afterResume)
+        assertFalse(bindings.get(chat)!!.paused)
+    }
+
     // ---------- fila + processador juntos ----------
 
     @Test(timeout = 60_000)

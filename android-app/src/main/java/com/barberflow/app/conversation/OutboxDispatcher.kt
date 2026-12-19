@@ -10,6 +10,7 @@ import com.barberflow.app.messaging.SendResult
 import com.barberflow.app.messaging.truncateOutboundBody
 import androidx.room.withTransaction
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
 import kotlin.coroutines.AbstractCoroutineContextElement
 import kotlin.coroutines.CoroutineContext
@@ -124,11 +125,13 @@ class OutboxDispatcher(
         if (retryUnavailable && !quotaBlocked && result is SendResult.Unavailable && attemptsBefore < 2) {
             val delay = if (attemptsBefore == 0) 1_000L else 5_000L
             val next = Math.addExact(now(), delay)
-            db.withTransaction {
-                // Nada foi entregue: o aviso volta com o próprio texto, e a próxima tentativa monta o texto de novo.
-                if (bodyOverwritten) db.dao().setClaimedOutboxBody(id, message.body)
-                db.dao().retryOutbox(id, next)
-                for (partner in partners) db.dao().retryOutbox(partner.id, next)
+            withContext(NonCancellable) {
+                db.withTransaction {
+                    // Nada foi entregue: o aviso volta com o próprio texto, e a próxima tentativa monta o texto de novo.
+                    if (bodyOverwritten) db.dao().setClaimedOutboxBody(id, message.body)
+                    db.dao().retryOutbox(id, next)
+                    for (partner in partners) db.dao().retryOutbox(partner.id, next)
+                }
             }
         } else {
             val terminalState = when {
@@ -136,9 +139,11 @@ class OutboxDispatcher(
                 result is SendResult.Unavailable && (quotaBlocked || cancelOnUnavailable) -> "CANCELLED"
                 else -> "FAILED"
             }
-            db.withTransaction {
-                db.dao().finishOutbox(id, terminalState)
-                for (partner in partners) db.dao().finishOutbox(partner.id, terminalState)
+            withContext(NonCancellable) {
+                db.withTransaction {
+                    db.dao().finishOutbox(id, terminalState)
+                    for (partner in partners) db.dao().finishOutbox(partner.id, terminalState)
+                }
             }
         }
         return result

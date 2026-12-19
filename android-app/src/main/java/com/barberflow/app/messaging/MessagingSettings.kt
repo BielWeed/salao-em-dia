@@ -130,6 +130,7 @@ class MessagingSettings(
     internal fun recordDismissedConfirmationWarning(
         message: String,
         atEpochMs: Long = now(),
+        warnedOutboxIds: Collection<String> = emptyList(),
     ) = synchronized(operationalLock) {
         val clean = message.trim()
         if (clean.isEmpty()) return@synchronized
@@ -145,7 +146,21 @@ class MessagingSettings(
                     .put("recordedAt", item.recordedAt),
             )
         }
-        check(preferences.edit().putString(KEY_DISMISSED_CONFIRMATIONS, array.toString()).commit())
+        val editor = preferences.edit().putString(KEY_DISMISSED_CONFIRMATIONS, array.toString())
+        val newIds = warnedOutboxIds.asSequence().map { it.trim() }.filter { it.isNotEmpty() }.distinct().toList()
+        if (newIds.isNotEmpty()) {
+            val previousIds = readWarnedConfirmationOutboxIds().filterNot { it in newIds }
+            val mergedIds = (newIds + previousIds).take(MAX_WARNED_CONFIRMATION_OUTBOX_IDS)
+            val idsArray = JSONArray()
+            for (id in mergedIds) idsArray.put(id)
+            editor.putString(KEY_WARNED_CONFIRMATION_OUTBOX_IDS, idsArray.toString())
+        }
+        check(editor.commit())
+    }
+
+    internal fun isConfirmationWarningRecorded(outboxId: String): Boolean = synchronized(operationalLock) {
+        val clean = outboxId.trim()
+        clean.isNotEmpty() && clean in readWarnedConfirmationOutboxIds()
     }
 
     fun clearDismissedConfirmationWarnings(): Int = synchronized(operationalLock) {
@@ -490,6 +505,22 @@ class MessagingSettings(
         }
     }
 
+    private fun readWarnedConfirmationOutboxIds(): List<String> {
+        val raw = preferences.getString(KEY_WARNED_CONFIRMATION_OUTBOX_IDS, null) ?: return emptyList()
+        if (raw.isBlank()) return emptyList()
+        return try {
+            val array = JSONArray(raw)
+            buildList(array.length()) {
+                for (i in 0 until array.length()) {
+                    val id = array.optString(i, "").trim()
+                    if (id.isNotEmpty()) add(id)
+                }
+            }
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
     // A pause the owner (or a safety stop) already set must never be turned into one that resumes by itself:
     // `paused` is read outside this lock before the claim, so the 301st claim can land right after "Pausar".
     private fun isPausedByOtherReason(): Boolean =
@@ -561,7 +592,9 @@ class MessagingSettings(
         private const val SIGNAL_FAILURES = "failures"
         private const val SIGNAL_HOURLY_PREFIX = "hourly:"
         private const val KEY_DISMISSED_CONFIRMATIONS = "op_dismissed_confirmations"
+        private const val KEY_WARNED_CONFIRMATION_OUTBOX_IDS = "op_warned_confirmation_outbox_ids"
         internal const val MAX_DISMISSED_CONFIRMATION_WARNINGS = 5
+        private const val MAX_WARNED_CONFIRMATION_OUTBOX_IDS = 64
         internal const val FAILURE_PAUSE_DIAGNOSTIC =
             "Automação pausada após três falhas. Confira notificações e conversas."
         private const val KEY_HOUR_WINDOW = "op_hour_window"
