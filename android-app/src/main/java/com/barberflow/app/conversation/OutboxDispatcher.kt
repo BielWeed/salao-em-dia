@@ -117,8 +117,12 @@ class OutboxDispatcher(
         val bodyOverwritten = body != message.body
         if (bodyOverwritten) db.dao().setClaimedOutboxBody(id, body)
         // Claim before the external side effect. Process death or uncertain failure must never replay it.
-        val result = try { withContext(OutboxSend(id)) { adapter.send(message.conversationId, body) } }
-        catch (cancelled: CancellationException) { throw cancelled }
+        // withContext relança o cancelamento na saída mesmo quando o envio já voltou: guarda o resultado para gravar
+        // o estado real (SENT etc.) e só depois devolve o cancelamento. Sem resultado, segue incerto como antes.
+        var delivered: SendResult? = null
+        var cancelledAfterResult: CancellationException? = null
+        val result = try { withContext(OutboxSend(id)) { adapter.send(message.conversationId, body).also { delivered = it } } }
+        catch (cancelled: CancellationException) { cancelledAfterResult = cancelled; delivered ?: throw cancelled }
         catch (_: Exception) { return SendResult.Failed("Resultado incerto; verifique a conversa antes de qualquer novo envio.") }
         val quotaBlocked = MessagingSettings.isQuotaUnavailable(result)
         val attemptsBefore = maxOf(message.attempts, partners.maxOfOrNull { it.attempts } ?: 0)
@@ -146,6 +150,7 @@ class OutboxDispatcher(
                 }
             }
         }
+        cancelledAfterResult?.let { throw it }
         return result
     }
 
