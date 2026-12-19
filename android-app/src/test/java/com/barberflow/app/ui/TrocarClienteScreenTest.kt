@@ -11,6 +11,7 @@ import com.barberflow.app.data.ClientEntity
 import com.barberflow.app.data.MessagingBindingEntity
 import com.barberflow.app.data.OutboxEntity
 import com.barberflow.app.data.ProfessionalEntity
+import com.barberflow.app.data.ProfessionalServiceEntity
 import com.barberflow.app.data.ReminderEntity
 import com.barberflow.app.data.ReminderStore
 import com.barberflow.app.data.ServiceEntity
@@ -320,6 +321,7 @@ class TrocarClienteScreenTest : ShellHarness() {
                 db.dao().saveClient(ClientEntity("c2", "Pedro", "11900000002"))
                 db.dao().saveProfessional(ProfessionalEntity("p1", "Rafael"))
                 db.dao().saveService(ServiceEntity("s1", "Corte", 30, 5_000L))
+                db.dao().saveProfessionalService(ProfessionalServiceEntity("p1", "s1")) // Salão: profissional só atende o serviço vinculado
                 db.dao().saveWorkingHours(WorkingHoursEntity("w-wed", "p1", day.dayOfWeek.value, 9 * 60, 18 * 60))
                 db.dao().saveWorkingHours(WorkingHoursEntity("w-thu", "p1", tomorrow.dayOfWeek.value, 9 * 60, 18 * 60))
                 db.dao().saveMessagingBinding(MessagingBindingEntity("wa:joao", "João", "c1", paused = false, lastSeenAt = fakeNow))

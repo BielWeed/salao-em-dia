@@ -615,6 +615,7 @@ class AccessibilityDefectsTest : ShellHarness() {
                 db.dao().saveClient(ClientEntity("c1", "Maria", "34991234567"))
                 db.dao().saveProfessional(ProfessionalEntity("p1", "Rafael"))
                 db.dao().saveService(ServiceEntity("s1", "Corte", 30, 5_000L))
+                db.dao().saveProfessionalService(ProfessionalServiceEntity("p1", "s1")) // Salão: profissional só atende o serviço vinculado
                 db.dao().saveWorkingHours(WorkingHoursEntity("w1", "p1", 1, 9 * 60, 12 * 60))
             }
 

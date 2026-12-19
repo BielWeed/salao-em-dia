@@ -533,6 +533,7 @@ class ClientesAndBookingDefectsTest : ShellHarness() {
             db.dao().saveSettings(BotSettingsEntity(paused = false))
             db.dao().saveService(ServiceEntity("s1", "Corte", 30, 3_500L))
             db.dao().saveProfessional(ProfessionalEntity("p1", "Rafael"))
+            db.dao().saveProfessionalService(ProfessionalServiceEntity("p1", "s1")) // Salão: profissional só atende o serviço vinculado
             db.dao().saveClient(
                 ClientEntity(
                     id = "wa-race",
