@@ -44,18 +44,6 @@ jobs:
           test ! -f android-app/gradlew || chmod +x android-app/gradlew
       - name: Unit tests, lint, and debug APK
         run: |
-          # Vigia de diagnóstico (temporário): se os testes ainda estiverem rodando aos 10 min, imprime
-          # as pilhas das JVMs de teste e se o download das imagens do Robolectric está andando.
-          (
-            sleep 600
-            echo "::group::Vigia 10 min"
-            for p in $(jps -l | awk '/GradleWorkerMain/ {print $1}'); do echo "=== Thread.print $p"; jcmd "$p" Thread.print -l || true; done
-            find /tmp ~/.m2 -path '*android-all-instrumented*' -type f -printf '%s %p\n' 2>/dev/null || true
-            sleep 30
-            find /tmp ~/.m2 -path '*android-all-instrumented*' -type f -printf '%s %p\n' 2>/dev/null || true
-            free -m; df -h /tmp
-            echo "::endgroup::"
-          ) &
           ./scripts/check.sh
       - name: Upload reports and APK
         if: always()
