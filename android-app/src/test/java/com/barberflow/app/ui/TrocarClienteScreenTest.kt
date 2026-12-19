@@ -1,12 +1,17 @@
 package com.barberflow.app.ui
 
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import com.barberflow.app.agenda.agendaNowEpochMs
 import com.barberflow.app.data.AppointmentEntity
+import com.barberflow.app.data.BookingStore
 import com.barberflow.app.data.ClientEntity
+import com.barberflow.app.data.MessagingBindingEntity
+import com.barberflow.app.data.OutboxEntity
 import com.barberflow.app.data.ProfessionalEntity
+import com.barberflow.app.data.ReminderEntity
 import com.barberflow.app.data.ReminderStore
 import com.barberflow.app.data.ServiceEntity
 import com.barberflow.app.data.WorkingHoursEntity
@@ -17,6 +22,7 @@ import com.barberflow.app.ui.shell.MainTab
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -51,6 +57,17 @@ class TrocarClienteScreenTest : ShellHarness() {
                 node.walk().any { child -> child.config.getOrNull(SemanticsProperties.Text).orEmpty().any { it.text == label } }
         } ?: error("nenhum botão '$label' na tela; tem: ${texts(this)}")
         return node.config.contains(SemanticsProperties.Disabled)
+    }
+
+    private fun ShellTestActivity.assertLiveRegion(expectedSubstring: String, expectedMode: LiveRegionMode) {
+        shows(expectedSubstring)
+        val matching = roots(this).asReversed().flatMap { it.walk().toList() }.firstOrNull { node ->
+            node.config.getOrNull(SemanticsProperties.LiveRegion) == expectedMode &&
+                node.walk().any { child ->
+                    child.config.getOrNull(SemanticsProperties.Text).orEmpty().any { it.text.contains(expectedSubstring) }
+                }
+        }
+        assertNotNull("esperava '$expectedSubstring' com liveRegion=$expectedMode", matching)
     }
 
     @Test fun `tapping Trocar cliente, picking another client and confirming moves the appointment in the database`() {
@@ -283,6 +300,122 @@ class TrocarClienteScreenTest : ShellHarness() {
             )
             awaitDb({ db.dao().appointment("a2") }, { it?.clientId == "c2" })
             assertEquals("DONE", runBlocking { db.dao().reminder(doneId)?.status })
+        } finally {
+            agendaNowEpochMs = System::currentTimeMillis
+        }
+    }
+
+    @Test fun `RemarcarSheet refuses reschedule, cancel, and changeClient with assertive error when robot moved the slot`() {
+        val day = LocalDate.of(2031, 2, 12) // quarta-feira
+        val tomorrow = day.plusDays(1) // quinta-feira
+        val fakeNow = LocalDateTime.of(day, LocalTime.of(9, 0)).atZone(zone).toInstant().toEpochMilli()
+        val start14 = LocalDateTime.of(day, LocalTime.of(14, 0)).atZone(zone).toInstant().toEpochMilli()
+        val tomorrow10 = LocalDateTime.of(tomorrow, LocalTime.of(10, 0)).atZone(zone).toInstant().toEpochMilli()
+        val duration = 1_800_000L
+        val movedMessage = "O cliente mudou este horário agora há pouco. Confira antes de alterar."
+        agendaNowEpochMs = { fakeNow }
+        try {
+            runBlocking {
+                db.dao().saveClient(ClientEntity("c1", "João", "11900000001"))
+                db.dao().saveClient(ClientEntity("c2", "Pedro", "11900000002"))
+                db.dao().saveProfessional(ProfessionalEntity("p1", "Rafael"))
+                db.dao().saveService(ServiceEntity("s1", "Corte", 30, 5_000L))
+                db.dao().saveWorkingHours(WorkingHoursEntity("w-wed", "p1", day.dayOfWeek.value, 9 * 60, 18 * 60))
+                db.dao().saveWorkingHours(WorkingHoursEntity("w-thu", "p1", tomorrow.dayOfWeek.value, 9 * 60, 18 * 60))
+                db.dao().saveMessagingBinding(MessagingBindingEntity("wa:joao", "João", "c1", paused = false, lastSeenAt = fakeNow))
+                db.dao().insertAppointment(AppointmentEntity("a1", "c1", "p1", "s1", start14, start14 + duration, "CONFIRMED"))
+            }
+
+            // 1) Remarcar: robô move para amanhã 10:00 enquanto a folha está aberta em Remarcar.
+            val rescheduleActivity = launch(AppNavigationState().navigate(Destination.Tab(MainTab.AGENDA)))
+            rescheduleActivity.shows("João")
+            rescheduleActivity.click("João")
+            rescheduleActivity.shows("Confirmado", "Remarcar horário")
+            rescheduleActivity.click("Remarcar horário")
+            rescheduleActivity.shows("Confirmar novo horário", "11:00")
+            rescheduleActivity.click("11:00")
+
+            runBlocking {
+                assertTrue(BookingStore(db).reschedule("a1", tomorrow10, tomorrow10 + duration, "robot-move-1"))
+                db.dao().enqueue(OutboxEntity("reply:move-1", "wa:joao", "✅ Horário confirmado", "confirm:move-1|a:a1"))
+                db.dao().insertReminder(ReminderEntity("rem-move-1", "a1", tomorrow10 - duration, "PENDING", "req-move-1", tomorrow10))
+            }
+            settle()
+
+            rescheduleActivity.click("Confirmar novo horário")
+            rescheduleActivity.assertLiveRegion(movedMessage, LiveRegionMode.Assertive)
+            rescheduleActivity.doesNotShow("Horário indisponível; agendamento original preservado.", "Agendamento atualizado.")
+            runBlocking {
+                val appt = db.dao().appointment("a1")
+                assertEquals("CONFIRMED", appt?.status)
+                assertEquals(tomorrow10, appt?.startsAtEpochMs)
+                assertEquals("PENDING", db.dao().outboxMessage("reply:move-1")?.state)
+                assertEquals("PENDING", db.dao().reminder("rem-move-1")?.status)
+            }
+
+            // 2) Cancelar: robô move para amanhã 10:00 enquanto o diálogo de cancelamento está aberto.
+            runBlocking {
+                db.dao().updateAppointment(AppointmentEntity("a1", "c1", "p1", "s1", start14, start14 + duration, "CONFIRMED"))
+            }
+            val cancelActivity = relaunch(AppNavigationState().navigate(Destination.Tab(MainTab.AGENDA)))
+            cancelActivity.shows("João")
+            cancelActivity.click("João")
+            cancelActivity.shows("Confirmado", "Cancelar agendamento")
+            cancelActivity.click("Cancelar agendamento")
+            cancelActivity.shows("Cancelar este agendamento?", "Confirmar cancelamento")
+
+            runBlocking {
+                assertTrue(BookingStore(db).reschedule("a1", tomorrow10, tomorrow10 + duration, "robot-move-2"))
+                db.dao().enqueue(OutboxEntity("reply:move-2", "wa:joao", "✅ Horário confirmado", "confirm:move-2|a:a1"))
+                db.dao().insertReminder(ReminderEntity("rem-move-2", "a1", tomorrow10 - duration, "PENDING", "req-move-2", tomorrow10))
+            }
+            settle()
+
+            cancelActivity.click("Confirmar cancelamento")
+            cancelActivity.assertLiveRegion(movedMessage, LiveRegionMode.Assertive)
+            cancelActivity.shows("Cancelar agendamento")
+            cancelActivity.doesNotShow("Agendamento cancelado.", "Agendamento não encontrado.")
+            runBlocking {
+                val appt = db.dao().appointment("a1")
+                assertEquals("CONFIRMED", appt?.status)
+                assertEquals(tomorrow10, appt?.startsAtEpochMs)
+                assertEquals("PENDING", db.dao().outboxMessage("reply:move-2")?.state)
+                assertEquals("PENDING", db.dao().reminder("rem-move-2")?.status)
+            }
+
+            // 3) Trocar cliente: robô move para amanhã 10:00 enquanto o diálogo de troca está aberto.
+            runBlocking {
+                db.dao().updateAppointment(AppointmentEntity("a1", "c1", "p1", "s1", start14, start14 + duration, "CONFIRMED"))
+            }
+            val changeActivity = relaunch(AppNavigationState().navigate(Destination.Tab(MainTab.AGENDA)))
+            changeActivity.shows("João")
+            changeActivity.click("João")
+            changeActivity.click("Trocar cliente")
+            changeActivity.shows("ESCOLHA O CLIENTE", "Pedro")
+            changeActivity.click("Pedro")
+            changeActivity.shows("Passar o horário de 12/02 às 14:00 de João para Pedro?", "Passar horário")
+
+            runBlocking {
+                assertTrue(BookingStore(db).reschedule("a1", tomorrow10, tomorrow10 + duration, "robot-move-3"))
+                db.dao().enqueue(OutboxEntity("reply:move-3", "wa:joao", "✅ Horário confirmado", "confirm:move-3|a:a1"))
+                db.dao().insertReminder(ReminderEntity("rem-move-3", "a1", tomorrow10 - duration, "PENDING", "req-move-3", tomorrow10))
+            }
+            settle()
+
+            changeActivity.click("Passar horário")
+            changeActivity.assertLiveRegion(movedMessage, LiveRegionMode.Assertive)
+            changeActivity.doesNotShow(
+                "Horário passado para Pedro.",
+                "Não foi possível trocar o cliente. O horário continua com João.",
+            )
+            runBlocking {
+                val appt = db.dao().appointment("a1")
+                assertEquals("CONFIRMED", appt?.status)
+                assertEquals("c1", appt?.clientId)
+                assertEquals(tomorrow10, appt?.startsAtEpochMs)
+                assertEquals("PENDING", db.dao().outboxMessage("reply:move-3")?.state)
+                assertEquals("PENDING", db.dao().reminder("rem-move-3")?.status)
+            }
         } finally {
             agendaNowEpochMs = System::currentTimeMillis
         }

@@ -525,4 +525,52 @@ class ClientesAndBookingDefectsTest : ShellHarness() {
         assertEquals(null, created.source)
         assertTrue("cliente novo manual deve nascer com nameConfirmed=true", created.nameConfirmed)
     }
+
+    @Test
+    fun `robot renaming client while ClientesScreen edit sheet is open survives when barber saves only phone`() {
+        val now = Instant.parse("2026-09-16T12:00:00Z").toEpochMilli()
+        runBlocking {
+            db.dao().saveSettings(BotSettingsEntity(paused = false))
+            db.dao().saveService(ServiceEntity("s1", "Corte", 30, 3_500L))
+            db.dao().saveProfessional(ProfessionalEntity("p1", "Rafael"))
+            db.dao().saveClient(
+                ClientEntity(
+                    id = "wa-race",
+                    name = "Contato Zap",
+                    phone = "",
+                    source = "whatsapp",
+                    nameConfirmed = false,
+                ),
+            )
+        }
+
+        val activity = launch(AppNavigationState().navigate(Destination.Tab(MainTab.CLIENTES)))
+        activity.shows("Contato Zap", "Sem telefone")
+
+        // Barbeiro abre a folha para preencher o telefone enquanto o cliente ainda tem nome provisório.
+        activity.click("Contato Zap")
+        activity.shows("Editar cliente", "Salvar cliente")
+
+        // Enquanto a folha está aberta, o cliente informa o nome ao robô no WhatsApp.
+        val coordinator = PersistentConversationCoordinator(db)
+        val ask = runBlocking { coordinator.process("evt-race-1", "chat-race", "wa-race", "oi", now) }
+        assertEquals(Step.ASK_NAME, ask.session.step)
+        val named = runBlocking { coordinator.process("evt-race-2", "chat-race", "wa-race", "Carlos Silva", now + 1_000L) }
+        assertEquals(Step.SERVICE, named.session.step)
+        assertEquals("Carlos Silva", runBlocking { db.dao().client("wa-race")?.name })
+        assertTrue(runBlocking { db.dao().client("wa-race")?.nameConfirmed == true })
+        settle()
+
+        // Barbeiro altera somente o telefone e salva sem tocar no campo de nome.
+        activity.setText("Telefone", "(34) 99123-4567")
+        activity.click("Salvar cliente")
+        activity.shows("Cliente salvo.", "Carlos Silva", "(34) 99123-4567")
+        activity.doesNotShow("Editar cliente", "Contato Zap")
+
+        val saved = awaitDb({ db.dao().client("wa-race") }, { it?.phone == "(34) 99123-4567" })
+        assertEquals("Carlos Silva", saved?.name)
+        assertEquals("(34) 99123-4567", saved?.phone)
+        assertEquals("whatsapp", saved?.source)
+        assertTrue("nameConfirmed salvo pelo robô precisa sobreviver", saved?.nameConfirmed == true)
+    }
 }

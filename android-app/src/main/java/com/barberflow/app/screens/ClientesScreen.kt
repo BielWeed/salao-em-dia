@@ -143,9 +143,44 @@ internal var clientesNowEpochMs: () -> Long = System::currentTimeMillis
 
 internal fun canDismissClientesSheet(busy: Boolean): Boolean = !busy
 
+internal const val CLIENT_DELETED_ERROR_MESSAGE = "Este cliente foi apagado. Feche e confira a lista."
+
 internal fun resolveSavedClientNameConfirmed(existing: ClientEntity?, submittedName: String): Boolean {
     if (existing == null) return true
     return if (submittedName.trim() == existing.name.trim()) existing.nameConfirmed else true
+}
+
+internal fun mergeEditedClient(
+    existing: ClientEntity?,
+    initialName: String,
+    submittedName: String,
+    submittedPhone: String,
+    targetId: String,
+): ClientEntity {
+    val trimmedName = submittedName.trim()
+    val trimmedPhone = submittedPhone.trim()
+    if (existing == null) {
+        return ClientEntity(
+            id = targetId,
+            name = trimmedName,
+            phone = trimmedPhone,
+            source = null,
+            nameConfirmed = resolveSavedClientNameConfirmed(null, trimmedName),
+        )
+    }
+    val nameUnchanged = trimmedName == initialName.trim()
+    val finalName = if (nameUnchanged) existing.name else trimmedName
+    val finalNameConfirmed = if (nameUnchanged) {
+        existing.nameConfirmed
+    } else {
+        resolveSavedClientNameConfirmed(existing, trimmedName)
+    }
+    return existing.copy(
+        id = targetId,
+        name = finalName,
+        phone = trimmedPhone,
+        nameConfirmed = finalNameConfirmed,
+    )
 }
 
 /** Clientes (tela 05): busca em pílula, cartão único com divisórias e estado curto à direita, e cadastro/edição em folha. Assinatura congelada. */
@@ -158,6 +193,7 @@ internal fun ClientesScreen(db: AppDatabase, data: AppData, host: ScreenHost) {
     var query by rememberSaveable { mutableStateOf("") }
     var sheetOpen by rememberSaveable { mutableStateOf(false) }
     var editingClientId by rememberSaveable { mutableStateOf<String?>(null) }
+    var initialFormName by rememberSaveable { mutableStateOf("") }
     var formName by rememberSaveable { mutableStateOf("") }
     var formPhone by rememberSaveable { mutableStateOf("") }
     var nameError by rememberSaveable { mutableStateOf(false) }
@@ -200,6 +236,7 @@ internal fun ClientesScreen(db: AppDatabase, data: AppData, host: ScreenHost) {
         if (data.clientsLoaded && sheetOpen && !editingStillExists) {
             sheetOpen = false
             editingClientId = null
+            initialFormName = ""
             clientSaveError = null
             duplicateClientId = null
         }
@@ -321,6 +358,7 @@ internal fun ClientesScreen(db: AppDatabase, data: AppData, host: ScreenHost) {
                             statusMaxWidth = statusMaxWidth,
                             onClick = {
                                 editingClientId = client.id
+                                initialFormName = client.name
                                 formName = client.name
                                 formPhone = client.phone
                                 nameError = false
@@ -340,6 +378,7 @@ internal fun ClientesScreen(db: AppDatabase, data: AppData, host: ScreenHost) {
             icon = Icons.Filled.Add,
             onClick = {
                 editingClientId = null
+                initialFormName = ""
                 formName = ""
                 formPhone = ""
                 nameError = false
@@ -373,24 +412,28 @@ internal fun ClientesScreen(db: AppDatabase, data: AppData, host: ScreenHost) {
             if (!validName || !validPhone) return
             val existingId = editingClientId
             val targetId = existingId ?: UUID.randomUUID().toString()
+            val capturedInitialName = initialFormName
             host.execute {
                 runInsideOverlay(onError = { clientSaveError = it }) {
                     db.withTransaction {
                         val existing = existingId?.let { dao.client(it) }
-                        val nameConfirmed = resolveSavedClientNameConfirmed(existing, trimmedName)
+                        if (existingId != null && existing == null) {
+                            throw FeedbackNotice(CLIENT_DELETED_ERROR_MESSAGE)
+                        }
                         dao.saveClient(
-                            ClientEntity(
-                                id = targetId,
-                                name = trimmedName,
-                                phone = trimmedPhone,
-                                source = existing?.source,
-                                nameConfirmed = nameConfirmed,
+                            mergeEditedClient(
+                                existing = existing,
+                                initialName = capturedInitialName,
+                                submittedName = trimmedName,
+                                submittedPhone = trimmedPhone,
+                                targetId = targetId,
                             ),
                         )
                     }
                     withContext(Dispatchers.Main) {
                         sheetOpen = false
                         editingClientId = null
+                        initialFormName = ""
                         formName = ""
                         formPhone = ""
                         nameError = false
@@ -527,6 +570,7 @@ internal fun ClientesScreen(db: AppDatabase, data: AppData, host: ScreenHost) {
                                     query = duplicateClient.name
                                     sheetOpen = false
                                     editingClientId = null
+                                    initialFormName = ""
                                     formName = ""
                                     formPhone = ""
                                     nameError = false

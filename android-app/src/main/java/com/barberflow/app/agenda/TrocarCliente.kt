@@ -240,7 +240,7 @@ internal fun TrocarClienteStep(
                     color = MaterialTheme.colorScheme.error,
                     modifier = Modifier
                         .padding(start = 24.dp, end = 24.dp, top = 14.dp)
-                        .semantics { liveRegion = LiveRegionMode.Polite },
+                        .semantics { liveRegion = LiveRegionMode.Assertive },
                 )
             }
         }

@@ -11,11 +11,14 @@ import androidx.activity.compose.setContent
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.InternalComposeUiApi
 import androidx.compose.ui.node.RootForTest
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
@@ -29,9 +32,11 @@ import com.barberflow.app.screens.ClientesScreen
 import com.barberflow.app.screens.ScreenHost
 import com.barberflow.app.screens.clientesNowEpochMs
 import com.barberflow.app.ui.theme.BarberTheme
+import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -314,5 +319,49 @@ class ClientesSheetBusyDismissTest {
             texts(activity).none { it == "Adicionar cliente" }
         }
         activity.doesNotShow("Adicionar cliente", "Cancelar")
+    }
+
+    @Test
+    fun `ClientesScreen refuses saving deleted client without resurrecting it and shows assertive error`() {
+        val data = sampleData()
+        val expectedError = "Este cliente foi apagado. Feche e confira a lista."
+        var busy by mutableStateOf(false)
+
+        val activity = launch {
+            val scope = rememberCoroutineScope()
+            val execute = remember(scope) {
+                operationalExecute(
+                    scope = scope,
+                    onBusyChange = { busy = it },
+                    onFeedback = { _, _ -> },
+                )
+            }
+            ClientesScreen(
+                db = db,
+                data = data,
+                host = ScreenHost(
+                    busy = busy,
+                    execute = execute,
+                    navigate = {},
+                    onOpenAppointment = {},
+                ),
+            )
+        }
+
+        // O cliente aparece na lista carregada, mas já não existe no banco de dados.
+        activity.shows("Maria")
+        activity.click("Maria")
+        activity.shows("Editar cliente", "Salvar cliente")
+
+        activity.click("Salvar cliente")
+        activity.shows(expectedError)
+        val errorNode = roots(activity).asReversed().flatMap { it.walk().toList() }.firstOrNull { node ->
+            node.config.getOrNull(SemanticsProperties.LiveRegion) == LiveRegionMode.Assertive &&
+                node.walk().any { child ->
+                    child.config.getOrNull(SemanticsProperties.Text).orEmpty().any { it.text.contains(expectedError) }
+                }
+        }
+        assertNotNull("esperava erro com liveRegion=Assertive", errorNode)
+        assertNull("cliente apagado não pode ser ressuscitado no banco", runBlocking { db.dao().client("c1") })
     }
 }

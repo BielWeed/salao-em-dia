@@ -283,4 +283,157 @@ class BookingStoreTest {
         assertFalse(store.reschedule("a", moved, moved + duration, "op-move-again"))
         assertEquals(1, db.dao().auditEvents().first().count { it.kind == "RESCHEDULED" })
     }
+
+    @Test fun `cancel respects expectedStartsAtEpochMs on mismatch, match, and null`() = runBlocking {
+        db.dao().saveMessagingBinding(MessagingBindingEntity("wa:x", "X", "client", paused = false, lastSeenAt = 1))
+        val moved = begins + 2 * duration
+        assertTrue(store.reserve(booking("a", begins)))
+        assertTrue(store.reschedule("a", moved, moved + duration, "op-robot-cancel"))
+        db.dao().enqueue(OutboxEntity("reply:confirm-a", "wa:x", "Horário confirmado", "confirm:ev-c1|a:a", state = "PENDING"))
+        db.dao().enqueue(OutboxEntity("reply:confirm-a-u", "wa:x", "Horário confirmado", "confirm:ev-c2|a:a", state = "UNCERTAIN", attempts = 1))
+        db.dao().insertReminder(ReminderEntity("r-cancel", "a", moved - 15 * 60_000L, "PENDING", "rem-cancel", moved))
+        val auditBefore = db.dao().auditEvents().first()
+
+        // Mismatch recusa sem tocar em status, horário, cliente, confirmação, lembrete nem auditoria.
+        assertFalse(store.cancel("a", expectedStartsAtEpochMs = begins))
+        val afterMismatch = db.dao().appointment("a")
+        assertEquals("CONFIRMED", afterMismatch?.status)
+        assertEquals(moved, afterMismatch?.startsAtEpochMs)
+        assertEquals(moved + duration, afterMismatch?.endsAtEpochMs)
+        assertEquals("client", afterMismatch?.clientId)
+        assertEquals("PENDING", db.dao().outboxMessage("reply:confirm-a")?.state)
+        assertEquals("UNCERTAIN", db.dao().outboxMessage("reply:confirm-a-u")?.state)
+        assertEquals("PENDING", db.dao().reminder("r-cancel")?.status)
+        assertEquals(auditBefore, db.dao().auditEvents().first())
+
+        // Match funciona como hoje.
+        assertTrue(store.cancel("a", expectedStartsAtEpochMs = moved))
+        assertEquals("CANCELLED", db.dao().appointment("a")?.status)
+        assertEquals("CANCELLED", db.dao().outboxMessage("reply:confirm-a")?.state)
+        assertEquals("CANCELLED", db.dao().outboxMessage("reply:confirm-a-u")?.state)
+        assertEquals("CANCELLED", db.dao().reminder("r-cancel")?.status)
+
+        // Null comporta-se como hoje.
+        assertTrue(store.reserve(booking("b", begins)))
+        assertTrue(store.cancel("b", expectedStartsAtEpochMs = null))
+        assertEquals("CANCELLED", db.dao().appointment("b")?.status)
+    }
+
+    @Test fun `reschedule respects expectedStartsAtEpochMs on mismatch, match, null, and idempotent repeat`() = runBlocking {
+        db.dao().saveMessagingBinding(MessagingBindingEntity("wa:x", "X", "client", paused = false, lastSeenAt = 1))
+        val robotStart = begins + 2 * duration
+        val barberStart = begins + 4 * duration
+        val finalStart = begins + 6 * duration
+        assertTrue(store.reserve(booking("a", begins)))
+        assertTrue(store.reschedule("a", robotStart, robotStart + duration, "op-robot-move"))
+        db.dao().enqueue(OutboxEntity("reply:confirm-r", "wa:x", "Horário confirmado", "confirm:ev-r1|a:a", state = "PENDING"))
+        db.dao().enqueue(OutboxEntity("reply:confirm-r-u", "wa:x", "Horário confirmado", "confirm:ev-r2|a:a", state = "UNCERTAIN", attempts = 1))
+        db.dao().insertReminder(ReminderEntity("r-reschedule", "a", robotStart - 15 * 60_000L, "PENDING", "rem-reschedule", robotStart))
+        val auditBefore = db.dao().auditEvents().first()
+
+        // Mismatch recusa e não altera nada.
+        assertFalse(
+            store.reschedule(
+                id = "a",
+                start = barberStart,
+                end = barberStart + duration,
+                operationId = "op-barber-stale",
+                expectedStartsAtEpochMs = begins,
+            ),
+        )
+        val afterMismatch = db.dao().appointment("a")
+        assertEquals("CONFIRMED", afterMismatch?.status)
+        assertEquals(robotStart, afterMismatch?.startsAtEpochMs)
+        assertEquals(robotStart + duration, afterMismatch?.endsAtEpochMs)
+        assertEquals("client", afterMismatch?.clientId)
+        assertEquals("PENDING", db.dao().outboxMessage("reply:confirm-r")?.state)
+        assertEquals("UNCERTAIN", db.dao().outboxMessage("reply:confirm-r-u")?.state)
+        assertEquals("PENDING", db.dao().reminder("r-reschedule")?.status)
+        assertNull(db.dao().bookingOperation("op-barber-stale"))
+        assertEquals(auditBefore, db.dao().auditEvents().first())
+
+        // Match funciona como hoje.
+        assertTrue(
+            store.reschedule(
+                id = "a",
+                start = barberStart,
+                end = barberStart + duration,
+                operationId = "op-barber-fresh",
+                expectedStartsAtEpochMs = robotStart,
+            ),
+        )
+        assertEquals(barberStart, db.dao().appointment("a")?.startsAtEpochMs)
+        assertEquals("CANCELLED", db.dao().outboxMessage("reply:confirm-r")?.state)
+        assertEquals("CANCELLED", db.dao().outboxMessage("reply:confirm-r-u")?.state)
+        assertEquals("CANCELLED", db.dao().reminder("r-reschedule")?.status)
+        val auditAfterApply = db.dao().auditEvents().first()
+
+        // Retry idempotente com o mesmo operationId após aplicado continua devolvendo true mesmo com expectedStartsAtEpochMs antigo.
+        assertTrue(
+            store.reschedule(
+                id = "a",
+                start = barberStart,
+                end = barberStart + duration,
+                operationId = "op-barber-fresh",
+                expectedStartsAtEpochMs = robotStart,
+            ),
+        )
+        assertEquals(barberStart, db.dao().appointment("a")?.startsAtEpochMs)
+        assertEquals(auditAfterApply, db.dao().auditEvents().first())
+
+        // Null comporta-se como hoje.
+        assertTrue(
+            store.reschedule(
+                id = "a",
+                start = finalStart,
+                end = finalStart + duration,
+                operationId = "op-null-expected",
+                expectedStartsAtEpochMs = null,
+            ),
+        )
+        assertEquals(finalStart, db.dao().appointment("a")?.startsAtEpochMs)
+    }
+
+    @Test fun `changeClient respects expectedStartsAtEpochMs on mismatch, match, and null`() = runBlocking {
+        db.dao().saveClient(ClientEntity("client-2", "Carlos", "+5511988888888"))
+        db.dao().saveMessagingBinding(MessagingBindingEntity("wa:x", "X", "client", paused = false, lastSeenAt = 1))
+        val moved = begins + 2 * duration
+        assertTrue(store.reserve(booking("a", begins)))
+        assertTrue(store.reschedule("a", moved, moved + duration, "op-robot-cc"))
+        db.dao().enqueue(OutboxEntity("reply:confirm-cc", "wa:x", "Horário confirmado", "confirm:ev-cc1|a:a", state = "PENDING"))
+        db.dao().enqueue(OutboxEntity("reply:confirm-cc-u", "wa:x", "Horário confirmado", "confirm:ev-cc2|a:a", state = "UNCERTAIN", attempts = 1))
+        db.dao().insertReminder(ReminderEntity("r-cc", "a", moved - 15 * 60_000L, "PENDING", "rem-cc", moved))
+        val auditBefore = db.dao().auditEvents().first()
+
+        // Mismatch recusa com appointmentTimeChanged = true e não altera nada.
+        val mismatch = store.changeClient("a", "client-2", expectedStartsAtEpochMs = begins)
+        assertFalse(mismatch.changed)
+        assertTrue(mismatch.appointmentTimeChanged)
+        assertEquals(0, mismatch.cancelledPendingReminders)
+        val afterMismatch = db.dao().appointment("a")
+        assertEquals("CONFIRMED", afterMismatch?.status)
+        assertEquals(moved, afterMismatch?.startsAtEpochMs)
+        assertEquals(moved + duration, afterMismatch?.endsAtEpochMs)
+        assertEquals("client", afterMismatch?.clientId)
+        assertEquals("PENDING", db.dao().outboxMessage("reply:confirm-cc")?.state)
+        assertEquals("UNCERTAIN", db.dao().outboxMessage("reply:confirm-cc-u")?.state)
+        assertEquals("PENDING", db.dao().reminder("r-cc")?.status)
+        assertEquals(auditBefore, db.dao().auditEvents().first())
+
+        // Match funciona como hoje.
+        val matched = store.changeClient("a", "client-2", expectedStartsAtEpochMs = moved)
+        assertTrue(matched.changed)
+        assertFalse(matched.appointmentTimeChanged)
+        assertEquals(1, matched.cancelledPendingReminders)
+        assertEquals("client-2", db.dao().appointment("a")?.clientId)
+        assertEquals("CANCELLED", db.dao().outboxMessage("reply:confirm-cc")?.state)
+        assertEquals("CANCELLED", db.dao().outboxMessage("reply:confirm-cc-u")?.state)
+        assertEquals("CANCELLED", db.dao().reminder("r-cc")?.status)
+
+        // Null comporta-se como hoje.
+        val withNull = store.changeClient("a", "client", expectedStartsAtEpochMs = null)
+        assertTrue(withNull.changed)
+        assertFalse(withNull.appointmentTimeChanged)
+        assertEquals("client", db.dao().appointment("a")?.clientId)
+    }
 }

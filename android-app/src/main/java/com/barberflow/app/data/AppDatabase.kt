@@ -592,6 +592,7 @@ class ReminderStore(private val db: AppDatabase) {
 data class ChangeClientResult(
     val changed: Boolean,
     val cancelledPendingReminders: Int = 0,
+    val appointmentTimeChanged: Boolean = false,
 ) {
     val cancelledPendingReminder: Boolean get() = cancelledPendingReminders > 0
 }
@@ -614,10 +615,11 @@ class BookingStore(private val db: AppDatabase, private val now: () -> Long = Sy
             true
         }
     }
-    suspend fun cancel(id: String): Boolean = db.withTransaction {
+    suspend fun cancel(id: String, expectedStartsAtEpochMs: Long? = null): Boolean = db.withTransaction {
         val current = db.dao().appointment(id) ?: return@withTransaction false
         if (current.status == "CANCELLED") return@withTransaction true
         if (current.status != "CONFIRMED") return@withTransaction false
+        if (expectedStartsAtEpochMs != null && current.startsAtEpochMs != expectedStartsAtEpochMs) return@withTransaction false
         db.dao().updateAppointment(current.copy(status = "CANCELLED"))
         db.dao().cancelPendingReminders(id)
         // A confirmation still waiting to go out (or in flight) would now describe a cancelled slot.
@@ -627,12 +629,19 @@ class BookingStore(private val db: AppDatabase, private val now: () -> Long = Sy
     }
 
     /** Persist the operation ID in the caller when retrying after process death. */
-    suspend fun reschedule(id: String, start: Long, end: Long, operationId: String = "$id:$start:$end"): Boolean = db.withTransaction {
+    suspend fun reschedule(
+        id: String,
+        start: Long,
+        end: Long,
+        operationId: String = "$id:$start:$end",
+        expectedStartsAtEpochMs: Long? = null,
+    ): Boolean = db.withTransaction {
         if (operationId.isBlank()) return@withTransaction false
         val operation = BookingOperationEntity(operationId, id, start, end)
         db.dao().bookingOperation(operationId)?.let { return@withTransaction it == operation }
         val current = db.dao().appointment(id) ?: return@withTransaction false
         if (current.status != "CONFIRMED") return@withTransaction false
+        if (expectedStartsAtEpochMs != null && current.startsAtEpochMs != expectedStartsAtEpochMs) return@withTransaction false
         // Já está nesse horário (o robô remarcou um instante antes do toque): não há o que mudar, e mexer cancelaria a
         // confirmação do WhatsApp em espera e os lembretes e duplicaria o histórico. Depois da repetição idempotente acima.
         if (current.startsAtEpochMs == start && current.endsAtEpochMs == end) return@withTransaction false
@@ -646,10 +655,17 @@ class BookingStore(private val db: AppDatabase, private val now: () -> Long = Sy
         true
     }
 
-    suspend fun changeClient(appointmentId: String, newClientId: String): ChangeClientResult = db.withTransaction {
+    suspend fun changeClient(
+        appointmentId: String,
+        newClientId: String,
+        expectedStartsAtEpochMs: Long? = null,
+    ): ChangeClientResult = db.withTransaction {
         if (appointmentId.isBlank() || newClientId.isBlank()) return@withTransaction ChangeClientResult(changed = false)
         val current = db.dao().appointment(appointmentId) ?: return@withTransaction ChangeClientResult(changed = false)
         if (current.status != "CONFIRMED") return@withTransaction ChangeClientResult(changed = false)
+        if (expectedStartsAtEpochMs != null && current.startsAtEpochMs != expectedStartsAtEpochMs) {
+            return@withTransaction ChangeClientResult(changed = false, appointmentTimeChanged = true)
+        }
         if (db.dao().client(newClientId) == null) return@withTransaction ChangeClientResult(changed = false)
         if (current.clientId == newClientId) return@withTransaction ChangeClientResult(changed = true)
         db.dao().updateAppointment(current.copy(clientId = newClientId))

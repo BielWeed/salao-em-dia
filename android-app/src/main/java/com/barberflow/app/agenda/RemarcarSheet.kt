@@ -77,6 +77,8 @@ import java.util.UUID
 
 private enum class RemarcarSheetStep { SUMMARY, RESCHEDULE, CHANGE_CLIENT }
 private const val CLOCK_REFRESH_MS = 30_000L
+internal const val APPOINTMENT_TIME_CHANGED_MESSAGE =
+    "O cliente mudou este horário agora há pouco. Confira antes de alterar."
 
 internal fun canDismissRemarcarSheet(busy: Boolean): Boolean = !busy
 
@@ -123,9 +125,13 @@ internal fun RemarcarSheet(
         }
     }
     val today = Instant.ofEpochMilli(nowEpochMs).atZone(zone).toLocalDate()
+    // Horário que o barbeiro viu ao abrir a folha (ou ao voltar ao resumo): evita agir em cima de um horário que o
+    // cliente acabou de remarcar pelo WhatsApp.
+    var seenStartsAtEpochMs by rememberSaveable(appointment.id) { mutableLongStateOf(appointment.startsAtEpochMs) }
     val originalStartZoned = Instant.ofEpochMilli(appointment.startsAtEpochMs).atZone(zone)
     val originalEndZoned = Instant.ofEpochMilli(appointment.endsAtEpochMs).atZone(zone)
-    val initialTargetDate = maxOf(today, originalStartZoned.toLocalDate())
+    val seenStartZoned = Instant.ofEpochMilli(seenStartsAtEpochMs).atZone(zone)
+    val initialTargetDate = maxOf(today, seenStartZoned.toLocalDate())
 
     var sheetStepName by rememberSaveable(appointment.id) { mutableStateOf(RemarcarSheetStep.SUMMARY.name) }
     val sheetStep = RemarcarSheetStep.entries.firstOrNull { it.name == sheetStepName } ?: RemarcarSheetStep.SUMMARY
@@ -407,7 +413,10 @@ internal fun RemarcarSheet(
 
                     Button(
                         onClick = {
-                            cancelError = null
+                            if (cancelError != null) {
+                                seenStartsAtEpochMs = appointment.startsAtEpochMs
+                                cancelError = null
+                            }
                             sheetStepName = RemarcarSheetStep.RESCHEDULE.name
                         },
                         enabled = !host.busy && canReschedule,
@@ -429,7 +438,10 @@ internal fun RemarcarSheet(
 
                     OutlinedButton(
                         onClick = {
-                            cancelError = null
+                            if (cancelError != null) {
+                                seenStartsAtEpochMs = appointment.startsAtEpochMs
+                                cancelError = null
+                            }
                             sheetStepName = RemarcarSheetStep.CHANGE_CLIENT.name
                             clientSearch = ""
                             changeClientError = null
@@ -470,7 +482,10 @@ internal fun RemarcarSheet(
 
                     TextButton(
                         onClick = {
-                            cancelError = null
+                            if (cancelError != null) {
+                                seenStartsAtEpochMs = appointment.startsAtEpochMs
+                                cancelError = null
+                            }
                             confirmCancel = true
                         },
                         enabled = !host.busy,
@@ -517,6 +532,7 @@ internal fun RemarcarSheet(
                 ) {
                     IconButton(
                         onClick = {
+                            seenStartsAtEpochMs = appointment.startsAtEpochMs
                             sheetStepName = RemarcarSheetStep.SUMMARY.name
                             encaixeError = null
                             rescheduleError = null
@@ -605,7 +621,7 @@ internal fun RemarcarSheet(
                         // Lido em voz alta pelo TalkBack, como a faixa fazia antes.
                         modifier = Modifier
                             .padding(horizontal = 24.dp)
-                            .semantics { liveRegion = LiveRegionMode.Polite },
+                            .semantics { liveRegion = LiveRegionMode.Assertive },
                     )
                 }
 
@@ -614,6 +630,9 @@ internal fun RemarcarSheet(
                         val slot = readySlot ?: return@Button
                         val date = targetDate
                         val opId = operationId
+                        val apptId = appointment.id
+                        val expectedStart = seenStartsAtEpochMs
+                        val durationMs = originalDurationMs
                         rescheduleError = null
                         host.execute {
                             runInsideOverlay(onError = { rescheduleError = it }) {
@@ -634,31 +653,40 @@ internal fun RemarcarSheet(
                                     }
                                     ""
                                 } else {
-                                val hadPendingReminder = db.dao().pendingReminderCount(appointment.id) > 0
+                                    val hadPendingReminder = db.dao().pendingReminderCount(apptId) > 0
                                     val updated = BookingStore(db).reschedule(
-                                        id = appointment.id,
+                                        id = apptId,
                                         start = newStart,
-                                        end = newStart + originalDurationMs,
+                                        end = newStart + durationMs,
                                         operationId = opId,
+                                        expectedStartsAtEpochMs = expectedStart,
                                     )
                                     if (updated) {
                                         withContext(Dispatchers.Main) {
                                             rescheduleError = null
                                             onDismiss()
                                         }
-                                    formatRescheduleSuccessMessage(hadPendingReminder)
-                                    } else if (db.dao().appointment(appointment.id)?.let { it.status == STATUS_CONFIRMED && it.startsAtEpochMs == newStart } == true) {
-                                        // O robô remarcou para este mesmo horário um instante antes do toque: o que o dono queria já está valendo.
-                                        withContext(Dispatchers.Main) {
-                                            rescheduleError = null
-                                            onDismiss()
-                                        }
-                                        formatRescheduleSuccessMessage(false)
+                                        formatRescheduleSuccessMessage(hadPendingReminder)
                                     } else {
-                                        withContext(Dispatchers.Main) {
-                                            rescheduleError = "Horário indisponível; agendamento original preservado."
+                                        val current = db.dao().appointment(apptId)
+                                        if (current != null && current.status == STATUS_CONFIRMED && current.startsAtEpochMs == newStart) {
+                                            // O robô remarcou para este mesmo horário um instante antes do toque: o que o dono queria já está valendo.
+                                            withContext(Dispatchers.Main) {
+                                                rescheduleError = null
+                                                onDismiss()
+                                            }
+                                            formatRescheduleSuccessMessage(false)
+                                        } else if (current != null && current.status == STATUS_CONFIRMED && current.startsAtEpochMs != expectedStart) {
+                                            withContext(Dispatchers.Main) {
+                                                rescheduleError = APPOINTMENT_TIME_CHANGED_MESSAGE
+                                            }
+                                            ""
+                                        } else {
+                                            withContext(Dispatchers.Main) {
+                                                rescheduleError = "Horário indisponível; agendamento original preservado."
+                                            }
+                                            ""
                                         }
-                                        ""
                                     }
                                 }
                             }
@@ -702,6 +730,7 @@ internal fun RemarcarSheet(
                         pendingNewClientId = picked.id
                     },
                     onBack = {
+                        seenStartsAtEpochMs = appointment.startsAtEpochMs
                         sheetStepName = RemarcarSheetStep.SUMMARY.name
                         clientSearch = ""
                         changeClientError = null
@@ -785,12 +814,17 @@ internal fun RemarcarSheet(
                 TextButton(
                     enabled = !host.busy,
                     onClick = {
+                        val apptId = appointment.id
+                        val expectedStart = seenStartsAtEpochMs
                         confirmCancel = false
                         cancelError = null
                         host.execute {
                             var cancelFailure: Exception? = null
                             val cancelled = try {
-                                BookingStore(db).cancel(appointment.id)
+                                BookingStore(db).cancel(
+                                    id = apptId,
+                                    expectedStartsAtEpochMs = expectedStart,
+                                )
                             } catch (cancelled: CancellationException) {
                                 throw cancelled
                             } catch (error: Exception) {
@@ -802,12 +836,34 @@ internal fun RemarcarSheet(
                                 val message = feedbackErrorMessage(failure)
                                 withContext(Dispatchers.Main) { cancelError = message }
                                 ""
-                            } else {
+                            } else if (cancelled) {
                                 withContext(Dispatchers.Main) {
                                     cancelError = null
                                     onDismiss()
                                 }
-                                if (cancelled) "Agendamento cancelado." else throw FeedbackNotice("Agendamento não encontrado.")
+                                "Agendamento cancelado."
+                            } else {
+                                val timeChanged = try {
+                                    db.dao().appointment(apptId)?.let {
+                                        it.status == STATUS_CONFIRMED && it.startsAtEpochMs != expectedStart
+                                    } == true
+                                } catch (cancelled: CancellationException) {
+                                    throw cancelled
+                                } catch (_: Exception) {
+                                    false
+                                }
+                                if (timeChanged) {
+                                    withContext(Dispatchers.Main) {
+                                        cancelError = APPOINTMENT_TIME_CHANGED_MESSAGE
+                                    }
+                                    ""
+                                } else {
+                                    withContext(Dispatchers.Main) {
+                                        cancelError = null
+                                        onDismiss()
+                                    }
+                                    throw FeedbackNotice("Agendamento não encontrado.")
+                                }
                             }
                         }
                     },
@@ -826,7 +882,7 @@ internal fun RemarcarSheet(
     pendingNewClient?.takeIf { isConfirmed }?.let { targetClient ->
         val targetName = safeDisplayName(targetClient.name, DEFAULT_CLIENT_NAME)
         TrocarClienteConfirmDialog(
-            startsAtEpochMs = appointment.startsAtEpochMs,
+            startsAtEpochMs = seenStartsAtEpochMs,
             zone = zone,
             currentClientName = clientName,
             newClientName = targetName,
@@ -836,6 +892,7 @@ internal fun RemarcarSheet(
                 val apptId = appointment.id
                 val targetId = targetClient.id
                 val currentName = clientName
+                val expectedStart = seenStartsAtEpochMs
                 pendingNewClientId = null
                 changeClientError = null
                 host.execute {
@@ -844,6 +901,7 @@ internal fun RemarcarSheet(
                         BookingStore(db).changeClient(
                             appointmentId = apptId,
                             newClientId = targetId,
+                            expectedStartsAtEpochMs = expectedStart,
                         )
                     } catch (cancelled: CancellationException) {
                         throw cancelled
@@ -866,6 +924,11 @@ internal fun RemarcarSheet(
                             previousClientName = currentName,
                             cancelledPendingReminder = result.cancelledPendingReminder,
                         )
+                    } else if (result?.appointmentTimeChanged == true) {
+                        withContext(Dispatchers.Main) {
+                            changeClientError = APPOINTMENT_TIME_CHANGED_MESSAGE
+                        }
+                        ""
                     } else {
                         val failureMessage = formatChangeClientFailureMessage(currentName)
                         val stillConfirmed = try {
