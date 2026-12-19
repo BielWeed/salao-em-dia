@@ -118,7 +118,8 @@ class ConversationBugFixesTest {
         assertEquals(2, db.dao().upcoming("wa-client", now).size)
 
         // Com 2 agendamentos futuros, enviar "0" e tentar um 3º respeita o limite de 2 agendamentos.
-        val third = listOf("0", "1", "1", "1", "1", "1", "1")
+        // O aviso do limite sai já no "1" (Agendar), antes de o cliente escolher serviço, profissional, dia e hora.
+        val third = listOf("0", "1")
             .map { send(it, chat = "wa-chat", clientId = "wa-client") }
             .last()
         assertEquals(Step.START, third.session.step)
@@ -403,7 +404,7 @@ class ConversationBugFixesTest {
                 .last()
             assertEquals(Step.COMPLETE, booked.session.step)
         }
-        val limited = listOf("menu", "1", "1", "1", "1", "1", "1")
+        val limited = listOf("menu", "1")
             .map { send(it, chat = "limit-chat", clientId = "wa-client") }
             .last()
         assertEquals(Step.START, limited.session.step)

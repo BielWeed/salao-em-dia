@@ -618,7 +618,11 @@ class PersistentConversationCoordinator(
                 if (menu == null && input in setOf("oi", "ola", "inicio")) return mainMenu(conversationId, now, engine)
                 if (menu?.kind == "MAIN") {
                     return when (input) {
-                        "1", "agendar" -> servicesMenu(conversationId, now, menusOnly)
+                        "1", "agendar" -> if (bookingLimitReached(clientId, now)) {
+                            bookingLimitRefusal(conversationId)
+                        } else {
+                            servicesMenu(conversationId, now, menusOnly)
+                        }
                         "2" -> appointmentsMenu(conversationId, clientId, now, menusOnly)
                         "3" -> engine.handle(current, "atendente")
                         else -> {
@@ -1273,13 +1277,8 @@ class PersistentConversationCoordinator(
         preferences: ConversationPreferencesEntity,
     ): Transition {
         val session = transition.session
-        val client = db.dao().client(clientId)
-        if (client?.source == "whatsapp" && db.dao().upcoming(clientId, now).count { it.id != bookingKey } >= 2) {
-            db.menus().delete(conversationId)
-            return Transition(
-                Session(step = Step.START),
-                "Você já tem 2 horários marcados com a gente. Para marcar mais, fale direto com o salão.",
-            )
+        if (bookingLimitReached(clientId, now, exceptId = bookingKey)) {
+            return bookingLimitRefusal(conversationId)
         }
         val service = db.dao().service(session.service.orEmpty())
         val expected = MenuSnapshot.read(db.menus().get(conversationId))
@@ -1386,6 +1385,20 @@ class PersistentConversationCoordinator(
             }
         }
         return Transition(session.copy(step = Step.TIME, time = null), "", menuPrefix = text("occupied_time_confirm"), menuRebuilt = true)
+    }
+
+    private suspend fun bookingLimitReached(clientId: String, now: Long, exceptId: String? = null): Boolean {
+        val client = db.dao().client(clientId)
+        if (client?.source != "whatsapp") return false
+        return db.dao().upcoming(clientId, now).count { exceptId == null || it.id != exceptId } >= 2
+    }
+
+    private suspend fun bookingLimitRefusal(conversationId: String): Transition {
+        db.menus().delete(conversationId)
+        return Transition(
+            Session(step = Step.START),
+            "Você já tem 2 horários marcados com a gente. Para marcar mais, fale direto com o salão.",
+        )
     }
 
     private suspend fun confirmedClientName(clientId: String): String? =
