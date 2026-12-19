@@ -146,7 +146,7 @@ class LocalDataTransfer(
         val wasPaused: Boolean,
         val blocked: Boolean,
         val lastSeenAt: Long,
-        /** null = cópia anterior à v14 (sem o campo); 0 = pausa que só sai com "Devolver"; > 0 = pausa de 1 hora. */
+        /** null = cópia anterior à v15 do banco (sem o campo); 0 = pausa que só sai com "Devolver"; > 0 = pausa de 1 hora. */
         val pausedAt: Long? = null,
     )
 
