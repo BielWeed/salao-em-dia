@@ -1101,4 +1101,22 @@ class BlindWindowTest {
         assertNull(processor().process(batch(chatAna, "Ana", client), receivedAt = mapOf(client.eventKey to clock)))
         assertTrue("a mensagem chegou dentro da hora da pausa: sem resposta", fake.sent.isEmpty())
     }
+
+    // ---------- sem licença a janela abre, mas o robô não responde: o que chegou sem licença não ressuscita depois ----------
+
+    @Test
+    fun `without license nothing is answered in the window and the messages are not revived once the license is back`() = runBlocking {
+        val t0 = baseClock
+        reopenWindow(from = t0, until = t0 + 30 * minute)
+        val msg = event("no-license-in-window", "oi", time = t0 + 10 * minute)
+
+        assertNull(
+            processor(enabled = { false }).process(batch(chatAna, "Ana", msg), receivedAt = mapOf(msg.eventKey to clock)),
+        )
+        assertTrue("sem licença o robô não responde", fake.sent.isEmpty())
+
+        // Licença volta (ativação) e a mesma notificação é relida: a mensagem já foi consumida, não é respondida.
+        assertNull(processor().process(batch(chatAna, "Ana", msg), receivedAt = mapOf(msg.eventKey to clock)))
+        assertTrue("o que chegou sem licença não é respondido depois", fake.sent.isEmpty())
+    }
 }
