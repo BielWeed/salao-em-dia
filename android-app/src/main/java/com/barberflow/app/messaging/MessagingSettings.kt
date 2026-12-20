@@ -556,7 +556,11 @@ class MessagingSettings(
             windowStart >= 0L -> addClamped(windowStart, HOUR_WINDOW_MS)
             else -> return
         }
-        if (currentTime < resumeAt) return
+        // Relógio que andou para trás (data adiantada acertada pela rede): uma pausa que foi marcada com o relógio
+        // adiantado ficaria presa pelo tamanho inteiro do recuo, horas ou dias, depois de o aviso já ter sumido. Nunca
+        // se marca "volta em" mais longe que a janela de 1 h; mais que isso (com folga para ajuste pequeno) só vem de recuo.
+        val clockWentBack = resumeAt - currentTime > HOUR_WINDOW_MS + CLOCK_BACK_SLACK_MS
+        if (currentTime < resumeAt && !clockWentBack) return
         check(
             preferences.edit()
                 .putBoolean("paused", false)
@@ -572,7 +576,9 @@ class MessagingSettings(
         // Mesma regra do despausar manual: a janela de cegueira nunca cobre o tempo em que o limite por hora pausava.
         try {
             val watch = RobotWatchState(appContext, now = now)
-            if (watch.lastAliveAt > 0L) watch.recordAlive(maxOf(resumeAt, watch.lastAliveAt), force = true)
+            // Com o relógio recuado, resumeAt está no futuro distante: gravar isso como "vivo até lá" cobriria dias de cegueira.
+            val releasedAt = if (clockWentBack) currentTime else resumeAt
+            if (watch.lastAliveAt > 0L) watch.recordAlive(maxOf(releasedAt, watch.lastAliveAt), force = true)
         } catch (_: RuntimeException) { }
     }
 
@@ -632,6 +638,8 @@ class MessagingSettings(
         internal const val MAX_CONVERSATION_HOURLY_REPLIES = 30
         internal const val MINUTE_WINDOW_MS = 60_000L
         internal const val HOUR_WINDOW_MS = 3_600_000L
+        /** Folga para ajuste pequeno do relógio (rede) antes de tratar o recuo como "data errada acertada". */
+        private const val CLOCK_BACK_SLACK_MS = 10 * 60_000L
         internal const val HOURLY_LIMIT_DIAGNOSTIC = "Muitas respostas em pouco tempo; robô pausado por segurança."
         internal const val HOURLY_LIMIT_RECOVERED_DIAGNOSTIC = "Limite da hora terminou; robô voltou a responder."
         internal const val CONVERSATION_MINUTE_PAUSE_REASON =

@@ -148,6 +148,41 @@ class RobotAutoRecoveryTest {
     }
 
     @Test
+    fun `hourly pause set with the clock ahead is released soon after the clock goes back, not held for the whole difference`() {
+        val real = 1_700_000_000_000L
+        var clock = real + 24 * MessagingSettings.HOUR_WINDOW_MS // celular com a data 24 h adiantada
+        val settings = MessagingSettings(context, now = { clock }).apply {
+            operationalEnabled = true
+            paused = false
+        }
+        settings.pauseForGlobalHourlyLimit() // volta às (real + 25 h)
+        assertTrue(settings.paused)
+
+        clock = real + 5 * 60_000L // a rede acertou o relógio: o aviso "volta às HH:mm" já some em 1 h de verdade
+        assertFalse("relógio recuou mais de 1 h: a pausa não pode durar 25 h", settings.paused)
+        assertFalse(prefs.contains("op_hourly_limit_paused"))
+        assertEquals(0, prefs.getInt("op_hour_count", 0))
+    }
+
+    @Test
+    fun `hourly pause survives a small clock step back and still ends exactly when its hour is over`() {
+        val base = 1_700_000_000_000L
+        var clock = base
+        val settings = MessagingSettings(context, now = { clock }).apply {
+            operationalEnabled = true
+            paused = false
+        }
+        settings.pauseForGlobalHourlyLimit() // volta às base + 1 h
+
+        clock = base - 2 * 60_000L // ajuste de 2 min da rede: não é recuo que libere o limite
+        assertTrue(settings.paused)
+        clock = base + MessagingSettings.HOUR_WINDOW_MS - 1L
+        assertTrue(settings.paused)
+        clock = base + MessagingSettings.HOUR_WINDOW_MS
+        assertFalse(settings.paused)
+    }
+
+    @Test
     fun `legacy install paused only with hourly limit diagnostic stays paused because it may be a manual pause`() {
         var clock = 1_700_000_000_000L
         val windowStart = clock
