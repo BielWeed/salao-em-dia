@@ -656,4 +656,54 @@ class PeakCoalescingTest {
             scope.cancel()
         }
     }
+
+    @Test(timeout = 30_000)
+    fun `owner reply of 62 minutes in a replaced snapshot is still carried to the replacement`() = runBlocking {
+        // O ouvinte voltou depois de uma queda: A = [Você 08:58, cliente 09:30] espera atrás de outras conversas e B,
+        // sem a linha "Você", a substitui. A fala já tem 62 min, mas a janela de cegueira ainda a faz valer.
+        val fakeClock = AtomicLong(10_000_000_000L)
+        val blocker = conv(9_999)
+        val a = conv(1)
+        val release = CompletableDeferred<Unit>()
+        val blockerStarted = CompletableDeferred<Unit>()
+        val handled = CopyOnWriteArrayList<QueuedOperationalWork>()
+        val done = CompletableDeferred<Unit>()
+        val scope = newScope()
+        val dispatcher = OperationalEventDispatcher(
+            scope = scope,
+            now = { fakeClock.get() },
+            processAttempt = { work ->
+                if (work.batch.identityHash == blocker) {
+                    blockerStarted.complete(Unit)
+                    release.await()
+                } else {
+                    handled += work
+                    done.complete(Unit)
+                }
+                null
+            },
+        )
+        try {
+            dispatcher.enqueue(snapshot(blocker, listOf(ev(blocker, 0, fakeClock.get()))), "k-blocker")
+            withTimeout(10_000) { blockerStarted.await() }
+
+            val now = fakeClock.get()
+            val human = ev(a, 2, now - 62 * minute, own = true, body = "Pode vir às 15h")
+            val m1 = ev(a, 1, now - 30 * minute)
+            val m4 = ev(a, 4, now - 1_000L)
+            dispatcher.enqueue(snapshot(a, listOf(human, m1)), "k-1")
+            fakeClock.addAndGet(20_000L)
+            dispatcher.enqueue(snapshot(a, listOf(m1, m4)), "k-2")
+
+            release.complete(Unit)
+            withTimeout(10_000) { done.await() }
+
+            val work = handled.single()
+            assertEquals(listOf(m1, m4), work.batch.events)
+            assertEquals("a fala de 62 min continua carregada", listOf(human), work.carriedOwnEvents)
+        } finally {
+            dispatcher.stopAndJoin()
+            scope.cancel()
+        }
+    }
 }

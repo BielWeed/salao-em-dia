@@ -193,11 +193,25 @@ class OperationalMessageProcessor(
         // Falas próprias de uma versão antiga da notificação que a fila substituiu: não estão em batch.events (que tem de
         // bater com a notificação ao vivo), mas o robô precisa vê-las para pausar por "Você" e checar o eco como sempre.
         val batchKeys = batch.events.mapTo(HashSet()) { it.eventKey }
+        // Mesma regra do lote (blindOwnKeys) para a fala carregada de uma versão anterior da notificação: com a janela ativa,
+        // vale a fala feita no escuro que ainda cobre a mensagem do cliente que o robô vai responder.
+        val oldestAnsweredClient = if (blindActive) {
+            answerableEvents.filter { !it.own && !it.media }.minOfOrNull { it.timestamp }
+        } else {
+            null
+        }
         val carriedOwn = carriedOwnEvents.asSequence()
             .filter {
                 it.own && it.eventKey !in batchKeys && it.eventKey.isNotBlank() && it.body.isNotBlank() &&
                     it.body.length <= 4096 && it.timestamp > 0 && it.timestamp <= currentTime &&
-                    OperationalEventAge.observableOwn(it.timestamp, currentTime)
+                    (
+                        OperationalEventAge.observableOwn(it.timestamp, currentTime) ||
+                            (
+                                oldestAnsweredClient != null &&
+                                    it.timestamp in blindFrom..blindUntil &&
+                                    it.timestamp > oldestAnsweredClient - PAUSE_AUTO_RESUME_MS
+                                )
+                        )
             }
             .distinctBy { it.eventKey }
             .sortedBy { it.timestamp }

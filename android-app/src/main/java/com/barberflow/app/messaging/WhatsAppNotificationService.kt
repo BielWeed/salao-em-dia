@@ -256,7 +256,11 @@ internal class OperationalEventDispatcher(
         }
         return candidates
             .asSequence()
-            .filter { it.eventKey !in live && arrivedAt - it.timestamp <= OperationalEventAge.OWN_OBSERVABLE_MS }
+            // Folga da janela de cegueira: fala de até 60 min mais 60 min ainda pode valer; o processador filtra de novo.
+            .filter {
+                it.eventKey !in live &&
+                    arrivedAt - it.timestamp <= OperationalEventAge.OWN_OBSERVABLE_MS + OperationalEventAge.BLIND_ANSWER_LIMIT_MS
+            }
             .distinctBy { it.eventKey }
             .sortedBy { it.timestamp }
             .toList()

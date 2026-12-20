@@ -1119,4 +1119,41 @@ class BlindWindowTest {
         assertNull(processor().process(batch(chatAna, "Ana", msg), receivedAt = mapOf(msg.eventKey to clock)))
         assertTrue("o que chegou sem licença não é respondido depois", fake.sent.isEmpty())
     }
+
+    @Test
+    fun `owner reply older than 60 minutes carried from a replaced notification still pauses the chat`() = runBlocking {
+        // Mesma situação, mas a fala da dona veio de uma versão ANTERIOR da notificação que a fila substituiu.
+        val t0 = baseClock
+        reopenWindow(from = t0, until = t0 + 70 * minute)
+        val own = event("carried-late-own", "Pode vir às 15h", time = t0 + 8 * minute, own = true)
+        val client = event("carried-late-client", "quero esse horário", time = t0 + 40 * minute)
+
+        assertNull(
+            processor().process(
+                batch(chatAna, "Ana", client),
+                receivedAt = mapOf(own.eventKey to clock, client.eventKey to clock),
+                carriedOwnEvents = listOf(own),
+            ),
+        )
+        assertTrue("a dona falou antes: o robô não responde por cima", fake.sent.isEmpty())
+        assertTrue("a conversa fica pausada pela fala carregada", bindings.get(chatAna)!!.paused)
+    }
+
+    @Test
+    fun `carried owner reply older than 60 minutes does not pause when the client wrote an hour or more after it`() = runBlocking {
+        val t0 = baseClock
+        reopenWindow(from = t0, until = t0 + 120 * minute)
+        val own = event("carried-old-own", "Pode vir às 15h", time = t0 + 8 * minute, own = true)
+        val client = event("carried-after-pause-client", "quero esse horário", time = t0 + 68 * minute)
+
+        assertEquals(
+            SendResult.Sent,
+            processor().process(
+                batch(chatAna, "Ana", client),
+                receivedAt = mapOf(own.eventKey to clock, client.eventKey to clock),
+                carriedOwnEvents = listOf(own),
+            ),
+        )
+        assertFalse(bindings.get(chatAna)!!.paused)
+    }
 }
