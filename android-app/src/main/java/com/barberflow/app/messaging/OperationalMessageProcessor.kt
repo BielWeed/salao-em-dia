@@ -235,6 +235,9 @@ class OperationalMessageProcessor(
         }
         val bindings = ConversationBindings(db)
         val wasEnabled = enabled()
+        // Ouvinte caiu entre a checagem do serviço e aqui: a bandeja não está legível, então "robô desligado" seria falso e
+        // queimaria a mensagem em inbound_events. Nada é gravado; a releitura da bandeja na reconexão traz a mensagem de volta.
+        if (!wasEnabled && listenerDroppedWhileOn()) return@withLock null
         // Só cria vínculo novo quando o cliente mandou texto: contatos que enviam só mídia/reação não podem ocupar o teto de 100 desconhecidos.
         // Conversa já conhecida continua atualizando nome/lastSeenAt; fala do dono sem vínculo continua pausando dentro da transação.
         if (wasEnabled && (events.any { !it.own && !it.media } || bindings.get(batch.identityHash) != null)) {
@@ -308,6 +311,8 @@ class OperationalMessageProcessor(
             val missingLinkedClient = initialClientId != null && dao.client(initialClientId) == null
             val duplicateLinkedClient = initialClientId != null && bindings.clientLinkedElsewhere(batch.identityHash, initialClientId)
             val disabled = !(initialBinding == null || initialBinding.paused || missingLinkedClient || duplicateLinkedClient) && !enabled()
+            // Queda do ouvinte dentro da transação não é desligamento: desfaz o lote sem queimar a mensagem nem cancelar a fila.
+            if (disabled && listenerDroppedWhileOn()) throw StaleBatchException()
             if (initialBinding == null || initialBinding.paused || missingLinkedClient || duplicateLinkedClient || disabled) {
                 if (!snapshotCurrent()) throw StaleBatchException()
                 dao.cancelPendingOutbox(batch.identityHash)
@@ -1032,6 +1037,14 @@ class OperationalMessageProcessor(
             }
         }
     }
+
+    /**
+     * O robô segue ligado e sem pausa da dona, mas o ouvinte de notificações está desconectado (queda/religação do Android).
+     * Diferente de pausa, desligamento ou licença vencida, que são definitivos para o que chegou: aqui a mensagem volta
+     * na releitura da bandeja quando o ouvinte reconecta.
+     */
+    private fun listenerDroppedWhileOn(): Boolean =
+        settings != null && settings.operationalEnabled && !settings.paused && !settings.listenerConnected
 
     private suspend fun cancelItem(item: DispatchItem) {
         db.dao().cancelOutboxById(item.outboxId)

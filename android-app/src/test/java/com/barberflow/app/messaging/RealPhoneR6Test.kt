@@ -562,4 +562,90 @@ class RealPhoneR6Test : BarberWaitingTestBase() {
         assertEquals("CANCELLED", db.dao().outboxMessage("reply:a1c-m1")?.state)
         assertEquals(1, settings.dismissedConfirmationWarnings.size)
     }
+
+    // ---------- Caca A, achado 5: queda do ouvinte DENTRO da transacao nao pode queimar a mensagem do cliente ----------
+
+    private fun eventRecorded(eventKey: String): Boolean =
+        db.openHelper.writableDatabase.query(
+            androidx.sqlite.db.SimpleSQLiteQuery("SELECT 1 FROM inbound_events WHERE eventKey = ? LIMIT 1", arrayOf<Any>(eventKey)),
+        ).use { it.moveToFirst() }
+
+    @Test fun `caca A5 - listener dropping inside the transaction leaves the message to be answered on reconnect`() = runBlocking {
+        t += 1_000L
+        val message = event("a5-m1", "oi", t)
+        var enabledCalls = 0
+        val racing = OperationalMessageProcessor(
+            db = db,
+            adapter = gated,
+            enabled = {
+                // 1a chamada: antes da transacao; 2a: dentro dela. O Android derruba o ouvinte neste instante.
+                if (++enabledCalls == 2) settings.setListenerConnected(false)
+                settings.operationalEnabled && !settings.paused && settings.listenerConnected
+            },
+            now = { t },
+            onDispatch = { expected = it },
+            settings = settings,
+        )
+        assertNull(racing.process(batch(message)))
+        assertTrue("nada sai com o ouvinte caido", sent().isEmpty())
+        assertFalse("a mensagem do cliente nao pode ser queimada em inbound_events", eventRecorded("a5-m1"))
+
+        // O ouvinte volta, a bandeja e relida e a mesma mensagem chega de novo: agora responde.
+        settings.setListenerConnected(true)
+        t += 2_000L
+        assertEquals(SendResult.Sent, proc().process(batch(message)))
+        assertEquals(1, sent().size)
+
+        // Nunca sai duas vezes.
+        t += 1_000L
+        assertNull(proc().process(batch(message)))
+        assertEquals(1, sent().size)
+    }
+
+    @Test fun `caca A5 - control - robot paused by the owner inside the transaction still burns the message`() = runBlocking {
+        t += 1_000L
+        val message = event("a5c-m1", "oi", t)
+        var enabledCalls = 0
+        val racing = OperationalMessageProcessor(
+            db = db,
+            adapter = gated,
+            enabled = {
+                if (++enabledCalls == 2) settings.paused = true
+                settings.operationalEnabled && !settings.paused && settings.listenerConnected
+            },
+            now = { t },
+            onDispatch = { expected = it },
+            settings = settings,
+        )
+        assertNull(racing.process(batch(message)))
+        assertTrue(sent().isEmpty())
+        assertTrue("pausa da dona e definitiva: o que chegou pausado nao ressuscita", eventRecorded("a5c-m1"))
+        settings.paused = false
+        t += 2_000L
+        assertNull(proc().process(batch(message)))
+        assertTrue(sent().isEmpty())
+    }
+
+    @Test fun `caca A5 - listener dropping before the transaction does not burn the message either`() = runBlocking {
+        t += 1_000L
+        val message = event("a5b-m1", "oi", t)
+        val racing = OperationalMessageProcessor(
+            db = db,
+            adapter = gated,
+            enabled = {
+                settings.setListenerConnected(false)
+                false
+            },
+            now = { t },
+            onDispatch = { expected = it },
+            settings = settings,
+        )
+        assertNull(racing.process(batch(message)))
+        assertTrue(sent().isEmpty())
+        assertFalse(eventRecorded("a5b-m1"))
+        settings.setListenerConnected(true)
+        t += 2_000L
+        assertEquals(SendResult.Sent, proc().process(batch(message)))
+        assertEquals(1, sent().size)
+    }
 }
