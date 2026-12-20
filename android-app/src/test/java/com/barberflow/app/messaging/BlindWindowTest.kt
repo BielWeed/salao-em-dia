@@ -1042,4 +1042,63 @@ class BlindWindowTest {
         )
         assertTrue(fake.sent.isEmpty())
     }
+
+    // ---------- fala da dona no escuro com mais de 60 min na reconexão ainda pausa a conversa ----------
+
+    private fun reopenWindow(from: Long, until: Long) {
+        clock = until
+        watchState().apply {
+            blindFrom = from
+            blindUntil = until
+            lastAliveAt = until
+        }
+    }
+
+    @Test
+    fun `owner reply older than 60 minutes at reconnect still pauses the chat when the client wrote within an hour of it`() = runBlocking {
+        // O robô morre às 08:50 (t0), a dona responde às 08:58, a cliente escreve às 09:30 e o ouvinte volta às 10:00.
+        val t0 = baseClock
+        reopenWindow(from = t0, until = t0 + 70 * minute)
+        val own = event("late-own", "Pode vir às 15h", time = t0 + 8 * minute, own = true)
+        val client = event("late-client", "quero esse horário", time = t0 + 40 * minute)
+
+        assertNull(
+            processor().process(
+                batch(chatAna, "Ana", own, client),
+                receivedAt = mapOf(own.eventKey to clock, client.eventKey to clock),
+            ),
+        )
+        assertTrue("a dona falou antes (pausa vai até 09:58): o robô não responde por cima", fake.sent.isEmpty())
+        assertTrue("a conversa fica pausada pela fala da dona", bindings.get(chatAna)!!.paused)
+    }
+
+    @Test
+    fun `owner reply older than 60 minutes does not pause when the client wrote an hour or more after it`() = runBlocking {
+        val t0 = baseClock
+        reopenWindow(from = t0, until = t0 + 120 * minute)
+        val own = event("old-own", "Pode vir às 15h", time = t0 + 8 * minute, own = true)
+        // 60 min exatos depois da fala: a pausa de 1 hora já tinha acabado (pauseExpired usa >= 60 min).
+        val client = event("after-pause-client", "quero esse horário", time = t0 + 68 * minute)
+
+        assertEquals(
+            SendResult.Sent,
+            processor().process(
+                batch(chatAna, "Ana", own, client),
+                receivedAt = mapOf(own.eventKey to clock, client.eventKey to clock),
+            ),
+        )
+        assertFalse(bindings.get(chatAna)!!.paused)
+    }
+
+    @Test
+    fun `chat paused by the owner before the outage is not resumed to answer a message that arrived inside the pause`() = runBlocking {
+        // Dona fala às 08:40 (vista ao vivo), o robô morre às 08:50, a cliente escreve às 09:20 e o ouvinte volta às 09:55.
+        val t0 = baseClock
+        assertTrue(bindings.pause(chatAna, now = t0 - 10 * minute))
+        reopenWindow(from = t0, until = t0 + 65 * minute)
+        val client = event("inside-pause-client", "oi", time = t0 + 30 * minute)
+
+        assertNull(processor().process(batch(chatAna, "Ana", client), receivedAt = mapOf(client.eventKey to clock)))
+        assertTrue("a mensagem chegou dentro da hora da pausa: sem resposta", fake.sent.isEmpty())
+    }
 }

@@ -115,7 +115,7 @@ class OperationalMessageProcessor(
         val blindActive = OperationalEventAge.blindWindowActive(blindFrom, blindUntil, currentTime)
         val effectiveReceivedAt = resolveOperationalReceivedAt(db, batch.events + carriedOwnEvents, receivedAt)
         val blindOverdueEvents = mutableListOf<OperationalEvent>()
-        val events = batch.events
+        val answerableEvents = batch.events
             .filter { event ->
                 if (event.own) {
                     OperationalEventAge.observableOwn(event.timestamp, currentTime)
@@ -160,7 +160,31 @@ class OperationalMessageProcessor(
                     }
                 }
             }
-            .sortedBy { it.timestamp }
+        // Fala da dona nascida no escuro: com a janela ativa, a hora que conta é a da mensagem do cliente que o robô vai
+        // responder, não a da reconexão. Uma fala de mais de 60 min "de agora" que ainda cobre essa mensagem (a pausa de 1 hora
+        // começou menos de 1 hora antes dela) precisa chegar ao robô, senão ele responde por cima da dona.
+        val blindOwnKeys: Set<String> = run {
+            if (!blindActive) return@run emptySet()
+            val oldestAnswered = answerableEvents.filter { !it.own && !it.media }.minOfOrNull { it.timestamp }
+                ?: return@run emptySet()
+            val answeredKeys = answerableEvents.mapTo(HashSet()) { it.eventKey }
+            batch.events.asSequence()
+                .filter {
+                    it.own && it.eventKey !in answeredKeys &&
+                        it.timestamp in blindFrom..blindUntil &&
+                        it.timestamp <= currentTime &&
+                        it.timestamp > oldestAnswered - PAUSE_AUTO_RESUME_MS
+                }
+                .mapTo(HashSet()) { it.eventKey }
+        }
+        val events = (
+            if (blindOwnKeys.isEmpty()) {
+                answerableEvents
+            } else {
+                val answeredKeys = answerableEvents.mapTo(HashSet()) { it.eventKey }
+                batch.events.filter { it.eventKey in answeredKeys || it.eventKey in blindOwnKeys }
+            }
+            ).sortedBy { it.timestamp }
         val answerableKeys = events.mapTo(HashSet()) { it.eventKey }
         val expiredOutboxIds = batch.events.asSequence()
             .filter { !it.own && !it.media && it.eventKey !in answerableKeys }
