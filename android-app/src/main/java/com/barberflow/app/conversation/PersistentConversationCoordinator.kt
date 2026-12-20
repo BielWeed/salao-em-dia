@@ -1951,7 +1951,7 @@ class PersistentConversationCoordinator(
             joinBlocks(
                 menu.lines(),
                 instruction +
-                    (if (bookings.size <= 20) "" else if (menusOnly) "\nExibindo os primeiros 20. Para consultar os demais, fale com o atendente: escolha *3* no menu principal."
+                    (if (bookings.size <= 20) "" else if (menusOnly) "\nExibindo os primeiros 20. Para consultar os demais, fale com o atendente: mande *0* e depois *3*."
                     else "\nExibindo os primeiros 20. Fale com o atendente para consultar os demais.") +
                     menusFooter(menusOnly),
             )

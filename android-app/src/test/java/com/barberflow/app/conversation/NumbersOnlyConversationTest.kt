@@ -230,6 +230,23 @@ class NumbersOnlyConversationTest {
         assertTrue("recusa do limite não apareceu", seen.any { it.contains("2 horários marcados") })
     }
 
+    @Test fun `list of more than 20 bookings tells the way to the attendant that really works inside the list`() = runBlocking {
+        for (i in 0 until 21) db.dao().insertAppointment(booking("many$i", start = now + (400 + i * 40L) * minute))
+        send("0")
+        val list = send("2")
+        val reply = list.reply!!
+        assertTrue(reply, reply.contains("Exibindo os primeiros 20"))
+        assertFalse("dentro da lista o 3 abre o 3º agendamento, não o atendente:\n$reply", reply.contains("escolha *3* no menu principal"))
+        assertTrue(reply, reply.contains("*0*") && reply.contains("*3*"))
+
+        // O que a mensagem antiga mandava fazer não levava ao atendente...
+        val inside = send("3")
+        assertNotEquals(Step.HUMAN, inside.session.step)
+        // ...e o que a nova manda fazer leva.
+        send("0")
+        assertEquals(Step.HUMAN, send("3").session.step)
+    }
+
     // --- Texto de fábrica e motor puro ---------------------------------------------------------------------------
 
     @Test fun `numbers-only copy has no typed word in any style and the hybrid wording stays as it was`() {
