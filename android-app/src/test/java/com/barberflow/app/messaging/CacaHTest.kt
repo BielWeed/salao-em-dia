@@ -351,7 +351,6 @@ class CacaHTest : BarberWaitingTestBase() {
         assertEquals("o banco ja apagou: nunca pode escapar como falha", RestoreCompletion.PREFERENCES_CLEANUP_PENDING, result.getOrNull())
     }
 
-    @Ignore("caca H: defeito extra 3 reproduzido, aguardando correcao")
     @Test fun `caca H extra3 - opening the app with the update withdrawn takes the notice off the tray`() = runBlocking {
         shadowOf(context as android.app.Application).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
         val prefs = context.getSharedPreferences(SharedPrefsUpdateCheckStore.PREFS_NAME, android.content.Context.MODE_PRIVATE)
