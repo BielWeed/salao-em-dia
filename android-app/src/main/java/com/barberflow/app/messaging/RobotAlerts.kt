@@ -181,14 +181,17 @@ internal class RobotAlerts(
                 text = pauseText(resumeAt, zone())
             }
         }
-        val (requestCode, contentIntent) = if (
-            kind == RobotAlertKind.ATIVACAO ||
-            kind == RobotAlertKind.TESTE_VENCIDO ||
-            kind == RobotAlertKind.PLANO_VENCIDO
-        ) {
-            REQUEST_OPEN_ACTIVATION to MainActivity.openActivationIntent(context)
-        } else {
-            REQUEST_OPEN_APP to Intent(context, MainActivity::class.java)
+        val (requestCode, contentIntent) = when (kind) {
+            RobotAlertKind.ATIVACAO,
+            RobotAlertKind.TESTE_VENCIDO,
+            RobotAlertKind.PLANO_VENCIDO,
+            -> REQUEST_OPEN_ACTIVATION to MainActivity.openActivationIntent(context)
+            RobotAlertKind.DESCONECTADO,
+            RobotAlertKind.PERMISSAO,
+            -> REQUEST_OPEN_ROBO_GUIA to MainActivity.openRoboGuiaIntent(context)
+            RobotAlertKind.FALHAS,
+            RobotAlertKind.PAUSA_HORA,
+            -> REQUEST_OPEN_APP to Intent(context, MainActivity::class.java)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
         }
         val open = PendingIntent.getActivity(
@@ -247,6 +250,7 @@ internal class RobotAlerts(
         const val NOTIFICATION_ID = 7101
         private const val REQUEST_OPEN_APP = 7101
         private const val REQUEST_OPEN_ACTIVATION = 7108
+        private const val REQUEST_OPEN_ROBO_GUIA = 7111
         const val SOUND_GUARD_MS = 30 * 60_000L
 
         const val TITLE_STOPPED = "O robô parou de responder no WhatsApp"

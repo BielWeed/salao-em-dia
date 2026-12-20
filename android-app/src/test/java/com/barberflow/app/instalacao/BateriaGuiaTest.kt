@@ -63,7 +63,7 @@ class BateriaGuiaTest {
             textosDoPasso2(Marca.XIAOMI),
         )
         assertEquals(
-            "Tirar da lista de apps em suspensão" to "Em Bateria, deixe o Salão em Dia como Sem restrições.",
+            "Tirar da lista de apps em suspensão" to "Adicione o Salão em Dia na lista de apps que nunca entram em suspensão.",
             textosDoPasso2(Marca.SAMSUNG),
         )
         assertEquals(
@@ -91,7 +91,10 @@ class BateriaGuiaTest {
             listOf(TelaAjustePasso2.AUTOSTART, TelaAjustePasso2.INFORMACOES_APP),
             telasCandidatasPasso2(Marca.XIAOMI),
         )
-        assertEquals(listOf(TelaAjustePasso2.INFORMACOES_APP), telasCandidatasPasso2(Marca.SAMSUNG))
+        assertEquals(
+            listOf(TelaAjustePasso2.SAMSUNG_NUNCA_SUSPENDER, TelaAjustePasso2.INFORMACOES_APP),
+            telasCandidatasPasso2(Marca.SAMSUNG),
+        )
         assertEquals(listOf(TelaAjustePasso2.INFORMACOES_APP), telasCandidatasPasso2(Marca.OUTRA))
 
         val abriuAutostart = escolherTelaPasso2(Marca.XIAOMI) { it == TelaAjustePasso2.AUTOSTART }
@@ -114,6 +117,44 @@ class BateriaGuiaTest {
             "Deixar iniciar sozinho" to "Ligue Início automático e, em Economia de bateria, escolha Sem restrições para o Salão em Dia.",
             textosDoPasso2(Marca.XIAOMI, naoAbriuNada),
         )
+    }
+
+    @Test
+    fun `samsung step 2 tries never sleeping list first and adapts explanation on fallback`() {
+        val expectedDirect =
+            "Tirar da lista de apps em suspensão" to "Adicione o Salão em Dia na lista de apps que nunca entram em suspensão."
+        val expectedFallback =
+            "Tirar da lista de apps em suspensão" to "Em Bateria, deixe o Salão em Dia como Sem restrições."
+
+        assertEquals(
+            listOf(TelaAjustePasso2.SAMSUNG_NUNCA_SUSPENDER, TelaAjustePasso2.INFORMACOES_APP),
+            telasCandidatasPasso2(Marca.SAMSUNG),
+        )
+
+        val abriuSamsung = escolherTelaPasso2(Marca.SAMSUNG) { it == TelaAjustePasso2.SAMSUNG_NUNCA_SUSPENDER }
+        assertEquals(TelaAjustePasso2.SAMSUNG_NUNCA_SUSPENDER, abriuSamsung)
+        assertEquals(expectedDirect, textosDoPasso2(Marca.SAMSUNG, telaAberta = null))
+        assertEquals(expectedDirect, textosDoPasso2(Marca.SAMSUNG, abriuSamsung))
+
+        val abriuPlanoB = escolherTelaPasso2(Marca.SAMSUNG) { it == TelaAjustePasso2.INFORMACOES_APP }
+        assertEquals(TelaAjustePasso2.INFORMACOES_APP, abriuPlanoB)
+        assertEquals(expectedFallback, textosDoPasso2(Marca.SAMSUNG, abriuPlanoB))
+
+        val naoAbriuNada = escolherTelaPasso2(Marca.SAMSUNG) { false }
+        assertEquals(TelaAjustePasso2.NENHUMA, naoAbriuNada)
+        assertEquals(expectedFallback, textosDoPasso2(Marca.SAMSUNG, naoAbriuNada))
+
+        val aposAbrirSamsung = aoTentarAbrirPasso2(EstadoPasso2(), TelaAjustePasso2.SAMSUNG_NUNCA_SUSPENDER)
+        assertTrue(aposAbrirSamsung.aguardandoVolta)
+        assertFalse(aposAbrirSamsung.podeConfirmar)
+        assertEquals(TelaAjustePasso2.SAMSUNG_NUNCA_SUSPENDER, aposAbrirSamsung.telaAberta)
+        assertNull(aposAbrirSamsung.erro)
+
+        val aposVoltar = aoVoltarNoPasso2(aposAbrirSamsung)
+        assertFalse(aposVoltar.aguardandoVolta)
+        assertTrue(aposVoltar.podeConfirmar)
+        assertEquals(TelaAjustePasso2.SAMSUNG_NUNCA_SUSPENDER, aposVoltar.telaAberta)
+        assertNull(aposVoltar.erro)
     }
 
     @Test

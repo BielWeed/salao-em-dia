@@ -13,8 +13,10 @@ enum class Marca { XIAOMI, SAMSUNG, OUTRA }
 
 /** Qual tela o atalho do passo 2 conseguiu abrir (permite adaptar o texto quando cai no plano B). */
 enum class TelaAjustePasso2 {
-    /** Abriu a tela direta do fabricante (ex.: lista de Início automático na Xiaomi). */
+    /** Abriu a tela direta de Início automático na Xiaomi (MIUI/HyperOS). */
     AUTOSTART,
+    /** Abriu a lista "Apps que nunca entram em suspensão" na Samsung (Device Care). */
+    SAMSUNG_NUNCA_SUSPENDER,
     /** Abriu a tela padrão "Informações do app" do Android. */
     INFORMACOES_APP,
     /** Nenhuma tela pôde ser aberta; o usuário precisa abrir manualmente nas Configurações. */
@@ -77,7 +79,8 @@ fun passoAtual(e: EstadoGuia): Int? = when {
 /** Ordem de telas que o atalho do passo 2 tenta abrir conforme a marca do aparelho. */
 fun telasCandidatasPasso2(m: Marca): List<TelaAjustePasso2> = when (m) {
     Marca.XIAOMI -> listOf(TelaAjustePasso2.AUTOSTART, TelaAjustePasso2.INFORMACOES_APP)
-    Marca.SAMSUNG, Marca.OUTRA -> listOf(TelaAjustePasso2.INFORMACOES_APP)
+    Marca.SAMSUNG -> listOf(TelaAjustePasso2.SAMSUNG_NUNCA_SUSPENDER, TelaAjustePasso2.INFORMACOES_APP)
+    Marca.OUTRA -> listOf(TelaAjustePasso2.INFORMACOES_APP)
 }
 
 /** Percorre as telas candidatas da marca e devolve qual abriu de fato (ou [TelaAjustePasso2.NENHUMA]). */
@@ -90,17 +93,22 @@ fun escolherTelaPasso2(m: Marca, tentarAbrir: (TelaAjustePasso2) -> Boolean): Te
 
 /**
  * Título e explicação do passo 2 conforme a marca do aparelho e a tela efetivamente aberta.
- * Na Xiaomi, se o plano B abrir "Informações do app" (ou se o atalho falhar), adapta o texto
- * em vez de prometer a lista direta de Início automático.
+ * Na Xiaomi e na Samsung, se o plano B abrir "Informações do app" (ou se o atalho falhar),
+ * adapta o texto em vez de prometer a tela direta do fabricante.
  */
 fun textosDoPasso2(m: Marca, telaAberta: TelaAjustePasso2?): Pair<String, String> = when (m) {
     Marca.XIAOMI -> when (telaAberta) {
         TelaAjustePasso2.INFORMACOES_APP, TelaAjustePasso2.NENHUMA ->
             "Deixar iniciar sozinho" to "Ligue Início automático e, em Economia de bateria, escolha Sem restrições para o Salão em Dia."
-        null, TelaAjustePasso2.AUTOSTART ->
+        null, TelaAjustePasso2.AUTOSTART, TelaAjustePasso2.SAMSUNG_NUNCA_SUSPENDER ->
             "Deixar iniciar sozinho" to "Ligue o Salão em Dia nesta tela. Depois, em Informações do app > Economia de bateria, escolha Sem restrições."
     }
-    Marca.SAMSUNG -> "Tirar da lista de apps em suspensão" to "Em Bateria, deixe o Salão em Dia como Sem restrições."
+    Marca.SAMSUNG -> when (telaAberta) {
+        TelaAjustePasso2.INFORMACOES_APP, TelaAjustePasso2.NENHUMA ->
+            "Tirar da lista de apps em suspensão" to "Em Bateria, deixe o Salão em Dia como Sem restrições."
+        null, TelaAjustePasso2.SAMSUNG_NUNCA_SUSPENDER, TelaAjustePasso2.AUTOSTART ->
+            "Tirar da lista de apps em suspensão" to "Adicione o Salão em Dia na lista de apps que nunca entram em suspensão."
+    }
     Marca.OUTRA -> "Deixar rodar em segundo plano" to "Em Bateria, escolha Sem restrições para o Salão em Dia."
 }
 
@@ -109,7 +117,10 @@ fun textosDoPasso2(m: Marca): Pair<String, String> = textosDoPasso2(m, telaAbert
 
 /** Atualiza o estado do passo 2 após tentar abrir o ajuste (se falhar, libera "Já fiz" e mantém a orientação manual). */
 fun aoTentarAbrirPasso2(atual: EstadoPasso2, resultado: TelaAjustePasso2): EstadoPasso2 = when (resultado) {
-    TelaAjustePasso2.AUTOSTART, TelaAjustePasso2.INFORMACOES_APP -> EstadoPasso2(
+    TelaAjustePasso2.AUTOSTART,
+    TelaAjustePasso2.SAMSUNG_NUNCA_SUSPENDER,
+    TelaAjustePasso2.INFORMACOES_APP,
+    -> EstadoPasso2(
         aguardandoVolta = !atual.podeConfirmar,
         podeConfirmar = atual.podeConfirmar,
         telaAberta = resultado,

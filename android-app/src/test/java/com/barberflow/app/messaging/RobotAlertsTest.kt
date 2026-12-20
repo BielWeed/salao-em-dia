@@ -6,10 +6,12 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
+import android.content.Intent
 import com.barberflow.app.MainActivity
 import com.barberflow.app.R
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -110,6 +112,84 @@ class RobotAlertsTest {
         assertTrue(shadow.isActivityIntent)
         assertEquals(MainActivity::class.java.name, shadow.savedIntent.component!!.className)
         assertTrue("FLAG_IMMUTABLE", shadow.flags and PendingIntent.FLAG_IMMUTABLE != 0)
+    }
+
+    @Test fun `DESCONECTADO and PERMISSAO open RoboGuia with their own requestCode while other kinds keep their targets`() {
+        val alerts = alerts()
+        val pendings = linkedMapOf<RobotAlertKind, PendingIntent>()
+        val requestCodes = linkedMapOf<RobotAlertKind, Int>()
+
+        val order = listOf(
+            RobotAlertKind.FALHAS,
+            RobotAlertKind.PAUSA_HORA,
+            RobotAlertKind.ATIVACAO,
+            RobotAlertKind.TESTE_VENCIDO,
+            RobotAlertKind.PLANO_VENCIDO,
+            RobotAlertKind.DESCONECTADO,
+            RobotAlertKind.PERMISSAO,
+        )
+        for (kind in order) {
+            clock += 40 * minute
+            val resumeAt = if (kind == RobotAlertKind.PAUSA_HORA) clock + 40 * minute else null
+            assertTrue("$kind deve ser postado", alerts.raise(kind, resumeAt = resumeAt))
+            val pending = requireNotNull(requireNotNull(posted()).contentIntent)
+            val shadow = shadowOf(pending)
+            assertTrue(shadow.isActivityIntent)
+            assertEquals(MainActivity::class.java.name, shadow.savedIntent.component!!.className)
+            assertTrue("FLAG_IMMUTABLE", shadow.flags and PendingIntent.FLAG_IMMUTABLE != 0)
+            assertTrue("FLAG_UPDATE_CURRENT", shadow.flags and PendingIntent.FLAG_UPDATE_CURRENT != 0)
+            pendings[kind] = pending
+            requestCodes[kind] = shadow.requestCode
+
+            when (kind) {
+                RobotAlertKind.DESCONECTADO, RobotAlertKind.PERMISSAO -> {
+                    assertTrue("$kind deve abrir RoboGuia", MainActivity.wantsOpenRoboGuia(shadow.savedIntent))
+                    assertFalse("$kind não deve abrir Ativação", MainActivity.wantsOpenActivation(shadow.savedIntent))
+                    assertFalse("$kind não deve abrir Atualizações", MainActivity.wantsOpenUpdates(shadow.savedIntent))
+                    val intentFlags = shadow.savedIntent.flags
+                    assertTrue(intentFlags and Intent.FLAG_ACTIVITY_NEW_TASK != 0)
+                    assertTrue(intentFlags and Intent.FLAG_ACTIVITY_SINGLE_TOP != 0)
+                    assertTrue(intentFlags and Intent.FLAG_ACTIVITY_CLEAR_TOP != 0)
+                }
+                RobotAlertKind.ATIVACAO, RobotAlertKind.TESTE_VENCIDO, RobotAlertKind.PLANO_VENCIDO -> {
+                    assertTrue("$kind continua abrindo Ativação", MainActivity.wantsOpenActivation(shadow.savedIntent))
+                    assertFalse("$kind não deve abrir RoboGuia", MainActivity.wantsOpenRoboGuia(shadow.savedIntent))
+                }
+                RobotAlertKind.FALHAS, RobotAlertKind.PAUSA_HORA -> {
+                    assertFalse("$kind não deve abrir RoboGuia", MainActivity.wantsOpenRoboGuia(shadow.savedIntent))
+                    assertFalse("$kind não deve abrir Ativação", MainActivity.wantsOpenActivation(shadow.savedIntent))
+                    assertFalse("$kind não deve abrir Atualizações", MainActivity.wantsOpenUpdates(shadow.savedIntent))
+                }
+            }
+            alerts.clear()
+        }
+
+        // RequestCode próprio para RoboGuia: distinto de abrir o app (FALHAS/PAUSA_HORA) e de abrir Ativação.
+        val roboGuiaRequestCode = requestCodes.getValue(RobotAlertKind.DESCONECTADO)
+        assertEquals(roboGuiaRequestCode, requestCodes.getValue(RobotAlertKind.PERMISSAO))
+        assertNotEquals(roboGuiaRequestCode, requestCodes.getValue(RobotAlertKind.FALHAS))
+        assertNotEquals(roboGuiaRequestCode, requestCodes.getValue(RobotAlertKind.PAUSA_HORA))
+        assertNotEquals(roboGuiaRequestCode, requestCodes.getValue(RobotAlertKind.ATIVACAO))
+
+        // Posta FALHAS de novo por último para provar que FLAG_UPDATE_CURRENT não sobrescreve o PendingIntent de RoboGuia.
+        clock += 40 * minute
+        assertTrue(alerts.raise(RobotAlertKind.FALHAS))
+        assertTrue(
+            "PendingIntent de DESCONECTADO preserva EXTRA_OPEN_ROBO_GUIA",
+            MainActivity.wantsOpenRoboGuia(shadowOf(pendings.getValue(RobotAlertKind.DESCONECTADO)).savedIntent),
+        )
+        assertTrue(
+            "PendingIntent de PERMISSAO preserva EXTRA_OPEN_ROBO_GUIA",
+            MainActivity.wantsOpenRoboGuia(shadowOf(pendings.getValue(RobotAlertKind.PERMISSAO)).savedIntent),
+        )
+        assertFalse(
+            "PendingIntent de FALHAS continua sem EXTRA_OPEN_ROBO_GUIA",
+            MainActivity.wantsOpenRoboGuia(shadowOf(pendings.getValue(RobotAlertKind.FALHAS)).savedIntent),
+        )
+        assertTrue(
+            "PendingIntent de ATIVACAO continua com EXTRA_OPEN_ACTIVATION",
+            MainActivity.wantsOpenActivation(shadowOf(pendings.getValue(RobotAlertKind.ATIVACAO)).savedIntent),
+        )
     }
 
     @Test fun `channels have the approved names and importance`() {

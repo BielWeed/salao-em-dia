@@ -1,7 +1,6 @@
 package com.barberflow.app.instalacao
 
 import android.annotation.SuppressLint
-import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
@@ -466,27 +465,6 @@ private fun abrirLiberacaoBateria(context: Context): Boolean {
             Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, packageUri),
         ),
     )
-}
-
-internal fun intentParaTelaPasso2(packageName: String, tela: TelaAjustePasso2): Intent = when (tela) {
-    TelaAjustePasso2.AUTOSTART -> Intent().setComponent(
-        ComponentName(
-            "com.miui.securitycenter",
-            "com.miui.permcenter.autostart.AutoStartManagementActivity",
-        ),
-    )
-    TelaAjustePasso2.INFORMACOES_APP, TelaAjustePasso2.NENHUMA -> Intent(
-        Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
-        Uri.parse("package:$packageName"),
-    )
-}
-
-internal fun abrirAjustePasso2(
-    context: Context,
-    marca: Marca,
-    launcher: (Context, Intent) -> Unit = settingsActivityLauncher,
-): TelaAjustePasso2 = escolherTelaPasso2(marca) { tela ->
-    startSettingsActivitySafely(context, intentParaTelaPasso2(context.packageName, tela), launcher)
 }
 
 private fun tryStartAny(context: Context, intents: List<Intent>): Boolean =

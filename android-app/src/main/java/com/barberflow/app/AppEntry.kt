@@ -35,6 +35,7 @@ fun AppEntry(
     openActivationRequest: Int = 0,
     openTabRequest: Int = 0,
     openTab: MainTab? = null,
+    openRoboGuiaRequest: Int = 0,
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -95,6 +96,7 @@ fun AppEntry(
             openActivationRequest = openActivationRequest,
             openTabRequest = openTabRequest,
             openTab = openTab,
+            openRoboGuiaRequest = openRoboGuiaRequest,
         )
     }
 }

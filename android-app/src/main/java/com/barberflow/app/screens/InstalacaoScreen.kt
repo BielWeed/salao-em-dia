@@ -3,7 +3,9 @@ package com.barberflow.app.screens
 import com.barberflow.app.messaging.setPausedByOwner
 import com.barberflow.app.messaging.RobotWatchdog
 import com.barberflow.app.messaging.KeepAlive
+import android.content.Intent
 import android.net.Uri
+import android.widget.Toast
 import androidx.activity.compose.LocalOnBackPressedDispatcherOwner
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
@@ -27,6 +29,7 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -37,6 +40,7 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.heading
@@ -80,6 +84,7 @@ import com.barberflow.app.instalacao.podeLigarRobo
 import com.barberflow.app.instalacao.readInstallationHealth
 import com.barberflow.app.instalacao.rotuloBotao
 import com.barberflow.app.instalacao.shouldShowSummaryCard
+import com.barberflow.app.instalacao.startSettingsActivitySafely
 import com.barberflow.app.instalacao.summarizeConversations
 import com.barberflow.app.instalacao.summarizeInstallation
 import com.barberflow.app.messaging.MessagingSettings
@@ -101,6 +106,9 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
+
+internal const val PRIVACY_POLICY_URL = "https://bielweed.github.io/privacidade/"
+private const val PRIVACY_POLICY_FALLBACK_MESSAGE = "Abra no navegador: bielweed.github.io/privacidade"
 
 /**
  * O que a Cópia de segurança precisa do dono do banco (OperationalApp): ele guarda os seletores de arquivo
@@ -401,6 +409,20 @@ internal fun InstalacaoScreen(
                     subtitle = "Versão ${BuildConfig.VERSION_NAME} instalada",
                     onClick = { onOpen(InstallItem.ATUALIZACOES) },
                 )
+            }
+
+            TextButton(
+                onClick = {
+                    val intent = Intent(Intent.ACTION_VIEW, Uri.parse(PRIVACY_POLICY_URL))
+                    if (!startSettingsActivitySafely(context, intent)) {
+                        Toast.makeText(context, PRIVACY_POLICY_FALLBACK_MESSAGE, Toast.LENGTH_SHORT).show()
+                    }
+                },
+                modifier = Modifier
+                    .align(Alignment.CenterHorizontally)
+                    .heightIn(min = 48.dp),
+            ) {
+                Text("Política de privacidade")
             }
 
             Spacer(Modifier.height(16.dp))
