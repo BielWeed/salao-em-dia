@@ -547,6 +547,10 @@ class OperationalMessageProcessor(
                 // balão POSTERIOR foi apagado (toque duplo e o 2º apagado). Só confirmações: o prompt do balão velho pode já
                 // não casar com o estado da conversa.
                 var confirmationsOnly = false
+                // O balão mais novo foi apagado (ou virou mídia), mas a resposta do balão que SOBROU ainda está PENDING: nada a
+                // substituiu (o balão apagado não gerou resposta própria, senão ela teria cancelado esta), então o estado da
+                // conversa ainda é o dela e ela sai. Só a linha do último balão que sobrou, nunca um prompt qualquer da fila.
+                var survivorRetry = false
                 if (latestInbound == null || latestInbound.timestamp != effectiveBinding.lastProcessedAt) {
                     recordIgnoredInbound(ignoredInbound, currentTime, advancedBinding)
                     // Balão de confirmação apagado (vira mídia/placeholder no mesmo segundo) ou substituído só por mídia.
@@ -558,8 +562,12 @@ class OperationalMessageProcessor(
                             droppedConfirmationClientId = existingClient
                         }
                         confirmationsOnly = confirmationResult.eligible.isNotEmpty()
+                        if (!confirmationsOnly && latestInbound != null) {
+                            survivorRetry = dao.outboxMessage("reply:${latestInbound.eventKey}")
+                                ?.let { it.conversationId == batch.identityHash && it.state == "PENDING" && it.attempts < 3 } == true
+                        }
                     }
-                    if (!confirmationsOnly || latestInbound == null) return@withTransaction TransactionOutcome.Nothing
+                    if ((!confirmationsOnly && !survivorRetry) || latestInbound == null) return@withTransaction TransactionOutcome.Nothing
                 }
                 val shouldResetBackoff = resetBackoffOnEmpty || ignoredInbound.isNotEmpty() || newOwnEcho
                 val session = dao.conversation(batch.identityHash)

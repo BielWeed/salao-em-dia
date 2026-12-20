@@ -242,7 +242,6 @@ class CacaHTest : BarberWaitingTestBase() {
 
     // ---------- H6: apagar o 2o balao durante a espera trava a resposta do 1o ----------
 
-    @Ignore("caca H: defeito 6 reproduzido, aguardando correcao")
     @Test fun `caca H6 - barber request - deleting the second bubble while waiting still delivers the notice of the first`() = runBlocking {
         t = clock
         var valid = true
@@ -261,13 +260,21 @@ class CacaHTest : BarberWaitingTestBase() {
 
         // A cliente apaga o 2o balao: a notificacao troca o texto por um marcador de midia, no mesmo segundo.
         t += 1_000L
-        val e2Deleted = OperationalEvent("h6a-e2-del", "", e2.timestamp, false, true)
+        val e2Deleted = OperationalEvent("h6a-e2-del", "🚫 Mensagem apagada", e2.timestamp, own = false, media = true, mediaFromBodyOnly = true)
         val result = proc().process(batch(e1, e2Deleted))
         assertEquals("o aviso do pedido de atendente tem que sair: ${db.dao().outboxMessage("reply:h6a-e1")?.state}", SendResult.Sent, result)
         assertEquals(listOf(confirmation), sent())
+
+        // O mesmo lote volta e o cliente escreve de novo: o aviso nao se repete e a conversa segue calada ate a dona devolver.
+        t += 1_000L
+        proc().process(batch(e1, e2Deleted))
+        assertEquals(listOf(confirmation), sent())
+        t += 1_000L
+        proc().process(batch(e1, e2Deleted, event("h6a-e3", "ok", t)))
+        assertEquals(listOf(confirmation), sent())
+        assertEquals("HUMAN", db.dao().conversation(chat)?.step)
     }
 
-    @Ignore("caca H: defeito 6 reproduzido, aguardando correcao")
     @Test fun `caca H6 - double tap - deleting the repeated bubble while waiting still delivers the reply of the first`() = runBlocking {
         t = clock
         var valid = true
@@ -283,9 +290,18 @@ class CacaHTest : BarberWaitingTestBase() {
         assertEquals("PENDING", db.dao().outboxMessage("reply:h6b-e1")?.state)
 
         t += 1_000L
-        val e2Deleted = OperationalEvent("h6b-e2-del", "", e2.timestamp, false, true)
+        val e2Deleted = OperationalEvent("h6b-e2-del", "🚫 Mensagem apagada", e2.timestamp, own = false, media = true, mediaFromBodyOnly = true)
         val result = proc().process(batch(e1, e2Deleted))
         assertEquals("a resposta do 1o balao tem que sair: ${db.dao().outboxMessage("reply:h6b-e1")?.state}", SendResult.Sent, result)
+        assertEquals(1, sent().size)
+
+        // O mesmo lote volta: a resposta nao se repete. O cliente responde a pergunta: o fluxo anda uma resposta so.
+        t += 1_000L
+        proc().process(batch(e1, e2Deleted))
+        assertEquals(1, sent().size)
+        t += 1_000L
+        proc().process(batch(e1, e2Deleted, event("h6b-e3", "Maria", t)))
+        assertEquals("o fluxo segue com uma resposta nova: ${sent()}", 2, sent().size)
     }
 
     // ---------- H7: confirmacao de horario ja gravado cancelada sem avisar a dona ----------
