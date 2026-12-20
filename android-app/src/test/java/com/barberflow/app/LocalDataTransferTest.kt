@@ -1944,7 +1944,8 @@ class LocalDataTransferTest {
         val activeChat = "wa:" + "2".repeat(64)
         val blockedChat = "wa:" + "3".repeat(64)
         db.dao().saveMessagingBinding(
-            MessagingBindingEntity(pausedChat, "Pausada", "client", paused = true, lastSeenAt = 100L, pausedAt = 123_456L),
+            // 10 minutos antes da cópia (exportNow abaixo): ainda é uma pausa de 1 hora em andamento.
+            MessagingBindingEntity(pausedChat, "Pausada", "client", paused = true, lastSeenAt = 100L, pausedAt = 1_699_999_400_000L),
         )
         db.dao().saveMessagingBinding(
             MessagingBindingEntity(activeChat, "Ativa", "c2", paused = false, lastSeenAt = 200L, pausedAt = 0L),
