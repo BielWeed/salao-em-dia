@@ -100,4 +100,38 @@ class CacaETest : BarberWaitingTestBase() {
         assertFalse(db.dao().messagingBinding(chat)!!.paused)
         assertFalse(eventSeen("e4d-own"))
     }
+
+    // ---------- Achado 5: pausa vencida + queda do ouvinte no meio nao queima a mensagem do cliente ----------
+
+    @Test fun `caca E5 - expired pause and listener drop in the middle do not burn the client message`() = runBlocking {
+        t = clock
+        assertTrue(bindings.pause(chat, now = t - 2 * hour))
+        settings.setListenerConnected(false)
+        val calls = AtomicInteger(0)
+        val dropping = OperationalMessageProcessor(
+            db, gated, { calls.getAndIncrement() == 0 }, now = { t }, onDispatch = { expected = it }, settings = settings,
+        )
+        val m = event("e5-m1", "oi", t - 1_000L)
+        assertNull(dropping.process(batch(m)))
+        assertFalse("a mensagem do cliente nao pode ser marcada como vista", eventSeen("e5-m1"))
+        assertTrue(db.dao().messagingBinding(chat)!!.paused)
+
+        // O ouvinte volta e a releitura da bandeja traz a mensagem: a pausa venceu e o robo responde.
+        settings.setListenerConnected(true)
+        t += 2_000L
+        assertEquals(SendResult.Sent, proc().process(batch(m)))
+        assertEquals(1, fake.sent.size)
+    }
+
+    @Test fun `caca E5 - control - expired pause with the robot really off still records and stays silent`() = runBlocking {
+        t = clock
+        assertTrue(bindings.pause(chat, now = t - 2 * hour))
+        val calls = AtomicInteger(0)
+        val off = OperationalMessageProcessor(
+            db, gated, { calls.getAndIncrement() == 0 }, now = { t }, onDispatch = { expected = it }, settings = settings,
+        )
+        assertNull(off.process(batch(event("e5c-m1", "oi", t - 1_000L))))
+        assertTrue(eventSeen("e5c-m1"))
+        assertTrue(fake.sent.isEmpty())
+    }
 }
