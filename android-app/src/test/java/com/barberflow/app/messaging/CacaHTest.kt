@@ -240,6 +240,34 @@ class CacaHTest : BarberWaitingTestBase() {
         assertEquals(u1, watch().activeBlindResumeAt(t))
     }
 
+    @Test fun `caca H5 - merged blind windows - a message refused live between the two outages is not answered again`() = runBlocking {
+        val t0 = clock
+        val state = watch()
+        state.recordAlive(t0, force = true)
+        val u1 = t0 + 5 * minute
+        t = u1
+        state.onListenerConnectedHeartbeat(at = u1)
+
+        // Robo VIVO entre as quedas: chega atrasada (6 min) uma mensagem nascida DEPOIS da 1a reconexao. Recusada, nada gravado.
+        val m1 = event("h5b-m1", "oi", time = t0 + 10 * minute)
+        t = t0 + 16 * minute
+        assertNull(procBlind().process(batch(m1), receivedAt = mapOf(m1.eventKey to t)))
+        assertTrue(sent().isEmpty())
+
+        // 2a queda curta na MESMA instancia (a hora de chegada em RAM de m1 continua t0+16): as janelas se juntam.
+        t = t0 + 20 * minute
+        state.recordAlive(t, force = true)
+        val u2 = t0 + 21 * minute
+        t = u2
+        state.onListenerConnectedHeartbeat(at = u2)
+        assertEquals("as janelas se juntam", t0 to u2, watch().activeBlindWindow(t))
+
+        // Nasceu com o robo vivo: nao nasceu no escuro, e a recusa de antes continua valendo.
+        val again = procBlind().process(batch(m1), receivedAt = mapOf(m1.eventKey to t0 + 16 * minute))
+        assertNull("a mensagem recusada ao vivo voltou a ser respondida: ${sent()}", again)
+        assertTrue("a mensagem recusada ao vivo voltou a ser respondida: ${sent()}", sent().isEmpty())
+    }
+
     // ---------- H6: apagar o 2o balao durante a espera trava a resposta do 1o ----------
 
     @Test fun `caca H6 - barber request - deleting the second bubble while waiting still delivers the notice of the first`() = runBlocking {
