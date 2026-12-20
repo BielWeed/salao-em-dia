@@ -1097,7 +1097,8 @@ class OperationalMessageProcessor(
      * responder por cima do dono na próxima mensagem. Só mexe em conversa que já existe e não está bloqueada: sem pausa, pausa;
      * já pausada, a fala nova renova a hora, e a pausa sem prazo (inclusive a por limite com pedido de barbeiro sem resposta)
      * ganha a hora contada dessa fala, como no caminho normal (só o cliente ligado a outra conversa fica sem prazo).
-     * Vale com o robô desligado, em pausa global ou com o ouvinte caído, como no caminho normal: com o ouvinte caído não se
+     * Vale com o robô desligado e em pausa global, como no caminho normal, e também com o ouvinte caído, onde o caminho
+     * normal NÃO grava (devolve o lote à releitura): com o ouvinte caído não se
      * sabe se a notificação foi dispensada ou só ficou ilegível, mas gravar é seguro nos dois casos. Dispensada, a fala não
      * volta na releitura e sem isto se perderia; ilegível, a releitura traz a mesma fala já gravada, que não pausa de novo, e a
      * conversa já está pausada como o caminho normal a deixaria. Nunca responde nem cria vínculo. Repetir é seguro: o evento
@@ -1108,8 +1109,9 @@ class OperationalMessageProcessor(
         ownEvents: List<OperationalEvent>,
         currentTime: Long,
     ) {
-        // Robô desligado, em pausa global ou com o ouvinte caído não impede gravar a pausa da conversa (o caminho normal
-        // grava): esperar a releitura da bandeja perderia a fala de uma notificação já dispensada.
+        // Robô desligado ou em pausa global não impede gravar a pausa da conversa (o caminho normal grava). Com o ouvinte
+        // caído o caminho normal NÃO grava, mas aqui sim: esperar a releitura da bandeja perderia a fala de uma notificação
+        // já dispensada.
         if (ownEvents.isEmpty() || !isAndroidSupportedForRobot(sdkInt)) return
         db.withTransaction {
             val dao = db.dao()
