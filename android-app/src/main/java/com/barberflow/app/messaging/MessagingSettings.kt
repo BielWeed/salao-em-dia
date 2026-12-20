@@ -569,7 +569,7 @@ class MessagingSettings(
         // Mesma regra do despausar manual: a janela de cegueira nunca cobre o tempo em que o limite por hora pausava.
         try {
             val watch = RobotWatchState(appContext, now = now)
-            if (watch.lastAliveAt > 0L) watch.recordAlive(currentTime, force = true)
+            if (watch.lastAliveAt > 0L) watch.recordAlive(maxOf(resumeAt, watch.lastAliveAt), force = true)
         } catch (_: RuntimeException) { }
     }
 
