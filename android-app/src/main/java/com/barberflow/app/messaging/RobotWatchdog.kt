@@ -142,6 +142,7 @@ internal object RobotWatchdog {
                 KeepAlive.stop(app)
                 // Robô desligado de vez (ou dados apagados): um aviso de parada que sobrou na bandeja perdeu o sentido.
                 RobotAlerts(app).clear()
+                BatteryReminder.cancel(app)
                 return
             }
             // Rearma ANTES da leitura de licença e do trabalho pesado: se travar, lançar ou o processo morrer no meio,
@@ -163,6 +164,8 @@ internal object RobotWatchdog {
                 }
                 cancel(app)
                 KeepAlive.stop(app)
+                // Sem licença o robô não roda: o lembrete de bateria ("para o robô não parar") perdeu o sentido.
+                BatteryReminder.cancel(app)
                 return
             }
             robotActive = true

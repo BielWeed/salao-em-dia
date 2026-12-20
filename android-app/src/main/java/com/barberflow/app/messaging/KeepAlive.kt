@@ -169,6 +169,7 @@ internal fun stopRobotExtras(context: Context) {
     }
     // Avisos de cliente e de horário são dado de cliente: não ficam na bandeja depois de apagar ou restaurar.
     OwnerNoticeDelivery.cancelAll(app)
+    BatteryReminder.cancel(app)
     RobotWatchdog.cancel(app)
     KeepAlive.stop(app)
     DataMaintenanceLock.notifyMaintenanceReset()

@@ -533,4 +533,39 @@ class RobotWatchdogTest {
             assertTrue("$action sem receptor no manifest", found.any { it.activityInfo.name == RobotWatchdogReceiver::class.java.name })
         }
     }
+
+    // ---------- lembrete de bateria não fica preso na bandeja quando o robô para de valer ----------
+
+    private fun batteryReminder(): Notification? = shadowOf(notifications).getNotification(BatteryReminder.NOTIFICATION_ID)
+
+    private fun postBatteryReminder() {
+        BatteryReminder(context).check(false)
+        assertNotNull("o lembrete subiu", batteryReminder())
+    }
+
+    @Test fun `turning the robot off removes the battery reminder from the tray`() {
+        postBatteryReminder()
+        MessagingSettings(context).operationalEnabled = false
+
+        RobotWatchdog.run(context)
+
+        assertNull("robô desligado: o lembrete de bateria perdeu o sentido", batteryReminder())
+    }
+
+    @Test fun `losing the license removes the battery reminder from the tray`() {
+        postBatteryReminder()
+        robotLicenseProvider = { false }
+
+        RobotWatchdog.run(context)
+
+        assertNull("sem licença o robô não roda: o lembrete de bateria perdeu o sentido", batteryReminder())
+    }
+
+    @Test fun `erasing the data removes the battery reminder from the tray`() {
+        postBatteryReminder()
+
+        stopRobotExtras(context)
+
+        assertNull("dados apagados: o lembrete de bateria perdeu o sentido", batteryReminder())
+    }
 }

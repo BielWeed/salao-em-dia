@@ -93,6 +93,16 @@ internal class BatteryReminder(
     companion object {
         private const val TAG = "BatteryReminder"
         private val LOCK = Any()
+
+        /** Tira o lembrete da bandeja (robô desligado, licença acabou, dados apagados). Nunca lança. */
+        fun cancel(context: Context) = synchronized(LOCK) {
+            try {
+                (context.applicationContext ?: context).getSystemService(NotificationManager::class.java)?.cancel(NOTIFICATION_ID)
+            } catch (error: Exception) {
+                Log.w(TAG, "não consegui cancelar o lembrete de bateria: ${error.javaClass.simpleName}")
+            }
+        }
+
         const val CHANNEL_ID = "robo_lembrete"
         const val CHANNEL_NAME = "Lembretes do robô"
         const val NOTIFICATION_ID = 7113
