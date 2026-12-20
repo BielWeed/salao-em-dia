@@ -225,4 +225,14 @@ class DeviceCodeTest {
         // Um valor quase repetido, mas legítimo, continua valendo.
         DeviceCode.deviceIdFor("0000000000000001", pkg)
     }
+
+    @Test
+    fun reviewConstants_areFixedUuidV4DistinctFromRealDevices() {
+        assertEquals(UUID.fromString("7f4c9a2e-3b1d-4e85-9c6a-2d8f1b4e7a39"), DeviceCode.REVIEW_DEVICE_ID)
+        assertEquals(4, DeviceCode.REVIEW_DEVICE_ID.version())
+        assertEquals(2, DeviceCode.REVIEW_DEVICE_ID.variant())
+        assertEquals(400, DeviceCode.REVIEW_MAX_DAYS)
+        // deviceIdFor gera sempre versão 8, então nunca colide com REVIEW_DEVICE_ID (versão 4).
+        assertNotEquals(DeviceCode.REVIEW_DEVICE_ID, DeviceCode.deviceIdFor(goldenAndroidId, goldenPackage))
+    }
 }

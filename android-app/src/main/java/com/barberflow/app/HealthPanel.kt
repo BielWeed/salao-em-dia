@@ -27,6 +27,8 @@ import com.barberflow.app.instalacao.settingsActivityLauncher
 import com.barberflow.app.instalacao.startSettingsActivitySafely
 import com.barberflow.app.messaging.DismissedConfirmationWarning
 import com.barberflow.app.messaging.MessagingSettings
+import com.barberflow.app.messaging.RobotDiary
+import com.barberflow.app.messaging.RobotWatchState
 import com.barberflow.app.messaging.UNSUPPORTED_ANDROID_ROBOT_MESSAGE
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -51,6 +53,7 @@ fun HealthPanel(
     var feedbackIsError by remember { mutableStateOf(false) }
     var refresh by remember { mutableIntStateOf(0) }
     var unrestrictedBattery by remember { mutableStateOf<Boolean?>(null) }
+    var diaryLines by remember { mutableStateOf<List<String>>(emptyList()) }
     suspend fun capture(): DiagnosticSnapshot = withContext(Dispatchers.IO) {
         val settings = MessagingSettings(context)
         val activation = ActivationRuntime.get(context).also { it.initialize() }
@@ -68,6 +71,7 @@ fun HealthPanel(
             }
             diagnosticNowMs = System.currentTimeMillis()
             unrestrictedBattery = context.getSystemService(PowerManager::class.java).isIgnoringBatteryOptimizations(context.packageName)
+            diaryLines = withContext(Dispatchers.IO) { RobotDiary(context).report(RobotWatchState(context)) }
             feedback = "Estado atualizado localmente."
             feedbackIsError = false
         } catch (cancelled: CancellationException) { throw cancelled }
@@ -120,6 +124,10 @@ fun HealthPanel(
             Text("Licença: ${if (state.licenseAllowed) "válida para automação" else "automação não autorizada pelo cache local"}")
             Text("Bateria: ${when (unrestrictedBattery) { true -> "sem otimização para o aplicativo"; false -> "otimização ativa; teste a operação em segundo plano"; null -> "estado não consultado" }}")
             Text("Respostas: ${report.outbox.pending} pendentes, ${report.outbox.failed} falhas, ${report.outbox.uncertain} incertas, ${report.outbox.sent} marcadas como enviadas (inclui simulador), ${report.outbox.cancelled} canceladas.")
+            if (diaryLines.isNotEmpty()) {
+                Text("Diário do robô", style = MaterialTheme.typography.titleMedium)
+                diaryLines.forEach { Text(it, style = MaterialTheme.typography.bodySmall) }
+            }
             if (report.outbox.uncertain > 0 || dismissedWarnings.isNotEmpty()) {
                 Card(
                     modifier = Modifier.fillMaxWidth(),

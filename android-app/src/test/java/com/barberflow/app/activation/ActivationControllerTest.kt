@@ -1,6 +1,7 @@
 package com.barberflow.app.activation
 
 import com.barberflow.licensing.DeviceCode
+import java.time.Duration
 import java.time.Instant
 import java.util.UUID
 import kotlinx.coroutines.Dispatchers
@@ -10,6 +11,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotSame
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
@@ -468,5 +470,181 @@ class ActivationControllerTest {
         assertEquals(20, results.count { it == ActivationResult.WRONG_DEVICE })
         assertEquals(good, store.value)
         assertTrue(c.view().automationAllowed)
+    }
+
+    // ---- código do revisor do Google Play ----
+
+    private fun reviewController(
+        store: ActivationStore,
+        acceptReviewCode: Boolean,
+        clockStore: ActivationClockStore = MemoryClockStore(),
+        id: () -> UUID? = { device },
+        now: () -> Instant,
+    ) = ActivationController(store, keys.verifier, id, clockStore, acceptReviewCode = acceptReviewCode, clock = now)
+
+    @Test fun play_reviewCodeActivatesAsPaidOnAnyDevice_survivesRestart_andExpiresAtExpiresAt() = runBlocking {
+        val t0 = Instant.parse("2026-12-19T15:00:00Z")
+        val issued = keys.issuer(issuedAt = t0).issuePaid(DeviceCode.REVIEW_DEVICE_ID, 12)
+
+        for (targetDevice in listOf(device, otherDevice)) {
+            var now = t0
+            val store = FakeStore()
+            val clockStore = MemoryClockStore()
+            val first = reviewController(store, acceptReviewCode = true, clockStore = clockStore, id = { targetDevice }) { now }
+            first.initialize()
+            assertEquals(ActivationResult.ACTIVATED, first.activate(issued.token))
+            val activeView = first.view()
+            assertTrue(activeView.automationAllowed)
+            assertTrue(activeView.paidActive)
+            assertEquals(ActivationPlan.PAID, activeView.plan)
+            assertEquals(issued.expiresAt, activeView.expiresAt)
+            assertEquals(DeviceCode.format(targetDevice), activeView.deviceCode)
+            assertNull(activeView.problem)
+
+            // Reabrir o app (novo controller, mesmo store e clockStore): continua pago.
+            val reopened = reviewController(store, acceptReviewCode = true, clockStore = clockStore, id = { targetDevice }) { now }
+            assertFalse(reopened.view().automationAllowed)
+            reopened.initialize()
+            val reopenedView = reopened.view()
+            assertTrue(reopenedView.automationAllowed)
+            assertTrue(reopenedView.paidActive)
+            assertEquals(ActivationPlan.PAID, reopenedView.plan)
+            assertEquals(issued.expiresAt, reopenedView.expiresAt)
+
+            // 1 segundo antes de vencer: ainda vale e continua servido do cache.
+            now = issued.expiresAt.minusSeconds(1)
+            assertSame(reopenedView, reopened.view())
+            assertTrue(reopened.view().automationAllowed)
+
+            // Exatamente no expiresAt: invalida o cache e vence igual ao pago comum.
+            now = issued.expiresAt
+            val expiredView = reopened.view()
+            assertNotSame(reopenedView, expiredView)
+            assertFalse(expiredView.automationAllowed)
+            assertFalse(expiredView.activated)
+            assertTrue(expiredView.paidExpired)
+            assertEquals(ActivationProblem.PAID_EXPIRED, expiredView.problem)
+            assertEquals(ActivationPlan.PAID, expiredView.plan)
+
+            // Atrasar o relógio após gravar o checkpoint não devolve dias.
+            reopened.checkpointClock()
+            now = t0.plus(Duration.ofDays(1))
+            val afterClockBack = reviewController(store, acceptReviewCode = true, clockStore = clockStore, id = { targetDevice }) { now }
+            afterClockBack.initialize()
+            assertFalse(afterClockBack.view().automationAllowed)
+            assertEquals(ActivationProblem.PAID_EXPIRED, afterClockBack.view().problem)
+        }
+    }
+
+    @Test fun apk_reviewCodeIsWrongDevice_andNeverActivates() = runBlocking {
+        val t0 = Instant.parse("2026-12-19T15:00:00Z")
+        val issued = keys.issuer(issuedAt = t0).issuePaid(DeviceCode.REVIEW_DEVICE_ID, 12)
+
+        // Construtor padrão (acceptReviewCode = false) e construtor interno com false: ambos devolvem WRONG_DEVICE.
+        for (c in listOf(
+            controller(FakeStore()),
+            reviewController(FakeStore(), acceptReviewCode = false) { t0 },
+        )) {
+            c.initialize()
+            assertEquals(ActivationResult.WRONG_DEVICE, c.activate(issued.token))
+            assertFalse(c.view().automationAllowed)
+        }
+
+        val store = FakeStore()
+        val apk = reviewController(store, acceptReviewCode = false) { t0 }
+        apk.initialize()
+        assertEquals(ActivationResult.WRONG_DEVICE, apk.activate(issued.token))
+        assertNull(store.value)
+        assertEquals(0, store.writes)
+
+        // Mesmo se o arquivo já vier com o código do revisor guardado, no APK continua travado como WRONG_DEVICE.
+        val storedInApk = reviewController(FakeStore(issued.token), acceptReviewCode = false) { t0 }
+        storedInApk.initialize()
+        assertFalse(storedInApk.view().automationAllowed)
+        assertEquals(ActivationProblem.WRONG_DEVICE, storedInApk.view().problem)
+    }
+
+    @Test fun play_reviewCodeRejectsTrialLifetimeAndOverMaxDays_andAcceptsExactMaxDays() = runBlocking {
+        val t0 = Instant.parse("2026-12-19T15:00:00Z")
+        val maxDays = DeviceCode.REVIEW_MAX_DAYS.toLong()
+        val rejectedAsWrongDevice = mapOf(
+            "trial" to keys.trialToken(DeviceCode.REVIEW_DEVICE_ID, t0, t0.plus(Duration.ofDays(7))),
+            "lifetime" to keys.issuer(issuedAt = t0).issue(DeviceCode.REVIEW_DEVICE_ID),
+            "400d+1s" to keys.paidToken(DeviceCode.REVIEW_DEVICE_ID, t0, t0.plus(Duration.ofDays(maxDays)).plusSeconds(1)),
+            "401d" to keys.paidToken(DeviceCode.REVIEW_DEVICE_ID, t0, t0.plus(Duration.ofDays(maxDays + 1))),
+        )
+        for ((name, token) in rejectedAsWrongDevice) {
+            val store = FakeStore()
+            val c = reviewController(store, acceptReviewCode = true) { t0 }
+            c.initialize()
+            assertEquals(name, ActivationResult.WRONG_DEVICE, c.activate(token))
+            assertNull(name, store.value)
+            assertEquals(name, 0, store.writes)
+            assertFalse(name, c.view().automationAllowed)
+
+            val stored = reviewController(FakeStore(token), acceptReviewCode = true) { t0 }
+            stored.initialize()
+            assertFalse(name, stored.view().automationAllowed)
+            assertEquals(name, ActivationProblem.WRONG_DEVICE, stored.view().problem)
+        }
+
+        // Status forjado no código do revisor continua inválido.
+        val pastDue = keys.paidToken(DeviceCode.REVIEW_DEVICE_ID, t0, t0.plus(Duration.ofDays(30)), status = "past_due")
+        val cPastDue = reviewController(FakeStore(), acceptReviewCode = true) { t0 }
+        cPastDue.initialize()
+        assertEquals(ActivationResult.INVALID_CODE, cPastDue.activate(pastDue))
+        assertFalse(cPastDue.view().automationAllowed)
+
+        // Exatamente REVIEW_MAX_DAYS (400 dias): aceito na fronteira.
+        val exactLimit = keys.paidToken(DeviceCode.REVIEW_DEVICE_ID, t0, t0.plus(Duration.ofDays(maxDays)))
+        val cExact = reviewController(FakeStore(), acceptReviewCode = true) { t0 }
+        cExact.initialize()
+        assertEquals(ActivationResult.ACTIVATED, cExact.activate(exactLimit))
+        assertTrue(cExact.view().paidActive)
+    }
+
+    @Test fun play_normalCodeOfAnotherDeviceStaysWrongDevice() = runBlocking {
+        val t0 = Instant.parse("2026-12-19T15:00:00Z")
+        val otherDeviceTokens = mapOf(
+            "lifetime" to keys.issuer(issuedAt = t0).issue(otherDevice),
+            "trial" to keys.trialToken(otherDevice, t0, t0.plus(Duration.ofDays(7))),
+            "paid" to keys.issuer(issuedAt = t0).issuePaid(otherDevice, 1).token,
+        )
+        for ((name, token) in otherDeviceTokens) {
+            val store = FakeStore()
+            val c = reviewController(store, acceptReviewCode = true) { t0 }
+            c.initialize()
+            assertEquals(name, ActivationResult.WRONG_DEVICE, c.activate(token))
+            assertNull(name, store.value)
+            assertEquals(name, 0, store.writes)
+            assertFalse(name, c.view().automationAllowed)
+
+            val stored = reviewController(FakeStore(token), acceptReviewCode = true) { t0 }
+            stored.initialize()
+            assertFalse(name, stored.view().automationAllowed)
+            assertEquals(name, ActivationProblem.WRONG_DEVICE, stored.view().problem)
+        }
+    }
+
+    @Test fun play_reviewCodeFollowsPaidPrecedenceRules() = runBlocking {
+        val t0 = Instant.parse("2026-12-19T15:00:00Z")
+        val review = keys.issuer(issuedAt = t0).issuePaid(DeviceCode.REVIEW_DEVICE_ID, 12)
+        val store = FakeStore()
+        val c = reviewController(store, acceptReviewCode = true) { t0 }
+        c.initialize()
+
+        assertEquals(ActivationResult.ACTIVATED, c.activate(review.token))
+        assertEquals(ActivationResult.PAID_NOT_NEWER, c.activate(review.token))
+        assertEquals(
+            ActivationResult.ALREADY_PAID,
+            c.activate(keys.trialToken(device, t0, t0.plus(Duration.ofDays(7)))),
+        )
+
+        // Permanente substitui código do revisor, e revisor não sobrescreve permanente.
+        val forever = validToken(device)
+        assertEquals(ActivationResult.ACTIVATED, c.activate(forever))
+        assertEquals(ActivationPlan.LIFETIME, c.view().plan)
+        assertEquals(ActivationResult.PAID_ALREADY_PERMANENT, c.activate(review.token))
+        assertEquals(forever, store.value)
     }
 }

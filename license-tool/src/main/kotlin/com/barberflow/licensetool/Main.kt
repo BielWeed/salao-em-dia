@@ -27,6 +27,10 @@ private const val TRIAL_CHECK_FAILED_MESSAGE =
 private const val PAID_ONLY_GERAR_MESSAGE = "As opções --meses, --do-zero e --consultar só se aplicam ao comando gerar."
 private const val PAID_MONTHS_MESSAGE = "Informe 1 (mensal), 3 (trimestral) ou 6 (semestral)."
 
+private const val REVISOR_ONLY_GERAR_MESSAGE = "A opção --revisor só se aplica ao comando gerar."
+private const val REVIEW_WARNING_MESSAGE =
+    "Código do REVISOR do Google Play: vale em qualquer aparelho, só na versão da Play Store. Não entregue a cliente."
+
 // Sem acento de propósito: é texto que o dono lê na tela do .bat (console do Windows), como o aviso de teste repetido.
 private const val PAID_REGISTER_UNREADABLE_MESSAGE =
     "Nao consegui ler o registro de vendas. Feche o Excel e tente de novo."
@@ -71,6 +75,7 @@ internal fun runCli(
     var customDir: File? = null
     var cliente: String? = null
     var teste = false
+    var revisor = false
     var mesesRaw: String? = null
     var doZero = false
     var consultar = false
@@ -118,6 +123,10 @@ internal fun runCli(
             }
             arg == "--teste" -> {
                 teste = true
+                index += 1
+            }
+            arg == "--revisor" -> {
+                revisor = true
                 index += 1
             }
             arg == "--do-zero" -> {
@@ -216,6 +225,10 @@ internal fun runCli(
                     err.println(TEST_ONLY_GERAR_MESSAGE)
                     return 1
                 }
+                if (revisor) {
+                    err.println(REVISOR_ONLY_GERAR_MESSAGE)
+                    return 1
+                }
                 if (hasPaidOptions) {
                     err.println(PAID_ONLY_GERAR_MESSAGE)
                     return 1
@@ -230,6 +243,17 @@ internal fun runCli(
                 if (hasManifestOnlyOptions) {
                     err.println("Opções de manifesto não se aplicam ao comando gerar.")
                     return 1
+                }
+                if (revisor) {
+                    if (teste || diasRaw != null || hasPaidOptions || cliente != null) {
+                        err.println("A opção --revisor não pode ser combinada com --teste, --dias, --meses, --do-zero, --consultar ou --cliente.")
+                        return 1
+                    }
+                    if (positional.size != 1) {
+                        err.println("A opção --revisor não recebe código de aparelho.")
+                        return 1
+                    }
+                    return handleGenerateReview(vault = vault, clock = clock, out = out, err = err)
                 }
                 if (mesesRaw != null && teste) {
                     err.println("Não é possível usar --meses junto com --teste.")
@@ -271,6 +295,10 @@ internal fun runCli(
                     err.println(TEST_ONLY_GERAR_MESSAGE)
                     return 1
                 }
+                if (revisor) {
+                    err.println(REVISOR_ONLY_GERAR_MESSAGE)
+                    return 1
+                }
                 if (hasPaidOptions) {
                     err.println(PAID_ONLY_GERAR_MESSAGE)
                     return 1
@@ -284,6 +312,10 @@ internal fun runCli(
             "atualizacao-manifesto" -> {
                 if (teste) {
                     err.println(TEST_ONLY_GERAR_MESSAGE)
+                    return 1
+                }
+                if (revisor) {
+                    err.println(REVISOR_ONLY_GERAR_MESSAGE)
                     return 1
                 }
                 if (hasPaidOptions) {
@@ -515,6 +547,27 @@ private fun handleGenerate(
     return 0
 }
 
+private fun handleGenerateReview(
+    vault: KeyVault,
+    clock: () -> Instant,
+    out: PrintStream,
+    err: PrintStream,
+): Int {
+    val (kid, privateKey) = vault.load()
+    val issuer = ActivationIssuer(
+        kid = kid,
+        privateKey = privateKey,
+        clock = clock,
+    )
+    val paid = issuer.issuePaid(DeviceCode.REVIEW_DEVICE_ID, months = ActivationIssuer.REVIEW_MONTHS)
+    val expiryDate = BR_DATE.format(paid.expiresAt.atZone(ActivationIssuer.BUSINESS_ZONE))
+    // Não grava no registro.csv: não é venda de cliente. Aviso em stderr mantém stdout limpo só com o token.
+    err.println(REVIEW_WARNING_MESSAGE)
+    err.println("Código do revisor vence em $expiryDate às 23:59 (horário de Brasília).")
+    out.println(paid.token)
+    return 0
+}
+
 private val PAID_MONTHS_TEXT = ActivationIssuer.ALLOWED_PAID_MONTHS.map { it.toString() }.toSet()
 
 private fun paidRecordType(months: Int): String = when (months) {
@@ -618,6 +671,7 @@ private fun printUsage(err: PrintStream) {
     err.println("Uso:")
     err.println("  nova-chave <identificador> [--pasta <diretorio>]")
     err.println("  gerar [--teste [--dias <1 a 30>] | --meses <1|3|6> [--do-zero | --consultar]] <codigo-do-aparelho> [--cliente <nome>] [--pasta <diretorio>]")
+    err.println("  gerar --revisor [--pasta <diretorio>]")
     err.println("  atualizacao-chaves [--pasta <diretorio>]")
     err.println("  atualizacao-manifesto --apk <arquivo> --metadata <output-metadata.json> --url <downloadUrl> [--dias 120] [--anterior <manifest.json>] [--chave-publica <base64>] --saida <manifest.json> [--pasta <diretorio>]")
 }

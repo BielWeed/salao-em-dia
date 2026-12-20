@@ -11,6 +11,7 @@ import android.service.notification.StatusBarNotification
 import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
+import com.barberflow.app.BuildConfig
 import com.barberflow.app.activation.ActivationRuntime
 import com.barberflow.app.conversation.HumanWaiting
 import com.barberflow.app.conversation.PersistentConversationCoordinator
@@ -806,12 +807,15 @@ class WhatsAppNotificationService : NotificationListenerService() {
         markListenerConnected()
         try {
             val state = watchState()
+            val at = clock()
             val opened = state.onListenerConnectedHeartbeat(
-                at = clock(),
+                at = at,
                 openWindow = settings.operationalEnabled && !settings.paused,
             )
             if (opened) {
-                Log.i("BarberFlow", "Janela de cegueira aberta: ${state.lastBlindDurationMs} ms")
+                val duration = state.lastBlindDurationMs
+                Log.i("BarberFlow", "Janela de cegueira aberta: $duration ms")
+                RobotDiary(applicationContext, now = { clock() }).recordOutage(from = at - duration, durationMs = duration)
             }
         } catch (error: RuntimeException) {
             Log.w("BarberFlow", "Não consegui atualizar janela de cegueira: ${error.javaClass.simpleName}")
@@ -839,6 +843,7 @@ class WhatsAppNotificationService : NotificationListenerService() {
         reconnectSweepJob?.cancel()
         if (!clearListenerConnectedIfCurrent()) return
         recordAliveSignal(force = true)
+        RobotDiary(applicationContext, now = { clock() }).recordDisconnected()
         settings.diagnostic(LISTENER_DISCONNECTED_DIAGNOSTIC)
         // `null` = o sistema falhou ao responder: NÃO é "permissão tirada". Sem prova, não avisa e ainda pede para religar.
         val hasPermission: Boolean? = try {
@@ -956,6 +961,17 @@ class WhatsAppNotificationService : NotificationListenerService() {
             if (serviceDestroyed) return
             settings.paused = true
             settings.diagnostic("Pausado: fila de eventos indisponível ou cheia.")
+        }
+    }
+
+    /** `adb shell dumpsys activity service com.salaoemdia.app/com.barberflow.app.messaging.WhatsAppNotificationService`: o diário do robô. */
+    override fun dump(fd: java.io.FileDescriptor?, writer: java.io.PrintWriter?, args: Array<out String>?) {
+        val out = writer ?: return
+        try {
+            out.println("Diário do robô (versão ${BuildConfig.VERSION_NAME}, distribuição ${if (BuildConfig.PLAY_DISTRIBUTION) "play" else "apk"})")
+            RobotDiary(applicationContext).report(watchState()).forEach(out::println)
+        } catch (_: RuntimeException) {
+            out.println("Diário indisponível")
         }
     }
 

@@ -1,5 +1,6 @@
 package com.barberflow.app.activation
 
+import com.barberflow.app.BuildConfig
 import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
@@ -125,6 +126,18 @@ internal fun shareDeviceCode(context: Context, deviceCode: String): Boolean {
     }
 }
 
+/** Contato que o dono escolheu mostrar na versão Play (texto, sem link: regra do Google para app só de consumo). */
+internal const val PLAY_CONTACT_WHATSAPP = "(34) 99958-8039"
+
+internal const val APK_DEVICE_CODE_HINT =
+    "Mande este código para quem te vendeu o Salão em Dia. Você recebe de volta o código de ativação."
+
+internal const val PLAY_DEVICE_CODE_HINT =
+    "Para receber o código de ativação, fale com o Salão em Dia pelo WhatsApp $PLAY_CONTACT_WHATSAPP e informe o código deste aparelho."
+
+internal fun activationDeviceCodeHint(playDistribution: Boolean): String =
+    if (playDistribution) PLAY_DEVICE_CODE_HINT else APK_DEVICE_CODE_HINT
+
 internal const val ACTIVATION_NO_DEVICE_CODE_HINT =
     "Sem o código deste aparelho, não dá para ativar agora. Feche e abra o app de novo ou reinicie o celular."
 
@@ -135,6 +148,8 @@ fun ActivationPanel(
     onVoltar: (() -> Unit)? = null,
     /** Fuso do negócio (`bot_settings.timezone`): é o dia que a faixa do teste grátis mostra. */
     zone: ZoneId = DEFAULT_STORE_ZONE,
+    /** Versão Google Play (`-Pdistribuicao=play`): sem o botão de enviar, com o texto de contato. */
+    playDistribution: Boolean = BuildConfig.PLAY_DISTRIBUTION,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -188,14 +203,17 @@ fun ActivationPanel(
                     feedback = "Código do aparelho copiado."
                     feedbackIsError = false
                 }) { Text("Copiar") }
-                OutlinedButton(onClick = {
-                    if (!shareDeviceCode(context, deviceCode)) {
-                        feedback = "Nenhum aplicativo disponível para enviar. Use o botão Copiar."
-                        feedbackIsError = true
-                    }
-                }) { Text("Enviar pelo WhatsApp") }
+                // Versão Play: sem botão que leva à compra fora da loja (regra do Google); fica só o Copiar + o texto.
+                if (!playDistribution) {
+                    OutlinedButton(onClick = {
+                        if (!shareDeviceCode(context, deviceCode)) {
+                            feedback = "Nenhum aplicativo disponível para enviar. Use o botão Copiar."
+                            feedbackIsError = true
+                        }
+                    }) { Text("Enviar pelo WhatsApp") }
+                }
             }
-            Text("Mande este código para quem te vendeu o Salão em Dia. Você recebe de volta o código de ativação.")
+            Text(activationDeviceCodeHint(playDistribution))
         }
 
         // O campo de colar fica à vista também durante teste ou plano pago (ativo ou vencido): renovação ou permanente.

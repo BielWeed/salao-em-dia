@@ -173,6 +173,21 @@ class RobotWatchdogTest {
         assertNull(alert())
     }
 
+    @Test fun `a connected robot with battery optimization on gets the battery reminder, never while paused`() {
+        context.getSharedPreferences(BatteryReminder.PREFS_FILE, Context.MODE_PRIVATE).edit().clear().commit()
+        fun reminder() = shadowOf(notifications).getNotification(BatteryReminder.NOTIFICATION_ID)
+        MessagingSettings(context).setListenerConnected(true)
+        MessagingSettings(context).paused = true
+        RobotWatchdog.run(context)
+        assertNull("pausado pela dona: sem lembrete", reminder())
+        MessagingSettings(context).paused = false
+        RobotWatchdog.run(context)
+        assertNotNull("bateria com otimização: lembra", reminder())
+        shadowOf(context.getSystemService(android.os.PowerManager::class.java)).setIgnoringBatteryOptimizations(context.packageName, true)
+        RobotWatchdog.run(context)
+        assertNull("bateria liberada: o lembrete sai da bandeja", reminder())
+    }
+
     @Test fun `disconnected with permission - first run recovers and stays quiet, second run still down raises DESCONECTADO`() {
         RobotWatchdog.run(context)
         assertEquals(1, rebinds)
@@ -406,6 +421,14 @@ class RobotWatchdogTest {
         RobotWatchdogReceiver().onReceive(context, Intent(RobotWatchdog.ACTION_TICK))
         assertEquals("sem ouvinte conectado e com permissão: tentou religar", 1, rebinds)
         assertEquals(1, alarms().size)
+    }
+
+    @Test fun `a late alarm is measured in the robot diary even though the receiver clears the tick time first`() {
+        context.getSharedPreferences("robot_diary", Context.MODE_PRIVATE).edit().clear().commit()
+        RobotWatchState(context).nextTickAt = System.currentTimeMillis() - 20 * 60_000L
+        RobotWatchdogReceiver().onReceive(context, Intent(RobotWatchdog.ACTION_TICK))
+        val late = RobotDiary(context).events().single { it.type == RobotDiary.VIGIA_ATRASOU }
+        assertTrue("atraso de ~20 min medido, veio ${late.value}", late.value in 19 * 60_000L..21 * 60_000L)
     }
 
     @Test fun `boot and package replaced arm the watchdog and start the keep-alive when the robot is configured`() {

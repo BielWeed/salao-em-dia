@@ -1,5 +1,6 @@
 package com.barberflow.licensetool
 
+import com.barberflow.licensing.DeviceCode
 import java.security.AlgorithmParameters
 import java.security.Signature
 import java.security.interfaces.ECPrivateKey
@@ -68,10 +69,17 @@ class ActivationIssuer(
      * teste, com `plan="monthly"`, `status="active"` e `expiresAt` no fim do dia (23:59:59 em America/Sao_Paulo) de
      * [months] MESES DE CALENDÁRIO depois da data-base: o maior entre hoje (em São Paulo) e a data do vencimento
      * anterior [previousValidExpiresAt], se ele ainda não venceu (renovação soma). Quem chama passa só o vencimento
-     * de código PAGO do mesmo aparelho (nunca a sobra de teste) e `null` para "contar de hoje". [months] só vale 1, 3 ou 6.
+     * de código PAGO do mesmo aparelho (nunca a sobra de teste) e `null` para "contar de hoje". [months] só vale 1, 3 ou 6
+     * (exceto para [DeviceCode.REVIEW_DEVICE_ID], que aceita de 1 a [REVIEW_MONTHS] meses sem soma de vencimento anterior).
      */
     fun issuePaid(deviceId: UUID, months: Int, previousValidExpiresAt: Instant? = null): PaidActivation {
-        require(months in ALLOWED_PAID_MONTHS) { "A duração do plano pago deve ser 1, 3 ou 6 meses." }
+        if (deviceId == DeviceCode.REVIEW_DEVICE_ID) {
+            require(months in 1..REVIEW_MONTHS && previousValidExpiresAt == null) {
+                "O código do revisor deve ter entre 1 e $REVIEW_MONTHS meses e sem soma de vencimento anterior."
+            }
+        } else {
+            require(months in ALLOWED_PAID_MONTHS) { "A duração do plano pago deve ser 1, 3 ou 6 meses." }
+        }
         val issuedAt = clock()
         val expiresAt = paidExpiresAt(issuedAt, months, previousValidExpiresAt)
         val token = sign(
@@ -143,6 +151,9 @@ class ActivationIssuer(
 
         /** Durações aceitas no plano pago: mensal, trimestral e semestral. */
         val ALLOWED_PAID_MONTHS: Set<Int> = setOf(1, 3, 6)
+
+        /** Duração do código do revisor do Google Play (12 meses, sem soma de vencimento anterior). */
+        const val REVIEW_MONTHS = 12
 
         /** Fuso do negócio: o "dia" do teste, o vencimento do plano pago e o aviso de teste repetido contam neste fuso. */
         val BUSINESS_ZONE: ZoneId = ZoneId.of("America/Sao_Paulo")

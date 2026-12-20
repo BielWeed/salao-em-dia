@@ -69,7 +69,11 @@ class OperationalAndroidAdapter(
             return SendResult.Unavailable("Falha ao ler a notificação")
         }
         if (!authorized()) return SendResult.Unavailable("Automação pausada")
-        return deliver { NotificationParser.reply(applicationContext, action.first, action.second, body) }
+        val result = deliver { NotificationParser.reply(applicationContext, action.first, action.second, body) }
+        // Diário: atraso entre a mensagem mais nova do cliente e a entrega da resposta. Medir nunca muda o resultado.
+        val newest = customerEvents.maxOf { it.timestamp }
+        if (result == SendResult.Sent && newest > 0L) RobotDiary(applicationContext, now).recordReply(now() - newest)
+        return result
     }
 
     companion object {

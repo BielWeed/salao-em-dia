@@ -322,4 +322,48 @@ class ActivationRuntimeTest {
         assertTrue(c.view().automationAllowed)
         Unit
     }
+
+    @Test fun fileBacked_defaultRuntimeFollowsPlayDistributionFlagForReviewCode(): Unit = runBlocking {
+        val now = trialStart
+        val issued = keys.issuer(issuedAt = now).issuePaid(DeviceCode.REVIEW_DEVICE_ID, 12)
+        val c = ActivationRuntime.newController(context, keys.verifier) { now }
+        c.initialize()
+        val result = c.activate(issued.token)
+        if (BuildConfig.PLAY_DISTRIBUTION) {
+            assertEquals(ActivationResult.ACTIVATED, result)
+            assertTrue(c.view().paidActive)
+            assertTrue(File(context.noBackupFilesDir, "activation.v1").isFile)
+        } else {
+            assertEquals(ActivationResult.WRONG_DEVICE, result)
+            assertFalse(c.view().automationAllowed)
+            assertFalse(File(context.noBackupFilesDir, "activation.v1").exists())
+        }
+        Unit
+    }
+
+    @Test fun fileBacked_reviewCodeOnPlay_survivesRestart_expires_andIsRejectedByApk(): Unit = runBlocking {
+        var now = trialStart
+        val issued = keys.issuer(issuedAt = now).issuePaid(DeviceCode.REVIEW_DEVICE_ID, 12)
+        val first = ActivationRuntime.newController(context, keys.verifier, acceptReviewCode = true) { now }
+        first.initialize()
+        assertEquals(ActivationResult.ACTIVATED, first.activate(issued.token))
+        assertTrue(File(context.noBackupFilesDir, "activation.v1").isFile)
+        assertTrue(File(context.noBackupFilesDir, "activation-clock.v1").isFile)
+
+        val reopenedPlay = ActivationRuntime.newController(context, keys.verifier, acceptReviewCode = true) { now }
+        reopenedPlay.initialize()
+        assertTrue(reopenedPlay.view().automationAllowed)
+        assertTrue(reopenedPlay.view().paidActive)
+        assertEquals(issued.expiresAt, reopenedPlay.view().expiresAt)
+
+        val reopenedApk = ActivationRuntime.newController(context, keys.verifier, acceptReviewCode = false) { now }
+        reopenedApk.initialize()
+        assertFalse(reopenedApk.view().automationAllowed)
+        assertEquals(ActivationProblem.WRONG_DEVICE, reopenedApk.view().problem)
+
+        now = issued.expiresAt
+        assertFalse(reopenedPlay.view().automationAllowed)
+        assertEquals(ActivationProblem.PAID_EXPIRED, reopenedPlay.view().problem)
+        Unit
+    }
 }

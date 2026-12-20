@@ -16,6 +16,15 @@ import org.junit.Test
 
 class PlayActivationTextTest {
     @Test
+    fun `apk keeps the seller hint and play shows contact text without link`() {
+        assertEquals(APK_DEVICE_CODE_HINT, activationDeviceCodeHint(playDistribution = false))
+        val play = activationDeviceCodeHint(playDistribution = true)
+        assertTrue(play.contains("Salão em Dia"))
+        assertTrue(play.contains(PLAY_CONTACT_WHATSAPP))
+        assertFalse("sem link na versão Play", play.contains("http") || play.contains("wa.me"))
+    }
+
+    @Test
     fun `update panel explains google play updates on play and support channel on apk`() {
         assertEquals(UPDATE_NOT_CONFIGURED_MESSAGE, presentUpdateState(UpdateCheckState.NotConfigured, "0.5.27", playDistribution = false).statusMessage)
         assertEquals(UPDATE_FROM_PLAY_MESSAGE, presentUpdateState(UpdateCheckState.NotConfigured, "0.5.27", playDistribution = true).statusMessage)

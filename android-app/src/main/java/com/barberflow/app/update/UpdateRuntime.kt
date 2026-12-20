@@ -217,10 +217,7 @@ object UpdateRuntime {
     private fun executeStartupTasks(appContext: Context) {
         ensureStartupCleanup(appContext)
         if (!selfUpdateEnabled()) {
-            // Versão Play instalada por cima do APK (mesma chave): apaga o alarme de ~4 h e o aviso de versão nova
-            // que o atualizador antigo deixou; os dois nunca mais teriam quem os atendesse.
-            UpdateBackgroundCheck.cancelAlarm(appContext)
-            runCatching { UpdateNotification(appContext).clear() }
+            clearInheritedUpdaterIfDisabled(appContext)
             return
         }
         val activeConfig = configProvider() ?: return
@@ -383,6 +380,17 @@ object UpdateRuntime {
                 else -> Unit
             }
         }
+    }
+
+    /**
+     * Versão Play instalada por cima do APK (mesma chave): apaga o alarme de ~4 h e o aviso de versão nova que o
+     * atualizador antigo deixou; os dois nunca mais teriam quem os atendesse. Sem efeito onde o atualizador próprio vale.
+     */
+    fun clearInheritedUpdaterIfDisabled(context: Context) {
+        if (selfUpdateEnabled()) return
+        val appContext = context.applicationContext ?: context
+        UpdateBackgroundCheck.cancelAlarm(appContext)
+        runCatching { UpdateNotification(appContext).clear() }
     }
 
     fun ensureStartupCleanup(context: Context) {

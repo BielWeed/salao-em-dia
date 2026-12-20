@@ -58,10 +58,16 @@ class ActivationPanelTestActivity : ComponentActivity() {
         setContent {
             BarberTheme {
                 Column(Modifier.verticalScroll(rememberScrollState())) {
-                    ActivationPanel()
+                    ActivationPanel(playDistribution = playDistribution)
                 }
             }
         }
+    }
+
+    companion object {
+        /** Versão Google Play na tela (sem o botão de enviar). Volta a `false` no fim de cada teste que liga. */
+        @Volatile
+        var playDistribution: Boolean = false
     }
 }
 
@@ -341,6 +347,23 @@ class ActivationPanelScreenTest {
             assertTrue(texts.any { it == "Colar" })
             assertTrue(texts.any { it == "Ativar" })
             assertTrue("Botão de enviar o código do aparelho; textos: $texts", texts.any { it == "Enviar pelo WhatsApp" })
+        }
+    }
+
+    @Test(timeout = 60_000)
+    fun `play version hides the send button and shows the contact text`() {
+        ActivationPanelTestActivity.playDistribution = true
+        try {
+            withTrialRuntime { keys, deviceId, activation ->
+                activateTrialNow(keys, deviceId, activation)
+                val texts = awaitLoaded(launch())
+                assertFalse("Sem botão de enviar na versão Play; textos: $texts", texts.any { it == "Enviar pelo WhatsApp" })
+                assertTrue("Copiar continua; textos: $texts", texts.any { it == "Copiar" })
+                assertTrue("Texto de contato; textos: $texts", texts.any { it == PLAY_DEVICE_CODE_HINT })
+                assertTrue("Campo de colar segue à vista; textos: $texts", texts.any { it == "Código de ativação" })
+            }
+        } finally {
+            ActivationPanelTestActivity.playDistribution = false
         }
     }
 

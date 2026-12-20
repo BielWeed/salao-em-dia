@@ -33,6 +33,15 @@ object DeviceCode {
     /** ANDROID_ID que milhares de aparelhos antigos/emuladores compartilham: não identifica ninguém. */
     private const val BROKEN_ANDROID_ID = "9774d56d682e549c"
 
+    /**
+     * Identificador fixo (UUID v4) reservado para o código do revisor do Google Play.
+     * Nunca coincide com um aparelho real (`deviceIdFor` gera sempre UUID versão 8).
+     */
+    val REVIEW_DEVICE_ID: UUID = UUID.fromString("7f4c9a2e-3b1d-4e85-9c6a-2d8f1b4e7a39")
+
+    /** Limite máximo de validade (em dias) aceito para o código do revisor na versão Google Play. */
+    const val REVIEW_MAX_DAYS = 400
+
     private val THREE = BigInteger.valueOf(3L)
     private val THIRTY_ONE = BigInteger.valueOf(31L)
 

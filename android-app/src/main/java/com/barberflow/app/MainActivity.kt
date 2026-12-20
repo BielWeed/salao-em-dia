@@ -26,6 +26,7 @@ class MainActivity : ComponentActivity() {
     private var openUpdatesRequest by mutableIntStateOf(0)
     private var openActivationRequest by mutableIntStateOf(0)
     private var openRoboGuiaRequest by mutableIntStateOf(0)
+    private var openBateriaRequest by mutableIntStateOf(0)
     private var openTabRequest by mutableIntStateOf(0)
     private var openTabName by mutableStateOf<String?>(null)
 
@@ -42,6 +43,10 @@ class MainActivity : ComponentActivity() {
         val initialOpenRoboGuia = savedInstanceState == null && wantsOpenRoboGuia(intent)
         if (initialOpenRoboGuia) {
             intent?.removeExtra(EXTRA_OPEN_ROBO_GUIA)
+        }
+        val initialOpenBateria = savedInstanceState == null && wantsOpenBateria(intent)
+        if (initialOpenBateria) {
+            intent?.removeExtra(EXTRA_OPEN_BATERIA)
         }
         val initialOpenTab = if (savedInstanceState == null) requestedTab(intent) else null
         if (initialOpenTab != null) {
@@ -60,6 +65,10 @@ class MainActivity : ComponentActivity() {
             if (wantsOpenRoboGuia(newIntent)) {
                 newIntent.removeExtra(EXTRA_OPEN_ROBO_GUIA)
                 openRoboGuiaRequest += 1
+            }
+            if (wantsOpenBateria(newIntent)) {
+                newIntent.removeExtra(EXTRA_OPEN_BATERIA)
+                openBateriaRequest += 1
             }
             val tab = requestedTab(newIntent)
             if (tab != null) {
@@ -80,6 +89,7 @@ class MainActivity : ComponentActivity() {
                     initialOpenUpdates -> Destination.InstalacaoItem(InstallItem.ATUALIZACOES)
                     initialOpenActivation -> Destination.InstalacaoItem(InstallItem.ATIVACAO)
                     initialOpenRoboGuia -> Destination.RoboGuia
+                    initialOpenBateria -> Destination.Bateria
                     initialOpenTab != null -> Destination.Tab(initialOpenTab)
                     else -> null
                 },
@@ -88,6 +98,7 @@ class MainActivity : ComponentActivity() {
                 openTabRequest = openTabRequest,
                 openTab = openTabName?.let { name -> MainTab.entries.firstOrNull { it.name == name } },
                 openRoboGuiaRequest = openRoboGuiaRequest,
+                openBateriaRequest = openBateriaRequest,
             )
         }
     }
@@ -96,6 +107,7 @@ class MainActivity : ComponentActivity() {
         const val EXTRA_OPEN_UPDATES: String = "com.salaoemdia.app.EXTRA_OPEN_UPDATES"
         const val EXTRA_OPEN_ACTIVATION: String = "com.salaoemdia.app.EXTRA_OPEN_ACTIVATION"
         const val EXTRA_OPEN_ROBO_GUIA: String = "com.salaoemdia.app.EXTRA_OPEN_ROBO_GUIA"
+        const val EXTRA_OPEN_BATERIA: String = "com.salaoemdia.app.EXTRA_OPEN_BATERIA"
 
         /** Nome de uma aba ([MainTab.name]) que a notificação quer abrir (Clientes para o pedido do barbeiro, Hoje para horários). */
         const val EXTRA_OPEN_TAB: String = "com.barberflow.app.EXTRA_OPEN_TAB"
@@ -151,5 +163,17 @@ class MainActivity : ComponentActivity() {
 
         internal fun wantsOpenRoboGuia(intent: Intent?): Boolean =
             intent?.getBooleanExtra(EXTRA_OPEN_ROBO_GUIA, false) == true
+
+        fun openBateriaIntent(context: Context): Intent =
+            Intent(context, MainActivity::class.java)
+                .putExtra(EXTRA_OPEN_BATERIA, true)
+                .addFlags(
+                    Intent.FLAG_ACTIVITY_NEW_TASK or
+                        Intent.FLAG_ACTIVITY_SINGLE_TOP or
+                        Intent.FLAG_ACTIVITY_CLEAR_TOP,
+                )
+
+        internal fun wantsOpenBateria(intent: Intent?): Boolean =
+            intent?.getBooleanExtra(EXTRA_OPEN_BATERIA, false) == true
     }
 }

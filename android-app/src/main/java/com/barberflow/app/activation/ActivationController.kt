@@ -3,6 +3,7 @@ package com.barberflow.app.activation
 import com.barberflow.app.licensing.LicenseVerifier
 import com.barberflow.app.licensing.VerifiedLicense
 import com.barberflow.licensing.DeviceCode
+import java.time.Duration
 import java.time.Instant
 import java.util.Base64
 import java.util.UUID
@@ -55,6 +56,9 @@ data class ActivationView(
  * e são recusados.
  */
 private val ACTIVATION_CLOCK: Instant = Instant.parse("9999-01-01T00:00:00Z")
+
+/** Limite máximo de validade aceito para o código do revisor do Google Play. */
+private val REVIEW_MAX_DURATION: Duration = Duration.ofDays(DeviceCode.REVIEW_MAX_DAYS.toLong())
 
 private const val MAX_RAW_INPUT_CHARS = 65_536
 
@@ -141,10 +145,11 @@ class ActivationController internal constructor(
     private val verifier: LicenseVerifier,
     private val deviceId: () -> UUID?,
     private val clockStore: ActivationClockStore,
-    private val clock: () -> Instant,
+    private val acceptReviewCode: Boolean = false,
+    private val clock: () -> Instant = Instant::now,
 ) {
     constructor(store: ActivationStore, verifier: LicenseVerifier, deviceId: () -> UUID?) :
-        this(store, verifier, deviceId, MemoryActivationClockStore(), Instant::now)
+        this(store, verifier, deviceId, MemoryActivationClockStore(), acceptReviewCode = false, clock = Instant::now)
 
     private data class State(
         val initialized: Boolean = false,
@@ -452,6 +457,10 @@ class ActivationController internal constructor(
             ?.let { return Classified.Lifetime(it) }
         val declared = declaredClaims(token) ?: return Classified.Invalid
         timedFor(token, id, declared.issuedAt)?.let { return it }
+        if (acceptReviewCode && declared.deviceId == DeviceCode.REVIEW_DEVICE_ID) {
+            val review = timedFor(token, DeviceCode.REVIEW_DEVICE_ID, declared.issuedAt) as? Classified.Paid
+            if (review != null && isWithinReviewLimit(review)) return review
+        }
         // Assinatura e chave certas, mas de outro aparelho? A conferência continua sendo do LicenseVerifier:
         // só lemos o deviceId declarado para perguntar a ele com esse id.
         val claimed = declared.deviceId
@@ -460,6 +469,11 @@ class ActivationController internal constructor(
             if (lifetimeOfOther || timedFor(token, claimed, declared.issuedAt) != null) return Classified.WrongDevice
         }
         return Classified.Invalid
+    }
+
+    private fun isWithinReviewLimit(paid: Classified.Paid): Boolean {
+        val span = Duration.between(paid.license.issuedAt, paid.expiresAt)
+        return !span.isNegative && span <= REVIEW_MAX_DURATION
     }
 
     private fun timedFor(token: String, id: UUID, issuedAt: Instant): Classified? {
