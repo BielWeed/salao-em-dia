@@ -32,6 +32,46 @@ class CacaETest : BarberWaitingTestBase() {
             SimpleSQLiteQuery("SELECT 1 FROM inbound_events WHERE eventKey = ? LIMIT 1", arrayOf<Any>(key)),
         ).use { it.moveToFirst() }
 
+    // ---------- Achado 2: confirmacao E aviso de atendente saem juntos quando o ultimo balao foi apagado ----------
+
+    @Test fun `caca E2 - last balloon deleted still sends the confirmation and the barber notice`() = runBlocking {
+        goToReview()
+        t += 1_000L
+        val ts1 = t
+        val m1 = event("e2-m1", "1", ts1)
+        var valid = true
+        assertNull(proc(pacing = ReplyPacing { valid = false }, snapshotCurrent = { valid }).process(batch(m1)))
+        assertEquals("PENDING", db.dao().outboxMessage("reply:e2-m1")?.state)
+
+        t = ts1 + 2_000L
+        val ts2 = t
+        val m2 = event("e2-m2", "atendente", ts2)
+        valid = true
+        assertNull(proc(pacing = ReplyPacing { valid = false }, snapshotCurrent = { valid }).process(batch(m1, m2)))
+        assertEquals("HUMAN", db.dao().conversation(chat)?.step)
+
+        t = ts2 + 2_000L
+        val ts3 = t
+        val m3 = event("e2-m3", "alô?", ts3)
+        valid = true
+        assertNull(proc(pacing = ReplyPacing { valid = false }, snapshotCurrent = { valid }).process(batch(m1, m2, m3)))
+        assertEquals(ts3, db.dao().messagingBinding(chat)?.lastProcessedAt)
+        val pendingBefore = db.dao().pendingOutboxForConversation(chat)
+        assertTrue("aviso pendente: $pendingBefore", pendingBefore.any { HumanWaiting.isNotice(it.deduplicationKey) })
+        assertTrue("confirmacao pendente: $pendingBefore", pendingBefore.any { it.id == "reply:e2-m1" })
+        assertTrue(sent().isEmpty())
+
+        // O cliente apaga o balao 3 durante a espera: m1 e m2 seguem intactos.
+        t = ts3 + 1_000L
+        val deleted = OperationalEvent("e2-m3-gone", "🚫 Mensagem apagada", ts3, own = false, media = true, mediaFromBodyOnly = true)
+        proc().process(batch(m1, m2, deleted))
+        val all = sent().joinToString(" || ")
+        assertTrue("a confirmacao do horario tem que sair: $all", all.contains("Horário confirmado"))
+        assertTrue("o aviso de atendente tem que sair: $all", all.contains("avisei a equipe do salão"))
+        assertTrue(db.dao().pendingOutboxForConversation(chat).isEmpty())
+        assertEquals(1, db.dao().appointments().first().count { it.status == "CONFIRMED" })
+    }
+
     // ---------- Achado 3: segunda fala da dona (notificacao dispensada) renova a hora da pausa ----------
 
     @Test fun `caca E3 - second owner speech in a dismissed notification renews the one hour pause`() = runBlocking {
@@ -133,5 +173,42 @@ class CacaETest : BarberWaitingTestBase() {
         assertNull(off.process(batch(event("e5c-m1", "oi", t - 1_000L))))
         assertTrue(eventSeen("e5c-m1"))
         assertTrue(fake.sent.isEmpty())
+    }
+
+    // ---------- Achado 7: a hora da pausa conta da fala da dona, nao de quando o robo a viu ----------
+
+    @Test fun `caca E7 - pause counts one hour from the owner speech even when the robot sees it late`() = runBlocking {
+        t = clock
+        val speech = event("e7-own", "Pode deixar que eu atendo", own = true, time = clock - 40 * 60_000L)
+        assertNull(proc().process(batch(speech, event("e7-m1", "oi", clock - 500L))))
+        assertEquals("a pausa conta da fala, nao do momento em que o robo a viu", speech.timestamp, db.dao().messagingBinding(chat)?.pausedAt)
+        assertTrue(db.dao().messagingBinding(chat)!!.paused)
+
+        // 61 min depois da fala (21 depois de o robo ve-la): a hora acabou e o robo volta.
+        t = speech.timestamp + 61 * 60_000L
+        assertEquals(SendResult.Sent, proc().process(batch(event("e7-m2", "quero cortar", t - 500L))))
+        assertEquals(1, fake.sent.size)
+    }
+
+    @Test fun `caca E7 - same rule for a dismissed notification handled by the service path`() = runBlocking {
+        t = clock
+        val speech = event("e7b-own", "Pode deixar que eu atendo", own = true, time = clock - 40 * 60_000L)
+        proc().recordOwnerSpeechOfStaleBatch(batch(speech))
+        assertEquals(speech.timestamp, db.dao().messagingBinding(chat)?.pausedAt)
+    }
+
+    @Test fun `caca E7 - a late older speech never moves a later pause backwards`() = runBlocking {
+        t = clock
+        assertTrue(bindings.pause(chat, now = clock - 5 * 60_000L))
+        val older = event("e7c-own", "Já falo com você", own = true, time = clock - 30 * 60_000L)
+        assertNull(proc().process(batch(older, event("e7c-m1", "oi", clock - 500L))))
+        assertEquals(clock - 5 * 60_000L, db.dao().messagingBinding(chat)?.pausedAt)
+    }
+
+    @Test fun `caca E7 - fresh owner speech pauses from its own time`() = runBlocking {
+        t = clock
+        val speech = event("e7d-own", "Pode deixar que eu atendo", own = true, time = clock - 2_000L)
+        assertNull(proc().process(batch(speech)))
+        assertEquals(speech.timestamp, db.dao().messagingBinding(chat)?.pausedAt)
     }
 }
