@@ -917,6 +917,10 @@ class OperationalMessageProcessor(
             ownerNotices.clear()
             expiredConfirmationClientId = null
             droppedConfirmationClientId = null
+            // A transação desfeita levou junto a pausa da fala da dona que estava nela. A fala é um fato que não depende de o lote
+            // valer (a notificação sumiu no meio): sem gravá-la, uma queda do serviço (a fila é só RAM) deixa o robô responder
+            // por cima da dona na próxima mensagem. É a mesma gravação do ramo "notificação já sumiu" mais acima.
+            pauseForOwnerSpeechOfStaleBatch(batch.identityHash, eventsAndCarried.filter { it.own }, currentTime)
             TransactionOutcome.Nothing
         }
 

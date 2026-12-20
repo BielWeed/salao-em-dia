@@ -78,7 +78,6 @@ class CacaHTest : BarberWaitingTestBase() {
 
     // ---------- H2: a notificacao some DENTRO da transacao e a fala da dona se perde ----------
 
-    @Ignore("caca H: defeito 2 reproduzido, aguardando correcao")
     @Test fun `caca H2 - notification dismissed inside the transaction - the owner speech still pauses the chat`() = runBlocking {
         t = clock
         val client = event("h2-m1", "Quero 15h", clock - 2_000L)
@@ -92,6 +91,11 @@ class CacaHTest : BarberWaitingTestBase() {
         t += 15 * minute
         proc().process(batch(event("h2-m2", "Fechado, obrigado", t - 500L)))
         assertTrue("o robo respondeu por cima da dona ($afterTurn1): ${fake.sent}", fake.sent.isEmpty())
+
+        // Terceiro turno: a pausa de 1 hora conta da fala da dona. Passada ela o robo volta e responde UMA vez so.
+        t += 50 * minute
+        proc().process(batch(event("h2-m3", "Oi", t - 500L)))
+        assertEquals("depois da pausa o robo volta e responde uma vez: ${fake.sent}", 1, fake.sent.size)
     }
 
     // ---------- H3: fala da dona feita ANTES da janela de cegueira cobre a mensagem respondida depois ----------
