@@ -90,6 +90,8 @@ internal suspend fun <R> undoPauseIfItFailed(undoPause: () -> Unit, block: suspe
 } catch (cancelled: CancellationException) {
     throw cancelled
 } catch (failure: Throwable) {
+    // O banco não mudou: a memória do robô (fala da dona, espera, janela cega) continua valendo e a manutenção não a zera.
+    DataMaintenanceLock.markDatabaseUntouched()
     try {
         undoPause()
     } catch (undoFailure: Throwable) {

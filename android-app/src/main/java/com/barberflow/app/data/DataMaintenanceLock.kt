@@ -22,7 +22,11 @@ import kotlin.coroutines.coroutineContext
  */
 object DataMaintenanceLock {
     private object MaintenanceContextKey : CoroutineContext.Key<MaintenanceContextElement>
-    private object MaintenanceContextElement : AbstractCoroutineContextElement(MaintenanceContextKey)
+
+    /** Um por chamada de [withMaintenance]; carrega o que a troca de dados declarou sobre o próprio resultado. */
+    private class MaintenanceContextElement : AbstractCoroutineContextElement(MaintenanceContextKey) {
+        @Volatile var databaseUntouched: Boolean = false
+    }
 
     val processingMutex: Mutex = Mutex()
     private val activeMaintenanceCount = AtomicInteger(0)
@@ -50,9 +54,19 @@ object DataMaintenanceLock {
     }
 
     /**
+     * A troca de dados desta manutenção falhou ANTES de gravar qualquer coisa (a transação desfez tudo): o banco segue o
+     * mesmo, então a memória do robô (fala da dona, fila de espera, janela cega) continua valendo e [withMaintenance] não a
+     * zera. Só vale dentro de [withMaintenance]; sem declaração, qualquer saída zera, que é o lado seguro.
+     */
+    internal suspend fun markDatabaseUntouched() {
+        coroutineContext[MaintenanceContextKey]?.databaseUntouched = true
+    }
+
+    /**
      * Executa [block] sob exclusão de manutenção e [NonCancellable].
      * Reentrante na mesma corrotina para permitir compor transação do banco e limpeza de preferências
-     * sem deadlock.
+     * sem deadlock. Ao sair zera a memória do robô ([notifyMaintenanceReset]), exceto quando a troca declarou, por
+     * [markDatabaseUntouched], que falhou antes de gravar: cancelamento ou falha sem declaração zeram sempre.
      */
     suspend fun <T> withMaintenance(block: suspend () -> T): T {
         if (coroutineContext[MaintenanceContextKey] != null) {
@@ -63,12 +77,13 @@ object DataMaintenanceLock {
             activeMaintenanceCount.incrementAndGet()
             try {
                 processingMutex.withLock {
+                    val maintenance = MaintenanceContextElement()
                     try {
-                        withContext(MaintenanceContextElement) {
+                        withContext(maintenance) {
                             block()
                         }
                     } finally {
-                        notifyMaintenanceReset()
+                        if (!maintenance.databaseUntouched) notifyMaintenanceReset()
                     }
                 }
             } finally {

@@ -1,5 +1,9 @@
 package com.barberflow.app.data
 
+import com.barberflow.app.RestoreCompletion
+import com.barberflow.app.eraseAllLocalData
+import com.barberflow.app.validateAndRestoreWithCompletion
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -11,6 +15,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 
 class DataMaintenanceLockTest {
 
@@ -98,5 +103,115 @@ class DataMaintenanceLockTest {
             assertEquals(listOf("processing-end", "maintenance-start", "maintenance-nested"), order)
             assertFalse(DataMaintenanceLock.isMaintenanceActive)
         }
+    }
+
+    // ---------- caca G5: so uma troca de dados que de fato aconteceu zera a memoria do robo ----------
+
+    /** Roda [body] com um ouvinte da manutencao e devolve o resultado (ou a falha) e quantas vezes a memoria do robo foi zerada. */
+    private suspend fun <T> withResetCount(body: suspend () -> T): Pair<Result<T>, Int> {
+        val resets = AtomicInteger(0)
+        val hook: () -> Unit = { resets.incrementAndGet() }
+        DataMaintenanceLock.addMaintenanceHook(hook)
+        try {
+            val result = runCatching { body() }
+            return result to resets.get()
+        } finally {
+            DataMaintenanceLock.removeMaintenanceHook(hook)
+        }
+    }
+
+    @Test(timeout = 30_000)
+    fun `caca G5 - restore that fails before writing leaves the robot memory alone and undoes the pause`() = runBlocking {
+        var undone = 0
+        val (result, resets) = withResetCount {
+            validateAndRestoreWithCompletion(
+                prepare = { "validada" },
+                pauseBeforeWrite = {},
+                restore = { throw IllegalStateException("disco cheio") },
+                clearPreferences = {},
+                undoPauseOnFailure = { undone++ },
+            )
+        }
+        assertTrue("a falha tem que subir ao chamador", result.exceptionOrNull() is IllegalStateException)
+        assertEquals("o banco nao mudou: a memoria do robo (fala da dona, espera, janela cega) continua valendo", 0, resets)
+        assertEquals(1, undone)
+        assertFalse(DataMaintenanceLock.isMaintenanceActive)
+    }
+
+    @Test(timeout = 30_000)
+    fun `caca G5 - restore that completes resets the robot memory once`() = runBlocking {
+        val (result, resets) = withResetCount {
+            validateAndRestoreWithCompletion(
+                prepare = { "validada" },
+                pauseBeforeWrite = {},
+                restore = { RestoreCompletion.COMPLETE },
+                clearPreferences = {},
+            )
+        }
+        assertEquals(RestoreCompletion.COMPLETE, result.getOrNull())
+        assertEquals(1, resets)
+    }
+
+    @Test(timeout = 30_000)
+    fun `caca G5 - restore committed but preferences cleanup failed still resets the robot memory`() = runBlocking {
+        val (result, resets) = withResetCount {
+            validateAndRestoreWithCompletion(
+                prepare = { "validada" },
+                pauseBeforeWrite = {},
+                restore = { RestoreCompletion.COMPLETE },
+                clearPreferences = { throw IllegalStateException("preferencias presas") },
+            )
+        }
+        assertEquals(RestoreCompletion.PREFERENCES_CLEANUP_PENDING, result.getOrNull())
+        assertEquals("o banco ja foi trocado", 1, resets)
+    }
+
+    @Test(timeout = 30_000)
+    fun `caca G5 - erase that fails before deleting leaves the robot memory alone and a completed erase resets it`() = runBlocking {
+        val (failed, failedResets) = withResetCount {
+            eraseAllLocalData(
+                pauseBeforeWrite = {},
+                erase = { throw IllegalStateException("banco ocupado") },
+                clearPreferences = {},
+            )
+        }
+        assertTrue(failed.exceptionOrNull() is IllegalStateException)
+        assertEquals(0, failedResets)
+
+        val (done, doneResets) = withResetCount {
+            eraseAllLocalData(
+                pauseBeforeWrite = {},
+                erase = { RestoreCompletion.COMPLETE },
+                clearPreferences = {},
+            )
+        }
+        assertEquals(RestoreCompletion.COMPLETE, done.getOrNull())
+        assertEquals(1, doneResets)
+    }
+
+    @Test(timeout = 30_000)
+    fun `caca G5 - cancellation in the middle of the swap still resets because nobody knows how far it went`() = runBlocking {
+        var undone = 0
+        val (result, resets) = withResetCount {
+            validateAndRestoreWithCompletion(
+                prepare = { "validada" },
+                pauseBeforeWrite = {},
+                restore = { throw CancellationException("cancelada no meio") },
+                clearPreferences = {},
+                undoPauseOnFailure = { undone++ },
+            )
+        }
+        assertTrue(result.exceptionOrNull() is CancellationException)
+        assertEquals(1, resets)
+        assertEquals("cancelamento nao desfaz a pausa (robo pausado e o lado seguro)", 0, undone)
+    }
+
+    @Test(timeout = 30_000)
+    fun `caca G5 - a failure nobody declared as before the swap keeps resetting`() = runBlocking {
+        val (result, resets) = withResetCount {
+            DataMaintenanceLock.withMaintenance { throw IllegalStateException("falha sem declaracao") }
+        }
+        assertTrue(result.exceptionOrNull() is IllegalStateException)
+        assertEquals(1, resets)
     }
 }
