@@ -423,6 +423,13 @@ class RobotAlertTriggersTest {
     }
 
     @Test(timeout = 30_000) fun `late notification on destroyed service does not pause robot or raise failure alert`() {
+        // Hermético: com a permissão de ouvinte liberada, o `onListenerDisconnected` do teardown só pede religar e nunca
+        // levanta o aviso de permissão (sem isto o resultado dependia do que outro teste deixou no estado estático).
+        Settings.Secure.putString(
+            context.contentResolver,
+            "enabled_notification_listeners",
+            "${context.packageName}/com.barberflow.app.messaging.WhatsAppNotificationService",
+        )
         val controller = Robolectric.buildService(WhatsAppNotificationService::class.java).create()
         val service = controller.get()
         service.profileSerialProvider = { 7L }
