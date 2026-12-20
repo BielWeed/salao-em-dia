@@ -415,7 +415,56 @@ class RobotWatchdogTest {
         assertNotNull(alert())
     }
 
+    // ---------- pausa da hora: ela volta sozinha, então queda e permissão perdida precisam avisar ----------
+
+    @Test fun `during the hourly-limit pause a listener that stays down raises DESCONECTADO on the second run`() {
+        MessagingSettings(context).pauseForGlobalHourlyLimit()
+        assertTrue(MessagingSettings(context).paused)
+
+        RobotWatchdog.run(context)
+        assertEquals("a 1ª rodada só religa", 1, rebinds)
+        assertEquals("só o aviso quieto da pausa", "PAUSA_HORA", RobotWatchState(context).activeAlertKind)
+
+        RobotWatchdog.run(context)
+        assertEquals(2, rebinds)
+        assertEquals("DESCONECTADO", RobotWatchState(context).activeAlertKind)
+        val raised = requireNotNull(alert())
+        assertEquals(RobotAlerts.TEXT_DESCONECTADO, raised.extras.getCharSequence(Notification.EXTRA_BIG_TEXT).toString())
+        assertEquals(RobotAlerts.CHANNEL_PARADO, raised.channelId)
+    }
+
+    @Test fun `during the hourly-limit pause a revoked notification permission raises PERMISSAO and never tries to recover`() {
+        grantListener(false)
+        MessagingSettings(context).pauseForGlobalHourlyLimit()
+
+        RobotWatchdog.run(context)
+
+        assertEquals(0, rebinds)
+        assertEquals("PERMISSAO", RobotWatchState(context).activeAlertKind)
+        assertEquals(
+            RobotAlerts.TEXT_PERMISSAO,
+            requireNotNull(alert()).extras.getCharSequence(Notification.EXTRA_BIG_TEXT).toString(),
+        )
+    }
+
+    @Test fun `a safety pause that is not the hourly limit keeps DESCONECTADO and PERMISSAO quiet`() {
+        MessagingSettings(context).pauseForSafety()
+        repeat(3) { RobotWatchdog.run(context) }
+        assertEquals("só religa, em silêncio", 3, rebinds)
+        assertNull(alert())
+
+        grantListener(false)
+        repeat(2) { RobotWatchdog.run(context) }
+        assertNull(alert())
+    }
+
     // ---------- o receptor ----------
+
+    @Test fun `boot with the listener still down asks Android to rebind right away, not only on the next tick`() {
+        RobotWatchdogReceiver().onReceive(context, Intent(Intent.ACTION_BOOT_COMPLETED))
+        assertEquals("achado 3 da caça C: o boot já chama recover", 1, rebinds)
+        assertEquals(1, RobotWatchState(context).disconnectedStrikes)
+    }
 
     @Test fun `the alarm broadcast runs the tick even without goAsync support`() {
         RobotWatchdogReceiver().onReceive(context, Intent(RobotWatchdog.ACTION_TICK))

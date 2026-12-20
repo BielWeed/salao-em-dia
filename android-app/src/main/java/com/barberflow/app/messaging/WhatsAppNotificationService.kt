@@ -883,9 +883,9 @@ class WhatsAppNotificationService : NotificationListenerService() {
         }
         if (hasPermission == false) {
             // O celular tirou a permissão de ler as mensagens: sem ela o Android não religa nada sozinho, então avisa já.
-            // Robô pausado pela dona ou nunca ligado: não há o que avisar.
+            // Robô pausado pela dona ou nunca ligado: não há o que avisar. A pausa da hora volta sozinha: ali avisa.
             try {
-                if (settings.operationalEnabled && !settings.paused) {
+                if (settings.operationalEnabled && (!settings.paused || settings.pausedOnlyForHourlyLimit())) {
                     RobotAlerts(applicationContext).raise(RobotAlertKind.PERMISSAO) { settings.alertStillApplies(RobotAlertKind.PERMISSAO) }
                 }
             } catch (error: RuntimeException) {

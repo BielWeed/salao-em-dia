@@ -236,8 +236,9 @@ internal object RobotWatchdog {
         when (listenerAccess(app)) {
             null -> return // o sistema falhou ao responder: sem prova de que a permissão sumiu
             false -> {
-                // Robô ligado e sem permissão: parado para sempre até a dona liberar. Pausado: ela já sabe.
-                if (!settings.paused) {
+                // Robô ligado e sem permissão: parado para sempre até a dona liberar. Pausado: ela já sabe. A pausa da hora
+                // volta sozinha (ela espera o robô às HH:mm), então sem permissão o robô voltaria calado: avisa.
+                if (!settings.paused || settings.pausedOnlyForHourlyLimit()) {
                     RobotAlerts(app).raise(RobotAlertKind.PERMISSAO) { settings.alertStillApplies(RobotAlertKind.PERMISSAO) }
                 }
                 return
@@ -257,8 +258,9 @@ internal object RobotWatchdog {
             RobotAlerts(app).clearIfRunning(settings, licensed = true)
             return
         }
-        // Pausada pela dona ou por segurança: ela já sabe, e não é queda. Só religa, em silêncio.
-        if (strikes >= 1 && !settings.paused) {
+        // Pausada pela dona ou por segurança: ela já sabe, e não é queda. Só religa, em silêncio. A pausa da hora volta
+        // sozinha: o ouvinte caído a deixaria voltar calada, então avisa.
+        if (strikes >= 1 && (!settings.paused || settings.pausedOnlyForHourlyLimit())) {
             RobotAlerts(app).raise(RobotAlertKind.DESCONECTADO) { settings.alertStillApplies(RobotAlertKind.DESCONECTADO) }
         }
     }

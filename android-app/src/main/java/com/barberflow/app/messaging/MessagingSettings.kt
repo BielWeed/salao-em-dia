@@ -317,9 +317,11 @@ class MessagingSettings(
                     preferences.getLong(KEY_HOURLY_LIMIT_RESUME_AT, -1L) == expected &&
                     expected > now()
             }
-            // Robô ligado que perdeu a conexão ou a permissão: só vale se ele ainda está ligado (não pausado) E o ouvinte
-            // continua desconectado: quem decidiu avisar pode ter perdido a corrida para `onListenerConnected`.
-            RobotAlertKind.DESCONECTADO, RobotAlertKind.PERMISSAO -> !paused && !listenerConnected
+            // Robô ligado que perdeu a conexão ou a permissão: só vale se ele ainda está ligado (não pausado, ou na pausa da
+            // hora, que volta sozinha) E o ouvinte continua desconectado: quem decidiu avisar pode ter perdido a corrida
+            // para `onListenerConnected`.
+            RobotAlertKind.DESCONECTADO, RobotAlertKind.PERMISSAO ->
+                (!paused || isPausedForGlobalHourlyLimit()) && !listenerConnected
             RobotAlertKind.ATIVACAO, RobotAlertKind.TESTE_VENCIDO, RobotAlertKind.PLANO_VENCIDO -> true
         }
     }

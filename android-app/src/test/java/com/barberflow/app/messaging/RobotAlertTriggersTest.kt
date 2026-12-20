@@ -511,6 +511,63 @@ class RobotAlertTriggersTest {
         }
     }
 
+    // ---------- pausa da hora: queda e permissão perdida avisam, porque ela volta sozinha ----------
+
+    @Test fun `permission revoked during the hourly pause raises the permission alert right away`() {
+        Settings.Secure.putString(context.contentResolver, "enabled_notification_listeners", "")
+        val controller = Robolectric.buildService(WhatsAppNotificationService::class.java).create()
+        try {
+            val service = controller.get()
+            // Relógio real: o serviço lê a pausa pelo relógio do sistema, e com o relógio do teste ela já teria vencido.
+            MessagingSettings(context).pauseForGlobalHourlyLimit()
+            service.onListenerDisconnected()
+            assertEquals(RobotAlerts.TEXT_PERMISSAO, requireNotNull(posted()).bigText())
+            assertEquals("PERMISSAO", RobotWatchState(context).activeAlertKind)
+        } finally {
+            controller.destroy()
+        }
+    }
+
+    @Test fun `the disconnected and permission alerts still apply during the hourly pause but not during other pauses`() {
+        val settings = settings()
+        settings.pauseForGlobalHourlyLimit()
+        assertTrue(settings.alertStillApplies(RobotAlertKind.DESCONECTADO))
+        assertTrue(settings.alertStillApplies(RobotAlertKind.PERMISSAO))
+        settings.pauseForSafety()
+        assertFalse(settings.alertStillApplies(RobotAlertKind.DESCONECTADO))
+        assertFalse(settings.alertStillApplies(RobotAlertKind.PERMISSAO))
+        settings.paused = true
+        assertFalse(settings.alertStillApplies(RobotAlertKind.DESCONECTADO))
+        assertFalse(settings.alertStillApplies(RobotAlertKind.PERMISSAO))
+    }
+
+    @Test fun `the listener coming back during the hourly pause clears a disconnected or permission alert but keeps the hourly notice`() {
+        val settings = settings()
+        settings.pauseForGlobalHourlyLimit()
+        alerts().drain(settings)
+        assertEquals("PAUSA_HORA", RobotWatchState(context).activeAlertKind)
+        settings.setListenerConnected(true)
+        alerts().clearIfRunning(settings)
+        assertEquals("o aviso quieto da pausa não é de queda: fica", "PAUSA_HORA", RobotWatchState(context).activeAlertKind)
+
+        settings.setListenerConnected(false)
+        assertTrue(alerts().raise(RobotAlertKind.DESCONECTADO) { settings.alertStillApplies(RobotAlertKind.DESCONECTADO) })
+        settings.setListenerConnected(true)
+        alerts().clearIfRunning(settings)
+        assertNull("o ouvinte voltou: o aviso de queda perdeu o sentido mesmo com a pausa da hora", posted())
+        assertNull(RobotWatchState(context).activeAlertKind)
+    }
+
+    @Test fun `the listener coming back keeps the alert while the pause is not the hourly limit`() {
+        val settings = settings()
+        repeat(3) { settings.recordOperationalResult(SendResult.Failed("x")) }
+        alerts().drain(settings)
+        assertEquals("FALHAS", RobotWatchState(context).activeAlertKind)
+        settings.setListenerConnected(true)
+        alerts().clearIfRunning(settings)
+        assertEquals("parada por falhas continua parada", "FALHAS", RobotWatchState(context).activeAlertKind)
+    }
+
     // ---------- limpar quando o robô volta ----------
 
     @Test fun `onListenerConnected clears the alert when the robot is on and keeps it when paused`() {

@@ -134,18 +134,25 @@ internal class RobotAlerts(
         if (isActivationKind(state.activeAlertKind)) clearLocked()
     }
 
-    /** O robô voltou (ligado e conectado)? Então o aviso acabou. Pausado ou desconectado: o aviso continua. */
+    /**
+     * O robô voltou (ligado e conectado)? Então o aviso acabou. Pausado ou desconectado: o aviso continua. Exceção: na
+     * pausa da hora (que volta sozinha) o aviso de QUEDA ou de PERMISSÃO também acaba quando o ouvinte volta; o aviso
+     * quieto da própria pausa e os de outras pausas continuam.
+     */
     fun clearIfRunning(settings: MessagingSettings, licensed: Boolean = false) = synchronized(LOCK) {
         // A condição é lida DENTRO da trava do aviso: um aviso de permissão ou de falha postado entre a leitura e o
         // cancelamento não pode ser apagado por uma leitura velha (a tela de Hoje lê a cada 1,5 s).
         if (settings.operationalEnabled &&
-            !settings.paused &&
+            (!settings.paused || (isDownAlert(state.activeAlertKind) && settings.pausedOnlyForHourlyLimit())) &&
             settings.listenerConnected &&
             (licensed || !isActivationKind(state.activeAlertKind))
         ) {
             clearLocked()
         }
     }
+
+    private fun isDownAlert(kindName: String?): Boolean =
+        kindName == RobotAlertKind.DESCONECTADO.name || kindName == RobotAlertKind.PERMISSAO.name
 
     /**
      * Entrega o sinal que a trava de segurança gravou (ver [MessagingSettings.takeAlertSignal]). Tem de ser chamado
