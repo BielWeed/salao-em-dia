@@ -98,7 +98,121 @@ internal class RobotWatchState(context: Context, private val now: () -> Long = S
         preferences.edit().remove(KEY_FGS_FAILURE).remove(KEY_FGS_FAILURE_AT).apply()
     }
 
+    /** Último sinal de vida do ouvinte (gravado no máx. 1x/min, ou na conexão/desconexão). 0 = nunca gravado. */
+    var lastAliveAt: Long
+        get() = preferences.getLong(KEY_LAST_ALIVE_AT, 0L)
+        set(value) = preferences.edit().putLong(KEY_LAST_ALIVE_AT, value.coerceAtLeast(0L)).apply()
+
+    /** Início da última janela de cegueira detectada na reconexão (`lastAliveAt` anterior). 0 = sem janela. */
+    var blindFrom: Long
+        get() = preferences.getLong(KEY_BLIND_FROM, 0L)
+        set(value) = preferences.edit().putLong(KEY_BLIND_FROM, value.coerceAtLeast(0L)).apply()
+
+    /** Fim da última janela de cegueira detectada na reconexão (hora em que o ouvinte voltou). 0 = sem janela. */
+    var blindUntil: Long
+        get() = preferences.getLong(KEY_BLIND_UNTIL, 0L)
+        set(value) = preferences.edit().putLong(KEY_BLIND_UNTIL, value.coerceAtLeast(0L)).apply()
+
+    /** Duração (ms) da última parada medida pela janela de cegueira. */
+    val lastBlindDurationMs: Long
+        get() = preferences.getLong(KEY_BLIND_LAST_DURATION_MS, 0L)
+
+    /** Quantas janelas de cegueira foram registradas neste aparelho. */
+    val blindWindowCount: Int
+        get() = preferences.getInt(KEY_BLIND_COUNT, 0)
+
+    /** Soma das durações (ms) das janelas de cegueira registradas neste aparelho. */
+    val blindTotalDurationMs: Long
+        get() = preferences.getLong(KEY_BLIND_TOTAL_MS, 0L)
+
+    /** Maior duração (ms) de uma janela de cegueira registrada neste aparelho. */
+    val maxBlindDurationMs: Long
+        get() = preferences.getLong(KEY_BLIND_MAX_MS, 0L)
+
+    /**
+     * Grava o sinal de vida (`lastAliveAt`). Sem [force], grava no máximo 1x por minuto
+     * ([OperationalEventAge.HEARTBEAT_MIN_INTERVAL_MS]). Devolve `true` se gravou agora.
+     */
+    fun recordAlive(at: Long = now(), force: Boolean = false): Boolean = synchronized(BLIND_LOCK) {
+        if (at <= 0L) return@synchronized false
+        val previous = lastAliveAt
+        if (!force && previous > 0L && at >= previous && at - previous < OperationalEventAge.HEARTBEAT_MIN_INTERVAL_MS) {
+            return@synchronized false
+        }
+        preferences.edit().putLong(KEY_LAST_ALIVE_AT, at).apply()
+        true
+    }
+
+    /**
+     * Chamado em `onListenerConnected` antes da varredura:
+     * - Se havia janela expirada (`at - blindUntil > 60 min`), limpa.
+     * - Se [openWindow] (robô ligado e sem pausa geral) e `lastAliveAt > 0 && at > lastAliveAt`, abre `blindFrom..blindUntil`
+     *   e registra a duração da parada. Se `!openWindow`, não abre janela (e limpa qualquer janela aberta).
+     * - Em seguida grava o sinal de vida (`lastAliveAt = at`), mesmo com o robô desligado/pausado.
+     * Devolve `true` se abriu uma janela de cegueira agora.
+     */
+    fun onListenerConnectedHeartbeat(at: Long = now(), openWindow: Boolean = true): Boolean = synchronized(BLIND_LOCK) {
+        if (at <= 0L) return@synchronized false
+        val previousAlive = lastAliveAt
+        val existingUntil = blindUntil
+        val editor = preferences.edit()
+        var opened = false
+        val existingExpired = existingUntil > 0L && at - existingUntil > OperationalEventAge.BLIND_ANSWER_LIMIT_MS
+        if (existingExpired) {
+            editor.putLong(KEY_BLIND_FROM, 0L).putLong(KEY_BLIND_UNTIL, 0L)
+        }
+        // Nova queda com a janela anterior ainda válida (ex.: o fabricante mata o processo de novo logo depois de voltar):
+        // JUNTA as janelas em vez de substituir, para não perder quem escreveu na primeira parada. O trecho em que o robô
+        // enxergava entre as duas não pesa: ali as mensagens já foram vistas, e "nasceu no escuro" exige nunca vista.
+        val existingFrom = if (existingUntil > 0L && !existingExpired) blindFrom else 0L
+        if (!openWindow) {
+            editor.putLong(KEY_BLIND_FROM, 0L).putLong(KEY_BLIND_UNTIL, 0L)
+        } else if (previousAlive > 0L && at > previousAlive) {
+            val durationMs = at - previousAlive
+            val nextCount = preferences.getInt(KEY_BLIND_COUNT, 0) + 1
+            val nextTotal = preferences.getLong(KEY_BLIND_TOTAL_MS, 0L) + durationMs
+            val nextMax = maxOf(preferences.getLong(KEY_BLIND_MAX_MS, 0L), durationMs)
+            editor.putLong(KEY_BLIND_FROM, if (existingFrom > 0L) minOf(existingFrom, previousAlive) else previousAlive)
+                .putLong(KEY_BLIND_UNTIL, at)
+                .putLong(KEY_BLIND_LAST_DURATION_MS, durationMs)
+                .putInt(KEY_BLIND_COUNT, nextCount)
+                .putLong(KEY_BLIND_TOTAL_MS, nextTotal)
+                .putLong(KEY_BLIND_MAX_MS, nextMax)
+            opened = true
+        }
+        editor.putLong(KEY_LAST_ALIVE_AT, at).apply()
+        opened
+    }
+
+    /** Limpa a janela se já passou mais de 60 min desde `blindUntil`. Devolve `true` se limpou. */
+    fun clearBlindWindowIfExpired(at: Long = now()): Boolean = synchronized(BLIND_LOCK) {
+        val until = blindUntil
+        if (until > 0L && at - until > OperationalEventAge.BLIND_ANSWER_LIMIT_MS) {
+            preferences.edit().putLong(KEY_BLIND_FROM, 0L).putLong(KEY_BLIND_UNTIL, 0L).apply()
+            true
+        } else {
+            false
+        }
+    }
+
+    /** Devolve a janela `(blindFrom, blindUntil)` ativa em [at], limpando-a em disco se passou de 60 min após `blindUntil`. */
+    fun activeBlindWindow(at: Long = now()): Pair<Long, Long> = synchronized(BLIND_LOCK) {
+        val from = blindFrom
+        val until = blindUntil
+        if (until > 0L && at - until > OperationalEventAge.BLIND_ANSWER_LIMIT_MS) {
+            preferences.edit().putLong(KEY_BLIND_FROM, 0L).putLong(KEY_BLIND_UNTIL, 0L).apply()
+            return@synchronized 0L to 0L
+        }
+        if (OperationalEventAge.blindWindowActive(from, until, at)) from to until else 0L to 0L
+    }
+
+    /** Limpa a janela de cegueira sem apagar `lastAliveAt` nem o histórico de paradas. */
+    fun clearBlindWindow() = synchronized(BLIND_LOCK) {
+        preferences.edit().putLong(KEY_BLIND_FROM, 0L).putLong(KEY_BLIND_UNTIL, 0L).apply()
+    }
+
     private companion object {
+        val BLIND_LOCK = Any()
         const val FILE = "robot_watch"
         const val MAX_REASON = 300
         const val KEY_LAST_CONNECTED = "listener_last_known_connected"
@@ -116,6 +230,13 @@ internal class RobotWatchState(context: Context, private val now: () -> Long = S
         const val KEY_STOPPED_LAST_AT = "parada_sem_aviso_ultima"
         const val KEY_FGS_FAILURE = "keepalive_failure"
         const val KEY_FGS_FAILURE_AT = "keepalive_failure_at"
+        const val KEY_LAST_ALIVE_AT = "listener_last_alive_at"
+        const val KEY_BLIND_FROM = "blind_window_from"
+        const val KEY_BLIND_UNTIL = "blind_window_until"
+        const val KEY_BLIND_LAST_DURATION_MS = "blind_last_duration_ms"
+        const val KEY_BLIND_COUNT = "blind_window_count"
+        const val KEY_BLIND_TOTAL_MS = "blind_total_duration_ms"
+        const val KEY_BLIND_MAX_MS = "blind_max_duration_ms"
     }
 }
 

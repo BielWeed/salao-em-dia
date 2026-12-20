@@ -508,6 +508,10 @@ class WhatsAppNotificationService : NotificationListenerService() {
     @Volatile private var operationalDispatcher: OperationalEventDispatcher? = null
     private val maintenanceResetHook: () -> Unit = {
         synchronized(dispatcherLock) { operationalDispatcher }?.resetState()
+        try {
+            watchState().clearBlindWindow()
+            BlindWindowNotice(applicationContext).clear()
+        } catch (_: RuntimeException) { }
     }
     @Volatile private var serviceDestroyed = false
     @Volatile private var fatalPauseFailed = false
@@ -518,6 +522,19 @@ class WhatsAppNotificationService : NotificationListenerService() {
     internal var activeNotificationsProvider: (() -> Array<StatusBarNotification>?)? = null
     internal var operationalAttemptHandler: (suspend (QueuedOperationalWork) -> RetryDirective?)? = null
     internal var rebindRequester: ((ComponentName) -> Unit)? = null
+    /** Costura de teste: relógio usado pelo sinal de vida, janela de cegueira, fila e processador. */
+    internal var clock: () -> Long = System::currentTimeMillis
+
+    private fun watchState(): RobotWatchState = RobotWatchState(applicationContext, now = { clock() })
+
+    private fun recordAliveSignal(force: Boolean = false) {
+        try {
+            val now = clock()
+            val state = watchState()
+            state.recordAlive(now, force = force)
+            state.clearBlindWindowIfExpired(now)
+        } catch (_: RuntimeException) { }
+    }
 
     /** Costura de teste: atrasos das releituras quando activeNotifications falha ou vem nulo na reconexão. */
     @Volatile
@@ -634,6 +651,8 @@ class WhatsAppNotificationService : NotificationListenerService() {
         }
         if (!currentMatches()) return null
         val bindings = ConversationBindings(db)
+        val state = watchState()
+        val (blindFrom, blindUntil) = state.activeBlindWindow(clock())
         val effectiveReceivedAt = resolveOperationalReceivedAt(db, batch.events, work.receivedAt)
         var expectedBinding: ConversationBinding? = null
         var pacingElapsedMs = 0L
@@ -656,20 +675,24 @@ class WhatsAppNotificationService : NotificationListenerService() {
                     settings = settings,
                     expected = expectedBinding,
                     conversationId = batch.identityHash,
-                    now = System::currentTimeMillis,
+                    now = { clock() },
                     extraPermitted = {
                         ActivationRuntime.get(this@WhatsAppNotificationService).view().automationAllowed && currentMatches()
                     },
                     effect = effect,
                 )
             },
+            now = { clock() },
             maxEventAgeMs = { OperationalAndroidAdapter.MAX_EVENT_AGE_MS + pacingElapsedMs },
             eventReceivedAt = effectiveReceivedAt,
+            blindFrom = blindFrom,
+            blindUntil = blindUntil,
         )
         val processor = OperationalMessageProcessor(
             db = db,
             adapter = adapter,
             enabled = { authorized() },
+            now = { clock() },
             onDispatch = { expectedBinding = it },
             settings = settings,
             replyPacing = pacedRunner,
@@ -677,6 +700,10 @@ class WhatsAppNotificationService : NotificationListenerService() {
             notificationDismissed = { lookupCurrentNotification() === TrayNotificationLookup.Missing },
             resetBackoffOnEmpty = work.attempt == 0,
             onOwnerNotice = { notice -> OwnerNoticeDelivery.deliver(applicationContext, db, notice) },
+            blindWindow = { at -> state.activeBlindWindow(at) },
+            onBlindOverdue = { conversationId, displayName, windowUntil ->
+                BlindWindowNotice(applicationContext).record(windowUntil, conversationId, displayName)
+            },
         )
         val result = processor.process(batch, effectiveReceivedAt, work.carriedOwnEvents)
         return finalizeOperationalAttempt(
@@ -719,6 +746,7 @@ class WhatsAppNotificationService : NotificationListenerService() {
 
     private fun createOperationalDispatcher(): OperationalEventDispatcher = OperationalEventDispatcher(
         scope = scope,
+        now = { clock() },
         onFatalError = {
             Log.e("BarberFlow", "Falha operacional; automação interrompida sem repetição de envio.")
             try {
@@ -776,6 +804,18 @@ class WhatsAppNotificationService : NotificationListenerService() {
     override fun onListenerConnected() {
         reconnectSweepJob?.cancel()
         markListenerConnected()
+        try {
+            val state = watchState()
+            val opened = state.onListenerConnectedHeartbeat(
+                at = clock(),
+                openWindow = settings.operationalEnabled && !settings.paused,
+            )
+            if (opened) {
+                Log.i("BarberFlow", "Janela de cegueira aberta: ${state.lastBlindDurationMs} ms")
+            }
+        } catch (error: RuntimeException) {
+            Log.w("BarberFlow", "Não consegui atualizar janela de cegueira: ${error.javaClass.simpleName}")
+        }
         robotIsBack()
         val active = readActiveNotificationsOrNull()
         if (active != null) {
@@ -798,6 +838,7 @@ class WhatsAppNotificationService : NotificationListenerService() {
     override fun onListenerDisconnected() {
         reconnectSweepJob?.cancel()
         if (!clearListenerConnectedIfCurrent()) return
+        recordAliveSignal(force = true)
         settings.diagnostic(LISTENER_DISCONNECTED_DIAGNOSTIC)
         // `null` = o sistema falhou ao responder: NÃO é "permissão tirada". Sem prova, não avisa e ainda pede para religar.
         val hasPermission: Boolean? = try {
@@ -848,8 +889,9 @@ class WhatsAppNotificationService : NotificationListenerService() {
 
     override fun onNotificationPosted(sbn: StatusBarNotification?) {
         // Instância já destruída recebendo notificação atrasada do Android (o Handler do sistema não é limpo no
-        // onDestroy): não pausa o robô; a instância nova relê a bandeja em onListenerConnected.
+        // onDestroy): não grava sinal de vida nem pausa o robô; a instância nova relê a bandeja em onListenerConnected.
         if (serviceDestroyed) return
+        recordAliveSignal()
         handlePosted(sbn)
         // Uma pausa da hora que terminou sozinha avisa o fim aqui (a trava só grava; quem fala com o sistema é fora dela).
         deliverPendingAlert()
@@ -941,5 +983,11 @@ class WhatsAppNotificationService : NotificationListenerService() {
         internal val RECONNECT_SWEEP_RETRY_DELAYS_MS = listOf(1_000L, 3_000L)
         private val activeInstanceLock = Any()
         @Volatile internal var activeInstance: WhatsAppNotificationService? = null
+
+        /** Verdadeiro só quando há uma instância viva e conectada do ouvinte NESTE processo (marca em memória). */
+        internal fun isLiveListenerConnected(): Boolean = synchronized(activeInstanceLock) {
+            val current = activeInstance
+            current != null && !current.serviceDestroyed
+        }
     }
 }

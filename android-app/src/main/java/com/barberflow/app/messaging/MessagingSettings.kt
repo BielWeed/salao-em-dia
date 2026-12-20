@@ -39,6 +39,7 @@ class MessagingSettings(
             preferences.getBoolean("paused", true)
         }
         set(value) = synchronized(operationalLock) {
+            val wasPaused = preferences.getBoolean("paused", true)
             val editor = preferences.edit()
                 .putBoolean("paused", value)
                 .putBoolean(KEY_HOURLY_LIMIT_PAUSED, false)
@@ -48,6 +49,16 @@ class MessagingSettings(
             // Religar e um recomeco: sem zerar, a 1a falha depois de religar ja pausava de novo (3 + 1 -> 3).
             if (!value) editor.remove(KEY_FAILURE_PAUSED).putInt("op_failures", 0)
             check(editor.commit())
+            // Transição pausado -> ligado: grava sinal de vida (se já houve algum) para que uma reconexão posterior
+            // nunca abra janela de cegueira cobrindo o período em que o robô estava pausado.
+            if (wasPaused && !value && preferences.getBoolean("operational", false)) {
+                try {
+                    val watch = RobotWatchState(appContext, now = now)
+                    if (watch.lastAliveAt > 0L) {
+                        watch.recordAlive(now(), force = true)
+                    }
+                } catch (_: RuntimeException) { }
+            }
         }
     var testRepliesEnabled: Boolean
         get() = preferences.getBoolean("test_replies", false)

@@ -18,19 +18,69 @@ internal object OperationalEventAge {
      */
     const val OWN_OBSERVABLE_MS: Long = 3_600_000L
 
+    /** Mensagem nascida durante uma janela de cegueira pode ser respondida até 60 min depois de enviada. */
+    const val BLIND_ANSWER_LIMIT_MS: Long = 3_600_000L
+
+    /** Intervalo mínimo entre gravações de sinal de vida (`lastAliveAt`) em disco. */
+    const val HEARTBEAT_MIN_INTERVAL_MS: Long = 60_000L
+
+    /** Janela de cegueira ainda válida em [now] (até 60 min após o robô voltar, mais eventual folga [extraMs]). */
+    fun blindWindowActive(blindFrom: Long, blindUntil: Long, now: Long, extraMs: Long = 0L): Boolean =
+        blindFrom > 0L &&
+            blindUntil > blindFrom &&
+            now >= blindUntil &&
+            now - blindUntil <= BLIND_ANSWER_LIMIT_MS + extraMs
+
+    /**
+     * Verdadeiro quando a mensagem nasceu no escuro durante `[blindFrom, blindUntil]`:
+     * janela ativa em [now], sem linha em `inbound_events` ([seenInDb] == false), `blindFrom <= timestamp <= blindUntil`,
+     * e vista pela 1ª vez a partir de `blindUntil` ([receivedAt] nulo = vista agora em [now], ou `receivedAt >= blindUntil`).
+     * Quem chama garante que não é fala própria nem mídia.
+     */
+    fun bornInBlindWindow(
+        timestamp: Long,
+        receivedAt: Long?,
+        now: Long,
+        blindFrom: Long,
+        blindUntil: Long,
+        seenInDb: Boolean = false,
+        extraMs: Long = 0L,
+    ): Boolean {
+        if (seenInDb) return false
+        if (!blindWindowActive(blindFrom, blindUntil, now, extraMs)) return false
+        if (timestamp < blindFrom || timestamp > blindUntil) return false
+        val firstSeen = receivedAt ?: now
+        return firstSeen >= blindUntil
+    }
+
     /**
      * [receivedAt] é a hora (relógio do robô) em que o robô viu a mensagem pela primeira vez, ou null se não se sabe:
      * sem ela vale a regra antiga de 5 minutos contados de agora. [extraMs] é a folga do ritmo de envio (adaptador).
-     * Os dois limites são inclusivos; relógio adiantado e horário inválido são recusados por quem chama.
+     * Quando há janela de cegueira ativa (`blindFrom`/`blindUntil`) e a mensagem nasceu no escuro ([bornInBlindWindow]),
+     * o limite passa a [BLIND_ANSWER_LIMIT_MS] + [extraMs].
+     * Os limites são inclusivos; relógio adiantado e horário inválido são recusados por quem chama.
      */
-    fun answerable(timestamp: Long, receivedAt: Long?, now: Long, extraMs: Long = 0L): Boolean {
-        val limit = if (receivedAt == null) {
-            ARRIVAL_LIMIT_MS
-        } else {
-            if (receivedAt - timestamp > ARRIVAL_LIMIT_MS) return false
-            ANSWER_LIMIT_MS
+    fun answerable(
+        timestamp: Long,
+        receivedAt: Long?,
+        now: Long,
+        extraMs: Long = 0L,
+        blindFrom: Long = 0L,
+        blindUntil: Long = 0L,
+        seenInDb: Boolean = false,
+    ): Boolean {
+        val regular = run {
+            val limit = if (receivedAt == null) {
+                ARRIVAL_LIMIT_MS
+            } else {
+                if (receivedAt - timestamp > ARRIVAL_LIMIT_MS) return@run false
+                ANSWER_LIMIT_MS
+            }
+            now - timestamp <= limit + extraMs
         }
-        return now - timestamp <= limit + extraMs
+        if (regular) return true
+        return bornInBlindWindow(timestamp, receivedAt, now, blindFrom, blindUntil, seenInDb, extraMs) &&
+            now - timestamp <= BLIND_ANSWER_LIMIT_MS + extraMs
     }
 
     /**

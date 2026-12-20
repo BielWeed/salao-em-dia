@@ -54,6 +54,9 @@ internal object RobotWatchdog {
     /** Costura de teste: roda na hora. Por padrão, thread própria (lê a licença do disco e fala com o sistema). */
     @Volatile internal var background: (Runnable) -> Unit = { task -> worker.execute(task) }
 
+    /** Costura de teste: relógio usado pelo vigia (sinal de vida e expiração da janela de cegueira). */
+    @Volatile internal var clock: () -> Long = System::currentTimeMillis
+
     private fun pendingIntent(context: Context, flags: Int): PendingIntent? =
         PendingIntent.getBroadcast(
             context,
@@ -114,8 +117,16 @@ internal object RobotWatchdog {
         val app = context.applicationContext
         var robotActive = false
         try {
+            val currentTime = clock()
+            val watchState = RobotWatchState(app, now = clock)
             // O alarme que disparou esta rodada já foi consumido: zera o carimbo para ensureArmed saber que não há outro.
-            RobotWatchState(app).nextTickAt = 0L
+            watchState.nextTickAt = 0L
+            // Sinal de vida: só se a instância viva do serviço NESTE processo está conectada (marca em memória, nunca disco).
+            // Continua gravando mesmo com o robô desligado ou pausado.
+            if (WhatsAppNotificationService.isLiveListenerConnected()) {
+                watchState.recordAlive(currentTime)
+            }
+            watchState.clearBlindWindowIfExpired(currentTime)
             val settings = MessagingSettings(app)
             if (!settings.operationalEnabled) {
                 cancel(app)

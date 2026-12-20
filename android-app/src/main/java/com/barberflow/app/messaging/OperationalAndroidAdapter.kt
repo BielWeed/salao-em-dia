@@ -17,6 +17,8 @@ class OperationalAndroidAdapter(
     private val now: () -> Long = System::currentTimeMillis,
     private val maxEventAgeMs: () -> Long = { MAX_EVENT_AGE_MS },
     private val eventReceivedAt: Map<String, Long> = emptyMap(),
+    private val blindFrom: Long = 0L,
+    private val blindUntil: Long = 0L,
 ) : MessagingAdapter {
     private val applicationContext = context.applicationContext
     override suspend fun send(conversationId: String, body: String): SendResult {
@@ -25,11 +27,21 @@ class OperationalAndroidAdapter(
         if (customerEvents.isEmpty()) return SendResult.Unavailable("Evento indisponível")
         val instant = now()
         val extraMs = maxEventAgeMs().coerceIn(MAX_EVENT_AGE_MS, MAX_EVENT_AGE_MS + MAX_PACING_EXTENSION_MS) - MAX_EVENT_AGE_MS
-        // Prazo contado da chegada ao robô (30 min se chegou fresca); sem hora de chegada vale os 5 min de sempre.
+        // Prazo contado da chegada ao robô (30 min se chegou fresca; 60 min se nasceu no escuro); sem hora de chegada vale 5 min.
         // O processador já gravou a resposta de uma mensagem que valia; uma mensagem posterior editada ou atrasada, fora do
         // prazo, não pode derrubar essa resposta. Basta uma do cliente valer; relógio adiantado em qualquer evento recusa.
         if (expected.events.any { it.timestamp > instant } ||
-            customerEvents.none { OperationalEventAge.answerable(it.timestamp, eventReceivedAt[it.eventKey], instant, extraMs) }
+            customerEvents.none {
+                val useBlind = !it.media
+                OperationalEventAge.answerable(
+                    timestamp = it.timestamp,
+                    receivedAt = eventReceivedAt[it.eventKey],
+                    now = instant,
+                    extraMs = extraMs,
+                    blindFrom = if (useBlind) blindFrom else 0L,
+                    blindUntil = if (useBlind) blindUntil else 0L,
+                )
+            }
         ) return SendResult.Unavailable("Evento fora do prazo")
         val action = try {
             val current = currentNotification() ?: return SendResult.Unavailable("Notificação indisponível")

@@ -1,0 +1,269 @@
+package com.barberflow.app.messaging
+
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.content.Context
+import android.content.Intent
+import android.os.Handler
+import android.os.Looper
+import android.util.Log
+import androidx.core.app.NotificationCompat
+import com.barberflow.app.MainActivity
+import com.barberflow.app.R
+import org.json.JSONArray
+import org.json.JSONObject
+
+/**
+ * Aviso único à dona com os clientes que escreveram durante uma janela de cegueira e passaram do limite de 60 min.
+ *
+ * Regras que esta classe garante:
+ * - UMA notificação por janela, mesmo id ([NOTIFICATION_ID]), atualizada conforme a varredura encontra clientes,
+ *   com `setOnlyAlertOnce(true)` para tocar uma única vez por janela.
+ * - As gravações rápidas são consolidadas em UM único `notify()` ~1 s depois ([POST_DELAY_MS]) lido das preferências,
+ *   evitando descarte silencioso pelo Android ("Shedding update") acima de ~5 atualizações/s.
+ * - Nomes formatados até 5, depois "e mais N"; deduplicados por conversa dentro da mesma janela.
+ * - Na tela bloqueada aparece só o título genérico com a contagem, sem nome de cliente (`VISIBILITY_PRIVATE`).
+ * - Toque abre o WhatsApp Business (`com.whatsapp.w4b`), com fallback para abrir o próprio app ([MainActivity]).
+ * - Nunca lança: sem permissão, com canal bloqueado ou erro do sistema, não posta e segue.
+ */
+internal class BlindWindowNotice(
+    context: Context,
+    /** Costura de teste: troca a entrega ao sistema (para simular `SecurityException` ou capturar postagens). */
+    private val notifier: ((Int, Notification) -> Unit)? = null,
+) {
+    private val context: Context = context.applicationContext ?: context
+    private val preferences = this.context.getSharedPreferences(PREFS_FILE, Context.MODE_PRIVATE)
+
+    /**
+     * Registra um cliente que ficou sem resposta nesta janela ([windowUntil]) nas preferências e agenda UM único
+     * `notify()` consolidado ~1 s depois ([POST_DELAY_MS]), removendo qualquer agendamento pendente anterior.
+     * Devolve `true` só se registrou e agendou a postagem. Nunca lança.
+     */
+    fun record(windowUntil: Long, conversationId: String, displayName: String): Boolean = synchronized(LOCK) {
+        try {
+            if (windowUntil <= 0L || conversationId.isBlank()) return@synchronized false
+            val cleanName = displayName.trim().ifBlank { "Contato" }
+            val storedWindow = preferences.getLong(KEY_WINDOW_UNTIL, 0L)
+            val entries = if (storedWindow == windowUntil) readEntries().toMutableList() else mutableListOf()
+            val existingIndex = entries.indexOfFirst { it.first == conversationId }
+            if (storedWindow == windowUntil && existingIndex >= 0 && entries[existingIndex].second == cleanName) {
+                return@synchronized false
+            }
+            if (existingIndex >= 0) {
+                entries[existingIndex] = conversationId to cleanName
+            } else if (entries.size < MAX_ENTRIES) {
+                entries += conversationId to cleanName
+            } else {
+                return@synchronized false
+            }
+            if (!RobotAlerts.canPost(context)) return@synchronized false
+            ensureChannel()
+            if (RobotAlerts.isChannelBlocked(context, CHANNEL_ID)) return@synchronized false
+            if (storedWindow != 0L && storedWindow != windowUntil) {
+                cancelNotification()
+            }
+            saveEntries(windowUntil, entries)
+            schedulePostLocked()
+        } catch (error: Exception) {
+            Log.w(TAG, "aviso de clientes sem resposta não saiu: ${error.javaClass.simpleName}")
+            false
+        }
+    }
+
+    /** Tira o aviso da bandeja, cancela postagem pendente e limpa os nomes acumulados (apagar dados ou restaurar cópia). Nunca lança. */
+    fun clear() = synchronized(LOCK) {
+        cancelScheduledPostLocked()
+        cancelNotification()
+        try {
+            preferences.edit().clear().apply()
+        } catch (error: Exception) {
+            Log.w(TAG, "não consegui limpar estado do aviso de clientes sem resposta: ${error.javaClass.simpleName}")
+        }
+    }
+
+    private fun schedulePostLocked(): Boolean {
+        cancelScheduledPostLocked()
+        val handler = Handler(Looper.getMainLooper())
+        val runnable = object : Runnable {
+            override fun run() {
+                postPending(this)
+            }
+        }
+        scheduledHandler = handler
+        scheduledPost = runnable
+        if (!handler.postDelayed(runnable, POST_DELAY_MS)) {
+            scheduledPost = null
+            scheduledHandler = null
+            return false
+        }
+        return true
+    }
+
+    private fun postPending(self: Runnable) = synchronized(LOCK) {
+        if (scheduledPost !== self) return@synchronized
+        scheduledPost = null
+        scheduledHandler = null
+        try {
+            val entries = readEntries()
+            if (entries.isEmpty()) return@synchronized
+            if (!RobotAlerts.canPost(context)) return@synchronized
+            ensureChannel()
+            if (RobotAlerts.isChannelBlocked(context, CHANNEL_ID)) return@synchronized
+            deliver(build(entries.map { it.second }))
+        } catch (error: Exception) {
+            Log.w(TAG, "aviso de clientes sem resposta não saiu: ${error.javaClass.simpleName}")
+        }
+    }
+
+    private fun cancelNotification() {
+        try {
+            context.getSystemService(NotificationManager::class.java)?.cancel(NOTIFICATION_ID)
+        } catch (error: Exception) {
+            Log.w(TAG, "não consegui cancelar o aviso de clientes sem resposta: ${error.javaClass.simpleName}")
+        }
+    }
+
+    private fun deliver(notification: Notification) {
+        val send = notifier
+        if (send != null) {
+            send(NOTIFICATION_ID, notification)
+        } else {
+            val manager = context.getSystemService(NotificationManager::class.java)
+                ?: throw IllegalStateException("NotificationManager unavailable")
+            manager.notify(NOTIFICATION_ID, notification)
+        }
+    }
+
+    internal fun openIntent(): Intent {
+        val launch = try {
+            context.packageManager?.getLaunchIntentForPackage(WHATSAPP_BUSINESS_PACKAGE)
+        } catch (_: RuntimeException) {
+            null
+        }
+        return if (launch != null) {
+            launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        } else {
+            Intent(context, MainActivity::class.java)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+        }
+    }
+
+    private fun build(names: List<String>): Notification {
+        val title = title(names.size)
+        val body = text(names)
+        val open = PendingIntent.getActivity(
+            context,
+            REQUEST_OPEN,
+            openIntent(),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
+        val generic = NotificationCompat.Builder(context, CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_stat_robo)
+            .setContentTitle(title)
+            .build()
+        return NotificationCompat.Builder(context, CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_stat_robo)
+            .setContentTitle(title)
+            .setContentText(body)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(body))
+            .setContentIntent(open)
+            .setAutoCancel(true)
+            .setOnlyAlertOnce(true)
+            .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+            .setPublicVersion(generic)
+            .setCategory(NotificationCompat.CATEGORY_MESSAGE)
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .build()
+    }
+
+    private fun ensureChannel() {
+        val manager = context.getSystemService(NotificationManager::class.java) ?: return
+        // Só cria se ainda não existe: preserva a importância configurada pela dona (no aparelho e no shadow de teste).
+        if (manager.getNotificationChannel(CHANNEL_ID) != null) return
+        manager.createNotificationChannel(
+            NotificationChannel(CHANNEL_ID, CHANNEL_NAME, NotificationManager.IMPORTANCE_HIGH).apply {
+                lockscreenVisibility = Notification.VISIBILITY_PRIVATE
+                description = "Avisa quais clientes escreveram enquanto o robô ficou parado e passaram do prazo de resposta."
+            },
+        )
+    }
+
+    private fun readEntries(): List<Pair<String, String>> {
+        val raw = preferences.getString(KEY_ENTRIES, null) ?: return emptyList()
+        if (raw.isBlank()) return emptyList()
+        return try {
+            val array = JSONArray(raw)
+            buildList(array.length()) {
+                for (i in 0 until array.length()) {
+                    val obj = array.optJSONObject(i) ?: continue
+                    val id = obj.optString("id", "").trim()
+                    val name = obj.optString("name", "").trim().ifBlank { "Contato" }
+                    if (id.isNotEmpty()) add(id to name)
+                }
+            }
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    private fun saveEntries(windowUntil: Long, entries: List<Pair<String, String>>) {
+        val array = JSONArray()
+        for ((id, name) in entries) {
+            array.put(JSONObject().put("id", id).put("name", name))
+        }
+        preferences.edit()
+            .putLong(KEY_WINDOW_UNTIL, windowUntil)
+            .putString(KEY_ENTRIES, array.toString())
+            .apply()
+    }
+
+    companion object {
+        private const val TAG = "BlindWindowNotice"
+        private val LOCK = Any()
+        private var scheduledHandler: Handler? = null
+        private var scheduledPost: Runnable? = null
+        const val CHANNEL_ID = "clientes_sem_resposta"
+        const val CHANNEL_NAME = "Clientes sem resposta"
+        /** Próximo id livre após 7110 (PaidReminder). */
+        const val NOTIFICATION_ID = 7112
+        private const val REQUEST_OPEN = 7112
+        internal const val PREFS_FILE = "blind_window_notice"
+        private const val KEY_WINDOW_UNTIL = "window_until"
+        private const val KEY_ENTRIES = "entries"
+        internal const val MAX_NAMES_SHOWN = 5
+        internal const val POST_DELAY_MS = 1_000L
+        private const val MAX_ENTRIES = 200
+
+        private fun cancelScheduledPostLocked() {
+            val runnable = scheduledPost
+            val handler = scheduledHandler
+            scheduledPost = null
+            scheduledHandler = null
+            if (runnable != null && handler != null) {
+                handler.removeCallbacks(runnable)
+            }
+        }
+
+        fun title(count: Int): String =
+            if (count == 1) "1 cliente ficou sem resposta" else "$count clientes ficaram sem resposta"
+
+        fun formatNames(names: List<String>): String {
+            val clean = names.map { it.trim().ifBlank { "Contato" } }
+            return when {
+                clean.isEmpty() -> "Contato"
+                clean.size == 1 -> clean[0]
+                clean.size <= MAX_NAMES_SHOWN -> "${clean.dropLast(1).joinToString(", ")} e ${clean.last()}"
+                else -> {
+                    val shown = clean.take(MAX_NAMES_SHOWN).joinToString(", ")
+                    val remaining = clean.size - MAX_NAMES_SHOWN
+                    "$shown e mais $remaining"
+                }
+            }
+        }
+
+        fun text(names: List<String>): String =
+            "O robô ficou parado e não deu tempo de responder: ${formatNames(names)}. Responda pelo WhatsApp."
+    }
+}

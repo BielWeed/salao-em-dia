@@ -4,6 +4,7 @@ import android.os.Build
 import com.barberflow.app.data.DataMaintenanceLock
 import androidx.room.withTransaction
 import androidx.sqlite.db.SimpleSQLiteQuery
+import com.barberflow.app.conversas.safeConversationName
 import com.barberflow.app.conversation.HumanWaiting
 import com.barberflow.app.conversation.OutboxDispatcher
 import com.barberflow.app.conversation.PersistentConversationCoordinator
@@ -35,6 +36,10 @@ class OperationalMessageProcessor(
     // Pass by name only: avisos ao dono (cliente pediu o barbeiro, horário marcado/cancelado/remarcado). Chamado DEPOIS que a
     // transação do lote gravou, nunca dentro dela, e uma falha aqui nunca derruba o robô.
     private val onOwnerNotice: suspend (OwnerNotice) -> Unit = {},
+    // Pass by name only: devolve `(blindFrom, blindUntil)` ativos em `now` (limpando janela expirada). `(0L, 0L)` = sem janela.
+    private val blindWindow: (Long) -> Pair<Long, Long> = { 0L to 0L },
+    // Pass by name only: coleta clientes nascidos no escuro que passaram de 60 min (aviso único por janela à dona).
+    private val onBlindOverdue: suspend (conversationId: String, displayName: String, blindUntil: Long) -> Unit = { _, _, _ -> },
 ) {
     /** Linha de outbox preservada de um balão anterior (ex.: lista reconstruída ou pergunta do nome) tentada neste lote. */
     @Volatile
@@ -103,13 +108,55 @@ class OperationalMessageProcessor(
         }
         // Prazo contado da chegada ao robô: quem chegou fresco ainda vale depois de esperar na fila (até 30 min).
         // Se o processo morreu e perdeu a memória de chegada, o evento já gravado em inbound_events traz o receivedAt original.
+        // Exceção de janela de cegueira: mensagem de texto nunca vista (sem linha em inbound_events) que nasceu entre
+        // blindFrom e blindUntil e foi vista a partir de blindUntil vale até 60 min; acima disso entra na lista à dona.
+        val (blindFrom, blindUntil) = blindWindow(currentTime)
+        val blindActive = OperationalEventAge.blindWindowActive(blindFrom, blindUntil, currentTime)
         val effectiveReceivedAt = resolveOperationalReceivedAt(db, batch.events + carriedOwnEvents, receivedAt)
+        val blindOverdueEvents = mutableListOf<OperationalEvent>()
         val events = batch.events
-            .filter {
-                if (it.own) {
-                    OperationalEventAge.observableOwn(it.timestamp, currentTime)
+            .filter { event ->
+                if (event.own) {
+                    OperationalEventAge.observableOwn(event.timestamp, currentTime)
+                } else if (event.media || !blindActive) {
+                    OperationalEventAge.answerable(event.timestamp, effectiveReceivedAt[event.eventKey], currentTime)
                 } else {
-                    OperationalEventAge.answerable(it.timestamp, effectiveReceivedAt[it.eventKey], currentTime)
+                    val regular = OperationalEventAge.answerable(event.timestamp, effectiveReceivedAt[event.eventKey], currentTime)
+                    if (regular) {
+                        true
+                    } else {
+                        val storedAt = storedInboundReceivedAt(db, event.eventKey)
+                        val bornInDark = OperationalEventAge.bornInBlindWindow(
+                            timestamp = event.timestamp,
+                            receivedAt = effectiveReceivedAt[event.eventKey],
+                            now = currentTime,
+                            blindFrom = blindFrom,
+                            blindUntil = blindUntil,
+                            seenInDb = storedAt != null,
+                        )
+                        if (bornInDark) {
+                            if (currentTime - event.timestamp <= OperationalEventAge.BLIND_ANSWER_LIMIT_MS) {
+                                true
+                            } else {
+                                blindOverdueEvents += event
+                                false
+                            }
+                        } else if (
+                            storedAt != null &&
+                            // >= blindFrom (não blindUntil): numa 2ª queda as janelas se juntam e blindUntil avança;
+                            // a resposta PENDING da 1ª varredura ainda precisa concluir (só reenvia a mesma linha).
+                            storedAt >= blindFrom &&
+                            event.timestamp in blindFrom..blindUntil &&
+                            currentTime - event.timestamp <= OperationalEventAge.BLIND_ANSWER_LIMIT_MS &&
+                            hasPendingReplyOutbox(batch.identityHash, "reply:${event.eventKey}")
+                        ) {
+                            // Retry de uma resposta nascida no escuro que ficou PENDING na tentativa anterior:
+                            // como eventKey já está em inbound_events, nunca gera 2ª resposta, apenas conclui o envio.
+                            true
+                        } else {
+                            false
+                        }
+                    }
                 }
             }
             .sortedBy { it.timestamp }
@@ -139,9 +186,16 @@ class OperationalMessageProcessor(
             } else {
                 null
             }
+            val collectedBlindOverdue = maybeCollectBlindOverdue(
+                batch = batch,
+                blindOverdueEvents = blindOverdueEvents,
+                carriedOwnEvents = carriedOwnEvents,
+                currentTime = currentTime,
+                blindUntil = blindUntil,
+            )
             if (expiredClientId != null) {
                 recordUnsentConfirmationWarning(expiredClientId.takeIf { it.isNotBlank() })
-            } else if (settings != null && batch.events.any { !it.own && !it.media && !isEventSeen(it.eventKey) }) {
+            } else if (!collectedBlindOverdue && settings != null && batch.events.any { !it.own && !it.media && !isEventSeen(it.eventKey) }) {
                 recordSilence(batch, "Mensagem com mais de 5 minutos; o robô não responde mensagens antigas")
             }
             return@withLock null
@@ -799,7 +853,18 @@ class OperationalMessageProcessor(
         }
 
         when (outcome) {
-            TransactionOutcome.Nothing -> null
+            TransactionOutcome.Nothing -> {
+                if (blindOverdueEvents.isNotEmpty() && events.none { !it.own && !it.media }) {
+                    maybeCollectBlindOverdue(
+                        batch = batch,
+                        blindOverdueEvents = blindOverdueEvents,
+                        carriedOwnEvents = carriedOwnEvents,
+                        currentTime = currentTime,
+                        blindUntil = blindUntil,
+                    )
+                }
+                null
+            }
             is TransactionOutcome.Silent -> {
                 recordSilence(batch, outcome.reason)
                 null
@@ -976,6 +1041,85 @@ class OperationalMessageProcessor(
             notice.copy(isConfirmation = false, confirmationIds = emptyList())
         }
         return listOf(effectiveNotice) + items.filter { it !== notice && it !in confirmations }
+    }
+
+    private suspend fun hasPendingReplyOutbox(conversationId: String, outboxId: String): Boolean =
+        db.dao().outboxMessage(outboxId)
+            ?.let { it.conversationId == conversationId && it.state == "PENDING" && it.attempts < 3 } == true
+
+    /**
+     * Coleta para o aviso único à dona uma conversa cujas mensagens nascidas no escuro passaram de 60 min.
+     * Respeita todas as travas do robô: snapshot atual, Android suportado, robô ligado sem pausa geral, licença,
+     * conversa não bloqueada/pausada/em espera do barbeiro e nenhuma fala humana própria cobrindo a mensagem.
+     */
+    private suspend fun maybeCollectBlindOverdue(
+        batch: OperationalBatch,
+        blindOverdueEvents: List<OperationalEvent>,
+        carriedOwnEvents: List<OperationalEvent>,
+        currentTime: Long,
+        blindUntil: Long,
+    ): Boolean {
+        if (blindOverdueEvents.isEmpty() || blindUntil <= 0L) return false
+        if (!snapshotCurrent()) return false
+        if (!isAndroidSupportedForRobot(sdkInt)) return false
+        if (settings != null && (!settings.operationalEnabled || settings.paused)) return false
+        if (!enabled()) return false
+        val latestOverdueAt = blindOverdueEvents.maxOf { it.timestamp }
+        val ownCutoff = (latestOverdueAt - PAUSE_AUTO_RESUME_MS).coerceAtLeast(0L)
+        val ownCandidates = (batch.events.asSequence() + carriedOwnEvents.asSequence())
+            .filter { it.own && it.timestamp > 0L && it.timestamp <= currentTime && it.timestamp >= ownCutoff }
+        for (own in ownCandidates) {
+            if (isHumanOwnSpeech(batch.identityHash, own)) return false
+        }
+        val dao = db.dao()
+        val binding = dao.messagingBinding(batch.identityHash)
+        val session = dao.conversation(batch.identityHash)
+        if (binding != null) {
+            if (binding.blocked) return false
+            val pauseExpiredBeforeOverdue = pauseExpired(binding, latestOverdueAt, session) &&
+                pauseExpired(binding, currentTime, session)
+            if (binding.paused && !pauseExpiredBeforeOverdue) return false
+            val clientId = binding.clientId
+            if (clientId != null &&
+                (dao.client(clientId) == null || dao.bindingsForClient(clientId).any { it.conversationId != batch.identityHash })
+            ) {
+                return false
+            }
+            val minRelevantTimestamp = maxOf(binding.automationSince, binding.lastProcessedAt)
+            if (blindOverdueEvents.none { it.timestamp > minRelevantTimestamp }) return false
+        }
+        val pauseExpiredForHuman = binding != null &&
+            pauseExpired(binding, latestOverdueAt, session) &&
+            pauseExpired(binding, currentTime, session)
+        if (session != null && (session.paused || (session.step == "HUMAN" && !pauseExpiredForHuman))) return false
+        val client = binding?.clientId?.let { dao.client(it) }
+        val nameBinding = when {
+            binding == null -> ConversationBinding(
+                conversationId = batch.identityHash,
+                displayLabel = batch.displayLabel.take(120),
+                clientId = null,
+                paused = false,
+                lastSeenAt = currentTime,
+                automationSince = 0L,
+                lastProcessedAt = 0L,
+                blocked = false,
+                invalidStreak = 0,
+                pausedAt = 0L,
+            )
+            (binding.displayLabel.isBlank() || binding.displayLabel == "Conversa") &&
+                batch.displayLabel.isNotBlank() && batch.displayLabel != "Conversa" ->
+                binding.copy(displayLabel = batch.displayLabel.take(120))
+            else -> binding
+        }
+        val displayName = safeConversationName(nameBinding, client)
+        try {
+            onBlindOverdue(batch.identityHash, displayName, blindUntil)
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            // O aviso é um extra: nunca pausa nem derruba o robô.
+        }
+        return true
     }
 
     private suspend fun deliverOwnerNotices(notices: List<OwnerNotice>) {
