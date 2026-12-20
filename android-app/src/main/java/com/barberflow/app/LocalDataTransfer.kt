@@ -1410,7 +1410,7 @@ class LocalDataTransfer(
         return bytes
     }
 
-    suspend fun erase(context: Context? = null) = withContext(Dispatchers.IO) {
+    internal suspend fun erase(context: Context? = null): RestoreCompletion = withContext(Dispatchers.IO) {
         DataMaintenanceLock.withMaintenance {
             db.withTransaction {
                 val writable = db.openHelper.writableDatabase
@@ -1429,6 +1429,7 @@ class LocalDataTransfer(
             if (targetContext != null) {
                 limparPermitirEncaixe(targetContext)
             }
+            RestoreCompletion.COMPLETE
         }
     }
 }
