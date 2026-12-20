@@ -115,6 +115,13 @@ class OperationalMessageProcessor(
         val blindActive = OperationalEventAge.blindWindowActive(blindFrom, blindUntil, currentTime)
         val effectiveReceivedAt = resolveOperationalReceivedAt(db, batch.events + carriedOwnEvents, receivedAt)
         val blindOverdueEvents = mutableListOf<OperationalEvent>()
+        // Nova tentativa de um lote da janela de cegueira: basta UMA mensagem do lote ainda ter a resposta PENDING para o lote
+        // todo ser tratado como a tentativa que concluiu o envio. As outras já estão em inbound_events e entram como repetidas
+        // ("1" duas vezes não gera 2ª linha), mas precisam estar no lote: sem elas a última mensagem deixa de ser a que o
+        // vínculo já processou e a confirmação do horário gravado fica PENDING para sempre.
+        val blindRetryInProgress = blindActive && batch.events.any {
+            !it.own && !it.media && hasPendingReplyOutbox(batch.identityHash, "reply:${it.eventKey}")
+        }
         val answerableEvents = batch.events
             .filter { event ->
                 if (event.own) {
@@ -149,7 +156,7 @@ class OperationalMessageProcessor(
                             storedAt >= blindFrom &&
                             event.timestamp in blindFrom..blindUntil &&
                             currentTime - event.timestamp <= OperationalEventAge.BLIND_ANSWER_LIMIT_MS &&
-                            hasPendingReplyOutbox(batch.identityHash, "reply:${event.eventKey}")
+                            blindRetryInProgress
                         ) {
                             // Retry de uma resposta nascida no escuro que ficou PENDING na tentativa anterior:
                             // como eventKey já está em inbound_events, nunca gera 2ª resposta, apenas conclui o envio.

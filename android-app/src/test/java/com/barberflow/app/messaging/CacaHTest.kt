@@ -143,7 +143,6 @@ class CacaHTest : BarberWaitingTestBase() {
 
     // ---------- H4: nova tentativa na janela de cegueira descarta a 2a mensagem e a confirmacao fica PENDING ----------
 
-    @Ignore("caca H: defeito 4 reproduzido, aguardando correcao")
     @Test fun `caca H4 - blind window retry - the confirmation of a booked slot is still sent when a second message of the batch left no outbox row`() = runBlocking {
         goToReview()
         val t0 = t + minute
@@ -174,6 +173,21 @@ class CacaHTest : BarberWaitingTestBase() {
         val retry = procBlind(adapter = flaky).process(batch(e1, e2), receivedAt)
         assertEquals("a confirmacao pendente tem que sair na nova tentativa (linha: ${db.dao().outboxMessage("reply:h4-e1")?.state})", SendResult.Sent, retry)
         assertEquals("SENT", db.dao().outboxMessage("reply:h4-e1")?.state)
+        assertEquals("a confirmacao sai UMA vez so: ${sent()}", 1, sent().size)
+        val confirmationText = sent().single()
+
+        // O mesmo lote volta de novo (a bandeja repete o historico): nada sai de novo e a agenda segue com um horario so.
+        t += 10_000L
+        procBlind(adapter = flaky).process(batch(e1, e2), receivedAt)
+        assertEquals(listOf(confirmationText), sent())
+        assertEquals(1, confirmedBookings().size)
+
+        // Proximo turno do cliente: o robo segue o fluxo e nao repete a confirmacao.
+        t += 5_000L
+        val e3 = event("h4-e3", "obrigado", t - 500L)
+        procBlind(adapter = flaky).process(batch(e1, e2, e3), receivedAt + (e3.eventKey to t))
+        assertEquals("a confirmacao nao se repete no turno seguinte: ${sent()}", 1, sent().count { it == confirmationText })
+        assertEquals(1, confirmedBookings().size)
     }
 
     // ---------- H5: 2a reconexao junta as janelas e a mensagem da 1a queda, ainda na fila em RAM, e descartada ----------
