@@ -624,6 +624,8 @@ class WhatsAppNotificationService : NotificationListenerService() {
         }
         val batch = work.batch
         val notificationKey = work.notificationKey
+        // A bandeja que não pôde ser lida (nula/exceção) NÃO é notificação dispensada: a resposta ainda vale e tenta de novo.
+        val trayUnreadableSeen = AtomicBoolean(false)
         fun lookupCurrentNotification(): TrayNotificationLookup = lookupTrayNotification(
             notificationKey = notificationKey,
             readActiveNotifications = {
@@ -633,7 +635,7 @@ class WhatsAppNotificationService : NotificationListenerService() {
             onUnreadable = {
                 settings.diagnostic("Notificações do Android indisponíveis no momento.")
             },
-        )
+        ).also { if (it === TrayNotificationLookup.Unreadable) trayUnreadableSeen.set(true) }
         fun currentNotification(): StatusBarNotification? =
             (lookupCurrentNotification() as? TrayNotificationLookup.Found)?.notification
         fun currentMatches(): Boolean = try {
@@ -650,7 +652,10 @@ class WhatsAppNotificationService : NotificationListenerService() {
             settings.diagnostic("Não foi possível ler a notificação no momento.")
             false
         }
-        if (!currentMatches()) return null
+        if (!currentMatches()) {
+            // Bandeja ilegível por um instante (não "sumiu"): nada foi gravado ainda, relê em 1 s (o despachante limita as tentativas).
+            return if (trayUnreadableSeen.get()) RetryDirective(clock() + TRAY_UNREADABLE_RETRY_MS) else null
+        }
         val bindings = ConversationBindings(db)
         val state = watchState()
         val (blindFrom, blindUntil) = state.activeBlindWindow(clock())
@@ -707,15 +712,21 @@ class WhatsAppNotificationService : NotificationListenerService() {
             },
         )
         val result = processor.process(batch, effectiveReceivedAt, work.carriedOwnEvents)
-        return finalizeOperationalAttempt(
+        val directive = finalizeOperationalAttempt(
             result = result,
             work = work,
             settings = settings,
-            canRetry = { authorized() && currentMatches() },
+            canRetry = { authorized() && (currentMatches() || trayUnreadableSeen.get()) },
             findPendingRetryAt = { findOperationalPendingRetryAt(db, batch, processor.lastCarriedOutboxId) },
             futureSkewRetryAt = processor.futureSkewRetryAt,
             onFutureSkewExhausted = { processor.recordFutureSkewSilence(batch) },
         )
+        // A espera terminou, a bandeja falhou na leitura e o envio foi adiado (resposta PENDING gravada): tenta de novo em
+        // vez de esperar uma notificação nova que pode não vir. Reprocessar é seguro: o que já saiu não está mais PENDING.
+        if (directive == null && result == null && processor.futureSkewRetryAt == null && trayUnreadableSeen.get() && authorized()) {
+            return RetryDirective(clock() + TRAY_UNREADABLE_RETRY_MS)
+        }
+        return directive
     }
 
     private suspend fun <T> withCpuAwake(
@@ -995,6 +1006,7 @@ class WhatsAppNotificationService : NotificationListenerService() {
     companion object {
         private const val WAKE_LOCK_TAG = "SalaoEmDia:resposta"
         private const val WAKE_LOCK_TIMEOUT_MS = 30_000L
+        private const val TRAY_UNREADABLE_RETRY_MS = 1_000L
         /** Atrasos curtos (1 s e 3 s) para reler activeNotifications quando falha ou vem nulo na reconexão. */
         internal val RECONNECT_SWEEP_RETRY_DELAYS_MS = listOf(1_000L, 3_000L)
         private val activeInstanceLock = Any()
