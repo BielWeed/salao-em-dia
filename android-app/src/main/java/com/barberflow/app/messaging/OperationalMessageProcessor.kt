@@ -215,8 +215,10 @@ class OperationalMessageProcessor(
             }
             .distinctBy { it.eventKey }
             .sortedBy { it.timestamp }
-            .take(25)
             .toList()
+            // Teto de 25: ficam as MAIS RECENTES. A fala que importa é a última da dona; com mais de 25 ecos do robô, pegar
+            // as mais antigas a deixava de fora e o robô respondia por cima dela.
+            .takeLast(25)
         val eventsAndCarried = events + carriedOwn
         // Só a fala do dono (carregada) já basta para seguir: ela precisa pausar a conversa mesmo sem mensagem respondível.
         if (eventsAndCarried.isEmpty()) {
@@ -1150,8 +1152,9 @@ class OperationalMessageProcessor(
                 }
                 .distinctBy { it.eventKey }
                 .sortedBy { it.timestamp }
-                .take(25)
                 .toList()
+                // Teto de 25: ficam as MAIS RECENTES (a última fala da dona é a que conta; ver a mesma regra em [process]).
+                .takeLast(25)
             pauseForOwnerSpeechOfStaleBatch(batch.identityHash, own, currentTime)
         }
     }
