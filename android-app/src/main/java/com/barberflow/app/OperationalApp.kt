@@ -775,8 +775,8 @@ internal suspend fun eraseAllLocalData(
     clearPreferences: () -> Unit,
     undoPauseOnFailure: () -> Unit = {},
 ): RestoreCompletion = DataMaintenanceLock.withMaintenance {
-    pauseBeforeWrite()
-    val eraseCompletion = undoPauseIfItFailed(undoPauseOnFailure) { erase() }
+    // A pausa roda DENTRO do desfazer: se ela falhar, o banco continua intocado e a memória do robô não pode ser zerada.
+    val eraseCompletion = undoPauseIfItFailed(undoPauseOnFailure) { pauseBeforeWrite(); erase() }
     val cleanupCompletion = try {
         clearPreferences()
         RestoreCompletion.COMPLETE

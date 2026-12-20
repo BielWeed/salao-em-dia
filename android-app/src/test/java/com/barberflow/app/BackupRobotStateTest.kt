@@ -231,4 +231,116 @@ class BackupRobotStateTest {
             assertNotNull(db.dao().client("client"))
         } finally { messaging.clearLocalData() }
     }
+
+    // --- Caca H extra 4: a pausa falha NO MEIO (o robo ja ficou pausado e ninguem recebeu o "desfazer") -----------------
+
+    private fun safetyPrefsContext(prefsFor: (SharedPreferences) -> SharedPreferences): Context =
+        object : ContextWrapper(context) {
+            override fun getApplicationContext(): Context = this
+            override fun getSharedPreferences(name: String?, mode: Int): SharedPreferences {
+                val real = super.getSharedPreferences(name, mode)
+                return if (name == "messaging_safety") prefsFor(real) else real
+            }
+        }
+
+    /** O `paused = true` da pausa de manutencao grava, e a gravacao da marca da manutencao (a 2a) falha. */
+    private class MarkerCommitFailsPrefs(private val real: SharedPreferences) : SharedPreferences by real {
+        override fun edit(): SharedPreferences.Editor = MarkerFailingEditor(real.edit())
+    }
+
+    private class MarkerFailingEditor(private val real: SharedPreferences.Editor) : SharedPreferences.Editor by real {
+        private var putsMarker = false
+        override fun putBoolean(key: String?, value: Boolean): SharedPreferences.Editor {
+            if (key == "op_maintenance_pause" && value) putsMarker = true
+            real.putBoolean(key, value)
+            return this
+        }
+        override fun commit(): Boolean = if (putsMarker) false else real.commit()
+    }
+
+    private fun flakyMessaging(): MessagingSettings {
+        val messaging = MessagingSettings(safetyPrefsContext { MarkerCommitFailsPrefs(it) })
+        messaging.clearLocalData()
+        messaging.operationalEnabled = true
+        messaging.paused = false
+        return messaging
+    }
+
+    private suspend fun <T> withMaintenanceResets(block: suspend (() -> Int) -> T): T {
+        var resets = 0
+        val hook: () -> Unit = { resets++ }
+        DataMaintenanceLock.addMaintenanceHook(hook)
+        try {
+            return block { resets }
+        } finally {
+            DataMaintenanceLock.removeMaintenanceHook(hook)
+        }
+    }
+
+    @Test fun `restore whose pause fails halfway gives the running robot back and keeps its memory`() = runBlocking {
+        val messaging = flakyMessaging()
+        try {
+            val pause = MaintenancePause(messaging)
+            withMaintenanceResets { resets ->
+                val failure = runCatching {
+                    validateAndRestoreWithCompletion(
+                        prepare = { "validado" },
+                        pauseBeforeWrite = pause::pause,
+                        restore = { RestoreCompletion.COMPLETE },
+                        clearPreferences = { messaging.clearLocalData() },
+                        undoPauseOnFailure = pause::undo,
+                    )
+                }.exceptionOrNull()
+                assertTrue("a falha da pausa sobe", failure is IllegalStateException)
+                assertFalse("nada foi gravado: o robô tem de continuar ligado, não pausado para sempre", messaging.paused)
+                assertTrue(messaging.operationalEnabled)
+                assertEquals("nada foi gravado: a memória do robô não pode ser zerada", 0, resets())
+            }
+        } finally { messaging.clearLocalData() }
+    }
+
+    @Test fun `erase whose pause fails halfway gives the running robot back and keeps its memory`() = runBlocking {
+        val messaging = flakyMessaging()
+        try {
+            val pause = MaintenancePause(messaging)
+            withMaintenanceResets { resets ->
+                var erased = false
+                val failure = runCatching {
+                    eraseAllLocalData(
+                        pauseBeforeWrite = pause::pause,
+                        undoPauseOnFailure = pause::undo,
+                        erase = { erased = true; RestoreCompletion.COMPLETE },
+                        clearPreferences = { messaging.clearLocalData() },
+                    )
+                }.exceptionOrNull()
+                assertTrue("a falha da pausa sobe", failure is IllegalStateException)
+                assertFalse("a pausa falhou antes de apagar: nada pode ser apagado", erased)
+                assertFalse("o robô tem de continuar ligado, não pausado para sempre", messaging.paused)
+                assertTrue(messaging.operationalEnabled)
+                assertEquals("nada foi apagado: a memória do robô não pode ser zerada", 0, resets())
+            }
+        } finally { messaging.clearLocalData() }
+    }
+
+    @Test fun `pause that fails halfway keeps the hourly limit pause that comes back by itself`() = runBlocking {
+        val messaging = flakyMessaging()
+        try {
+            messaging.pauseForGlobalHourlyLimit()
+            assertTrue(messaging.pausedOnlyForHourlyLimit())
+            val failure = runCatching { messaging.pauseForMaintenance() }.exceptionOrNull()
+            assertTrue(failure is IllegalStateException)
+            assertTrue("a pausa da hora, que volta sozinha, segue como estava", messaging.pausedOnlyForHourlyLimit())
+        } finally { messaging.clearLocalData() }
+    }
+
+    @Test fun `pause that fails halfway keeps a pause the owner had already asked for`() = runBlocking {
+        val messaging = flakyMessaging()
+        try {
+            messaging.paused = true
+            val failure = runCatching { messaging.pauseForMaintenance() }.exceptionOrNull()
+            assertTrue(failure is IllegalStateException)
+            assertTrue("a dona já tinha pausado: continua pausado", messaging.paused)
+            assertFalse(messaging.pausedOnlyForHourlyLimit())
+        } finally { messaging.clearLocalData() }
+    }
 }

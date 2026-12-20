@@ -359,9 +359,20 @@ class MessagingSettings(
             failurePaused = preferences.getBoolean(KEY_FAILURE_PAUSED, false),
             failures = preferences.getInt("op_failures", 0),
         )
-        paused = true
-        // Depois do setter (que apaga a marca): a pausa agora e a da manutencao e so ela pode ser desfeita.
-        check(preferences.edit().putBoolean(KEY_MAINTENANCE_PAUSE, true).commit())
+        try {
+            paused = true
+            // Depois do setter (que apaga a marca): a pausa agora e a da manutencao e so ela pode ser desfeita.
+            check(preferences.edit().putBoolean(KEY_MAINTENANCE_PAUSE, true).commit())
+        } catch (failure: Throwable) {
+            // A pausa falhou no MEIO (o robo ja pode estar pausado, sem a marca): ninguem recebe o "desfazer", entao devolve aqui,
+            // sem depender da marca. Estamos dentro da trava de manutencao, ninguem mais mexe nestas chaves.
+            try {
+                applyMaintenanceSnapshot(before)
+            } catch (undoFailure: Throwable) {
+                failure.addSuppressed(undoFailure)
+            }
+            throw failure
+        }
         return@synchronized { synchronized(operationalLock) { restoreAfterFailedMaintenance(before) } }
     }
 
@@ -379,6 +390,11 @@ class MessagingSettings(
         // caminho, a marca sumiu e o estado de agora vale mais que a foto: nada a devolver. Nao se compara o valor de
         // `paused`: a pausa da dona tambem grava `true`.
         if (!preferences.getBoolean(KEY_MAINTENANCE_PAUSE, false)) return
+        applyMaintenanceSnapshot(before)
+    }
+
+    /** Devolve as chaves da pausa ao que a foto guardou, sem olhar a marca (quem chama decide se ainda vale devolver). */
+    private fun applyMaintenanceSnapshot(before: MaintenanceSnapshot) {
         val editor = preferences.edit()
             .remove(KEY_MAINTENANCE_PAUSE)
             .putBoolean("paused", before.paused)

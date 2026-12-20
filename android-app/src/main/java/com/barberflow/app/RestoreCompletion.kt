@@ -70,16 +70,16 @@ internal suspend fun <T> validateAndRestoreWithCompletion(
 ): RestoreCompletion {
     val validated = prepare()
     return DataMaintenanceLock.withMaintenance {
-        pauseBeforeWrite()
         restoreWithCompletionThenClearPreferences(
-            restore = { undoPauseIfItFailed(undoPauseOnFailure) { restore(validated) } },
+            // A pausa roda DENTRO do desfazer: se ela falhar, o banco continua intocado e a memória do robô não pode ser zerada.
+            restore = { undoPauseIfItFailed(undoPauseOnFailure) { pauseBeforeWrite(); restore(validated) } },
             clearPreferences = clearPreferences,
         )
     }
 }
 
 /**
- * Roda a troca dos dados; se ela FALHAR (a exceção sai antes de qualquer gravação: depois do commit as falhas viram
+ * Roda a pausa do robô e a troca dos dados; se QUALQUER das duas FALHAR (a exceção sai antes de qualquer gravação: depois do commit as falhas viram
  * [RestoreCompletion.PREFERENCES_CLEANUP_PENDING] e nunca chegam aqui), devolve o robô ao estado de antes da pausa.
  * Cancelamento não desfaz: não se sabe até onde a troca chegou, e robô pausado é o lado seguro.
  */
