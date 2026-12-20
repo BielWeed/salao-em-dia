@@ -658,7 +658,11 @@ class WhatsAppNotificationService : NotificationListenerService() {
         }
         if (!currentMatches()) {
             // Bandeja ilegível por um instante (não "sumiu"): nada foi gravado ainda, relê em 1 s (o despachante limita as tentativas).
-            if (trayUnreadableSeen.get()) return RetryDirective(clock() + TRAY_UNREADABLE_RETRY_MS)
+            // Na última tentativa o despachante descarta o pedido de nova leitura: segue o caminho normal, senão a fala do dono
+            // nunca chega ao banco.
+            if (trayUnreadableSeen.get() && work.attempt < OperationalEventDispatcher.MAX_RETRIES) {
+                return RetryDirective(clock() + TRAY_UNREADABLE_RETRY_MS)
+            }
             // Notificação dispensada ou trocada antes do robô chegar: não responde, mas a fala do dono nela precisa pausar a
             // conversa NO BANCO (a memória da fila some se o serviço for recriado).
             if (batch.events.any { it.own } || work.carriedOwnEvents.isNotEmpty()) {
