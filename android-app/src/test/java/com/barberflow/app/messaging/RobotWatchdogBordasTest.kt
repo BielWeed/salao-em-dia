@@ -94,6 +94,57 @@ class RobotWatchdogBordasTest {
         assertEquals("o aviso que já está na bandeja não é repostado", 1, shadowOf(notifications).size())
     }
 
+    // ---------- parada por falhas: o aviso não pode se perder para sempre ----------
+
+    private fun pauseByThreeFailuresAndDeliver(): MessagingSettings {
+        val settings = MessagingSettings(context)
+        settings.setListenerConnected(true)
+        repeat(3) { settings.recordOperationalResult(SendResult.Failed("x")) }
+        RobotAlerts(context).drain(settings)
+        return settings
+    }
+
+    @Test fun `after a reboot the failure alert that was on the tray is raised again while the robot is still paused by failures`() {
+        pauseByThreeFailuresAndDeliver()
+        assertNotNull(alert())
+        notifications.cancelAll() // o Android esvazia a bandeja ao reiniciar
+
+        RobotWatchdogReceiver().onReceive(context, Intent(Intent.ACTION_BOOT_COMPLETED))
+        RobotWatchdog.run(context) // o ouvinte voltou conectado, o robô segue pausado pelas 3 falhas
+
+        val raised = requireNotNull(alert())
+        assertEquals(RobotAlerts.TEXT_FALHAS, raised.extras.getCharSequence(Notification.EXTRA_BIG_TEXT).toString())
+    }
+
+    @Test fun `a failure alert that could not be delivered at the third failure is raised by the watchdog once the phone allows it`() {
+        shadowOf(RuntimeEnvironment.getApplication()).denyPermissions(Manifest.permission.POST_NOTIFICATIONS)
+        val settings = pauseByThreeFailuresAndDeliver()
+        assertNull("sem permissão não saiu aviso", alert())
+        assertNull("o sinal já foi consumido", settings.takeAlertSignal())
+
+        shadowOf(RuntimeEnvironment.getApplication()).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
+        RobotWatchdog.run(context)
+
+        val raised = requireNotNull(alert())
+        assertEquals(RobotAlerts.TEXT_FALHAS, raised.extras.getCharSequence(Notification.EXTRA_BIG_TEXT).toString())
+    }
+
+    @Test fun `the watchdog never raises the failure alert again while it is already active, and never for a pause the owner made`() {
+        val settings = pauseByThreeFailuresAndDeliver()
+        val first = requireNotNull(alert())
+
+        RobotWatchdog.run(context)
+        RobotWatchdog.run(context)
+        assertEquals("o mesmo aviso ativo não é repostado", 1, shadowOf(notifications).size())
+        assertEquals(first.`when`, requireNotNull(alert()).`when`)
+
+        notifications.cancelAll()
+        settings.setPausedByOwner(context, false) // a dona religou (zera as falhas) e depois pausou: não há parada por falhas
+        settings.setPausedByOwner(context, true)
+        RobotWatchdog.run(context)
+        assertNull("pausa da dona não é queda por falhas", alert())
+    }
+
     @Test fun `a boot count that changed since the last start forgets the recorded stop alert even without a boot broadcast`() {
         StoppedWithoutWarning.bootCountProvider = { 7 }
         StoppedWithoutWarning.onAppCreate(context, 12)

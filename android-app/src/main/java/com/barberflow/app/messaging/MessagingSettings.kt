@@ -338,6 +338,9 @@ class MessagingSettings(
     /** Em pausa só pelo limite da hora, que volta sozinha: para efeito de aviso, o robô conta como ligado. */
     internal fun pausedOnlyForHourlyLimit(): Boolean = synchronized(operationalLock) { isPausedForGlobalHourlyLimit() }
 
+    /** Parado pelas 3 falhas de envio (e ainda pausado)? É a única pausa de segurança que deixa marca no disco. */
+    internal fun pausedForFailures(): Boolean = synchronized(operationalLock) { isPausedForFailures() }
+
     internal fun pauseForGlobalHourlyLimit() = synchronized(operationalLock) {
         if (isPausedByOtherReason()) return@synchronized
         val currentTime = now()
