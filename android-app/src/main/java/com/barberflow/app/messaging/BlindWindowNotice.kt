@@ -37,18 +37,19 @@ internal class BlindWindowNotice(
     private val preferences = this.context.getSharedPreferences(PREFS_FILE, Context.MODE_PRIVATE)
 
     /**
-     * Registra um cliente que ficou sem resposta nesta janela ([windowUntil]) nas preferências e agenda UM único
+     * Registra um cliente que ficou sem resposta nesta janela ([windowFrom], o INÍCIO dela: uma 2ª queda que junta as
+     * janelas avança o fim mas não o início, e a lista já feita não pode ser zerada) nas preferências e agenda UM único
      * `notify()` consolidado ~1 s depois ([POST_DELAY_MS]), removendo qualquer agendamento pendente anterior.
      * Devolve `true` só se registrou e agendou a postagem. Nunca lança.
      */
-    fun record(windowUntil: Long, conversationId: String, displayName: String): Boolean = synchronized(LOCK) {
+    fun record(windowFrom: Long, conversationId: String, displayName: String): Boolean = synchronized(LOCK) {
         try {
-            if (windowUntil <= 0L || conversationId.isBlank()) return@synchronized false
+            if (windowFrom <= 0L || conversationId.isBlank()) return@synchronized false
             val cleanName = displayName.trim().ifBlank { "Contato" }
-            val storedWindow = preferences.getLong(KEY_WINDOW_UNTIL, 0L)
-            val entries = if (storedWindow == windowUntil) readEntries().toMutableList() else mutableListOf()
+            val storedWindow = preferences.getLong(KEY_WINDOW_FROM, 0L)
+            val entries = if (storedWindow == windowFrom) readEntries().toMutableList() else mutableListOf()
             val existingIndex = entries.indexOfFirst { it.first == conversationId }
-            if (storedWindow == windowUntil && existingIndex >= 0 && entries[existingIndex].second == cleanName) {
+            if (storedWindow == windowFrom && existingIndex >= 0 && entries[existingIndex].second == cleanName) {
                 return@synchronized false
             }
             if (existingIndex >= 0) {
@@ -61,10 +62,10 @@ internal class BlindWindowNotice(
             if (!RobotAlerts.canPost(context)) return@synchronized false
             ensureChannel()
             if (RobotAlerts.isChannelBlocked(context, CHANNEL_ID)) return@synchronized false
-            if (storedWindow != 0L && storedWindow != windowUntil) {
+            if (storedWindow != 0L && storedWindow != windowFrom) {
                 cancelNotification()
             }
-            saveEntries(windowUntil, entries)
+            saveEntries(windowFrom, entries)
             schedulePostLocked()
         } catch (error: Exception) {
             Log.w(TAG, "aviso de clientes sem resposta não saiu: ${error.javaClass.simpleName}")
@@ -208,13 +209,13 @@ internal class BlindWindowNotice(
         }
     }
 
-    private fun saveEntries(windowUntil: Long, entries: List<Pair<String, String>>) {
+    private fun saveEntries(windowFrom: Long, entries: List<Pair<String, String>>) {
         val array = JSONArray()
         for ((id, name) in entries) {
             array.put(JSONObject().put("id", id).put("name", name))
         }
         preferences.edit()
-            .putLong(KEY_WINDOW_UNTIL, windowUntil)
+            .putLong(KEY_WINDOW_FROM, windowFrom)
             .putString(KEY_ENTRIES, array.toString())
             .apply()
     }
@@ -230,7 +231,8 @@ internal class BlindWindowNotice(
         const val NOTIFICATION_ID = 7112
         private const val REQUEST_OPEN = 7112
         internal const val PREFS_FILE = "blind_window_notice"
-        private const val KEY_WINDOW_UNTIL = "window_until"
+        // Chave nova ("window_from"): o valor antigo ("window_until") tinha outro sentido; na atualização a lista recomeça uma vez.
+        private const val KEY_WINDOW_FROM = "window_from"
         private const val KEY_ENTRIES = "entries"
         internal const val MAX_NAMES_SHOWN = 5
         internal const val POST_DELAY_MS = 1_000L

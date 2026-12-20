@@ -702,8 +702,8 @@ class WhatsAppNotificationService : NotificationListenerService() {
             resetBackoffOnEmpty = work.attempt == 0,
             onOwnerNotice = { notice -> OwnerNoticeDelivery.deliver(applicationContext, db, notice) },
             blindWindow = { at -> state.activeBlindWindow(at) },
-            onBlindOverdue = { conversationId, displayName, windowUntil ->
-                BlindWindowNotice(applicationContext).record(windowUntil, conversationId, displayName)
+            onBlindOverdue = { conversationId, displayName, windowFrom ->
+                BlindWindowNotice(applicationContext).record(windowFrom, conversationId, displayName)
             },
         )
         val result = processor.process(batch, effectiveReceivedAt, work.carriedOwnEvents)

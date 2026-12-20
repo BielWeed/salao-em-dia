@@ -39,7 +39,8 @@ class OperationalMessageProcessor(
     // Pass by name only: devolve `(blindFrom, blindUntil)` ativos em `now` (limpando janela expirada). `(0L, 0L)` = sem janela.
     private val blindWindow: (Long) -> Pair<Long, Long> = { 0L to 0L },
     // Pass by name only: coleta clientes nascidos no escuro que passaram de 60 min (aviso único por janela à dona).
-    private val onBlindOverdue: suspend (conversationId: String, displayName: String, blindUntil: Long) -> Unit = { _, _, _ -> },
+    // `windowFrom` identifica a janela pelo INÍCIO: uma 2ª queda que junta as janelas avança o fim, não o início.
+    private val onBlindOverdue: suspend (conversationId: String, displayName: String, windowFrom: Long) -> Unit = { _, _, _ -> },
 ) {
     /** Linha de outbox preservada de um balão anterior (ex.: lista reconstruída ou pergunta do nome) tentada neste lote. */
     @Volatile
@@ -191,6 +192,7 @@ class OperationalMessageProcessor(
                 blindOverdueEvents = blindOverdueEvents,
                 carriedOwnEvents = carriedOwnEvents,
                 currentTime = currentTime,
+                blindFrom = blindFrom,
                 blindUntil = blindUntil,
             )
             if (expiredClientId != null) {
@@ -860,6 +862,7 @@ class OperationalMessageProcessor(
                         blindOverdueEvents = blindOverdueEvents,
                         carriedOwnEvents = carriedOwnEvents,
                         currentTime = currentTime,
+                        blindFrom = blindFrom,
                         blindUntil = blindUntil,
                     )
                 }
@@ -1057,6 +1060,7 @@ class OperationalMessageProcessor(
         blindOverdueEvents: List<OperationalEvent>,
         carriedOwnEvents: List<OperationalEvent>,
         currentTime: Long,
+        blindFrom: Long,
         blindUntil: Long,
     ): Boolean {
         if (blindOverdueEvents.isEmpty() || blindUntil <= 0L) return false
@@ -1113,7 +1117,7 @@ class OperationalMessageProcessor(
         }
         val displayName = safeConversationName(nameBinding, client)
         try {
-            onBlindOverdue(batch.identityHash, displayName, blindUntil)
+            onBlindOverdue(batch.identityHash, displayName, blindFrom)
         } catch (cancelled: kotlinx.coroutines.CancellationException) {
             throw cancelled
         } catch (_: Exception) {

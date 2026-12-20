@@ -1009,4 +1009,37 @@ class BlindWindowTest {
             controller2.destroy()
         }
     }
+
+    // ---------- 2ª queda que junta as janelas: o aviso à dona não perde quem já estava na lista ----------
+
+    @Test
+    fun `second outage joining the windows keeps the clients already listed in the owner notice`() = runBlocking {
+        val t0 = baseClock
+        watchState().recordAlive(t0, force = true)
+        val u1 = t0 + 100 * minute
+        clock = u1
+        assertTrue(watchState().onListenerConnectedHeartbeat(at = u1))
+        val mAna = event("join-ana", "oi", time = t0 + 10 * minute)
+        assertNull(processor().process(batch(chatAna, "Ana Zap", mAna), receivedAt = mapOf(mAna.eventKey to u1)))
+        flushNotice()
+        assertEquals("1 cliente ficou sem resposta", requireNotNull(notice()).title())
+
+        // O robô cai de novo logo depois e volta em u2: as janelas se juntam (mesmo blindFrom, blindUntil avança).
+        watchState().recordAlive(u1 + minute, force = true)
+        val u2 = u1 + 3 * minute
+        clock = u2
+        assertTrue(watchState().onListenerConnectedHeartbeat(at = u2))
+        assertEquals(t0, watchState().blindFrom)
+
+        val mJoao = event("join-joao", "bom dia", time = t0 + 20 * minute)
+        assertNull(processor().process(batch(chatJoao, "João", mJoao), receivedAt = mapOf(mJoao.eventKey to u2)))
+        flushNotice()
+        val joined = requireNotNull(notice())
+        assertEquals("a lista continua com a Ana e ganha o João", "2 clientes ficaram sem resposta", joined.title())
+        assertEquals(
+            "O robô ficou parado e não deu tempo de responder: Ana e João. Responda pelo WhatsApp.",
+            joined.bigText(),
+        )
+        assertTrue(fake.sent.isEmpty())
+    }
 }
