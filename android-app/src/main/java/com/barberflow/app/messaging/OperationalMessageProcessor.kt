@@ -1078,6 +1078,9 @@ class OperationalMessageProcessor(
      * Diferente de pausa, desligamento ou licença vencida, que são definitivos para o que chegou: aqui a mensagem volta
      * na releitura da bandeja quando o ouvinte reconecta.
      */
+    private fun listenerDroppedWhileOn(): Boolean =
+        settings != null && settings.operationalEnabled && !settings.paused && !settings.listenerConnected
+
     /**
      * A hora da pausa conta da ÚLTIMA fala da dona, não de quando o robô a viu (fila, ouvinte caído): "o robô volta nela
      * 1 hora depois da sua última mensagem". Nunca no futuro, nunca antes de uma pausa que já conta mais tarde, e nunca 0
@@ -1086,14 +1089,13 @@ class OperationalMessageProcessor(
     private fun ownPauseAt(ownSpeechAt: Long, currentTime: Long, previousPausedAt: Long = 0L): Long =
         maxOf(previousPausedAt, ownSpeechAt).coerceIn(1L, maxOf(1L, currentTime))
 
-    private fun listenerDroppedWhileOn(): Boolean =
-        settings != null && settings.operationalEnabled && !settings.paused && !settings.listenerConnected
-
     /**
      * Lote que a bandeja já não confirma (notificação dispensada ou trocada antes do robô chegar): ele não pode responder,
      * mas a fala do dono nele aconteceu. Sem gravá-la, uma queda do serviço (a memória da fila é só RAM) faria o robô
-     * responder por cima do dono na próxima mensagem. Só pausa conversa que já existe, ligada e sem pausa; nunca responde
-     * nem cria vínculo. Repetir é seguro: o evento gravado não pausa duas vezes.
+     * responder por cima do dono na próxima mensagem. Só mexe em conversa que já existe e não está bloqueada: sem pausa, pausa;
+     * já pausada com prazo, a fala nova renova a hora (pausa sem prazo e cliente ligado a outra conversa ficam como estão).
+     * Vale com o robô desligado ou em pausa global, como no caminho normal; só o ouvinte caído adia. Nunca responde nem
+     * cria vínculo. Repetir é seguro: o evento gravado não pausa duas vezes.
      */
     private suspend fun pauseForOwnerSpeechOfStaleBatch(
         conversationId: String,

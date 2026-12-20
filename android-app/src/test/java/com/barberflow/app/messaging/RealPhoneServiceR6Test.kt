@@ -228,9 +228,16 @@ class RealPhoneServiceR6Test {
             operationalEnabled = true
             paused = false
         }
+        // O handler devolve null e o servico segue para o processamento real (`?:`): a fala do dono da 1a notificacao chega
+        // ao banco. Banco proprio, valido neste teste; o singleton AppDatabase.open pode ter ficado de outro teste, com a
+        // conexao do Robolectric ja invalida ("Illegal connection pointer"), e isso pausava o robo no meio do teste.
+        val memoryDb = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java).build().also {
+            it.openHelper.writableDatabase
+        }
         val controller = Robolectric.buildService(WhatsAppNotificationService::class.java).create()
         try {
             val service = controller.get()
+            service.databaseProvider = { memoryDb }
             service.profileSerialProvider = { 7L }
             service.activeNotificationsProvider = { emptyArray() }
             val handled = Channel<QueuedOperationalWork>(Channel.UNLIMITED)
@@ -300,6 +307,7 @@ class RealPhoneServiceR6Test {
             )
         } finally {
             controller.destroy()
+            memoryDb.close()
             settings.setListenerConnected(false)
             settings.clearLocalData()
         }
