@@ -87,7 +87,9 @@ object NotificationParser {
         action.actionIntent.send(context, 0, intent)
         SendResult.Sent
     } catch (_: PendingIntent.CanceledException) {
-        SendResult.Failed("A ação de resposta expirou")
+        // O Android recusa a PendingIntent cancelada antes de entregar qualquer coisa: o WhatsApp trocou a notificação
+        // entre a leitura e o envio. É corrida (nada saiu, pode tentar de novo com a notificação nova), não falha do aparelho.
+        SendResult.Unavailable("Notificação substituída")
     } catch (_: SecurityException) {
         SendResult.Failed("A resposta não foi autorizada pelo Android")
     } catch (cancelled: CancellationException) {

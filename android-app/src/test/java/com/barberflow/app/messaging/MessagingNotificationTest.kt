@@ -54,12 +54,14 @@ class MessagingNotificationTest {
         assertNull(NotificationParser.replyAction(notification()))
     }
 
-    @Test fun `cancelled reply intent reports failure`() {
+    @Test fun `cancelled reply intent is a recoverable race, nothing was delivered`() {
         val pending = PendingIntent.getBroadcast(context, 1, Intent("local.test"), PendingIntent.FLAG_UPDATE_CURRENT)
         val input = RemoteInput.Builder("answer").build()
         val action = Notification.Action.Builder(null, "Responder", pending).addRemoteInput(input).build()
         pending.cancel()
-        assertTrue(NotificationParser.reply(context, action, input, "teste") is SendResult.Failed)
+        val result = NotificationParser.reply(context, action, input, "teste")
+        assertTrue(result is SendResult.Unavailable)
+        assertTrue(MessagingSettings.isRaceUnavailable(result))
     }
 
     @Test fun `choice only input is not accepted for text reply`() {

@@ -219,4 +219,28 @@ class OperationalAndroidAdapterTest {
         assertEquals(4000, intactEmoji.length)
         assertEquals("a".repeat(3997) + "😀…", intactEmoji)
     }
+    @Test fun `caca A4 - reply action cancelled between capture and send is a recoverable race, never a terminal failure`() = runBlocking {
+        val current = notification()
+        val batch = OperationalNotificationParser.parse(current.packageName, 7, current.notification)!!
+        // O WhatsApp cancela a PendingIntent entre o instante em que o adaptador a leu e o envio.
+        val adapter = OperationalAndroidAdapter(
+            context, batch, current.key, { current }, { 7 }, { true },
+            { effect -> current.notification.actions[0].actionIntent.cancel(); effect() },
+            { 2000 },
+        )
+        val result = adapter.send(batch.identityHash, "Resposta")
+        assertTrue("PendingIntent cancelada: nada foi entregue, pode tentar de novo: $result", result is SendResult.Unavailable)
+        assertTrue("e corrida de notificacao, nao falha do aparelho: $result", MessagingSettings.isRaceUnavailable(result))
+        assertTrue(shadowOf(context).broadcastIntents.isEmpty())
+
+        // Tres corridas seguidas nao pausam o robo (so falha de verdade conta).
+        val settings = MessagingSettings(context).apply { operationalEnabled = true; paused = false; setListenerConnected(true) }
+        try {
+            repeat(3) { settings.recordOperationalResult(result) }
+            assertFalse(settings.paused)
+        } finally {
+            settings.setListenerConnected(false)
+            settings.clearLocalData()
+        }
+    }
 }
