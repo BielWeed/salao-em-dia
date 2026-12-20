@@ -1427,9 +1427,20 @@ class LocalDataTransfer(
             if (file != null) runCatching { file.query("PRAGMA wal_checkpoint(TRUNCATE)").use { it.moveToFirst() } }
             val targetContext = resolveContext(context)
             if (targetContext != null) {
-                limparPermitirEncaixe(targetContext)
+                // O banco já foi apagado: falha ao limpar a preferência de encaixe NUNCA pode subir como "dados preservados"
+                // (nem pular a parada do robô, que vem depois). Vira "limpeza pendente", como na restauração.
+                try {
+                    if (limparPermitirEncaixe(targetContext)) RestoreCompletion.COMPLETE else RestoreCompletion.PREFERENCES_CLEANUP_PENDING
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: OutOfMemoryError) {
+                    RestoreCompletion.PREFERENCES_CLEANUP_PENDING
+                } catch (_: Exception) {
+                    RestoreCompletion.PREFERENCES_CLEANUP_PENDING
+                }
+            } else {
+                RestoreCompletion.COMPLETE
             }
-            RestoreCompletion.COMPLETE
         }
     }
 }

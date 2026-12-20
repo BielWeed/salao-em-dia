@@ -776,14 +776,24 @@ internal suspend fun eraseAllLocalData(
     undoPauseOnFailure: () -> Unit = {},
 ): RestoreCompletion = DataMaintenanceLock.withMaintenance {
     pauseBeforeWrite()
-    undoPauseIfItFailed(undoPauseOnFailure) { erase() }
-    try {
+    val eraseCompletion = undoPauseIfItFailed(undoPauseOnFailure) { erase() }
+    val cleanupCompletion = try {
         clearPreferences()
         RestoreCompletion.COMPLETE
     } catch (cancelled: kotlinx.coroutines.CancellationException) {
         throw cancelled
+    } catch (_: OutOfMemoryError) {
+        // The database deletion has already committed. Never claim rollback here.
+        RestoreCompletion.PREFERENCES_CLEANUP_PENDING
     } catch (_: Exception) {
         // The database deletion has already committed. Never claim rollback here.
         RestoreCompletion.PREFERENCES_CLEANUP_PENDING
+    }
+    if (eraseCompletion == RestoreCompletion.PREFERENCES_CLEANUP_PENDING ||
+        cleanupCompletion == RestoreCompletion.PREFERENCES_CLEANUP_PENDING
+    ) {
+        RestoreCompletion.PREFERENCES_CLEANUP_PENDING
+    } else {
+        RestoreCompletion.COMPLETE
     }
 }
