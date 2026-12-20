@@ -78,4 +78,85 @@ class CacaGTest : BarberWaitingTestBase() {
         assertTrue(fake.sent.isEmpty())
         assertEquals(speech.timestamp, binding().pausedAt)
     }
+
+    // ---------- G3: ouvinte caido nao pode fazer a fala da dona (notificacao dispensada) se perder ----------
+
+    @Test fun `caca G3 - service path - listener down - records the owner speech of a dismissed notification and pauses with a deadline`() = runBlocking {
+        t = clock
+        settings.setListenerConnected(false)
+        val own = event("g3a-own", "Pode deixar que eu atendo", own = true, time = clock - 1_000L)
+        processorWithListenerDown().recordOwnerSpeechOfStaleBatch(batch(own))
+        assertTrue(binding().paused)
+        assertEquals("a pausa conta da fala da dona, com prazo", own.timestamp, binding().pausedAt)
+        assertTrue(eventSeen("g3a-own"))
+        assertTrue("so grava, nunca responde", fake.sent.isEmpty())
+        assertTrue(db.dao().pendingOutboxForConversation(chat).isEmpty())
+    }
+
+    @Test fun `caca G3 - process path - listener down - dismissed notification records the owner speech and never answers`() = runBlocking {
+        t = clock
+        settings.setListenerConnected(false)
+        val own = event("g3b-own", "Pode deixar que eu atendo", own = true, time = clock - 1_000L)
+        val client = event("g3b-m1", "oi", clock - 500L)
+        assertNull(processorWithListenerDown(snapshotCurrent = { false }).process(batch(own, client)))
+        assertTrue(binding().paused)
+        assertEquals(own.timestamp, binding().pausedAt)
+        assertTrue(eventSeen("g3b-own"))
+        assertFalse("a mensagem do cliente nao e gravada nem respondida: volta na releitura", eventSeen("g3b-m1"))
+        assertTrue(fake.sent.isEmpty())
+        assertTrue(db.dao().pendingOutboxForConversation(chat).isEmpty())
+    }
+
+    @Test fun `caca G3 - listener back - the tray re-read neither answers the client nor pauses twice`() = runBlocking {
+        t = clock
+        settings.setListenerConnected(false)
+        val own = event("g3c-own", "Pode deixar que eu atendo", own = true, time = clock - 2_000L)
+        processorWithListenerDown().recordOwnerSpeechOfStaleBatch(batch(own))
+        val pausedAt = binding().pausedAt
+        assertEquals(own.timestamp, pausedAt)
+
+        // O ouvinte volta e a bandeja traz a mesma fala da dona e uma mensagem nova do cliente.
+        settings.setListenerConnected(true)
+        t += 3_000L
+        assertNull(proc().process(batch(own, event("g3c-m1", "oi", t - 500L))))
+        assertTrue("o robo nao responde por cima da dona", fake.sent.isEmpty())
+        assertTrue(binding().paused)
+        assertEquals("a releitura nao pausa de novo nem mexe na hora", pausedAt, binding().pausedAt)
+    }
+
+    @Test fun `caca G3 - listener down - the robot echo is not taken for the owner and the chat is not stuck`() = runBlocking {
+        t = clock
+        settings.setListenerConnected(false)
+        val echo = robotEchoes(1, firstAt = clock - 2_000L, stepMs = 0L).single()
+        processorWithListenerDown().recordOwnerSpeechOfStaleBatch(batch(echo))
+        assertFalse("eco do robo nao e fala da dona", binding().paused)
+
+        settings.setListenerConnected(true)
+        t += 3_000L
+        assertEquals(SendResult.Sent, proc().process(batch(echo, event("g3d-m1", "oi", t - 500L))))
+        assertEquals(1, fake.sent.size)
+    }
+
+    @Test fun `caca G3 - listener down - repeating the recording is harmless`() = runBlocking {
+        t = clock
+        settings.setListenerConnected(false)
+        val own = event("g3e-own", "Pode deixar que eu atendo", own = true, time = clock - 2_000L)
+        val down = processorWithListenerDown()
+        down.recordOwnerSpeechOfStaleBatch(batch(own))
+        val first = binding()
+        t += 10 * minute
+        down.recordOwnerSpeechOfStaleBatch(batch(own))
+        assertEquals("o evento ja gravado nao pausa duas vezes", first.pausedAt, binding().pausedAt)
+        assertEquals(first.invalidStreak, binding().invalidStreak)
+    }
+
+    @Test fun `caca G3 - listener down - chat without a binding records nothing and leaves the speech for the re-read`() = runBlocking {
+        t = clock
+        settings.setListenerConnected(false)
+        val stranger = "wa:" + "c".repeat(64)
+        val own = event("g3f-own", "Pode deixar que eu atendo", own = true, time = clock - 1_000L)
+        processorWithListenerDown().recordOwnerSpeechOfStaleBatch(batch(own, chatId = stranger))
+        assertNull(db.dao().messagingBinding(stranger))
+        assertFalse(eventSeen("g3f-own"))
+    }
 }

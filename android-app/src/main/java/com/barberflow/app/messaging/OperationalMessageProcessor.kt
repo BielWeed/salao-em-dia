@@ -1096,17 +1096,20 @@ class OperationalMessageProcessor(
      * mas a fala do dono nele aconteceu. Sem gravá-la, uma queda do serviço (a memória da fila é só RAM) faria o robô
      * responder por cima do dono na próxima mensagem. Só mexe em conversa que já existe e não está bloqueada: sem pausa, pausa;
      * já pausada com prazo, a fala nova renova a hora (pausa sem prazo e cliente ligado a outra conversa ficam como estão).
-     * Vale com o robô desligado ou em pausa global, como no caminho normal; só o ouvinte caído adia. Nunca responde nem
-     * cria vínculo. Repetir é seguro: o evento gravado não pausa duas vezes.
+     * Vale com o robô desligado, em pausa global ou com o ouvinte caído, como no caminho normal: com o ouvinte caído não se
+     * sabe se a notificação foi dispensada ou só ficou ilegível, mas gravar é seguro nos dois casos. Dispensada, a fala não
+     * volta na releitura e sem isto se perderia; ilegível, a releitura traz a mesma fala já gravada, que não pausa de novo, e a
+     * conversa já está pausada como o caminho normal a deixaria. Nunca responde nem cria vínculo. Repetir é seguro: o evento
+     * gravado não pausa duas vezes.
      */
     private suspend fun pauseForOwnerSpeechOfStaleBatch(
         conversationId: String,
         ownEvents: List<OperationalEvent>,
         currentTime: Long,
     ) {
-        // Robô desligado ou em pausa global não impede gravar a pausa da conversa (o caminho normal grava); só o ouvinte
-        // caído adia: a fala volta na releitura da bandeja.
-        if (ownEvents.isEmpty() || !isAndroidSupportedForRobot(sdkInt) || listenerDroppedWhileOn()) return
+        // Robô desligado, em pausa global ou com o ouvinte caído não impede gravar a pausa da conversa (o caminho normal
+        // grava): esperar a releitura da bandeja perderia a fala de uma notificação já dispensada.
+        if (ownEvents.isEmpty() || !isAndroidSupportedForRobot(sdkInt)) return
         db.withTransaction {
             val dao = db.dao()
             val binding = dao.messagingBinding(conversationId) ?: return@withTransaction
