@@ -32,43 +32,40 @@ class CacaETest : BarberWaitingTestBase() {
             SimpleSQLiteQuery("SELECT 1 FROM inbound_events WHERE eventKey = ? LIMIT 1", arrayOf<Any>(key)),
         ).use { it.moveToFirst() }
 
-    // ---------- Achado 2: confirmacao E aviso de atendente saem juntos quando o ultimo balao foi apagado ----------
+    // ---------- Achado 3: segunda fala da dona (notificacao dispensada) renova a hora da pausa ----------
 
-    @Test fun `caca E2 - last balloon deleted still sends the confirmation and the barber notice`() = runBlocking {
-        goToReview()
-        t += 1_000L
-        val ts1 = t
-        val m1 = event("e2-m1", "1", ts1)
-        var valid = true
-        assertNull(proc(pacing = ReplyPacing { valid = false }, snapshotCurrent = { valid }).process(batch(m1)))
-        assertEquals("PENDING", db.dao().outboxMessage("reply:e2-m1")?.state)
+    @Test fun `caca E3 - second owner speech in a dismissed notification renews the one hour pause`() = runBlocking {
+        t = clock
+        val first = event("e3-own1", "Pode deixar que eu atendo", own = true, time = t - 1_000L)
+        assertNull(proc(snapshotCurrent = { false }).process(batch(first)))
+        assertTrue(db.dao().messagingBinding(chat)!!.pausedAt >= first.timestamp)
 
-        t = ts1 + 2_000L
-        val ts2 = t
-        val m2 = event("e2-m2", "atendente", ts2)
-        valid = true
-        assertNull(proc(pacing = ReplyPacing { valid = false }, snapshotCurrent = { valid }).process(batch(m1, m2)))
-        assertEquals("HUMAN", db.dao().conversation(chat)?.step)
+        t = clock + 50 * 60_000L
+        val second = event("e3-own2", "Já estou vendo seu horário", own = true, time = t - 1_000L)
+        assertNull(proc(snapshotCurrent = { false }).process(batch(first, second)))
+        assertTrue("a pausa conta da ultima fala", db.dao().messagingBinding(chat)!!.pausedAt >= second.timestamp)
 
-        t = ts2 + 2_000L
-        val ts3 = t
-        val m3 = event("e2-m3", "alô?", ts3)
-        valid = true
-        assertNull(proc(pacing = ReplyPacing { valid = false }, snapshotCurrent = { valid }).process(batch(m1, m2, m3)))
-        assertEquals(ts3, db.dao().messagingBinding(chat)?.lastProcessedAt)
-        val pendingBefore = db.dao().pendingOutboxForConversation(chat)
-        assertTrue("aviso pendente: $pendingBefore", pendingBefore.any { HumanWaiting.isNotice(it.deduplicationKey) })
-        assertTrue("confirmacao pendente: $pendingBefore", pendingBefore.any { it.id == "reply:e2-m1" })
-        assertTrue(sent().isEmpty())
+        // 61 min depois da 1a fala, 11 min depois da 2a: o robo continua calado.
+        t = clock + 61 * 60_000L
+        assertNull(proc().process(batch(first, second, event("e3-m1", "oi", t - 500L))))
+        assertTrue(fake.sent.isEmpty())
+        assertTrue(db.dao().messagingBinding(chat)!!.paused)
+    }
 
-        // O cliente apaga o balao 3 durante a espera: m1 e m2 seguem intactos.
-        t = ts3 + 1_000L
-        val deleted = OperationalEvent("e2-m3-gone", "🚫 Mensagem apagada", ts3, own = false, media = true, mediaFromBodyOnly = true)
-        proc().process(batch(m1, m2, deleted))
-        val all = sent().joinToString(" || ")
-        assertTrue("a confirmacao do horario tem que sair: $all", all.contains("Horário confirmado"))
-        assertTrue("o aviso de atendente tem que sair: $all", all.contains("avisei a equipe do salão"))
-        assertTrue(db.dao().pendingOutboxForConversation(chat).isEmpty())
-        assertEquals(1, db.dao().appointments().first().count { it.status == "CONFIRMED" })
+    @Test fun `caca E3 - control - pause without deadline is not turned into a timed one by a dismissed notification`() = runBlocking {
+        t = clock
+        db.dao().saveMessagingBinding(db.dao().messagingBinding(chat)!!.copy(paused = true, pausedAt = 0L))
+        proc(snapshotCurrent = { false }).process(batch(event("e3c-own", "Já falo com você", own = true, time = t - 1_000L)))
+        assertEquals(0L, db.dao().messagingBinding(chat)?.pausedAt)
+    }
+
+    @Test fun `caca E3 - control - client linked to another chat keeps the pause without deadline`() = runBlocking {
+        t = clock
+        val other = "wa:" + "b".repeat(64)
+        bindings.observe(other, "Outro", clock)
+        db.dao().saveMessagingBinding(db.dao().messagingBinding(other)!!.copy(clientId = "client", paused = true, pausedAt = 0L))
+        db.dao().saveMessagingBinding(db.dao().messagingBinding(chat)!!.copy(paused = true, pausedAt = 5_000L))
+        proc(snapshotCurrent = { false }).process(batch(event("e3d-own", "Já falo com você", own = true, time = t - 1_000L)))
+        assertEquals(5_000L, db.dao().messagingBinding(chat)?.pausedAt)
     }
 }

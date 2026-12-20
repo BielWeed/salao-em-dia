@@ -1090,11 +1090,19 @@ class OperationalMessageProcessor(
         db.withTransaction {
             val dao = db.dao()
             val binding = dao.messagingBinding(conversationId) ?: return@withTransaction
-            if (binding.blocked || binding.paused) return@withTransaction
+            if (binding.blocked) return@withTransaction
+            // Já pausada: só uma pausa com prazo (pausedAt > 0) é renovada pela fala nova, e nunca a de cliente ligado a
+            // outra conversa, que não tem prazo.
+            if (binding.paused &&
+                (binding.pausedAt <= 0L || binding.clientId?.let { ConversationBindings(db).clientLinkedElsewhere(conversationId, it) } == true)
+            ) {
+                return@withTransaction
+            }
             var ownerSpoke = false
             for (event in ownEvents) {
                 if (event.timestamp <= binding.automationSince) continue
                 if (dao.insertEvent(InboundEventEntity(event.eventKey, currentTime)) != -1L &&
+                    (!binding.paused || event.timestamp > binding.pausedAt) &&
                     isHumanOwnSpeech(conversationId, event)
                 ) {
                     ownerSpoke = true
