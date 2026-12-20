@@ -35,6 +35,9 @@ internal object OperationalEventAge {
      * Verdadeiro quando a mensagem nasceu no escuro durante `[blindFrom, blindUntil]`:
      * janela ativa em [now], sem linha em `inbound_events` ([seenInDb] == false), `blindFrom <= timestamp <= blindUntil`,
      * e vista pela 1ª vez a partir de `blindUntil` ([receivedAt] nulo = vista agora em [now], ou `receivedAt >= blindUntil`).
+     * Numa janela JUNTADA (2ª queda antes de a 1ª vencer) `blindUntil` é a ÚLTIMA reconexão e o robô enxergou entre as duas:
+     * [resumedAt] é a PRIMEIRA reconexão, e quem foi visto a partir dela e nunca gravado (a fila em RAM perdeu a vez quando o
+     * robô caiu de novo) também nasceu no escuro. Sem [resumedAt] (0, fora de `(0, blindUntil)`) vale `blindUntil`.
      * Quem chama garante que não é fala própria nem mídia.
      */
     fun bornInBlindWindow(
@@ -45,12 +48,14 @@ internal object OperationalEventAge {
         blindUntil: Long,
         seenInDb: Boolean = false,
         extraMs: Long = 0L,
+        resumedAt: Long = 0L,
     ): Boolean {
         if (seenInDb) return false
         if (!blindWindowActive(blindFrom, blindUntil, now, extraMs)) return false
         if (timestamp < blindFrom || timestamp > blindUntil) return false
         val firstSeen = receivedAt ?: now
-        return firstSeen >= blindUntil
+        val seenFrom = if (resumedAt in 1 until blindUntil) resumedAt else blindUntil
+        return firstSeen >= seenFrom
     }
 
     /**

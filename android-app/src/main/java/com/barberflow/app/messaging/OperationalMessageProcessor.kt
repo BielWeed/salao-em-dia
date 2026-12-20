@@ -38,6 +38,8 @@ class OperationalMessageProcessor(
     private val onOwnerNotice: suspend (OwnerNotice) -> Unit = {},
     // Pass by name only: devolve `(blindFrom, blindUntil)` ativos em `now` (limpando janela expirada). `(0L, 0L)` = sem janela.
     private val blindWindow: (Long) -> Pair<Long, Long> = { 0L to 0L },
+    // Pass by name only: primeira reconexão da janela ativa em `now` (janela juntada); 0 = sem registro, vale `blindUntil`.
+    private val blindResumeAt: (Long) -> Long = { 0L },
     // Pass by name only: coleta clientes nascidos no escuro que passaram de 60 min (aviso único por janela à dona).
     // `windowFrom` identifica a janela pelo INÍCIO: uma 2ª queda que junta as janelas avança o fim, não o início.
     private val onBlindOverdue: suspend (conversationId: String, displayName: String, windowFrom: Long) -> Unit = { _, _, _ -> },
@@ -112,6 +114,7 @@ class OperationalMessageProcessor(
         // Exceção de janela de cegueira: mensagem de texto nunca vista (sem linha em inbound_events) que nasceu entre
         // blindFrom e blindUntil e foi vista a partir de blindUntil vale até 60 min; acima disso entra na lista à dona.
         val (blindFrom, blindUntil) = blindWindow(currentTime)
+        val blindResumedAt = blindResumeAt(currentTime)
         val blindActive = OperationalEventAge.blindWindowActive(blindFrom, blindUntil, currentTime)
         val effectiveReceivedAt = resolveOperationalReceivedAt(db, batch.events + carriedOwnEvents, receivedAt)
         val blindOverdueEvents = mutableListOf<OperationalEvent>()
@@ -141,6 +144,7 @@ class OperationalMessageProcessor(
                             blindFrom = blindFrom,
                             blindUntil = blindUntil,
                             seenInDb = storedAt != null,
+                            resumedAt = blindResumedAt,
                         )
                         if (bornInDark) {
                             if (currentTime - event.timestamp <= OperationalEventAge.BLIND_ANSWER_LIMIT_MS) {

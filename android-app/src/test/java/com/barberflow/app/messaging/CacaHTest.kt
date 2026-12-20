@@ -57,6 +57,7 @@ class CacaHTest : BarberWaitingTestBase() {
         replyPacing = pacing, snapshotCurrent = snapshotCurrent,
         onOwnerNotice = { notice -> OwnerNoticeDelivery.deliver(context, db, notice) },
         blindWindow = { at -> watch().activeBlindWindow(at) },
+        blindResumeAt = { at -> watch().activeBlindResumeAt(at) },
     )
 
     /** Leva a conversa ate a tela de revisao ("1" confirma), um segundo entre cada mensagem. */
@@ -192,7 +193,6 @@ class CacaHTest : BarberWaitingTestBase() {
 
     // ---------- H5: 2a reconexao junta as janelas e a mensagem da 1a queda, ainda na fila em RAM, e descartada ----------
 
-    @Ignore("caca H: defeito 5 reproduzido, aguardando correcao")
     @Test fun `caca H5 - merged blind windows - a message of the first outage still waiting in the queue is answered`() = runBlocking {
         val t0 = clock
         val state = watch()
@@ -212,6 +212,32 @@ class CacaHTest : BarberWaitingTestBase() {
 
         val result = procBlind().process(batch(mB), receivedAt = mapOf(mB.eventKey to u1))
         assertEquals("a mensagem da 1a queda (14 min) ainda e respondivel pela janela de cegueira", SendResult.Sent, result)
+        assertEquals(1, sent().size)
+
+        // A mesma mensagem volta (a bandeja repete o historico): a resposta nao se repete.
+        t += 2_000L
+        procBlind().process(batch(mB), receivedAt = mapOf(mB.eventKey to u1))
+        assertEquals(1, sent().size)
+
+        // Proximo turno do cliente: o robo responde UMA vez a mensagem nova.
+        t += 2_000L
+        val mC = event("h5-c", "1", time = t - 500L)
+        procBlind().process(batch(mB, mC), receivedAt = mapOf(mB.eventKey to u1, mC.eventKey to t))
+        assertEquals("a mensagem nova recebe uma resposta so: ${sent()}", 2, sent().size)
+    }
+
+    @Test fun `caca H5 control - a message first seen mid-window of a single outage is still not born in the dark`() = runBlocking {
+        val t0 = clock
+        val state = watch()
+        state.recordAlive(t0, force = true)
+        val u1 = t0 + 45 * minute
+        t = u1
+        state.onListenerConnectedHeartbeat(at = u1)
+        val m = event("h5c-m", "oi", time = t0 + 5 * minute)
+        // Janela de uma queda so (sem juntar): "vista" no meio do escuro e impossivel, e o prazo de 30 min vale como sempre.
+        procBlind().process(batch(m), receivedAt = mapOf(m.eventKey to t0 + 6 * minute))
+        assertTrue(sent().isEmpty())
+        assertEquals(u1, watch().activeBlindResumeAt(t))
     }
 
     // ---------- H6: apagar o 2o balao durante a espera trava a resposta do 1o ----------

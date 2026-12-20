@@ -113,6 +113,15 @@ internal class RobotWatchState(context: Context, private val now: () -> Long = S
         get() = preferences.getLong(KEY_BLIND_UNTIL, 0L)
         set(value) = preferences.edit().putLong(KEY_BLIND_UNTIL, value.coerceAtLeast(0L)).apply()
 
+    /**
+     * Primeira reconexão da janela de cegueira atual. Numa janela juntada (2ª queda antes de a 1ª vencer) `blindUntil` anda para
+     * a última reconexão e esta fica na primeira: o robô enxergou nesse intervalo, e o que ele viu e não chegou a gravar ainda
+     * nasceu no escuro. 0 = sem registro (janela de uma queda só, ou gravada por versão anterior): vale `blindUntil`.
+     */
+    var blindResumeAt: Long
+        get() = preferences.getLong(KEY_BLIND_RESUME_AT, 0L)
+        set(value) = preferences.edit().putLong(KEY_BLIND_RESUME_AT, value.coerceAtLeast(0L)).apply()
+
     /** Duração (ms) da última parada medida pela janela de cegueira. */
     val lastBlindDurationMs: Long
         get() = preferences.getLong(KEY_BLIND_LAST_DURATION_MS, 0L)
@@ -159,21 +168,28 @@ internal class RobotWatchState(context: Context, private val now: () -> Long = S
         var opened = false
         val existingExpired = existingUntil > 0L && at - existingUntil > OperationalEventAge.BLIND_ANSWER_LIMIT_MS
         if (existingExpired) {
-            editor.putLong(KEY_BLIND_FROM, 0L).putLong(KEY_BLIND_UNTIL, 0L)
+            editor.putLong(KEY_BLIND_FROM, 0L).putLong(KEY_BLIND_UNTIL, 0L).putLong(KEY_BLIND_RESUME_AT, 0L)
         }
         // Nova queda com a janela anterior ainda válida (ex.: o fabricante mata o processo de novo logo depois de voltar):
         // JUNTA as janelas em vez de substituir, para não perder quem escreveu na primeira parada. O trecho em que o robô
         // enxergava entre as duas não pesa: ali as mensagens já foram vistas, e "nasceu no escuro" exige nunca vista.
         val existingFrom = if (existingUntil > 0L && !existingExpired) blindFrom else 0L
         if (!openWindow) {
-            editor.putLong(KEY_BLIND_FROM, 0L).putLong(KEY_BLIND_UNTIL, 0L)
+            editor.putLong(KEY_BLIND_FROM, 0L).putLong(KEY_BLIND_UNTIL, 0L).putLong(KEY_BLIND_RESUME_AT, 0L)
         } else if (previousAlive > 0L && at > previousAlive) {
             val durationMs = at - previousAlive
             val nextCount = preferences.getInt(KEY_BLIND_COUNT, 0) + 1
             val nextTotal = preferences.getLong(KEY_BLIND_TOTAL_MS, 0L) + durationMs
             val nextMax = maxOf(preferences.getLong(KEY_BLIND_MAX_MS, 0L), durationMs)
+            // Janela juntada: a 1ª reconexão (a gravada, ou o fim da janela anterior se ela veio de versão sem o registro).
+            val resumedAt = if (existingFrom > 0L) {
+                blindResumeAt.takeIf { it in 1 until existingUntil } ?: existingUntil
+            } else {
+                at
+            }
             editor.putLong(KEY_BLIND_FROM, if (existingFrom > 0L) minOf(existingFrom, previousAlive) else previousAlive)
                 .putLong(KEY_BLIND_UNTIL, at)
+                .putLong(KEY_BLIND_RESUME_AT, resumedAt)
                 .putLong(KEY_BLIND_LAST_DURATION_MS, durationMs)
                 .putInt(KEY_BLIND_COUNT, nextCount)
                 .putLong(KEY_BLIND_TOTAL_MS, nextTotal)
@@ -188,7 +204,7 @@ internal class RobotWatchState(context: Context, private val now: () -> Long = S
     fun clearBlindWindowIfExpired(at: Long = now()): Boolean = synchronized(BLIND_LOCK) {
         val until = blindUntil
         if (until > 0L && at - until > OperationalEventAge.BLIND_ANSWER_LIMIT_MS) {
-            preferences.edit().putLong(KEY_BLIND_FROM, 0L).putLong(KEY_BLIND_UNTIL, 0L).apply()
+            preferences.edit().putLong(KEY_BLIND_FROM, 0L).putLong(KEY_BLIND_UNTIL, 0L).putLong(KEY_BLIND_RESUME_AT, 0L).apply()
             true
         } else {
             false
@@ -200,15 +216,23 @@ internal class RobotWatchState(context: Context, private val now: () -> Long = S
         val from = blindFrom
         val until = blindUntil
         if (until > 0L && at - until > OperationalEventAge.BLIND_ANSWER_LIMIT_MS) {
-            preferences.edit().putLong(KEY_BLIND_FROM, 0L).putLong(KEY_BLIND_UNTIL, 0L).apply()
+            preferences.edit().putLong(KEY_BLIND_FROM, 0L).putLong(KEY_BLIND_UNTIL, 0L).putLong(KEY_BLIND_RESUME_AT, 0L).apply()
             return@synchronized 0L to 0L
         }
         if (OperationalEventAge.blindWindowActive(from, until, at)) from to until else 0L to 0L
     }
 
+    /** Primeira reconexão da janela ativa em [at] (ver [blindResumeAt]); `blindUntil` quando não há registro; 0 sem janela. */
+    fun activeBlindResumeAt(at: Long = now()): Long = synchronized(BLIND_LOCK) {
+        val from = blindFrom
+        val until = blindUntil
+        if (!OperationalEventAge.blindWindowActive(from, until, at)) return@synchronized 0L
+        blindResumeAt.takeIf { it in from..until } ?: until
+    }
+
     /** Limpa a janela de cegueira sem apagar `lastAliveAt` nem o histórico de paradas. */
     fun clearBlindWindow() = synchronized(BLIND_LOCK) {
-        preferences.edit().putLong(KEY_BLIND_FROM, 0L).putLong(KEY_BLIND_UNTIL, 0L).apply()
+        preferences.edit().putLong(KEY_BLIND_FROM, 0L).putLong(KEY_BLIND_UNTIL, 0L).putLong(KEY_BLIND_RESUME_AT, 0L).apply()
     }
 
     private companion object {
@@ -233,6 +257,7 @@ internal class RobotWatchState(context: Context, private val now: () -> Long = S
         const val KEY_LAST_ALIVE_AT = "listener_last_alive_at"
         const val KEY_BLIND_FROM = "blind_window_from"
         const val KEY_BLIND_UNTIL = "blind_window_until"
+        const val KEY_BLIND_RESUME_AT = "blind_window_resume_at"
         const val KEY_BLIND_LAST_DURATION_MS = "blind_last_duration_ms"
         const val KEY_BLIND_COUNT = "blind_window_count"
         const val KEY_BLIND_TOTAL_MS = "blind_total_duration_ms"
