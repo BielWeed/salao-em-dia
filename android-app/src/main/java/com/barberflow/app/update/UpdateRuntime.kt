@@ -264,26 +264,7 @@ object UpdateRuntime {
                     }
                 }
             } else {
-                synchronized(scopeLock) {
-                    if (!isOperationRunningLocked()) {
-                        _availableBannerUpdate.value = null
-                        when (val current = _state.value) {
-                            is UpdateCheckState.Available -> {
-                                awaitingPermissionSettingsReturn = false
-                                _state.value = UpdateCheckState.UpToDate
-                            }
-                            is UpdateCheckState.NeedsPermission -> {
-                                awaitingPermissionSettingsReturn = false
-                                _state.value = if (isUpdateExpired(current.update, nowMs)) {
-                                    UpdateCheckState.Failed(UpdateErrorKind.EXPIRED)
-                                } else {
-                                    UpdateCheckState.UpToDate
-                                }
-                            }
-                            else -> Unit
-                        }
-                    }
-                }
+                applyNoUpdateAvailable(nowMs)
             }
         } else {
             synchronized(scopeLock) {
@@ -298,6 +279,40 @@ object UpdateRuntime {
                 }
             }
         }
+    }
+
+    /** Consulta concluída sem versão nova (ou versão retirada): tira o aviso e a oferta da tela, sem atrapalhar operação em curso. */
+    private fun applyNoUpdateAvailable(nowMs: Long) {
+        synchronized(scopeLock) {
+            if (!isOperationRunningLocked()) {
+                _availableBannerUpdate.value = null
+                when (val current = _state.value) {
+                    is UpdateCheckState.Available -> {
+                        awaitingPermissionSettingsReturn = false
+                        _state.value = UpdateCheckState.UpToDate
+                    }
+                    is UpdateCheckState.NeedsPermission -> {
+                        awaitingPermissionSettingsReturn = false
+                        _state.value = if (isUpdateExpired(current.update, nowMs)) {
+                            UpdateCheckState.Failed(UpdateErrorKind.EXPIRED)
+                        } else {
+                            UpdateCheckState.UpToDate
+                        }
+                    }
+                    else -> Unit
+                }
+            }
+        }
+    }
+
+    /**
+     * O vigia consultou em segundo plano e a versão que ele tinha anunciado não está mais no canal: a oferta some da tela
+     * também. Sem isto o aviso ficava até 1 h (a abertura do app não repete a rede dentro da janela de 1 h do vigia).
+     */
+    internal fun publishBackgroundNoUpdate(context: Context) {
+        if (!selfUpdateEnabled()) return
+        lastAppContext = context.applicationContext ?: context
+        applyNoUpdateAvailable(clockMillis())
     }
 
     private fun hydrateCachedUpdate(appContext: Context) {

@@ -200,6 +200,7 @@ internal object UpdateBackgroundCheck {
                 } else {
                     runCatching { store.writeLastBackgroundDiagnostic("up_to_date") }
                     runCatching { store.writeCachedUpdate(null) }
+                    UpdateRuntime.publishBackgroundNoUpdate(appContext)
                     false
                 }
             } finally {
