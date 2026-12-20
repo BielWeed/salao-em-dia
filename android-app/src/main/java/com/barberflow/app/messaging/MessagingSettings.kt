@@ -52,10 +52,13 @@ class MessagingSettings(
             if (!value) editor.remove(KEY_FAILURE_PAUSED).putInt("op_failures", 0)
             check(editor.commit())
             // Transição pausado -> ligado: grava sinal de vida (se já houve algum) para que uma reconexão posterior
-            // nunca abra janela de cegueira cobrindo o período em que o robô estava pausado.
+            // nunca abra janela de cegueira cobrindo o período em que o robô estava pausado. A janela de uma queda
+            // ANTERIOR à pausa também some: se ficasse, a próxima reconexão (dentro de 60 min dela) a juntaria com a nova e
+            // o início voltaria por cima da pausa, respondendo o que chegou enquanto a dona tinha o robô parado.
             if (wasPaused && !value && preferences.getBoolean("operational", false)) {
                 try {
                     val watch = RobotWatchState(appContext, now = now)
+                    watch.clearBlindWindow()
                     if (watch.lastAliveAt > 0L) {
                         watch.recordAlive(now(), force = true)
                     }
@@ -404,10 +407,12 @@ class MessagingSettings(
         if (before.alertSignal != null) editor.putString(KEY_ALERT_SIGNAL, before.alertSignal) else editor.remove(KEY_ALERT_SIGNAL)
         if (before.failurePaused) editor.putBoolean(KEY_FAILURE_PAUSED, true) else editor.remove(KEY_FAILURE_PAUSED)
         check(editor.commit())
-        // Mesma regra do despausar manual: a janela de cegueira nunca cobre o tempo em que o robô ficou pausado aqui.
+        // Mesma regra do despausar manual: a janela de cegueira nunca cobre o tempo em que o robô ficou pausado aqui,
+        // nem a de uma queda anterior à pausa pode ser juntada por cima dele (ver o setter de `paused`).
         if (!before.paused && preferences.getBoolean("operational", false)) {
             try {
                 val watch = RobotWatchState(appContext, now = now)
+                watch.clearBlindWindow()
                 if (watch.lastAliveAt > 0L) watch.recordAlive(now(), force = true)
             } catch (_: RuntimeException) { }
         }
