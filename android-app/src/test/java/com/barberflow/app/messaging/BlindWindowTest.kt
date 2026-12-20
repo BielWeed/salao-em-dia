@@ -368,6 +368,58 @@ class BlindWindowTest {
         )
     }
 
+    // ---------- (4b) 2ª queda com resposta já decidida e pendente ----------
+
+    @Test
+    fun `pending blind reply still goes out once after a second outage joins the windows`() = runBlocking {
+        val t0 = clock
+        watchState().recordAlive(t0, force = true)
+        val u1 = t0 + 50 * minute
+        clock = u1
+        assertTrue(watchState().onListenerConnectedHeartbeat(at = u1))
+        val msg = event("blind-join", "oi", time = t0 + 10 * minute)
+        val busy = object : MessagingAdapter {
+            override suspend fun send(conversationId: String, body: String) = SendResult.Unavailable("Notificação indisponível")
+        }
+        // 1ª varredura decide a resposta, mas o envio não sai (processo morto na espera de ritmo).
+        OperationalMessageProcessor(
+            db = db, adapter = busy, enabled = { true }, now = { clock }, settings = settings(),
+            blindWindow = { at -> watchState().activeBlindWindow(at) },
+        ).process(batch(chatAna, "Ana", msg), receivedAt = mapOf(msg.eventKey to u1))
+        assertEquals(0, fake.sent.size)
+
+        // 2ª queda logo depois: as janelas se juntam e blindUntil avança.
+        watchState().recordAlive(u1 + minute, force = true)
+        val u2 = u1 + 5 * minute
+        clock = u2
+        watchState().onListenerConnectedHeartbeat(at = u2)
+        assertEquals(t0, watchState().blindFrom)
+
+        val result = processor().process(batch(chatAna, "Ana", msg), receivedAt = mapOf(msg.eventKey to u1))
+        assertEquals(SendResult.Sent, result)
+        assertEquals("a resposta pendente sai uma vez", 1, fake.sent.size)
+
+        clock = u2 + 10_000L
+        processor().process(batch(chatAna, "Ana", msg), receivedAt = mapOf(msg.eventKey to u1))
+        assertEquals("nunca uma segunda resposta", 1, fake.sent.size)
+
+        // O adaptador real aceita a chegada gravada antes do novo blindUntil.
+        val sbn = whatsAppSbn("oi", at = t0 + 10 * minute)
+        val parsed = requireNotNull(OperationalNotificationParser.parse(WHATSAPP_BUSINESS_PACKAGE, 7L, sbn.notification))
+        val key = parsed.events.single().eventKey
+        fun adapter(receivedAt: Long) = OperationalAndroidAdapter(
+            context = context, expected = parsed, notificationKey = sbn.key, currentNotification = { sbn },
+            profileSerial = { 7L }, authorized = { true }, deliver = { effect -> effect() }, now = { u2 },
+            eventReceivedAt = mapOf(key to receivedAt), blindFrom = t0, blindUntil = u2,
+        )
+        assertEquals(SendResult.Sent, adapter(receivedAt = u1).send(parsed.identityHash, "Resposta"))
+        assertEquals(
+            "vista antes da queda não ganha o prazo da janela",
+            SendResult.Unavailable("Evento fora do prazo"),
+            adapter(receivedAt = t0 - minute).send(parsed.identityHash, "Resposta"),
+        )
+    }
+
     // ---------- (3) 90 min só lista ----------
 
     @Test

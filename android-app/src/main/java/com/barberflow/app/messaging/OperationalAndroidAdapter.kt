@@ -33,14 +33,21 @@ class OperationalAndroidAdapter(
         if (expected.events.any { it.timestamp > instant } ||
             customerEvents.none {
                 val useBlind = !it.media
+                val receivedAt = eventReceivedAt[it.eventKey]
                 OperationalEventAge.answerable(
                     timestamp = it.timestamp,
-                    receivedAt = eventReceivedAt[it.eventKey],
+                    receivedAt = receivedAt,
                     now = instant,
                     extraMs = extraMs,
                     blindFrom = if (useBlind) blindFrom else 0L,
                     blindUntil = if (useBlind) blindUntil else 0L,
-                )
+                ) || (
+                    // Resposta já decidida numa varredura da janela que juntou com uma 2ª queda: a chegada gravada
+                    // ficou antes do novo blindUntil. Mesma condição do processador (que só deixa passar linha PENDING).
+                    useBlind && blindUntil > 0L && receivedAt != null && receivedAt >= blindFrom &&
+                        it.timestamp in blindFrom..blindUntil &&
+                        instant - it.timestamp <= OperationalEventAge.BLIND_ANSWER_LIMIT_MS + extraMs
+                    )
             }
         ) return SendResult.Unavailable("Evento fora do prazo")
         val action = try {
