@@ -99,9 +99,10 @@ internal object UpdateBackgroundCheck {
         if (!UpdateRuntime.selfUpdateEnabled()) return
         val app = context.applicationContext ?: context
         if (UpdateRuntime.configProvider() == null) return
+        var pending: PendingIntent? = null
         try {
             val alarms = app.getSystemService(AlarmManager::class.java) ?: return
-            val pending = alarmPendingIntent(app, PendingIntent.FLAG_UPDATE_CURRENT) ?: return
+            pending = alarmPendingIntent(app, PendingIntent.FLAG_UPDATE_CURRENT) ?: return
             alarms.setInexactRepeating(
                 AlarmManager.ELAPSED_REALTIME_WAKEUP,
                 SystemClock.elapsedRealtime() + ALARM_INTERVAL_MS,
@@ -109,6 +110,9 @@ internal object UpdateBackgroundCheck {
                 pending,
             )
         } catch (error: Exception) {
+            // O PendingIntent já existe no sistema e é ele que `ensureAlarmArmed` procura: se o sistema recusou o alarme e o
+            // PendingIntent fica, o app acha que está armado e nunca mais tenta. Cancelar devolve a verdade ("não armado").
+            runCatching { pending?.cancel() }
             Log.w(TAG, "não consegui armar o alarme de atualização: ${error.javaClass.simpleName}")
         }
     }
