@@ -1086,7 +1086,9 @@ class OperationalMessageProcessor(
         ownEvents: List<OperationalEvent>,
         currentTime: Long,
     ) {
-        if (ownEvents.isEmpty() || !isAndroidSupportedForRobot(sdkInt) || !enabled()) return
+        // Robô desligado ou em pausa global não impede gravar a pausa da conversa (o caminho normal grava); só o ouvinte
+        // caído adia: a fala volta na releitura da bandeja.
+        if (ownEvents.isEmpty() || !isAndroidSupportedForRobot(sdkInt) || listenerDroppedWhileOn()) return
         db.withTransaction {
             val dao = db.dao()
             val binding = dao.messagingBinding(conversationId) ?: return@withTransaction

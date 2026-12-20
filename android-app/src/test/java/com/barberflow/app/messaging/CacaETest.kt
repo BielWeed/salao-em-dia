@@ -68,4 +68,36 @@ class CacaETest : BarberWaitingTestBase() {
         proc(snapshotCurrent = { false }).process(batch(event("e3d-own", "Já falo com você", own = true, time = t - 1_000L)))
         assertEquals(5_000L, db.dao().messagingBinding(chat)?.pausedAt)
     }
+
+    // ---------- Achado 4: pausa global do robo nao impede gravar a pausa da conversa ----------
+
+    @Test fun `caca E4 - owner speech in a dismissed notification pauses the chat even while the robot is paused`() = runBlocking {
+        settings.paused = true
+        val own = event("e4-own", "Pode deixar que eu atendo", own = true, time = t - 1_000L)
+        assertNull(proc(snapshotCurrent = { false }).process(batch(own)))
+        assertTrue("a fala da dona tem que pausar a conversa no banco", db.dao().messagingBinding(chat)!!.paused)
+    }
+
+    @Test fun `caca E4 - service path records the owner speech while the robot is paused`() = runBlocking {
+        settings.paused = true
+        val own = event("e4b-own", "Pode deixar que eu atendo", own = true, time = t - 1_000L)
+        proc().recordOwnerSpeechOfStaleBatch(batch(own))
+        assertTrue(db.dao().messagingBinding(chat)!!.paused)
+    }
+
+    @Test fun `caca E4 - control - normal path already pauses the chat while the robot is paused`() = runBlocking {
+        settings.paused = true
+        val own = event("e4c-own", "Pode deixar que eu atendo", own = true, time = t - 1_000L)
+        assertNull(proc().process(batch(own)))
+        assertTrue(db.dao().messagingBinding(chat)!!.paused)
+    }
+
+    @Test fun `caca E4 - control - listener dropped leaves the owner speech for the tray re-read`() = runBlocking {
+        settings.setListenerConnected(false)
+        val own = event("e4d-own", "Pode deixar que eu atendo", own = true, time = t - 1_000L)
+        // No servico, authorized() e falso com o ouvinte caido.
+        OperationalMessageProcessor(db, gated, { false }, now = { t }, settings = settings).recordOwnerSpeechOfStaleBatch(batch(own))
+        assertFalse(db.dao().messagingBinding(chat)!!.paused)
+        assertFalse(eventSeen("e4d-own"))
+    }
 }
