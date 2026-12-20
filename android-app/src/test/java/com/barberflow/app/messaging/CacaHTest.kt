@@ -306,7 +306,6 @@ class CacaHTest : BarberWaitingTestBase() {
 
     // ---------- H7: confirmacao de horario ja gravado cancelada sem avisar a dona ----------
 
-    @Ignore("caca H: defeito 7 reproduzido, aguardando correcao")
     @Test fun `caca H7 - global hourly limit during the wait - the booked slot confirmation that is cancelled warns the owner`() = runBlocking {
         goToReview()
         t += 2_000L
@@ -315,9 +314,18 @@ class CacaHTest : BarberWaitingTestBase() {
         assertTrue(fake.sent.isEmpty())
         assertEquals("CANCELLED", db.dao().outboxMessage("reply:h7a-c1")?.state)
         assertFalse("a dona precisa saber que a confirmacao nao saiu", settings.dismissedConfirmationWarnings.isEmpty())
+        assertTrue(settings.isConfirmationWarningRecorded("reply:h7a-c1"))
     }
 
-    @Ignore("caca H: defeito 7 reproduzido, aguardando correcao")
+    @Test fun `caca H7 control - a confirmation that went out does not warn the owner`() = runBlocking {
+        goToReview()
+        t += 2_000L
+        assertEquals(SendResult.Sent, proc().process(batch(event("h7k-c1", "1", t))))
+        assertEquals(1, sent().size)
+        assertEquals("SENT", db.dao().outboxMessage("reply:h7k-c1")?.state)
+        assertTrue("confirmacao enviada nao avisa nada", settings.dismissedConfirmationWarnings.isEmpty())
+    }
+
     @Test fun `caca H7 - owner pauses the chat during the wait - the booked slot confirmation that is cancelled warns the owner`() = runBlocking {
         goToReview()
         t += 2_000L
@@ -326,9 +334,9 @@ class CacaHTest : BarberWaitingTestBase() {
         assertTrue(fake.sent.isEmpty())
         assertEquals("CANCELLED", db.dao().outboxMessage("reply:h7b-c1")?.state)
         assertFalse("a dona precisa saber que a confirmacao nao saiu", settings.dismissedConfirmationWarnings.isEmpty())
+        assertTrue(settings.isConfirmationWarningRecorded("reply:h7b-c1"))
     }
 
-    @Ignore("caca H: defeito 7 reproduzido, aguardando correcao")
     @Test fun `caca H7 - conversation quota hit by the next batch - the booked slot confirmation that is cancelled warns the owner`() = runBlocking {
         goToReview()
         t += 2_000L
