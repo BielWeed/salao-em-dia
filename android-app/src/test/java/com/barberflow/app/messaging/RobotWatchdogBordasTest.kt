@@ -84,14 +84,41 @@ class RobotWatchdogBordasTest {
         assertEquals(RobotAlerts.TEXT_DESCONECTADO, raised.extras.getCharSequence(Notification.EXTRA_BIG_TEXT).toString())
     }
 
-    @Test fun `a package update keeps the recorded stop alert, because the tray survives an update`() {
+    @Test fun `a package update forgets the recorded stop alert, because Android clears the app tray on update`() {
+        // NotificationManagerService cancela as notificações do pacote em PACKAGE_ADDED/REMOVED mesmo com EXTRA_REPLACING
+        // (REASON_PACKAGE_CHANGED): a atualização esvazia a bandeja, e o que o app gravou continua no disco.
         assertTrue(RobotAlerts(context).raise(RobotAlertKind.DESCONECTADO))
+        notifications.cancelAll()
 
         RobotWatchdogReceiver().onReceive(context, Intent(Intent.ACTION_MY_PACKAGE_REPLACED))
 
-        assertEquals("DESCONECTADO", RobotWatchState(context).activeAlertKind)
-        RobotWatchdog.run(context)
-        assertEquals("o aviso que já está na bandeja não é repostado", 1, shadowOf(notifications).size())
+        assertNull(RobotWatchState(context).activeAlertKind)
+        RobotWatchdog.run(context) // o ouvinte continua desconectado depois da atualização
+        val raised = requireNotNull(alert())
+        assertEquals(RobotAlerts.TEXT_DESCONECTADO, raised.extras.getCharSequence(Notification.EXTRA_BIG_TEXT).toString())
+    }
+
+    @Test fun `a new version at app start forgets the recorded stop alert even without the replaced broadcast`() {
+        StoppedWithoutWarning.bootCountProvider = { 7 }
+        StoppedWithoutWarning.onAppCreate(context, 12)
+        assertTrue(RobotAlerts(context).raise(RobotAlertKind.PERMISSAO))
+        notifications.cancelAll() // a atualização esvaziou a bandeja
+
+        StoppedWithoutWarning.onAppCreate(context, 12) // mesma versão, mesmo boot: nada muda
+        assertEquals("PERMISSAO", RobotWatchState(context).activeAlertKind)
+
+        StoppedWithoutWarning.onAppCreate(context, 13) // versão nova (o aviso de atualização pode nunca chegar)
+        assertNull(RobotWatchState(context).activeAlertKind)
+    }
+
+    @Test fun `a plan expired alert wiped by an update can be raised again, instead of looking already shown`() {
+        assertTrue(RobotAlerts(context).raise(RobotAlertKind.PLANO_VENCIDO))
+        notifications.cancelAll() // a atualização esvaziou a bandeja
+
+        RobotWatchdogReceiver().onReceive(context, Intent(Intent.ACTION_MY_PACKAGE_REPLACED))
+
+        assertTrue("sem isto o vigia recebia false e se desligava sem a dona saber", RobotAlerts(context).raise(RobotAlertKind.PLANO_VENCIDO))
+        assertNotNull(alert())
     }
 
     // ---------- parada por falhas: o aviso não pode se perder para sempre ----------

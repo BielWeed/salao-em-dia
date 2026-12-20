@@ -269,17 +269,18 @@ internal object RobotWatchdog {
      * alarme (daqui a ~10 minutos) já conta como segunda rodada: se 10 minutos depois ele ainda não voltou, tenta
      * religar de novo e avisa.
      *
-     * [rebooted]: foi o celular que reiniciou (a bandeja nasceu vazia). Numa atualização do app a bandeja continua como
-     * estava, então o aviso de parada que ela já mostra não pode ser esquecido.
+     * [trayCleared]: a bandeja foi esvaziada pelo Android. É sempre verdade: no reinício ela nasce vazia e, na atualização
+     * do app, o sistema cancela as notificações do pacote (REASON_PACKAGE_CHANGED), mesmo com EXTRA_REPLACING. Então o
+     * "já avisei" gravado não vale mais e o vigia precisa poder avisar de novo.
      */
-    fun onBootOrUpdate(context: Context, rebooted: Boolean = false) {
+    fun onBootOrUpdate(context: Context, trayCleared: Boolean = true) {
         val app = context.applicationContext
         try {
             UpdateNotification.clearIfInstalled(app)
         } catch (error: Exception) {
             Log.w(TAG, "limpeza de aviso de atualização no boot falhou: ${error.javaClass.simpleName}")
         }
-        if (rebooted) {
+        if (trayCleared) {
             try {
                 RobotAlerts(app).forgetAfterReboot()
             } catch (error: Exception) {
@@ -327,7 +328,7 @@ class RobotWatchdogReceiver : BroadcastReceiver() {
         }
         val work: () -> Unit = when (action) {
             RobotWatchdog.ACTION_TICK -> { { RobotWatchdog.run(context, expectedAt) } }
-            Intent.ACTION_BOOT_COMPLETED -> { { RobotWatchdog.onBootOrUpdate(context, rebooted = true) } }
+            Intent.ACTION_BOOT_COMPLETED -> { { RobotWatchdog.onBootOrUpdate(context) } }
             Intent.ACTION_MY_PACKAGE_REPLACED -> { { RobotWatchdog.onBootOrUpdate(context) } }
             else -> return
         }

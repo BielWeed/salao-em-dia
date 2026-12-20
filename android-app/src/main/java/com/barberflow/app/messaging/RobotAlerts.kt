@@ -94,8 +94,8 @@ internal class RobotAlerts(
     }
 
     /**
-     * O celular reiniciou: a bandeja nasceu vazia, então um aviso que o app lembra ter postado já não existe. Esquece o
-     * "já avisei" SEM mexer na bandeja (um aviso postado agora, por este processo, continua lá) e sem mexer na guarda de
+     * O celular reiniciou ou o app foi atualizado: a bandeja foi esvaziada, então um aviso que o app lembra ter postado
+     * já não existe. Esquece o "já avisei" SEM mexer na bandeja (um aviso postado agora, por este processo, continua lá) e sem mexer na guarda de
      * som de 30 min. Sem isto, o vigia achava que a dona já sabia e nunca mais avisava daquela parada.
      */
     fun forgetAfterReboot() = synchronized(LOCK) {

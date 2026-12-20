@@ -42,9 +42,9 @@ internal object StoppedWithoutWarning {
             val rebooted = bootCount >= 0 && state.lastBootCount != bootCount
             state.lastVersionCode = versionCode
             state.lastBootCount = bootCount
-            // Celular reiniciado (mesmo que o aviso de boot nunca tenha chegado, como em alguns MIUI e Samsung): a bandeja
-            // nasceu vazia, então o "já avisei" gravado antes do reinício não vale mais.
-            if (rebooted) RobotAlerts(app).forgetAfterReboot()
+            // Celular reiniciado (mesmo que o aviso de boot nunca tenha chegado, como em alguns MIUI e Samsung) ou app
+            // atualizado (idem): a bandeja foi esvaziada pelo Android, então o "já avisei" gravado antes não vale mais.
+            if (rebooted || updated) RobotAlerts(app).forgetAfterReboot()
             if (!wasConnected) return
             // A marca é sempre limpa: este processo começa do zero e só `onListenerConnected` a liga de novo.
             state.lastKnownConnected = false
