@@ -554,7 +554,18 @@ class OperationalMessageProcessor(
                     for (confirmation in confirmationResult.eligible) {
                         add(confirmation to true)
                     }
-                    if (confirmationsOnly) return@buildList
+                    if (confirmationsOnly) {
+                        // Aviso do pedido de atendente ainda pendente (a conversa já está em HUMAN): sai com a confirmação.
+                        // Só o aviso; o prompt de um balão velho pode já não casar com o estado da conversa.
+                        if (stillWaitingForBarber) {
+                            dao.pendingOutboxForConversation(batch.identityHash)
+                                .lastOrNull { HumanWaiting.isNotice(it.deduplicationKey) && it.attempts < 3 }
+                                ?.let { notice ->
+                                    if (none { it.first.id == notice.id }) add(notice to false)
+                                }
+                        }
+                        return@buildList
+                    }
                     val latestOutboxId = "reply:${latestInbound.eventKey}"
                     val pendingPrompt = dao.outboxMessage(latestOutboxId)
                         ?.takeIf { it.conversationId == batch.identityHash && it.state == "PENDING" && it.attempts < 3 }
