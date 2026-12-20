@@ -1849,6 +1849,56 @@ class LocalDataTransferTest {
     }
 
     @Test(timeout = 30_000)
+    fun `caca G5 - an Error that is not OOM after the commit is a pending cleanup and still resets the robot memory`() = withDatabase { db ->
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val failingEncaixeContext = object : ContextWrapper(context) {
+            override fun getApplicationContext(): Context = this
+            override fun getSharedPreferences(name: String?, mode: Int): SharedPreferences {
+                if (name == "barber_flow_agenda") throw AssertionError("falha de plataforma ao gravar permitirEncaixe")
+                return super.getSharedPreferences(name, mode)
+            }
+        }
+        val resets = java.util.concurrent.atomic.AtomicInteger(0)
+        val hook: () -> Unit = { resets.incrementAndGet() }
+        DataMaintenanceLock.addMaintenanceHook(hook)
+        try {
+            seedBackup(db)
+            val backup = JSONObject(LocalDataTransfer(db, context = context).exportJson()).apply {
+                getJSONObject("tables").getJSONArray("clients").getJSONObject(0).put("name", "Cliente Restaurado")
+                put("settings", JSONObject().put("permitirEncaixe", true))
+            }.toString().toByteArray(Charsets.UTF_8)
+
+            // Restaurar: o banco ja foi trocado; um Error (que nao e OOM) ao gravar a preferencia e limpeza pendente, nunca falha
+            // "antes de gravar" (isso pularia o reset da memoria do robo e desfaria a pausa com o banco ja trocado).
+            val restored = restoreBackupFromUri(
+                context = failingEncaixeContext,
+                db = db,
+                uri = Uri.parse("content://barberflow.test/document/restore-error.json"),
+                openInputStream = { _, _ -> ByteArrayInputStream(backup) },
+                pauseBeforeWrite = {},
+                clearPreferences = {},
+            )
+            assertEquals(RestoreCompletion.PREFERENCES_CLEANUP_PENDING, restored)
+            assertEquals("Cliente Restaurado", db.dao().client("client")?.name)
+            assertEquals("o banco foi trocado: a memoria do robo e zerada", 1, resets.get())
+
+            // Apagar: mesmo contrato.
+            val erased = eraseAllLocalData(
+                pauseBeforeWrite = {},
+                erase = { LocalDataTransfer(db).erase(failingEncaixeContext) },
+                clearPreferences = {},
+            )
+            assertEquals(RestoreCompletion.PREFERENCES_CLEANUP_PENDING, erased)
+            assertNull(db.dao().client("client"))
+            assertEquals(2, resets.get())
+            assertFalse(DataMaintenanceLock.isMaintenanceActive)
+        } finally {
+            DataMaintenanceLock.removeMaintenanceHook(hook)
+            limparPermitirEncaixe(context)
+        }
+    }
+
+    @Test(timeout = 30_000)
     fun `backup exports and restores appointment priceCents, fills legacy backups from backup service price, and rejects invalid values`() = withDatabase { db ->
         db.dao().saveService(ServiceEntity("cut", "Corte", 30, 5000L, true))
         db.dao().saveService(ServiceEntity("free", "Avaliação", 15, 0L, true))

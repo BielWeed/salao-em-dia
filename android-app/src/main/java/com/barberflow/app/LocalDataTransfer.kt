@@ -443,8 +443,10 @@ class LocalDataTransfer(
                 } catch (_: OutOfMemoryError) {
                     // The database transaction has already committed. Never claim rollback here.
                     RestoreCompletion.PREFERENCES_CLEANUP_PENDING
-                } catch (_: Exception) {
-                    // The database transaction has already committed. Never claim rollback here.
+                } catch (_: Throwable) {
+                    // The database transaction has already committed. Never claim rollback here. Qualquer Error (não só OOM)
+                    // cai aqui: se subisse, undoPauseIfItFailed o trataria como falha ANTES de gravar (desfaria a pausa e
+                    // pularia o reset da memória do robô) com o banco já trocado.
                     RestoreCompletion.PREFERENCES_CLEANUP_PENDING
                 }
             } else {
@@ -1446,7 +1448,8 @@ class LocalDataTransfer(
                     throw cancelled
                 } catch (_: OutOfMemoryError) {
                     RestoreCompletion.PREFERENCES_CLEANUP_PENDING
-                } catch (_: Exception) {
+                } catch (_: Throwable) {
+                    // Idem à restauração: o banco já foi apagado, então qualquer Error é limpeza pendente, nunca "falhou antes".
                     RestoreCompletion.PREFERENCES_CLEANUP_PENDING
                 }
             } else {
