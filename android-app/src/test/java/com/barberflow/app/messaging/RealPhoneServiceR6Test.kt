@@ -1120,4 +1120,86 @@ class RealPhoneServiceR6Test {
             keysDir.deleteRecursively()
         }
     }
+
+    // ---------- Caca A, achado 3 (servico): fala do dono em notificacao dispensada fica gravada no banco ----------
+
+    @Test(timeout = 60_000)
+    fun `caca A3 - owner reply in a notification dismissed before the worker arrived pauses the chat in the database`() = runBlocking {
+        File(context.noBackupFilesDir, "activation.v1").delete()
+        ActivationRuntime.resetForTest()
+        val keysDir = File(context.cacheDir, "a3-keys-${System.nanoTime()}").apply { mkdirs() }
+        Settings.Secure.putString(context.contentResolver, Settings.Secure.ANDROID_ID, "0123456789abcdef")
+        val keys = TestKeys(keysDir)
+        val deviceId = DeviceCode.deviceIdFor("0123456789abcdef", context.packageName)
+        val activation = ActivationRuntime.newController(context, keys.verifier)
+        activation.initialize()
+        assertEquals(ActivationResult.ACTIVATED, activation.activate(keys.issuer().issue(deviceId)))
+        ActivationRuntime.setForTest(activation)
+
+        val settings = MessagingSettings(context).apply {
+            setListenerConnected(false)
+            clearLocalData()
+            operationalEnabled = true
+            paused = false
+        }
+        val memoryDb = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java).build().also {
+            it.openHelper.writableDatabase
+        }
+        val controller = Robolectric.buildService(WhatsAppNotificationService::class.java).create()
+        try {
+            val dao = memoryDb.dao()
+            dao.saveSettings(BotSettingsEntity(paused = true))
+            dao.saveClient(ClientEntity("client-a3", "João Silva", ""))
+            val now = System.currentTimeMillis()
+            val self = Person.Builder().setName("Loja").setKey("self").build()
+            val peer = Person.Builder().setName("João Silva").setKey("peer-a3").build()
+            val sbn = StatusBarNotification(
+                "com.whatsapp.w4b", "com.whatsapp.w4b", 1, null, 0, 0, 0,
+                Notification.Builder(context, "test")
+                    .setSmallIcon(android.R.drawable.ic_dialog_info)
+                    .setShortcutId("chat-a3")
+                    .setStyle(
+                        Notification.MessagingStyle(self)
+                            .setGroupConversation(false)
+                            .addMessage(Notification.MessagingStyle.Message("oi", now - 6_000L, peer))
+                            .addMessage(Notification.MessagingStyle.Message("Pode deixar que eu atendo", now - 4_000L, self)),
+                    )
+                    .build(),
+                Process.myUserHandle(),
+                now - 4_000L,
+            )
+            val batch = requireNotNull(OperationalNotificationParser.parse("com.whatsapp.w4b", 7L, sbn.notification))
+            val chatId = batch.identityHash
+            val bindings = ConversationBindings(memoryDb)
+            bindings.observe(chatId, "João Silva", now - 30_000L)
+            assertTrue(bindings.link(chatId, "client-a3"))
+            assertTrue(bindings.resume(chatId, 0))
+
+            val service = controller.get()
+            service.databaseProvider = { memoryDb }
+            service.profileSerialProvider = { 7L }
+            service.activeNotificationsProvider = { emptyArray() }
+            service.onListenerConnected()
+
+            // O dono respondeu pela notificacao e ela saiu da bandeja (dispensada) antes de o robo chegar nela.
+            val tray = AtomicBoolean(true)
+            service.activeNotificationsProvider = { if (tray.get()) arrayOf(sbn) else emptyArray() }
+            service.operationalAttemptHandler = null
+            tray.set(false)
+            service.onNotificationPosted(sbn)
+            withTimeout(20_000) {
+                while (bindings.get(chatId)?.paused != true) delay(50)
+            }
+            assertTrue(bindings.get(chatId)!!.paused)
+            assertTrue(shadowOf(context).broadcastIntents.isEmpty())
+        } finally {
+            controller.destroy()
+            memoryDb.close()
+            settings.setListenerConnected(false)
+            settings.clearLocalData()
+            ActivationRuntime.resetForTest()
+            File(context.noBackupFilesDir, "activation.v1").delete()
+            keysDir.deleteRecursively()
+        }
+    }
 }

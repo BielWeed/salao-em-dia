@@ -658,7 +658,22 @@ class WhatsAppNotificationService : NotificationListenerService() {
         }
         if (!currentMatches()) {
             // Bandeja ilegível por um instante (não "sumiu"): nada foi gravado ainda, relê em 1 s (o despachante limita as tentativas).
-            return if (trayUnreadableSeen.get()) RetryDirective(clock() + TRAY_UNREADABLE_RETRY_MS) else null
+            if (trayUnreadableSeen.get()) return RetryDirective(clock() + TRAY_UNREADABLE_RETRY_MS)
+            // Notificação dispensada ou trocada antes do robô chegar: não responde, mas a fala do dono nela precisa pausar a
+            // conversa NO BANCO (a memória da fila some se o serviço for recriado).
+            if (batch.events.any { it.own } || work.carriedOwnEvents.isNotEmpty()) {
+                OperationalMessageProcessor(
+                    db = db,
+                    adapter = object : MessagingAdapter {
+                        override suspend fun send(conversationId: String, body: String): SendResult =
+                            SendResult.Unavailable("Notificação indisponível")
+                    },
+                    enabled = { authorized() },
+                    now = { clock() },
+                    settings = settings,
+                ).recordOwnerSpeechOfStaleBatch(batch, work.carriedOwnEvents)
+            }
+            return null
         }
         val bindings = ConversationBindings(db)
         val state = watchState()

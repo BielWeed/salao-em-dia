@@ -255,7 +255,7 @@ class PeakRaceHolesTest {
         try {
             dispatcher.enqueue(snapshot(chat, listOf(m1, owner)), "k-1")
             withTimeout(10_000) { firstDone.await() }
-            assertFalse(bindings.get(chat)!!.paused)
+            assertTrue("a fala do dono do lote descartado já fica gravada no banco", bindings.get(chat)!!.paused)
             dispatcher.enqueue(snapshot(chat, listOf(m3)), "k-2")
             withTimeout(20_000) { secondDone.await() }
 
@@ -668,4 +668,67 @@ class PeakRaceHolesTest {
         database.openHelper.writableDatabase.query(
             SimpleSQLiteQuery("SELECT 1 FROM inbound_events WHERE eventKey = ? LIMIT 1", arrayOf<Any>(eventKey)),
         ).use { cursor -> cursor.moveToFirst() }
+
+    // ---------- Caca A, achado 3: fala do dono num lote descartado como velho sobrevive a queda do servico ----------
+
+    @Test(timeout = 60_000)
+    fun `caca A3 - owner reply of a discarded item still pauses after the service is recreated`() = runBlocking {
+        val owner = event("a3-own", "Pode deixar que eu atendo", own = true, time = clock - 4_000)
+        val m1 = event("a3-m1", "oi", time = clock - 6_000)
+        val m3 = event("a3-m3", "quero cortar", time = clock - 1_000)
+        val firstDone = CompletableDeferred<Unit>()
+        val scope1 = newScope()
+        val dispatcher1 = OperationalEventDispatcher(
+            scope = scope1,
+            now = { clock },
+            processAttempt = { work ->
+                // O dono respondeu pela notificacao e ela saiu da bandeja antes do worker chegar: lote descartado.
+                processorAt(clock, snapshotCurrent = false).process(work.batch, work.receivedAt, work.carriedOwnEvents)
+                firstDone.complete(Unit)
+                null
+            },
+        )
+        try {
+            dispatcher1.enqueue(snapshot(chat, listOf(m1, owner)), "k-1")
+            withTimeout(10_000) { firstDone.await() }
+        } finally {
+            dispatcher1.stopAndJoin()
+            scope1.cancel()
+        }
+        // O servico foi recriado (religacao do ouvinte, processo morto): a fila nova nao lembra da fala do dono.
+        val secondDone = CompletableDeferred<Unit>()
+        val results = CopyOnWriteArrayList<SendResult?>()
+        val scope2 = newScope()
+        val dispatcher2 = OperationalEventDispatcher(
+            scope = scope2,
+            now = { clock },
+            processAttempt = { work ->
+                results += processorAt(clock).process(work.batch, work.receivedAt, work.carriedOwnEvents)
+                secondDone.complete(Unit)
+                null
+            },
+        )
+        try {
+            dispatcher2.enqueue(snapshot(chat, listOf(m3)), "k-2")
+            withTimeout(20_000) { secondDone.await() }
+            assertNull("o dono respondeu antes: o robo nao responde por cima", results.single())
+            assertTrue(bindings.get(chat)!!.paused)
+            assertTrue(fake.sent.isEmpty())
+            assertFalse(hasReplyRow("reply:a3-m3"))
+        } finally {
+            dispatcher2.stopAndJoin()
+            scope2.cancel()
+        }
+    }
+
+    @Test(timeout = 60_000)
+    fun `caca A3 - control - discarded item with only client messages does not pause and the next message is answered`() = runBlocking {
+        val m1 = event("a3c-m1", "oi", time = clock - 6_000)
+        val m3 = event("a3c-m3", "quero cortar", time = clock - 1_000)
+        assertNull(processorAt(clock, snapshotCurrent = false).process(batch(m1)))
+        assertFalse(bindings.get(chat)!!.paused)
+        assertEquals(SendResult.Sent, processorAt(clock).process(batch(m3)))
+        assertFalse(bindings.get(chat)!!.paused)
+        assertEquals(1, fake.sent.size)
+    }
 }

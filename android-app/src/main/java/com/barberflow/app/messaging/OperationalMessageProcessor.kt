@@ -240,7 +240,11 @@ class OperationalMessageProcessor(
             }
             return@withLock null
         }
-        if (!snapshotCurrent()) return@withLock null
+        if (!snapshotCurrent()) {
+            // Notificação dispensada ou trocada: o lote não responde, mas a fala do dono nele é fato e precisa pausar a conversa.
+            pauseForOwnerSpeechOfStaleBatch(batch.identityHash, eventsAndCarried.filter { it.own }, currentTime)
+            return@withLock null
+        }
         if (!isAndroidSupportedForRobot(sdkInt)) {
             if (settings != null && events.any { !it.own && !it.media && !isEventSeen(it.eventKey) }) {
                 recordSilence(batch, UNSUPPORTED_ANDROID_ROBOT_MESSAGE)
@@ -1059,6 +1063,57 @@ class OperationalMessageProcessor(
      */
     private fun listenerDroppedWhileOn(): Boolean =
         settings != null && settings.operationalEnabled && !settings.paused && !settings.listenerConnected
+
+    /**
+     * Lote que a bandeja já não confirma (notificação dispensada ou trocada antes do robô chegar): ele não pode responder,
+     * mas a fala do dono nele aconteceu. Sem gravá-la, uma queda do serviço (a memória da fila é só RAM) faria o robô
+     * responder por cima do dono na próxima mensagem. Só pausa conversa que já existe, ligada e sem pausa; nunca responde
+     * nem cria vínculo. Repetir é seguro: o evento gravado não pausa duas vezes.
+     */
+    private suspend fun pauseForOwnerSpeechOfStaleBatch(
+        conversationId: String,
+        ownEvents: List<OperationalEvent>,
+        currentTime: Long,
+    ) {
+        if (ownEvents.isEmpty() || !isAndroidSupportedForRobot(sdkInt) || !enabled()) return
+        db.withTransaction {
+            val dao = db.dao()
+            val binding = dao.messagingBinding(conversationId) ?: return@withTransaction
+            if (binding.blocked || binding.paused) return@withTransaction
+            var ownerSpoke = false
+            for (event in ownEvents) {
+                if (event.timestamp <= binding.automationSince) continue
+                if (dao.insertEvent(InboundEventEntity(event.eventKey, currentTime)) != -1L &&
+                    isHumanOwnSpeech(conversationId, event)
+                ) {
+                    ownerSpoke = true
+                }
+            }
+            if (ownerSpoke) ConversationBindings(db).pause(conversationId, now = currentTime)
+        }
+    }
+
+    /** Mesma proteção para o serviço, que descarta o lote antes de chamar [process] quando a bandeja não o confirma. */
+    internal suspend fun recordOwnerSpeechOfStaleBatch(
+        batch: OperationalBatch,
+        carriedOwnEvents: List<OperationalEvent> = emptyList(),
+    ) {
+        DataMaintenanceLock.withProcessingIfIdle {
+            val currentTime = now()
+            if (currentTime < 0 || !batch.identityHash.matches(IDENTITY_HASH_REGEX)) return@withProcessingIfIdle Unit
+            val own = (batch.events + carriedOwnEvents).asSequence()
+                .filter {
+                    it.own && it.eventKey.isNotBlank() && it.body.isNotBlank() && it.body.length <= 4096 &&
+                        it.timestamp > 0 && it.timestamp <= currentTime &&
+                        OperationalEventAge.observableOwn(it.timestamp, currentTime)
+                }
+                .distinctBy { it.eventKey }
+                .sortedBy { it.timestamp }
+                .take(25)
+                .toList()
+            pauseForOwnerSpeechOfStaleBatch(batch.identityHash, own, currentTime)
+        }
+    }
 
     private suspend fun cancelItem(item: DispatchItem) {
         db.dao().cancelOutboxById(item.outboxId)
