@@ -499,6 +499,10 @@ class OperationalMessageProcessor(
                 val inboundEvents = inboundInWindow.filter { !it.media }
                 val batchOutboxIds = inboundEvents.asSequence().map { "reply:${it.eventKey}" }.toSet()
                 val latestInbound = inboundEvents.lastOrNull()
+                // Confirmação de horário já gravado cuja mensagem de origem segue intacta na notificação: sai mesmo quando um
+                // balão POSTERIOR foi apagado (toque duplo e o 2º apagado). Só confirmações: o prompt do balão velho pode já
+                // não casar com o estado da conversa.
+                var confirmationsOnly = false
                 if (latestInbound == null || latestInbound.timestamp != effectiveBinding.lastProcessedAt) {
                     recordIgnoredInbound(ignoredInbound, currentTime, advancedBinding)
                     // Balão de confirmação apagado (vira mídia/placeholder no mesmo segundo) ou substituído só por mídia.
@@ -509,8 +513,9 @@ class OperationalMessageProcessor(
                             if (!snapshotCurrent()) throw StaleBatchException()
                             droppedConfirmationClientId = existingClient
                         }
+                        confirmationsOnly = confirmationResult.eligible.isNotEmpty()
                     }
-                    return@withTransaction TransactionOutcome.Nothing
+                    if (!confirmationsOnly || latestInbound == null) return@withTransaction TransactionOutcome.Nothing
                 }
                 val shouldResetBackoff = resetBackoffOnEmpty || ignoredInbound.isNotEmpty() || newOwnEcho
                 val session = dao.conversation(batch.identityHash)
@@ -526,6 +531,7 @@ class OperationalMessageProcessor(
                     for (confirmation in confirmationResult.eligible) {
                         add(confirmation to true)
                     }
+                    if (confirmationsOnly) return@buildList
                     val latestOutboxId = "reply:${latestInbound.eventKey}"
                     val pendingPrompt = dao.outboxMessage(latestOutboxId)
                         ?.takeIf { it.conversationId == batch.identityHash && it.state == "PENDING" && it.attempts < 3 }

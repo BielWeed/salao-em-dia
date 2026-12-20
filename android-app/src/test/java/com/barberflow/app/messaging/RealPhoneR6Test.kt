@@ -492,4 +492,74 @@ class RealPhoneR6Test : BarberWaitingTestBase() {
             settings.dismissedConfirmationWarnings,
         )
     }
+
+    // ---------- Caca A, achado 1: balao apagado durante a espera nao pode prender a confirmacao do primeiro ----------
+
+    @Test fun `caca A1 - second balloon deleted during the wait still sends the confirmation of the first`() = runBlocking {
+        goToReview()
+        t += 1_000L
+        val firstTs = t
+        val first = event("a1-m1", "1", firstTs)
+
+        // Balao 1 ("1" = confirmar): grava o horario e a confirmacao fica PENDING (a bandeja mudou durante a espera).
+        var valid = true
+        assertNull(
+            proc(pacing = ReplyPacing { valid = false }, snapshotCurrent = { valid }).process(batch(first)),
+        )
+        assertEquals(1, db.dao().appointments().first().count { it.status == "CONFIRMED" })
+        assertEquals("PENDING", db.dao().outboxMessage("reply:a1-m1")?.state)
+
+        // Balao 2 (toque duplo): repetido, nao gera 2a resposta, mas avanca a marca de leitura da conversa.
+        t = firstTs + 2_000L
+        val secondTs = t
+        valid = true
+        assertNull(
+            proc(pacing = ReplyPacing { valid = false }, snapshotCurrent = { valid }).process(
+                batch(first, event("a1-m2", "1", secondTs)),
+            ),
+        )
+        assertEquals(secondTs, db.dao().messagingBinding(chat)?.lastProcessedAt)
+        assertEquals("PENDING", db.dao().outboxMessage("reply:a1-m1")?.state)
+        assertTrue(sent().isEmpty())
+
+        // O cliente apaga o balao 2 para todos: o 1 segue intacto na notificacao e a confirmacao ainda vale.
+        t = secondTs + 1_000L
+        val deleted = OperationalEvent("a1-m2-gone", "🚫 Mensagem apagada", secondTs, own = false, media = true, mediaFromBodyOnly = true)
+        assertEquals(SendResult.Sent, proc().process(batch(first, deleted)))
+        assertEquals("SENT", db.dao().outboxMessage("reply:a1-m1")?.state)
+        assertEquals(1, sent().size)
+        assertTrue(sent().single(), sent().single().contains("Horário confirmado"))
+        assertTrue(settings.dismissedConfirmationWarnings.isEmpty())
+
+        // Nunca sai duas vezes: reler a mesma notificacao nao reenvia.
+        t += 1_000L
+        assertNull(proc().process(batch(first, deleted)))
+        assertEquals(1, sent().size)
+        assertEquals(1, db.dao().appointments().first().count { it.status == "CONFIRMED" })
+    }
+
+    @Test fun `caca A1 - control - the first balloon deleted too still cancels the confirmation and warns`() = runBlocking {
+        goToReview()
+        t += 1_000L
+        val firstTs = t
+        val first = event("a1c-m1", "1", firstTs)
+        var valid = true
+        assertNull(proc(pacing = ReplyPacing { valid = false }, snapshotCurrent = { valid }).process(batch(first)))
+        t = firstTs + 2_000L
+        val secondTs = t
+        valid = true
+        assertNull(
+            proc(pacing = ReplyPacing { valid = false }, snapshotCurrent = { valid }).process(
+                batch(first, event("a1c-m2", "1", secondTs)),
+            ),
+        )
+        // Os dois baloes viram "apagada": nada da confirmacao pode sair, e a dona e avisada.
+        t = secondTs + 1_000L
+        val gone1 = OperationalEvent("a1c-m1-gone", "🚫 Mensagem apagada", firstTs, own = false, media = true, mediaFromBodyOnly = true)
+        val gone2 = OperationalEvent("a1c-m2-gone", "🚫 Mensagem apagada", secondTs, own = false, media = true, mediaFromBodyOnly = true)
+        assertNull(proc().process(batch(gone1, gone2)))
+        assertTrue(sent().isEmpty())
+        assertEquals("CANCELLED", db.dao().outboxMessage("reply:a1c-m1")?.state)
+        assertEquals(1, settings.dismissedConfirmationWarnings.size)
+    }
 }
