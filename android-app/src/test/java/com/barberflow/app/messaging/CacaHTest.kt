@@ -333,7 +333,6 @@ class CacaHTest : BarberWaitingTestBase() {
 
     // ---------- Extras do Salao: restauracao/apagar dados e aviso de versao retirada ----------
 
-    @Ignore("caca H: defeito extra 1 reproduzido, aguardando correcao")
     @Test fun `caca H extra1 - restore - an Error that is not out of memory while clearing preferences after the commit reports cleanup pending`() = runBlocking {
         val result = runCatching {
             restoreThenClearPreferences(restore = {}, clearPreferences = { throw NoClassDefFoundError("falha ao limpar as preferencias") })
@@ -341,7 +340,6 @@ class CacaHTest : BarberWaitingTestBase() {
         assertEquals("o banco ja gravou: nunca pode escapar como falha", RestoreCompletion.PREFERENCES_CLEANUP_PENDING, result.getOrNull())
     }
 
-    @Ignore("caca H: defeito extra 1 reproduzido, aguardando correcao")
     @Test fun `caca H extra1 - erase all - an Error that is not out of memory while clearing preferences after the commit reports cleanup pending`() = runBlocking {
         val result = runCatching {
             eraseAllLocalData(

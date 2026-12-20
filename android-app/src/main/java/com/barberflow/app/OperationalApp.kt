@@ -782,11 +782,9 @@ internal suspend fun eraseAllLocalData(
         RestoreCompletion.COMPLETE
     } catch (cancelled: kotlinx.coroutines.CancellationException) {
         throw cancelled
-    } catch (_: OutOfMemoryError) {
-        // The database deletion has already committed. Never claim rollback here.
-        RestoreCompletion.PREFERENCES_CLEANUP_PENDING
-    } catch (_: Exception) {
-        // The database deletion has already committed. Never claim rollback here.
+    } catch (_: Throwable) {
+        // The database deletion has already committed. Never claim rollback here: any failure (an Error that is not
+        // out of memory, like NoClassDefFoundError, included) is cleanup pending, never a crash.
         RestoreCompletion.PREFERENCES_CLEANUP_PENDING
     }
     if (eraseCompletion == RestoreCompletion.PREFERENCES_CLEANUP_PENDING ||
