@@ -9,7 +9,6 @@ import com.barberflow.app.activation.ActivationRuntime
 import com.barberflow.app.data.AppDatabase
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
-import org.junit.Ignore
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.Robolectric
@@ -135,7 +134,6 @@ class OwnerSpeechRecordFailureTest {
         }
     }
 
-    @Ignore("caca H: defeito extra 2 reproduzido, aguardando correcao")
     @Test(timeout = 30_000)
     fun `caca H extra2 - the listener drops while the write fails on the connected path - the error still rises`() {
         File(context.noBackupFilesDir, "activation.v1").delete()
@@ -178,7 +176,6 @@ class OwnerSpeechRecordFailureTest {
         }
     }
 
-    @Ignore("caca H: defeito extra 2 reproduzido, aguardando correcao")
     @Test(timeout = 30_000)
     fun `caca H extra2 - the listener comes back while the write fails on the down path - the error stays a log line`() {
         File(context.noBackupFilesDir, "activation.v1").delete()

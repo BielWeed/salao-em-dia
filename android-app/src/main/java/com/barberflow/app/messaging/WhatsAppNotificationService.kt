@@ -619,6 +619,8 @@ class WhatsAppNotificationService : NotificationListenerService() {
     /** Grava a fala do dono de um item que a bandeja não confirma (ou que o ouvinte caído não deixa conferir). Nunca responde. */
     private suspend fun recordOwnerSpeechOfStaleWork(work: QueuedOperationalWork) {
         if (work.batch.events.none { it.own } && work.carriedOwnEvents.isEmpty()) return
+        // Lido ANTES de gravar: reler dentro do catch acusa o estado de depois da falha, e o ouvinte pode ter mudado no meio.
+        val wasConnected = settings.listenerConnected
         try {
             OperationalMessageProcessor(
                 db = db,
@@ -634,7 +636,7 @@ class WhatsAppNotificationService : NotificationListenerService() {
             throw cancelled
         } catch (error: RuntimeException) {
             // Com o ouvinte caído isto é um extra: falha ao gravar não pode virar parada fatal do robô (antes nada era gravado).
-            if (settings.listenerConnected) throw error
+            if (wasConnected) throw error
             Log.w("BarberFlow", "Fala do dono não gravada com o ouvinte caído: ${error.javaClass.simpleName}")
         }
     }
