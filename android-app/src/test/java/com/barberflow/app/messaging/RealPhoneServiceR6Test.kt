@@ -415,6 +415,81 @@ class RealPhoneServiceR6Test {
         }
     }
 
+    @Test(timeout = 30_000)
+    fun `caca G3 - service - listener drops with the dismissed owner speech queued - pauses the chat from the speech and sends nothing`() = runBlocking {
+        val settings = MessagingSettings(context).apply {
+            setListenerConnected(false)
+            clearLocalData()
+            operationalEnabled = true
+            paused = false
+        }
+        val memoryDb = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java).build().also {
+            it.openHelper.writableDatabase
+        }
+        val controller = Robolectric.buildService(WhatsAppNotificationService::class.java).create()
+        try {
+            val service = controller.get()
+            service.databaseProvider = { memoryDb }
+            service.profileSerialProvider = { 7L }
+            // Bandeja vazia: a notificacao ja foi dispensada.
+            service.activeNotificationsProvider = { emptyArray() }
+            val handled = Channel<QueuedOperationalWork>(Channel.UNLIMITED)
+            service.operationalAttemptHandler = { work ->
+                // O ouvinte cai com o item ainda na fila: o servico segue para o processamento real (`?:`) com ele caido.
+                ConversationBindings(memoryDb).observe(work.batch.identityHash, "Cliente", System.currentTimeMillis())
+                settings.setListenerConnected(false)
+                handled.send(work)
+                null
+            }
+            service.onListenerConnected()
+
+            val now = System.currentTimeMillis()
+            val self = Person.Builder().setName("Loja").setKey("self").build()
+            val peer = Person.Builder().setName("Cliente").setKey("peer-1").build()
+            val ownAt = now - 1_000L
+            service.onNotificationPosted(
+                StatusBarNotification(
+                    "com.whatsapp.w4b", "com.whatsapp.w4b", 1, null, 0, 0, 0,
+                    Notification.Builder(context, "test")
+                        .setSmallIcon(android.R.drawable.ic_dialog_info)
+                        .setShortcutId("chat-g3-1")
+                        .setStyle(
+                            Notification.MessagingStyle(self)
+                                .setGroupConversation(false)
+                                .addMessage(Notification.MessagingStyle.Message("oi", now - 2_000L, peer))
+                                .addMessage(Notification.MessagingStyle.Message("Pode deixar que eu atendo", ownAt, self)),
+                        )
+                        .build(),
+                    Process.myUserHandle(),
+                    now - 1_000L,
+                ),
+            )
+            val work = withTimeout(10_000) { handled.receive() }
+            assertTrue(work.batch.events.any { it.own })
+            val id = work.batch.identityHash
+
+            var pausedAt = 0L
+            repeat(100) {
+                val binding = memoryDb.dao().messagingBinding(id)
+                if (binding != null && binding.paused) pausedAt = binding.pausedAt
+                if (pausedAt != 0L) return@repeat
+                delay(100)
+            }
+            assertEquals("a fala da dona precisa pausar a conversa mesmo com o ouvinte caido", ownAt, pausedAt)
+            assertTrue("so a fala da dona e gravada, nunca a mensagem do cliente", work.batch.events.filter { !it.own }.none {
+                memoryDb.openHelper.writableDatabase.query(
+                    androidx.sqlite.db.SimpleSQLiteQuery("SELECT 1 FROM inbound_events WHERE eventKey = ?", arrayOf<Any>(it.eventKey)),
+                ).use { c -> c.moveToFirst() }
+            })
+            assertTrue("nada e enviado", memoryDb.dao().pendingOutboxForConversation(id).isEmpty())
+        } finally {
+            controller.destroy()
+            memoryDb.close()
+            settings.setListenerConnected(false)
+            settings.clearLocalData()
+        }
+    }
+
     // ---------- B6: bandeja ilegível não pode virar aviso falso de confirmação dispensada ----------
 
     @Test(timeout = 30_000)
