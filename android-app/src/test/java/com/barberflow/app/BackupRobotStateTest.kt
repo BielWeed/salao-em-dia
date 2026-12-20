@@ -9,6 +9,7 @@ import androidx.test.core.app.ApplicationProvider
 import com.barberflow.app.data.*
 import com.barberflow.app.messaging.AlertSignal
 import com.barberflow.app.messaging.MessagingSettings
+import com.barberflow.app.messaging.setPausedByOwner
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.runBlocking
 import org.json.JSONObject
@@ -113,6 +114,73 @@ class BackupRobotStateTest {
             restoreThatFailsBeforeCommit(db, bytes) { IllegalStateException("disco") }
             assertTrue(messaging.paused)
             assertTrue(messaging.operationalEnabled)
+        } finally { messaging.clearLocalData() }
+    }
+
+    @Test fun `owner who pauses the robot while a restore runs keeps it paused when the restore fails`() = withDatabase { db ->
+        seed(db)
+        val bytes = backupBytes(db)
+        val messaging = freshMessaging()
+        try {
+            // A dona aperta "Pausar" (Instalacao > Conversas) com a restauracao ja em andamento.
+            val failure = restoreThatFailsBeforeCommit(db, bytes) {
+                messaging.setPausedByOwner(context, true)
+                IllegalStateException("sem espaco no aparelho")
+            }
+            assertNotNull(failure)
+            assertTrue("a ordem da dona vale mais que o desfazer da manutencao", messaging.paused)
+            assertTrue(messaging.operationalEnabled)
+        } finally { messaging.clearLocalData() }
+    }
+
+    @Test fun `owner who pauses and resumes during a failed restore leaves the robot as the owner left it`() = withDatabase { db ->
+        seed(db)
+        val bytes = backupBytes(db)
+        val messaging = freshMessaging()
+        try {
+            val failure = restoreThatFailsBeforeCommit(db, bytes) {
+                messaging.setPausedByOwner(context, true)
+                messaging.setPausedByOwner(context, false)
+                IllegalStateException("disco")
+            }
+            assertNotNull(failure)
+            assertFalse("a dona religou: nada a desfazer, segue ligado", messaging.paused)
+        } finally { messaging.clearLocalData() }
+    }
+
+    @Test fun `owner who pauses during an erase that fails keeps the robot paused`() = withDatabase { db ->
+        seed(db)
+        val messaging = freshMessaging()
+        try {
+            val pause = MaintenancePause(messaging)
+            val failure = runCatching {
+                eraseAllLocalData(
+                    pauseBeforeWrite = pause::pause,
+                    undoPauseOnFailure = pause::undo,
+                    erase = {
+                        messaging.setPausedByOwner(context, true)
+                        throw IllegalStateException("sqlite ocupado")
+                    },
+                    clearPreferences = { messaging.clearLocalData() },
+                )
+            }.exceptionOrNull()
+            assertTrue(failure is IllegalStateException)
+            assertTrue(messaging.paused)
+        } finally { messaging.clearLocalData() }
+    }
+
+    @Test fun `undo of the maintenance pause runs only once`() = withDatabase { db ->
+        seed(db)
+        val messaging = freshMessaging()
+        try {
+            val undo = messaging.pauseForMaintenance()
+            assertTrue(messaging.paused)
+            undo()
+            assertFalse(messaging.paused)
+            // Segunda chamada (ou uma pausa da dona entre as duas) nao pode religar nada.
+            messaging.setPausedByOwner(context, true)
+            undo()
+            assertTrue(messaging.paused)
         } finally { messaging.clearLocalData() }
     }
 
