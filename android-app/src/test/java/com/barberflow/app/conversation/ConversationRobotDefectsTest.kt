@@ -380,7 +380,7 @@ class ConversationRobotDefectsTest {
             "Deve usar a recusa de remarcação por profissional indisponível:\n$reply",
             reply.contains("Não é possível remarcar este agendamento porque o profissional não está mais disponível."),
         )
-        assertTrue(reply.contains("*atendente*"))
+        assertTrue(reply.contains("*3* para falar com o salão"))
         assertTrue(reply.contains("0️⃣ Menu principal"))
         assertFalse("Não pode responder 'dia indisponível':\n$reply", reply.contains("Esse dia não está mais disponível"))
         assertFalse("Não pode responder 'Nenhum dia disponível':\n$reply", reply.contains("Nenhum dia disponível"))
@@ -411,7 +411,7 @@ class ConversationRobotDefectsTest {
             val reply = requireNotNull(empty.reply)
             assertEquals(
                 "[$style] Deve enviar só o aviso de 7 dias indisponíveis sem choose_date",
-                "Nenhum dia disponível nos próximos 7 dias. Digite *atendente* para pedir ajuda.\n0️⃣ Menu principal",
+                "Nenhum dia disponível nos próximos 7 dias. Para falar com um atendente, escolha *3* no menu principal.\n0️⃣ Menu principal",
                 reply,
             )
             assertFalse("[$style] Não pode conter pergunta choose_date:\n$reply", reply.contains("Qual dia", ignoreCase = true))
@@ -449,7 +449,7 @@ class ConversationRobotDefectsTest {
         assertEquals(Step.START, emptyFromDate.session.step)
         assertNull(db.menus().get("chat-r2-from-date"))
         assertEquals(
-            "Nenhum dia disponível nos próximos 7 dias. Digite *atendente* para pedir ajuda.\n0️⃣ Menu principal",
+            "Nenhum dia disponível nos próximos 7 dias. Para falar com um atendente, escolha *3* no menu principal.\n0️⃣ Menu principal",
             emptyFromDate.reply,
         )
 
@@ -476,7 +476,7 @@ class ConversationRobotDefectsTest {
         assertEquals(Step.START, emptyFromTime.session.step)
         assertNull(db.menus().get("chat-r2-from-time"))
         assertEquals(
-            "Esse horário acabou de ser ocupado. Escolha outro:\n\nNenhum dia disponível nos próximos 7 dias. Digite *atendente* para pedir ajuda.\n0️⃣ Menu principal",
+            "Esse horário acabou de ser ocupado. Escolha outro:\n\nNenhum dia disponível nos próximos 7 dias. Para falar com um atendente, escolha *3* no menu principal.\n0️⃣ Menu principal",
             emptyFromTime.reply,
         )
 
@@ -661,7 +661,7 @@ class ConversationRobotDefectsTest {
             val reply = requireNotNull(empty.reply)
             assertEquals(
                 "[$style] Deve enviar só aviso de serviços vazios + rodapé 0",
-                "Nenhum serviço disponível no momento. Digite *atendente* para pedir ajuda.\n0️⃣ Menu principal",
+                "Nenhum serviço disponível no momento. Para falar com um atendente, escolha *3* no menu principal.\n0️⃣ Menu principal",
                 reply,
             )
             assertFalse("[$style] Não pode incluir introdução/pergunta choose_service:\n$reply", reply.contains("Qual serviço", ignoreCase = true))
@@ -696,7 +696,7 @@ class ConversationRobotDefectsTest {
             val reply = requireNotNull(empty.reply)
             assertEquals(
                 "[$style] Deve enviar só aviso de profissionais vazios + rodapé 0",
-                "Esse profissional mudou ou não está disponível.\n\nNenhum profissional disponível no momento. Digite *atendente* para pedir ajuda.\n0️⃣ Menu principal",
+                "Esse profissional mudou ou não está disponível.\n\nNenhum profissional disponível no momento. Para falar com um atendente, escolha *3* no menu principal.\n0️⃣ Menu principal",
                 reply,
             )
             assertFalse("[$style] Não pode incluir pergunta de profissional:\n$reply", reply.contains("Com quem", ignoreCase = true))
@@ -900,7 +900,7 @@ class ConversationRobotDefectsTest {
         assertEquals(Step.START, allBlocked.session.step)
         assertNull(db.menus().get("chat-all-blocked"))
         assertEquals(
-            "Nenhum dia disponível nos próximos 7 dias. Digite *atendente* para pedir ajuda.\n0️⃣ Menu principal",
+            "Nenhum dia disponível nos próximos 7 dias. Para falar com um atendente, escolha *3* no menu principal.\n0️⃣ Menu principal",
             allBlocked.reply,
         )
 
@@ -917,7 +917,7 @@ class ConversationRobotDefectsTest {
         assertEquals(Step.START, reschedBlocked.session.step)
         assertNull(db.menus().get("chat-resched-blocked"))
         assertEquals(
-            "Nenhum dia disponível nos próximos 7 dias. Digite *atendente* para pedir ajuda.\n0️⃣ Menu principal",
+            "Nenhum dia disponível nos próximos 7 dias. Para falar com um atendente, escolha *3* no menu principal.\n0️⃣ Menu principal",
             reschedBlocked.reply,
         )
     }

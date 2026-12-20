@@ -93,6 +93,8 @@ class ConversationReplyFormatter(private val db: AppDatabase) {
         val instructions = when (key) {
             "greeting", "expired" -> transition.reply.removePrefix(defaults.greeting).trimStart()
             "invalid" -> transition.reply.removePrefix(defaults.invalidInput).trimStart()
+            // Só números: o intro de `complete_menus` nunca manda digitar nada; o que sobra é a opção "0️⃣ Menu principal".
+            "complete_menus" -> transition.reply.removePrefix("Esta ação já foi concluída.").trimStart()
             "complete" -> if (intro.contains("*menu*", ignoreCase = true)) {
                 ""
             } else {

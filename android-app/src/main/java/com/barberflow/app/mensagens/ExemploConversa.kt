@@ -185,7 +185,7 @@ fun exemploConversa(
     )
     val confirmedReply = joinBlocks(
         rendered("confirmed", fullValues, withClientName = true),
-        rendered("confirmed_details", fullValues),
+        rendered("confirmed_details_menus", fullValues),
     )
 
     return listOf(

@@ -464,10 +464,10 @@ class BotCommunicationPolishTest {
         listOf("menu", "2", "1", "2").forEach { send(it) }
         val cancelled = send("1").reply!!
         val summaryIndex = cancelled.indexOf("*Corte* com *Rafa*, 17/09/2026 às 09:00.")
-        val ctaIndex = cancelled.indexOf("Para marcar outro horário, responda *menu*.")
+        val ctaIndex = cancelled.indexOf("Para marcar outro horário, volte ao menu principal.")
         assertTrue("Cancelamento deve conter o resumo:\n$cancelled", summaryIndex >= 0)
         assertTrue("Cancelamento deve conter orientação de novo agendamento:\n$cancelled", ctaIndex >= 0)
-        assertTrue("Resumo deve vir ANTES de 'Para marcar outro horário, responda *menu*.':\n$cancelled", summaryIndex < ctaIndex)
+        assertTrue("Resumo deve vir ANTES de 'Para marcar outro horário, volte ao menu principal.':\n$cancelled", summaryIndex < ctaIndex)
     }
 
     @Test
@@ -658,18 +658,12 @@ class BotCommunicationPolishTest {
                 "${style.id} não pode repetir 'Esta ação já foi concluída.':\n$reply",
                 reply.contains("Esta ação já foi concluída."),
             )
-            val expectedIntro = ConversationStyles.body("complete", style.id, style.emojis, style.formal, style.concise)
+            // Só números: a introdução do estilo e a opção "0️⃣ Menu principal"; nenhuma palavra para digitar.
+            val expectedIntro = ConversationStyles.body("complete_menus", style.id, style.emojis, style.formal, style.concise)
             assertTrue("${style.id} deve manter a introdução do estilo:\n$reply", reply.startsWith(expectedIntro))
-            assertEquals(
-                "${style.id} '*menu*' deve aparecer exatamente uma vez:\n$reply",
-                1,
-                Regex(Regex.escape("*menu*")).findAll(reply).count(),
-            )
-            if (style.id == ConversationStyles.ENXUTO) {
-                assertEquals(expectedIntro, reply)
-            } else {
-                assertTrue(reply.contains("Responda *menu* para começar novamente ou *agendamentos* para consultar."))
-            }
+            assertEquals("${style.id} resposta inteira:\n$reply", "$expectedIntro\n\n0️⃣ Menu principal", reply)
+            assertFalse("${style.id} não pode pedir a palavra menu:\n$reply", reply.contains("*menu*"))
+            assertFalse("${style.id} não pode pedir a palavra agendamentos:\n$reply", reply.contains("*agendamentos*"))
             if (!style.emojis) {
                 assertNoDecorativeEmojis("${style.id} complete", reply)
             }

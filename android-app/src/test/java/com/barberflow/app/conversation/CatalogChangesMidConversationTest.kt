@@ -263,7 +263,7 @@ class CatalogChangesMidConversationTest {
             dateReply.contains("Não é possível remarcar este agendamento porque o serviço não está mais disponível."),
         )
         assertTrue(dateReply.contains("cancelar", ignoreCase = true))
-        assertTrue(dateReply.contains("*atendente*"))
+        assertTrue(dateReply.contains("*3* para falar com o salão"))
         assertTrue(dateReply.contains("0️⃣ Menu principal"))
         assertEquals(now + 120 * minute, db.dao().appointment("bk-c2")!!.startsAtEpochMs)
 
@@ -359,7 +359,7 @@ class CatalogChangesMidConversationTest {
         assertTrue(db.dao().upcoming("client", now).isEmpty())
         val confirmReply = requireNotNull(confirmRefused.reply)
         assertEquals(
-            "O serviço mudou ou não está mais disponível.\n\nNenhum serviço disponível no momento. Digite *atendente* para pedir ajuda.\n0️⃣ Menu principal",
+            "O serviço mudou ou não está mais disponível.\n\nNenhum serviço disponível no momento. Para falar com um atendente, escolha *3* no menu principal.\n0️⃣ Menu principal",
             confirmReply,
         )
         assertFalse("Não pode prefixar 'Confira novamente antes de confirmar.' sem serviços:\n$confirmReply", confirmReply.contains("Confira novamente antes de confirmar."))
@@ -379,7 +379,7 @@ class CatalogChangesMidConversationTest {
         assertNull(db.menus().get("c2-only-time"))
         val timeReply = requireNotNull(timeRefused.reply)
         assertEquals(
-            "Esse serviço mudou ou não está disponível.\n\nNenhum serviço disponível no momento. Digite *atendente* para pedir ajuda.\n0️⃣ Menu principal",
+            "Esse serviço mudou ou não está disponível.\n\nNenhum serviço disponível no momento. Para falar com um atendente, escolha *3* no menu principal.\n0️⃣ Menu principal",
             timeReply,
         )
         assertFalse(timeReply.contains("Confira a lista atualizada."))

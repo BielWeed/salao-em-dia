@@ -65,6 +65,15 @@ class PaymentMessagingTest {
                 "*Dia:* 16/09/2026\n*Hora:* 09:30\n*Serviço:* Corte\n*Valor total:* R$ 35\n*Duração:* cerca de 30 min (termina por volta de 10:00)\n*Profissional:* João\n\nPara mudar, responda *menu* e escolha *2*.",
         )
 
+        // O robô só fala por números: a mesma confirmação, com o fecho que aponta o menu principal e a opção 0.
+        val menusClosing = mapOf(
+            ConversationStyles.PADRAO to "Se precisar mudar, volte ao menu principal e escolha *2* para remarcar ou cancelar.\n0️⃣ Menu principal",
+            ConversationStyles.FORMAL to "Caso precise alterar, volte ao menu principal e escolha *2* para remarcar ou cancelar.\n0️⃣ Menu principal",
+            ConversationStyles.DESCONTRAIDO to "Se precisar mudar, volta pro menu principal e escolhe *2* pra remarcar ou cancelar.\n0️⃣ Menu principal",
+            ConversationStyles.ENXUTO to "Para mudar, volte ao menu principal e escolha *2*.\n0️⃣ Menu principal",
+        )
+        val expectedMenusDetails = expectedDetails.mapValues { (preset, hybrid) -> hybrid.substringBeforeLast("\n\n") + "\n\n" + menusClosing.getValue(preset) }
+
         val baseValues = mapOf(
             "date" to "16/09/2026",
             "time" to "09:30",
@@ -97,7 +106,7 @@ class PaymentMessagingTest {
                 val confirmed = send("1")
                 assertEquals(Step.COMPLETE, confirmed.session.step)
                 val reply = requireNotNull(confirmed.reply)
-                assertTrue("preset=$preset:\n$reply", reply.endsWith(expectedDetails.getValue(preset)))
+                assertTrue("preset=$preset:\n$reply", reply.endsWith(expectedMenusDetails.getValue(preset)))
                 assertFalse("preset=$preset não pode mostrar Pix:\n$reply", reply.contains("Pix"))
                 assertFalse("preset=$preset não pode mostrar chave:\n$reply", reply.contains("chave@x.com"))
             }

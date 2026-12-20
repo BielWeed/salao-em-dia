@@ -26,6 +26,9 @@ object MenuCopy {
     fun afternoonHeader(withEmojis: Boolean): String = if (withEmojis) AFTERNOON_HEADER else AFTERNOON_HEADER_PLAIN
     fun eveningHeader(withEmojis: Boolean): String = if (withEmojis) EVENING_HEADER else EVENING_HEADER_PLAIN
     fun menusFooter(menusOnly: Boolean) = if (menusOnly) "\n0️⃣ Menu principal" else ""
+    /** Pedido de ajuda humana: no modo só números aponta a opção 3 do menu principal (MAIN_LINES); o híbrido segue pedindo a palavra. */
+    fun helpHint(menusOnly: Boolean) =
+        if (menusOnly) "Para falar com um atendente, escolha *3* no menu principal." else "Digite *atendente* para pedir ajuda."
     fun numberPrefix(index: Int): String = when (index) {
         0 -> "0️⃣"
         1 -> "1️⃣"

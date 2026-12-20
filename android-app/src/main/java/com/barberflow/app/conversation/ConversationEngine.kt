@@ -20,9 +20,12 @@ sealed interface Command {
     data class RescheduleBooking(val appointmentId: String, val date: String, val time: String): Command
 }
 
-/** Pure, persistent-state-friendly state machine: no Android or messaging dependency. */
+/**
+ * Pure, persistent-state-friendly state machine: no Android or messaging dependency.
+ * With [menusOnly] the texts it can hand to the customer name numbers, never words to type (the hybrid wording stays as it was).
+ */
 class ConversationEngine(private val greeting: String = "Olá!", private val invalidInput: String = "Não entendi.",
-    private val menuQuestion: String = MessageTemplates.defaultBody("menu_question")) {
+    private val menuQuestion: String = MessageTemplates.defaultBody("menu_question"), private val menusOnly: Boolean = false) {
     init { require(greeting.isNotBlank() && greeting.length <= 240 && invalidInput.isNotBlank() && invalidInput.length <= 240) }
     fun handle(current: Session, raw: String): Transition {
         val input = raw.trim().lowercase().replace(Regex("\\s+"), " ")
@@ -64,9 +67,13 @@ class ConversationEngine(private val greeting: String = "Olá!", private val inv
     }
     private fun menu(session: Session) = Transition(session.copy(step=Step.SERVICE), "$greeting $menuQuestion", messageKey = "greeting")
     private fun selected(session: Session, reply: String) = Transition(session, reply)
-    fun invalid(session: Session, instructions: String = "Tente novamente, digite *voltar* ou *atendente*.") =
-        Transition(session, "$invalidInput $instructions", messageKey = "invalid", unrecognizedInput = true)
-    private fun complete(session: Session) = Transition(
+    fun invalid(
+        session: Session,
+        instructions: String = if (menusOnly) MenuCopy.MAIN_FOOTER + MenuCopy.menusFooter(true) else "Tente novamente, digite *voltar* ou *atendente*.",
+    ) = Transition(session, "$invalidInput $instructions", messageKey = "invalid", unrecognizedInput = true)
+    private fun complete(session: Session) = if (menusOnly) {
+        Transition(session, "Esta ação já foi concluída.${MenuCopy.menusFooter(true)}", messageKey = "complete_menus")
+    } else Transition(
         session,
         "Esta ação já foi concluída. Responda *menu* para começar novamente ou *agendamentos* para consultar.",
         messageKey = "complete",
@@ -80,7 +87,8 @@ class ConversationEngine(private val greeting: String = "Olá!", private val inv
                 Step.TIME -> session.copy(step = Step.DATE, date = null, time = null)
                 else -> session
             }
-            return Transition(next, if (next.step == Step.DATE) "Informe a nova data, ou digite menu para sair." else "Informe o novo horário.")
+            val rescheduleDatePrompt = if (menusOnly) "Escolha a nova data pelo *número*.${MenuCopy.menusFooter(true)}" else "Informe a nova data, ou digite menu para sair."
+            return Transition(next, if (next.step == Step.DATE) rescheduleDatePrompt else "Informe o novo horário.")
         }
         val next = when (session.step) {
             Step.SERVICE -> session.copy(step = Step.START, service = null, professional = null, date = null, time = null)

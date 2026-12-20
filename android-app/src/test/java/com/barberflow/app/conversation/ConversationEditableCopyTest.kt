@@ -85,7 +85,7 @@ class ConversationEditableCopyTest {
         send("menu"); send("2"); send("1"); send("2")
         val cancelled = send("1").reply!!
         assertFalse(cancelled.contains("Foi um prazer, Maria!"))
-        assertTrue(cancelled.contains("Para marcar outro horário, responda *menu*."))
+        assertTrue(cancelled.endsWith("Para marcar outro horário, volte ao menu principal.\n0️⃣ Menu principal"))
         assertTrue(cancelled.contains("*Corte* com *João*, 16/09/2026 às 09:30."))
     }
 

@@ -55,6 +55,8 @@ object ConversationStyles {
         "expired" to "*Notamos que faz algum tempo desde sua última mensagem.* Recomeçamos seu atendimento.",
         "unavailable" to "*Este horário não está mais disponível.* Deseja escolher outro?",
         "complete" to "*Esta solicitação já foi concluída.* Podemos ajudar em algo mais?",
+        "confirmed_details_menus" to "*Dia:* {{date}}\n*Hora:* {{time}}\n*Serviço:* {{service}}\n*Valor total:* {{price}}\n*Duração:* {{duration}}\n*Profissional:* {{professional}}\n*Pagamento por Pix:* {{pix}}\n\nCaso precise alterar, volte ao menu principal e escolha *2* para remarcar ou cancelar.\n0️⃣ Menu principal",
+        "complete_menus" to "*Esta solicitação já foi concluída.* Podemos ajudar em algo mais?",
     )
     private val formalNamedBodies = mapOf(
         "greeting" to "*Olá, {{name}}.* Que bom ter você no nosso salão.",
@@ -82,6 +84,8 @@ object ConversationStyles {
         "expired" to "*Quanto tempo!* Vamos recomeçar do zero por aqui. ✨",
         "unavailable" to "*Ih, esse horário acabou de voar!* Escolhe outro?",
         "complete" to "*Isso aí já foi feito!* Quer agendar outro?",
+        "confirmed_details_menus" to "📅 *Dia:* {{date}}\n⏰ *Hora:* {{time}}\n✨ *Serviço:* {{service}}\n💰 *Valor total:* {{price}}\n⏱️ *Duração:* {{duration}}\n👤 *Profissional:* {{professional}}\n💸 *Pagamento por Pix:* {{pix}}\n\nSe precisar mudar, volta pro menu principal e escolhe *2* pra remarcar ou cancelar.\n0️⃣ Menu principal",
+        "complete_menus" to "*Isso aí já foi feito!* Quer agendar outro?",
     )
     private val descontraidoNamedBodies = mapOf(
         "greeting" to "*Oi, {{name}}!* Tudo bem? ✨",
@@ -109,6 +113,8 @@ object ConversationStyles {
         "expired" to "*Atendimento reiniciado.*",
         "unavailable" to "*Indisponível.* Escolha outro.",
         "complete" to "*Já concluído.* Digite *menu* para recomeçar.",
+        "confirmed_details_menus" to "*Dia:* {{date}}\n*Hora:* {{time}}\n*Serviço:* {{service}}\n*Valor total:* {{price}}\n*Duração:* {{duration}}\n*Profissional:* {{professional}}\n*Pagamento por Pix:* {{pix}}\n\nPara mudar, volte ao menu principal e escolha *2*.\n0️⃣ Menu principal",
+        "complete_menus" to "*Já concluído.*",
     )
     private val enxutoNamedBodies = mapOf(
         "greeting" to "*{{name}}*, olá!",
