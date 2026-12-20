@@ -75,8 +75,16 @@ internal class RobotAlerts(
             // Relógio que voltou (ajuste manual, rede): "tocou no futuro" não é "tocou há pouco". Sem isto, tudo ficava mudo.
             val guarded = lastSound != 0L && current >= lastSound && current - lastSound < SOUND_GUARD_MS
             val withSound = wantsSound && !guarded
-            val channel = if (withSound) CHANNEL_PARADO else CHANNEL_PAUSA
+            var channel = if (withSound) CHANNEL_PARADO else CHANNEL_PAUSA
+            var rings = withSound
             ensureChannels()
+            // Aviso grave dentro da guarda de som, com o canal silencioso desligado pela dona e o que toca aberto: soltar o
+            // aviso seria deixar a parada (e, em licença vencida, o vigia que se desliga logo depois) sem nenhum aviso.
+            // Um toque a mais, uma vez, é melhor que nenhum.
+            if (wantsSound && !withSound && isChannelBlocked(context, channel) && !isChannelBlocked(context, CHANNEL_PARADO)) {
+                channel = CHANNEL_PARADO
+                rings = true
+            }
             // Canal desligado pelo dono nas configurações do celular: o Android descarta o aviso sem erro. Não é "avisei":
             // gravar o aviso ativo e a guarda de som aqui deixaria a mesma parada muda depois que ele religar o canal.
             if (isChannelBlocked(context, channel)) return@synchronized false
@@ -85,7 +93,7 @@ internal class RobotAlerts(
             // Só marca depois de entregar: uma falha do sistema não deixa estado preso nem gasta a guarda de som.
             state.activeAlertKind = kind.name
             state.activeAlertResumeAt = resumeAt ?: 0L
-            if (withSound) state.lastSoundAt = current
+            if (rings) state.lastSoundAt = current
             true
         } catch (error: Exception) {
             Log.w(TAG, "aviso do robô não saiu: ${error.javaClass.simpleName}")
