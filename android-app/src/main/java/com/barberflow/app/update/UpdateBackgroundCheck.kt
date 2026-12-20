@@ -200,6 +200,8 @@ internal object UpdateBackgroundCheck {
                 } else {
                     runCatching { store.writeLastBackgroundDiagnostic("up_to_date") }
                     runCatching { store.writeCachedUpdate(null) }
+                    // Versão retirada do canal: o aviso dela não pode ficar na bandeja (a tela e o cache já saem daqui).
+                    notifications.clearIfWithdrawn(installedVersion)
                     UpdateRuntime.publishBackgroundNoUpdate(appContext)
                     false
                 }

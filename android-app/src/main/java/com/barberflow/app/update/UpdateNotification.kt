@@ -85,6 +85,32 @@ internal class UpdateNotification(
         }
     }
 
+    /**
+     * O canal já não oferece versão válida (foi retirada, ou o manifesto vencido) mas o aviso dela, de uma versão MAIOR que a
+     * instalada, segue na bandeja convidando a atualizar para nada: [clearIfInstalled] não age porque a instalada é menor que a
+     * avisada. Só chamar depois de uma consulta que deu certo ao canal: sem resposta não se sabe se a versão saiu. Não mexe no
+     * carimbo da versão avisada: uma versão MAIOR que ela ainda avisa. Repetir é seguro. Nunca lança.
+     */
+    fun clearIfWithdrawn(
+        installedVersionCode: Int = UpdateRuntime.installedVersionCodeProvider(),
+    ): Boolean = synchronized(LOCK) {
+        try {
+            val lastNotified = store.readLastNotifiedVersionCode()
+            if (lastNotified <= installedVersionCode) {
+                return@synchronized false
+            }
+            if (store.isNotificationCleared()) {
+                return@synchronized false
+            }
+            context.getSystemService(NotificationManager::class.java)?.cancel(NOTIFICATION_ID)
+            store.markNotificationCleared()
+            true
+        } catch (error: Exception) {
+            Log.w(TAG, "não consegui limpar o aviso de versão retirada: ${error.javaClass.simpleName}")
+            false
+        }
+    }
+
     /** Limpa o aviso atual na bandeja (ex.: após instalação concluída dentro do app). Nunca lança. */
     fun clear() = synchronized(LOCK) {
         try {

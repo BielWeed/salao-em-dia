@@ -288,6 +288,84 @@ class UpdateBackgroundCheckTest {
         assertEquals(1, rebinds)
     }
 
+    // ---------- caca G1: versao retirada do canal tira o aviso da bandeja ----------
+
+    private fun verified(versionCode: Int) = VerifiedUpdate(
+        versionCode = versionCode,
+        versionName = "0.6.$versionCode",
+        downloadUrl = "https://updates.example.test/releases/v$versionCode.apk",
+        sha256 = "a".repeat(64),
+        expiresAt = clock + 30L * 86_400_000L,
+    )
+
+    @Test(timeout = 30_000)
+    fun `caca G1 - version withdrawn from the channel takes its notice off the tray`() {
+        val withdrawn = installedVersion + 1
+        var served: VerifiedUpdate? = verified(withdrawn)
+        UpdateBackgroundCheck.manifestFetcher = { _, _, _ -> served }
+
+        UpdateBackgroundCheck.runIfDue(context)
+        assertNotNull("o aviso da versao nova saiu", updateNotification())
+        assertEquals(withdrawn, store.readLastNotifiedVersionCode())
+
+        // O canal retira a versao (manifesto sem atualizacao): o celular continua na versao antiga.
+        clock += UpdateBackgroundCheck.INTERVAL_MS + 1_000L
+        served = null
+        UpdateBackgroundCheck.runIfDue(context)
+        assertNull("versao retirada: o aviso nao pode ficar na bandeja convidando a atualizar", updateNotification())
+    }
+
+    @Test(timeout = 30_000)
+    fun `caca G1 - control - failed fetch does not take the notice off the tray`() {
+        val v = installedVersion + 1
+        UpdateBackgroundCheck.manifestFetcher = { _, _, _ -> verified(v) }
+        UpdateBackgroundCheck.runIfDue(context)
+        assertNotNull(updateNotification())
+
+        // Rede fora: nao se sabe se a versao foi retirada, o aviso fica.
+        clock += UpdateBackgroundCheck.INTERVAL_MS + 1_000L
+        UpdateBackgroundCheck.manifestFetcher = { _, _, _ -> throw IOException("sem internet") }
+        UpdateBackgroundCheck.runIfDue(context)
+        assertNotNull("sem resposta do canal o aviso continua", updateNotification())
+    }
+
+    @Test(timeout = 30_000)
+    fun `caca G1 - control - version still offered keeps its notice`() {
+        val v = installedVersion + 1
+        UpdateBackgroundCheck.manifestFetcher = { _, _, _ -> verified(v) }
+        UpdateBackgroundCheck.runIfDue(context)
+        assertNotNull(updateNotification())
+
+        clock += UpdateBackgroundCheck.INTERVAL_MS + 1_000L
+        UpdateBackgroundCheck.runIfDue(context)
+        assertNotNull("a versao segue no canal: o aviso fica", updateNotification())
+    }
+
+    @Test(timeout = 30_000)
+    fun `caca G1 - after the withdrawal a higher version notifies again and a repeated check is harmless`() {
+        val withdrawn = installedVersion + 1
+        var served: VerifiedUpdate? = verified(withdrawn)
+        UpdateBackgroundCheck.manifestFetcher = { _, _, _ -> served }
+        UpdateBackgroundCheck.runIfDue(context)
+        assertNotNull(updateNotification())
+
+        clock += UpdateBackgroundCheck.INTERVAL_MS + 1_000L
+        served = null
+        UpdateBackgroundCheck.runIfDue(context)
+        assertNull(updateNotification())
+        // Repetir a checagem (nada a limpar) nao lanca nem recria nada.
+        clock += UpdateBackgroundCheck.INTERVAL_MS + 1_000L
+        UpdateBackgroundCheck.runIfDue(context)
+        assertNull(updateNotification())
+
+        // Sai uma versao MAIOR: volta a avisar (o carimbo de "ja avisado" continua valendo so ate a versao retirada).
+        clock += UpdateBackgroundCheck.INTERVAL_MS + 1_000L
+        served = verified(withdrawn + 1)
+        UpdateBackgroundCheck.runIfDue(context)
+        assertNotNull("versao maior que a retirada avisa de novo", updateNotification())
+        assertEquals(withdrawn + 1, store.readLastNotifiedVersionCode())
+    }
+
     // ---------- falhas silenciosas sem jamais quebrar o vigia ----------
 
     @Test(timeout = 30_000)
