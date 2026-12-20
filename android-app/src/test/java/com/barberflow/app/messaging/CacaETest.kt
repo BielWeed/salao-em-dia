@@ -92,6 +92,20 @@ class CacaETest : BarberWaitingTestBase() {
         assertTrue(db.dao().messagingBinding(chat)!!.paused)
     }
 
+    @Test fun `caca E3 - expired pause - owner speech in a dismissed notification opens a new pause counted from it`() = runBlocking {
+        t = clock
+        assertTrue(bindings.pause(chat, now = clock - 2 * hour))
+        val speech = event("e3e-own", "Pode deixar que eu atendo", own = true, time = t - 1_000L)
+        assertNull(proc(snapshotCurrent = { false }).process(batch(speech)))
+        assertTrue("a pausa nova conta da fala", db.dao().messagingBinding(chat)!!.pausedAt >= speech.timestamp)
+
+        // 30 min depois a mensagem do cliente continua sem resposta: a hora da dona ainda nao acabou.
+        t = clock + 30 * 60_000L
+        assertNull(proc().process(batch(event("e3e-m1", "oi", t - 500L))))
+        assertTrue(fake.sent.isEmpty())
+        assertTrue(db.dao().messagingBinding(chat)!!.paused)
+    }
+
     @Test fun `caca E3 - control - pause without deadline is not turned into a timed one by a dismissed notification`() = runBlocking {
         t = clock
         db.dao().saveMessagingBinding(db.dao().messagingBinding(chat)!!.copy(paused = true, pausedAt = 0L))
