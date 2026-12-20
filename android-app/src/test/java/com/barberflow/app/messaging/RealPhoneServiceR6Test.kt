@@ -1028,6 +1028,7 @@ class RealPhoneServiceR6Test {
             dao.saveClient(ClientEntity("client-a2", "João Silva", ""))
             dao.saveService(ServiceEntity("cut", "Corte", 30, 1990))
             dao.saveProfessional(ProfessionalEntity("barber", "João"))
+            dao.saveProfessionalService(ProfessionalServiceEntity("barber", "cut")) // Salão: profissional só atende o serviço vinculado
             for (day in 1..7) {
                 dao.saveWorkingHours(WorkingHoursEntity("day-$day", "barber", day, 0, 24 * 60))
             }
