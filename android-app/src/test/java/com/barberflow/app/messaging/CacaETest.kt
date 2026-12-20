@@ -106,11 +106,16 @@ class CacaETest : BarberWaitingTestBase() {
         assertTrue(db.dao().messagingBinding(chat)!!.paused)
     }
 
-    @Test fun `caca E3 - control - pause without deadline is not turned into a timed one by a dismissed notification`() = runBlocking {
+    // Caca G4 (20/12/2026) INVERTEU este teste: ele travava "pausa sem prazo nao ganha prazo pela notificacao dispensada",
+    // mas o caminho normal da a hora a ela (pausa sem prazo + fala da dona = 1 hora contada da fala) e deixar a conversa presa
+    // sem prazo so porque a notificacao sumiu era a diferenca. O cliente ligado a outra conversa continua sem prazo (teste abaixo).
+    @Test fun `caca E3 - pause without deadline gets the one hour from the owner speech in a dismissed notification (caca G4)`() = runBlocking {
         t = clock
         db.dao().saveMessagingBinding(db.dao().messagingBinding(chat)!!.copy(paused = true, pausedAt = 0L))
-        proc(snapshotCurrent = { false }).process(batch(event("e3c-own", "Já falo com você", own = true, time = t - 1_000L)))
-        assertEquals(0L, db.dao().messagingBinding(chat)?.pausedAt)
+        val own = event("e3c-own", "Já falo com você", own = true, time = t - 1_000L)
+        proc(snapshotCurrent = { false }).process(batch(own))
+        assertEquals(own.timestamp, db.dao().messagingBinding(chat)?.pausedAt)
+        assertTrue(fake.sent.isEmpty())
     }
 
     @Test fun `caca E3 - control - client linked to another chat keeps the pause without deadline`() = runBlocking {

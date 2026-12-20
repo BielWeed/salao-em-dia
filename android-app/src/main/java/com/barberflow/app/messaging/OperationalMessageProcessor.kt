@@ -1095,7 +1095,8 @@ class OperationalMessageProcessor(
      * Lote que a bandeja já não confirma (notificação dispensada ou trocada antes do robô chegar): ele não pode responder,
      * mas a fala do dono nele aconteceu. Sem gravá-la, uma queda do serviço (a memória da fila é só RAM) faria o robô
      * responder por cima do dono na próxima mensagem. Só mexe em conversa que já existe e não está bloqueada: sem pausa, pausa;
-     * já pausada com prazo, a fala nova renova a hora (pausa sem prazo e cliente ligado a outra conversa ficam como estão).
+     * já pausada, a fala nova renova a hora, e a pausa sem prazo (inclusive a por limite com pedido de barbeiro sem resposta)
+     * ganha a hora contada dessa fala, como no caminho normal (só o cliente ligado a outra conversa fica sem prazo).
      * Vale com o robô desligado, em pausa global ou com o ouvinte caído, como no caminho normal: com o ouvinte caído não se
      * sabe se a notificação foi dispensada ou só ficou ilegível, mas gravar é seguro nos dois casos. Dispensada, a fala não
      * volta na releitura e sem isto se perderia; ilegível, a releitura traz a mesma fala já gravada, que não pausa de novo, e a
@@ -1114,10 +1115,10 @@ class OperationalMessageProcessor(
             val dao = db.dao()
             val binding = dao.messagingBinding(conversationId) ?: return@withTransaction
             if (binding.blocked) return@withTransaction
-            // Já pausada: só uma pausa com prazo (pausedAt > 0) é renovada pela fala nova, e nunca a de cliente ligado a
-            // outra conversa, que não tem prazo.
+            // Já pausada: a fala nova renova a hora e dá prazo à pausa sem prazo, igual ao caminho normal (sem isso a conversa
+            // ficava presa até alguém devolvê-la); só o cliente ligado a outra conversa segue sem prazo, por segurança.
             if (binding.paused &&
-                (binding.pausedAt <= 0L || binding.clientId?.let { ConversationBindings(db).clientLinkedElsewhere(conversationId, it) } == true)
+                binding.clientId?.let { ConversationBindings(db).clientLinkedElsewhere(conversationId, it) } == true
             ) {
                 return@withTransaction
             }
