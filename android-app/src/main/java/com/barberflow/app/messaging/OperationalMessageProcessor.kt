@@ -162,7 +162,9 @@ class OperationalMessageProcessor(
             }
         // Fala da dona nascida no escuro: com a janela ativa, a hora que conta é a da mensagem do cliente que o robô vai
         // responder, não a da reconexão. Uma fala de mais de 60 min "de agora" que ainda cobre essa mensagem (a pausa de 1 hora
-        // começou menos de 1 hora antes dela) precisa chegar ao robô, senão ele responde por cima da dona.
+        // começou menos de 1 hora antes dela) precisa chegar ao robô, senão ele responde por cima da dona. Sem limite inferior
+        // em blindFrom: a dona que falou 10 min ANTES da queda cobre a mensagem do cliente de 20 min depois dela, e a pausa de
+        // 1 hora dessa fala ainda a alcança (mesma conta de maybeCollectBlindOverdue). Fala já vista antes não pausa de novo.
         val blindOwnKeys: Set<String> = run {
             if (!blindActive) return@run emptySet()
             val oldestAnswered = answerableEvents.filter { !it.own && !it.media }.minOfOrNull { it.timestamp }
@@ -171,7 +173,7 @@ class OperationalMessageProcessor(
             batch.events.asSequence()
                 .filter {
                     it.own && it.eventKey !in answeredKeys &&
-                        it.timestamp in blindFrom..blindUntil &&
+                        it.timestamp <= blindUntil &&
                         it.timestamp <= currentTime &&
                         it.timestamp > oldestAnswered - PAUSE_AUTO_RESUME_MS
                 }
@@ -208,7 +210,7 @@ class OperationalMessageProcessor(
                         OperationalEventAge.observableOwn(it.timestamp, currentTime) ||
                             (
                                 oldestAnsweredClient != null &&
-                                    it.timestamp in blindFrom..blindUntil &&
+                                    it.timestamp <= blindUntil &&
                                     it.timestamp > oldestAnsweredClient - PAUSE_AUTO_RESUME_MS
                                 )
                         )

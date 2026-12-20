@@ -100,7 +100,6 @@ class CacaHTest : BarberWaitingTestBase() {
 
     // ---------- H3: fala da dona feita ANTES da janela de cegueira cobre a mensagem respondida depois ----------
 
-    @Ignore("caca H: defeito 3 reproduzido, aguardando correcao")
     @Test fun `caca H3 - blind window - an owner speech before the window still covers the client message answered after it`() = runBlocking {
         val t0 = clock
         watch().apply { blindFrom = t0; blindUntil = t0 + 65 * minute; lastAliveAt = t0 + 65 * minute }
@@ -110,9 +109,13 @@ class CacaHTest : BarberWaitingTestBase() {
         assertNull(procBlind().process(batch(own, client), receivedAt = mapOf(own.eventKey to t, client.eventKey to t)))
         assertTrue("a dona falou 30 min antes da mensagem: o robo nao responde por cima: ${fake.sent}", fake.sent.isEmpty())
         assertTrue(binding().paused)
+
+        // Proximo turno: a pausa de 1 hora da fala da dona ja passou, o cliente fala de novo e o robo responde UMA vez so.
+        t += minute
+        procBlind().process(batch(own, client, event("h3a-m2", "Oi", t - 500L)), receivedAt = mapOf(own.eventKey to t, client.eventKey to t))
+        assertEquals("a conversa voltou depois da pausa: ${fake.sent}", 1, fake.sent.size)
     }
 
-    @Ignore("caca H: defeito 3 reproduzido, aguardando correcao")
     @Test fun `caca H3 - blind window - the same owner speech carried from a replaced notification also covers the client message`() = runBlocking {
         val t0 = clock
         watch().apply { blindFrom = t0; blindUntil = t0 + 65 * minute; lastAliveAt = t0 + 65 * minute }
@@ -128,6 +131,14 @@ class CacaHTest : BarberWaitingTestBase() {
         )
         assertTrue("a fala carregada da dona cobre a mensagem: ${fake.sent}", fake.sent.isEmpty())
         assertTrue(binding().paused)
+
+        t += minute
+        procBlind().process(
+            batch(client, event("h3b-m2", "Oi", t - 500L)),
+            receivedAt = mapOf(own.eventKey to t, client.eventKey to t),
+            carriedOwnEvents = listOf(own),
+        )
+        assertEquals("a conversa voltou depois da pausa: ${fake.sent}", 1, fake.sent.size)
     }
 
     // ---------- H4: nova tentativa na janela de cegueira descarta a 2a mensagem e a confirmacao fica PENDING ----------
