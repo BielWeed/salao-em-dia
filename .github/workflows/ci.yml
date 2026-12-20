@@ -62,6 +62,67 @@ jobs:
             android-app/**/build/test-results/**
             android-app/**/build/outputs/apk/debug/*.apk
 
+  # Versao Google Play (-Pdistribuicao=play, targetSdk 36): compila, roda os testes que dependem da distribuicao
+  # e o lint. Job separado, em paralelo: o APK de venda continua coberto pela suite inteira do job acima.
+  play:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: 'platform-tools'
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Cache Robolectric android-all
+        uses: actions/cache@v4
+        with:
+          path: ~/.m2/repository/org/robolectric
+          key: robolectric-${{ runner.os }}-${{ hashFiles('android-app/build.gradle.kts') }}
+          restore-keys: robolectric-${{ runner.os }}-
+      - name: Play build, distribution tests and lint
+        # So os testes escritos para as duas distribuicoes: os do atualizador e do religar por WRITE_SECURE_SETTINGS
+        # descrevem o APK de venda (na Play eles nao existem) e rodam na suite inteira do job android.
+        run: |
+          chmod +x gradlew
+          ./gradlew --console=plain --continue -Pdistribuicao=play \
+            :android-app:testDebugUnitTest \
+              --tests 'com.barberflow.app.DistributionFlagsTest' \
+              --tests 'com.barberflow.app.messaging.ManifestContractTest' \
+              --tests 'com.barberflow.app.AppStartupTest' \
+              --tests 'com.barberflow.app.AppStartupRecoveryTest.performRebindListener skips WRITE_SECURE_SETTINGS toggle in play distribution' \
+              --tests 'com.barberflow.app.MainActivityTest' \
+              --tests 'com.barberflow.app.activation.*' \
+              --tests 'com.barberflow.app.update.UpdateRuntimeTest.when SELF_UPDATE_ENABLED is false*' \
+              --tests 'com.barberflow.app.ui.BateriaScreenTest' \
+            :android-app:lintDebug :android-app:assembleDebug
+      - name: Play merged manifest has no forbidden permission or component
+        run: |
+          m=$(find android-app/build/intermediates -path '*debug*' -name AndroidManifest.xml -path '*merged_manifest*' | head -1)
+          test -n "$m" || { echo "manifesto mesclado da Play nao encontrado"; exit 1; }
+          echo "manifesto: $m"
+          grep -o 'android:targetSdkVersion="[0-9]*"' "$m" | grep -q '"36"' || { echo "targetSdk da Play nao e 36"; exit 1; }
+          for proibido in permission.INTERNET REQUEST_INSTALL_PACKAGES REQUEST_IGNORE_BATTERY_OPTIMIZATIONS \
+            WRITE_SECURE_SETTINGS FOREGROUND_SERVICE RoboLigadoService UpdateInstallReceiver UpdateCheckReceiver; do
+            if grep -q "$proibido" "$m"; then echo "PROIBIDO na Play: $proibido"; exit 1; fi
+          done
+          for essencial in WhatsAppNotificationService POST_NOTIFICATIONS RECEIVE_BOOT_COMPLETED WAKE_LOCK RobotWatchdogReceiver; do
+            grep -q "$essencial" "$m" || { echo "FALTA na Play: $essencial"; exit 1; }
+          done
+          echo "manifesto mesclado da Play ok"
+      - name: Upload play reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-play-artifacts
+          if-no-files-found: warn
+          path: |
+            android-app/build/reports/**
+            android-app/build/test-results/**
+
   secrets:
     runs-on: ubuntu-latest
     timeout-minutes: 10

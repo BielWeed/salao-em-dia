@@ -36,6 +36,7 @@ sealed interface InstallCallbackEvent {
  */
 class UpdateInstallReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent?) {
+        if (!UpdateRuntime.selfUpdateEnabled()) return
         if (intent == null || intent.action != UpdateInstaller.ACTION_INSTALL_RESULT) return
         val status = intent.getIntExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE)
         val sessionId = intent.getIntExtra(PackageInstaller.EXTRA_SESSION_ID, -1)

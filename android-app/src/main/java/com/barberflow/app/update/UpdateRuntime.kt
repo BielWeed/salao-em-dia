@@ -55,6 +55,10 @@ object UpdateRuntime {
     private var pendingConfirmForResume: Boolean = false
     private var awaitingPermissionSettingsReturn: Boolean = false
 
+    /** Costura de teste/distribuição: desligada na versão Play (`BuildConfig.SELF_UPDATE_ENABLED == false`). */
+    @Volatile
+    internal var selfUpdateEnabled: () -> Boolean = { BuildConfig.SELF_UPDATE_ENABLED }
+
     private val _state = MutableStateFlow(initialStateFromBuildConfig())
     val state: StateFlow<UpdateCheckState> = _state.asStateFlow()
 
@@ -111,7 +115,8 @@ object UpdateRuntime {
         UpdateInstaller.setEventListener(::handleInstallEvent)
     }
 
-    private fun configuredOrNull(): UpdateConfiguration? {
+    internal fun configuredOrNull(): UpdateConfiguration? {
+        if (!selfUpdateEnabled()) return null
         if (BuildConfig.UPDATE_MANIFEST_URL.isBlank() || BuildConfig.UPDATE_PUBLIC_KEY.isBlank()) {
             return null
         }
@@ -162,7 +167,7 @@ object UpdateRuntime {
         onSessionCreated = onSessionCreated,
     )
 
-    private fun initialStateFromBuildConfig(): UpdateCheckState =
+    internal fun initialStateFromBuildConfig(): UpdateCheckState =
         if (configuredOrNull() == null) UpdateCheckState.NotConfigured else UpdateCheckState.Idle
 
     private fun isBusyState(state: UpdateCheckState): Boolean =
@@ -211,6 +216,13 @@ object UpdateRuntime {
 
     private fun executeStartupTasks(appContext: Context) {
         ensureStartupCleanup(appContext)
+        if (!selfUpdateEnabled()) {
+            // Versão Play instalada por cima do APK (mesma chave): apaga o alarme de ~4 h e o aviso de versão nova
+            // que o atualizador antigo deixou; os dois nunca mais teriam quem os atendesse.
+            UpdateBackgroundCheck.cancelAlarm(appContext)
+            runCatching { UpdateNotification(appContext).clear() }
+            return
+        }
         val activeConfig = configProvider() ?: return
         val store = SharedPrefsUpdateCheckStore(appContext)
         var fetchSucceeded = false
@@ -292,7 +304,7 @@ object UpdateRuntime {
     }
 
     private fun hydrateCachedUpdate(appContext: Context) {
-        if (configProvider() == null) return
+        if (!selfUpdateEnabled() || configProvider() == null) return
         val store = SharedPrefsUpdateCheckStore(appContext)
         val cached = runCatching { store.readCachedUpdate() }.getOrNull() ?: return
         val nowMs = clockMillis()
@@ -344,6 +356,7 @@ object UpdateRuntime {
     }
 
     internal fun publishBackgroundUpdate(context: Context, update: VerifiedUpdate) {
+        if (!selfUpdateEnabled()) return
         val appContext = context.applicationContext ?: context
         lastAppContext = appContext
         val nowMs = clockMillis()
@@ -388,6 +401,7 @@ object UpdateRuntime {
     }
 
     fun checkForUpdates(context: Context? = null) {
+        if (!selfUpdateEnabled()) return
         val appContext = context?.let { it.applicationContext ?: it }
         if (appContext != null) {
             lastAppContext = appContext
@@ -456,6 +470,7 @@ object UpdateRuntime {
 
     /** Iniciado somente pelo toque explícito da dona do salão em "Atualizar agora" ou "Tentar de novo". */
     fun startUpdate(context: Context, update: VerifiedUpdate) {
+        if (!selfUpdateEnabled()) return
         val appContext = context.applicationContext ?: context
         lastAppContext = appContext
         synchronized(scopeLock) {
@@ -478,6 +493,7 @@ object UpdateRuntime {
     }
 
     fun openPermissionSettings(context: Context) {
+        if (!selfUpdateEnabled()) return
         val appContext = context.applicationContext ?: context
         lastAppContext = appContext
         val current = synchronized(scopeLock) {
@@ -511,6 +527,7 @@ object UpdateRuntime {
      * - ou confere de novo a permissão ao voltar dos Ajustes.
      */
     fun onResumeInUpdatePanel(context: Context) {
+        if (!selfUpdateEnabled()) return
         val appContext = context.applicationContext ?: context
         lastAppContext = appContext
         val confirmToLaunch = synchronized(confirmLock) {
@@ -558,6 +575,7 @@ object UpdateRuntime {
     }
 
     fun onSecondaryAction(context: Context) {
+        if (!selfUpdateEnabled()) return
         val appContext = context.applicationContext ?: context
         lastAppContext = appContext
         when (val current = _state.value) {
@@ -769,6 +787,7 @@ object UpdateRuntime {
     }
 
     private fun handleInstallEvent(event: InstallCallbackEvent) {
+        if (!selfUpdateEnabled()) return
         val expectedSession = activeSessionId
         if (expectedSession == -1) {
             return
@@ -826,6 +845,7 @@ object UpdateRuntime {
         lastAppContext = null
         activeSessionId = -1
         activeInstallUpdate = null
+        selfUpdateEnabled = { BuildConfig.SELF_UPDATE_ENABLED }
         configProvider = ::configuredOrNull
         manifestFetcher = ::defaultFetchManifest
         apkDownloader = ::defaultDownloadApk

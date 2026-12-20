@@ -99,6 +99,33 @@ class AppStartupRecoveryTest {
     }
 
     @Test
+    fun `performRebindListener skips WRITE_SECURE_SETTINGS toggle in play distribution`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val settings = MessagingSettings(context)
+        val previousPlay = AppStartup.playDistribution
+        shadowOf(context as android.app.Application).grantPermissions(android.Manifest.permission.WRITE_SECURE_SETTINGS)
+        val component = "${context.packageName}/com.barberflow.app.messaging.WhatsAppNotificationService"
+        val before = "$component:outro.pacote/outro.Classe"
+        try {
+            AppStartup.playDistribution = { true }
+            Settings.Secure.putString(context.contentResolver, "enabled_notification_listeners", before)
+            settings.setListenerConnected(false)
+
+            AppStartup.performRebindListener(context)
+
+            assertEquals(
+                "na distribuição Play não tenta alternar WRITE_SECURE_SETTINGS",
+                before,
+                Settings.Secure.getString(context.contentResolver, "enabled_notification_listeners"),
+            )
+        } finally {
+            AppStartup.playDistribution = previousPlay
+            Settings.Secure.putString(context.contentResolver, "enabled_notification_listeners", "")
+            settings.setListenerConnected(false)
+        }
+    }
+
+    @Test
     fun `returning to the foreground re-arms the watchdog and asks for the keep-alive again`() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val settings = MessagingSettings(context)

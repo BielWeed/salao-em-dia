@@ -20,6 +20,12 @@ plugins {
 
 ksp { arg("room.schemaLocation", "$projectDir/schemas") }
 
+val distribuicao = providers.gradleProperty("distribuicao").orElse("apk").get()
+if (distribuicao !in setOf("apk", "play")) {
+    throw GradleException("Propriedade distribuicao inválida: \"$distribuicao\". Use \"apk\" (padrão) ou \"play\".")
+}
+val playBuild = distribuicao == "play"
+
 fun publicBuildValue(name: String): String = providers.environmentVariable(name).orElse("").get()
 fun javaLiteral(value: String): String = "\"" + value.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n").replace("\r", "\\r") + "\""
 // Chaves públicas de venda versionadas em android-app/licensing-keys.json ({"<kid>": "<SPKI base64>"}).
@@ -142,25 +148,35 @@ val envUpdateManifestUrl = publicBuildValue("SALAO_EM_DIA_UPDATE_MANIFEST_URL")
 val envUpdatePublicKey = publicBuildValue("SALAO_EM_DIA_UPDATE_PUBLIC_KEY")
 
 // Debug nunca lê chave-atualizacao.pub de SALAO_EM_DIA_RELEASE_DIR: fica vazio (NotConfigured),
-// salvo quando SALAO_EM_DIA_UPDATE_PUBLIC_KEY for definida explicitamente.
-val debugUpdatePublicKey: String = if (envUpdatePublicKey.isNotEmpty()) {
+// salvo quando SALAO_EM_DIA_UPDATE_PUBLIC_KEY for definida explicitamente. Na distribuição Play
+// o autoatualizador fica desligado e as entradas são sempre vazias nos dois buildTypes.
+val debugUpdatePublicKey: String = if (!playBuild && envUpdatePublicKey.isNotEmpty()) {
     validateUpdatePublicKey(envUpdatePublicKey)
 } else {
     ""
 }
-val debugUpdateManifestUrl: String = if (debugUpdatePublicKey.isNotEmpty()) {
+val debugUpdateManifestUrl: String = if (!playBuild && debugUpdatePublicKey.isNotEmpty()) {
     envUpdateManifestUrl.ifEmpty { defaultUpdateManifestUrl }.also { validateUpdateManifestUrl(it) }
 } else {
     ""
 }
 
-// Release usa a URL padrão fixa (sobrescrevível por SALAO_EM_DIA_UPDATE_MANIFEST_URL) e lê somente
+// Release (APK) usa a URL padrão fixa (sobrescrevível por SALAO_EM_DIA_UPDATE_MANIFEST_URL) e lê somente
 // chave-atualizacao.pub de SALAO_EM_DIA_RELEASE_DIR (ou cai para SALAO_EM_DIA_UPDATE_PUBLIC_KEY).
-val releaseUpdateManifestUrl: String = envUpdateManifestUrl.ifEmpty { defaultUpdateManifestUrl }
-validateUpdateManifestUrl(releaseUpdateManifestUrl)
+// Na distribuição Play fica vazio e a trava da chave de atualização não se aplica.
+val releaseUpdateManifestUrl: String = if (playBuild) {
+    ""
+} else {
+    envUpdateManifestUrl.ifEmpty { defaultUpdateManifestUrl }.also { validateUpdateManifestUrl(it) }
+}
 
-val releaseUpdatePubFile: java.io.File? = releaseDir?.resolve("chave-atualizacao.pub")?.takeIf { it.isFile }
+val releaseUpdatePubFile: java.io.File? = if (playBuild) {
+    null
+} else {
+    releaseDir?.resolve("chave-atualizacao.pub")?.takeIf { it.isFile }
+}
 val releaseUpdatePublicKeyRaw: String = when {
+    playBuild -> ""
     releaseUpdatePubFile != null -> {
         if (releaseUpdatePubFile.length() > 4096L) {
             throw GradleException("Update inputs require HTTPS and a base64 SPKI public EC P-256 key.")
@@ -175,24 +191,34 @@ val releaseUpdatePublicKey: String = if (releaseUpdatePublicKeyRaw.isNotEmpty())
 } else {
     ""
 }
-if (wantsReleaseBuild && releaseUpdatePublicKey.isEmpty()) {
+if (!playBuild && wantsReleaseBuild && releaseUpdatePublicKey.isEmpty()) {
     throw GradleException("Para gerar o APK de venda, crie a chave de atualização (atualizacao-chaves) na pasta SALAO_EM_DIA_RELEASE_DIR.")
 }
 
 android {
     namespace = "com.barberflow.app"
-    compileSdk = 35
+    compileSdk = 36
     defaultConfig {
         applicationId = "com.salaoemdia.app"
         minSdk = 26
-        targetSdk = 35
+        targetSdk = if (playBuild) 36 else 35
         versionCode = 33
         versionName = "0.5.27"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         buildConfigField("String", "LICENSE_KEYS_JSON", javaLiteral(publicLicenseKeys))
         // Modo "robô ligado" (serviço em primeiro plano, ADR-0011): reforço removível. A versão da Play Store
         // sai com false; o robô (aviso, vigia, religar) funciona igual sem ele. Um só ponto de uso: KeepAlive.
-        buildConfigField("boolean", "KEEP_ALIVE_FGS", "true")
+        if (playBuild) {
+            buildConfigField("boolean", "KEEP_ALIVE_FGS", "false")
+            buildConfigField("boolean", "PLAY_DISTRIBUTION", "true")
+            buildConfigField("boolean", "SELF_UPDATE_ENABLED", "false")
+            buildConfigField("boolean", "DIRECT_BATTERY_EXEMPTION", "false")
+        } else {
+            buildConfigField("boolean", "KEEP_ALIVE_FGS", "true")
+            buildConfigField("boolean", "PLAY_DISTRIBUTION", "false")
+            buildConfigField("boolean", "SELF_UPDATE_ENABLED", "true")
+            buildConfigField("boolean", "DIRECT_BATTERY_EXEMPTION", "true")
+        }
     }
     buildFeatures { compose = true; buildConfig = true }
     if (hasReleaseSigning) {
@@ -219,10 +245,21 @@ android {
             buildConfigField("String", "UPDATE_PUBLIC_KEY", javaLiteral(releaseUpdatePublicKey))
         }
     }
+    if (playBuild) {
+        sourceSets.getByName("debug").manifest.srcFile("src/play/AndroidManifest.xml")
+        sourceSets.getByName("release").manifest.srcFile("src/play/AndroidManifest.xml")
+    }
     compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
     kotlinOptions { jvmTarget = "17" }
     testOptions { unitTests.isIncludeAndroidResources = true }
+    // Na versão Play o RoboLigadoService sai do manifesto e nunca é iniciado (KEEP_ALIVE_FGS = false, só KeepAlive
+    // o liga): o aviso de startForeground sem foregroundServiceType é sobre um serviço que não existe ali.
+    if (playBuild) lint { disable += "ForegroundServiceType" }
 }
+
+// O pacote da Play sai com outro nome (android-app-play-release.aab/.apk): assim ele nunca se passa pelo APK de venda
+// (android-app-release.apk) na receita de release nem no manifesto de atualização dos clientes.
+if (playBuild) base { archivesName.set("android-app-play") }
 
 // Teste que trava não pode mais consumir o CI inteiro em silêncio: no CI (Linux) a tarefa travou 30 min sem
 // imprimir nada. Nome de cada teste ao começar/terminar + teto de 15 min + log de download do Robolectric.
@@ -243,6 +280,8 @@ tasks.withType<Test>().configureEach {
     // paralelo, só no CI (no PC continua um, para não travar a máquina). Medido no Barber Flow: 17m43 -> 11m32.
     if (System.getenv("CI") == "true") maxParallelForks = 2
     systemProperty("robolectric.logging.enabled", "true")
+    // DistributionFlagsTest confere as flags compiladas contra a distribuição desta chamada (apk ou play).
+    systemProperty("salaoemdia.distribuicao", distribuicao)
     testLogging {
         events("started", "passed", "skipped", "failed")
         exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL

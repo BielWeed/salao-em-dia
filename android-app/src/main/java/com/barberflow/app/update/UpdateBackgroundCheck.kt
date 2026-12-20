@@ -96,6 +96,7 @@ internal object UpdateBackgroundCheck {
      * permissão de alarme exato. Não faz nada quando o canal de atualização não está configurado.
      */
     fun armAlarm(context: Context) {
+        if (!UpdateRuntime.selfUpdateEnabled()) return
         val app = context.applicationContext ?: context
         if (UpdateRuntime.configProvider() == null) return
         try {
@@ -114,6 +115,7 @@ internal object UpdateBackgroundCheck {
 
     /** Garante o alarme de atualização armado sem empurrar um alarme já agendado para depois. */
     fun ensureAlarmArmed(context: Context) {
+        if (!UpdateRuntime.selfUpdateEnabled()) return
         val app = context.applicationContext ?: context
         if (UpdateRuntime.configProvider() == null) return
         try {
@@ -152,6 +154,7 @@ internal object UpdateBackgroundCheck {
             // Mesmo dentro da janela de 1 h ou com canal desligado, limpa notificação de versão já instalada.
             notifications.clearIfInstalled(installedVersion)
 
+            if (!UpdateRuntime.selfUpdateEnabled()) return false
             val activeConfig = UpdateRuntime.configProvider() ?: return false
             if (!inFlight.compareAndSet(false, true)) return false
             try {
@@ -272,6 +275,7 @@ internal object UpdateBackgroundCheck {
  */
 class UpdateCheckReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
+        if (!UpdateRuntime.selfUpdateEnabled()) return
         val work: () -> Unit = when (intent.action) {
             UpdateBackgroundCheck.ACTION_CHECK -> { { UpdateBackgroundCheck.runIfDue(context) } }
             Intent.ACTION_BOOT_COMPLETED, Intent.ACTION_MY_PACKAGE_REPLACED -> {

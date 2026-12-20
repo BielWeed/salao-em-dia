@@ -1,7 +1,12 @@
 package com.barberflow.app.update
 
+import android.app.AlarmManager
 import android.app.Application
+import android.app.NotificationManager
 import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageInstaller
+import androidx.core.app.NotificationCompat
 import androidx.test.core.app.ApplicationProvider
 import com.barberflow.app.BuildConfig
 import kotlinx.coroutines.Dispatchers
@@ -17,6 +22,7 @@ import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import java.io.File
 import java.io.IOException
@@ -726,4 +732,93 @@ class UpdateRuntimeTest {
             awaitState { it is UpdateCheckState.AwaitingConfirmation },
         )
     }
+
+    @Test(timeout = 30_000)
+    fun `when SELF_UPDATE_ENABLED is false runtime acts as NotConfigured and never checks downloads installs or schedules alarm`() =
+        runBlocking {
+            val fetchCalls = AtomicInteger(0)
+            val downloadCalls = AtomicInteger(0)
+            val installCalls = AtomicInteger(0)
+            val canInstallCalls = AtomicInteger(0)
+            val settingsCalls = AtomicInteger(0)
+            val alarmManager = app.getSystemService(AlarmManager::class.java)
+            shadowOf(alarmManager).scheduledAlarms.clear()
+
+            // O APK de venda deixou o alarme de ~4 h armado e um aviso de versão nova na bandeja; a versão Play
+            // instalada por cima (mesma chave) precisa apagar os dois na abertura.
+            UpdateRuntime.selfUpdateEnabled = { true }
+            UpdateBackgroundCheck.armAlarm(app)
+            assertTrue("pré-condição: alarme herdado do APK", shadowOf(alarmManager).scheduledAlarms.isNotEmpty())
+            val notifications = app.getSystemService(NotificationManager::class.java)
+            notifications.notify(
+                UpdateNotification.NOTIFICATION_ID,
+                NotificationCompat.Builder(app, "x").setSmallIcon(android.R.drawable.stat_sys_download_done).build(),
+            )
+            assertEquals(1, shadowOf(notifications).allNotifications.size)
+
+            UpdateRuntime.selfUpdateEnabled = { false }
+            UpdateRuntime.manifestFetcher = {
+                fetchCalls.incrementAndGet()
+                sampleUpdate(versionCode = BuildConfig.VERSION_CODE + 1)
+            }
+            UpdateRuntime.apkDownloader = { _, _, _, _ ->
+                downloadCalls.incrementAndGet()
+                error("não deve baixar quando SELF_UPDATE_ENABLED é false")
+            }
+            UpdateRuntime.apkInstaller = { _, _, _, _, _ ->
+                installCalls.incrementAndGet()
+                error("não deve instalar quando SELF_UPDATE_ENABLED é false")
+            }
+            UpdateRuntime.canInstallChecker = {
+                canInstallCalls.incrementAndGet()
+                true
+            }
+            UpdateRuntime.permissionSettingsOpener = {
+                settingsCalls.incrementAndGet()
+                true
+            }
+            UpdateBackgroundCheck.alarmBackground = { it.run() }
+
+            assertNull(UpdateRuntime.configuredOrNull())
+            assertEquals(UpdateCheckState.NotConfigured, UpdateRuntime.initialStateFromBuildConfig())
+
+            val candidate = sampleUpdate(versionCode = BuildConfig.VERSION_CODE + 1)
+            // Quem instala a versão Play por cima do APK herda as preferências: uma atualização guardada pelo
+            // atualizador antigo não pode acender o aviso "versão nova" (ele levaria a uma tela sem botão).
+            SharedPrefsUpdateCheckStore(app).writeCachedUpdate(candidate)
+            UpdateRuntime.ensureStartupCleanup(app)
+            assertNull("cache herdado do APK não acende o aviso na versão Play", UpdateRuntime.availableBannerUpdate.value)
+            UpdateRuntime.runStartupTasks(app)
+            assertTrue("alarme herdado do APK cancelado na abertura", shadowOf(alarmManager).scheduledAlarms.isEmpty())
+            assertTrue("aviso herdado do APK sai da bandeja", shadowOf(notifications).allNotifications.isEmpty())
+            UpdateRuntime.checkForUpdates(app)
+            UpdateRuntime.startUpdate(app, candidate)
+            UpdateRuntime.openPermissionSettings(app)
+            UpdateRuntime.onResumeInUpdatePanel(app)
+            UpdateRuntime.onSecondaryAction(app)
+            UpdateRuntime.publishBackgroundUpdate(app, candidate)
+
+            UpdateBackgroundCheck.armAlarm(app)
+            UpdateBackgroundCheck.ensureAlarmArmed(app)
+            assertFalse(UpdateBackgroundCheck.runIfDue(app))
+            UpdateCheckReceiver().onReceive(app, Intent(Intent.ACTION_BOOT_COMPLETED))
+            UpdateCheckReceiver().onReceive(app, Intent(UpdateBackgroundCheck.ACTION_CHECK))
+            UpdateInstallReceiver().onReceive(
+                app,
+                Intent(UpdateInstaller.ACTION_INSTALL_RESULT).apply {
+                    putExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_PENDING_USER_ACTION)
+                    putExtra(PackageInstaller.EXTRA_SESSION_ID, 99)
+                    putExtra(Intent.EXTRA_INTENT, Intent("android.content.pm.action.CONFIRM_INSTALL"))
+                },
+            )
+
+            assertNull(UpdateRuntime.availableBannerUpdate.value)
+            assertEquals(0, fetchCalls.get())
+            assertEquals(0, downloadCalls.get())
+            assertEquals(0, installCalls.get())
+            assertEquals(0, canInstallCalls.get())
+            assertEquals(0, settingsCalls.get())
+            assertTrue("não deve agendar alarme de atualização quando SELF_UPDATE_ENABLED é false", shadowOf(alarmManager).scheduledAlarms.isEmpty())
+            assertNull("UpdateInstallReceiver não deve abrir atividade quando SELF_UPDATE_ENABLED é false", shadowOf(app).nextStartedActivity)
+        }
 }

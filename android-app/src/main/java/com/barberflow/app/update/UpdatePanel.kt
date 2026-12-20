@@ -106,7 +106,7 @@ fun UpdatePanel() {
         UpdateVersionCard(
             presentation = presentation,
             statusLiveRegion = statusLiveRegion(state),
-            showAlertsOffNotice = !updateAlertsEnabled,
+            showAlertsOffNotice = showUpdateAlertsOffNotice(updateAlertsEnabled),
             onEnableAlerts = enableAlerts,
         )
 
@@ -363,3 +363,9 @@ private fun statusLiveRegion(state: UpdateCheckState): LiveRegionMode? = when (s
     is UpdateCheckState.Verifying,
     -> null
 }
+
+/** Na Play não existe aviso de versão nova (quem atualiza é a loja): não oferecer "Ligar avisos" nessa tela. */
+internal fun showUpdateAlertsOffNotice(
+    alertsEnabled: Boolean,
+    selfUpdateEnabled: Boolean = BuildConfig.SELF_UPDATE_ENABLED,
+): Boolean = !alertsEnabled && selfUpdateEnabled

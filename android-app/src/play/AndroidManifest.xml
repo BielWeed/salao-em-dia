@@ -1,0 +1,28 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+    <!-- Distribuição Google Play (-Pdistribuicao=play): remove permissões e componentes exclusivos do APK direto. -->
+    <!-- Só o atualizador próprio (pacote update/, desligado aqui) usa a internet: sem ela, o app da Play não
+         envia nada para fora do aparelho. -->
+    <uses-permission android:name="android.permission.INTERNET"
+        tools:node="remove"/>
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES"
+        tools:node="remove"/>
+    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS"
+        tools:ignore="BatteryLife"
+        tools:node="remove"/>
+    <uses-permission android:name="android.permission.WRITE_SECURE_SETTINGS"
+        tools:ignore="ProtectedPermissions"
+        tools:node="remove"/>
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE"
+        tools:node="remove"/>
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE"
+        tools:node="remove"/>
+    <application>
+        <receiver android:name=".update.UpdateInstallReceiver"
+            tools:node="remove"/>
+        <service android:name=".messaging.RoboLigadoService"
+            tools:node="remove"/>
+        <receiver android:name=".update.UpdateCheckReceiver"
+            tools:node="remove"/>
+    </application>
+</manifest>

@@ -21,6 +21,10 @@ internal object AppStartup {
     @Volatile
     internal var listenerRebinder: (Context) -> Unit = ::performRebindListener
 
+    /** Costura de teste/distribuição: na versão Play `WRITE_SECURE_SETTINGS` é removida do manifesto. */
+    @Volatile
+    internal var playDistribution: () -> Boolean = { BuildConfig.PLAY_DISTRIBUTION }
+
     /** Remove-then-readd values: two distinct writes force the system to observe a change. */
     fun listenerToggleValues(current: String, component: String): Pair<String, String> {
         val trimmedComponent = component.trim()
@@ -64,20 +68,22 @@ internal object AppStartup {
         try {
             NotificationListenerService.requestRebind(componentName)
         } catch (_: RuntimeException) { }
-        try {
-            if (context.checkSelfPermission(Manifest.permission.WRITE_SECURE_SETTINGS) == PackageManager.PERMISSION_GRANTED) {
-                val resolver = context.contentResolver
-                val current = Settings.Secure.getString(resolver, "enabled_notification_listeners") ?: ""
-                // Só religa o que o barbeiro já liberou: se ele desligou (ou nunca ligou) o acesso, abrir o app não liga.
-                // E só se ele continua desconectado: o Android pode tê-lo religado desde que quem chamou conferiu, e
-                // alternar a configuração derrubaria uma conexão saudável (e o aviso de "permissão" sairia falso).
-                if (shouldToggleListener(current, component) && !MessagingSettings(context).listenerConnected) {
-                    val (without, withSelf) = listenerToggleValues(current, component)
-                    Settings.Secure.putString(resolver, "enabled_notification_listeners", without)
-                    Settings.Secure.putString(resolver, "enabled_notification_listeners", withSelf)
+        if (!playDistribution()) {
+            try {
+                if (context.checkSelfPermission(Manifest.permission.WRITE_SECURE_SETTINGS) == PackageManager.PERMISSION_GRANTED) {
+                    val resolver = context.contentResolver
+                    val current = Settings.Secure.getString(resolver, "enabled_notification_listeners") ?: ""
+                    // Só religa o que o barbeiro já liberou: se ele desligou (ou nunca ligou) o acesso, abrir o app não liga.
+                    // E só se ele continua desconectado: o Android pode tê-lo religado desde que quem chamou conferiu, e
+                    // alternar a configuração derrubaria uma conexão saudável (e o aviso de "permissão" sairia falso).
+                    if (shouldToggleListener(current, component) && !MessagingSettings(context).listenerConnected) {
+                        val (without, withSelf) = listenerToggleValues(current, component)
+                        Settings.Secure.putString(resolver, "enabled_notification_listeners", without)
+                        Settings.Secure.putString(resolver, "enabled_notification_listeners", withSelf)
+                    }
                 }
-            }
-        } catch (_: RuntimeException) { }
+            } catch (_: RuntimeException) { }
+        }
     }
 
     fun shouldRebindOnResume(context: Context): Boolean {

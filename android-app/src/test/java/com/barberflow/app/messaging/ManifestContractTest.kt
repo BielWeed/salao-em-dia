@@ -1,10 +1,14 @@
 package com.barberflow.app.messaging
 
+import com.barberflow.app.BuildConfig
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.w3c.dom.Document
+import org.w3c.dom.Element
 import java.io.File
+import javax.xml.parsers.DocumentBuilderFactory
 
 /**
  * O que o manifesto precisa declarar para o aviso, o vigia e o modo "robô ligado" (spec B e C) e a regra de ouro da
@@ -59,8 +63,146 @@ class ManifestContractTest {
 
     @Test fun `the build flag exists and defaults to on`() {
         val gradle = File(moduleDir, "build.gradle.kts").readText()
-        assertTrue(gradle.contains("""buildConfigField("boolean", "KEEP_ALIVE_FGS", "true")"""))
-        assertFalse("sem flavors: um único APK", gradle.contains("productFlavors"))
+        assertFalse("decisão: distribuição via propriedade -Pdistribuicao, sem productFlavors", gradle.contains("productFlavors"))
+        assertTrue(
+            "bloco de distribuição por propriedade ausente",
+            gradle.contains("""val distribuicao = providers.gradleProperty("distribuicao").orElse("apk").get()"""),
+        )
+        assertTrue(gradle.contains("""val playBuild = distribuicao == "play""""))
+        assertTrue(gradle.contains("""targetSdk = if (playBuild) 36 else 35"""))
+
+        val flagsBlock = Regex(
+            """if \(playBuild\) \{([^{}]*KEEP_ALIVE_FGS[^{}]*)\} else \{([^{}]*KEEP_ALIVE_FGS[^{}]*)\}""",
+            RegexOption.DOT_MATCHES_ALL,
+        ).find(gradle) ?: error("bloco if (playBuild) { ... } else { ... } de BuildConfig não encontrado")
+        val playBranch = flagsBlock.groupValues[1]
+        val apkBranch = flagsBlock.groupValues[2]
+
+        assertTrue(playBranch.contains("""buildConfigField("boolean", "KEEP_ALIVE_FGS", "false")"""))
+        assertTrue(playBranch.contains("""buildConfigField("boolean", "PLAY_DISTRIBUTION", "true")"""))
+        assertTrue(playBranch.contains("""buildConfigField("boolean", "SELF_UPDATE_ENABLED", "false")"""))
+        assertTrue(playBranch.contains("""buildConfigField("boolean", "DIRECT_BATTERY_EXEMPTION", "false")"""))
+
+        assertTrue(apkBranch.contains("""buildConfigField("boolean", "KEEP_ALIVE_FGS", "true")"""))
+        assertTrue(apkBranch.contains("""buildConfigField("boolean", "PLAY_DISTRIBUTION", "false")"""))
+        assertTrue(apkBranch.contains("""buildConfigField("boolean", "SELF_UPDATE_ENABLED", "true")"""))
+        assertTrue(apkBranch.contains("""buildConfigField("boolean", "DIRECT_BATTERY_EXEMPTION", "true")"""))
+
+        assertTrue(gradle.contains("""sourceSets.getByName("debug").manifest.srcFile("src/play/AndroidManifest.xml")"""))
+        assertTrue(gradle.contains("""sourceSets.getByName("release").manifest.srcFile("src/play/AndroidManifest.xml")"""))
+        assertFalse("src/debug/AndroidManifest.xml conflitaria com o overlay play", File(moduleDir, "src/debug/AndroidManifest.xml").exists())
+        assertFalse("src/release/AndroidManifest.xml conflitaria com o overlay play", File(moduleDir, "src/release/AndroidManifest.xml").exists())
+    }
+
+    @Test fun `play manifest overlay removes every prohibited permission and component using exact main manifest names`() {
+        val playManifestFile = File(moduleDir, "src/play/AndroidManifest.xml")
+        assertTrue("falta android-app/src/play/AndroidManifest.xml", playManifestFile.isFile)
+
+        val factory = DocumentBuilderFactory.newInstance().apply { isNamespaceAware = true }
+        val mainDoc = factory.newDocumentBuilder().parse(File(moduleDir, "src/main/AndroidManifest.xml"))
+        val playDoc = factory.newDocumentBuilder().parse(playManifestFile)
+
+        fun elements(doc: Document, tag: String): List<Element> {
+            val nodes = doc.getElementsByTagName(tag)
+            return (0 until nodes.length).map { nodes.item(it) as Element }
+        }
+        fun Element.androidName(): String = getAttributeNS(ANDROID_NS, "name")
+        fun Element.toolsNode(): String = getAttributeNS(TOOLS_NS, "node")
+
+        val mainPermissions = elements(mainDoc, "uses-permission").map { it.androidName() }.toSet()
+        val playRemovedPermissions = elements(playDoc, "uses-permission")
+            .filter { it.toolsNode() == "remove" }
+            .map { it.androidName() }
+            .toSet()
+
+        val expectedRemovedPermissions = setOf(
+            "android.permission.INTERNET",
+            "android.permission.REQUEST_INSTALL_PACKAGES",
+            "android.permission.WRITE_SECURE_SETTINGS",
+            "android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS",
+            "android.permission.FOREGROUND_SERVICE",
+            "android.permission.FOREGROUND_SERVICE_SPECIAL_USE",
+        )
+        for (permission in expectedRemovedPermissions) {
+            assertTrue("permissão $permission não existe no manifesto principal", permission in mainPermissions)
+            assertTrue(
+                """src/play/AndroidManifest.xml deve remover $permission com tools:node="remove"""",
+                permission in playRemovedPermissions,
+            )
+        }
+        assertEquals("src/play/AndroidManifest.xml só deve remover as permissões proibidas", expectedRemovedPermissions, playRemovedPermissions)
+
+        val mainServices = elements(mainDoc, "service").map { it.androidName() }.toSet()
+        val playServiceElements = elements(playDoc, "service")
+        for (element in playServiceElements) {
+            assertEquals("application", (element.parentNode as? Element)?.tagName)
+        }
+        val playRemovedServices = playServiceElements
+            .filter { it.toolsNode() == "remove" }
+            .map { it.androidName() }
+            .toSet()
+        val expectedRemovedServices = setOf(".messaging.RoboLigadoService")
+        for (service in expectedRemovedServices) {
+            assertTrue("serviço $service não existe no manifesto principal", service in mainServices)
+            assertTrue(
+                """src/play/AndroidManifest.xml deve remover $service com tools:node="remove"""",
+                service in playRemovedServices,
+            )
+        }
+        assertEquals("src/play/AndroidManifest.xml só deve remover o serviço proibido", expectedRemovedServices, playRemovedServices)
+
+        val mainReceivers = elements(mainDoc, "receiver").map { it.androidName() }.toSet()
+        val playReceiverElements = elements(playDoc, "receiver")
+        for (element in playReceiverElements) {
+            assertEquals("application", (element.parentNode as? Element)?.tagName)
+        }
+        val playRemovedReceivers = playReceiverElements
+            .filter { it.toolsNode() == "remove" }
+            .map { it.androidName() }
+            .toSet()
+        val expectedRemovedReceivers = setOf(
+            ".update.UpdateInstallReceiver",
+            ".update.UpdateCheckReceiver",
+        )
+        for (receiver in expectedRemovedReceivers) {
+            assertTrue("receiver $receiver não existe no manifesto principal", receiver in mainReceivers)
+            assertTrue(
+                """src/play/AndroidManifest.xml deve remover $receiver com tools:node="remove"""",
+                receiver in playRemovedReceivers,
+            )
+        }
+        assertEquals("src/play/AndroidManifest.xml só deve remover os receivers proibidos", expectedRemovedReceivers, playRemovedReceivers)
+
+        val playText = playManifestFile.readText()
+        for (essential in listOf(
+            "POST_NOTIFICATIONS",
+            "RECEIVE_BOOT_COMPLETED",
+            "WAKE_LOCK",
+            "MainActivity",
+            "WhatsAppNotificationService",
+            "ReturnToRobotReceiver",
+            "RobotWatchdogReceiver",
+        )) {
+            assertFalse("src/play/AndroidManifest.xml não pode tocar em $essential", essential in playText)
+        }
+    }
+
+    @Test fun `only the self-updater talks to the network, so the play build can drop INTERNET`() {
+        // A versão Play tira a permissão INTERNET (src/play/AndroidManifest.xml). Qualquer rede fora do pacote
+        // update/ (que fica desligado na Play) quebraria lá com SecurityException.
+        val network = Regex("""\b(?:HttpURLConnection|HttpsURLConnection|URLConnection|java\.net\.URL|openConnection|okhttp3|WebView)\b|\bURL\(|\bSocket\(""")
+        val offenders = sources
+            .filterNot { it.invariantSeparatorsPath.contains("/com/barberflow/app/update/") }
+            .filter { network.containsMatchIn(it.readText()) }
+            .map { it.name }
+        assertEquals("só o pacote update/ pode usar rede", emptyList<String>(), offenders)
+    }
+
+    @Test fun `compiled distribution flags are mutually consistent`() {
+        val expectedApkFeatures = !BuildConfig.PLAY_DISTRIBUTION
+        assertEquals(expectedApkFeatures, BuildConfig.KEEP_ALIVE_FGS)
+        assertEquals(expectedApkFeatures, BuildConfig.SELF_UPDATE_ENABLED)
+        assertEquals(expectedApkFeatures, BuildConfig.DIRECT_BATTERY_EXEMPTION)
     }
 
     @Test fun `only KeepAlive and the service itself know the foreground service exists`() {
@@ -76,5 +218,10 @@ class ManifestContractTest {
     @Test fun `the build flag is only read inside KeepAlive`() {
         val flagReaders = sources.filter { "KEEP_ALIVE_FGS" in it.readText() }.map { it.name }
         assertEquals(listOf("KeepAlive.kt"), flagReaders)
+    }
+
+    companion object {
+        private const val ANDROID_NS = "http://schemas.android.com/apk/res/android"
+        private const val TOOLS_NS = "http://schemas.android.com/tools"
     }
 }

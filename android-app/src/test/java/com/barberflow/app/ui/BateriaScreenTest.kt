@@ -1,5 +1,6 @@
 package com.barberflow.app.ui
 
+import android.annotation.SuppressLint
 import android.content.Context
 import android.content.Intent
 import android.os.PowerManager
@@ -9,6 +10,8 @@ import com.barberflow.app.instalacao.ERRO_ABRIR_AJUSTE_BATERIA
 import com.barberflow.app.instalacao.KEY_PASSO2_FEITO
 import com.barberflow.app.instalacao.PREFS_BATERIA
 import com.barberflow.app.instalacao.bateriaManufacturerProvider
+import com.barberflow.app.instalacao.directBatteryExemptionEnabled
+import com.barberflow.app.instalacao.intentsLiberacaoBateria
 import com.barberflow.app.instalacao.settingsActivityLauncher
 import com.barberflow.app.ui.shell.AppNavigationState
 import com.barberflow.app.ui.shell.Destination
@@ -146,6 +149,52 @@ class BateriaScreenTest : ShellHarness() {
             activity.shows("Não foi possível abrir as configurações de bateria. Abra Configurações › Apps › Salão em Dia.")
         } finally {
             settingsActivityLauncher = previousLauncher
+        }
+    }
+
+    @Test
+    @SuppressLint("BatteryLife")
+    fun `step 1 opens general battery settings instead of direct exemption when DIRECT_BATTERY_EXEMPTION is false`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val previousLauncher = settingsActivityLauncher
+        val previousDirect = directBatteryExemptionEnabled
+        val launched = mutableListOf<Intent>()
+        try {
+            val apkIntents = intentsLiberacaoBateria(context.packageName, directExemption = true)
+            assertEquals(
+                listOf(
+                    Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                    Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS,
+                    Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                ),
+                apkIntents.map { it.action },
+            )
+            val playIntents = intentsLiberacaoBateria(context.packageName, directExemption = false)
+            assertEquals(
+                listOf(
+                    Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS,
+                    Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                ),
+                playIntents.map { it.action },
+            )
+
+            context.getSharedPreferences(PREFS_BATERIA, Context.MODE_PRIVATE).edit().clear().commit()
+            val powerManager = context.getSystemService(PowerManager::class.java)
+            shadowOf(powerManager).setIgnoringBatteryOptimizations(context.packageName, false)
+            directBatteryExemptionEnabled = { false }
+            settingsActivityLauncher = { _, intent -> launched += intent }
+
+            val activity = launch(AppNavigationState().navigate(Destination.Bateria))
+            activity.shows("Passo 1 de 3", "Liberar a bateria", "Na lista, escolha Salão em Dia e marque Não otimizar.", "Liberar")
+
+            activity.click("Liberar")
+            assertFalse(activity.isFinishing)
+            assertEquals(1, launched.size)
+            assertEquals(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS, launched[0].action)
+            assertTrue(launched.none { it.action == Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS })
+        } finally {
+            settingsActivityLauncher = previousLauncher
+            directBatteryExemptionEnabled = previousDirect
         }
     }
 }

@@ -55,6 +55,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.barberflow.app.BuildConfig
 
 private val IllustrationStripBackground = Color(0xFFEFE6EA)
 private val IllustrationSideBackground = Color(0xFFE8DCE1)
@@ -64,6 +65,10 @@ private val IllustrationLineMuted = Color(0xFFCFC0C6)
 /** Gancho mínimo para testes simularem o fabricante do aparelho sem alterar `Build.MANUFACTURER`. */
 @Volatile
 internal var bateriaManufacturerProvider: () -> String = { Build.MANUFACTURER.orEmpty() }
+
+/** Gancho mínimo para testes simularem a ausência de pedido direto de isenção de bateria (distribuição Play). */
+@Volatile
+internal var directBatteryExemptionEnabled: () -> Boolean = { BuildConfig.DIRECT_BATTERY_EXEMPTION }
 
 /**
  * Tela "Deixar o robô sempre ligado" (desenhos 08 e 08b aprovados):
@@ -194,7 +199,7 @@ fun BateriaScreen(
                     GuiaStepCard(
                         number = 1,
                         title = "Liberar a bateria",
-                        explanation = "Toque e responda Permitir.",
+                        explanation = bateriaPasso1Explicacao(),
                         state = estadoPasso1,
                         errorMessage = if (atual == 1) erroPasso1 else null,
                         actionContent = {
@@ -454,18 +459,30 @@ private fun lerBateriaLivre(context: Context): Boolean? = try {
     null
 }
 
+/** Passo 1: com o pedido direto o Android pergunta "Permitir"; sem ele (versão Play) abre a lista geral. */
+internal fun bateriaPasso1Explicacao(directExemption: Boolean = directBatteryExemptionEnabled()): String =
+    if (directExemption) "Toque e responda Permitir." else "Na lista, escolha Salão em Dia e marque Não otimizar."
+
 @SuppressLint("BatteryLife")
-private fun abrirLiberacaoBateria(context: Context): Boolean {
-    val packageUri = Uri.parse("package:${context.packageName}")
-    return tryStartAny(
-        context = context,
-        intents = listOf(
-            Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, packageUri),
-            Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS),
-            Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, packageUri),
-        ),
-    )
+internal fun intentsLiberacaoBateria(
+    packageName: String,
+    directExemption: Boolean = directBatteryExemptionEnabled(),
+): List<Intent> {
+    val packageUri = Uri.parse("package:$packageName")
+    return buildList(3) {
+        if (directExemption) {
+            add(Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, packageUri))
+        }
+        add(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+        add(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, packageUri))
+    }
 }
+
+private fun abrirLiberacaoBateria(context: Context): Boolean =
+    tryStartAny(
+        context = context,
+        intents = intentsLiberacaoBateria(context.packageName),
+    )
 
 private fun tryStartAny(context: Context, intents: List<Intent>): Boolean =
     intents.any { startSettingsActivitySafely(context, it) }

@@ -61,6 +61,7 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
+import com.barberflow.app.BuildConfig
 import com.barberflow.app.data.AppDatabase
 import com.barberflow.app.activation.TRIAL_EXPIRED_MESSAGE
 import com.barberflow.app.activation.paidBannerText
@@ -264,7 +265,12 @@ internal fun buildTrialBanner(status: RobotStatus?, zone: ZoneId): TrialBannerMo
     return null
 }
 
-internal fun buildRobotBannerModel(status: RobotStatus?, zone: ZoneId = DEFAULT_STORE_ZONE): RobotBannerModel {
+internal fun buildRobotBannerModel(
+    status: RobotStatus?,
+    zone: ZoneId = DEFAULT_STORE_ZONE,
+    // Versão Play (app só de consumo): o banner não abre o "Enviar pelo WhatsApp"; leva à tela de Ativação.
+    playDistribution: Boolean = BuildConfig.PLAY_DISTRIBUTION,
+): RobotBannerModel {
     if (status == null) {
         return RobotBannerModel(
             kind = RobotBannerKind.CHECKING,
@@ -289,7 +295,7 @@ internal fun buildRobotBannerModel(status: RobotStatus?, zone: ZoneId = DEFAULT_
     if (!status.licensed) {
         if (status.trialExpired) {
             // Teste vencido: nada foi apagado, só o robô parou. O botão é o que já existe, de enviar o código do aparelho.
-            val canShare = status.deviceCode != null
+            val canShare = status.deviceCode != null && !playDistribution
             return RobotBannerModel(
                 kind = RobotBannerKind.MISSING_ACTIVATION,
                 text = TRIAL_EXPIRED_MESSAGE,
@@ -299,7 +305,7 @@ internal fun buildRobotBannerModel(status: RobotStatus?, zone: ZoneId = DEFAULT_
         }
         if (status.paidExpired) {
             // Plano pago vencido: mesma estrutura do fim do teste, com o dia em que terminou no fuso do negócio.
-            val canShare = status.deviceCode != null
+            val canShare = status.deviceCode != null && !playDistribution
             return RobotBannerModel(
                 kind = RobotBannerKind.MISSING_ACTIVATION,
                 text = paidExpiredMessage(status.paidEndsAt, zone),
