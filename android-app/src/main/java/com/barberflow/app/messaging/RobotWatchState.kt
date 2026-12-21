@@ -141,14 +141,19 @@ internal class RobotWatchState(context: Context, private val now: () -> Long = S
     /**
      * Grava o sinal de vida (`lastAliveAt`). Sem [force], grava no máximo 1x por minuto
      * ([OperationalEventAge.HEARTBEAT_MIN_INTERVAL_MS]). Devolve `true` se gravou agora.
+     *
+     * Sem [at], o relógio é lido DENTRO da trava, junto da gravação. Um horário lido antes e gravado depois (a thread do vigia perde a
+     * vez) pode passar por cima da liberação de uma pausa que aconteceu no meio e puxar o sinal de vida de volta para dentro dela
+     * (caça K2a). Quem tem um horário próprio e já decidido (teste, desconexão, transição da pausa) o passa em [at].
      */
-    fun recordAlive(at: Long = now(), force: Boolean = false): Boolean = synchronized(BLIND_LOCK) {
-        if (at <= 0L) return@synchronized false
+    fun recordAlive(at: Long? = null, force: Boolean = false): Boolean = synchronized(BLIND_LOCK) {
+        val stamp = at ?: now()
+        if (stamp <= 0L) return@synchronized false
         val previous = lastAliveAt
-        if (!force && previous > 0L && at >= previous && at - previous < OperationalEventAge.HEARTBEAT_MIN_INTERVAL_MS) {
+        if (!force && previous > 0L && stamp >= previous && stamp - previous < OperationalEventAge.HEARTBEAT_MIN_INTERVAL_MS) {
             return@synchronized false
         }
-        preferences.edit().putLong(KEY_LAST_ALIVE_AT, at).apply()
+        preferences.edit().putLong(KEY_LAST_ALIVE_AT, stamp).apply()
         true
     }
 

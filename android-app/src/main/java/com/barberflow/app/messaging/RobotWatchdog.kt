@@ -127,7 +127,8 @@ internal object RobotWatchdog {
             // Continua gravando mesmo com o robô desligado ou pausado.
             val listenerUp = WhatsAppNotificationService.isLiveListenerConnected()
             if (listenerUp) {
-                watchState.recordAlive(currentTime)
+                // Sem horário: o relógio é lido dentro da trava do sinal de vida (a liberação de uma pausa no meio da rodada não é desfeita).
+                watchState.recordAlive()
             }
             RobotDiary(app, now = clock).recordTick(
                 lateMs = if (expectedAt > 0L) (currentTime - expectedAt).coerceAtLeast(0L) else -1L,

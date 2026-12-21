@@ -534,10 +534,10 @@ class WhatsAppNotificationService : NotificationListenerService() {
 
     private fun recordAliveSignal(force: Boolean = false) {
         try {
-            val now = clock()
             val state = watchState()
-            state.recordAlive(now, force = force)
-            state.clearBlindWindowIfExpired(now)
+            // Sem horário: o relógio é lido dentro da trava do sinal de vida (ver [RobotWatchState.recordAlive]).
+            state.recordAlive(force = force)
+            state.clearBlindWindowIfExpired(clock())
         } catch (_: RuntimeException) { }
     }
 
@@ -862,11 +862,11 @@ class WhatsAppNotificationService : NotificationListenerService() {
         markListenerConnected()
         try {
             val state = watchState()
+            // Ler `paused` ANTES do relógio: a leitura libera uma pausa por limite vencida e puxa o sinal de vida para o fim dela, e um
+            // horário lido antes disso poderia ficar uns milissegundos aquém da barreira e gravar o sinal de vida de volta para a pausa.
+            val openWindow = settings.operationalEnabled && !settings.paused
             val at = clock()
-            val opened = state.onListenerConnectedHeartbeat(
-                at = at,
-                openWindow = settings.operationalEnabled && !settings.paused,
-            )
+            val opened = state.onListenerConnectedHeartbeat(at = at, openWindow = openWindow)
             if (opened) {
                 val duration = state.lastBlindDurationMs
                 Log.i("BarberFlow", "Janela de cegueira aberta: $duration ms")
