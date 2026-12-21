@@ -6,7 +6,7 @@ import androidx.room.Query
 /**
  * Consultas da tela Clientes com conversas (cliente, horários, conversas e contatos do celular).
  *
- * NÃO cria entidade nem coluna: só lê e escreve nas tabelas que já existem. Por isso o banco continua na versão 14 e o
+ * NÃO cria entidade nem coluna: só lê e escreve nas tabelas que já existem. Por isso o banco continua na versão 15 e o
  * identity hash do Room não muda (DAO não entra nele). Está num arquivo à parte para ser copiado como está para o Salão em
  * Dia e a Adega Flow, que têm versões diferentes do banco.
  */
