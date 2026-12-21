@@ -78,7 +78,7 @@ As chaves e o manifesto são gerados localmente pelo módulo `:license-tool`, us
 
 ## Retirar uma versão do canal
 
-Para tirar do ar a versão N (a que está no canal) para quem ainda não atualizou, **publique um manifesto NOVO, assinado agora, da versão anterior (N-1)**. **Nunca** use `git revert` (nem volte um commit) na branch `canal-atualizacao`: isso devolve o manifesto antigo com o carimbo `issuedAt` ANTIGO.
+Para tirar do ar a versão N (a que está no canal) para quem ainda não atualizou, **publique um manifesto NOVO, assinado agora, da versão anterior (N-1)**. **Nunca** use `git revert` (nem volte um commit) na branch `canal-atualizacao`: isso devolve o manifesto antigo com o carimbo `issuedAt` ANTIGO. A retirada começa SEMPRE apagando a Release da versão retirada (passo R0): enquanto o APK dela existir, um aparelho que leu o manifesto dela na última hora ainda a instala pelo botão "Atualizar agora".
 
 Por quê: o app só tira o aviso "Nova versão" da bandeja quando o manifesto que ele leu prova que a versão saiu do canal, e a prova é o `issuedAt` do manifesto lido ser igual ou posterior ao `issuedAt` guardado junto com o aviso (`clearIfWithdrawn`). Com o carimbo antigo de volta, a leitura parece "mais velha que o aviso" (é o mesmo que um CDN atrasado servindo o manifesto antigo), o aviso da versão retirada fica preso na bandeja, a tela diz que o app está na versão mais nova e a dona ainda pode instalar a versão retirada. Com um manifesto novo, o app lê um manifesto sem versão nova e de carimbo posterior, tira o aviso da bandeja e a oferta da tela (em até 1 hora, na abertura do app ou em "Procurar atualização").
 
@@ -89,6 +89,7 @@ Por que **sem `--anterior`**: a ferramenta compara o `versionCode` do APK com o 
 Precisa do APK da N-1 (o mesmo que está na Release `v<versionName da N-1>`) e da chave de atualização, como numa publicação normal. Nenhum caminho de chave entra nestes comandos: a ferramenta usa a pasta de cofre padrão.
 
 ```powershell
+$retirada = '0.5.31'                              # versão com defeito, a tirar do canal
 $ant   = '0.5.30'                                 # versão a voltar a oferecer (a que tem Release v$ant)
 $ret   = "$env:TEMP\barberflow-retirada"          # pasta vazia só para isto
 if (Test-Path $ret) { Remove-Item -Recurse -Force $ret }
@@ -97,6 +98,14 @@ $canal = "$env:TEMP\barberflow-canal"
 if (Test-Path $canal) { Remove-Item -Recurse -Force $canal }
 git clone --branch canal-atualizacao --single-branch https://github.com/BielWeed/bgod.git $canal
 ```
+
+**R0. Apagar a Release da versão retirada, ANTES de tudo.** O app guarda por até 1 hora a versão que leu no canal e, ao toque em "Atualizar agora", baixa o APK direto da Release, sem consultar o canal de novo. Com a Release apagada, esse download dá 404 (qualquer resposta diferente de 200 é `UpdateDownloadFailure.HTTP_ERROR`, que vira `DOWNLOAD_UNAVAILABLE`); essa falha apaga a oferta e a versão guardada na tela e a ação secundária da tela de falha consulta o canal de novo. Com a Release de pé, quem leu o manifesto da versão retirada na última hora ainda a instalaria:
+
+```powershell
+gh release delete "v$retirada" --repo BielWeed/bgod --cleanup-tag --yes
+```
+
+Ressalva: um APK da versão retirada que já foi **baixado por inteiro** e ainda não instalado continua no aparelho (`filesDir/updates/<versionCode>.apk`) e, se a oferta ainda estiver na tela, é conferido pelo SHA-256 e instalado do disco, sem rede (`beginDownloadVerifyAndInstallLocked`). Apagar a Release não alcança esse aparelho; a oferta sai da tela quando uma consulta bem-sucedida lê o manifesto novo (até 1 hora, na abertura do app ou em "Procurar atualização"), e o arquivo só é apagado quando o aparelho instalar uma versão igual ou maior (`UpdateCleanup`).
 
 **R1. Baixar o APK da versão anterior** (o arquivo que os aparelhos baixariam; o manifesto amarra o SHA-256 dele, então não serve recompilar: o APK sairia diferente byte a byte):
 
