@@ -1030,7 +1030,7 @@ class OperationalMessageProcessor(
                                 break
                             }
                             if (gate.notificationDismissed) {
-                                recordDismissedConfirmationIfNeeded(expectedClient, outcome.items, index)
+                                recordDismissedConfirmationIfNeeded(expectedClient, outcome.items, index, bookedSlots)
                             }
                             warnConfirmationsCancelledElsewhere(outcome.items, index, expectedClient, bookedSlots)
                             return@withLock finalResult
@@ -1049,7 +1049,7 @@ class OperationalMessageProcessor(
                             }
                             is DispatchGate.Defer -> {
                                 if (gate.notificationDismissed) {
-                                    recordDismissedConfirmationIfNeeded(expectedClient, outcome.items, index)
+                                    recordDismissedConfirmationIfNeeded(expectedClient, outcome.items, index, bookedSlots)
                                 }
                                 warnConfirmationsCancelledElsewhere(outcome.items, index, expectedClient, bookedSlots)
                                 return@withLock finalResult
@@ -1099,7 +1099,7 @@ class OperationalMessageProcessor(
                                 (item.confirmationIds.isEmpty() ||
                                     item.confirmationIds.any { db.dao().outboxMessage(it)?.state == "PENDING" })
                             ) {
-                                recordDismissedConfirmationIfNeeded(expectedClient, outcome.items, index)
+                                recordDismissedConfirmationIfNeeded(expectedClient, outcome.items, index, bookedSlots)
                             } else if (currentState == "CANCELLED") {
                                 // O despachante cancelou a linha ao reivindicar o envio (a cota do minuto da conversa ou a da hora
                                 // estourou DENTRO do despacho, depois de o portão ver "pronto"): a confirmação do horário gravado morre.
@@ -1117,7 +1117,7 @@ class OperationalMessageProcessor(
                             !snapshotCurrent() &&
                             notificationDismissed()
                         ) {
-                            recordDismissedConfirmationIfNeeded(expectedClient, outcome.items, index)
+                            recordDismissedConfirmationIfNeeded(expectedClient, outcome.items, index, bookedSlots)
                         }
                         warnConfirmationsCancelledElsewhere(outcome.items, index, expectedClient, bookedSlots)
                         return@withLock finalResult
@@ -1443,14 +1443,25 @@ class OperationalMessageProcessor(
         }
     }
 
+    /**
+     * A notificação foi fechada: as confirmações que ainda esperam na fila (PENDING) não saem. Mesma regra de "perdida de verdade" de
+     * [warnConfirmationsCancelledElsewhere]: só conta a de um horário que SEGUE na agenda como a confirmação o descrevia. Uma linha já
+     * cancelada ou enviada, ou de um horário que a dona cancelou, remarcou ou trocou de cliente nesse meio tempo, não avisa nada.
+     */
     private suspend fun recordDismissedConfirmationIfNeeded(
         clientId: String,
         items: List<DispatchItem>,
         fromIndex: Int,
+        bookedSlots: Map<String, BookedSlot>,
     ) {
+        val dao = db.dao()
         val confirmationIds = items.drop(fromIndex)
             .filter { it.isConfirmation }
             .flatMap { item -> item.confirmationIds.ifEmpty { listOf(item.outboxId) } }
+            .filter { id ->
+                val row = dao.outboxMessage(id)
+                row != null && row.state == "PENDING" && bookedSlotStillOnAgenda(row.deduplicationKey, bookedSlots[id])
+            }
         if (confirmationIds.isEmpty()) return
         val unwarnedIds = confirmationIds.filter { settings?.isConfirmationWarningRecorded(it) != true }
         if (unwarnedIds.isEmpty()) return

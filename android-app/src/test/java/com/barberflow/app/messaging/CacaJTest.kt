@@ -143,4 +143,45 @@ class CacaJTest : BarberWaitingTestBase() {
         proc(pacing = pacing).process(batch(event("j4k-c1", "1", t)))
         assertTrue(settings.dismissedConfirmationWarnings.isEmpty())
     }
+
+    // ---------- J5: o aviso de "notificacao fechada" tambem so vale para horario que segue na agenda ----------
+
+    @Test fun `caca J5 - the booking is cancelled just as the notification is found dismissed - no unsent warning for a slot that is gone`() = runBlocking {
+        goToReview()
+        t += 2_000L
+        var valid = true
+        // `notificationDismissed` e consultado logo depois de o portao ler a linha como PENDING: e a janela em que a dona cancela o
+        // horario (BookingStore.cancel cancela tambem a confirmacao) antes de o aviso ser gravado.
+        val cancelWhileChecking: suspend () -> Boolean = {
+            confirmedBookings().singleOrNull()?.let { BookingStore(db).cancel(it.id) }
+            true
+        }
+        val processor = OperationalMessageProcessor(
+            db, gated, { !settings.paused }, now = { t }, onDispatch = { expected = it }, settings = settings,
+            replyPacing = ReplyPacing { valid = false }, snapshotCurrent = { valid }, notificationDismissed = cancelWhileChecking,
+            onOwnerNotice = { notice -> OwnerNoticeDelivery.deliver(context, db, notice) },
+        )
+        assertNull(processor.process(batch(event("j5-c1", "1", t))))
+        assertTrue("o horario saiu da agenda", confirmedBookings().isEmpty())
+        assertTrue(fake.sent.isEmpty())
+        assertTrue(
+            "a dona cancelou o horario: nao ha confirmacao perdida a avisar: ${settings.dismissedConfirmationWarnings}",
+            settings.dismissedConfirmationWarnings.isEmpty(),
+        )
+    }
+
+    @Test fun `caca J5 control - the notification is dismissed and the slot is still on the agenda - the owner is warned`() = runBlocking {
+        goToReview()
+        t += 2_000L
+        var valid = true
+        val processor = OperationalMessageProcessor(
+            db, gated, { !settings.paused }, now = { t }, onDispatch = { expected = it }, settings = settings,
+            replyPacing = ReplyPacing { valid = false }, snapshotCurrent = { valid }, notificationDismissed = { true },
+            onOwnerNotice = { notice -> OwnerNoticeDelivery.deliver(context, db, notice) },
+        )
+        assertNull(processor.process(batch(event("j5k-c1", "1", t))))
+        assertEquals(1, confirmedBookings().size)
+        assertFalse(settings.dismissedConfirmationWarnings.isEmpty())
+        assertTrue(settings.isConfirmationWarningRecorded("reply:j5k-c1"))
+    }
 }
