@@ -488,10 +488,7 @@ object UpdateRuntime {
      * só é apagado se é DESTA versão: uma 7 que chegou depois e o sobrescreveu não sai com a retirada da 6 (K4a). Nunca lança.
      */
     private fun discardWithdrawnOffer(context: Context?, update: VerifiedUpdate) {
-        runCatching {
-            val store = storeFor(context)
-            if (store != null && store.readCachedVersionCode() == update.versionCode) store.writeCachedUpdate(null)
-        }
+        clearCachedUpdateIfVersion(context, update.versionCode)
         deleteCachedApk(context, update.versionCode)
         offerStamps.remove(update.versionCode)
     }
@@ -560,6 +557,20 @@ object UpdateRuntime {
     private fun clearCachedUpdate(context: Context?) {
         val target = context?.let { it.applicationContext ?: it } ?: lastAppContext ?: return
         runCatching { SharedPrefsUpdateCheckStore(target).writeCachedUpdate(null) }
+    }
+
+    /**
+     * Apaga o cache da oferta só se ele ainda é da versão [versionCode] (K4k): o vigia pode ter gravado uma versão mais nova por cima
+     * enquanto esta baixava ou era conferida, e o cache da mais nova não sai com a falha da mais velha. Ler e apagar rodam sob
+     * [scopeLock], a mesma trava de quem grava a oferta (K4b); ele é reentrante, então vale de dentro e de fora da trava. Nunca lança.
+     */
+    private fun clearCachedUpdateIfVersion(context: Context?, versionCode: Int) {
+        synchronized(scopeLock) {
+            runCatching {
+                val store = storeFor(context)
+                if (store != null && store.readCachedVersionCode() == versionCode) store.writeCachedUpdate(null)
+            }
+        }
     }
 
     internal fun publishBackgroundUpdate(
@@ -845,7 +856,7 @@ object UpdateRuntime {
                     if (_availableBannerUpdate.value == current.update) {
                         _availableBannerUpdate.value = null
                     }
-                    clearCachedUpdate(appContext)
+                    clearCachedUpdateIfVersion(appContext, current.update.versionCode)
                     checkForUpdates(appContext)
                 } else {
                     startUpdate(context, current.update)
@@ -889,7 +900,7 @@ object UpdateRuntime {
             if (_availableBannerUpdate.value == update) {
                 _availableBannerUpdate.value = null
             }
-            clearCachedUpdate(context)
+            clearCachedUpdateIfVersion(context, update.versionCode)
         }
         _state.value = UpdateCheckState.InstallFailed(reason, update)
     }
