@@ -102,21 +102,47 @@ class PauseBlindWindowTest : BarberWaitingTestBase() {
         nextTurnIsAnswered(m1, earlierSeenAt = t0 + 50 * minute)
     }
 
-    // ---------- (b2) pausa da manutencao (restaurar copia que falhou antes de gravar) ----------
+    // ---------- (b2) manutencao desfeita: NAO e a pausa da dona, a janela da queda segue valendo ----------
 
-    @Test fun `maintenance pause - a message that arrived during a maintenance that was undone is not answered after the windows merge`() = runBlocking {
+    @Test fun `maintenance undone in seconds - the window of the outage stays and the message of the outage is still answered`() = runBlocking {
         val t0 = clock
-        firstOutage(t0)
-        t = t0 + 10 * minute
+        t = t0
+        watch().recordAlive(t0, force = true)
+        val u1 = t0 + 20 * minute
+        t = u1
+        assertTrue(watch().onListenerConnectedHeartbeat(at = u1))
+        val m0 = event("pm-m0", "oi", time = t0 + 5 * minute)
+        t = u1 + 10_000L
         val undo = settings.pauseForMaintenance()
         assertTrue(settings.paused)
-        val m1 = event("pm-m1", "oi", time = t0 + 25 * minute)
+        t = u1 + 15_000L
+        undo()
+        assertEquals("a manutencao desfeita mantem a memoria do robo, janela cega inclusive", t0 to u1, watch().activeBlindWindow(t))
+        t = u1 + 20_000L
+        procBlind().process(batch(m0), receivedAt = mapOf(m0.eventKey to u1))
+        assertEquals("a mensagem da queda (15 min) ainda e respondida: ${sent()}", 1, sent().size)
+    }
 
-        backOnAndReconnect(t0, m1) { undo() }
-
-        assertTrue("o robo respondeu o que chegou durante a manutencao: ${sent()}", sent().isEmpty())
-        assertEquals(t0 + 40 * minute, watch().blindFrom)
-        nextTurnIsAnswered(m1, earlierSeenAt = t0 + 50 * minute)
+    @Test fun `maintenance undone in seconds - a second outage right after still joins the windows and answers the first message`() = runBlocking {
+        val t0 = clock
+        t = t0
+        watch().recordAlive(t0, force = true)
+        val u1 = t0 + 20 * minute
+        t = u1
+        assertTrue(watch().onListenerConnectedHeartbeat(at = u1))
+        val m0 = event("pm2-m0", "oi", time = t0 + 5 * minute)
+        t = u1 + 10_000L
+        val undo = settings.pauseForMaintenance()
+        t = u1 + 15_000L
+        undo()
+        t = u1 + 30_000L
+        watch().recordAlive(t, force = true)
+        val u2 = u1 + 60_000L
+        t = u2
+        assertTrue(watch().onListenerConnectedHeartbeat(at = u2))
+        assertEquals("as janelas se juntam", t0 to u2, watch().activeBlindWindow(t))
+        procBlind().process(batch(m0), receivedAt = mapOf(m0.eventKey to u1))
+        assertEquals("a mensagem da 1a queda ainda e respondida: ${sent()}", 1, sent().size)
     }
 
     // ---------- (c) controles: o que NAO pode mudar ----------
@@ -167,8 +193,9 @@ class PauseBlindWindowTest : BarberWaitingTestBase() {
         backOnAndReconnect(t0, m0) { settings.setPausedByOwner(context, false) }
 
         // A janela e UM intervalo: nao ha como guardar 10:00..10:05 e excluir 10:10..10:40 sem tambem soltar o que a dona
-        // pausou. A regra "o que chegou com o robo pausado e dela" vence; sem queda nenhuma a mensagem das 10:03 tambem
-        // ja estaria vencida (30 min) quando a dona despausasse.
+        // pausou. A regra "o que chegou com o robo pausado e dela" vence. Sem a janela a mensagem das 10:03 cai na regra
+        // normal e e recusada: 37 min de idade passam dos 30 min de quem chegou fresco (e, se a hora de chegada se perdeu,
+        // dos 5 min de quem chegou velho).
         assertTrue("limite aceito: ${sent()}", sent().isEmpty())
     }
 }
