@@ -38,25 +38,30 @@ class CacaK4iTest {
         assertFalse(readOn === caller)
     }
 
-    @Test fun `caca K4i - the polling and the resume read operationalEnabled and the alerts action off the main thread`() {
-        assertFalse(
-            "o polling nao le operationalEnabled solto",
-            Regex("""^\s*termoAceito = settings\.operationalEnabled\s*$""", RegexOption.MULTILINE).containsMatchIn(screen),
-        )
-        assertFalse(
-            "a recomposicao nao chama currentAlertsAction (le o SharedPreferences a cada quadro)",
-            Regex("""^\s*val acaoAvisos = currentAlertsAction\(""", RegexOption.MULTILINE).containsMatchIn(screen),
-        )
+    private val lines: List<String> = screen.lines()
+
+    private fun readsOutsideTheMainThread(token: String): List<String> = lines.withIndex().filter { (_, line) ->
+        line.contains(token) && !line.trimStart().startsWith("import ") && !line.trimStart().startsWith("//") && !line.trimStart().startsWith("*")
+    }.filter { (index, line) ->
+        val inIo = (maxOf(0, index - 8)..index).any { lines[it].contains("withContext(Dispatchers.IO)") }
+        !(line.contains("remember(context)") || line.contains("lerForaDaThreadPrincipal") || inIo)
+    }.map { it.value.trim() }
+
+    @Test fun `caca K4i - every read of operationalEnabled and of the alerts action is the first frame, the IO reader or an IO block`() {
+        assertEquals("leituras de operationalEnabled na thread principal", emptyList<String>(), readsOutsideTheMainThread("settings.operationalEnabled"))
+        assertEquals("leituras do pedido de permissao na thread principal", emptyList<String>(), readsOutsideTheMainThread("currentAlertsAction("))
+        assertEquals("ninguem le o RobotWatchState direto na tela", 0, Regex("""RobotWatchState\(""").findAll(screen).count())
+    }
+
+    @Test fun `caca K4i - the polling and the resume still refresh the states through the IO reader`() {
         assertTrue(
             "as leituras repetidas passam pelo leitor fora da thread principal",
             screen.contains("lerForaDaThreadPrincipal { settings.operationalEnabled to currentAlertsAction(context, avisosAgora) }"),
         )
         // O primeiro quadro: so a leitura pontual, uma vez, dentro de `remember` (nao a cada recomposicao).
         assertTrue(screen.contains("var acaoAvisos by remember(context) { mutableStateOf(currentAlertsAction(context, avisosLigados)) }"))
-        assertEquals(
-            "so o primeiro quadro (remember) e o leitor de IO chamam currentAlertsAction",
-            2,
-            Regex("""currentAlertsAction\(context,""").findAll(screen).count(),
-        )
+        assertTrue("a retomada atualiza os estados", screen.contains("scope.launch { atualizarEstados() }"))
+        val polling = screen.substringAfter("repeatOnLifecycle(Lifecycle.State.RESUMED)").substringBefore("delay(POLL_INTERVAL_MS)")
+        assertTrue("o polling atualiza os estados", polling.contains("atualizarEstados()"))
     }
 }
