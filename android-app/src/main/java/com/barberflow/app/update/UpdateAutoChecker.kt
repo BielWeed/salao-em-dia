@@ -49,7 +49,15 @@ class SharedPrefsUpdateCheckStore(context: Context) : UpdateCheckTimestampStore 
         )
     }
 
-    override fun writeCachedUpdate(update: VerifiedUpdate?) {
+    override fun writeCachedUpdate(update: VerifiedUpdate?) = writeCachedUpdate(update, ManifestReading.UNKNOWN_ISSUED_AT)
+
+    /**
+     * Guarda a oferta junto do `issuedAt` do manifesto que a trouxe ([manifestIssuedAt]), na MESMA gravação. O formato é contrato
+     * entre versões: as cinco chaves da oferta são as de sempre (a 0.5.32 as lê igual) e o carimbo vai em duas chaves a mais, que as
+     * versões anteriores ignoram; cache gravado por elas não tem o carimbo (0 = desconhecido). Para a mesma versão o carimbo nunca
+     * recua: um CDN atrasado que ainda oferece a versão com um manifesto mais velho não rebaixa a prova que já se tem.
+     */
+    fun writeCachedUpdate(update: VerifiedUpdate?, manifestIssuedAt: Long) {
         val editor = prefs.edit()
         if (update == null) {
             editor
@@ -58,15 +66,29 @@ class SharedPrefsUpdateCheckStore(context: Context) : UpdateCheckTimestampStore 
                 .remove(KEY_CACHED_DOWNLOAD_URL)
                 .remove(KEY_CACHED_SHA256)
                 .remove(KEY_CACHED_EXPIRES_AT)
+                .remove(KEY_CACHED_ISSUED_AT)
+                .remove(KEY_CACHED_ISSUED_AT_VERSION)
         } else {
+            val stamp = maxOf(readCachedOfferIssuedAt(update.versionCode), manifestIssuedAt.coerceAtLeast(ManifestReading.UNKNOWN_ISSUED_AT))
             editor
                 .putInt(KEY_CACHED_VERSION_CODE, update.versionCode)
                 .putString(KEY_CACHED_VERSION_NAME, update.versionName)
                 .putString(KEY_CACHED_DOWNLOAD_URL, update.downloadUrl)
                 .putString(KEY_CACHED_SHA256, update.sha256)
                 .putLong(KEY_CACHED_EXPIRES_AT, update.expiresAt)
+            if (stamp > ManifestReading.UNKNOWN_ISSUED_AT) {
+                editor.putLong(KEY_CACHED_ISSUED_AT, stamp).putInt(KEY_CACHED_ISSUED_AT_VERSION, update.versionCode)
+            } else {
+                editor.remove(KEY_CACHED_ISSUED_AT).remove(KEY_CACHED_ISSUED_AT_VERSION)
+            }
         }
         editor.apply()
+    }
+
+    /** `issuedAt` do manifesto que trouxe a oferta guardada de [versionCode]; 0 = desconhecido (cache de versão anterior, ou outra versão). */
+    fun readCachedOfferIssuedAt(versionCode: Int): Long {
+        if (prefs.getInt(KEY_CACHED_ISSUED_AT_VERSION, -1) != versionCode) return ManifestReading.UNKNOWN_ISSUED_AT
+        return prefs.getLong(KEY_CACHED_ISSUED_AT, ManifestReading.UNKNOWN_ISSUED_AT).coerceAtLeast(ManifestReading.UNKNOWN_ISSUED_AT)
     }
 
     /** Instante da última checagem em segundo plano (carimbo próprio, independente da janela de 1 h da abertura). */
@@ -148,6 +170,8 @@ class SharedPrefsUpdateCheckStore(context: Context) : UpdateCheckTimestampStore 
         internal const val KEY_CACHED_DOWNLOAD_URL: String = "cached_update_download_url"
         internal const val KEY_CACHED_SHA256: String = "cached_update_sha256"
         internal const val KEY_CACHED_EXPIRES_AT: String = "cached_update_expires_at"
+        internal const val KEY_CACHED_ISSUED_AT: String = "cached_update_manifest_issued_at"
+        internal const val KEY_CACHED_ISSUED_AT_VERSION: String = "cached_update_manifest_issued_at_version"
         private const val MAX_DIAGNOSTIC_LENGTH: Int = 120
         private val VERSION_NAME_REGEX = Regex("[0-9A-Za-z][0-9A-Za-z.+_-]{0,39}")
         private val SHA256_REGEX = Regex("[a-f0-9]{64}")
