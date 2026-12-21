@@ -165,9 +165,18 @@ internal class RobotWatchState(context: Context, private val now: () -> Long = S
      *   e registra a duração da parada. Se `!openWindow`, não abre janela (e limpa qualquer janela aberta).
      * - Em seguida grava o sinal de vida (`lastAliveAt = at`), mesmo com o robô desligado/pausado.
      * Devolve `true` se abriu uma janela de cegueira agora.
+     *
+     * Sem [at], o relógio é lido DENTRO da trava, junto da gravação (caça K3a, como [recordAlive] na K2a): um horário lido antes e
+     * gravado depois pode passar por cima da liberação de uma pausa que aconteceu no meio. Quem decide [openWindow] a partir de
+     * `paused` usa [recordListenerConnected], que segura a trava da pausa nas duas coisas.
      */
-    fun onListenerConnectedHeartbeat(at: Long = now(), openWindow: Boolean = true): Boolean = synchronized(BLIND_LOCK) {
-        if (at <= 0L) return@synchronized false
+    fun onListenerConnectedHeartbeat(at: Long? = null, openWindow: Boolean = true): Boolean =
+        connectHeartbeat(at, openWindow).opened
+
+    /** Como [onListenerConnectedHeartbeat], mas devolve também o horário gravado (o que a janela e o diário usam). */
+    fun connectHeartbeat(at: Long? = null, openWindow: Boolean = true): ListenerHeartbeat = synchronized(BLIND_LOCK) {
+        val at = at ?: now()
+        if (at <= 0L) return@synchronized ListenerHeartbeat(opened = false, at = at)
         val previousAlive = lastAliveAt
         val existingUntil = blindUntil
         val editor = preferences.edit()
@@ -208,7 +217,7 @@ internal class RobotWatchState(context: Context, private val now: () -> Long = S
             opened = true
         }
         editor.putLong(KEY_LAST_ALIVE_AT, at).apply()
-        opened
+        ListenerHeartbeat(opened = opened, at = at)
     }
 
     /** Limpa a janela se já passou mais de 60 min desde `blindUntil`. Devolve `true` se limpou. */
@@ -307,6 +316,23 @@ internal class RobotWatchState(context: Context, private val now: () -> Long = S
         const val KEY_BLIND_MAX_MS = "blind_max_duration_ms"
     }
 }
+
+/** O que a reconexão do ouvinte gravou: se abriu uma janela de cegueira e o horário (`lastAliveAt`) que ela usou. */
+internal data class ListenerHeartbeat(val opened: Boolean, val at: Long)
+
+/**
+ * Reconexão do ouvinte: decide se abre a janela de cegueira (robô ligado e sem pausa geral) e grava o sinal de vida, tudo sob a
+ * trava operacional, a MESMA que a pausa e a liberação da pausa seguram (caça K3a). Antes a decisão ficava solta: uma pausa por
+ * limite liberada entre a leitura de `paused` e a gravação deixava o sinal de vida voltar para dentro dela, e uma pausa que começava
+ * ali deixava a janela terminar depois do início da pausa. A ordem das travas é sempre operacional -> `BLIND_LOCK` (a liberação e o
+ * setter de `paused` já a seguem), então não há espera circular. Ler `paused` primeiro libera uma pausa vencida (puxa o sinal de
+ * vida e a barreira para o fim dela); o relógio é lido depois, dentro da trava do sinal de vida.
+ */
+internal fun recordListenerConnected(settings: MessagingSettings, state: RobotWatchState): ListenerHeartbeat =
+    settings.underOperationalLock {
+        val openWindow = settings.operationalEnabled && !settings.paused
+        state.connectHeartbeat(openWindow = openWindow)
+    }
 
 /** "Parou sem avisar": quantas vezes o processo morreu com o robô conectado e ligado. */
 internal data class StoppedWithoutWarningCounts(

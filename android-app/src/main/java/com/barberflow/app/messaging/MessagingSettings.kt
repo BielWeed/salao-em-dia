@@ -420,6 +420,9 @@ class MessagingSettings(
         }
     }
 
+    /** Segura a trava das pausas (reentrante): o que decide a partir de `paused` e grava junto não é interrompido por uma pausa nem por uma liberação. */
+    internal fun <T> underOperationalLock(block: () -> T): T = synchronized(operationalLock) { block() }
+
     /** Em pausa só pelo limite da hora, que volta sozinha: para efeito de aviso, o robô conta como ligado. */
     internal fun pausedOnlyForHourlyLimit(): Boolean = synchronized(operationalLock) { isPausedForGlobalHourlyLimit() }
 
