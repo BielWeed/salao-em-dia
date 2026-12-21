@@ -442,14 +442,17 @@ object UpdateRuntime {
      * abandonada e a tela passa a oferecer a versão anterior: sem isso a dona ainda instalaria a versão retirada. Só vale para versão
      * MENOR que a da sessão (a volta do canal) e com a prova do carimbo da sessão: uma versão igual ou maior, ou uma oferta de outra
      * versão que saiu do cache, não mexe no diálogo que a dona está prestes a confirmar. Deve ser chamado com [scopeLock] adquirido.
+     *
+     * Devolve `false` quando a leitura foi recusada por ser atrasada (nada mudou) e `true` quando a oferta foi aceita (K4o): o vigia só
+     * avisa na bandeja de uma oferta aceita.
      */
-    private fun acceptReadingOfferLocked(appContext: Context, candidate: VerifiedUpdate, readingIssuedAt: Long) {
+    private fun acceptReadingOfferLocked(appContext: Context, candidate: VerifiedUpdate, readingIssuedAt: Long): Boolean {
         val store = storeFor(appContext)
         val current = currentOfferLocked(store)
         val currentStamp = current?.let { offerIssuedAtLocked(store, it) } ?: ManifestReading.UNKNOWN_ISSUED_AT
         val replaced = current?.takeIf { candidate.versionCode < it.versionCode }
         // K4j e K4l: qualquer versão DIFERENTE de uma oferta conhecida (a atual e a do cache) exige a prova do carimbo dela.
-        if (isStaleAgainstKnownOffers(store, candidate, readingIssuedAt, current)) return
+        if (isStaleAgainstKnownOffers(store, candidate, readingIssuedAt, current)) return false
         // K4m: a sessão do diálogo do sistema é a da versão da TELA, não a da oferta que sai do cache: só cai com versão MENOR que a dela e a
         // prova do carimbo dela. Decidido antes de o cache ser sobrescrito (o carimbo dela pode estar só nele).
         val session = (_state.value as? UpdateCheckState.AwaitingConfirmation)?.update
@@ -460,7 +463,7 @@ object UpdateRuntime {
         validCachedOfferLocked(store)?.let { rememberOfferStamp(it.versionCode, offerIssuedAtLocked(store, it)) }
         rememberOfferStamp(candidate.versionCode, readingIssuedAt)
         runCatching { store?.writeCachedUpdate(candidate, readingIssuedAt) }
-        if (isOperationRunningLocked()) return
+        if (isOperationRunningLocked()) return true
         if (replaced != null) discardWithdrawnOffer(appContext, replaced)
         if (abandonSession && session != null) {
             abandonActiveSession(appContext)
@@ -488,6 +491,7 @@ object UpdateRuntime {
             }
             else -> Unit
         }
+        return true
     }
 
     /**
@@ -610,13 +614,13 @@ object UpdateRuntime {
         context: Context,
         update: VerifiedUpdate,
         manifestIssuedAt: Long = ManifestReading.UNKNOWN_ISSUED_AT,
-    ) {
-        if (!selfUpdateEnabled()) return
+    ): Boolean {
+        if (!selfUpdateEnabled()) return false
         val appContext = context.applicationContext ?: context
         lastAppContext = appContext
         val nowMs = clockMillis()
-        if (update.versionCode <= installedVersionCodeProvider() || isUpdateExpired(update, nowMs)) return
-        synchronized(scopeLock) { acceptReadingOfferLocked(appContext, update, manifestIssuedAt) }
+        if (update.versionCode <= installedVersionCodeProvider() || isUpdateExpired(update, nowMs)) return false
+        return synchronized(scopeLock) { acceptReadingOfferLocked(appContext, update, manifestIssuedAt) }
     }
 
     /**

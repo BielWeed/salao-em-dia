@@ -204,9 +204,14 @@ internal object UpdateBackgroundCheck {
                     it.versionCode > installedVersion && !isUpdateExpired(it, nowMs)
                 }
                 if (validCandidate != null) {
-                    runCatching { store.writeLastBackgroundDiagnostic("available:${validCandidate.versionCode}") }
-                    UpdateRuntime.publishBackgroundUpdate(appContext, validCandidate, reading?.issuedAt ?: ManifestReading.UNKNOWN_ISSUED_AT)
-                    notifications.notifyIfNew(validCandidate, installedVersion, reading?.issuedAt ?: ManifestReading.UNKNOWN_ISSUED_AT)
+                    // K4o: só uma oferta ACEITA vira aviso e diagnóstico; uma leitura atrasada que a K4d/K4j/K4l recusou não grava nada.
+                    val accepted = UpdateRuntime.publishBackgroundUpdate(appContext, validCandidate, reading?.issuedAt ?: ManifestReading.UNKNOWN_ISSUED_AT)
+                    if (accepted) {
+                        runCatching { store.writeLastBackgroundDiagnostic("available:${validCandidate.versionCode}") }
+                        notifications.notifyIfNew(validCandidate, installedVersion, reading?.issuedAt ?: ManifestReading.UNKNOWN_ISSUED_AT)
+                    } else {
+                        false
+                    }
                 } else {
                     runCatching { store.writeLastBackgroundDiagnostic("up_to_date") }
                     // Versão retirada do canal: o aviso dela não pode ficar na bandeja, e a tela, o cache e o APK saem em
