@@ -660,15 +660,17 @@ class MessagingSettings(
                 .putString(KEY_ALERT_SIGNAL, SIGNAL_CLEAR)
                 .commit(),
         )
-        // Mesma regra do despausar manual: a janela de cegueira nunca cobre o tempo em que o limite por hora pausava. Sem zerar a
-        // janela de uma queda ANTERIOR à pausa, a próxima reconexão (dentro de 60 min dela) a juntaria com a nova e o início voltaria
-        // por cima da pausa, respondendo o que chegou enquanto o limite tinha o robô parado. (Esta liberação grava as preferências
-        // direto, sem passar pelo setter de `paused`, que é quem limpa a janela quando a dona despausa.)
+        // A janela de cegueira nunca cobre o tempo em que o limite por hora pausava. Sem a barreira, a próxima reconexão (dentro de
+        // 60 min da queda anterior) juntaria a janela velha com a nova e o início voltaria por cima da pausa, respondendo o que
+        // chegou enquanto o limite tinha o robô parado. (Esta liberação grava as preferências direto, sem passar pelo setter de
+        // `paused`, que é quem limpa a janela quando a dona despausa.)
         try {
             val watch = RobotWatchState(appContext, now = now)
-            watch.clearBlindWindow()
             // Com o relógio recuado, resumeAt está no futuro distante: gravar isso como "vivo até lá" cobriria dias de cegueira.
             val releasedAt = if (clockWentBack) currentTime else resumeAt
+            // A janela de uma queda ANTERIOR à pausa não se apaga (ela pode estar sendo atendida, com o ouvinte conectado: uma pausa
+            // curta não pode recusar por idade os chats dela). O que se impede é uma queda nova juntar-se a ela por cima da pausa.
+            watch.markPauseReleased(releasedAt)
             if (watch.lastAliveAt > 0L) watch.recordAlive(maxOf(releasedAt, watch.lastAliveAt), force = true)
         } catch (_: RuntimeException) { }
     }

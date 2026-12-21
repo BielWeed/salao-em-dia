@@ -84,4 +84,110 @@ class CacaJ3Test : BarberWaitingTestBase() {
         assertTrue("ainda dentro da hora: segue pausado", settings.paused)
         assertEquals("a pausa que nao venceu nao mexe na janela", t0 to (t0 + 5 * minute), watch().activeBlindWindow(t))
     }
+
+    private val hourWindowPrefs get() = context.getSharedPreferences("messaging_safety", android.content.Context.MODE_PRIVATE)
+
+    /**
+     * A queda 10:00..10:29 ainda esta sendo atendida (o ouvinte esta CONECTADO) quando o limite por hora pausa o robo por 1 min 50 s.
+     * Limpar a janela da queda ao fim da pausa recusaria por idade o chat dela, que e legitimo (G3 da revisao). A pausa so impede que
+     * uma queda NOVA se junte a janela por cima do tempo pausado.
+     */
+    @Test fun `caca J3 - the hourly pause ends while the previous outage is still being answered - its window stays and its chat is answered`() = runBlocking {
+        settings = MessagingSettings(context, now = { t })
+        val t0 = clock
+        t = t0
+        watch().recordAlive(t0, force = true)
+        val u1 = t0 + 29 * minute
+        t = u1
+        assertTrue(watch().onListenerConnectedHeartbeat(at = u1))
+        assertEquals(t0 to u1, watch().activeBlindWindow(u1))
+        hourWindowPrefs.edit().putLong("op_hour_window", t0 - 29 * minute - 10_000L).commit()
+        t = u1 + 10_000L
+        settings.pauseForGlobalHourlyLimit()
+        assertTrue(settings.paused)
+        t = u1 + minute
+        watch().recordAlive(t)
+        t = u1 + 2 * minute
+        assertTrue("a pausa venceu", !settings.paused)
+
+        t = u1 + 3 * minute
+        val m1 = event("j3k-m1", "oi", time = t0 + 15 * minute)
+        assertEquals("a janela da queda segue valendo depois da pausa", t0 to u1, watch().activeBlindWindow(t))
+        procBlind().process(batch(m1), receivedAt = mapOf(m1.eventKey to t))
+        assertEquals("o chat da queda ainda e respondido: ${sent()}", 1, sent().size)
+    }
+
+    /**
+     * Furo achado pela Adega no desenho da barreira: com o robo pausado pelo limite (10:10..10:40) o ouvinte segue conectado e a
+     * notificacao de OUTRO app grava o sinal de vida as 10:45, antes de alguem ler `paused`. A reconexao das 10:50 nao pode juntar
+     * 10:00..10:50 so porque o sinal de vida veio depois da barreira: o "oi" das 10:25 e do tempo pausado.
+     */
+    @Test fun `caca J3 - a signal of life after the pause ended but before anyone read it does not let the windows merge`() = runBlocking {
+        settings = MessagingSettings(context, now = { t })
+        val t0 = clock
+        t = t0 - 20 * minute
+        assertTrue(settings.claimOperationalReply(chat, t))
+        t = t0
+        watch().recordAlive(t0, force = true)
+        t = t0 + 5 * minute
+        assertTrue(watch().onListenerConnectedHeartbeat(at = t))
+        t = t0 + 10 * minute
+        settings.pauseForGlobalHourlyLimit()
+        assertTrue(settings.paused)
+        val m1 = event("j3l-m1", "oi", time = t0 + 25 * minute)
+
+        // 10:45: a pausa venceu as 10:40 mas ninguem leu `paused`; outro app grava o sinal de vida.
+        t = t0 + 45 * minute
+        watch().recordAlive(t, force = true)
+        // 10:50: o servico le `paused` (a liberacao acontece agora) e reconecta.
+        t = t0 + 50 * minute
+        val openWindow = settings.operationalEnabled && !settings.paused
+        assertTrue("passou a hora do limite: o robo voltou sozinho", openWindow)
+        assertTrue(watch().onListenerConnectedHeartbeat(at = t, openWindow = openWindow))
+        procBlind().process(batch(m1), receivedAt = mapOf(m1.eventKey to t))
+
+        assertTrue("o robo respondeu o que chegou durante a pausa: ${sent()}", sent().isEmpty())
+        assertTrue("a janela nova nao volta por cima da pausa: ${watch().blindFrom}", watch().blindFrom >= t0 + 40 * minute)
+    }
+
+    /**
+     * Relogio adiantado em dias e corrigido: a barreira gravada no futuro recusa juntar janelas ate o relogio real alcanca-la; o
+     * comportamento cai no da limpeza cega (janela nova a partir do ultimo sinal de vida, sem juntar com a velha) e a janela nunca
+     * fica "do futuro".
+     */
+    @Test fun `caca J3 - a barrier written with a clock set days ahead refuses merges but never opens a window in the future`() = runBlocking {
+        val t0 = clock
+        t = t0
+        watch().recordAlive(t0, force = true)
+        t = t0 + 5 * minute
+        assertTrue(watch().onListenerConnectedHeartbeat(at = t))
+        assertEquals(t0 to (t0 + 5 * minute), watch().activeBlindWindow(t))
+        // Relogio adiantado 3 dias: a pausa vence nele e grava a barreira la na frente.
+        val ahead = t0 + 3 * 24 * 60 * minute
+        watch().markPauseReleased(ahead)
+        // Relogio corrigido: o sinal de vida volta para o tempo real e a proxima reconexao vem 10 min depois.
+        t = t0 + 10 * minute
+        watch().recordAlive(t, force = true)
+        t = t0 + 20 * minute
+        assertTrue(watch().onListenerConnectedHeartbeat(at = t))
+        val (from, until) = watch().activeBlindWindow(t)
+        assertEquals("nao junta com a janela velha", t0 + 10 * minute, from)
+        assertEquals(t, until)
+    }
+
+    @Test fun `caca J3 - clearing the blind window also clears the merge barrier`() = runBlocking {
+        val t0 = clock
+        t = t0
+        watch().recordAlive(t0, force = true)
+        t = t0 + 5 * minute
+        assertTrue(watch().onListenerConnectedHeartbeat(at = t))
+        watch().markPauseReleased(t0 + 30 * minute)
+        watch().clearBlindWindow()
+        // sem barreira, uma 1a janela depois de limpa e uma queda nova seguem a regra normal de juntar
+        t = t0 + 7 * minute
+        assertTrue(watch().onListenerConnectedHeartbeat(at = t))
+        t = t0 + 9 * minute
+        assertTrue(watch().onListenerConnectedHeartbeat(at = t))
+        assertEquals("a barreira foi zerada: as duas quedas juntam", t0 + 5 * minute, watch().activeBlindWindow(t).first)
+    }
 }

@@ -173,7 +173,9 @@ internal class RobotWatchState(context: Context, private val now: () -> Long = S
         // Nova queda com a janela anterior ainda válida (ex.: o fabricante mata o processo de novo logo depois de voltar):
         // JUNTA as janelas em vez de substituir, para não perder quem escreveu na primeira parada. O trecho em que o robô
         // enxergava entre as duas não pesa: ali as mensagens já foram vistas, e "nasceu no escuro" exige nunca vista.
-        val existingFrom = if (existingUntil > 0L && !existingExpired) blindFrom else 0L
+        val barrier = mergeBarrierAt
+        val pauseBetween = existingUntil > 0L && existingUntil < barrier
+        val existingFrom = if (existingUntil > 0L && !existingExpired && !pauseBetween) blindFrom else 0L
         if (!openWindow) {
             editor.putLong(KEY_BLIND_FROM, 0L).putLong(KEY_BLIND_UNTIL, 0L).putLong(KEY_BLIND_RESUME_AT, 0L)
         } else if (previousAlive > 0L && at > previousAlive) {
@@ -187,7 +189,9 @@ internal class RobotWatchState(context: Context, private val now: () -> Long = S
             } else {
                 at
             }
-            editor.putLong(KEY_BLIND_FROM, if (existingFrom > 0L) minOf(existingFrom, previousAlive) else previousAlive)
+            // Uma queda que nao junta por causa da pausa nasce do fim da pausa (a barreira) quando o relogio ja a alcancou.
+            val newFrom = if (pauseBetween && barrier <= at) maxOf(previousAlive, barrier) else previousAlive
+            editor.putLong(KEY_BLIND_FROM, if (existingFrom > 0L) minOf(existingFrom, previousAlive) else newFrom)
                 .putLong(KEY_BLIND_UNTIL, at)
                 .putLong(KEY_BLIND_RESUME_AT, resumedAt)
                 .putLong(KEY_BLIND_LAST_DURATION_MS, durationMs)
@@ -230,9 +234,24 @@ internal class RobotWatchState(context: Context, private val now: () -> Long = S
         blindResumeAt.takeIf { it in from..until } ?: until
     }
 
-    /** Limpa a janela de cegueira sem apagar `lastAliveAt` nem o histórico de paradas. */
+    /**
+     * Fim de uma pausa do robô que NÃO foi a da dona (a do limite por hora, que vence sozinha). Uma janela de cegueira que terminou
+     * ANTES dele nunca mais se junta a uma queda nova: juntar faria o início voltar por cima do tempo pausado, e o que chegou nele
+     * (e não foi gravado) nunca se responde. A janela anterior NÃO se apaga: se a queda dela ainda está sendo atendida (ouvinte
+     * conectado, pausa curta), os chats dela seguem respondidos. A barreira só cresce; com o relógio adiantado ela recusa juntar até
+     * o relógio real alcançá-la, o que é a direção segura. [clearBlindWindow] a zera.
+     */
+    fun markPauseReleased(at: Long) = synchronized(BLIND_LOCK) {
+        if (at > mergeBarrierAt) preferences.edit().putLong(KEY_BLIND_MERGE_BARRIER_AT, at).apply()
+    }
+
+    private val mergeBarrierAt: Long
+        get() = preferences.getLong(KEY_BLIND_MERGE_BARRIER_AT, 0L)
+
+    /** Limpa a janela de cegueira (e a barreira de junção) sem apagar `lastAliveAt` nem o histórico de paradas. */
     fun clearBlindWindow() = synchronized(BLIND_LOCK) {
-        preferences.edit().putLong(KEY_BLIND_FROM, 0L).putLong(KEY_BLIND_UNTIL, 0L).putLong(KEY_BLIND_RESUME_AT, 0L).apply()
+        preferences.edit().putLong(KEY_BLIND_FROM, 0L).putLong(KEY_BLIND_UNTIL, 0L).putLong(KEY_BLIND_RESUME_AT, 0L)
+            .putLong(KEY_BLIND_MERGE_BARRIER_AT, 0L).apply()
     }
 
     private companion object {
@@ -258,6 +277,7 @@ internal class RobotWatchState(context: Context, private val now: () -> Long = S
         const val KEY_BLIND_FROM = "blind_window_from"
         const val KEY_BLIND_UNTIL = "blind_window_until"
         const val KEY_BLIND_RESUME_AT = "blind_window_resume_at"
+        const val KEY_BLIND_MERGE_BARRIER_AT = "blind_window_merge_barrier_at"
         const val KEY_BLIND_LAST_DURATION_MS = "blind_last_duration_ms"
         const val KEY_BLIND_COUNT = "blind_window_count"
         const val KEY_BLIND_TOTAL_MS = "blind_total_duration_ms"
