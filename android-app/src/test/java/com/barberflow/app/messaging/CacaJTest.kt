@@ -110,4 +110,37 @@ class CacaJTest : BarberWaitingTestBase() {
         assertFalse("pausa nao muda o horario: a confirmacao perdida avisa", settings.dismissedConfirmationWarnings.isEmpty())
         assertTrue(settings.isConfirmationWarningRecorded("reply:j2k-c1"))
     }
+    // ---------- J4: cota estoura DENTRO do despacho e a confirmacao morre sem avisar ----------
+
+    @Test fun `caca J4 - the conversation quota runs out inside the dispatch - the booked slot confirmation that is cancelled warns the owner`() = runBlocking {
+        goToReview()
+        t += 2_000L
+        val generation = requireNotNull(db.dao().messagingBinding(chat)).automationSince
+        // Durante a espera uma outra resposta gasta a cota do minuto da conversa: o portao ainda ve "pronto", mas ao reivindicar o
+        // envio o despachante recebe o limite, cancela a linha e devolve `Unavailable`.
+        val pacing = ReplyPacing {
+            repeat(MessagingSettings.MAX_CONVERSATION_MINUTE_REPLIES) { settings.claimOperationalReply(chat, t, generation) }
+        }
+        proc(pacing = pacing).process(batch(event("j4-c1", "1", t)))
+        assertEquals("o horario esta na agenda", 1, confirmedBookings().size)
+        assertTrue(fake.sent.isEmpty())
+        assertEquals("CANCELLED", db.dao().outboxMessage("reply:j4-c1")?.state)
+        assertFalse("a dona precisa saber que a confirmacao nao saiu: ${settings.dismissedConfirmationWarnings}", settings.dismissedConfirmationWarnings.isEmpty())
+        assertTrue(settings.isConfirmationWarningRecorded("reply:j4-c1"))
+    }
+
+    @Test fun `caca J4 - the conversation quota runs out inside the dispatch and the slot was remarked meanwhile - nothing to warn`() = runBlocking {
+        goToReview()
+        t += 2_000L
+        val generation = requireNotNull(db.dao().messagingBinding(chat)).automationSince
+        val pacing = ReplyPacing {
+            val booked = confirmedBookings().single()
+            val length = booked.endsAtEpochMs - booked.startsAtEpochMs
+            val newStart = booked.startsAtEpochMs + 30 * minute
+            assertTrue(BookingStore(db).reschedule(booked.id, newStart, newStart + length))
+            repeat(MessagingSettings.MAX_CONVERSATION_MINUTE_REPLIES) { settings.claimOperationalReply(chat, t, generation) }
+        }
+        proc(pacing = pacing).process(batch(event("j4k-c1", "1", t)))
+        assertTrue(settings.dismissedConfirmationWarnings.isEmpty())
+    }
 }

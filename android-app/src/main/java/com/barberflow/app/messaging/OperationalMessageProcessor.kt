@@ -1100,6 +1100,10 @@ class OperationalMessageProcessor(
                                     item.confirmationIds.any { db.dao().outboxMessage(it)?.state == "PENDING" })
                             ) {
                                 recordDismissedConfirmationIfNeeded(expectedClient, outcome.items, index)
+                            } else if (currentState == "CANCELLED") {
+                                // O despachante cancelou a linha ao reivindicar o envio (a cota do minuto da conversa ou a da hora
+                                // estourou DENTRO do despacho, depois de o portão ver "pronto"): a confirmação do horário gravado morre.
+                                warnConfirmationsCancelledElsewhere(outcome.items, index, expectedClient, bookedSlots)
                             }
                         }
                         return@withLock result
