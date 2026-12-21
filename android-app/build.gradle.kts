@@ -9,6 +9,12 @@ import java.security.spec.X509EncodedKeySpec
 import java.security.interfaces.ECPublicKey
 import java.util.Base64
 import java.net.URI
+import java.io.ByteArrayInputStream
+import java.io.DataInputStream
+import java.math.BigInteger
+import java.security.MessageDigest
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicInteger
 
 plugins {
     id("com.android.application")
@@ -261,6 +267,102 @@ android {
 // (android-app-release.apk) na receita de release nem no manifesto de atualização dos clientes.
 if (playBuild) base { archivesName.set("android-app-play") }
 
+// Fatiamento da suite (ver a tarefa Test abaixo): a fatia de uma classe depende so do nome da classe de NIVEL SUPERIOR
+// (o "$..." de classe interna e cortado), entao uma classe e as internas dela caem sempre na mesma fatia.
+fun fatiaDaClasse(arquivoClass: String, fatias: Int): Int {
+    val nome = arquivoClass.removeSuffix(".class").replace('/', '.').substringBefore('$')
+    val resumo = MessageDigest.getInstance("MD5").digest(nome.toByteArray(Charsets.UTF_8))
+    return BigInteger(1, resumo).mod(BigInteger.valueOf(fatias.toLong())).toInt()
+}
+
+// Classes de teste com @GraphicsMode(NATIVE) (Robolectric desenha de verdade): o desenho nativo gasta memoria FORA do heap,
+// que o maxHeapSize nao segura (ver a tarefa Test). Detecta lendo o bytecode ja compilado (a anotacao e o valor NATIVE no
+// atributo RuntimeVisibleAnnotations), nao o texto do fonte: acha a anotacao escrita de qualquer jeito (import, nome
+// completo) e a herdada de uma superclasse da suite. Quem cria uma classe NATIVE nova cai no grupo nativo sozinho.
+val ANOTACAO_GRAPHICS_MODE = "Lorg/robolectric/annotation/GraphicsMode;"
+
+class InfoClasse(val nome: String, val superclasse: String?, val nativaDireta: Boolean)
+
+fun lerValorDeAnotacao(d: DataInputStream, utf8: Array<String?>, naGraphicsMode: Boolean): Boolean =
+    when (d.readUnsignedByte().toChar()) {
+        'e' -> { d.readUnsignedShort(); naGraphicsMode && utf8[d.readUnsignedShort()] == "NATIVE" }
+        '@' -> { lerAnotacao(d, utf8); false }
+        '[' -> { repeat(d.readUnsignedShort()) { lerValorDeAnotacao(d, utf8, false) }; false }
+        else -> { d.skipBytes(2); false }
+    }
+
+fun lerAnotacao(d: DataInputStream, utf8: Array<String?>): Boolean {
+    val tipo = utf8[d.readUnsignedShort()]
+    var nativa = false
+    repeat(d.readUnsignedShort()) {
+        d.readUnsignedShort()
+        if (lerValorDeAnotacao(d, utf8, tipo == ANOTACAO_GRAPHICS_MODE)) nativa = true
+    }
+    return nativa
+}
+
+fun lerClasse(bytes: ByteArray): InfoClasse {
+    val d = DataInputStream(ByteArrayInputStream(bytes))
+    d.skipBytes(8)
+    val n = d.readUnsignedShort()
+    val utf8 = arrayOfNulls<String>(n)
+    val classe = IntArray(n)
+    var i = 1
+    while (i < n) {
+        when (val tag = d.readUnsignedByte()) {
+            1 -> utf8[i] = d.readUTF()
+            7 -> classe[i] = d.readUnsignedShort()
+            8, 16, 19, 20 -> d.skipBytes(2)
+            3, 4, 9, 10, 11, 12, 17, 18 -> d.skipBytes(4)
+            15 -> d.skipBytes(3)
+            5, 6 -> { d.skipBytes(8); i++ }
+            else -> throw GradleException("Constante $tag desconhecida num .class de teste")
+        }
+        i++
+    }
+    d.skipBytes(2)
+    val esta = utf8[classe[d.readUnsignedShort()]]!!
+    val superIndice = d.readUnsignedShort()
+    val superclasse = if (superIndice == 0) null else utf8[classe[superIndice]]
+    d.skipBytes(2 * d.readUnsignedShort())
+    repeat(2) {
+        repeat(d.readUnsignedShort()) {
+            d.skipBytes(6)
+            repeat(d.readUnsignedShort()) { d.skipBytes(2); d.skipBytes(d.readInt()) }
+        }
+    }
+    var nativa = false
+    repeat(d.readUnsignedShort()) {
+        val nomeAtributo = utf8[d.readUnsignedShort()]
+        val tamanho = d.readInt()
+        if (nomeAtributo == "RuntimeVisibleAnnotations") {
+            repeat(d.readUnsignedShort()) { if (lerAnotacao(d, utf8)) nativa = true }
+        } else {
+            d.skipBytes(tamanho)
+        }
+    }
+    return InfoClasse(esta, superclasse, nativa)
+}
+
+// Nomes (com ponto) das classes de NIVEL SUPERIOR que sao nativas: a propria classe, uma interna dela ou uma subclasse
+// de classe nativa. A familia inteira (a de fora e as internas) fica no mesmo grupo, como no fatiamento.
+fun familiasNativas(raizes: Iterable<File>): Set<String> {
+    val infos = raizes.filter { it.isDirectory }.flatMap { raiz ->
+        raiz.walkTopDown().filter { it.isFile && it.name.endsWith(".class") }.map { lerClasse(it.readBytes()) }.toList()
+    }
+    val porNome = infos.associateBy { it.nome }
+    fun nativa(inicio: InfoClasse): Boolean {
+        var c: InfoClasse? = inicio
+        var voltas = 0
+        while (c != null && voltas++ < 64) {
+            if (c.nativaDireta) return true
+            c = c.superclasse?.let { porNome[it] }
+        }
+        return false
+    }
+    return infos.filter { nativa(it) }.map { it.nome.replace('/', '.').substringBefore('$') }.toSet()
+}
+
 // Teste que trava não pode mais consumir o CI inteiro em silêncio: no CI (Linux) a tarefa travou 30 min sem
 // imprimir nada. Nome de cada teste ao começar/terminar + teto de 15 min + log de download do Robolectric.
 tasks.withType<Test>().configureEach {
@@ -279,6 +381,87 @@ tasks.withType<Test>().configureEach {
     // 18/12/2026: no CI (4 núcleos, 16 GB) a suíte serial chegou perto do teto de 15 min. Dois processos de teste em
     // paralelo, só no CI (no PC continua um, para não travar a máquina). Medido no Barber Flow: 17m43 -> 11m32.
     if (System.getenv("CI") == "true") maxParallelForks = 2
+
+    // 21/12/2026: com os ~3.000 testes (a tela Clientes trouxe ~1.500) o runner de 16 GB passou de 7,5 GB para 15,3 GB
+    // usados em 3 minutos (0,7 GB livres) e caiu sem log no meio de ClientesAndBookingDefectsTest; sem a tela Clientes o
+    // pico ja era 12,6 GB. A suite roda em N fatias, cada uma no seu runner: TEST_SHARDS=N e TEST_SHARD=i (0 a N-1).
+    // Cada classe de teste de NIVEL SUPERIOR cai em exatamente uma fatia (MD5 do nome, modulo N, sem o "$..." das classes
+    // internas: elas ficam no classpath e vao junto da classe de fora). Sem as variaveis roda tudo, como sempre.
+    // Dividir ao meio nao bastou (run do 7f5887e): as duas fatias foram a ~15 GB no mesmo minuto em que rodavam as 11
+    // classes com @GraphicsMode(NATIVE) (desenho de verdade, memoria fora do heap que o maxHeapSize nao segura), uma
+    // delas caiu com 98 MB livres. TEST_GRUPO separa essas classes: "nativo" roda so elas, um JVM por classe e um
+    // processo por vez (forkEvery=1, maxParallelForks=1); "comum" roda todas as outras (e e o que se fatia). Sem
+    // TEST_GRUPO, tudo junto como sempre. Os dois filtros se combinam (grupo E fatia).
+    // A fatia ou o grupo que roda 0 testes FALHA (um check que nao testou nada tem cara de verde) e escreve a lista de
+    // classes que rodou em build/test-shard/, que o CI confere (fatias 0..N-1 do grupo comum + o grupo nativo, sem repeticao).
+    val fatiaTexto = System.getenv("TEST_SHARD")?.trim().orEmpty()
+    val fatiasTexto = System.getenv("TEST_SHARDS")?.trim().orEmpty()
+    val grupoTexto = System.getenv("TEST_GRUPO")?.trim().orEmpty()
+    if (grupoTexto !in setOf("", "nativo", "comum")) {
+        throw GradleException("TEST_GRUPO=\"$grupoTexto\" invalido: use \"nativo\", \"comum\" ou deixe vazio (tudo).")
+    }
+    val fatiado = fatiaTexto.isNotEmpty() || fatiasTexto.isNotEmpty()
+    if (fatiado || grupoTexto.isNotEmpty()) {
+        val fatia = if (fatiado) fatiaTexto.toIntOrNull() else 0
+        val fatias = if (fatiado) fatiasTexto.toIntOrNull() else 1
+        if (fatia == null || fatias == null || fatias < 1 || fatia !in 0 until fatias) {
+            throw GradleException(
+                "TEST_SHARD=\"$fatiaTexto\" e TEST_SHARDS=\"$fatiasTexto\" invalidos: use os dois, inteiros, com 0 <= TEST_SHARD < TEST_SHARDS."
+            )
+        }
+        val grupo = grupoTexto.ifEmpty { "todos" }
+        if (grupo == "nativo") {
+            // Um JVM novo por classe e um so por vez: o que o desenho nativo pega fora do heap volta ao sistema a cada
+            // classe. Cada classe leva ~10 a 135 s e o grupo tem ~170 testes: teto proprio de 25 min (so protege de travar).
+            forkEvery = 1
+            maxParallelForks = 1
+            timeout.set(Duration.ofMinutes(25))
+        }
+        // Sem isto a segunda fatia rodada na mesma maquina seria dada como UP-TO-DATE (o filtro por funcao nao e entrada).
+        inputs.property("fatiaDeTestes", "$grupo/$fatia/$fatias")
+        // Lido do bytecode so quando o filtro roda (depois da compilacao), e so se houver grupo.
+        val nativas = lazy { familiasNativas(testClassesDirs.files) }
+        include { arquivo ->
+            if (arquivo.isDirectory || !arquivo.name.endsWith(".class")) {
+                true
+            } else {
+                val caminho = arquivo.relativePath.pathString
+                val familia = caminho.removeSuffix(".class").replace('/', '.').substringBefore('$')
+                val grupoCerto = when (grupo) {
+                    "nativo" -> familia in nativas.value
+                    "comum" -> familia !in nativas.value
+                    else -> true
+                }
+                grupoCerto && fatiaDaClasse(caminho, fatias) == fatia
+            }
+        }
+        val executadas = ConcurrentHashMap<String, AtomicInteger>()
+        addTestListener(object : TestListener {
+            override fun beforeSuite(suite: TestDescriptor) {}
+            override fun afterSuite(suite: TestDescriptor, result: TestResult) {}
+            override fun beforeTest(testDescriptor: TestDescriptor) {}
+            override fun afterTest(testDescriptor: TestDescriptor, result: TestResult) {
+                val classe = testDescriptor.className ?: return
+                if (result.resultType == TestResult.ResultType.SKIPPED) return
+                executadas.computeIfAbsent(classe.substringBefore('$')) { AtomicInteger() }.incrementAndGet()
+            }
+        })
+        val lista = project.layout.buildDirectory.file("test-shard/$name-$grupo-fatia-$fatia-de-$fatias.txt")
+        doLast {
+            val testes = executadas.values.sumOf { it.get() }
+            val arquivo = lista.get().asFile
+            arquivo.parentFile.mkdirs()
+            arquivo.writeText(
+                "grupo=$grupo fatia=$fatia de=$fatias classes=${executadas.size} testes=$testes\n" +
+                    executadas.keys.sorted().joinToString("") { "$it\n" }
+            )
+            logger.lifecycle("GRUPO $grupo, FATIA $fatia/$fatias: ${executadas.size} classes, $testes testes (lista em $arquivo)")
+            if (nativas.isInitialized()) logger.lifecycle("Classes de desenho nativo detectadas na suite: ${nativas.value.size} ${nativas.value.sorted()}")
+            if (testes == 0) {
+                throw GradleException("O grupo $grupo, fatia $fatia/$fatias, rodou 0 testes: nenhuma classe de teste caiu nele ou o filtro as tirou todas.")
+            }
+        }
+    }
     systemProperty("robolectric.logging.enabled", "true")
     // DistributionFlagsTest confere as flags compiladas contra a distribuição desta chamada (apk ou play).
     systemProperty("salaoemdia.distribuicao", distribuicao)

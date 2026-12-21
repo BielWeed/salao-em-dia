@@ -1,5 +1,23 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
 source "$(dirname "$0")/_common.sh"
-run_gradle :licensing-core:test :license-tool:test testDebugUnitTest
-python3 -B -m unittest discover -s "$ROOT_DIR/contracts/tests" -v
+# TEST_SOMENTE (so o CI usa; local roda tudo): "android" = so os testes unitarios do app (o CI os divide em fatias
+# com TEST_SHARD/TEST_SHARDS, ver android-app/build.gradle.kts); "outros" = o resto (licensing-core, license-tool e
+# os testes de contrato). Sem a variavel, roda tudo, como sempre.
+contratos() { python3 -B -m unittest discover -s "$ROOT_DIR/contracts/tests" -v; }
+case "${TEST_SOMENTE:-}" in
+  "")
+    run_gradle :licensing-core:test :license-tool:test testDebugUnitTest
+    contratos
+    ;;
+  android)
+    run_gradle :android-app:testDebugUnitTest
+    ;;
+  outros)
+    run_gradle :licensing-core:test :license-tool:test
+    contratos
+    ;;
+  *)
+    die "TEST_SOMENTE invalido: '${TEST_SOMENTE}'. Use 'android', 'outros' ou deixe vazio."
+    ;;
+esac

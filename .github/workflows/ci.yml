@@ -14,9 +14,25 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  android:
+  # Testes unitarios do app em duas familias de job, cada job no seu runner (21/12/2026: a suite inteira, ~3.000 testes,
+  # passou de 7,5 GB para 15,3 GB usados em 3 minutos no runner de 16 GB e ele caiu sem log; dividir so em 2 nao bastou:
+  # as duas metades foram a ~15 GB no minuto em que rodavam as classes com @GraphicsMode(NATIVE)).
+  #  - android-tests: as classes COMUNS em fatias; cada classe cai em exatamente uma fatia (android-app/build.gradle.kts).
+  #    O numero de fatias vem do tamanho da matriz, uma fonte so: fatia fora de 0..N-1 ou sem testes derruba o job.
+  #  - android-tests-nativos: as classes de desenho nativo, um processo de teste por classe e um de cada vez.
+  # O job android-tests-completas confere que fatias + grupo nativo vieram todos, sem repeticao.
+  android-tests:
+    name: android-tests (fatia ${{ matrix.shard }})
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1]
+    env:
+      TEST_GRUPO: comum
+      TEST_SHARD: ${{ matrix.shard }}
+      TEST_SHARDS: ${{ strategy.job-total }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-java@v4
@@ -42,11 +58,151 @@ jobs:
           chmod +x scripts/*.sh
           test ! -f gradlew || chmod +x gradlew
           test ! -f android-app/gradlew || chmod +x android-app/gradlew
-      - name: Unit tests, lint, and debug APK
+      - name: Unit tests (fatia ${{ matrix.shard }} de ${{ strategy.job-total }})
         run: |
-          # Memoria do runner a cada minuto (sem JVM extra), para saber se uma queda foi falta de RAM.
-          (while sleep 60; do free -m | awk 'NR==2{print "MEM usado="$3"MB disponivel="$7"MB"}'; done) &
-          ./scripts/check.sh
+          # Memoria do runner e os 3 processos que mais usam RAM, a cada minuto (sem JVM extra).
+          ./scripts/memoria-ci.sh &
+          TEST_SOMENTE=android ./scripts/test.sh
+      - name: Upload test reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-tests-fatia-${{ matrix.shard }}
+          if-no-files-found: warn
+          path: |
+            android-app/build/test-shard/**
+            android-app/**/build/reports/**
+            android-app/**/build/test-results/**
+
+  android-tests-nativos:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    env:
+      TEST_GRUPO: nativo
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@v3
+        with:
+          # O pacote padrão 'tools' não existe mais no sdkmanager (falha com exit 1).
+          packages: 'platform-tools'
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Cache Robolectric android-all
+        uses: actions/cache@v4
+        with:
+          path: ~/.m2/repository/org/robolectric
+          key: robolectric-${{ runner.os }}-${{ hashFiles('android-app/build.gradle.kts') }}
+          restore-keys: robolectric-${{ runner.os }}-
+      - name: Make scripts executable
+        run: |
+          chmod +x scripts/*.sh
+          test ! -f gradlew || chmod +x gradlew
+          test ! -f android-app/gradlew || chmod +x android-app/gradlew
+      - name: Unit tests (classes de desenho nativo, um processo por classe)
+        run: |
+          # Memoria do runner e os 3 processos que mais usam RAM, a cada minuto (sem JVM extra).
+          ./scripts/memoria-ci.sh &
+          TEST_SOMENTE=android ./scripts/test.sh
+      - name: Upload test reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-tests-fatia-nativos
+          if-no-files-found: warn
+          path: |
+            android-app/build/test-shard/**
+            android-app/**/build/reports/**
+            android-app/**/build/test-results/**
+
+  # Confere que tudo veio: as fatias comuns 0..N-1 e o grupo nativo, cada um uma vez, todos com testes e nenhuma classe
+  # em dois. Sem isto, uma fatia ou o grupo que sumisse deixaria um pedaco da suite sem rodar com o resto verde.
+  android-tests-completas:
+    needs: [android-tests, android-tests-nativos]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: As fatias de teste terminaram bem
+        run: |
+          test "${{ needs.android-tests.result }}" = "success" || { echo "android-tests terminou como: ${{ needs.android-tests.result }}"; exit 1; }
+          test "${{ needs.android-tests-nativos.result }}" = "success" || { echo "android-tests-nativos terminou como: ${{ needs.android-tests-nativos.result }}"; exit 1; }
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: android-tests-fatia-*
+          path: fatias
+      - name: Conferir que a uniao das fatias e a suite inteira
+        run: |
+          python3 - <<'PY'
+          import glob, re, sys
+          arquivos = sorted(glob.glob("fatias/**/testDebugUnitTest-*-fatia-*-de-*.txt", recursive=True))
+          if not arquivos:
+              sys.exit("nenhuma lista encontrada")
+          comuns, nativos, total, onde = {}, [], None, {}
+          for a in arquivos:
+              linhas = open(a, encoding="utf-8").read().splitlines()
+              m = re.fullmatch(r"grupo=(\w+) fatia=(\d+) de=(\d+) classes=(\d+) testes=(\d+)", linhas[0])
+              if not m:
+                  sys.exit(f"cabecalho invalido em {a}: {linhas[0]!r}")
+              grupo = m.group(1)
+              fatia, de, classes, testes = map(int, m.groups()[1:])
+              if testes == 0 or classes == 0 or len(linhas) - 1 != classes:
+                  sys.exit(f"{a}: grupo {grupo} fatia {fatia} sem testes ou lista incoerente ({linhas[0]})")
+              if grupo == "comum":
+                  if total is None:
+                      total = de
+                  if de != total:
+                      sys.exit(f"{a}: de={de}, mas outra fatia diz de={total}")
+                  if fatia in comuns:
+                      sys.exit(f"fatia comum {fatia} aparece duas vezes")
+                  comuns[fatia] = (classes, testes)
+              elif grupo == "nativo":
+                  if (fatia, de) != (0, 1):
+                      sys.exit(f"{a}: o grupo nativo nao e fatiado (fatia={fatia} de={de})")
+                  nativos.append((classes, testes))
+              else:
+                  sys.exit(f"{a}: grupo inesperado {grupo!r} (so comum e nativo contam como suite completa)")
+              for c in linhas[1:]:
+                  if c in onde:
+                      sys.exit(f"classe {c} rodou em {onde[c]} e em {grupo}/{fatia}")
+                  onde[c] = f"{grupo}/{fatia}"
+          if total is None or sorted(comuns) != list(range(total)):
+              sys.exit(f"fatias comuns presentes {sorted(comuns)}, esperadas 0..{(total or 0) - 1}")
+          if len(nativos) != 1:
+              sys.exit(f"esperado 1 grupo nativo, vieram {len(nativos)}")
+          testes_total = sum(t for _, t in comuns.values()) + nativos[0][1]
+          print(f"{total} fatias comuns + grupo nativo ({nativos[0][0]} classes, {nativos[0][1]} testes): {len(onde)} classes, {testes_total} testes, nenhuma classe repetida")
+          PY
+
+  # Lint e APK debug (sem os testes do app, que rodam nas fatias acima) + os testes dos outros modulos e de contrato.
+  android:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@v3
+        with:
+          # O pacote padrão 'tools' não existe mais no sdkmanager (falha com exit 1).
+          packages: 'platform-tools'
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Make scripts executable
+        run: |
+          chmod +x scripts/*.sh
+          test ! -f gradlew || chmod +x gradlew
+          test ! -f android-app/gradlew || chmod +x android-app/gradlew
+      - name: Other modules tests, contract tests, lint, and debug APK
+        run: |
+          # Memoria do runner e os 3 processos que mais usam RAM, a cada minuto (sem JVM extra).
+          ./scripts/memoria-ci.sh &
+          TEST_SOMENTE=outros ./scripts/test.sh
+          ./scripts/lint.sh
+          ./scripts/build.sh
       - name: Upload reports and APK
         if: always()
         uses: actions/upload-artifact@v4
@@ -59,11 +215,10 @@ jobs:
             license-tool/build/reports/**
             license-tool/build/test-results/**
             android-app/**/build/reports/**
-            android-app/**/build/test-results/**
             android-app/**/build/outputs/apk/debug/*.apk
 
   # Versao Google Play (-Pdistribuicao=play, targetSdk 36): compila, roda os testes que dependem da distribuicao
-  # e o lint. Job separado, em paralelo: o APK de venda continua coberto pela suite inteira do job acima.
+  # e o lint. Job separado, em paralelo: o APK de venda continua coberto pela suite inteira (fatias android-tests).
   play:
     runs-on: ubuntu-latest
     timeout-minutes: 30
