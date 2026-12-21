@@ -14,8 +14,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
@@ -23,6 +21,7 @@ import com.barberflow.app.data.AppDatabase
 import com.barberflow.app.data.ClientEntity
 import com.barberflow.app.data.DataMaintenanceLock
 import com.barberflow.app.data.MessagingBindingEntity
+import com.barberflow.app.ui.TelaCheiaDialog
 import java.util.concurrent.CancellationException
 import kotlinx.coroutines.launch
 
@@ -228,10 +227,9 @@ internal fun rememberContatosFluxo(): ContatosFluxo {
 /** 07 a 08b numa tela cheia por cima do app (como a lista e o RoboGuia). */
 @Composable
 internal fun ContatosPermissaoDialogo(caminho: ContatosCaminho, onLiberada: () -> Unit, onFechar: () -> Unit) {
-    Dialog(
+    TelaCheiaDialog(
         // O voltar é da tela (BackHandler): aqui nada fecha sozinho.
         onDismissRequest = {},
-        properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
     ) {
         Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
             ContatosPermissaoFluxo(caminho = caminho, onLiberada = onLiberada, onFechar = onFechar)

@@ -95,10 +95,10 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.barberflow.app.data.ClientEntity
 import com.barberflow.app.data.MessagingBindingEntity
+import com.barberflow.app.ui.TelaCheiaDialog
 import com.barberflow.app.ui.theme.BarberColors
 
 /**
@@ -482,9 +482,9 @@ internal fun ContatosListaTela(
 }
 
 /**
- * Só uma tela cheia por cima do app, como o RoboGuia: `Dialog` com a largura toda e `decorFitsSystemWindows = false`, senão o
- * Dialog não entrega os insets ao Compose e o conteúdo ficava sob a barra de status e sob a de navegação (a tela aplica
- * `statusBarsPadding`, `navigationBarsPadding` e `imePadding` por conta própria). Lê os contatos pela [fonte] (fora da thread
+ * Só uma tela cheia por cima do app: [TelaCheiaDialog] (Dialog com a largura toda, que entrega os insets ao Compose e fica
+ * inteiro dentro da tela no Android 15+; a tela aplica `statusBarsPadding`, `navigationBarsPadding` e `imePadding` por conta
+ * própria). Lê os contatos pela [fonte] (fora da thread
  * principal) ao abrir e a cada "Tentar de novo". As escolhas vivem fora do Dialog: sobrevivem à rotação.
  */
 @Composable
@@ -503,10 +503,9 @@ internal fun ContatosListaDialogo(
         leitura = null
         leitura = fonte.ler()
     }
-    Dialog(
+    TelaCheiaDialog(
         // O voltar é da tela (BackHandler): ela pergunta "Sair sem salvar?" antes de fechar. Aqui nada fecha sozinho.
         onDismissRequest = {},
-        properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
     ) {
         Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
             ContatosListaTela(

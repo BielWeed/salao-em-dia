@@ -55,9 +55,8 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import com.barberflow.app.instalacao.GuiaButtonShape
+import com.barberflow.app.ui.TelaCheiaDialog
 import com.barberflow.app.ui.theme.BarberColors
 import kotlinx.coroutines.delay
 import java.time.LocalDate
@@ -143,11 +142,10 @@ internal fun ExemploConversaDialog(
     val stillAnimating = !skippedAnimation && revealedCount < baloes.size
     val visibleBubbles = baloes.take(revealedCount.coerceIn(1, baloes.size))
 
-    Dialog(
+    // O cabeçalho verde fica por trás da barra de status: ícones claros nela.
+    TelaCheiaDialog(
         onDismissRequest = onDismiss,
-        // decorFitsSystemWindows = false: sem isso o Dialog não entrega os insets ao Compose e
-        // navigationBarsPadding() vale 0 — os botões de baixo ficavam sob a barra de gestos.
-        properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
+        iconesEscurosNaBarraDeStatus = false,
     ) {
         Surface(
             modifier = Modifier.fillMaxSize(),

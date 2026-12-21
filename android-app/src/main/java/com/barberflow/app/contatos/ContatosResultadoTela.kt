@@ -51,8 +51,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
+import com.barberflow.app.ui.TelaCheiaDialog
 import com.barberflow.app.ui.theme.BarberColors
 import java.util.concurrent.CancellationException
 import kotlinx.coroutines.launch
@@ -190,10 +189,9 @@ internal fun ContatosResultadoDialogo(
     onVerClientes: () -> Unit,
     onFechar: () -> Unit,
 ) {
-    Dialog(
+    TelaCheiaDialog(
         // O voltar é da tela (BackHandler): aqui nada fecha sozinho.
         onDismissRequest = {},
-        properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
     ) {
         Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
             ContatosResultadoTela(recibo, previsao, desfazer, onVerClientes, onFechar)
