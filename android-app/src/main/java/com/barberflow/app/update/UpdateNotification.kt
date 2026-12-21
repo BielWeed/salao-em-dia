@@ -89,9 +89,11 @@ internal class UpdateNotification(
     }
 
     /**
-     * O canal já não oferece versão válida (foi retirada, ou o manifesto vencido) mas o aviso dela, de uma versão MAIOR que a
-     * instalada, segue na bandeja convidando a atualizar para nada: [clearIfInstalled] não age porque a instalada é menor que a
-     * avisada.
+     * O canal já não oferece a versão (foi retirada: o manifesto lido é de versão igual ou menor que a instalada) mas o aviso dela,
+     * de uma versão MAIOR que a instalada, segue na bandeja convidando a atualizar para nada: [clearIfInstalled] não age porque a
+     * instalada é menor que a avisada. Manifesto VENCIDO ou inválido não chega aqui: o verificador o recusa como falha (sem leitura),
+     * e falha nunca limpa o aviso. (Só a corrida de milissegundos em que o verificador aceita o manifesto e, logo depois, o relógio
+     * passa do vencimento da versão cai neste caminho, e ainda assim só com a prova de carimbo abaixo.)
      *
      * Só limpa com PROVA de que a leitura é do manifesto do aviso ou de um posterior: [readingIssuedAt] (o `issuedAt` do manifesto que
      * a consulta leu, que deu certo) >= o `issuedAt` guardado com o aviso. "Nenhuma versão nova" também é o que lê uma consulta que
