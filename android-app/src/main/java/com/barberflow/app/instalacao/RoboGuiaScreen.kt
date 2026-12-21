@@ -102,6 +102,12 @@ private const val WHATSAPP_STORE_FALLBACK =
     "Abra a Play Store e procure “WhatsApp Business”."
 
 /**
+ * Lê `paused` fora da thread principal. O getter solta uma pausa por limite vencida: dois `commit()` síncronos (e a trava das pausas,
+ * que o vigia e o processador também seguram). Na composição e no polling de 1,5 s isso é jank ou ANR (caça K3e).
+ */
+internal suspend fun lerPausadoForaDaThreadPrincipal(read: () -> Boolean): Boolean = withContext(Dispatchers.IO) { read() }
+
+/**
  * Tela "Ligar o robô do WhatsApp": passo a passo de 3 etapas no mesmo modelo visual de [BateriaScreen]
  * (aceitar o termo, liberar acesso às notificações e confirmar a conexão do serviço).
  */
@@ -122,7 +128,9 @@ fun RoboGuiaScreen(
     var termoAceito by remember(context) { mutableStateOf(settings.operationalEnabled) }
     var notificacoesLiberadas by remember(context) { mutableStateOf(lerNotificacoesLiberadas(context)) }
     var servicoConectado by remember(context) { mutableStateOf(settings.listenerConnected) }
-    var pausado by remember(context) { mutableStateOf(settings.paused) }
+    // Último valor gravado, sem o getter: `settings.paused` pode soltar uma pausa vencida (dois commit() síncronos), e aqui é a thread
+    // principal. A leitura de verdade vem logo depois, fora dela, em `atualizarEstados` (caça K3e).
+    var pausado by remember(context) { mutableStateOf(settings.pausedAsStored) }
     var licencaAtiva by remember(context) { mutableStateOf<Boolean?>(null) }
     var whatsappBusinessInstalado by remember(context) { mutableStateOf(isWhatsAppBusinessInstalled(context)) }
     var avisosLigados by remember(context) { mutableStateOf(RobotAlerts.areAlertsEnabled(context)) }
@@ -133,11 +141,12 @@ fun RoboGuiaScreen(
     var erroLigar by rememberSaveable { mutableStateOf<String?>(null) }
     var erroLoja by rememberSaveable { mutableStateOf<String?>(null) }
 
-    val atualizarEstados = {
+    val atualizarEstados: suspend () -> Unit = {
+        val pausadoAgora = lerPausadoForaDaThreadPrincipal { settings.paused }
         termoAceito = settings.operationalEnabled
         notificacoesLiberadas = lerNotificacoesLiberadas(context)
         servicoConectado = settings.listenerConnected
-        pausado = settings.paused
+        pausado = pausadoAgora
         whatsappBusinessInstalado = isWhatsAppBusinessInstalled(context)
         avisosLigados = RobotAlerts.areAlertsEnabled(context)
     }
@@ -145,7 +154,7 @@ fun RoboGuiaScreen(
     DisposableEffect(lifecycleOwner, context) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
-                atualizarEstados()
+                scope.launch { atualizarEstados() }
                 erroPasso = null
                 erroLigar = null
                 erroLoja = null

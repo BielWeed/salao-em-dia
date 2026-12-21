@@ -91,10 +91,14 @@ Precisa do APK da N-1 (o mesmo que está na Release `v<versionName da N-1>`) e d
 ```powershell
 $retirada = '0.5.31'                              # versão com defeito, a tirar do canal
 $ant   = '0.5.30'                                 # versão a voltar a oferecer (a que tem Release v$ant)
-$ret   = "$env:TEMP\salao-em-dia-retirada"          # pasta vazia só para isto
+# Caminho SEM espaço: o `--args` do R3 vai numa linha só e o Gradle a parte em cada espaço. `$env:TEMP` costuma ficar dentro da
+# pasta do usuário, que pode ter espaço no nome ("C:\Users\Maria Souza\..."), e aí o caminho do APK vira dois argumentos.
+$base  = Join-Path $env:SystemDrive 'salao-em-dia-tmp'
+if ($base -match '\s') { throw "Use uma pasta sem espaço no nome: $base" }
+$ret   = "$base\retirada"                           # pasta vazia só para isto
 if (Test-Path $ret) { Remove-Item -Recurse -Force $ret }
 New-Item -ItemType Directory -Force $ret | Out-Null
-$canal = "$env:TEMP\salao-em-dia-canal"
+$canal = "$base\canal"
 if (Test-Path $canal) { Remove-Item -Recurse -Force $canal }
 git clone --branch canal-atualizacao --single-branch https://github.com/BielWeed/salao-em-dia.git $canal
 ```

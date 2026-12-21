@@ -66,6 +66,13 @@ class MessagingSettings(
                 } catch (_: RuntimeException) { }
             }
         }
+    /**
+     * `paused` como está gravado, SEM soltar uma pausa por limite vencida e sem a trava: não grava nada, então serve para o primeiro
+     * quadro de uma tela na thread principal (a leitura de verdade, `paused`, vem depois fora dela). Pode estar atrasado no máximo até
+     * a próxima leitura de `paused`.
+     */
+    internal val pausedAsStored: Boolean get() = preferences.getBoolean("paused", true)
+
     var testRepliesEnabled: Boolean
         get() = preferences.getBoolean("test_replies", false)
         set(value) = synchronized(operationalLock) {
