@@ -372,6 +372,20 @@ object UpdateRuntime {
         return runCatching { SharedPrefsUpdateCheckStore(target) }.getOrNull()
     }
 
+    /**
+     * A oferta que o app tem agora: a da tela, senão a do aviso em tela, senão a do cache; a primeira que ainda vale (maior que a
+     * instalada e dentro da validade). Com [scopeLock] adquirido.
+     */
+    private fun currentOfferLocked(store: SharedPrefsUpdateCheckStore?): VerifiedUpdate? {
+        val nowMs = clockMillis()
+        val installedVersion = installedVersionCodeProvider()
+        return listOfNotNull(
+            offerOnScreen(_state.value),
+            _availableBannerUpdate.value,
+            store?.let { runCatching { it.readCachedUpdate() }.getOrNull() },
+        ).firstOrNull { it.versionCode > installedVersion && !isUpdateExpired(it, nowMs) }
+    }
+
     /** Guarda o carimbo da oferta [versionCode] na memória do processo. Só cresce. Com [scopeLock] adquirido. */
     private fun rememberOfferStamp(versionCode: Int, issuedAt: Long) {
         if (issuedAt <= ManifestReading.UNKNOWN_ISSUED_AT) return
@@ -584,11 +598,22 @@ object UpdateRuntime {
                             // Só no sucesso: com falha de rede a próxima abertura ainda tenta.
                             recordCheckDone(targetContext)
                             if (candidate == null) {
-                                _availableBannerUpdate.value = null
-                                clearCachedUpdate(targetContext)
-                                _state.value = UpdateCheckState.UpToDate
-                                withdrawn = true
-                                withdrawnContext = targetContext
+                                // K4c: a mesma regra do carimbo das outras rotas. Um CDN atrasado também responde "sem versão nova", com
+                                // um manifesto mais velho que o da oferta: isso não a retira. Quando a retirada é provada, sai tudo, o APK baixado junto.
+                                val store = storeFor(targetContext)
+                                val offer = currentOfferLocked(store)
+                                if (offer == null || ManifestReading.provesWithdrawal(offerIssuedAtLocked(store, offer), reading.issuedAt)) {
+                                    _availableBannerUpdate.value = null
+                                    if (offer != null) discardWithdrawnOffer(targetContext, offer) else clearCachedUpdate(targetContext)
+                                    _state.value = UpdateCheckState.UpToDate
+                                    // A oferta que o cache guarda pode ser de OUTRA versão que a da tela: ela tem a prova dela.
+                                    clearCachedOfferIfWithdrawn(targetContext, reading.issuedAt)
+                                    withdrawn = true
+                                    withdrawnContext = targetContext
+                                } else {
+                                    _availableBannerUpdate.value = offer
+                                    _state.value = UpdateCheckState.Available(offer)
+                                }
                             } else {
                                 _availableBannerUpdate.value = candidate
                                 saveCachedUpdate(targetContext, candidate, reading.issuedAt)

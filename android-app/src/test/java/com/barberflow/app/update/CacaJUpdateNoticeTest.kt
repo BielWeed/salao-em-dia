@@ -77,6 +77,13 @@ class CacaJUpdateNoticeTest {
 
     private fun trayNotice(): Notification? = shadowOf(notifications).getNotification(UpdateNotification.NOTIFICATION_ID)
 
+    /** K4c: sem a prova do carimbo a consulta manual nao diz "atualizado": a oferta que ainda vale volta para a tela. */
+    private fun awaitManualCheckKeepsTheOffer(offered: VerifiedUpdate) {
+        val deadline = System.currentTimeMillis() + 10_000L
+        while (UpdateRuntime.state.value is UpdateCheckState.Checking && System.currentTimeMillis() < deadline) Thread.sleep(20)
+        assertEquals(UpdateCheckState.Available(offered), UpdateRuntime.state.value)
+    }
+
     private fun awaitUpToDate() {
         val deadline = System.currentTimeMillis() + 10_000L
         while (UpdateRuntime.state.value != UpdateCheckState.UpToDate && System.currentTimeMillis() < deadline) Thread.sleep(20)
@@ -105,11 +112,11 @@ class CacaJUpdateNoticeTest {
     }
 
     @Test fun `caca J1 - CDN still serving the old manifest to the manual check does not burn the notice`() {
-        watchdogNotifiesV35From(issuedAt = 2_000L)
+        val v35 = watchdogNotifiesV35From(issuedAt = 2_000L)
         clock += 3 * 60_000L
         UpdateRuntime.manifestReader = { ManifestReading(null, 1_000L) }
         UpdateRuntime.checkForUpdates(context)
-        awaitUpToDate()
+        awaitManualCheckKeepsTheOffer(v35)
         // A consulta manual marca a tela e SO DEPOIS decide sobre o aviso (fora da trava da tela): dar tempo dela terminar antes de
         // afirmar que nada foi limpo. Sem sinal de fim para esperar, o vermelho do teste (sem a correcao) aparece bem antes disto.
         Thread.sleep(500L)
@@ -223,11 +230,11 @@ class CacaJUpdateNoticeTest {
     }
 
     @Test fun `caca J1 - manual check that reads a manifest signed BEFORE the notice keeps the notice`() {
-        watchdogNotifiesV35From(issuedAt = 1_000L)
+        val v35 = watchdogNotifiesV35From(issuedAt = 1_000L)
         clock += 3 * 60_000L
         UpdateRuntime.manifestReader = { ManifestReading(null, 999L) }
         UpdateRuntime.checkForUpdates(context)
-        awaitUpToDate()
+        awaitManualCheckKeepsTheOffer(v35)
         Thread.sleep(500L) // a consulta manual decide sobre o aviso depois de marcar a tela (ver o teste do CDN)
         assertFalse("carimbo real mais velho que o do aviso: CDN atrasado, nao retirada", store.isNotificationCleared())
         assertNotNull(trayNotice())
