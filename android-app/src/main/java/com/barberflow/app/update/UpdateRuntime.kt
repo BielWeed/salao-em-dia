@@ -406,16 +406,25 @@ object UpdateRuntime {
     /**
      * Uma leitura que DEU CERTO trouxe a versão [candidate] (maior que a instalada e dentro da validade), do manifesto de carimbo
      * [readingIssuedAt]: grava a oferta no cache e, sem operação em curso, a põe na tela. Cache, carimbo e tela mudam sob [scopeLock],
-     * a mesma trava da retirada (K4b). Antes de o cache ser sobrescrito, o carimbo da oferta que a tela ainda mostra vai para a
-     * memória (K4a). Deve ser chamado com [scopeLock] adquirido.
+     * a mesma trava da retirada (K4b). Antes de o cache ser sobrescrito, o carimbo da oferta atual vai para a memória (K4a).
+     *
+     * K4d: uma leitura que oferece uma versão MENOR que a oferta atual só a troca se prova que o canal a retirou (carimbo igual ou
+     * maior que o da oferta, ver [ManifestReading.provesWithdrawal]): é a volta do canal para a versão anterior, que é legítima. Um CDN
+     * atrasado também oferece a versão anterior, com um manifesto MAIS VELHO, e então nada muda (nem o cache). Se a troca vale, o APK
+     * da versão que saiu também sai do disco. Deve ser chamado com [scopeLock] adquirido.
      */
     private fun acceptReadingOfferLocked(appContext: Context, candidate: VerifiedUpdate, readingIssuedAt: Long) {
         val store = storeFor(appContext)
-        (offerOnScreen(_state.value) ?: _availableBannerUpdate.value)?.let { rememberOfferStamp(it.versionCode, offerIssuedAtLocked(store, it)) }
+        val current = currentOfferLocked(store)
+        val currentStamp = current?.let { offerIssuedAtLocked(store, it) } ?: ManifestReading.UNKNOWN_ISSUED_AT
+        val replaced = current?.takeIf { candidate.versionCode < it.versionCode }
+        if (replaced != null && !ManifestReading.provesWithdrawal(currentStamp, readingIssuedAt)) return
+        if (current != null) rememberOfferStamp(current.versionCode, currentStamp)
         rememberOfferStamp(candidate.versionCode, readingIssuedAt)
         runCatching { store?.writeCachedUpdate(candidate, readingIssuedAt) }
         if (isOperationRunningLocked()) return
-        when (val current = _state.value) {
+        if (replaced != null) discardWithdrawnOffer(appContext, replaced)
+        when (val state = _state.value) {
             is UpdateCheckState.NotConfigured,
             is UpdateCheckState.Idle,
             is UpdateCheckState.UpToDate,
@@ -427,8 +436,8 @@ object UpdateRuntime {
             }
             is UpdateCheckState.NeedsPermission -> {
                 _availableBannerUpdate.value = candidate
-                if (candidate != current.update) {
-                    _state.value = current.copy(update = candidate)
+                if (candidate != state.update) {
+                    _state.value = state.copy(update = candidate)
                 }
             }
             else -> Unit
@@ -615,9 +624,22 @@ object UpdateRuntime {
                                     _state.value = UpdateCheckState.Available(offer)
                                 }
                             } else {
-                                _availableBannerUpdate.value = candidate
-                                saveCachedUpdate(targetContext, candidate, reading.issuedAt)
-                                _state.value = UpdateCheckState.Available(candidate)
+                                val store = storeFor(targetContext)
+                                val current = currentOfferLocked(store)
+                                val currentStamp = current?.let { offerIssuedAtLocked(store, it) } ?: ManifestReading.UNKNOWN_ISSUED_AT
+                                val replaced = current?.takeIf { candidate.versionCode < it.versionCode }
+                                if (replaced != null && !ManifestReading.provesWithdrawal(currentStamp, reading.issuedAt)) {
+                                    // K4d: leitura atrasada que oferece versão menor: a oferta atual fica, na tela e no cache.
+                                    _availableBannerUpdate.value = replaced
+                                    _state.value = UpdateCheckState.Available(replaced)
+                                } else {
+                                    if (current != null) rememberOfferStamp(current.versionCode, currentStamp)
+                                    rememberOfferStamp(candidate.versionCode, reading.issuedAt)
+                                    _availableBannerUpdate.value = candidate
+                                    saveCachedUpdate(targetContext, candidate, reading.issuedAt)
+                                    _state.value = UpdateCheckState.Available(candidate)
+                                    if (replaced != null) discardWithdrawnOffer(targetContext, replaced)
+                                }
                             }
                         }
                     }
