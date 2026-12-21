@@ -91,18 +91,18 @@ Precisa do APK da N-1 (o mesmo que está na Release `v<versionName da N-1>`) e d
 ```powershell
 $retirada = '0.5.31'                              # versão com defeito, a tirar do canal
 $ant   = '0.5.30'                                 # versão a voltar a oferecer (a que tem Release v$ant)
-$ret   = "$env:TEMP\barberflow-retirada"          # pasta vazia só para isto
+$ret   = "$env:TEMP\salao-em-dia-retirada"          # pasta vazia só para isto
 if (Test-Path $ret) { Remove-Item -Recurse -Force $ret }
 New-Item -ItemType Directory -Force $ret | Out-Null
-$canal = "$env:TEMP\barberflow-canal"
+$canal = "$env:TEMP\salao-em-dia-canal"
 if (Test-Path $canal) { Remove-Item -Recurse -Force $canal }
-git clone --branch canal-atualizacao --single-branch https://github.com/BielWeed/bgod.git $canal
+git clone --branch canal-atualizacao --single-branch https://github.com/BielWeed/salao-em-dia.git $canal
 ```
 
 **R0. Apagar a Release da versão retirada, ANTES de tudo.** O app guarda por até 1 hora a versão que leu no canal e, ao toque em "Atualizar agora", baixa o APK direto da Release, sem consultar o canal de novo. Com a Release apagada, esse download dá 404 (um 301, 302, 303, 307 ou 308 é redirecionamento e é seguido, até 5 vezes; qualquer outra resposta diferente de 200 é `UpdateDownloadFailure.HTTP_ERROR`, que vira `DOWNLOAD_UNAVAILABLE`); essa falha apaga a oferta e a versão guardada na tela e a ação secundária da tela de falha consulta o canal de novo. Com a Release de pé, quem leu o manifesto da versão retirada na última hora ainda a instalaria:
 
 ```powershell
-gh release delete "v$retirada" --repo BielWeed/bgod --cleanup-tag --yes
+gh release delete "v$retirada" --repo BielWeed/salao-em-dia --cleanup-tag --yes
 ```
 
 Ressalva: um APK da versão retirada que já foi **baixado por inteiro** e ainda não instalado continua no aparelho (`filesDir/updates/<versionCode>.apk`) e, enquanto a oferta estiver na tela, é conferido pelo SHA-256 e instalado do disco, sem rede (`beginDownloadVerifyAndInstallLocked`). Apagar a Release não alcança esse aparelho. O que o alcança é uma consulta **bem-sucedida** (abertura do app, vigia em segundo plano ou "Procurar atualização"; até 1 hora) que leia o manifesto novo sem a versão retirada: `UpdateRuntime.applyNoUpdateAvailable` trata como retirada toda oferta que a tela ainda mostra, em quatro estados: disponível ("Atualizar agora"), à espera da permissão de instalar, **falha de instalação que se resolve repetindo** (instalação cancelada, download sem rede ou com tempo esgotado, memória cheia, Ajustes indisponíveis: o botão "Tentar de novo" dessas reinstalava o APK do disco sem consultar o canal) e à espera da confirmação (a sessão do diálogo do sistema é abandonada). Nos quatro, a oferta, a versão guardada e o APK saem e a tela vai para "atualizado". Sobram estes casos, que a retirada **não** resolve na hora: (0) as falhas de instalação que já apagam o APK e consultam o canal no "Tentar de novo" (`refetchReasons`: integridade, pacote inválido, download bloqueado ou indisponível, instalação incompatível, bloqueada ou que falhou) ficam na tela com o erro; o botão delas não instala nada; (a) uma operação em curso (preparando, baixando, conferindo): ela termina e a consulta seguinte decide; (b) uma consulta que falhou (sem rede, manifesto inválido): não prova nada e a oferta fica; (c) o instalador do sistema que já recebeu o commit da sessão (a dona já tocou em "Instalar"): o abandono da sessão pode não alcançá-lo; (d) um manifesto lido do cache atrasado do CDN, sem a versão, retira uma oferta que ainda vale (a consulta seguinte a traz de volta). Fora esses casos, um arquivo que sobrar só é apagado quando o aparelho instalar uma versão igual ou maior (`UpdateCleanup`).
@@ -110,24 +110,25 @@ Ressalva: um APK da versão retirada que já foi **baixado por inteiro** e ainda
 **R1. Baixar o APK da versão anterior** (o arquivo que os aparelhos baixariam; o manifesto amarra o SHA-256 dele, então não serve recompilar: o APK sairia diferente byte a byte):
 
 ```powershell
-gh release download "v$ant" --repo BielWeed/bgod --pattern android-app-release.apk --dir $ret
+gh release download "v$ant" --repo BielWeed/salao-em-dia --pattern "SalaoEmDia-$ant.apk" --dir $ret
+Rename-Item "$ret\SalaoEmDia-$ant.apk" android-app-release.apk
 & "$env:ANDROID_HOME\build-tools\34.0.0\aapt2.exe" dump badging "$ret\android-app-release.apk" | Select-String '^package:'
 ```
 
-Tem de aparecer `name='com.barberflow.app'` e o `versionCode`/`versionName` da versão anterior (use a pasta de `build-tools` que existir no seu Android SDK). Anote os dois.
+Tem de aparecer `name='com.salaoemdia.app'` e o `versionCode`/`versionName` da versão anterior (use a pasta de `build-tools` que existir no seu Android SDK). Anote os dois.
 
 **R2. Metadados.** A ferramenta lê `output-metadata.json` ao lado do APK. O do build antigo costuma não estar guardado (a partir da próxima publicação, copie-o junto do APK: `Copy-Item android-app\build\outputs\apk\release\output-metadata.json $out`). Sem ele, escreva o mínimo com os valores do `aapt2` acima (troque `36` e `0.5.30` pelos da versão anterior):
 
 ```powershell
 @'
-{"applicationId":"com.barberflow.app","elements":[{"outputFile":"android-app-release.apk","versionCode":36,"versionName":"0.5.30"}]}
+{"applicationId":"com.salaoemdia.app","elements":[{"outputFile":"android-app-release.apk","versionCode":36,"versionName":"0.5.30"}]}
 '@ | Set-Content -Encoding UTF8 "$ret\output-metadata.json"
 ```
 
 **R3. Gerar e assinar** (a mesma ferramenta de sempre, com o APK e os metadados de `$ret`, **sem `--anterior`** e com a `--url` da Release da versão anterior):
 
 ```powershell
-.\gradlew.bat --no-daemon :license-tool:run --args="atualizacao-manifesto --apk $($ret -replace '\\','/')/android-app-release.apk --metadata $($ret -replace '\\','/')/output-metadata.json --url https://github.com/BielWeed/bgod/releases/download/v$ant/android-app-release.apk --dias 120 --saida $($ret -replace '\\','/')/manifest.json"
+.\gradlew.bat --no-daemon :license-tool:run --args="atualizacao-manifesto --apk $($ret -replace '\\','/')/android-app-release.apk --metadata $($ret -replace '\\','/')/output-metadata.json --url https://github.com/BielWeed/salao-em-dia/releases/download/v$ant/SalaoEmDia-$ant.apk --dias 120 --saida $($ret -replace '\\','/')/manifest.json"
 ```
 
 Saída esperada: `Manifesto gerado e auto-conferido com sucesso`, com a versão anterior.
