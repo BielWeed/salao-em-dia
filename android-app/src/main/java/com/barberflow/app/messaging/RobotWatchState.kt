@@ -189,9 +189,10 @@ internal class RobotWatchState(context: Context, private val now: () -> Long = S
             } else {
                 at
             }
-            // Uma queda que nao junta por causa da pausa nasce do fim da pausa (a barreira) quando o relogio ja a alcancou.
-            val newFrom = if (pauseBetween && barrier <= at) maxOf(previousAlive, barrier) else previousAlive
-            editor.putLong(KEY_BLIND_FROM, if (existingFrom > 0L) minOf(existingFrom, previousAlive) else newFrom)
+            // O inicio de uma queda que nao junta por causa da pausa e o ultimo sinal de vida, sem max com a barreira: com o relogio
+            // certo a liberacao da pausa ja puxou o sinal de vida para o fim dela (MessagingSettings), e com o relogio errado nao ha como
+            // separar o que chegou na pausa do cliente real (CacaJ3Test, caca K1).
+            editor.putLong(KEY_BLIND_FROM, if (existingFrom > 0L) minOf(existingFrom, previousAlive) else previousAlive)
                 .putLong(KEY_BLIND_UNTIL, at)
                 .putLong(KEY_BLIND_RESUME_AT, resumedAt)
                 .putLong(KEY_BLIND_LAST_DURATION_MS, durationMs)

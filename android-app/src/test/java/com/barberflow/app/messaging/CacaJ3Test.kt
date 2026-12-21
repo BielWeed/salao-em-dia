@@ -190,4 +190,78 @@ class CacaJ3Test : BarberWaitingTestBase() {
         assertTrue(watch().onListenerConnectedHeartbeat(at = t))
         assertEquals("a barreira foi zerada: as duas quedas juntam", t0 + 5 * minute, watch().activeBlindWindow(t).first)
     }
+
+    /**
+     * Caca K1 (reverte o max da barreira do J3): com o relogio certo, a liberacao da pausa por limite puxa o ultimo sinal de vida para o
+     * FIM da pausa antes de a reconexao abrir a janela, entao a janela nova ja nasce de la, sem precisar do max(sinal de vida, barreira).
+     * O processo morre DURANTE a pausa (10:10), o cliente escreve as 10:20 e o ouvinte volta as 10:42: o "oi" e do tempo pausado.
+     */
+    @Test fun `caca K1 - with the right clock the release of the pause already pulls the last signal of life to its end`() = runBlocking {
+        settings = MessagingSettings(context, now = { t })
+        val t0 = clock
+        t = t0 - 20 * minute
+        assertTrue(settings.claimOperationalReply(chat, t))
+        t = t0
+        watch().recordAlive(t0, force = true)
+        t = t0 + 5 * minute
+        assertTrue(watch().onListenerConnectedHeartbeat(at = t))
+        t = t0 + 6 * minute
+        settings.pauseForGlobalHourlyLimit()
+        assertTrue(settings.paused)
+        // O processo morre as 10:10, no meio da pausa (10:06..10:40): esse e o ultimo sinal de vida gravado.
+        t = t0 + 10 * minute
+        watch().recordAlive(t, force = true)
+        assertEquals(t0 + 10 * minute, watch().lastAliveAt)
+        val m1 = event("k1-m1", "oi", time = t0 + 20 * minute)
+
+        // 10:42: o servico le `paused` (a pausa vence ali) e so depois abre a janela.
+        t = t0 + 42 * minute
+        val openWindow = settings.operationalEnabled && !settings.paused
+        assertTrue("passou a hora do limite: o robo voltou sozinho", openWindow)
+        assertEquals("a liberacao puxou o sinal de vida para o fim da pausa", t0 + 40 * minute, watch().lastAliveAt)
+        assertTrue(watch().onListenerConnectedHeartbeat(at = t, openWindow = openWindow))
+        procBlind().process(batch(m1), receivedAt = mapOf(m1.eventKey to t))
+
+        assertEquals("a janela nova nasce do fim da pausa, sem o max", t0 + 40 * minute to t, watch().activeBlindWindow(t))
+        assertTrue("o robo respondeu o que chegou durante a pausa por limite: ${sent()}", sent().isEmpty())
+    }
+
+    /**
+     * Caca K1, o dano que o max trazia: aparelho 1 h adiantado, a pausa por limite vence as 11:05 FALSAS (a barreira fica em 11:05) e a
+     * rede corrige o relogio para 10:07. Uma queda real das 10:50 as 11:15, e um cliente escreve as 10:55. Sem o max a janela nasce do
+     * ultimo sinal de vida (10:50) e o cliente e respondido; com o max ela nasceria em 11:05 e o cliente ficaria sem resposta.
+     * Sem relogio monotonico nao ha como separar esse cliente do que chegou na pausa: o desempate e o comportamento aprovado antes.
+     */
+    @Test fun `caca K1 - clock set an hour ahead and then corrected - the customer of the real outage is answered`() = runBlocking {
+        settings = MessagingSettings(context, now = { t })
+        val t0 = clock
+        // Uma queda anterior (09:55..10:00) deixa uma janela que termina ANTES da barreira.
+        t = t0 - 5 * minute
+        watch().recordAlive(t, force = true)
+        t = t0
+        assertTrue(watch().onListenerConnectedHeartbeat(at = t))
+        // O relogio vai 1 h para a frente (10:01 vira 11:01). O limite pausa as 11:02 e a hora de respostas comecou as 10:10.
+        hourWindowPrefs.edit().putLong("op_hour_window", t0 + 5 * minute).commit()
+        t = t0 + 62 * minute
+        settings.pauseForGlobalHourlyLimit()
+        assertTrue(settings.paused)
+        watch().recordAlive(t, force = true)
+        // 11:06 falsas: a pausa vence (barreira em 11:05) e o sinal de vida vai para la.
+        t = t0 + 66 * minute
+        assertTrue("a pausa venceu", !settings.paused)
+        assertEquals(t0 + 65 * minute, watch().lastAliveAt)
+        // A rede corrige o relogio: 10:07. O proximo sinal de vida grava o horario certo, antes da barreira.
+        t = t0 + 7 * minute
+        watch().recordAlive(t, force = true)
+        // Queda real: o ultimo sinal de vida e das 10:50; o cliente escreve as 10:55 e o ouvinte volta as 11:15.
+        t = t0 + 50 * minute
+        watch().recordAlive(t, force = true)
+        val m1 = event("k1-m2", "oi", time = t0 + 55 * minute)
+        t = t0 + 75 * minute
+        assertTrue(watch().onListenerConnectedHeartbeat(at = t))
+        procBlind().process(batch(m1), receivedAt = mapOf(m1.eventKey to t))
+
+        assertEquals("a janela nasce do ultimo sinal de vida", t0 + 50 * minute to t, watch().activeBlindWindow(t))
+        assertEquals("o cliente da queda real e respondido: ${sent()}", 1, sent().size)
+    }
 }
