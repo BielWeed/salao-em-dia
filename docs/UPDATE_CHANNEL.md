@@ -48,7 +48,7 @@ O repositório GitHub `BielWeed/salao-em-dia` é público:
 Payload UTF-8 (datas em Unix milissegundos):
 
 ```json
-{"packageName":"com.salaoemdia.app","versionCode":6,"versionName":"0.5.0","issuedAt":1700000000000,"expiresAt":1710368000000,"downloadUrl":"https://github.com/BielWeed/salao-em-dia/releases/download/v0.5.0/android-app-release.apk","sha256":"<64 caracteres hexadecimais minúsculos do APK>"}
+{"packageName":"com.salaoemdia.app","versionCode":6,"versionName":"0.5.0","issuedAt":1700000000000,"expiresAt":1710368000000,"downloadUrl":"https://github.com/BielWeed/salao-em-dia/releases/download/v0.5.0/SalaoEmDia-0.5.0.apk","sha256":"<64 caracteres hexadecimais minúsculos do APK>"}
 ```
 
 ## Ferramenta de publicação (`license-tool`)
@@ -67,7 +67,7 @@ As chaves e o manifesto são gerados localmente pelo módulo `:license-tool`, us
 2. **Gerar e assinar `manifest.json` a partir do APK release e do `output-metadata.json` do Gradle:**
 
 ```powershell
-.\gradlew.bat --no-daemon :license-tool:run --args="atualizacao-manifesto --apk android-app/build/outputs/apk/release/android-app-release.apk --metadata android-app/build/outputs/apk/release/output-metadata.json --url https://github.com/BielWeed/salao-em-dia/releases/download/v0.5.0/android-app-release.apk --dias 120 --anterior atualizacao/manifest.json --saida atualizacao/manifest.json"
+.\gradlew.bat --no-daemon :license-tool:run --args="atualizacao-manifesto --apk android-app/build/outputs/apk/release/android-app-release.apk --metadata android-app/build/outputs/apk/release/output-metadata.json --url https://github.com/BielWeed/salao-em-dia/releases/download/v0.5.0/SalaoEmDia-0.5.0.apk --dias 120 --anterior atualizacao/manifest.json --saida atualizacao/manifest.json"
 ```
 
 - Lê `applicationId`, `versionCode` e `versionName` direto do `output-metadata.json` gerado pelo Android Gradle Plugin.
