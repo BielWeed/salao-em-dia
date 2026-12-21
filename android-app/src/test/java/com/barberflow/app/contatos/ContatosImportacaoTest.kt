@@ -14,6 +14,7 @@ import com.barberflow.app.data.ConversationSessionEntity
 import com.barberflow.app.data.DataMaintenanceLock
 import com.barberflow.app.data.MessagingBindingEntity
 import com.barberflow.app.data.ProfessionalEntity
+import com.barberflow.app.data.ProfessionalServiceEntity
 import com.barberflow.app.data.ServiceEntity
 import com.barberflow.app.data.WorkingHoursEntity
 import com.barberflow.app.messaging.ConversationBindings
@@ -459,6 +460,7 @@ class ContatosImportacaoTest {
         dao.saveSettings(BotSettingsEntity(paused = false))
         dao.saveService(ServiceEntity("cut", "Corte", 30, 1990))
         dao.saveProfessional(ProfessionalEntity("barber", "João"))
+        dao.saveProfessionalService(ProfessionalServiceEntity("barber", "cut"))
         dao.saveWorkingHours(WorkingHoursEntity("wed", "barber", 3, 540, 1080))
     }
 
@@ -839,6 +841,7 @@ class ContatosImportacaoTest {
             dao.saveSettings(BotSettingsEntity(paused = true))
             dao.saveService(ServiceEntity("cut", "Corte", 30, 1990))
             dao.saveProfessional(ProfessionalEntity("barber", "João"))
+            dao.saveProfessionalService(ProfessionalServiceEntity("barber", "cut"))
             dao.saveWorkingHours(WorkingHoursEntity("wed", "barber", 3, 9 * 60, 18 * 60))
         }
         return OperationalMessageProcessor(db, mensagens, { true }, now = { Instant.parse("2026-09-16T12:00:00Z").toEpochMilli() })

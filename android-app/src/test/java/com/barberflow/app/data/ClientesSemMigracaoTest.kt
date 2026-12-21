@@ -21,7 +21,7 @@ import java.io.File
 
 /**
  * A tela Clientes com conversas NÃO muda o banco: o DAO novo só lê e escreve nas tabelas que já existem.
- * Estes testes travam isso (versão 14, nenhum 15.json, mesmo identity hash do 14.json) e rodam cada consulta nova.
+ * Estes testes travam isso (versão 15, nenhum 16.json, mesmo identity hash do 15.json) e rodam cada consulta nova.
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [28])
@@ -41,15 +41,15 @@ class ClientesSemMigracaoTest {
         return listOf(File(path), File("android-app/$path")).first { it.isDirectory }
     }
 
-    @Test fun `database stays at version 14 and no schema 15 file exists`() {
-        assertEquals(14, db.openHelper.writableDatabase.version)
+    @Test fun `database stays at version 15 and no schema 16 file exists`() {
+        assertEquals(15, db.openHelper.writableDatabase.version)
         val dir = schemaDir()
-        assertTrue(File(dir, "14.json").isFile)
-        assertFalse(File(dir, "15.json").exists())
+        assertTrue(File(dir, "15.json").isFile)
+        assertFalse(File(dir, "16.json").exists())
         val highest = dir.listFiles().orEmpty().mapNotNull { it.nameWithoutExtension.toIntOrNull() }.max()
-        assertEquals(14, highest)
-        // O DAO novo não entra no identity hash: o banco recém-criado tem exatamente o hash que o 14.json promete.
-        val expectedHash = JSONObject(File(dir, "14.json").readText()).getJSONObject("database").getString("identityHash")
+        assertEquals(15, highest)
+        // O DAO novo não entra no identity hash: o banco recém-criado tem exatamente o hash que o 15.json promete.
+        val expectedHash = JSONObject(File(dir, "15.json").readText()).getJSONObject("database").getString("identityHash")
         val actualHash = db.openHelper.readableDatabase.query("SELECT identity_hash FROM room_master_table WHERE id = 42").use {
             assertTrue(it.moveToFirst())
             it.getString(0)
