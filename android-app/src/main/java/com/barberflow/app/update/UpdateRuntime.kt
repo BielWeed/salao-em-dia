@@ -413,6 +413,10 @@ object UpdateRuntime {
      * atrasado também oferece a versão anterior, com um manifesto MAIS VELHO, e então nada muda (nem o cache). Se a troca vale, o APK
      * da versão que saiu também sai do disco.
      *
+     * K4j: o simétrico. O canal voltou da 7 para a 6 e um CDN atrasado ainda serve o manifesto da 7 (mais velho que o da 6): a 7 retirada
+     * não toma o lugar da 6. Vale para toda versão diferente da oferta, menor ou maior: só com carimbo igual ou maior que o da oferta.
+     * Uma oferta sem carimbo conhecido não tem como ser comparada e é trocada como antes.
+     *
      * K4e: se a oferta que sai é a da sessão aberta no diálogo do sistema (AwaitingConfirmation), a sessão é abandonada e a tela passa
      * a oferecer a versão anterior: sem isso a dona ainda instalaria a versão retirada. Só vale para versão MENOR (a volta do canal):
      * uma versão igual ou maior não mexe no diálogo que a dona está prestes a confirmar. Deve ser chamado com [scopeLock] adquirido.
@@ -422,7 +426,8 @@ object UpdateRuntime {
         val current = currentOfferLocked(store)
         val currentStamp = current?.let { offerIssuedAtLocked(store, it) } ?: ManifestReading.UNKNOWN_ISSUED_AT
         val replaced = current?.takeIf { candidate.versionCode < it.versionCode }
-        if (replaced != null && !ManifestReading.provesWithdrawal(currentStamp, readingIssuedAt)) return
+        // K4j: qualquer versão DIFERENTE da oferta (menor ou maior) exige a prova do carimbo; a mesma versão só atualiza o carimbo.
+        if (current != null && candidate.versionCode != current.versionCode && !ManifestReading.provesWithdrawal(currentStamp, readingIssuedAt)) return
         if (current != null) rememberOfferStamp(current.versionCode, currentStamp)
         rememberOfferStamp(candidate.versionCode, readingIssuedAt)
         runCatching { store?.writeCachedUpdate(candidate, readingIssuedAt) }
@@ -645,10 +650,11 @@ object UpdateRuntime {
                                 val current = currentOfferLocked(store)
                                 val currentStamp = current?.let { offerIssuedAtLocked(store, it) } ?: ManifestReading.UNKNOWN_ISSUED_AT
                                 val replaced = current?.takeIf { candidate.versionCode < it.versionCode }
-                                if (replaced != null && !ManifestReading.provesWithdrawal(currentStamp, reading.issuedAt)) {
-                                    // K4d: leitura atrasada que oferece versão menor: a oferta atual fica, na tela e no cache.
-                                    _availableBannerUpdate.value = replaced
-                                    _state.value = UpdateCheckState.Available(replaced)
+                                val differentOffer = current?.takeIf { candidate.versionCode != it.versionCode }
+                                if (differentOffer != null && !ManifestReading.provesWithdrawal(currentStamp, reading.issuedAt)) {
+                                    // K4d e K4j: leitura atrasada que oferece outra versão (menor ou maior): a oferta atual fica, na tela e no cache.
+                                    _availableBannerUpdate.value = differentOffer
+                                    _state.value = UpdateCheckState.Available(differentOffer)
                                 } else {
                                     if (current != null) rememberOfferStamp(current.versionCode, currentStamp)
                                     rememberOfferStamp(candidate.versionCode, reading.issuedAt)
