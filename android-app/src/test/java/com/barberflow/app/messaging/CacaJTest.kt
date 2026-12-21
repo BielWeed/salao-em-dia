@@ -3,6 +3,8 @@ package com.barberflow.app.messaging
 import com.barberflow.app.data.AppointmentEntity
 import com.barberflow.app.data.BookingStore
 import com.barberflow.app.data.ClientEntity
+import com.barberflow.app.data.InboundEventEntity
+import com.barberflow.app.data.OutboxEntity
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.After
@@ -278,6 +280,32 @@ class CacaJTest : BarberWaitingTestBase() {
             "o horario mudou de proposito: nao e confirmacao perdida: ${settings.dismissedConfirmationWarnings}",
             settings.dismissedConfirmationWarnings.isEmpty(),
         )
+    }
+
+    @Test fun `caca J4 - two confirmations in the same batch and the quota pauses the conversation - both lost confirmations warn the owner`() = runBlocking {
+        // `bindings.pause` (o limite da conversa) cancela TODAS as linhas PENDING da conversa, nao so a do despachante.
+        // Uma sessao so reserva uma vez por lote, entao a 2a confirmacao do lote entra pronta: horario futuro do mesmo cliente e a linha
+        // `confirm:` PENDING que o lote reconhece pelo id `reply:<evento>`.
+        goToReview()
+        t += 2 * minute
+        val start = clock + 25 * 60 * minute
+        db.dao().insertAppointment(AppointmentEntity("bk-j6", "client", "barber", "cut", start, start + 30 * minute, "CONFIRMED"))
+        // O evento j6-e1 ja foi visto (duplicado: nao gera resposta nova), mas o lote o conhece e a linha `reply:j6-e1` e dele.
+        db.dao().insertEvent(InboundEventEntity("j6-e1", t - 5 * minute))
+        db.dao().enqueue(OutboxEntity("reply:j6-e1", chat, "Horario confirmado (2)", "confirm:j6-x|a:bk-j6"))
+        val events = listOf(event("j6-e0", "1", t - 2_000L), event("j6-e1", "oi", t - 1_000L))
+        val pacing = ReplyPacing {
+            val gen = requireNotNull(db.dao().messagingBinding(chat)).automationSince
+            repeat(MessagingSettings.MAX_CONVERSATION_MINUTE_REPLIES) { settings.claimOperationalReply(chat, t, gen) }
+        }
+        proc(pacing = pacing).process(batch(*events.toTypedArray()))
+        val rows = db.dao().outboxMessages().filter { it.conversationId == chat && it.deduplicationKey.startsWith("confirm:") }
+        assertEquals("duas confirmacoes na fila: ${rows.map { it.id + ":" + it.state }}", 2, rows.size)
+        assertTrue("todas morreram junto: ${rows.map { it.id + ":" + it.state }}", rows.all { it.state == "CANCELLED" })
+        assertTrue(fake.sent.isEmpty())
+        for (row in rows) {
+            assertTrue("a confirmacao ${row.id} perdida avisa: ${settings.dismissedConfirmationWarnings}", settings.isConfirmationWarningRecorded(row.id))
+        }
     }
 
     // ---------- J5: o aviso de "notificacao fechada" tambem so vale para horario que segue na agenda ----------
