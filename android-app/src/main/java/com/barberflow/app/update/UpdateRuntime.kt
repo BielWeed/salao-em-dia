@@ -754,6 +754,19 @@ object UpdateRuntime {
         }
     }
 
+    /**
+     * O toque em "Atualizar agora" (K4q): o botão vem de um retrato da tela (Compose); entre o toque e a trava o vigia pode ter retirado
+     * a versão ou trocado a oferta. Sob [scopeLock], só inicia se a tela AINDA mostra essa versão. É a mesma ideia do "Tentar de novo"
+     * (`onSecondaryAction`), que decide sob a trava com o estado de agora.
+     */
+    fun startUpdateIfShown(context: Context, shown: VerifiedUpdate) {
+        if (!selfUpdateEnabled()) return
+        synchronized(scopeLock) {
+            if ((_state.value as? UpdateCheckState.Available)?.update != shown) return
+            startUpdate(context, shown)
+        }
+    }
+
     /** Iniciado somente pelo toque explícito da dona do salão em "Atualizar agora" ou "Tentar de novo". */
     fun startUpdate(context: Context, update: VerifiedUpdate) {
         if (!selfUpdateEnabled()) return
@@ -798,11 +811,14 @@ object UpdateRuntime {
         if (!opened) {
             synchronized(scopeLock) {
                 awaitingPermissionSettingsReturn = false
-                enterInstallFailed(
-                    context = appContext,
-                    reason = UpdateFailureReason.PERMISSION_SETTINGS_UNAVAILABLE,
-                    update = current.update,
-                )
+                // K4q: só vira falha se a tela ainda espera a permissão DESSA versão; uma retirada no meio fica "atualizado".
+                if ((_state.value as? UpdateCheckState.NeedsPermission)?.update == current.update) {
+                    enterInstallFailed(
+                        context = appContext,
+                        reason = UpdateFailureReason.PERMISSION_SETTINGS_UNAVAILABLE,
+                        update = current.update,
+                    )
+                }
             }
         }
     }
