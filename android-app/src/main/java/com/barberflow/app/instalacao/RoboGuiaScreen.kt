@@ -108,6 +108,12 @@ private const val WHATSAPP_STORE_FALLBACK =
 internal suspend fun lerPausadoForaDaThreadPrincipal(read: () -> Boolean): Boolean = withContext(Dispatchers.IO) { read() }
 
 /**
+ * Como [lerPausadoForaDaThreadPrincipal], para qualquer leitura de `SharedPreferences` que a tela repete (polling de 1,5 s, retomada,
+ * recomposição): `operationalEnabled` e o pedido de permissão de avisos (`RobotWatchState.permissionRequests`). Caça K4i.
+ */
+internal suspend fun <T> lerForaDaThreadPrincipal(read: () -> T): T = withContext(Dispatchers.IO) { read() }
+
+/**
  * Tela "Ligar o robô do WhatsApp": passo a passo de 3 etapas no mesmo modelo visual de [BateriaScreen]
  * (aceitar o termo, liberar acesso às notificações e confirmar a conexão do serviço).
  */
@@ -134,6 +140,9 @@ fun RoboGuiaScreen(
     var licencaAtiva by remember(context) { mutableStateOf<Boolean?>(null) }
     var whatsappBusinessInstalado by remember(context) { mutableStateOf(isWhatsAppBusinessInstalled(context)) }
     var avisosLigados by remember(context) { mutableStateOf(RobotAlerts.areAlertsEnabled(context)) }
+    // O que um toque em "Ligar o robô agora" faz com os avisos. Lido uma vez no primeiro quadro (como está gravado) e depois só em
+    // `atualizarEstados`, fora da thread principal: antes era recalculado a cada recomposição e lia o SharedPreferences toda vez (K4i).
+    var acaoAvisos by remember(context) { mutableStateOf(currentAlertsAction(context, avisosLigados)) }
     var salvandoTermo by remember { mutableStateOf(false) }
     var ligandoRobo by remember { mutableStateOf(false) }
     var demorandoConectar by remember { mutableStateOf(false) }
@@ -143,12 +152,15 @@ fun RoboGuiaScreen(
 
     val atualizarEstados: suspend () -> Unit = {
         val pausadoAgora = lerPausadoForaDaThreadPrincipal { settings.paused }
-        termoAceito = settings.operationalEnabled
+        val avisosAgora = RobotAlerts.areAlertsEnabled(context)
+        val (termoAgora, acaoAgora) = lerForaDaThreadPrincipal { settings.operationalEnabled to currentAlertsAction(context, avisosAgora) }
+        termoAceito = termoAgora
         notificacoesLiberadas = lerNotificacoesLiberadas(context)
         servicoConectado = settings.listenerConnected
         pausado = pausadoAgora
         whatsappBusinessInstalado = isWhatsAppBusinessInstalled(context)
-        avisosLigados = RobotAlerts.areAlertsEnabled(context)
+        avisosLigados = avisosAgora
+        acaoAvisos = acaoAgora
     }
 
     DisposableEffect(lifecycleOwner, context) {
@@ -298,7 +310,6 @@ fun RoboGuiaScreen(
             ligarRobo()
         }
     }
-    val acaoAvisos = currentAlertsAction(context, avisosLigados)
 
     val passosPermissao = remember(sdk) {
         notificationAccessSteps(NotificationAccessProblem.PERMISSION_MISSING, sdk)
