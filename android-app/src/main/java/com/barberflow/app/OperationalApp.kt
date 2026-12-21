@@ -48,6 +48,7 @@ import com.barberflow.app.screens.ScreenHost
 import com.barberflow.app.ui.FeedbackBanner
 import com.barberflow.app.ui.FeedbackKind
 import com.barberflow.app.ui.FeedbackNotice
+import com.barberflow.app.ui.LocalFeedbackBottomReserve
 import com.barberflow.app.ui.feedbackAutoDismissMs
 import com.barberflow.app.ui.operationalExecute
 import com.barberflow.app.ui.parseFeedbackKind
@@ -88,11 +89,11 @@ internal const val EXPORT_OUT_OF_MEMORY_MESSAGE =
 internal const val RESTORE_COMPLETE_MESSAGE =
     "Catálogo e agenda restaurados. Automação pausada; respostas antigas não serão reenviadas."
 internal const val RESTORE_PREFERENCES_CLEANUP_NOTICE =
-    "Catálogo e agenda restaurados. A automação permanece pausada, mas não foi possível limpar suas preferências. Confira o consentimento em Instalação › Conversas / Ligar o robô antes de reativar."
+    "Catálogo e agenda restaurados. A automação permanece pausada, mas não foi possível limpar suas preferências. Confira o consentimento em Instalação › Ligar o robô antes de reativar."
 internal const val ERASE_COMPLETE_MESSAGE =
     "Dados excluídos. Automação pausada e consentimento removido."
 internal const val ERASE_PREFERENCES_CLEANUP_NOTICE =
-    "Dados excluídos. A automação permanece pausada, mas não foi possível limpar suas preferências. Confira o consentimento em Instalação › Conversas / Ligar o robô antes de reativar."
+    "Dados excluídos. A automação permanece pausada, mas não foi possível limpar suas preferências. Confira o consentimento em Instalação › Ligar o robô antes de reativar."
 
 internal fun exportBackupFailureMessage(error: Throwable): String = when (error) {
     is OutOfMemoryError -> EXPORT_OUT_OF_MEMORY_MESSAGE
@@ -203,7 +204,9 @@ internal fun OperationalApp(
     val messagingBindingsOrNull: List<MessagingBindingEntity>? by remember(dataFlows, dbRetry) { safeDatabaseFlow(dataFlows.messagingBindings, onDbFailure) }.collectAsState(initial = null)
     // Leitura OPCIONAL (só alimenta o cartão "Esperando atendimento"): se a tabela das conversas falhar, o cartão some e o
     // app segue, como a tela Instalação já faz. Não vira a tela cheia de "Não deu para abrir seus dados".
-    val conversationsOrNull: List<ConversationSessionEntity>? by remember(dataFlows, dbRetry) { safeDatabaseFlow(dataFlows.conversations) }.collectAsState(initial = null)
+    // Só esta leitura falha em silêncio de propósito (não derruba o app), mas Clientes avisa: o cartão "Esperando o barbeiro" sumiria sem explicação.
+    var conversationsFailed by remember(dataFlows, dbRetry) { mutableStateOf(false) }
+    val conversationsOrNull: List<ConversationSessionEntity>? by remember(dataFlows, dbRetry) { safeDatabaseFlow(dataFlows.conversations, { conversationsFailed = true }) }.collectAsState(initial = null)
     val botSettings: BotSettingsEntity? by remember(dataFlows, dbRetry) { safeDatabaseFlow(dataFlows.settings, onDbFailure) }.collectAsState(initial = null)
     val onboardingPreferences = remember { context.getSharedPreferences("onboarding", android.content.Context.MODE_PRIVATE) }
     var nav by rememberSaveable(stateSaver = AppNavigationState.Saver) {
@@ -451,8 +454,12 @@ internal fun OperationalApp(
         professionalServicesLoaded = professionalServicesOrNull != null,
         conversations = conversationsOrNull.orEmpty(),
         conversationsLoaded = conversationsOrNull != null,
+        conversationsFailed = conversationsFailed,
     )
-    val host = ScreenHost(busy = busy, execute = execute, navigate = navigate, onOpenAppointment = { appointmentActionsId = it })
+    val host = ScreenHost(
+        busy = busy, execute = execute, navigate = navigate, onOpenAppointment = { appointmentActionsId = it },
+        openClientesComVoce = { go(nav.openClientesComVoce()) },
+    )
     val copia = CopiaActions(
         restoreUri = restoreUriText?.let { android.net.Uri.parse(it) },
         onExport = { export.launch("salao-em-dia-dados.json") },
@@ -505,6 +512,8 @@ internal fun OperationalApp(
     val tabStates = rememberSaveableStateHolder()
     // Exportar, restaurar ou apagar em andamento: o voltar (Android e seta) não tira o usuário da Cópia de segurança no meio.
     val backBlocked = busy && destination == Destination.InstalacaoItem(InstallItem.COPIA)
+    // A tela aberta pode ocupar o pé (a faixa Desfazer de Clientes): o aviso geral sobe esse tanto em vez de cobri-la.
+    val feedbackBottomReserve = remember { mutableStateOf(0.dp) }
     AppShell(state = nav, onStateChange = onShellStateChange, backBlocked = backBlocked) {
         if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
         Box(Modifier.weight(1f).fillMaxWidth()) {
@@ -520,7 +529,14 @@ internal fun OperationalApp(
                 is Destination.Tab -> tabStates.SaveableStateProvider("tab-${destination.tab.name}") { when (destination.tab) {
                     MainTab.HOJE -> HojeScreen(db, data, host)
                     MainTab.AGENDA -> AgendaScreen(db, data, host)
-                    MainTab.CLIENTES -> ClientesScreen(db, data, host)
+                    MainTab.CLIENTES -> CompositionLocalProvider(LocalFeedbackBottomReserve provides feedbackBottomReserve) {
+                        ClientesScreen(
+                            db, data, host,
+                            abrirComVoce = nav.clientesComVoce,
+                            // Direto em `nav` (não por `go`): atender o pedido não é navegar e não pode apagar o aviso na tela.
+                            onComVoceAtendido = { nav = nav.consumeClientesComVoce() },
+                        )
+                    }
                     MainTab.BARBEARIA -> BarbeariaScreen(db, data, host, nav.barbeariaSection, barbeariaSectionRequest)
                 } }
                 is Destination.NovoAgendamento -> NovoAgendamentoScreen(db, data, host, destination, onBack = { nav.onBack()?.let(go) })
@@ -560,7 +576,7 @@ internal fun OperationalApp(
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
                         .imePadding()
-                        .padding(start = 24.dp, end = 24.dp, bottom = 16.dp),
+                        .padding(start = 24.dp, end = 24.dp, bottom = 16.dp + feedbackBottomReserve.value),
                 )
             }
         }

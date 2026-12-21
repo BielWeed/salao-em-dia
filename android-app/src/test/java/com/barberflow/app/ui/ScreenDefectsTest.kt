@@ -177,7 +177,7 @@ class ScreenDefectsTest : ShellHarness() {
     }
 
     @Test
-    fun `rotation keeps client edit, service edit, professional detail, conversation menu and time picker open`() {
+    fun `rotation keeps client edit, service edit, professional detail, client conversation sheet and time picker open`() {
         val chatId = "wa:" + "8".repeat(56) + "12345678"
         runBlocking {
             db.dao().saveClient(ClientEntity("c1", "Maria", "34991234567"))
@@ -192,6 +192,7 @@ class ScreenDefectsTest : ShellHarness() {
         val clientes = launch(AppNavigationState().navigate(Destination.Tab(MainTab.CLIENTES)))
         clientes.shows("Maria")
         clientes.click("Maria")
+        clientes.click("Editar")
         clientes.shows("Editar cliente", "Salvar cliente")
         val clientesRotated = recreateActivity()
         clientesRotated.shows("Editar cliente", "Salvar cliente")
@@ -211,13 +212,13 @@ class ScreenDefectsTest : ShellHarness() {
         val proRotated = recreateActivity()
         proRotated.shows("Salvar nome", "Aceita novas reservas")
 
-        // 3) OperationalConversationsPanel: menu ⋮ aberto sobrevive à rotação
-        val conversas = relaunch(AppNavigationState().navigate(Destination.InstalacaoItem(InstallItem.CONVERSAS)))
+        // 3) Folha de uma pessoa em Clientes (era o menu ⋮ da Conversas): aberta, sobrevive à rotação
+        val conversas = relaunch(AppNavigationState().navigate(Destination.Tab(MainTab.CLIENTES)))
         conversas.shows("Maria")
-        conversas.clickByContentDescription("Mais opções de Maria")
-        conversas.shows("Trocar cliente", "Separar do cliente")
+        conversas.click("Maria")
+        conversas.shows("Corrigir", "Lucas Zap")
         val conversasRotated = recreateActivity()
-        conversasRotated.shows("Trocar cliente", "Separar do cliente")
+        conversasRotated.shows("Corrigir", "Lucas Zap")
 
         // 4) NovoAgendamentoScreen: seletor de horário (encaixe) sobrevive à rotação
         val novo = relaunch(AppNavigationState().navigate(Destination.NovoAgendamento(date = "2031-02-03")))
@@ -300,14 +301,15 @@ class ScreenDefectsTest : ShellHarness() {
         val exampleRotated = recreateActivity()
         exampleRotated.shows("Exemplo de conversa", "Fechou, Carla! Horário reservado, te esperamos!")
 
-        // 4) OperationalConversationsPanel: diálogo "Trocar cliente" sobrevive à rotação
-        val conversas = relaunch(AppNavigationState().navigate(Destination.InstalacaoItem(InstallItem.CONVERSAS)))
+        // 4) Corrigir › É outro cliente em Clientes (era o diálogo "Trocar cliente" da Conversas): sobrevive à rotação
+        val conversas = relaunch(AppNavigationState().navigate(Destination.Tab(MainTab.CLIENTES)))
         conversas.shows("Maria")
-        conversas.clickByContentDescription("Mais opções de Maria")
-        conversas.click("Trocar cliente")
-        conversas.shows("Escolha qual cliente cadastrado corresponde a esta conversa.", "Confirmar")
+        conversas.click("Maria")
+        conversas.click("Corrigir")
+        conversas.click("É outro cliente")
+        conversas.shows("Confirmar")
         val dialogRotated = recreateActivity()
-        dialogRotated.shows("Escolha qual cliente cadastrado corresponde a esta conversa.", "Confirmar")
+        dialogRotated.shows("Confirmar", "É outro cliente")
 
         // 5) OperationsHistoryPanel: diálogos de escolher horário e cancelar lembrete sobrevivem à rotação
         val historico = relaunch(AppNavigationState().navigate(Destination.InstalacaoItem(InstallItem.HISTORICO)))
@@ -331,9 +333,10 @@ class ScreenDefectsTest : ShellHarness() {
 
         // 1) ClientesScreen
         val clientes = launch(AppNavigationState().navigate(Destination.Tab(MainTab.CLIENTES)))
-        clientes.click("Novo cliente")
+        // Catálogo vazio: a tela não tem o botão flutuante, o caminho é "Cadastrar à mão".
+        clientes.click("Cadastrar à mão")
         clientes.shows("Adicionar cliente")
-        clientes.setText("Nome do cliente", "João")
+        clientes.setText("Nome", "João")
 
         for (invalid in listOf("abc", "1", "---")) {
             clientes.setText("Telefone", invalid)
@@ -374,9 +377,7 @@ class ScreenDefectsTest : ShellHarness() {
     }
 
     @Test
-    fun `accessibility enforces 48dp touch height on Dia Semana selector and TalkBack labels on all four switches`() {
-        val context = ApplicationProvider.getApplicationContext<Context>()
-        context.getSharedPreferences("conversas_ui", Context.MODE_PRIVATE).edit().clear().commit()
+    fun `accessibility enforces 48dp touch height on Dia Semana selector and TalkBack labels on the switches`() {
         runBlocking {
             db.dao().saveService(ServiceEntity("s1", "Corte", 30, 3_500L))
             db.dao().saveProfessional(ProfessionalEntity("p1", "Rafael"))
@@ -396,10 +397,8 @@ class ScreenDefectsTest : ShellHarness() {
             assertTrue("seletor '$label' precisa de pelo menos 48 dp de altura; veio ${heightDp}dp", heightDp >= 48f)
         }
 
-        // 2) Conversas: Switch "Robô respondendo" com rótulo TalkBack e Role.Switch
-        val conversas = relaunch(AppNavigationState().navigate(Destination.InstalacaoItem(InstallItem.CONVERSAS)))
-        conversas.shows("Robô respondendo")
-        conversas.assertLabeledSwitch("Robô respondendo")
+        // 2) A chave do robô em Clientes (era a da Conversas) tem rótulo TalkBack e Role.Switch: RoboGeralCardTest
+        //    (`on shows robo ligado atendendo 5 agora with switch on`) confere os dois; aqui ela não aparece em toda leitura de estado.
 
         // 3) Instalação: Switch "Robô ligado" com rótulo TalkBack e Role.Switch
         val instalacao = relaunch(AppNavigationState().navigate(Destination.Instalacao))
@@ -640,9 +639,6 @@ class ScreenDefectsTest : ShellHarness() {
     @Config(sdk = [34], qualifiers = "w360dp-h400dp")
     @Test
     fun `navigating between Instalacao items starts the next item at the top`() {
-        val context = ApplicationProvider.getApplicationContext<Context>()
-        context.getSharedPreferences("conversas_ui", Context.MODE_PRIVATE).edit().clear().commit()
-
         val activity = launch(AppNavigationState().navigate(Destination.InstalacaoItem(InstallItem.AJUDA)))
         activity.shows("Vamos preparar seu salão", "Ligar o robô no WhatsApp")
 
@@ -653,8 +649,9 @@ class ScreenDefectsTest : ShellHarness() {
             scrollInAjuda > 0f,
         )
 
-        activity.click("Ligar o robô no WhatsApp")
-        activity.shows("Conversas", "Robô respondendo")
+        // O passo 5 agora abre Clientes (D10); o passo 4 abre outro item da Instalação, que é o que este teste mede.
+        activity.click("Ativar o aparelho")
+        activity.shows("Ativação", "Código deste aparelho")
         assertEquals(
             "novo item da Instalação deve abrir no topo sem herdar rolagem do item anterior",
             0f,

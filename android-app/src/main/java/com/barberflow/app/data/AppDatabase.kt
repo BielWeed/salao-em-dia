@@ -308,6 +308,7 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun dao(): BarberDao
     abstract fun menus(): ConversationMenuDao
     abstract fun templates(): MessageTemplateDao
+    abstract fun clientesDao(): ClientesDao
     companion object {
         @Volatile private var instance: AppDatabase? = null
         @Volatile private var instanceAppContext: Context? = null

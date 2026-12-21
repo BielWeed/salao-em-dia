@@ -402,7 +402,7 @@ fun evaluateRobotSwitch(robot: RobotStatus?): RobotSwitchState {
             checked = true,
             switchEnabled = true,
             canForcePause = false,
-            subtitle = "Robô ligado: respondendo quem escrever.",
+            subtitle = "Responde quem escrever",
             fixDestination = null,
         )
     }

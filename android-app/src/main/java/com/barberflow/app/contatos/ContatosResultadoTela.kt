@@ -1,0 +1,340 @@
+package com.barberflow.app.contatos
+
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.outlined.Block
+import androidx.compose.material.icons.outlined.Check
+import androidx.compose.material.icons.outlined.Info
+import androidx.compose.material.icons.outlined.WarningAmber
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import com.barberflow.app.ui.theme.BarberColors
+import java.util.concurrent.CancellationException
+import kotlinx.coroutines.launch
+
+/** Há o que desfazer? Só quem criou, completou ou bloqueou agora (o que já estava bloqueado ou ficou de fora não conta). */
+internal val ReciboImportacao.temOQueDesfazer: Boolean
+    get() = linhas.any { it is LinhaImportacao.ClienteNovo || it is LinhaImportacao.TelefoneCompletado || (it is LinhaImportacao.Bloqueado && !it.jaEstava) }
+
+/**
+ * O resultado da importação (tela 10) e o pedido de confirmação do Desfazer (10b). A tela não grava nada: quem a monta passa
+ * [previsao] (o que o Desfazer faria agora, sem mudar nada) e [desfazer] (faz de verdade). Só dá para desfazer enquanto ela
+ * está aberta: sair dela (X, voltar) encerra o Desfazer.
+ *
+ * Enquanto desfaz tudo fica desligado (X, voltar, Ver clientes e o próprio Desfazer): o segundo toque não roda de novo. Se o
+ * [recibo] já foi desfeito (a tela girou), ela abre mostrando o que foi desfeito.
+ */
+@Composable
+internal fun ContatosResultadoTela(
+    recibo: ReciboImportacao,
+    previsao: suspend () -> EfeitoDesfazer,
+    desfazer: suspend () -> ResultadoDesfazer,
+    onVerClientes: () -> Unit,
+    onFechar: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val cores = MaterialTheme.colorScheme
+    val escopo = rememberCoroutineScope()
+    var ocupado by remember { mutableStateOf(false) }
+    var desfeito by remember(recibo) { mutableStateOf(recibo.desfeito) }
+    var pergunta by remember { mutableStateOf<EfeitoDesfazer?>(null) }
+    var falhou by remember { mutableStateOf(false) }
+
+    fun sair() {
+        if (!ocupado) onFechar()
+    }
+
+    fun perguntar() {
+        if (ocupado) return
+        ocupado = true
+        falhou = false
+        escopo.launch {
+            try {
+                pergunta = previsao()
+            } catch (cancelado: CancellationException) {
+                throw cancelado
+            } catch (_: RuntimeException) {
+                falhou = true
+            } finally {
+                ocupado = false
+            }
+        }
+    }
+
+    fun confirmar() {
+        if (ocupado) return
+        pergunta = null
+        ocupado = true
+        escopo.launch {
+            try {
+                when (val r = desfazer()) {
+                    is ResultadoDesfazer.Desfeito -> desfeito = r
+                    ResultadoDesfazer.Falhou -> falhou = true
+                    ResultadoDesfazer.EmAndamento -> Unit
+                }
+            } catch (cancelado: CancellationException) {
+                throw cancelado
+            } catch (_: RuntimeException) {
+                falhou = true
+            } finally {
+                ocupado = false
+            }
+        }
+    }
+
+    // Lambda, nunca `::sair`: o Compose guardaria a primeira referência (ver ContatosListaTela).
+    BackHandler { sair() }
+
+    val feito = desfeito
+    Column(modifier.fillMaxSize().background(cores.background).statusBarsPadding()) {
+        Row(Modifier.fillMaxWidth().padding(start = 12.dp, end = 24.dp, top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+            IconButton(onClick = { sair() }, enabled = !ocupado, modifier = Modifier.size(48.dp)) {
+                Icon(Icons.Filled.Close, contentDescription = ContatosTextos.FECHAR, tint = cores.onSurface)
+            }
+        }
+        LazyColumn(
+            modifier = Modifier.weight(1f).fillMaxWidth(),
+            contentPadding = PaddingValues(start = 24.dp, end = 24.dp, top = 4.dp, bottom = 8.dp),
+        ) {
+            item(key = "cabecalho") {
+                Cabecalho(recibo = recibo, feito = feito, falhou = falhou)
+            }
+            if (feito == null) {
+                itemsIndexed(recibo.linhas) { i, linha ->
+                    LinhaDoResultado(linha, primeiro = i == 0, ultimo = i == recibo.linhas.lastIndex)
+                }
+                item(key = "avisos") {
+                    Avisos(recibo.temOQueDesfazer)
+                }
+            }
+        }
+        HorizontalDivider(color = cores.outlineVariant)
+        Column(
+            Modifier.fillMaxWidth().background(cores.surface).navigationBarsPadding().padding(start = 24.dp, end = 24.dp, top = 8.dp, bottom = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            ListaBotaoPrincipal(texto = ContatosTextos.VER_CLIENTES, onClick = { if (!ocupado) onVerClientes() }, habilitado = !ocupado)
+            if (feito == null && recibo.temOQueDesfazer) {
+                ListaBotaoDeTexto(texto = ContatosTextos.DESFAZER_IMPORTACAO, onClick = { perguntar() }, habilitado = !ocupado)
+            }
+        }
+    }
+
+    val efeito = pergunta
+    if (efeito != null) {
+        ConfirmacaoDialogo(
+            titulo = ContatosTextos.DESFAZER_TITULO,
+            texto = ContatosTextos.desfazerTexto(efeito),
+            textoExtra = null,
+            cancelar = ContatosTextos.CANCELAR,
+            confirmar = ContatosTextos.DESFAZER,
+            perigoso = false,
+            sempreEmpilhado = false,
+            onCancelar = { pergunta = null },
+            onConfirmar = { confirmar() },
+        )
+    }
+}
+
+/** Em tela cheia, por cima do app, como a lista de contatos. */
+@Composable
+internal fun ContatosResultadoDialogo(
+    recibo: ReciboImportacao,
+    previsao: suspend () -> EfeitoDesfazer,
+    desfazer: suspend () -> ResultadoDesfazer,
+    onVerClientes: () -> Unit,
+    onFechar: () -> Unit,
+) {
+    Dialog(
+        // O voltar é da tela (BackHandler): aqui nada fecha sozinho.
+        onDismissRequest = {},
+        properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
+    ) {
+        Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+            ContatosResultadoTela(recibo, previsao, desfazer, onVerClientes, onFechar)
+        }
+    }
+}
+
+@Composable
+private fun Cabecalho(recibo: ReciboImportacao, feito: ResultadoDesfazer.Desfeito?, falhou: Boolean) {
+    val cores = MaterialTheme.colorScheme
+    Column(Modifier.fillMaxWidth().padding(bottom = 16.dp)) {
+        Box(
+            Modifier.size(48.dp).clip(CircleShape).background(BarberColors.Ok.copy(alpha = 0.16f)),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(Icons.Outlined.Check, contentDescription = null, tint = BarberColors.OkText, modifier = Modifier.size(24.dp))
+        }
+        Text(
+            text = if (feito == null) ContatosTextos.RESULTADO_TITULO else ContatosTextos.DESFEITO_TITULO,
+            style = MaterialTheme.typography.headlineMedium.copy(fontSize = 34.sp, lineHeight = 38.sp, fontWeight = FontWeight.Bold),
+            color = cores.onSurface,
+            modifier = Modifier.padding(top = 12.dp).semantics { heading() },
+        )
+        Text(
+            text = if (feito == null) {
+                ContatosTextos.resumoImportacao(recibo.clientesNovos, recibo.telefonesCompletados, recibo.bloqueados)
+            } else {
+                ContatosTextos.desfeitoTexto(feito.efeito)
+            },
+            style = MaterialTheme.typography.bodyLarge.copy(fontSize = 17.sp, lineHeight = 26.sp),
+            color = cores.onSurfaceVariant,
+            modifier = Modifier.padding(top = 6.dp).semantics { liveRegion = LiveRegionMode.Polite },
+        )
+        if (feito == null && recibo.pulados > 0) {
+            Text(
+                text = ContatosTextos.deixouDeFora(recibo.pulados),
+                style = MaterialTheme.typography.bodyMedium.copy(fontSize = 15.sp, lineHeight = 22.sp, fontWeight = FontWeight.Medium),
+                color = BarberColors.WaitingText,
+                modifier = Modifier.padding(top = 8.dp),
+            )
+        }
+        if (falhou) {
+            Text(
+                text = ContatosTextos.DESFAZER_FALHOU,
+                style = MaterialTheme.typography.bodyMedium.copy(fontSize = 15.sp, lineHeight = 22.sp, fontWeight = FontWeight.Medium),
+                color = cores.error,
+                modifier = Modifier.padding(top = 12.dp).semantics { liveRegion = LiveRegionMode.Assertive },
+            )
+        }
+    }
+}
+
+@Composable
+private fun LinhaDoResultado(linha: LinhaImportacao, primeiro: Boolean, ultimo: Boolean) {
+    val cores = MaterialTheme.colorScheme
+    Row(
+        modifier = Modifier.fillMaxWidth().heightIn(min = 60.dp)
+            .cartaoDaLinha(primeiro, ultimo, cores.surface, cores.outlineVariant)
+            .padding(horizontal = 16.dp, vertical = 8.dp)
+            .semantics(mergeDescendants = true) {},
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f).padding(end = 8.dp)) {
+            Text(
+                text = linha.nome,
+                style = MaterialTheme.typography.titleMedium.copy(fontSize = 17.sp, lineHeight = 22.sp, fontWeight = FontWeight.Medium),
+                color = cores.onSurface,
+            )
+            when (linha) {
+                is LinhaImportacao.ClienteNovo -> {
+                    Detalhe(ContatosTextos.CLIENTE_NOVO, cores.onSurfaceVariant)
+                    if (linha.conversa == ConversaDoNovo.NAO_LIGADA) {
+                        Detalhe(ContatosTextos.CONVERSA_NAO_LIGADA, BarberColors.WaitingText)
+                    }
+                }
+                is LinhaImportacao.TelefoneCompletado ->
+                    DetalheComIcone(Icons.Outlined.Check, BarberColors.Ok, ContatosTextos.TELEFONE_COMPLETADO, BarberColors.OkText)
+                is LinhaImportacao.Bloqueado ->
+                    DetalheComIcone(
+                        Icons.Outlined.Block, cores.onSurfaceVariant,
+                        if (linha.jaEstava) ContatosTextos.JA_ESTAVA_BLOQUEADO else ContatosTextos.BLOQUEADO, cores.onSurfaceVariant,
+                    )
+                is LinhaImportacao.Pulado ->
+                    DetalheComIcone(Icons.Outlined.WarningAmber, BarberColors.WaitingDot, ContatosTextos.motivoDoPulo(linha.motivo), BarberColors.WaitingText)
+            }
+        }
+        if (linha is LinhaImportacao.ClienteNovo && linha.conversa != ConversaDoNovo.NAO_LIGADA) {
+            Text(
+                text = if (linha.conversa == ConversaDoNovo.LIGADA) ContatosTextos.CONVERSA_LIGADA else ContatosTextos.AINDA_NAO_ESCREVEU,
+                style = MaterialTheme.typography.bodyMedium.copy(fontSize = 15.sp, lineHeight = 20.sp),
+                color = cores.onSurfaceVariant,
+                textAlign = TextAlign.End,
+                modifier = Modifier.widthIn(max = 132.dp),
+            )
+        }
+    }
+}
+
+@Composable
+private fun Detalhe(texto: String, cor: Color) {
+    Text(
+        text = texto,
+        style = MaterialTheme.typography.bodyMedium.copy(fontSize = 15.sp, lineHeight = 20.sp),
+        color = cor,
+        modifier = Modifier.padding(top = 2.dp),
+    )
+}
+
+@Composable
+private fun DetalheComIcone(icone: ImageVector, corDoIcone: Color, texto: String, corDoTexto: Color) {
+    Row(Modifier.padding(top = 2.dp), verticalAlignment = Alignment.Top) {
+        Icon(icone, contentDescription = null, tint = corDoIcone, modifier = Modifier.padding(top = 2.dp).size(18.dp))
+        Spacer(Modifier.width(6.dp))
+        Text(
+            text = texto,
+            style = MaterialTheme.typography.bodyMedium.copy(fontSize = 15.sp, lineHeight = 20.sp, fontWeight = FontWeight.Medium),
+            color = corDoTexto,
+        )
+    }
+}
+
+@Composable
+private fun Avisos(temOQueDesfazer: Boolean) {
+    val cores = MaterialTheme.colorScheme
+    Column(Modifier.fillMaxWidth().padding(top = 16.dp)) {
+        Row(verticalAlignment = Alignment.Top) {
+            Icon(Icons.Outlined.Info, contentDescription = null, tint = cores.onSurfaceVariant, modifier = Modifier.padding(top = 2.dp).size(22.dp))
+            Spacer(Modifier.width(12.dp))
+            Text(
+                text = ContatosTextos.RESULTADO_AVISO_RENOMEAR,
+                style = MaterialTheme.typography.bodyMedium.copy(fontSize = 15.sp, lineHeight = 22.sp),
+                color = cores.onSurfaceVariant,
+            )
+        }
+        if (temOQueDesfazer) {
+            Text(
+                text = ContatosTextos.RESULTADO_AVISO_DESFAZER,
+                style = MaterialTheme.typography.bodyMedium.copy(fontSize = 15.sp, lineHeight = 22.sp),
+                color = cores.onSurfaceVariant,
+                modifier = Modifier.padding(start = 34.dp, top = 12.dp),
+            )
+        }
+    }
+}

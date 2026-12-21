@@ -437,7 +437,7 @@ class InstalacaoLogicTest {
         assertTrue(active.checked)
         assertTrue(active.switchEnabled)
         assertFalse(active.canForcePause)
-        assertEquals("Robô ligado: respondendo quem escrever.", active.subtitle)
+        assertEquals("Responde quem escrever", active.subtitle)
         assertNull(active.fixDestination)
 
         val readyToTurnOn = evaluateRobotSwitch(activeRobot.copy(paused = true))

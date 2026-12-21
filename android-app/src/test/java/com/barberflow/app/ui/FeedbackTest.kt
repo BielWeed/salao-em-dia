@@ -255,7 +255,7 @@ class FeedbackTest {
     }
 
     @Test fun `restore preferences cleanup notice points to Conversas and Ligar o robo without obsolete copy`() {
-        assertTrue(RESTORE_PREFERENCES_CLEANUP_NOTICE.contains("Instalação › Conversas / Ligar o robô"))
+        assertTrue(RESTORE_PREFERENCES_CLEANUP_NOTICE.contains("Instalação › Ligar o robô"))
         assertFalse(RESTORE_PREFERENCES_CLEANUP_NOTICE.contains("teste de mensagens", ignoreCase = true))
         assertFalse(RESTORE_PREFERENCES_CLEANUP_NOTICE.contains("Instalação › Funcionamento", ignoreCase = true))
     }

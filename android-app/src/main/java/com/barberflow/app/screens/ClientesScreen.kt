@@ -14,49 +14,45 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
-import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.outlined.ChevronRight
+import androidx.compose.material.icons.outlined.Contacts
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.ModalBottomSheetProperties
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.SheetValue
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.key
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -72,18 +68,15 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
-import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
-import androidx.compose.ui.text.input.KeyboardCapitalization
-import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -92,41 +85,68 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
-import androidx.room.withTransaction
-import com.barberflow.app.barbearia.ClientStatusLabel
-import com.barberflow.app.barbearia.EMPTY_CLIENT_STATUS
-import com.barberflow.app.barbearia.buildClientStatuses
-import com.barberflow.app.barbearia.buildClientVisitSummary
-import com.barberflow.app.barbearia.clientPhoneErrorText
-import com.barberflow.app.barbearia.filterClients
-import com.barberflow.app.barbearia.findDuplicateClientByPhone
-import com.barberflow.app.barbearia.formatDuplicatePhoneWarning
-import com.barberflow.app.barbearia.formatPhone
-import com.barberflow.app.barbearia.isValidClientPhone
+import com.barberflow.app.AppStartup
 import com.barberflow.app.barbearia.nameInitials
-import com.barberflow.app.barbearia.shouldTintClientAvatar
-import com.barberflow.app.barbearia.sortClientsForDisplay
-import com.barberflow.app.data.AppDatabase
+import com.barberflow.app.clientesconversas.ClienteDetalheSheet
+import com.barberflow.app.clientesconversas.ClienteEditarSheet
+import com.barberflow.app.clientesconversas.ClienteLinha
+import com.barberflow.app.clientesconversas.ClienteLinhaModelo
+import com.barberflow.app.clientesconversas.ClientesAcoes
+import com.barberflow.app.clientesconversas.ClientesAvisoConversas
+import com.barberflow.app.clientesconversas.ClientesFiltros
+import com.barberflow.app.clientesconversas.ClientesTextos
+import com.barberflow.app.clientesconversas.ClientesVazioBloqueados
+import com.barberflow.app.clientesconversas.ClientesVazioComVoce
+import com.barberflow.app.clientesconversas.ClientesVazioTodos
+import com.barberflow.app.clientesconversas.RoboGeralEstado
+import com.barberflow.app.clientesconversas.FabOuAvisoDesfazer
+import com.barberflow.app.clientesconversas.FiltroClientes
+import com.barberflow.app.clientesconversas.FotoBloqueio
+import com.barberflow.app.clientesconversas.PodeRemover
+import com.barberflow.app.clientesconversas.RoboGeralCard
+import com.barberflow.app.clientesconversas.VazioClientes
+import com.barberflow.app.clientesconversas.candidatosDeCliente
+import com.barberflow.app.clientesconversas.montarClientes
+import com.barberflow.app.clientesconversas.montarDetalhe
+import com.barberflow.app.clientesconversas.nomeNoWhatsAppDe
+import com.barberflow.app.clientesconversas.podeRemoverDe
+import com.barberflow.app.clientesconversas.roboGeralEstado
+import com.barberflow.app.contatos.AndroidContatosFonte
+import com.barberflow.app.contatos.ContatosCaminho
+import com.barberflow.app.contatos.ContatosFluxoTela
+import com.barberflow.app.contatos.ContatosFonte
+import com.barberflow.app.contatos.ContatosImportacao
+import com.barberflow.app.contatos.SincronizarNomesAoEntrar
+import com.barberflow.app.contatos.activityEstaGirando
+import com.barberflow.app.contatos.importacaoDosContatos
+import com.barberflow.app.contatos.rememberContatosFluxo
+import com.barberflow.app.contatos.temPermissaoDeContatos
 import com.barberflow.app.conversas.WaitingForBarber
 import com.barberflow.app.conversas.formatAskedAgo
 import com.barberflow.app.conversas.waitingForBarber
+import com.barberflow.app.data.AppDatabase
 import com.barberflow.app.data.ClientEntity
 import com.barberflow.app.messaging.BarberRequestAlerts
 import com.barberflow.app.messaging.CLIENT_LINKED_ELSEWHERE_MESSAGE
 import com.barberflow.app.messaging.ConversationBindings
 import com.barberflow.app.messaging.ReturnToRobotResult
+import com.barberflow.app.messaging.RobotStatus
+import com.barberflow.app.messaging.desligarRobo
+import com.barberflow.app.messaging.ligarRobo
+import com.barberflow.app.messaging.rememberRobotStatus
 import com.barberflow.app.ui.FeedbackNotice
-import com.barberflow.app.ui.runInsideOverlay
-import com.barberflow.app.ui.theme.BarberColors
+import com.barberflow.app.ui.LocalFeedbackBottomReserve
 import com.barberflow.app.ui.shell.TabHeader
+import com.barberflow.app.ui.theme.BarberColors
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
-import java.util.UUID
 
 private const val CLOCK_REFRESH_MS = 30_000L
 private val CLIENTS_LIST_HORIZONTAL_PADDING = 24.dp
-private val CLIENT_ROW_PADDING = 16.dp
 private val CLIENTS_CARD_CORNER_RADIUS = 16.dp
 private val CLIENTS_CARD_SHAPE_SINGLE = RoundedCornerShape(CLIENTS_CARD_CORNER_RADIUS)
 private val CLIENTS_CARD_SHAPE_TOP = RoundedCornerShape(
@@ -137,6 +157,9 @@ private val CLIENTS_CARD_SHAPE_BOTTOM = RoundedCornerShape(
     bottomStart = CLIENTS_CARD_CORNER_RADIUS,
     bottomEnd = CLIENTS_CARD_CORNER_RADIUS,
 )
+
+/** Folga no fim da lista: o botão flutuante (56 dp) mais a margem de baixo (16 dp) mais um respiro (16 dp). */
+private val CLIENTS_LIST_BOTTOM_PADDING = 88.dp
 
 @Volatile
 internal var clientesNowEpochMs: () -> Long = System::currentTimeMillis
@@ -183,23 +206,75 @@ internal fun mergeEditedClient(
     )
 }
 
-/** Clientes (tela 05): busca em pílula, cartão único com divisórias e estado curto à direita, e cadastro/edição em folha. Assinatura congelada. */
-@OptIn(ExperimentalMaterial3Api::class)
+/**
+ * Clientes: o robô geral, a busca, os três filtros, a lista de pessoas e as folhas (desenho de 20/12/2026, telas 01 a 06c).
+ * Assinatura congelada: o banco, os dados e o host, mais o pedido opcional da Hoje para abrir já em "Com você". O estado do robô é lido aqui mesmo
+ * ([rememberRobotStatus]) e a tela de verdade está em [ClientesTela], que recebe o estado pronto (é o que os testes usam).
+ */
 @Composable
-internal fun ClientesScreen(db: AppDatabase, data: AppData, host: ScreenHost) {
-    val dao = db.dao()
-    val clients = remember(data.clients) { sortClientsForDisplay(data.clients) }
+internal fun ClientesScreen(
+    db: AppDatabase,
+    data: AppData,
+    host: ScreenHost,
+    // A Hoje (cartão "Conversas esperando você" e banner do robô) pede a lista já em "Com você"; o app apaga o pedido assim que a tela o atende.
+    abrirComVoce: Boolean = false,
+    onComVoceAtendido: () -> Unit = {},
+) {
+    val robot by rememberRobotStatus(db)
+    ClientesTela(
+        db = db, data = data, host = host, robot = robot,
+        abrirComVoce = abrirComVoce, onComVoceAtendido = onComVoceAtendido,
+    )
+}
 
+/**
+ * A tela inteira, dado o estado do robô ([robot] nulo: ainda conferindo). Só ORQUESTRA: o que a lista mostra sai de
+ * [montarClientes], o que cada folha oferece sai de [montarDetalhe], e toda gravação passa por [ClientesAcoes] ou por
+ * [ConversationBindings] (nenhum SQL novo aqui).
+ */
+@Composable
+internal fun ClientesTela(
+    db: AppDatabase,
+    data: AppData,
+    host: ScreenHost,
+    robot: RobotStatus?,
+    // O relógio da faixa Desfazer (só o teste troca; o padrão é o delay de verdade).
+    esperarAviso: suspend (Long) -> Unit = { delay(it) },
+    // [abrirComVoce]: pedido de quem navegou para cá (Hoje). Vence o filtro e a busca que a aba guardava de antes e é atendido UMA vez:
+    // [onComVoceAtendido] manda o app apagá-lo, senão girar a tela devolveria o filtro que a pessoa já tinha trocado.
+    abrirComVoce: Boolean = false,
+    onComVoceAtendido: () -> Unit = {},
+    // A agenda do celular: só o teste troca (nulo = a de verdade, que lê com a permissão que a dona deu).
+    fonteDeContatos: ContatosFonte? = null,
+) {
+    var filtro by rememberSaveable { mutableStateOf(FiltroClientes.TODOS) }
     var query by rememberSaveable { mutableStateOf("") }
-    var sheetOpen by rememberSaveable { mutableStateOf(false) }
-    var editingClientId by rememberSaveable { mutableStateOf<String?>(null) }
-    var initialFormName by rememberSaveable { mutableStateOf("") }
-    var formName by rememberSaveable { mutableStateOf("") }
-    var formPhone by rememberSaveable { mutableStateOf("") }
-    var nameError by rememberSaveable { mutableStateOf(false) }
-    var phoneError by rememberSaveable { mutableStateOf(false) }
-    var clientSaveError by rememberSaveable { mutableStateOf<String?>(null) }
-    var duplicateClientId by rememberSaveable { mutableStateOf<String?>(null) }
+    var detalheChave by rememberSaveable { mutableStateOf<String?>(null) }
+    var editarAberto by rememberSaveable { mutableStateOf(false) }
+    var editarClienteId by rememberSaveable { mutableStateOf<String?>(null) }
+    var queEscreveramAberto by rememberSaveable { mutableStateOf(false) }
+    // O filtro atual veio do pedido da Hoje (e não de um toque da pessoa): se ele cair em Todos por não haver ninguém cadastrado, quem
+    // escreveu aparece aberto, porque quem espera a pessoa não pode ficar escondido atrás de "Ver todos".
+    var filtroVeioDoPedido by rememberSaveable { mutableStateOf(false) }
+    // A aba guarda o estado (SaveableStateProvider): um simples valor inicial não venceria o filtro de antes, por isso o efeito.
+    LaunchedEffect(abrirComVoce) {
+        if (abrirComVoce) {
+            filtro = FiltroClientes.COM_VOCE
+            query = ""
+            queEscreveramAberto = false
+            filtroVeioDoPedido = true
+            // Uma folha (detalhe ou edição) deixada aberta na aba reabriria por cima da lista que o pedido veio mostrar.
+            detalheChave = null
+            editarAberto = false
+            editarClienteId = null
+            onComVoceAtendido()
+        }
+    }
+    // O desfazer vive só na memória (ver FotoBloqueio): quem gira a tela ou fecha o app perde a faixa, e isso é o certo.
+    var aviso by remember { mutableStateOf<String?>(null) }
+    var fotos by remember { mutableStateOf<List<FotoBloqueio>>(emptyList()) }
+    // Muda a cada bloqueio: dois bloqueios com o MESMO texto ("Bruno Lima bloqueado.") são dois avisos, cada um com os seus 10 s.
+    var avisoId by remember { mutableIntStateOf(0) }
 
     val lifecycleOwner = LocalLifecycleOwner.current
     var nowEpochMs by remember { mutableLongStateOf(clientesNowEpochMs()) }
@@ -212,64 +287,164 @@ internal fun ClientesScreen(db: AppDatabase, data: AppData, host: ScreenHost) {
         }
     }
 
-    val statuses = remember(data.appointments, data.zone, nowEpochMs) {
-        buildClientStatuses(data.appointments, nowEpochMs, data.zone)
+    val context = LocalContext.current
+    val appContext = context.applicationContext
+    // O ouvinte de notificações pode ter caído com a permissão ainda dada: ao abrir Clientes e ao voltar ao primeiro plano, uma vez por
+    // entrada, religa fora da thread principal (era feito pelo painel de Conversas). Espera a primeira leitura do estado do robô.
+    val robotAgora by rememberUpdatedState(robot)
+    LaunchedEffect(lifecycleOwner, appContext) {
+        lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            val lido = snapshotFlow { robotAgora }.filterNotNull().first()
+            if (lido.notificationPermission && !lido.listenerConnected) {
+                withContext(Dispatchers.IO) {
+                    try {
+                        AppStartup.rebindListenerIfDisconnected(appContext)
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (_: Exception) {
+                        // Melhor esforço: a tela segue mostrando o estado do robô.
+                    }
+                }
+            }
+        }
     }
-    val filteredClients = remember(clients, query) { filterClients(clients, query) }
-    // Quem pediu o barbeiro e está parado esperando: cartão no topo e aviso na linha do cliente. Um cliente pode ter mais
-    // de uma conversa; basta UMA em pedido para marcá-lo (nada de associateBy descartando as outras).
+    // O MESMO caminho seguro do botão da notificação; devolver também tira o aviso desta conversa do celular.
+    val alerts = remember(appContext) { BarberRequestAlerts(appContext) }
+    val returnBindings = remember(db, alerts) { ConversationBindings(db, onLeftWaiting = { alerts.ownerReturned(it) }) }
+    val acoes = remember(db, alerts) { ClientesAcoes(db, onLeftWaiting = { alerts.ownerReturned(it) }) }
+
+    // O caminho "Trazer dos contatos" / "Bloquear dos contatos" (07 a 10b). O recibo da importação fica FORA da composição (num
+    // ViewModel da Activity): girar a tela não o perde. Sair da tela de verdade (trocar de aba) encerra o caminho e o Desfazer.
+    val fluxoContatos = rememberContatosFluxo()
+    val agendaDoCelular = remember(fonteDeContatos, appContext) { fonteDeContatos ?: AndroidContatosFonte(appContext.contentResolver) }
+    DisposableEffect(fluxoContatos) {
+        onDispose { if (!context.activityEstaGirando()) fluxoContatos.aoSairDaTela() }
+    }
+    // T14: ao entrar na tela, o app relê os contatos e aprende o nome novo de quem foi renomeado (só com a permissão já dada).
+    SincronizarNomesAoEntrar(db = db, fonte = fonteDeContatos, fluxo = fluxoContatos)
+
+    val carregando = !(data.clientsLoaded && data.messagingBindingsLoaded)
+    val modelo = remember(data.clients, data.messagingBindings, data.conversations, data.appointments, data.zone, nowEpochMs, filtro, query) {
+        montarClientes(
+            clients = data.clients,
+            bindings = data.messagingBindings,
+            sessions = data.conversations,
+            appointments = data.appointments,
+            now = nowEpochMs,
+            zone = data.zone,
+            filtro = filtro,
+            busca = query,
+        )
+    }
+    // Sem nenhum cadastrado nem bloqueado os filtros somem (só há "Nenhum cliente ainda"): quem estava num filtro quando isso
+    // aconteceu (desbloqueou o último bloqueado) voltaria a ver uma lista vazia sem chips para sair dela. Só depois de os
+    // dados chegarem: ao girar a tela eles vêm vazios por um instante e isto apagaria o filtro escolhido.
+    LaunchedEffect(carregando, modelo.mostraFiltros, filtro) {
+        if (!carregando && !modelo.mostraFiltros && filtro != FiltroClientes.TODOS) {
+            filtro = FiltroClientes.TODOS
+            queEscreveramAberto = filtroVeioDoPedido
+            filtroVeioDoPedido = false
+        }
+    }
+    // Quem pediu o barbeiro e está parado esperando: cartão no topo. Um cliente pode ter mais de uma conversa.
     val waiting = remember(data.messagingBindings, data.conversations, data.clients, nowEpochMs) {
         waitingForBarber(data.messagingBindings, data.conversations, data.clients, nowEpochMs)
     }
-    val waitingClientIds = remember(waiting) { waiting.mapNotNullTo(HashSet()) { it.clientId } }
-    val appContext = LocalContext.current.applicationContext
-    // O MESMO caminho seguro do botão da notificação; devolver também tira o aviso desta conversa do celular.
-    val returnBindings = remember(db, appContext) {
-        val alerts = BarberRequestAlerts(appContext)
-        ConversationBindings(db, onLeftWaiting = { alerts.ownerReturned(it) })
-    }
 
-    val editingStillExists = remember(clients, editingClientId) {
-        editingClientId == null || clients.any { it.id == editingClientId }
-    }
-    LaunchedEffect(data.clientsLoaded, sheetOpen, editingStillExists) {
-        if (data.clientsLoaded && sheetOpen && !editingStillExists) {
-            sheetOpen = false
-            editingClientId = null
-            initialFormName = ""
-            clientSaveError = null
-            duplicateClientId = null
+    // Robô desligado para todos só muda o texto do detalhe (04e); sem leitura ainda, conta como ligado.
+    val roboLigado = robot?.paused != true
+    val roboEstado = remember(robot, modelo.atendendoAgora) { roboGeralEstado(robot, modelo.atendendoAgora) }
+
+    fun alternarRobo(ligar: Boolean) {
+        // A mesma porta da Instalação (messaging/RobotToggle.kt); o estado novo chega sozinho pelo rememberRobotStatus.
+        host.execute {
+            val resultado = if (ligar) ligarRobo(context) else desligarRobo(context)
+            if (resultado.aviso) throw FeedbackNotice(resultado.mensagem)
+            resultado.mensagem
         }
     }
+
+    // A linha da pessoa do detalhe. Se ela saiu do filtro atual (bloqueou em Com você), acha nos outros dois.
+    val linhaDoDetalhe = remember(detalheChave, modelo, data.clients, data.messagingBindings, data.conversations, data.appointments) {
+        detalheChave?.let { chave ->
+            (modelo.linhas + modelo.queEscreveram).firstOrNull { it.chave == chave }
+                ?: FiltroClientes.entries.firstNotNullOfOrNull { outro ->
+                    val m = montarClientes(
+                        data.clients, data.messagingBindings, data.conversations, data.appointments, nowEpochMs, data.zone, outro,
+                    )
+                    (m.linhas + m.queEscreveram).firstOrNull { it.chave == chave }
+                }
+        }
+    }
+    LaunchedEffect(carregando, detalheChave, linhaDoDetalhe == null) {
+        // A pessoa sumiu (outra tela mexeu, ou o robô apagou o cadastro provisório): a folha fecha em vez de mostrar fantasma.
+        if (!carregando && detalheChave != null && linhaDoDetalhe == null) detalheChave = null
+    }
+    val clienteEmEdicao = editarClienteId?.let { id -> data.clients.firstOrNull { it.id == id } }
+    LaunchedEffect(carregando, editarAberto, editarClienteId, clienteEmEdicao == null) {
+        if (!carregando && editarAberto && editarClienteId != null && clienteEmEdicao == null) {
+            editarAberto = false
+            editarClienteId = null
+        }
+    }
+
+    // Os dois atalhos dos contatos do celular abrem o mesmo caminho; muda só a explicação da permissão (07 ou 07b). Com a
+    // permissão já dada a lista abre direto.
+    val trazerDosContatos: () -> Unit = { fluxoContatos.abrir(ContatosCaminho.TRAZER, temPermissaoDeContatos(appContext)) }
+    val bloquearDosContatos: () -> Unit = { fluxoContatos.abrir(ContatosCaminho.BLOQUEAR, temPermissaoDeContatos(appContext)) }
+    val novoCliente: () -> Unit = {
+        editarClienteId = null
+        editarAberto = true
+    }
+
+    // O aviso geral do host (FeedbackBanner) sobe acima da faixa Desfazer em vez de cobri-la: a tela diz quanto ocupa no pé.
+    val reservaDoPe = LocalFeedbackBottomReserve.current
+    val densidade = LocalDensity.current
+    var alturaDoPePx by remember { mutableIntStateOf(0) }
+    // Lido AQUI (e não dentro do SideEffect) para a tela recompor quando a faixa entra, sai ou muda de altura.
+    val reservaAgora = if (aviso != null) with(densidade) { alturaDoPePx.toDp() } + 8.dp else 0.dp
+    SideEffect { reservaDoPe?.value = reservaAgora }
+    DisposableEffect(reservaDoPe) { onDispose { reservaDoPe?.value = 0.dp } }
 
     val fontScale = LocalDensity.current.fontScale
     val cardBackgroundColor = MaterialTheme.colorScheme.surface
     val cardBorderColor = MaterialTheme.colorScheme.outlineVariant
 
     BoxWithConstraints(Modifier.fillMaxSize()) {
-        val rowWidth = (maxWidth - CLIENTS_LIST_HORIZONTAL_PADDING * 2 - CLIENT_ROW_PADDING * 2).coerceAtLeast(0.dp)
-        val stackStatus = rowWidth.value / fontScale.coerceAtLeast(1f) < 200f
-        val statusMaxWidth = (rowWidth * 0.38f).coerceAtLeast(72.dp)
-        // Cartão "Esperando atendimento": avatar 40 + vãos 24 + respiro do botão 48 ≈ 112dp fixos; o texto do botão
+        val rowWidth = (maxWidth - CLIENTS_LIST_HORIZONTAL_PADDING * 2 - 32.dp).coerceAtLeast(0.dp)
+        // Cartão "Esperando o barbeiro": avatar 40 + vãos 24 + respiro do botão 48 ≈ 112dp fixos; o texto do botão
         // (~120dp) e um mínimo legível para o nome (~110dp) crescem com a fonte. Sem esse espaço, o botão desce para
         // baixo do nome — senão, num celular de 360dp, o nome virava "…" e não dava para saber de quem é cada botão.
         val stackWaitingButton = rowWidth.value < 112f + 230f * fontScale.coerceAtLeast(1f)
 
+        val lateral = Modifier.padding(horizontal = CLIENTS_LIST_HORIZONTAL_PADDING)
         LazyColumn(
             modifier = Modifier.fillMaxSize().imePadding(),
-            contentPadding = PaddingValues(
-                start = CLIENTS_LIST_HORIZONTAL_PADDING,
-                end = CLIENTS_LIST_HORIZONTAL_PADDING,
-                top = 8.dp,
-                bottom = 96.dp,
-            ),
+            contentPadding = PaddingValues(top = 8.dp, bottom = CLIENTS_LIST_BOTTOM_PADDING),
         ) {
             item(key = "header") {
-                TabHeader(
-                    overline = if (clients.size == 1) "1 cadastrado" else "${clients.size} cadastrados",
-                    title = "Clientes",
-                    onOpenInstalacao = host::openInstalacao,
+                Box(lateral) {
+                    TabHeader(
+                        overline = modelo.cadastradosTexto,
+                        title = "Clientes",
+                        onOpenInstalacao = host::openInstalacao,
+                    )
+                }
+            }
+            item(key = "robo-geral", contentType = "robo") {
+                RoboGeralCard(
+                    estado = roboEstado,
+                    onLigar = { alternarRobo(true) },
+                    onDesligar = { alternarRobo(false) },
+                    onResolver = host.navigate,
+                    busy = host.busy,
+                    modifier = lateral.padding(top = 4.dp),
                 )
+            }
+            if (data.conversationsFailed) {
+                item(key = "aviso-conversas", contentType = "aviso") {
+                    ClientesAvisoConversas(modifier = lateral.padding(top = 12.dp))
+                }
             }
             if (waiting.isNotEmpty()) {
                 item(key = "waiting-for-barber", contentType = "waiting") {
@@ -281,60 +456,88 @@ internal fun ClientesScreen(db: AppDatabase, data: AppData, host: ScreenHost) {
                         onReturn = { request ->
                             host.execute {
                                 when (returnBindings.returnToRobot(request.conversationId, requireWaitingForBarber = true)) {
-                                    ReturnToRobotResult.RETURNED -> "Conversa devolvida ao robô."
+                                    ReturnToRobotResult.RETURNED -> ClientesTextos.DEVOLVIDA
                                     ReturnToRobotResult.CLIENT_LINKED_ELSEWHERE -> throw FeedbackNotice(CLIENT_LINKED_ELSEWHERE_MESSAGE)
-                                    ReturnToRobotResult.NOT_WAITING -> throw FeedbackNotice("Essa conversa já não está esperando atendimento.")
-                                    ReturnToRobotResult.MAINTENANCE ->
-                                        throw FeedbackNotice("Espere a cópia ou o apagamento de dados terminar e tente de novo.")
-                                    ReturnToRobotResult.FAILED -> throw FeedbackNotice("Não foi possível devolver ao robô.")
+                                    ReturnToRobotResult.NOT_WAITING -> throw FeedbackNotice(ClientesTextos.ESPERANDO_JA_NAO)
+                                    ReturnToRobotResult.MAINTENANCE -> throw FeedbackNotice(ClientesTextos.AGUARDE_COPIA)
+                                    ReturnToRobotResult.FAILED -> throw FeedbackNotice(ClientesTextos.DEVOLVER_FALHOU)
                                 }
                             }
                         },
-                        modifier = Modifier.padding(top = 12.dp),
+                        modifier = lateral.padding(top = 12.dp),
                     )
                 }
             }
-            item(key = "search") {
-                Box(Modifier.fillMaxWidth().padding(top = 12.dp)) {
+            if (modelo.vazio != VazioClientes.TODOS) {
+                item(key = "search") {
                     ClientSearchBar(
                         query = query,
                         onQueryChange = { query = it },
+                        placeholder = when (filtro) {
+                            FiltroClientes.TODOS -> ClientesTextos.BUSCA_TODOS
+                            FiltroClientes.COM_VOCE -> ClientesTextos.BUSCA_COM_VOCE
+                            FiltroClientes.BLOQUEADOS -> ClientesTextos.BUSCA_BLOQUEADOS
+                        },
+                        modifier = lateral.padding(top = 12.dp),
                     )
                 }
             }
+            if (modelo.mostraFiltros) {
+                item(key = "filtros", contentType = "filtros") {
+                    ClientesFiltros(
+                        filtro = filtro,
+                        comVoce = modelo.comVoce,
+                        bloqueados = modelo.bloqueados,
+                        onFiltro = { escolhido ->
+                            filtro = escolhido
+                            queEscreveramAberto = false
+                            filtroVeioDoPedido = false
+                        },
+                        modifier = Modifier.padding(top = 4.dp),
+                    )
+                }
+            }
+            val legenda = modelo.resultados
+                ?: ClientesTextos.BLOQUEADOS_LEGENDA.takeIf { filtro == FiltroClientes.BLOQUEADOS && modelo.vazio == null }
+            if (legenda != null) {
+                item(key = "legenda") {
+                    Text(
+                        text = legenda,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = lateral.padding(top = 6.dp),
+                    )
+                }
+            }
+            if (filtro == FiltroClientes.TODOS && modelo.vazio == null) {
+                item(key = "trazer-dos-contatos") {
+                    Box(lateral.fillMaxWidth(), contentAlignment = Alignment.CenterEnd) {
+                        LinkContatos(ClientesTextos.LINK_TRAZER_DOS_CONTATOS, trazerDosContatos)
+                    }
+                }
+            }
 
-            if (clients.isEmpty()) {
-                item(key = "empty-catalog") {
-                    EmptyClientsCard(
-                        title = "Nenhum cliente cadastrado ainda",
-                        detail = "Toque em Novo cliente para cadastrar o primeiro.",
-                        modifier = Modifier.padding(top = 12.dp),
-                    )
+            if (modelo.vazio == null) {
+                // Buscando, todos os que escreveram e batem com a busca aparecem (o contador "N resultados" os inclui) e o atalho
+                // "Ver todos" não faz sentido.
+                val buscando = query.isNotBlank()
+                val estranhos = if (queEscreveramAberto || buscando) modelo.queEscreveram else modelo.queEscreveramNoResumo
+                val itens = buildList {
+                    estranhos.forEach { add(ItemCartao.Pessoa(it)) }
+                    modelo.verTodos?.takeUnless { buscando }?.let { add(ItemCartao.Atalho(if (queEscreveramAberto) ClientesTextos.MOSTRAR_MENOS else it, abrir = !queEscreveramAberto)) }
+                    modelo.linhas.forEach { add(ItemCartao.Pessoa(it)) }
                 }
-            } else if (filteredClients.isEmpty()) {
-                item(key = "empty-search") {
-                    EmptyClientsCard(
-                        title = "Nenhum cliente encontrado",
-                        detail = "Tente buscar por outro nome ou número de telefone.",
-                        actionLabel = "Limpar busca",
-                        onAction = { query = "" },
-                        modifier = Modifier.padding(top = 12.dp),
-                    )
-                }
-            } else {
                 itemsIndexed(
-                    items = filteredClients,
-                    key = { _, client -> client.id },
-                    contentType = { _, _ -> "client" },
-                ) { index, client ->
+                    items = itens,
+                    key = { _, item -> item.chave },
+                    contentType = { _, item -> item.tipo },
+                ) { index, item ->
                     val isFirst = index == 0
-                    val isLast = index == filteredClients.lastIndex
-                    val status = statuses[client.id] ?: EMPTY_CLIENT_STATUS
-                    val formattedPhone = remember(client.phone) { formatPhone(client.phone) }
+                    val isLast = index == itens.lastIndex
                     Column(
-                        modifier = Modifier
+                        modifier = lateral
                             .fillMaxWidth()
-                            .then(if (isFirst) Modifier.padding(top = 16.dp) else Modifier)
+                            .then(if (isFirst) Modifier.padding(top = 12.dp) else Modifier)
                             .groupedClientsCardItem(
                                 isFirst = isFirst,
                                 isLast = isLast,
@@ -342,314 +545,245 @@ internal fun ClientesScreen(db: AppDatabase, data: AppData, host: ScreenHost) {
                                 borderColor = cardBorderColor,
                             ),
                     ) {
-                        if (!isFirst) {
-                            HorizontalDivider(
-                                modifier = Modifier.padding(start = 16.dp),
-                                thickness = 1.dp,
-                                color = cardBorderColor,
+                        when (item) {
+                            is ItemCartao.Pessoa -> ClienteLinha(
+                                linha = item.linha,
+                                onClick = { detalheChave = item.linha.chave },
+                                comDivisoria = !isFirst && itens[index - 1] is ItemCartao.Pessoa,
+                            )
+                            is ItemCartao.Atalho -> LinhaAtalho(
+                                texto = item.texto,
+                                comChevron = item.abrir,
+                                onClick = { queEscreveramAberto = item.abrir },
                             )
                         }
-                        ClientRow(
-                            client = client,
-                            formattedPhone = formattedPhone,
-                            status = status,
-                            waiting = client.id in waitingClientIds,
-                            stackStatus = stackStatus,
-                            statusMaxWidth = statusMaxWidth,
-                            onClick = {
-                                editingClientId = client.id
-                                initialFormName = client.name
-                                formName = client.name
-                                formPhone = client.phone
-                                nameError = false
-                                phoneError = false
-                                clientSaveError = null
-                                duplicateClientId = null
-                                sheetOpen = true
-                            },
+                    }
+                }
+                if (filtro == FiltroClientes.BLOQUEADOS) {
+                    item(key = "bloquear-dos-contatos") {
+                        Box(lateral.fillMaxWidth().padding(top = 8.dp), contentAlignment = Alignment.CenterEnd) {
+                            LinkContatos(ClientesTextos.LINK_BLOQUEAR_DOS_CONTATOS, bloquearDosContatos)
+                        }
+                    }
+                }
+            } else if (!carregando) {
+                item(key = "vazio-${modelo.vazio}") {
+                    when (modelo.vazio) {
+                        VazioClientes.TODOS -> ClientesVazioTodos(
+                            onTrazerDosContatos = trazerDosContatos,
+                            onCadastrarAMao = novoCliente,
+                            modifier = lateral,
                         )
+                        VazioClientes.COM_VOCE -> ClientesVazioComVoce(
+                            modifier = lateral,
+                            roboCuidando = roboEstado is RoboGeralEstado.Ligado || roboEstado is RoboGeralEstado.Conferindo,
+                        )
+                        VazioClientes.BLOQUEADOS -> ClientesVazioBloqueados(onBloquearDosContatos = bloquearDosContatos, modifier = lateral)
+                        VazioClientes.SEM_RESULTADO -> EmptyClientsCard(
+                            title = ClientesTextos.SEM_RESULTADO_TITULO,
+                            detail = ClientesTextos.SEM_RESULTADO_TEXTO,
+                            actionLabel = ClientesTextos.LIMPAR_BUSCA,
+                            onAction = { query = "" },
+                            modifier = lateral.padding(top = 12.dp),
+                        )
+                        // A leitura que falha derruba o app inteiro numa tela própria (OperationalApp); aqui nunca chega.
+                        VazioClientes.ERRO -> Unit
                     }
                 }
             }
         }
 
-        LabeledFab(
-            label = "Novo cliente",
-            icon = Icons.Filled.Add,
-            onClick = {
-                editingClientId = null
-                initialFormName = ""
-                formName = ""
-                formPhone = ""
-                nameError = false
-                phoneError = false
-                clientSaveError = null
-                duplicateClientId = null
-                sheetOpen = true
+        // O botão flutuante some na tela de "Nenhum cliente ainda" (o "Cadastrar à mão" já está no meio) e dá lugar à faixa
+        // Desfazer. O botão compartilhado já traz 24 dp à direita e 16 embaixo; o offset devolve isso para a faixa caber
+        // com a mesma margem dos dois lados.
+        if (modelo.vazio != VazioClientes.TODOS || aviso != null) {
+            FabOuAvisoDesfazer(
+                aviso = aviso,
+                avisoId = avisoId,
+                ocupado = host.busy,
+                esperar = esperarAviso,
+                onDesfazer = {
+                    val paraDesfazer = fotos
+                    // A faixa só sai quando o host de fato RODA o bloco: se havia outra gravação em andamento o toque é recusado em
+                    // silêncio, e apagar a faixa antes deixaria a pessoa bloqueada sem aviso e sem como desfazer.
+                    host.execute {
+                        withContext(Dispatchers.Main) {
+                            if (fotos === paraDesfazer) {
+                                aviso = null
+                                fotos = emptyList()
+                            }
+                        }
+                        if (acoes.desfazerBloqueios(paraDesfazer, clientesNowEpochMs())) {
+                            ClientesTextos.BLOQUEIO_DESFEITO
+                        } else {
+                            throw FeedbackNotice(ClientesTextos.DESFAZER_RECUSADO)
+                        }
+                    }
+                },
+                onSumir = {
+                    aviso = null
+                    fotos = emptyList()
+                },
+                fab = {
+                    LabeledFab(
+                        label = ClientesTextos.BOTAO_NOVO_CLIENTE,
+                        icon = Icons.Filled.Add,
+                        onClick = novoCliente,
+                        modifier = Modifier.offset(x = 24.dp, y = 16.dp),
+                    )
+                },
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .padding(start = CLIENTS_LIST_HORIZONTAL_PADDING, end = CLIENTS_LIST_HORIZONTAL_PADDING, bottom = 16.dp)
+                    .onSizeChanged { alturaDoPePx = it.height },
+            )
+        }
+    }
+
+    if (detalheChave != null && linhaDoDetalhe != null) {
+        val linha = linhaDoDetalhe
+        val detalhe = remember(linha, data.clients, data.messagingBindings, data.conversations, data.appointments, nowEpochMs, roboLigado) {
+            montarDetalhe(
+                linha = linha,
+                clients = data.clients,
+                bindings = data.messagingBindings,
+                sessions = data.conversations,
+                appointments = data.appointments,
+                now = nowEpochMs,
+                zone = data.zone,
+                roboGeralLigado = roboLigado,
+            )
+        }
+        val candidatos = remember(data.clients, data.messagingBindings) { candidatosDeCliente(data.clients, data.messagingBindings) }
+        ClienteDetalheSheet(
+            detalhe = detalhe,
+            candidatos = candidatos,
+            acoes = acoes,
+            bindings = returnBindings,
+            host = host,
+            onFechar = { detalheChave = null },
+            onEditar = {
+                editarClienteId = detalhe.clientId
+                editarAberto = true
+                detalheChave = null
             },
-            modifier = Modifier.align(Alignment.BottomEnd),
+            onBloqueou = { texto, bloqueadas ->
+                aviso = texto
+                fotos = bloqueadas
+                avisoId++
+            },
+            // Esta tela não liga o "Bloquear antes de escrever" da folha: sem o gancho o botão não aparece.
+            onBloquearAntes = null,
         )
     }
 
-    if (sheetOpen) {
-        val busyNow by rememberUpdatedState(host.busy)
-        val sheetState = rememberModalBottomSheetState(
-            skipPartiallyExpanded = true,
-            confirmValueChange = { target -> target != SheetValue.Hidden || canDismissClientesSheet(busyNow) },
-        )
-        val editingSummary = remember(editingClientId, data.appointments, data.zone, nowEpochMs) {
-            editingClientId?.let { buildClientVisitSummary(it, data.appointments, nowEpochMs, data.zone) }
+    if (editarAberto && (editarClienteId == null || clienteEmEdicao != null)) {
+        // Uma folha por cliente (ou a de "novo"): o rascunho digitado numa não pode aparecer na outra.
+        key(editarClienteId ?: "novo") {
+            ClienteEditarSheet(
+                cliente = clienteEmEdicao,
+                clientes = data.clients,
+                nomeNoWhatsApp = clienteEmEdicao?.let { nomeNoWhatsAppDe(it, data.messagingBindings) },
+                remocao = clienteEmEdicao?.let { podeRemoverDe(it.id, data.appointments, nowEpochMs) } ?: PodeRemover.Pode,
+                zone = data.zone,
+                db = db,
+                acoes = acoes,
+                host = host,
+                onFechar = {
+                    editarAberto = false
+                    editarClienteId = null
+                },
+                onUsarCliente = { nome ->
+                    query = nome
+                    filtro = FiltroClientes.TODOS
+                    editarAberto = false
+                    editarClienteId = null
+                },
+            )
         }
-        val duplicateClient = duplicateClientId?.let { id -> clients.find { it.id == id } }
-        fun saveFormClient() {
-            val trimmedName = formName.trim()
-            val trimmedPhone = formPhone.trim()
-            val validName = trimmedName.isNotEmpty()
-            val validPhone = isValidClientPhone(trimmedPhone)
-            nameError = !validName
-            phoneError = !validPhone
-            clientSaveError = null
-            if (!validName || !validPhone) return
-            val existingId = editingClientId
-            val targetId = existingId ?: UUID.randomUUID().toString()
-            val capturedInitialName = initialFormName
-            host.execute {
-                runInsideOverlay(onError = { clientSaveError = it }) {
-                    db.withTransaction {
-                        val existing = existingId?.let { dao.client(it) }
-                        if (existingId != null && existing == null) {
-                            throw FeedbackNotice(CLIENT_DELETED_ERROR_MESSAGE)
-                        }
-                        dao.saveClient(
-                            mergeEditedClient(
-                                existing = existing,
-                                initialName = capturedInitialName,
-                                submittedName = trimmedName,
-                                submittedPhone = trimmedPhone,
-                                targetId = targetId,
-                            ),
-                        )
-                    }
-                    withContext(Dispatchers.Main) {
-                        sheetOpen = false
-                        editingClientId = null
-                        initialFormName = ""
-                        formName = ""
-                        formPhone = ""
-                        nameError = false
-                        phoneError = false
-                        clientSaveError = null
-                        duplicateClientId = null
-                    }
-                    "Cliente salvo."
-                }
+    }
+
+    ContatosFluxoTela(
+        fluxo = fluxoContatos,
+        db = db,
+        fonte = agendaDoCelular,
+        clientes = data.clients,
+        conversas = data.messagingBindings,
+        // O MESMO aviso do celular que a tela usa nas outras ações (ClientesAcoes): quem deixa de esperar sai da bandeja.
+        criarImportacao = {
+            val aviso: (String) -> Unit = { alerts.ownerReturned(it) }
+            if (fonteDeContatos == null) {
+                importacaoDosContatos(appContext, db, onLeftWaiting = aviso)
+            } else {
+                ContatosImportacao(db, fonteDeContatos, onLeftWaiting = aviso)
             }
-        }
-        ModalBottomSheet(
-            onDismissRequest = {
-                if (canDismissClientesSheet(busyNow)) {
-                    sheetOpen = false
-                    clientSaveError = null
-                    duplicateClientId = null
-                }
-            },
-            sheetState = sheetState,
-            properties = ModalBottomSheetProperties(shouldDismissOnBackPress = canDismissClientesSheet(host.busy)),
-            containerColor = MaterialTheme.colorScheme.surface,
-            shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
+        },
+    )
+}
+
+/** Uma linha do cartão da lista: uma pessoa, ou o atalho "Ver todos que escreveram (N)" / "Mostrar menos" (D6). */
+private sealed interface ItemCartao {
+    val chave: String
+    val tipo: String
+
+    data class Pessoa(val linha: ClienteLinhaModelo) : ItemCartao {
+        override val chave get() = linha.chave
+        override val tipo get() = "pessoa"
+    }
+
+    data class Atalho(val texto: String, val abrir: Boolean) : ItemCartao {
+        override val chave get() = "atalho-escreveram"
+        override val tipo get() = "atalho"
+    }
+}
+
+/** "Ver todos que escreveram (3)" e "Mostrar menos": o texto em cobre, alinhado com o nome das linhas, e o filete em cima. */
+@Composable
+private fun LinhaAtalho(texto: String, comChevron: Boolean, onClick: () -> Unit) {
+    val cores = MaterialTheme.colorScheme
+    Column {
+        HorizontalDivider(modifier = Modifier.padding(start = 72.dp), thickness = 1.dp, color = cores.surfaceVariant)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 56.dp)
+                .clickable(role = Role.Button, onClick = onClick)
+                .padding(start = 72.dp, end = 14.dp, top = 8.dp, bottom = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
         ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .verticalScroll(rememberScrollState())
-                    .navigationBarsPadding()
-                    .imePadding()
-                    .padding(horizontal = 24.dp, vertical = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(16.dp),
-            ) {
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text(
-                        text = if (editingClientId == null) "Novo cliente" else "Editar cliente",
-                        style = MaterialTheme.typography.headlineSmall,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        modifier = Modifier.semantics { heading() },
-                    )
-                    if (editingSummary != null) {
-                        Text(
-                            text = editingSummary.text,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = if (editingSummary.hasUpcoming) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                }
-
-                OutlinedTextField(
-                    value = formName,
-                    onValueChange = {
-                        formName = it
-                        if (nameError && it.isNotBlank()) nameError = false
-                        clientSaveError = null
-                    },
-                    label = { Text("Nome do cliente") },
-                    singleLine = true,
-                    isError = nameError,
-                    supportingText = if (nameError) {
-                        {
-                            Text(
-                                text = "Informe o nome do cliente.",
-                                modifier = Modifier.semantics { liveRegion = LiveRegionMode.Assertive },
-                            )
-                        }
-                    } else null,
-                    keyboardOptions = KeyboardOptions(
-                        capitalization = KeyboardCapitalization.Words,
-                        imeAction = ImeAction.Next,
-                    ),
-                    modifier = Modifier.fillMaxWidth(),
-                )
-
-                OutlinedTextField(
-                    value = formPhone,
-                    onValueChange = {
-                        formPhone = it
-                        duplicateClientId = null
-                        if (phoneError && isValidClientPhone(it)) phoneError = false
-                        clientSaveError = null
-                    },
-                    label = { Text("Telefone") },
-                    placeholder = { Text("(34) 99999-9999") },
-                    singleLine = true,
-                    isError = phoneError,
-                    supportingText = if (phoneError) {
-                        {
-                            Text(
-                                text = clientPhoneErrorText(formPhone),
-                                modifier = Modifier.semantics { liveRegion = LiveRegionMode.Assertive },
-                            )
-                        }
-                    } else null,
-                    keyboardOptions = KeyboardOptions(
-                        keyboardType = KeyboardType.Phone,
-                        imeAction = ImeAction.Done,
-                    ),
-                    modifier = Modifier.fillMaxWidth(),
-                )
-
-                clientSaveError?.takeIf { it.isNotBlank() }?.let { message ->
-                    Text(
-                        text = message,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.error,
-                        modifier = Modifier.semantics { liveRegion = LiveRegionMode.Assertive },
-                    )
-                }
-
-                if (duplicateClient != null) {
-                    Surface(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .semantics { liveRegion = LiveRegionMode.Polite },
-                        shape = MaterialTheme.shapes.medium,
-                        color = MaterialTheme.colorScheme.primaryContainer,
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary),
-                    ) {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(16.dp),
-                            verticalArrangement = Arrangement.spacedBy(10.dp),
-                        ) {
-                            Text(
-                                text = formatDuplicatePhoneWarning(duplicateClient.name),
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onPrimaryContainer,
-                            )
-                            Button(
-                                enabled = !host.busy,
-                                onClick = {
-                                    query = duplicateClient.name
-                                    sheetOpen = false
-                                    editingClientId = null
-                                    initialFormName = ""
-                                    formName = ""
-                                    formPhone = ""
-                                    nameError = false
-                                    phoneError = false
-                                    clientSaveError = null
-                                    duplicateClientId = null
-                                },
-                                shape = MaterialTheme.shapes.medium,
-                                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
-                            ) {
-                                Text("Usar esse cliente", style = MaterialTheme.typography.labelLarge)
-                            }
-                            OutlinedButton(
-                                enabled = !host.busy,
-                                onClick = { saveFormClient() },
-                                shape = MaterialTheme.shapes.medium,
-                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary),
-                                colors = ButtonDefaults.outlinedButtonColors(
-                                    contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                                ),
-                                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
-                            ) {
-                                Text("Salvar mesmo assim", style = MaterialTheme.typography.labelLarge)
-                            }
-                        }
-                    }
-                } else {
-                    Button(
-                        enabled = !host.busy,
-                        onClick = {
-                            val trimmedName = formName.trim()
-                            val trimmedPhone = formPhone.trim()
-                            val validName = trimmedName.isNotEmpty()
-                            val validPhone = isValidClientPhone(trimmedPhone)
-                            nameError = !validName
-                            phoneError = !validPhone
-                            clientSaveError = null
-                            if (validName && validPhone) {
-                                val existingClient = editingClientId?.let { id -> clients.find { it.id == id } }
-                                val duplicate = findDuplicateClientByPhone(
-                                    phone = trimmedPhone,
-                                    clients = clients,
-                                    excludeClientId = editingClientId,
-                                    originalPhone = existingClient?.phone,
-                                )
-                                if (duplicate != null) {
-                                    duplicateClientId = duplicate.id
-                                } else {
-                                    saveFormClient()
-                                }
-                            }
-                        },
-                        shape = MaterialTheme.shapes.medium,
-                        modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp),
-                    ) {
-                        Text(
-                            text = if (editingClientId == null) "Adicionar cliente" else "Salvar cliente",
-                            style = MaterialTheme.typography.titleMedium,
-                        )
-                    }
-                }
-
-                TextButton(
-                    enabled = canDismissClientesSheet(host.busy),
-                    onClick = {
-                        if (canDismissClientesSheet(busyNow)) {
-                            sheetOpen = false
-                            clientSaveError = null
-                            duplicateClientId = null
-                        }
-                    },
-                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
-                ) {
-                    Text("Cancelar", style = MaterialTheme.typography.labelLarge)
-                }
-
-                Spacer(Modifier.height(8.dp))
+            Text(
+                text = texto,
+                style = MaterialTheme.typography.bodyMedium.copy(fontSize = 15.sp, fontWeight = FontWeight.Medium),
+                color = cores.primary,
+                modifier = Modifier.weight(1f),
+            )
+            if (comChevron) {
+                Icon(Icons.Outlined.ChevronRight, contentDescription = null, tint = cores.primary, modifier = Modifier.size(18.dp))
             }
         }
+    }
+}
+
+/** "Trazer dos contatos" e "Bloquear dos contatos": o texto em cobre com o ícone da agenda, no canto direito. */
+@Composable
+private fun LinkContatos(texto: String, onClick: () -> Unit, modifier: Modifier = Modifier) {
+    val cores = MaterialTheme.colorScheme
+    Row(
+        modifier = modifier
+            .heightIn(min = 48.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .clickable(role = Role.Button, onClick = onClick)
+            .padding(horizontal = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Icon(Icons.Outlined.Contacts, contentDescription = null, tint = cores.primary, modifier = Modifier.size(20.dp))
+        Text(
+            text = texto,
+            style = MaterialTheme.typography.bodyMedium.copy(fontSize = 16.sp, fontWeight = FontWeight.Medium),
+            color = cores.primary,
+        )
     }
 }
 
@@ -657,6 +791,7 @@ internal fun ClientesScreen(db: AppDatabase, data: AppData, host: ScreenHost) {
 private fun ClientSearchBar(
     query: String,
     onQueryChange: (String) -> Unit,
+    placeholder: String,
     modifier: Modifier = Modifier,
 ) {
     val interactionSource = remember { MutableInteractionSource() }
@@ -666,7 +801,7 @@ private fun ClientSearchBar(
         onValueChange = onQueryChange,
         modifier = modifier
             .fillMaxWidth()
-            .semantics { contentDescription = "Buscar cliente por nome ou telefone" },
+            .semantics { contentDescription = ClientesTextos.DESCRICAO_BUSCA },
         singleLine = true,
         textStyle = MaterialTheme.typography.bodyMedium.copy(
             fontSize = 15.sp,
@@ -705,7 +840,7 @@ private fun ClientSearchBar(
                     ) {
                         if (query.isEmpty()) {
                             Text(
-                                text = "Buscar por nome ou telefone",
+                                text = placeholder,
                                 style = MaterialTheme.typography.bodyMedium.copy(fontSize = 15.sp),
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 1,
@@ -718,7 +853,7 @@ private fun ClientSearchBar(
                         IconButton(onClick = { onQueryChange("") }) {
                             Icon(
                                 imageVector = Icons.Filled.Close,
-                                contentDescription = "Limpar busca",
+                                contentDescription = ClientesTextos.LIMPAR_BUSCA,
                                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         }
@@ -837,139 +972,12 @@ private fun Modifier.groupedClientsCardItem(
         }
 }
 
-@Composable
-private fun ClientRow(
-    client: ClientEntity,
-    formattedPhone: String,
-    status: ClientStatusLabel,
-    waiting: Boolean,
-    stackStatus: Boolean,
-    statusMaxWidth: Dp,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val initials = remember(client.name) { nameInitials(client.name) }
-    val statusColor = if (status.isToday) {
-        MaterialTheme.colorScheme.primary
-    } else {
-        MaterialTheme.colorScheme.onSurfaceVariant
-    }
-    val statusStyle = MaterialTheme.typography.bodySmall.copy(
-        fontSize = 13.sp,
-        fontWeight = if (status.isToday) FontWeight.Medium else FontWeight.Normal,
-    )
-
-    Row(
-        modifier = modifier
-            .fillMaxWidth()
-            .heightIn(min = 64.dp)
-            .clickable(role = Role.Button, onClick = onClick)
-            .padding(CLIENT_ROW_PADDING),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        val tintAvatar = shouldTintClientAvatar(status)
-        Box(
-            modifier = Modifier
-                .size(40.dp)
-                .clip(CircleShape)
-                .background(
-                    if (waiting) {
-                        BarberColors.WaitingAvatar
-                    } else if (tintAvatar) {
-                        MaterialTheme.colorScheme.primaryContainer
-                    } else {
-                        MaterialTheme.colorScheme.surfaceVariant
-                    },
-                ),
-            contentAlignment = Alignment.Center,
-        ) {
-            Text(
-                text = initials,
-                style = MaterialTheme.typography.titleMedium.copy(
-                    fontSize = 15.sp,
-                    fontWeight = FontWeight.Medium,
-                ),
-                color = if (waiting) {
-                    BarberColors.WaitingTitle
-                } else if (tintAvatar) {
-                    MaterialTheme.colorScheme.onPrimaryContainer
-                } else {
-                    MaterialTheme.colorScheme.onSurfaceVariant
-                },
-                maxLines = 1,
-                softWrap = false,
-            )
-        }
-
-        Column(
-            modifier = Modifier.weight(1f),
-            verticalArrangement = Arrangement.spacedBy(2.dp),
-        ) {
-            Text(
-                text = client.name,
-                style = MaterialTheme.typography.titleMedium,
-                color = MaterialTheme.colorScheme.onSurface,
-                maxLines = if (stackStatus) 2 else 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Text(
-                text = formattedPhone.ifEmpty { "Sem telefone" },
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = if (stackStatus) 2 else 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            if (waiting) {
-                // No lugar do estado de sempre: o que o dono precisa saber agora é que o robô está parado nessa pessoa.
-                WaitingStatusLine()
-            } else if (stackStatus && status.text.isNotEmpty()) {
-                Text(
-                    text = status.text,
-                    style = statusStyle,
-                    color = statusColor,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-        }
-
-        if (!waiting && !stackStatus && status.text.isNotEmpty()) {
-            Text(
-                text = status.text,
-                style = statusStyle,
-                color = statusColor,
-                maxLines = 2,
-                textAlign = TextAlign.End,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.widthIn(max = statusMaxWidth),
-            )
-        }
-    }
-}
-
-/** "● Robô parado — esperando atendimento", em âmbar, sob o telefone do cliente. */
-@Composable
-private fun WaitingStatusLine() {
-    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        Box(Modifier.size(8.dp).clip(CircleShape).background(BarberColors.WaitingDot))
-        Text(
-            text = WAITING_STATUS_TEXT,
-            style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp, fontWeight = FontWeight.Medium),
-            color = BarberColors.WaitingText,
-            maxLines = 3,
-            overflow = TextOverflow.Ellipsis,
-        )
-    }
-}
-
-internal const val WAITING_STATUS_TEXT = "Robô parado — esperando atendimento"
-internal const val WAITING_HELP_TEXT = "Pediram para falar com uma pessoa. O robô não responde eles até você devolver."
-internal const val WAITING_RETURN_LABEL = "Devolver ao robô"
+internal const val WAITING_RETURN_LABEL = ClientesTextos.BOTAO_DEVOLVER
 
 /**
  * Cartão do topo da tela Clientes (desenho aprovado 18/12): quem pediu o barbeiro e está esperando, cada um com o botão
  * "Devolver ao robô". Os botões têm no mínimo 48dp e descem para baixo do nome quando a letra está grande ou a tela estreita.
+ * O texto de ajuda NÃO promete volta sozinha (D1): pedido sem resposta só volta quando o dono devolve.
  */
 @Composable
 private fun WaitingForBarberCard(
@@ -992,13 +1000,13 @@ private fun WaitingForBarberCard(
         ) {
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text(
-                    text = "Esperando atendimento (${waiting.size})",
+                    text = ClientesTextos.esperandoTitulo(waiting.size),
                     style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
                     color = BarberColors.WaitingTitle,
                     modifier = Modifier.semantics { heading() },
                 )
                 Text(
-                    text = WAITING_HELP_TEXT,
+                    text = ClientesTextos.ESPERANDO_AJUDA,
                     style = MaterialTheme.typography.bodyMedium,
                     color = BarberColors.WaitingHelp,
                 )

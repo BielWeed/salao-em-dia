@@ -17,6 +17,9 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE"/>
     <!-- Mantém a CPU acordada durante a cadência e o envio da resposta com a tela apagada. -->
     <uses-permission android:name="android.permission.WAKE_LOCK"/>
+    <!-- Contatos do celular ("Trazer dos contatos" e "Bloquear dos contatos"): SÓ LEITURA, pedida apenas no toque em "Continuar"
+         depois da tela de explicação. A variante da Play também a mantém. O app nunca pede para gravar contatos. -->
+    <uses-permission android:name="android.permission.READ_CONTACTS"/>
     <queries>
         <package android:name="com.whatsapp.w4b"/>
     </queries>

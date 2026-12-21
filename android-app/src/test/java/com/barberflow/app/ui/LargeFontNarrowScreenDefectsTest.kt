@@ -47,8 +47,8 @@ import kotlin.math.abs
  * (`w320dp-h640dp`, além de paisagem `w640dp-h320dp` para a folha do menu ⋮):
  * - L1: valor previsto do dia em Hoje nunca corta dígitos em silêncio.
  * - L2: nomes em UpcomingAppointmentCard, ClientRow e ServiceRow nunca ficam com largura 0.
- * - L3: menu ⋮ em Conversas tem rolagem com "Bloquear" alcançável, resumo sem corte e retorno de
- *   recusa/erro junto do cartão da conversa (liveRegion Assertive).
+ * - L3: a folha de uma pessoa em Clientes tem rolagem com "Bloquear" alcançável em paisagem baixa (a Conversas, onde isto
+ *   nasceu, saiu na T15; a recusa em liveRegion Assertive está em ClienteDetalheSheetTest).
  * - L4/L5: grade de horários adapta colunas por largura/fontScale, horas e chips não cortam e
  *   botões principais crescem com heightIn(min = ...).
  */
@@ -261,163 +261,9 @@ class LargeFontNarrowScreenDefectsTest : ShellHarness() {
         }
     }
 
-    @Test
-    fun `L3 Conversas menu sheet scrolls to Bloquear, summary avoids clipping and refusal appears on card with Assertive`() {
-        val context = ApplicationProvider.getApplicationContext<Context>()
-        context.getSharedPreferences("conversas_ui", Context.MODE_PRIVATE).edit().clear().commit()
-        runBlocking {
-            for (index in 1..5) {
-                db.dao().saveClient(ClientEntity("c$index", "Cliente $index", "", source = "whatsapp", nameConfirmed = true))
-                db.dao().saveMessagingBinding(
-                    MessagingBindingEntity(
-                        conversationId = "wa:" + index.toString().repeat(56) + "0000000$index",
-                        displayLabel = "Contato $index",
-                        clientId = "c$index",
-                        paused = false,
-                        lastSeenAt = 10_000L - index * 1_000L,
-                    ),
-                )
-            }
-            // Duas conversas no mesmo cliente "Carlos" lá embaixo na lista (estado NEEDS_YOU -> recusa ao devolver).
-            db.dao().saveClient(ClientEntity("c-shared", "Carlos", "", source = "whatsapp", nameConfirmed = true))
-            db.dao().saveMessagingBinding(
-                MessagingBindingEntity(
-                    conversationId = "wa:" + "8".repeat(56) + "11111111",
-                    displayLabel = "João Zap",
-                    clientId = "c-shared",
-                    paused = false,
-                    lastSeenAt = 2_000L,
-                ),
-            )
-            db.dao().saveMessagingBinding(
-                MessagingBindingEntity(
-                    conversationId = "wa:" + "9".repeat(56) + "22222222",
-                    displayLabel = "Carlos Zap",
-                    clientId = "c-shared",
-                    paused = false,
-                    lastSeenAt = 1_500L,
-                ),
-            )
-            db.dao().saveClient(ClientEntity("c-last", "Zeca", "", source = "whatsapp", nameConfirmed = true))
-            db.dao().saveMessagingBinding(
-                MessagingBindingEntity(
-                    conversationId = "wa:" + "7".repeat(56) + "33333333",
-                    displayLabel = "Zeca Zap",
-                    clientId = "c-last",
-                    paused = false,
-                    lastSeenAt = 500L,
-                ),
-            )
-        }
-
-        ShellTestActivity.fontScale = 2f
-        val activity = launch(AppNavigationState().navigate(Destination.InstalacaoItem(InstallItem.CONVERSAS)))
-        // Aguarda a leitura assíncrona de status (que insere "Ligar o robô" e o cartão de ajuda de notificações
-        // no topo) e os Flows do Room antes de medir/rolar, evitando que o cartão de Carlos desloque depois.
-        activity.shows(
-            "Robô respondendo",
-            "Ligar o robô",
-            "Como liberar as notificações",
-            "Robô atendendo",
-            "Você assumiu",
-            "Precisa de você",
-            "Carlos",
-            "WhatsApp: João Zap",
-            "Devolver ao robô",
-        )
-        activity.forceLayoutAndIdle()
-
-        // 1) Resumo de 3 estados sem corte nos rótulos
-        for (summaryLabel in listOf("Robô atendendo", "Você assumiu", "Precisa de você")) {
-            val labelNode = activity.scrollUntilVisible(summaryLabel)
-            val layout = labelNode.requireTextLayoutResult(summaryLabel)
-        }
-
-        // 2) Rola até o botão "Devolver ao robô" de Carlos, deixando o topo fora da tela, e dispara a ação
-        val buttonBefore = roots(activity).first().walk().first { node ->
-            node.config.contains(SemanticsActions.OnClick) &&
-                node.walk().any { child -> child.config.getOrNull(SemanticsProperties.Text).orEmpty().any { it.text == "Devolver ao robô" } }
-        }
-        val mainScrollable = activity.findVerticalScrollable()!!
-        val mainAxis = mainScrollable.config[SemanticsProperties.VerticalScrollAxisRange]
-        val mainRemaining = (mainAxis.maxValue() - mainAxis.value()).coerceAtLeast(0f)
-        val scrollDelta = minOf((buttonBefore.positionInRoot.y - 220f).coerceAtLeast(500f), mainRemaining)
-        if (scrollDelta > 1f) {
-            activity.scrollVerticallyBy(scrollDelta)
-        }
-
-        val topHeading = activity.findUnmergedTextNode("Robô respondendo")
-        assertTrue(
-            "o topo da lista precisa estar fora da tela após rolar até Carlos; pos=${topHeading.positionInRoot}, bounds=${topHeading.boundsInRoot}",
-            topHeading.positionInRoot.y < 0f && (topHeading.boundsInRoot.height <= 0f || topHeading.boundsInRoot.bottom <= 0f),
-        )
-
-        val expectedRefusal =
-            "Esse cliente já está ligado a outra conversa. Cada cliente só pode ter uma conversa, para ninguém ver o horário de outra pessoa. Use \"Separar do cliente\" para o robô cadastrar essa pessoa de novo."
-        activity.click("Devolver ao robô")
-        activity.shows(expectedRefusal)
-        activity.forceLayoutAndIdle()
-
-        var refusalNode = activity.findUnmergedTextNode(expectedRefusal)
-        if (refusalNode.boundsInRoot.height <= 0f || refusalNode.boundsInRoot.top < 0f) {
-            activity.scrollUntilVisible(expectedRefusal)
-            activity.forceLayoutAndIdle()
-            refusalNode = activity.findUnmergedTextNode(expectedRefusal)
-        }
-
-        val density = activity.resources.displayMetrics.density
-        val buttonBounds = roots(activity).first().walk().first { node ->
-            node.config.contains(SemanticsActions.OnClick) &&
-                node.walk().any { child -> child.config.getOrNull(SemanticsProperties.Text).orEmpty().any { it.text == "Devolver ao robô" } }
-        }.boundsInRoot
-        val refusalBounds = refusalNode.boundsInRoot
-
-        assertEquals(
-            "o aviso de recusa não pode aparecer duplicado no topo",
-            1,
-            texts(activity).count { it == expectedRefusal },
-        )
-        assertEquals(
-            "o erro/recusa no cartão precisa anunciar com liveRegion Assertive",
-            LiveRegionMode.Assertive,
-            refusalNode.config.getOrNull(SemanticsProperties.LiveRegion),
-        )
-        assertTrue(
-            "o aviso de recusa precisa aparecer junto do botão Devolver ao robô; refusal=$refusalBounds, button=$buttonBounds",
-            refusalBounds.top >= buttonBounds.bottom - 1f &&
-                refusalBounds.top - buttonBounds.bottom <= 48f * density,
-        )
-        assertTrue(
-            "o aviso de recusa precisa estar visível (altura > 0); refusal=$refusalBounds",
-            refusalBounds.height > 0f && refusalBounds.top >= 0f,
-        )
-
-        // 3) Menu ⋮ (ConversationActionsSheet) precisa ter rolagem vertical e tornar "Bloquear" alcançável
-        activity.clickByContentDescription("Mais opções de Carlos")
-        activity.shows("Trocar cliente", "Separar do cliente", "Bloquear")
-        val overlayRoot = roots(activity).last()
-        val sheetScrollable = activity.findVerticalScrollable(overlayRoot)
-        assertNotNull("a folha de ações do menu ⋮ precisa ter verticalScroll", sheetScrollable)
-
-        val sheetAxis = sheetScrollable!!.config[SemanticsProperties.VerticalScrollAxisRange]
-        val sheetRemaining = sheetAxis.maxValue() - sheetAxis.value()
-        if (sheetRemaining > 1f) {
-            activity.scrollVerticallyBy(sheetRemaining, root = overlayRoot)
-        }
-        val blockOptionNode = activity.findUnmergedTextNode("Bloquear", onlyTopWindow = true)
-        assertTrue(
-            "opção 'Bloquear' precisa estar visível e alcançável na folha; bounds=${blockOptionNode.boundsInRoot}",
-            blockOptionNode.boundsInRoot.height > 0f && blockOptionNode.boundsInRoot.width > 0f,
-        )
-        activity.click("Bloquear")
-        activity.shows("Bloquear Carlos?")
-    }
-
     @Config(sdk = [34], qualifiers = "w640dp-h320dp")
     @Test
-    fun `L3 Conversas menu sheet scrolls to Bloquear in landscape height 320dp at fontScale 2f`() {
-        val context = ApplicationProvider.getApplicationContext<Context>()
-        context.getSharedPreferences("conversas_ui", Context.MODE_PRIVATE).edit().clear().commit()
+    fun `L3 Clientes detail sheet scrolls to Bloquear in landscape height 320dp at fontScale 2f`() {
         val idOwner = "wa:" + "4".repeat(56) + "deadbeef"
         runBlocking {
             db.dao().saveClient(ClientEntity("c1", "Rafael", "", source = "whatsapp", nameConfirmed = true))
@@ -425,15 +271,17 @@ class LargeFontNarrowScreenDefectsTest : ShellHarness() {
         }
 
         ShellTestActivity.fontScale = 2f
-        val activity = launch(AppNavigationState().navigate(Destination.InstalacaoItem(InstallItem.CONVERSAS)))
-        activity.shows("Rafael")
+        val activity = launch(AppNavigationState().navigate(Destination.Tab(MainTab.CLIENTES)))
+        // Em 320 dp de altura com letra 2x o robô e a busca ocupam a tela: a lista só aparece depois de rolar.
+        activity.shows("1 CADASTRADO")
+        activity.scrollUntilVisible("Rafael")
 
-        activity.clickByContentDescription("Mais opções de Rafael")
-        activity.shows("Trocar cliente", "Separar do cliente", "Bloquear")
+        activity.click("Rafael")
+        activity.shows("Devolver ao robô", "Bloquear")
 
         val overlayRoot = roots(activity).last()
         val sheetScrollable = activity.findVerticalScrollable(overlayRoot)
-        assertNotNull("a folha do menu ⋮ precisa ter verticalScroll em paisagem", sheetScrollable)
+        assertNotNull("a folha da pessoa precisa ter verticalScroll em paisagem", sheetScrollable)
         val sheetAxis = sheetScrollable!!.config[SemanticsProperties.VerticalScrollAxisRange]
         val sheetRemaining = sheetAxis.maxValue() - sheetAxis.value()
         if (sheetRemaining > 1f) {

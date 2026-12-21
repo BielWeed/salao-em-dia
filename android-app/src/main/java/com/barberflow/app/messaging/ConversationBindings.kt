@@ -1,5 +1,9 @@
 package com.barberflow.app.messaging
 
+import com.barberflow.app.contatos.LeituraContatos
+import com.barberflow.app.contatos.ehConversaDaDonaSemCliente
+import com.barberflow.app.contatos.lerAgendaParaReconhecer
+import com.barberflow.app.contatos.reconhecerNaPrimeiraMensagem
 import com.barberflow.app.conversation.HumanWaiting
 import com.barberflow.app.conversation.OutboxSend
 import kotlinx.coroutines.currentCoroutineContext
@@ -33,7 +37,7 @@ internal fun pauseExpired(
         now - binding.pausedAt >= PAUSE_AUTO_RESUME_MS
 
 internal const val CLIENT_LINKED_ELSEWHERE_MESSAGE =
-    "Esse cliente já está ligado a outra conversa. Cada cliente só pode ter uma conversa, para ninguém ver o horário de outra pessoa. Use \"Separar do cliente\" para o robô cadastrar essa pessoa de novo."
+    "Esse cliente já tem outra conversa ligada a ele, e o robô não assume duas: uma pessoa veria o horário da outra. Abra o cliente, toque em Corrigir e em \"Separar de …\" na conversa que não é dele."
 
 /** Por que "Devolver ao robô" fez ou não fez efeito (ver [ConversationBindings.returnToRobot]). */
 enum class ReturnToRobotResult {
@@ -61,12 +65,23 @@ class ConversationBindings(
     private val db: AppDatabase,
     private val onLeftWaiting: (String) -> Unit = {},
 ) {
-    suspend fun observe(id: String, label: String, now: Long) = db.withTransaction {
+    suspend fun observe(id: String, label: String, now: Long) {
+        // A agenda do celular (se o reconhecimento for precisar dela) é lida ANTES e FORA da transação: o Room não fica preso
+        // esperando o ContentResolver.
+        val agenda = lerAgendaParaReconhecer(db, id, label.take(120))
+        observeEmTransacao(id, label, now, agenda)
+    }
+    private suspend fun observeEmTransacao(id: String, label: String, now: Long, agenda: LeituraContatos?) = db.withTransaction {
         require(id.matches(Regex("wa:[0-9a-f]{64}")) && now >= 0)
         val dao = db.dao()
         val current = dao.messagingBinding(id)
         if (current != null && current.lastSeenAt > now) return@withTransaction
         dao.pruneUnknownBindings(now - 7 * 86_400_000L)
+        // Conversa que o app ainda não conhece (ou a que só a fala do dono criou, sem passar por aqui): reconhece quem o dono já
+        // trouxe ou bloqueou pelo nome. Antes da cota, porque quem nasce ligado ou bloqueado não é um desconhecido e não ocupa vaga.
+        if ((current == null || ehConversaDaDonaSemCliente(current)) &&
+            reconhecerNaPrimeiraMensagem(db, id, label.take(120), now, current, agenda)
+        ) return@withTransaction
         if (current == null && dao.unknownBindingCount() >= 100) return@withTransaction
         val incomingLabel = label.take(120)
         val preservedLabel = if (
