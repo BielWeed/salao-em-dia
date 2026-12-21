@@ -202,13 +202,47 @@ class CacaJUpdateNoticeTest {
         assertNull(trayNotice())
     }
 
-    @Test fun `caca J1 - the very manifest of the notice that expired takes the notice off`() {
-        // O manifesto que gerou o aviso venceu (a consulta ve a 35 mas fora da validade): o mesmo carimbo prova que e a mesma leitura.
+    @Test fun `caca J1 - a reading with the very stamp of the notice counts as proof - same manifest seen as expired between verify and check`() {
+        // Fixa o limite da regra (>=): o mesmo carimbo e o mesmo manifesto. Em producao so aparece numa corrida de milissegundos: o
+        // verificador aceita o manifesto e, logo depois, o checador ve o relogio passar do vencimento (o manifesto vencido de
+        // verdade e rejeitado antes, como falha: ver o teste seguinte).
         val v35 = watchdogNotifiesV35From(issuedAt = 1_000L)
         clock += 31L * 86_400_000L
         UpdateBackgroundCheck.manifestReader = { _, _, _ -> ManifestReading(v35, 1_000L) }
         UpdateBackgroundCheck.runIfDue(context)
         assertTrue("versao avisada vencida no canal: o aviso sai", store.isNotificationCleared())
+        assertNull(trayNotice())
+    }
+
+    @Test fun `caca J1 - a manifest of the notice that really expired is rejected by the verifier and the notice stays`() {
+        watchdogNotifiesV35From(issuedAt = 1_000L)
+        clock += 31L * 86_400_000L
+        UpdateBackgroundCheck.manifestReader = { _, _, _ -> throw UpdateManifestValidityException() }
+        UpdateBackgroundCheck.runIfDue(context)
+        assertFalse("falha de validade e resposta sem prova: o aviso fica", store.isNotificationCleared())
+        assertNotNull(trayNotice())
+    }
+
+    @Test fun `caca J1 - manual check that reads a manifest signed BEFORE the notice keeps the notice`() {
+        watchdogNotifiesV35From(issuedAt = 1_000L)
+        clock += 3 * 60_000L
+        UpdateRuntime.manifestReader = { ManifestReading(null, 999L) }
+        UpdateRuntime.checkForUpdates(context)
+        awaitUpToDate()
+        Thread.sleep(500L) // a consulta manual decide sobre o aviso depois de marcar a tela (ver o teste do CDN)
+        assertFalse("carimbo real mais velho que o do aviso: CDN atrasado, nao retirada", store.isNotificationCleared())
+        assertNotNull(trayNotice())
+    }
+
+    @Test fun `caca J1 - manual check that reads a manifest signed AFTER the notice takes the notice off`() {
+        watchdogNotifiesV35From(issuedAt = 1_000L)
+        clock += 3 * 60_000L
+        UpdateRuntime.manifestReader = { ManifestReading(null, 2_000L) }
+        UpdateRuntime.checkForUpdates(context)
+        awaitUpToDate()
+        val deadline = System.currentTimeMillis() + 10_000L
+        while (!store.isNotificationCleared() && System.currentTimeMillis() < deadline) Thread.sleep(20)
+        assertTrue(store.isNotificationCleared())
         assertNull(trayNotice())
     }
 

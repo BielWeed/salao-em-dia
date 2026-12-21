@@ -84,10 +84,10 @@ class CacaJTest : BarberWaitingTestBase() {
         )
     }
 
-    @Test fun `caca J2 - the client cancels the slot and the owner pauses during the wait - nothing is on the agenda to warn about`() = runBlocking {
-        // Decisao: horario cancelado nao avisa (H7). O cliente quis cancelar e a agenda ja esta como ele pediu; quem pausou a conversa
-        // e a propria dona, que esta falando com ele. "Confirmacao nao enviada" so ajuda quando a agenda tem um horario que o cliente
-        // nao sabe que foi marcado.
+    @Test fun `caca J2 - a booked slot confirmation and the owner cancels the slot and pauses during the wait - nothing to warn about`() = runBlocking {
+        // A confirmacao era de um horario MARCADO; a dona o cancelou durante a espera (cancelar o horario cancela a confirmacao) e
+        // pausou. O que a confirmacao descrevia deixou de existir de proposito: nao e confirmacao perdida. (A confirmacao DE um
+        // cancelamento perdida avisa: ver os testes "caca J2b" abaixo.)
         goToReview()
         t += 2_000L
         val pacing = ReplyPacing {
@@ -110,6 +110,85 @@ class CacaJTest : BarberWaitingTestBase() {
         assertFalse("pausa nao muda o horario: a confirmacao perdida avisa", settings.dismissedConfirmationWarnings.isEmpty())
         assertTrue(settings.isConfirmationWarningRecorded("reply:j2k-c1"))
     }
+    // ---------- J2b: a confirmacao DE UM CANCELAMENTO que se perde avisa a dona (decisao da hub, revisao do J5) ----------
+
+    /** Um horario futuro do cliente ligado a conversa, para ele cancelar pelo robo. */
+    private suspend fun seedFutureBooking(): String {
+        val start = clock + 25 * 60 * minute
+        db.dao().insertAppointment(AppointmentEntity("bk-probe", "client", "barber", "cut", start, start + 30 * minute, "CONFIRMED"))
+        return "bk-probe"
+    }
+
+    /** O cliente chega ate a tela de "confirma o cancelamento?" (menu 2, horario 1, cancelar 2). A proxima "1" confirma. */
+    private suspend fun goToCancelReview() {
+        for ((i, body) in listOf("oi", "2", "1", "2").withIndex()) {
+            t += 1000
+            proc().process(batch(event("cx$i", body, t)))
+        }
+        fake.sent.clear()
+    }
+
+    private fun cancelProcessor(pacing: ReplyPacing, valid: () -> Boolean = { true }, dismissed: Boolean = false) = OperationalMessageProcessor(
+        db, gated, { !settings.paused }, now = { t }, onDispatch = { expected = it }, settings = settings,
+        replyPacing = pacing, snapshotCurrent = { valid() }, notificationDismissed = { dismissed },
+        onOwnerNotice = { notice -> OwnerNoticeDelivery.deliver(context, db, notice) },
+    )
+
+    @Test fun `caca J2b - the client cancels by the robot and the owner pauses during the wait - the lost cancellation confirmation warns the owner`() = runBlocking {
+        val id = seedFutureBooking()
+        goToCancelReview()
+        t += 1_000L
+        assertNull(cancelProcessor(ReplyPacing { bindings.pause(chat, now = t) }).process(batch(event("j2b-c1", "1", t))))
+        assertEquals("CANCELLED", db.dao().appointment(id)?.status)
+        assertEquals("CANCELLED", db.dao().outboxMessage("reply:j2b-c1")?.state)
+        assertTrue(fake.sent.isEmpty())
+        assertEquals("o cliente acha que o pedido nao foi atendido: a dona precisa saber: ${settings.dismissedConfirmationWarnings}", 1, settings.dismissedConfirmationWarnings.size)
+        assertTrue(settings.isConfirmationWarningRecorded("reply:j2b-c1"))
+
+        // Segundo turno: a conversa segue pausada. Nada sai e o aviso nao se repete.
+        t += 2_000L
+        assertNull(proc().process(batch(event("j2b-c1", "1", t - 2_000L), event("j2b-c2", "oi?", t))))
+        assertTrue(fake.sent.isEmpty())
+        assertEquals("o aviso nao se repete", 1, settings.dismissedConfirmationWarnings.size)
+    }
+
+    @Test fun `caca J2b - the client cancels by the robot and the notification is dismissed - the unsent cancellation confirmation warns the owner`() = runBlocking {
+        val id = seedFutureBooking()
+        goToCancelReview()
+        t += 1_000L
+        var valid = true
+        // Sonda do revisor (88afabc): linha PENDING, nada enviado, e nenhum aviso.
+        assertNull(cancelProcessor(ReplyPacing { valid = false }, valid = { valid }, dismissed = true).process(batch(event("j2p-c1", "1", t))))
+        assertEquals("CANCELLED", db.dao().appointment(id)?.status)
+        assertEquals("PENDING", db.dao().outboxMessage("reply:j2p-c1")?.state)
+        assertTrue(fake.sent.isEmpty())
+        assertEquals(
+            "a dona precisa saber que o cliente nao recebeu a confirmacao do cancelamento: ${settings.dismissedConfirmationWarnings}",
+            1,
+            settings.dismissedConfirmationWarnings.size,
+        )
+        t += 2_000L
+        valid = false
+        assertNull(cancelProcessor(ReplyPacing.None, valid = { valid }, dismissed = true).process(batch(event("j2p-c1", "1", t - 2_000L))))
+        assertEquals("o aviso nao se repete no 2o turno", 1, settings.dismissedConfirmationWarnings.size)
+        assertTrue(fake.sent.isEmpty())
+    }
+
+    @Test fun `caca J2b - the client cancels by the robot and the quota runs out inside the dispatch - the lost cancellation confirmation warns the owner`() = runBlocking {
+        val id = seedFutureBooking()
+        goToCancelReview()
+        t += 1_000L
+        val generation = requireNotNull(db.dao().messagingBinding(chat)).automationSince
+        val pacing = ReplyPacing {
+            repeat(MessagingSettings.MAX_CONVERSATION_MINUTE_REPLIES) { settings.claimOperationalReply(chat, t, generation) }
+        }
+        cancelProcessor(pacing).process(batch(event("j2q-c1", "1", t)))
+        assertEquals("CANCELLED", db.dao().appointment(id)?.status)
+        assertEquals("CANCELLED", db.dao().outboxMessage("reply:j2q-c1")?.state)
+        assertTrue(fake.sent.isEmpty())
+        assertEquals(1, settings.dismissedConfirmationWarnings.size)
+    }
+
     // ---------- J4: cota estoura DENTRO do despacho e a confirmacao morre sem avisar ----------
 
     @Test fun `caca J4 - the conversation quota runs out inside the dispatch - the booked slot confirmation that is cancelled warns the owner`() = runBlocking {
@@ -129,7 +208,8 @@ class CacaJTest : BarberWaitingTestBase() {
         assertTrue(settings.isConfirmationWarningRecorded("reply:j4-c1"))
     }
 
-    @Test fun `caca J4 - the conversation quota runs out inside the dispatch and the slot was remarked meanwhile - nothing to warn`() = runBlocking {
+    @Test fun `caca J2 - the owner reschedules during the wait while the conversation quota is also spent - the row dies at the gate and nothing warns`() = runBlocking {
+        // Nao chega ao despacho: remarcar cancela a linha antes, e o portao a ve CANCELLED. Prova o J2 com a cota gasta junto.
         goToReview()
         t += 2_000L
         val generation = requireNotNull(db.dao().messagingBinding(chat)).automationSince
@@ -142,6 +222,35 @@ class CacaJTest : BarberWaitingTestBase() {
         }
         proc(pacing = pacing).process(batch(event("j4k-c1", "1", t)))
         assertTrue(settings.dismissedConfirmationWarnings.isEmpty())
+    }
+
+    @Test fun `caca J4 - the conversation quota runs out inside the dispatch and the owner reschedules while it sends - nothing to warn`() = runBlocking {
+        goToReview()
+        t += 2_000L
+        val generation = requireNotNull(db.dao().messagingBinding(chat)).automationSince
+        val pacing = ReplyPacing {
+            repeat(MessagingSettings.MAX_CONVERSATION_MINUTE_REPLIES) { settings.claimOperationalReply(chat, t, generation) }
+        }
+        // A dona remarca no instante em que o despachante ja reivindicou o envio: a linha chega ao despacho e e cancelada pela cota.
+        var reachedDispatch = false
+        val rescheduleThenSend = object : MessagingAdapter {
+            override suspend fun send(conversationId: String, body: String): SendResult {
+                reachedDispatch = true
+                val booked = confirmedBookings().single()
+                val length = booked.endsAtEpochMs - booked.startsAtEpochMs
+                val newStart = booked.startsAtEpochMs + 30 * minute
+                assertTrue(BookingStore(db).reschedule(booked.id, newStart, newStart + length))
+                return gated.send(conversationId, body)
+            }
+        }
+        proc(adapter = rescheduleThenSend, pacing = pacing).process(batch(event("j4r-c1", "1", t)))
+        assertTrue("a linha chegou a OutboxDispatcher.dispatch", reachedDispatch)
+        assertEquals("CANCELLED", db.dao().outboxMessage("reply:j4r-c1")?.state)
+        assertTrue(fake.sent.isEmpty())
+        assertTrue(
+            "o horario mudou de proposito: nao e confirmacao perdida: ${settings.dismissedConfirmationWarnings}",
+            settings.dismissedConfirmationWarnings.isEmpty(),
+        )
     }
 
     // ---------- J5: o aviso de "notificacao fechada" tambem so vale para horario que segue na agenda ----------
