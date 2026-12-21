@@ -36,13 +36,33 @@ class UpdateConfiguration(val manifestUrl: String, val publicKey: String) {
 
 data class VerifiedUpdate(val versionCode: Int, val versionName: String, val downloadUrl: String, val sha256: String, val expiresAt: Long)
 
+/**
+ * O que UMA leitura do manifesto do canal trouxe: a versão nova, se houver ([update]; nula quando o manifesto é da versão instalada
+ * ou de uma mais velha), e o carimbo `issuedAt` de quando ele foi assinado ([issuedAt]), que existe mesmo sem versão nova.
+ *
+ * É o carimbo que diz se a leitura é mais NOVA ou mais VELHA que outra: sem ele, "nenhuma versão nova" é o mesmo resultado para um
+ * canal que retirou a versão e para um cache de CDN que ainda serve o manifesto antigo. [UNKNOWN_ISSUED_AT] (leitura sem carimbo,
+ * como a de uma costura de teste) nunca prova nada sobre o canal.
+ */
+data class ManifestReading(val update: VerifiedUpdate?, val issuedAt: Long) {
+    companion object {
+        const val UNKNOWN_ISSUED_AT: Long = 0L
+
+        fun withoutStamp(update: VerifiedUpdate?): ManifestReading = ManifestReading(update, UNKNOWN_ISSUED_AT)
+    }
+}
+
 /** Lançada quando o manifesto tem assinatura e campos íntegros, mas está fora da janela de validade para o relógio atual. */
 class UpdateManifestValidityException(
     message: String = "Update manifest outside validity window",
 ) : IllegalArgumentException(message)
 
 class UpdateVerifier(private val config: UpdateConfiguration) {
-    fun verify(envelope: String, packageName: String, currentVersion: Int, now: Long): VerifiedUpdate? = try {
+    fun verify(envelope: String, packageName: String, currentVersion: Int, now: Long): VerifiedUpdate? =
+        verifyReading(envelope, packageName, currentVersion, now).update
+
+    /** Como [verify], mas devolve também o `issuedAt` do manifesto lido (ver [ManifestReading]). */
+    fun verifyReading(envelope: String, packageName: String, currentVersion: Int, now: Long): ManifestReading = try {
         require(envelope.toByteArray(Charsets.UTF_8).size <= MAX_BYTES && currentVersion > 0 && now >= 0)
         val outer = JSONObject(envelope)
         require(outer.keys().asSequence().toSet() == setOf("payload", "signature"))
@@ -64,7 +84,7 @@ class UpdateVerifier(private val config: UpdateConfiguration) {
         if (issued > now || expires <= now) {
             throw UpdateManifestValidityException()
         }
-        if (version > currentVersion) VerifiedUpdate(version, name, url, sha, expires) else null
+        ManifestReading(if (version > currentVersion) VerifiedUpdate(version, name, url, sha, expires) else null, issued)
     } catch (validity: UpdateManifestValidityException) {
         throw validity
     } catch (_: Exception) {

@@ -75,6 +75,13 @@ internal object UpdateBackgroundCheck {
     @Volatile
     internal var manifestFetcher: ((UpdateConfiguration, Int, () -> Long) -> VerifiedUpdate?)? = null
 
+    /**
+     * Costura de teste, como [manifestFetcher], mas devolve também o `issuedAt` do manifesto lido (a leitura de um manifesto do canal
+     * sempre o tem, com ou sem versão nova). Vale antes de [manifestFetcher]; sem ela, a leitura da costura antiga não tem carimbo.
+     */
+    @Volatile
+    internal var manifestReader: ((UpdateConfiguration, Int, () -> Long) -> ManifestReading)? = null
+
     /** Costura de teste: teto rígido de espera (ms) para a consulta de rede em segundo plano. */
     @Volatile
     internal var fetchTimeoutMs: Long = HARD_TIMEOUT_MS
@@ -166,6 +173,8 @@ internal object UpdateBackgroundCheck {
                 val store = SharedPrefsUpdateCheckStore(appContext)
                 val backgroundStore = BackgroundCheckTimestampStore(store, clock)
                 var fetchSucceeded = false
+                // O que esta consulta leu do canal (inclusive o carimbo do manifesto quando não há versão nova).
+                var reading: ManifestReading? = null
                 val checker = UpdateAutoChecker(
                     manifestUrl = activeConfig.manifestUrl,
                     publicKey = activeConfig.publicKey,
@@ -175,8 +184,9 @@ internal object UpdateBackgroundCheck {
                     fetcher = { config ->
                         try {
                             fetchWithTimeout(config, installedVersion, clock).also {
+                                reading = it
                                 fetchSucceeded = true
-                            }
+                            }.update
                         } catch (error: Exception) {
                             val code = diagnosticCodeFor(error)
                             Log.w(TAG, "checagem em segundo plano falhou ($code): ${error.javaClass.simpleName}")
@@ -196,12 +206,13 @@ internal object UpdateBackgroundCheck {
                 if (validCandidate != null) {
                     runCatching { store.writeLastBackgroundDiagnostic("available:${validCandidate.versionCode}") }
                     UpdateRuntime.publishBackgroundUpdate(appContext, validCandidate)
-                    notifications.notifyIfNew(validCandidate, installedVersion)
+                    notifications.notifyIfNew(validCandidate, installedVersion, reading?.issuedAt ?: ManifestReading.UNKNOWN_ISSUED_AT)
                 } else {
                     runCatching { store.writeLastBackgroundDiagnostic("up_to_date") }
                     runCatching { store.writeCachedUpdate(null) }
-                    // Versão retirada do canal: o aviso dela não pode ficar na bandeja (a tela e o cache já saem daqui).
-                    notifications.clearIfWithdrawn(installedVersion)
+                    // Versão retirada do canal: o aviso dela não pode ficar na bandeja (a tela e o cache já saem daqui). Só com prova de
+                    // que o manifesto lido é do aviso ou posterior a ele: um CDN atrasado também responde "sem versão nova".
+                    notifications.clearIfWithdrawn(installedVersion, reading?.issuedAt ?: ManifestReading.UNKNOWN_ISSUED_AT)
                     UpdateRuntime.publishBackgroundNoUpdate(appContext)
                     false
                 }
@@ -218,11 +229,14 @@ internal object UpdateBackgroundCheck {
         config: UpdateConfiguration,
         installedVersion: Int,
         clock: () -> Long,
-    ): VerifiedUpdate? {
+    ): ManifestReading {
+        val reader = manifestReader
         val custom = manifestFetcher
-        val callable = Callable<VerifiedUpdate?> {
-            if (custom != null) {
-                custom(config, installedVersion, clock)
+        val callable = Callable<ManifestReading> {
+            if (reader != null) {
+                reader(config, installedVersion, clock)
+            } else if (custom != null) {
+                ManifestReading.withoutStamp(custom(config, installedVersion, clock))
             } else {
                 UpdateClient(
                     configuration = config,
@@ -230,7 +244,7 @@ internal object UpdateBackgroundCheck {
                     readTimeoutMs = READ_TIMEOUT_MS,
                     deadlineNanos = HTTP_DEADLINE_NANOS,
                     open = connectionOpener,
-                ).check(
+                ).read(
                     packageName = BuildConfig.APPLICATION_ID,
                     currentVersion = installedVersion,
                     now = clock,
@@ -270,6 +284,7 @@ internal object UpdateBackgroundCheck {
     internal fun resetForTest() {
         connectionOpener = { it.openConnection() as HttpsURLConnection }
         manifestFetcher = null
+        manifestReader = null
         fetchTimeoutMs = HARD_TIMEOUT_MS
         notificationNotifier = null
         alarmBackground = { task -> alarmWorker.execute(task) }

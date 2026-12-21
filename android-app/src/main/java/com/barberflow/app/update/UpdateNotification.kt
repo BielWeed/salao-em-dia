@@ -38,11 +38,14 @@ internal class UpdateNotification(
 
     /**
      * Posta a notificação se [update] for mais nova que [installedVersionCode] e que a última versão avisada.
+     * [manifestIssuedAt] é o `issuedAt` do manifesto de onde [update] saiu: fica guardado com o aviso para [clearIfWithdrawn] saber
+     * se uma leitura posterior do canal é mais nova ou mais velha que ele.
      * Devolve `true` apenas quando a notificação foi efetivamente entregue ao sistema. Nunca lança.
      */
     fun notifyIfNew(
         update: VerifiedUpdate,
         installedVersionCode: Int = UpdateRuntime.installedVersionCodeProvider(),
+        manifestIssuedAt: Long = ManifestReading.UNKNOWN_ISSUED_AT,
     ): Boolean = synchronized(LOCK) {
         try {
             if (update.versionCode <= installedVersionCode) return@synchronized false
@@ -56,7 +59,7 @@ internal class UpdateNotification(
             val notification = buildNotification()
             deliver(notification)
             // Só grava depois de entregar: falha de permissão ou do sistema não queima o aviso da versão.
-            store.writeLastNotifiedVersionCode(update.versionCode)
+            store.writeLastNotifiedVersionCode(update.versionCode, manifestIssuedAt)
             true
         } catch (error: Exception) {
             Log.w(TAG, "aviso de nova versão não saiu: ${error.javaClass.simpleName}")
@@ -88,11 +91,17 @@ internal class UpdateNotification(
     /**
      * O canal já não oferece versão válida (foi retirada, ou o manifesto vencido) mas o aviso dela, de uma versão MAIOR que a
      * instalada, segue na bandeja convidando a atualizar para nada: [clearIfInstalled] não age porque a instalada é menor que a
-     * avisada. Só chamar depois de uma consulta que deu certo ao canal: sem resposta não se sabe se a versão saiu. Não mexe no
-     * carimbo da versão avisada: uma versão MAIOR que ela ainda avisa. Repetir é seguro. Nunca lança.
+     * avisada.
+     *
+     * Só limpa com PROVA de que a leitura é do manifesto do aviso ou de um posterior: [readingIssuedAt] (o `issuedAt` do manifesto que
+     * a consulta leu, que deu certo) >= o `issuedAt` guardado com o aviso. "Nenhuma versão nova" também é o que lê uma consulta que
+     * correu com o vigia, ou um CDN que ainda serve o manifesto ANTIGO por alguns minutos; apagar o aviso por isso o queimaria para
+     * sempre (`notifyIfNew` recusa versão <= a avisada). Sem carimbo (leitura ou aviso de versão anterior a ele) não há prova e o aviso
+     * fica. Não mexe no carimbo da versão avisada: uma versão MAIOR que ela ainda avisa. Repetir é seguro. Nunca lança.
      */
     fun clearIfWithdrawn(
         installedVersionCode: Int = UpdateRuntime.installedVersionCodeProvider(),
+        readingIssuedAt: Long,
     ): Boolean = synchronized(LOCK) {
         try {
             val lastNotified = store.readLastNotifiedVersionCode()
@@ -100,6 +109,10 @@ internal class UpdateNotification(
                 return@synchronized false
             }
             if (store.isNotificationCleared()) {
+                return@synchronized false
+            }
+            val noticeIssuedAt = store.readLastNotifiedManifestIssuedAt()
+            if (noticeIssuedAt <= ManifestReading.UNKNOWN_ISSUED_AT || readingIssuedAt < noticeIssuedAt) {
                 return@synchronized false
             }
             context.getSystemService(NotificationManager::class.java)?.cancel(NOTIFICATION_ID)

@@ -99,9 +99,17 @@ class SharedPrefsUpdateCheckStore(context: Context) : UpdateCheckTimestampStore 
     /** Último `versionCode` para o qual uma notificação de nova versão foi entregue ao sistema. */
     fun readLastNotifiedVersionCode(): Int = prefs.getInt(KEY_LAST_NOTIFIED_VERSION_CODE, 0)
 
-    fun writeLastNotifiedVersionCode(versionCode: Int) {
+    /**
+     * `issuedAt` do manifesto que gerou o último aviso: o único jeito de saber se uma leitura posterior do canal é mais nova ou mais
+     * velha que ele. 0 = desconhecido (aviso gravado por versão anterior a este carimbo): nunca se prova que saiu.
+     */
+    fun readLastNotifiedManifestIssuedAt(): Long = prefs.getLong(KEY_LAST_NOTIFIED_MANIFEST_ISSUED_AT, ManifestReading.UNKNOWN_ISSUED_AT)
+
+    /** Versão avisada e carimbo do manifesto dela vão na MESMA gravação: nunca um sem o outro. */
+    fun writeLastNotifiedVersionCode(versionCode: Int, manifestIssuedAt: Long = ManifestReading.UNKNOWN_ISSUED_AT) {
         prefs.edit()
             .putInt(KEY_LAST_NOTIFIED_VERSION_CODE, versionCode)
+            .putLong(KEY_LAST_NOTIFIED_MANIFEST_ISSUED_AT, manifestIssuedAt.coerceAtLeast(ManifestReading.UNKNOWN_ISSUED_AT))
             .putBoolean(KEY_NOTIFICATION_CLEARED, false)
             .apply()
     }
@@ -132,6 +140,7 @@ class SharedPrefsUpdateCheckStore(context: Context) : UpdateCheckTimestampStore 
         internal const val KEY_LAST_BACKGROUND_SUCCESS_MS: String = "last_background_success_ms"
         internal const val KEY_LAST_BACKGROUND_FAILURE_MS: String = "last_background_failure_ms"
         internal const val KEY_LAST_NOTIFIED_VERSION_CODE: String = "last_notified_version_code"
+        internal const val KEY_LAST_NOTIFIED_MANIFEST_ISSUED_AT: String = "last_notified_manifest_issued_at"
         internal const val KEY_NOTIFICATION_CLEARED: String = "update_notification_cleared"
         internal const val KEY_LAST_BACKGROUND_DIAGNOSTIC: String = "last_background_diagnostic"
         internal const val KEY_CACHED_VERSION_CODE: String = "cached_update_version_code"

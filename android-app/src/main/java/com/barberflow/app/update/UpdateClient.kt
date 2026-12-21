@@ -28,7 +28,11 @@ class UpdateClient(
         this.deadlineNanos = deadlineNanos
     }
 
-    fun check(packageName: String, currentVersion: Int, now: () -> Long = System::currentTimeMillis): VerifiedUpdate? {
+    fun check(packageName: String, currentVersion: Int, now: () -> Long = System::currentTimeMillis): VerifiedUpdate? =
+        read(packageName, currentVersion, now).update
+
+    /** Como [check], mas devolve também o `issuedAt` do manifesto lido (ver [ManifestReading]), com ou sem versão nova. */
+    fun read(packageName: String, currentVersion: Int, now: () -> Long = System::currentTimeMillis): ManifestReading {
         val started = System.nanoTime()
         val bytes = try {
             val connection = open(URL(configuration.manifestUrl))
@@ -58,7 +62,7 @@ class UpdateClient(
         } catch (error: AssertionError) {
             throw IOException("HTTPS stack assertion failed", error)
         }
-        return UpdateVerifier(configuration).verify(bytes.toString(Charsets.UTF_8), packageName, currentVersion, now())
+        return UpdateVerifier(configuration).verifyReading(bytes.toString(Charsets.UTF_8), packageName, currentVersion, now())
     }
 
     companion object {
