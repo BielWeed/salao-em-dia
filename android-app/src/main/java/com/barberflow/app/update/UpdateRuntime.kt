@@ -394,12 +394,12 @@ object UpdateRuntime {
 
     /**
      * `issuedAt` do manifesto que trouxe [offer]; 0 quando não se sabe. É o maior entre o que o processo lembra por versão
-     * ([offerStamps]) e o que o cache guarda para ESSA versão: o cache só guarda uma versão, a memória guarda a que a tela mostra
-     * (K4a). Com [scopeLock] adquirido.
+     * ([offerStamps]) e o que o cache guarda para ESSA versão (ou, no cache sem carimbo da 0.5.32, o do aviso da mesma versão, K4g): o
+     * cache só guarda uma versão, a memória guarda a que a tela mostra (K4a). Com [scopeLock] adquirido.
      */
     private fun offerIssuedAtLocked(store: SharedPrefsUpdateCheckStore?, offer: VerifiedUpdate): Long {
         val remembered = offerStamps[offer.versionCode] ?: ManifestReading.UNKNOWN_ISSUED_AT
-        val stored = store?.let { runCatching { it.readCachedOfferIssuedAt(offer.versionCode) }.getOrNull() } ?: ManifestReading.UNKNOWN_ISSUED_AT
+        val stored = store?.let { runCatching { it.readOfferIssuedAtOrNotice(offer.versionCode) }.getOrNull() } ?: ManifestReading.UNKNOWN_ISSUED_AT
         return maxOf(remembered, stored)
     }
 

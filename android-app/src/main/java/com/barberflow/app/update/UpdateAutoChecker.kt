@@ -94,6 +94,20 @@ class SharedPrefsUpdateCheckStore(context: Context) : UpdateCheckTimestampStore 
         return prefs.getLong(KEY_CACHED_ISSUED_AT, ManifestReading.UNKNOWN_ISSUED_AT).coerceAtLeast(ManifestReading.UNKNOWN_ISSUED_AT)
     }
 
+    /**
+     * Como [readCachedOfferIssuedAt], mas uma oferta SEM carimbo no cache (gravada pela 0.5.32 ou antes) usa de reserva o `issuedAt` do
+     * aviso da bandeja, quando o aviso é da MESMA versão (K4g). Dá para amarrar com segurança: a versão avisada e o carimbo do aviso
+     * vão na MESMA gravação ([writeLastNotifiedVersionCode], o único ponto que grava as duas chaves), então o carimbo é sempre do
+     * manifesto que trouxe aquela versão. É um limite inferior do carimbo da oferta (o aviso sai uma vez por versão, na primeira
+     * leitura que a trouxe): errar para esse lado só torna a retirada um pouco mais fácil que com o carimbo exato, e segue melhor que
+     * "sem carimbo", em que qualquer leitura retira. Aviso de outra versão, ou sem carimbo, não vale: 0 = desconhecido.
+     */
+    fun readOfferIssuedAtOrNotice(versionCode: Int): Long {
+        val cached = readCachedOfferIssuedAt(versionCode)
+        if (cached > ManifestReading.UNKNOWN_ISSUED_AT) return cached
+        return if (readLastNotifiedVersionCode() == versionCode) readLastNotifiedManifestIssuedAt() else ManifestReading.UNKNOWN_ISSUED_AT
+    }
+
     /** Instante da última checagem em segundo plano (carimbo próprio, independente da janela de 1 h da abertura). */
     fun readLastBackgroundCheckMs(): Long = prefs.getLong(KEY_LAST_BACKGROUND_CHECK_MS, 0L)
 
