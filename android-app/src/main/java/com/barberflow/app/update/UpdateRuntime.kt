@@ -272,8 +272,10 @@ object UpdateRuntime {
             } else {
                 // Só retira o que a leitura PROVA retirado (K3b): a abertura que leu o manifesto velho enquanto o vigia anunciava o novo
                 // não apaga a oferta, o cache nem o APK dele.
-                applyNoUpdateAvailable(appContext, nowMs, readingStamp)
-                clearCachedOfferIfWithdrawn(store, readingStamp)
+                synchronized(scopeLock) {
+                    applyNoUpdateAvailable(appContext, nowMs, readingStamp)
+                    clearCachedOfferIfWithdrawn(appContext, readingStamp)
+                }
                 // A consulta deu certo e o canal não oferece versão válida: o aviso da versão retirada sai da bandeja, como no
                 // vigia. Sem isto a consulta gravava `last_check`, o vigia pulava a rede e o aviso ficava até 1 h a mais.
                 clearWithdrawnNotice(appContext, readingStamp)
@@ -419,12 +421,19 @@ object UpdateRuntime {
         }
     }
 
-    /** Apaga a oferta do cache só se a leitura (que deu certo, sem versão válida) prova que o canal a retirou. Nunca lança. */
-    private fun clearCachedOfferIfWithdrawn(store: SharedPrefsUpdateCheckStore, readingIssuedAt: Long) {
-        runCatching {
-            val cached = store.readCachedUpdate()
-            if (cached == null || ManifestReading.provesWithdrawal(store.readCachedOfferIssuedAt(cached.versionCode), readingIssuedAt)) {
-                store.writeCachedUpdate(null)
+    /**
+     * Apaga a oferta do cache só se a leitura (que deu certo, sem versão válida) prova que o canal a retirou. Ler, decidir e gravar
+     * rodam sob [scopeLock], a mesma trava de quem grava a oferta nova ([acceptReadingOfferLocked]): antes o vigia podia gravar a 7
+     * entre a leitura e o `null`, e a 7 era apagada (K4b). Nunca lança.
+     */
+    private fun clearCachedOfferIfWithdrawn(context: Context?, readingIssuedAt: Long) {
+        synchronized(scopeLock) {
+            runCatching {
+                val store = storeFor(context) ?: return@runCatching
+                val cached = store.readCachedUpdate()
+                if (cached == null || ManifestReading.provesWithdrawal(offerIssuedAtLocked(store, cached), readingIssuedAt)) {
+                    store.writeCachedUpdate(null)
+                }
             }
         }
     }
@@ -450,8 +459,10 @@ object UpdateRuntime {
         if (!selfUpdateEnabled()) return
         val appContext = context.applicationContext ?: context
         lastAppContext = appContext
-        applyNoUpdateAvailable(appContext, clockMillis(), readingIssuedAt)
-        clearCachedOfferIfWithdrawn(SharedPrefsUpdateCheckStore(appContext), readingIssuedAt)
+        synchronized(scopeLock) {
+            applyNoUpdateAvailable(appContext, clockMillis(), readingIssuedAt)
+            clearCachedOfferIfWithdrawn(appContext, readingIssuedAt)
+        }
     }
 
     private fun hydrateCachedUpdate(appContext: Context) {
