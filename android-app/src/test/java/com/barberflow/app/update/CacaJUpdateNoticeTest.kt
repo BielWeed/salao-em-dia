@@ -127,13 +127,17 @@ class CacaJUpdateNoticeTest {
     }
 
     @Test fun `caca J1 control - failed fetch never clears`() = runBlocking {
-        // Aviso COM carimbo: so a regra de "so limpa com resposta do canal" o segura.
-        watchdogNotifiesV35From(issuedAt = 1_000L)
+        // Aviso COM carimbo, para a falha nao passar so porque o aviso nao tem carimbo. Na abertura, a leitura nula da falha
+        // ja vira carimbo 0 e nao limparia a bandeja de qualquer jeito: e o cache e o estado que provam a guarda fetchSucceeded.
+        val v35 = watchdogNotifiesV35From(issuedAt = 1_000L)
+        assertEquals(v35, store.readCachedUpdate())
         clock += 65 * 60_000L
         UpdateRuntime.manifestFetcher = { throw java.io.IOException("sem rede") }
         UpdateRuntime.runStartupTasks(context)
         assertFalse(store.isNotificationCleared())
         assertNotNull(trayNotice())
+        assertEquals("falha de rede na abertura nao apaga a versao guardada", v35, store.readCachedUpdate())
+        assertFalse("falha de rede na abertura nao diz que o app esta atualizado", UpdateRuntime.state.value is UpdateCheckState.UpToDate)
     }
 
     @Test fun `caca J1 control - a notice posted before the stamp existed never clears on an answer without proof`() = runBlocking {
