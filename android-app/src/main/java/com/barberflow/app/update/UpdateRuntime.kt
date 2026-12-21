@@ -314,7 +314,17 @@ object UpdateRuntime {
         runCatching { UpdateNotification(target).clearIfWithdrawn(installedVersionCodeProvider(), readingIssuedAt) }
     }
 
-    /** Consulta concluída sem versão nova (ou versão retirada): tira o aviso e a oferta da tela, sem atrapalhar operação em curso. */
+    /**
+     * Consulta concluída sem versão nova (ou versão retirada): tira o aviso e a oferta da tela, sem atrapalhar operação em curso.
+     *
+     * Toda oferta que a tela ainda mostra e o canal já não tem é RETIRADA: some da tela, do cache e do disco (o APK conferido). Isso
+     * inclui `InstallFailed` por um motivo que se resolve repetindo (fora de [refetchReasons]: instalação cancelada, sem rede no
+     * download, memória cheia): o botão "Tentar de novo" instalava do disco o APK retirado, sem consultar o canal (caça K2c). As falhas
+     * de [refetchReasons] seguem na tela com o erro (o botão delas já consulta o canal). E inclui `AwaitingConfirmation`, com o
+     * diálogo do sistema aberto: a sessão é abandonada (como em [checkForUpdates]), então o diálogo não instala mais nada e o botão da
+     * tela não reabre a confirmação. Só se chega aqui com uma consulta que DEU CERTO (falha de rede nunca chama isto), e uma operação
+     * em curso (baixando, conferindo) não é interrompida: ela termina e a próxima consulta decide.
+     */
     private fun applyNoUpdateAvailable(nowMs: Long) {
         synchronized(scopeLock) {
             if (!isOperationRunningLocked()) {
@@ -322,20 +332,39 @@ object UpdateRuntime {
                 when (val current = _state.value) {
                     is UpdateCheckState.Available -> {
                         awaitingPermissionSettingsReturn = false
+                        discardWithdrawnOffer(current.update)
                         _state.value = UpdateCheckState.UpToDate
                     }
                     is UpdateCheckState.NeedsPermission -> {
                         awaitingPermissionSettingsReturn = false
+                        discardWithdrawnOffer(current.update)
                         _state.value = if (isUpdateExpired(current.update, nowMs)) {
                             UpdateCheckState.Failed(UpdateErrorKind.EXPIRED)
                         } else {
                             UpdateCheckState.UpToDate
                         }
                     }
+                    // Falha que o "Tentar de novo" resolve repetindo o MESMO APK ou a mesma URL (fora de [refetchReasons]). As de
+                    // [refetchReasons] ficam na tela com o erro: o botão delas apaga o APK e consulta o canal, então não instala nada.
+                    is UpdateCheckState.InstallFailed -> if (current.reason !in refetchReasons) {
+                        discardWithdrawnOffer(current.update)
+                        _state.value = UpdateCheckState.UpToDate
+                    }
+                    is UpdateCheckState.AwaitingConfirmation -> {
+                        abandonActiveSession(lastAppContext)
+                        discardWithdrawnOffer(current.update)
+                        _state.value = UpdateCheckState.UpToDate
+                    }
                     else -> Unit
                 }
             }
         }
+    }
+
+    /** O canal retirou [update]: apaga a oferta guardada e o APK dela (o arquivo conferido que o "Tentar de novo" instalaria). Nunca lança. */
+    private fun discardWithdrawnOffer(update: VerifiedUpdate) {
+        clearCachedUpdate(null)
+        deleteCachedApk(null, update.versionCode)
     }
 
     /**
