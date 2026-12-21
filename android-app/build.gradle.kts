@@ -278,7 +278,9 @@ fun fatiaDaClasse(arquivoClass: String, fatias: Int): Int {
 // Classes de teste com @GraphicsMode(NATIVE) (Robolectric desenha de verdade): o desenho nativo gasta memoria FORA do heap,
 // que o maxHeapSize nao segura (ver a tarefa Test). Detecta lendo o bytecode ja compilado (a anotacao e o valor NATIVE no
 // atributo RuntimeVisibleAnnotations), nao o texto do fonte: acha a anotacao escrita de qualquer jeito (import, nome
-// completo) e a herdada de uma superclasse da suite. Quem cria uma classe NATIVE nova cai no grupo nativo sozinho.
+// completo) mas SO a que esta na CLASSE (e a herdada de uma superclasse da suite). Anotacao em METODO e o
+// robolectric.properties nao entram: uma classe que so tenha @GraphicsMode(NATIVE) num metodo cai no grupo "comum", numa
+// fatia comum, e o pico de memoria do desenho nativo pode voltar (o que o grupo existe para evitar). Anote a CLASSE.
 val ANOTACAO_GRAPHICS_MODE = "Lorg/robolectric/annotation/GraphicsMode;"
 
 class InfoClasse(val nome: String, val superclasse: String?, val nativaDireta: Boolean)
@@ -326,6 +328,8 @@ fun lerClasse(bytes: ByteArray): InfoClasse {
     val superIndice = d.readUnsignedShort()
     val superclasse = if (superIndice == 0) null else utf8[classe[superIndice]]
     d.skipBytes(2 * d.readUnsignedShort())
+    // Campos e metodos: os atributos deles, inclusive @GraphicsMode num METODO, sao pulados de proposito (so a anotacao da
+    // classe vale; ver o comentario acima). Uma classe anotada so num metodo cai no grupo "comum".
     repeat(2) {
         repeat(d.readUnsignedShort()) {
             d.skipBytes(6)

@@ -240,7 +240,7 @@ jobs:
           restore-keys: robolectric-${{ runner.os }}-
       - name: Play build, distribution tests and lint
         # So os testes escritos para as duas distribuicoes: os do atualizador e do religar por WRITE_SECURE_SETTINGS
-        # descrevem o APK de venda (na Play eles nao existem) e rodam na suite inteira do job android.
+        # descrevem o APK de venda (na Play eles nao existem) e rodam nos jobs android-tests (fatias) e android-tests-nativos.
         run: |
           chmod +x gradlew
           ./gradlew --console=plain --continue -Pdistribuicao=play \
