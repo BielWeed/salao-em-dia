@@ -411,7 +411,11 @@ object UpdateRuntime {
      * K4d: uma leitura que oferece uma versão MENOR que a oferta atual só a troca se prova que o canal a retirou (carimbo igual ou
      * maior que o da oferta, ver [ManifestReading.provesWithdrawal]): é a volta do canal para a versão anterior, que é legítima. Um CDN
      * atrasado também oferece a versão anterior, com um manifesto MAIS VELHO, e então nada muda (nem o cache). Se a troca vale, o APK
-     * da versão que saiu também sai do disco. Deve ser chamado com [scopeLock] adquirido.
+     * da versão que saiu também sai do disco.
+     *
+     * K4e: se a oferta que sai é a da sessão aberta no diálogo do sistema (AwaitingConfirmation), a sessão é abandonada e a tela passa
+     * a oferecer a versão anterior: sem isso a dona ainda instalaria a versão retirada. Só vale para versão MENOR (a volta do canal):
+     * uma versão igual ou maior não mexe no diálogo que a dona está prestes a confirmar. Deve ser chamado com [scopeLock] adquirido.
      */
     private fun acceptReadingOfferLocked(appContext: Context, candidate: VerifiedUpdate, readingIssuedAt: Long) {
         val store = storeFor(appContext)
@@ -423,7 +427,10 @@ object UpdateRuntime {
         rememberOfferStamp(candidate.versionCode, readingIssuedAt)
         runCatching { store?.writeCachedUpdate(candidate, readingIssuedAt) }
         if (isOperationRunningLocked()) return
-        if (replaced != null) discardWithdrawnOffer(appContext, replaced)
+        if (replaced != null) {
+            if (_state.value is UpdateCheckState.AwaitingConfirmation) abandonActiveSession(appContext)
+            discardWithdrawnOffer(appContext, replaced)
+        }
         when (val state = _state.value) {
             is UpdateCheckState.NotConfigured,
             is UpdateCheckState.Idle,
@@ -439,6 +446,10 @@ object UpdateRuntime {
                 if (candidate != state.update) {
                     _state.value = state.copy(update = candidate)
                 }
+            }
+            is UpdateCheckState.AwaitingConfirmation -> if (replaced != null) {
+                _availableBannerUpdate.value = candidate
+                _state.value = UpdateCheckState.Available(candidate)
             }
             else -> Unit
         }
