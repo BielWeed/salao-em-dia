@@ -8,7 +8,8 @@ import android.content.Context
  * trava de segurança do robô, e apagar os dados locais do robô não apaga o histórico de quedas.
  *
  * Tudo é gravado com apply(): são marcas informativas, algumas gravadas na thread principal, e um commit() bloqueante
- * aqui já travou a suíte inteira uma vez (16/12/2026). Leitura no mesmo processo enxerga o valor na hora.
+ * aqui já travou a suíte inteira uma vez (16/12/2026). Leitura no mesmo processo enxerga o valor na hora. Única exceção:
+ * [markPauseReleasedAndAlive], que precisa saber se chegou ao disco antes de a pausa ser liberada (uma gravação pequena e rara).
  */
 internal class RobotWatchState(context: Context, private val now: () -> Long = System::currentTimeMillis) {
     private val preferences = context.applicationContext.getSharedPreferences(FILE, Context.MODE_PRIVATE)
@@ -249,6 +250,22 @@ internal class RobotWatchState(context: Context, private val now: () -> Long = S
      */
     fun markPauseReleased(at: Long) = synchronized(BLIND_LOCK) {
         if (at > mergeBarrierAt) preferences.edit().putLong(KEY_BLIND_MERGE_BARRIER_AT, at).apply()
+    }
+
+    /**
+     * Fim de uma pausa do limite por hora, em UMA gravação: a barreira de junção ([markPauseReleased]) e o sinal de vida puxado para o
+     * fim da pausa (só se já havia um sinal de vida, e nunca para trás). `commit()` e não `apply()`: quem chama grava `paused = false`
+     * DEPOIS desta gravação, e só pode fazê-lo se ela chegou ao disco. Um processo que morre entre as duas deixa o robô pausado e a
+     * liberação roda de novo; rodar duas vezes não muda nada (a barreira e o sinal de vida só crescem). Devolve `true` se gravou
+     * (ou se nada havia a mudar) e `false` se o disco recusou: nesse caso nada foi gravado e a pausa não deve ser liberada.
+     */
+    fun markPauseReleasedAndAlive(at: Long): Boolean = synchronized(BLIND_LOCK) {
+        if (at <= 0L) return@synchronized true
+        val editor = preferences.edit()
+        if (at > mergeBarrierAt) editor.putLong(KEY_BLIND_MERGE_BARRIER_AT, at)
+        val alive = lastAliveAt
+        if (alive > 0L && at > alive) editor.putLong(KEY_LAST_ALIVE_AT, at)
+        editor.commit()
     }
 
     private val mergeBarrierAt: Long
