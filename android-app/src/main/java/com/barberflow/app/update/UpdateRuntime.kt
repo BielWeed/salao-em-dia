@@ -541,19 +541,24 @@ object UpdateRuntime {
         }
     }
 
+    /**
+     * Traz a oferta do cache para a tela. Ler, decidir e gravar rodam sob [scopeLock], a mesma trava de quem grava e retira a oferta (K4p):
+     * antes a leitura ficava fora dela, e uma oferta retirada no meio voltava para a tela, ou o `null` de uma oferta vencida apagava a versão
+     * válida que o vigia gravou no meio. O `null` só vale para a versão que foi lida.
+     */
     private fun hydrateCachedUpdate(appContext: Context) {
         if (!selfUpdateEnabled() || configProvider() == null) return
-        val store = SharedPrefsUpdateCheckStore(appContext)
-        val cached = runCatching { store.readCachedUpdate() }.getOrNull() ?: return
-        val nowMs = clockMillis()
-        if (cached.versionCode <= installedVersionCodeProvider() || isUpdateExpired(cached, nowMs)) {
-            runCatching { store.writeCachedUpdate(null) }
-            if (_availableBannerUpdate.value == cached) {
-                _availableBannerUpdate.value = null
-            }
-            return
-        }
         synchronized(scopeLock) {
+            val store = SharedPrefsUpdateCheckStore(appContext)
+            val cached = runCatching { store.readCachedUpdate() }.getOrNull() ?: return
+            val nowMs = clockMillis()
+            if (cached.versionCode <= installedVersionCodeProvider() || isUpdateExpired(cached, nowMs)) {
+                clearCachedUpdateIfVersion(appContext, cached.versionCode)
+                if (_availableBannerUpdate.value == cached) {
+                    _availableBannerUpdate.value = null
+                }
+                return
+            }
             // K4n: o carimbo do disco entra na memória do processo novo junto com a oferta; sem ele, depois de o cache sair (a instalação
             // falhou) a K4a ficava sem como saber o carimbo da oferta que a tela ainda mostra.
             rememberOfferStamp(cached.versionCode, offerIssuedAtLocked(store, cached))
