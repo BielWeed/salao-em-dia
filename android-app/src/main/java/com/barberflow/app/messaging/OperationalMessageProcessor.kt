@@ -679,6 +679,7 @@ class OperationalMessageProcessor(
                             binding = effectiveBinding.copy(clientId = existingClient),
                             items = dispatchItems,
                             carriedOutboxId = carriedRetryId,
+                            bookedSlots = snapshotBookedSlots(dispatchItems),
                         )
                     }
                     OperationalQuotaResult.CONVERSATION_MINUTE_LIMIT,
@@ -899,17 +900,19 @@ class OperationalMessageProcessor(
                         if (confirmation.nextAttemptAt > currentTime) dao.resetPendingOutboxBackoff(confirmation.id)
                     }
                     if (notice.nextAttemptAt > currentTime) dao.resetPendingOutboxBackoff(notice.id)
+                    val noticeItems = listOf(
+                        DispatchItem(
+                            notice.id,
+                            isConfirmation = combinedConfirmations.isNotEmpty(),
+                            isNotice = true,
+                            confirmationIds = combinedConfirmations.map { it.id },
+                        ),
+                    )
                     return@withTransaction TransactionOutcome.Dispatch(
                         savedBinding,
-                        listOf(
-                            DispatchItem(
-                                notice.id,
-                                isConfirmation = combinedConfirmations.isNotEmpty(),
-                                isNotice = true,
-                                confirmationIds = combinedConfirmations.map { it.id },
-                            ),
-                        ),
+                        noticeItems,
                         carriedOutboxId = notice.id.takeIf { it !in batchOutboxIds },
+                        bookedSlots = snapshotBookedSlots(noticeItems),
                     )
                 }
                 cancelAllPending()
@@ -949,7 +952,7 @@ class OperationalMessageProcessor(
                 TransactionOutcome.Nothing
             } else {
                 val carriedId = lastReply?.takeIf { id -> id !in batchOutboxIds && dispatchItems.any { it.outboxId == id } }
-                TransactionOutcome.Dispatch(savedBinding, dispatchItems, carriedOutboxId = carriedId)
+                TransactionOutcome.Dispatch(savedBinding, dispatchItems, carriedOutboxId = carriedId, bookedSlots = snapshotBookedSlots(dispatchItems))
             }
         } } catch (_: StaleBatchException) {
             ownerNotices.clear()
@@ -1010,9 +1013,9 @@ class OperationalMessageProcessor(
                 val deferGate: suspend (String) -> Boolean = {
                     DataMaintenanceLock.isMaintenanceActive || !enabled() || !snapshotCurrent()
                 }
-                // O horário que cada confirmação descreve, agora, antes de qualquer espera: quem cancelar a linha DE PROPÓSITO
-                // durante ela (a dona remarcou, ou trocou o cliente) muda o horário junto, e a diferença o denuncia.
-                val bookedSlots = snapshotBookedSlots(outcome.items)
+                // O horário que cada confirmação descreve, tirado dentro da transação que a gravou: quem cancelar a linha DE PROPÓSITO
+                // durante a espera (a dona remarcou, ou trocou o cliente) muda o horário junto, e a diferença o denuncia.
+                val bookedSlots = outcome.bookedSlots
                 var finalResult: SendResult? = null
                 var anySent = false
                 for ((index, item) in outcome.items.withIndex()) {
@@ -1684,6 +1687,8 @@ class OperationalMessageProcessor(
             val binding: ConversationBinding,
             val items: List<DispatchItem>,
             val carriedOutboxId: String? = null,
+            /** O horário de cada confirmação, tirado na MESMA transação que a gravou (a dona não remarca entre o commit e o retrato). */
+            val bookedSlots: Map<String, BookedSlot> = emptyMap(),
         ) : TransactionOutcome
     }
     private class StaleBatchException : RuntimeException()

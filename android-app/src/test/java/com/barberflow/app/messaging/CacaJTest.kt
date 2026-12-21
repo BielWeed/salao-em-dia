@@ -110,6 +110,33 @@ class CacaJTest : BarberWaitingTestBase() {
         assertFalse("pausa nao muda o horario: a confirmacao perdida avisa", settings.dismissedConfirmationWarnings.isEmpty())
         assertTrue(settings.isConfirmationWarningRecorded("reply:j2k-c1"))
     }
+    @Test fun `caca G6 - the owner reschedules between the commit of the booking and the start of the dispatch - the slot snapshot is the recorded one and nothing warns`() = runBlocking {
+        goToReview()
+        t += 2_000L
+        var notices = 0
+        // O aviso ao dono sai DEPOIS do commit e ANTES do despacho: e a janela em que a dona remarca. O retrato do horario tem que ser o
+        // da transacao que gravou a confirmacao, nao o de depois.
+        val processor = OperationalMessageProcessor(
+            db, gated, { !settings.paused }, now = { t }, onDispatch = { expected = it }, settings = settings,
+            onOwnerNotice = {
+                if (notices++ == 0) {
+                    val booked = confirmedBookings().single()
+                    val length = booked.endsAtEpochMs - booked.startsAtEpochMs
+                    val newStart = booked.startsAtEpochMs + 30 * minute
+                    assertTrue(BookingStore(db).reschedule(booked.id, newStart, newStart + length))
+                }
+            },
+        )
+        assertNull(processor.process(batch(event("g6-c1", "1", t))))
+        assertTrue("o aviso ao dono saiu", notices > 0)
+        assertEquals("CANCELLED", db.dao().outboxMessage("reply:g6-c1")?.state)
+        assertTrue(fake.sent.isEmpty())
+        assertTrue(
+            "a dona remarcou: a confirmacao velha foi cancelada de proposito: ${settings.dismissedConfirmationWarnings}",
+            settings.dismissedConfirmationWarnings.isEmpty(),
+        )
+    }
+
     // ---------- J2b: a confirmacao DE UM CANCELAMENTO que se perde avisa a dona (decisao da hub, revisao do J5) ----------
 
     /** Um horario futuro do cliente ligado a conversa, para ele cancelar pelo robo. */
