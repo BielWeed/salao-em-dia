@@ -83,28 +83,21 @@ class CacaJUpdateNoticeTest {
         assertEquals(UpdateCheckState.UpToDate, UpdateRuntime.state.value)
     }
 
-    /** O vigia avisa a versao 35 (manifesto lido por ele) e a deixa na bandeja. */
-    private fun watchdogNotifiesV35(): VerifiedUpdate {
-        val v35 = update(installed + 1)
-        UpdateBackgroundCheck.manifestFetcher = { _, _, _ -> v35 }
-        assertTrue("o vigia avisou a versao 35", UpdateBackgroundCheck.runIfDue(context))
-        assertNotNull(trayNotice())
-        assertEquals(v35.versionCode, store.readLastNotifiedVersionCode())
-        assertFalse(store.isNotificationCleared())
-        return v35
-    }
+
 
     @Test fun `caca J1 - race - the open-app check that read an older manifest while the watchdog was notifying does not burn the notice`() = runBlocking {
         val v35 = update(installed + 1)
         // A consulta da abertura sai primeiro e le o manifesto VELHO (sem a 35); enquanto a resposta dela volta, o vigia le o novo,
         // grava o aviso da 35 e o poe na bandeja. Quando a consulta da abertura termina, ela so sabe que leu "sem versao".
-        UpdateBackgroundCheck.manifestFetcher = { _, _, _ -> v35 }
-        UpdateRuntime.manifestFetcher = {
+        // Carimbos de verdade: o manifesto velho da abertura (1_000) e anterior ao novo do vigia (2_000).
+        UpdateBackgroundCheck.manifestReader = { _, _, _ -> ManifestReading(v35, 2_000L) }
+        UpdateRuntime.manifestReader = {
             assertTrue("o vigia avisou a versao 35 no meio da consulta", UpdateBackgroundCheck.runIfDue(context))
-            null
+            ManifestReading(null, 1_000L)
         }
         UpdateRuntime.runStartupTasks(context)
         assertEquals(v35.versionCode, store.readLastNotifiedVersionCode())
+        assertEquals("o aviso guardou o carimbo do manifesto novo", 2_000L, store.readLastNotifiedManifestIssuedAt())
         assertFalse("o manifesto lido era mais velho que o do aviso: nao prova que a 35 saiu", store.isNotificationCleared())
         assertNotNull("o aviso da 35, que ainda vale, continua na bandeja", trayNotice())
         // E, se fosse apagado, nao voltava: `notifyIfNew` recusa versao <= a ultima avisada.
@@ -112,9 +105,9 @@ class CacaJUpdateNoticeTest {
     }
 
     @Test fun `caca J1 - CDN still serving the old manifest to the manual check does not burn the notice`() {
-        watchdogNotifiesV35()
+        watchdogNotifiesV35From(issuedAt = 2_000L)
         clock += 3 * 60_000L
-        UpdateRuntime.manifestFetcher = { null }
+        UpdateRuntime.manifestReader = { ManifestReading(null, 1_000L) }
         UpdateRuntime.checkForUpdates(context)
         awaitUpToDate()
         // A consulta manual marca a tela e SO DEPOIS decide sobre o aviso (fora da trava da tela): dar tempo dela terminar antes de
@@ -125,16 +118,17 @@ class CacaJUpdateNoticeTest {
     }
 
     @Test fun `caca J1 - CDN still serving the old manifest to the watchdog does not burn the notice`() {
-        watchdogNotifiesV35()
+        watchdogNotifiesV35From(issuedAt = 2_000L)
         clock += UpdateBackgroundCheck.INTERVAL_MS + 1_000L
-        UpdateBackgroundCheck.manifestFetcher = { _, _, _ -> null }
+        UpdateBackgroundCheck.manifestReader = { _, _, _ -> ManifestReading(null, 1_000L) }
         UpdateBackgroundCheck.runIfDue(context)
         assertFalse("manifesto mais velho que o do aviso nao limpa", store.isNotificationCleared())
         assertNotNull(trayNotice())
     }
 
     @Test fun `caca J1 control - failed fetch never clears`() = runBlocking {
-        watchdogNotifiesV35()
+        // Aviso COM carimbo: so a regra de "so limpa com resposta do canal" o segura.
+        watchdogNotifiesV35From(issuedAt = 1_000L)
         clock += 65 * 60_000L
         UpdateRuntime.manifestFetcher = { throw java.io.IOException("sem rede") }
         UpdateRuntime.runStartupTasks(context)
@@ -149,7 +143,8 @@ class CacaJUpdateNoticeTest {
             .putBoolean(SharedPrefsUpdateCheckStore.KEY_NOTIFICATION_CLEARED, false)
             .commit()
         clock += 65 * 60_000L
-        UpdateRuntime.manifestFetcher = { null }
+        // Leitura COM carimbo (posterior a qualquer coisa): so a falta do carimbo do AVISO impede a limpeza.
+        UpdateRuntime.manifestReader = { ManifestReading(null, 2_000L) }
         UpdateRuntime.runStartupTasks(context)
         assertFalse("sem carimbo guardado nao ha como provar: o aviso fica", store.isNotificationCleared())
         assertNull("nada foi postado nem apagado aqui", trayNotice())

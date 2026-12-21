@@ -320,13 +320,15 @@ class UpdateBackgroundCheckTest {
     @Test(timeout = 30_000)
     fun `caca G1 - control - failed fetch does not take the notice off the tray`() {
         val v = installedVersion + 1
-        UpdateBackgroundCheck.manifestFetcher = { _, _, _ -> verified(v) }
+        // Aviso COM carimbo: so a regra de "so limpa com resposta do canal" o segura (sem carimbo ele ja nunca limparia).
+        UpdateBackgroundCheck.manifestReader = { _, _, _ -> ManifestReading(verified(v), clock) }
         UpdateBackgroundCheck.runIfDue(context)
         assertNotNull(updateNotification())
+        assertEquals("o aviso guardou o carimbo do manifesto", clock, store.readLastNotifiedManifestIssuedAt())
 
         // Rede fora: nao se sabe se a versao foi retirada, o aviso fica.
         clock += UpdateBackgroundCheck.INTERVAL_MS + 1_000L
-        UpdateBackgroundCheck.manifestFetcher = { _, _, _ -> throw IOException("sem internet") }
+        UpdateBackgroundCheck.manifestReader = { _, _, _ -> throw IOException("sem internet") }
         UpdateBackgroundCheck.runIfDue(context)
         assertNotNull("sem resposta do canal o aviso continua", updateNotification())
     }
@@ -334,11 +336,15 @@ class UpdateBackgroundCheckTest {
     @Test(timeout = 30_000)
     fun `caca G1 - control - version still offered keeps its notice`() {
         val v = installedVersion + 1
-        UpdateBackgroundCheck.manifestFetcher = { _, _, _ -> verified(v) }
+        // Aviso COM carimbo e uma leitura POSTERIOR que ainda oferece a versao: o carimbo posterior sozinho limparia o aviso se a
+        // checagem tratasse "versao ainda oferecida" como retirada.
+        var servedIssuedAt = clock
+        UpdateBackgroundCheck.manifestReader = { _, _, _ -> ManifestReading(verified(v), servedIssuedAt) }
         UpdateBackgroundCheck.runIfDue(context)
         assertNotNull(updateNotification())
 
         clock += UpdateBackgroundCheck.INTERVAL_MS + 1_000L
+        servedIssuedAt = clock
         UpdateBackgroundCheck.runIfDue(context)
         assertNotNull("a versao segue no canal: o aviso fica", updateNotification())
     }

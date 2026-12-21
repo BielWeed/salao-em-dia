@@ -119,7 +119,8 @@ class UpdateWithdrawnNoticeTest {
         val v35 = update(installed + 1)
         val store = postNoticeFor(v35)
         clock += 65 * 60_000L
-        UpdateRuntime.manifestFetcher = { v35 }
+        // Leitura POSTERIOR ao aviso que ainda oferece a 35: o carimbo sozinho limparia se "versão ainda oferecida" valesse como retirada.
+        UpdateRuntime.manifestReader = { ManifestReading(v35, noticeIssuedAt + 60_000L) }
         UpdateRuntime.runStartupTasks(context)
         assertFalse("a versão avisada segue no canal: o aviso fica", store.isNotificationCleared())
     }
