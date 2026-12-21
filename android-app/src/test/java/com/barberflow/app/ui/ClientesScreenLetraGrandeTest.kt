@@ -3,6 +3,7 @@ package com.barberflow.app.ui
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
+import com.barberflow.app.clientesconversas.ClientesTextos
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
 import org.junit.Test
@@ -107,5 +108,15 @@ class ClientesScreenLetraGrandeTest : ClientesTelaHarness() {
         semearElenco()
         abrirTela(escala = 2f)
         capturar("t7-12b-letra-2x")
+    }
+
+    @Test
+    fun `foto 02d erro ao carregar na tela`() {
+        comFoto()
+        semearElenco()
+        abrirTela()
+        dados = lerDados().copy(conversationsFailed = true)
+        esperar("a tela de erro apareceu") { texts().contains(ClientesTextos.ERRO_TITULO) }
+        capturar("t18-02d-erro-na-tela")
     }
 }

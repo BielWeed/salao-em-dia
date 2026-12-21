@@ -92,7 +92,7 @@ import com.barberflow.app.clientesconversas.ClienteEditarSheet
 import com.barberflow.app.clientesconversas.ClienteLinha
 import com.barberflow.app.clientesconversas.ClienteLinhaModelo
 import com.barberflow.app.clientesconversas.ClientesAcoes
-import com.barberflow.app.clientesconversas.ClientesAvisoConversas
+import com.barberflow.app.clientesconversas.ClientesErro
 import com.barberflow.app.clientesconversas.ClientesFiltros
 import com.barberflow.app.clientesconversas.ClientesTextos
 import com.barberflow.app.clientesconversas.ClientesVazioBloqueados
@@ -219,11 +219,13 @@ internal fun ClientesScreen(
     // A Hoje (cartão "Conversas esperando você" e banner do robô) pede a lista já em "Com você"; o app apaga o pedido assim que a tela o atende.
     abrirComVoce: Boolean = false,
     onComVoceAtendido: () -> Unit = {},
+    // O "Tentar de novo" da 02d: o app relê tudo (o mesmo `dbRetry` da tela de erro de leitura).
+    onTentarDeNovo: () -> Unit = {},
 ) {
     val robot by rememberRobotStatus(db)
     ClientesTela(
         db = db, data = data, host = host, robot = robot,
-        abrirComVoce = abrirComVoce, onComVoceAtendido = onComVoceAtendido,
+        abrirComVoce = abrirComVoce, onComVoceAtendido = onComVoceAtendido, onTentarDeNovo = onTentarDeNovo,
     )
 }
 
@@ -246,6 +248,8 @@ internal fun ClientesTela(
     onComVoceAtendido: () -> Unit = {},
     // A agenda do celular: só o teste troca (nulo = a de verdade, que lê com a permissão que a dona deu).
     fonteDeContatos: ContatosFonte? = null,
+    // O "Tentar de novo" da 02d (leitura das conversas falhou): o app relê tudo.
+    onTentarDeNovo: () -> Unit = {},
 ) {
     var filtro by rememberSaveable { mutableStateOf(FiltroClientes.TODOS) }
     var query by rememberSaveable { mutableStateOf("") }
@@ -324,7 +328,8 @@ internal fun ClientesTela(
     SincronizarNomesAoEntrar(db = db, fonte = fonteDeContatos, fluxo = fluxoContatos)
 
     val carregando = !(data.clientsLoaded && data.messagingBindingsLoaded)
-    val modelo = remember(data.clients, data.messagingBindings, data.conversations, data.appointments, data.zone, nowEpochMs, filtro, query) {
+    // 02d: se a leitura das conversas falhou, a lista não é confiável (o estado de cada pessoa vem delas): só a tela de erro, filtros sem número.
+    val modelo = remember(data.clients, data.messagingBindings, data.conversations, data.appointments, data.zone, nowEpochMs, filtro, query, data.conversationsFailed) {
         montarClientes(
             clients = data.clients,
             bindings = data.messagingBindings,
@@ -334,6 +339,7 @@ internal fun ClientesTela(
             zone = data.zone,
             filtro = filtro,
             busca = query,
+            erro = data.conversationsFailed,
         )
     }
     // Sem nenhum cadastrado nem bloqueado os filtros somem (só há "Nenhum cliente ainda"): quem estava num filtro quando isso
@@ -440,11 +446,6 @@ internal fun ClientesTela(
                     busy = host.busy,
                     modifier = lateral.padding(top = 4.dp),
                 )
-            }
-            if (data.conversationsFailed) {
-                item(key = "aviso-conversas", contentType = "aviso") {
-                    ClientesAvisoConversas(modifier = lateral.padding(top = 12.dp))
-                }
             }
             if (waiting.isNotEmpty()) {
                 item(key = "waiting-for-barber", contentType = "waiting") {
@@ -586,8 +587,8 @@ internal fun ClientesTela(
                             onAction = { query = "" },
                             modifier = lateral.padding(top = 12.dp),
                         )
-                        // A leitura que falha derruba o app inteiro numa tela própria (OperationalApp); aqui nunca chega.
-                        VazioClientes.ERRO -> Unit
+                        // As outras leituras que falham derrubam o app numa tela própria (OperationalApp); esta (as conversas) fica aqui.
+                        VazioClientes.ERRO -> ClientesErro(onTentarDeNovo = onTentarDeNovo, modifier = lateral.padding(top = 12.dp))
                     }
                 }
             }

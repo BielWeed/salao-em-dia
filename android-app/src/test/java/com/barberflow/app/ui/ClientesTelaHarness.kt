@@ -48,6 +48,7 @@ abstract class ClientesTelaHarness : ClientesSheetHarness() {
 
     /** A agenda do celular de mentira (T11 a T14). Nula: a tela usa a de verdade, que sem permissão nada lê. */
     internal var fonteDeContatos: ContatosFonte? = null
+    internal var aoTentarDeNovo: () -> Unit = {}
 
     /** Tirar e pôr a tela de volta é o que a troca de aba faz: a tela sai da composição e entra de novo (uma "volta à tela"). */
     protected var telaVisivel by mutableStateOf(true)
@@ -64,6 +65,7 @@ abstract class ClientesTelaHarness : ClientesSheetHarness() {
         pedidoComVoce = false
         pedidosAtendidos.set(0)
         fonteDeContatos = null
+        aoTentarDeNovo = {}
         telaVisivel = true
         relogioDaFaixa = { kotlinx.coroutines.delay(it) }
     }
@@ -119,6 +121,7 @@ abstract class ClientesTelaHarness : ClientesSheetHarness() {
                     abrirComVoce = pedidoComVoce,
                     onComVoceAtendido = { pedidosAtendidos.incrementAndGet(); pedidoComVoce = false },
                     fonteDeContatos = fonteDeContatos,
+                    onTentarDeNovo = { aoTentarDeNovo() },
                 )
             }
         }

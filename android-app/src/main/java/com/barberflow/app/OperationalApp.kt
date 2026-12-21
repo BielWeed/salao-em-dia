@@ -534,6 +534,8 @@ internal fun OperationalApp(
                             abrirComVoce = nav.clientesComVoce,
                             // Direto em `nav` (não por `go`): atender o pedido não é navegar e não pode apagar o aviso na tela.
                             onComVoceAtendido = { nav = nav.consumeClientesComVoce() },
+                            // 02d: relê tudo, e a falha das conversas se zera junto (o estado é chaveado por dbRetry).
+                            onTentarDeNovo = { dbRetry += 1 },
                         )
                     }
                     MainTab.BARBEARIA -> BarbeariaScreen(db, data, host, nav.barbeariaSection, barbeariaSectionRequest)

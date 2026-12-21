@@ -32,10 +32,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
-import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -96,33 +94,6 @@ internal fun ClientesVazioComVoce(modifier: Modifier = Modifier, roboCuidando: B
             if (roboCuidando) ClientesTextos.VAZIO_COM_VOCE_TEXTO else ClientesTextos.VAZIO_COM_VOCE_TEXTO_ROBO_PARADO,
             tamanho = 14.sp, linha = 20.sp, modifier = Modifier.padding(top = 10.dp, start = 24.dp, end = 24.dp),
         )
-    }
-}
-
-/**
- * As conversas não puderam ser lidas, mas os clientes sim: um aviso curto e calmo acima da lista, anunciado sem interromper
- * (liveRegion Polite). Não é a tela de erro (02d): nada some e não há botão aqui. A leitura das conversas NÃO se refaz sozinha:
- * só volta quando o app relê tudo (`dbRetry`, o "Tentar de novo" da tela de erro de leitura) ou ao reabrir o app.
- */
-@Composable
-internal fun ClientesAvisoConversas(modifier: Modifier = Modifier) {
-    val cores = MaterialTheme.colorScheme
-    Surface(
-        modifier = modifier.fillMaxWidth().semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Polite },
-        shape = RoundedCornerShape(16.dp),
-        color = cores.surface,
-        border = BorderStroke(1.dp, cores.outlineVariant),
-    ) {
-        Row(Modifier.padding(horizontal = 16.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-            Icon(Icons.Outlined.WarningAmber, contentDescription = null, tint = BarberColors.WaitingText, modifier = Modifier.size(20.dp))
-            Spacer(Modifier.width(12.dp))
-            Text(
-                text = ClientesTextos.CONVERSAS_NAO_CONFERIDAS,
-                style = MaterialTheme.typography.bodyMedium,
-                color = cores.onSurface,
-                modifier = Modifier.weight(1f),
-            )
-        }
     }
 }
 
