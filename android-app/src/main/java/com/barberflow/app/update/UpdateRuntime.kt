@@ -550,6 +550,9 @@ object UpdateRuntime {
             return
         }
         synchronized(scopeLock) {
+            // K4n: o carimbo do disco entra na memória do processo novo junto com a oferta; sem ele, depois de o cache sair (a instalação
+            // falhou) a K4a ficava sem como saber o carimbo da oferta que a tela ainda mostra.
+            rememberOfferStamp(cached.versionCode, offerIssuedAtLocked(store, cached))
             if (isOperationRunningLocked()) return
             when (val current = _state.value) {
                 is UpdateCheckState.NotConfigured,
