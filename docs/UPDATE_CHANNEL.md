@@ -73,8 +73,80 @@ As chaves e o manifesto são gerados localmente pelo módulo `:license-tool`, us
 - Lê `applicationId`, `versionCode` e `versionName` direto do `output-metadata.json` gerado pelo Android Gradle Plugin.
 - Calcula o SHA-256 do APK exato.
 - Define `issuedAt = agora - 24h` (tolerância a relógios ligeiramente atrasados) e `expiresAt = issuedAt + dias` (padrão 120, máximo 180).
-- Recusa publicar se `--anterior` tiver `versionCode >= novo`.
+- Recusa publicar se `--anterior` tiver `versionCode >= novo`. Para **retirar** uma versão o `versionCode` é, de propósito, menor que o do canal, e então `--anterior` fica de fora (ver "Retirar uma versão do canal").
 - Assina com `chave-atualizacao.pk8` (`SHA256withECDSA`) e **auto-confere** o arquivo salvo reabrindo com a chave pública e rodando a mesma regra de validação do app.
+
+## Retirar uma versão do canal
+
+Para tirar do ar a versão N (a que está no canal) para quem ainda não atualizou, **publique um manifesto NOVO, assinado agora, da versão anterior (N-1)**. **Nunca** use `git revert` (nem volte um commit) na branch `canal-atualizacao`: isso devolve o manifesto antigo com o carimbo `issuedAt` ANTIGO.
+
+Por quê: o app só tira o aviso "Nova versão" da bandeja quando o manifesto que ele leu prova que a versão saiu do canal, e a prova é o `issuedAt` do manifesto lido ser igual ou posterior ao `issuedAt` guardado junto com o aviso (`clearIfWithdrawn`). Com o carimbo antigo de volta, a leitura parece "mais velha que o aviso" (é o mesmo que um CDN atrasado servindo o manifesto antigo), o aviso da versão retirada fica preso na bandeja, a tela diz que o app está na versão mais nova e a dona ainda pode instalar a versão retirada. Com um manifesto novo, o app lê um manifesto sem versão nova e de carimbo posterior, tira o aviso da bandeja e a oferta da tela (em até 1 hora, na abertura do app ou em "Procurar atualização").
+
+Quem **já** instalou a N continua com ela: o Android não aceita instalar por cima uma versão com `versionCode` menor. A correção para esses aparelhos é sempre publicar uma versão com `versionCode` maior.
+
+Por que **sem `--anterior`**: a ferramenta compara o `versionCode` do APK com o do manifesto passado em `--anterior` e recusa menor ou igual (`UpdateManifestPublisher.publish`: "A versão nova ... precisa ser maior que a do manifesto anterior"). Na retirada o `versionCode` é MENOR que o do canal; só sem `--anterior` a ferramenta o aceita. É a única situação em que `--anterior` fica de fora, e a conferência do carimbo no passo R4 existe para compensar.
+
+Precisa do APK da N-1 (o mesmo que está na Release `v<versionName da N-1>`) e da chave de atualização, como numa publicação normal. Nenhum caminho de chave entra nestes comandos: a ferramenta usa a pasta de cofre padrão.
+
+```powershell
+$ant   = '0.5.30'                                 # versão a voltar a oferecer (a que tem Release v$ant)
+$ret   = "$env:TEMP\barberflow-retirada"          # pasta vazia só para isto
+if (Test-Path $ret) { Remove-Item -Recurse -Force $ret }
+New-Item -ItemType Directory -Force $ret | Out-Null
+$canal = "$env:TEMP\barberflow-canal"
+if (Test-Path $canal) { Remove-Item -Recurse -Force $canal }
+git clone --branch canal-atualizacao --single-branch https://github.com/BielWeed/bgod.git $canal
+```
+
+**R1. Baixar o APK da versão anterior** (o arquivo que os aparelhos baixariam; o manifesto amarra o SHA-256 dele, então não serve recompilar: o APK sairia diferente byte a byte):
+
+```powershell
+gh release download "v$ant" --repo BielWeed/bgod --pattern android-app-release.apk --dir $ret
+& "$env:ANDROID_HOME\build-tools\34.0.0\aapt2.exe" dump badging "$ret\android-app-release.apk" | Select-String '^package:'
+```
+
+Tem de aparecer `name='com.barberflow.app'` e o `versionCode`/`versionName` da versão anterior (use a pasta de `build-tools` que existir no seu Android SDK). Anote os dois.
+
+**R2. Metadados.** A ferramenta lê `output-metadata.json` ao lado do APK. O do build antigo costuma não estar guardado (a partir da próxima publicação, copie-o junto do APK: `Copy-Item android-app\build\outputs\apk\release\output-metadata.json $out`). Sem ele, escreva o mínimo com os valores do `aapt2` acima (troque `36` e `0.5.30` pelos da versão anterior):
+
+```powershell
+@'
+{"applicationId":"com.barberflow.app","elements":[{"outputFile":"android-app-release.apk","versionCode":36,"versionName":"0.5.30"}]}
+'@ | Set-Content -Encoding UTF8 "$ret\output-metadata.json"
+```
+
+**R3. Gerar e assinar** (a mesma ferramenta de sempre, com o APK e os metadados de `$ret`, **sem `--anterior`** e com a `--url` da Release da versão anterior):
+
+```powershell
+.\gradlew.bat --no-daemon :license-tool:run --args="atualizacao-manifesto --apk $($ret -replace '\\','/')/android-app-release.apk --metadata $($ret -replace '\\','/')/output-metadata.json --url https://github.com/BielWeed/bgod/releases/download/v$ant/android-app-release.apk --dias 120 --saida $($ret -replace '\\','/')/manifest.json"
+```
+
+Saída esperada: `Manifesto gerado e auto-conferido com sucesso`, com a versão anterior.
+
+**R4. Conferir o carimbo antes de subir.** O manifesto novo tem de ter `issuedAt` MAIOR que o do que está no canal (o da versão retirada) e `versionCode` MENOR; se não for, o aviso não sai da bandeja:
+
+```powershell
+function Get-Carimbo($arq) {
+  $b64 = (Get-Content $arq -Raw | ConvertFrom-Json).payload
+  [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($b64)) | ConvertFrom-Json
+}
+$velho = Get-Carimbo "$canal\manifest.json"
+$novo  = Get-Carimbo "$ret\manifest.json"
+"canal: versionCode $($velho.versionCode) issuedAt $($velho.issuedAt)"
+"novo : versionCode $($novo.versionCode) issuedAt $($novo.issuedAt)"
+if ($novo.issuedAt -gt $velho.issuedAt -and $novo.versionCode -lt $velho.versionCode) { 'OK: carimbo novo e versao anterior' } else { 'PARE: nao suba este manifesto' }
+```
+
+**R5. Subir e conferir:**
+
+```powershell
+Copy-Item -Force "$ret\manifest.json" "$canal\manifest.json"
+git -C $canal add manifest.json
+git -C $canal commit -m "Canal: retirada da versao posterior a $ant"
+git -C $canal push origin canal-atualizacao
+```
+
+Depois do cache de uns 5 minutos do `raw.githubusercontent.com`, o conteúdo do canal tem de ser igual ao de `$ret\manifest.json`. Aparelho que já tinha o aviso da versão retirada gravado por uma versão do app **anterior à 0.5.31** (sem o carimbo guardado) não tira o aviso por retirada: ele sai quando o aparelho instalar uma versão igual ou maior que a avisada ou quando sair uma versão maior ainda.
 
 ## O que acontece se a chave do manifesto se perder
 
