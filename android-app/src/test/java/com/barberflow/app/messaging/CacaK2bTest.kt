@@ -116,19 +116,20 @@ class CacaK2bTest : BarberWaitingTestBase() {
     @Test fun `caca K2b - the watch file refuses the write - the robot stays paused and the release runs again once it can`() {
         val m1 = pauseAndProcessDies()
         val t0 = clock
-        val flaky = FlakyContext(context)
-        settings = MessagingSettings(flaky, now = { t })
+        // Disco de VERDADE recusando (SharedPreferencesImpl real, caca K3d): o commit aplica na memoria antes de gravar e nao desfaz.
+        val watchDisk = BrokenDisk(context.getSharedPreferences("robot_watch", Context.MODE_PRIVATE))
 
         // 10:42: a liberacao nao consegue gravar a barreira e o sinal de vida: nao pode soltar o robo sem eles.
         t = t0 + 42 * minute
-        flaky.watchFails = true
+        watchDisk.breakIt()
         assertTrue("sem gravar a barreira o robo segue pausado", settings.paused)
-        assertTrue("o disco ainda diz pausado", safetyPrefs.getBoolean("paused", false))
+        assertTrue("o disco ainda diz pausado", diskBoolean(sharedPrefsDiskText(safetyPrefs), "paused") == true)
         assertTrue("e continua sendo a pausa do limite por hora", settings.pausedOnlyForHourlyLimit())
-        assertEquals("o sinal de vida nao andou", t0 + 10 * minute, watch().lastAliveAt)
+        assertEquals("o sinal de vida no DISCO nao andou", t0 + 10 * minute, diskLong(watchDisk.diskText(), "listener_last_alive_at"))
+        assertEquals("a barreira nao chegou ao disco", null, diskLong(watchDisk.diskText(), "blind_window_merge_barrier_at"))
 
         // O disco volta: a liberacao roda de novo e tudo fica como se nada tivesse falhado.
-        flaky.watchFails = false
+        watchDisk.heal()
         reconnectAt1042AndProcess(m1)
     }
 
