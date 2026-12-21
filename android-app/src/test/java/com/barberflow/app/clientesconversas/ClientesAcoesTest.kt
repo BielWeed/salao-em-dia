@@ -18,6 +18,7 @@ import com.barberflow.app.data.ConversationSessionEntity
 import com.barberflow.app.data.MessagingBindingEntity
 import com.barberflow.app.data.OutboxEntity
 import com.barberflow.app.data.ProfessionalEntity
+import com.barberflow.app.data.ProfessionalServiceEntity
 import com.barberflow.app.data.ServiceEntity
 import com.barberflow.app.data.WorkingHoursEntity
 import com.barberflow.app.messaging.ConversationBindings
@@ -591,6 +592,7 @@ class ClientesAcoesTest {
         dao.saveSettings(BotSettingsEntity(paused = false))
         dao.saveService(ServiceEntity("cut", "Corte", 30, 1990))
         dao.saveProfessional(ProfessionalEntity("barber", "João"))
+        dao.saveProfessionalService(ProfessionalServiceEntity("barber", "cut"))
         dao.saveWorkingHours(WorkingHoursEntity("wed", "barber", 3, 9 * 60, 18 * 60))
         dao.saveClient(cliente("c-bruno", "Bruno Lima", "34997023344"))
         dao.saveMessagingBinding(conversa(brunoId, "Bruno Lima", "c-bruno"))
