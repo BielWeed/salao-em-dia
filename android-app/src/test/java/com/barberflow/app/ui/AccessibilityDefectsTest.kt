@@ -241,14 +241,18 @@ class AccessibilityDefectsTest : ShellHarness() {
         assertEquals("Expandido", hist.findClickableHeader("Histórico").config.getOrNull(SemanticsProperties.StateDescription))
         hist.assertNoArrowContentDescriptions("Abrir histórico", "Recolher histórico")
 
-        // 4) ConversasComponents: "Bloqueados"
-        val conv = relaunch(AppNavigationState().navigate(Destination.InstalacaoItem(InstallItem.CONVERSAS)))
+        // 4) Filtros de Clientes: o chip escolhido expõe `selected` (o cabeçalho recolhível "Bloqueados" da Conversas saiu com o painel)
+        val conv = relaunch(AppNavigationState().navigate(Destination.Tab(MainTab.CLIENTES)))
         conv.shows("Bloqueados")
-        assertEquals("Recolhido", conv.findClickableHeader("Bloqueados").config.getOrNull(SemanticsProperties.StateDescription))
-        conv.assertNoArrowContentDescriptions("Expandir bloqueados", "Recolher bloqueados")
+        fun chipEscolhido(nome: String): Boolean? = roots(conv).flatMap { it.walk().toList() }
+            .filter { node -> node.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty().any { it.startsWith(nome) } }
+            .firstNotNullOfOrNull { it.config.getOrNull(SemanticsProperties.Selected) }
+        assertEquals(true, chipEscolhido("Todos"))
+        assertEquals(false, chipEscolhido("Bloqueados"))
         conv.click("Bloqueados")
         conv.shows("Spam Comercial")
-        assertEquals("Expandido", conv.findClickableHeader("Bloqueados").config.getOrNull(SemanticsProperties.StateDescription))
+        assertEquals(true, chipEscolhido("Bloqueados"))
+        assertEquals(false, chipEscolhido("Todos"))
         conv.assertNoArrowContentDescriptions("Expandir bloqueados", "Recolher bloqueados")
 
         // 5) TeamSchedulePanel: "Jornada semanal" e "Folgas e bloqueios"
@@ -320,12 +324,12 @@ class AccessibilityDefectsTest : ShellHarness() {
         try {
             // 1) ClientesScreen: supportingText de nome e telefone inválidos
             val clientes = launch(AppNavigationState().navigate(Destination.Tab(MainTab.CLIENTES)))
-            clientes.click("Novo cliente")
+            clientes.click("Cadastrar à mão")
             clientes.shows("Adicionar cliente")
             clientes.click("Adicionar cliente")
             clientes.assertLiveRegion("Informe o nome do cliente.", LiveRegionMode.Assertive)
 
-            clientes.setText("Nome do cliente", "João")
+            clientes.setText("Nome", "João")
             clientes.setText("Telefone", "abc")
             clientes.click("Adicionar cliente")
             clientes.assertLiveRegion("Informe de 8 a 15 dígitos, sem letras, ou deixe em branco.", LiveRegionMode.Assertive)
@@ -530,18 +534,6 @@ class AccessibilityDefectsTest : ShellHarness() {
                 },
             )
 
-            // A3 Conversas SummaryMetricCard: contagem e rótulo mesclados no mesmo nó
-            val conv = relaunch(AppNavigationState().navigate(Destination.InstalacaoItem(InstallItem.CONVERSAS)))
-            conv.shows("Robô atendendo")
-            val convNodes = roots(conv).first().walk().toList()
-            assertTrue(
-                "SummaryMetricCard deve mesclar contagem e rótulo no mesmo nó",
-                convNodes.any { node ->
-                    val list = node.config.getOrNull(SemanticsProperties.Text).orEmpty().map { it.text }
-                    "Robô atendendo" in list && "1" in list
-                },
-            )
-
             // A3 OperationsHistoryPanel ReminderItemCard: colunas de horário e detalhes mescladas
             val hist = relaunch(AppNavigationState().navigate(Destination.InstalacaoItem(InstallItem.HISTORICO)))
             hist.shows("Maria")
@@ -672,7 +664,7 @@ class AccessibilityDefectsTest : ShellHarness() {
             assertFalse("inicial decorativa 'R' não deve aparecer na linha de Rafael; textos=$proRowTexts", "R" in proRowTexts)
             assertEquals("Rafael", proRowTexts.first())
 
-            // 3) Cartões de erro de leitura com liveRegion Polite (SettingsPanel e OperationalConversationsPanel)
+            // 3) Cartão de erro de leitura com liveRegion Polite (SettingsPanel). O da Conversas saiu com o painel.
             controller?.let { runCatching { it.pause().stop().destroy() } }
             controller = null
             settle()
@@ -680,15 +672,6 @@ class AccessibilityDefectsTest : ShellHarness() {
             val msgsError = launch(AppNavigationState().navigate(Destination.InstalacaoItem(InstallItem.MENSAGENS)))
             msgsError.assertLiveRegion("Não foi possível carregar as opções das mensagens.", LiveRegionMode.Polite)
 
-            controller?.let { runCatching { it.pause().stop().destroy() } }
-            controller = null
-            settle()
-            db.openHelper.writableDatabase.execSQL("DROP TABLE conversation_sessions")
-            val convError = launch(AppNavigationState().navigate(Destination.InstalacaoItem(InstallItem.CONVERSAS)))
-            convError.assertLiveRegion(
-                "Não foi possível carregar as conversas agora. Nada foi apagado.",
-                LiveRegionMode.Polite,
-            )
         } finally {
             agendaNowEpochMs = System::currentTimeMillis
         }

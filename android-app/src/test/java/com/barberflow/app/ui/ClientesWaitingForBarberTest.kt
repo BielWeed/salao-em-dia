@@ -187,7 +187,7 @@ class ClientesWaitingForBarberTest {
         val activity = launch(data(listOf(binding(chatMaria, maria)), emptyList()))
         assertTrue(texts(activity).any { it == "Maria Souza" })
         assertTrue(texts(activity).none { it.startsWith("Esperando atendimento") })
-        assertEquals(0, activity.count("Robô parado — esperando atendimento"))
+        assertEquals(0, activity.count("Pediu atendimento"))
         assertTrue(activity.returnButtons().isEmpty())
     }
 
@@ -200,8 +200,8 @@ class ClientesWaitingForBarberTest {
         assertTrue("Pediu há 12 min" in on)
         assertTrue("Pediu há 3 h" in on)
         assertEquals(2, on.count { it == "Devolver ao robô" })
-        // Linha na lista: o estado de sempre dá lugar ao aviso âmbar, nos dois clientes.
-        assertEquals(2, activity.count("Robô parado — esperando atendimento"))
+        // Linha na lista: o selo "Pediu atendimento" (âmbar) marca os dois clientes.
+        assertEquals(2, activity.count("Pediu atendimento"))
         // Quem espera há mais tempo aparece primeiro.
         val titleOrder = on.filter { it == "José Lima" || it == "Maria Souza" }
         assertEquals("José Lima", titleOrder.first())
@@ -216,7 +216,7 @@ class ClientesWaitingForBarberTest {
         )
         val activity = launch(data(bindings, sessions))
         assertTrue("Esperando atendimento (1)" in texts(activity))
-        assertEquals(1, activity.count("Robô parado — esperando atendimento"))
+        assertEquals(1, activity.count("Pediu atendimento"))
         assertEquals(1, activity.returnButtons().size)
     }
 
@@ -226,7 +226,10 @@ class ClientesWaitingForBarberTest {
         val sessions = listOf(human(other.conversationId, "c1", now - 60_000L))
         val activity = launch(data(bindings, sessions))
         assertTrue("Esperando atendimento (1)" in texts(activity))
-        assertEquals("a linha da Maria deve estar marcada", 1, activity.count("Robô parado — esperando atendimento"))
+        // O desenho aprovado (T2) manda o cliente com duas conversas dizer "2 conversas neste cliente"; quem espera continua
+        // no cartão acima (com o botão Devolver), então o aviso não se perde.
+        assertEquals("a linha da Maria diz que tem duas conversas", 1, activity.count("2 conversas neste cliente"))
+        assertEquals(1, activity.returnButtons().size)
     }
 
     @Test fun `the button hands the conversation back through the shared safe path`() {
@@ -280,7 +283,8 @@ class ClientesWaitingForBarberTest {
             assertTrue("botão com ${button.size.height}px (< 48dp)", button.size.height >= 48 * density - 1)
             assertTrue(button.size.width > 0)
         }
-        assertEquals(2, activity.count("Robô parado — esperando atendimento"))
+        // Com a letra grande a lista é preguiçosa: só as linhas que cabem na tela existem, então pelo menos uma está marcada.
+        assertTrue(activity.count("Pediu atendimento") >= 1)
         assertFalse(texts(activity).none { it == "Esperando atendimento (2)" })
     }
 }

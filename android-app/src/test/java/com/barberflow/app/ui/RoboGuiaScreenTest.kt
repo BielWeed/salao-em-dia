@@ -204,7 +204,7 @@ class RoboGuiaScreenTest : ShellHarness() {
     }
 
     @Test
-    fun `android 8 disables robot in Conversas RoboGuia Hoje and Onboarding with unsupported message`() {
+    fun `android 8 disables robot in Clientes RoboGuia Hoje and Onboarding with unsupported message`() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val settings = MessagingSettings(context)
         val previousSdkProvider = robotSdkIntProvider
@@ -235,14 +235,14 @@ class RoboGuiaScreenTest : ShellHarness() {
             settings.setListenerConnected(true)
             settings.paused = true
 
-            // 1) Conversas: interruptor desligado e travado, sem "Respondendo quem escrever" nem botão "Ligar o robô".
-            val conversas = launch(AppNavigationState().navigate(Destination.InstalacaoItem(InstallItem.CONVERSAS)))
-            conversas.shows("Robô respondendo", UNSUPPORTED_ANDROID_ROBOT_MESSAGE)
-            conversas.doesNotShow("Respondendo quem escrever", "Ligar o robô")
-            val switchNode = roots(conversas).flatMap { it.walk().toList() }
-                .single { it.config.contains(SemanticsProperties.ToggleableState) }
-            assertEquals(ToggleableState.Off, switchNode.config[SemanticsProperties.ToggleableState])
-            assertTrue(switchNode.config.contains(SemanticsProperties.Disabled))
+            // 1) Clientes (era a Conversas): o cartão do robô mostra o aviso, sem Resolver, sem Desligar e sem chave para ligar.
+            val conversas = launch(AppNavigationState().navigate(Destination.Tab(MainTab.CLIENTES)))
+            conversas.shows(UNSUPPORTED_ANDROID_ROBOT_MESSAGE)
+            conversas.doesNotShow("Robô ligado", "Resolver", "Ligar o robô", "Desligar o robô")
+            assertTrue(
+                "Android 8 não oferece chave nenhuma para ligar o robô",
+                roots(conversas).flatMap { it.walk().toList() }.none { it.config.contains(SemanticsProperties.ToggleableState) },
+            )
             assertTrue("Android 8 não pode deixar gravar paused = false", settings.paused)
 
             // 2) RoboGuia: mostra mensagem de Android 9+ sem botão "Ligar o robô agora" nem banner verde "Pronto!".

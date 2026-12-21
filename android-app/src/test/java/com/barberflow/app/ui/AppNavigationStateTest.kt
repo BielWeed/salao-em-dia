@@ -124,6 +124,7 @@ class AppNavigationStateTest {
             InstallItem.entries.forEach { all += base.navigate(Destination.InstalacaoItem(it)) }
         }
         BarbeariaSection.entries.forEach { all += state().openBarbearia(it) }
+        all += state().openClientesComVoce()
         all += AppNavigationState(showOnboarding = true)
         all += AppNavigationState(Destination.InstalacaoItem(InstallItem.AJUDA), MainTab.CLIENTES, BarbeariaSection.EQUIPE, true)
         for (current in all) assertEquals(current, AppNavigationState.decode(current.encode()))
@@ -135,6 +136,46 @@ class AppNavigationStateTest {
         }
     }
 
+    @Test fun `legacy seven item nav state decodes to initial`() {
+        // O estado salvo antes da T15 tinha 7 itens (sem clientesComVoce). Depois da atualizacao ele nao quebra o app:
+        // volta ao inicio uma vez, e o Compose ja grava o de 8 itens na primeira troca de tela.
+        val legacy = listOf<Any>("tab:CLIENTES", "", "", "", "CLIENTES", "SERVICOS", false)
+        assertEquals(7, legacy.size)
+        assertEquals(AppNavigationState.Initial, AppNavigationState.decode(legacy))
+        val legacyItem = listOf<Any>("item:CONVERSAS", "", "", "", "HOJE", "SERVICOS", false)
+        assertEquals(AppNavigationState.Initial, AppNavigationState.decode(legacyItem))
+    }
+
+    @Test fun `encode has eight items and the Com voce request is the last one`() {
+        val plain = state().navigate(tab(MainTab.CLIENTES))
+        assertEquals(8, plain.encode().size)
+        assertEquals(false, plain.encode()[7])
+        val comVoce = state().openClientesComVoce()
+        assertEquals(8, comVoce.encode().size)
+        assertEquals(true, comVoce.encode()[7])
+        assertEquals(comVoce, AppNavigationState.decode(comVoce.encode()))
+        assertTrue(AppNavigationState.decode(comVoce.encode()).clientesComVoce)
+    }
+
+    @Test fun `openClientesComVoce lands on the Clientes tab and any other move forgets the request`() {
+        val open = state().openClientesComVoce()
+        assertEquals(tab(MainTab.CLIENTES), open.destination)
+        assertEquals(MainTab.CLIENTES, open.origin)
+        assertTrue(open.clientesComVoce)
+        assertFalse(open.showOnboarding)
+        // Quem pede de dentro da orientacao inicial tambem fecha a orientacao, como toda navegacao.
+        assertFalse(AppNavigationState(showOnboarding = true).openClientesComVoce().showOnboarding)
+        // Trocar de aba, abrir a Instalacao ou voltar nunca deixa o pedido para tras (senao ele reabriria Com voce depois).
+        assertFalse(open.navigate(tab(MainTab.AGENDA)).clientesComVoce)
+        assertFalse(open.navigate(tab(MainTab.CLIENTES)).clientesComVoce)
+        assertFalse(open.navigate(Destination.Instalacao).clientesComVoce)
+        assertFalse(open.openBarbearia(BarbeariaSection.EQUIPE).clientesComVoce)
+        assertFalse(open.navigate(Destination.Instalacao).onBack()!!.clientesComVoce)
+        // E o pedido nunca nasce sozinho.
+        assertFalse(AppNavigationState.Initial.clientesComVoce)
+        assertFalse(state().navigate(tab(MainTab.CLIENTES)).clientesComVoce)
+    }
+
     @Test fun `unknown or damaged saved data falls back to the start instead of crashing`() {
         val good = AppNavigationState().encode()
         val bad = listOf<List<Any?>?>(
@@ -144,6 +185,9 @@ class AppNavigationStateTest {
             good.toMutableList<Any?>().also { it[0] = 3 }, good.toMutableList<Any?>().also { it[4] = "NADA" },
             good.toMutableList<Any?>().also { it[5] = "NADA" }, good.toMutableList<Any?>().also { it[6] = "sim" },
             good.toMutableList<Any?>().also { it[1] = null },
+            good.toMutableList<Any?>().also { it[7] = "sim" },
+            // a linha Conversas da Instalacao saiu: o estado que ainda apontasse para ela volta ao inicio
+            good.toMutableList<Any?>().also { it[0] = "item:CONVERSAS" },
         )
         for (raw in bad) assertEquals("para $raw", AppNavigationState.Initial, AppNavigationState.decode(raw))
     }

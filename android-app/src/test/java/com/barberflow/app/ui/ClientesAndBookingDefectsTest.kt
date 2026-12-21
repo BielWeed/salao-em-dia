@@ -149,7 +149,7 @@ class ClientesAndBookingDefectsTest : ShellHarness() {
         // 1) Novo cliente com o mesmo telefone (+55) não salva de primeira e mostra o aviso
         activity.click("Novo cliente")
         activity.shows("Adicionar cliente")
-        activity.setText("Nome do cliente", "João")
+        activity.setText("Nome", "João")
         activity.setText("Telefone", "+55 34 99123-4567")
         activity.click("Adicionar cliente")
         activity.shows(
@@ -176,7 +176,7 @@ class ClientesAndBookingDefectsTest : ShellHarness() {
 
         // 3) "Salvar mesmo assim" permite dividir telefone (ex.: pai e filho)
         activity.click("Novo cliente")
-        activity.setText("Nome do cliente", "João Filho")
+        activity.setText("Nome", "João Filho")
         activity.setText("Telefone", "+5534991234567")
         activity.click("Adicionar cliente")
         activity.shows("Já existe um cliente com esse telefone: Maria.", "Salvar mesmo assim")
@@ -187,6 +187,7 @@ class ClientesAndBookingDefectsTest : ShellHarness() {
 
         // 4) Editar cliente trocando o telefone para um já existente também avisa sem salvar
         activity.click("Carlos")
+        activity.click("Editar")
         activity.shows("Editar cliente", "Salvar cliente")
         activity.setText("Telefone", "34991234567")
         activity.click("Salvar cliente")
@@ -443,10 +444,11 @@ class ClientesAndBookingDefectsTest : ShellHarness() {
         }
 
         val activity = launch(AppNavigationState().navigate(Destination.Tab(MainTab.CLIENTES)))
-        activity.shows("Caloteiro", "Sem telefone")
+        activity.shows("Caloteiro", "Cadastrado pelo robô")
 
         // 1) Editar somente o telefone preserva source="whatsapp" e nameConfirmed=false.
         activity.click("Caloteiro")
+        activity.click("Editar")
         activity.shows("Editar cliente", "Salvar cliente")
         activity.setText("Telefone", "(34) 99123-4567")
         activity.click("Salvar cliente")
@@ -475,8 +477,9 @@ class ClientesAndBookingDefectsTest : ShellHarness() {
         activity.click("Cliente salvo.")
         activity.doesNotShow("Cliente salvo.")
         activity.click("Caloteiro")
+        activity.click("Editar")
         activity.shows("Editar cliente", "Salvar cliente")
-        activity.setText("Nome do cliente", "  Caloteiro  ")
+        activity.setText("Nome", "  Caloteiro  ")
         activity.setText("Telefone", "(34) 99888-7777")
         activity.click("Salvar cliente")
         activity.shows("Cliente salvo.", "(34) 99888-7777")
@@ -490,8 +493,9 @@ class ClientesAndBookingDefectsTest : ShellHarness() {
         activity.click("Cliente salvo.")
         activity.doesNotShow("Cliente salvo.")
         activity.click("Caloteiro")
+        activity.click("Editar")
         activity.shows("Editar cliente", "Salvar cliente")
-        activity.setText("Nome do cliente", "Carlos Silva")
+        activity.setText("Nome", "Carlos Silva")
         activity.click("Salvar cliente")
         activity.shows("Cliente salvo.", "Carlos Silva")
         activity.doesNotShow("Editar cliente")
@@ -517,7 +521,7 @@ class ClientesAndBookingDefectsTest : ShellHarness() {
         activity.doesNotShow("Cliente salvo.")
         activity.click("Novo cliente")
         activity.shows("Adicionar cliente")
-        activity.setText("Nome do cliente", "Maria")
+        activity.setText("Nome", "Maria")
         activity.click("Adicionar cliente")
         activity.shows("Cliente salvo.", "Maria")
         val created = awaitDb({ db.dao().clients().first() }, { list -> list.any { it.name == "Maria" } })
@@ -546,10 +550,11 @@ class ClientesAndBookingDefectsTest : ShellHarness() {
         }
 
         val activity = launch(AppNavigationState().navigate(Destination.Tab(MainTab.CLIENTES)))
-        activity.shows("Contato Zap", "Sem telefone")
+        activity.shows("Contato Zap", "Cadastrado pelo robô")
 
         // Barbeiro abre a folha para preencher o telefone enquanto o cliente ainda tem nome provisório.
         activity.click("Contato Zap")
+        activity.click("Editar")
         activity.shows("Editar cliente", "Salvar cliente")
 
         // Enquanto a folha está aberta, o cliente informa o nome ao robô no WhatsApp.

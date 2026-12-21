@@ -1,0 +1,173 @@
+package com.barberflow.app.contatos
+
+import com.barberflow.app.barbearia.phonesMatchForComparison
+import com.barberflow.app.data.AppDatabase
+import com.barberflow.app.data.ClientEntity
+import com.barberflow.app.data.MessagingBindingEntity
+import java.util.concurrent.CancellationException
+
+private const val ROTULO_MAX = 120
+
+/** Onde o reconhecimento lê a agenda do celular. Quem monta o app põe aqui; sem fonte, nunca se liga a cliente. */
+internal object FonteDeContatos {
+    @Volatile var atual: ContatosFonte? = null
+}
+
+/**
+ * A conversa que o processador cria quando só a fala do dono chegou (pausada pela dona, sem cliente, nunca processada, sem
+ * geração). Quando a pessoa responde, ela já existe e o `observe` não a trata como nova: por isso ela também é reconhecida.
+ * Conversa que o dono desbloqueou, separou ou religou tem `automationSince` maior que zero e nunca é esta.
+ */
+internal fun ehConversaDaDonaSemCliente(b: MessagingBindingEntity): Boolean =
+    b.clientId == null && !b.blocked && b.paused && b.pausedAt > 0 && b.automationSince == 0L && b.lastProcessedAt == 0L
+
+/**
+ * O robô reconhece quem o dono já trouxe dos contatos na PRIMEIRA mensagem (ver `ConversationBindings.observe`).
+ *
+ * Roda para uma conversa que o app ainda não conhece ([atual] nulo) ou para a que a fala do dono criou sozinha
+ * ([ehConversaDaDonaSemCliente]). O WhatsApp mostra ao robô apenas o NOME (o número nunca chega), e para contato salvo esse
+ * nome é o dos contatos do celular. Por isso só reconhece com a chave de nome ([contactNameKey]), nunca com número, e nunca
+ * com rótulo que não serve ([isMatchableLabel]: vazio, "Conversa", "~nome", número).
+ *
+ * Na ordem, a primeira que valer:
+ *  1. Há marcador de "bloquear antes de escrever" com a mesma chave de nome: a conversa NASCE bloqueada (mantém o cliente do
+ *     marcador) e o marcador é apagado. Bloqueio vem primeiro e vale também para homônimo: é o lado seguro.
+ *  2. Há UM cliente trazido dos contatos cujo nome no WhatsApp ou apelido tem a mesma chave, sem conversa nenhuma, E a agenda
+ *     do celular ([agenda], lida ANTES, fora da transação) confirma: tem EXATAMENTE um contato com esse nome e o telefone dele
+ *     é o do cliente. Aí a conversa fica ligada a ele (com o robô ligado, ou com a pausa da dona se foi ela quem escreveu
+ *     primeiro) e o nome pendente do cliente some (o apelido fica).
+ *  3. Nada disso: devolve falso e quem chamou faz o que sempre fez (conversa sem cliente; o robô cadastra o cliente).
+ *
+ * Sem permissão, leitura que falhou, nenhum contato ou dois ou mais com o nome: não liga. Foi o que fechou o risco de um
+ * estranho com o mesmo nome (outra "Maria") virar o cliente.
+ *
+ * PRECISA rodar dentro da transação de quem chama: a conversa e a baixa do marcador/nome pendente são um passo só.
+ * Devolve verdadeiro quando já gravou a conversa [id] (quem chamou não grava mais nada).
+ */
+internal suspend fun reconhecerNaPrimeiraMensagem(
+    db: AppDatabase,
+    id: String,
+    label: String,
+    now: Long,
+    atual: MessagingBindingEntity?,
+    agenda: LeituraContatos?,
+): Boolean {
+    if (atual != null && !ehConversaDaDonaSemCliente(atual)) return false
+    if (!isMatchableLabel(label)) return false
+    val chave = contactNameKey(label)
+    val dao = db.dao()
+    val clientes = db.clientesDao()
+    val mostrado = label.take(ROTULO_MAX)
+
+    val marcadores = clientes.contactPreBlocks().filter { contactNameKey(it.displayLabel) == chave }
+    if (marcadores.isNotEmpty()) {
+        // Mais de um marcador com o mesmo nome (homônimos): não dá para saber de quem é; nasce bloqueada SEM cliente, e só um
+        // marcador é consumido. Cliente apagado enquanto o marcador esperava também não vira vínculo.
+        val dono = marcadores.map { it.clientId }.distinct().singleOrNull()?.takeIf { dao.client(it) != null }
+        // Todos apontam para o mesmo cliente que existe: são o mesmo bloqueio gravado por dois caminhos (contato e cliente), saem juntos.
+        val consumidos = if (dono != null) marcadores else marcadores.take(1)
+        consumidos.forEach { clientes.deleteMessagingBinding(it.conversationId) }
+        if (atual != null) {
+            // Igual a bloquear a conversa (ConversationBindings.block): nada pendente, nenhuma sessão, nenhum menu.
+            dao.cancelPendingOutbox(id)
+            dao.deleteConversation(id)
+            db.menus().delete(id)
+        }
+        val bloqueada = atual?.copy(
+            displayLabel = mostrado,
+            clientId = dono,
+            paused = true,
+            blocked = true,
+            invalidStreak = 0,
+            pausedAt = 0L,
+            // Conversa de verdade sempre tem hora (hora zero é o que marca um marcador).
+            lastSeenAt = now.coerceAtLeast(1L),
+        ) ?: MessagingBindingEntity(
+            conversationId = id,
+            displayLabel = mostrado,
+            clientId = dono,
+            paused = true,
+            lastSeenAt = now.coerceAtLeast(1L),
+            automationSince = 0,
+            lastProcessedAt = 0,
+            blocked = true,
+            invalidStreak = 0,
+            pausedAt = 0,
+        )
+        dao.saveMessagingBinding(bloqueada)
+        return true
+    }
+
+    val (cliente, origem) = candidatoDosContatos(db, chave) ?: return false
+    if (!agendaConfirma(agenda, chave, cliente)) return false
+
+    // Só o nome pendente some: o apelido e a CHAVE do contato ficam (é por ela que a T14 aprende o nome novo), e o resto do
+    // cliente (confirmação do nome, telefone...) não se toca. Montar um Contatos novo aqui perdia a chave.
+    dao.saveClient(cliente.copy(source = encodeOrigem(origem.copy(nomeNoWhatsApp = null))))
+    val ligada = atual?.copy(displayLabel = mostrado, clientId = cliente.id, lastSeenAt = now)
+        ?: MessagingBindingEntity(
+            conversationId = id,
+            displayLabel = mostrado,
+            clientId = cliente.id,
+            paused = false,
+            lastSeenAt = now,
+            automationSince = 0,
+            lastProcessedAt = 0,
+            blocked = false,
+            invalidStreak = 0,
+            pausedAt = 0,
+        )
+    dao.saveMessagingBinding(ligada)
+    return true
+}
+
+/**
+ * O único cliente trazido dos contatos cujo nome no WhatsApp ou apelido tem a [chave], desde que ainda não tenha conversa
+ * nenhuma (ativa, bloqueada ou marcador de bloqueio: quem já tem não é "primeira mensagem"). Dois clientes com o mesmo nome (ou o
+ * nome de um igual ao apelido do outro): nenhum, porque ligar errado mostraria o horário de um ao outro.
+ */
+private suspend fun candidatoDosContatos(db: AppDatabase, chave: String): Pair<ClientEntity, OrigemCliente.Contatos>? {
+    val clientes = db.clientesDao()
+    val candidatos = clientes.clientsFromContacts().mapNotNull { cliente ->
+        val origem = decodeOrigem(cliente.source) as? OrigemCliente.Contatos ?: return@mapNotNull null
+        if (listOfNotNull(origem.nomeNoWhatsApp, origem.apelido).none { contactNameKey(it) == chave }) return@mapNotNull null
+        cliente to origem
+    }
+    val unico = candidatos.singleOrNull() ?: return null
+    if (clientes.bindingsOfClientAll(unico.first.id).isNotEmpty()) return null
+    return unico
+}
+
+/**
+ * A agenda do celular diz que é ele: leitura bem-sucedida, EXATAMENTE um contato com este nome de exibição, e um dos números
+ * dele é o telefone do cliente. O estranho de mesmo nome (outra "Maria") deixa dois contatos, ou um contato com outro telefone.
+ */
+private fun agendaConfirma(agenda: LeituraContatos?, chave: String, cliente: ClientEntity): Boolean {
+    val lidos = agenda as? LeituraContatos.Lidos ?: return false
+    val doMesmoNome = lidos.contatos.filter { contactNameKey(it.nome) == chave }
+    val contato = doMesmoNome.singleOrNull() ?: return false
+    return contato.numeros.flatMap { it.formasParaComparar() }.any { phonesMatchForComparison(cliente.phone, it) }
+}
+
+/**
+ * Lê a agenda do celular para o reconhecimento, ANTES e FORA da transação do Room (a leitura da agenda pode demorar e ninguém
+ * segura o banco esperando). Só lê quando vai servir: há fonte, o rótulo serve, a conversa é nova (ou a da dona), nenhum marcador
+ * decide por si e há exatamente um cliente dos contatos para confirmar. Nada de contato é anotado em registro nenhum.
+ * Devolve nulo quando não leu; leitura que falha ou lança vira [LeituraContatos.Falhou] (e então não se liga).
+ */
+internal suspend fun lerAgendaParaReconhecer(db: AppDatabase, id: String, label: String): LeituraContatos? {
+    val fonte = FonteDeContatos.atual ?: return null
+    if (!isMatchableLabel(label)) return null
+    val atual = db.dao().messagingBinding(id)
+    if (atual != null && !ehConversaDaDonaSemCliente(atual)) return null
+    val chave = contactNameKey(label)
+    if (db.clientesDao().contactPreBlocks().any { contactNameKey(it.displayLabel) == chave }) return null
+    candidatoDosContatos(db, chave) ?: return null
+    return try {
+        fonte.ler()
+    } catch (cancelado: CancellationException) {
+        throw cancelado
+    } catch (_: Exception) {
+        LeituraContatos.Falhou
+    }
+}

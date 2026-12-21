@@ -1,0 +1,294 @@
+package com.barberflow.app.contatos
+
+import android.content.Context
+import androidx.room.withTransaction
+import com.barberflow.app.barbearia.phoneComparisonKey
+import com.barberflow.app.barbearia.phonesMatchForComparison
+import com.barberflow.app.data.AppDatabase
+import com.barberflow.app.data.ClientEntity
+import com.barberflow.app.data.MessagingBindingEntity
+import java.util.concurrent.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+
+/** Como terminou uma sincronização de nomes. Nenhum caso é erro para a tela: ela só segue em frente. */
+internal sealed interface ResultadoRenomeSync {
+    /** A permissão de contatos não existe (ou foi tirada): nada foi lido e nada mudou. */
+    object SemPermissao : ResultadoRenomeSync
+
+    /** Os contatos não responderam, ou o banco recusou uma gravação (e então NADA foi gravado). */
+    object Falhou : ResultadoRenomeSync
+
+    /** [clientesAtualizados]: clientes que aprenderam o nome novo. [marcadoresAtualizados]: bloqueios "antes de escrever" que acompanharam o nome. */
+    data class Concluido(val clientesAtualizados: Int, val marcadoresAtualizados: Int) : ResultadoRenomeSync
+}
+
+/** Só um telefone com DDD (10 dígitos ou mais na chave de comparação) identifica a pessoa sem risco de pegar a de outra cidade. */
+private const val DIGITOS_COM_DDD = 10
+
+private const val SUFIXO = 8
+
+/**
+ * A chave de um nome como ele fica GUARDADO (cortado em 120 como o [encodeOrigem] faz). Nome da agenda com mais de 120
+ * caracteres só bate com o que está gravado se os dois lados passarem pelo mesmo corte; senão "renomearia" a cada volta.
+ */
+private fun chaveDe(nome: String): String = contactNameKey(nomeParaOrigem(nome) ?: nome)
+
+/** O que os contatos lidos sabem dizer, indexado para não comparar cada cliente com os 5000 contatos. */
+private class IndiceContatos(contatos: List<ContatoCelular>) {
+    private val contagemPorNome: Map<String, Int> = contatos.groupingBy { chaveDe(it.nome) }.eachCount()
+
+    private val porSufixo: Map<String, List<ContatoCelular>> = HashMap<String, MutableList<ContatoCelular>>().also { mapa ->
+        for (contato in contatos) for (numero in contato.numeros) for (forma in numero.formasParaComparar()) {
+            val chave = phoneComparisonKey(forma)
+            if (chave.length < DIGITOS_COM_DDD) continue
+            val lista = mapa.getOrPut(chave.takeLast(SUFIXO)) { ArrayList() }
+            if (lista.lastOrNull() !== contato) lista += contato
+        }
+    }
+
+    /** O hash da chave do contato (o mesmo do marcador de bloqueio e o que vai em `clients.source`) -> o contato. */
+    private val porHash: Map<String, ContatoCelular> by lazy { contatos.associateBy { preBlockId(it.chave) } }
+
+    fun contatoPorHash(hash: String): ContatoCelular? = porHash[hash]
+
+    /** Algum contato tem este nome (a chave de [chaveDe])? */
+    fun temNome(chaveDoNome: String): Boolean = chaveDoNome in contagemPorNome
+
+    /** Mais de um contato com este nome? Então ele não identifica ninguém sozinho. */
+    fun nomeRepetido(chaveDoNome: String): Boolean = (contagemPorNome[chaveDoNome] ?: 0) > 1
+
+    /** Os contatos que têm este telefone (com DDD dos dois lados; a comparação é a do app, [phonesMatchForComparison]). */
+    fun comTelefone(telefone: String): List<ContatoCelular> {
+        val chave = phoneComparisonKey(telefone)
+        if (chave.length < DIGITOS_COM_DDD) return emptyList()
+        return porSufixo[chave.takeLast(SUFIXO)].orEmpty().filter { contato ->
+            contato.numeros.any { numero ->
+                numero.formasParaComparar().any { forma ->
+                    phoneComparisonKey(forma).length >= DIGITOS_COM_DDD && phonesMatchForComparison(telefone, forma)
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Quem, fora a própria pessoa, já usa um nome no app: o nome, o nome no WhatsApp ou o apelido de outro cliente, e o rótulo
+ * de outra conversa (marcadores de bloqueio inclusive). Mesma regra do `nomeRepetido` do detalhe do cliente, mais o nome
+ * cadastrado de qualquer cliente (o dono também usa esse nome para achar a pessoa).
+ */
+private class Catalogo(clientes: List<ClientEntity>, private val conversas: List<MessagingBindingEntity>) {
+    private val donosDoNome: Map<String, Set<String>> = HashMap<String, MutableSet<String>>().also { mapa ->
+        for (cliente in clientes) {
+            val origem = decodeOrigem(cliente.source) as? OrigemCliente.Contatos
+            for (nome in listOfNotNull(cliente.name, origem?.nomeNoWhatsApp, origem?.apelido)) {
+                mapa.getOrPut(chaveDe(nome)) { HashSet() } += cliente.id
+            }
+        }
+    }
+    private val conversasPorRotulo: Map<String, List<MessagingBindingEntity>> = conversas.groupBy { chaveDe(it.displayLabel) }
+
+    /** [clientId]: a própria pessoa (nunca conta contra si). [conversationId]: o próprio marcador. */
+    fun usadoPorOutro(chaveDoNome: String, clientId: String?, conversationId: String?): Boolean {
+        if (donosDoNome[chaveDoNome].orEmpty().any { it != clientId }) return true
+        return conversasPorRotulo[chaveDoNome].orEmpty().any {
+            it.conversationId != conversationId && (clientId == null || it.clientId != clientId)
+        }
+    }
+}
+
+/**
+ * Aprende o nome novo de quem foi renomeado nos contatos do celular. SÓ LEITURA nos contatos (e nunca pede permissão);
+ * escreve só em `clients.source` e nos marcadores de "bloquear antes de escrever". Nunca muda o nome, o telefone, a conversa
+ * ou a sessão de ninguém, e não anota nada em registro (nome e telefone são do cliente).
+ *
+ * - Cliente trazido dos contatos COM nome pendente: achado SÓ pela chave do contato (o hash dela em `clients.source`,
+ *   [OrigemCliente.Contatos.chaveHash]; use [origemTrazidaDoContato] ao criar o cliente). O nome mudou: o nome novo vira o
+ *   pendente e o antigo vira apelido. Cliente sem chave (formato antigo), que já escreveu (nome pendente já limpo, ou conversa
+ *   de verdade) ou cujo contato sumiu nunca é tocado. Telefone NUNCA acha cliente: apagar a Mãe e sobrar o Pai com o mesmo
+ *   fixo faria um estranho virar o cliente.
+ * - Marcador de bloqueio: acha o contato pela chave (a identidade do marcador) ou, se a chave mudou, pelo telefone do
+ *   cliente a que ele está ligado; troca o rótulo (e a identidade, se a chave que a gerou mudou). Continua bloqueado.
+ *
+ * Dúvida nunca renomeia: telefone sem DDD, dois contatos com o mesmo telefone, o nome antigo ainda nos contatos (outra
+ * pessoa com o mesmo telefone), lista cortada em 5000 (o contato antigo pode estar no pedaço não lido; só vale o caminho
+ * pela chave e pelo telefone não), nome novo que não serve para reconhecer ninguém, e nome novo que já é de outro (outro
+ * contato, nome, nome no WhatsApp ou apelido de outro cliente, rótulo de outra conversa): o cliente não o aprende e o
+ * marcador NÃO o acompanha, fica com o rótulo antigo (acompanhar bloquearia o outro e liberaria quem o dono bloqueou).
+ *
+ * Tudo numa transação: lê de novo o banco lá dentro (o robô pode ter gravado desde a leitura dos contatos), e se uma gravação
+ * falhar nada fica pela metade. Repetir é seguro: depois da primeira vez o nome pendente já é o novo e nada mais muda.
+ */
+internal class ContatosRenomeSync(
+    private val db: AppDatabase,
+    private val fonte: ContatosFonte,
+    private val temPermissao: () -> Boolean = { true },
+    private val io: CoroutineDispatcher = Dispatchers.IO,
+) {
+    private val dao get() = db.dao()
+    private val clientes get() = db.clientesDao()
+
+    suspend fun sincronizar(): ResultadoRenomeSync = withContext(io) {
+        if (!temPermissao()) return@withContext ResultadoRenomeSync.SemPermissao
+        try {
+            // Nada a aprender (nenhum cliente com nome pendente e chave, nenhum bloqueio antes de escrever): nem lê os contatos.
+            if (!haOQueAprender()) return@withContext ResultadoRenomeSync.Concluido(0, 0)
+            val lidos = when (val leitura = fonte.ler()) {
+                is LeituraContatos.Lidos -> leitura
+                LeituraContatos.SemPermissao -> return@withContext ResultadoRenomeSync.SemPermissao
+                LeituraContatos.Falhou -> return@withContext ResultadoRenomeSync.Falhou
+            }
+            val indice = IndiceContatos(lidos.contatos)
+            db.withTransaction {
+                val atualizados = aprenderClientes(indice)
+                ResultadoRenomeSync.Concluido(atualizados, aprenderMarcadores(indice, lidos.truncado))
+            }
+        } catch (cancelado: CancellationException) {
+            throw cancelado
+        } catch (_: RuntimeException) {
+            ResultadoRenomeSync.Falhou
+        }
+    }
+
+    /** Só vale ler os contatos se há um cliente com nome pendente e chave, ou um bloqueio antes de escrever. */
+    private suspend fun haOQueAprender(): Boolean =
+        clientes.contactPreBlocks().isNotEmpty() ||
+            clientes.clientsFromContacts().any { cliente ->
+                val origem = decodeOrigem(cliente.source) as? OrigemCliente.Contatos
+                origem?.nomeNoWhatsApp != null && origem.chaveHash != null
+            }
+
+    private suspend fun catalogo() = Catalogo(clientes.allClients(), clientes.allMessagingBindings())
+
+    private suspend fun aprenderClientes(indice: IndiceContatos): Int {
+        var atualizados = 0
+        val candidatos = clientes.clientsFromContacts().filter { cliente ->
+            val origem = decodeOrigem(cliente.source) as? OrigemCliente.Contatos
+            origem?.nomeNoWhatsApp != null && origem.chaveHash != null
+        }
+        if (candidatos.isEmpty()) return 0
+        val catalogo = catalogo()
+        for (cliente in candidatos) {
+            val origem = decodeOrigem(cliente.source) as OrigemCliente.Contatos
+            val nomeAntigo = requireNotNull(origem.nomeNoWhatsApp)
+            // A chave do contato é a identidade: contato apagado, ou com a chave trocada, não é achado e nada acontece.
+            val contato = indice.contatoPorHash(requireNotNull(origem.chaveHash)) ?: continue
+            if (!isMatchableLabel(contato.nome)) continue
+            val nomeNovo = nomeParaOrigem(contato.nome) ?: continue
+            val chaveNova = contactNameKey(nomeNovo)
+            if (chaveNova == chaveDe(nomeAntigo)) continue
+            if (indice.nomeRepetido(chaveNova) || catalogo.usadoPorOutro(chaveNova, cliente.id, null)) continue
+            // Quem já tem conversa de verdade já foi reconhecido (o robô limpa o nome pendente nessa hora): não se mexe.
+            // (A consulta só roda para quem de fato foi renomeado.)
+            if (clientes.bindingsOfClientAll(cliente.id).any { !isContactPreBlock(it) }) continue
+            val novaOrigem = origem.copy(nomeNoWhatsApp = nomeNovo, apelido = nomeAntigo)
+            if (clientes.updateClientSource(cliente.id, encodeOrigem(novaOrigem)) == 1) atualizados++
+        }
+        return atualizados
+    }
+
+    private suspend fun aprenderMarcadores(indice: IndiceContatos, listaCortada: Boolean): Int {
+        var atualizados = 0
+        val marcadores = clientes.contactPreBlocks()
+        if (marcadores.isEmpty()) return 0
+        val catalogo = catalogo()
+        for (marcador in marcadores) {
+            val chaveDoRotulo = chaveDe(marcador.displayLabel)
+            val porChave = indice.contatoPorHash(marcador.conversationId)
+            val contato: ContatoCelular
+            var novoId = marcador.conversationId
+            if (porChave != null) {
+                // A identidade do marcador é o hash da chave deste contato: é ele, com o nome que tiver agora.
+                contato = porChave
+                if (!isMatchableLabel(contato.nome)) continue
+                val nomeNovo = nomeParaOrigem(contato.nome) ?: continue
+                val chaveNova = contactNameKey(nomeNovo)
+                if (chaveNova == chaveDoRotulo) continue
+                if (nomeJaEDeOutro(indice, catalogo, chaveNova, marcador)) continue
+            } else {
+                if (listaCortada) continue
+                val clientId = marcador.clientId ?: continue
+                val cliente = dao.client(clientId) ?: continue
+                if (cliente.phone.isBlank()) continue
+                contato = indice.comTelefone(cliente.phone).singleOrNull() ?: continue
+                if (!isMatchableLabel(contato.nome)) continue
+                val nomeNovo = nomeParaOrigem(contato.nome) ?: continue
+                val chaveNova = contactNameKey(nomeNovo)
+                val mesmoNome = chaveNova == chaveDoRotulo
+                if (!mesmoNome) {
+                    // Outra pessoa com o mesmo telefone (a Mãe continua nos contatos e o Pai tem o fixo de casa) não é renomeio.
+                    if (indice.temNome(chaveDoRotulo)) continue
+                    if (nomeJaEDeOutro(indice, catalogo, chaveNova, marcador)) continue
+                }
+                if (!rotuloCombinaComOCliente(cliente, chaveDoRotulo)) continue
+                val semente = preBlockId(contato.chave)
+                val identidadeAtual = marcador.conversationId == semente || marcador.conversationId == preBlockId("cliente:$clientId")
+                if (!identidadeAtual) novoId = semente
+                if (mesmoNome && novoId == marcador.conversationId) continue
+            }
+            val rotulo = if (chaveDe(contato.nome) == chaveDoRotulo) marcador.displayLabel else nomeParaOrigem(contato.nome) ?: continue
+            if (gravarMarcador(marcador, novoId, rotulo)) atualizados++
+        }
+        return atualizados
+    }
+
+    /**
+     * O nome novo já é de outro: outro contato da agenda, ou outro cliente / outra conversa do app. O marcador não o acompanha:
+     * o robô o acharia pelo nome e bloquearia o outro, e a pessoa que o dono bloqueou ficaria liberada.
+     */
+    private fun nomeJaEDeOutro(indice: IndiceContatos, catalogo: Catalogo, chaveNova: String, marcador: MessagingBindingEntity): Boolean =
+        indice.nomeRepetido(chaveNova) || catalogo.usadoPorOutro(chaveNova, marcador.clientId, marcador.conversationId)
+
+    /**
+     * O cliente trazido dos contatos guarda o nome que o robô conhece (e o apelido): o rótulo do marcador tem de ser um deles.
+     * Cliente sem nome guardado (cadastrado à mão, ou que já escreveu) não tem com que comparar: vale o telefone.
+     */
+    private fun rotuloCombinaComOCliente(cliente: ClientEntity, chaveDoRotulo: String): Boolean {
+        val origem = decodeOrigem(cliente.source) as? OrigemCliente.Contatos ?: return true
+        val conhecidos = listOfNotNull(origem.nomeNoWhatsApp, origem.apelido).map { chaveDe(it) }
+        return conhecidos.isEmpty() || chaveDoRotulo in conhecidos
+    }
+
+    /** Grava o rótulo novo, e a identidade nova se mudou (apaga a linha velha na mesma transação). Falso: nada mudou. */
+    private suspend fun gravarMarcador(marcador: MessagingBindingEntity, novoId: String, rotulo: String): Boolean {
+        if (novoId == marcador.conversationId) {
+            dao.saveMessagingBinding(marcador.copy(displayLabel = rotulo))
+            return true
+        }
+        val existente = dao.messagingBinding(novoId)
+        when {
+            existente == null -> {
+                clientes.deleteMessagingBinding(marcador.conversationId)
+                dao.saveMessagingBinding(marcador.copy(conversationId = novoId, displayLabel = rotulo))
+            }
+            // Já há um marcador com a identidade nova (a mesma pessoa bloqueada duas vezes): fica um só, ainda bloqueado.
+            isContactPreBlock(existente) -> {
+                clientes.deleteMessagingBinding(marcador.conversationId)
+                dao.saveMessagingBinding(existente.copy(displayLabel = rotulo, clientId = existente.clientId ?: marcador.clientId))
+            }
+            // A identidade nova é de uma conversa de verdade: nunca se mexe nela. O marcador só acompanha o nome.
+            else -> dao.saveMessagingBinding(marcador.copy(displayLabel = rotulo))
+        }
+        return true
+    }
+}
+
+/**
+ * A entrada para a tela Clientes: [SincronizarNomesAoEntrar] a chama uma vez a cada volta à tela, e sair da tela cancela a
+ * corrida sem deixar nada pela metade.
+ *
+ * Só roda se a permissão de contatos JÁ existe (senão não lê nada, não pede nada e devolve [ResultadoRenomeSync.SemPermissao]).
+ * Tudo em [io]: a leitura dos contatos e as gravações. Nunca lança erro por falha de leitura ou de banco (devolve
+ * [ResultadoRenomeSync.Falhou]); só a ordem de cancelar passa. O resultado é para quem quiser atualizar a tela, e pode ser ignorado.
+ */
+internal suspend fun sincronizarNomesDosContatos(
+    context: Context,
+    db: AppDatabase,
+    io: CoroutineDispatcher = Dispatchers.IO,
+    // A agenda do celular: só o teste troca (nulo = a de verdade).
+    fonte: ContatosFonte? = null,
+): ResultadoRenomeSync {
+    val app = context.applicationContext
+    return ContatosRenomeSync(db, fonte ?: AndroidContatosFonte(app.contentResolver, io), { temPermissaoDeContatos(app) }, io).sincronizar()
+}

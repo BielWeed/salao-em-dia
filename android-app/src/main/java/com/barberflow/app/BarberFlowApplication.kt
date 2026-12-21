@@ -2,6 +2,8 @@ package com.barberflow.app
 
 import android.app.Application
 import android.content.Context
+import com.barberflow.app.contatos.AndroidContatosFonte
+import com.barberflow.app.contatos.FonteDeContatos
 import com.barberflow.app.data.AppDatabase
 import com.barberflow.app.messaging.StoppedWithoutWarning
 import dagger.Module
@@ -21,6 +23,8 @@ class BarberFlowApplication : Application() {
             StoppedWithoutWarning.onAppCreate(this, BuildConfig.VERSION_CODE)
         } catch (_: Exception) {
         }
+        // De onde o reconhecimento na primeira mensagem lê a agenda do celular (só leitura; sem a permissão nada é lido).
+        FonteDeContatos.atual = AndroidContatosFonte(contentResolver)
     }
 }
 

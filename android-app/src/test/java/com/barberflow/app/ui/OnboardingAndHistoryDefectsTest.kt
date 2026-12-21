@@ -185,7 +185,7 @@ class OnboardingAndHistoryDefectsTest : ShellHarness() {
 
             // Sai pelo botão de passo ("Cadastrar cliente") — não conclui sozinho.
             first.click("Cadastrar cliente")
-            first.shows("Novo cliente")
+            first.shows("Nenhum cliente ainda")
             first.doesNotShow("Vamos preparar seu salão")
             assertFalse("botão de passo não conclui o guia", onboardingCompleted())
 

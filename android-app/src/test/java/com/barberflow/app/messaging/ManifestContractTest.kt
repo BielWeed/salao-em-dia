@@ -220,6 +220,22 @@ class ManifestContractTest {
         assertEquals(listOf("KeepAlive.kt"), flagReaders)
     }
 
+    @Test fun `manifest asks to read contacts and never to write them`() {
+        val principal = """<uses-permission android:name="android.permission.READ_CONTACTS"/>"""
+        assertEquals("READ_CONTACTS declarada uma vez só", 1, Regex(Regex.escape(principal)).findAll(manifest).count())
+        // Nenhuma outra permissão de contatos, em nenhum manifesto do módulo: escrever contato nunca é necessário.
+        val manifestos = File(moduleDir, "src").walkTopDown().filter { it.name == "AndroidManifest.xml" }.toList()
+        assertTrue(manifestos.size >= 2)
+        val permissoesDeContatos = manifestos
+            .flatMap { Regex("""android\.permission\.\w*CONTACTS\w*""").findAll(it.readText()).map { m -> m.value }.toList() }
+            .toSet()
+        assertEquals("só a leitura dos contatos", setOf("android.permission.READ_CONTACTS"), permissoesDeContatos)
+        assertFalse(manifest.contains("WRITE_CONTACTS"))
+        // A Play pede a permissão de contatos declarada: o overlay da Play não pode removê-la.
+        val play = File(moduleDir, "src/play/AndroidManifest.xml").readText()
+        assertFalse("a variante play NÃO remove READ_CONTACTS", play.contains("CONTACTS"))
+    }
+
     companion object {
         private const val ANDROID_NS = "http://schemas.android.com/apk/res/android"
         private const val TOOLS_NS = "http://schemas.android.com/tools"

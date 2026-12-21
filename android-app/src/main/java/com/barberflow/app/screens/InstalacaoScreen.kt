@@ -1,64 +1,62 @@
 package com.barberflow.app.screens
 
-import com.barberflow.app.messaging.setPausedByOwner
-import com.barberflow.app.messaging.RobotWatchdog
-import com.barberflow.app.messaging.KeepAlive
 import android.content.Intent
 import android.net.Uri
 import android.widget.Toast
 import androidx.activity.compose.LocalOnBackPressedDispatcherOwner
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.outlined.Archive
 import androidx.compose.material.icons.outlined.Edit
-import androidx.compose.material.icons.outlined.Forum
 import androidx.compose.material.icons.outlined.HealthAndSafety
 import androidx.compose.material.icons.outlined.History
+import androidx.compose.material.icons.outlined.Person
 import androidx.compose.material.icons.outlined.SystemUpdate
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.core.app.NotificationManagerCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import com.barberflow.app.BuildConfig
 import com.barberflow.app.OnboardingPanel
-import com.barberflow.app.OperationalConversationsPanel
 import com.barberflow.app.OperationsHistoryPanel
 import com.barberflow.app.SettingsPanel
-import com.barberflow.app.safeDatabaseFlow
 import com.barberflow.app.activation.ActivationPanel
-import com.barberflow.app.activation.ActivationRuntime
 import com.barberflow.app.data.AppDatabase
 import com.barberflow.app.instalacao.ChecklistItemRow
 import com.barberflow.app.instalacao.CopiaPanel
@@ -72,32 +70,26 @@ import com.barberflow.app.instalacao.InstalacaoDivider
 import com.barberflow.app.instalacao.InstalacaoSectionHeader
 import com.barberflow.app.instalacao.InstalacaoSummaryCard
 import com.barberflow.app.instalacao.InstallationHealth
-import com.barberflow.app.instalacao.MotivoNaoPodeLigarRobo
 import com.barberflow.app.instalacao.RobotToggleRow
 import com.barberflow.app.instalacao.buildChecklistItems
 import com.barberflow.app.instalacao.etapasPendentes
 import com.barberflow.app.instalacao.evaluateRobotSwitch
-import com.barberflow.app.instalacao.formatConversationCounts
 import com.barberflow.app.instalacao.funcionamentoStatusLabel
-import com.barberflow.app.instalacao.motivoNaoPodeLigarRobo
-import com.barberflow.app.instalacao.podeLigarRobo
 import com.barberflow.app.instalacao.readInstallationHealth
 import com.barberflow.app.instalacao.rotuloBotao
 import com.barberflow.app.instalacao.shouldShowSummaryCard
 import com.barberflow.app.instalacao.startSettingsActivitySafely
-import com.barberflow.app.instalacao.summarizeConversations
 import com.barberflow.app.instalacao.summarizeInstallation
-import com.barberflow.app.messaging.MessagingSettings
 import com.barberflow.app.messaging.RobotStatus
-import com.barberflow.app.messaging.UNSUPPORTED_ANDROID_ROBOT_MESSAGE
-import com.barberflow.app.messaging.isAndroidSupportedForRobot
-import com.barberflow.app.messaging.isWhatsAppBusinessInstalled
+import com.barberflow.app.messaging.desligarRobo
+import com.barberflow.app.messaging.ligarRobo
 import com.barberflow.app.messaging.readRobotStatus
 import com.barberflow.app.messaging.rememberRobotStatus
 import com.barberflow.app.ui.FeedbackNotice
 import com.barberflow.app.ui.shell.BarbeariaSection
 import com.barberflow.app.ui.shell.Destination
 import com.barberflow.app.ui.shell.InstallItem
+import com.barberflow.app.ui.shell.MainTab
 import com.barberflow.app.ui.shell.ScreenColumn
 import com.barberflow.app.ui.shell.SubHeader
 import com.barberflow.app.ui.theme.BarberColors
@@ -146,18 +138,12 @@ internal fun InstalacaoScreen(
     }
     val robot = toggledRobot ?: polledRobot
 
-    var sessionsFailed by remember(db) { mutableStateOf(false) }
-    val sessions by remember(db) {
-        safeDatabaseFlow({ db.dao().conversations() }) { sessionsFailed = true }
-    }.collectAsState(emptyList())
     var health by remember(db) { mutableStateOf(InstallationHealth()) }
     var healthRefresh by remember { mutableIntStateOf(0) }
-    var nowEpochMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
 
     LaunchedEffect(db, owner, healthRefresh) {
         owner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
             while (true) {
-                nowEpochMs = System.currentTimeMillis()
                 health = try {
                     readInstallationHealth(context, db)
                 } catch (cancelled: CancellationException) {
@@ -202,64 +188,17 @@ internal fun InstalacaoScreen(
         }
     }
     val switchState = remember(robot) { evaluateRobotSwitch(robot) }
-    val conversationCounts = remember(data.messagingBindings, sessions, nowEpochMs) {
-        summarizeConversations(data.messagingBindings, sessions, nowEpochMs)
-    }
-    val conversationSubtitle = remember(conversationCounts, sessionsFailed) {
-        if (sessionsFailed) "Não foi possível conferir as conversas"
-        else formatConversationCounts(conversationCounts)
-    }
     val funcionamentoStatusColor = when (summary.status) {
         InstallStatus.OK -> BarberColors.OkText
         InstallStatus.ATTENTION -> MaterialTheme.colorScheme.onPrimaryContainer
         InstallStatus.CHECKING -> MaterialTheme.colorScheme.onSurfaceVariant
     }
 
-    // Mesma escrita que OperationalConversationsPanel usa em Dispatchers.IO (via host.execute).
+    // A mesma porta de Clientes: messaging/RobotToggle.kt (em Dispatchers.IO, via host.execute).
     // Nunca altera operationalEnabled (aceite no passo a passo ou Conversas) nem bot_settings.paused.
     val toggleRobot: (Boolean) -> Unit = { turnOn ->
         host.execute {
-            val settings = MessagingSettings(context)
-            var notice: String? = null
-            val feedback = if (!turnOn) {
-                settings.setPausedByOwner(context, true)
-                "Automação pausada."
-            } else {
-                val activation = ActivationRuntime.get(context).also { it.initialize() }
-                val permission = NotificationManagerCompat.getEnabledListenerPackages(context).contains(context.packageName)
-                val licencaAtiva = activation.view().automationAllowed
-                val whatsappBusinessInstalado = isWhatsAppBusinessInstalled(context)
-                val androidSuportado = isAndroidSupportedForRobot()
-                val motivo = motivoNaoPodeLigarRobo(
-                    termoAceito = settings.operationalEnabled,
-                    notificacoesLiberadas = permission,
-                    licencaAtiva = licencaAtiva,
-                    whatsappBusinessInstalado = whatsappBusinessInstalado,
-                    androidSuportado = androidSuportado,
-                )
-                if (!podeLigarRobo(settings.operationalEnabled, permission, licencaAtiva, whatsappBusinessInstalado, androidSuportado)) {
-                    notice = when (motivo) {
-                        MotivoNaoPodeLigarRobo.ANDROID_NAO_SUPORTADO -> UNSUPPORTED_ANDROID_ROBOT_MESSAGE
-                        MotivoNaoPodeLigarRobo.FALTA_ATIVACAO -> "Ative o aparelho primeiro."
-                        MotivoNaoPodeLigarRobo.FALTA_WHATSAPP_BUSINESS ->
-                            "Instale o WhatsApp Business para o robô responder."
-                        MotivoNaoPodeLigarRobo.FALTA_PASSO_A_PASSO, null ->
-                            "Termine o passo a passo “Ligar o robô” aqui na Instalação."
-                    }
-                    ""
-                } else if (!settings.listenerConnected) {
-                    settings.setPausedByOwner(context, false)
-                    RobotWatchdog.ensureArmed(context)
-                    KeepAlive.start(context)
-                    notice = "Serviço de notificações desconectado. O robô não responde até reconectar no passo a passo “Ligar o robô”."
-                    ""
-                } else {
-                    settings.setPausedByOwner(context, false)
-                    RobotWatchdog.ensureArmed(context)
-                    KeepAlive.start(context)
-                    "Robô ligado."
-                }
-            }
+            val resultado = if (turnOn) ligarRobo(context) else desligarRobo(context)
             val refreshed = try {
                 readRobotStatus(context, db)
             } catch (cancelled: CancellationException) {
@@ -271,8 +210,8 @@ internal fun InstalacaoScreen(
                 toggledRobot = refreshed
                 healthRefresh++
             }
-            notice?.let { throw FeedbackNotice(it) }
-            feedback
+            if (resultado.aviso) throw FeedbackNotice(resultado.mensagem)
+            resultado.mensagem
         }
     }
 
@@ -364,13 +303,6 @@ internal fun InstalacaoScreen(
                 )
                 InstalacaoDivider()
                 InstalacaoActionRow(
-                    icon = Icons.Outlined.Forum,
-                    title = InstallItem.CONVERSAS.label,
-                    subtitle = conversationSubtitle,
-                    onClick = { onOpen(InstallItem.CONVERSAS) },
-                )
-                InstalacaoDivider()
-                InstalacaoActionRow(
                     icon = Icons.Outlined.Edit,
                     title = InstallItem.MENSAGENS.label,
                     subtitle = "Estilo, tempo de resposta e métricas",
@@ -384,6 +316,8 @@ internal fun InstalacaoScreen(
                     onClick = { onOpen(InstallItem.HISTORICO) },
                 )
             }
+
+            ConversasEmClientesCard(onClick = { host.navigate(Destination.Tab(MainTab.CLIENTES)) })
 
             InstalacaoSectionHeader("Este aparelho")
             InstalacaoCard {
@@ -430,6 +364,50 @@ internal fun InstalacaoScreen(
     }
 }
 
+/**
+ * O aviso de que as conversas mudaram de lugar (desenho 11): um cartão branco simples, sem número nem estado, que leva a Clientes.
+ * O toque abre a aba Clientes sem pedir filtro: quem chega daqui veio olhar a lista toda, não "Com você".
+ */
+@Composable
+private fun ConversasEmClientesCard(onClick: () -> Unit) {
+    InstalacaoCard {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 56.dp)
+                .clickable(role = Role.Button, onClick = onClick)
+                .padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(
+                imageVector = Icons.Outlined.Person,
+                contentDescription = null,
+                modifier = Modifier.size(24.dp),
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Spacer(Modifier.width(12.dp))
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(
+                    text = "Conversas agora ficam em Clientes.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Text(
+                    text = "Abrir Clientes",
+                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                    color = MaterialTheme.colorScheme.primary,
+                )
+            }
+            Spacer(Modifier.width(4.dp))
+            Icon(
+                imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+    }
+}
+
 /** Um item da Instalação aberto: cabeçalho com a seta de voltar e o painel existente por baixo. */
 @Composable
 internal fun InstalacaoItemScreen(
@@ -468,11 +446,6 @@ internal fun InstalacaoItemScreen(
                         onProximo = onProximoEtapa,
                         onVoltar = safeOnBack,
                         zone = data.zone,
-                    )
-                    InstallItem.CONVERSAS -> OperationalConversationsPanel(
-                        db = db,
-                        onOpenRobotGuide = { host.navigate(Destination.RoboGuia) },
-                        onOpenActivation = { host.navigate(Destination.InstalacaoItem(InstallItem.ATIVACAO)) },
                     )
                     InstallItem.MENSAGENS -> SettingsPanel(db, onBack = safeOnBack)
                     InstallItem.FUNCIONAMENTO -> FuncionamentoPanel(db, data.zone, host.busy, host.execute)

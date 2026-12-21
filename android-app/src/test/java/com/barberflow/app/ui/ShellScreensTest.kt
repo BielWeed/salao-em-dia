@@ -32,7 +32,7 @@ class ShellScreensTest : ShellHarness() {
         val expected = mapOf(
             MainTab.HOJE to "PREVISTO NO DIA",
             MainTab.AGENDA to "Novo agendamento",
-            MainTab.CLIENTES to "Novo cliente",
+            MainTab.CLIENTES to "NENHUM CADASTRADO",
             MainTab.BARBEARIA to "+ Adicionar",
         )
         for ((tab, marker) in expected) {
@@ -52,7 +52,6 @@ class ShellScreensTest : ShellHarness() {
     @Test fun `each install item opens its existing panel under a header that goes back`() {
         val marker = mapOf(
             InstallItem.ATIVACAO to "Ativação",
-            InstallItem.CONVERSAS to "Robô respondendo",
             InstallItem.MENSAGENS to "Escolha como o robô fala com seus clientes.",
             InstallItem.FUNCIONAMENTO to "Como está o robô",
             InstallItem.ATUALIZACOES to "Versão do app",

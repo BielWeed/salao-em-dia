@@ -11,6 +11,7 @@ import com.barberflow.app.data.ServiceEntity
 import com.barberflow.app.data.TimeBlockEntity
 import com.barberflow.app.data.WorkingHoursEntity
 import com.barberflow.app.ui.shell.Destination
+import com.barberflow.app.ui.shell.MainTab
 import java.time.ZoneId
 
 /**
@@ -40,6 +41,8 @@ internal data class AppData(
     /** Sessões das conversas do robô; só o cartão "Esperando atendimento" da tela Clientes lê. */
     val conversations: List<ConversationSessionEntity> = emptyList(),
     val conversationsLoaded: Boolean = true,
+    /** A leitura das sessões falhou (só elas): o cartão "Esperando o barbeiro" não tem de onde sair e Clientes avisa, calmo. */
+    val conversationsFailed: Boolean = false,
 )
 
 /** O que a tela pode pedir ao host: gravar com aviso de resultado, ir a outro lugar, abrir um agendamento. */
@@ -51,6 +54,8 @@ internal class ScreenHost(
     val navigate: (Destination) -> Unit,
     /** Abre as ações de um agendamento (remarcar ou cancelar). */
     val onOpenAppointment: (appointmentId: String) -> Unit,
+    /** Abre a aba Clientes já no filtro "Com você" (o cartão e o banner da Hoje). */
+    val openClientesComVoce: () -> Unit = { navigate(Destination.Tab(MainTab.CLIENTES)) },
 ) {
     fun openInstalacao() = navigate(Destination.Instalacao)
 }

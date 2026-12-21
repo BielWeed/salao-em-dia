@@ -1,0 +1,1206 @@
+package com.barberflow.app.contatos
+
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.sizeIn
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.outlined.Block
+import androidx.compose.material.icons.outlined.Check
+import androidx.compose.material.icons.outlined.Contacts
+import androidx.compose.material.icons.outlined.Lock
+import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material.icons.outlined.WarningAmber
+import androidx.compose.material3.BasicAlertDialog
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.Stable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.Saver
+import androidx.compose.runtime.saveable.listSaver
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import com.barberflow.app.data.ClientEntity
+import com.barberflow.app.data.MessagingBindingEntity
+import com.barberflow.app.ui.theme.BarberColors
+
+/**
+ * A lista "Contatos do celular" (telas 09 a 09g). T12 monta a TELA e as ESCOLHAS; salvar é da T13.
+ *
+ * CONTRATO com a T13 (`onSalvar`): recebe um [ContatosEscolhas] e nada mais. O que a tela garante:
+ * - [ContatosEscolhas.escolhas]: só contatos que existem na leitura e aceitam a escolha de hoje (Cliente: sem marcador de
+ *   bloqueio; Bloquear: nome não repetido). Na ordem da lista (nome). Nunca traz quem já é cliente, quem é "pelo WhatsApp" ou
+ *   quem já tem marcador de bloqueio: esses não têm seletor.
+ * - [EscolhaContato.numero]: no Cliente, o telefone que o app guarda. Contato com dois números só entra depois da pergunta
+ *   09g, e só com o número escolhido. No Bloquear é `null` (o bloqueio é pelo nome, nunca pelo número).
+ * - [ContatosEscolhas.completarTelefone]: os "Já é cliente (pelo WhatsApp)" da leitura toda (D7): a T13 completa o telefone
+ *   deles ao salvar, sem o dono marcar a linha.
+ * - Salvar só liga com pelo menos uma escolha; a T13 deve reconferir tudo na hora de gravar (o banco pode ter mudado).
+ */
+internal enum class TipoEscolha { CLIENTE, BLOQUEAR }
+
+internal data class EscolhaContato(
+    val contato: ContatoReconhecido,
+    val tipo: TipoEscolha,
+    val numero: NumeroContato?,
+)
+
+internal data class ContatosEscolhas(
+    val escolhas: List<EscolhaContato>,
+    val completarTelefone: List<ContatoReconhecido>,
+)
+
+internal enum class FiltroContatos { TODOS, JA_CONVERSARAM, ESCOLHIDOS }
+
+/** A marca de um contato na tela: o tipo e, no Cliente com dois números, qual deles (posição em `contato.numeros`). */
+internal data class MarcaContato(val tipo: TipoEscolha, val indiceNumero: Int = 0)
+
+/** Cliente ou Bloquear só se oferecem a quem é "livre" ou "já conversou" e ainda não tem marcador de bloqueio. */
+internal fun ContatoReconhecido.temSeletor(): Boolean =
+    (reconhecimento is Reconhecimento.Livre || reconhecimento is Reconhecimento.JaConversou) && marcadorId == null
+
+internal fun ContatoReconhecido.aceita(tipo: TipoEscolha): Boolean =
+    temSeletor() && (tipo == TipoEscolha.CLIENTE || bloquearLiberado)
+
+/** Marcar Cliente neste contato exige a pergunta 09g (qual número é o do WhatsApp). */
+internal fun ContatoReconhecido.perguntaNumero(): Boolean = doisNumeros && contato.numeros.size > 1
+
+/**
+ * As marcas que ainda valem para a [lista] de agora, na ordem dela. Marca de contato que sumiu, que deixou de aceitar a
+ * escolha (o nome ficou repetido, ganhou marcador) ou cujo número escolhido não existe mais é descartada.
+ */
+internal fun escolhasValidas(lista: List<ContatoReconhecido>, marcas: Map<String, MarcaContato>): List<EscolhaContato> {
+    if (marcas.isEmpty()) return emptyList()
+    val valendo = ArrayList<EscolhaContato>(marcas.size)
+    for (item in lista) {
+        val marca = marcas[item.chave] ?: continue
+        if (!item.aceita(marca.tipo)) continue
+        val numero = if (marca.tipo == TipoEscolha.CLIENTE) item.contato.numeros.getOrNull(marca.indiceNumero) ?: continue else null
+        valendo += EscolhaContato(item, marca.tipo, numero)
+    }
+    return valendo
+}
+
+/** O que a tela lembra: sobrevive à rotação (as escolhas são trabalho do dono, não podem sumir). */
+@Stable
+internal class ContatosListaEstado(
+    filtro: FiltroContatos = FiltroContatos.TODOS,
+    busca: String = "",
+    marcas: Map<String, MarcaContato> = emptyMap(),
+    confirmarMarcar: Boolean = false,
+    confirmarSair: Boolean = false,
+    perguntarChave: String? = null,
+) {
+    var filtro by mutableStateOf(filtro)
+    var busca by mutableStateOf(busca)
+    var marcas by mutableStateOf(marcas)
+    var confirmarMarcar by mutableStateOf(confirmarMarcar)
+    var confirmarSair by mutableStateOf(confirmarSair)
+    var perguntarChave by mutableStateOf(perguntarChave)
+
+    fun marcar(chave: String, marca: MarcaContato?) {
+        marcas = if (marca == null) marcas - chave else marcas + (chave to marca)
+    }
+
+    companion object {
+        val Saver: Saver<ContatosListaEstado, Any> = listSaver(
+            save = { e ->
+                listOf<Any>(e.filtro.name, e.busca, e.confirmarMarcar, e.confirmarSair, e.perguntarChave.orEmpty(), codificar(e.marcas))
+            },
+            restore = { l ->
+                runCatching {
+                    @Suppress("UNCHECKED_CAST")
+                    ContatosListaEstado(
+                        filtro = FiltroContatos.valueOf(l[0] as String),
+                        busca = l[1] as String,
+                        confirmarMarcar = l[2] as Boolean,
+                        confirmarSair = l[3] as Boolean,
+                        perguntarChave = (l[4] as String).ifEmpty { null },
+                        marcas = decodificar(l[5] as ArrayList<String>),
+                    )
+                }.getOrNull()
+            },
+        )
+
+        private fun codificar(marcas: Map<String, MarcaContato>): ArrayList<String> {
+            val saida = ArrayList<String>(marcas.size * 3)
+            for ((chave, marca) in marcas) {
+                saida += chave
+                saida += marca.tipo.name
+                saida += marca.indiceNumero.toString()
+            }
+            return saida
+        }
+
+        private fun decodificar(lista: List<String>): Map<String, MarcaContato> {
+            val mapa = LinkedHashMap<String, MarcaContato>()
+            var i = 0
+            while (i + 2 < lista.size) {
+                mapa[lista[i]] = MarcaContato(TipoEscolha.valueOf(lista[i + 1]), lista[i + 2].toInt())
+                i += 3
+            }
+            return mapa
+        }
+    }
+}
+
+@Composable
+internal fun rememberContatosListaEstado(): ContatosListaEstado = rememberSaveable(saver = ContatosListaEstado.Saver) { ContatosListaEstado() }
+
+/** [leitura] nula = lendo (09d). O que a dona escolhe fica em [estado] (sobrevive à rotação). */
+@Composable
+internal fun ContatosListaTela(
+    estado: ContatosListaEstado,
+    leitura: LeituraContatos?,
+    clientes: List<ClientEntity>,
+    conversas: List<MessagingBindingEntity>,
+    onSalvar: (ContatosEscolhas) -> Unit,
+    onFechar: () -> Unit,
+    modifier: Modifier = Modifier,
+    onTentarDeNovo: () -> Unit = {},
+    salvando: Boolean = false,
+) {
+    val cores = MaterialTheme.colorScheme
+    val lidos = leitura as? LeituraContatos.Lidos
+    val lista = remember(leitura, clientes, conversas) {
+        if (lidos != null) reconhecerContatos(lidos.contatos, clientes, conversas) else emptyList()
+    }
+    val tamanhoDosGrupos = remember(lista) { lista.groupingBy { contactNameKey(it.contato.nome) }.eachCount() }
+    val chavesUnicas = remember(lista) { lista.mapTo(HashSet()) { it.chave }.size == lista.size }
+    val marcas = estado.marcas
+    val validas = remember(lista, marcas) { escolhasValidas(lista, marcas) }
+    val chavesEscolhidas = remember(validas) { validas.mapTo(HashSet()) { it.contato.chave } }
+    val busca = estado.busca
+    val filtro = estado.filtro
+    val contagens = remember(lista, busca, chavesEscolhidas) { contagensContatos(lista, busca, chavesEscolhidas) }
+    val visiveis = remember(lista, busca, filtro, chavesEscolhidas) {
+        val base = when (filtro) {
+            FiltroContatos.TODOS -> lista
+            FiltroContatos.JA_CONVERSARAM -> lista.filter { it.conversaId != null }
+            FiltroContatos.ESCOLHIDOS -> lista.filter { it.chave in chavesEscolhidas }
+        }
+        buscarContatos(base, busca)
+    }
+    // Com a lista ainda sem ler (ou que falhou) só se sabe o que as marcas guardadas dizem.
+    val escolhasDeClientes = if (lidos != null) validas.count { it.tipo == TipoEscolha.CLIENTE } else marcas.values.count { it.tipo == TipoEscolha.CLIENTE }
+    val escolhasDeBloqueados = if (lidos != null) validas.count { it.tipo == TipoEscolha.BLOQUEAR } else marcas.values.count { it.tipo == TipoEscolha.BLOQUEAR }
+    val totalEscolhido = escolhasDeClientes + escolhasDeBloqueados
+    val grupoDoCartao = remember(visiveis, busca) { if (busca.isBlank()) null else grupoRepetidoUnico(visiveis) }
+
+    fun aoVoltar() {
+        if (salvando) return
+        if (totalEscolhido > 0) estado.confirmarSair = true else onFechar()
+    }
+
+    fun aoTocar(item: ContatoReconhecido, tipo: TipoEscolha) {
+        if (salvando || !item.aceita(tipo)) return
+        when {
+            estado.marcas[item.chave]?.tipo == tipo -> estado.marcar(item.chave, null)
+            tipo == TipoEscolha.CLIENTE && item.perguntaNumero() -> estado.perguntarChave = item.chave
+            else -> estado.marcar(item.chave, MarcaContato(tipo))
+        }
+    }
+
+    // Lambda, nunca `::aoVoltar`: duas referências a função local são IGUAIS, e o Compose guardaria a primeira (com as escolhas de antes).
+    BackHandler { aoVoltar() }
+
+    Column(modifier.fillMaxSize().background(cores.background).statusBarsPadding().imePadding()) {
+        Cabecalho(onVoltar = { aoVoltar() })
+        Text(
+            text = when {
+                leitura == null -> ContatosTextos.LISTA_LENDO
+                lidos == null -> ""
+                filtro == FiltroContatos.JA_CONVERSARAM -> ContatosTextos.listaSubtituloJaConversaram(contagens.jaConversaram)
+                filtro == FiltroContatos.ESCOLHIDOS -> ContatosTextos.listaSubtituloEscolhidos(validas.size)
+                else -> ContatosTextos.listaSubtitulo(lista.size)
+            },
+            style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp, lineHeight = 18.sp),
+            color = cores.onSurfaceVariant,
+            modifier = Modifier.fillMaxWidth().padding(start = 24.dp, end = 24.dp, top = 4.dp).semantics { liveRegion = LiveRegionMode.Polite },
+        )
+        BuscaContatos(
+            valor = busca,
+            onValor = { estado.busca = it },
+            modifier = Modifier.padding(start = 24.dp, end = 24.dp, top = 8.dp),
+        )
+        FiltrosContatos(
+            filtro = filtro,
+            contagens = if (lidos != null) contagens else null,
+            onFiltro = { estado.filtro = it },
+            modifier = Modifier.padding(top = 4.dp),
+        )
+        Box(Modifier.weight(1f).fillMaxWidth()) {
+            when {
+                leitura == null -> EsqueletoDaLista()
+                leitura is LeituraContatos.SemPermissao -> EstadoVazio(
+                    icone = Icons.Outlined.Lock,
+                    titulo = ContatosTextos.SEM_ACESSO_TITULO,
+                    texto = ContatosTextos.SEM_ACESSO_TEXTO,
+                    botao = ContatosTextos.FECHAR,
+                    onBotao = onFechar,
+                )
+                leitura is LeituraContatos.Falhou -> EstadoVazio(
+                    icone = Icons.Outlined.WarningAmber,
+                    titulo = ContatosTextos.ERRO_LEITURA_TITULO,
+                    texto = ContatosTextos.ERRO_LEITURA_TEXTO,
+                    botao = ContatosTextos.ERRO_LEITURA_TENTAR,
+                    onBotao = onTentarDeNovo,
+                )
+                visiveis.isEmpty() -> when {
+                    busca.isNotBlank() -> EstadoVazio(
+                        icone = Icons.Outlined.Search,
+                        titulo = ContatosTextos.nenhumContatoCom(busca.trim()),
+                        texto = ContatosTextos.CONFIRA_O_NOME,
+                        botao = ContatosTextos.LIMPAR_BUSCA,
+                        onBotao = { estado.busca = "" },
+                    )
+                    filtro == FiltroContatos.ESCOLHIDOS -> EstadoVazio(
+                        icone = Icons.Outlined.Contacts,
+                        titulo = ContatosTextos.VAZIO_ESCOLHIDOS_TITULO,
+                        texto = ContatosTextos.VAZIO_ESCOLHIDOS_TEXTO,
+                    )
+                    filtro == FiltroContatos.JA_CONVERSARAM -> EstadoVazio(
+                        icone = Icons.Outlined.Contacts,
+                        titulo = ContatosTextos.VAZIO_JA_CONVERSARAM_TITULO,
+                        texto = ContatosTextos.VAZIO_JA_CONVERSARAM_TEXTO,
+                    )
+                    else -> EstadoVazio(
+                        icone = Icons.Outlined.Contacts,
+                        titulo = ContatosTextos.VAZIO_TODOS_TITULO,
+                        texto = ContatosTextos.VAZIO_TODOS_TEXTO,
+                    )
+                }
+                else -> {
+                    val podeMarcarTodos = filtro == FiltroContatos.JA_CONVERSARAM && visiveis.size >= 2 &&
+                        visiveis.any { it.aceita(TipoEscolha.CLIENTE) && it.chave !in marcas }
+                    LazyColumn(
+                        modifier = Modifier.fillMaxSize(),
+                        contentPadding = PaddingValues(start = 24.dp, end = 24.dp, top = 4.dp, bottom = 24.dp),
+                    ) {
+                        if (lidos != null && lidos.truncado) {
+                            item(key = "aviso-truncado") {
+                                CartaoDeAviso(
+                                    titulo = ContatosTextos.truncadoTitulo(TETO_CONTATOS),
+                                    texto = ContatosTextos.TRUNCADO_TEXTO,
+                                    modifier = Modifier.padding(bottom = 12.dp),
+                                )
+                            }
+                        }
+                        if (podeMarcarTodos) {
+                            item(key = "marcar-todos") {
+                                CartaoMarcarTodos(
+                                    quantos = visiveis.size,
+                                    onClick = { estado.confirmarMarcar = true },
+                                    modifier = Modifier.padding(bottom = 12.dp),
+                                )
+                            }
+                        }
+                        if (grupoDoCartao != null) {
+                            item(key = "aviso-nome-repetido") {
+                                val nome = visiveis.first { contactNameKey(it.contato.nome) == grupoDoCartao }.contato.nome
+                                val quantos = tamanhoDosGrupos[grupoDoCartao] ?: 2
+                                CartaoDeAviso(
+                                    titulo = ContatosTextos.repetidoTitulo(quantos),
+                                    texto = ContatosTextos.repetidoTexto(nome, quantos),
+                                    modifier = Modifier.padding(bottom = 12.dp),
+                                )
+                            }
+                        }
+                        itemsIndexed(visiveis, key = if (chavesUnicas) ({ _: Int, item: ContatoReconhecido -> item.chave }) else null) { i, item ->
+                            val chaveDoNome = contactNameKey(item.contato.nome)
+                            ContatoLinha(
+                                item = item,
+                                marca = marcas[item.chave],
+                                tamanhoDoGrupo = tamanhoDosGrupos[chaveDoNome] ?: 1,
+                                explicadoPeloCartao = grupoDoCartao != null && chaveDoNome == grupoDoCartao,
+                                primeiro = i == 0,
+                                ultimo = i == visiveis.lastIndex,
+                                onTocar = { tipo -> aoTocar(item, tipo) },
+                            )
+                        }
+                        if (grupoDoCartao != null) {
+                            item(key = "nota-cliente-liberado") {
+                                Text(
+                                    text = ContatosTextos.REPETIDO_CLIENTE_LIBERADO,
+                                    style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp, lineHeight = 18.sp),
+                                    color = cores.onSurfaceVariant,
+                                    modifier = Modifier.padding(top = 12.dp),
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        Rodape(
+            resumo = ContatosTextos.resumoEscolhas(escolhasDeClientes, escolhasDeBloqueados),
+            vazio = totalEscolhido == 0,
+            ligado = lidos != null && validas.isNotEmpty() && !salvando,
+            onSalvar = {
+                // O botão desligado não deixa tocar; este teste cobre o caminho dos leitores de tela, que chamam a ação direto.
+                if (lidos != null && validas.isNotEmpty() && !salvando) {
+                    onSalvar(ContatosEscolhas(escolhas = validas, completarTelefone = lista.filter { it.reconhecimento is Reconhecimento.JaEClientePeloWhatsApp }))
+                }
+            },
+        )
+    }
+
+    if (estado.confirmarMarcar) {
+        val pulados = visiveis.count { it.aceita(TipoEscolha.CLIENTE) && it.chave !in marcas && it.perguntaNumero() }
+        ConfirmacaoDialogo(
+            titulo = ContatosTextos.marcarTitulo(visiveis.size),
+            texto = ContatosTextos.MARCAR_TEXTO,
+            textoExtra = if (pulados > 0) ContatosTextos.marcarPulados(pulados) else null,
+            cancelar = ContatosTextos.CANCELAR,
+            confirmar = ContatosTextos.MARCAR,
+            perigoso = false,
+            sempreEmpilhado = false,
+            onCancelar = { estado.confirmarMarcar = false },
+            onConfirmar = {
+                val novas = estado.marcas.toMutableMap()
+                // Só quem ainda não tem escolha: uma escolha do dono (um Bloquear, um Cliente já com número) nunca é trocada.
+                for (item in visiveis) {
+                    if (item.aceita(TipoEscolha.CLIENTE) && item.chave !in novas && !item.perguntaNumero()) novas[item.chave] = MarcaContato(TipoEscolha.CLIENTE)
+                }
+                estado.marcas = novas
+                estado.confirmarMarcar = false
+            },
+        )
+    }
+
+    if (estado.confirmarSair) {
+        ConfirmacaoDialogo(
+            titulo = ContatosTextos.SAIR_TITULO,
+            texto = ContatosTextos.sairTexto(totalEscolhido),
+            textoExtra = null,
+            cancelar = ContatosTextos.CONTINUAR_ESCOLHENDO,
+            confirmar = ContatosTextos.SAIR_SEM_SALVAR,
+            perigoso = true,
+            sempreEmpilhado = true,
+            onCancelar = { estado.confirmarSair = false },
+            onConfirmar = {
+                estado.confirmarSair = false
+                onFechar()
+            },
+        )
+    }
+
+    val perguntando = estado.perguntarChave
+    if (perguntando != null) {
+        val alvo = lista.firstOrNull { it.chave == perguntando }
+        if (alvo == null) {
+            // O contato saiu da leitura com a pergunta aberta: não há mais de quem perguntar.
+            LaunchedEffect(perguntando) { estado.perguntarChave = null }
+        } else {
+            QualNumeroSheet(
+                contato = alvo.contato,
+                onUsar = { indice ->
+                    if (alvo.aceita(TipoEscolha.CLIENTE)) estado.marcar(alvo.chave, MarcaContato(TipoEscolha.CLIENTE, indice))
+                    estado.perguntarChave = null
+                },
+                onCancelar = { estado.perguntarChave = null },
+            )
+        }
+    }
+}
+
+/**
+ * Só uma tela cheia por cima do app, como o RoboGuia: `Dialog` com a largura toda e `decorFitsSystemWindows = false`, senão o
+ * Dialog não entrega os insets ao Compose e o conteúdo ficava sob a barra de status e sob a de navegação (a tela aplica
+ * `statusBarsPadding`, `navigationBarsPadding` e `imePadding` por conta própria). Lê os contatos pela [fonte] (fora da thread
+ * principal) ao abrir e a cada "Tentar de novo". As escolhas vivem fora do Dialog: sobrevivem à rotação.
+ */
+@Composable
+internal fun ContatosListaDialogo(
+    fonte: ContatosFonte,
+    clientes: List<ClientEntity>,
+    conversas: List<MessagingBindingEntity>,
+    onSalvar: (ContatosEscolhas) -> Unit,
+    onFechar: () -> Unit,
+    salvando: Boolean = false,
+) {
+    val estado = rememberContatosListaEstado()
+    var tentativa by rememberSaveable { mutableIntStateOf(0) }
+    var leitura by remember { mutableStateOf<LeituraContatos?>(null) }
+    LaunchedEffect(fonte, tentativa) {
+        leitura = null
+        leitura = fonte.ler()
+    }
+    Dialog(
+        // O voltar é da tela (BackHandler): ela pergunta "Sair sem salvar?" antes de fechar. Aqui nada fecha sozinho.
+        onDismissRequest = {},
+        properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
+    ) {
+        Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+            ContatosListaTela(
+                estado = estado,
+                leitura = leitura,
+                clientes = clientes,
+                conversas = conversas,
+                onSalvar = onSalvar,
+                onFechar = onFechar,
+                onTentarDeNovo = { tentativa++ },
+                salvando = salvando,
+            )
+        }
+    }
+}
+
+/**
+ * O nome repetido que a tela explica com o cartão (09f): quando a busca deixa passar duas ou mais pessoas de UM só nome
+ * repetido. Com mais de um nome repetido na busca não há cartão (cada linha continua com a própria dica).
+ */
+private fun grupoRepetidoUnico(visiveis: List<ContatoReconhecido>): String? {
+    val grupos = visiveis.filter { it.nomeRepetido }.groupBy { contactNameKey(it.contato.nome) }.filterValues { it.size >= 2 }
+    return grupos.keys.singleOrNull()
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Peças
+// ---------------------------------------------------------------------------------------------------------------------
+
+/** Os cinzas do seletor desligado (o plano os cita: #F1EDE6 de fundo; o texto é o #B9B4AC do tema, [BarberColors.DarkCardLabel]). */
+private val CinzaDoFundoDesligado = Color(0xFFF1EDE6)
+
+/** Acima desta escala de letra o seletor desce para baixo do nome: lado a lado não sobra largura para o nome. */
+private const val ESCALA_SELETOR_EMBAIXO = 1.5f
+
+@Composable
+private fun Cabecalho(onVoltar: () -> Unit) {
+    Row(Modifier.fillMaxWidth().padding(start = 12.dp, end = 24.dp, top = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+        IconButton(onClick = onVoltar, modifier = Modifier.size(48.dp)) {
+            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = ContatosTextos.VOLTAR, tint = MaterialTheme.colorScheme.onSurface)
+        }
+        Text(
+            text = ContatosTextos.LISTA_TITULO,
+            style = MaterialTheme.typography.titleLarge.copy(fontSize = 20.sp, lineHeight = 26.sp, fontWeight = FontWeight.Bold),
+            color = MaterialTheme.colorScheme.onSurface,
+            modifier = Modifier.weight(1f).padding(start = 4.dp).semantics { heading() },
+        )
+    }
+}
+
+@Composable
+private fun BuscaContatos(valor: String, onValor: (String) -> Unit, modifier: Modifier = Modifier) {
+    val cores = MaterialTheme.colorScheme
+    val interacao = remember { MutableInteractionSource() }
+    val focado by interacao.collectIsFocusedAsState()
+    BasicTextField(
+        value = valor,
+        onValueChange = onValor,
+        modifier = modifier.fillMaxWidth().semantics { contentDescription = ContatosTextos.BUSCA_CONTATOS },
+        singleLine = true,
+        textStyle = MaterialTheme.typography.bodyMedium.copy(fontSize = 15.sp, color = cores.onSurface),
+        cursorBrush = SolidColor(cores.primary),
+        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+        interactionSource = interacao,
+        decorationBox = { campo ->
+            Surface(
+                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                shape = RoundedCornerShape(24.dp),
+                color = cores.surface,
+                border = BorderStroke(1.dp, if (focado) cores.primary else cores.outlineVariant),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(start = 16.dp, end = if (valor.isNotEmpty()) 4.dp else 16.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(Icons.Filled.Search, contentDescription = null, tint = cores.onSurfaceVariant, modifier = Modifier.size(20.dp))
+                    Spacer(Modifier.width(12.dp))
+                    Box(Modifier.weight(1f).padding(vertical = 12.dp), contentAlignment = Alignment.CenterStart) {
+                        if (valor.isEmpty()) {
+                            Text(
+                                text = ContatosTextos.BUSCA_CONTATOS,
+                                style = MaterialTheme.typography.bodyMedium.copy(fontSize = 15.sp),
+                                color = cores.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        campo()
+                    }
+                    if (valor.isNotEmpty()) {
+                        IconButton(onClick = { onValor("") }) {
+                            Icon(Icons.Filled.Close, contentDescription = ContatosTextos.LIMPAR_BUSCA, tint = cores.onSurfaceVariant)
+                        }
+                    }
+                }
+            }
+        },
+    )
+}
+
+/**
+ * Todos / Já conversaram / Escolhidos (09 a 09g). A fileira ROLA de lado (com letra grande passa da borda); o escolhido
+ * sempre aparece inteiro. Sem número enquanto lê ([contagens] nulo); zero aparece como 0 (09b). Desenhado em 32 dp, 48 dp de toque.
+ */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun FiltrosContatos(
+    filtro: FiltroContatos,
+    contagens: ContatosContagens?,
+    onFiltro: (FiltroContatos) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val rolagem = rememberScrollState()
+    val meioNaTela = remember { BringIntoViewRequester() }
+    var primeiraVez by remember { mutableStateOf(true) }
+    LaunchedEffect(filtro, rolagem.maxValue) {
+        // Antes da primeira medida o ScrollState diz Int.MAX_VALUE: ainda não dá para saber até onde rolar.
+        if (rolagem.maxValue == Int.MAX_VALUE) return@LaunchedEffect
+        val animar = !primeiraVez
+        when (filtro) {
+            FiltroContatos.TODOS -> if (animar) rolagem.animateScrollTo(0) else rolagem.scrollTo(0)
+            FiltroContatos.ESCOLHIDOS -> if (animar) rolagem.animateScrollTo(rolagem.maxValue) else rolagem.scrollTo(rolagem.maxValue)
+            FiltroContatos.JA_CONVERSARAM -> meioNaTela.bringIntoView()
+        }
+        primeiraVez = false
+    }
+    Row(
+        modifier = modifier.fillMaxWidth().horizontalScroll(rolagem).selectableGroup().padding(horizontal = 24.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        FiltroDeContatos(ContatosTextos.FILTRO_TODOS, contagens?.todos, filtro == FiltroContatos.TODOS, { onFiltro(FiltroContatos.TODOS) })
+        FiltroDeContatos(
+            ContatosTextos.FILTRO_JA_CONVERSARAM, contagens?.jaConversaram, filtro == FiltroContatos.JA_CONVERSARAM,
+            { onFiltro(FiltroContatos.JA_CONVERSARAM) }, Modifier.bringIntoViewRequester(meioNaTela),
+        )
+        FiltroDeContatos(ContatosTextos.FILTRO_ESCOLHIDOS, contagens?.escolhidos, filtro == FiltroContatos.ESCOLHIDOS, { onFiltro(FiltroContatos.ESCOLHIDOS) })
+    }
+}
+
+@Composable
+private fun FiltroDeContatos(nome: String, quantos: Int?, selecionado: Boolean, onClick: () -> Unit, modifier: Modifier = Modifier) {
+    val cores = MaterialTheme.colorScheme
+    Box(
+        modifier = modifier
+            .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+            .selectable(selected = selecionado, role = Role.Tab, onClick = onClick)
+            .semantics { contentDescription = ContatosTextos.filtroDescricao(nome, quantos) },
+        contentAlignment = Alignment.Center,
+    ) {
+        Surface(
+            modifier = Modifier.heightIn(min = 32.dp),
+            shape = RoundedCornerShape(50),
+            color = if (selecionado) BarberColors.ChipSelected else cores.surface,
+            border = if (selecionado) null else BorderStroke(1.dp, cores.outlineVariant),
+        ) {
+            Row(Modifier.padding(horizontal = 14.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                val estilo = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                Text(
+                    text = nome,
+                    style = estilo,
+                    color = if (selecionado) cores.onSecondary else cores.onSurface,
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Clip,
+                )
+                if (quantos != null) {
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        text = quantos.toString(),
+                        style = estilo,
+                        color = if (selecionado) BarberColors.DarkCardLabel else cores.onSurfaceVariant,
+                        maxLines = 1,
+                        softWrap = false,
+                    )
+                }
+            }
+        }
+    }
+}
+
+/** O cartão com as linhas: cada linha desenha a sua parte da borda, então a lista pode ser preguiçosa (até 5000 contatos). */
+internal fun Modifier.cartaoDaLinha(primeiro: Boolean, ultimo: Boolean, fundo: Color, borda: Color): Modifier {
+    val raio = 16.dp
+    val forma = RoundedCornerShape(
+        topStart = if (primeiro) raio else 0.dp,
+        topEnd = if (primeiro) raio else 0.dp,
+        bottomStart = if (ultimo) raio else 0.dp,
+        bottomEnd = if (ultimo) raio else 0.dp,
+    )
+    return this
+        .clip(forma)
+        .background(fundo)
+        .drawWithContent {
+            drawContent()
+            val traco = 1.dp.toPx()
+            val metade = traco / 2f
+            val r = raio.toPx() - metade
+            val extra = raio.toPx() * 2f
+            val largura = size.width
+            val altura = size.height
+            val estilo = Stroke(traco)
+            clipRect {
+                when {
+                    primeiro && ultimo -> drawRoundRect(borda, Offset(metade, metade), Size(largura - traco, altura - traco), CornerRadius(r), estilo)
+                    primeiro -> drawRoundRect(borda, Offset(metade, metade), Size(largura - traco, altura + extra), CornerRadius(r), estilo)
+                    ultimo -> drawRoundRect(borda, Offset(metade, -extra), Size(largura - traco, altura + extra - metade), CornerRadius(r), estilo)
+                    else -> {
+                        drawLine(borda, Offset(metade, 0f), Offset(metade, altura), traco)
+                        drawLine(borda, Offset(largura - metade, 0f), Offset(largura - metade, altura), traco)
+                    }
+                }
+                if (!primeiro) drawLine(borda, Offset(0f, metade), Offset(largura, metade), traco)
+            }
+        }
+}
+
+/**
+ * A linha de um contato: 72 dp. Quem já é cliente, ou já está bloqueado antes de escrever, não tem seletor (só se escolhe quem
+ * ainda não é nada). O Bloquear fica desligado quando o nome se repete: o robô só vê o nome do WhatsApp e bloquearia os dois.
+ */
+@Composable
+private fun ContatoLinha(
+    item: ContatoReconhecido,
+    marca: MarcaContato?,
+    tamanhoDoGrupo: Int,
+    explicadoPeloCartao: Boolean,
+    primeiro: Boolean,
+    ultimo: Boolean,
+    onTocar: (TipoEscolha) -> Unit,
+) {
+    val cores = MaterialTheme.colorScheme
+    val contato = item.contato
+    val seletor = item.temSeletor()
+    val letraGrande = LocalDensity.current.fontScale >= ESCALA_SELETOR_EMBAIXO
+    val linha: @Composable () -> Unit = {
+        Column(Modifier.padding(end = 8.dp)) {
+            Text(
+                text = contato.nome,
+                style = MaterialTheme.typography.titleMedium.copy(fontSize = 16.sp, lineHeight = 20.sp, fontWeight = FontWeight.Medium),
+                color = if (seletor) cores.onSurface else cores.onSurfaceVariant,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+            val numero = contato.numeros.firstOrNull()?.numero.orEmpty()
+            when {
+                item.reconhecimento is Reconhecimento.JaEClientePeloWhatsApp ->
+                    SeloDaLinha(Icons.Outlined.Check, BarberColors.Ok, BarberColors.OkText, ContatosTextos.JA_E_CLIENTE_WHATSAPP)
+                item.reconhecimento is Reconhecimento.JaECliente -> TextoDaLinha(numero)
+                item.marcadorId != null -> SeloDaLinha(Icons.Outlined.Block, cores.onSurfaceVariant, cores.onSurfaceVariant, ContatosTextos.JA_BLOQUEADO)
+                item.nomeRepetido && !explicadoPeloCartao ->
+                    SeloDaLinha(Icons.Outlined.WarningAmber, BarberColors.WaitingDot, BarberColors.WaitingText, ContatosTextos.comEsteNome(tamanhoDoGrupo))
+                item.perguntaNumero() && !item.nomeRepetido -> TextoDaLinha(ContatosTextos.DOIS_NUMEROS)
+                else -> TextoDaLinha(numero)
+            }
+        }
+    }
+    val descricaoDoNumero = if (item.nomeRepetido) contato.numeros.firstOrNull()?.numero else null
+    Box(Modifier.fillMaxWidth().heightIn(min = 72.dp).cartaoDaLinha(primeiro, ultimo, cores.surface, cores.outlineVariant)) {
+        when {
+            !seletor -> Row(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp).semantics(mergeDescendants = true) {},
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Box(Modifier.weight(1f)) { linha() }
+                if (item.reconhecimento is Reconhecimento.JaECliente) {
+                    Text(
+                        text = ContatosTextos.JA_E_CLIENTE,
+                        style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp, lineHeight = 17.sp, fontWeight = FontWeight.Medium),
+                        color = cores.onSurfaceVariant,
+                        textAlign = TextAlign.End,
+                    )
+                }
+            }
+            letraGrande -> Column(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 8.dp)) {
+                linha()
+                Seletor(item, marca, descricaoDoNumero, onTocar, Modifier.fillMaxWidth().padding(top = 4.dp), larguraTotal = true)
+            }
+            else -> Row(
+                modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Box(Modifier.weight(1f).padding(vertical = 6.dp)) { linha() }
+                Seletor(item, marca, descricaoDoNumero, onTocar, Modifier, larguraTotal = false)
+            }
+        }
+    }
+}
+
+@Composable
+private fun TextoDaLinha(texto: String) {
+    Text(
+        text = texto,
+        style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp, lineHeight = 17.sp),
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        maxLines = 2,
+        modifier = Modifier.padding(top = 2.dp),
+    )
+}
+
+@Composable
+private fun SeloDaLinha(icone: ImageVector, corDoIcone: Color, corDoTexto: Color, texto: String) {
+    Row(Modifier.padding(top = 2.dp), verticalAlignment = Alignment.Top) {
+        Icon(icone, contentDescription = null, tint = corDoIcone, modifier = Modifier.padding(top = 1.dp).size(16.dp))
+        Spacer(Modifier.width(4.dp))
+        Text(
+            text = texto,
+            style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp, lineHeight = 17.sp, fontWeight = FontWeight.Medium),
+            color = corDoTexto,
+        )
+    }
+}
+
+/** O seletor Cliente | Bloquear. Desenhado em 36 dp, 48 dp de toque; um só marcado por vez, e tocar no marcado desmarca. */
+@Composable
+private fun Seletor(
+    item: ContatoReconhecido,
+    marca: MarcaContato?,
+    numeroSeRepetido: String?,
+    onTocar: (TipoEscolha) -> Unit,
+    modifier: Modifier,
+    larguraTotal: Boolean,
+) {
+    val nome = item.contato.nome
+    Row(modifier.selectableGroup()) {
+        SegmentoDoSeletor(
+            rotulo = ContatosTextos.SELETOR_CLIENTE,
+            descricao = ContatosTextos.seletorDescricao(ContatosTextos.SELETOR_CLIENTE, nome, numeroSeRepetido),
+            tipo = TipoEscolha.CLIENTE,
+            selecionado = marca?.tipo == TipoEscolha.CLIENTE,
+            habilitado = true,
+            onTocar = onTocar,
+            larguraTotal = larguraTotal,
+            modifier = if (larguraTotal) Modifier.weight(1f) else Modifier,
+        )
+        SegmentoDoSeletor(
+            rotulo = ContatosTextos.SELETOR_BLOQUEAR,
+            descricao = ContatosTextos.seletorDescricao(ContatosTextos.SELETOR_BLOQUEAR, nome, numeroSeRepetido),
+            tipo = TipoEscolha.BLOQUEAR,
+            selecionado = marca?.tipo == TipoEscolha.BLOQUEAR,
+            habilitado = item.bloquearLiberado,
+            onTocar = onTocar,
+            larguraTotal = larguraTotal,
+            modifier = if (larguraTotal) Modifier.weight(1f) else Modifier,
+        )
+    }
+}
+
+@Composable
+private fun SegmentoDoSeletor(
+    rotulo: String,
+    descricao: String,
+    tipo: TipoEscolha,
+    selecionado: Boolean,
+    habilitado: Boolean,
+    onTocar: (TipoEscolha) -> Unit,
+    larguraTotal: Boolean,
+    modifier: Modifier,
+) {
+    val cores = MaterialTheme.colorScheme
+    val esquerda = tipo == TipoEscolha.CLIENTE
+    val forma = RoundedCornerShape(
+        topStart = if (esquerda) 18.dp else 0.dp, bottomStart = if (esquerda) 18.dp else 0.dp,
+        topEnd = if (esquerda) 0.dp else 18.dp, bottomEnd = if (esquerda) 0.dp else 18.dp,
+    )
+    val bloquearMarcado = selecionado && tipo == TipoEscolha.BLOQUEAR
+    val fundo: Color
+    val traco: Color
+    val tinta: Color
+    when {
+        !habilitado -> { fundo = CinzaDoFundoDesligado; traco = cores.outlineVariant; tinta = BarberColors.DarkCardLabel }
+        selecionado && tipo == TipoEscolha.CLIENTE -> { fundo = BarberColors.ChipSelected; traco = BarberColors.ChipSelected; tinta = cores.onSecondary }
+        bloquearMarcado -> { fundo = cores.errorContainer; traco = cores.error; tinta = cores.error }
+        // O contorno do seletor solto é o do tema esmaecido: o desenho usa um cinza-areia que o tema não tem.
+        else -> { fundo = cores.surface; traco = cores.outline.copy(alpha = 0.45f); tinta = cores.onSurfaceVariant }
+    }
+    Box(
+        modifier = modifier
+            .sizeIn(minWidth = 68.dp, minHeight = 48.dp)
+            .selectable(selected = selecionado, enabled = habilitado, role = Role.RadioButton, onClick = { onTocar(tipo) })
+            .semantics { contentDescription = descricao },
+        contentAlignment = Alignment.Center,
+    ) {
+        Box(
+            // 68 dp por segmento, como no desenho (o nome ganha o resto da linha); preenche só quando o seletor ocupa a linha toda.
+            modifier = (if (larguraTotal) Modifier.fillMaxWidth() else Modifier.width(68.dp))
+                .heightIn(min = 36.dp)
+                .clip(forma)
+                .background(fundo)
+                .border(if (bloquearMarcado) 1.5.dp else 1.dp, traco, forma)
+                .padding(horizontal = 4.dp, vertical = 8.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                text = rotulo,
+                style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp, lineHeight = 17.sp, fontWeight = FontWeight.Medium),
+                color = tinta,
+                maxLines = 1,
+                softWrap = false,
+            )
+        }
+    }
+}
+
+/** 09f e o aviso do teto de 5000: cartão âmbar do tema com ícone de alerta. */
+@Composable
+private fun CartaoDeAviso(titulo: String, texto: String, modifier: Modifier = Modifier) {
+    Surface(
+        modifier = modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(16.dp),
+        color = BarberColors.WaitingCard,
+        border = BorderStroke(1.2.dp, BarberColors.WaitingBorder),
+    ) {
+        Row(Modifier.padding(16.dp)) {
+            Icon(Icons.Outlined.WarningAmber, contentDescription = null, tint = BarberColors.WaitingDot, modifier = Modifier.size(20.dp))
+            Spacer(Modifier.width(10.dp))
+            Column(Modifier.weight(1f)) {
+                Text(
+                    text = titulo,
+                    style = MaterialTheme.typography.titleMedium.copy(fontSize = 15.sp, lineHeight = 20.sp, fontWeight = FontWeight.Bold),
+                    color = BarberColors.WaitingText,
+                    modifier = Modifier.semantics { heading() },
+                )
+                Text(
+                    text = texto,
+                    style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp, lineHeight = 18.sp),
+                    color = BarberColors.WaitingHelp,
+                    modifier = Modifier.padding(top = 4.dp),
+                )
+            }
+        }
+    }
+}
+
+/** 09c: o botão "Marcar os N como cliente" no alto de Já conversaram (a confirmação vem antes de marcar). */
+@Composable
+private fun CartaoMarcarTodos(quantos: Int, onClick: () -> Unit, modifier: Modifier = Modifier) {
+    val cores = MaterialTheme.colorScheme
+    Surface(
+        modifier = modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(16.dp),
+        color = cores.surface,
+        border = BorderStroke(1.dp, cores.outlineVariant),
+    ) {
+        Box(Modifier.padding(12.dp)) {
+            ListaBotaoContorno(texto = ContatosTextos.marcarOsN(quantos), onClick = onClick, icone = Icons.Outlined.Check)
+        }
+    }
+}
+
+/** O meio da tela quando não há lista: ícone, título, texto e (se houver) um botão. */
+@Composable
+private fun EstadoVazio(icone: ImageVector, titulo: String, texto: String, botao: String? = null, onBotao: () -> Unit = {}) {
+    val cores = MaterialTheme.colorScheme
+    Column(
+        modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(start = 24.dp, end = 24.dp, top = 56.dp, bottom = 24.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Icon(icone, contentDescription = null, tint = cores.outline, modifier = Modifier.size(48.dp))
+        Text(
+            text = titulo,
+            style = MaterialTheme.typography.titleLarge.copy(fontSize = 18.sp, lineHeight = 24.sp, fontWeight = FontWeight.Bold),
+            color = cores.onSurface,
+            textAlign = TextAlign.Center,
+            modifier = Modifier.fillMaxWidth().padding(top = 20.dp).semantics { heading() },
+        )
+        Text(
+            text = texto,
+            style = MaterialTheme.typography.bodyMedium.copy(fontSize = 14.sp, lineHeight = 20.sp),
+            color = cores.onSurfaceVariant,
+            textAlign = TextAlign.Center,
+            modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+        )
+        if (botao != null) ListaBotaoContorno(texto = botao, onClick = onBotao, modifier = Modifier.padding(top = 24.dp), larguraTotal = false)
+    }
+}
+
+/** 09d: cinco linhas em esqueleto enquanto os contatos são lidos. Só enfeite: quem lê a tela ouve "Lendo os contatos". */
+@Composable
+private fun EsqueletoDaLista() {
+    val cores = MaterialTheme.colorScheme
+    val larguras = listOf(112.dp, 92.dp, 124.dp, 80.dp, 104.dp)
+    Column(Modifier.fillMaxSize().padding(start = 24.dp, end = 24.dp, top = 4.dp).clearAndSetSemantics {}) {
+        for ((i, largura) in larguras.withIndex()) {
+            Row(
+                modifier = Modifier.fillMaxWidth().height(72.dp).cartaoDaLinha(i == 0, i == larguras.lastIndex, cores.surface, cores.outlineVariant)
+                    .padding(horizontal = 16.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Box(Modifier.width(largura).height(14.dp).clip(RoundedCornerShape(7.dp)).background(cores.surfaceVariant))
+                    Box(Modifier.padding(top = 10.dp).width(92.dp).height(10.dp).clip(RoundedCornerShape(5.dp)).background(CinzaDoFundoDesligado))
+                }
+                Box(Modifier.width(136.dp).height(36.dp).clip(RoundedCornerShape(18.dp)).background(CinzaDoFundoDesligado))
+            }
+        }
+    }
+}
+
+/** O rodapé: o resumo das escolhas e o botão principal. "Salvar escolhas" só liga com alguma escolha (09d desligado). */
+@Composable
+private fun Rodape(resumo: String, vazio: Boolean, ligado: Boolean, onSalvar: () -> Unit) {
+    val cores = MaterialTheme.colorScheme
+    Column(Modifier.fillMaxWidth().background(cores.surface)) {
+        HorizontalDivider(color = cores.outlineVariant)
+        Column(Modifier.fillMaxWidth().navigationBarsPadding().padding(start = 24.dp, end = 24.dp, top = 16.dp, bottom = 16.dp)) {
+            Text(
+                text = resumo,
+                style = MaterialTheme.typography.bodyMedium.copy(fontSize = 14.sp, lineHeight = 20.sp, fontWeight = FontWeight.Medium),
+                color = if (vazio) cores.onSurfaceVariant else cores.onSurface,
+                modifier = Modifier.fillMaxWidth().padding(bottom = 14.dp),
+            )
+            ListaBotaoPrincipal(texto = ContatosTextos.SALVAR_ESCOLHAS, onClick = onSalvar, habilitado = ligado)
+        }
+    }
+}
+
+/** O botão cheio de cor do app (terracota), 56 dp, na largura toda. Desligado: o cinza-quente do tema. */
+@Composable
+internal fun ListaBotaoPrincipal(texto: String, onClick: () -> Unit, modifier: Modifier = Modifier, habilitado: Boolean = true) {
+    val cores = MaterialTheme.colorScheme
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .heightIn(min = 56.dp)
+            .clip(RoundedCornerShape(16.dp))
+            .background(if (habilitado) cores.primary else cores.surfaceVariant)
+            .clickable(enabled = habilitado, role = Role.Button, onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = texto,
+            style = MaterialTheme.typography.labelLarge.copy(fontSize = 16.sp, fontWeight = FontWeight.Medium),
+            color = if (habilitado) cores.onPrimary else cores.onSurfaceVariant.copy(alpha = 0.6f),
+            textAlign = TextAlign.Center,
+        )
+    }
+}
+
+/** Texto simples, 48 dp de altura, na largura toda ("Cancelar" da folha 09g e "Desfazer esta importação" do 10). */
+@Composable
+internal fun ListaBotaoDeTexto(texto: String, onClick: () -> Unit, modifier: Modifier = Modifier, habilitado: Boolean = true) {
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .heightIn(min = 48.dp)
+            .clip(RoundedCornerShape(24.dp))
+            .clickable(enabled = habilitado, role = Role.Button, onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 10.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = texto,
+            style = MaterialTheme.typography.labelLarge.copy(fontSize = 15.sp, fontWeight = FontWeight.Medium),
+            color = if (habilitado) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
+            textAlign = TextAlign.Center,
+        )
+    }
+}
+
+/** Pílula de contorno, 48 dp. [larguraTotal]: ocupa a largura toda (dentro do cartão de Marcar os N). */
+@Composable
+private fun ListaBotaoContorno(
+    texto: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    icone: ImageVector? = null,
+    larguraTotal: Boolean = true,
+) {
+    val cores = MaterialTheme.colorScheme
+    Surface(
+        onClick = onClick,
+        modifier = modifier.then(if (larguraTotal) Modifier.fillMaxWidth() else Modifier).heightIn(min = 48.dp),
+        shape = RoundedCornerShape(24.dp),
+        color = cores.surface,
+        contentColor = cores.onSurface,
+        border = BorderStroke(1.dp, cores.outlineVariant),
+    ) {
+        Row(
+            modifier = Modifier.heightIn(min = 48.dp).padding(horizontal = 24.dp, vertical = 8.dp),
+            horizontalArrangement = Arrangement.Center,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (icone != null) {
+                Icon(icone, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(8.dp))
+            }
+            Text(
+                text = texto,
+                style = MaterialTheme.typography.bodyMedium.copy(fontSize = 15.sp, fontWeight = FontWeight.Medium),
+                textAlign = TextAlign.Center,
+            )
+        }
+    }
+}
+
+/**
+ * Caixa de confirmação (09c e 09e): título 20 em negrito, texto 15, botões de 48 dp. Lado a lado quando os dois rótulos cabem
+ * na metade; senão um sobre o outro, com a largura toda (09e). Em [perigoso] o botão de confirmar é vermelho.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun ConfirmacaoDialogo(
+    titulo: String,
+    texto: String,
+    textoExtra: String?,
+    cancelar: String,
+    confirmar: String,
+    perigoso: Boolean,
+    sempreEmpilhado: Boolean,
+    onCancelar: () -> Unit,
+    onConfirmar: () -> Unit,
+) {
+    val cores = MaterialTheme.colorScheme
+    val medidor = rememberTextMeasurer()
+    val estiloBotao = MaterialTheme.typography.bodyMedium.copy(fontSize = 15.sp, fontWeight = FontWeight.Medium)
+    BasicAlertDialog(onDismissRequest = onCancelar, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        Surface(
+            modifier = Modifier.padding(horizontal = 24.dp).widthIn(max = 560.dp).fillMaxWidth(),
+            shape = RoundedCornerShape(24.dp),
+            color = cores.surface,
+        ) {
+            Column(Modifier.verticalScroll(rememberScrollState()).padding(horizontal = 20.dp, vertical = 24.dp)) {
+                Text(
+                    text = titulo,
+                    style = MaterialTheme.typography.titleLarge.copy(fontSize = 20.sp, lineHeight = 26.sp),
+                    color = cores.onSurface,
+                    modifier = Modifier.semantics { heading() },
+                )
+                Text(
+                    text = texto,
+                    style = MaterialTheme.typography.bodyMedium.copy(fontSize = 15.sp, lineHeight = 22.sp),
+                    color = cores.onSurfaceVariant,
+                    modifier = Modifier.padding(top = 12.dp),
+                )
+                if (textoExtra != null) {
+                    Text(
+                        text = textoExtra,
+                        style = MaterialTheme.typography.bodyMedium.copy(fontSize = 15.sp, lineHeight = 22.sp),
+                        color = cores.onSurfaceVariant,
+                        modifier = Modifier.padding(top = 8.dp),
+                    )
+                }
+                BoxWithConstraints(Modifier.fillMaxWidth().padding(top = 24.dp)) {
+                    val metade = (maxWidth - 12.dp) / 2
+                    val maiorRotulo = listOf(cancelar, confirmar).maxOf {
+                        with(LocalDensity.current) { medidor.measure(it, estiloBotao).size.width.toDp() }
+                    }
+                    val empilha = sempreEmpilhado || maiorRotulo > metade - 18.dp
+                    val botaoCancelar: @Composable (Modifier) -> Unit = { m -> BotaoDaCaixa(cancelar, preenchido = false, perigoso = false, onClick = onCancelar, modifier = m) }
+                    val botaoConfirmar: @Composable (Modifier) -> Unit = { m -> BotaoDaCaixa(confirmar, preenchido = true, perigoso = perigoso, onClick = onConfirmar, modifier = m) }
+                    if (empilha) {
+                        Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                            botaoCancelar(Modifier.fillMaxWidth())
+                            botaoConfirmar(Modifier.fillMaxWidth())
+                        }
+                    } else {
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                            botaoCancelar(Modifier.weight(1f))
+                            botaoConfirmar(Modifier.weight(1f))
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun BotaoDaCaixa(rotulo: String, preenchido: Boolean, perigoso: Boolean, onClick: () -> Unit, modifier: Modifier) {
+    val cores = MaterialTheme.colorScheme
+    Surface(
+        onClick = onClick,
+        modifier = modifier.heightIn(min = 48.dp),
+        shape = RoundedCornerShape(24.dp),
+        color = when {
+            !preenchido -> cores.surface
+            perigoso -> cores.error
+            else -> cores.primary
+        },
+        contentColor = when {
+            !preenchido -> cores.onSurface
+            perigoso -> cores.onError
+            else -> cores.onPrimary
+        },
+        border = if (preenchido) null else BorderStroke(1.dp, cores.outlineVariant),
+    ) {
+        Box(Modifier.heightIn(min = 48.dp).padding(horizontal = 16.dp, vertical = 8.dp), contentAlignment = Alignment.Center) {
+            Text(
+                text = rotulo,
+                style = MaterialTheme.typography.bodyMedium.copy(fontSize = 15.sp, fontWeight = FontWeight.Medium),
+                textAlign = TextAlign.Center,
+            )
+        }
+    }
+}

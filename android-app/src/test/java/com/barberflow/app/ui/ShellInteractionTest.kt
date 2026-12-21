@@ -240,7 +240,7 @@ class ShellInteractionTest : ShellHarness() {
     @Test fun `bottom bar tap moves between tabs`() {
         val activity = launch(AppNavigationState())
         activity.click("Clientes")
-        activity.shows("Novo cliente", "Buscar por nome ou telefone")
+        activity.shows("Nenhum cliente ainda", "Cadastrar à mão")
         activity.onBackPressedDispatcher.onBackPressed(); settle()
         activity.shows("PREVISTO NO DIA")
     }
@@ -375,9 +375,15 @@ class ShellInteractionTest : ShellHarness() {
         return node.config.contains(SemanticsProperties.Disabled)
     }
 
+    /** O chip do filtro (descrição "Todos", "Com você, 1"…) está escolhido? `null`: não há chip com esse nome na tela. */
+    private fun ShellTestActivity.filtroEscolhido(nome: String): Boolean? =
+        roots(this).flatMap { it.walk().toList() }
+            .filter { node -> node.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty().any { it.startsWith(nome) } }
+            .firstNotNullOfOrNull { it.config.getOrNull(SemanticsProperties.Selected) }
+
     // --- Hoje ---
 
-    @Test fun `Hoje never says the robot is on without proof, Ativar goes to Ativacao without license, and Ligar goes to Conversas when licensed`() {
+    @Test fun `Hoje never says the robot is on without proof, Ativar goes to Ativacao without license, and Ligar goes to Clientes when licensed`() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val settings = com.barberflow.app.messaging.MessagingSettings(context)
         var keysDir: File? = null
@@ -390,7 +396,7 @@ class ShellInteractionTest : ShellHarness() {
             fresh.shows("Ativação", "Código deste aparelho")
             fresh.doesNotShow(*barLabels.toTypedArray())
 
-            // num aparelho ativado com robô desligado, o banner aponta para Conversas
+            // num aparelho ativado com robô desligado, o banner aponta para Clientes (filtro Com você)
             Settings.Secure.putString(context.contentResolver, Settings.Secure.ANDROID_ID, "0123456789abcdef")
             keysDir = File(context.cacheDir, "test-keys-${System.nanoTime()}").apply { mkdirs() }
             val keys = TestKeys(keysDir)
@@ -407,8 +413,20 @@ class ShellInteractionTest : ShellHarness() {
             licensedOff.shows("Robô desligado no WhatsApp", "Ligar")
             licensedOff.doesNotShow("Robô respondendo no WhatsApp")
             licensedOff.click("Ligar")
-            licensedOff.shows("Robô respondendo")
-            licensedOff.doesNotShow(*barLabels.toTypedArray())
+            licensedOff.shows("Nenhum cliente ainda", *barLabels.toTypedArray())
+            licensedOff.doesNotShow("Robô desligado no WhatsApp")
+            assertEquals("Clientes", licensedOff.selectedBarTab())
+
+            // Com um cliente cadastrado e ninguém esperando, o "Ligar" abre a lista INTEIRA (Todos). Em "Com você" a pessoa veria
+            // "O robô está cuidando de todas as conversas." logo abaixo do aviso de que o robô está desligado.
+            runBlocking { db.dao().saveClient(ClientEntity("c-ligar", "André Souza", "(34) 99811-2020")) }
+            val comCliente = relaunch(AppNavigationState())
+            comCliente.shows("Robô desligado no WhatsApp", "Ligar")
+            comCliente.click("Ligar")
+            comCliente.shows("André Souza")
+            assertEquals("Clientes", comCliente.selectedBarTab())
+            assertEquals("o banner abre Todos, não Com você", true, comCliente.filtroEscolhido("Todos"))
+            comCliente.doesNotShow("Ninguém esperando você", "O robô está cuidando de todas as conversas.")
         } finally {
             ActivationRuntime.resetForTest()
             settings.clearLocalData()
@@ -761,6 +779,7 @@ class ShellInteractionTest : ShellHarness() {
         val activity = launch(AppNavigationState().navigate(Destination.Tab(MainTab.CLIENTES)))
         activity.shows("Maria", "1 CADASTRADO")
         activity.click("Maria")
+        activity.click("Editar")
         activity.shows("Editar cliente", "Salvar cliente")
         activity.click("Salvar cliente")
         activity.shows("Cliente salvo.")
@@ -771,7 +790,8 @@ class ShellInteractionTest : ShellHarness() {
 
     @Test fun `a new client without a name is refused and nothing is saved`() {
         val activity = launch(AppNavigationState().navigate(Destination.Tab(MainTab.CLIENTES)))
-        activity.click("Novo cliente")
+        // Catálogo vazio: sem botão flutuante, o caminho é "Cadastrar à mão".
+        activity.click("Cadastrar à mão")
         activity.shows("Adicionar cliente")
         activity.click("Adicionar cliente")
         activity.shows("Informe o nome do cliente.")
@@ -791,6 +811,7 @@ class ShellInteractionTest : ShellHarness() {
         val activity = launch(AppNavigationState().navigate(Destination.Tab(MainTab.CLIENTES)))
         activity.shows("Maria", "(34) 99123-4567", "Hoje, 12:00")
         activity.click("Maria")
+        activity.click("Editar")
         activity.shows("Editar cliente", "Salvar cliente")
         activity.click("Salvar cliente")
         activity.shows("Cliente salvo.")
@@ -833,11 +854,39 @@ class ShellInteractionTest : ShellHarness() {
         runBlocking { db.dao().saveClient(ClientEntity("c1", "Maria", "34999990000")) }
         val activity = launch(AppNavigationState().navigate(Destination.Tab(MainTab.CLIENTES)))
         activity.click("Maria")
+        activity.click("Editar")
         activity.click("Salvar cliente")
         activity.shows("Cliente salvo.")
         Thread.sleep(4_500)
         settle()
         activity.doesNotShow("Cliente salvo.")
+    }
+
+    @Test fun `a general notice stacks above the undo strip instead of covering it and the strip stays tappable`() {
+        val conversa = "wa:" + "5".repeat(64)
+        runBlocking {
+            db.dao().saveClient(ClientEntity("c1", "Maria", "34999990000"))
+            db.dao().saveMessagingBinding(com.barberflow.app.data.MessagingBindingEntity(conversa, "Maria", "c1", paused = false, lastSeenAt = 1L))
+        }
+        val activity = launch(AppNavigationState().navigate(Destination.Tab(MainTab.CLIENTES)))
+        activity.shows("Maria")
+        activity.click("Maria")
+        activity.click("Bloquear")
+        activity.click("Bloquear")
+        activity.shows("Maria bloqueado.", "Desfazer")
+        // Outro aviso geral enquanto a faixa está no ar (aqui, salvar o cliente).
+        activity.click("Maria")
+        activity.click("Editar")
+        activity.click("Salvar cliente")
+        activity.shows("Cliente salvo.", "Desfazer")
+        val main = roots(activity).first().walk().toList()
+        fun noComTexto(texto: String) = main.first { node -> node.config.getOrNull(SemanticsProperties.Text).orEmpty().any { it.text == texto } }
+        val aviso = noComTexto("Cliente salvo.").boundsInRoot
+        val faixa = noComTexto("Desfazer").boundsInRoot
+        assertTrue("o aviso geral (${aviso}) tem de ficar acima da faixa Desfazer (${faixa}), sem cobri-la", aviso.bottom <= faixa.top)
+        activity.click("Desfazer")
+        val desfeito = awaitDb({ db.dao().messagingBinding(conversa) }, { it?.blocked == false })
+        assertFalse("o Desfazer coberto antes agora toca e desbloqueia", desfeito?.blocked ?: true)
     }
 
     @Test fun `editing a deactivated service keeps it deactivated`() {
@@ -877,9 +926,9 @@ class ShellInteractionTest : ShellHarness() {
         started.setup(); settle()
         started.get().shows("Vamos preparar seu salão")
         started.get().click("Clientes")
-        started.get().shows("Novo cliente", "Buscar por nome ou telefone")
+        started.get().shows("Nenhum cliente ainda", "Cadastrar à mão")
         started.recreate(); settle()
-        started.get().shows("Novo cliente", "Buscar por nome ou telefone")
+        started.get().shows("Nenhum cliente ainda", "Cadastrar à mão")
         started.get().doesNotShow("Vamos preparar seu salão")
     }
 
@@ -908,7 +957,7 @@ class ShellInteractionTest : ShellHarness() {
         second.shows("Fazer cópia agora")
         second.onBackPressedDispatcher.onBackPressed(); settle()
         second.onBackPressedDispatcher.onBackPressed(); settle()
-        second.shows("Novo cliente", "Buscar por nome ou telefone")
+        second.shows("Nenhum cliente ainda", "Cadastrar à mão")
     }
 
     @Test fun `reschedule sheet survives rotation on step two`() {
@@ -1056,9 +1105,9 @@ class ShellInteractionTest : ShellHarness() {
         for ((button, marker) in listOf(
             "Cadastrar serviço" to "Serviços",
             "Equipe e horários" to "Equipe",
-            "Primeiro cliente" to "Buscar por nome ou telefone",
+            "Primeiro cliente" to "Nenhum cliente ainda",
             "Ver como o robô responde ›" to "Jeito de falar",
-            "Ligar o robô no WhatsApp" to "Robô respondendo",
+            "Ligar o robô no WhatsApp" to "Nenhum cliente ainda",
         )) {
             finishOnboarding(false)
             controller?.let { runCatching { it.pause().stop().destroy() } }

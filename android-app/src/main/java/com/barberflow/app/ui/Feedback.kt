@@ -14,11 +14,14 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.MutableState
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.barberflow.app.ScheduleInputException
@@ -33,6 +36,12 @@ import java.util.concurrent.atomic.AtomicBoolean
 internal const val FEEDBACK_SUCCESS_DURATION_MS = 4_000L
 
 internal enum class FeedbackKind { SUCCESS, WARNING, ERROR }
+
+/**
+ * O espaço que a tela aberta usa no pé (a faixa "Desfazer" da tela Clientes). O host sobe o aviso geral por esse tanto, para
+ * os dois ficarem um em cima do outro em vez de o aviso cobrir a faixa. Nulo (sem host, como nos testes de uma tela só): nada sobe.
+ */
+internal val LocalFeedbackBottomReserve = staticCompositionLocalOf<MutableState<Dp>?> { null }
 
 /**
  * Lançada por um bloco de `execute` para avisar falha, recusa ou ressalva sem derrubar a ação:

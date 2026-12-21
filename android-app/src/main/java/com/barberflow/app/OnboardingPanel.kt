@@ -190,7 +190,8 @@ fun OnboardingPanel(
                         OnboardingStepDestination.EQUIPE -> onOpenBarbearia(BarbeariaSection.EQUIPE)
                         OnboardingStepDestination.CLIENTES -> onNavigate(Destination.Tab(MainTab.CLIENTES))
                         OnboardingStepDestination.ATIVACAO -> onNavigate(Destination.InstalacaoItem(InstallItem.ATIVACAO))
-                        OnboardingStepDestination.CONVERSAS -> onNavigate(Destination.InstalacaoItem(InstallItem.CONVERSAS))
+                        // O nome do destino fica (é gravado e testado); o passo do robô agora abre Clientes, onde a chave do robô mora.
+                        OnboardingStepDestination.CONVERSAS -> onNavigate(Destination.Tab(MainTab.CLIENTES))
                     }
                 }
                 val compactLabel = if (visualState == EstadoPasso.FEITO) {

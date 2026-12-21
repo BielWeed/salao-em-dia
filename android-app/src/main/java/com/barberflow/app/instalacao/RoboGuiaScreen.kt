@@ -413,7 +413,7 @@ fun RoboGuiaScreen(
                     GuiaStepCard(
                         number = 1,
                         title = "Aceitar o termo do robô",
-                        explanation = "Ao aceitar, o robô poderá ler as notificações do WhatsApp Business e responder quem escrever para marcar horário. Quem você bloquear em Conversas não recebe resposta. Você pode pausar quando quiser.",
+                        explanation = "Ao aceitar, o robô poderá ler as notificações do WhatsApp Business e responder quem escrever para marcar horário. Quem você bloquear em Clientes não recebe resposta. Você pode pausar quando quiser.",
                         state = progresso.passo1,
                         errorMessage = if (progresso.passoAtual == 1) erroPasso else null,
                         actionContent = {

@@ -1,0 +1,139 @@
+package com.barberflow.app.contatos
+
+import org.junit.Assert.assertEquals
+import org.junit.Test
+
+/** Os textos do resultado (10) e do desfazer (10b): singular e plural certos, que é onde texto montado em código costuma errar. */
+class ContatosTextosImportacaoTest {
+    private fun efeito(
+        saem: List<String> = emptyList(),
+        desbloqueados: List<String> = emptyList(),
+        continuam: List<String> = emptyList(),
+        ficam: List<String> = emptyList(),
+        seguem: List<String> = emptyList(),
+    ) = EfeitoDesfazer(saem, desbloqueados, continuam, ficam, seguem)
+
+    @Test
+    fun `the receipt of the design`() {
+        assertEquals("2 clientes novos, 1 telefone completado e 2 bloqueados.", ContatosTextos.resumoImportacao(2, 1, 2))
+    }
+
+    @Test
+    fun `the receipt in the singular`() {
+        assertEquals("1 cliente novo, 1 telefone completado e 1 bloqueado.", ContatosTextos.resumoImportacao(1, 1, 1))
+    }
+
+    @Test
+    fun `the receipt with two parts, one part and none`() {
+        assertEquals("2 clientes novos e 1 bloqueado.", ContatosTextos.resumoImportacao(2, 0, 1))
+        assertEquals("1 telefone completado e 3 bloqueados.", ContatosTextos.resumoImportacao(0, 1, 3))
+        assertEquals("3 bloqueados.", ContatosTextos.resumoImportacao(0, 0, 3))
+        assertEquals("1 telefone completado.", ContatosTextos.resumoImportacao(0, 1, 0))
+        assertEquals("300 clientes novos.", ContatosTextos.resumoImportacao(300, 0, 0))
+        assertEquals("Nada foi guardado.", ContatosTextos.resumoImportacao(0, 0, 0))
+    }
+
+    @Test
+    fun `contacts left out`() {
+        assertEquals("1 contato ficou de fora.", ContatosTextos.deixouDeFora(1))
+        assertEquals("2 contatos ficaram de fora.", ContatosTextos.deixouDeFora(2))
+    }
+
+    @Test
+    fun `the question of the design`() {
+        val texto = ContatosTextos.desfazerTexto(
+            efeito(
+                saem = listOf("Carlos Mendes", "Diego Costa"),
+                desbloqueados = listOf("Distribuidora Gelo", "Mãe"),
+                continuam = listOf("Gustavo Reis"),
+            ),
+        )
+        assertEquals(
+            "Saem 2 clientes e 2 contatos são desbloqueados. Carlos Mendes e Diego Costa saem de Clientes. " +
+                "Distribuidora Gelo e Mãe voltam a receber resposta do robô. " +
+                "Quem já tem horário ou conversa fica: Gustavo Reis continua cliente e só perde o telefone trazido.",
+            texto,
+        )
+    }
+
+    @Test
+    fun `the question in the singular`() {
+        assertEquals(
+            "Sai 1 cliente e 1 contato é desbloqueado. Carlos Mendes sai de Clientes. Mãe volta a receber resposta do robô.",
+            ContatosTextos.desfazerTexto(efeito(saem = listOf("Carlos Mendes"), desbloqueados = listOf("Mãe"))),
+        )
+    }
+
+    @Test
+    fun `the question with only one kind of change`() {
+        assertEquals(
+            "Saem 2 clientes. Carlos Mendes e Diego Costa saem de Clientes.",
+            ContatosTextos.desfazerTexto(efeito(saem = listOf("Carlos Mendes", "Diego Costa"))),
+        )
+        assertEquals(
+            "1 contato é desbloqueado. Mãe volta a receber resposta do robô.",
+            ContatosTextos.desfazerTexto(efeito(desbloqueados = listOf("Mãe"))),
+        )
+    }
+
+    @Test
+    fun `the question when nobody leaves`() {
+        assertEquals(
+            "Ninguém sai nem é desbloqueado. Quem já tem horário ou conversa fica: Gustavo Reis e Paulo Freitas continuam clientes e só perdem o telefone trazido.",
+            ContatosTextos.desfazerTexto(efeito(continuam = listOf("Gustavo Reis", "Paulo Freitas"))),
+        )
+    }
+
+    @Test
+    fun `the question says who stays as is`() {
+        assertEquals(
+            "Sai 1 cliente. Carlos Mendes sai de Clientes. Fica como está: Diego Costa.",
+            ContatosTextos.desfazerTexto(efeito(saem = listOf("Carlos Mendes"), ficam = listOf("Diego Costa"))),
+        )
+        assertEquals(
+            "Ninguém sai nem é desbloqueado. Ficam como estão: Diego Costa e Paulo Freitas.",
+            ContatosTextos.desfazerTexto(efeito(ficam = listOf("Diego Costa", "Paulo Freitas"))),
+        )
+    }
+
+    @Test
+    fun `a long list of names is cut after four`() {
+        val nomes = (1..7).map { "Pessoa $it" }
+        assertEquals(
+            "Saem 7 clientes. Pessoa 1, Pessoa 2, Pessoa 3, Pessoa 4 e mais 3 saem de Clientes.",
+            ContatosTextos.desfazerTexto(efeito(saem = nomes)),
+        )
+        assertEquals("A, B, C e D", ContatosTextos.listaDeNomes(listOf("A", "B", "C", "D")))
+        assertEquals("A e B", ContatosTextos.listaDeNomes(listOf("A", "B")))
+        assertEquals("A", ContatosTextos.listaDeNomes(listOf("A")))
+    }
+
+    @Test
+    fun `what the screen says after the undo`() {
+        assertEquals(
+            "Carlos Mendes e Diego Costa saíram de Clientes. Distribuidora Gelo e Mãe voltam a receber resposta do robô. " +
+                "Gustavo Reis continua cliente e só perdeu o telefone trazido.",
+            ContatosTextos.desfeitoTexto(
+                efeito(
+                    saem = listOf("Carlos Mendes", "Diego Costa"),
+                    desbloqueados = listOf("Distribuidora Gelo", "Mãe"),
+                    continuam = listOf("Gustavo Reis"),
+                ),
+            ),
+        )
+        assertEquals(
+            "Carlos Mendes saiu de Clientes. Mãe volta a receber resposta do robô. Paulo Freitas e Rafael continuam clientes e só perderam o telefone trazido. " +
+                "Diego Costa fica como está. Gelo continua bloqueado. Desbloqueie em Clientes.",
+            ContatosTextos.desfeitoTexto(
+                efeito(
+                    saem = listOf("Carlos Mendes"),
+                    desbloqueados = listOf("Mãe"),
+                    continuam = listOf("Paulo Freitas", "Rafael"),
+                    ficam = listOf("Diego Costa"),
+                    seguem = listOf("Gelo"),
+                ),
+            ),
+        )
+        assertEquals("Nada para desfazer.", ContatosTextos.desfeitoTexto(efeito()))
+    }
+}

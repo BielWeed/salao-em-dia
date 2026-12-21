@@ -105,14 +105,13 @@ class LongListsVirtualizationTest : ShellHarness() {
         assertTrue("Cliente 800 precisa estar presente após rolar até o fim", "Cliente 800" in afterScrollComposedNames)
 
         activity.click("Cliente 800")
+        activity.click("Editar")
         activity.shows("Editar cliente", "Salvar cliente")
     }
 
     @Test
-    fun `TrocarCliente, NovoAgendamento and Conversas Trocar cliente dialog virtualize 800 clients`() {
+    fun `TrocarCliente, NovoAgendamento and Corrigir outro cliente picker virtualize 800 clients`() {
         val totalClients = 800
-        val context = ApplicationProvider.getApplicationContext<Context>()
-        context.getSharedPreferences("conversas_ui", Context.MODE_PRIVATE).edit().clear().commit()
         val zone = ZoneId.of("America/Sao_Paulo")
         val monday = LocalDate.of(2031, 2, 3)
         val fakeNow = LocalDateTime.of(monday, LocalTime.of(9, 0)).atZone(zone).toInstant().toEpochMilli()
@@ -185,24 +184,26 @@ class LongListsVirtualizationTest : ShellHarness() {
             novo.scrollLazyColumnToIndex(totalClients - 1)
             novo.shows("Cliente 800")
 
-            // 3) Diálogo "Trocar cliente" em OperationalConversationsPanel
-            val conversas = relaunch(AppNavigationState().navigate(Destination.InstalacaoItem(InstallItem.CONVERSAS)))
-            conversas.shows("Cliente 001")
-            conversas.clickByContentDescription("Mais opções de Cliente 001")
-            conversas.click("Trocar cliente")
-            conversas.shows("Escolha qual cliente cadastrado corresponde a esta conversa.", "✓ Cliente 001")
+            // 3) Seletor "É outro cliente" de Corrigir, na folha de uma pessoa de Clientes (era o diálogo Trocar cliente da Conversas)
+            val clientes = relaunch(AppNavigationState().navigate(Destination.Tab(MainTab.CLIENTES)))
+            clientes.shows("Cliente 001")
+            clientes.click("Cliente 001")
+            clientes.shows("Corrigir")
+            clientes.click("Corrigir")
+            clientes.click("É outro cliente")
+            clientes.shows("Confirmar", "Cliente 002")
 
-            val dialogRoot = roots(conversas).last()
-            val dialogInitialEntries = dialogRoot.allTexts().filter { clientNameContainsRegex.containsMatchIn(it) }
+            val pickerRoot = roots(clientes).last()
+            val pickerInitialEntries = pickerRoot.allTexts().filter { clientNameContainsRegex.containsMatchIn(it) }
             assertTrue(
-                "diálogo Trocar cliente em Conversas deve virtualizar os 800 clientes; compostos=${dialogInitialEntries.size}",
-                dialogInitialEntries.isNotEmpty() && dialogInitialEntries.size < 50,
+                "o seletor de É outro cliente deve virtualizar os clientes; compostos=${pickerInitialEntries.size}",
+                pickerInitialEntries.isNotEmpty() && pickerInitialEntries.size < 50,
             )
-            assertFalse(dialogInitialEntries.any { "Cliente 800" in it })
+            assertFalse(pickerInitialEntries.any { "Cliente 800" in it })
 
-            // Índices do LazyColumn do diálogo: 0 = intro, 1..800 = clientes.
-            conversas.scrollLazyColumnToIndex(totalClients, root = dialogRoot)
-            conversas.shows("Cliente 800")
+            // O seletor lista os outros 799 clientes (o atual não entra): o último está no índice 798.
+            clientes.scrollLazyColumnToIndex(totalClients - 2, root = pickerRoot)
+            clientes.shows("Cliente 800")
         } finally {
             agendaNowEpochMs = System::currentTimeMillis
         }
