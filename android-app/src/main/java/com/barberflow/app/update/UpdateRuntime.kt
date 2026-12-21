@@ -458,7 +458,9 @@ object UpdateRuntime {
     /**
      * Apaga a oferta do cache só se a leitura (que deu certo, sem versão válida) prova que o canal a retirou. Ler, decidir e gravar
      * rodam sob [scopeLock], a mesma trava de quem grava a oferta nova ([acceptReadingOfferLocked]): antes o vigia podia gravar a 7
-     * entre a leitura e o `null`, e a 7 era apagada (K4b). Nunca lança.
+     * entre a leitura e o `null`, e a 7 era apagada (K4b). O APK baixado da versão retirada sai junto (K4f: o vigia acordado com o app
+     * fechado só apagava o cache), menos com uma operação em curso: baixar, conferir e instalar usam esse arquivo, e a consulta
+     * seguinte decide. Nunca lança.
      */
     private fun clearCachedOfferIfWithdrawn(context: Context?, readingIssuedAt: Long) {
         synchronized(scopeLock) {
@@ -467,6 +469,10 @@ object UpdateRuntime {
                 val cached = store.readCachedUpdate()
                 if (cached == null || ManifestReading.provesWithdrawal(offerIssuedAtLocked(store, cached), readingIssuedAt)) {
                     store.writeCachedUpdate(null)
+                    if (cached != null && !isOperationRunningLocked()) {
+                        deleteCachedApk(context, cached.versionCode)
+                        offerStamps.remove(cached.versionCode)
+                    }
                 }
             }
         }
