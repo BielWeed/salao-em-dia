@@ -386,6 +386,27 @@ object UpdateRuntime {
         ).firstOrNull { it.versionCode > installedVersion && !isUpdateExpired(it, nowMs) }
     }
 
+    /** A oferta guardada no cache, se ainda vale (maior que a instalada e dentro da validade). Com [scopeLock] adquirido. */
+    private fun validCachedOfferLocked(store: SharedPrefsUpdateCheckStore?): VerifiedUpdate? {
+        val cached = store?.let { runCatching { it.readCachedUpdate() }.getOrNull() } ?: return null
+        return cached.takeIf { it.versionCode > installedVersionCodeProvider() && !isUpdateExpired(it, clockMillis()) }
+    }
+
+    /**
+     * A leitura de carimbo [readingIssuedAt] que oferece [candidate] é atrasada demais para trocar as ofertas que o app já conhece? Alguma
+     * oferta conhecida (a [current], da tela ou do aviso, e a do cache) é de OUTRA versão e a leitura não prova que o canal a retirou (K4d, K4j
+     * e K4l): um CDN atrasado serve um manifesto mais velho que o da oferta, e ele não a troca nem no cache. A mesma versão nunca é atrasada.
+     * Com [scopeLock] adquirido.
+     */
+    private fun isStaleAgainstKnownOffers(
+        store: SharedPrefsUpdateCheckStore?,
+        candidate: VerifiedUpdate,
+        readingIssuedAt: Long,
+        current: VerifiedUpdate?,
+    ): Boolean = listOfNotNull(current, validCachedOfferLocked(store)).distinctBy { it.versionCode }.any {
+        it.versionCode != candidate.versionCode && !ManifestReading.provesWithdrawal(offerIssuedAtLocked(store, it), readingIssuedAt)
+    }
+
     /** Guarda o carimbo da oferta [versionCode] na memória do processo. Só cresce. Com [scopeLock] adquirido. */
     private fun rememberOfferStamp(versionCode: Int, issuedAt: Long) {
         if (issuedAt <= ManifestReading.UNKNOWN_ISSUED_AT) return
@@ -426,9 +447,10 @@ object UpdateRuntime {
         val current = currentOfferLocked(store)
         val currentStamp = current?.let { offerIssuedAtLocked(store, it) } ?: ManifestReading.UNKNOWN_ISSUED_AT
         val replaced = current?.takeIf { candidate.versionCode < it.versionCode }
-        // K4j: qualquer versão DIFERENTE da oferta (menor ou maior) exige a prova do carimbo; a mesma versão só atualiza o carimbo.
-        if (current != null && candidate.versionCode != current.versionCode && !ManifestReading.provesWithdrawal(currentStamp, readingIssuedAt)) return
+        // K4j e K4l: qualquer versão DIFERENTE de uma oferta conhecida (a atual e a do cache) exige a prova do carimbo dela.
+        if (isStaleAgainstKnownOffers(store, candidate, readingIssuedAt, current)) return
         if (current != null) rememberOfferStamp(current.versionCode, currentStamp)
+        validCachedOfferLocked(store)?.let { rememberOfferStamp(it.versionCode, offerIssuedAtLocked(store, it)) }
         rememberOfferStamp(candidate.versionCode, readingIssuedAt)
         runCatching { store?.writeCachedUpdate(candidate, readingIssuedAt) }
         if (isOperationRunningLocked()) return
@@ -661,13 +683,13 @@ object UpdateRuntime {
                                 val current = currentOfferLocked(store)
                                 val currentStamp = current?.let { offerIssuedAtLocked(store, it) } ?: ManifestReading.UNKNOWN_ISSUED_AT
                                 val replaced = current?.takeIf { candidate.versionCode < it.versionCode }
-                                val differentOffer = current?.takeIf { candidate.versionCode != it.versionCode }
-                                if (differentOffer != null && !ManifestReading.provesWithdrawal(currentStamp, reading.issuedAt)) {
-                                    // K4d e K4j: leitura atrasada que oferece outra versão (menor ou maior): a oferta atual fica, na tela e no cache.
-                                    _availableBannerUpdate.value = differentOffer
-                                    _state.value = UpdateCheckState.Available(differentOffer)
+                                if (current != null && isStaleAgainstKnownOffers(store, candidate, reading.issuedAt, current)) {
+                                    // K4d, K4j e K4l: leitura atrasada que oferece outra versão (menor ou maior): a oferta atual fica, na tela e no cache.
+                                    _availableBannerUpdate.value = current
+                                    _state.value = UpdateCheckState.Available(current)
                                 } else {
                                     if (current != null) rememberOfferStamp(current.versionCode, currentStamp)
+                                    validCachedOfferLocked(store)?.let { rememberOfferStamp(it.versionCode, offerIssuedAtLocked(store, it)) }
                                     rememberOfferStamp(candidate.versionCode, reading.issuedAt)
                                     _availableBannerUpdate.value = candidate
                                     saveCachedUpdate(targetContext, candidate, reading.issuedAt)
