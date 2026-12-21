@@ -85,6 +85,9 @@ class SharedPrefsUpdateCheckStore(context: Context) : UpdateCheckTimestampStore 
         editor.apply()
     }
 
+    /** `versionCode` da oferta guardada como está gravado (sem validar o resto do cache); -1 = nada guardado. */
+    fun readCachedVersionCode(): Int = prefs.getInt(KEY_CACHED_VERSION_CODE, -1)
+
     /** `issuedAt` do manifesto que trouxe a oferta guardada de [versionCode]; 0 = desconhecido (cache de versão anterior, ou outra versão). */
     fun readCachedOfferIssuedAt(versionCode: Int): Long {
         if (prefs.getInt(KEY_CACHED_ISSUED_AT_VERSION, -1) != versionCode) return ManifestReading.UNKNOWN_ISSUED_AT
