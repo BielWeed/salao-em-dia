@@ -19,10 +19,13 @@ class CacaK4cUpdateTest : CacaK4UpdateBase() {
         return offered to apk
     }
 
+    private var readerCalls = 0
+
     private fun manualCheckReads(issuedAt: Long) {
-        UpdateRuntime.manifestReader = { ManifestReading(null, issuedAt) }
+        UpdateRuntime.manifestReader = { readerCalls++; ManifestReading(null, issuedAt) }
         UpdateRuntime.checkForUpdates(app)
         awaitManualCheck()
+        assertTrue("a consulta de fato leu o manifesto (o teste nao passa por uma saida antecipada)", readerCalls > 0)
     }
 
     @Test fun `caca K4c - the manual check reads an older manifest from a lagging CDN - the offer, the cache and the apk stay`() {

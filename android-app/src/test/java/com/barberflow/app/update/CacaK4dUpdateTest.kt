@@ -15,6 +15,8 @@ import org.junit.Test
  * "Retirar uma versao do canal") troca a 7 pela 6.
  */
 class CacaK4dUpdateTest : CacaK4UpdateBase() {
+    private var readerCalls = 0
+
     private fun v7OnScreen(issuedAt: Long = 3_000L): Pair<VerifiedUpdate, java.io.File> {
         val (v7, apk7) = cachedOffer(7, issuedAt)
         UpdateRuntime.setAvailableUpdateForTest(v7)
@@ -41,21 +43,23 @@ class CacaK4dUpdateTest : CacaK4UpdateBase() {
     @Test fun `caca K4d - the open-app check reads an older manifest that offers a lower version - the offer on screen and the cache stay`() = runBlocking {
         val (v7, apk7) = v7OnScreen()
         val v6 = update(6)
-        UpdateRuntime.manifestReader = { ManifestReading(v6, 1_000L) }
+        UpdateRuntime.manifestReader = { readerCalls++; ManifestReading(v6, 1_000L) }
 
         UpdateRuntime.runStartupTasks(app)
 
+        assertTrue("a consulta de fato leu o manifesto", readerCalls > 0)
         assertV7Intact(v7, apk7)
     }
 
     @Test fun `caca K4d - the manual check reads an older manifest that offers a lower version - the offer and the cache stay`() {
         val (v7, apk7) = v7OnScreen()
         val v6 = update(6)
-        UpdateRuntime.manifestReader = { ManifestReading(v6, 1_000L) }
+        UpdateRuntime.manifestReader = { readerCalls++; ManifestReading(v6, 1_000L) }
 
         UpdateRuntime.checkForUpdates(app)
         awaitManualCheck()
 
+        assertTrue("a consulta de fato leu o manifesto", readerCalls > 0)
         assertV7Intact(v7, apk7)
     }
 
