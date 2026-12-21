@@ -707,8 +707,18 @@ object UpdateRuntime {
         }
     }
 
+    /**
+     * A decisão (ler o estado da tela) e a ação (consultar, baixar, instalar) rodam sob [scopeLock], a mesma trava da retirada de uma
+     * oferta (K3c). Antes o estado era lido solto e só depois `startUpdate` pegava a trava: um toque velho em "Tentar de novo" que já
+     * tinha lido `InstallFailed` baixava e instalava a versão que o canal retirou no meio. A trava é reentrante: `startUpdate` e
+     * `checkForUpdates` seguem pegando a deles.
+     */
     fun onSecondaryAction(context: Context) {
         if (!selfUpdateEnabled()) return
+        synchronized(scopeLock) { onSecondaryActionLocked(context) }
+    }
+
+    private fun onSecondaryActionLocked(context: Context) {
         val appContext = context.applicationContext ?: context
         lastAppContext = appContext
         when (val current = _state.value) {
@@ -919,8 +929,18 @@ object UpdateRuntime {
         job.start()
     }
 
+    /**
+     * Evento do instalador do sistema. Confere a sessão e escreve o estado sob [scopeLock] (K3c): a retirada de uma oferta abandona a
+     * sessão e põe a tela em "atualizado" sob a mesma trava, e um evento atrasado que já tinha passado da conferência escrevia
+     * `InstallFailed`/`AwaitingConfirmation` da versão retirada por cima. Com a trava, ou ele vê a sessão abandonada (`-1`) e some, ou
+     * aplica antes da retirada e a retirada vem depois.
+     */
     private fun handleInstallEvent(event: InstallCallbackEvent) {
         if (!selfUpdateEnabled()) return
+        synchronized(scopeLock) { handleInstallEventLocked(event) }
+    }
+
+    private fun handleInstallEventLocked(event: InstallCallbackEvent) {
         val expectedSession = activeSessionId
         if (expectedSession == -1) {
             return
@@ -958,6 +978,9 @@ object UpdateRuntime {
             }
         }
     }
+
+    /** Costura de teste: segura a trava da tela, como a retirada de uma oferta em andamento. */
+    internal fun <T> withScopeLockForTest(block: () -> T): T = synchronized(scopeLock) { block() }
 
     internal fun resetForTest() {
         synchronized(scopeLock) {
