@@ -438,9 +438,10 @@ object UpdateRuntime {
      * não toma o lugar da 6. Vale para toda versão diferente da oferta, menor ou maior: só com carimbo igual ou maior que o da oferta.
      * Uma oferta sem carimbo conhecido não tem como ser comparada e é trocada como antes.
      *
-     * K4e: se a oferta que sai é a da sessão aberta no diálogo do sistema (AwaitingConfirmation), a sessão é abandonada e a tela passa
-     * a oferecer a versão anterior: sem isso a dona ainda instalaria a versão retirada. Só vale para versão MENOR (a volta do canal):
-     * uma versão igual ou maior não mexe no diálogo que a dona está prestes a confirmar. Deve ser chamado com [scopeLock] adquirido.
+     * K4e e K4m: se a leitura prova que a versão da sessão aberta no diálogo do sistema (AwaitingConfirmation) foi retirada, a sessão é
+     * abandonada e a tela passa a oferecer a versão anterior: sem isso a dona ainda instalaria a versão retirada. Só vale para versão
+     * MENOR que a da sessão (a volta do canal) e com a prova do carimbo da sessão: uma versão igual ou maior, ou uma oferta de outra
+     * versão que saiu do cache, não mexe no diálogo que a dona está prestes a confirmar. Deve ser chamado com [scopeLock] adquirido.
      */
     private fun acceptReadingOfferLocked(appContext: Context, candidate: VerifiedUpdate, readingIssuedAt: Long) {
         val store = storeFor(appContext)
@@ -449,14 +450,21 @@ object UpdateRuntime {
         val replaced = current?.takeIf { candidate.versionCode < it.versionCode }
         // K4j e K4l: qualquer versão DIFERENTE de uma oferta conhecida (a atual e a do cache) exige a prova do carimbo dela.
         if (isStaleAgainstKnownOffers(store, candidate, readingIssuedAt, current)) return
+        // K4m: a sessão do diálogo do sistema é a da versão da TELA, não a da oferta que sai do cache: só cai com versão MENOR que a dela e a
+        // prova do carimbo dela. Decidido antes de o cache ser sobrescrito (o carimbo dela pode estar só nele).
+        val session = (_state.value as? UpdateCheckState.AwaitingConfirmation)?.update
+        val abandonSession = session != null && candidate.versionCode < session.versionCode &&
+            ManifestReading.provesWithdrawal(offerIssuedAtLocked(store, session), readingIssuedAt)
+        if (session != null) rememberOfferStamp(session.versionCode, offerIssuedAtLocked(store, session))
         if (current != null) rememberOfferStamp(current.versionCode, currentStamp)
         validCachedOfferLocked(store)?.let { rememberOfferStamp(it.versionCode, offerIssuedAtLocked(store, it)) }
         rememberOfferStamp(candidate.versionCode, readingIssuedAt)
         runCatching { store?.writeCachedUpdate(candidate, readingIssuedAt) }
         if (isOperationRunningLocked()) return
-        if (replaced != null) {
-            if (_state.value is UpdateCheckState.AwaitingConfirmation) abandonActiveSession(appContext)
-            discardWithdrawnOffer(appContext, replaced)
+        if (replaced != null) discardWithdrawnOffer(appContext, replaced)
+        if (abandonSession && session != null) {
+            abandonActiveSession(appContext)
+            discardWithdrawnOffer(appContext, session)
         }
         when (val state = _state.value) {
             is UpdateCheckState.NotConfigured,
@@ -474,7 +482,7 @@ object UpdateRuntime {
                     _state.value = state.copy(update = candidate)
                 }
             }
-            is UpdateCheckState.AwaitingConfirmation -> if (replaced != null) {
+            is UpdateCheckState.AwaitingConfirmation -> if (abandonSession) {
                 _availableBannerUpdate.value = candidate
                 _state.value = UpdateCheckState.Available(candidate)
             }
