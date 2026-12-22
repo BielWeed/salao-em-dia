@@ -181,7 +181,7 @@ internal class RobotWatchState(context: Context, private val now: () -> Long = S
         val existingUntil = blindUntil
         val editor = preferences.edit()
         var opened = false
-        val existingExpired = existingUntil > 0L && at - existingUntil > OperationalEventAge.BLIND_ANSWER_LIMIT_MS
+        val existingExpired = isBlindWindowStale(existingUntil, at)
         if (existingExpired) {
             editor.putLong(KEY_BLIND_FROM, 0L).putLong(KEY_BLIND_UNTIL, 0L).putLong(KEY_BLIND_RESUME_AT, 0L)
         }
@@ -190,7 +190,7 @@ internal class RobotWatchState(context: Context, private val now: () -> Long = S
         // enxergava entre as duas não pesa: ali as mensagens já foram vistas, e "nasceu no escuro" exige nunca vista.
         val barrier = mergeBarrierAt
         val pauseBetween = existingUntil > 0L && existingUntil < barrier
-        val existingFrom = if (existingUntil > 0L && !existingExpired && !pauseBetween) blindFrom else 0L
+        val existingFrom = if (existingUntil in 1L..at && !existingExpired && !pauseBetween) blindFrom else 0L
         if (!openWindow) {
             editor.putLong(KEY_BLIND_FROM, 0L).putLong(KEY_BLIND_UNTIL, 0L).putLong(KEY_BLIND_RESUME_AT, 0L)
         } else if (previousAlive > 0L && at > previousAlive) {
@@ -220,10 +220,17 @@ internal class RobotWatchState(context: Context, private val now: () -> Long = S
         ListenerHeartbeat(opened = opened, at = at)
     }
 
-    /** Limpa a janela se já passou mais de 60 min desde `blindUntil`. Devolve `true` se limpou. */
+    // Janela gravada com relógio adiantado além da tolerância é limpa ao voltar o relógio, para não "acordar" horas depois.
+    private fun isBlindWindowStale(until: Long, at: Long): Boolean =
+        until > 0L && at > 0L && (
+            at - until > OperationalEventAge.BLIND_ANSWER_LIMIT_MS ||
+                until - at > FUTURE_GENERATION_TOLERANCE_MS
+            )
+
+    /** Limpa a janela se já passou mais de 60 min desde `blindUntil` ou se o fim ficou no futuro além da tolerância. Devolve `true` se limpou. */
     fun clearBlindWindowIfExpired(at: Long = now()): Boolean = synchronized(BLIND_LOCK) {
         val until = blindUntil
-        if (until > 0L && at - until > OperationalEventAge.BLIND_ANSWER_LIMIT_MS) {
+        if (isBlindWindowStale(until, at)) {
             preferences.edit().putLong(KEY_BLIND_FROM, 0L).putLong(KEY_BLIND_UNTIL, 0L).putLong(KEY_BLIND_RESUME_AT, 0L).apply()
             true
         } else {
@@ -231,11 +238,11 @@ internal class RobotWatchState(context: Context, private val now: () -> Long = S
         }
     }
 
-    /** Devolve a janela `(blindFrom, blindUntil)` ativa em [at], limpando-a em disco se passou de 60 min após `blindUntil`. */
+    /** Devolve a janela `(blindFrom, blindUntil)` ativa em [at], limpando-a em disco se venceu ou ficou no futuro além da tolerância. */
     fun activeBlindWindow(at: Long = now()): Pair<Long, Long> = synchronized(BLIND_LOCK) {
         val from = blindFrom
         val until = blindUntil
-        if (until > 0L && at - until > OperationalEventAge.BLIND_ANSWER_LIMIT_MS) {
+        if (isBlindWindowStale(until, at)) {
             preferences.edit().putLong(KEY_BLIND_FROM, 0L).putLong(KEY_BLIND_UNTIL, 0L).putLong(KEY_BLIND_RESUME_AT, 0L).apply()
             return@synchronized 0L to 0L
         }

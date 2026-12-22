@@ -89,6 +89,27 @@ internal class UpdateNotification(
     }
 
     /**
+     * Ao atualizar o app, o Android apaga todas as notificações do pacote (mesmo com `EXTRA_REPLACING`).
+     * Se a versão instalada agora ainda é menor que a última avisada, esquece a marca para o próximo vigia avisar de novo.
+     * Nunca lança.
+     */
+    fun forgetPendingAfterPackageReplaced(
+        installedVersionCode: Int = UpdateRuntime.installedVersionCodeProvider(),
+    ): Boolean = synchronized(LOCK) {
+        try {
+            val lastNotified = store.readLastNotifiedVersionCode()
+            if (lastNotified <= 0 || installedVersionCode >= lastNotified) {
+                return@synchronized false
+            }
+            store.clearLastNotifiedVersionCode()
+            true
+        } catch (error: Exception) {
+            Log.w(TAG, "não consegui esquecer o aviso após troca de versão: ${error.javaClass.simpleName}")
+            false
+        }
+    }
+
+    /**
      * O canal já não oferece a versão (foi retirada: o manifesto lido é de versão igual ou menor que a instalada) mas o aviso dela,
      * de uma versão MAIOR que a instalada, segue na bandeja convidando a atualizar para nada: [clearIfInstalled] não age porque a
      * instalada é menor que a avisada. Manifesto VENCIDO ou inválido não chega aqui: o verificador o recusa como falha (sem leitura),
@@ -215,5 +236,10 @@ internal class UpdateNotification(
             context: Context,
             installedVersionCode: Int = UpdateRuntime.installedVersionCodeProvider(),
         ): Boolean = UpdateNotification(context).clearIfInstalled(installedVersionCode)
+
+        fun forgetPendingAfterPackageReplaced(
+            context: Context,
+            installedVersionCode: Int = UpdateRuntime.installedVersionCodeProvider(),
+        ): Boolean = UpdateNotification(context).forgetPendingAfterPackageReplaced(installedVersionCode)
     }
 }

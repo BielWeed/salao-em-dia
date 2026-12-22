@@ -7,8 +7,12 @@ import com.barberflow.app.conversation.OutboxSend
 import com.barberflow.app.data.AppointmentEntity
 import com.barberflow.app.data.BookingStore
 import com.barberflow.app.data.ConversationSessionEntity
+import com.barberflow.app.data.DataMaintenanceLock
 import com.barberflow.app.data.InboundEventEntity
 import com.barberflow.app.data.OutboxEntity
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
@@ -42,6 +46,9 @@ class ConfirmationCancelDeliveryRaceTest : BarberWaitingTestBase() {
         safetyPrefs.getInt("op_count_${NotificationParser.digest(chat)}", 0)
 
     private suspend fun goToReview(prefix: String = "pre") {
+        // Testes de várias partes: a conversa concluída da parte anterior não pode encurtar o caminho até a revisão.
+        db.dao().deleteConversation(chat)
+        db.menus().delete(chat)
         for ((i, body) in listOf("oi", "1", "1", "1", "1", "1").withIndex()) {
             t += 1_000L
             proc().process(batch(event("$prefix$i", body, t)))
@@ -857,5 +864,169 @@ class ConfirmationCancelDeliveryRaceTest : BarberWaitingTestBase() {
         assertTrue(db.dao().pendingOutboxForConversation(chat).isEmpty())
         assertTrue("dono precisa ser avisado da confirmação não enviada", settings.isConfirmationWarningRecorded("reply:ev-gate2-2"))
         assertTrue(settings.dismissedConfirmationWarnings.any { it.message.contains("já foi gravada na agenda, mas não foi enviada") })
+    }
+
+    private fun procWithLicense(
+        licenseValid: () -> Boolean,
+        adapter: MessagingAdapter = gated,
+        pacing: ReplyPacing = ReplyPacing.None,
+        snapshotCurrent: suspend () -> Boolean = { true },
+    ) = OperationalMessageProcessor(
+        db = db,
+        adapter = adapter,
+        enabled = { !settings.paused && settings.operationalEnabled && settings.listenerConnected && licenseValid() },
+        now = { t },
+        onDispatch = { expected = it },
+        settings = settings,
+        replyPacing = pacing,
+        snapshotCurrent = snapshotCurrent,
+        onOwnerNotice = { notice -> OwnerNoticeDelivery.deliver(context, db, notice) },
+    )
+
+    @Test(timeout = 30_000)
+    fun `license expiring during replyPacing or second confirmation cancels leftover and warns owner while listener drop still defers`() = runBlocking {
+        // Parte A: licença vence durante o ReplyPacing antes do envio -> encerra confirmação e avisa o dono.
+        goToReview("a2a")
+        t += 2_000L
+        var licensedA = true
+        val resultA = procWithLicense(
+            licenseValid = { licensedA },
+            pacing = ReplyPacing { licensedA = false },
+        ).process(batch(event("a2a-c", "1", t)))
+        assertNull(resultA)
+        assertTrue(sent().isEmpty())
+        assertEquals("CANCELLED", db.dao().outboxMessage("reply:a2a-c")?.state)
+        assertTrue(db.dao().pendingOutboxForConversation(chat).isEmpty())
+        assertTrue(settings.isConfirmationWarningRecorded("reply:a2a-c"))
+        assertTrue(settings.dismissedConfirmationWarnings.any { it.message.contains("já foi gravada na agenda, mas não foi enviada") })
+
+        // Parte B: lote com 2 confirmações e licença vence durante o envio da 2ª (já em UNCERTAIN).
+        db.openHelper.writableDatabase.execSQL("DELETE FROM appointments")
+        fake.sent.clear()
+        settings.clearDismissedConfirmationWarnings()
+        t += 61_000L // outro minuto: o limite é de 12 respostas por minuto na conversa
+        goToReview("a2b")
+        t += 5_000L
+        val firstStartB = clock + 26 * 60 * 60_000L
+        db.dao().insertAppointment(
+            AppointmentEntity("apt-a2b", "client", "barber", "cut", firstStartB, firstStartB + 30 * 60_000L, "CONFIRMED"),
+        )
+        db.dao().insertEvent(InboundEventEntity("ev-a2b-1", t - 1_000L))
+        db.dao().enqueue(OutboxEntity("reply:ev-a2b-1", chat, "Horário Alfa confirmado", "confirm:ev-a2b-1|a:apt-a2b"))
+        val batchB = batch(event("ev-a2b-1", "confirmar", t - 1_000L), event("ev-a2b-2", "1", t))
+
+        var licensedB = true
+        var callsB = 0
+        val adapterB = object : MessagingAdapter {
+            override suspend fun send(conversationId: String, body: String): SendResult {
+                callsB++
+                if (callsB == 2) {
+                    assertEquals("UNCERTAIN", db.dao().outboxMessage("reply:ev-a2b-2")?.state)
+                    licensedB = false
+                }
+                return deliverOperationalReply(
+                    bindings = bindings,
+                    settings = settings,
+                    expected = expected,
+                    conversationId = conversationId,
+                    now = { t },
+                    extraPermitted = { licensedB },
+                    effect = {
+                        fake.sent += conversationId to body
+                        SendResult.Sent
+                    },
+                )
+            }
+        }
+        val resultB = procWithLicense(licenseValid = { licensedB }, adapter = adapterB).process(batchB)
+        assertTrue(resultB is SendResult.Unavailable)
+        assertEquals(2, callsB)
+        assertEquals(1, sent().size)
+        assertEquals("SENT", db.dao().outboxMessage("reply:ev-a2b-1")?.state)
+        assertEquals("CANCELLED", db.dao().outboxMessage("reply:ev-a2b-2")?.state)
+        assertTrue(db.dao().pendingOutboxForConversation(chat).isEmpty())
+        assertTrue(settings.isConfirmationWarningRecorded("reply:ev-a2b-2"))
+
+        // Parte C (controle): queda temporária do ouvinte (listenerConnected = false) mantém PENDING para sair na reconexão.
+        db.openHelper.writableDatabase.execSQL("DELETE FROM appointments")
+        fake.sent.clear()
+        settings.clearDismissedConfirmationWarnings()
+        t += 61_000L // outro minuto: o limite é de 12 respostas por minuto na conversa
+        goToReview("a2c")
+        t += 2_000L
+        val resultC = procWithLicense(
+            licenseValid = { true },
+            pacing = ReplyPacing { settings.setListenerConnected(false) },
+        ).process(batch(event("a2c-c", "1", t)))
+        assertNull(resultC)
+        assertTrue(sent().isEmpty())
+        assertEquals("PENDING", db.dao().outboxMessage("reply:a2c-c")?.state)
+        assertTrue("queda do ouvinte não gera aviso prematuro", settings.dismissedConfirmationWarnings.isEmpty())
+        settings.setListenerConnected(true)
+    }
+
+    @Test(timeout = 30_000)
+    fun `first confirmation ending in SendResult Failed or UNCERTAIN in two-confirmation batch cancels second confirmation and warns owner`() = runBlocking {
+        // Parte A: 1ª confirmação termina em SendResult.Failed -> 2ª vira CANCELLED e dono é avisado pelas duas.
+        goToReview("a3a")
+        t += 5_000L
+        val firstStartA = clock + 25 * 60 * 60_000L
+        db.dao().insertAppointment(
+            AppointmentEntity("apt-a3a", "client", "barber", "cut", firstStartA, firstStartA + 30 * 60_000L, "CONFIRMED"),
+        )
+        db.dao().insertEvent(InboundEventEntity("ev-a3a-1", t - 1_000L))
+        db.dao().enqueue(OutboxEntity("reply:ev-a3a-1", chat, "Horário Ômega confirmado", "confirm:ev-a3a-1|a:apt-a3a"))
+        val batchA = batch(event("ev-a3a-1", "confirmar", t - 1_000L), event("ev-a3a-2", "1", t))
+
+        var callsA = 0
+        val failAdapter = object : MessagingAdapter {
+            override suspend fun send(conversationId: String, body: String): SendResult {
+                callsA++
+                return SendResult.Failed("falha no envio")
+            }
+        }
+        val resultA = proc(adapter = failAdapter).process(batchA)
+        assertTrue(resultA is SendResult.Failed)
+        assertEquals(1, callsA)
+        assertEquals("FAILED", db.dao().outboxMessage("reply:ev-a3a-1")?.state)
+        assertEquals("2ª confirmação não pode ficar PENDING", "CANCELLED", db.dao().outboxMessage("reply:ev-a3a-2")?.state)
+        assertTrue(db.dao().pendingOutboxForConversation(chat).isEmpty())
+        assertNull(findOperationalPendingRetryAt(db, batchA))
+        assertTrue(settings.isConfirmationWarningRecorded("reply:ev-a3a-1"))
+        assertTrue(settings.isConfirmationWarningRecorded("reply:ev-a3a-2"))
+        assertTrue(settings.dismissedConfirmationWarnings.any { it.message.contains("já foi gravada na agenda, mas não foi enviada") })
+
+        // Parte B: 1ª confirmação lança exceção em voo -> fica UNCERTAIN (resultado incerto continua incerto),
+        // e a 2ª confirmação nunca enviada vira CANCELLED com aviso ao dono.
+        db.openHelper.writableDatabase.execSQL("DELETE FROM appointments")
+        fake.sent.clear()
+        settings.clearDismissedConfirmationWarnings()
+        t += 61_000L // outro minuto: o limite é de 12 respostas por minuto na conversa
+        goToReview("a3b")
+        t += 5_000L
+        val firstStartB = clock + 28 * 60 * 60_000L
+        db.dao().insertAppointment(
+            AppointmentEntity("apt-a3b", "client", "barber", "cut", firstStartB, firstStartB + 30 * 60_000L, "CONFIRMED"),
+        )
+        db.dao().insertEvent(InboundEventEntity("ev-a3b-1", t - 1_000L))
+        db.dao().enqueue(OutboxEntity("reply:ev-a3b-1", chat, "Horário Sigma confirmado", "confirm:ev-a3b-1|a:apt-a3b"))
+        val batchB = batch(event("ev-a3b-1", "confirmar", t - 1_000L), event("ev-a3b-2", "1", t))
+
+        var callsB = 0
+        val throwingAdapter = object : MessagingAdapter {
+            override suspend fun send(conversationId: String, body: String): SendResult {
+                callsB++
+                throw IllegalStateException("falha durante envio")
+            }
+        }
+        val resultB = proc(adapter = throwingAdapter).process(batchB)
+        assertTrue(resultB is SendResult.Failed)
+        assertEquals(1, callsB)
+        assertEquals("resultado incerto continua incerto", "UNCERTAIN", db.dao().outboxMessage("reply:ev-a3b-1")?.state)
+        assertEquals("2ª confirmação nunca enviada é encerrada", "CANCELLED", db.dao().outboxMessage("reply:ev-a3b-2")?.state)
+        assertTrue(db.dao().pendingOutboxForConversation(chat).isEmpty())
+        assertFalse("1ª confirmação UNCERTAIN não entra no aviso de não enviada", settings.isConfirmationWarningRecorded("reply:ev-a3b-1"))
+        assertTrue("2ª confirmação cancelada avisa o dono", settings.isConfirmationWarningRecorded("reply:ev-a3b-2"))
+        assertEquals(1, settings.dismissedConfirmationWarnings.size)
     }
 }

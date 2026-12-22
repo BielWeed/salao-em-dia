@@ -154,20 +154,30 @@ internal object RobotWatchdog {
                 // Com o robô já pausado pela dona, apenas desliga o vigia e o modo ligado sem levantar alarme. A pausa
                 // do limite da hora volta sozinha: ali o robô ficaria calado sem licença e sem aviso, então avisa.
                 // Teste grátis ou plano pago que acabou tem aviso próprio: "não está ativado" seria mentira.
-                if (!settings.paused || settings.pausedOnlyForHourlyLimit()) {
-                    val view = licenseRound(app)
-                    val kind = when {
-                        view?.trialExpired == true -> RobotAlertKind.TESTE_VENCIDO
-                        view?.paidExpired == true -> RobotAlertKind.PLANO_VENCIDO
-                        else -> RobotAlertKind.ATIVACAO
+                val shouldAlert = !settings.paused || settings.pausedOnlyForHourlyLimit()
+                val view = if (shouldAlert) licenseRound(app) else null
+                // A dona pode ter ativado o aparelho durante licenseRound: confere de novo antes de avisar e desligar.
+                if (!robotLicenseProvider(app)) {
+                    if (shouldAlert) {
+                        val kind = when {
+                            view?.trialExpired == true -> RobotAlertKind.TESTE_VENCIDO
+                            view?.paidExpired == true -> RobotAlertKind.PLANO_VENCIDO
+                            else -> RobotAlertKind.ATIVACAO
+                        }
+                        RobotAlerts(app).raise(kind) {
+                            settings.alertStillApplies(kind) &&
+                                (!settings.paused || settings.pausedOnlyForHourlyLimit()) &&
+                                !robotLicenseProvider(app)
+                        }
                     }
-                    RobotAlerts(app).raise(kind)
+                    if (!robotLicenseProvider(app)) {
+                        cancel(app)
+                        KeepAlive.stop(app)
+                        // Sem licença o robô não roda: o lembrete de bateria ("para o robô não parar") perdeu o sentido.
+                        BatteryReminder.cancel(app)
+                        return
+                    }
                 }
-                cancel(app)
-                KeepAlive.stop(app)
-                // Sem licença o robô não roda: o lembrete de bateria ("para o robô não parar") perdeu o sentido.
-                BatteryReminder.cancel(app)
-                return
             }
             robotActive = true
             runRobotChecks(app)
@@ -217,6 +227,9 @@ internal object RobotWatchdog {
     private fun runRobotChecks(app: Context) {
         val settings = MessagingSettings(app)
         val state = RobotWatchState(app)
+        val batteryFree = RobotDiary.readBatteryFree(app)
+        // Bateria liberada: o lembrete sai da bandeja mesmo com o robô pausado ou o ouvinte desconectado.
+        if (batteryFree == true) BatteryReminder.cancel(app)
         // Algum aviso que ficou gravado sem ninguém entregar (o processo morreu entre a pausa e o aviso).
         RobotAlerts(app).drain(settings)
         // Parado pelas 3 falhas: o sinal do aviso é consumido uma vez só e a bandeja some no reinício do celular, então um
@@ -231,7 +244,7 @@ internal object RobotWatchdog {
             // reconexão) perdeu o sentido. Pausado: o aviso continua valendo, `clearIfRunning` confere.
             RobotAlerts(app).clearIfRunning(settings, licensed = true)
             // Versão simples sem "robô ligado": bateria com otimização é o que mais mata o robô (Xiaomi). Nunca lança.
-            if (!settings.paused) BatteryReminder(app).check(RobotDiary.readBatteryFree(app))
+            if (!settings.paused && batteryFree != true) BatteryReminder(app).check(batteryFree)
             return
         }
         when (listenerAccess(app)) {
@@ -276,10 +289,13 @@ internal object RobotWatchdog {
      * do app, o sistema cancela as notificações do pacote (REASON_PACKAGE_CHANGED), mesmo com EXTRA_REPLACING. Então o
      * "já avisei" gravado não vale mais e o vigia precisa poder avisar de novo.
      */
-    fun onBootOrUpdate(context: Context, trayCleared: Boolean = true) {
+    fun onBootOrUpdate(context: Context, trayCleared: Boolean = true, packageReplaced: Boolean = false) {
         val app = context.applicationContext
         try {
             UpdateNotification.clearIfInstalled(app)
+            if (packageReplaced) {
+                UpdateNotification.forgetPendingAfterPackageReplaced(app)
+            }
         } catch (error: Exception) {
             Log.w(TAG, "limpeza de aviso de atualização no boot falhou: ${error.javaClass.simpleName}")
         }
@@ -332,7 +348,7 @@ class RobotWatchdogReceiver : BroadcastReceiver() {
         val work: () -> Unit = when (action) {
             RobotWatchdog.ACTION_TICK -> { { RobotWatchdog.run(context, expectedAt) } }
             Intent.ACTION_BOOT_COMPLETED -> { { RobotWatchdog.onBootOrUpdate(context) } }
-            Intent.ACTION_MY_PACKAGE_REPLACED -> { { RobotWatchdog.onBootOrUpdate(context) } }
+            Intent.ACTION_MY_PACKAGE_REPLACED -> { { RobotWatchdog.onBootOrUpdate(context, packageReplaced = true) } }
             else -> return
         }
         if (action == RobotWatchdog.ACTION_TICK) {

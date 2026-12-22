@@ -311,9 +311,16 @@ class UpdateCheckReceiver : BroadcastReceiver() {
         if (!UpdateRuntime.selfUpdateEnabled()) return
         val work: () -> Unit = when (intent.action) {
             UpdateBackgroundCheck.ACTION_CHECK -> { { UpdateBackgroundCheck.runIfDue(context) } }
-            Intent.ACTION_BOOT_COMPLETED, Intent.ACTION_MY_PACKAGE_REPLACED -> {
+            Intent.ACTION_BOOT_COMPLETED -> {
                 {
                     UpdateNotification.clearIfInstalled(context)
+                    UpdateBackgroundCheck.armAlarm(context)
+                }
+            }
+            Intent.ACTION_MY_PACKAGE_REPLACED -> {
+                {
+                    UpdateNotification.clearIfInstalled(context)
+                    UpdateNotification.forgetPendingAfterPackageReplaced(context)
                     UpdateBackgroundCheck.armAlarm(context)
                 }
             }

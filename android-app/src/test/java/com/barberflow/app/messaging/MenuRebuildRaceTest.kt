@@ -854,6 +854,142 @@ class MenuRebuildRaceTest : BarberWaitingTestBase() {
         assertEquals("shave", db.dao().conversation(chatC)?.service)
     }
 
+    @Test fun `pending services menu from previous batch does not let 2 pick second service and shows services instead`() = runBlocking {
+        db.dao().saveService(ServiceEntity("shave", "Barba", 20, 2500))
+        clientSays("ps0", "oi", 0)
+        assertEquals("MAIN", MenuSnapshot.read(db.menus().get(chat))?.kind)
+
+        // Caso A: notificacao some durante o pacing -> lista de servicos fica PENDING no lote 1.
+        val beforeA = sent().size
+        var snapshotValid = true
+        t = clock + 60_000L
+        assertNull(
+            proc(
+                pacing = ReplyPacing { snapshotValid = false },
+                snapshotCurrent = { snapshotValid },
+            ).process(batch(event("ps1", "1", t))),
+        )
+        val pendingMenu = requireNotNull(MenuSnapshot.read(db.menus().get(chat)))
+        assertEquals("SERVICES", pendingMenu.kind)
+        assertEquals("reply:ps1", pendingMenu.outboxId)
+        assertNull(pendingMenu.rebuiltOutboxId)
+        assertEquals("PENDING", db.dao().outboxMessage("reply:ps1")?.state)
+        assertEquals(beforeA, sent().size)
+
+        // Nova notificacao com "2": nao pode escolher o 2o servico (Corte); mostra a lista de servicos.
+        clientSays("ps2", "2", 2)
+        assertEquals("SERVICE", db.dao().conversation(chat)?.step)
+        assertNull("2 em nova notificacao nao pode escolher o 2o servico", db.dao().conversation(chat)?.service)
+        assertEquals(0, bindings.get(chat)?.invalidStreak)
+        assertEquals("CANCELLED", db.dao().outboxMessage("reply:ps1")?.state)
+        assertEquals("SENT", db.dao().outboxMessage("reply:ps2")?.state)
+        assertEquals(beforeA + 1, sent().size)
+        assertTrue(sent().last(), sent().last().contains("1️⃣ Barba"))
+        assertTrue(sent().last(), sent().last().contains("2️⃣ Corte"))
+
+        // Depois que a lista saiu, "2" escolhe normalmente o 2o servico.
+        clientSays("ps3", "2", 3)
+        assertEquals("PROFESSIONAL", db.dao().conversation(chat)?.step)
+        assertEquals("cut", db.dao().conversation(chat)?.service)
+
+        // Caso B: envio deu Unavailable -> linha fica PENDING (attempts = 1); "2" em novo lote reenvia servicos.
+        val chatB = "wa:" + "b".repeat(64)
+        linkedChat(chatB, "client-ps-b", "Bruno Dias")
+        clientSays("psb0", "oi", 4, chatId = chatB)
+        val beforeB = sent().size
+        val unavailable = object : MessagingAdapter {
+            override suspend fun send(conversationId: String, body: String) = SendResult.Unavailable("Notificação sumiu")
+        }
+        t = clock + 5 * 60_000L
+        assertTrue(proc(adapter = unavailable).process(batch(event("psb1", "1", t), chatId = chatB)) is SendResult.Unavailable)
+        assertEquals("PENDING", db.dao().outboxMessage("reply:psb1")?.state)
+        assertEquals(1, db.dao().outboxMessage("reply:psb1")?.attempts)
+
+        clientSays("psb2", "2", 6, chatId = chatB)
+        assertEquals("SERVICE", db.dao().conversation(chatB)?.step)
+        assertNull("2 apos Unavailable nao escolhe o 2o servico", db.dao().conversation(chatB)?.service)
+        assertEquals(0, bindings.get(chatB)?.invalidStreak)
+        assertEquals("CANCELLED", db.dao().outboxMessage("reply:psb1")?.state)
+        assertEquals("SENT", db.dao().outboxMessage("reply:psb2")?.state)
+        assertEquals(beforeB + 1, sent().size)
+        assertTrue(sent().last(), sent().last().contains("1️⃣ Barba"))
+        assertTrue(sent().last(), sent().last().contains("2️⃣ Corte"))
+
+        clientSays("psb3", "2", 7, chatId = chatB)
+        assertEquals("PROFESSIONAL", db.dao().conversation(chatB)?.step)
+        assertEquals("cut", db.dao().conversation(chatB)?.service)
+
+        // Caso C: rajada "2" e "1" num novo lote apos SERVICES PENDING tambem nao escolhe nada antes da lista sair.
+        val chatC = "wa:" + "c".repeat(64)
+        linkedChat(chatC, "client-ps-c", "Fábio Neri")
+        clientSays("psc0", "oi", 8, chatId = chatC)
+        val beforeC = sent().size
+        var snapshotValidC = true
+        t = clock + 9 * 60_000L
+        assertNull(
+            proc(
+                pacing = ReplyPacing { snapshotValidC = false },
+                snapshotCurrent = { snapshotValidC },
+            ).process(batch(event("psc1", "1", t), chatId = chatC)),
+        )
+        assertEquals("PENDING", db.dao().outboxMessage("reply:psc1")?.state)
+
+        t = clock + 10 * 60_000L
+        assertEquals(
+            SendResult.Sent,
+            proc().process(batch(event("psc2", "2", t - 1), event("psc3", "1", t), chatId = chatC)),
+        )
+        assertEquals("SERVICE", db.dao().conversation(chatC)?.step)
+        assertNull("rajada no novo lote nao seleciona servico antes da lista sair", db.dao().conversation(chatC)?.service)
+        assertEquals("CANCELLED", db.dao().outboxMessage("reply:psc1")?.state)
+        assertEquals("SENT", db.dao().outboxMessage("reply:psc2")?.state)
+        assertNull(db.dao().outboxMessage("reply:psc3"))
+        assertEquals(beforeC + 1, sent().size)
+        assertTrue(sent().last(), sent().last().contains("1️⃣ Barba"))
+    }
+
+    @Test fun `pending action menu from previous batch resends action instead of opening cancel on 2`() = runBlocking {
+        val start1 = clock + 60 * 60_000L
+        val start2 = clock + 120 * 60_000L
+        db.dao().insertAppointment(AppointmentEntity("bk-pa1", "client", "barber", "cut", start1, start1 + 30 * 60_000L, "CONFIRMED"))
+        db.dao().insertAppointment(AppointmentEntity("bk-pa2", "client", "barber", "cut", start2, start2 + 30 * 60_000L, "CONFIRMED"))
+
+        clientSays("pa1", "oi", 0)
+        clientSays("pa2", "2", 1)
+
+        val before = sent().size
+        var snapshotValid = true
+        t = clock + 2 * 60_000L
+        assertNull(
+            proc(
+                pacing = ReplyPacing { snapshotValid = false },
+                snapshotCurrent = { snapshotValid },
+            ).process(batch(event("pa3", "1", t))),
+        )
+        assertEquals("ACTION", MenuSnapshot.read(db.menus().get(chat))?.kind)
+        assertEquals("PENDING", db.dao().outboxMessage("reply:pa3")?.state)
+        assertEquals(before, sent().size)
+
+        // Nova notificacao com "2": nao abre revisao de cancelamento; reenvia opcoes do agendamento escolhido.
+        clientSays("pa4", "2", 3)
+        assertEquals("SERVICE", db.dao().conversation(chat)?.step)
+        assertNull(db.dao().conversation(chat)?.targetAppointmentId)
+        assertEquals("ACTION", MenuSnapshot.read(db.menus().get(chat))?.kind)
+        assertEquals("bk-pa1", MenuSnapshot.read(db.menus().get(chat))?.target?.id)
+        assertEquals(0, bindings.get(chat)?.invalidStreak)
+        assertEquals("CANCELLED", db.dao().outboxMessage("reply:pa3")?.state)
+        assertEquals("SENT", db.dao().outboxMessage("reply:pa4")?.state)
+        assertEquals(before + 1, sent().size)
+        assertTrue(sent().last(), sent().last().contains("1️⃣ *Reagendar*"))
+        assertTrue(sent().last(), sent().last().contains("2️⃣ *Cancelar*"))
+        assertFalse(sent().last(), sent().last().contains("Confirmar cancelamento"))
+
+        clientSays("pa5", "2", 4)
+        assertEquals("REVIEW", db.dao().conversation(chat)?.step)
+        assertEquals("bk-pa1", db.dao().conversation(chat)?.targetAppointmentId)
+        assertTrue(sent().last(), sent().last().contains("1️⃣ *Confirmar cancelamento*"))
+    }
+
     @Test fun `failed professionals date and time menus resend updated screen on number while zero still returns to main`() = runBlocking {
         clientSays("fp0", "oi", 0)
         clientSays("fp1", "1", 1)
@@ -1430,5 +1566,59 @@ class MenuRebuildRaceTest : BarberWaitingTestBase() {
         assertTrue(sent().last(), sent().last().contains("1️⃣ Pedro"))
         assertFalse(sent().last(), sent().last().contains("João"))
         assertEquals(0, bindings.get(chat)?.invalidStreak)
+    }
+
+    @Test fun `three separate batches 1 then 2 then 1 with first two deferred send one service list and next number selects`() = runBlocking {
+        db.dao().saveService(ServiceEntity("beard", "Barba", 20, 2500))
+        clientSays("ts0", "oi", 0)
+        assertEquals("MAIN", MenuSnapshot.read(db.menus().get(chat))?.kind)
+        val before = sent().size
+
+        // 1º lote ("1") após menu principal com envio adiado: enfileira lista de serviços sem enviar.
+        var snapshotValid1 = true
+        t = clock + 1 * 60_000L
+        assertNull(
+            proc(
+                pacing = ReplyPacing { snapshotValid1 = false },
+                snapshotCurrent = { snapshotValid1 },
+            ).process(batch(event("ts1", "1", t))),
+        )
+        assertEquals("PENDING", db.dao().outboxMessage("reply:ts1")?.state)
+        assertEquals("SERVICE", db.dao().conversation(chat)?.step)
+        assertNull(db.dao().conversation(chat)?.service)
+        assertEquals(before, sent().size)
+
+        // 2º lote separado ("2") também com envio adiado: cancela o anterior e remonta a lista sem escolher serviço.
+        var snapshotValid2 = true
+        t = clock + 2 * 60_000L
+        assertNull(
+            proc(
+                pacing = ReplyPacing { snapshotValid2 = false },
+                snapshotCurrent = { snapshotValid2 },
+            ).process(batch(event("ts2", "2", t))),
+        )
+        assertEquals("CANCELLED", db.dao().outboxMessage("reply:ts1")?.state)
+        assertEquals("PENDING", db.dao().outboxMessage("reply:ts2")?.state)
+        assertEquals("SERVICE", db.dao().conversation(chat)?.step)
+        assertNull("2 em lote separado com lista pendente nao escolhe servico", db.dao().conversation(chat)?.service)
+        assertEquals(before, sent().size)
+
+        // 3º lote separado ("1") agora envia: sai UMA lista de serviços só, sem serviço escolhido.
+        t = clock + 3 * 60_000L
+        assertEquals(SendResult.Sent, proc().process(batch(event("ts3", "1", t))))
+        assertEquals("SERVICE", db.dao().conversation(chat)?.step)
+        assertNull("1 no 3o lote enquanto a lista remontada nao tinha saido nao escolhe servico", db.dao().conversation(chat)?.service)
+        assertEquals(0, bindings.get(chat)?.invalidStreak)
+        assertEquals("CANCELLED", db.dao().outboxMessage("reply:ts1")?.state)
+        assertEquals("SENT", db.dao().outboxMessage("reply:ts2")?.state)
+        assertNull(db.dao().outboxMessage("reply:ts3"))
+        assertEquals("uma lista de servicos so", before + 1, sent().size)
+        assertTrue(sent().last(), sent().last().contains("1️⃣ Barba"))
+        assertTrue(sent().last(), sent().last().contains("2️⃣ Corte"))
+
+        // O número seguinte, depois de a lista sair, escolhe o serviço normalmente.
+        clientSays("ts4", "2", 4)
+        assertEquals("PROFESSIONAL", db.dao().conversation(chat)?.step)
+        assertEquals("cut", db.dao().conversation(chat)?.service)
     }
 }

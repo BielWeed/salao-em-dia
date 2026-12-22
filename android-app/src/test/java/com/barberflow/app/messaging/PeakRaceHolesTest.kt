@@ -731,4 +731,100 @@ class PeakRaceHolesTest {
         assertFalse(bindings.get(chat)!!.paused)
         assertEquals(1, fake.sent.size)
     }
+
+    @Test(timeout = 30_000)
+    fun `own event far in the future is discarded from ownMemory and carryOwnEvents after clock returns while recent skew stays protected`() = runBlocking {
+        val farAhead = clock + 3 * 60 * minute
+        val fakeClock = AtomicLong(farAhead)
+        val taken = Channel<QueuedOperationalWork>(Channel.UNLIMITED)
+        val scope = newScope()
+        val dispatcher = OperationalEventDispatcher(
+            scope = scope,
+            now = { fakeClock.get() },
+            processAttempt = { work -> taken.send(work); null },
+        )
+        try {
+            // 1) Relógio 3 h adiantado grava fala do dono em ownMemory; quando o relógio volta, forgetOwn descarta.
+            val futureOwn = event("b1-own-ahead", "Pode deixar comigo", own = true, time = farAhead)
+            dispatcher.enqueue(snapshot(chat, listOf(event("b1-m0", "oi", time = farAhead - 1_000L), futureOwn)), "k-ahead")
+            withTimeout(10_000) { taken.receive() }
+
+            fakeClock.set(clock)
+            assertTrue(bindings.resume(chat, clock - 5_000L))
+            val freshClient = event("b1-m1", "oi", time = clock - 1_000L)
+            dispatcher.enqueue(snapshot(chat, listOf(freshClient)), "k-real-1")
+            val afterClockBack = withTimeout(10_000) { taken.receive() }
+            assertTrue("fala própria horas no futuro não pode ser carregada após relógio voltar", afterClockBack.carriedOwnEvents.isEmpty())
+            assertEquals(
+                SendResult.Sent,
+                processorAt(clock).process(afterClockBack.batch, afterClockBack.receivedAt, afterClockBack.carriedOwnEvents),
+            )
+
+            // 2) Mesmo com relógio já certo, um evento próprio > 10 min no futuro na notificação não fica preso em ownMemory.
+            val conv2 = conv(42)
+            val staleFutureOwn = ev(conv2, 1, farAhead, own = true, body = "Volto já")
+            dispatcher.enqueue(snapshot(conv2, listOf(ev(conv2, 0, clock - 2_000L), staleFutureOwn)), "k-c2-1")
+            withTimeout(10_000) { taken.receive() }
+
+            dispatcher.enqueue(snapshot(conv2, listOf(ev(conv2, 2, clock - 1_000L))), "k-c2-2")
+            val conv2Next = withTimeout(10_000) { taken.receive() }
+            assertTrue("rememberOwn não pode guardar evento próprio além da tolerância", conv2Next.carriedOwnEvents.isEmpty())
+
+            // 3) Controle: pequeno adiantamento dentro da tolerância (2 min) continua lembrado para não responder por cima do dono.
+            val conv3 = conv(43)
+            val slightAhead = clock + 2 * minute
+            fakeClock.set(slightAhead)
+            val recentOwn = ev(conv3, 1, slightAhead, own = true, body = "Já respondi")
+            dispatcher.enqueue(snapshot(conv3, listOf(ev(conv3, 0, slightAhead - 1_000L), recentOwn)), "k-c3-1")
+            withTimeout(10_000) { taken.receive() }
+
+            fakeClock.set(clock)
+            dispatcher.enqueue(snapshot(conv3, listOf(ev(conv3, 2, clock - 1_000L))), "k-c3-2")
+            val conv3Next = withTimeout(10_000) { taken.receive() }
+            assertEquals("pequeno recuo dentro da tolerância mantém a fala do dono", listOf(recentOwn), conv3Next.carriedOwnEvents)
+        } finally {
+            dispatcher.stopAndJoin()
+            scope.cancel()
+        }
+    }
+
+    @Test(timeout = 30_000)
+    fun `carryOwnEvents discards far-future own event from a replaced queued snapshot`() = runBlocking {
+        val fakeClock = AtomicLong(clock)
+        val blocker = conv(9_800)
+        val target = conv(44)
+        val started = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val taken = Channel<QueuedOperationalWork>(Channel.UNLIMITED)
+        val scope = newScope()
+        val dispatcher = OperationalEventDispatcher(
+            scope = scope,
+            now = { fakeClock.get() },
+            processAttempt = { work ->
+                if (work.batch.identityHash == blocker) {
+                    started.complete(Unit)
+                    release.await()
+                } else {
+                    taken.send(work)
+                }
+                null
+            },
+        )
+        try {
+            dispatcher.enqueue(snapshot(blocker, listOf(ev(blocker, 0, clock))), "k-blk")
+            withTimeout(10_000) { started.await() }
+
+            val farFutureOwn = ev(target, 1, clock + 3 * 60 * minute, own = true, body = "Já falo")
+            dispatcher.enqueue(snapshot(target, listOf(ev(target, 0, clock - 2_000L), farFutureOwn)), "k-t-1")
+            dispatcher.enqueue(snapshot(target, listOf(ev(target, 2, clock - 1_000L))), "k-t-2")
+            release.complete(Unit)
+
+            val work = withTimeout(10_000) { taken.receive() }
+            assertEquals(target, work.batch.identityHash)
+            assertTrue("evento próprio > 10 min no futuro em snapshot substituído deve ser descartado", work.carriedOwnEvents.isEmpty())
+        } finally {
+            dispatcher.stopAndJoin()
+            scope.cancel()
+        }
+    }
 }

@@ -21,6 +21,16 @@ import java.time.format.DateTimeFormatter
 /** Por que o robô parou (spec A). Os avisos graves tocam; a pausa da hora é só um aviso silencioso. */
 enum class RobotAlertKind { FALHAS, DESCONECTADO, PERMISSAO, PAUSA_HORA, ATIVACAO, TESTE_VENCIDO, PLANO_VENCIDO }
 
+/** Estado real dos avisos do app no celular: distingue parada sem aviso de um canal específico desligado. */
+sealed interface RobotAlertsState {
+    data object Enabled : RobotAlertsState
+    data object StopAlertsOff : RobotAlertsState
+    data class ChannelsOff(
+        val channelNames: List<String>,
+        val includesBarberRequest: Boolean,
+    ) : RobotAlertsState
+}
+
 /**
  * O aviso à dona, no celular, quando o robô para (spec aprovada 17/12/2026).
  *
@@ -207,7 +217,11 @@ internal class RobotAlerts(
             RobotAlertKind.FALHAS,
             RobotAlertKind.PAUSA_HORA,
             -> REQUEST_OPEN_APP to Intent(context, MainActivity::class.java)
-                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                .addFlags(
+                    Intent.FLAG_ACTIVITY_NEW_TASK or
+                        Intent.FLAG_ACTIVITY_SINGLE_TOP or
+                        Intent.FLAG_ACTIVITY_CLEAR_TOP,
+                )
         }
         val open = PendingIntent.getActivity(
             context,
@@ -316,27 +330,41 @@ internal class RobotAlerts(
         }
 
         /**
-         * Os avisos vão chegar de verdade? Permissão do Android 13+, notificações do app ligadas e o canal que toca
-         * não bloqueado pela dona. É o que a tela mostra como "Avisos ligados/desligados" (não conta para o robô estar ativo).
+         * Estado real dos avisos no celular: distingue notificações gerais ou canal de parada desligados de um canal
+         * específico desligado. O canal de pausa (`robo_pausa`) desligado é aceito de propósito e não entra na checagem.
          */
-        fun areAlertsEnabled(context: Context): Boolean {
-            val app = context.applicationContext
-            if (!canPost(app)) return false
-            val channel = try {
-                app.getSystemService(NotificationManager::class.java)?.getNotificationChannel(CHANNEL_PARADO)
-            } catch (_: Exception) {
-                null
+        fun alertsState(context: Context): RobotAlertsState {
+            val app = context.applicationContext ?: context
+            if (!canPost(app) || isChannelBlocked(app, CHANNEL_PARADO)) {
+                return RobotAlertsState.StopAlertsOff
             }
-            // Canal que toca bloqueado pela dona nas configurações do celular: o aviso não chega.
-            if (channel != null && channel.importance == NotificationManager.IMPORTANCE_NONE) return false
-            // O aviso "cliente pediu atendimento" tem canal próprio: bloqueado, o dono não fica sabendo do pedido.
-            val request = try {
-                app.getSystemService(NotificationManager::class.java)?.getNotificationChannel(BarberRequestAlerts.CHANNEL_ID)
-            } catch (_: Exception) {
-                null
+            val blockedNames = ArrayList<String>(3)
+            var barberRequestBlocked = false
+            if (isChannelBlocked(app, BarberRequestAlerts.CHANNEL_ID)) {
+                blockedNames += BarberRequestAlerts.CHANNEL_NAME
+                barberRequestBlocked = true
             }
-            return request == null || request.importance != NotificationManager.IMPORTANCE_NONE
+            if (isChannelBlocked(app, BlindWindowNotice.CHANNEL_ID)) {
+                blockedNames += BlindWindowNotice.CHANNEL_NAME
+            }
+            if (isChannelBlocked(app, BookingAlerts.CHANNEL_ID)) {
+                blockedNames += BookingAlerts.CHANNEL_NAME
+            }
+            return if (blockedNames.isEmpty()) {
+                RobotAlertsState.Enabled
+            } else {
+                RobotAlertsState.ChannelsOff(
+                    channelNames = blockedNames,
+                    includesBarberRequest = barberRequestBlocked,
+                )
+            }
         }
+
+        /**
+         * Os avisos vão chegar de verdade? Permissão do Android 13+, notificações do app ligadas e todos os canais
+         * importantes abertos. É o que a tela mostra como "Avisos ligados/desligados" (não conta para o robô estar ativo).
+         */
+        fun areAlertsEnabled(context: Context): Boolean = alertsState(context) == RobotAlertsState.Enabled
     }
 }
 
@@ -348,4 +376,5 @@ internal fun MessagingSettings.setPausedByOwner(context: Context, value: Boolean
     paused = value
     RobotWatchState(context).disconnectedStrikes = 0
     RobotAlerts(context).clear()
+    if (value) BatteryReminder.cancel(context)
 }

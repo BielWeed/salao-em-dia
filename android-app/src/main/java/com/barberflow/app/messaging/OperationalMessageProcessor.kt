@@ -342,8 +342,11 @@ class OperationalMessageProcessor(
                 loadedBinding.paused &&
                 pauseExpired(loadedBinding, currentTime, dao.conversation(batch.identityHash))
             val canAutoResume = expiredPause && wasEnabled && enabled()
-            val initialBinding = if (canAutoResume) {
-                val ownerSpeechCutoff = maxOf(loadedBinding!!.pausedAt, loadedBinding.automationSince)
+            val afterResumeBinding = if (canAutoResume) {
+                val ownerSpeechCutoff = maxOf(
+                    effectiveClockMark(loadedBinding!!.pausedAt, currentTime),
+                    effectiveClockMark(loadedBinding.automationSince, currentTime),
+                )
                 val hasNewOwnerSpeech = eventsAndCarried.any { event ->
                     event.own &&
                         event.timestamp > ownerSpeechCutoff &&
@@ -359,13 +362,18 @@ class OperationalMessageProcessor(
             } else {
                 loadedBinding
             }
-            val initialClientId = initialBinding?.clientId
+            val initialClientId = afterResumeBinding?.clientId
             val missingLinkedClient = initialClientId != null && dao.client(initialClientId) == null
             val duplicateLinkedClient = initialClientId != null && bindings.clientLinkedElsewhere(batch.identityHash, initialClientId)
-            val disabled = !(initialBinding == null || initialBinding.paused || missingLinkedClient || duplicateLinkedClient) && !enabled()
+            val disabled = !(afterResumeBinding == null || afterResumeBinding.paused || missingLinkedClient || duplicateLinkedClient) && !enabled()
             // Queda do ouvinte dentro da transação não é desligamento: desfaz o lote sem queimar a mensagem nem cancelar a fila.
             // Pausa já vencida que não pôde voltar porque o ouvinte caiu agora há pouco: também não é desligamento.
             if ((disabled || (expiredPause && !canAutoResume)) && listenerDroppedWhileOn()) throw StaleBatchException()
+            val initialBinding = if (afterResumeBinding != null) {
+                bindings.pullBackFutureMarksIfNeeded(afterResumeBinding, currentTime) ?: afterResumeBinding
+            } else {
+                null
+            }
             if (initialBinding == null || initialBinding.paused || missingLinkedClient || duplicateLinkedClient || disabled) {
                 if (!snapshotCurrent()) throw StaleBatchException()
                 cancelAllPending()
@@ -390,9 +398,10 @@ class OperationalMessageProcessor(
                     when {
                         // Cliente ligado a duas conversas pausa sem prazo, mesmo que o dono também tenha falado agora.
                         duplicateLinkedClient -> bindings.pause(batch.identityHash, now = 0L)
+                        // Usa pausedAt de antes do pull-back para a fala nova do dono contar da hora dela, não de currentTime.
                         ownSeen -> bindings.pause(
                             batch.identityHash,
-                            now = ownPauseAt(ownSpeechAt, currentTime, initialBinding.pausedAt),
+                            now = ownPauseAt(ownSpeechAt, currentTime, afterResumeBinding?.pausedAt ?: 0L),
                         )
                     }
                 }
@@ -1135,19 +1144,20 @@ class OperationalMessageProcessor(
                         }
                         if (item.isConfirmation) {
                             if (currentState == "FAILED" || currentState == "UNCERTAIN") {
+                                // O lote para aqui: a confirmação seguinte que ficasse PENDING não sairia nunca nem avisaria.
+                                val unsent = mutableListOf<String>()
                                 for (j in (index + 1) until outcome.items.size) {
-                                    if (!outcome.items[j].isConfirmation) {
-                                        db.dao().cancelOutboxById(outcome.items[j].outboxId)
-                                    }
+                                    unsent += cancelItem(outcome.items[j])
                                 }
                                 // Só FAILED avisa "não foi enviada": em UNCERTAIN o envio pode ter saído e outbox.uncertain
                                 // já exibe o alerta dedicado de conferência nas telas Funcionamento e Saúde do sistema.
-                                val confirmationFailed = currentState == "FAILED" && (
-                                    item.confirmationIds.isEmpty() ||
-                                        item.confirmationIds.any { db.dao().outboxMessage(it)?.state == "FAILED" }
-                                    )
-                                if (confirmationFailed) {
-                                    recordUnsentConfirmationWarning(expectedClient)
+                                if (currentState == "FAILED") {
+                                    unsent += item.confirmationIds.ifEmpty { listOf(item.outboxId) }
+                                        .filter { db.dao().outboxMessage(it)?.state == "FAILED" }
+                                }
+                                val unwarned = unsent.filter { settings?.isConfirmationWarningRecorded(it) != true }
+                                if (unwarned.isNotEmpty()) {
+                                    recordUnsentConfirmationWarning(expectedClient, unwarned)
                                 }
                             } else if (
                                 currentState == "PENDING" &&
@@ -1161,7 +1171,9 @@ class OperationalMessageProcessor(
                                 recordDismissedConfirmationIfNeeded(expectedClient, outcome.items, index)
                             } else if (currentState == "CANCELLED") {
                                 // O despachante cancelou a linha ao reivindicar o envio (a cota do minuto da conversa ou a da hora
-                                // estourou DENTRO do despacho, depois de o portão ver "pronto"): a confirmação do horário gravado morre.
+                                // estourou DENTRO do despacho, depois de o portão ver "pronto"): a confirmação do horário gravado morre,
+                                // e as seguintes do lote também não saem.
+                                for (j in (index + 1) until outcome.items.size) cancelItem(outcome.items[j])
                                 warnConfirmationsCancelledElsewhere(outcome.items, index, expectedClient, bookedSlots)
                             }
                         }
@@ -1212,8 +1224,10 @@ class OperationalMessageProcessor(
      * 1 hora depois da sua última mensagem". Nunca no futuro, nunca antes de uma pausa que já conta mais tarde, e nunca 0
      * (0 é "pausa sem prazo").
      */
-    private fun ownPauseAt(ownSpeechAt: Long, currentTime: Long, previousPausedAt: Long = 0L): Long =
-        maxOf(previousPausedAt, ownSpeechAt).coerceIn(1L, maxOf(1L, currentTime))
+    private fun ownPauseAt(ownSpeechAt: Long, currentTime: Long, previousPausedAt: Long = 0L): Long {
+        val effectivePrevious = if (previousPausedAt - currentTime > FUTURE_GENERATION_TOLERANCE_MS) 0L else previousPausedAt
+        return maxOf(effectivePrevious, ownSpeechAt).coerceIn(1L, maxOf(1L, currentTime))
+    }
 
     /**
      * Lote que a bandeja já não confirma (notificação dispensada ou trocada antes do robô chegar): ele não pode responder,
@@ -1248,12 +1262,14 @@ class OperationalMessageProcessor(
             ) {
                 return@withTransaction
             }
+            val effectiveAutomationSince = effectiveClockMark(binding.automationSince, currentTime)
+            val effectivePausedAt = effectiveClockMark(binding.pausedAt, currentTime)
             var ownerSpoke = false
             var ownerSpokeAt = 0L
             for (event in ownEvents) {
-                if (event.timestamp <= binding.automationSince) continue
+                if (event.timestamp <= effectiveAutomationSince) continue
                 if (dao.insertEvent(InboundEventEntity(event.eventKey, currentTime)) != -1L &&
-                    (!binding.paused || event.timestamp > binding.pausedAt) &&
+                    (!binding.paused || event.timestamp > effectivePausedAt) &&
                     isHumanOwnSpeech(conversationId, event)
                 ) {
                     ownerSpoke = true
@@ -1286,6 +1302,40 @@ class OperationalMessageProcessor(
                 // Teto de 25: ficam as MAIS RECENTES (a última fala da dona é a que conta; ver a mesma regra em [process]).
                 .takeLast(25)
             pauseForOwnerSpeechOfStaleBatch(batch.identityHash, own, currentTime)
+        }
+    }
+
+    /**
+     * Encerra confirmações PENDING deste lote quando a bandeja continuou ilegível até o limite de tentativas
+     * (ou sem autorização) e a resposta não vai mais sair, gravando o aviso ao dono para cada uma ainda não avisada.
+     */
+    internal suspend fun cancelPendingConfirmationsOfStaleBatch(batch: OperationalBatch) {
+        DataMaintenanceLock.withProcessingIfIdle {
+            if (!batch.identityHash.matches(IDENTITY_HASH_REGEX)) return@withProcessingIfIdle Unit
+            val batchOutboxIds = batch.events.asSequence()
+                .filter { !it.own && !it.media }
+                .map { "reply:${it.eventKey}" }
+                .toSet()
+            if (batchOutboxIds.isEmpty()) return@withProcessingIfIdle Unit
+            val cancelled = mutableListOf<String>()
+            var clientId: String? = null
+            db.withTransaction {
+                val dao = db.dao()
+                val binding = dao.messagingBinding(batch.identityHash)
+                if (binding?.blocked == true) return@withTransaction
+                for (row in dao.pendingConfirmations(batch.identityHash)) {
+                    if (row.id in batchOutboxIds && dao.cancelOutboxById(row.id) == 1) {
+                        cancelled += row.id
+                    }
+                }
+                if (cancelled.isNotEmpty()) {
+                    clientId = binding?.clientId ?: dao.conversation(batch.identityHash)?.clientId
+                }
+            }
+            val unwarned = cancelled.filter { settings?.isConfirmationWarningRecorded(it) != true }
+            if (unwarned.isNotEmpty()) {
+                recordUnsentConfirmationWarning(clientId, unwarned)
+            }
         }
     }
 
@@ -1471,7 +1521,10 @@ class OperationalMessageProcessor(
             ) {
                 return false
             }
-            val minRelevantTimestamp = maxOf(binding.automationSince, binding.lastProcessedAt)
+            val minRelevantTimestamp = maxOf(
+                effectiveClockMark(binding.automationSince, currentTime),
+                effectiveClockMark(binding.lastProcessedAt, currentTime),
+            )
             if (blindOverdueEvents.none { it.timestamp > minRelevantTimestamp }) return false
         }
         val pauseExpiredForHuman = binding != null &&
@@ -1677,6 +1730,7 @@ class OperationalMessageProcessor(
 
     private suspend fun dispatchBlocked(conversationId: String, expectedClient: String, generation: Long, notice: Boolean = false): Boolean {
         if (settings != null && (settings.paused || !settings.operationalEnabled)) return true
+        if (!enabled() && !listenerDroppedWhileOn()) return true
         val dao = db.dao()
         val current = dao.messagingBinding(conversationId) ?: return true
         if (current.blocked || current.paused || current.clientId != expectedClient || current.automationSince != generation ||
@@ -1731,7 +1785,11 @@ class OperationalMessageProcessor(
             return DispatchGate.Cancel("Robô desligado; não respondeu")
         }
         if (!enabled()) {
-            return DispatchGate.Defer()
+            return if (listenerDroppedWhileOn()) {
+                DispatchGate.Defer()
+            } else {
+                DispatchGate.Cancel("Robô desligado; não respondeu")
+            }
         }
         if (!snapshotCurrent()) {
             return DispatchGate.Defer(notificationDismissed = notificationDismissed())

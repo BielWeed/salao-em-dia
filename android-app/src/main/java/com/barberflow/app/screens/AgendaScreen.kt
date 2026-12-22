@@ -79,6 +79,7 @@ import com.barberflow.app.agenda.rememberPermitirEncaixe
 import com.barberflow.app.agenda.AppointmentCard
 import com.barberflow.app.agenda.SelectableChip
 import com.barberflow.app.agenda.TIME_FORMATTER
+import com.barberflow.app.agenda.activeServiceDurationsMs
 import com.barberflow.app.agenda.agendaHeaderOverline
 import com.barberflow.app.agenda.agendaNowEpochMs
 import com.barberflow.app.agenda.buildAgendaWeekStrip
@@ -90,7 +91,6 @@ import com.barberflow.app.agenda.parseAgendaViewMode
 import com.barberflow.app.agenda.parseIsoDateOrDefault
 import com.barberflow.app.agenda.resolveEffectiveProfessionalFilter
 import com.barberflow.app.agenda.resolveFocusedProfessionalId
-import com.barberflow.app.agenda.shortestActiveServiceDurationMs
 import com.barberflow.app.agenda.weekMondayForPage
 import com.barberflow.app.agenda.weekPageForDate
 import com.barberflow.app.data.AppDatabase
@@ -146,16 +146,16 @@ internal fun AgendaScreen(db: AppDatabase, data: AppData, host: ScreenHost) {
     val activeProfessionals = remember(data.professionals) { data.professionals.filter { it.active } }
     val effectiveFilterId = resolveEffectiveProfessionalFilter(activeProfessionals, selectedProfessionalId)
     val focusedProfessionalId = resolveFocusedProfessionalId(activeProfessionals, selectedProfessionalId)
-    val shortestDurationMs = remember(
+    val activeDurationsMs = remember(
         data.services,
         focusedProfessionalId,
         data.professionalServices,
         data.professionalServicesLoaded,
     ) {
         if (focusedProfessionalId == null || !data.professionalServicesLoaded) {
-            null
+            emptyList()
         } else {
-            shortestActiveServiceDurationMs(data.services, focusedProfessionalId, data.professionalServices)
+            activeServiceDurationsMs(data.services, focusedProfessionalId, data.professionalServices)
         }
     }
 
@@ -222,7 +222,7 @@ internal fun AgendaScreen(db: AppDatabase, data: AppData, host: ScreenHost) {
         viewMode,
         selectedDate,
         focusedProfessionalId,
-        shortestDurationMs,
+        activeDurationsMs,
         nowEpochMs,
         zone,
         data.workingHours,
@@ -235,7 +235,7 @@ internal fun AgendaScreen(db: AppDatabase, data: AppData, host: ScreenHost) {
                 dayAppointments = periodAppointments,
                 date = selectedDate,
                 focusedProfessionalId = focusedProfessionalId,
-                shortestDurationMs = shortestDurationMs,
+                activeServiceDurationsMs = activeDurationsMs,
                 nowEpochMs = nowEpochMs,
                 zone = zone,
                 workingHours = data.workingHours,

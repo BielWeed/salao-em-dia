@@ -13,9 +13,12 @@ import com.barberflow.app.activation.ActivationResult
 import com.barberflow.app.activation.ActivationRuntime
 import com.barberflow.app.activation.TestKeys
 import com.barberflow.app.data.AppDatabase
+import com.barberflow.app.data.AppointmentEntity
 import com.barberflow.app.data.BotSettingsEntity
 import com.barberflow.app.data.ClientEntity
 import com.barberflow.app.data.DataMaintenanceLock
+import com.barberflow.app.data.InboundEventEntity
+import com.barberflow.app.data.OutboxEntity
 import com.barberflow.app.data.ProfessionalEntity
 import com.barberflow.app.data.ProfessionalServiceEntity
 import com.barberflow.app.data.ServiceEntity
@@ -1462,6 +1465,639 @@ class RealPhoneServiceR6Test {
             }
             assertTrue(bindings.get(chatId)!!.paused)
             assertTrue("as 3 passadas leram a bandeja: ${reads.get()}", reads.get() >= 3)
+        } finally {
+            controller.destroy()
+            memoryDb.close()
+            settings.setListenerConnected(false)
+            settings.clearLocalData()
+            ActivationRuntime.resetForTest()
+            File(context.noBackupFilesDir, "activation.v1").delete()
+            keysDir.deleteRecursively()
+        }
+    }
+
+    // ---------- A4: bandeja ilegível entre duas confirmações ----------
+
+    @Test(timeout = 60_000)
+    fun `unreadable tray between two confirmations retries and delivers the second confirmation once when tray recovers`() = runBlocking {
+        File(context.noBackupFilesDir, "activation.v1").delete()
+        ActivationRuntime.resetForTest()
+        val keysDir = File(context.cacheDir, "a4a-keys-${System.nanoTime()}").apply { mkdirs() }
+        Settings.Secure.putString(context.contentResolver, Settings.Secure.ANDROID_ID, "0123456789abcdef")
+        val keys = TestKeys(keysDir)
+        val deviceId = DeviceCode.deviceIdFor("0123456789abcdef", context.packageName)
+        val activation = ActivationRuntime.newController(context, keys.verifier)
+        activation.initialize()
+        assertEquals(ActivationResult.ACTIVATED, activation.activate(keys.issuer().issue(deviceId)))
+        ActivationRuntime.setForTest(activation)
+
+        val settings = MessagingSettings(context).apply {
+            setListenerConnected(false)
+            clearLocalData()
+            operationalEnabled = true
+            paused = false
+        }
+        val memoryDb = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java).build().also {
+            it.openHelper.writableDatabase
+        }
+        val controller = Robolectric.buildService(WhatsAppNotificationService::class.java).create()
+        try {
+            val dao = memoryDb.dao()
+            dao.saveSettings(BotSettingsEntity(paused = true))
+            dao.saveClient(ClientEntity("client-a4a", "Paulo Mendes", ""))
+            dao.saveService(ServiceEntity("cut", "Corte", 30, 1990))
+            dao.saveProfessional(ProfessionalEntity("barber", "João"))
+            dao.saveProfessionalService(ProfessionalServiceEntity("barber", "cut")) // Salão: profissional só atende o serviço vinculado
+            for (day in 1..7) {
+                dao.saveWorkingHours(WorkingHoursEntity("day-$day", "barber", day, 0, 24 * 60))
+            }
+
+            val now = System.currentTimeMillis()
+            val self = Person.Builder().setName("Loja").setKey("self").build()
+            val peer = Person.Builder().setName("Paulo Mendes").setKey("peer-a4a").build()
+            val pending = PendingIntent.getBroadcast(context, 0, Intent("local.test.reply.a4a"), PendingIntent.FLAG_UPDATE_CURRENT)
+            shadowOf(pending).setCreatorPackage("com.whatsapp.w4b")
+            val replyAction = Notification.Action.Builder(null, "Responder", pending)
+                .setSemanticAction(Notification.Action.SEMANTIC_ACTION_REPLY)
+                .addRemoteInput(RemoteInput.Builder("reply").build())
+                .build()
+            val twoConfirmSbn = StatusBarNotification(
+                "com.whatsapp.w4b", "com.whatsapp.w4b", 1, null, 0, 0, 0,
+                Notification.Builder(context, "test")
+                    .setSmallIcon(android.R.drawable.ic_dialog_info)
+                    .setShortcutId("chat-a4a")
+                    .addAction(replyAction)
+                    .setStyle(
+                        Notification.MessagingStyle(self)
+                            .setGroupConversation(false)
+                            .addMessage(Notification.MessagingStyle.Message("confirmar", now - 2_000L, peer))
+                            .addMessage(Notification.MessagingStyle.Message("1", now - 1_000L, peer)),
+                    )
+                    .build(),
+                Process.myUserHandle(),
+                now - 1_000L,
+            )
+            val parsed = requireNotNull(OperationalNotificationParser.parse("com.whatsapp.w4b", 7L, twoConfirmSbn.notification))
+            val chatId = parsed.identityHash
+            val firstKey = parsed.events[0].eventKey
+            val secondKey = parsed.events[1].eventKey
+
+            val bindings = ConversationBindings(memoryDb)
+            bindings.observe(chatId, "Paulo Mendes", now - 30_000L)
+            assertTrue(bindings.link(chatId, "client-a4a"))
+            assertTrue(bindings.resume(chatId, 0))
+            val setupAdapter = FakeMessagingAdapter()
+            var setupTime = now - 20_000L
+            for ((index, body) in listOf("oi", "1", "1", "1", "2", "1").withIndex()) {
+                setupTime += 1_000L
+                val stepBatch = OperationalBatch(
+                    identityHash = chatId,
+                    identitySource = OperationalIdentitySource.SHORTCUT,
+                    displayLabel = "Paulo Mendes",
+                    events = listOf(OperationalEvent("a4a-pre-$index", body, setupTime, own = false)),
+                )
+                OperationalMessageProcessor(memoryDb, setupAdapter, { true }, now = { setupTime }).process(stepBatch)
+            }
+            assertEquals("REVIEW", dao.conversation(chatId)?.step)
+
+            val priorStart = now + 5 * 24 * 60 * 60_000L
+            dao.insertAppointment(
+                AppointmentEntity("apt-a4a", "client-a4a", "barber", "cut", priorStart, priorStart + 30 * 60_000L, "CONFIRMED"),
+            )
+            dao.insertEvent(InboundEventEntity(firstKey, now - 2_000L))
+            dao.enqueue(OutboxEntity("reply:$firstKey", chatId, "Horário Alfa confirmado", "confirm:$firstKey|a:apt-a4a"))
+
+            val service = controller.get()
+            service.databaseProvider = { memoryDb }
+            service.profileSerialProvider = { 7L }
+            service.replyPacing = ReplyPacing.None
+            service.activeNotificationsProvider = { emptyArray() }
+            service.onListenerConnected()
+
+            // A bandeja falha logo após a 1ª confirmação sair (2 leituras) e volta para o retry entregar a 2ª.
+            val failedAfterFirst = AtomicInteger(0)
+            service.activeNotificationsProvider = {
+                if (shadowOf(context).broadcastIntents.isNotEmpty() && failedAfterFirst.incrementAndGet() <= 2) {
+                    throw SecurityException("ouvinte indisponível")
+                }
+                arrayOf(twoConfirmSbn)
+            }
+
+            service.onNotificationPosted(twoConfirmSbn)
+            withTimeout(30_000) {
+                while (shadowOf(context).broadcastIntents.size < 2 ||
+                    dao.outboxMessage("reply:$secondKey")?.state != "SENT"
+                ) {
+                    delay(50)
+                }
+            }
+            delay(300)
+
+            assertEquals("as duas confirmações saem uma única vez cada", 2, shadowOf(context).broadcastIntents.size)
+            assertEquals("SENT", dao.outboxMessage("reply:$firstKey")?.state)
+            assertEquals("SENT", dao.outboxMessage("reply:$secondKey")?.state)
+            assertTrue(dao.pendingOutboxForConversation(chatId).isEmpty())
+            assertTrue(settings.dismissedConfirmationWarnings.isEmpty())
+        } finally {
+            controller.destroy()
+            memoryDb.close()
+            settings.setListenerConnected(false)
+            settings.clearLocalData()
+            ActivationRuntime.resetForTest()
+            File(context.noBackupFilesDir, "activation.v1").delete()
+            keysDir.deleteRecursively()
+        }
+    }
+
+    @Test(timeout = 60_000)
+    fun `unreadable tray staying broken after first confirmation cancels second confirmation and warns owner`() = runBlocking {
+        File(context.noBackupFilesDir, "activation.v1").delete()
+        ActivationRuntime.resetForTest()
+        val keysDir = File(context.cacheDir, "a4b-keys-${System.nanoTime()}").apply { mkdirs() }
+        Settings.Secure.putString(context.contentResolver, Settings.Secure.ANDROID_ID, "0123456789abcdef")
+        val keys = TestKeys(keysDir)
+        val deviceId = DeviceCode.deviceIdFor("0123456789abcdef", context.packageName)
+        val activation = ActivationRuntime.newController(context, keys.verifier)
+        activation.initialize()
+        assertEquals(ActivationResult.ACTIVATED, activation.activate(keys.issuer().issue(deviceId)))
+        ActivationRuntime.setForTest(activation)
+
+        val settings = MessagingSettings(context).apply {
+            setListenerConnected(false)
+            clearLocalData()
+            operationalEnabled = true
+            paused = false
+        }
+        val memoryDb = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java).build().also {
+            it.openHelper.writableDatabase
+        }
+        val controller = Robolectric.buildService(WhatsAppNotificationService::class.java).create()
+        try {
+            val dao = memoryDb.dao()
+            dao.saveSettings(BotSettingsEntity(paused = true))
+            dao.saveClient(ClientEntity("client-a4b", "Tiago Nunes", ""))
+            dao.saveService(ServiceEntity("cut", "Corte", 30, 1990))
+            dao.saveProfessional(ProfessionalEntity("barber", "João"))
+            dao.saveProfessionalService(ProfessionalServiceEntity("barber", "cut")) // Salão: profissional só atende o serviço vinculado
+            for (day in 1..7) {
+                dao.saveWorkingHours(WorkingHoursEntity("day-$day", "barber", day, 0, 24 * 60))
+            }
+
+            val now = System.currentTimeMillis()
+            val self = Person.Builder().setName("Loja").setKey("self").build()
+            val peer = Person.Builder().setName("Tiago Nunes").setKey("peer-a4b").build()
+            val pending = PendingIntent.getBroadcast(context, 0, Intent("local.test.reply.a4b"), PendingIntent.FLAG_UPDATE_CURRENT)
+            shadowOf(pending).setCreatorPackage("com.whatsapp.w4b")
+            val replyAction = Notification.Action.Builder(null, "Responder", pending)
+                .setSemanticAction(Notification.Action.SEMANTIC_ACTION_REPLY)
+                .addRemoteInput(RemoteInput.Builder("reply").build())
+                .build()
+            val twoConfirmSbn = StatusBarNotification(
+                "com.whatsapp.w4b", "com.whatsapp.w4b", 1, null, 0, 0, 0,
+                Notification.Builder(context, "test")
+                    .setSmallIcon(android.R.drawable.ic_dialog_info)
+                    .setShortcutId("chat-a4b")
+                    .addAction(replyAction)
+                    .setStyle(
+                        Notification.MessagingStyle(self)
+                            .setGroupConversation(false)
+                            .addMessage(Notification.MessagingStyle.Message("confirmar", now - 2_000L, peer))
+                            .addMessage(Notification.MessagingStyle.Message("1", now - 1_000L, peer)),
+                    )
+                    .build(),
+                Process.myUserHandle(),
+                now - 1_000L,
+            )
+            val parsed = requireNotNull(OperationalNotificationParser.parse("com.whatsapp.w4b", 7L, twoConfirmSbn.notification))
+            val chatId = parsed.identityHash
+            val firstKey = parsed.events[0].eventKey
+            val secondKey = parsed.events[1].eventKey
+
+            val bindings = ConversationBindings(memoryDb)
+            bindings.observe(chatId, "Tiago Nunes", now - 30_000L)
+            assertTrue(bindings.link(chatId, "client-a4b"))
+            assertTrue(bindings.resume(chatId, 0))
+            val setupAdapter = FakeMessagingAdapter()
+            var setupTime = now - 20_000L
+            for ((index, body) in listOf("oi", "1", "1", "1", "2", "1").withIndex()) {
+                setupTime += 1_000L
+                val stepBatch = OperationalBatch(
+                    identityHash = chatId,
+                    identitySource = OperationalIdentitySource.SHORTCUT,
+                    displayLabel = "Tiago Nunes",
+                    events = listOf(OperationalEvent("a4b-pre-$index", body, setupTime, own = false)),
+                )
+                OperationalMessageProcessor(memoryDb, setupAdapter, { true }, now = { setupTime }).process(stepBatch)
+            }
+            assertEquals("REVIEW", dao.conversation(chatId)?.step)
+
+            val priorStart = now + 5 * 24 * 60 * 60_000L
+            dao.insertAppointment(
+                AppointmentEntity("apt-a4b", "client-a4b", "barber", "cut", priorStart, priorStart + 30 * 60_000L, "CONFIRMED"),
+            )
+            dao.insertEvent(InboundEventEntity(firstKey, now - 2_000L))
+            dao.enqueue(OutboxEntity("reply:$firstKey", chatId, "Horário Beta confirmado", "confirm:$firstKey|a:apt-a4b"))
+
+            val service = controller.get()
+            service.databaseProvider = { memoryDb }
+            service.profileSerialProvider = { 7L }
+            service.replyPacing = ReplyPacing.None
+            service.activeNotificationsProvider = { emptyArray() }
+            service.onListenerConnected()
+
+            // A bandeja fica ilegível logo após a 1ª confirmação sair e continua assim até o fim das tentativas.
+            service.activeNotificationsProvider = {
+                if (shadowOf(context).broadcastIntents.isNotEmpty()) {
+                    throw SecurityException("ouvinte indisponível")
+                }
+                arrayOf(twoConfirmSbn)
+            }
+
+            service.onNotificationPosted(twoConfirmSbn)
+            withTimeout(30_000) {
+                while (dao.outboxMessage("reply:$secondKey")?.state != "CANCELLED" ||
+                    !settings.isConfirmationWarningRecorded("reply:$secondKey")
+                ) {
+                    delay(50)
+                }
+            }
+
+            assertEquals("só a 1ª confirmação saiu", 1, shadowOf(context).broadcastIntents.size)
+            assertEquals("SENT", dao.outboxMessage("reply:$firstKey")?.state)
+            assertEquals("CANCELLED", dao.outboxMessage("reply:$secondKey")?.state)
+            assertTrue(dao.pendingOutboxForConversation(chatId).isEmpty())
+            assertTrue("dono precisa ser avisado da 2ª confirmação não enviada", settings.isConfirmationWarningRecorded("reply:$secondKey"))
+            assertTrue(settings.dismissedConfirmationWarnings.any { it.message.contains("já foi gravada na agenda, mas não foi enviada") })
+        } finally {
+            controller.destroy()
+            memoryDb.close()
+            settings.setListenerConnected(false)
+            settings.clearLocalData()
+            ActivationRuntime.resetForTest()
+            File(context.noBackupFilesDir, "activation.v1").delete()
+            keysDir.deleteRecursively()
+        }
+    }
+
+    @Test(timeout = 60_000)
+    fun `notification disappearing between retries after first confirmation cancels second confirmation and warns owner once`() = runBlocking {
+        File(context.noBackupFilesDir, "activation.v1").delete()
+        ActivationRuntime.resetForTest()
+        val keysDir = File(context.cacheDir, "a4c-keys-${System.nanoTime()}").apply { mkdirs() }
+        Settings.Secure.putString(context.contentResolver, Settings.Secure.ANDROID_ID, "0123456789abcdef")
+        val keys = TestKeys(keysDir)
+        val deviceId = DeviceCode.deviceIdFor("0123456789abcdef", context.packageName)
+        val activation = ActivationRuntime.newController(context, keys.verifier)
+        activation.initialize()
+        assertEquals(ActivationResult.ACTIVATED, activation.activate(keys.issuer().issue(deviceId)))
+        ActivationRuntime.setForTest(activation)
+
+        val settings = MessagingSettings(context).apply {
+            setListenerConnected(false)
+            clearLocalData()
+            operationalEnabled = true
+            paused = false
+        }
+        val memoryDb = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java).build().also {
+            it.openHelper.writableDatabase
+        }
+        val controller = Robolectric.buildService(WhatsAppNotificationService::class.java).create()
+        try {
+            val dao = memoryDb.dao()
+            dao.saveSettings(BotSettingsEntity(paused = true))
+            dao.saveClient(ClientEntity("client-a4c", "Bruno Farias", ""))
+            dao.saveService(ServiceEntity("cut", "Corte", 30, 1990))
+            dao.saveProfessional(ProfessionalEntity("barber", "João"))
+            dao.saveProfessionalService(ProfessionalServiceEntity("barber", "cut")) // Salão: profissional só atende o serviço vinculado
+            for (day in 1..7) {
+                dao.saveWorkingHours(WorkingHoursEntity("day-$day", "barber", day, 0, 24 * 60))
+            }
+
+            val now = System.currentTimeMillis()
+            val self = Person.Builder().setName("Loja").setKey("self").build()
+            val peer = Person.Builder().setName("Bruno Farias").setKey("peer-a4c").build()
+            val pending = PendingIntent.getBroadcast(context, 0, Intent("local.test.reply.a4c"), PendingIntent.FLAG_UPDATE_CURRENT)
+            shadowOf(pending).setCreatorPackage("com.whatsapp.w4b")
+            val replyAction = Notification.Action.Builder(null, "Responder", pending)
+                .setSemanticAction(Notification.Action.SEMANTIC_ACTION_REPLY)
+                .addRemoteInput(RemoteInput.Builder("reply").build())
+                .build()
+            val twoConfirmSbn = StatusBarNotification(
+                "com.whatsapp.w4b", "com.whatsapp.w4b", 1, null, 0, 0, 0,
+                Notification.Builder(context, "test")
+                    .setSmallIcon(android.R.drawable.ic_dialog_info)
+                    .setShortcutId("chat-a4c")
+                    .addAction(replyAction)
+                    .setStyle(
+                        Notification.MessagingStyle(self)
+                            .setGroupConversation(false)
+                            .addMessage(Notification.MessagingStyle.Message("confirmar", now - 2_000L, peer))
+                            .addMessage(Notification.MessagingStyle.Message("1", now - 1_000L, peer)),
+                    )
+                    .build(),
+                Process.myUserHandle(),
+                now - 1_000L,
+            )
+            val parsed = requireNotNull(OperationalNotificationParser.parse("com.whatsapp.w4b", 7L, twoConfirmSbn.notification))
+            val chatId = parsed.identityHash
+            val firstKey = parsed.events[0].eventKey
+            val secondKey = parsed.events[1].eventKey
+
+            val bindings = ConversationBindings(memoryDb)
+            bindings.observe(chatId, "Bruno Farias", now - 30_000L)
+            assertTrue(bindings.link(chatId, "client-a4c"))
+            assertTrue(bindings.resume(chatId, 0))
+            val setupAdapter = FakeMessagingAdapter()
+            var setupTime = now - 20_000L
+            for ((index, body) in listOf("oi", "1", "1", "1", "2", "1").withIndex()) {
+                setupTime += 1_000L
+                val stepBatch = OperationalBatch(
+                    identityHash = chatId,
+                    identitySource = OperationalIdentitySource.SHORTCUT,
+                    displayLabel = "Bruno Farias",
+                    events = listOf(OperationalEvent("a4c-pre-$index", body, setupTime, own = false)),
+                )
+                OperationalMessageProcessor(memoryDb, setupAdapter, { true }, now = { setupTime }).process(stepBatch)
+            }
+            assertEquals("REVIEW", dao.conversation(chatId)?.step)
+
+            val priorStart = now + 5 * 24 * 60 * 60_000L
+            dao.insertAppointment(
+                AppointmentEntity("apt-a4c", "client-a4c", "barber", "cut", priorStart, priorStart + 30 * 60_000L, "CONFIRMED"),
+            )
+            dao.insertEvent(InboundEventEntity(firstKey, now - 2_000L))
+            dao.enqueue(OutboxEntity("reply:$firstKey", chatId, "Horário Gama confirmado", "confirm:$firstKey|a:apt-a4c"))
+
+            val service = controller.get()
+            service.databaseProvider = { memoryDb }
+            service.profileSerialProvider = { 7L }
+            service.replyPacing = ReplyPacing.None
+            service.activeNotificationsProvider = { emptyArray() }
+            service.onListenerConnected()
+
+            // A 1ª confirmação sai, a bandeja falha 2 leituras (agenda retry) e volta vazia na tentativa 1 (notificação sumiu).
+            val readsAfterFirst = AtomicInteger(0)
+            service.activeNotificationsProvider = {
+                if (shadowOf(context).broadcastIntents.isNotEmpty()) {
+                    if (readsAfterFirst.incrementAndGet() <= 2) {
+                        throw SecurityException("ouvinte indisponível")
+                    }
+                    emptyArray()
+                } else {
+                    arrayOf(twoConfirmSbn)
+                }
+            }
+
+            service.onNotificationPosted(twoConfirmSbn)
+            withTimeout(30_000) {
+                while (dao.outboxMessage("reply:$secondKey")?.state != "CANCELLED" ||
+                    !settings.isConfirmationWarningRecorded("reply:$secondKey")
+                ) {
+                    delay(50)
+                }
+            }
+            delay(300)
+
+            assertTrue("a nova tentativa leu a bandeja já vazia: ${readsAfterFirst.get()}", readsAfterFirst.get() >= 3)
+            assertEquals("só a 1ª confirmação saiu", 1, shadowOf(context).broadcastIntents.size)
+            assertEquals("SENT", dao.outboxMessage("reply:$firstKey")?.state)
+            assertEquals("CANCELLED", dao.outboxMessage("reply:$secondKey")?.state)
+            assertTrue(dao.pendingOutboxForConversation(chatId).isEmpty())
+            assertTrue(settings.isConfirmationWarningRecorded("reply:$secondKey"))
+            assertEquals("aviso ao dono gravado exatamente uma vez", 1, settings.dismissedConfirmationWarnings.size)
+            assertTrue(settings.dismissedConfirmationWarnings.single().message.contains("Bruno Farias"))
+            assertTrue(settings.dismissedConfirmationWarnings.single().message.contains("já foi gravada na agenda, mas não foi enviada"))
+        } finally {
+            controller.destroy()
+            memoryDb.close()
+            settings.setListenerConnected(false)
+            settings.clearLocalData()
+            ActivationRuntime.resetForTest()
+            File(context.noBackupFilesDir, "activation.v1").delete()
+            keysDir.deleteRecursively()
+        }
+    }
+
+    @Test(timeout = 60_000)
+    fun `notification replaced by a newer one from the same conversation between retries does not cancel or warn falsely`() = runBlocking {
+        File(context.noBackupFilesDir, "activation.v1").delete()
+        ActivationRuntime.resetForTest()
+        val keysDir = File(context.cacheDir, "a4d-keys-${System.nanoTime()}").apply { mkdirs() }
+        Settings.Secure.putString(context.contentResolver, Settings.Secure.ANDROID_ID, "0123456789abcdef")
+        val keys = TestKeys(keysDir)
+        val deviceId = DeviceCode.deviceIdFor("0123456789abcdef", context.packageName)
+        val activation = ActivationRuntime.newController(context, keys.verifier)
+        activation.initialize()
+        assertEquals(ActivationResult.ACTIVATED, activation.activate(keys.issuer().issue(deviceId)))
+        ActivationRuntime.setForTest(activation)
+
+        val settings = MessagingSettings(context).apply {
+            setListenerConnected(false)
+            clearLocalData()
+            operationalEnabled = true
+            paused = false
+        }
+        val memoryDb = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java).build().also {
+            it.openHelper.writableDatabase
+        }
+        val controller = Robolectric.buildService(WhatsAppNotificationService::class.java).create()
+        try {
+            val dao = memoryDb.dao()
+            dao.saveSettings(BotSettingsEntity(paused = true))
+            dao.saveClient(ClientEntity("client-a4d", "Diego Castro", ""))
+            dao.saveClient(ClientEntity("client-a4e", "Lucas Prado", ""))
+            dao.saveService(ServiceEntity("cut", "Corte", 30, 1990))
+            dao.saveProfessional(ProfessionalEntity("barber", "João"))
+            dao.saveProfessionalService(ProfessionalServiceEntity("barber", "cut")) // Salão: profissional só atende o serviço vinculado
+            for (day in 1..7) {
+                dao.saveWorkingHours(WorkingHoursEntity("day-$day", "barber", day, 0, 24 * 60))
+            }
+
+            val now = System.currentTimeMillis()
+            val self = Person.Builder().setName("Loja").setKey("self").build()
+            val service = controller.get()
+            service.databaseProvider = { memoryDb }
+            service.profileSerialProvider = { 7L }
+            service.replyPacing = ReplyPacing.None
+            service.activeNotificationsProvider = { emptyArray() }
+            service.onListenerConnected()
+
+            fun buildChatSbn(
+                id: Int,
+                shortcut: String,
+                peer: Person,
+                replyAction: Notification.Action,
+                messages: List<Pair<String, Long>>,
+            ): StatusBarNotification {
+                val style = Notification.MessagingStyle(self).setGroupConversation(false)
+                for ((body, at) in messages) {
+                    style.addMessage(Notification.MessagingStyle.Message(body, at, peer))
+                }
+                return StatusBarNotification(
+                    "com.whatsapp.w4b", "com.whatsapp.w4b", id, null, 0, 0, 0,
+                    Notification.Builder(context, "test")
+                        .setSmallIcon(android.R.drawable.ic_dialog_info)
+                        .setShortcutId(shortcut)
+                        .addAction(replyAction)
+                        .setStyle(style)
+                        .build(),
+                    Process.myUserHandle(),
+                    messages.last().second,
+                )
+            }
+
+            suspend fun assertReplacedNotCancelled(
+                clientId: String,
+                clientName: String,
+                shortcut: String,
+                initialSbnId: Int,
+                replacementSbnId: Int,
+                requestCode: Int,
+                actionName: String,
+                priorDaysAhead: Int,
+                sentinelId: Int,
+                sentinelShortcut: String,
+            ) {
+                val peer = Person.Builder().setName(clientName).setKey("peer-$shortcut").build()
+                val pending = PendingIntent.getBroadcast(context, requestCode, Intent(actionName), PendingIntent.FLAG_UPDATE_CURRENT)
+                shadowOf(pending).setCreatorPackage("com.whatsapp.w4b")
+                val replyAction = Notification.Action.Builder(null, "Responder", pending)
+                    .setSemanticAction(Notification.Action.SEMANTIC_ACTION_REPLY)
+                    .addRemoteInput(RemoteInput.Builder("reply").build())
+                    .build()
+                val twoConfirmSbn = buildChatSbn(
+                    id = initialSbnId,
+                    shortcut = shortcut,
+                    peer = peer,
+                    replyAction = replyAction,
+                    messages = listOf("confirmar" to (now - 2_000L), "1" to (now - 1_000L)),
+                )
+                val newerSbn = buildChatSbn(
+                    id = replacementSbnId,
+                    shortcut = shortcut,
+                    peer = peer,
+                    replyAction = replyAction,
+                    messages = listOf("confirmar" to (now - 2_000L), "1" to (now - 1_000L), "obrigado" to now),
+                )
+                val parsed = requireNotNull(OperationalNotificationParser.parse("com.whatsapp.w4b", 7L, twoConfirmSbn.notification))
+                val parsedNewer = requireNotNull(OperationalNotificationParser.parse("com.whatsapp.w4b", 7L, newerSbn.notification))
+                val chatId = parsed.identityHash
+                val firstKey = parsed.events[0].eventKey
+                val secondKey = parsed.events[1].eventKey
+                val thanksKey = parsedNewer.events[2].eventKey
+
+                val bindings = ConversationBindings(memoryDb)
+                bindings.observe(chatId, clientName, now - 30_000L)
+                assertTrue(bindings.link(chatId, clientId))
+                assertTrue(bindings.resume(chatId, 0))
+                val setupAdapter = FakeMessagingAdapter()
+                var setupTime = now - 20_000L
+                for ((index, body) in listOf("oi", "1", "1", "1", "2", "1").withIndex()) {
+                    setupTime += 1_000L
+                    val stepBatch = OperationalBatch(
+                        identityHash = chatId,
+                        identitySource = OperationalIdentitySource.SHORTCUT,
+                        displayLabel = clientName,
+                        events = listOf(OperationalEvent("$shortcut-pre-$index", body, setupTime, own = false)),
+                    )
+                    OperationalMessageProcessor(memoryDb, setupAdapter, { true }, now = { setupTime }).process(stepBatch)
+                }
+                assertEquals("REVIEW", dao.conversation(chatId)?.step)
+
+                val priorStart = now + priorDaysAhead * 24 * 60 * 60_000L
+                dao.insertAppointment(
+                    AppointmentEntity("apt-$shortcut", clientId, "barber", "cut", priorStart, priorStart + 30 * 60_000L, "CONFIRMED"),
+                )
+                dao.insertEvent(InboundEventEntity(firstKey, now - 2_000L))
+                dao.enqueue(OutboxEntity("reply:$firstKey", chatId, "Horário $shortcut confirmado", "confirm:$firstKey|a:apt-$shortcut"))
+
+                val readsAfterFirst = AtomicInteger(0)
+                val retrySawNewer = CompletableDeferred<Unit>()
+                val sentinelPosted = AtomicBoolean(false)
+                val sentinelChecked = CompletableDeferred<Unit>()
+
+                // 1ª confirmação sai, bandeja falha 2 leituras e volta já com a notificação mais nova da mesma conversa.
+                service.activeNotificationsProvider = {
+                    if (sentinelPosted.get()) {
+                        sentinelChecked.complete(Unit)
+                        arrayOf(newerSbn)
+                    } else if (shadowOf(context).broadcastIntents.any { it.action == actionName }) {
+                        if (readsAfterFirst.incrementAndGet() <= 2) {
+                            throw SecurityException("ouvinte indisponível")
+                        }
+                        retrySawNewer.complete(Unit)
+                        arrayOf(newerSbn)
+                    } else {
+                        arrayOf(twoConfirmSbn)
+                    }
+                }
+
+                service.onNotificationPosted(twoConfirmSbn)
+                withTimeout(30_000) { retrySawNewer.await() }
+
+                // Sentinela na mesma fila serial garante que a tentativa 1 terminou antes de conferirmos o banco.
+                val sentinelSbn = buildChatSbn(
+                    id = sentinelId,
+                    shortcut = sentinelShortcut,
+                    peer = peer,
+                    replyAction = replyAction,
+                    messages = listOf("oi" to now),
+                )
+                sentinelPosted.set(true)
+                service.onNotificationPosted(sentinelSbn)
+                withTimeout(10_000) { sentinelChecked.await() }
+
+                assertEquals("SENT", dao.outboxMessage("reply:$firstKey")?.state)
+                assertEquals(
+                    "notificação trocada por outra mais nova da mesma conversa não pode cancelar a 2ª confirmação",
+                    "PENDING",
+                    dao.outboxMessage("reply:$secondKey")?.state,
+                )
+                assertFalse("não pode gravar aviso falso", settings.isConfirmationWarningRecorded("reply:$secondKey"))
+                assertTrue("não pode haver aviso falso: ${settings.dismissedConfirmationWarnings}", settings.dismissedConfirmationWarnings.isEmpty())
+
+                // Quando a notificação mais nova entra na fila, a 2ª confirmação sai normalmente sem aviso.
+                service.onNotificationPosted(newerSbn)
+                withTimeout(30_000) {
+                    while (dao.outboxMessage("reply:$secondKey")?.state != "SENT" ||
+                        dao.outboxMessage("reply:$thanksKey")?.state != "SENT"
+                    ) {
+                        delay(50)
+                    }
+                }
+                assertEquals("SENT", dao.outboxMessage("reply:$secondKey")?.state)
+                assertTrue(dao.pendingOutboxForConversation(chatId).isEmpty())
+                assertFalse(settings.isConfirmationWarningRecorded("reply:$secondKey"))
+                assertTrue(settings.dismissedConfirmationWarnings.isEmpty())
+            }
+
+            // Parte 1: notificação trocada com a MESMA key (id 1 -> id 1, novo balão).
+            assertReplacedNotCancelled(
+                clientId = "client-a4d",
+                clientName = "Diego Castro",
+                shortcut = "chat-a4d",
+                initialSbnId = 1,
+                replacementSbnId = 1,
+                requestCode = 1,
+                actionName = "local.test.reply.a4d",
+                priorDaysAhead = 5,
+                sentinelId = 91,
+                sentinelShortcut = "chat-a4d-sentinel",
+            )
+
+            // Parte 2: notificação trocada com OUTRA key (id 10 -> id 11, mesma conversa).
+            assertReplacedNotCancelled(
+                clientId = "client-a4e",
+                clientName = "Lucas Prado",
+                shortcut = "chat-a4e",
+                initialSbnId = 10,
+                replacementSbnId = 11,
+                requestCode = 2,
+                actionName = "local.test.reply.a4e",
+                priorDaysAhead = 6,
+                sentinelId = 92,
+                sentinelShortcut = "chat-a4e-sentinel",
+            )
         } finally {
             controller.destroy()
             memoryDb.close()

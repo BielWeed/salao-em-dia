@@ -156,7 +156,15 @@ private val PendingScheduleActionSaver: Saver<PendingScheduleAction, List<Any>> 
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun TeamSchedulePanel(db: AppDatabase, professionals: List<ProfessionalEntity>, zone: ZoneId, busy: Boolean, execute: (suspend () -> String) -> Unit, initialProfessionalId: String? = null) {
+fun TeamSchedulePanel(
+    db: AppDatabase,
+    professionals: List<ProfessionalEntity>,
+    zone: ZoneId,
+    busy: Boolean,
+    execute: (suspend () -> String) -> Unit,
+    initialProfessionalId: String? = null,
+    onUnsavedChangesChange: (Boolean) -> Unit = {},
+) {
     val readRetryState = remember(db) { mutableIntStateOf(0) }
     var readFailedAttempt by remember(db) { mutableIntStateOf(-1) }
     val readRetry = readRetryState.intValue
@@ -255,6 +263,10 @@ fun TeamSchedulePanel(db: AppDatabase, professionals: List<ProfessionalEntity>, 
             }
         }
     }
+    // Dias marcados sem salvar ou edição de horário aberta contam como alteração pendente; padrões vazios da tela não.
+    // Lido aqui, na composição: lido só dentro do SideEffect, marcar um dia não redesenharia este trecho e o aviso não sairia.
+    val unsavedChanges = editing != null || dayMask != 0
+    SideEffect { onUnsavedChangesChange(unsavedChanges) }
     Text("Horários de atendimento", style = MaterialTheme.typography.titleLarge)
     if (readError) {
         Card(modifier = Modifier.fillMaxWidth()) {

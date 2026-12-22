@@ -96,6 +96,8 @@ data class RobotStatus(
     val paidExpired: Boolean = false,
     /** `false` quando a leitura das conversas falhou (diferencia falha de zero conversas de verdade). */
     val contagemConferida: Boolean = true,
+    /** Detalhe de qual aviso está desligado (null em construções antigas cai em [alertsEnabled]). */
+    val alertsState: RobotAlertsState? = null,
 ) {
     val isActive: Boolean get() =
         !paused &&
@@ -107,6 +109,8 @@ data class RobotStatus(
             androidSupported
     val needsAttention: Boolean get() = pausedConversations > 0
     val unsupportedAndroidMessage: String? get() = if (androidSupported) null else UNSUPPORTED_ANDROID_ROBOT_MESSAGE
+    val effectiveAlertsState: RobotAlertsState get() =
+        alertsState ?: if (alertsEnabled) RobotAlertsState.Enabled else RobotAlertsState.StopAlertsOff
 }
 
 /** Estado exibido na tela Conversas para cada conversa observada. */
@@ -224,6 +228,7 @@ suspend fun readRobotStatus(
         // A contagem das conversas é acessória: falha só nela não pode travar o estado nem a chave do robô.
         ConversationStatusCounts() to false
     }
+    val alertsState = RobotAlerts.alertsState(context)
     RobotStatus(
         licensed = licensed,
         notificationPermission = NotificationManagerCompat.getEnabledListenerPackages(context).contains(context.packageName),
@@ -235,7 +240,7 @@ suspend fun readRobotStatus(
         blockedConversations = counts.blocked,
         whatsappBusinessInstalled = isWhatsAppBusinessInstalled(context),
         androidSupported = isAndroidSupportedForRobot(sdkInt),
-        alertsEnabled = RobotAlerts.areAlertsEnabled(context),
+        alertsEnabled = alertsState == RobotAlertsState.Enabled,
         trialEndsAt = trialEndsAt,
         trialEndingSoon = trialEndsAt != null && isTrialEndingSoon(trialEndsAt, effectiveNow),
         trialExpired = view.trialExpired,
@@ -244,6 +249,7 @@ suspend fun readRobotStatus(
         paidEndingSoon = view.paidActive && paidEndsAt != null && isPaidEndingSoon(paidEndsAt, effectiveNow),
         paidExpired = view.paidExpired,
         contagemConferida = contagemConferida,
+        alertsState = alertsState,
     )
 }
 

@@ -186,7 +186,7 @@ data class ConversationSessionEntity(
 
 @Dao interface BarberDao {
     @Query("SELECT * FROM reminders ORDER BY dueAtEpochMs,id") fun reminders(): Flow<List<ReminderEntity>>
-    @Query("SELECT * FROM reminders ORDER BY CASE WHEN status='PENDING' THEN 0 ELSE 1 END,dueAtEpochMs,id LIMIT 101")
+    @Query("SELECT * FROM reminders ORDER BY CASE WHEN status='PENDING' THEN 0 ELSE 1 END,CASE WHEN status='PENDING' THEN dueAtEpochMs ELSE 0 END ASC,CASE WHEN status='PENDING' THEN 0 ELSE dueAtEpochMs END DESC,id LIMIT 101")
     fun displayReminders(): Flow<List<ReminderEntity>>
     @Query("SELECT * FROM reminders WHERE id=:id") suspend fun reminder(id: String): ReminderEntity?
     @Query("SELECT * FROM reminders WHERE requestKey=:key") suspend fun reminderByKey(key: String): ReminderEntity?

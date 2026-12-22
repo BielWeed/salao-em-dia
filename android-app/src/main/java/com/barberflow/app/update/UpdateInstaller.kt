@@ -11,9 +11,13 @@ import android.content.pm.PackageInstaller
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
+import android.system.ErrnoException
+import android.system.OsConstants
 import java.io.File
 import java.io.FileInputStream
 import java.io.IOException
+import java.util.Collections
+import java.util.IdentityHashMap
 
 /** Resultado assíncrono entregue pelo Android ao [UpdateInstallReceiver] após o commit da sessão. */
 sealed interface InstallCallbackEvent {
@@ -108,6 +112,31 @@ internal fun mapPackageInstallerStatusToFailure(status: Int): UpdateFailureReaso
     PackageInstaller.STATUS_FAILURE_BLOCKED -> UpdateFailureReason.INSTALL_BLOCKED
     else -> UpdateFailureReason.INSTALL_FAILED
 }
+
+/** Reconhece falta de espaço ao criar ou escrever a sessão do PackageInstaller (ErrnoException ENOSPC em qualquer nível da causa). */
+internal fun isOutOfSpaceError(error: Throwable): Boolean {
+    val visited = Collections.newSetFromMap(IdentityHashMap<Throwable, Boolean>())
+    var current: Throwable? = error
+    while (current != null && visited.add(current)) {
+        if (current is ErrnoException && current.errno == OsConstants.ENOSPC) {
+            return true
+        }
+        val message = current.message
+        if (current is IOException && message != null && (
+                message.contains("ENOSPC", ignoreCase = true) ||
+                    message.contains("no space left on device", ignoreCase = true) ||
+                    message.contains("not enough space", ignoreCase = true)
+                )
+        ) {
+            return true
+        }
+        current = current.cause
+    }
+    return false
+}
+
+internal fun classifyInstallException(error: Throwable): UpdateFailureReason =
+    if (isOutOfSpaceError(error)) UpdateFailureReason.STORAGE_FULL else UpdateFailureReason.INSTALL_FAILED
 
 /**
  * Instala um APK já conferido usando `PackageInstaller` (`MODE_FULL_INSTALL`),

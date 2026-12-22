@@ -69,9 +69,12 @@ import com.barberflow.app.activation.paidExpiredMessage
 import com.barberflow.app.activation.shareDeviceCode
 import com.barberflow.app.activation.trialBannerText
 import com.barberflow.app.data.DEFAULT_STORE_ZONE
+import com.barberflow.app.messaging.BarberRequestAlerts
+import com.barberflow.app.messaging.RobotAlertsState
 import com.barberflow.app.messaging.RobotStatus
 import com.barberflow.app.messaging.UNSUPPORTED_ANDROID_ROBOT_MESSAGE
 import com.barberflow.app.instalacao.ALERTS_OFF_TEXT
+import com.barberflow.app.instalacao.blockedAlertsText
 import com.barberflow.app.messaging.rememberEnableAlerts
 import com.barberflow.app.messaging.rememberRobotStatus
 import com.barberflow.app.today.DayProgress
@@ -289,12 +292,18 @@ internal fun buildRobotBannerModel(
         )
     }
     if (status.isActive) {
+        // Os dois canais novos ficam só em Funcionamento, para quem os desligou de propósito não ganhar alerta em Hoje.
+        val alertsOffText = when (val alerts = status.effectiveAlertsState) {
+            RobotAlertsState.Enabled -> null
+            RobotAlertsState.StopAlertsOff -> ALERTS_OFF_TEXT
+            is RobotAlertsState.ChannelsOff ->
+                if (alerts.includesBarberRequest) blockedAlertsText(listOf(BarberRequestAlerts.CHANNEL_NAME)) else null
+        }
         return RobotBannerModel(
             kind = RobotBannerKind.ACTIVE,
             text = "Robô respondendo no WhatsApp",
-            // O robô responde igual; só avisa a dona que, se ele parar, ela não vai ficar sabendo.
-            alertsOffText = if (status.alertsEnabled) null else ALERTS_OFF_TEXT,
-            alertsActionLabel = if (status.alertsEnabled) null else "Ligar avisos",
+            alertsOffText = alertsOffText,
+            alertsActionLabel = if (alertsOffText != null) "Ligar avisos" else null,
         )
     }
     if (!status.licensed) {

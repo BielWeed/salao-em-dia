@@ -114,6 +114,111 @@ class SalaoVinculosTest : ShellHarness() {
         assertEquals(listOf("p1"), quemFaz("s1"))
     }
 
+    @Test
+    fun `changing who does an existing service asks before leaving and going back to the saved choice does not`() {
+        semear()
+        abrir(vinculos = { db.dao().professionalServices() })
+        clicar("Manicure")
+        mostra("Editar serviço")
+        espera("os vínculos precisam chegar") { !desligado("Bia") }
+
+        clicar("Bia")
+        clicar("Cancelar")
+        mostra("Sair sem salvar?")
+        clicar("Continuar editando")
+        assertEquals("a escolha não pode sumir ao continuar", ToggleableState.On, caixa("Bia"))
+
+        // Desmarcou de novo: ficou igual ao que está gravado, então fecha direto.
+        clicar("Bia")
+        clicar("Cancelar")
+        naoMostra("Sair sem salvar?", "Editar serviço")
+        assertEquals(listOf("p1"), quemFaz("s1"))
+
+        clicar("Manicure")
+        espera("os vínculos precisam chegar") { !desligado("Bia") }
+        clicar("Bia")
+        clicar("Cancelar")
+        mostra("Sair sem salvar?")
+        clicar("Sair sem salvar")
+        naoMostra("Sair sem salvar?", "Editar serviço")
+        assertEquals("sair sem salvar não grava", listOf("p1"), quemFaz("s1"))
+    }
+
+    @Test
+    fun `switching a service off says the change of who does it is still unsaved`() {
+        semear()
+        abrir(vinculos = { db.dao().professionalServices() })
+        clicar("Manicure")
+        espera("os vínculos precisam chegar") { !desligado("Bia") }
+        clicar("Bia")
+        clicar("Serviço ativo")
+        mostra("Serviço desativado. Falta salvar as outras mudanças.")
+        assertEquals(listOf("p1"), quemFaz("s1"))
+    }
+
+    @Test
+    fun `changing the services of a professional asks before leaving until they are saved`() {
+        semear()
+        abrir(vinculos = { db.dao().professionalServices() })
+        clicar("Bia")
+        mostra("Serviços que faz")
+        espera("os vínculos precisam chegar") { !desligado("Manicure") }
+
+        clicar("Manicure")
+        voltar()
+        mostra("Sair sem salvar?")
+        clicar("Continuar editando")
+        assertEquals(ToggleableState.On, caixa("Manicure"))
+
+        clicar("Manicure")
+        voltar()
+        naoMostra("Sair sem salvar?", "Serviços que faz")
+
+        clicar("Bia")
+        espera("os vínculos precisam chegar") { !desligado("Manicure") }
+        clicar("Manicure")
+        clicar("Salvar serviços")
+        mostra("Serviços do profissional salvos.")
+        voltar()
+        naoMostra("Sair sem salvar?", "Serviços que faz")
+        assertEquals(setOf("p1", "p2"), quemFaz("s1").toSet())
+
+        clicar("Bia")
+        espera("os vínculos precisam chegar") { !desligado("Manicure") }
+        clicar("Manicure")
+        voltar()
+        mostra("Sair sem salvar?")
+        clicar("Sair sem salvar")
+        naoMostra("Sair sem salvar?", "Serviços que faz")
+        assertEquals("sair sem salvar não grava", setOf("p1", "p2"), quemFaz("s1").toSet())
+    }
+
+    @Test
+    fun `new service and new professional ask before leaving when only the boxes changed`() {
+        semear()
+        abrir(vinculos = { db.dao().professionalServices() })
+
+        clicar("+ Adicionar")
+        mostra("Novo serviço")
+        clicar("Bia")
+        clicar("Cancelar")
+        mostra("Sair sem salvar?")
+        clicar("Continuar editando")
+        clicar("Bia")
+        clicar("Cancelar")
+        naoMostra("Sair sem salvar?", "Novo serviço")
+
+        clicarUltimo("+ Adicionar")
+        mostra("Novo profissional")
+        clicar("Manicure")
+        clicar("Cancelar")
+        mostra("Sair sem salvar?")
+        clicar("Continuar editando")
+        clicar("Manicure")
+        clicar("Cancelar")
+        naoMostra("Sair sem salvar?", "Novo profissional")
+    }
+
     private fun semear() = runBlocking {
         db.dao().saveService(ServiceEntity("s1", "Manicure", 45, 4_500L))
         db.dao().saveProfessional(ProfessionalEntity("p1", "Ana"))
@@ -191,6 +296,20 @@ class SalaoVinculosTest : ShellHarness() {
 
     private fun mostra(vararg esperados: String) =
         espera("esperava ${esperados.toList()}") { textos().let { on -> esperados.all { e -> on.any { it.contains(e) } } } }
+
+    private fun naoMostra(vararg proibidos: String) =
+        espera("não esperava ${proibidos.toList()}") { textos().none { it in proibidos } }
+
+    private fun voltar() {
+        tela!!.get().onBackPressedDispatcher.onBackPressed()
+        assenta()
+    }
+
+    private fun clicarUltimo(rotulo: String) {
+        val no = nos().last { it.config.contains(SemanticsActions.OnClick) && it.temTexto(rotulo) }
+        check(no.config[SemanticsActions.OnClick].action!!.invoke()) { "o botão '$rotulo' recusou o toque" }
+        assenta()
+    }
 
     private fun SemanticsNode.temTexto(rotulo: String) =
         walk().any { no -> no.config.getOrNull(SemanticsProperties.Text).orEmpty().any { it.text == rotulo } }

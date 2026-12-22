@@ -24,7 +24,7 @@
         <package android:name="com.whatsapp.w4b"/>
     </queries>
     <application android:name=".BarberFlowApplication" android:allowBackup="false" android:icon="@drawable/ic_salao_em_dia" android:label="Salão em Dia" android:theme="@style/Theme.BarberFlow" android:supportsRtl="true">
-        <activity android:name=".MainActivity" android:exported="true">
+        <activity android:name=".MainActivity" android:exported="true" android:launchMode="singleTop">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/>
             </intent-filter>

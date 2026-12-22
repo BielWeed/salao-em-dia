@@ -1156,4 +1156,194 @@ class BlindWindowTest {
         )
         assertFalse(bindings.get(chatAna)!!.paused)
     }
+
+    @Test
+    fun `future blind window beyond tolerance is cleared and never wakes up hours later while small skew is preserved`() {
+        val state = watchState()
+        val farFuture = baseClock + 3 * 60 * minute
+
+        // 1) clearBlindWindowIfExpired limpa janela gravada com relógio horas adiantado.
+        state.blindFrom = farFuture - 20 * minute
+        state.blindUntil = farFuture
+        state.blindResumeAt = farFuture
+        assertTrue("janela além da tolerância deve ser limpa", state.clearBlindWindowIfExpired(baseClock))
+        assertEquals(0L, state.blindFrom)
+        assertEquals(0L, state.blindUntil)
+        assertEquals(0L, state.blindResumeAt)
+
+        // 2) activeBlindWindow limpa em disco ao ver o relógio voltar, para não "acordar" quando a hora alcançá-la.
+        state.blindFrom = farFuture - 20 * minute
+        state.blindUntil = farFuture
+        state.blindResumeAt = farFuture
+        assertEquals(0L to 0L, state.activeBlindWindow(baseClock))
+        assertEquals("activeBlindWindow limpa blindUntil em disco", 0L, state.blindUntil)
+        assertEquals(
+            "horas depois a janela futura já limpa não pode acordar",
+            0L to 0L,
+            state.activeBlindWindow(farFuture + 10 * minute),
+        )
+
+        // 3) connectHeartbeat também limpa a janela futura em vez de deixá-la viva.
+        state.lastAliveAt = farFuture
+        state.blindFrom = farFuture - 20 * minute
+        state.blindUntil = farFuture
+        state.blindResumeAt = farFuture
+        val heartbeat = state.connectHeartbeat(baseClock, openWindow = true)
+        assertFalse(heartbeat.opened)
+        assertEquals(0L, state.blindFrom)
+        assertEquals(0L, state.blindUntil)
+        assertEquals(0L, state.blindResumeAt)
+        assertEquals(baseClock, state.lastAliveAt)
+
+        // Controle: janela cujo fim está apenas dentro da tolerância (5 min) não é apagada antes da hora.
+        val smallFuture = baseClock + 5 * minute
+        state.blindFrom = smallFuture - 20 * minute
+        state.blindUntil = smallFuture
+        state.blindResumeAt = smallFuture
+        assertFalse(state.clearBlindWindowIfExpired(baseClock))
+        assertEquals(0L to 0L, state.activeBlindWindow(baseClock))
+        assertEquals("dentro da tolerância a janela segue gravada", smallFuture, state.blindUntil)
+        assertEquals(
+            (smallFuture - 20 * minute) to smallFuture,
+            state.activeBlindWindow(smallFuture + minute),
+        )
+    }
+
+    // ---------- recuperação do aviso de janela de cegueira após morte do processo ou falha na entrega ----------
+
+    private fun simulateProcessDeathWithBlindNoticeDiskPreserved() {
+        val prefs = context.getSharedPreferences(BlindWindowNotice.PREFS_FILE, Context.MODE_PRIVATE)
+        val snapshot = prefs.all.toMap()
+        // clear() cancela o agendamento em memória; restaurar as preferências reproduz o que sobrou gravado no disco.
+        BlindWindowNotice(context).clear()
+        val editor = prefs.edit()
+        for ((key, value) in snapshot) {
+            when (value) {
+                is Long -> editor.putLong(key, value)
+                is String -> editor.putString(key, value)
+                is Boolean -> editor.putBoolean(key, value)
+            }
+        }
+        assertTrue(editor.commit())
+    }
+
+    @Test
+    fun `blind notice lost when process dies during the 1s delay is retried on reconnect with 1s delay and never repeated`() {
+        val windowFrom = baseClock + 100 * minute
+        assertTrue(BlindWindowNotice(context).record(windowFrom, chatAna, "Ana"))
+        simulateProcessDeathWithBlindNoticeDiskPreserved()
+
+        flushNotice()
+        assertNull("morte do processo descartou o agendamento em memória", notice())
+
+        val controller = Robolectric.buildService(WhatsAppNotificationService::class.java).create()
+        try {
+            val service = controller.get()
+            service.clock = { clock }
+            service.activeNotificationsProvider = { emptyArray() }
+            service.onListenerConnected()
+
+            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(BlindWindowNotice.POST_DELAY_MS - 1L))
+            assertNull("a nova tentativa na reconexão mantém o atraso de 1 segundo", notice())
+
+            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(1L))
+            val posted = requireNotNull(notice())
+            assertEquals("1 cliente ficou sem resposta", posted.title())
+            assertEquals(
+                "O robô ficou parado e não deu tempo de responder: Ana. Responda pelo WhatsApp.",
+                posted.bigText(),
+            )
+
+            // Depois de entregue, uma nova reconexão não pode repetir o aviso.
+            manager.cancel(BlindWindowNotice.NOTIFICATION_ID)
+            service.onListenerConnected()
+            flushNotice()
+            assertNull("aviso já postado não repete na próxima reconexão", notice())
+        } finally {
+            controller.destroy()
+        }
+    }
+
+    @Test
+    fun `failed blind notice delivery stays pending and is retried on next record without repeating after success`() {
+        val windowFrom = baseClock + 100 * minute
+        var attempts = 0
+        var shouldFail = true
+        val delivered = mutableListOf<Notification>()
+        fun makeNotice() = BlindWindowNotice(context) { _, notification ->
+            attempts++
+            if (shouldFail) throw SecurityException("sistema recusou a postagem")
+            delivered += notification
+        }
+
+        assertTrue(makeNotice().record(windowFrom, chatAna, "Ana"))
+        flushNotice()
+        assertEquals("tentou entregar após 1 segundo", 1, attempts)
+        assertTrue("a primeira tentativa falhou", delivered.isEmpty())
+
+        shouldFail = false
+        assertTrue(
+            "com a postagem ainda pendente, novo registro do mesmo cliente reagenda a tentativa",
+            makeNotice().record(windowFrom, chatAna, "Ana"),
+        )
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(BlindWindowNotice.POST_DELAY_MS - 1L))
+        assertTrue("mantém o atraso de 1 segundo na nova tentativa", delivered.isEmpty())
+
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(1L))
+        assertEquals("entregou na nova tentativa", 1, delivered.size)
+        assertEquals("1 cliente ficou sem resposta", delivered.single().title())
+        assertEquals(
+            "O robô ficou parado e não deu tempo de responder: Ana. Responda pelo WhatsApp.",
+            delivered.single().bigText(),
+        )
+
+        assertFalse("depois de entregue, o mesmo cliente não dispara novo aviso", makeNotice().record(windowFrom, chatAna, "Ana"))
+        flushNotice()
+        assertEquals("sem repetição após entrega bem-sucedida", 1, delivered.size)
+    }
+
+    @Test
+    fun `legacy blind notice preferences without post_pending never repeat on reconnect or duplicate record`() {
+        val windowFrom = baseClock + 100 * minute
+        val legacyEntries = org.json.JSONArray()
+            .put(org.json.JSONObject().put("id", chatAna).put("name", "Ana"))
+            .toString()
+        val prefs = context.getSharedPreferences(BlindWindowNotice.PREFS_FILE, Context.MODE_PRIVATE)
+        assertTrue(
+            prefs.edit()
+                .clear()
+                .putLong("window_from", windowFrom)
+                .putString("entries", legacyEntries)
+                .commit(),
+        )
+
+        val controller = Robolectric.buildService(WhatsAppNotificationService::class.java).create()
+        try {
+            val service = controller.get()
+            service.clock = { clock }
+            service.activeNotificationsProvider = { emptyArray() }
+            service.onListenerConnected()
+            flushNotice()
+            assertNull("preferência antiga sem post_pending não pode gerar aviso repetido na reconexão", notice())
+        } finally {
+            controller.destroy()
+        }
+
+        assertFalse(
+            "preferência antiga sem post_pending não repete para o mesmo cliente",
+            BlindWindowNotice(context).record(windowFrom, chatAna, "Ana"),
+        )
+        flushNotice()
+        assertNull(notice())
+
+        // Novo cliente na mesma janela continua registrando e postando normalmente junto com o anterior.
+        assertTrue(BlindWindowNotice(context).record(windowFrom, chatJoao, "João"))
+        flushNotice()
+        val posted = requireNotNull(notice())
+        assertEquals("2 clientes ficaram sem resposta", posted.title())
+        assertEquals(
+            "O robô ficou parado e não deu tempo de responder: Ana e João. Responda pelo WhatsApp.",
+            posted.bigText(),
+        )
+    }
 }

@@ -3,6 +3,7 @@ package com.barberflow.app.ui
 import android.os.Bundle
 import android.os.Looper
 import androidx.activity.ComponentActivity
+import androidx.activity.ComponentDialog
 import androidx.activity.compose.setContent
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.ExperimentalComposeUiApi
@@ -21,6 +22,7 @@ import com.barberflow.app.data.ProfessionalEntity
 import com.barberflow.app.data.ServiceEntity
 import com.barberflow.app.data.WorkingHoursEntity
 import com.barberflow.app.screens.barbeariaNowEpochMs
+import com.barberflow.app.screens.limitCatalogName
 import com.barberflow.app.ui.shell.AppNavigationState
 import com.barberflow.app.ui.shell.Destination
 import com.barberflow.app.ui.shell.MainTab
@@ -32,6 +34,7 @@ import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -144,6 +147,19 @@ class BarbeariaDefectsTest : ShellHarness() {
         } ?: error("nenhum botão '$label' na tela; textos: ${flowTexts(this)}")
         val ret = node.config[SemanticsActions.OnClick].action!!.invoke()
         check(ret) { "o botão '$label' recusou o toque" }
+        flowSettle()
+    }
+
+    private fun BarbeariaDefectsFlowActivity.flowClickByContentDescription(description: String) {
+        val node = flowRoots(this).asReversed().flatMap { it.walk().toList() }.firstOrNull { node ->
+            node.config.contains(SemanticsActions.OnClick) &&
+                node.walk().any { child ->
+                    child.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty()
+                        .any { desc -> desc == description || desc.startsWith("$description, ") }
+                }
+        } ?: error("nenhum botão com descrição '$description' na tela; textos: ${flowTexts(this)}")
+        val ret = node.config[SemanticsActions.OnClick].action!!.invoke()
+        check(ret) { "o botão '$description' recusou o toque" }
         flowSettle()
     }
 
@@ -334,6 +350,33 @@ class BarbeariaDefectsTest : ShellHarness() {
         }
     }
 
+    private fun ShellTestActivity.tapOutsideSheet() {
+        val scrim = roots(this).last().walk().firstOrNull { node ->
+            node.config.contains(SemanticsActions.OnClick) &&
+                node.config.getOrNull(SemanticsProperties.Text).isNullOrEmpty() &&
+                !node.config.getOrNull(SemanticsProperties.ContentDescription).isNullOrEmpty()
+        } ?: error("nenhum scrim encontrado na janela da folha")
+        val ret = scrim.config[SemanticsActions.OnClick].action!!.invoke()
+        check(ret) { "o toque fora da folha foi recusado" }
+        settle()
+    }
+
+    private fun ShellTestActivity.dismissSheet() {
+        val dismissNodes = roots(this).last().walk()
+            .filter { it.config.contains(SemanticsActions.Dismiss) }
+            .toList()
+        assertTrue("esperava ação Dismiss na janela da folha", dismissNodes.isNotEmpty())
+        dismissNodes.forEach { it.config[SemanticsActions.Dismiss].action?.invoke() }
+        settle()
+    }
+
+    private fun pressTopDialogBack() {
+        val dialog = ShadowDialog.getShownDialogs().lastOrNull { it.isShowing } as? ComponentDialog
+        assertNotNull("esperava folha aberta para apertar Voltar", dialog)
+        dialog!!.onBackPressedDispatcher.onBackPressed()
+        settle()
+    }
+
     @Test
     fun `B1 service sheet rejects price above 99999_99 inside sheet and accepts exact ceiling`() {
         val activity = launch(AppNavigationState().navigate(Destination.Tab(MainTab.BARBEARIA)))
@@ -378,6 +421,8 @@ class BarbeariaDefectsTest : ShellHarness() {
         settle()
         assertEquals(2, runBlocking { db.dao().services().first() }.size)
         activity.click("Cancelar")
+        activity.shows("Sair sem salvar?", "Sair sem salvar")
+        activity.click("Sair sem salvar")
         activity.doesNotShow("Novo serviço")
 
         // 2) Editar serviço: recusa nome de outro serviço, mas permite manter o próprio nome
@@ -405,6 +450,8 @@ class BarbeariaDefectsTest : ShellHarness() {
         settle()
         assertEquals(2, runBlocking { db.dao().professionals().first() }.size)
         activity.click("Cancelar")
+        activity.shows("Sair sem salvar?", "Sair sem salvar")
+        activity.click("Sair sem salvar")
         activity.doesNotShow("Novo profissional")
 
         // 4) Renomear profissional: recusa nome de outro profissional, mas permite manter o próprio nome
@@ -912,6 +959,8 @@ class BarbeariaDefectsTest : ShellHarness() {
         assertNull("salvar serviço apagado não pode recriá-lo", runBlocking { db.dao().service("s-gone") })
         activity.flowAwaitEnabled("Cancelar")
         activity.flowClick("Cancelar")
+        activity.flowShows("Sair sem salvar?", "Sair sem salvar")
+        activity.flowClick("Sair sem salvar")
         activity.flowDoesNotShow("Editar serviço")
 
         // 2) Cadastro novo de serviço continua salvando normalmente.
@@ -1033,6 +1082,51 @@ class BarbeariaDefectsTest : ShellHarness() {
         assertEquals("Bruno Reis", runBlocking { db.dao().professional("p-nome")?.name })
     }
 
+    @Test
+    fun `rotating while the professional name is being saved finishes saving and preserves text typed afterwards`() {
+        runBlocking {
+            db.dao().saveProfessional(ProfessionalEntity("p-giro", "Bruno Lima", active = true))
+        }
+        val activity = launch(AppNavigationState().navigate(Destination.Tab(MainTab.BARBEARIA)))
+        activity.shows("Bruno Lima")
+        activity.click("Bruno Lima")
+        activity.shows("Salvar nome")
+        activity.setText("Nome do profissional", "Bruno Reis")
+
+        val rotated: ShellTestActivity
+        val segura = CountDownLatch(1)
+        val segurando = CountDownLatch(1)
+        val ocupado = thread { db.runInTransaction { segurando.countDown(); segura.await(20, TimeUnit.SECONDS) } }
+        try {
+            assertTrue(segurando.await(10, TimeUnit.SECONDS))
+            activity.click("Salvar nome")
+            activity.setText("Nome do profissional", "Bruno Reis Neto")
+            Thread.sleep(100)
+            rotated = recreateActivity()
+        } finally {
+            segura.countDown()
+            ocupado.join(10_000)
+        }
+
+        assertEquals(
+            "a gravação do nome tem de sobreviver ao giro",
+            "Bruno Reis",
+            awaitDb({ db.dao().professional("p-giro")?.name }, { it == "Bruno Reis" }),
+        )
+        rotated.shows("Bruno Reis", "Salvar nome")
+        Thread.sleep(100)
+        settle()
+        assertEquals("o que foi digitado depois de salvar não pode sumir ao girar", "Bruno Reis Neto", rotated.editableText("Nome do profissional"))
+
+        // Depois que o nome salvo chegou, proNameBeingSaved foi limpo e trocas externas voltam a atualizar o campo.
+        runBlocking { db.dao().saveProfessional(ProfessionalEntity("p-giro", "Otávio Prado", active = true)) }
+        rotated.shows("Otávio Prado")
+        assertEquals("Otávio Prado", rotated.awaitEditableText("Nome do profissional", "Otávio Prado"))
+        runBlocking { db.dao().saveProfessional(ProfessionalEntity("p-giro", "Bruno Reis", active = true)) }
+        rotated.shows("Bruno Reis")
+        assertEquals("Bruno Reis", rotated.awaitEditableText("Nome do profissional", "Bruno Reis"))
+    }
+
     private fun flowFieldTexts(activity: BarbeariaDefectsFlowActivity): List<String> =
         flowRoots(activity).flatMap { it.walk().toList() }.mapNotNull { it.config.getOrNull(SemanticsProperties.EditableText)?.text }
 
@@ -1132,6 +1226,8 @@ class BarbeariaDefectsTest : ShellHarness() {
         activity.setText("Nome do serviço", "E".repeat(118) + "😀" + "Z".repeat(20))
         assertEquals("E".repeat(118) + "😀", activity.editableText("Nome do serviço"))
         activity.click("Cancelar")
+        activity.shows("Sair sem salvar?", "Sair sem salvar")
+        activity.click("Sair sem salvar")
         activity.doesNotShow("Editar serviço")
 
         // 3) Novo profissional: corta em 120 sem partir emoji ao meio.
@@ -1161,5 +1257,421 @@ class BarbeariaDefectsTest : ShellHarness() {
         // 5) Nomes já gravados maiores que 120 continuam gravados intactos no banco.
         assertEquals(legacyServiceName, runBlocking { db.dao().service("s-legacy")?.name })
         assertEquals(legacyProName, runBlocking { db.dao().professional("p-legacy")?.name })
+    }
+
+    @Test
+    fun `service active switch reports pending edits honestly and keeps default message when nothing else changed`() {
+        runBlocking {
+            db.dao().saveService(ServiceEntity("s1", "Corte Clássico", 30, 3_500L, active = false))
+        }
+
+        val activity = launch(AppNavigationState().navigate(Destination.Tab(MainTab.BARBEARIA)))
+        activity.shows("Corte Clássico", "Inativo")
+
+        // 1) Sem mudança pendente: ligar o interruptor mantém a mensagem atual e fechar fecha direto.
+        activity.click("Corte Clássico")
+        activity.shows("Editar serviço", "Serviço ativo")
+        activity.click("Serviço ativo")
+        assertEquals(true, awaitDb({ db.dao().service("s1")?.active }, { it == true }))
+        activity.shows("Serviço atualizado. Agendamentos existentes foram preservados.")
+        activity.assertDoesNotContain("Falta salvar as outras mudanças.")
+        activity.awaitEnabled("Cancelar")
+        activity.click("Cancelar")
+        activity.doesNotShow("Sair sem salvar?", "Editar serviço")
+
+        // 2) Com preço alterado: desligar e religar avisam que falta salvar as outras mudanças.
+        activity.click("Corte Clássico")
+        activity.shows("Editar serviço", "Serviço ativo")
+        activity.setText("Preço em reais", "50,00")
+        activity.click("Serviço ativo")
+        assertEquals(false, awaitDb({ db.dao().service("s1")?.active }, { it == false }))
+        assertEquals(3_500L, runBlocking { db.dao().service("s1")?.priceCents })
+        activity.assertShownOnlyInsideOverlay("Serviço desativado. Falta salvar as outras mudanças.")
+        activity.assertDoesNotContain("Serviço atualizado.")
+
+        activity.awaitEnabled("Serviço ativo")
+        activity.click("Serviço ativo")
+        assertEquals(true, awaitDb({ db.dao().service("s1")?.active }, { it == true }))
+        assertEquals(3_500L, runBlocking { db.dao().service("s1")?.priceCents })
+        activity.assertShownOnlyInsideOverlay("Serviço ativado. Falta salvar as outras mudanças.")
+        activity.assertDoesNotContain("Serviço atualizado.")
+
+        // 3) Com duração alterada e preço restaurado: ainda avisa; salvar depois grava sem perguntar.
+        activity.setText("Preço em reais", "35,00")
+        activity.setText("Duração em minutos", "45")
+        activity.awaitEnabled("Serviço ativo")
+        activity.click("Serviço ativo")
+        assertEquals(false, awaitDb({ db.dao().service("s1")?.active }, { it == false }))
+        activity.assertShownOnlyInsideOverlay("Serviço desativado. Falta salvar as outras mudanças.")
+
+        activity.awaitEnabled("Salvar serviço")
+        activity.click("Salvar serviço")
+        assertEquals(45, awaitDb({ db.dao().service("s1")?.durationMinutes }, { it == 45 }))
+        assertEquals(false, runBlocking { db.dao().service("s1")?.active })
+        activity.shows("Serviço salvo.")
+        activity.doesNotShow("Sair sem salvar?", "Editar serviço")
+    }
+
+    @Test
+    fun `service edit and new sheets confirm discard across all close paths and rotation while clean sheets close directly`() {
+        runBlocking {
+            db.dao().saveService(ServiceEntity("s1", "Barba Modelada", 25, 3_000L, active = true))
+        }
+
+        val activity = launch(AppNavigationState().navigate(Destination.Tab(MainTab.BARBEARIA)))
+        activity.shows("Barba Modelada")
+
+        // 1) Folha de editar serviço intacta fecha direto em Cancelar, voltar, tocar fora e arrastar/Dismiss.
+        activity.click("Barba Modelada")
+        activity.shows("Editar serviço", "Cancelar")
+        activity.click("Cancelar")
+        activity.doesNotShow("Sair sem salvar?", "Editar serviço")
+
+        activity.click("Barba Modelada")
+        activity.shows("Editar serviço")
+        pressTopDialogBack()
+        assertTrue("folha intacta deve fechar no voltar", awaitCondition { texts(activity).none { it == "Editar serviço" } })
+        activity.doesNotShow("Sair sem salvar?")
+
+        activity.click("Barba Modelada")
+        activity.shows("Editar serviço")
+        activity.tapOutsideSheet()
+        assertTrue("folha intacta deve fechar ao tocar fora", awaitCondition { texts(activity).none { it == "Editar serviço" } })
+        activity.doesNotShow("Sair sem salvar?")
+
+        activity.click("Barba Modelada")
+        activity.shows("Editar serviço")
+        activity.dismissSheet()
+        assertTrue("folha intacta deve fechar no arrastar/Dismiss", awaitCondition { texts(activity).none { it == "Editar serviço" } })
+        activity.doesNotShow("Sair sem salvar?")
+
+        // 2) Folha de editar serviço com alteração não salva pergunta em todas as formas de fechar e sobrevive ao giro.
+        activity.click("Barba Modelada")
+        activity.shows("Editar serviço")
+        activity.setText("Preço em reais", "42,00")
+
+        activity.click("Cancelar")
+        activity.shows(
+            "Sair sem salvar?",
+            "Você fez alterações que ainda não foram salvas. Se sair agora, elas serão perdidas.",
+            "Continuar editando",
+            "Sair sem salvar",
+        )
+        activity.click("Continuar editando")
+        activity.doesNotShow("Sair sem salvar?")
+        assertEquals("42,00", activity.editableText("Preço em reais"))
+
+        pressTopDialogBack()
+        activity.shows("Sair sem salvar?", "Continuar editando", "Sair sem salvar")
+        activity.click("Continuar editando")
+        activity.doesNotShow("Sair sem salvar?")
+
+        activity.tapOutsideSheet()
+        activity.shows("Sair sem salvar?", "Continuar editando", "Sair sem salvar")
+        activity.click("Continuar editando")
+        activity.doesNotShow("Sair sem salvar?")
+
+        activity.dismissSheet()
+        activity.shows("Sair sem salvar?", "Continuar editando", "Sair sem salvar")
+
+        val rotated = recreateActivity()
+        rotated.shows("Sair sem salvar?", "Continuar editando", "Sair sem salvar")
+        rotated.click("Sair sem salvar")
+        rotated.doesNotShow("Sair sem salvar?", "Editar serviço")
+        assertEquals(3_000L, runBlocking { db.dao().service("s1")?.priceCents })
+
+        // 3) Novo serviço: folha intacta fecha direto; com texto preenchido pergunta; salvar não pergunta.
+        rotated.click("+ Adicionar")
+        rotated.shows("Novo serviço", "Adicionar serviço")
+        rotated.click("Cancelar")
+        rotated.doesNotShow("Sair sem salvar?", "Novo serviço")
+
+        rotated.click("+ Adicionar")
+        rotated.shows("Novo serviço")
+        rotated.setText("Nome do serviço", "Sobrancelha")
+        rotated.click("Cancelar")
+        rotated.shows("Sair sem salvar?", "Continuar editando", "Sair sem salvar")
+        rotated.click("Continuar editando")
+        rotated.doesNotShow("Sair sem salvar?")
+        assertEquals("Sobrancelha", rotated.editableText("Nome do serviço"))
+        rotated.click("Adicionar serviço")
+        assertEquals(2, awaitDb({ db.dao().services().first().size }, { it == 2 }))
+        rotated.shows("Serviço salvo.", "Sobrancelha")
+        rotated.doesNotShow("Sair sem salvar?", "Novo serviço")
+
+        // Novo serviço com só o preço alterado do padrão também pergunta.
+        rotated.click("+ Adicionar")
+        rotated.shows("Novo serviço")
+        rotated.setText("Preço em reais", "65,00")
+        rotated.tapOutsideSheet()
+        rotated.shows("Sair sem salvar?", "Sair sem salvar")
+        rotated.click("Sair sem salvar")
+        rotated.doesNotShow("Sair sem salvar?", "Novo serviço")
+        assertEquals(2, runBlocking { db.dao().services().first().size })
+    }
+
+    @Test
+    fun `professional detail guards back arrow and system back on unsaved name, selected days and open schedule edit, surviving rotation`() {
+        runBlocking {
+            db.dao().saveProfessional(ProfessionalEntity("p1", "Eduardo Ramos", active = true))
+            db.dao().saveWorkingHours(WorkingHoursEntity("w1", "p1", 1, 9 * 60, 18 * 60))
+        }
+
+        val activity = launch(AppNavigationState().navigate(Destination.Tab(MainTab.BARBEARIA)))
+        activity.shows("Eduardo Ramos")
+
+        // 1) Nada mudado (inclusive abrindo Folgas e bloqueios com os padrões da tela): seta do topo e voltar saem direto.
+        activity.click("Eduardo Ramos")
+        activity.shows("Salvar nome", "Jornada semanal", "Folgas e bloqueios")
+        activity.click("Folgas e bloqueios")
+        activity.shows("Dia inteiro", "Salvar bloqueio")
+        activity.clickByContentDescription("Voltar")
+        activity.shows("Serviços", "Equipe", "Eduardo Ramos")
+        activity.doesNotShow("Sair sem salvar?")
+
+        activity.click("Eduardo Ramos")
+        activity.shows("Salvar nome")
+        activity.onBackPressedDispatcher.onBackPressed()
+        settle()
+        activity.shows("Serviços", "Equipe", "Eduardo Ramos")
+        activity.doesNotShow("Sair sem salvar?")
+
+        // 2) Nome alterado sem salvar: seta do topo e voltar perguntam; a pergunta sobrevive ao giro.
+        activity.click("Eduardo Ramos")
+        activity.shows("Salvar nome")
+        activity.setText("Nome do profissional", "Eduardo Nogueira")
+        activity.clickByContentDescription("Voltar")
+        activity.shows("Sair sem salvar?", "Continuar editando", "Sair sem salvar")
+        activity.click("Continuar editando")
+        activity.doesNotShow("Sair sem salvar?")
+        assertEquals("Eduardo Nogueira", activity.editableText("Nome do profissional"))
+
+        activity.onBackPressedDispatcher.onBackPressed()
+        settle()
+        activity.shows("Sair sem salvar?", "Continuar editando", "Sair sem salvar")
+        val rotated = recreateActivity()
+        rotated.shows("Sair sem salvar?", "Continuar editando", "Sair sem salvar")
+        rotated.click("Sair sem salvar")
+        rotated.shows("Serviços", "Equipe", "Eduardo Ramos")
+        rotated.doesNotShow("Sair sem salvar?")
+        assertEquals("Eduardo Ramos", runBlocking { db.dao().professional("p1")?.name })
+
+        // 3) Dias marcados na jornada: pergunta ao sair; desmarcar volta a sair direto; salvar também sai direto.
+        rotated.click("Eduardo Ramos")
+        rotated.shows("Salvar nome", "Jornada semanal")
+        rotated.clickByContentDescription("Terça-feira")
+        assertTrue(rotated.isChipSelected("Terça-feira"))
+        rotated.onBackPressedDispatcher.onBackPressed()
+        settle()
+        rotated.shows("Sair sem salvar?", "Continuar editando", "Sair sem salvar")
+        rotated.click("Continuar editando")
+        rotated.doesNotShow("Sair sem salvar?")
+        assertTrue(rotated.isChipSelected("Terça-feira"))
+
+        rotated.clickByContentDescription("Terça-feira")
+        assertFalse(rotated.isChipSelected("Terça-feira"))
+        rotated.clickByContentDescription("Voltar")
+        rotated.shows("Serviços", "Equipe")
+        rotated.doesNotShow("Sair sem salvar?")
+
+        rotated.click("Eduardo Ramos")
+        rotated.shows("Jornada semanal")
+        rotated.clickByContentDescription("Terça-feira")
+        rotated.click("Salvar jornada")
+        assertEquals(2, awaitDb({ db.dao().allWorkingHours().size }, { it == 2 }))
+        rotated.shows("Jornada salva.")
+        rotated.onBackPressedDispatcher.onBackPressed()
+        settle()
+        rotated.shows("Serviços", "Equipe")
+        rotated.doesNotShow("Sair sem salvar?")
+
+        // 4) Edição de horário aberta: pergunta ao sair; Cancelar edição volta a sair direto.
+        rotated.click("Eduardo Ramos")
+        rotated.shows("Segunda-feira", "Editar horário")
+        rotated.click("Editar horário")
+        rotated.shows("Salvar alteração", "Cancelar edição")
+        rotated.clickByContentDescription("Voltar")
+        rotated.shows("Sair sem salvar?", "Continuar editando", "Sair sem salvar")
+        rotated.click("Continuar editando")
+        rotated.doesNotShow("Sair sem salvar?")
+        rotated.shows("Cancelar edição")
+
+        rotated.click("Cancelar edição")
+        rotated.doesNotShow("Cancelar edição")
+        rotated.onBackPressedDispatcher.onBackPressed()
+        settle()
+        rotated.shows("Serviços", "Equipe")
+        rotated.doesNotShow("Sair sem salvar?")
+    }
+
+    @Test
+    fun `professional detail does not ask to discard when the typed name is already being saved to the database`() {
+        val proA = ProfessionalEntity("p-in-flight", "Fábio Costa", active = true)
+        val proB = ProfessionalEntity("p-saved-lag", "Caio Martins", active = true)
+        runBlocking {
+            db.dao().saveProfessional(proA)
+            db.dao().saveProfessional(proB)
+        }
+        val profissionais = MutableStateFlow(listOf(proA, proB))
+        val flows = OperationalDataFlows(
+            services = { db.dao().services() },
+            professionals = { profissionais },
+            clients = { db.dao().clients() },
+            appointments = { db.dao().appointments() },
+            workingHours = { db.dao().workingHours() },
+            timeBlocks = { db.dao().timeBlocks() },
+            messagingBindings = { db.dao().messagingBindings() },
+            settings = { db.dao().settings() },
+        )
+        val activity = launchWithFlows(AppNavigationState().navigate(Destination.Tab(MainTab.BARBEARIA)), flows)
+        activity.flowShows("Fábio Costa", "Caio Martins")
+
+        // 1) Nome acabou de ser gravado, mas o fluxo do banco ainda não emitiu o novo nome: sair não pergunta.
+        activity.flowClick("Caio Martins")
+        activity.flowShows("Salvar nome")
+        activity.flowSetText("Nome do profissional", "Caio Tavares")
+        activity.flowClick("Salvar nome")
+        activity.flowShows("Profissional salvo.")
+        assertEquals("Caio Tavares", awaitFlowDb({ db.dao().professional("p-saved-lag")?.name }, { it == "Caio Tavares" }))
+        activity.flowClickByContentDescription("Voltar")
+        activity.flowShows("Serviços", "Equipe")
+        activity.flowDoesNotShow("Sair sem salvar?")
+
+        // 2) Nome ainda sendo gravado (transação em andamento): digitação extra pergunta, mas o próprio nome em gravação sai direto.
+        activity.flowClick("Fábio Costa")
+        activity.flowShows("Salvar nome")
+        activity.flowSetText("Nome do profissional", "Fábio Moura")
+
+        val segura = CountDownLatch(1)
+        val segurando = CountDownLatch(1)
+        val ocupado = thread { db.runInTransaction { segurando.countDown(); segura.await(20, TimeUnit.SECONDS) } }
+        try {
+            assertTrue(segurando.await(10, TimeUnit.SECONDS))
+            activity.flowClick("Salvar nome")
+            activity.flowSetText("Nome do profissional", "Fábio Moura Junior")
+            activity.onBackPressedDispatcher.onBackPressed()
+            flowSettle()
+            activity.flowShows("Sair sem salvar?", "Continuar editando", "Sair sem salvar")
+            activity.flowClick("Continuar editando")
+            activity.flowDoesNotShow("Sair sem salvar?")
+
+            activity.flowSetText("Nome do profissional", "Fábio Moura")
+            activity.onBackPressedDispatcher.onBackPressed()
+            flowSettle()
+            activity.flowShows("Serviços", "Equipe")
+            activity.flowDoesNotShow("Sair sem salvar?")
+        } finally {
+            segura.countDown()
+            ocupado.join(10_000)
+        }
+        assertEquals("Fábio Moura", awaitFlowDb({ db.dao().professional("p-in-flight")?.name }, { it == "Fábio Moura" }))
+    }
+
+    @Test
+    fun `new professional sheet confirms discard when name is filled across close paths and rotation, and closes directly when empty or saved`() {
+        val activity = launch(AppNavigationState().navigate(Destination.Tab(MainTab.BARBEARIA)))
+        activity.shows("Serviços", "Equipe")
+
+        // 1) Folha vazia fecha direto por Cancelar e voltar.
+        activity.clickLast("+ Adicionar")
+        activity.shows("Novo profissional", "Adicionar profissional")
+        activity.click("Cancelar")
+        activity.doesNotShow("Sair sem salvar?", "Novo profissional")
+
+        activity.clickLast("+ Adicionar")
+        activity.shows("Novo profissional")
+        pressTopDialogBack()
+        assertTrue("folha vazia deve fechar no voltar", awaitCondition { texts(activity).none { it == "Novo profissional" } })
+        activity.doesNotShow("Sair sem salvar?")
+
+        // 2) Com nome preenchido: pergunta em Cancelar, voltar, tocar fora e arrastar/Dismiss, e sobrevive ao giro.
+        activity.clickLast("+ Adicionar")
+        activity.shows("Novo profissional")
+        activity.setText("Nome do profissional", "Gustavo Melo")
+
+        activity.click("Cancelar")
+        activity.shows("Sair sem salvar?", "Continuar editando", "Sair sem salvar")
+        activity.click("Continuar editando")
+        activity.doesNotShow("Sair sem salvar?")
+        assertEquals("Gustavo Melo", activity.editableText("Nome do profissional"))
+
+        pressTopDialogBack()
+        activity.shows("Sair sem salvar?", "Continuar editando")
+        activity.click("Continuar editando")
+        activity.doesNotShow("Sair sem salvar?")
+
+        activity.tapOutsideSheet()
+        activity.shows("Sair sem salvar?", "Continuar editando")
+        activity.click("Continuar editando")
+        activity.doesNotShow("Sair sem salvar?")
+
+        activity.dismissSheet()
+        activity.shows("Sair sem salvar?", "Continuar editando", "Sair sem salvar")
+        val rotated = recreateActivity()
+        rotated.shows("Sair sem salvar?", "Continuar editando", "Sair sem salvar")
+        rotated.click("Sair sem salvar")
+        rotated.doesNotShow("Sair sem salvar?", "Novo profissional")
+        assertTrue(runBlocking { db.dao().professionals().first() }.isEmpty())
+
+        // 3) Depois de salvar, fecha direto sem perguntar.
+        rotated.clickLast("+ Adicionar")
+        rotated.shows("Novo profissional")
+        rotated.setText("Nome do profissional", "Gustavo Melo")
+        rotated.click("Adicionar profissional")
+        assertEquals(1, awaitDb({ db.dao().professionals().first().size }, { it == 1 }))
+        rotated.shows("Cadastro salvo. Toque no nome para configurar o expediente.", "Gustavo Melo")
+        rotated.doesNotShow("Sair sem salvar?", "Novo profissional")
+    }
+
+    @Test
+    fun `pasting multiline or tab-containing service and professional names replaces breaks with spaces while preserving 120-char emoji cap`() {
+        assertEquals("Corte Barba", limitCatalogName("Corte\nBarba"))
+        assertEquals("Corte Barba", limitCatalogName("Corte\r\nBarba"))
+        assertEquals("Corte Barba", limitCatalogName("Corte\rBarba"))
+        assertEquals("Corte Barba", limitCatalogName("Corte\tBarba"))
+        assertEquals("Corte Barba VIP", limitCatalogName("Corte\r\n\tBarba\n\nVIP"))
+        assertEquals("A".repeat(118) + " ", limitCatalogName("A".repeat(118) + "\r\n" + "😀"))
+        assertEquals("A".repeat(117) + " " + "😀", limitCatalogName("A".repeat(117) + "\r\n" + "😀"))
+
+        val activity = launch(AppNavigationState().navigate(Destination.Tab(MainTab.BARBEARIA)))
+        activity.shows("Serviços", "Equipe")
+
+        // 1) Novo serviço com quebra de linha e tabulação coladas.
+        activity.click("+ Adicionar")
+        activity.shows("Novo serviço", "Adicionar serviço")
+        activity.setText("Nome do serviço", "Corte\nNavalhado\tVIP")
+        assertEquals("Corte Navalhado VIP", activity.editableText("Nome do serviço"))
+        activity.click("Adicionar serviço")
+        val createdService = awaitDb({ db.dao().services().first() }, { it.size == 1 }).single()
+        assertEquals("Corte Navalhado VIP", createdService.name)
+        activity.shows("Serviço salvo.", "Corte Navalhado VIP")
+
+        // 2) Editar serviço com CRLF colado.
+        activity.click("Corte Navalhado VIP")
+        activity.shows("Editar serviço", "Salvar serviço")
+        activity.setText("Nome do serviço", "Barba\r\nTradicional")
+        assertEquals("Barba Tradicional", activity.editableText("Nome do serviço"))
+        activity.click("Salvar serviço")
+        assertEquals("Barba Tradicional", awaitDb({ db.dao().service(createdService.id)?.name }, { it == "Barba Tradicional" }))
+        activity.shows("Serviço salvo.", "Barba Tradicional")
+
+        // 3) Novo profissional com quebra de linha colada.
+        activity.clickLast("+ Adicionar")
+        activity.shows("Novo profissional", "Adicionar profissional")
+        activity.setText("Nome do profissional", "Matheus\nAlmeida")
+        assertEquals("Matheus Almeida", activity.editableText("Nome do profissional"))
+        activity.click("Adicionar profissional")
+        val createdPro = awaitDb({ db.dao().professionals().first() }, { it.size == 1 }).single()
+        assertEquals("Matheus Almeida", createdPro.name)
+        activity.shows("Cadastro salvo. Toque no nome para configurar o expediente.", "Matheus Almeida")
+
+        // 4) Detalhe do profissional com tabulação e quebra de linha coladas.
+        activity.click("Matheus Almeida")
+        activity.shows("Salvar nome")
+        activity.setText("Nome do profissional", "Matheus\tRocha\r\nJr")
+        assertEquals("Matheus Rocha Jr", activity.editableText("Nome do profissional"))
+        activity.click("Salvar nome")
+        assertEquals("Matheus Rocha Jr", awaitDb({ db.dao().professional(createdPro.id)?.name }, { it == "Matheus Rocha Jr" }))
+        activity.shows("Profissional salvo.")
     }
 }

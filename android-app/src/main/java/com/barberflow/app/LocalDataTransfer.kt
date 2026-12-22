@@ -72,6 +72,8 @@ class LocalDataTransfer(
         private const val MIN_SUPPORTED_SCHEMA_VERSION = 2L
         private const val MAX_SUPPORTED_SCHEMA_VERSION = 15L
         private const val STREAM_BUFFER_BYTES = 16 * 1024
+        // 2100-01-01T00:00:00Z: hora além disso é absurda e faria `ultima + 1` estourar em gravarEscolhaDoDono.
+        private const val MAX_OWNER_MARK_AT_MS = 4_102_444_800_000L
         private val WA_CONVERSATION_ID = Regex("wa:[0-9a-f]{64}")
         private val VALID_APPOINTMENT_STATUSES = setOf("CONFIRMED", "CANCELLED")
         private val EXPORT_TABLES = listOf(
@@ -1568,6 +1570,7 @@ class LocalDataTransfer(
     }
 
     private fun parseOwnerMark(key: String, at: Long): RawOwnerMark? {
+        if (at > MAX_OWNER_MARK_AT_MS) return null
         fun singleId(prefix: String, kind: OwnerMarkKind): RawOwnerMark? {
             val id = key.removePrefix(prefix)
             return if (WA_CONVERSATION_ID.matches(id)) RawOwnerMark(key, kind, id, at) else null

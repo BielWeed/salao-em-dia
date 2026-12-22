@@ -56,6 +56,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.barberflow.app.BuildConfig
+import com.barberflow.app.messaging.BatteryReminder
 
 private val IllustrationStripBackground = Color(0xFFEFE6EA)
 private val IllustrationSideBackground = Color(0xFFE8DCE1)
@@ -131,6 +132,7 @@ fun BateriaScreen(
                 bateriaLivre = livre
                 if (livre == true) {
                     erroPasso1 = null
+                    BatteryReminder.cancel(context)
                 }
                 aplicarEstadoPasso2(aoVoltarNoPasso2(lerEstadoPasso2()))
             }

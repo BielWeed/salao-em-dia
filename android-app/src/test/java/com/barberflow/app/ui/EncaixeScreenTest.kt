@@ -5,18 +5,23 @@ import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.test.core.app.ApplicationProvider
 import com.barberflow.app.agenda.agendaNowEpochMs
+import com.barberflow.app.agenda.limparPermitirEncaixe
 import com.barberflow.app.agenda.permitirEncaixe
 import com.barberflow.app.agenda.salvarPermitirEncaixe
+import com.barberflow.app.data.AppointmentEntity
 import com.barberflow.app.data.BotSettingsEntity
 import com.barberflow.app.data.ClientEntity
 import com.barberflow.app.data.ProfessionalEntity
 import com.barberflow.app.data.ProfessionalServiceEntity
 import com.barberflow.app.data.ServiceEntity
+import com.barberflow.app.data.TimeBlockEntity
 import com.barberflow.app.data.WorkingHoursEntity
 import com.barberflow.app.ui.shell.AppNavigationState
 import com.barberflow.app.ui.shell.Destination
+import com.barberflow.app.ui.shell.MainTab
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -137,6 +142,98 @@ class EncaixeScreenTest : ShellHarness() {
             assertTrue("o chip 'Hoje' deveria estar selecionado no fuso America/Noronha", hojeSelected)
         } finally {
             agendaNowEpochMs = System::currentTimeMillis
+        }
+    }
+
+    @Config(sdk = [34], qualifiers = "w360dp-h900dp")
+    @Test fun `with encaixe switched off Agenda shows gap fitting longer active service and tapping opens valid booking time`() {
+        val zone = ZoneId.of("America/Sao_Paulo")
+        val wednesday = LocalDate.of(2031, 2, 5)
+        fun epoch(hour: Int, minute: Int): Long =
+            LocalDateTime.of(wednesday, LocalTime.of(hour, minute)).atZone(zone).toInstant().toEpochMilli()
+        val fakeNow = epoch(8, 0)
+        agendaNowEpochMs = { fakeNow }
+        salvarPermitirEncaixe(context, false)
+        try {
+            runBlocking {
+                db.dao().saveClient(ClientEntity("c-busy", "Bruno", "34991112222"))
+                db.dao().saveClient(ClientEntity("c-new", "Lucas", "34993334444"))
+                db.dao().saveProfessional(ProfessionalEntity("p1", "Rafael"))
+                db.dao().saveService(ServiceEntity("s-barba", "Barba", 30, 2_500L))
+                db.dao().saveService(ServiceEntity("s-corte", "Corte", 40, 4_000L))
+                db.dao().saveProfessionalService(ProfessionalServiceEntity("p1", "s-barba")) // Salão: profissional só atende o serviço vinculado
+                db.dao().saveProfessionalService(ProfessionalServiceEntity("p1", "s-corte")) // Salão: profissional só atende o serviço vinculado
+                db.dao().saveWorkingHours(WorkingHoursEntity("w1", "p1", wednesday.dayOfWeek.value, 9 * 60, 12 * 60))
+                db.dao().insertAppointment(
+                    AppointmentEntity("a-am", "c-busy", "p1", "s-corte", epoch(9, 0), epoch(9, 40), "CONFIRMED"),
+                )
+                db.dao().saveTimeBlock(
+                    TimeBlockEntity("blk-pm", "p1", epoch(10, 20), epoch(12, 0), "Pausa"),
+                )
+            }
+
+            val activity = launch(AppNavigationState().navigate(Destination.Tab(MainTab.AGENDA)))
+            activity.shows("Bruno", "09:40", "Livre até 10:20", "+ Agendar")
+
+            activity.click("+ Agendar")
+            activity.shows("Confirmar agendamento", "Barba · 30 min · R$ 25", "Corte · 40 min · R$ 40")
+
+            // Ao escolher Corte (40 min), o horário pré-escolhido 09:40 continua válido sem erro.
+            activity.click("Corte · 40 min · R$ 40")
+            activity.shows("Horários livres de Rafael", "09:40", "09:40 às 10:20")
+
+            // Ao trocar para Barba (30 min), que não tem horário de grade neste dia, limpa sem erro.
+            activity.click("Barba · 30 min · R$ 25")
+            activity.shows("Sem horários livres neste dia. Escolha outra data ou outro profissional.")
+            activity.doesNotShow("09:40", "Horário indisponível. Confira expediente e conflitos.")
+
+            // Volta para Corte, escolhe 09:40 e Lucas e confirma o agendamento.
+            activity.click("Corte · 40 min · R$ 40")
+            activity.shows("09:40")
+            activity.click("09:40")
+            activity.click("Lucas")
+            activity.click("Confirmar agendamento")
+            activity.shows("Agendamento salvo.", "Lucas")
+
+            val saved = runBlocking { db.dao().appointments().first() }.firstOrNull { it.clientId == "c-new" }
+            assertEquals(epoch(9, 40), saved?.startsAtEpochMs)
+            assertEquals(epoch(10, 20), saved?.endsAtEpochMs)
+        } finally {
+            agendaNowEpochMs = System::currentTimeMillis
+            limparPermitirEncaixe(context)
+        }
+    }
+
+    @Config(sdk = [34], qualifiers = "w360dp-h900dp")
+    @Test fun `with encaixe switched off Agenda ignores a longer service that this professional does not do`() {
+        // Só do Salão: 40 min caberiam no intervalo das 09:40, mas é um serviço que ela não faz.
+        val zone = ZoneId.of("America/Sao_Paulo")
+        val wednesday = LocalDate.of(2031, 2, 5)
+        fun epoch(hour: Int, minute: Int): Long =
+            LocalDateTime.of(wednesday, LocalTime.of(hour, minute)).atZone(zone).toInstant().toEpochMilli()
+        val fakeNow = epoch(8, 0)
+        agendaNowEpochMs = { fakeNow }
+        salvarPermitirEncaixe(context, false)
+        try {
+            runBlocking {
+                db.dao().saveClient(ClientEntity("c-busy", "Bruna", "34991112222"))
+                db.dao().saveProfessional(ProfessionalEntity("p1", "Rafaela"))
+                db.dao().saveService(ServiceEntity("s-mao", "Manicure", 30, 2_500L))
+                db.dao().saveService(ServiceEntity("s-escova", "Escova", 40, 4_000L))
+                db.dao().saveProfessionalService(ProfessionalServiceEntity("p1", "s-mao"))
+                db.dao().saveWorkingHours(WorkingHoursEntity("w1", "p1", wednesday.dayOfWeek.value, 9 * 60, 12 * 60))
+                db.dao().insertAppointment(
+                    AppointmentEntity("a-am", "c-busy", "p1", "s-mao", epoch(9, 0), epoch(9, 40), "CONFIRMED"),
+                )
+                db.dao().saveTimeBlock(TimeBlockEntity("blk-pm", "p1", epoch(10, 20), epoch(11, 0), "Pausa"))
+            }
+
+            val activity = launch(AppNavigationState().navigate(Destination.Tab(MainTab.AGENDA)))
+            activity.shows("Bruna", "Livre até 12:00")
+            activity.doesNotShow("Livre até 10:20")
+        } finally {
+            agendaNowEpochMs = System::currentTimeMillis
+            limparPermitirEncaixe(context)
         }
     }
 }

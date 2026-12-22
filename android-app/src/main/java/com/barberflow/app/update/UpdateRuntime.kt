@@ -62,6 +62,9 @@ object UpdateRuntime {
     private var pendingConfirmForResume: Boolean = false
     private var awaitingPermissionSettingsReturn: Boolean = false
 
+    /** Tempo máximo após abrir Ajustes para continuar a atualização sozinho se o Android 11+ encerrou o processo. */
+    internal const val PERMISSION_RETURN_TIMEOUT_MS: Long = 10L * 60L * 1_000L
+
     /** Costura de teste/distribuição: desligada na versão Play (`BuildConfig.SELF_UPDATE_ENABLED == false`). */
     @Volatile
     internal var selfUpdateEnabled: () -> Boolean = { BuildConfig.SELF_UPDATE_ENABLED }
@@ -288,10 +291,7 @@ object UpdateRuntime {
                 if (!isOperationRunningLocked()) {
                     val current = _state.value
                     if (current is UpdateCheckState.NeedsPermission && isUpdateExpired(current.update, clockMillis())) {
-                        awaitingPermissionSettingsReturn = false
-                        _availableBannerUpdate.value = null
-                        runCatching { store.writeCachedUpdate(null) }
-                        _state.value = UpdateCheckState.Failed(UpdateErrorKind.EXPIRED)
+                        expireUpdateLocked(appContext, current.update)
                     }
                 }
             }
@@ -331,11 +331,13 @@ object UpdateRuntime {
                 when (current) {
                     is UpdateCheckState.Available -> {
                         awaitingPermissionSettingsReturn = false
+                        clearPendingPermissionReturn(context)
                         discardWithdrawnOffer(context, current.update)
                         _state.value = UpdateCheckState.UpToDate
                     }
                     is UpdateCheckState.NeedsPermission -> {
                         awaitingPermissionSettingsReturn = false
+                        clearPendingPermissionReturn(context)
                         discardWithdrawnOffer(context, current.update)
                         _state.value = if (isUpdateExpired(current.update, nowMs)) {
                             UpdateCheckState.Failed(UpdateErrorKind.EXPIRED)
@@ -346,10 +348,12 @@ object UpdateRuntime {
                     // Falha que o "Tentar de novo" resolve repetindo o MESMO APK ou a mesma URL (fora de [refetchReasons]). As de
                     // [refetchReasons] ficam na tela com o erro: o botão delas apaga o APK e consulta o canal, então não instala nada.
                     is UpdateCheckState.InstallFailed -> if (current.reason !in refetchReasons) {
+                        clearPendingPermissionReturn(context)
                         discardWithdrawnOffer(context, current.update)
                         _state.value = UpdateCheckState.UpToDate
                     }
                     is UpdateCheckState.AwaitingConfirmation -> {
+                        clearPendingPermissionReturn(context)
                         abandonActiveSession(context ?: lastAppContext)
                         discardWithdrawnOffer(context, current.update)
                         _state.value = UpdateCheckState.UpToDate
@@ -503,6 +507,7 @@ object UpdateRuntime {
         validCachedOfferLocked(store)?.let { rememberOfferStamp(it.versionCode, offerIssuedAtLocked(store, it)) }
         rememberOfferStamp(candidate.versionCode, readingIssuedAt)
         runCatching { store?.writeCachedUpdate(candidate, readingIssuedAt) }
+        clearPendingPermissionReturnIfNotVersion(appContext, candidate.versionCode)
         if (isOperationRunningLocked()) return true
         if (replaced != null) discardWithdrawnOffer(appContext, replaced)
         if (abandonSession && session != null) {
@@ -548,6 +553,9 @@ object UpdateRuntime {
                 val cached = store.readCachedUpdate()
                 if (cached == null || ManifestReading.provesWithdrawal(offerIssuedAtLocked(store, cached), readingIssuedAt)) {
                     store.writeCachedUpdate(null)
+                    if (cached != null) {
+                        clearPendingPermissionReturnIfVersion(context, cached.versionCode)
+                    }
                     if (cached != null && !isOperationRunningLocked()) {
                         deleteCachedApk(context, cached.versionCode)
                         offerStamps.remove(cached.versionCode)
@@ -563,6 +571,7 @@ object UpdateRuntime {
      */
     private fun discardWithdrawnOffer(context: Context?, update: VerifiedUpdate) {
         clearCachedUpdateIfVersion(context, update.versionCode)
+        clearPendingPermissionReturnIfVersion(context, update.versionCode)
         deleteCachedApk(context, update.versionCode)
         offerStamps.remove(update.versionCode)
     }
@@ -598,6 +607,7 @@ object UpdateRuntime {
             val nowMs = clockMillis()
             if (cached.versionCode <= installedVersionCodeProvider() || isUpdateExpired(cached, nowMs)) {
                 clearCachedUpdateIfVersion(appContext, cached.versionCode)
+                clearPendingPermissionReturnIfVersion(appContext, cached.versionCode)
                 if (_availableBannerUpdate.value == cached) {
                     _availableBannerUpdate.value = null
                 }
@@ -674,6 +684,61 @@ object UpdateRuntime {
         }
     }
 
+    /** Apaga o cache da oferta só se ele é da versão [maxVersionCode] ou anterior, preservando oferta mais nova. */
+    private fun clearCachedUpdateIfAtMost(context: Context?, maxVersionCode: Int) {
+        synchronized(scopeLock) {
+            runCatching {
+                val store = storeFor(context)
+                val cachedVersion = store?.readCachedVersionCode() ?: -1
+                if (store != null && cachedVersion in 1..maxVersionCode) store.writeCachedUpdate(null)
+            }
+        }
+    }
+
+    private fun savePendingPermissionReturn(context: Context?, versionCode: Int, requestedAtMs: Long) {
+        val target = context?.let { it.applicationContext ?: it } ?: lastAppContext ?: return
+        runCatching { SharedPrefsUpdateCheckStore(target).writePendingPermissionReturn(versionCode, requestedAtMs) }
+    }
+
+    private fun clearPendingPermissionReturn(context: Context?) {
+        val target = context?.let { it.applicationContext ?: it } ?: lastAppContext ?: return
+        runCatching { SharedPrefsUpdateCheckStore(target).clearPendingPermissionReturn() }
+    }
+
+    private fun clearPendingPermissionReturnIfVersion(context: Context?, versionCode: Int) {
+        val target = context?.let { it.applicationContext ?: it } ?: lastAppContext ?: return
+        runCatching {
+            val store = SharedPrefsUpdateCheckStore(target)
+            if (store.readPendingPermissionReturn()?.versionCode == versionCode) {
+                store.clearPendingPermissionReturn()
+            }
+        }
+    }
+
+    private fun clearPendingPermissionReturnIfNotVersion(context: Context?, versionCode: Int) {
+        val target = context?.let { it.applicationContext ?: it } ?: lastAppContext ?: return
+        runCatching {
+            val store = SharedPrefsUpdateCheckStore(target)
+            val pending = store.readPendingPermissionReturn()
+            if (pending != null && pending.versionCode != versionCode) {
+                store.clearPendingPermissionReturn()
+            }
+        }
+    }
+
+    /** Abandona sessão/confirmação e marca a oferta vencida como [UpdateErrorKind.EXPIRED]. Chamar sob [scopeLock]. */
+    private fun expireUpdateLocked(appContext: Context, expiredUpdate: VerifiedUpdate) {
+        awaitingPermissionSettingsReturn = false
+        abandonActiveSession(appContext)
+        val banner = _availableBannerUpdate.value
+        if (banner == expiredUpdate || (banner != null && isUpdateExpired(banner, clockMillis()))) {
+            _availableBannerUpdate.value = null
+        }
+        clearCachedUpdateIfVersion(appContext, expiredUpdate.versionCode)
+        clearPendingPermissionReturn(appContext)
+        _state.value = UpdateCheckState.Failed(UpdateErrorKind.EXPIRED)
+    }
+
     internal fun publishBackgroundUpdate(
         context: Context,
         update: VerifiedUpdate,
@@ -695,6 +760,7 @@ object UpdateRuntime {
         if (selfUpdateEnabled()) return
         val appContext = context.applicationContext ?: context
         UpdateBackgroundCheck.cancelAlarm(appContext)
+        clearPendingPermissionReturn(appContext)
         runCatching { UpdateNotification(appContext).clear() }
     }
 
@@ -725,6 +791,7 @@ object UpdateRuntime {
         synchronized(scopeLock) {
             if (isOperationRunningLocked()) return
             awaitingPermissionSettingsReturn = false
+            clearPendingPermissionReturn(appContext)
             abandonActiveSession(appContext)
             _state.value = UpdateCheckState.Checking
             val job = workScope.launch(start = CoroutineStart.LAZY) {
@@ -845,11 +912,9 @@ object UpdateRuntime {
         synchronized(scopeLock) {
             if (isOperationRunningLocked()) return
             awaitingPermissionSettingsReturn = false
+            clearPendingPermissionReturn(appContext)
             if (isUpdateExpired(update, clockMillis())) {
-                abandonActiveSession(appContext)
-                _availableBannerUpdate.value = null
-                clearCachedUpdate(appContext)
-                _state.value = UpdateCheckState.Failed(UpdateErrorKind.EXPIRED)
+                expireUpdateLocked(appContext, update)
                 return
             }
             if (!canInstallChecker(appContext)) {
@@ -868,6 +933,7 @@ object UpdateRuntime {
         val current = synchronized(scopeLock) {
             val state = _state.value as? UpdateCheckState.NeedsPermission ?: return
             awaitingPermissionSettingsReturn = true
+            savePendingPermissionReturn(appContext, state.update.versionCode, clockMillis())
             state
         }
         val opened = try {
@@ -875,12 +941,14 @@ object UpdateRuntime {
         } catch (error: Throwable) {
             synchronized(scopeLock) {
                 awaitingPermissionSettingsReturn = false
+                clearPendingPermissionReturn(appContext)
             }
             throw error
         }
         if (!opened) {
             synchronized(scopeLock) {
                 awaitingPermissionSettingsReturn = false
+                clearPendingPermissionReturn(appContext)
                 // K4q: só vira falha se a tela ainda espera a permissão DESSA versão; uma retirada no meio fica "atualizado".
                 if ((_state.value as? UpdateCheckState.NeedsPermission)?.update == current.update) {
                     enterInstallFailed(
@@ -895,46 +963,83 @@ object UpdateRuntime {
 
     /**
      * Chamado no `ON_RESUME` do `UpdatePanel`:
-     * - abre uma única vez o `confirmIntent` guardado se o diálogo de instalação se perdeu em segundo plano;
-     * - ou confere de novo a permissão ao voltar dos Ajustes.
+     * - abre uma única vez o `confirmIntent` guardado se o diálogo de instalação se perdeu em segundo plano (só dentro da validade);
+     * - confere de novo a permissão ao voltar dos Ajustes (inclusive após o Android 11+ recriar o processo).
      */
     fun onResumeInUpdatePanel(context: Context) {
         if (!selfUpdateEnabled()) return
         val appContext = context.applicationContext ?: context
         lastAppContext = appContext
-        val confirmToLaunch = synchronized(confirmLock) {
-            isPanelResumed = true
-            if (_state.value is UpdateCheckState.AwaitingConfirmation &&
-                pendingConfirmForResume &&
-                pendingConfirmIntent != null
-            ) {
-                val intent = pendingConfirmIntent
-                pendingConfirmIntent = null
-                pendingConfirmForResume = false
-                intent
-            } else {
-                null
+        var confirmToLaunch: Intent? = null
+        var expiredAwaiting = false
+        // Ordem das travas sempre scopeLock -> confirmLock (igual a abandonActiveSession e onSecondaryAction).
+        synchronized(scopeLock) {
+            val awaiting = _state.value as? UpdateCheckState.AwaitingConfirmation
+            val awaitingExpired = awaiting != null && isUpdateExpired(awaiting.update, clockMillis())
+            synchronized(confirmLock) {
+                isPanelResumed = true
+                if (awaiting != null && !awaitingExpired && pendingConfirmForResume && pendingConfirmIntent != null) {
+                    confirmToLaunch = pendingConfirmIntent
+                    pendingConfirmIntent = null
+                    pendingConfirmForResume = false
+                }
+            }
+            if (awaiting != null && awaitingExpired) {
+                expiredAwaiting = true
+                expireUpdateLocked(appContext, awaiting.update)
             }
         }
+        if (expiredAwaiting) return
         if (confirmToLaunch != null) {
-            launchStoredConfirmation(context, confirmToLaunch)
+            launchStoredConfirmation(context, confirmToLaunch!!)
             return
         }
-        if (_state.value !is UpdateCheckState.NeedsPermission) return
+        // Processo recriado após mudar a permissão: o ON_RESUME pode chegar antes do startup hidratar o cache.
+        val hasPendingPermission = runCatching {
+            storeFor(appContext)?.readPendingPermissionReturn() != null
+        }.getOrDefault(false)
+        if (hasPendingPermission &&
+            (_state.value is UpdateCheckState.NotConfigured || _state.value is UpdateCheckState.Idle)
+        ) {
+            hydrateCachedUpdate(appContext)
+        }
         synchronized(scopeLock) {
             if (isOperationRunningLocked()) return
-            val latest = _state.value as? UpdateCheckState.NeedsPermission ?: return
-            val returnedFromSettings = awaitingPermissionSettingsReturn
-            awaitingPermissionSettingsReturn = false
-            if (isUpdateExpired(latest.update, clockMillis())) {
-                abandonActiveSession(appContext)
-                _availableBannerUpdate.value = null
-                clearCachedUpdate(appContext)
-                _state.value = UpdateCheckState.Failed(UpdateErrorKind.EXPIRED)
-            } else if (canInstallChecker(appContext)) {
-                beginDownloadVerifyAndInstallLocked(appContext, latest.update)
-            } else if (returnedFromSettings) {
-                _state.value = latest.copy(permissionStillDenied = true)
+            val latest = _state.value as? UpdateCheckState.NeedsPermission
+            if (latest != null) {
+                val returnedFromSettings = awaitingPermissionSettingsReturn
+                awaitingPermissionSettingsReturn = false
+                if (isUpdateExpired(latest.update, clockMillis())) {
+                    expireUpdateLocked(appContext, latest.update)
+                } else if (canInstallChecker(appContext)) {
+                    clearPendingPermissionReturn(appContext)
+                    beginDownloadVerifyAndInstallLocked(appContext, latest.update)
+                } else if (returnedFromSettings) {
+                    clearPendingPermissionReturn(appContext)
+                    _state.value = latest.copy(permissionStillDenied = true)
+                }
+                return
+            }
+            val store = storeFor(appContext) ?: return
+            val pending = runCatching { store.readPendingPermissionReturn() }.getOrNull() ?: return
+            val nowMs = clockMillis()
+            val available = (_state.value as? UpdateCheckState.Available)?.update
+            val withinWindow = nowMs >= pending.requestedAtMs &&
+                (nowMs - pending.requestedAtMs) < PERMISSION_RETURN_TIMEOUT_MS
+            // Consome a marca uma única vez: usada, velha, permissão negada ou oferta trocada, nunca fica pendente.
+            runCatching { store.clearPendingPermissionReturn() }
+            if (!withinWindow || available == null || available.versionCode != pending.versionCode) {
+                return
+            }
+            if (available.versionCode <= installedVersionCodeProvider()) {
+                return
+            }
+            if (isUpdateExpired(available, nowMs)) {
+                expireUpdateLocked(appContext, available)
+                return
+            }
+            if (canInstallChecker(appContext)) {
+                beginDownloadVerifyAndInstallLocked(appContext, available)
             }
         }
     }
@@ -966,6 +1071,10 @@ object UpdateRuntime {
             is UpdateCheckState.Downloading,
             is UpdateCheckState.Verifying -> return
             is UpdateCheckState.AwaitingConfirmation -> {
+                if (isUpdateExpired(current.update, clockMillis())) {
+                    expireUpdateLocked(appContext, current.update)
+                    return
+                }
                 val confirmToLaunch = synchronized(confirmLock) {
                     val intent = pendingConfirmIntent
                     pendingConfirmIntent = null
@@ -1130,13 +1239,17 @@ object UpdateRuntime {
                 }
             } catch (cancelled: CancellationException) {
                 if (synchronized(scopeLock) { activeJob === coroutineContext[Job] }) {
+                    clearPendingPermissionReturn(appContext)
                     abandonActiveSession(appContext)
                 }
                 throw cancelled
             } catch (downloadError: UpdateDownloadException) {
                 val isCurrent = synchronized(scopeLock) { activeJob === coroutineContext[Job] }
                 if (downloadError.failure == UpdateDownloadFailure.CANCELLED || !coroutineContext.isActive) {
-                    if (isCurrent) abandonActiveSession(appContext)
+                    if (isCurrent) {
+                        clearPendingPermissionReturn(appContext)
+                        abandonActiveSession(appContext)
+                    }
                     throw CancellationException("Download cancelled").apply { initCause(downloadError) }
                 }
                 if (isCurrent) {
@@ -1149,7 +1262,7 @@ object UpdateRuntime {
                     throw CancellationException("Update cancelled").apply { initCause(error) }
                 }
                 if (isCurrent) {
-                    enterInstallFailed(appContext, UpdateFailureReason.INSTALL_FAILED, update)
+                    enterInstallFailed(appContext, classifyInstallException(error), update)
                 }
             } finally {
                 downloadActive.set(false)
@@ -1204,15 +1317,19 @@ object UpdateRuntime {
                 clearPendingConfirmation()
                 activeSessionId = -1
                 activeInstallUpdate = null
-                _availableBannerUpdate.value = null
-                clearCachedUpdate(lastAppContext)
-                lastAppContext?.let { UpdateNotification(it).clear() }
+                if ((_availableBannerUpdate.value?.versionCode ?: 0) <= update.versionCode) {
+                    _availableBannerUpdate.value = null
+                }
+                clearCachedUpdateIfAtMost(lastAppContext, update.versionCode)
+                clearPendingPermissionReturn(lastAppContext)
+                lastAppContext?.let { UpdateNotification(it).clearIfInstalled(update.versionCode) }
                 _state.value = UpdateCheckState.Installed(update)
             }
             is InstallCallbackEvent.Failed -> {
                 clearPendingConfirmation()
                 activeSessionId = -1
                 activeInstallUpdate = null
+                clearPendingPermissionReturn(lastAppContext)
                 enterInstallFailed(lastAppContext, event.reason, update)
             }
         }

@@ -3559,4 +3559,147 @@ class OperationalMessageProcessorTest {
         assertEquals(repliesBefore + 1, fake.sent.size)
         assertTrue(fake.sent.last().second.contains("*Hora:* 10:00"))
     }
+
+    @Test fun `future pausedAt, lastProcessedAt, lastSeenAt and automationSince pull back automatically without answering old or already seen messages`() = runBlocking {
+        val farAhead = clock + 3 * 60 * 60_000L
+        val current = requireNotNull(bindings.get(chat))
+
+        // 1) Conversa ativa com marcas horas no futuro: puxa de volta e responde só a mensagem nova (nem antiga, nem já vista).
+        db.dao().saveMessagingBinding(
+            current.copy(
+                paused = false,
+                pausedAt = 0L,
+                lastSeenAt = farAhead,
+                automationSince = farAhead,
+                lastProcessedAt = farAhead,
+            ),
+        )
+        db.dao().insertEvent(InboundEventEntity("b2-already", clock - 2_000L))
+        val oldMsg = event("b2-old", "oi antigo", time = clock - 6 * 60_000L)
+        val alreadySeen = event("b2-already", "oi repetido", time = clock - 2_000L)
+        val freshMsg = event("b2-fresh", "oi", time = clock - 1_000L)
+
+        assertEquals(SendResult.Sent, processor().process(batch(oldMsg, alreadySeen, freshMsg)))
+        assertEquals(1, fake.sent.size)
+        assertNull("mensagem antiga (> 5 min) não é respondida", db.dao().outboxMessage("reply:b2-old"))
+        assertNull("mensagem já gravada em inbound_events não é respondida", db.dao().outboxMessage("reply:b2-already"))
+        assertEquals("SENT", db.dao().outboxMessage("reply:b2-fresh")?.state)
+        val afterActive = requireNotNull(bindings.get(chat))
+        assertEquals(clock, afterActive.lastSeenAt)
+        assertEquals(clock - 1_000L, afterActive.lastProcessedAt)
+        assertTrue(afterActive.automationSince < clock - 1_000L)
+
+        // 2) Conversa pausada com pausedAt, automationSince e lastProcessedAt horas no futuro: fica calada neste lote e puxa pausedAt para now.
+        fake.sent.clear()
+        db.dao().saveMessagingBinding(
+            afterActive.copy(
+                paused = true,
+                pausedAt = farAhead,
+                lastSeenAt = farAhead,
+                automationSince = farAhead,
+                lastProcessedAt = farAhead,
+            ),
+        )
+        val afterPauseMsg = event("b2-after-pause", "oi", time = clock - 500L)
+        assertNull(processor().process(batch(afterPauseMsg)))
+        assertTrue("robô deve continuar calado quando a pausa foi gravada com relógio adiantado", fake.sent.isEmpty())
+        val afterPull = requireNotNull(bindings.get(chat))
+        assertTrue(afterPull.paused)
+        assertEquals(clock, afterPull.pausedAt)
+        assertTrue(afterPull.automationSince < clock - 500L)
+        assertTrue(afterPull.lastProcessedAt < clock - 500L)
+
+        // 3) Com pausedAt/automationSince no futuro mas fala NOVA do dono no lote: não retoma e corrige pausedAt para a fala real.
+        fake.sent.clear()
+        db.dao().saveMessagingBinding(
+            afterPull.copy(
+                paused = true,
+                pausedAt = farAhead,
+                automationSince = farAhead,
+                lastProcessedAt = farAhead,
+            ),
+        )
+        val clientNow = event("b2-client-now", "oi", time = clock - 2_000L)
+        val ownerNow = event("b2-owner-now", "Já te atendo", own = true, time = clock - 1_000L)
+        assertNull(processor().process(batch(clientNow, ownerNow)))
+        assertTrue(fake.sent.isEmpty())
+        val afterOwner = requireNotNull(bindings.get(chat))
+        assertTrue(afterOwner.paused)
+        assertEquals(clock - 1_000L, afterOwner.pausedAt)
+
+        // 3b) Pausa já vencida mas com automationSince horas no futuro e fala NOVA do dono no lote: ownerSpeechCutoff não pode ignorar a fala.
+        fake.sent.clear()
+        db.dao().saveMessagingBinding(
+            afterOwner.copy(
+                paused = true,
+                pausedAt = clock - 61 * 60_000L,
+                automationSince = farAhead,
+                lastProcessedAt = farAhead,
+            ),
+        )
+        val clientExpired = event("b2-client-exp", "oi", time = clock - 2_000L)
+        val ownerExpired = event("b2-owner-exp", "Já falo com você", own = true, time = clock - 1_000L)
+        assertNull(processor().process(batch(clientExpired, ownerExpired)))
+        assertTrue(fake.sent.isEmpty())
+        val afterExpiredOwner = requireNotNull(bindings.get(chat))
+        assertTrue(afterExpiredOwner.paused)
+        assertEquals(clock - 1_000L, afterExpiredOwner.pausedAt)
+
+        // 4) Controle: marcas apenas 5 s no futuro (dentro da tolerância) não são puxadas de volta.
+        fake.sent.clear()
+        val slightAhead = clock + 5_000L
+        db.dao().saveMessagingBinding(
+            afterExpiredOwner.copy(
+                paused = false,
+                pausedAt = 0L,
+                lastSeenAt = slightAhead,
+                automationSince = slightAhead,
+                lastProcessedAt = slightAhead,
+            ),
+        )
+        assertNull(processor().process(batch(event("b2-small-skew", "oi", time = clock - 1_000L))))
+        assertTrue(fake.sent.isEmpty())
+        val afterSmall = requireNotNull(bindings.get(chat))
+        assertEquals(slightAhead, afterSmall.lastSeenAt)
+        assertEquals(slightAhead, afterSmall.automationSince)
+        assertEquals(slightAhead, afterSmall.lastProcessedAt)
+    }
+
+    @Test fun `owner reply recorded with ahead clock stays silent when customer writes on real clock and resumes one hour later`() = runBlocking {
+        val minute = 60_000L
+        val realOwnerAt = clock
+        var t = realOwnerAt + 3 * 60 * minute // relógio 3 h adiantado
+        fun proc() = OperationalMessageProcessor(db, fake, { true }, now = { t })
+
+        // Às 14:00 reais (relógio marcando 17:00), o dono responde o cliente.
+        assertNull(proc().process(batch(event("ahead-owner-reply", "Já te respondo por aqui", own = true, time = t))))
+        val afterOwner = requireNotNull(bindings.get(chat))
+        assertTrue(afterOwner.paused)
+        assertEquals(realOwnerAt + 3 * 60 * minute, afterOwner.pausedAt)
+        assertTrue(fake.sent.isEmpty())
+
+        // Relógio corrigido; às 14:05 reais o cliente continua o assunto (notificação traz só a mensagem dele).
+        t = realOwnerAt + 5 * minute
+        assertNull(proc().process(batch(event("real-client-1", "Tranquilo, fico esperando", time = t))))
+        assertTrue("robô não pode responder por cima do dono 5 min depois", fake.sent.isEmpty())
+        val afterFirstClient = requireNotNull(bindings.get(chat))
+        assertTrue(afterFirstClient.paused)
+        assertEquals("pausedAt deve ser corrigido para a hora certa", realOwnerAt + 5 * minute, afterFirstClient.pausedAt)
+
+        // Às 14:25 o cliente escreve outra vez: continua calado e pausedAt não anda para a frente.
+        t = realOwnerAt + 25 * minute
+        assertNull(proc().process(batch(event("real-client-2", "Pode ser às 16h?", time = t))))
+        assertTrue(fake.sent.isEmpty())
+        assertTrue(bindings.get(chat)!!.paused)
+        assertEquals("pausedAt é corrigido uma única vez", realOwnerAt + 5 * minute, bindings.get(chat)!!.pausedAt)
+
+        // 1 h depois da primeira mensagem com o relógio certo (15:05), o robô retoma e responde.
+        t = realOwnerAt + 65 * minute
+        assertEquals(SendResult.Sent, proc().process(batch(event("real-client-after-hour", "Oi", time = t))))
+        val afterResume = requireNotNull(bindings.get(chat))
+        assertFalse(afterResume.paused)
+        assertEquals(0L, afterResume.pausedAt)
+        assertEquals(1, fake.sent.size)
+        assertTrue(fake.sent.single().second.contains("1️⃣ *Agendar horário*"))
+    }
 }

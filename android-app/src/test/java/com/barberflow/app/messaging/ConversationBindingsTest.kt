@@ -4,14 +4,17 @@ import android.content.Context
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import com.barberflow.app.LocalDataTransfer
+import com.barberflow.app.clientesconversas.ClientesAcoes
 import com.barberflow.app.contatos.ContatoCelular
 import com.barberflow.app.contatos.ContatosFonte
 import com.barberflow.app.contatos.FonteDeContatos
 import com.barberflow.app.contatos.LeituraContatos
 import com.barberflow.app.contatos.NumeroContato
 import com.barberflow.app.contatos.isContactPreBlock
+import com.barberflow.app.contatos.juntoEventKey
 import com.barberflow.app.contatos.preBlockId
 import com.barberflow.app.contatos.soltaEventKey
+import com.barberflow.app.contatos.variosEventKey
 import com.barberflow.app.conversation.ConversationMenuEntity
 import com.barberflow.app.data.*
 import kotlinx.coroutines.runBlocking
@@ -1077,5 +1080,157 @@ class ConversationBindingsTest {
             assertEquals("nenhum caso fora do escopo lê a agenda", 0, fonte.chamadas)
             assertNotNull(bindings.get(mComCliente))
         }
+    }
+
+    @Test fun `blocking a conversation via a varios marker records junto atomically on first message and label change`() = runBlocking {
+        val t0 = 1_700_000_000_000L
+        val mAna = salvarMarcador("k-ana-varios-junto", "Ana")
+        db.dao().insertEvent(InboundEventEntity(variosEventKey(mAna), t0 - 5_000L))
+
+        // 1) Primeira mensagem bloqueada pelo marcador com varios: grava junto: na mesma transação (e falha reverte o bloqueio).
+        db.openHelper.writableDatabase.execSQL(
+            "CREATE TRIGGER bloqueia_insert_junto BEFORE INSERT ON inbound_events BEGIN SELECT RAISE(ABORT, 'falha junto'); END",
+        )
+        assertTrue(runCatching { bindings.observe(id, "Ana", t0) }.isFailure)
+        db.openHelper.writableDatabase.execSQL("DROP TRIGGER bloqueia_insert_junto")
+        assertNull("rollback impede gravar a conversa sem junto:", bindings.get(id))
+        assertEquals(0, db.dao().inboundEventCount(juntoEventKey(mAna, id)))
+
+        bindings.observe(id, "Ana", t0)
+        assertTrue(bindings.get(id)!!.blocked)
+        assertNotNull("marcador com varios: continua ativo", bindings.get(mAna))
+        assertEquals(t0, db.dao().inboundEventAt(juntoEventKey(mAna, id)))
+
+        // 2) Mudança de rótulo bloqueada pelo marcador com varios: também grava junto: na mesma transação.
+        db.dao().saveMessagingBinding(
+            MessagingBindingEntity(
+                conversationId = other,
+                displayLabel = "+55 34 99877-2222",
+                clientId = null,
+                paused = false,
+                lastSeenAt = t0 - 1_000L,
+            ),
+        )
+        db.openHelper.writableDatabase.execSQL(
+            "CREATE TRIGGER bloqueia_insert_junto_rotulo BEFORE INSERT ON inbound_events BEGIN SELECT RAISE(ABORT, 'falha junto rotulo'); END",
+        )
+        assertTrue(runCatching { bindings.observe(other, "Ana", t0 + 1_000L) }.isFailure)
+        db.openHelper.writableDatabase.execSQL("DROP TRIGGER bloqueia_insert_junto_rotulo")
+        assertFalse("rollback mantém a conversa desbloqueada", bindings.get(other)!!.blocked)
+        assertEquals("+55 34 99877-2222", bindings.get(other)!!.displayLabel)
+        assertEquals(0, db.dao().inboundEventCount(juntoEventKey(mAna, other)))
+
+        bindings.observe(other, "Ana", t0 + 1_000L)
+        assertTrue(bindings.get(other)!!.blocked)
+        assertNotNull("marcador com varios: continua ativo", bindings.get(mAna))
+        assertEquals(t0 + 1_000L, db.dao().inboundEventAt(juntoEventKey(mAna, other)))
+
+        // 3) Desbloquear à mão as conversas ligadas por junto: solta o marcador e apaga varios: + junto:.
+        val acoes = ClientesAcoes(db)
+        assertEquals(1, acoes.desbloquear(listOf(id, mAna), t0 + 2_000L))
+        assertNotNull("ainda há outra conversa bloqueada com o mesmo nome", bindings.get(mAna))
+        assertEquals(2, acoes.desbloquear(listOf(other, mAna), t0 + 3_000L))
+        assertNull(bindings.get(mAna))
+        assertEquals(0, db.dao().inboundEventCount(variosEventKey(mAna)))
+        assertEquals(0, db.dao().inboundEventCount(juntoEventKey(mAna, id)))
+        assertEquals(0, db.dao().inboundEventCount(juntoEventKey(mAna, other)))
+    }
+
+    @Test fun `future pausedAt and lastSeenAt beyond tolerance expire and pull back while small skew stays intact`() = runBlocking {
+        val now = 1_700_000_000_000L
+        val farAhead = now + 3 * 60 * 60_000L
+        val smallAhead = now + 5 * 60_000L
+
+        // 1) lastSeenAt horas no futuro não trava observe; pequeno adiantamento (5 min) continua ignorando.
+        db.dao().saveMessagingBinding(
+            MessagingBindingEntity(
+                conversationId = id,
+                displayLabel = "Antigo",
+                clientId = "c1",
+                paused = false,
+                lastSeenAt = farAhead,
+                automationSince = now - 10_000L,
+                lastProcessedAt = now - 10_000L,
+            ),
+        )
+        bindings.observe(id, "Renato Novo", now)
+        val afterObserve = requireNotNull(bindings.get(id))
+        assertEquals("Renato Novo", afterObserve.displayLabel)
+        assertEquals(now, afterObserve.lastSeenAt)
+
+        db.dao().saveMessagingBinding(afterObserve.copy(lastSeenAt = smallAhead))
+        bindings.observe(id, "Ignorado por pequeno skew", now)
+        assertEquals("Renato Novo", bindings.get(id)!!.displayLabel)
+        assertEquals(smallAhead, bindings.get(id)!!.lastSeenAt)
+
+        // 2) pausedAt horas no futuro NÃO expira em pauseExpired nem retoma em autoResumeIfExpired;
+        // pullBackFutureMarksIfNeeded regrava pausedAt = now uma vez, mantendo a pausa por no máximo 1 h.
+        val futurePaused = MessagingBindingEntity(
+            conversationId = id,
+            displayLabel = "Renato Novo",
+            clientId = "c1",
+            paused = true,
+            lastSeenAt = farAhead,
+            automationSince = farAhead,
+            lastProcessedAt = farAhead,
+            pausedAt = farAhead,
+        )
+        assertFalse("pausedAt no futuro não pode fazer a pausa cair na hora", pauseExpired(futurePaused, now))
+        assertFalse("pequeno adiantamento (5 min) mantém pausa", pauseExpired(futurePaused.copy(pausedAt = smallAhead), now))
+        assertFalse("bloqueada nunca expira mesmo com pausedAt futuro", pauseExpired(futurePaused.copy(blocked = true), now))
+        val humanSession = ConversationSessionEntity(id, "c1", "HUMAN", null, null, null, null, false, now, "bk-fut")
+        assertEquals(
+            "conversa HUMAN com pausedAt futuro segue esperando o barbeiro",
+            ConversationDisplayState.NEEDS_YOU,
+            conversationDisplayState(futurePaused, humanSession, now = now),
+        )
+        assertFalse(
+            "pedido HUMAN sem resposta pausado por limite nunca expira mesmo com pausedAt futuro",
+            pauseExpired(futurePaused.copy(invalidStreak = OperationalMessageProcessor.LOOP_BREAKER_LIMIT), now, humanSession),
+        )
+
+        db.dao().saveMessagingBinding(futurePaused)
+        assertFalse("autoResumeIfExpired não pode retomar pausa gravada no futuro", bindings.autoResumeIfExpired(id, now))
+        val pulled = requireNotNull(bindings.pullBackFutureMarksIfNeeded(futurePaused, now))
+        val saved = requireNotNull(bindings.get(id))
+        assertEquals(pulled, saved)
+        assertTrue("conversa segue pausada após corrigir pausedAt", saved.paused)
+        assertEquals("pausedAt deve virar now", now, saved.pausedAt)
+        assertTrue("mensagem nova (now - 1s) deve passar pela nova geração", now - 1_000L > saved.automationSince)
+        assertTrue("mensagem nova (now - 1s) deve passar por lastProcessedAt", now - 1_000L > saved.lastProcessedAt)
+        assertTrue("mensagem antiga (> 5 min) segue abaixo da marca puxada", now - 6 * 60_000L <= saved.automationSince)
+        assertNull("segunda chamada não regrava pausedAt", bindings.pullBackFutureMarksIfNeeded(saved, now + 5 * 60_000L))
+        assertEquals(now, bindings.get(id)!!.pausedAt)
+        assertFalse("1 ms antes de 1 h ainda está pausada", pauseExpired(saved, now + PAUSE_AUTO_RESUME_MS - 1L))
+        assertTrue("1 h depois da correção a pausa vence", pauseExpired(saved, now + PAUSE_AUTO_RESUME_MS))
+        assertTrue(bindings.autoResumeIfExpired(id, now + PAUSE_AUTO_RESUME_MS))
+        assertFalse(bindings.get(id)!!.paused)
+        assertEquals(0L, bindings.get(id)!!.pausedAt)
+
+        // Exceções intactas: pausa sem prazo (pausedAt = 0), bloqueada, pequeno skew e pedido HUMAN sem resposta.
+        val permanent = futurePaused.copy(pausedAt = 0L, automationSince = now - 10_000L, lastProcessedAt = now - 10_000L)
+        db.dao().saveMessagingBinding(permanent)
+        assertNull("pausa sem prazo continua intacta", bindings.pullBackFutureMarksIfNeeded(permanent, now))
+        assertEquals(0L, bindings.get(id)!!.pausedAt)
+
+        val blockedFuture = futurePaused.copy(blocked = true)
+        db.dao().saveMessagingBinding(blockedFuture)
+        assertNull("conversa bloqueada continua intacta", bindings.pullBackFutureMarksIfNeeded(blockedFuture, now))
+        assertEquals(farAhead, bindings.get(id)!!.pausedAt)
+
+        val smallFuture = futurePaused.copy(pausedAt = smallAhead, automationSince = now - 10_000L, lastProcessedAt = now - 10_000L)
+        db.dao().saveMessagingBinding(smallFuture)
+        assertNull("pequeno adiantamento em pausedAt fica intacto", bindings.pullBackFutureMarksIfNeeded(smallFuture, now))
+        assertEquals(smallAhead, bindings.get(id)!!.pausedAt)
+
+        val humanLimit = futurePaused.copy(
+            invalidStreak = OperationalMessageProcessor.LOOP_BREAKER_LIMIT,
+            automationSince = now - 10_000L,
+            lastProcessedAt = now - 10_000L,
+        )
+        db.dao().saveMessagingBinding(humanLimit)
+        db.dao().saveConversation(humanSession)
+        assertNull("pedido HUMAN sem resposta pausado por limite fica intacto", bindings.pullBackFutureMarksIfNeeded(humanLimit, now))
+        assertEquals(farAhead, bindings.get(id)!!.pausedAt)
     }
 }

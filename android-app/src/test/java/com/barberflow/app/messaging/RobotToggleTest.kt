@@ -2,6 +2,7 @@ package com.barberflow.app.messaging
 
 import android.Manifest
 import android.app.AlarmManager
+import android.app.NotificationManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ApplicationInfo
@@ -20,6 +21,8 @@ import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
@@ -265,5 +268,42 @@ class RobotToggleTest {
         val resultado = ligar()
         assertEquals(ResultadoRobo("Robô ligado.", aviso = false), resultado)
         assertFalse(settings.paused)
+    }
+
+    @Test fun `turning off by the switch removes the battery reminder and keeps its 24h interval`() {
+        tudoPronto()
+        settings.paused = false
+        val notifications = context.getSystemService(NotificationManager::class.java)
+        val reminderPrefs = context.getSharedPreferences(BatteryReminder.PREFS_FILE, Context.MODE_PRIVATE)
+        reminderPrefs.edit().clear().commit()
+        val t0 = 1_700_000_000_000L
+        try {
+            BatteryReminder(context, now = { t0 }).check(false)
+            assertNotNull(
+                "o lembrete de bateria subiu antes de pausar",
+                shadowOf(notifications).getNotification(BatteryReminder.NOTIFICATION_ID),
+            )
+
+            assertEquals(ResultadoRobo("Automação pausada.", aviso = false), desligar())
+
+            assertNull(
+                "pausar pela chave tira o lembrete de bateria da bandeja",
+                shadowOf(notifications).getNotification(BatteryReminder.NOTIFICATION_ID),
+            )
+            // O prazo de 24 h continua guardado: religar logo em seguida não reposta o lembrete.
+            BatteryReminder(context, now = { t0 + 60_000L }).check(false)
+            assertNull(
+                "o intervalo de 24 h deve continuar valendo após cancelar o aviso",
+                shadowOf(notifications).getNotification(BatteryReminder.NOTIFICATION_ID),
+            )
+            BatteryReminder(context, now = { t0 + BatteryReminder.INTERVAL_MS }).check(false)
+            assertNotNull(
+                "depois de 24 h o lembrete pode voltar normalmente",
+                shadowOf(notifications).getNotification(BatteryReminder.NOTIFICATION_ID),
+            )
+        } finally {
+            BatteryReminder.cancel(context)
+            reminderPrefs.edit().clear().commit()
+        }
     }
 }

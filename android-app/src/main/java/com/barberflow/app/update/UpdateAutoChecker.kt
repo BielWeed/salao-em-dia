@@ -13,6 +13,12 @@ interface UpdateCheckTimestampStore {
     fun writeCachedUpdate(update: VerifiedUpdate?) {}
 }
 
+/** Marca persistida do pedido de permissão "instalar apps desconhecidos" (sobrevive à morte do processo no Android 11+). */
+internal data class PendingPermissionReturn(
+    val versionCode: Int,
+    val requestedAtMs: Long,
+)
+
 class SharedPrefsUpdateCheckStore(context: Context) : UpdateCheckTimestampStore {
     private val prefs = (context.applicationContext ?: context)
         .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -182,6 +188,47 @@ class SharedPrefsUpdateCheckStore(context: Context) : UpdateCheckTimestampStore 
         prefs.edit().putBoolean(KEY_NOTIFICATION_CLEARED, true).apply()
     }
 
+    /** Esquece a última versão avisada (ex.: troca de versão esvaziou a bandeja), preservando a marca d'água K5. */
+    fun clearLastNotifiedVersionCode() {
+        val watermark = readMaxManifestIssuedAt()
+        val editor = prefs.edit()
+            .remove(KEY_LAST_NOTIFIED_VERSION_CODE)
+            .remove(KEY_LAST_NOTIFIED_MANIFEST_ISSUED_AT)
+            .remove(KEY_NOTIFICATION_CLEARED)
+        if (watermark > ManifestReading.UNKNOWN_ISSUED_AT && !prefs.contains(KEY_MAX_MANIFEST_ISSUED_AT)) {
+            editor.putLong(KEY_MAX_MANIFEST_ISSUED_AT, watermark)
+        }
+        editor.apply()
+    }
+
+    internal fun readPendingPermissionReturn(): PendingPermissionReturn? {
+        val versionCode = prefs.getInt(KEY_PENDING_PERMISSION_VERSION_CODE, -1)
+        val requestedAtMs = prefs.getLong(KEY_PENDING_PERMISSION_AT_MS, 0L)
+        if (versionCode <= 0 || requestedAtMs <= 0L) return null
+        return PendingPermissionReturn(versionCode = versionCode, requestedAtMs = requestedAtMs)
+    }
+
+    fun writePendingPermissionReturn(versionCode: Int, requestedAtMs: Long) {
+        if (versionCode <= 0 || requestedAtMs <= 0L) {
+            clearPendingPermissionReturn()
+            return
+        }
+        prefs.edit()
+            .putInt(KEY_PENDING_PERMISSION_VERSION_CODE, versionCode)
+            .putLong(KEY_PENDING_PERMISSION_AT_MS, requestedAtMs)
+            .apply()
+    }
+
+    fun clearPendingPermissionReturn() {
+        if (!prefs.contains(KEY_PENDING_PERMISSION_VERSION_CODE) && !prefs.contains(KEY_PENDING_PERMISSION_AT_MS)) {
+            return
+        }
+        prefs.edit()
+            .remove(KEY_PENDING_PERMISSION_VERSION_CODE)
+            .remove(KEY_PENDING_PERMISSION_AT_MS)
+            .apply()
+    }
+
     fun readLastBackgroundDiagnostic(): String? = prefs.getString(KEY_LAST_BACKGROUND_DIAGNOSTIC, null)
 
     fun writeLastBackgroundDiagnostic(diagnostic: String?) {
@@ -213,6 +260,8 @@ class SharedPrefsUpdateCheckStore(context: Context) : UpdateCheckTimestampStore 
         internal const val KEY_CACHED_ISSUED_AT: String = "cached_update_manifest_issued_at"
         internal const val KEY_CACHED_ISSUED_AT_VERSION: String = "cached_update_manifest_issued_at_version"
         internal const val KEY_MAX_MANIFEST_ISSUED_AT: String = "max_manifest_issued_at"
+        internal const val KEY_PENDING_PERMISSION_VERSION_CODE: String = "pending_permission_version_code"
+        internal const val KEY_PENDING_PERMISSION_AT_MS: String = "pending_permission_at_ms"
         private const val MAX_DIAGNOSTIC_LENGTH: Int = 120
         private val VERSION_NAME_REGEX = Regex("[0-9A-Za-z][0-9A-Za-z.+_-]{0,39}")
         private val SHA256_REGEX = Regex("[a-f0-9]{64}")

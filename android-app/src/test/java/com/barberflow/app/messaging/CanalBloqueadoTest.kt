@@ -57,6 +57,8 @@ class CanalBloqueadoTest {
         manager.deleteNotificationChannel(RobotAlerts.CHANNEL_PARADO)
         manager.deleteNotificationChannel(RobotAlerts.CHANNEL_PAUSA)
         manager.deleteNotificationChannel(BarberRequestAlerts.CHANNEL_ID)
+        manager.deleteNotificationChannel(BlindWindowNotice.CHANNEL_ID)
+        manager.deleteNotificationChannel(BookingAlerts.CHANNEL_ID)
         manager.deleteNotificationChannel(UpdateNotification.CHANNEL_ID)
         context.getSharedPreferences("barber_flow_update_prefs", Context.MODE_PRIVATE).edit().clear().commit()
     }
@@ -146,5 +148,44 @@ class CanalBloqueadoTest {
         assertFalse(notifier.notifyIfNew(update, installedVersionCode = 1))
         assertNull(shadowOf(manager).getNotification(UpdateNotification.NOTIFICATION_ID))
         assertEquals("a versão continua por avisar", 0, SharedPrefsUpdateCheckStore(context).readLastNotifiedVersionCode())
+    }
+
+    @Test fun `alertsState detects blocked blind window, booking and barber request channels while ignoring the pause channel`() {
+        assertEquals(RobotAlertsState.Enabled, RobotAlerts.alertsState(context))
+        assertTrue(RobotAlerts.areAlertsEnabled(context))
+
+        // Canal de pausa silenciosa desligado continua sendo aceito de propósito.
+        block(RobotAlerts.CHANNEL_PAUSA)
+        assertEquals(RobotAlertsState.Enabled, RobotAlerts.alertsState(context))
+        assertTrue(RobotAlerts.areAlertsEnabled(context))
+
+        block(BlindWindowNotice.CHANNEL_ID)
+        assertFalse(RobotAlerts.areAlertsEnabled(context))
+        assertEquals(
+            RobotAlertsState.ChannelsOff(listOf(BlindWindowNotice.CHANNEL_NAME), includesBarberRequest = false),
+            RobotAlerts.alertsState(context),
+        )
+
+        manager.deleteNotificationChannel(BlindWindowNotice.CHANNEL_ID)
+        block(BookingAlerts.CHANNEL_ID)
+        assertFalse(RobotAlerts.areAlertsEnabled(context))
+        assertEquals(
+            RobotAlertsState.ChannelsOff(listOf(BookingAlerts.CHANNEL_NAME), includesBarberRequest = false),
+            RobotAlerts.alertsState(context),
+        )
+
+        block(BarberRequestAlerts.CHANNEL_ID)
+        assertFalse(RobotAlerts.areAlertsEnabled(context))
+        assertEquals(
+            RobotAlertsState.ChannelsOff(
+                listOf(BarberRequestAlerts.CHANNEL_NAME, BookingAlerts.CHANNEL_NAME),
+                includesBarberRequest = true,
+            ),
+            RobotAlerts.alertsState(context),
+        )
+
+        // Quando o canal de parada está desligado, o alerta grave prevalece.
+        block(RobotAlerts.CHANNEL_PARADO)
+        assertEquals(RobotAlertsState.StopAlertsOff, RobotAlerts.alertsState(context))
     }
 }

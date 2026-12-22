@@ -3,6 +3,7 @@ package com.barberflow.app.messaging
 import android.content.Context
 import android.provider.Settings
 import android.util.Log
+import com.barberflow.app.update.UpdateNotification
 
 /**
  * Contador "parou sem avisar" (spec D): quantas vezes o processo do robô morreu com o ouvinte conectado e o robô
@@ -45,6 +46,8 @@ internal object StoppedWithoutWarning {
             // Celular reiniciado (mesmo que o aviso de boot nunca tenha chegado, como em alguns MIUI e Samsung) ou app
             // atualizado (idem): a bandeja foi esvaziada pelo Android, então o "já avisei" gravado antes não vale mais.
             if (rebooted || updated) RobotAlerts(app).forgetAfterReboot()
+            // Na troca de versão o Android apaga as notificações do pacote; em simples reinício não repetimos aviso já dispensado.
+            if (updated) UpdateNotification.forgetPendingAfterPackageReplaced(app, versionCode)
             if (!wasConnected) return
             // A marca é sempre limpa: este processo começa do zero e só `onListenerConnected` a liga de novo.
             state.lastKnownConnected = false

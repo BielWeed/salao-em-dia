@@ -161,14 +161,18 @@ class LocalHistoryTest {
     @Test fun `display reminders prioritizes pending work and bounds loaded rows`() = runBlocking {
         bookings.reserve(booking())
         repeat(120) { index ->
-            db.dao().insertReminder(ReminderEntity("done-$index", "booking", now + index + 1, "DONE", "done-$index"))
+            val status = if (index % 2 == 0) "DONE" else "CANCELLED"
+            db.dao().insertReminder(ReminderEntity("finished-$index", "booking", now + index + 1, status, "finished-$index"))
         }
         db.dao().insertReminder(ReminderEntity("pending-later", "booking", start - 1, "PENDING", "later"))
         db.dao().insertReminder(ReminderEntity("pending-first", "booking", start - 2, "PENDING", "first"))
         val displayed = db.dao().displayReminders().first()
         assertEquals(101, displayed.size)
         assertEquals(listOf("pending-first", "pending-later"), displayed.take(2).map { it.id })
-        assertEquals("done-0", displayed[2].id)
+        val finishedDisplayed = displayed.drop(2)
+        assertEquals(listOf("finished-119", "finished-118", "finished-117"), finishedDisplayed.take(3).map { it.id })
+        assertEquals("finished-21", finishedDisplayed.last().id)
+        assertTrue(finishedDisplayed.none { it.id == "finished-0" })
         assertEquals(122, db.dao().reminders().first().size)
     }
 

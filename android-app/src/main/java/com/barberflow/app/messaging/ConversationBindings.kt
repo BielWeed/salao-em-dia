@@ -82,7 +82,9 @@ class ConversationBindings(
         require(id.matches(Regex("wa:[0-9a-f]{64}")) && now >= 0)
         val dao = db.dao()
         val current = dao.messagingBinding(id)
-        if (current != null && current.lastSeenAt > now) return@withTransaction false
+        if (current != null && current.lastSeenAt > now && current.lastSeenAt - now <= FUTURE_GENERATION_TOLERANCE_MS) {
+            return@withTransaction false
+        }
         dao.pruneUnknownBindings(now - 7 * 86_400_000L)
         // Conversa que o app ainda não conhece (ou a que só a fala do dono criou, mesmo após Devolver ao robô): reconhece quem o dono já
         // trouxe ou bloqueou pelo nome. Antes da cota, porque quem nasce ligado ou bloqueado não é um desconhecido e não ocupa vaga.
@@ -186,7 +188,7 @@ class ConversationBindings(
             (!current.paused || isUnansweredHumanLimitPause(current, session))
         val pausedAt = when {
             waitingUnanswered -> 0L
-            needsAttention && current.paused -> current.pausedAt
+            needsAttention && current.paused && current.pausedAt - now <= FUTURE_GENERATION_TOLERANCE_MS -> current.pausedAt
             else -> now
         }
         db.dao().saveMessagingBinding(current.copy(paused = true, invalidStreak = nextStreak, pausedAt = pausedAt))
@@ -243,6 +245,41 @@ class ConversationBindings(
         val expiry = current.pausedAt + PAUSE_AUTO_RESUME_MS
         val generation = ((expiry / 1000L) * 1000L - 1L).coerceAtLeast(0L)
         resumeRowInTransaction(current, generation)
+    }
+
+    /**
+     * Puxa de volta `automationSince`, `lastProcessedAt` e `pausedAt` gravados no futuro além de
+     * [FUTURE_GENERATION_TOLERANCE_MS] (relógio adiantado e depois corrigido). Em conversa pausada, `pausedAt` vira
+     * `now` uma vez para a pausa durar no máximo 1 h a partir da primeira mensagem com o relógio certo. Só mexe nas
+     * marcas além da tolerância; devolve `null` se nada mudou.
+     */
+    internal suspend fun pullBackFutureMarksIfNeeded(binding: ConversationBinding, now: Long): ConversationBinding? {
+        if (binding.blocked || now < 0L) return null
+        val futureAutomation = binding.automationSince - now > FUTURE_GENERATION_TOLERANCE_MS
+        val futureProcessed = binding.lastProcessedAt - now > FUTURE_GENERATION_TOLERANCE_MS
+        val candidateFuturePausedAt = binding.paused &&
+            binding.pausedAt > 0L &&
+            binding.pausedAt - now > FUTURE_GENERATION_TOLERANCE_MS
+        if (!futureAutomation && !futureProcessed && !candidateFuturePausedAt) return null
+        return db.withTransaction {
+            val futurePausedAt = candidateFuturePausedAt && (
+                binding.invalidStreak < OperationalMessageProcessor.LOOP_BREAKER_LIMIT ||
+                    !isUnansweredHumanLimitPause(binding, db.dao().conversation(binding.conversationId))
+                )
+            if (!futureAutomation && !futureProcessed && !futurePausedAt) return@withTransaction null
+            val pulled = pulledBackClockMark(now)
+            val preserveRecognition = futureAutomation && ehConversaReconhecivel(db, binding)
+            val updated = binding.copy(
+                automationSince = if (futureAutomation) pulled else binding.automationSince,
+                lastProcessedAt = if (futureProcessed) pulled else binding.lastProcessedAt,
+                pausedAt = if (futurePausedAt) now.coerceAtLeast(1L) else binding.pausedAt,
+            )
+            db.dao().saveMessagingBinding(updated)
+            if (preserveRecognition && updated.automationSince > 0L) {
+                db.dao().insertEvent(InboundEventEntity(devolvidaEventKey(binding.conversationId, updated.automationSince), now))
+            }
+            updated
+        }
     }
 
     private suspend fun resumeInTransaction(id: String, now: Long): Boolean = db.withTransaction {
@@ -388,3 +425,10 @@ internal fun nextGeneration(current: Long, now: Long): Long =
 
 // Small backward clock steps keep the generation increasing; only a generation far in the future is pulled back.
 internal const val FUTURE_GENERATION_TOLERANCE_MS = 10 * 60_000L
+
+// Marca puxada quando o relógio volta: fica 1 ms abaixo da janela de 5 min para responder mensagens novas sem reabrir antigas.
+internal fun pulledBackClockMark(now: Long): Long =
+    (now - OperationalEventAge.ARRIVAL_LIMIT_MS - 1L).coerceAtLeast(if (now > 1L) 1L else 0L)
+
+internal fun effectiveClockMark(mark: Long, now: Long): Long =
+    if (mark - now > FUTURE_GENERATION_TOLERANCE_MS) pulledBackClockMark(now) else mark

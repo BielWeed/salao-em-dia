@@ -771,4 +771,89 @@ class ReconhecerAposDevolverTest {
         assertEquals(0, devolvidaMarkCount())
         assertTrue(saiuDaEspera.isEmpty())
     }
+
+    // ---- 11. Conversa devolvida com rótulo de telefone e marcador de outra pessoa com o mesmo nome ------------------
+
+    @Test fun `returned phone-labeled conversation saved as another blocked Maria is not blocked, keeps marker, and does not link wrong client`() = runBlocking {
+        // Cliente importado da outra Maria: ao descartar o marcador e cair no passo 2, agendaConfirma segue recusando.
+        contato("maria-errada", "Maria", OrigemCliente.Contatos("Maria"), phone = "34 99111-1111")
+        val mariaBloq = ContatoCelular(1L, "k-maria-dev-bloq", "Maria", listOf(NumeroContato("(34) 99111-1111", null, 2, null)))
+        val mariaConv = ContatoCelular(2L, "k-maria-dev-conv", "Maria", listOf(NumeroContato("(34) 99877-2222", null, 2, null)))
+        val mOutra = marcador(mariaBloq.chave, "Maria")
+
+        audioEFalaDaDona(chat, "+55 34 99877-2222", "dev-maria", at = clock)
+        val tDevolver = clock + 10_000L
+        assertEquals(ReturnToRobotResult.RETURNED, bindings.returnToRobot(chat, now = tDevolver))
+        agenda(mariaBloq, mariaConv)
+
+        val tTexto = tDevolver + 5_000L
+        assertEquals(
+            SendResult.Sent,
+            processor(tTexto).process(batch(chat, "Maria", texto("e1", "Oi", tTexto))),
+        )
+
+        val b = requireNotNull(bindings.get(chat))
+        assertFalse("marcador de outra Maria não pode bloquear a conversa devolvida", b.blocked)
+        assertFalse(b.paused)
+        assertEquals("Maria", b.displayLabel)
+        assertNotEquals("com duas Marias na agenda, passo 2 não liga ao cliente errado", "maria-errada", b.clientId)
+        val criado = requireNotNull(db.dao().client(requireNotNull(b.clientId)))
+        assertEquals("whatsapp", criado.source)
+        assertFalse(criado.nameConfirmed)
+        assertEquals("ASK_NAME", db.dao().conversation(chat)?.step)
+        assertEquals(2, clientCount())
+        assertEquals(OrigemCliente.Contatos("Maria"), decodeOrigem(db.dao().client("maria-errada")!!.source))
+        assertEquals(1, fake.sent.size)
+        assertNotNull("marcador da outra Maria não foi gasto", bindings.get(mOutra))
+        assertEquals("marca devolvida: não foi mexida", 1, db.dao().inboundEventCount(devolvidaEventKey(chat, tDevolver)))
+        assertEquals(1, fonte.chamadas)
+        assertFalse("agenda lida fora da transação", fonte.lidaDentroDeTransacao)
+
+        // Depois de não bloquear, a outra Maria escreve em conversa nova e nasce bloqueada consumindo o marcador.
+        val tOutra = tTexto + 5_000L
+        assertNull(processor(tOutra).process(batch(chat2, "Maria", texto("e2", "Oi", tOutra))))
+        val bloqueada = requireNotNull(bindings.get(chat2))
+        assertTrue("a outra Maria nasce bloqueada", bloqueada.blocked)
+        assertTrue(bloqueada.paused)
+        assertNull(bloqueada.clientId)
+        assertFalse(isContactPreBlock(bloqueada))
+        assertNull("marcador gasto pela outra Maria", bindings.get(mOutra))
+        assertEquals("robô calado para a outra Maria", 1, fake.sent.size)
+        assertEquals("conversa nova com marcador não lê a agenda", 1, fonte.chamadas)
+    }
+
+    @Test fun `returned phone-labeled conversation still blocks when marker contact has same phone or agenda is unavailable`() = runBlocking {
+        // 1. Contato do marcador tem o mesmo telefone da conversa devolvida: bloqueia e consome marcador.
+        val mariaMesma = ContatoCelular(1L, "k-dev-mesma", "Maria", listOf(NumeroContato("(34) 99877-2222", null, 2, null)))
+        val mMesma = marcador(mariaMesma.chave, "Maria")
+        audioEFalaDaDona(chat, "+55 34 99877-2222", "dev-mesma", at = clock)
+        val tDevolver = clock + 10_000L
+        assertEquals(ReturnToRobotResult.RETURNED, bindings.returnToRobot(chat, now = tDevolver))
+        agenda(mariaMesma)
+
+        val tTexto = tDevolver + 5_000L
+        assertNull(processor(tTexto).process(batch(chat, "Maria", texto("e-mesma", "Oi", tTexto))))
+
+        val b1 = requireNotNull(bindings.get(chat))
+        assertTrue("mesmo telefone deve bloquear", b1.blocked)
+        assertTrue(b1.paused)
+        assertNull(bindings.get(mMesma))
+        assertTrue(fake.sent.isEmpty())
+        assertEquals(1, fonte.chamadas)
+        assertFalse(fonte.lidaDentroDeTransacao)
+
+        // 2. Sem permissão na agenda: fica no lado seguro e bloqueia.
+        val mSemPerm = marcador("k-dev-perm", "Carla")
+        audioEFalaDaDona(chat2, "+55 34 99877-3333", "dev-perm", at = clock)
+        assertEquals(ReturnToRobotResult.RETURNED, bindings.returnToRobot(chat2, now = tDevolver))
+        fonte.leitura = LeituraContatos.SemPermissao
+
+        assertNull(processor(tTexto).process(batch(chat2, "Carla", texto("e-perm", "Oi", tTexto))))
+
+        val b2 = requireNotNull(bindings.get(chat2))
+        assertTrue("sem permissão deve bloquear", b2.blocked)
+        assertNull(bindings.get(mSemPerm))
+        assertTrue(fake.sent.isEmpty())
+        assertEquals(2, fonte.chamadas)
+    }
 }

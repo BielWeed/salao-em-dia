@@ -13,6 +13,7 @@ import com.barberflow.app.clientesconversas.FotoBloqueio
 import com.barberflow.app.clientesconversas.candidatosDeCliente
 import com.barberflow.app.contatos.OrigemCliente
 import com.barberflow.app.contatos.encodeOrigem
+import com.barberflow.app.contatos.juntoEventKey
 import com.barberflow.app.contatos.preBlockId
 import com.barberflow.app.contatos.variosEventKey
 import com.barberflow.app.data.ConversationSessionEntity
@@ -223,7 +224,10 @@ class ClienteDetalheSheetTest : ClientesSheetHarness() {
             lastSeenAt = 0L, blocked = true, pausedAt = 0L,
         )
         semear(conversas = listOf(convCaio, marcCaio))
-        runBlocking { db.dao().insertEvent(InboundEventEntity(variosEventKey(marcCaio.conversationId), at("08:00"))) }
+        runBlocking {
+            db.dao().insertEvent(InboundEventEntity(variosEventKey(marcCaio.conversationId), at("08:00")))
+            db.dao().insertEvent(InboundEventEntity(juntoEventKey(marcCaio.conversationId, convCaio.conversationId), at("08:00")))
+        }
         abrir("Caio")
         mostra(
             "Bloqueado",

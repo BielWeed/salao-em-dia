@@ -467,6 +467,56 @@ class BarberRequestAlertsTest {
         stopRobotExtras(context)
         assertEquals(0, shadowOf(manager).allNotifications.size)
     }
+
+    // ---------- atraso na entrega: aviso só sai se a conversa ainda está esperando o barbeiro ----------
+
+    @Test fun `delayed barber request delivery posts nothing after the conversation was returned, blocked or left HUMAN`() = runBlocking {
+        BarberRequestThrottle(context).clear()
+        val captured = mutableListOf<OwnerNotice>()
+        val deferred = processor(sink = { captured += it })
+
+        // 1) Conversa já devolvida ao robô antes do aviso ser entregue.
+        deferred.process(batch(chat, event("ask-ret", "atendente", clock - 10)))
+        val returnedNotice = captured.single { it is OwnerNotice.BarberRequested }
+        assertEquals(ReturnToRobotResult.RETURNED, bindings.returnToRobot(chat, requireWaitingForBarber = true, now = clock - 5))
+        OwnerNoticeDelivery.deliver(context, db, returnedNotice)
+        assertNull("conversa já devolvida não pode gerar aviso", posted(chat))
+        assertTrue("aviso descartado não pode gastar a janela de 30 min", BarberRequestThrottle(context).allows(chat, clock))
+
+        // 2) Conversa bloqueada mesmo ainda com sessão em HUMAN.
+        captured.clear()
+        deferred.process(batch(otherChat, event("ask-blk", "atendente", clock - 10)))
+        val blockedNotice = captured.single { it is OwnerNotice.BarberRequested }
+        db.dao().saveMessagingBinding(requireNotNull(bindings.get(otherChat)).copy(blocked = true, paused = true))
+        OwnerNoticeDelivery.deliver(context, db, blockedNotice)
+        assertNull("conversa bloqueada não pode gerar aviso", posted(otherChat))
+
+        // 3) Cliente mandou "0" e voltou para o robô antes do aviso antigo sair.
+        captured.clear()
+        deferred.process(batch(chat, event("ask-zero", "atendente", clock - 2)))
+        val oldAskNotice = captured.single { it is OwnerNotice.BarberRequested }
+        deferred.process(batch(chat, event("back-zero", "0", clock - 1)))
+        OwnerNoticeDelivery.deliver(context, db, oldAskNotice)
+        assertNull("conversa que já saiu de HUMAN não pode gerar aviso", posted(chat))
+    }
+
+    @Test fun `delayed barber request delivery obeys the same 1-hour pause expiry rule as WaitingForBarber`() = runBlocking {
+        BarberRequestThrottle(context).clear()
+        val captured = mutableListOf<OwnerNotice>()
+        val deferred = processor(sink = { captured += it })
+
+        deferred.process(batch(chat, event("ask-own", "atendente", clock - 10)))
+        // Barbeiro responde no WhatsApp: conversa fica pausada em `clock - 5` e segue esperando durante 1 hora.
+        deferred.process(batch(chat, event("barber-reply", "Já te atendo", clock - 5, own = true)))
+
+        // Depois de 1 hora da fala do barbeiro, a pausa já expirou: não está mais esperando.
+        OwnerNoticeDelivery.deliver(context, db, OwnerNotice.BarberRequested(chat, at = clock + 60 * 60_000L))
+        assertNull("pausa de 1 hora expirada não está mais esperando o barbeiro", posted(chat))
+
+        // Dentro da hora da fala do barbeiro: ainda está esperando e o aviso sai normalmente.
+        OwnerNoticeDelivery.deliver(context, db, OwnerNotice.BarberRequested(chat, at = clock + 10 * 60_000L))
+        assertNotNull("dentro da janela de espera o aviso deve sair", posted(chat))
+    }
 }
 
 /** Atalho: chama o receptor com uma intenção qualquer. */

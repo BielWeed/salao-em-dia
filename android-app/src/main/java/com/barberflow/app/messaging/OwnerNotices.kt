@@ -13,6 +13,7 @@ import com.barberflow.app.R
 import com.barberflow.app.agenda.AGENDA_LOCALE
 import com.barberflow.app.agenda.TIME_FORMATTER
 import com.barberflow.app.conversas.safeConversationName
+import com.barberflow.app.conversas.waitingForBarber
 import com.barberflow.app.conversation.BookingChange
 import com.barberflow.app.conversation.BookingChangeKind
 import com.barberflow.app.data.AppDatabase
@@ -126,13 +127,17 @@ internal object OwnerNoticeDelivery {
     private suspend fun deliverBarberRequest(context: Context, db: AppDatabase, conversationId: String, at: Long) {
         val dao = db.dao()
         val binding = dao.messagingBinding(conversationId) ?: return
+        val session = dao.conversation(conversationId) ?: return
         val client = binding.clientId?.let { dao.client(it) }
+        // A conversa pode ter sido bloqueada, devolvida ou deixado de esperar entre a gravação e agora: usa a mesma regra da tela Clientes.
+        val waiting = waitingForBarber(listOf(binding), listOf(session), listOfNotNull(client), now = at).firstOrNull()
+            ?: return
         // Cliente que alterna "atendente" e "0" não faz o celular do dono tocar sem parar: o aviso TOCA no máximo 1 vez por
         // conversa a cada 30 min. Dentro da janela ele continua aparecendo na bandeja, só que sem som nem vibração.
         val throttle = BarberRequestThrottle(context)
         val rings = throttle.allows(conversationId, at)
         // A mesma regra de nome da tela Conversas: nome confirmado do cadastro, senão o rótulo do contato (nunca o nome provisório).
-        val posted = BarberRequestAlerts(context).raise(conversationId, safeConversationName(binding, client), silent = !rings)
+        val posted = BarberRequestAlerts(context).raise(conversationId, waiting.name, silent = !rings)
         if (posted && rings) throttle.record(conversationId, at)
     }
 

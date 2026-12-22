@@ -1,6 +1,8 @@
 package com.barberflow.app.ui
 
+import android.Manifest
 import android.annotation.SuppressLint
+import android.app.NotificationManager
 import android.content.Context
 import android.content.Intent
 import android.os.PowerManager
@@ -20,6 +22,7 @@ import com.barberflow.app.instalacao.bateriaManufacturerProvider
 import com.barberflow.app.instalacao.directBatteryExemptionEnabled
 import com.barberflow.app.instalacao.intentsLiberacaoBateria
 import com.barberflow.app.instalacao.settingsActivityLauncher
+import com.barberflow.app.messaging.BatteryReminder
 import com.barberflow.app.messaging.MessagingSettings
 import com.barberflow.app.ui.shell.AppNavigationState
 import com.barberflow.app.ui.shell.Destination
@@ -32,6 +35,7 @@ import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -322,4 +326,44 @@ class BateriaScreenTest : ShellHarness() {
             directBatteryExemptionEnabled = previousDirect
         }
     }
+
+    @Test
+    fun `returning to BateriaScreen with battery unrestricted removes the battery reminder from the tray`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val notifications = context.getSystemService(NotificationManager::class.java)
+        val powerManager = context.getSystemService(PowerManager::class.java)
+        try {
+            context.getSharedPreferences(PREFS_BATERIA, Context.MODE_PRIVATE).edit().clear().commit()
+            context.getSharedPreferences(BatteryReminder.PREFS_FILE, Context.MODE_PRIVATE).edit().clear().commit()
+            shadowOf(context as android.app.Application).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
+            shadowOf(powerManager).setIgnoringBatteryOptimizations(context.packageName, false)
+
+            BatteryReminder(context).check(false)
+            assertNotNull(
+                "o lembrete de bateria precisa estar na bandeja antes de abrir a tela",
+                shadowOf(notifications).getNotification(BatteryReminder.NOTIFICATION_ID),
+            )
+
+            val activity = launch(AppNavigationState().navigate(Destination.Bateria))
+            activity.shows("Passo 1 de 3", "Liberar a bateria")
+            assertNotNull(
+                "enquanto a bateria continua restrita o lembrete segue na bandeja",
+                shadowOf(notifications).getNotification(BatteryReminder.NOTIFICATION_ID),
+            )
+
+            controller!!.pause(); settle()
+            shadowOf(powerManager).setIgnoringBatteryOptimizations(context.packageName, true)
+            controller!!.resume(); settle()
+
+            activity.shows("Passo 2 de 3")
+            assertNull(
+                "ao voltar para BateriaScreen com a bateria liberada, o lembrete deve sair da bandeja",
+                shadowOf(notifications).getNotification(BatteryReminder.NOTIFICATION_ID),
+            )
+        } finally {
+            BatteryReminder.cancel(context)
+            context.getSharedPreferences(BatteryReminder.PREFS_FILE, Context.MODE_PRIVATE).edit().clear().commit()
+        }
+    }
+
 }

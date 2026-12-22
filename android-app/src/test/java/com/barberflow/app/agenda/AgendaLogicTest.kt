@@ -173,7 +173,7 @@ class AgendaLogicTest {
             dayAppointments = emptyList(),
             date = wednesday,
             focusedProfessionalId = resolveFocusedProfessionalId(listOf(rafael), ""),
-            shortestDurationMs = 30 * 60_000L,
+            activeServiceDurationsMs = listOf(30 * 60_000L),
             nowEpochMs = nowMs,
             zone = zone,
             workingHours = wh,
@@ -186,7 +186,7 @@ class AgendaLogicTest {
             dayAppointments = emptyList(),
             date = wednesday,
             focusedProfessionalId = resolveFocusedProfessionalId(twoActive, ""),
-            shortestDurationMs = 30 * 60_000L,
+            activeServiceDurationsMs = listOf(30 * 60_000L),
             nowEpochMs = nowMs,
             zone = zone,
             workingHours = wh,
@@ -216,6 +216,20 @@ class AgendaLogicTest {
         assertEquals(20 * 60_000L, shortestActiveServiceDurationMs(allServices, bruno.id, links))
         assertNull(shortestActiveServiceDurationMs(allServices, rafael.id, emptyList()))
         assertNull(shortestActiveServiceDurationMs(allServices, rafael.id, listOf(ProfessionalServiceEntity(rafael.id, inactiveShort.id))))
+    }
+
+    @Test
+    fun `active service durations for professional uses only linked active services`() {
+        val allServices = listOf(cut, beard, combo, inactiveShort)
+        val links = listOf(
+            ProfessionalServiceEntity(rafael.id, cut.id),
+            ProfessionalServiceEntity(rafael.id, combo.id),
+            ProfessionalServiceEntity(rafael.id, inactiveShort.id),
+            ProfessionalServiceEntity(bruno.id, beard.id),
+        )
+        assertEquals(listOf(30 * 60_000L, 45 * 60_000L), activeServiceDurationsMs(allServices, rafael.id, links))
+        assertEquals(listOf(20 * 60_000L), activeServiceDurationsMs(allServices, bruno.id, links))
+        assertTrue(activeServiceDurationsMs(allServices, rafael.id, emptyList()).isEmpty())
     }
 
     @Test
@@ -335,7 +349,7 @@ class AgendaLogicTest {
             dayAppointments = dayItems,
             date = wednesday,
             focusedProfessionalId = rafael.id,
-            shortestDurationMs = 30 * 60_000L,
+            activeServiceDurationsMs = listOf(30 * 60_000L),
             nowEpochMs = nowMs,
             zone = zone,
             workingHours = wh,
@@ -359,7 +373,7 @@ class AgendaLogicTest {
             dayAppointments = dayItems,
             date = wednesday,
             focusedProfessionalId = null,
-            shortestDurationMs = 30 * 60_000L,
+            activeServiceDurationsMs = listOf(30 * 60_000L),
             nowEpochMs = nowMs,
             zone = zone,
             workingHours = wh,
@@ -780,7 +794,7 @@ class AgendaLogicTest {
             dayAppointments = dayItems,
             date = wednesday,
             focusedProfessionalId = rafael.id,
-            shortestDurationMs = twentyMin,
+            activeServiceDurationsMs = listOf(twentyMin),
             nowEpochMs = nowMs,
             zone = zone,
             workingHours = wh,
@@ -846,7 +860,7 @@ class AgendaLogicTest {
             dayAppointments = emptyList(),
             date = wednesday,
             focusedProfessionalId = rafael.id,
-            shortestDurationMs = thirtyMin,
+            activeServiceDurationsMs = listOf(thirtyMin),
             nowEpochMs = nowMs,
             zone = zone,
             workingHours = wh,
@@ -866,7 +880,7 @@ class AgendaLogicTest {
             dayAppointments = emptyList(),
             date = wednesday,
             focusedProfessionalId = rafael.id,
-            shortestDurationMs = thirtyMin,
+            activeServiceDurationsMs = listOf(thirtyMin),
             nowEpochMs = nowMs,
             zone = zone,
             workingHours = wh,
@@ -1030,7 +1044,7 @@ class AgendaLogicTest {
             dayAppointments = wedItems,
             date = wednesday,
             focusedProfessionalId = focusedId,
-            shortestDurationMs = thirtyMin,
+            activeServiceDurationsMs = listOf(thirtyMin),
             nowEpochMs = nowMs,
             zone = zone,
             workingHours = wh,
@@ -1057,7 +1071,7 @@ class AgendaLogicTest {
             dayAppointments = thuItems,
             date = thursday,
             focusedProfessionalId = focusedId,
-            shortestDurationMs = thirtyMin,
+            activeServiceDurationsMs = listOf(thirtyMin),
             nowEpochMs = nowMs,
             zone = zone,
             workingHours = wh,
@@ -1089,7 +1103,7 @@ class AgendaLogicTest {
             dayAppointments = filteredRafaelItems,
             date = wednesday,
             focusedProfessionalId = rafael.id,
-            shortestDurationMs = thirtyMin,
+            activeServiceDurationsMs = listOf(thirtyMin),
             nowEpochMs = nowMs,
             zone = zone,
             workingHours = wh,
@@ -1207,7 +1221,7 @@ class AgendaLogicTest {
             dayAppointments = dayItems,
             date = wednesday,
             focusedProfessionalId = focusedId,
-            shortestDurationMs = thirtyMin,
+            activeServiceDurationsMs = listOf(thirtyMin),
             nowEpochMs = nowMs,
             zone = zone,
             workingHours = wh,
@@ -1229,7 +1243,7 @@ class AgendaLogicTest {
             dayAppointments = onlyCancelledItems,
             date = wednesday,
             focusedProfessionalId = focusedId,
-            shortestDurationMs = thirtyMin,
+            activeServiceDurationsMs = listOf(thirtyMin),
             nowEpochMs = nowMs,
             zone = zone,
             workingHours = wh,
@@ -1266,7 +1280,7 @@ class AgendaLogicTest {
             dayAppointments = mixedItems,
             date = wednesday,
             focusedProfessionalId = focusedId,
-            shortestDurationMs = thirtyMin,
+            activeServiceDurationsMs = listOf(thirtyMin),
             nowEpochMs = nowMs,
             zone = zone,
             workingHours = wh,
@@ -1274,5 +1288,150 @@ class AgendaLogicTest {
             allAppointments = withPausedConfirmed,
         )
         assertTrue(mixedTimeline.filterIsInstance<AgendaTimelineRow.FreeSlot>().isEmpty())
+    }
+
+    @Test
+    fun `activeServiceDurationsMs returns distinct sorted active durations ignoring inactive services`() {
+        val beard30 = ServiceEntity("svc-b30", "Barba", 30, 2_500L, active = true)
+        val cut40 = ServiceEntity("svc-c40", "Corte", 40, 4_000L, active = true)
+        val extra30 = ServiceEntity("svc-e30", "Pezinho", 30, 1_500L, active = true)
+        val inactive25 = ServiceEntity("svc-in25", "Antigo", 25, 2_000L, active = false)
+
+        assertEquals(
+            listOf(30 * 60_000L, 40 * 60_000L),
+            activeServiceDurationsMs(listOf(cut40, beard30, extra30, inactive25)),
+        )
+        assertTrue(activeServiceDurationsMs(listOf(inactive25)).isEmpty())
+        assertTrue(activeServiceDurationsMs(emptyList()).isEmpty())
+    }
+
+    @Test
+    fun `buildDayTimeline with encaixe off shows gap fitting any active service grid and picks earliest grid bookingTime`() {
+        val thirtyMin = 30 * 60_000L
+        val fortyMin = 40 * 60_000L
+        val fortyFiveMin = 45 * 60_000L
+        val nowMs = epochMs(wednesday, LocalTime.of(8, 0))
+        val wh = listOf(hours("wh", startHour = 9, endHour = 12))
+
+        // Barba 30 min e Corte 40 min; ocupado 09:00..09:40 e 10:20..12:00.
+        // 09:40..10:20 não tem slot na grade de 30 min (09:30 e 10:00 conflitam), mas tem 09:40 na grade de 40 min.
+        val busyBlocks = listOf(
+            TimeBlockEntity("b-am", rafael.id, epochMs(wednesday, LocalTime.of(9, 0)), epochMs(wednesday, LocalTime.of(9, 40)), "Ocupado 1"),
+            TimeBlockEntity("b-pm", rafael.id, epochMs(wednesday, LocalTime.of(10, 20)), epochMs(wednesday, LocalTime.of(12, 0)), "Ocupado 2"),
+        )
+        val encaixeOffWithCut40 = buildDayTimeline(
+            dayAppointments = emptyList(),
+            date = wednesday,
+            focusedProfessionalId = rafael.id,
+            activeServiceDurationsMs = listOf(thirtyMin, fortyMin),
+            nowEpochMs = nowMs,
+            zone = zone,
+            workingHours = wh,
+            blocks = busyBlocks,
+            allAppointments = emptyList(),
+            permitirEncaixe = false,
+        ).filterIsInstance<AgendaTimelineRow.FreeSlot>()
+        assertEquals(
+            listOf(
+                AgendaTimelineRow.FreeSlot(wednesday, LocalTime.of(9, 40), LocalTime.of(10, 20), rafael.id, LocalTime.of(9, 40)),
+            ),
+            encaixeOffWithCut40,
+        )
+
+        // Sem o serviço de 40 min ativo (só 30 min e 45 min), nenhum serviço tem horário de grade em 09:40..10:20.
+        val encaixeOffWithoutCut40 = buildDayTimeline(
+            dayAppointments = emptyList(),
+            date = wednesday,
+            focusedProfessionalId = rafael.id,
+            activeServiceDurationsMs = listOf(thirtyMin, fortyFiveMin),
+            nowEpochMs = nowMs,
+            zone = zone,
+            workingHours = wh,
+            blocks = busyBlocks,
+            allAppointments = emptyList(),
+            permitirEncaixe = false,
+        ).filterIsInstance<AgendaTimelineRow.FreeSlot>()
+        assertTrue(encaixeOffWithoutCut40.isEmpty())
+
+        // No intervalo 09:35..10:30, 30 min tem 10:00 e 40 min tem 09:40: com encaixe desligado bookingTime é 09:40 (o primeiro).
+        // Com encaixe ligado, nada muda em relação ao comportamento anterior (usa a grade do serviço mais curto: 10:00).
+        val overlappingGridBlocks = listOf(
+            TimeBlockEntity("g-1", rafael.id, epochMs(wednesday, LocalTime.of(9, 0)), epochMs(wednesday, LocalTime.of(9, 35)), "Ocupado 1"),
+            TimeBlockEntity("g-2", rafael.id, epochMs(wednesday, LocalTime.of(10, 30)), epochMs(wednesday, LocalTime.of(12, 0)), "Ocupado 2"),
+        )
+        val encaixeOffEarliest = buildDayTimeline(
+            dayAppointments = emptyList(),
+            date = wednesday,
+            focusedProfessionalId = rafael.id,
+            activeServiceDurationsMs = listOf(thirtyMin, fortyMin),
+            nowEpochMs = nowMs,
+            zone = zone,
+            workingHours = wh,
+            blocks = overlappingGridBlocks,
+            allAppointments = emptyList(),
+            permitirEncaixe = false,
+        ).filterIsInstance<AgendaTimelineRow.FreeSlot>()
+        assertEquals(
+            listOf(
+                AgendaTimelineRow.FreeSlot(wednesday, LocalTime.of(9, 35), LocalTime.of(10, 30), rafael.id, LocalTime.of(9, 40)),
+            ),
+            encaixeOffEarliest,
+        )
+
+        val encaixeOnUnchanged = buildDayTimeline(
+            dayAppointments = emptyList(),
+            date = wednesday,
+            focusedProfessionalId = rafael.id,
+            activeServiceDurationsMs = listOf(thirtyMin, fortyMin),
+            nowEpochMs = nowMs,
+            zone = zone,
+            workingHours = wh,
+            blocks = overlappingGridBlocks,
+            allAppointments = emptyList(),
+            permitirEncaixe = true,
+        ).filterIsInstance<AgendaTimelineRow.FreeSlot>()
+        assertEquals(
+            listOf(
+                AgendaTimelineRow.FreeSlot(wednesday, LocalTime.of(9, 35), LocalTime.of(10, 30), rafael.id, LocalTime.of(10, 0)),
+            ),
+            encaixeOnUnchanged,
+        )
+
+        // No intervalo 09:45..10:25, nenhuma das grades (30 min ou 40 min) cabe: some sem encaixe e fica com encaixe.
+        val noGridBlocks = listOf(
+            TimeBlockEntity("n-1", rafael.id, epochMs(wednesday, LocalTime.of(9, 0)), epochMs(wednesday, LocalTime.of(9, 45)), "Ocupado 1"),
+            TimeBlockEntity("n-2", rafael.id, epochMs(wednesday, LocalTime.of(10, 25)), epochMs(wednesday, LocalTime.of(12, 0)), "Ocupado 2"),
+        )
+        assertTrue(
+            buildDayTimeline(
+                dayAppointments = emptyList(),
+                date = wednesday,
+                focusedProfessionalId = rafael.id,
+                activeServiceDurationsMs = listOf(thirtyMin, fortyMin),
+                nowEpochMs = nowMs,
+                zone = zone,
+                workingHours = wh,
+                blocks = noGridBlocks,
+                allAppointments = emptyList(),
+                permitirEncaixe = false,
+            ).filterIsInstance<AgendaTimelineRow.FreeSlot>().isEmpty(),
+        )
+        assertEquals(
+            listOf(
+                AgendaTimelineRow.FreeSlot(wednesday, LocalTime.of(9, 45), LocalTime.of(10, 25), rafael.id, LocalTime.of(9, 45)),
+            ),
+            buildDayTimeline(
+                dayAppointments = emptyList(),
+                date = wednesday,
+                focusedProfessionalId = rafael.id,
+                activeServiceDurationsMs = listOf(thirtyMin, fortyMin),
+                nowEpochMs = nowMs,
+                zone = zone,
+                workingHours = wh,
+                blocks = noGridBlocks,
+                allAppointments = emptyList(),
+                permitirEncaixe = true,
+            ).filterIsInstance<AgendaTimelineRow.FreeSlot>(),
+        )
     }
 }

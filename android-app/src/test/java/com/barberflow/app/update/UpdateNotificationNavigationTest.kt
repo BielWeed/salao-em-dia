@@ -134,6 +134,32 @@ class UpdateNotificationNavigationTest {
         assertFalse("extra entregue via onNewIntent deve ser consumido", MainActivity.wantsOpenUpdates(activity.intent))
     }
 
+    @Test(timeout = 30_000)
+    fun `onNewIntent without destination keeps the current screen untouched`() {
+        context.getSharedPreferences("onboarding", Context.MODE_PRIVATE).edit().putBoolean("completed", true).commit()
+        val started = Robolectric.buildActivity(MainActivity::class.java).setup()
+        controller = started
+        val activity = started.get()
+
+        shows(activity, "PREVISTO NO DIA")
+        started.newIntent(MainActivity.openUpdatesIntent(context))
+        settle(activity)
+        shows(activity, "Atualizações", "Versão do app")
+
+        // Toque no ícone do app (launcher, sem extra de destino): mantém a tela atual sem voltar para Hoje.
+        val launcherIntent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+        started.newIntent(launcherIntent)
+        settle(activity)
+        shows(activity, "Atualizações", "Versão do app")
+        assertTrue("não voltou para a aba Hoje", texts(activity).none { it.contains("PREVISTO NO DIA") })
+
+        // Toque em notificação sem destino (ex.: RoboLigadoService / FALHAS / PAUSA_HORA): também mantém a tela atual.
+        started.newIntent(Intent(context, MainActivity::class.java))
+        settle(activity)
+        shows(activity, "Atualizações", "Versão do app")
+        assertTrue("continua na tela atual sem voltar para Hoje", texts(activity).none { it.contains("PREVISTO NO DIA") })
+    }
+
     @OptIn(InternalComposeUiApi::class, ExperimentalComposeUiApi::class)
     private fun settle(activity: MainActivity) {
         repeat(3) {

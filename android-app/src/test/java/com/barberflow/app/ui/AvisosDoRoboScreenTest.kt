@@ -1,6 +1,7 @@
 package com.barberflow.app.ui
 
 import android.Manifest
+import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.content.Context
 import android.content.pm.ApplicationInfo
@@ -16,7 +17,11 @@ import com.barberflow.app.activation.ActivationResult
 import com.barberflow.app.activation.ActivationRuntime
 import com.barberflow.app.activation.TestKeys
 import com.barberflow.app.instalacao.WHATSAPP_BUSINESS_PACKAGE
+import com.barberflow.app.messaging.BarberRequestAlerts
+import com.barberflow.app.messaging.BlindWindowNotice
+import com.barberflow.app.messaging.BookingAlerts
 import com.barberflow.app.messaging.MessagingSettings
+import com.barberflow.app.messaging.RobotAlerts
 import com.barberflow.app.messaging.RobotWatchState
 import com.barberflow.app.messaging.StoppedWithoutWarning
 import com.barberflow.licensing.DeviceCode
@@ -67,6 +72,12 @@ class AvisosDoRoboScreenTest : ShellHarness() {
     @After fun cleanUp() {
         ActivationRuntime.resetForTest()
         MessagingSettings(context).setListenerConnected(false)
+        val manager = context.getSystemService(NotificationManager::class.java)
+        manager.deleteNotificationChannel(RobotAlerts.CHANNEL_PARADO)
+        manager.deleteNotificationChannel(RobotAlerts.CHANNEL_PAUSA)
+        manager.deleteNotificationChannel(BarberRequestAlerts.CHANNEL_ID)
+        manager.deleteNotificationChannel(BlindWindowNotice.CHANNEL_ID)
+        manager.deleteNotificationChannel(BookingAlerts.CHANNEL_ID)
         keysDir?.deleteRecursively()
     }
 
@@ -282,5 +293,67 @@ class AvisosDoRoboScreenTest : ShellHarness() {
 
         after.click("Ferramentas de suporte")
         assertTrue("recolher esconde de novo", texts(after).none { it.contains("sem avisar") })
+    }
+
+    private fun blockChannel(channelId: String) {
+        val manager = context.getSystemService(NotificationManager::class.java)
+        manager.deleteNotificationChannel(channelId)
+        manager.createNotificationChannel(NotificationChannel(channelId, "bloqueado", NotificationManager.IMPORTANCE_NONE))
+    }
+
+    @Test fun `only barber request channel blocked shows the channel name in Hoje and Funcionamento and Ligar avisos opens settings`() {
+        readyRobot(paused = false)
+        shadowOf(context as android.app.Application).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
+        blockChannel(BarberRequestAlerts.CHANNEL_ID)
+
+        val hoje = launch(AppNavigationState().navigate(Destination.Tab(com.barberflow.app.ui.shell.MainTab.HOJE)))
+        hoje.shows(
+            "Robô respondendo no WhatsApp",
+            "Um aviso está desligado no celular: Cliente pediu atendimento",
+            "Ligar avisos",
+        )
+        hoje.doesNotShow("Avisos desligados: se o robô parar, você não fica sabendo.")
+
+        hoje.click("Ligar avisos")
+        val started = shadowOf(hoje).nextStartedActivity
+        assertNotNull("o botão Ligar avisos deve abrir as configurações de notificação do app", started)
+        assertEquals(Settings.ACTION_APP_NOTIFICATION_SETTINGS, started.action)
+        assertEquals(context.packageName, started.getStringExtra(Settings.EXTRA_APP_PACKAGE))
+
+        val funcionamento = relaunch(AppNavigationState().navigate(Destination.InstalacaoItem(InstallItem.FUNCIONAMENTO)))
+        funcionamento.shows("Um aviso está desligado no celular: Cliente pediu atendimento")
+        funcionamento.doesNotShow(
+            "Avisos ligados: o celular te avisa se o robô parar",
+            "Avisos desligados: se o robô parar, você não fica sabendo.",
+        )
+    }
+
+    @Test fun `blocked booking or blind window channel stays quiet in Hoje and shows the channel name in Funcionamento`() {
+        readyRobot(paused = false)
+        shadowOf(context as android.app.Application).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
+        val manager = context.getSystemService(NotificationManager::class.java)
+
+        blockChannel(BookingAlerts.CHANNEL_ID)
+        val hojeBooking = launch(AppNavigationState().navigate(Destination.Tab(com.barberflow.app.ui.shell.MainTab.HOJE)))
+        hojeBooking.shows("Robô respondendo no WhatsApp")
+        hojeBooking.doesNotShow(
+            "Ligar avisos",
+            "Um aviso está desligado no celular: Horários marcados pelo robô",
+            "Avisos desligados: se o robô parar, você não fica sabendo.",
+        )
+
+        val funcBooking = relaunch(AppNavigationState().navigate(Destination.InstalacaoItem(InstallItem.FUNCIONAMENTO)))
+        funcBooking.shows("Um aviso está desligado no celular: Horários marcados pelo robô")
+        funcBooking.doesNotShow("Avisos ligados: o celular te avisa se o robô parar")
+
+        manager.deleteNotificationChannel(BookingAlerts.CHANNEL_ID)
+        blockChannel(BlindWindowNotice.CHANNEL_ID)
+        val hojeBlind = relaunch(AppNavigationState().navigate(Destination.Tab(com.barberflow.app.ui.shell.MainTab.HOJE)))
+        hojeBlind.shows("Robô respondendo no WhatsApp")
+        hojeBlind.doesNotShow("Ligar avisos", "Um aviso está desligado no celular: Clientes sem resposta")
+
+        val funcBlind = relaunch(AppNavigationState().navigate(Destination.InstalacaoItem(InstallItem.FUNCIONAMENTO)))
+        funcBlind.shows("Um aviso está desligado no celular: Clientes sem resposta")
+        funcBlind.doesNotShow("Avisos ligados: o celular te avisa se o robô parar")
     }
 }

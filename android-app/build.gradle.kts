@@ -208,8 +208,8 @@ android {
         applicationId = "com.salaoemdia.app"
         minSdk = 26
         targetSdk = if (playBuild) 36 else 35
-        versionCode = 51
-        versionName = "0.5.45"
+        versionCode = 52
+        versionName = "0.5.46"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         buildConfigField("String", "LICENSE_KEYS_JSON", javaLiteral(publicLicenseKeys))
         // Modo "robô ligado" (serviço em primeiro plano, ADR-0011): reforço removível. A versão da Play Store
@@ -382,7 +382,9 @@ tasks.withType<Test>().configureEach {
     maxHeapSize = "2g"
     // 19/12/2026: o runner do CI (16 GB) chegou a 1 GB livre e caiu sem log aos ~14 min. Cada JVM de teste so
     // devolve memoria ao morrer; com lote menor o heap de cada uma cresce menos antes de ser trocada.
-    forkEvery = 12
+    // 22/12/2026: com 12 classes, um processo so passou de 8 GB (memoria fora do heap) e o runner caiu em 3 de 4 rodadas
+    // da fatia 0. No CI o lote e menor; na maquina local fica como estava.
+    forkEvery = if (System.getenv("CI") == "true") 4 else 12
     // 18/12/2026: no CI (4 núcleos, 16 GB) a suíte serial chegou perto do teto de 15 min. Dois processos de teste em
     // paralelo, só no CI (no PC continua um, para não travar a máquina). Medido no Barber Flow: 17m43 -> 11m32.
     if (System.getenv("CI") == "true") maxParallelForks = 2

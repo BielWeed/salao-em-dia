@@ -12,7 +12,6 @@ import com.barberflow.app.contatos.marcadoEventKey
 import com.barberflow.app.contatos.preBlockId
 import com.barberflow.app.contatos.soltaEventKey
 import com.barberflow.app.contatos.juntoEventKey
-import com.barberflow.app.contatos.variosEventKey
 import com.barberflow.app.conversation.ConversationMenuEntity
 import com.barberflow.app.data.AppDatabase
 import com.barberflow.app.data.AppointmentEntity
@@ -247,9 +246,10 @@ class ClientesAcoes(
     }
 
     /**
-     * Desbloquear à mão uma conversa que divide a linha com um marcador só apaga o marcador quando ele traz a marca de contato com
-     * vários números ([variosEventKey]) ou a de que nasceu junto do bloqueio desta conversa ([juntoEventKey]). Sem elas, ninguém sabe se o bloqueio pedido pelos contatos é desta pessoa ou de outra com o
-     * mesmo nome: ele fica (a conversa solta não volta a ser bloqueada por ele) e a tela avisa ([marcadorQueFicou]).
+     * Desbloquear à mão uma conversa que divide a linha com um marcador só apaga o marcador quando a marca [juntoEventKey]
+     * prova que os dois são da mesma pessoa (bloqueados juntos na importação ou conversa bloqueada por marcador com vários
+     * números). Sem ela, ninguém sabe se o bloqueio pedido pelos contatos é desta pessoa ou de outra com o mesmo nome: ele fica
+     * (a conversa solta não volta a ser bloqueada por ele) e a tela avisa ([marcadorQueFicou]).
      */
     private suspend fun marcadoresTalvezDeOutraPessoa(linhas: List<MessagingBindingEntity>): Set<String> {
         val chavesDasConversas = linhas.filter { !isContactPreBlock(it) && isMatchableLabel(it.displayLabel) }
@@ -259,7 +259,6 @@ class ClientesAcoes(
             if (!isContactPreBlock(marcador) || contactNameKey(marcador.displayLabel) !in chavesDasConversas) continue
             val dono = marcador.clientId?.let { dao.client(it) }
             if (dono != null && !dono.ehProvisorioDoRobo()) continue
-            if (dao.inboundEventCount(variosEventKey(marcador.conversationId)) > 0) continue
             val daMesmaPessoa = linhas.any {
                 !isContactPreBlock(it) && dao.inboundEventCount(juntoEventKey(marcador.conversationId, it.conversationId)) > 0
             }

@@ -1,6 +1,7 @@
 package com.barberflow.app.instalacao
 
 import com.barberflow.app.diagnostics.DiagnosticOutboxCounts
+import com.barberflow.app.messaging.RobotAlertsState
 import com.barberflow.app.messaging.RobotStatus
 import com.barberflow.app.messaging.StoppedWithoutWarningCounts
 import com.barberflow.app.messaging.UNSUPPORTED_ANDROID_ROBOT_MESSAGE
@@ -259,16 +260,20 @@ internal fun buildFuncionamentoAvisosLines(
 ): List<FuncionamentoStatusLine> {
     val lines = ArrayList<FuncionamentoStatusLine>(2)
     if (robot != null) {
-        lines += if (robot.alertsEnabled) {
-            FuncionamentoStatusLine(
+        lines += when (val alerts = robot.effectiveAlertsState) {
+            RobotAlertsState.Enabled -> FuncionamentoStatusLine(
                 id = "alerts",
                 text = "Avisos ligados: o celular te avisa se o robô parar",
                 tone = FuncionamentoStatusTone.OK,
             )
-        } else {
-            FuncionamentoStatusLine(
+            RobotAlertsState.StopAlertsOff -> FuncionamentoStatusLine(
                 id = "alerts",
                 text = ALERTS_OFF_TEXT,
+                tone = FuncionamentoStatusTone.ATTENTION,
+            )
+            is RobotAlertsState.ChannelsOff -> FuncionamentoStatusLine(
+                id = "alerts",
+                text = blockedAlertsText(alerts.channelNames),
                 tone = FuncionamentoStatusTone.ATTENTION,
             )
         }
@@ -302,3 +307,10 @@ internal const val STOPPED_WITHOUT_WARNING_LINE_ID = "stopped_without_warning"
 
 /** A frase aprovada para "os avisos estão desligados": a mesma no banner de Hoje e aqui. */
 internal const val ALERTS_OFF_TEXT = "Avisos desligados: se o robô parar, você não fica sabendo."
+
+/** Frase quando o aviso de parada continua ligado, mas um ou mais canais específicos foram desligados no celular. */
+internal fun blockedAlertsText(channelNames: List<String>): String = when (channelNames.size) {
+    0 -> ALERTS_OFF_TEXT
+    1 -> "Um aviso está desligado no celular: ${channelNames[0]}"
+    else -> "Avisos desligados no celular: ${channelNames.dropLast(1).joinToString(", ")} e ${channelNames.last()}"
+}

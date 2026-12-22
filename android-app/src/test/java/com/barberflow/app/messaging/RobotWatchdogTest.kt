@@ -617,4 +617,82 @@ class RobotWatchdogTest {
 
         assertNull("dados apagados: o lembrete de bateria perdeu o sentido", batteryReminder())
     }
+
+    @Test fun `watchdog removes the battery reminder when battery is unrestricted even while paused or disconnected`() {
+        val powerManager = context.getSystemService(android.os.PowerManager::class.java)
+        val reminderPrefs = context.getSharedPreferences(BatteryReminder.PREFS_FILE, Context.MODE_PRIVATE)
+
+        // 1) Robô pausado (ex.: pausa de segurança) com bateria liberada: lembrete sai da bandeja.
+        reminderPrefs.edit().clear().commit()
+        shadowOf(powerManager).setIgnoringBatteryOptimizations(context.packageName, false)
+        postBatteryReminder()
+        MessagingSettings(context).apply { setListenerConnected(true); paused = true }
+        shadowOf(powerManager).setIgnoringBatteryOptimizations(context.packageName, true)
+
+        RobotWatchdog.run(context)
+
+        assertNull("bateria liberada com robô pausado deve tirar o lembrete", batteryReminder())
+
+        // 2) Ouvinte desconectado com bateria liberada: lembrete sai da bandeja.
+        reminderPrefs.edit().clear().commit()
+        shadowOf(powerManager).setIgnoringBatteryOptimizations(context.packageName, false)
+        postBatteryReminder()
+        MessagingSettings(context).apply { setListenerConnected(false); paused = false }
+        shadowOf(powerManager).setIgnoringBatteryOptimizations(context.packageName, true)
+
+        RobotWatchdog.run(context)
+
+        assertNull("bateria liberada com ouvinte desconectado deve tirar o lembrete", batteryReminder())
+
+        // 3) Sem permissão de ouvinte e com bateria liberada: lembrete sai da bandeja.
+        reminderPrefs.edit().clear().commit()
+        shadowOf(powerManager).setIgnoringBatteryOptimizations(context.packageName, false)
+        postBatteryReminder()
+        grantListener(false)
+        shadowOf(powerManager).setIgnoringBatteryOptimizations(context.packageName, true)
+
+        RobotWatchdog.run(context)
+
+        assertNull("bateria liberada mesmo sem permissão de ouvinte deve tirar o lembrete", batteryReminder())
+
+        // 4) Continua valendo: robô pausado com bateria restrita nunca gera aviso novo.
+        reminderPrefs.edit().clear().commit()
+        grantListener(true)
+        MessagingSettings(context).apply { setListenerConnected(true); paused = true }
+        shadowOf(powerManager).setIgnoringBatteryOptimizations(context.packageName, false)
+
+        RobotWatchdog.run(context)
+
+        assertNull("robô pausado com bateria restrita continua sem aviso novo", batteryReminder())
+    }
+
+    // ---------- corrida da licença voltando durante a rodada do vigia ----------
+
+    @Test fun `if the license comes back during licenseRound the watchdog stays alive, posts no activation alert and runs the normal check`() {
+        RobotWatchdog.arm(context)
+        var licenseReads = 0
+        // 1ª leitura vê sem licença; depois de licenseRound a licença já foi ativada.
+        robotLicenseProvider = { ++licenseReads >= 2 }
+
+        RobotWatchdog.run(context)
+
+        assertNull("licença voltou antes de avisar: não pode postar aviso de não ativado", alert())
+        assertEquals("o vigia continua armado", 1, alarms().size)
+        assertNull("não pode parar o KeepAlive quando a licença voltou", shadowOf(RuntimeEnvironment.getApplication()).nextStoppedService)
+        assertEquals("deve seguir a rodada normal e tentar religar o ouvinte", 1, rebinds)
+    }
+
+    @Test fun `if the license comes back right before raising the activation alert the stillValid check drops it and keeps the robot running`() {
+        RobotWatchdog.arm(context)
+        var licenseReads = 0
+        // 1ª e 2ª leituras veem sem licença; 3ª (dentro do stillValid do raise) já vê a licença ativa.
+        robotLicenseProvider = { ++licenseReads >= 3 }
+
+        RobotWatchdog.run(context)
+
+        assertNull("stillValid deve impedir o aviso quando a licença volta antes de postar", alert())
+        assertEquals("o vigia continua armado", 1, alarms().size)
+        assertNull("não pode parar o KeepAlive quando a licença voltou", shadowOf(RuntimeEnvironment.getApplication()).nextStoppedService)
+        assertEquals("deve seguir a rodada normal", 1, rebinds)
+    }
 }

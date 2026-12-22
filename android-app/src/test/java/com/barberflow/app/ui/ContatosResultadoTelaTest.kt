@@ -136,6 +136,80 @@ class ContatosResultadoTelaTest : ClientesHarness() {
     }
 
     @Test
+    fun `rotating while undoing keeps buttons locked, does not run undo twice and shows the result when finished`() {
+        abrir()
+        portao = CompletableDeferred()
+        clicar("Desfazer esta importação")
+        clicar("Desfazer")
+        assertEquals(1, desfeitos)
+        naoMostra("Desfazer a importação?")
+
+        girar()
+
+        assertFalse("Ver clientes continua travado depois de girar", clickableWithText("Ver clientes").isEnabled())
+        assertFalse("Desfazer esta importação continua travado depois de girar", clickableWithText("Desfazer esta importação").isEnabled())
+        assertFalse("Fechar continua travado depois de girar", nodeWithDescription("Fechar").isEnabled())
+        voltarDaJanelaDeCima()
+        assertEquals("voltar não fecha depois de girar enquanto desfaz", 0, fechou)
+        // Mesmo um toque direto pela árvore de acessibilidade não abre pergunta nem roda de novo.
+        runCatching {
+            clickableWithText("Desfazer esta importação").config
+                .getOrNull(androidx.compose.ui.semantics.SemanticsActions.OnClick)?.action?.invoke()
+        }
+        runCatching {
+            clickableWithText("Ver clientes").config
+                .getOrNull(androidx.compose.ui.semantics.SemanticsActions.OnClick)?.action?.invoke()
+        }
+        settle()
+        assertEquals("a pergunta não abriu de novo", 1, previsoes)
+        assertEquals("o desfazer não rodou duas vezes", 1, desfeitos)
+        assertEquals("Ver clientes não saiu enquanto desfaz", 0, verClientes)
+
+        portao!!.complete(Unit)
+        settle()
+
+        mostra(
+            "Desfeito",
+            "Ver clientes",
+            "Carlos Mendes e Diego Costa saíram de Clientes. Distribuidora Gelo e Mãe voltam a receber resposta do robô. " +
+                "Gustavo Reis continua cliente e só perdeu o telefone trazido.",
+        )
+        naoMostra("Desfazer esta importação", ContatosTextos.DESFAZER_FALHOU)
+        assertTrue("Ver clientes volta a funcionar no fim", clickableWithText("Ver clientes").isEnabled())
+        assertTrue("Fechar volta a funcionar no fim", nodeWithDescription("Fechar").isEnabled())
+        assertEquals(1, desfeitos)
+    }
+
+    @Test
+    fun `rotating while undoing shows failure after it fails and unlocks retry`() {
+        resposta = ResultadoDesfazer.Falhou
+        abrir()
+        portao = CompletableDeferred()
+        clicar("Desfazer esta importação")
+        clicar("Desfazer")
+        assertEquals(1, desfeitos)
+
+        girar()
+        assertFalse("enquanto ainda roda, os botões seguem travados", clickableWithText("Desfazer esta importação").isEnabled())
+
+        portao!!.complete(Unit)
+        settle()
+
+        mostra(ContatosTextos.DESFAZER_FALHOU, "Desfazer esta importação", "Pronto")
+        assertTrue(clickableWithText("Ver clientes").isEnabled())
+        assertTrue(clickableWithText("Desfazer esta importação").isEnabled())
+        assertTrue(nodeWithDescription("Fechar").isEnabled())
+
+        portao = null
+        resposta = ResultadoDesfazer.Desfeito(previsaoDoDesenho)
+        clicar("Desfazer esta importação")
+        clicar("Desfazer")
+        mostra("Desfeito")
+        naoMostra(ContatosTextos.DESFAZER_FALHOU, "Desfazer esta importação")
+        assertEquals(2, desfeitos)
+    }
+
+    @Test
     fun `a question left open in one import never opens by itself in the next one`() {
         val outra = ReciboImportacao(listOf(LinhaImportacao.Bloqueado("Mãe", jaEstava = false)))
         var atual: ReciboImportacao? = elenco

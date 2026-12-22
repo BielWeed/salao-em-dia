@@ -784,8 +784,9 @@ class ClientesAcoesTest {
         val marcadorId = preBlockId("k-caio")
         dao.saveMessagingBinding(conversa(brunoId, "Caio", null, paused = true, blocked = true))
         dao.saveMessagingBinding(conversa(marcadorId, "Caio", null, paused = true, blocked = true, lastSeenAt = 0L))
-        // Contato com vários números: o marcador é sabidamente da mesma pessoa.
+        // Contato com vários números: junto: prova que o marcador e a conversa são da mesma pessoa.
         dao.insertEvent(InboundEventEntity(variosEventKey(marcadorId), now))
+        dao.insertEvent(InboundEventEntity(juntoEventKey(marcadorId, brunoId), now))
         db.openHelper.writableDatabase.execSQL(
             "CREATE TRIGGER nao_apaga_marcador BEFORE DELETE ON messaging_bindings BEGIN SELECT RAISE(ABORT, 'falha de teste'); END",
         )
@@ -793,12 +794,14 @@ class ClientesAcoesTest {
         assertTrue(falhou.isFailure)
         assertTrue("rollback mantém a conversa bloqueada", requireNotNull(dao.messagingBinding(brunoId)).blocked)
         assertNotNull("rollback mantém o marcador", dao.messagingBinding(marcadorId))
+        assertEquals("rollback mantém junto:", 1, dao.inboundEventCount(juntoEventKey(marcadorId, brunoId)))
         assertTrue("aviso só sai depois de gravar", saiuDaEspera.isEmpty())
 
         db.openHelper.writableDatabase.execSQL("DROP TRIGGER nao_apaga_marcador")
         assertEquals(2, acoes.desbloquear(listOf(brunoId, marcadorId), at("09:12")))
         assertFalse(requireNotNull(dao.messagingBinding(brunoId)).blocked)
         assertNull(dao.messagingBinding(marcadorId))
+        assertEquals(0, dao.inboundEventCount(juntoEventKey(marcadorId, brunoId)))
         assertEquals(listOf(brunoId), saiuDaEspera)
 
         // Parte 2: havendo outra conversa real bloqueada com o mesmo nome (homônimo), o marcador não é apagado junto.
@@ -894,23 +897,58 @@ class ClientesAcoesTest {
         assertEquals(1, acoes.desbloquearDoDesfazer(listOf(brunoId), at("09:14")))
         assertEquals(0, dao.inboundEventCount(soltaEventKey(brunoId)))
 
-        // Parte 4: com duas conversas bloqueadas + marcador com varios:, o 1º desbloqueio protege o marcador e o 2º apaga marcador + varios:.
+        // Parte 4: com duas conversas bloqueadas pelo marcador (varios: + junto:), o 1º desbloqueio protege o marcador e o 2º apaga marcador + marcas.
         val mCaio = preBlockId("k-caio-dois-nums")
         dao.saveMessagingBinding(conversa(felipeId, "Caio", null, paused = true, blocked = true))
         dao.saveMessagingBinding(conversa(gustavoId, "Caio", null, paused = true, blocked = true))
         dao.saveMessagingBinding(conversa(mCaio, "Caio", null, paused = true, blocked = true, lastSeenAt = 0L))
         dao.insertEvent(InboundEventEntity(variosEventKey(mCaio), now))
+        dao.insertEvent(InboundEventEntity(juntoEventKey(mCaio, felipeId), now))
+        dao.insertEvent(InboundEventEntity(juntoEventKey(mCaio, gustavoId), now))
 
         assertEquals(1, acoes.desbloquear(listOf(felipeId, mCaio), at("09:15")))
         assertFalse(dao.messagingBinding(felipeId)!!.blocked)
         assertEquals(1, dao.inboundEventCount(soltaEventKey(felipeId)))
         assertNotNull("enquanto sobra outra conversa bloqueada, o marcador fica", dao.messagingBinding(mCaio))
         assertEquals(1, dao.inboundEventCount(variosEventKey(mCaio)))
+        assertEquals(1, dao.inboundEventCount(juntoEventKey(mCaio, gustavoId)))
 
         assertEquals(2, acoes.desbloquear(listOf(gustavoId, mCaio), at("09:16")))
         assertFalse(dao.messagingBinding(gustavoId)!!.blocked)
         assertEquals(1, dao.inboundEventCount(soltaEventKey(gustavoId)))
         assertNull("ao soltar a última bloqueada de mesmo nome, o marcador sai", dao.messagingBinding(mCaio))
         assertEquals("a marca varios: sai junto do marcador", 0, dao.inboundEventCount(variosEventKey(mCaio)))
+        assertEquals("as marcas junto: saem junto do marcador", 0, dao.inboundEventCount(juntoEventKey(mCaio, felipeId)))
+        assertEquals(0, dao.inboundEventCount(juntoEventKey(mCaio, gustavoId)))
+    }
+
+    @Test
+    fun `unblocking one person keeps a varios marker of another person with the same name when there is no junto`() = runBlocking {
+        // Ana A (2 números, nunca escreveu) foi bloqueada pelos contatos (varios:, sem junto:); Ana B tem conversa bloqueada à mão.
+        val anaB = brunoId
+        val marcadorAnaA = preBlockId("k-ana-a-dois-nums")
+        dao.saveMessagingBinding(conversa(anaB, "Ana", null, paused = true, blocked = true))
+        dao.saveMessagingBinding(conversa(marcadorAnaA, "Ana", null, paused = true, blocked = true, lastSeenAt = 0L))
+        dao.insertEvent(InboundEventEntity(variosEventKey(marcadorAnaA), at("09:00")))
+        dao.insertEvent(InboundEventEntity(marcadoEventKey(marcadorAnaA), at("09:00")))
+
+        assertEquals(1, acoes.desbloquear(listOf(anaB, marcadorAnaA), at("09:12")))
+        assertFalse("Ana B foi desbloqueada", requireNotNull(dao.messagingBinding(anaB)).blocked)
+        assertNotNull("varios: sozinha não prova que são a mesma pessoa: marcador da Ana A fica", dao.messagingBinding(marcadorAnaA))
+        assertEquals(1, dao.inboundEventCount(variosEventKey(marcadorAnaA)))
+        assertEquals(1, dao.inboundEventCount(marcadoEventKey(marcadorAnaA)))
+        assertTrue("a tela mostra o aviso de marcador que ficou", acoes.marcadorQueFicou(listOf(anaB, marcadorAnaA)))
+
+        // Quando junto: prova que a conversa foi bloqueada por aquele marcador com varios:, desbloquear solta os dois e limpa tudo.
+        val anaA1 = felipeId
+        dao.saveMessagingBinding(conversa(anaA1, "Ana", null, paused = true, blocked = true))
+        dao.insertEvent(InboundEventEntity(juntoEventKey(marcadorAnaA, anaA1), at("09:13")))
+        assertEquals(2, acoes.desbloquear(listOf(anaA1, marcadorAnaA), at("09:14")))
+        assertFalse(requireNotNull(dao.messagingBinding(anaA1)).blocked)
+        assertNull(dao.messagingBinding(marcadorAnaA))
+        assertEquals(0, dao.inboundEventCount(variosEventKey(marcadorAnaA)))
+        assertEquals(0, dao.inboundEventCount(marcadoEventKey(marcadorAnaA)))
+        assertEquals(0, dao.inboundEventCount(juntoEventKey(marcadorAnaA, anaA1)))
+        assertFalse(acoes.marcadorQueFicou(listOf(anaA1, marcadorAnaA)))
     }
 }

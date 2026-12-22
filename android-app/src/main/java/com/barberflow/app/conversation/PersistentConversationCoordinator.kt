@@ -12,6 +12,7 @@ import java.time.LocalTime
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.time.format.ResolverStyle
+import java.util.Collections
 import java.util.Locale
 import java.util.UUID
 
@@ -182,6 +183,8 @@ class PersistentConversationCoordinator(
     private val operational: Boolean = false,
     private val pauseGate: suspend (String) -> Boolean = { db.dao().settingsValue()?.paused != false }
 ) {
+    // Cada lote operacional cria uma instância: só respostas PENDING enfileiradas aqui valem como rajada.
+    private val enqueuedOutboxIds = Collections.synchronizedSet(HashSet<String>())
 
     /** Inbound claim, state, reservation and reply commit together or all roll back. */
     suspend fun process(
@@ -192,7 +195,9 @@ class PersistentConversationCoordinator(
         now: Long,
         paused: Boolean = false,
         preservePendingPrompt: Boolean = false,
-    ): ProcessResult = db.withTransaction {
+    ): ProcessResult {
+        var enqueuedId: String? = null
+        val result = db.withTransaction {
         require(eventId.isNotBlank() && conversationId.isNotBlank() && clientId.isNotBlank())
         val dao = db.dao()
         val client = requireNotNull(dao.client(clientId)) { "Cadastre o cliente antes de iniciar a conversa." }
@@ -310,6 +315,7 @@ class PersistentConversationCoordinator(
                     else -> id
                 }
                 check(dao.enqueue(OutboxEntity(id, conversationId, it, key)) != -1L) { "Reply key already exists" }
+                enqueuedId = id
                 id
             }
             return@withTransaction ProcessResult(
@@ -432,6 +438,7 @@ class PersistentConversationCoordinator(
                 else -> "$CONFIRMATION_DEDUP_PREFIX$eventId"
             }
             check(dao.enqueue(OutboxEntity(id, conversationId, it, deduplicationKey)) != -1L) { "Reply key already exists" }
+            enqueuedId = id
             id
         }
         if (outboxId != null) {
@@ -460,6 +467,9 @@ class PersistentConversationCoordinator(
             humanRequested = humanRequested,
             bookingChange = bookingChange,
         )
+        }
+        enqueuedId?.let { enqueuedOutboxIds += it }
+        return result
     }
 
     /**
@@ -491,8 +501,8 @@ class PersistentConversationCoordinator(
     }
 
     /**
-     * O menu salvo em [menu] não chegou ao cliente (FAILED, CANCELLED ou linha inexistente)?
-     * Deve ser avaliado ANTES de [BarberDao.cancelSupersededOutbox], para manter pendentes de rajada válidos.
+     * O menu salvo em [menu] não chegou ao cliente (FAILED, CANCELLED, linha inexistente ou PENDING de lote anterior)?
+     * Deve ser avaliado ANTES de [BarberDao.cancelSupersededOutbox], para manter pendentes de rajada deste lote válidos.
      */
     private suspend fun isMenuUndelivered(conversationId: String, menu: MenuSnapshot?): Boolean {
         if (menu == null) return false
@@ -503,8 +513,12 @@ class PersistentConversationCoordinator(
         }
         val sentId = menu.outboxId ?: return false
         val row = db.dao().outboxMessage(sentId) ?: return true
-        return row.conversationId != conversationId ||
-            (row.state != "SENT" && row.state != "UNCERTAIN" && row.state != "PENDING")
+        if (row.conversationId != conversationId) return true
+        return when (row.state) {
+            "SENT", "UNCERTAIN" -> false
+            "PENDING" -> sentId !in enqueuedOutboxIds
+            else -> true
+        }
     }
 
     /** Compara o antes com o depois: só devolve mudança quando a loja realmente mudou (reserve/cancel/reschedule são idempotentes). */

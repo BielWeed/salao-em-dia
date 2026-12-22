@@ -50,14 +50,14 @@ internal class BlindWindowNotice(
             val entries = if (storedWindow == windowFrom) readEntries().toMutableList() else mutableListOf()
             val existingIndex = entries.indexOfFirst { it.first == conversationId }
             if (storedWindow == windowFrom && existingIndex >= 0 && entries[existingIndex].second == cleanName) {
-                return@synchronized false
+                return@synchronized retryPendingIfUnscheduledLocked()
             }
             if (existingIndex >= 0) {
                 entries[existingIndex] = conversationId to cleanName
             } else if (entries.size < MAX_ENTRIES) {
                 entries += conversationId to cleanName
             } else {
-                return@synchronized false
+                return@synchronized retryPendingIfUnscheduledLocked()
             }
             if (!RobotAlerts.canPost(context)) return@synchronized false
             ensureChannel()
@@ -73,6 +73,19 @@ internal class BlindWindowNotice(
         }
     }
 
+    /**
+     * Reagenda a postagem que ficou pendente no disco (processo morto no atraso de 1 s ou falha na entrega).
+     * Preferência antiga sem a marca de pendência conta como já postada e nunca repete. Nunca lança.
+     */
+    fun retryPending(): Boolean = synchronized(LOCK) {
+        try {
+            retryPendingIfUnscheduledLocked()
+        } catch (error: Exception) {
+            Log.w(TAG, "aviso pendente de clientes sem resposta não saiu: ${error.javaClass.simpleName}")
+            false
+        }
+    }
+
     /** Tira o aviso da bandeja, cancela postagem pendente e limpa os nomes acumulados (apagar dados ou restaurar cópia). Nunca lança. */
     fun clear() = synchronized(LOCK) {
         cancelScheduledPostLocked()
@@ -82,6 +95,19 @@ internal class BlindWindowNotice(
         } catch (error: Exception) {
             Log.w(TAG, "não consegui limpar estado do aviso de clientes sem resposta: ${error.javaClass.simpleName}")
         }
+    }
+
+    private fun retryPendingIfUnscheduledLocked(): Boolean {
+        if (scheduledPost != null) return false
+        if (!preferences.getBoolean(KEY_POST_PENDING, false)) return false
+        if (readEntries().isEmpty()) {
+            preferences.edit().putBoolean(KEY_POST_PENDING, false).apply()
+            return false
+        }
+        if (!RobotAlerts.canPost(context)) return false
+        ensureChannel()
+        if (RobotAlerts.isChannelBlocked(context, CHANNEL_ID)) return false
+        return schedulePostLocked()
     }
 
     private fun schedulePostLocked(): Boolean {
@@ -107,12 +133,18 @@ internal class BlindWindowNotice(
         scheduledPost = null
         scheduledHandler = null
         try {
+            if (!preferences.getBoolean(KEY_POST_PENDING, false)) return@synchronized
             val entries = readEntries()
-            if (entries.isEmpty()) return@synchronized
+            if (entries.isEmpty()) {
+                preferences.edit().putBoolean(KEY_POST_PENDING, false).apply()
+                return@synchronized
+            }
             if (!RobotAlerts.canPost(context)) return@synchronized
             ensureChannel()
             if (RobotAlerts.isChannelBlocked(context, CHANNEL_ID)) return@synchronized
             deliver(build(entries.map { it.second }))
+            // Só limpa depois de entregar: falha na postagem mantém a pendência para a próxima tentativa.
+            preferences.edit().putBoolean(KEY_POST_PENDING, false).apply()
         } catch (error: Exception) {
             Log.w(TAG, "aviso de clientes sem resposta não saiu: ${error.javaClass.simpleName}")
         }
@@ -147,7 +179,11 @@ internal class BlindWindowNotice(
             launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         } else {
             Intent(context, MainActivity::class.java)
-                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                .addFlags(
+                    Intent.FLAG_ACTIVITY_NEW_TASK or
+                        Intent.FLAG_ACTIVITY_SINGLE_TOP or
+                        Intent.FLAG_ACTIVITY_CLEAR_TOP,
+                )
         }
     }
 
@@ -217,6 +253,7 @@ internal class BlindWindowNotice(
         preferences.edit()
             .putLong(KEY_WINDOW_FROM, windowFrom)
             .putString(KEY_ENTRIES, array.toString())
+            .putBoolean(KEY_POST_PENDING, true)
             .apply()
     }
 
@@ -234,6 +271,7 @@ internal class BlindWindowNotice(
         // Chave nova ("window_from"): o valor antigo ("window_until") tinha outro sentido; na atualização a lista recomeça uma vez.
         private const val KEY_WINDOW_FROM = "window_from"
         private const val KEY_ENTRIES = "entries"
+        private const val KEY_POST_PENDING = "post_pending"
         internal const val MAX_NAMES_SHOWN = 5
         internal const val POST_DELAY_MS = 1_000L
         private const val MAX_ENTRIES = 200
