@@ -1,5 +1,6 @@
 package com.barberflow.app.ui
 
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.ui.semantics.SemanticsNode
 import com.barberflow.app.contatos.ContatosResultadoTela
 import com.barberflow.app.contatos.ConversaDoNovo
@@ -95,6 +96,63 @@ class ContatosResultadoTelaTest : ClientesHarness() {
         naoMostra(textoDoDesfazer)
         assertEquals(2, previsoes)
         assertEquals(0, desfeitos)
+    }
+
+    @Test
+    fun `an undo that was confirmed and failed does not ask again when the phone turns`() {
+        resposta = ResultadoDesfazer.Falhou
+        abrir()
+        clicar("Desfazer esta importação")
+        clicar("Desfazer")
+        assertEquals(1, desfeitos)
+
+        girar()
+        naoMostra(textoDoDesfazer)
+        assertEquals("só a pergunta do toque foi feita", 1, previsoes)
+        assertEquals(1, desfeitos)
+    }
+
+    @Test
+    fun `an undo that ends after the phone turned reaches the new screen`() {
+        abrir()
+        mostra("Desfazer esta importação")
+        elenco.desfeito = ResultadoDesfazer.Desfeito(previsaoDoDesenho)
+        settle()
+        naoMostra("Desfazer esta importação")
+    }
+
+    @Test
+    fun `a question left open in one import never opens by itself in the next one`() {
+        val outra = ReciboImportacao(listOf(LinhaImportacao.Bloqueado("Mãe", jaEstava = false)))
+        var atual: ReciboImportacao? = elenco
+        val versao = mutableIntStateOf(0)
+        mostrar {
+            if (versao.intValue >= 0) {
+                atual?.let {
+                    ContatosResultadoTela(
+                        recibo = it,
+                        previsao = { previsoes++; previsaoDoDesenho },
+                        desfazer = { desfeitos++; resposta },
+                        onVerClientes = {},
+                        onFechar = {},
+                    )
+                }
+            }
+        }
+        clicar("Desfazer esta importação")
+        mostra(textoDoDesfazer)
+
+        // O processo morreu no WhatsApp com a pergunta aberta: o estado da Activity volta, o recibo não.
+        atual = null
+        girar()
+        naoMostra(textoDoDesfazer)
+
+        atual = outra
+        versao.intValue++
+        settle()
+        mostra("Desfazer esta importação")
+        naoMostra(textoDoDesfazer)
+        assertEquals("ninguém perguntou nada na importação nova", 1, previsoes)
     }
 
     // ---- 10 ---------------------------------------------------------------------------------------------------------

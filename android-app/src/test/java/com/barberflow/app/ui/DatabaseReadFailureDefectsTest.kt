@@ -23,6 +23,7 @@ import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.state.ToggleableState
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
+import com.barberflow.app.CONVERSATIONS_RETRY_MIN_MS
 import com.barberflow.app.HistoryDataFlows
 import com.barberflow.app.OperationalApp
 import com.barberflow.app.OperationalDataFlows
@@ -509,6 +510,9 @@ class DatabaseReadFailureDefectsTest {
             awaitCondition { attempts.get() >= 2 && secondReadStarted.isCompleted }
             settle()
 
+            // Bem depois do mínimo de 600 ms: enquanto a leitura não responde, o botão continua dizendo que está tentando.
+            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(CONVERSATIONS_RETRY_MIN_MS * 3))
+            settle()
             activity.shows("Não deu para carregar agora", "Tentando…")
             activity.doesNotShow("Tentar de novo", "Devolver ao robô", "Ninguém esperando você")
             activity.assertPolite("Tentando…")

@@ -1,5 +1,8 @@
 package com.barberflow.app.contatos
 
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.room.withTransaction
 import com.barberflow.app.barbearia.isValidClientPhone
 import com.barberflow.app.clientesconversas.ClientesAcoes
@@ -14,6 +17,7 @@ import java.util.concurrent.CancellationException
 import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.withContext
 
@@ -100,8 +104,14 @@ internal class ReciboImportacao internal constructor(
     val bloqueados: Int get() = linhas.count { it is LinhaImportacao.Bloqueado }
     val pulados: Int get() = linhas.count { it is LinhaImportacao.Pulado }
 
-    /** Preenchido quando o Desfazer deu certo: a tela volta a mostrar o que foi desfeito, mesmo depois de girar. */
-    @Volatile internal var desfeito: ResultadoDesfazer.Desfeito? = null
+    /**
+     * Preenchido quando o Desfazer deu certo: a tela volta a mostrar o que foi desfeito, mesmo depois de girar. É estado do Compose
+     * porque um giro no meio da gravação monta a tela nova ANTES de o Desfazer acabar: ela precisa ficar sabendo.
+     */
+    internal var desfeito: ResultadoDesfazer.Desfeito? by mutableStateOf(null)
+
+    /** A pergunta do Desfazer estava aberta: girar não a fecha. Mora no recibo para morrer com ele e nunca abrir em outra importação. */
+    internal var perguntaAberta = false
 
     /** Quantas manutenções do banco tinham terminado quando o recibo nasceu (dentro da transação que gravou): o desfazer só vale no mesmo banco. */
     internal val manutencoesAoGravar: Int = ManutencoesTerminadas.contar()
@@ -536,7 +546,9 @@ internal class ContatosImportacao(
         recibo.desfeito?.let { return it }
         if (!trava.tryLock()) return ResultadoDesfazer.EmAndamento
         try {
-            return withContext(io) {
+            // NonCancellable: girar cancela quem chamou, e um cancelamento logo depois do commit deixava o banco desfeito e o recibo sem
+            // saber. Confirmado o Desfazer, ele vai até o fim e o recibo sempre conta o que aconteceu.
+            return withContext(io + NonCancellable) {
                 recibo.desfeito?.let { return@withContext it }
                 try {
                     // Mesma regra da gravação: nada se desfaz durante uma manutenção, nem com o recibo de um banco que ela trocou.

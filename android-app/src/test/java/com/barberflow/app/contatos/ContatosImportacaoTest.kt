@@ -24,9 +24,14 @@ import com.barberflow.app.messaging.OperationalEvent
 import com.barberflow.app.messaging.OperationalIdentitySource
 import com.barberflow.app.messaging.OperationalMessageProcessor
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.After
@@ -42,6 +47,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import java.time.Instant
+import kotlin.coroutines.CoroutineContext
 
 /**
  * Salvar as escolhas da lista "Contatos do celular" e desfazer (T13). Elenco inventado do desenho (mudancas.md): nada aqui é
@@ -137,6 +143,38 @@ class ContatosImportacaoTest {
     }
 
     private fun recibo(r: ResultadoGravacao): ReciboImportacao = (r as ResultadoGravacao.Gravado).recibo
+
+    /** Segura o que mandam rodar até [soltar]: a Activity some (giro) com o Desfazer já pedido. */
+    private class FilaPresa : CoroutineDispatcher() {
+        private val fila = java.util.concurrent.LinkedBlockingQueue<Runnable>()
+        override fun dispatch(context: CoroutineContext, block: Runnable) { fila += block }
+        fun soltar() { while (true) (fila.poll() ?: return).run() }
+    }
+
+    @Test fun `an undo already confirmed ends and is told to the receipt even when the screen that asked for it is gone`() {
+        val carlos = contato("k-carlos", "Carlos Mendes", "(34) 99321-4455")
+        val r = recibo(gravar(daTela(listOf(carlos), cliqueCliente(carlos)), listOf(carlos)))
+        runBlocking { desfazerComATelaIndoEmbora(r) }
+    }
+
+    private suspend fun desfazerComATelaIndoEmbora(r: ReciboImportacao) = coroutineScope {
+        assertEquals(1, clientes.allClients().size)
+
+        val io = FilaPresa()
+        val outra = ContatosImportacao(db, fonte, agora = { agora }, novoId = { "x" }, onLeftWaiting = {}, io = io)
+        val tela = launch(start = CoroutineStart.UNDISPATCHED) { outra.desfazer(r) }
+        tela.cancel()
+        withTimeout(20_000) {
+            while (r.desfeito == null) {
+                io.soltar()
+                delay(5)
+            }
+        }
+        tela.join()
+
+        assertEquals(listOf("Carlos Mendes"), r.desfeito?.efeito?.saem)
+        assertEquals("o cliente trazido saiu do banco", 0, clientes.allClients().size)
+    }
 
     private fun desfazer(recibo: ReciboImportacao): EfeitoDesfazer =
         (runBlocking { importacao.desfazer(recibo) } as ResultadoDesfazer.Desfeito).efeito

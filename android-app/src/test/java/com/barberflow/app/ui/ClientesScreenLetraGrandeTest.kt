@@ -55,6 +55,8 @@ class ClientesScreenLetraGrandeTest : ClientesTelaHarness() {
         abrirTela(escala = 2f)
         // A 2x o cabeçalho, o cartão do robô e a busca ocupam quase a tela: só o começo da lista existe (a lista é preguiçosa).
         mostra("Trazer dos contatos", "Novo cliente")
+        mostra("Buscar")
+        naoMostra("Buscar por nome ou telefone")
         confereToque("tela 2x")
         clicar("Com você")
         mostra("Instalação")
