@@ -32,14 +32,14 @@ class ClienteLinhaHoraLetraTest : ClientesHarness() {
         }
     }
 
-    private fun comVoce(data: String) = linha("Felipe Ramos", "Pediu o barbeiro", data, terceira = "Volta sozinho às 10:06")
+    private fun comVoce(data: String) = linha("Felipe Ramos", "Pediu atendimento", data, terceira = "Volta sozinho às 10:06")
 
     @Test
     fun `at 2x the lonely hour says it is the last message`() {
         mostrarLinha(comVoce("09:06"), 2f)
         confereInteiro(textoSolto("Última mensagem às 09:06"), "2x")
         naoMostra("09:06")
-        assertTrue(descriptions().toString(), "Felipe Ramos, Pediu o barbeiro, Volta sozinho às 10:06, Última mensagem às 09:06" in descriptions())
+        assertTrue(descriptions().toString(), "Felipe Ramos, Pediu atendimento, Volta sozinho às 10:06, Última mensagem às 09:06" in descriptions())
     }
 
     @Test
