@@ -658,7 +658,7 @@ class ContatosListaTelaTest : ClientesHarness() {
     }
 
     @Test
-    fun `font 1_3x keeps the selector beside the name`() {
+    fun `font 1_3x keeps every text inside the screen`() {
         abrir(escala = 1.3f)
         val tela = roots().first().boundsInRoot
         val bloquear = seletor("Bloquear", "Carlos Mendes").boundsInRoot

@@ -806,12 +806,20 @@ private fun ContatoLinha(
                 Seletor(item, marca, descricaoDoNumero, onTocar, Modifier.fillMaxWidth().padding(top = 4.dp), larguraTotal = true)
             }
             // Letra pouco maior: fica ao lado enquanto o nome não precisar partir uma palavra; senão desce, inteiro.
-            else -> AoLadoOuEmbaixo(
-                principal = { Box(Modifier.padding(vertical = 6.dp)) { linha() } },
-                lateral = { Seletor(item, marca, descricaoDoNumero, onTocar, Modifier, larguraTotal = false) },
-                modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 8.dp),
-                sempreAoLado = escala <= 1f,
-            )
+            else -> {
+                // Ao lado, o número também tem de caber inteiro numa linha: senão o seletor desce, igual em todas as linhas.
+                val estiloDoNumero = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp, lineHeight = 17.sp)
+                val numero = contato.numeros.firstOrNull()?.numero.orEmpty()
+                val medidor = rememberTextMeasurer()
+                val larguraDoNumero = with(LocalDensity.current) { medidor.measure(numero, estiloDoNumero).size.width + 8.dp.roundToPx() }
+                AoLadoOuEmbaixo(
+                    principal = { Box(Modifier.padding(vertical = 6.dp)) { linha() } },
+                    lateral = { Seletor(item, marca, descricaoDoNumero, onTocar, Modifier, larguraTotal = false) },
+                    modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 8.dp),
+                    larguraMinima = larguraDoNumero,
+                    sempreAoLado = escala <= 1f,
+                )
+            }
         }
     }
 }
