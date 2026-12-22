@@ -219,6 +219,37 @@ class SalaoVinculosTest : ShellHarness() {
         naoMostra("Sair sem salvar?", "Novo profissional")
     }
 
+    @Test
+    fun `unticking every box survives rotation and still asks before leaving while the links reload`() {
+        semear()
+        var vinculos: () -> Flow<List<ProfessionalServiceEntity>> = { db.dao().professionalServices() }
+        abrir(vinculos = { vinculos() })
+
+        clicar("Ana")
+        espera("os vínculos precisam chegar") { !desligado("Manicure") }
+        clicar("Manicure")
+        // Ao girar, os vínculos demoram: "nenhuma caixa marcada" não pode ser confundido com "nada mudou".
+        val chegou = CompletableDeferred<Unit>()
+        vinculos = vinculosDepoisDe(chegou)
+        tela!!.recreate()
+        assenta()
+        mostra("Serviços que faz")
+        assertTrue("os vínculos ainda não podem ter chegado", desligado("Manicure"))
+        voltar()
+        mostra("Sair sem salvar?")
+        clicar("Continuar editando")
+
+        chegou.complete(Unit)
+        espera("a tela precisa liberar quando os vínculos chegam") { !desligado("Manicure") }
+        assertEquals("a escolha não pode sumir ao girar", ToggleableState.Off, caixa("Manicure"))
+        voltar()
+        mostra("Sair sem salvar?")
+        clicar("Continuar editando")
+        clicar("Salvar serviços")
+        mostra("Serviços do profissional salvos.")
+        assertEquals(emptyList<String>(), quemFaz("s1"))
+    }
+
     private fun semear() = runBlocking {
         db.dao().saveService(ServiceEntity("s1", "Manicure", 45, 4_500L))
         db.dao().saveProfessional(ProfessionalEntity("p1", "Ana"))

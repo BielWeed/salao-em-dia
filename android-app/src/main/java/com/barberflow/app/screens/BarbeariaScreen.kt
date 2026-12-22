@@ -389,10 +389,14 @@ internal fun BarbeariaScreen(
     }
 
     // Só do Salão: quem faz o serviço também é alteração por salvar. Voltar ao que está gravado (ou ao padrão do novo), não.
-    val hasUnsavedServiceProfessionals = serviceProfessionalsDirty && decodeIdSet(serviceProfessionalIdsJson) != (
-        editingServiceId?.let { id -> data.professionalServices.filter { it.serviceId == id }.map { it.professionalId } }
-            ?: professionals.filter { it.active }.map { it.id }
-        ).toSet()
+    // Vínculos ainda chegando do banco (logo depois de girar): não há com o que comparar, então a marca de mudança vale.
+    val hasUnsavedServiceProfessionals = serviceProfessionalsDirty && (
+        (editingServiceId != null && !data.professionalServicesLoaded) ||
+            decodeIdSet(serviceProfessionalIdsJson) != (
+                editingServiceId?.let { id -> data.professionalServices.filter { it.serviceId == id }.map { it.professionalId } }
+                    ?: professionals.filter { it.active }.map { it.id }
+                ).toSet()
+        )
 
     fun saveServiceActive(targetId: String, active: Boolean, force: Boolean) {
         serviceSheetError = null
@@ -474,9 +478,11 @@ internal fun BarbeariaScreen(
     val effectiveSavedProName = proNameBeingSaved ?: lastSavedProName ?: selectedProfessional?.name.orEmpty()
     val hasUnsavedProName = selectedProfessional != null && editProName.trim() != effectiveSavedProName.trim()
     // Só do Salão: marcar ou desmarcar um serviço que ela faz também conta. Voltar ao que está gravado, não.
-    val hasUnsavedProServices = selectedProfessional != null && editProServicesDirty &&
-        decodeIdSet(editProServiceIdsJson) !=
-        data.professionalServices.filter { it.professionalId == selectedProfessional.id }.mapTo(HashSet()) { it.serviceId }
+    val hasUnsavedProServices = selectedProfessional != null && editProServicesDirty && (
+        !data.professionalServicesLoaded ||
+            decodeIdSet(editProServiceIdsJson) !=
+            data.professionalServices.filter { it.professionalId == selectedProfessional.id }.mapTo(HashSet()) { it.serviceId }
+        )
     val hasUnsavedProDetail = hasUnsavedProName || hasUnsavedProSchedule || hasUnsavedProServices
 
     fun closeProfessionalDetail() {

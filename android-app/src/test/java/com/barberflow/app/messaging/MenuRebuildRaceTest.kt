@@ -856,6 +856,7 @@ class MenuRebuildRaceTest : BarberWaitingTestBase() {
 
     @Test fun `pending services menu from previous batch does not let 2 pick second service and shows services instead`() = runBlocking {
         db.dao().saveService(ServiceEntity("shave", "Barba", 20, 2500))
+        db.dao().saveProfessionalService(ProfessionalServiceEntity("barber", "shave")) // Salão: profissional só atende o serviço vinculado
         clientSays("ps0", "oi", 0)
         assertEquals("MAIN", MenuSnapshot.read(db.menus().get(chat))?.kind)
 
@@ -1570,6 +1571,7 @@ class MenuRebuildRaceTest : BarberWaitingTestBase() {
 
     @Test fun `three separate batches 1 then 2 then 1 with first two deferred send one service list and next number selects`() = runBlocking {
         db.dao().saveService(ServiceEntity("beard", "Barba", 20, 2500))
+        db.dao().saveProfessionalService(ProfessionalServiceEntity("barber", "beard")) // Salão: profissional só atende o serviço vinculado
         clientSays("ts0", "oi", 0)
         assertEquals("MAIN", MenuSnapshot.read(db.menus().get(chat))?.kind)
         val before = sent().size
