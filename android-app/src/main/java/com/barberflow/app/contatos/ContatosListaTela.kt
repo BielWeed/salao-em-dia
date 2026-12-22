@@ -271,6 +271,9 @@ internal fun ContatosListaTela(
         }
         buscarContatos(base, busca)
     }
+    // O cartão "Marcar os N" e a pergunta dele valem SÓ para quem já conversou: a frase da pergunta afirma isso de todos.
+    val podeMarcarTodos = lidos != null && filtro == FiltroContatos.JA_CONVERSARAM && visiveis.size >= 2 &&
+        visiveis.any { it.aceita(TipoEscolha.CLIENTE) && it.chave !in marcas }
     // Com a lista ainda sem ler (ou que falhou) só se sabe o que as marcas guardadas dizem.
     val escolhasDeClientes = if (lidos != null) validas.count { it.tipo == TipoEscolha.CLIENTE } else marcas.values.count { it.tipo == TipoEscolha.CLIENTE }
     val escolhasDeBloqueados = if (lidos != null) validas.count { it.tipo == TipoEscolha.BLOQUEAR } else marcas.values.count { it.tipo == TipoEscolha.BLOQUEAR }
@@ -346,7 +349,11 @@ internal fun ContatosListaTela(
                 FiltrosContatos(
                     filtro = filtro,
                     contagens = if (lidos != null) contagens else null,
-                    onFiltro = { estado.filtro = it },
+                    onFiltro = {
+                        // Depois de girar, a pergunta "Marcar os N" espera a leitura com as abas à mostra: quem troca de aba desistiu dela.
+                        estado.confirmarMarcar = false
+                        estado.filtro = it
+                    },
                     modifier = Modifier.padding(top = if (telaBaixa) 0.dp else 4.dp),
                 )
             }
@@ -392,8 +399,6 @@ internal fun ContatosListaTela(
                         )
                     }
                     else -> {
-                        val podeMarcarTodos = filtro == FiltroContatos.JA_CONVERSARAM && visiveis.size >= 2 &&
-                            visiveis.any { it.aceita(TipoEscolha.CLIENTE) && it.chave !in marcas }
                         // Outra aba ou outra busca começa do topo: senão a lista segurava a posição e "Marcar os N" ficava acima
                         // da vista. A mesma aba depois de girar o aparelho continua onde estava.
                         val rolagem = key(filtro, busca) { rememberLazyListState() }
@@ -475,8 +480,9 @@ internal fun ContatosListaTela(
     }
 
     if (estado.confirmarMarcar && lidos != null && bancoCarregado) {
-        if (visiveis.isEmpty()) {
-            // Os contatos, os clientes e os vínculos já chegaram e ninguém sobrou para marcar: fecha sem piscar "Marcar os 0".
+        if (!podeMarcarTodos) {
+            // Os contatos, os clientes e os vínculos já chegaram e o cartão não existe mais (outra aba, ou ninguém sobrou para marcar):
+            // a pergunta dele fecha junto, sem piscar "Marcar os 0".
             LaunchedEffect(Unit) { estado.confirmarMarcar = false }
         } else {
             val pulados = visiveis.count { it.aceita(TipoEscolha.CLIENTE) && it.chave !in marcas && it.perguntaNumero() }

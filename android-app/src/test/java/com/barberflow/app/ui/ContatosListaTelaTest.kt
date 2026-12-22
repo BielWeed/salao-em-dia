@@ -736,6 +736,64 @@ class ContatosListaTelaTest : ClientesHarness() {
     }
 
     @Test
+    fun `changing the tab while the list is read again after rotating gives up on marcar os N`() = trocarDeAbaNaReleitura(falhaAntes = false)
+
+    @Test
+    fun `changing the tab on a failed reading after rotating gives up on marcar os N`() = trocarDeAbaNaReleitura(falhaAntes = true)
+
+    /** Pergunta aberta em "Já conversaram", giro, e a dona toca em "Todos" antes de a releitura responder (ou depois de ela falhar). */
+    private fun trocarDeAbaNaReleitura(falhaAntes: Boolean) {
+        val (contatos, bindings, donos) = quatorzeQueConversaram()
+        val fonte = FonteLenta().apply { proxima.complete(lidos(contatos)) }
+        mostrar { ContatosListaDialogo(fonte, donos, bindings, onSalvar = { salvos += it }, onFechar = { fechou++ }) }
+        settle()
+        clicar("Já conversaram")
+        clicar("Marcar os 14 como cliente")
+        mostra("Marcar os 14 como cliente?")
+
+        var releitura = CompletableDeferred<LeituraContatos>()
+        fonte.proxima = releitura
+        girar()
+        naoMostra("Marcar os 14 como cliente?")
+        if (falhaAntes) {
+            releitura.complete(LeituraContatos.Falhou)
+            settle()
+        }
+        clicar("Todos")
+        if (falhaAntes) {
+            releitura = CompletableDeferred()
+            fonte.proxima = releitura
+            clicar("Tentar de novo")
+        }
+        releitura.complete(lidos(contatos))
+        settle()
+
+        mostra("André Souza")
+        assertTrue("nenhuma pergunta de marcar todos em 'Todos': ${texts()}", texts().none { it.startsWith("Marcar os ") })
+        mostra("Nada escolhido ainda")
+
+        clicar("Já conversaram")
+        mostra("Marcar os 14 como cliente")
+        naoMostra("Marcar os 14 como cliente?")
+    }
+
+    @Test
+    fun `marcar os N closes when after rotating the only one left to mark is gone`() {
+        val (contatos, bindings, donos) = quatorzeQueConversaram()
+        val donosAtuais = mutableStateOf(donos)
+        mostrar { ContatosListaDialogo(FonteFalsa(lidos(contatos)), donosAtuais.value, bindings, onSalvar = { salvos += it }, onFechar = { fechou++ }) }
+        settle()
+        clicar("Já conversaram")
+        clicar("Marcar os 14 como cliente")
+        mostra("Marcar os 14 como cliente?")
+
+        // Enquanto girava, todos viraram clientes: há 14 na aba e nenhum para marcar.
+        donosAtuais.value = contatos.mapIndexed { i, c -> cliente("c-$i", c.nome, c.numeros.first().numero) }
+        girar()
+        assertTrue("sem ninguém para marcar não há pergunta: ${texts()}", texts().none { it.startsWith("Marcar os ") })
+    }
+
+    @Test
     fun `a search with no result never says that nobody talked to you`() {
         val (contatos, bindings, donos) = quatorzeQueConversaram()
         mostrar {
