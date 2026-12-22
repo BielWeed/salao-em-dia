@@ -4,7 +4,6 @@ import android.content.ContentResolver
 import android.database.Cursor
 import android.provider.ContactsContract.CommonDataKinds.Phone
 import com.barberflow.app.barbearia.MIN_PHONE_DIGITS
-import com.barberflow.app.barbearia.digitsOnly
 import com.barberflow.app.barbearia.phoneComparisonKey
 import com.barberflow.app.barbearia.phonesMatchForComparison
 import java.text.Collator
@@ -50,8 +49,7 @@ internal data class ContatoCelular(
 internal fun numeroNormalizadoConfiavel(bruto: String?): String? {
     val texto = bruto?.trim().orEmpty()
     if (!texto.startsWith("+")) return null
-    if (digitsOnly(texto).length < MIN_PHONE_DIGITS) return null
-    return texto.takeIf { phoneComparisonKey(it).isNotEmpty() }
+    return texto.takeIf { phoneComparisonKey(it).length >= MIN_PHONE_DIGITS }
 }
 
 /** As formas de um número que o app sabe comparar: o que o dono vê (se der) e o normalizado confiável (se houver). */
@@ -65,8 +63,13 @@ internal fun NumeroContato.formasParaComparar(): List<String> {
 
 internal fun NumeroContato.temDdd(): Boolean = formasParaComparar().any { phoneComparisonKey(it).length >= 10 }
 
-/** O mesmo telefone: alguma forma de um bate com alguma forma do outro (máscara, +55, 9º dígito, falta do DDD, operadora). */
+/**
+ * O mesmo telefone: quando os dois têm alguma forma com DDD (inclusive pelo número normalizado), compara só as formas com
+ * DDD ([mesmoTelefoneSemDuvidaDeDdd]); quando só um ou nenhum tem DDD, compara todas as formas (máscara, +55, 9º dígito,
+ * falta do DDD, operadora).
+ */
 internal fun mesmoTelefone(a: NumeroContato, b: NumeroContato): Boolean {
+    if (a.temDdd() && b.temDdd()) return mesmoTelefoneSemDuvidaDeDdd(a, b)
     val formasB = b.formasParaComparar()
     return a.formasParaComparar().any { fa -> formasB.any { fb -> phonesMatchForComparison(fa, fb) } }
 }
@@ -90,22 +93,48 @@ internal fun mesmoTelefoneSemDuvidaDeDdd(a: NumeroContato, b: NumeroContato): Bo
  * inteira a cada pergunta (o que gasta tempo ao quadrado com o número de contatos marcados).
  *
  * A resposta é a de `lista.any { mesmoTelefone(it, numero) }`: cada forma guardada vai para um balde pelos 8 últimos dígitos da
- * chave de comparação, e a pergunta só compara, com [phonesMatchForComparison], as formas do MESMO balde. Isso não deixa
- * ninguém de fora porque, para duas formas serem o mesmo telefone, ou as chaves são iguais, ou uma é a outra sem o DDD (o final
- * de 8 ou 9 dígitos), ou os dois são internacionais com os mesmos dígitos: nos três casos os 8 últimos dígitos coincidem. Um
- * teste confere a equivalência com a varredura em muitas escritas do mesmo número.
+ * chave de comparação, separando as formas com DDD de quem tem DDD, as formas sem DDD de quem também tem DDD, e as formas de quem
+ * não tem DDD em nenhuma forma. Assim, quando os dois lados têm DDD só as formas com DDD se comparam; quando só um (ou nenhum)
+ * lado tem DDD, todas as formas entram. Em qualquer caso, duas formas só casam com [phonesMatchForComparison] se os 8 últimos
+ * dígitos da chave coincidem. Um teste confere a equivalência com a varredura em muitas escritas do mesmo número.
  */
 internal class TelefonesVistos {
-    private val baldes = HashMap<String, ArrayList<String>>()
+    private val comDdd = HashMap<String, ArrayList<String>>()
+    private val semDddDeQuemTemDdd = HashMap<String, ArrayList<String>>()
+    private val deQuemNaoTemDdd = HashMap<String, ArrayList<String>>()
 
     fun adicionar(numero: NumeroContato) {
-        for (forma in numero.formasParaComparar()) baldes.getOrPut(balde(forma)) { ArrayList(1) } += forma
+        val formas = numero.formasParaComparar()
+        if (formas.isEmpty()) return
+        val temDdd = formas.any { phoneComparisonKey(it).length >= 10 }
+        for (forma in formas) {
+            val key = phoneComparisonKey(forma)
+            val destino = when {
+                !temDdd -> deQuemNaoTemDdd
+                key.length >= 10 -> comDdd
+                else -> semDddDeQuemTemDdd
+            }
+            destino.getOrPut(key.takeLast(8)) { ArrayList(1) } += forma
+        }
     }
 
-    fun contem(numero: NumeroContato): Boolean =
-        numero.formasParaComparar().any { forma ->
+    fun contem(numero: NumeroContato): Boolean {
+        val formas = numero.formasParaComparar()
+        if (formas.isEmpty()) return false
+        val formasComDdd = formas.filter { phoneComparisonKey(it).length >= 10 }
+        return if (formasComDdd.isNotEmpty()) {
+            bate(comDdd, formasComDdd) || bate(deQuemNaoTemDdd, formas)
+        } else {
+            bate(comDdd, formas) || bate(semDddDeQuemTemDdd, formas) || bate(deQuemNaoTemDdd, formas)
+        }
+    }
+
+    private fun bate(baldes: HashMap<String, ArrayList<String>>, formas: List<String>): Boolean {
+        if (baldes.isEmpty()) return false
+        return formas.any { forma ->
             baldes[balde(forma)]?.any { guardada -> phonesMatchForComparison(guardada, forma) } == true
         }
+    }
 
     private fun balde(forma: String): String = phoneComparisonKey(forma).takeLast(8)
 }

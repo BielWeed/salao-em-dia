@@ -25,7 +25,6 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.ModalBottomSheetProperties
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SheetValue
@@ -68,6 +67,8 @@ import com.barberflow.app.screens.canDismissClientesSheet
 import com.barberflow.app.screens.clientesNowEpochMs
 import com.barberflow.app.screens.mergeEditedClient
 import com.barberflow.app.ui.FeedbackNotice
+import com.barberflow.app.ui.FolhaSemVoltarProprio
+import com.barberflow.app.ui.VoltarDaFolha
 import com.barberflow.app.ui.runInsideOverlay
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -184,10 +185,15 @@ internal fun ClienteEditarSheet(
     ModalBottomSheet(
         onDismissRequest = { if (canDismissClientesSheet(ocupadoAgora)) onFechar() },
         sheetState = sheetState,
-        properties = ModalBottomSheetProperties(shouldDismissOnBackPress = canDismissClientesSheet(host.busy)),
+        properties = FolhaSemVoltarProprio,
         containerColor = MaterialTheme.colorScheme.surface,
         shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
     ) {
+        VoltarDaFolha(
+            sheetState,
+            podeFechar = canDismissClientesSheet(host.busy),
+            onFechar = { if (canDismissClientesSheet(ocupadoAgora)) onFechar() },
+        )
         val cores = MaterialTheme.colorScheme
         Column(
             modifier = Modifier

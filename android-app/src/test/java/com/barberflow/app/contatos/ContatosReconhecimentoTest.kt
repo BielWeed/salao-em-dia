@@ -523,4 +523,107 @@ class ContatosReconhecimentoTest {
         assertTrue(resultado.none { it.nomeRepetido })
         assertTrue(resultado.all { it.marcadorId == preBlockId("k-g1") })
     }
+
+    @Test
+    fun `contact typed without area code normalized to 34 never matches or confirms a 11 client with the same subscriber`() {
+        val contatoMg = ContatoCelular(1L, "k-maria", "Maria", listOf(NumeroContato("99877-1203", "+5534998771203", 2, null)))
+        val clienteSp = cliente("c-sp", "Maria SP", "(11) 99877-1203")
+        val clienteMg = cliente("c-mg", "Maria MG", "(34) 99877-1203")
+        val clienteSemDdd = cliente("c-sem", "Maria Sem DDD", "99877-1203")
+
+        // Contra cliente confirmado (11): não é cliente.
+        val contraSp = reconhecer(contatoMg, clientes = listOf(clienteSp), conversas = emptyList()).single()
+        assertEquals(Reconhecimento.Livre, contraSp.reconhecimento)
+
+        // Contra cliente provisório (11) com mesmo nome na conversa: não é cliente e não confirma provisório.
+        val provSp = cliente("c-prov-sp", "Maria", "(11) 99877-1203", source = "whatsapp", confirmado = false)
+        val convMaria = conversa("wa:maria", "Maria", "c-prov-sp")
+        val contraProvSp = reconhecer(contatoMg, clientes = listOf(provSp), conversas = listOf(convMaria)).single()
+        assertEquals(Reconhecimento.JaConversou("wa:maria"), contraProvSp.reconhecimento)
+        assertNull("DDD 34 (normalizado) não pode confirmar provisório de DDD 11", contraProvSp.provisorioId)
+
+        // Mesmo DDD (34): continua reconhecendo cliente e confirmando provisório.
+        val contraMg = reconhecer(contatoMg, clientes = listOf(clienteMg), conversas = emptyList()).single()
+        assertEquals(Reconhecimento.JaECliente("c-mg"), contraMg.reconhecimento)
+        val provMg = cliente("c-prov-mg", "Maria", "(34) 99877-1203", source = "whatsapp", confirmado = false)
+        val convMariaMg = conversa("wa:maria", "Maria", "c-prov-mg")
+        val contraProvMg = reconhecer(contatoMg, clientes = listOf(provMg), conversas = listOf(convMariaMg)).single()
+        assertEquals(Reconhecimento.JaConversou("wa:maria"), contraProvMg.reconhecimento)
+        assertEquals("c-prov-mg", contraProvMg.provisorioId)
+
+        // Só um lado com DDD: segue a regra de mesmoTelefone e continua casando.
+        val contraSemDdd = reconhecer(contatoMg, clientes = listOf(clienteSemDdd), conversas = emptyList()).single()
+        assertEquals(Reconhecimento.JaECliente("c-sem"), contraSemDdd.reconhecimento)
+        val contatoSemDdd = contato("k-sem", "Maria", "99877-1203")
+        val semDddContraSp = reconhecer(contatoSemDdd, clientes = listOf(clienteSp), conversas = emptyList()).single()
+        assertEquals(Reconhecimento.JaECliente("c-sp"), semDddContraSp.reconhecimento)
+    }
+
+    @Test
+    fun `phone lookup by index with normalized numbers gives the same answer as mesmoTelefone`() {
+        val random = Random(20261222)
+        val ddds = listOf("34", "11", "21")
+        val assinantes = (0 until 20).map { (if (it % 4 == 0) "3" else "9") + "%08d".format(random.nextInt(90_000_000) + 10_000_000) }
+        fun telefoneCliente(): String {
+            val ass = assinantes[random.nextInt(assinantes.size)]
+            val ddd = ddds[random.nextInt(ddds.size)]
+            return when (random.nextInt(9)) {
+                0 -> "($ddd) ${ass.take(5)}-${ass.drop(5)}"
+                1 -> "+55 $ddd $ass"
+                2 -> ass
+                3 -> if (ass.startsWith("9")) "($ddd) ${ass.drop(1)}" else "($ddd) $ass"
+                4 -> "0$ddd $ass,12"
+                5 -> "+1 415 ${ass.takeLast(7)}"
+                6 -> ass.takeLast(5)
+                7 -> ""
+                else -> "+55 12"
+            }
+        }
+        fun numeroContato(): NumeroContato {
+            val ass = assinantes[random.nextInt(assinantes.size)]
+            val ddd = ddds[random.nextInt(ddds.size)]
+            val dddNorm = ddds[random.nextInt(ddds.size)]
+            val texto = when (random.nextInt(6)) {
+                0 -> ass
+                1 -> "($ddd) $ass"
+                2 -> "+55 $ddd $ass"
+                3 -> "+1 415 ${ass.takeLast(7)}"
+                4 -> ass.takeLast(5)
+                else -> "015 $ddd $ass"
+            }
+            val normalizado = when (random.nextInt(3)) {
+                0 -> "+55$dddNorm$ass"
+                1 -> "+1415${ass.takeLast(7)}"
+                else -> null
+            }
+            return NumeroContato(texto, normalizado, 2, null)
+        }
+        val todosClientes = (0 until 50).map { cliente("c-%02d".format(it), "Cliente $it", telefoneCliente()) }
+        val todosContatos = (0 until 250).map { i ->
+            ContatoCelular(i.toLong(), "k-$i", "Contato $i", List(1 + random.nextInt(2)) { numeroContato() })
+        }
+
+        val resultado = reconhecerContatos(todosContatos, todosClientes, emptyList())
+
+        var achados = 0
+        var conflitosDdd = 0
+        for ((i, contato) in todosContatos.withIndex()) {
+            val esperado = todosClientes.sortedBy { it.id }.firstOrNull { cli ->
+                val alvo = NumeroContato(cli.phone, null, 0, null)
+                contato.numeros.any { mesmoTelefone(it, alvo) }
+            }
+            val obtido = (resultado[i].reconhecimento as? Reconhecimento.JaECliente)?.clientId
+            assertEquals("contato $i ${contato.numeros}", esperado?.id, obtido)
+            if (esperado != null) {
+                achados++
+            } else {
+                val casariaSemFiltro = todosClientes.any { cli ->
+                    contato.numeros.any { n -> n.formasParaComparar().any { phonesMatchForComparison(cli.phone, it) } }
+                }
+                if (casariaSemFiltro) conflitosDdd++
+            }
+        }
+        assertTrue("achados=$achados", achados > 20)
+        assertTrue("conflitosDdd=$conflitosDdd", conflitosDdd > 10)
+    }
 }

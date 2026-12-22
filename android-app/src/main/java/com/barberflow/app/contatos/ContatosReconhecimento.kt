@@ -56,39 +56,66 @@ internal data class ContatoReconhecido(
 }
 
 private const val SUFIXO = 8
+private const val DIGITOS_COM_DDD = 10
 
-private fun sufixoDaChave(chave: String): String = chave.takeLast(SUFIXO)
+private fun sufixoDaChave(key: String): String = key.takeLast(SUFIXO)
 
 /**
- * Procura o cliente de menor id cujo telefone é o de algum número do contato. Dois telefones só combinam se a chave de
- * comparação termina nos mesmos 8 dígitos (máscara, +55, zero de tronco, 9º dígito e falta do DDD só mexem no começo);
- * por isso o índice abaixo só poupa comparações e o resultado é o mesmo de comparar com todos.
+ * Procura o cliente de menor id cujo telefone é o de algum número do contato, seguindo a mesma regra de [mesmoTelefone]
+ * (quando os dois lados têm DDD — inclusive pelo número normalizado — só as formas com DDD se comparam; quando só um ou
+ * nenhum tem DDD, todas as formas entram). Dois telefones com 8+ dígitos só combinam se a chave de comparação termina nos
+ * mesmos 8 dígitos; por isso os baldes por sufixo (separando clientes com e sem DDD) poupam comparações com o mesmo
+ * resultado de varrer todos os clientes com [mesmoTelefone].
  */
 private class ProcuraPorTelefone(clientes: List<ClientEntity>) {
-    private val porSufixo = HashMap<String, MutableList<ClientEntity>>()
+    private val comDddPorSufixo = HashMap<String, MutableList<ClientEntity>>()
+    private val semDddPorSufixo = HashMap<String, MutableList<ClientEntity>>()
     private val curtos = ArrayList<ClientEntity>()
 
     init {
         for (cliente in clientes.sortedBy { it.id }) {
             if (cliente.phone.isBlank()) continue
-            val chave = phoneComparisonKey(cliente.phone)
-            if (chave.isEmpty()) continue
-            if (chave.length < SUFIXO) curtos += cliente else porSufixo.getOrPut(sufixoDaChave(chave)) { ArrayList() } += cliente
+            val key = phoneComparisonKey(cliente.phone)
+            if (key.isEmpty()) continue
+            when {
+                key.length < SUFIXO -> curtos += cliente
+                key.length >= DIGITOS_COM_DDD -> comDddPorSufixo.getOrPut(sufixoDaChave(key)) { ArrayList() } += cliente
+                else -> semDddPorSufixo.getOrPut(sufixoDaChave(key)) { ArrayList() } += cliente
+            }
         }
     }
-
-    private val todos: List<ClientEntity> = (porSufixo.values.flatten() + curtos).sortedBy { it.id }
 
     /** [exceto]: o provisório desta mesma pessoa, que não conta como "já é cliente". */
     fun cliente(contato: ContatoCelular, exceto: String? = null): ClientEntity? {
         var melhor: ClientEntity? = null
-        for (forma in contato.numeros.flatMap { it.formasParaComparar() }) {
-            val chave = phoneComparisonKey(forma)
-            if (chave.isEmpty()) continue
-            val candidatos = if (chave.length < SUFIXO) todos else (porSufixo[sufixoDaChave(chave)].orEmpty() + curtos)
+        fun conferir(candidatos: List<ClientEntity>?, forma: String) {
+            if (candidatos == null) return
             for (cliente in candidatos) {
-                if (cliente.id == exceto || (melhor != null && melhor.id <= cliente.id)) continue
-                if (phonesMatchForComparison(cliente.phone, forma)) melhor = cliente
+                if (cliente.id == exceto) continue
+                val atual = melhor
+                if (atual != null && atual.id <= cliente.id) break
+                if (phonesMatchForComparison(cliente.phone, forma)) {
+                    melhor = cliente
+                    break
+                }
+            }
+        }
+        for (numero in contato.numeros) {
+            val formas = numero.formasParaComparar()
+            if (formas.isEmpty()) continue
+            val numeroTemDdd = formas.any { phoneComparisonKey(it).length >= DIGITOS_COM_DDD }
+            for (forma in formas) {
+                val key = phoneComparisonKey(forma)
+                if (key.isEmpty()) continue
+                if (key.length < SUFIXO) {
+                    conferir(curtos, forma)
+                } else {
+                    val sufixo = sufixoDaChave(key)
+                    if (!numeroTemDdd || key.length >= DIGITOS_COM_DDD) {
+                        conferir(comDddPorSufixo[sufixo], forma)
+                    }
+                    conferir(semDddPorSufixo[sufixo], forma)
+                }
             }
         }
         return melhor
@@ -190,11 +217,13 @@ internal fun reconhecerContatos(
     }
 }
 
-private fun ContatoCelular.temOTelefone(telefone: String): Boolean =
-    numeros.any { numero -> numero.formasParaComparar().any { phonesMatchForComparison(telefone, it) } }
+private fun ContatoCelular.temOTelefone(telefone: String): Boolean {
+    val alvo = NumeroContato(telefone, null, 0, null)
+    return numeros.any { mesmoTelefone(it, alvo) }
+}
 
 /** Quantos telefones diferentes o contato tem (o mesmo telefone com e sem DDD, +55 ou operadora conta uma vez). */
-private fun numerosDiferentes(contato: ContatoCelular): Int {
+internal fun numerosDiferentes(contato: ContatoCelular): Int {
     val lista = ArrayList<NumeroContato>(contato.numeros.size)
     for (numero in contato.numeros) juntarNumero(lista, numero)
     return lista.size

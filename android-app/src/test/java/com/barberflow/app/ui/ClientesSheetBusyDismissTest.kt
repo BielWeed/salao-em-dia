@@ -51,6 +51,7 @@ import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.LocalTime
 import java.time.ZoneId
+import org.junit.Assert.assertEquals
 
 class ClientesSheetBusyTestActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -207,6 +208,12 @@ class ClientesSheetBusyDismissTest {
         assertTrue(message, condition())
     }
 
+    /** Altura do botão na janela da folha: a folha que desliza para fora (o defeito) muda este número, mesmo com o texto ainda montado. */
+    private fun ClientesSheetBusyTestActivity.topOf(label: String): Float =
+        roots(this).asReversed().flatMap { it.walk().toList() }
+            .first { it.config.getOrNull(SemanticsProperties.Text).orEmpty().any { text -> text.text == label } }
+            .boundsInWindow.top
+
     @Test
     fun `K2 ClientesScreen edit sheet ignores back and sheet dismiss after becoming busy and closes when idle`() {
         val data = sampleData()
@@ -241,8 +248,11 @@ class ClientesSheetBusyDismissTest {
         assertNotNull("esperava ModalBottomSheet aberto enquanto busy = true", sheetDialog)
 
         // Voltar não pode fechar enquanto busy = true.
+        repeat(5) { settle() }
+        val topBeforeBack = activity.topOf("Salvar cliente")
         sheetDialog!!.onBackPressedDispatcher.onBackPressed()
-        settle()
+        repeat(5) { settle() }
+        assertEquals("a folha não pode deslizar para fora no voltar enquanto salva", topBeforeBack, activity.topOf("Salvar cliente"), 1f)
         assertTrue("folha não pode fechar no voltar enquanto busy = true", sheetDialog.isShowing)
         activity.shows("Editar cliente", "Salvar cliente")
 

@@ -519,6 +519,7 @@ internal fun buildDayTimeline(
     val bookedRows = dayAppointments.map { AgendaTimelineRow.Booked(it) }
     val hasOtherProfessionalAppointments = focusedProfessionalId != null &&
         dayAppointments.any { item ->
+            if (item.isCancelled) return@any false
             val professionalId = item.professionalId.ifBlank {
                 allAppointments.firstOrNull { it.id == item.id }?.professionalId.orEmpty()
             }

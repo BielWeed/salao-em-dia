@@ -205,18 +205,25 @@ private fun brazilianKeysMatchWithOptionalDdd(first: String, second: String): Bo
     }
 }
 
+/** Remove pausa/ramal a partir da primeira vírgula ou ponto e vírgula, só para comparação/busca. */
+private fun trimForComparison(raw: String): String {
+    val cut = raw.indexOfFirst { it == ',' || it == ';' }
+    return (if (cut >= 0) raw.substring(0, cut) else raw).trim()
+}
+
 /**
  * Chave de comparação de telefone usada apenas para aviso de duplicidade e busca na tela
  * (não altera o texto salvo no banco nem [normalizedPhoneDigits]).
  *
- * Para números brasileiros: remove DDI `55` (12–13 dígitos, 14 dígitos com `550` + DDD, `0055`
- * seguido de DDD válido + 8 ou 9 dígitos — com ou sem zero de tronco — ou busca começando com
- * `+55` quando [stripExplicitPlus55] é verdadeiro), remove `0` + operadora de 2 dígitos quando
- * sobra um número brasileiro completo (DDD válido + 8 ou 9 dígitos), remove o zero de tronco
- * antes do DDD e trata celular de 8 dígitos começando em `6..9` como equivalente a `9` + 8 dígitos.
+ * Corta pausa/ramal no primeiro `,` ou `;` antes de extrair dígitos. Para números brasileiros:
+ * remove DDI `55` (12–13 dígitos, 14 dígitos com `550` + DDD, `0055` seguido de DDD válido +
+ * 8 ou 9 dígitos — com ou sem zero de tronco — ou busca começando com `+55` quando
+ * [stripExplicitPlus55] é verdadeiro), remove `0` + operadora de 2 dígitos quando sobra um
+ * número brasileiro completo (DDD válido + 8 ou 9 dígitos), remove o zero de tronco antes do
+ * DDD e trata celular de 8 dígitos começando em `6..9` como equivalente a `9` + 8 dígitos.
  */
 internal fun phoneComparisonKey(raw: String, stripExplicitPlus55: Boolean = false): String {
-    val trimmed = raw.trim()
+    val trimmed = trimForComparison(raw)
     val digits = digitsOnly(trimmed)
     if (digits.isEmpty()) return ""
     if (isForeignPhone(trimmed, digits)) return digits
@@ -231,13 +238,13 @@ internal fun phoneComparisonKey(raw: String, stripExplicitPlus55: Boolean = fals
 }
 
 /**
- * Compara dois telefones completos para aviso de duplicidade na tela, ignorando máscara, DDI 55,
- * zero de tronco e ausência do 9º dígito em celulares, além de comparar número sem DDD (8–9 dígitos)
- * com o final de um número brasileiro com DDD.
+ * Compara dois telefones completos para aviso de duplicidade na tela, ignorando máscara, pausa/ramal
+ * após `,` ou `;`, DDI 55, zero de tronco e ausência do 9º dígito em celulares, além de comparar
+ * número sem DDD (8–9 dígitos) com o final de um número brasileiro com DDD.
  */
 internal fun phonesMatchForComparison(firstPhone: String, secondPhone: String): Boolean {
-    val firstTrimmed = firstPhone.trim()
-    val secondTrimmed = secondPhone.trim()
+    val firstTrimmed = trimForComparison(firstPhone)
+    val secondTrimmed = trimForComparison(secondPhone)
     val firstDigits = digitsOnly(firstTrimmed)
     val secondDigits = digitsOnly(secondTrimmed)
     if (firstDigits.isEmpty() || secondDigits.isEmpty()) return false
@@ -253,15 +260,16 @@ internal fun phonesMatchForComparison(firstPhone: String, secondPhone: String): 
 }
 
 /**
- * Compara dígitos do telefone com a busca de dígitos tratando DDI brasileiro `55` (inclusive busca
- * parcial começando com `+55`), zero de tronco, celular com/sem 9º dígito e número sem DDD.
+ * Compara dígitos do telefone com a busca de dígitos tratando pausa/ramal após `,` ou `;`, DDI
+ * brasileiro `55` (inclusive busca parcial começando com `+55`), zero de tronco, celular com/sem
+ * 9º dígito e número sem DDD.
  */
 internal fun phoneMatchesDigitQuery(phone: String, queryDigits: String): Boolean {
-    val trimmedQuery = queryDigits.trim()
+    val trimmedQuery = trimForComparison(queryDigits)
     val rawQueryDigits = digitsOnly(trimmedQuery)
     if (rawQueryDigits.isEmpty()) return false
 
-    val trimmedPhone = phone.trim()
+    val trimmedPhone = trimForComparison(phone)
     val rawPhoneDigits = digitsOnly(trimmedPhone)
     if (rawPhoneDigits.isEmpty()) return false
 

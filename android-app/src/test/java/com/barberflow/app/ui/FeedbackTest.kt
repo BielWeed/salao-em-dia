@@ -82,15 +82,17 @@ class FeedbackTest {
             IllegalArgumentException("bad"),
             IllegalStateException("boom"),
         )) {
+            val busyLog = mutableListOf<Boolean>()
             coroutineScope {
                 val execute = operationalExecute(
                     scope = this,
                     dispatcher = Dispatchers.Unconfined,
-                    onBusyChange = {},
+                    onBusyChange = { busyLog += it },
                     onFeedback = { text, kind -> shown += text to kind },
                 )
                 execute { throw failure }
             }
+            assertEquals("busy precisa voltar a falso após ${failure::class.simpleName}", listOf(true, false), busyLog)
         }
         assertEquals(
             listOf(

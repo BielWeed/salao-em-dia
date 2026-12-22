@@ -1,6 +1,5 @@
 package com.barberflow.app.clientesconversas
 
-import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -31,7 +30,6 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.ModalBottomSheetProperties
 import androidx.compose.material3.SheetValue
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -81,6 +79,8 @@ import com.barberflow.app.screens.ScreenHost
 import com.barberflow.app.screens.canDismissClientesSheet
 import com.barberflow.app.screens.clientesNowEpochMs
 import com.barberflow.app.ui.FeedbackNotice
+import com.barberflow.app.ui.FolhaSemVoltarProprio
+import com.barberflow.app.ui.VoltarDaFolha
 import com.barberflow.app.ui.runInsideOverlay
 import com.barberflow.app.ui.theme.BarberColors
 import kotlinx.coroutines.Dispatchers
@@ -434,16 +434,23 @@ internal fun ClienteDetalheSheet(
         skipPartiallyExpanded = true,
         confirmValueChange = { alvo -> alvo != SheetValue.Hidden || canDismissClientesSheet(ocupadoAgora) },
     )
-    BackHandler(enabled = etapa != Etapa.DETALHE && !host.busy) {
-        if (etapa == Etapa.ESCOLHER) escolhendo = null else corrigindo = null
-    }
     ModalBottomSheet(
         onDismissRequest = { if (canDismissClientesSheet(ocupadoAgora)) onFechar() },
         sheetState = sheetState,
-        properties = ModalBottomSheetProperties(shouldDismissOnBackPress = canDismissClientesSheet(host.busy) && etapa == Etapa.DETALHE),
+        properties = FolhaSemVoltarProprio,
         containerColor = MaterialTheme.colorScheme.surface,
         shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
     ) {
+        VoltarDaFolha(
+            sheetState,
+            podeFechar = canDismissClientesSheet(host.busy),
+            onFechar = { if (canDismissClientesSheet(ocupadoAgora)) onFechar() },
+            passoAnterior = when (etapa) {
+                Etapa.DETALHE -> null
+                Etapa.CORRIGIR -> ({ corrigindo = null })
+                Etapa.ESCOLHER -> ({ escolhendo = null })
+            },
+        )
         when (etapa) {
             Etapa.DETALHE -> Column(
                 modifier = Modifier

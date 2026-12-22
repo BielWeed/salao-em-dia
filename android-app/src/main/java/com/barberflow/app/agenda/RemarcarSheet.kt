@@ -30,7 +30,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.ModalBottomSheetProperties
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.SheetValue
 import androidx.compose.material3.Surface
@@ -66,6 +65,8 @@ import com.barberflow.app.data.effectivePriceCents
 import com.barberflow.app.screens.AppData
 import com.barberflow.app.screens.ScreenHost
 import com.barberflow.app.ui.FeedbackNotice
+import com.barberflow.app.ui.FolhaSemVoltarProprio
+import com.barberflow.app.ui.VoltarDaFolha
 import com.barberflow.app.ui.feedbackErrorMessage
 import com.barberflow.app.ui.runInsideOverlay
 import kotlinx.coroutines.CancellationException
@@ -292,11 +293,12 @@ internal fun RemarcarSheet(
     ModalBottomSheet(
         onDismissRequest = { dispatchRemarcarSheetDismiss(host.busy, onDismiss) },
         sheetState = sheetState,
-        properties = ModalBottomSheetProperties(shouldDismissOnBackPress = canDismissRemarcarSheet(host.busy)),
+        properties = FolhaSemVoltarProprio,
         containerColor = MaterialTheme.colorScheme.surface,
         contentColor = MaterialTheme.colorScheme.onSurface,
         dragHandle = { BottomSheetDefaults.DragHandle(color = AgendaDragHandleColor) },
     ) {
+        VoltarDaFolha(sheetState, podeFechar = canDismissRemarcarSheet(host.busy), onFechar = { dispatchRemarcarSheetDismiss(busyNow, onDismiss) })
         when (sheetStep) {
             RemarcarSheetStep.SUMMARY -> {
             // Passo 1: folha curta com resumo, "Remarcar horário", "Trocar cliente" e "Cancelar agendamento".
@@ -413,10 +415,8 @@ internal fun RemarcarSheet(
 
                     Button(
                         onClick = {
-                            if (cancelError != null) {
-                                seenStartsAtEpochMs = appointment.startsAtEpochMs
-                                cancelError = null
-                            }
+                            seenStartsAtEpochMs = appointment.startsAtEpochMs
+                            cancelError = null
                             sheetStepName = RemarcarSheetStep.RESCHEDULE.name
                         },
                         enabled = !host.busy && canReschedule,
@@ -438,10 +438,8 @@ internal fun RemarcarSheet(
 
                     OutlinedButton(
                         onClick = {
-                            if (cancelError != null) {
-                                seenStartsAtEpochMs = appointment.startsAtEpochMs
-                                cancelError = null
-                            }
+                            seenStartsAtEpochMs = appointment.startsAtEpochMs
+                            cancelError = null
                             sheetStepName = RemarcarSheetStep.CHANGE_CLIENT.name
                             clientSearch = ""
                             changeClientError = null
@@ -554,14 +552,25 @@ internal fun RemarcarSheet(
                     )
                 }
 
-                Text(
-                    text = "$clientName · $serviceName · $professionalName",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
+                Column(
                     modifier = Modifier.padding(horizontal = 24.dp),
-                )
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    Text(
+                        text = "$clientName · $serviceName · $professionalName",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        text = "Marcado para ${formatFriendlyDate(originalStartZoned.toLocalDate(), today)} às ${originalStartZoned.toLocalTime().format(TIME_FORMATTER)}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
 
                 HorizontalDivider(
                     color = MaterialTheme.colorScheme.surfaceVariant,

@@ -196,6 +196,12 @@ class RemarcarSheetBusyDismissTest {
         return node.config.contains(SemanticsProperties.Disabled)
     }
 
+    /** A folha que desliza para fora (o defeito) muda este número, mesmo com o texto ainda montado. */
+    private fun RemarcarSheetBusyTestActivity.topOf(label: String): Float =
+        roots(this).asReversed().flatMap { it.walk().toList() }
+            .first { it.config.getOrNull(SemanticsProperties.Text).orEmpty().any { text -> text.text == label } }
+            .boundsInWindow.top
+
     private fun RemarcarSheetBusyTestActivity.click(label: String) {
         val node = roots(this).asReversed().flatMap { it.walk().toList() }.firstOrNull { node ->
             node.config.contains(SemanticsActions.OnClick) &&
@@ -248,8 +254,11 @@ class RemarcarSheetBusyDismissTest {
         assertNotNull("esperava ModalBottomSheet aberto", sheetDialog)
 
         // Voltar e dismiss da folha não podem fechar enquanto busy = true.
+        repeat(5) { settle() }
+        val topBeforeBack = activity.topOf("Confirmado")
         sheetDialog!!.onBackPressedDispatcher.onBackPressed()
-        settle()
+        repeat(5) { settle() }
+        assertEquals("a folha não pode deslizar para fora no voltar enquanto salva", topBeforeBack, activity.topOf("Confirmado"), 1f)
         assertEquals("voltar não pode fechar RemarcarSheet enquanto busy = true", 0, dismissCount)
         assertTrue(open)
         activity.shows("Confirmado", "Maria")

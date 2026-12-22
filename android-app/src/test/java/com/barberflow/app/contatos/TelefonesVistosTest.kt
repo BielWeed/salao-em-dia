@@ -1,6 +1,7 @@
 package com.barberflow.app.contatos
 
 import android.provider.ContactsContract.CommonDataKinds.Phone
+import com.barberflow.app.barbearia.phonesMatchForComparison
 import java.util.Random
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -67,9 +68,49 @@ class TelefonesVistosTest {
         assertFalse(vistos.contem(num("99123-4567")))
     }
 
+    @Test
+    fun `different area codes via normalized number never match while same area code, single-side missing area code, foreign and extension work`() {
+        val semDddNorm34 = num("99877-1203", "+5534998771203")
+        val comDdd11 = num("(11) 99877-1203")
+        val comDdd34 = num("(34) 99877-1203")
+        val semDdd = num("99877-1203")
+        val mistoEstrangeiro = num("99877-1203", "+14155550101")
+
+        val vistosNorm34 = TelefonesVistos().apply { adicionar(semDddNorm34) }
+        assertFalse(vistosNorm34.contem(comDdd11))
+        assertTrue(vistosNorm34.contem(comDdd34))
+        assertTrue(vistosNorm34.contem(semDdd))
+
+        val vistosDdd11 = TelefonesVistos().apply { adicionar(comDdd11) }
+        assertFalse(vistosDdd11.contem(semDddNorm34))
+        assertTrue(vistosDdd11.contem(semDdd))
+
+        val vistosSemDdd = TelefonesVistos().apply { adicionar(semDdd) }
+        assertTrue(vistosSemDdd.contem(semDddNorm34))
+        assertTrue(vistosSemDdd.contem(comDdd11))
+        assertTrue(vistosSemDdd.contem(mistoEstrangeiro))
+
+        val vistosMisto = TelefonesVistos().apply { adicionar(mistoEstrangeiro) }
+        assertFalse(vistosMisto.contem(comDdd11))
+        assertTrue(vistosMisto.contem(semDdd))
+        assertTrue(vistosMisto.contem(num("+1 (415) 555-0101")))
+
+        // Estrangeiro curto (< 10 dígitos) continua casando só com o mesmo estrangeiro.
+        val estrangeiroCurto = TelefonesVistos().apply { adicionar(num("+298 123456")) }
+        assertTrue(estrangeiroCurto.contem(num("+298123456")))
+        assertFalse(estrangeiroCurto.contem(num("(34) 2981-2345")))
+
+        // Ramal após vírgula ou ponto e vírgula é ignorado na comparação.
+        val vistosRamal = TelefonesVistos().apply { adicionar(num("011 3245-6789,12")) }
+        assertTrue(vistosRamal.contem(num("(11) 3245-6789")))
+        assertTrue(vistosRamal.contem(num("011 3245-6789;34")))
+        assertFalse(vistosRamal.contem(num("(34) 3245-6789")))
+    }
+
     /**
      * O limite que importa: o mesmo resultado da varredura, em muitas combinações de escrita (máscara, +55, 015, 9º dígito, sem
-     * DDD, número internacional, +55 sem DDD, texto sem dígito), guardando e perguntando por números ao acaso.
+     * DDD, número normalizado de outro DDD, ramal após `,`/`;`, número internacional, +55 sem DDD, texto sem dígito), guardando e
+     * perguntando por números ao acaso.
      */
     @Test
     fun `it answers exactly what scanning the whole list with the phone comparison answers`() {
@@ -80,8 +121,9 @@ class TelefonesVistosTest {
         fun escrever(): NumeroContato {
             val ass = assinantes[sorteio.nextInt(assinantes.size)]
             val ddd = ddds[sorteio.nextInt(ddds.size)]
+            val dddNorm = ddds[sorteio.nextInt(ddds.size)]
             val soAssinante = ass.replace("-", "")
-            val texto = when (sorteio.nextInt(13)) {
+            val texto = when (sorteio.nextInt(15)) {
                 0 -> "($ddd) $ass"
                 1 -> "$ddd $soAssinante"
                 2 -> "+55$ddd$soAssinante"
@@ -94,10 +136,12 @@ class TelefonesVistosTest {
                 9 -> "+1 415 ${soAssinante.take(3)} ${soAssinante.drop(3)}"
                 10 -> "+351 $ddd $soAssinante"
                 11 -> "0$ddd$soAssinante"
+                12 -> "0$ddd $ass,12"
+                13 -> "($ddd) $ass;34"
                 else -> "ramal ${sorteio.nextInt(100)}"
             }
             val normalizado = when (sorteio.nextInt(4)) {
-                0 -> "+55$ddd$soAssinante"
+                0 -> "+55$dddNorm$soAssinante"
                 1 -> "+1415${soAssinante.take(7)}"
                 2 -> "sem +"
                 else -> null
@@ -105,8 +149,12 @@ class TelefonesVistosTest {
             return num(texto, normalizado)
         }
 
+        fun bateriaSemFiltroDeDdd(a: NumeroContato, b: NumeroContato): Boolean =
+            a.formasParaComparar().any { fa -> b.formasParaComparar().any { fb -> phonesMatchForComparison(fa, fb) } }
+
         var iguais = 0
         var diferentes = 0
+        var conflitosDddPorNormalizado = 0
         repeat(400) {
             val guardados = List(1 + sorteio.nextInt(12)) { escrever() }
             val vistos = TelefonesVistos()
@@ -115,12 +163,18 @@ class TelefonesVistosTest {
                 val pergunta = escrever()
                 val esperado = varrendo(guardados, pergunta)
                 assertEquals("guardados=$guardados pergunta=$pergunta", esperado, vistos.contem(pergunta))
-                if (esperado) iguais++ else diferentes++
+                if (esperado) {
+                    iguais++
+                } else {
+                    diferentes++
+                    if (guardados.any { bateriaSemFiltroDeDdd(it, pergunta) }) conflitosDddPorNormalizado++
+                }
             }
         }
-        // O teste não é vazio: acha coincidência e acha diferença em quantidade.
+        // O teste não é vazio: acha coincidência, diferença e conflitos de DDD via normalizado em quantidade.
         assertTrue("coincidências: $iguais", iguais > 1_000)
         assertTrue("diferenças: $diferentes", diferentes > 1_000)
+        assertTrue("conflitos de DDD via normalizado: $conflitosDddPorNormalizado", conflitosDddPorNormalizado > 50)
     }
 
     @Test

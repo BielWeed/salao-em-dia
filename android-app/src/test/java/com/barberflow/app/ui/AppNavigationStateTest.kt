@@ -1,5 +1,7 @@
 package com.barberflow.app.ui
 
+import com.barberflow.app.isBackBlocked
+import com.barberflow.app.novoAgendamentoBackTarget
 import com.barberflow.app.ui.shell.AppNavigationState
 import com.barberflow.app.ui.shell.BarbeariaSection
 import com.barberflow.app.ui.shell.Destination
@@ -190,5 +192,26 @@ class AppNavigationStateTest {
             good.toMutableList<Any?>().also { it[0] = "item:CONVERSAS" },
         )
         for (raw in bad) assertEquals("para $raw", AppNavigationState.Initial, AppNavigationState.decode(raw))
+    }
+
+    @Test fun `isBackBlocked blocks back on NovoAgendamento and Copia only while busy`() {
+        assertTrue(isBackBlocked(busy = true, destination = Destination.NovoAgendamento()))
+        assertTrue(isBackBlocked(busy = true, destination = Destination.NovoAgendamento("2031-02-12", "10:00", "p1")))
+        assertFalse(isBackBlocked(busy = false, destination = Destination.NovoAgendamento()))
+        assertTrue(isBackBlocked(busy = true, destination = Destination.InstalacaoItem(InstallItem.COPIA)))
+        assertFalse(isBackBlocked(busy = false, destination = Destination.InstalacaoItem(InstallItem.COPIA)))
+        assertFalse(isBackBlocked(busy = true, destination = tab(MainTab.AGENDA)))
+        assertFalse(isBackBlocked(busy = true, destination = Destination.Instalacao))
+    }
+
+    @Test fun `novoAgendamentoBackTarget only navigates while destination is still NovoAgendamento`() {
+        val inBooking = state().navigate(tab(MainTab.AGENDA)).navigate(Destination.NovoAgendamento())
+        val first = novoAgendamentoBackTarget(inBooking)
+        assertEquals(AppNavigationState(tab(MainTab.AGENDA), MainTab.AGENDA), first)
+        // Segunda chamada já na aba Agenda não pode avançar para Hoje.
+        assertNull(novoAgendamentoBackTarget(first!!))
+        assertNull(novoAgendamentoBackTarget(state()))
+        assertNull(novoAgendamentoBackTarget(state().navigate(tab(MainTab.CLIENTES))))
+        assertNull(novoAgendamentoBackTarget(state().navigate(Destination.Instalacao)))
     }
 }

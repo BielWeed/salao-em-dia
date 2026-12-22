@@ -530,8 +530,8 @@ internal fun OperationalApp(
     val destination = nav.destination
     // Cada aba guarda o próprio estado (filtro, dia, Dia/Semana) quando o usuário sai para outra tela e volta.
     val tabStates = rememberSaveableStateHolder()
-    // Exportar, restaurar ou apagar em andamento: o voltar (Android e seta) não tira o usuário da Cópia de segurança no meio.
-    val backBlocked = busy && destination == Destination.InstalacaoItem(InstallItem.COPIA)
+    // Exportar, restaurar, apagar ou salvar agendamento em andamento: o voltar não tira o usuário no meio.
+    val backBlocked = isBackBlocked(busy, destination)
     // A tela aberta pode ocupar o pé (a faixa Desfazer de Clientes): o aviso geral sobe esse tanto em vez de cobri-la.
     val feedbackBottomReserve = remember { mutableStateOf(0.dp) }
     AppShell(state = nav, onStateChange = onShellStateChange, backBlocked = backBlocked) {
@@ -566,7 +566,13 @@ internal fun OperationalApp(
                     }
                     MainTab.BARBEARIA -> BarbeariaScreen(db, data, host, nav.barbeariaSection, barbeariaSectionRequest)
                 } }
-                is Destination.NovoAgendamento -> NovoAgendamentoScreen(db, data, host, destination, onBack = { nav.onBack()?.let(go) })
+                is Destination.NovoAgendamento -> NovoAgendamentoScreen(
+                    db,
+                    data,
+                    host,
+                    destination,
+                    onBack = { novoAgendamentoBackTarget(nav)?.let(go) },
+                )
                 Destination.Bateria -> {
                     val etapasPendentes = rememberEtapasPendentes()
                     BateriaScreen(
@@ -619,6 +625,15 @@ internal fun OperationalApp(
         )
     }
 }
+
+internal fun isBackBlocked(busy: Boolean, destination: Destination): Boolean =
+    busy && (
+        destination == Destination.InstalacaoItem(InstallItem.COPIA) ||
+            destination is Destination.NovoAgendamento
+        )
+
+internal fun novoAgendamentoBackTarget(current: AppNavigationState): AppNavigationState? =
+    if (current.destination is Destination.NovoAgendamento) current.onBack() else null
 
 @Composable
 private fun DatabaseReadErrorScreen(onRetry: () -> Unit) {

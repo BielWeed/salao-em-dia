@@ -363,7 +363,10 @@ internal fun NovoAgendamentoScreen(
                 .padding(start = 12.dp, end = 24.dp, top = 8.dp, bottom = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            IconButton(onClick = onBack) {
+            IconButton(
+                onClick = { if (!host.busy) onBack() },
+                enabled = !host.busy,
+            ) {
                 Icon(
                     imageVector = Icons.Outlined.Close,
                     contentDescription = "Fechar",

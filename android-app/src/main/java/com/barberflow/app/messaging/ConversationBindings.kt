@@ -1,6 +1,7 @@
 package com.barberflow.app.messaging
 
 import com.barberflow.app.contatos.LeituraContatos
+import com.barberflow.app.contatos.bloquearAoMudarRotulo
 import com.barberflow.app.contatos.devolvidaEventKey
 import com.barberflow.app.contatos.ehConversaReconhecivel
 import com.barberflow.app.contatos.lerAgendaParaReconhecer
@@ -96,6 +97,9 @@ class ConversationBindings(
             current.displayLabel
         } else {
             incomingLabel
+        }
+        if (current != null && !current.blocked && bloquearAoMudarRotulo(db, current, preservedLabel, now)) {
+            return@withTransaction
         }
         val updated = current?.copy(displayLabel = preservedLabel, lastSeenAt = now)
             ?: ConversationBinding(
@@ -302,17 +306,26 @@ class ConversationBindings(
     }
     /** Serializes the final effect with operator rebind/pause/block transactions. Claim is committed separately. */
     suspend fun deliverIfCurrent(expected: ConversationBinding, permitted: () -> Boolean, effect: () -> SendResult): SendResult = db.withTransaction {
-        val outboxId = currentCoroutineContext()[OutboxSend]?.outboxId
+        val outboxSend = currentCoroutineContext()[OutboxSend]
+        val outboxRow = outboxSend?.let { db.dao().outboxMessage(it.outboxId) }
+        val outboxStillClaimed = outboxSend == null || (
+            outboxRow != null &&
+                outboxRow.conversationId == expected.conversationId &&
+                outboxRow.state == "UNCERTAIN" &&
+                outboxSend.partnerIds.all { partnerId ->
+                    db.dao().outboxMessage(partnerId)?.let {
+                        it.conversationId == expected.conversationId && it.state == "UNCERTAIN"
+                    } == true
+                }
+            )
         val current = get(expected.conversationId)
         val session = db.dao().conversation(expected.conversationId)
         // HUMAN cala o robô, menos o aviso/lembrete do pedido de barbeiro que está sendo enviado AGORA: a linha que o despachante
         // reivindicou ([OutboxSend], levada pelo contexto da corrotina até aqui) tem de ser `handoff:`/`wait:` da própria conversa e estar reivindicada (UNCERTAIN). Uma linha velha esquecida em
         // UNCERTAIN por uma queda, ou qualquer outra resposta, não abre esta camada.
-        val handoffInFlight = session?.step == "HUMAN" && outboxId != null &&
-            db.dao().outboxMessage(outboxId)?.let {
-                it.conversationId == expected.conversationId && it.state == "UNCERTAIN" && HumanWaiting.isNotice(it.deduplicationKey)
-            } == true
-        if (current == null || current.blocked || current.paused || current.clientId == null || current.clientId != expected.clientId ||
+        val handoffInFlight = session?.step == "HUMAN" && outboxSend != null && outboxStillClaimed &&
+            outboxRow != null && HumanWaiting.isNotice(outboxRow.deduplicationKey)
+        if (!outboxStillClaimed || current == null || current.blocked || current.paused || current.clientId == null || current.clientId != expected.clientId ||
             current.automationSince != expected.automationSince || session?.paused == true || (session?.step == "HUMAN" && !handoffInFlight) ||
             clientLinkedElsewhere(expected.conversationId, current.clientId) || !permitted()) {
             SendResult.Unavailable("Vínculo ou autorização alterados")

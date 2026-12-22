@@ -435,4 +435,155 @@ class TrocarClienteScreenTest : ShellHarness() {
             agendaNowEpochMs = System::currentTimeMillis
         }
     }
+
+    @Test fun `Remarcar step shows current appointment time and updates it live when robot moves the slot`() {
+        val day = LocalDate.of(2031, 2, 12) // quarta-feira
+        val tomorrow = day.plusDays(1) // quinta-feira
+        val fakeNow = LocalDateTime.of(day, LocalTime.of(9, 0)).atZone(zone).toInstant().toEpochMilli()
+        val start14 = LocalDateTime.of(day, LocalTime.of(14, 0)).atZone(zone).toInstant().toEpochMilli()
+        val start11 = LocalDateTime.of(day, LocalTime.of(11, 0)).atZone(zone).toInstant().toEpochMilli()
+        val tomorrow10 = LocalDateTime.of(tomorrow, LocalTime.of(10, 0)).atZone(zone).toInstant().toEpochMilli()
+        val duration = 1_800_000L
+        val movedMessage = "O cliente mudou este horário agora há pouco. Confira antes de alterar."
+        agendaNowEpochMs = { fakeNow }
+        try {
+            runBlocking {
+                db.dao().saveClient(ClientEntity("c1", "João", "11900000001"))
+                db.dao().saveProfessional(ProfessionalEntity("p1", "Rafael"))
+                db.dao().saveService(ServiceEntity("s1", "Corte", 30, 5_000L))
+                db.dao().saveWorkingHours(WorkingHoursEntity("w-wed", "p1", day.dayOfWeek.value, 9 * 60, 18 * 60))
+                db.dao().saveWorkingHours(WorkingHoursEntity("w-thu", "p1", tomorrow.dayOfWeek.value, 9 * 60, 18 * 60))
+                db.dao().insertAppointment(AppointmentEntity("a1", "c1", "p1", "s1", start14, start14 + duration, "CONFIRMED"))
+            }
+
+            val activity = launch(AppNavigationState().navigate(Destination.Tab(MainTab.AGENDA)))
+            activity.shows("João")
+            activity.click("João")
+            activity.click("Remarcar horário")
+            activity.shows("João · Corte · Rafael", "Marcado para Hoje, 12 de fev às 14:00", "11:00")
+            activity.click("11:00")
+
+            runBlocking {
+                assertTrue(BookingStore(db).reschedule("a1", tomorrow10, tomorrow10 + duration, "robot-live-line"))
+            }
+            settle()
+
+            activity.shows("Marcado para Amanhã, 13 de fev às 10:00")
+            activity.doesNotShow("Marcado para Hoje, 12 de fev às 14:00")
+
+            activity.click("Confirmar novo horário")
+            activity.assertLiveRegion(movedMessage, LiveRegionMode.Assertive)
+            activity.shows("Marcado para Amanhã, 13 de fev às 10:00")
+            assertEquals(tomorrow10, runBlocking { db.dao().appointment("a1")?.startsAtEpochMs })
+
+            activity.click("Confirmar novo horário")
+            activity.shows("Agendamento atualizado.")
+            val updated = awaitDb({ db.dao().appointment("a1") }, { it?.startsAtEpochMs == start11 })
+            assertEquals(start11, updated?.startsAtEpochMs)
+        } finally {
+            agendaNowEpochMs = System::currentTimeMillis
+        }
+    }
+
+    @Test fun `SUMMARY Remarcar and Trocar cliente sync seenStartsAtEpochMs without cancelError while still catching later moves`() {
+        val day = LocalDate.of(2031, 2, 12) // quarta-feira
+        val tomorrow = day.plusDays(1) // quinta-feira
+        val fakeNow = LocalDateTime.of(day, LocalTime.of(9, 0)).atZone(zone).toInstant().toEpochMilli()
+        val start14 = LocalDateTime.of(day, LocalTime.of(14, 0)).atZone(zone).toInstant().toEpochMilli()
+        val tomorrow10 = LocalDateTime.of(tomorrow, LocalTime.of(10, 0)).atZone(zone).toInstant().toEpochMilli()
+        val tomorrow11 = LocalDateTime.of(tomorrow, LocalTime.of(11, 0)).atZone(zone).toInstant().toEpochMilli()
+        val tomorrow15 = LocalDateTime.of(tomorrow, LocalTime.of(15, 0)).atZone(zone).toInstant().toEpochMilli()
+        val duration = 1_800_000L
+        val movedMessage = "O cliente mudou este horário agora há pouco. Confira antes de alterar."
+        agendaNowEpochMs = { fakeNow }
+        try {
+            runBlocking {
+                db.dao().saveClient(ClientEntity("c1", "João", "11900000001"))
+                db.dao().saveClient(ClientEntity("c2", "Pedro", "11900000002"))
+                db.dao().saveProfessional(ProfessionalEntity("p1", "Rafael"))
+                db.dao().saveService(ServiceEntity("s1", "Corte", 30, 5_000L))
+                db.dao().saveWorkingHours(WorkingHoursEntity("w-wed", "p1", day.dayOfWeek.value, 9 * 60, 18 * 60))
+                db.dao().saveWorkingHours(WorkingHoursEntity("w-thu", "p1", tomorrow.dayOfWeek.value, 9 * 60, 18 * 60))
+                db.dao().insertAppointment(AppointmentEntity("a1", "c1", "p1", "s1", start14, start14 + duration, "CONFIRMED"))
+            }
+
+            // 1) Robô remarca enquanto o dono está em SUMMARY (sem cancelError): tocar em "Remarcar horário" sincroniza o visto.
+            val rescheduleActivity = launch(AppNavigationState().navigate(Destination.Tab(MainTab.AGENDA)))
+            rescheduleActivity.shows("João")
+            rescheduleActivity.click("João")
+            rescheduleActivity.shows("Hoje, 12 de fev · 14:00 às 14:30", "Remarcar horário")
+
+            runBlocking {
+                assertTrue(BookingStore(db).reschedule("a1", tomorrow10, tomorrow10 + duration, "robot-summary-1"))
+            }
+            settle()
+            rescheduleActivity.shows("Amanhã, 13 de fev · 10:00 às 10:30")
+
+            rescheduleActivity.click("Remarcar horário")
+            rescheduleActivity.shows("Marcado para Amanhã, 13 de fev às 10:00", "11:00")
+            rescheduleActivity.click("11:00")
+            rescheduleActivity.click("Confirmar novo horário")
+            rescheduleActivity.shows("Agendamento atualizado.")
+            rescheduleActivity.doesNotShow(movedMessage)
+            val movedTo11 = awaitDb({ db.dao().appointment("a1") }, { it?.startsAtEpochMs == tomorrow11 })
+            assertEquals(tomorrow11, movedTo11?.startsAtEpochMs)
+
+            // 2) Robô remarca enquanto o dono está em SUMMARY: tocar em "Trocar cliente" sincroniza o visto e mostra o horário atual,
+            // mas um NOVO movimento depois de entrar em Trocar cliente continua sendo barrado.
+            runBlocking {
+                db.dao().updateAppointment(AppointmentEntity("a1", "c1", "p1", "s1", start14, start14 + duration, "CONFIRMED"))
+            }
+            val changeActivity = relaunch(AppNavigationState().navigate(Destination.Tab(MainTab.AGENDA)))
+            changeActivity.shows("João")
+            changeActivity.click("João")
+            changeActivity.shows("Hoje, 12 de fev · 14:00 às 14:30", "Trocar cliente")
+
+            runBlocking {
+                assertTrue(BookingStore(db).reschedule("a1", tomorrow10, tomorrow10 + duration, "robot-summary-2"))
+            }
+            settle()
+            changeActivity.shows("Amanhã, 13 de fev · 10:00 às 10:30")
+
+            changeActivity.click("Trocar cliente")
+            changeActivity.click("Pedro")
+            changeActivity.shows("Passar o horário de 13/02 às 10:00 de João para Pedro?", "Passar horário")
+
+            runBlocking {
+                assertTrue(BookingStore(db).reschedule("a1", tomorrow15, tomorrow15 + duration, "robot-after-sync"))
+            }
+            settle()
+
+            changeActivity.click("Passar horário")
+            changeActivity.assertLiveRegion(movedMessage, LiveRegionMode.Assertive)
+            assertEquals("c1", runBlocking { db.dao().appointment("a1")?.clientId })
+            assertEquals(tomorrow15, runBlocking { db.dao().appointment("a1")?.startsAtEpochMs })
+
+            // 3) Sem novo movimento depois de entrar em Trocar cliente a partir de SUMMARY, o primeiro toque passa o horário direto.
+            runBlocking {
+                db.dao().updateAppointment(AppointmentEntity("a1", "c1", "p1", "s1", start14, start14 + duration, "CONFIRMED"))
+            }
+            val directChangeActivity = relaunch(AppNavigationState().navigate(Destination.Tab(MainTab.AGENDA)))
+            directChangeActivity.shows("João")
+            directChangeActivity.click("João")
+            directChangeActivity.shows("Hoje, 12 de fev · 14:00 às 14:30", "Trocar cliente")
+
+            runBlocking {
+                assertTrue(BookingStore(db).reschedule("a1", tomorrow10, tomorrow10 + duration, "robot-summary-3"))
+            }
+            settle()
+            directChangeActivity.shows("Amanhã, 13 de fev · 10:00 às 10:30")
+
+            directChangeActivity.click("Trocar cliente")
+            directChangeActivity.click("Pedro")
+            directChangeActivity.shows("Passar o horário de 13/02 às 10:00 de João para Pedro?", "Passar horário")
+            directChangeActivity.click("Passar horário")
+            directChangeActivity.shows("Horário passado para Pedro.")
+            directChangeActivity.doesNotShow(movedMessage)
+            val swapped = awaitDb({ db.dao().appointment("a1") }, { it?.clientId == "c2" })
+            assertEquals("c2", swapped?.clientId)
+            assertEquals(tomorrow10, swapped?.startsAtEpochMs)
+        } finally {
+            agendaNowEpochMs = System::currentTimeMillis
+        }
+    }
 }

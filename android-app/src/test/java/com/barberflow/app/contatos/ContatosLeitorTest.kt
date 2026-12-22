@@ -373,8 +373,26 @@ class ContatosLeitorTest {
         assertFalse(mesmoTelefoneSemDuvidaDeDdd(semDdd, comDdd34))
         assertFalse(mesmoTelefoneSemDuvidaDeDdd(semDddNormalizado34, semDdd))
         assertTrue(mesmoTelefoneSemDuvidaDeDdd(semDdd, semDddSemNove))
-        // mesmoTelefone continua igual para quem depende dele.
-        assertTrue(mesmoTelefone(semDddNormalizado34, comDdd11))
+        // mesmoTelefone compara só as formas com DDD quando os dois têm DDD, e continua aceitando falta de DDD em um lado.
+        assertFalse(mesmoTelefone(semDddNormalizado34, comDdd11))
+        assertFalse(mesmoTelefone(comDdd11, semDddNormalizado34))
+        assertTrue(mesmoTelefone(semDddNormalizado34, comDdd34))
         assertTrue(mesmoTelefone(semDdd, comDdd34))
+        assertTrue(mesmoTelefone(semDddNormalizado34, semDdd))
+    }
+
+    @Test
+    fun `reader keeps different area codes from normalized number separate and deduplicates dial extension keeping displayed text`() {
+        ContatosProviderFalso.linhas = listOf(
+            linha(1, "k-a", "Maria", "99877-1203", "+5534998771203"),
+            linha(1, "k-a", "Maria", "(11) 99877-1203", null),
+            linha(2, "k-b", "Escritório", "011 3245-6789,12", null),
+            linha(2, "k-b", "Escritório", "(11) 3245-6789", null),
+        )
+
+        val contatos = lidos().contatos.associateBy { it.chave }
+
+        assertEquals(listOf("99877-1203", "(11) 99877-1203"), contatos.getValue("k-a").numeros.map { it.numero })
+        assertEquals(listOf("011 3245-6789,12"), contatos.getValue("k-b").numeros.map { it.numero })
     }
 }

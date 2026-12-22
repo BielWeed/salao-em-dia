@@ -1,0 +1,372 @@
+package com.barberflow.app.ui
+
+import android.content.Context
+import android.os.Bundle
+import android.os.Looper
+import android.view.View
+import android.view.ViewGroup
+import androidx.activity.ComponentActivity
+import androidx.activity.ComponentDialog
+import androidx.activity.compose.setContent
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshots.Snapshot
+import androidx.compose.ui.ExperimentalComposeUiApi
+import androidx.compose.ui.InternalComposeUiApi
+import androidx.compose.ui.node.RootForTest
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsNode
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.getOrNull
+import androidx.room.Room
+import androidx.test.core.app.ApplicationProvider
+import com.barberflow.app.data.AppDatabase
+import com.barberflow.app.data.ProfessionalEntity
+import com.barberflow.app.data.ServiceEntity
+import com.barberflow.app.screens.AppData
+import com.barberflow.app.screens.BarbeariaScreen
+import com.barberflow.app.screens.ScreenHost
+import com.barberflow.app.screens.barbeariaNowEpochMs
+import com.barberflow.app.screens.canDismissBarbeariaSheet
+import com.barberflow.app.ui.theme.BarberTheme
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.Robolectric
+import org.robolectric.Shadows.shadowOf
+import org.robolectric.android.controller.ActivityController
+import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowDialog
+import java.time.Duration
+import java.time.LocalDate
+import java.time.LocalDateTime
+import java.time.LocalTime
+import java.time.ZoneId
+
+class BarbeariaSheetBusyTestActivity : ComponentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        val content = requireNotNull(contentProvider)
+        setContent { BarberTheme { content() } }
+    }
+
+    companion object {
+        var contentProvider: (@Composable () -> Unit)? = null
+    }
+}
+
+/**
+ * Testes em Robolectric/Compose para as folhas de serviço e novo profissional da Barbearia:
+ * enquanto `host.busy` está ativo, voltar, dismiss da folha e "Cancelar" não podem esconder a folha.
+ */
+@RunWith(FreshSandboxRunner::class)
+@Config(sdk = [34], qualifiers = "w360dp-h900dp")
+class BarbeariaSheetBusyDismissTest {
+    private val zone = ZoneId.of("America/Sao_Paulo")
+    private val day = LocalDate.of(2031, 2, 12)
+    private val fakeNow = LocalDateTime.of(day, LocalTime.of(9, 0)).atZone(zone).toInstant().toEpochMilli()
+
+    private lateinit var db: AppDatabase
+    private var controller: ActivityController<BarbeariaSheetBusyTestActivity>? = null
+
+    @Before
+    fun setUp() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        db = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java).build()
+        db.openHelper.writableDatabase
+        barbeariaNowEpochMs = { fakeNow }
+    }
+
+    @After
+    fun tearDown() {
+        barbeariaNowEpochMs = System::currentTimeMillis
+        controller?.let { runCatching { it.pause().stop().destroy() } }
+        shadowOf(Looper.getMainLooper()).idle()
+        controller = null
+        BarbeariaSheetBusyTestActivity.contentProvider = null
+        db.close()
+    }
+
+    private fun sampleData(): AppData = AppData(
+        services = listOf(ServiceEntity("s1", "Corte", 30, 3_500L, active = true)),
+        professionals = listOf(ProfessionalEntity("p1", "Rafael", active = true)),
+        clients = emptyList(),
+        appointments = emptyList(),
+        workingHours = emptyList(),
+        timeBlocks = emptyList(),
+        messagingBindings = emptyList(),
+        botSettings = null,
+        zone = zone,
+    )
+
+    private fun launch(content: @Composable () -> Unit): BarbeariaSheetBusyTestActivity {
+        BarbeariaSheetBusyTestActivity.contentProvider = content
+        val started = Robolectric.buildActivity(BarbeariaSheetBusyTestActivity::class.java).setup()
+        controller = started
+        settle()
+        return started.get()
+    }
+
+    private fun settle() {
+        repeat(3) {
+            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(100))
+            flushPendingLayout()
+        }
+    }
+
+    @OptIn(InternalComposeUiApi::class, ExperimentalComposeUiApi::class)
+    private fun flushPendingLayout() {
+        val activity = controller?.get() ?: return
+        val windows = listOf(activity.window.decorView) +
+            ShadowDialog.getShownDialogs().filter { it.isShowing }.mapNotNull { it.window?.decorView }
+        windows.filter { it.isAttachedToWindow }.mapNotNull { findRoot(it) }.forEach { it.measureAndLayoutForTest() }
+    }
+
+    @OptIn(InternalComposeUiApi::class)
+    private fun findRoot(view: View): RootForTest? {
+        if (view is RootForTest) return view
+        if (view is ViewGroup) {
+            for (i in 0 until view.childCount) {
+                findRoot(view.getChildAt(i))?.let { return it }
+            }
+        }
+        return null
+    }
+
+    @OptIn(InternalComposeUiApi::class)
+    private fun roots(activity: BarbeariaSheetBusyTestActivity): List<SemanticsNode> {
+        val windows = listOf(activity.window.decorView) +
+            ShadowDialog.getShownDialogs().filter { it.isShowing }.mapNotNull { it.window?.decorView }
+        return windows.mapNotNull { findRoot(it)?.semanticsOwner?.rootSemanticsNode }
+            .also { check(it.isNotEmpty()) { "Compose não montou" } }
+    }
+
+    private fun SemanticsNode.walk(): Sequence<SemanticsNode> = sequence {
+        yield(this@walk)
+        children.forEach { yieldAll(it.walk()) }
+    }
+
+    private fun texts(activity: BarbeariaSheetBusyTestActivity): List<String> =
+        roots(activity).flatMap { it.walk().toList() }
+            .flatMap { it.config.getOrNull(SemanticsProperties.Text).orEmpty().map { text -> text.text } }
+
+    private fun BarbeariaSheetBusyTestActivity.shows(vararg expected: String) {
+        var on = texts(this)
+        var tries = 0
+        while (expected.any { text -> on.none { it.contains(text) } } && tries++ < 40) {
+            Thread.sleep(25)
+            settle()
+            on = texts(this)
+        }
+        for (text in expected) {
+            assertTrue("esperava '$text' na tela; tem: $on", on.any { it.contains(text) })
+        }
+    }
+
+    private fun BarbeariaSheetBusyTestActivity.doesNotShow(vararg unexpected: String) {
+        val on = texts(this)
+        for (text in unexpected) {
+            assertFalse("não esperava '$text' na tela; tem: $on", on.any { it == text })
+        }
+    }
+
+    private fun BarbeariaSheetBusyTestActivity.findButton(label: String): SemanticsNode =
+        roots(this).asReversed().flatMap { it.walk().toList() }.firstOrNull { node ->
+            node.config.contains(SemanticsActions.OnClick) &&
+                node.walk().any { child -> child.config.getOrNull(SemanticsProperties.Text).orEmpty().any { it.text == label } }
+        } ?: error("nenhum botão '$label' na tela; tem: ${texts(this)}")
+
+    private fun BarbeariaSheetBusyTestActivity.isDisabled(label: String): Boolean =
+        findButton(label).config.contains(SemanticsProperties.Disabled)
+
+    private fun BarbeariaSheetBusyTestActivity.click(label: String) {
+        val node = findButton(label)
+        val ret = node.config[SemanticsActions.OnClick].action!!.invoke()
+        check(ret) { "o botão '$label' recusou o toque" }
+        settle()
+    }
+
+    private fun BarbeariaSheetBusyTestActivity.clickLast(label: String) {
+        val node = roots(this).asReversed().flatMap { it.walk().toList() }.lastOrNull { node ->
+            node.config.contains(SemanticsActions.OnClick) &&
+                node.walk().any { child -> child.config.getOrNull(SemanticsProperties.Text).orEmpty().any { it.text == label } }
+        } ?: error("nenhum botão '$label' na tela; tem: ${texts(this)}")
+        val ret = node.config[SemanticsActions.OnClick].action!!.invoke()
+        check(ret) { "o botão '$label' recusou o toque" }
+        settle()
+    }
+
+    /** Altura do botão na janela da folha: quem desliza a folha para fora (o defeito) muda este número, mesmo com o texto ainda montado. */
+    private fun BarbeariaSheetBusyTestActivity.topOf(label: String): Float = findButton(label).boundsInWindow.top
+
+    private fun BarbeariaSheetBusyTestActivity.assertStayedAt(top: Float, label: String, action: String) {
+        repeat(5) { settle() }
+        assertEquals("a folha não pode deslizar para fora no $action enquanto salva", top, topOf(label), 1f)
+    }
+
+    private fun awaitCondition(message: String, condition: () -> Boolean) {
+        var tries = 0
+        while (!condition() && tries++ < 40) {
+            Thread.sleep(25)
+            settle()
+        }
+        assertTrue(message, condition())
+    }
+
+    @Test
+    fun `BarbeariaScreen service sheet ignores back, sheet dismiss and Cancelar after becoming busy and closes when idle`() {
+        val data = sampleData()
+        var busy by mutableStateOf(false)
+
+        val activity = launch {
+            BarbeariaScreen(
+                db = db,
+                data = data,
+                host = ScreenHost(
+                    busy = busy,
+                    execute = {},
+                    navigate = {},
+                    onOpenAppointment = {},
+                ),
+            )
+        }
+
+        activity.shows("Serviços", "Corte", "Equipe", "Rafael")
+        activity.click("Corte")
+        activity.shows("Editar serviço", "Salvar serviço", "Cancelar")
+
+        // Simula início do salvamento depois da folha já aberta (valida rememberUpdatedState(host.busy)).
+        busy = true
+        Snapshot.sendApplyNotifications()
+        settle()
+        assertTrue("botão Salvar serviço precisa ficar desabilitado enquanto busy = true", activity.isDisabled("Salvar serviço"))
+        assertTrue("botão Cancelar precisa ficar desabilitado enquanto busy = true", activity.isDisabled("Cancelar"))
+
+        val sheetDialog = ShadowDialog.getShownDialogs().lastOrNull { it.isShowing } as? ComponentDialog
+        assertNotNull("esperava ModalBottomSheet aberto enquanto busy = true", sheetDialog)
+        repeat(5) { settle() }
+        val topBeforeDismiss = activity.topOf("Salvar serviço")
+
+        // Voltar não pode fechar enquanto busy = true.
+        sheetDialog!!.onBackPressedDispatcher.onBackPressed()
+        settle()
+        assertTrue("folha de serviço não pode fechar no voltar enquanto busy = true", sheetDialog.isShowing)
+        activity.shows("Editar serviço", "Salvar serviço")
+        activity.assertStayedAt(topBeforeDismiss, "Salvar serviço", "voltar")
+
+        // Dismiss da folha (arrastar/scrim) também precisa ser barrado pelo confirmValueChange enquanto busy = true.
+        roots(activity).last().walk()
+            .filter { it.config.contains(SemanticsActions.Dismiss) }
+            .forEach { it.config[SemanticsActions.Dismiss].action?.invoke() }
+        settle()
+        assertTrue("folha de serviço não pode fechar no dismiss enquanto busy = true", sheetDialog.isShowing)
+        activity.shows("Editar serviço", "Salvar serviço")
+        activity.assertStayedAt(topBeforeDismiss, "Salvar serviço", "arrastar")
+
+        // Mesmo via ação direta de acessibilidade, Cancelar não pode fechar enquanto busy = true.
+        activity.findButton("Cancelar").config[SemanticsActions.OnClick].action?.invoke()
+        settle()
+        assertTrue("Cancelar não pode fechar folha de serviço enquanto busy = true", sheetDialog.isShowing)
+        activity.shows("Editar serviço", "Salvar serviço")
+
+        // Ao terminar o salvamento (busy = false), voltar volta a fechar a folha normalmente.
+        busy = false
+        Snapshot.sendApplyNotifications()
+        settle()
+        assertFalse("botão Cancelar precisa habilitar quando busy = false", activity.isDisabled("Cancelar"))
+
+        // Salvar e voltar quase juntos: a gravação começa com a folha já deslizando, e ela tem de voltar para o lugar.
+        sheetDialog.onBackPressedDispatcher.onBackPressed()
+        busy = true
+        Snapshot.sendApplyNotifications()
+        repeat(12) { settle() }
+        activity.assertStayedAt(topBeforeDismiss, "Salvar serviço", "voltar junto com o salvar")
+        busy = false
+        Snapshot.sendApplyNotifications()
+        settle()
+
+        val activeDialog = ShadowDialog.getShownDialogs().lastOrNull { it.isShowing } as? ComponentDialog
+        assertNotNull("esperava ModalBottomSheet ainda aberto ao liberar busy", activeDialog)
+        activeDialog!!.onBackPressedDispatcher.onBackPressed()
+        awaitCondition("voltar deve fechar a folha de serviço quando busy = false") {
+            texts(activity).none { it == "Editar serviço" }
+        }
+        activity.doesNotShow("Editar serviço", "Salvar serviço")
+    }
+
+    @Test
+    fun `BarbeariaScreen new professional sheet ignores back, sheet dismiss and Cancelar after becoming busy and closes when idle`() {
+        val data = sampleData()
+        var busy by mutableStateOf(false)
+
+        val activity = launch {
+            BarbeariaScreen(
+                db = db,
+                data = data,
+                host = ScreenHost(
+                    busy = busy,
+                    execute = {},
+                    navigate = {},
+                    onOpenAppointment = {},
+                ),
+            )
+        }
+
+        activity.shows("Serviços", "Equipe", "Rafael")
+        activity.clickLast("+ Adicionar")
+        activity.shows("Novo profissional", "Adicionar profissional", "Cancelar")
+
+        busy = true
+        Snapshot.sendApplyNotifications()
+        settle()
+        assertTrue("botão Adicionar profissional precisa ficar desabilitado enquanto busy = true", activity.isDisabled("Adicionar profissional"))
+        assertTrue("botão Cancelar precisa ficar desabilitado enquanto busy = true", activity.isDisabled("Cancelar"))
+
+        val sheetDialog = ShadowDialog.getShownDialogs().lastOrNull { it.isShowing } as? ComponentDialog
+        assertNotNull("esperava ModalBottomSheet aberto enquanto busy = true", sheetDialog)
+        repeat(5) { settle() }
+        val topBeforeDismiss = activity.topOf("Adicionar profissional")
+
+        sheetDialog!!.onBackPressedDispatcher.onBackPressed()
+        settle()
+        assertTrue("folha de novo profissional não pode fechar no voltar enquanto busy = true", sheetDialog.isShowing)
+        activity.shows("Novo profissional", "Adicionar profissional")
+        activity.assertStayedAt(topBeforeDismiss, "Adicionar profissional", "voltar")
+
+        roots(activity).last().walk()
+            .filter { it.config.contains(SemanticsActions.Dismiss) }
+            .forEach { it.config[SemanticsActions.Dismiss].action?.invoke() }
+        settle()
+        assertTrue("folha de novo profissional não pode fechar no dismiss enquanto busy = true", sheetDialog.isShowing)
+        activity.shows("Novo profissional", "Adicionar profissional")
+        activity.assertStayedAt(topBeforeDismiss, "Adicionar profissional", "arrastar")
+
+        activity.findButton("Cancelar").config[SemanticsActions.OnClick].action?.invoke()
+        settle()
+        assertTrue("Cancelar não pode fechar folha de novo profissional enquanto busy = true", sheetDialog.isShowing)
+        activity.shows("Novo profissional", "Adicionar profissional")
+
+        busy = false
+        Snapshot.sendApplyNotifications()
+        settle()
+        assertFalse("botão Cancelar precisa habilitar quando busy = false", activity.isDisabled("Cancelar"))
+        activity.click("Cancelar")
+        awaitCondition("Cancelar deve fechar a folha de novo profissional quando busy = false") {
+            texts(activity).none { it == "Novo profissional" }
+        }
+        activity.doesNotShow("Novo profissional", "Adicionar profissional")
+    }
+
+    @Test
+    fun `canDismissBarbeariaSheet blocks closing while busy and allows when idle`() {
+        assertFalse(canDismissBarbeariaSheet(busy = true))
+        assertTrue(canDismissBarbeariaSheet(busy = false))
+    }
+}

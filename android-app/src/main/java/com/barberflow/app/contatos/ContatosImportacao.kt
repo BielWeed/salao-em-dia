@@ -69,7 +69,7 @@ internal sealed interface LinhaImportacao {
 
     /**
      * [jaEstava]: já estava bloqueado antes desta importação (o desfazer não o desbloqueia).
-     * [outrosQueEscreveram]: outros contatos da agenda com número em comum que já têm conversa real aberta (o marcador pelo nome não a alcança).
+     * [outrosQueEscreveram]: outros contatos da agenda com número em comum que já têm conversa real aberta (o bloqueio pelo nome não a alcança).
      */
     data class Bloqueado(
         override val nome: String,
@@ -322,8 +322,8 @@ internal class ContatosImportacao(
         private val completados = ArrayList<TelefoneGravado>()
         private val marcadores = ArrayList<MarcadorGravado>()
         private val bloqueios = ArrayList<BloqueioGravado>()
-        /** Bloqueios que caíram no marcador (posição em [linhasBloqueios] e o contato): conferidos no fim de [executar]. */
-        private val bloqueiosComMarcador = ArrayList<Pair<Int, ContatoCelular>>()
+        /** Bloqueios feitos nesta importação (posição em [linhasBloqueios] e o contato): conferidos no fim de [executar]. */
+        private val bloqueiosFeitos = ArrayList<Pair<Int, ContatoCelular>>()
         /** Nomes (chave) já bloqueados nesta importação: dois contatos da mesma pessoa (mesmo nome e número) bloqueiam uma vez só. */
         private val nomesBloqueados = HashSet<String>()
 
@@ -339,12 +339,16 @@ internal class ContatosImportacao(
 
         private lateinit var todosClientes: List<ClientEntity>
         private lateinit var conversas: List<MessagingBindingEntity>
+        /** Conversas reais (não marcadores) cujo rótulo tem cara de telefone com DDD, ordenadas por id. */
+        private lateinit var conversasPorTelefone: List<Pair<MessagingBindingEntity, NumeroContato>>
         private lateinit var porChave: Map<String, ContatoReconhecido>
         private lateinit var chavesRepetidas: Set<String>
 
         /** Os contatos com conversa de verdade (e, entre eles, os números de quem tem provisório; ver [provisorioDoMesmoTelefone]). */
         private lateinit var comConversa: List<ContatoReconhecido>
         private val telefonesComProvisorio = TelefonesVistos()
+        /** Contatos válidos marcados (Cliente ou Bloquear) nesta importação, únicos pela chave do contato. */
+        private val contatosMarcados = ArrayList<ContatoCelular>()
         /** Chaves dos contatos marcados Bloquear (e válidos na leitura de agora) nesta importação. */
         private val chavesParaBloquear = HashSet<String>()
         /** Conversas ligadas a um cliente novo nesta importação: não entram na exceção de bloqueio por conversa própria. */
@@ -355,6 +359,14 @@ internal class ContatosImportacao(
         suspend fun executar(): ReciboImportacao {
             todosClientes = clientes.allClients()
             conversas = clientes.allMessagingBindings()
+            conversasPorTelefone = conversas.mapNotNull { conversa ->
+                if (isContactPreBlock(conversa)) return@mapNotNull null
+                val limpo = contactDisplayName(conversa.displayLabel)
+                if (!pareceRotuloDeTelefone(limpo)) return@mapNotNull null
+                val numero = NumeroContato(limpo, null, 0, null)
+                if (!numero.temDdd()) return@mapNotNull null
+                conversa to numero
+            }.sortedBy { it.first.conversationId }
             val lista = reconhecerContatos(contatos, todosClientes, conversas)
             porChave = lista.associateBy { it.chave }
             chavesRepetidas = lista.groupingBy { it.chave }.eachCount().filterValues { it > 1 }.keys
@@ -374,6 +386,7 @@ internal class ContatosImportacao(
                 if (!vistosBloquear.add(pedido.chave)) continue
                 val atual = porChave[pedido.chave] ?: continue
                 if (pedido.chave in chavesRepetidas || contactNameKey(atual.contato.nome) != contactNameKey(pedido.contato.nome)) continue
+                contatosMarcados += atual.contato
                 if (escolha.tipo == TipoEscolha.BLOQUEAR) chavesParaBloquear += pedido.chave
             }
             val vistos = HashSet<String>()
@@ -629,18 +642,12 @@ internal class ContatosImportacao(
             if (atual.nomeRepetido) return pular(nome, MotivoPulo.NOME_REPETIDO)
             val rotulo = rotuloGravado(nome)
             if (!isMatchableLabel(rotulo)) return pular(nome, MotivoPulo.NOME_NAO_SERVE)
-            val reais = conversasDoNome(nome)
+            val reais = conversasParaBloquear(contato)
             if (reais.isEmpty()) {
                 val id = preBlockId(contato.chave)
                 if (dao.messagingBinding(id) != null || marcadorDoNome(nome)) return pular(nome, MotivoPulo.TEM_MARCADOR)
-                dao.saveMessagingBinding(
-                    MessagingBindingEntity(
-                        conversationId = id, displayLabel = rotulo, clientId = null, paused = true, lastSeenAt = 0L,
-                        blocked = true, pausedAt = 0L,
-                    ),
-                )
-                marcadores += MarcadorGravado(id, nome)
-                bloqueiosComMarcador += linhasBloqueios.size to contato
+                gravarMarcador(id, rotulo, nome)
+                bloqueiosFeitos += linhasBloqueios.size to contato
                 linhasBloqueios += LinhaImportacao.Bloqueado(nome, jaEstava = false)
                 nomesBloqueados += chaveDoNome
             } else {
@@ -650,9 +657,57 @@ internal class ContatosImportacao(
                     bloqueios += BloqueioGravado(nome, foto)
                     avisos += foto.binding.conversationId
                 }
-                linhasBloqueios += LinhaImportacao.Bloqueado(nome, jaEstava = fotos.isEmpty())
+                // Achada só pelo telefone, a conversa é a de UM número. Se o contato tem outro, quem escrever dele chega como conversa
+                // nova com o nome: o marcador é que a bloqueia.
+                val id = preBlockId(contato.chave)
+                val faltaOutroNumero = conversasDoNome(nome).isEmpty() && numerosDiferentes(contato) > 1 &&
+                    dao.messagingBinding(id) == null && !marcadorDoNome(nome)
+                if (faltaOutroNumero) gravarMarcador(id, rotulo, nome)
+                val mudou = fotos.isNotEmpty() || faltaOutroNumero
+                if (mudou) bloqueiosFeitos += linhasBloqueios.size to contato
+                linhasBloqueios += LinhaImportacao.Bloqueado(nome, jaEstava = !mudou)
                 nomesBloqueados += chaveDoNome
             }
+        }
+
+        private suspend fun gravarMarcador(id: String, rotulo: String, nome: String) {
+            dao.saveMessagingBinding(
+                MessagingBindingEntity(
+                    conversationId = id, displayLabel = rotulo, clientId = null, paused = true, lastSeenAt = 0L,
+                    blocked = true, pausedAt = 0L,
+                ),
+            )
+            marcadores += MarcadorGravado(id, nome)
+        }
+
+        /**
+         * O [numero] pode ser usado para achar conversas com rótulo de telefone ao bloquear? Só com DDD, e só quando nenhum
+         * outro contato marcado nesta importação tem esse mesmo número — salvo se todos os marcados com esse número são a
+         * mesma pessoa (mesmo nome e [saoMesmaPessoa]).
+         */
+        private fun telefoneSemConflitoNosMarcados(numero: NumeroContato): Boolean {
+            if (!numero.temDdd()) return false
+            val comONumero = contatosMarcados.filter { marcado -> marcado.numeros.any { mesmoTelefone(it, numero) } }
+            if (comONumero.size <= 1) return true
+            return comONumero.map { contactNameKey(it.nome) }.distinct().size == 1 && saoMesmaPessoa(comONumero)
+        }
+
+        /**
+         * As conversas reais (não marcadores) que o bloqueio deste contato alcança: as com o nome dele e as cujo rótulo tem
+         * cara de telefone igual a um número dele com DDD dos dois lados ([mesmoTelefoneSemDuvidaDeDdd]), sem conflito entre
+         * contatos marcados que não sejam a mesma pessoa.
+         */
+        private fun conversasParaBloquear(contato: ContatoCelular): List<MessagingBindingEntity> {
+            val peloNome = conversasDoNome(contato.nome)
+            // Antes de olhar os marcados: sem conversa com rótulo de telefone não há o que comparar (a conta seria ao quadrado).
+            if (conversasPorTelefone.isEmpty()) return peloNome
+            val numerosValidos = contato.numeros.filter { telefoneSemConflitoNosMarcados(it) }
+            if (numerosValidos.isEmpty()) return peloNome
+            val peloTelefone = conversasPorTelefone.mapNotNull { (conversa, numeroDoRotulo) ->
+                conversa.takeIf { numerosValidos.any { n -> mesmoTelefoneSemDuvidaDeDdd(n, numeroDoRotulo) } }
+            }
+            if (peloTelefone.isEmpty()) return peloNome
+            return (peloNome + peloTelefone).distinctBy { it.conversationId }.sortedBy { it.conversationId }
         }
 
         /**
@@ -662,7 +717,7 @@ internal class ContatosImportacao(
          */
         private suspend fun temConversaPropriaAberta(atual: ContatoReconhecido): Boolean {
             if (atual.nomeRepetido || contactNameKey(atual.contato.nome) in nomesQueViraramCliente) return false
-            val abertas = conversasDoNome(atual.contato.nome)
+            val abertas = conversasParaBloquear(atual.contato)
                 .mapNotNull { dao.messagingBinding(it.conversationId) }
                 .filter { !isContactPreBlock(it) && !it.blocked }
             if (abertas.isEmpty()) return false
@@ -674,11 +729,11 @@ internal class ContatosImportacao(
         }
 
         /**
-         * Quando um bloqueio caiu no marcador (sem conversa própria), avisa se outro contato da agenda tem número em comum e
-         * conversa de verdade ainda aberta depois de toda a importação: o marcador pelo nome não alcança essa conversa.
+         * Depois de toda a importação, avisa cada bloqueio feito (marcador ou conversa própria) se outro contato da agenda tem
+         * número em comum e conversa de verdade ainda aberta: o bloqueio pelo nome não alcança essa conversa.
          */
         private suspend fun anotarOutrosQueEscreveram() {
-            if (bloqueiosComMarcador.isEmpty()) return
+            if (bloqueiosFeitos.isEmpty()) return
             // Relê as conversas do banco dentro da mesma transação para enxergar bloqueios feitos nesta importação.
             conversas = clientes.allMessagingBindings()
             val chavesAbertas = conversas
@@ -691,12 +746,17 @@ internal class ContatosImportacao(
             if (comConversaAberta.isEmpty()) return
             val telefonesAbertos = TelefonesVistos()
             for (outro in comConversaAberta) outro.numeros.forEach { telefonesAbertos.adicionar(it) }
-            for ((indice, bloqueado) in bloqueiosComMarcador) {
+            for ((indice, bloqueado) in bloqueiosFeitos) {
                 if (bloqueado.numeros.none { telefonesAbertos.contem(it) }) continue
                 val vistosDoBloqueado = TelefonesVistos()
                 bloqueado.numeros.forEach { vistosDoBloqueado.adicionar(it) }
+                val keyDoBloqueado = contactNameKey(bloqueado.nome)
                 val outros = comConversaAberta
-                    .filter { outro -> outro.chave != bloqueado.chave && outro.numeros.any { vistosDoBloqueado.contem(it) } }
+                    .filter { outro ->
+                        outro.chave != bloqueado.chave &&
+                            contactNameKey(outro.nome) != keyDoBloqueado &&
+                            outro.numeros.any { vistosDoBloqueado.contem(it) }
+                    }
                     .distinctBy { contactNameKey(it.nome) }
                     .map { it.nome }
                 if (outros.isNotEmpty()) {

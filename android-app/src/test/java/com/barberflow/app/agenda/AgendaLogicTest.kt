@@ -1166,4 +1166,113 @@ class AgendaLogicTest {
         assertEquals(4_000L, items["removed-priced"]?.priceCents)
         assertNull(items["removed-zero"]?.priceCents)
     }
+
+    @Test
+    fun `buildDayTimeline keeps free slots of sole active barber when paused professional only has cancelled appointments`() {
+        val nowMs = epochMs(wednesday, LocalTime.of(8, 0))
+        val thirtyMin = 30 * 60_000L
+        val wh = listOf(hours("wh-wed", dayOfWeek = wednesday.dayOfWeek.value, startHour = 9, endHour = 12, professionalId = rafael.id))
+        val onlyOneActive = listOf(rafael)
+        val filterId = resolveEffectiveProfessionalFilter(onlyOneActive, "")
+        val focusedId = resolveFocusedProfessionalId(onlyOneActive, "")
+        assertNull(filterId)
+        assertEquals(rafael.id, focusedId)
+
+        // 1) Barbeiro desativado só tem horário CANCELADO no dia + ativo tem horário às 09:00: faixas livres do ativo continuam visíveis.
+        val rafaelWed = appointment("r-wed", date = wednesday, start = LocalTime.of(9, 0), professionalId = rafael.id)
+        val pausedCancelled = appointment(
+            id = "p-canc",
+            date = wednesday,
+            start = LocalTime.of(10, 0),
+            clientId = marcos.id,
+            professionalId = inactiveBarber.id,
+            status = "CANCELLED",
+        )
+        val withOnlyPausedCancelled = listOf(rafaelWed, pausedCancelled)
+        val dayItems = filterAgendaAppointments(
+            appointments = withOnlyPausedCancelled,
+            clients = listOf(joao, marcos),
+            professionals = listOf(rafael, inactiveBarber),
+            services = listOf(cut),
+            selectedDate = wednesday,
+            mode = AgendaViewMode.DAY,
+            zone = zone,
+            nowEpochMs = nowMs,
+            professionalFilterId = filterId,
+        )
+        assertEquals(listOf("r-wed", "p-canc"), dayItems.map { it.id })
+        assertTrue(dayItems[1].isCancelled)
+
+        val timeline = buildDayTimeline(
+            dayAppointments = dayItems,
+            date = wednesday,
+            focusedProfessionalId = focusedId,
+            shortestDurationMs = thirtyMin,
+            nowEpochMs = nowMs,
+            zone = zone,
+            workingHours = wh,
+            blocks = emptyList(),
+            allAppointments = withOnlyPausedCancelled,
+        )
+        assertEquals(
+            listOf(AgendaTimelineRow.FreeSlot(wednesday, LocalTime.of(9, 30), LocalTime.of(12, 0), rafael.id)),
+            timeline.filterIsInstance<AgendaTimelineRow.FreeSlot>(),
+        )
+        assertEquals(
+            listOf("r-wed", "p-canc"),
+            timeline.filterIsInstance<AgendaTimelineRow.Booked>().map { it.item.id },
+        )
+
+        // 2) Mesmo quando o único registro do dia é o cancelado do desativado (e mesmo sem professionalId no item), o dia inteiro livre aparece.
+        val onlyCancelledItems = dayItems.filter { it.id == "p-canc" }.map { it.copy(professionalId = "") }
+        val fullDayFreeTimeline = buildDayTimeline(
+            dayAppointments = onlyCancelledItems,
+            date = wednesday,
+            focusedProfessionalId = focusedId,
+            shortestDurationMs = thirtyMin,
+            nowEpochMs = nowMs,
+            zone = zone,
+            workingHours = wh,
+            blocks = emptyList(),
+            allAppointments = listOf(pausedCancelled),
+        )
+        assertEquals(
+            listOf(AgendaTimelineRow.FreeSlot(wednesday, LocalTime.of(9, 0), LocalTime.of(12, 0), rafael.id)),
+            fullDayFreeTimeline.filterIsInstance<AgendaTimelineRow.FreeSlot>(),
+        )
+
+        // 3) Se o desativado também tiver um horário CONFIRMADO no mesmo dia, as faixas livres continuam ocultas.
+        val pausedConfirmed = appointment(
+            id = "p-conf",
+            date = wednesday,
+            start = LocalTime.of(11, 0),
+            clientId = marcos.id,
+            professionalId = inactiveBarber.id,
+            status = STATUS_CONFIRMED,
+        )
+        val withPausedConfirmed = listOf(rafaelWed, pausedCancelled, pausedConfirmed)
+        val mixedItems = filterAgendaAppointments(
+            appointments = withPausedConfirmed,
+            clients = listOf(joao, marcos),
+            professionals = listOf(rafael, inactiveBarber),
+            services = listOf(cut),
+            selectedDate = wednesday,
+            mode = AgendaViewMode.DAY,
+            zone = zone,
+            nowEpochMs = nowMs,
+            professionalFilterId = filterId,
+        )
+        val mixedTimeline = buildDayTimeline(
+            dayAppointments = mixedItems,
+            date = wednesday,
+            focusedProfessionalId = focusedId,
+            shortestDurationMs = thirtyMin,
+            nowEpochMs = nowMs,
+            zone = zone,
+            workingHours = wh,
+            blocks = emptyList(),
+            allAppointments = withPausedConfirmed,
+        )
+        assertTrue(mixedTimeline.filterIsInstance<AgendaTimelineRow.FreeSlot>().isEmpty())
+    }
 }

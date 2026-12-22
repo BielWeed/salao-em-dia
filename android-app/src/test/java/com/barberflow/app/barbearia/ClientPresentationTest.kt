@@ -867,4 +867,38 @@ class ClientPresentationTest {
         assertFalse(phoneMatchesDigitQuery("(55) 99123-4567", "0055 99123-4567"))
         assertFalse(phoneMatchesDigitQuery("(51) 91234-5678", "00351 912 345 678"))
     }
+
+    @Test
+    fun `phone comparison ignores pause and extension after comma or semicolon without changing display or storage`() {
+        assertEquals("1132456789", phoneComparisonKey("011 3245-6789,12"))
+        assertEquals("1132456789", phoneComparisonKey("011 3245-6789;12"))
+        assertEquals("3432456789", phoneComparisonKey("(34) 3245-6789,12,34"))
+        assertEquals("3432456789", phoneComparisonKey("(34) 3245-6789;12,34"))
+        assertEquals("3432456789", phoneComparisonKey("+55 34 3245-6789,12"))
+        assertEquals("3432456789", phoneComparisonKey("+55 34 3245-6789"))
+        assertEquals("12025550143", phoneComparisonKey("+1 202 555 0143,12"))
+        assertEquals("", phoneComparisonKey(",12"))
+        assertEquals("", phoneComparisonKey(";12"))
+
+        assertTrue(phonesMatchForComparison("011 3245-6789,12", "(11) 3245-6789"))
+        assertTrue(phonesMatchForComparison("011 3245-6789;12", "(11) 3245-6789"))
+        assertTrue(phonesMatchForComparison("011 3245-6789,12", "011 3245-6789,99"))
+        assertFalse(phonesMatchForComparison("011 3245-6789,12", "(34) 3245-6789"))
+        assertTrue(phonesMatchForComparison("+1 202 555 0143,12", "+1 (202) 555-0143"))
+        assertFalse(phonesMatchForComparison(",12", "12"))
+
+        val fixoSp = ClientEntity("c1", "Fixo SP", "(11) 3245-6789")
+        assertEquals(fixoSp, findDuplicateClientByPhone("011 3245-6789,12", listOf(fixoSp)))
+        assertEquals(fixoSp, findDuplicateClientByPhone("011 3245-6789;12", listOf(fixoSp)))
+
+        assertTrue(phoneMatchesDigitQuery("011 3245-6789,12", "(11) 3245-6789"))
+        assertTrue(phoneMatchesDigitQuery("(11) 3245-6789", "011 3245-6789,12"))
+        assertFalse(phoneMatchesDigitQuery("011 3245-6789,12", "678912"))
+
+        // O que é gravado, validado e mostrado continua igual.
+        assertEquals("011 3245-6789,12", formatPhone("011 3245-6789,12"))
+        assertEquals("(34) 3245-6789", formatPhone("+55 34 3245-6789"))
+        assertEquals("0113245678912", normalizedPhoneDigits("011 3245-6789,12"))
+        assertTrue(isValidClientPhone("011 3245-6789,12"))
+    }
 }
