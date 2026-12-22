@@ -5,6 +5,7 @@ import com.barberflow.app.contatos.devolvidaEventKey
 import com.barberflow.app.contatos.ehConversaReconhecivel
 import com.barberflow.app.contatos.lerAgendaParaReconhecer
 import com.barberflow.app.contatos.reconhecerNaPrimeiraMensagem
+import com.barberflow.app.contatos.separadaEventKey
 import com.barberflow.app.conversation.HumanWaiting
 import com.barberflow.app.conversation.OutboxSend
 import kotlinx.coroutines.currentCoroutineContext
@@ -155,6 +156,7 @@ class ConversationBindings(
                 lastProcessedAt = current.lastProcessedAt.coerceAtMost(now),
             ),
         )
+        db.dao().deleteInboundEvent(separadaEventKey(id))
         RelinkOutcome.CHANGED
     }
     /**
@@ -345,6 +347,7 @@ class ConversationBindings(
                 lastProcessedAt = current.lastProcessedAt.coerceAtMost(now),
             ),
         )
+        db.dao().insertEvent(InboundEventEntity(separadaEventKey(id), now))
         true
     }
 }

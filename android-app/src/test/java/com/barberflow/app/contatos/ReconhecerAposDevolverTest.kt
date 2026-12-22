@@ -345,12 +345,15 @@ class ReconhecerAposDevolverTest {
 
         val tDevolver = clock + 10_000L
         assertEquals(ReturnToRobotResult.RETURNED, bindings.returnToRobot(chat, now = tDevolver))
-        val genDevolvida = requireNotNull(bindings.get(chat)).automationSince
+        val returned = requireNotNull(bindings.get(chat))
+        assertTrue("logo após Devolver a conversa era reconhecível", ehConversaReconhecivel(db, returned))
+        val genDevolvida = returned.automationSince
 
         val tSeparar = tDevolver + 5_000L
         assertTrue(bindings.separate(chat, tSeparar))
         val afterSeparate = requireNotNull(bindings.get(chat))
         assertNotEquals(genDevolvida, afterSeparate.automationSince)
+        assertFalse("após separar deixou de ser reconhecível", ehConversaReconhecivel(db, afterSeparate))
 
         val markerId = marcador("lookup-bruno", "Bruno Lima", clientId = "bruno")
         assertNotRecognizedAfter("Bruno Lima", "bruno", markerId, tSeparar + 5_000L)
@@ -363,13 +366,16 @@ class ReconhecerAposDevolverTest {
 
         val tDevolver = clock + 10_000L
         assertEquals(ReturnToRobotResult.RETURNED, bindings.returnToRobot(chat, now = tDevolver))
-        val genDevolvida = requireNotNull(bindings.get(chat)).automationSince
+        val returned = requireNotNull(bindings.get(chat))
+        assertTrue("logo após Devolver a conversa era reconhecível", ehConversaReconhecivel(db, returned))
+        val genDevolvida = returned.automationSince
 
         assertTrue(bindings.block(chat))
         val tUnblock = tDevolver + 5_000L
         assertTrue(bindings.unblock(chat, tUnblock))
         val afterUnblock = requireNotNull(bindings.get(chat))
         assertNotEquals(genDevolvida, afterUnblock.automationSince)
+        assertFalse("após desbloquear deixou de ser reconhecível", ehConversaReconhecivel(db, afterUnblock))
 
         val markerId = marcador("lookup-bruno", "Bruno Lima", clientId = "bruno")
         assertNotRecognizedAfter("Bruno Lima", "bruno", markerId, tUnblock + 5_000L)
@@ -382,7 +388,9 @@ class ReconhecerAposDevolverTest {
 
         val tDevolver = clock + 10_000L
         assertEquals(ReturnToRobotResult.RETURNED, bindings.returnToRobot(chat, now = tDevolver))
-        val genDevolvida = requireNotNull(bindings.get(chat)).automationSince
+        val returned = requireNotNull(bindings.get(chat))
+        assertTrue("logo após Devolver a conversa era reconhecível", ehConversaReconhecivel(db, returned))
+        val genDevolvida = returned.automationSince
 
         val fotos = acoes.bloquearComFotos(listOf(chat))
         assertEquals(1, fotos.size)
@@ -390,6 +398,7 @@ class ReconhecerAposDevolverTest {
         assertTrue(acoes.desfazerBloqueio(fotos.single(), tUndo))
         val afterUndo = requireNotNull(bindings.get(chat))
         assertNotEquals(genDevolvida, afterUndo.automationSince)
+        assertFalse("após desfazer bloqueio deixou de ser reconhecível", ehConversaReconhecivel(db, afterUndo))
 
         val markerId = marcador("lookup-bruno", "Bruno Lima", clientId = "bruno")
         assertNotRecognizedAfter("Bruno Lima", "bruno", markerId, tUndo + 5_000L)
@@ -403,7 +412,9 @@ class ReconhecerAposDevolverTest {
 
         val tDevolver = clock + 10_000L
         assertEquals(ReturnToRobotResult.RETURNED, bindings.returnToRobot(chat, now = tDevolver))
-        val genDevolvida = requireNotNull(bindings.get(chat)).automationSince
+        val returned = requireNotNull(bindings.get(chat))
+        assertTrue("logo após Devolver a conversa era reconhecível", ehConversaReconhecivel(db, returned))
+        val genDevolvida = returned.automationSince
 
         val tRelink = tDevolver + 5_000L
         assertTrue(bindings.relink(chat, "outro", tRelink))
@@ -415,6 +426,7 @@ class ReconhecerAposDevolverTest {
         val afterSeparate = requireNotNull(bindings.get(chat))
         assertNotEquals(genDevolvida, afterSeparate.automationSince)
         assertNotEquals(genRelink, afterSeparate.automationSince)
+        assertFalse("após religar e separar deixou de ser reconhecível", ehConversaReconhecivel(db, afterSeparate))
 
         val markerId = marcador("lookup-bruno", "Bruno Lima", clientId = "bruno")
         assertNotRecognizedAfter("Bruno Lima", "bruno", markerId, tSeparar + 5_000L)
@@ -507,6 +519,91 @@ class ReconhecerAposDevolverTest {
         assertEquals("contatos", db.dao().client("bruno")!!.source)
         assertEquals(2, clientCount())
         assertEquals("mídia não envia resposta", 1, fake.sent.size)
+    }
+
+    @Test fun `auto resume on audio without contacts permission preserves mark so later text recognizes once permission returns`() = runBlocking {
+        contato("gustavo", "Gustavo Reis", OrigemCliente.Contatos("Gustavo Reis"))
+        fonte.leitura = LeituraContatos.SemPermissao
+
+        audioEFalaDaDona(chat, "Gustavo Reis", "auto-perm", at = clock)
+
+        // Passa 1 h e chega um áudio com a agenda sem permissão: observe não consegue ligar, mas autoResumeIfExpired retoma
+        // a conversa e grava a marca `devolvida:` para a geração nova.
+        val afterOneHour = clock + PAUSE_AUTO_RESUME_MS + 60_000L
+        assertNull(processor(afterOneHour).process(batch(chat, "Gustavo Reis", audio("aud-1h", afterOneHour))))
+
+        val afterAudio = requireNotNull(bindings.get(chat))
+        assertFalse("pausa de 1 h expirou no áudio", afterAudio.paused)
+        assertEquals(0L, afterAudio.pausedAt)
+        assertNull("sem permissão não ligou ainda", afterAudio.clientId)
+        assertEquals(0L, afterAudio.lastProcessedAt)
+        assertTrue("volta automática avançou a geração", afterAudio.automationSince > 0L)
+        assertFalse("não tem mais a forma crua da fala da dona", ehConversaDaDonaSemCliente(afterAudio))
+        assertTrue("segue reconhecível pela marca gravada em autoResumeIfExpired", ehConversaReconhecivel(db, afterAudio))
+        assertEquals(1, db.dao().inboundEventCount(devolvidaEventKey(chat, afterAudio.automationSince)))
+        assertEquals(1, fonte.chamadas)
+        assertTrue(fake.sent.isEmpty())
+
+        // A permissão volta e chega texto: reconhece graças à marca da volta automática.
+        agenda(celular("Gustavo Reis"))
+        val tTexto = afterOneHour + 5_000L
+        assertEquals(
+            SendResult.Sent,
+            processor(tTexto).process(batch(chat, "Gustavo Reis", texto("txt-1h", "Oi", tTexto))),
+        )
+
+        val linked = requireNotNull(bindings.get(chat))
+        assertEquals("gustavo", linked.clientId)
+        assertFalse(linked.paused)
+        assertFalse(linked.blocked)
+        assertEquals("um cadastro só", 1, clientCount())
+        assertEquals("contatos", db.dao().client("gustavo")!!.source)
+        assertEquals(1, fake.sent.size)
+        assertTrue("cumprimenta pelo nome: ${fake.sent[0].second}", fake.sent[0].second.contains("Gustavo"))
+        assertNotEquals("ASK_NAME", db.dao().conversation(chat)?.step)
+        assertEquals(2, fonte.chamadas)
+        assertFalse("agenda lida fora da transação", fonte.lidaDentroDeTransacao)
+    }
+
+    @Test fun `auto resume on audio with generic label preserves mark so later text with real name applies pre-block`() = runBlocking {
+        contato("bruno", "Bruno Lima", OrigemCliente.Contatos("Bruno Lima"))
+        val markerId = marcador("lookup-bruno", "Bruno Lima", clientId = "bruno")
+        fonte.leitura = LeituraContatos.SemPermissao
+
+        // Com o nome real no áudio, o marcador (que não depende da agenda) já bloquearia no observe ANTES de autoResumeIfExpired.
+        // Quando a fala da dona e o áudio chegam com rótulo genérico ("Conversa"), o marcador não casa, autoResumeIfExpired grava
+        // a marca `devolvida:`, e só o texto seguinte com o nome real aplica o bloqueio pela marca da volta automática.
+        audioEFalaDaDona(chat, "Conversa", "auto-pre", at = clock)
+
+        val afterOneHour = clock + PAUSE_AUTO_RESUME_MS + 60_000L
+        assertNull(processor(afterOneHour).process(batch(chat, "Conversa", audio("aud-pre-1h", afterOneHour))))
+
+        val afterAudio = requireNotNull(bindings.get(chat))
+        assertFalse("pausa de 1 h expirou no áudio", afterAudio.paused)
+        assertFalse("rótulo genérico não disparou o marcador ainda", afterAudio.blocked)
+        assertNull(afterAudio.clientId)
+        assertTrue("volta automática avançou a geração", afterAudio.automationSince > 0L)
+        assertFalse(ehConversaDaDonaSemCliente(afterAudio))
+        assertTrue("segue reconhecível pela marca gravada em autoResumeIfExpired", ehConversaReconhecivel(db, afterAudio))
+        assertEquals(1, db.dao().inboundEventCount(devolvidaEventKey(chat, afterAudio.automationSince)))
+        assertNotNull("marcador ainda intacto", bindings.get(markerId))
+
+        val tTexto = afterOneHour + 5_000L
+        assertNull(processor(tTexto).process(batch(chat, "Bruno Lima", texto("txt-pre-1h", "Oi", tTexto))))
+
+        val blocked = requireNotNull(bindings.get(chat))
+        assertTrue(blocked.blocked)
+        assertTrue(blocked.paused)
+        assertEquals(0L, blocked.pausedAt)
+        assertEquals("bruno", blocked.clientId)
+        assertFalse(isContactPreBlock(blocked))
+        assertNull("marcador consumido", bindings.get(markerId))
+        assertTrue(db.clientesDao().contactPreBlocks().isEmpty())
+        assertTrue("nada enviado", fake.sent.isEmpty())
+        assertTrue(db.dao().outboxMessages().isEmpty())
+        assertNull(db.dao().conversation(chat))
+        assertEquals("nenhum cadastro provisório", 1, clientCount())
+        assertEquals("marcador não lê agenda", 0, fonte.chamadas)
     }
 
     // ---- 7. Conversa criada pelo observe e pausada no mesmo lote continua reconhecível ------------------------------

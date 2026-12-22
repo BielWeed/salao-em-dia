@@ -3,6 +3,7 @@ package com.barberflow.app.contatos
 import android.content.Context
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
+import com.barberflow.app.clientesconversas.ClientesAcoes
 import com.barberflow.app.data.AppDatabase
 import com.barberflow.app.data.BotSettingsEntity
 import com.barberflow.app.data.ClientEntity
@@ -17,6 +18,7 @@ import com.barberflow.app.messaging.OperationalBatch
 import com.barberflow.app.messaging.OperationalEvent
 import com.barberflow.app.messaging.OperationalIdentitySource
 import com.barberflow.app.messaging.OperationalMessageProcessor
+import com.barberflow.app.messaging.SendResult
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.After
@@ -703,5 +705,131 @@ class ReconhecerNaPrimeiraMensagemTest {
         )
         bindings.observe(chat3, "Diego Costa", clock)
         assertNull(bindings.get(chat3)!!.clientId)
+    }
+
+    // ---- Conversa separada após limpeza de 7 dias -------------------------------------------------------------------
+
+    @Test fun `separated conversation pruned after 7 days never relinks automatically and creates its own client`() = runBlocking {
+        contato("gustavo", "Gustavo Reis", OrigemCliente.Contatos(nomeNoWhatsApp = "Gustavo Reis", apelido = "Gu"))
+        agenda(celular("Gu"))
+        assertEquals(SendResult.Sent, processor(clock).process(batch(chat, "Gu", "e0", "Oi", time = clock)))
+        assertEquals("gustavo", bindings.get(chat)!!.clientId)
+
+        val tSeparar = clock + 10_000L
+        assertTrue(bindings.separate(chat, tSeparar))
+        assertEquals(1, db.dao().inboundEventCount(separadaEventKey(chat)))
+        assertNull(bindings.get(chat)!!.clientId)
+
+        val depois8Dias = tSeparar + 8L * 86_400_000L
+        bindings.observe(chat2, "Outro Contato", depois8Dias)
+        assertNull("limpeza de 7 dias apagou a linha separada", bindings.get(chat))
+
+        fonte.chamadas = 0
+        val tNova = depois8Dias + 5_000L
+        assertEquals(SendResult.Sent, processor(tNova).process(batch(chat, "Gu", "e1", "Oi", time = tNova)))
+
+        val nova = requireNotNull(bindings.get(chat))
+        assertNotEquals("não religa ao cliente separado", "gustavo", nova.clientId)
+        assertFalse(nova.blocked)
+        val proprio = requireNotNull(db.dao().client(requireNotNull(nova.clientId)))
+        assertEquals("whatsapp", proprio.source)
+        assertFalse(proprio.nameConfirmed)
+        assertEquals("ASK_NAME", db.dao().conversation(chat)?.step)
+        assertEquals("nasce cadastro próprio", 2, clientCount())
+        assertEquals("nem lê a agenda para conversa separada", 0, fonte.chamadas)
+    }
+
+    @Test fun `separated conversation pruned after 7 days still respects a pre-block marker created after separate`() = runBlocking {
+        contato("bruno", "Bruno Lima", OrigemCliente.Contatos(nomeNoWhatsApp = "Bruno Lima", apelido = "Bruninho"))
+        agenda(celular("Bruninho"))
+        assertEquals(SendResult.Sent, processor(clock).process(batch(chat, "Bruninho", "e0", "Oi", time = clock)))
+        assertEquals("bruno", bindings.get(chat)!!.clientId)
+
+        val tSeparar = clock + 10_000L
+        assertTrue(bindings.separate(chat, tSeparar))
+        assertEquals(1, db.dao().inboundEventCount(separadaEventKey(chat)))
+
+        assertTrue(ClientesAcoes(db).preBloquearCliente("bruno", "Bruninho"))
+        val markerId = preBlockId("cliente:bruno")
+
+        val depois8Dias = tSeparar + 8L * 86_400_000L
+        bindings.observe(chat2, "Outro Contato", depois8Dias)
+        assertNull("limpeza de 7 dias apagou a linha separada", bindings.get(chat))
+        assertNotNull("marcador sobrevive à limpeza", bindings.get(markerId))
+
+        val sentAntes = fake.sent.size
+        fonte.chamadas = 0
+        val tNova = depois8Dias + 5_000L
+        assertNull(processor(tNova).process(batch(chat, "Bruninho", "e1", "Oi", time = tNova)))
+
+        val bloqueada = requireNotNull(bindings.get(chat))
+        assertTrue("nasce bloqueada pelo marcador", bloqueada.blocked)
+        assertTrue(bloqueada.paused)
+        assertEquals(0L, bloqueada.pausedAt)
+        assertEquals("bruno", bloqueada.clientId)
+        assertFalse(isContactPreBlock(bloqueada))
+        assertNull("marcador consumido", bindings.get(markerId))
+        assertTrue(db.clientesDao().contactPreBlocks().isEmpty())
+        assertEquals("robô calado", sentAntes, fake.sent.size)
+        assertNull(db.dao().conversation(chat))
+        assertEquals("nenhum cadastro provisório", 1, clientCount())
+        assertEquals("marcador não lê agenda", 0, fonte.chamadas)
+    }
+
+    @Test fun `relinking a separated conversation from the screen clears the mark so deleting the row allows recognition again`() = runBlocking {
+        contato("gustavo", "Gustavo Reis", OrigemCliente.Contatos(nomeNoWhatsApp = "Gustavo Reis", apelido = "Gu"))
+        agenda(celular("Gu"))
+        bindings.observe(chat, "Gu", clock)
+        assertEquals("gustavo", bindings.get(chat)!!.clientId)
+
+        val tSeparar = clock + 10_000L
+        assertTrue(bindings.separate(chat, tSeparar))
+        assertEquals(1, db.dao().inboundEventCount(separadaEventKey(chat)))
+
+        val tReligar = tSeparar + 10_000L
+        assertTrue(ClientesAcoes(db).religarELimpar(chat, "gustavo", tReligar))
+        assertEquals("gustavo", bindings.get(chat)!!.clientId)
+        assertEquals("religar apaga a chave separada", 0, db.dao().inboundEventCount(separadaEventKey(chat)))
+
+        assertEquals(1, db.clientesDao().deleteMessagingBinding(chat))
+        assertNull(bindings.get(chat))
+
+        val tNova = tReligar + 10_000L
+        assertEquals(SendResult.Sent, processor(tNova).process(batch(chat, "Gu", "e1", "Oi", time = tNova)))
+
+        val reconhecida = requireNotNull(bindings.get(chat))
+        assertEquals("gustavo", reconhecida.clientId)
+        assertFalse(reconhecida.blocked)
+        assertFalse(reconhecida.paused)
+        assertEquals("um cadastro só", 1, clientCount())
+        assertEquals(1, fake.sent.size)
+        assertTrue("cumprimenta pelo nome: ${fake.sent[0].second}", fake.sent[0].second.contains("Gustavo"))
+        assertNotEquals("ASK_NAME", db.dao().conversation(chat)?.step)
+    }
+
+    @Test fun `conversation never separated that is pruned after 7 days is still recognized`() = runBlocking {
+        bindings.observe(chat, "Gustavo Reis", clock)
+        assertNull(bindings.get(chat)!!.clientId)
+
+        contato("gustavo", "Gustavo Reis", OrigemCliente.Contatos("Gustavo Reis"))
+        agenda(celular("Gustavo Reis"))
+        assertEquals(0, db.dao().inboundEventCount(separadaEventKey(chat)))
+
+        val depois8Dias = clock + 8L * 86_400_000L
+        bindings.observe(chat2, "Outro Contato", depois8Dias)
+        assertNull("limpeza de 7 dias apagou a linha nunca separada", bindings.get(chat))
+
+        val tNova = depois8Dias + 5_000L
+        assertEquals(SendResult.Sent, processor(tNova).process(batch(chat, "Gustavo Reis", "e1", "Oi", time = tNova)))
+
+        val reconhecida = requireNotNull(bindings.get(chat))
+        assertEquals("gustavo", reconhecida.clientId)
+        assertFalse(reconhecida.paused)
+        assertFalse(reconhecida.blocked)
+        assertEquals("um cadastro só", 1, clientCount())
+        assertEquals("contatos", db.dao().client("gustavo")!!.source)
+        assertEquals(1, fake.sent.size)
+        assertTrue("cumprimenta pelo nome: ${fake.sent[0].second}", fake.sent[0].second.contains("Gustavo"))
+        assertNotEquals("ASK_NAME", db.dao().conversation(chat)?.step)
     }
 }
