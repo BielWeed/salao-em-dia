@@ -28,7 +28,7 @@ import java.util.Locale
 /** Os três filtros da tela Clientes. */
 internal enum class FiltroClientes { TODOS, COM_VOCE, BLOQUEADOS }
 
-/** Qual tela vazia (ou de erro) a lista deve mostrar no lugar das linhas. Nulo: há o que mostrar. */
+/** Qual cartão vazio (ou de erro) mostrar. Nulo: só as linhas. Só o [ERRO] convive com linhas (02d: os clientes foram lidos). */
 internal enum class VazioClientes { ERRO, TODOS, COM_VOCE, BLOQUEADOS, SEM_RESULTADO }
 
 /**
@@ -68,7 +68,7 @@ internal data class ClientesModelo(
     val cadastradosTexto: String,
     /** D5: conversas que o robô responde e que escreveram nos últimos 30 minutos. */
     val atendendoAgora: Int,
-    /** Os números dos filtros são os totais, nunca mudam com a busca. Nulos se o modelo receber `erro` (02d; a tela hoje não passa). */
+    /** Os números dos filtros são os totais, nunca mudam com a busca. Nulos com `erro` (02d: as conversas não foram lidas). */
     val comVoce: Int?,
     val bloqueados: Int?,
     val mostraFiltros: Boolean,
@@ -79,7 +79,7 @@ internal data class ClientesModelo(
     /** As linhas do filtro escolhido (em Todos: os clientes; os que escreveram ficam em [queEscreveram]). */
     val linhas: List<ClienteLinhaModelo>,
     val vazio: VazioClientes?,
-    /** "2 resultados em Todos": só com busca e sem erro. */
+    /** "2 resultados em Todos": só com busca (com `erro`, não em Com você). */
     val resultados: String?,
 ) {
     /** O que o cartão "Escreveram e não são clientes" mostra fechado: só o mais recente. */
@@ -149,7 +149,7 @@ internal fun montarClientes(
     val estadoDaConversaPorId = HashMap<String, ConversaEstado>(bindings.size * 2)
     for (b in bindings) {
         estadoDaConversaPorId[b.conversationId] =
-            estadoDaConversa(b, sessaoPorConversa[b.conversationId], compartilhados, now, roboGeralLigado = true)
+            estadoDaConversa(b, sessaoPorConversa[b.conversationId], compartilhados, now, roboGeralLigado = true, conversasLidas = !erro)
     }
 
     val atendendoAgora = bindings.count { b ->
@@ -236,6 +236,8 @@ internal fun montarClientes(
         }
     }
     val cadastrados = clientesDaLista.size
+    // 02d: os clientes foram lidos e a lista continua embaixo do cartão; sem nenhum cadastrado, fica só o cartão.
+    val escreveramVisiveis = if (erro && cadastrados == 0) emptyList() else queEscreveram
     return ClientesModelo(
         cadastrados = cadastrados,
         cadastradosTexto = ClientesTextos.cadastrados(cadastrados),
@@ -243,13 +245,13 @@ internal fun montarClientes(
         comVoce = if (erro) null else totalComVoce,
         bloqueados = if (erro) null else totalBloqueados,
         mostraFiltros = erro || cadastrados > 0 || totalBloqueados > 0,
-        // Com erro de leitura só a tela de erro aparece (02d): nada de linhas velhas ao lado do aviso.
-        queEscreveram = if (erro) emptyList() else queEscreveram,
-        verTodos = if (!erro && queEscreveram.size > 1) ClientesTextos.verTodosQueEscreveram(queEscreveram.size) else null,
-        linhas = if (erro) emptyList() else linhas,
+        queEscreveram = escreveramVisiveis,
+        verTodos = if (escreveramVisiveis.size > 1) ClientesTextos.verTodosQueEscreveram(escreveramVisiveis.size) else null,
+        linhas = linhas,
         vazio = vazio,
-        resultados = if (termo.isNotEmpty() && !erro) {
-            ClientesTextos.resultadosEm(linhas.size + queEscreveram.size, nomeDoFiltro(filtro))
+        // Com você depende das conversas: sem a leitura delas, "0 resultados" afirmaria um vazio que ninguém conferiu.
+        resultados = if (termo.isNotEmpty() && !(erro && filtro == FiltroClientes.COM_VOCE)) {
+            ClientesTextos.resultadosEm(linhas.size + escreveramVisiveis.size, nomeDoFiltro(filtro))
         } else {
             null
         },

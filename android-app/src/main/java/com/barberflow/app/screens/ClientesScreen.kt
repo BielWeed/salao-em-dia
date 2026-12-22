@@ -328,7 +328,7 @@ internal fun ClientesTela(
     SincronizarNomesAoEntrar(db = db, fonte = fonteDeContatos, fluxo = fluxoContatos)
 
     val carregando = !(data.clientsLoaded && data.messagingBindingsLoaded)
-    // 02d: se a leitura das conversas falhou, a lista não é confiável (o estado de cada pessoa vem delas): só a tela de erro, filtros sem número.
+    // 02d: se a leitura das conversas falhou, o cartão de erro fica no alto e a lista continua, sem afirmar nada que venha delas.
     val modelo = remember(data.clients, data.messagingBindings, data.conversations, data.appointments, data.zone, nowEpochMs, filtro, query, data.conversationsFailed) {
         montarClientes(
             clients = data.clients,
@@ -353,8 +353,9 @@ internal fun ClientesTela(
         }
     }
     // Quem pediu o barbeiro e está parado esperando: cartão no topo. Um cliente pode ter mais de uma conversa.
-    val waiting = remember(data.messagingBindings, data.conversations, data.clients, nowEpochMs) {
-        waitingForBarber(data.messagingBindings, data.conversations, data.clients, nowEpochMs)
+    val waiting = remember(data.messagingBindings, data.conversations, data.clients, nowEpochMs, data.conversationsFailed) {
+        // Com a leitura falhada, o que sobrou na memória é velho: o cartão não se sustenta.
+        if (data.conversationsFailed) emptyList() else waitingForBarber(data.messagingBindings, data.conversations, data.clients, nowEpochMs)
     }
 
     // Robô desligado para todos só muda o texto do detalhe (04e); sem leitura ainda, conta como ligado.
@@ -371,12 +372,13 @@ internal fun ClientesTela(
     }
 
     // A linha da pessoa do detalhe. Se ela saiu do filtro atual (bloqueou em Com você), acha nos outros dois.
-    val linhaDoDetalhe = remember(detalheChave, modelo, data.clients, data.messagingBindings, data.conversations, data.appointments) {
+    val linhaDoDetalhe = remember(detalheChave, modelo, data.clients, data.messagingBindings, data.conversations, data.appointments, data.conversationsFailed) {
         detalheChave?.let { chave ->
             (modelo.linhas + modelo.queEscreveram).firstOrNull { it.chave == chave }
                 ?: FiltroClientes.entries.firstNotNullOfOrNull { outro ->
                     val m = montarClientes(
                         data.clients, data.messagingBindings, data.conversations, data.appointments, nowEpochMs, data.zone, outro,
+                        erro = data.conversationsFailed,
                     )
                     (m.linhas + m.queEscreveram).firstOrNull { it.chave == chave }
                 }
@@ -498,8 +500,11 @@ internal fun ClientesTela(
                     )
                 }
             }
+            // Com a leitura das conversas falhada (02d) a lista só aparece se há quem mostrar; vazio ali não se afirma.
+            val mostraLista = modelo.vazio == null ||
+                (modelo.vazio == VazioClientes.ERRO && (modelo.linhas.isNotEmpty() || modelo.queEscreveram.isNotEmpty()))
             val legenda = modelo.resultados
-                ?: ClientesTextos.BLOQUEADOS_LEGENDA.takeIf { filtro == FiltroClientes.BLOQUEADOS && modelo.vazio == null }
+                ?: ClientesTextos.BLOQUEADOS_LEGENDA.takeIf { filtro == FiltroClientes.BLOQUEADOS && mostraLista }
             if (legenda != null) {
                 item(key = "legenda") {
                     Text(
@@ -510,7 +515,32 @@ internal fun ClientesTela(
                     )
                 }
             }
-            if (filtro == FiltroClientes.TODOS && modelo.vazio == null) {
+            if (modelo.vazio != null && !carregando) {
+                item(key = "vazio-${modelo.vazio}") {
+                    when (modelo.vazio) {
+                        VazioClientes.TODOS -> ClientesVazioTodos(
+                            onTrazerDosContatos = trazerDosContatos,
+                            onCadastrarAMao = novoCliente,
+                            modifier = lateral,
+                        )
+                        VazioClientes.COM_VOCE -> ClientesVazioComVoce(
+                            modifier = lateral,
+                            roboCuidando = roboEstado is RoboGeralEstado.Ligado || roboEstado is RoboGeralEstado.Conferindo,
+                        )
+                        VazioClientes.BLOQUEADOS -> ClientesVazioBloqueados(onBloquearDosContatos = bloquearDosContatos, modifier = lateral)
+                        VazioClientes.SEM_RESULTADO -> EmptyClientsCard(
+                            title = ClientesTextos.SEM_RESULTADO_TITULO,
+                            detail = ClientesTextos.SEM_RESULTADO_TEXTO,
+                            actionLabel = ClientesTextos.LIMPAR_BUSCA,
+                            onAction = { query = "" },
+                            modifier = lateral.padding(top = 12.dp),
+                        )
+                        // As outras leituras que falham derrubam o app numa tela própria (OperationalApp); esta (as conversas) fica aqui.
+                        VazioClientes.ERRO -> ClientesErro(onTentarDeNovo = onTentarDeNovo, modifier = lateral.padding(top = 12.dp))
+                    }
+                }
+            }
+            if (filtro == FiltroClientes.TODOS && mostraLista) {
                 item(key = "trazer-dos-contatos") {
                     Box(lateral.fillMaxWidth(), contentAlignment = Alignment.CenterEnd) {
                         LinkContatos(ClientesTextos.LINK_TRAZER_DOS_CONTATOS, trazerDosContatos)
@@ -518,7 +548,7 @@ internal fun ClientesTela(
                 }
             }
 
-            if (modelo.vazio == null) {
+            if (mostraLista) {
                 // Buscando, todos os que escreveram e batem com a busca aparecem (o contador "N resultados" os inclui) e o atalho
                 // "Ver todos" não faz sentido.
                 val buscando = query.isNotBlank()
@@ -565,30 +595,6 @@ internal fun ClientesTela(
                         Box(lateral.fillMaxWidth().padding(top = 8.dp), contentAlignment = Alignment.CenterEnd) {
                             LinkContatos(ClientesTextos.LINK_BLOQUEAR_DOS_CONTATOS, bloquearDosContatos)
                         }
-                    }
-                }
-            } else if (!carregando) {
-                item(key = "vazio-${modelo.vazio}") {
-                    when (modelo.vazio) {
-                        VazioClientes.TODOS -> ClientesVazioTodos(
-                            onTrazerDosContatos = trazerDosContatos,
-                            onCadastrarAMao = novoCliente,
-                            modifier = lateral,
-                        )
-                        VazioClientes.COM_VOCE -> ClientesVazioComVoce(
-                            modifier = lateral,
-                            roboCuidando = roboEstado is RoboGeralEstado.Ligado || roboEstado is RoboGeralEstado.Conferindo,
-                        )
-                        VazioClientes.BLOQUEADOS -> ClientesVazioBloqueados(onBloquearDosContatos = bloquearDosContatos, modifier = lateral)
-                        VazioClientes.SEM_RESULTADO -> EmptyClientsCard(
-                            title = ClientesTextos.SEM_RESULTADO_TITULO,
-                            detail = ClientesTextos.SEM_RESULTADO_TEXTO,
-                            actionLabel = ClientesTextos.LIMPAR_BUSCA,
-                            onAction = { query = "" },
-                            modifier = lateral.padding(top = 12.dp),
-                        )
-                        // As outras leituras que falham derrubam o app numa tela própria (OperationalApp); esta (as conversas) fica aqui.
-                        VazioClientes.ERRO -> ClientesErro(onTentarDeNovo = onTentarDeNovo, modifier = lateral.padding(top = 12.dp))
                     }
                 }
             }
@@ -644,7 +650,7 @@ internal fun ClientesTela(
 
     if (detalheChave != null && linhaDoDetalhe != null) {
         val linha = linhaDoDetalhe
-        val detalhe = remember(linha, data.clients, data.messagingBindings, data.conversations, data.appointments, nowEpochMs, roboLigado) {
+        val detalhe = remember(linha, data.clients, data.messagingBindings, data.conversations, data.appointments, nowEpochMs, roboLigado, data.conversationsFailed) {
             montarDetalhe(
                 linha = linha,
                 clients = data.clients,
@@ -654,6 +660,7 @@ internal fun ClientesTela(
                 now = nowEpochMs,
                 zone = data.zone,
                 roboGeralLigado = roboLigado,
+                conversasLidas = !data.conversationsFailed,
             )
         }
         val candidatos = remember(data.clients, data.messagingBindings) { candidatosDeCliente(data.clients, data.messagingBindings) }

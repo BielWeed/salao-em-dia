@@ -678,34 +678,6 @@ class ClientesScreenTest : ClientesTelaHarness() {
         naoMostra(ClientesTextos.VAZIO_COM_VOCE_TEXTO)
     }
 
-    @Test
-    fun `a failed read of the conversations shows the 02d error without numbers on the filters and Tentar de novo reads again`() {
-        semearElenco()
-        abrirTela()
-        // Lida com sucesso: os números aparecem e não há erro.
-        mostra("André Souza", "Bruno Lima")
-        naoMostra(ClientesTextos.ERRO_TITULO, ClientesTextos.ERRO_TENTAR_DE_NOVO)
-        assertTrue("com a leitura boa o filtro tem número", descriptions().any { it.startsWith("Com você, ") })
-        val tentativas = AtomicInteger()
-        aoTentarDeNovo = { tentativas.incrementAndGet(); dados = lerDados() }
-        dados = lerDados().copy(conversationsFailed = true)
-        // 1) a 02d aparece, e as linhas velhas saem de ao lado dela.
-        esperar("a tela de erro apareceu") { texts().contains(ClientesTextos.ERRO_TITULO) }
-        mostra(ClientesTextos.ERRO_TEXTO, ClientesTextos.ERRO_TENTAR_DE_NOVO)
-        naoMostra("André Souza", "Bruno Lima", "Rodrigo Alves")
-        // 2) os filtros continuam, sem número nenhum.
-        assertTrue("o filtro Todos continua", filtroSelecionado("Todos") == true)
-        assertTrue("Com você sem número", descriptions().contains("Com você"))
-        assertTrue("Bloqueados sem número", descriptions().contains("Bloqueados"))
-        assertTrue("nenhum filtro com número", descriptions().none { it.startsWith("Com você, ") || it.startsWith("Bloqueados, ") })
-        // 3) Tentar de novo relê de verdade e a lista volta.
-        clicar(ClientesTextos.ERRO_TENTAR_DE_NOVO)
-        esperar("a lista voltou") { texts().contains("André Souza") }
-        assertEquals(1, tentativas.get())
-        naoMostra(ClientesTextos.ERRO_TITULO, ClientesTextos.ERRO_TENTAR_DE_NOVO)
-        assertTrue("os números voltaram", descriptions().any { it.startsWith("Com você, ") })
-    }
-
     // ---- T15, revisão: o ouvinte de notificações é religado ao abrir Clientes (o painel Conversas fazia) -------------------------
 
     private inner class EscutaReligada {

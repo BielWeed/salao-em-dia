@@ -133,6 +133,8 @@ internal object ClientesTextos {
     const val STATUS_RESPONDE_TITULO = "Respondendo"
     const val STATUS_RESPONDE_TEXTO = "O robô responde esta pessoa sozinho."
     const val STATUS_RESPONDE_NOVO_TEXTO = "Na próxima mensagem, o robô pergunta o nome e cadastra."
+    const val STATUS_NAO_CONFERIDO_TITULO = "Não deu para conferir agora"
+    const val STATUS_NAO_CONFERIDO_TEXTO = "Nada foi apagado. Toque em \"Tentar de novo\" na tela Clientes."
     const val STATUS_AINDA_NAO_TITULO = "Ainda não escreveu"
     const val STATUS_AINDA_NAO_TEXTO = "O robô responde quando ele escrever pela primeira vez."
     const val STATUS_BLOQUEADO_TITULO = "Bloqueado"

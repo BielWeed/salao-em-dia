@@ -169,6 +169,7 @@ internal fun montarDetalhe(
     now: Long,
     zone: ZoneId,
     roboGeralLigado: Boolean,
+    conversasLidas: Boolean = true,
 ): ClienteDetalheModelo {
     val cliente = linha.clientId?.let { id -> clients.firstOrNull { it.id == id } }
     val porId = bindings.associateBy { it.conversationId }
@@ -178,7 +179,9 @@ internal fun montarDetalhe(
     val ativas = minhas.filter { !it.blocked }
     val bloqueadas = minhas.filter { it.blocked }
     val estados = minhas.associate {
-        it.conversationId to estadoDaConversa(it, sessaoPorId[it.conversationId], compartilhados, now, roboGeralLigado)
+        it.conversationId to estadoDaConversa(
+            it, sessaoPorId[it.conversationId], compartilhados, now, roboGeralLigado, conversasLidas = conversasLidas,
+        )
     }
 
     // A conversa que manda: entre as ativas, quem mais precisa do dono (a ordem da lista Com você); sem ninguém parado, a primeira.
@@ -325,6 +328,9 @@ private fun status(estado: ConversaEstado, naoECliente: Boolean, primeiroNome: S
             StatusDetalhe(ConversaIcone.PROIBIDO, null, ClientesTextos.STATUS_BLOQUEADO_TITULO, ClientesTextos.statusBloqueadoTexto(bloqueadasReais), null)
         ConversaEstado.AindaNaoEscreveu ->
             StatusDetalhe(null, PontoStatus.CLARO, ClientesTextos.STATUS_AINDA_NAO_TITULO, ClientesTextos.STATUS_AINDA_NAO_TEXTO, null)
+        ConversaEstado.NaoConferido -> StatusDetalhe(
+            null, PontoStatus.CLARO, ClientesTextos.STATUS_NAO_CONFERIDO_TITULO, ClientesTextos.STATUS_NAO_CONFERIDO_TEXTO, null,
+        )
         ConversaEstado.RoboResponde -> StatusDetalhe(
             null, PontoStatus.VERDE, ClientesTextos.STATUS_RESPONDE_TITULO,
             if (naoECliente) ClientesTextos.STATUS_RESPONDE_NOVO_TEXTO else ClientesTextos.STATUS_RESPONDE_TEXTO, null,

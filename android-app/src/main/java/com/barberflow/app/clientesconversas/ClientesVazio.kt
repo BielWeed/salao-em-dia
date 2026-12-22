@@ -32,8 +32,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -138,18 +140,21 @@ internal fun ClientesErro(
             Icon(Icons.Outlined.WarningAmber, contentDescription = null, tint = BarberColors.WaitingText, modifier = Modifier.size(22.dp))
             Spacer(Modifier.width(16.dp))
             Column(Modifier.weight(1f)) {
-                Text(
-                    text = ClientesTextos.ERRO_TITULO,
-                    style = MaterialTheme.typography.titleMedium.copy(lineHeight = 22.sp),
-                    color = cores.onSurface,
-                    modifier = Modifier.semantics { heading() },
-                )
-                Text(
-                    text = ClientesTextos.ERRO_TEXTO,
-                    style = MaterialTheme.typography.bodyMedium.copy(fontSize = 14.sp, lineHeight = 20.sp),
-                    color = cores.onSurfaceVariant,
-                    modifier = Modifier.padding(top = 4.dp),
-                )
+                // Anunciado com calma pelo leitor de tela (Polite): a lista continua embaixo, nada é interrompido.
+                Column(Modifier.semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Polite }) {
+                    Text(
+                        text = ClientesTextos.ERRO_TITULO,
+                        style = MaterialTheme.typography.titleMedium.copy(lineHeight = 22.sp),
+                        color = cores.onSurface,
+                        modifier = Modifier.semantics { heading() },
+                    )
+                    Text(
+                        text = ClientesTextos.ERRO_TEXTO,
+                        style = MaterialTheme.typography.bodyMedium.copy(fontSize = 14.sp, lineHeight = 20.sp),
+                        color = cores.onSurfaceVariant,
+                        modifier = Modifier.padding(top = 4.dp),
+                    )
+                }
                 BotaoContorno(
                     texto = ClientesTextos.ERRO_TENTAR_DE_NOVO,
                     icone = Icons.Outlined.Refresh,

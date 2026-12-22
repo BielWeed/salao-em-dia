@@ -256,9 +256,20 @@ class ClientesModeloTest {
         assertNull(m.comVoce)
         assertNull(m.bloqueados)
         assertTrue("os filtros continuam, só sem número", m.mostraFiltros)
-        assertTrue(m.linhas.isEmpty())
-        assertTrue(m.queEscreveram.isEmpty())
-        assertNull(m.verTodos)
+        // Os clientes foram lidos: a lista continua, sem afirmar nada que venha das conversas.
+        val bom = montar()
+        assertEquals(bom.linhas.map { it.nome }, m.linhas.map { it.nome })
+        assertEquals(bom.queEscreveram.map { it.nome }, m.queEscreveram.map { it.nome })
+        assertTrue(m.linhas.all { it.estado in setOf(ConversaEstado.NaoConferido, ConversaEstado.AindaNaoEscreveu, ConversaEstado.Bloqueado) })
+        assertEquals(0, m.atendendoAgora)
+        // Com você depende das conversas: vazio. Bloqueados vem dos vínculos: inteiro.
+        assertTrue(montar(erro = true, filtro = FiltroClientes.COM_VOCE).linhas.isEmpty())
+        assertEquals(
+            montar(filtro = FiltroClientes.BLOQUEADOS).linhas.map { it.nome },
+            montar(erro = true, filtro = FiltroClientes.BLOQUEADOS).linhas.map { it.nome },
+        )
+        // Sem nenhum cadastrado, só o cartão.
+        assertTrue(montar(clientes = emptyList(), horarios = emptyList(), erro = true).queEscreveram.isEmpty())
         // Sem nada lido e com erro, os filtros também ficam (02d).
         val vazioComErro = montar(clientes = emptyList(), conversas = emptyList(), sessoes = emptyList(), horarios = emptyList(), erro = true)
         assertTrue(vazioComErro.mostraFiltros)

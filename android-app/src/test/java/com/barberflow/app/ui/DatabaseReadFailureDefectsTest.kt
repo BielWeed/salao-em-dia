@@ -295,15 +295,17 @@ class DatabaseReadFailureDefectsTest {
         activity.shows("Instalação", "Para o robô funcionar", "Conversas agora ficam em Clientes.")
         activity.doesNotShow("Não foi possível conferir as conversas", "Nenhuma conversa ainda")
 
-        // Em Clientes, a falha só das conversas vira um aviso calmo (Polite) e a lista de clientes continua inteira.
+        // Em Clientes, a falha só das conversas vira o cartão 02d, anunciado com calma (Polite), e a lista continua inteira.
         controller?.let { runCatching { it.pause().stop().destroy() } }
         runBlocking { db.dao().saveClient(ClientEntity("c-lista", "André Souza", "(34) 99811-2020")) }
         val clientes = launch {
             OperationalApp(db = db, initialState = AppNavigationState().navigate(Destination.Tab(MainTab.CLIENTES)))
         }
-        clientes.shows("Não foi possível conferir as conversas agora. Nada foi apagado.", "Clientes", "André Souza", "Novo cliente")
-        clientes.doesNotShow("Não deu para carregar agora")
-        clientes.assertPolite("Não foi possível conferir as conversas agora. Nada foi apagado.")
+        clientes.shows(
+            "Não deu para carregar agora", "Nada foi apagado. Seus clientes continuam guardados.", "Tentar de novo",
+            "Clientes", "André Souza", "Novo cliente",
+        )
+        clientes.assertPolite("Não deu para carregar agora")
     }
 
     @Test
