@@ -179,6 +179,66 @@ class SalaoInteractionTest : ShellHarness() {
         )
     }
 
+    @Test fun `Barbearia editing existing service replaces who does it and a refused save keeps the links`() {
+        seedTwoSpecialistsCatalog()
+        val activity = launch(AppNavigationState().navigate(Destination.Tab(MainTab.BARBEARIA)))
+        activity.shows("Manicure", "Coloração", "Pedicure", "Ana", "Bia")
+
+        activity.click("Manicure")
+        activity.shows("Editar serviço", "Quem faz este serviço", "Salvar serviço")
+        val sheetRoot = activity.sheetRootWithText("Editar serviço")
+        assertEquals(ToggleableState.On, sheetRoot.checkboxState("Ana"))
+        assertEquals(ToggleableState.Off, sheetRoot.checkboxState("Bia"))
+
+        // Nome repetido com quem faz já trocado na folha: a gravação é recusada inteira.
+        activity.click("Ana")
+        activity.click("Bia")
+        runBlocking { db.dao().saveService(ServiceEntity("s2", "Escova", 90, 15_000L)) }
+        activity.shows("Escova")
+        activity.setText("Nome do serviço", "Escova")
+        activity.click("Salvar serviço")
+        activity.shows("Editar serviço", "Já existe um serviço com esse nome.")
+        assertEquals("Manicure", runBlocking { db.dao().service("s1")?.name })
+        assertEquals(listOf("p1"), linkedProfessionals("s1"))
+
+        // Nome livre: serviço e vínculos mudam juntos, e só os deste serviço.
+        activity.setText("Nome do serviço", "Manicure completa")
+        activity.setText("Preço em reais", "55,00")
+        activity.click("Salvar serviço")
+        activity.shows("Serviço salvo.")
+        val saved = awaitDb({ db.dao().service("s1") }, { it?.name == "Manicure completa" })
+        assertEquals(5_500L, saved?.priceCents)
+        assertEquals(listOf("p2"), linkedProfessionals("s1"))
+        assertEquals(listOf("p2"), linkedProfessionals("s2"))
+    }
+
+    @Test fun `Barbearia turning a service off and renaming or pausing a professional keep the links`() {
+        seedTwoSpecialistsCatalog()
+        val activity = launch(AppNavigationState().navigate(Destination.Tab(MainTab.BARBEARIA)))
+        activity.shows("Manicure", "Ana", "Bia")
+
+        activity.click("Manicure")
+        activity.shows("Editar serviço", "Serviço ativo")
+        activity.click("Serviço ativo")
+        assertEquals(false, awaitDb({ db.dao().service("s1")?.active }, { it == false }))
+        assertEquals(listOf("p1"), linkedProfessionals("s1"))
+        activity.shows("Desativado para novos agendamentos. Os já marcados continuam valendo.")
+        activity.click("Cancelar")
+        settle()
+
+        activity.click("Ana")
+        activity.shows("Salvar nome", "Aceita novas reservas")
+        activity.setText("Nome do profissional", "Ana Paula")
+        activity.click("Salvar nome")
+        assertEquals("Ana Paula", awaitDb({ db.dao().professional("p1")?.name }, { it == "Ana Paula" }))
+        activity.shows("Profissional salvo.")
+        activity.click("Aceita novas reservas")
+        assertEquals(false, awaitDb({ db.dao().professional("p1")?.active }, { it == false }))
+        assertEquals("Ana Paula", runBlocking { db.dao().professional("p1")?.name })
+        assertEquals(listOf("p1"), linkedProfessionals("s1"))
+        assertEquals(listOf("p2"), linkedProfessionals("s2"))
+    }
+
     @Test fun `Novo agendamento filters professionals by service shows specific empty hint and respects preselected professional`() {
         seedTwoSpecialistsCatalog()
 
@@ -326,6 +386,9 @@ class SalaoInteractionTest : ShellHarness() {
         activity.shows("Editar serviço", "Salvar serviço")
         activity.doesNotShow("SUGESTÕES PARA SALÃO")
     }
+
+    private fun linkedProfessionals(serviceId: String): List<String> =
+        runBlocking { db.dao().professionalServicesForService(serviceId).map { it.professionalId } }
 
     private fun seedTwoSpecialistsCatalog() = runBlocking {
         db.dao().saveService(ServiceEntity("s1", "Manicure", 45, 4_500L))
