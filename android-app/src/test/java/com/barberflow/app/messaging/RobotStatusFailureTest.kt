@@ -90,6 +90,7 @@ class RobotStatusFailureTest {
         assertEquals(0, active.pausedConversations)
         assertEquals(0, active.blockedConversations)
         assertFalse(active.needsAttention)
+        assertFalse(active.contagemConferida)
 
         MessagingSettings(context).paused = true
         val paused = readRobotStatus(context, db)
@@ -101,6 +102,7 @@ class RobotStatusFailureTest {
         assertFalse(paused.isActive)
         assertEquals(0, paused.pausedConversations)
         assertEquals(0, paused.blockedConversations)
+        assertFalse(paused.contagemConferida)
     }
 
     @Test
@@ -115,10 +117,20 @@ class RobotStatusFailureTest {
         assertTrue(active.isActive)
         assertEquals(0, active.pausedConversations)
         assertEquals(0, active.blockedConversations)
+        assertFalse(active.contagemConferida)
 
         MessagingSettings(context).paused = true
         val paused = readRobotStatus(context, db)
         assertTrue(paused.paused)
         assertFalse(paused.isActive)
+        assertFalse(paused.contagemConferida)
+    }
+
+    @Test
+    fun `readRobotStatus marks contagemConferida true when database tables are healthy`() = runBlocking {
+        val healthy = readRobotStatus(context, db)
+        assertTrue(healthy.isActive)
+        assertEquals(0, healthy.pausedConversations)
+        assertTrue(healthy.contagemConferida)
     }
 }

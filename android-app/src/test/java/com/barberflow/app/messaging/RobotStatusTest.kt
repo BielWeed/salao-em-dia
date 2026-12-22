@@ -5,8 +5,11 @@ import com.barberflow.app.data.ClientEntity
 import com.barberflow.app.data.ConversationSessionEntity
 import com.barberflow.app.data.MessagingBindingEntity
 import com.barberflow.app.activation.TRIAL_EXPIRED_MESSAGE
+import com.barberflow.app.screens.CONVERSATIONS_UNCHECKED_TEXT
+import com.barberflow.app.screens.ConversationsAttentionModel
 import com.barberflow.app.screens.RobotBannerKind
 import com.barberflow.app.screens.TrialBannerModel
+import com.barberflow.app.screens.buildConversationsAttention
 import com.barberflow.app.screens.buildTrialBanner
 import com.barberflow.app.screens.buildRobotBannerModel
 import org.junit.Assert.assertEquals
@@ -374,5 +377,20 @@ class RobotStatusTest {
             conversationStatusCounts(listOf(answeredByOwner), listOf(humanSession), now = atExpiry),
         )
         assertEquals(0 to 0, conversationAttention(listOf(answeredByOwner), listOf(humanSession), now = atExpiry))
+    }
+
+    @Test fun `Hoje conversations attention distinguishes unchecked failure from real zero`() {
+        assertTrue("padrão preserva quem já constrói RobotStatus", ok.contagemConferida)
+        assertNull(buildConversationsAttention(null))
+        assertNull("zero de verdade não mostra cartão", buildConversationsAttention(ok.copy(pausedConversations = 0, contagemConferida = true)))
+        assertEquals(
+            ConversationsAttentionModel.Pending(count = 2, summary = "2 conversas precisam de você"),
+            buildConversationsAttention(ok.copy(pausedConversations = 2, contagemConferida = true)),
+        )
+        assertEquals(
+            ConversationsAttentionModel.Unchecked,
+            buildConversationsAttention(ok.copy(pausedConversations = 0, contagemConferida = false)),
+        )
+        assertEquals("Não deu para conferir as conversas agora", CONVERSATIONS_UNCHECKED_TEXT)
     }
 }

@@ -1,5 +1,6 @@
 package com.barberflow.app.ui
 
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
@@ -9,8 +10,11 @@ import androidx.core.view.WindowInsetsCompat
 import com.barberflow.app.contatos.ContatoCelular
 import com.barberflow.app.contatos.ContatosFonte
 import com.barberflow.app.contatos.ContatosListaDialogo
+import com.barberflow.app.contatos.ContatosListaTela
+import com.barberflow.app.contatos.ContatosTextos
 import com.barberflow.app.contatos.LeituraContatos
 import com.barberflow.app.contatos.NumeroContato
+import com.barberflow.app.contatos.rememberContatosListaEstado
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -170,5 +174,46 @@ class ContatosListaDeitadaTest : ClientesHarness() {
         assertTrue("filtros continuam na tela acima do teclado: $filtro", filtro.height > 0f && filtro.bottom <= topoDoTeclado + 0.5f)
         assertTrue("rodapé continua na tela acima do teclado: ${salvar.boundsInRoot}", salvar.boundsInRoot.height > 0f && salvar.boundsInRoot.bottom <= topoDoTeclado + 0.5f)
         assertEquals("em pé o botão segue com 56 dp", 56f, salvar.heightDp(), 0.6f)
+    }
+
+    @Test
+    fun `landscape loading skeleton announces reading with polite liveRegion`() {
+        mostrar {
+            ContatosListaTela(
+                estado = rememberContatosListaEstado(),
+                leitura = null,
+                clientes = emptyList(),
+                conversas = emptyList(),
+                onSalvar = {},
+                onFechar = {},
+            )
+        }
+        naoMostra(ContatosTextos.LISTA_LENDO)
+        val anuncios = allNodes().filter {
+            it.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty().contains(ContatosTextos.LISTA_LENDO)
+        }
+        assertEquals("o esqueleto anuncia a leitura exatamente uma vez", 1, anuncios.size)
+        assertEquals(LiveRegionMode.Polite, anuncios.single().config.getOrNull(SemanticsProperties.LiveRegion))
+    }
+
+    @Test
+    @Config(sdk = [35], qualifiers = "w360dp-h800dp-xhdpi")
+    fun `portrait loading announces reading only once on the subtitle and not on the skeleton`() {
+        mostrar {
+            ContatosListaTela(
+                estado = rememberContatosListaEstado(),
+                leitura = null,
+                clientes = emptyList(),
+                conversas = emptyList(),
+                onSalvar = {},
+                onFechar = {},
+            )
+        }
+        mostra(ContatosTextos.LISTA_LENDO)
+        assertEquals(LiveRegionMode.Polite, nodeWithText(ContatosTextos.LISTA_LENDO).config.getOrNull(SemanticsProperties.LiveRegion))
+        val anunciosNoEsqueleto = allNodes().filter {
+            it.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty().contains(ContatosTextos.LISTA_LENDO)
+        }
+        assertTrue("em pé o esqueleto não duplica o anúncio: $anunciosNoEsqueleto", anunciosNoEsqueleto.isEmpty())
     }
 }

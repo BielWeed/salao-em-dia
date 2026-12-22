@@ -156,6 +156,15 @@ internal fun candidatosDeCliente(clients: List<ClientEntity>, bindings: List<Mes
 }
 
 /**
+ * O nome curto usado dentro de frases ("Quando ligar, Bruno…", "a conversa de Bruno agora"). Com nome de pessoa, é só o
+ * primeiro nome; quando não há nenhuma letra (telefone como "+55 34 99877-1203"), usa o nome inteiro para não cortar em "+55".
+ */
+internal fun primeiroNomeDe(nome: String): String {
+    val limpo = nome.trim()
+    return if (limpo.any(Char::isLetter)) limpo.substringBefore(' ') else limpo
+}
+
+/**
  * O detalhe de UMA pessoa (a [linha] da lista) com o que o banco tem agora. As conversas dela são as de [ClienteLinhaModelo.
  * conversationIds]; o estado de cada uma sai da MESMA regra da lista ([estadoDaConversa]) e, entre as ativas, a que mais
  * precisa do dono manda no texto e no botão Devolver. [roboGeralLigado] só muda o texto do status (04e), nunca os botões.
@@ -198,7 +207,7 @@ internal fun montarDetalhe(
     val logica = estado.semChaveGeral
     val naoECliente = cliente == null
     val nome = linha.nome
-    val primeiroNome = nome.trim().substringBefore(' ')
+    val primeiroNome = primeiroNomeDe(nome)
 
     val devolver = when (logica) {
         is ConversaEstado.ComVoceRespondeu, ConversaEstado.ComVoceCorrigiu, is ConversaEstado.PediuBarbeiro,

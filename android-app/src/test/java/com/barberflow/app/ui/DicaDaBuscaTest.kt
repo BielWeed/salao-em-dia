@@ -1,0 +1,63 @@
+package com.barberflow.app.ui
+
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.width
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
+import com.barberflow.app.contatos.ContatosListaTela
+import com.barberflow.app.contatos.LeituraContatos
+import com.barberflow.app.contatos.rememberContatosListaEstado
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
+
+/** A dica do campo de busca nunca aparece cortada: inteira quando cabe, "Buscar" quando a letra grande não deixa. */
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+@RunWith(FreshSandboxRunner::class)
+@Config(sdk = [34], qualifiers = "w360dp-h800dp-xhdpi")
+class DicaDaBuscaTest : ClientesHarness() {
+    // 360 dp menos as margens da tela (48), o respiro do campo (32) e o ícone com o vão (32).
+    private fun dica(escala: Float) = mostrar(fontScale = escala) {
+        Box(Modifier.width(248.dp)) { DicaDaBusca("Buscar por nome ou telefone", curta = "Buscar") }
+    }
+
+    private fun contatos(escala: Float) = mostrar(fontScale = escala) {
+        ContatosListaTela(
+            estado = rememberContatosListaEstado(),
+            leitura = LeituraContatos.Lidos(emptyList(), false),
+            clientes = emptyList(),
+            conversas = emptyList(),
+            onSalvar = {},
+            onFechar = {},
+        )
+    }
+
+    @Test
+    fun `the whole hint shows at normal size`() {
+        dica(1.0f)
+        mostra("Buscar por nome ou telefone")
+    }
+
+    @Test
+    fun `the hint becomes one whole word when large letters do not fit`() {
+        dica(2.0f)
+        mostra("Buscar")
+        naoMostra("Buscar por nome ou telefone")
+    }
+
+    @Test
+    fun `the contacts search keeps its hint at normal size`() {
+        contatos(1.0f)
+        mostra("Buscar nos contatos")
+    }
+
+    @Test
+    @Config(sdk = [34], qualifiers = "w320dp-h640dp-xhdpi")
+    fun `the contacts search shortens its hint at 2_0x on a narrow screen`() {
+        contatos(2.0f)
+        mostra("Buscar")
+        naoMostra("Buscar nos contatos")
+        nodeWithDescription("Buscar nos contatos")
+    }
+}

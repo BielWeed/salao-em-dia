@@ -1,5 +1,6 @@
 package com.barberflow.app.ui
 
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
@@ -732,6 +733,91 @@ class ContatosListaTelaTest : ClientesHarness() {
         naoMostra("Marcar os 0 como cliente?")
         clicar("Marcar")
         mostra("13 clientes")
+    }
+
+    @Test
+    fun `a search with no result never says that nobody talked to you`() {
+        val (contatos, bindings, donos) = quatorzeQueConversaram()
+        mostrar {
+            ContatosListaTela(
+                estado = rememberContatosListaEstado().also { it.busca = "zzz" },
+                leitura = lidos(contatos),
+                clientes = donos,
+                conversas = bindings,
+                onSalvar = {},
+                onFechar = {},
+            )
+        }
+        clicar("Já conversaram")
+        naoMostra("Nenhum contato conversou com você no WhatsApp.")
+        assertTrue("o subtítulo fala da agenda inteira: ${texts()}", texts().any { it.endsWith("já conversaram com você no WhatsApp.") })
+    }
+
+    @Test
+    fun `rotation with bindings arriving after contacts never flashes marcar os 0 and restores the right count`() {
+        val (contatos, bindings, donos) = quatorzeQueConversaram()
+        val fonte = FonteFalsa(lidos(contatos))
+        val bindingsAtuais = mutableStateOf(bindings)
+        val carregadas = mutableStateOf(true)
+        mostrar {
+            ContatosListaDialogo(
+                fonte = fonte,
+                clientes = donos,
+                conversas = bindingsAtuais.value,
+                onSalvar = { salvos += it },
+                onFechar = { fechou++ },
+                bancoCarregado = carregadas.value,
+            )
+        }
+        settle()
+        clicar("Já conversaram")
+        clicar("Marcar os 14 como cliente")
+        mostra("Marcar os 14 como cliente?")
+
+        // Ao girar, os contatos chegam primeiro enquanto os vínculos recomeçam vazios.
+        bindingsAtuais.value = emptyList()
+        carregadas.value = false
+        girar()
+        naoMostra("Lendo os contatos do celular…", "Marcar os 0 como cliente?", "Marcar os 14 como cliente?")
+
+        bindingsAtuais.value = bindings
+        carregadas.value = true
+        settle()
+        mostra("Marcar os 14 como cliente?")
+        naoMostra("Marcar os 0 como cliente?")
+        clicar("Marcar")
+        mostra("13 clientes")
+    }
+
+    @Test
+    fun `rotation closes marcar os N when both contacts and bindings are loaded and count stays zero`() {
+        val (contatos, bindings, donos) = quatorzeQueConversaram()
+        val fonte = FonteFalsa(lidos(contatos))
+        val bindingsAtuais = mutableStateOf(bindings)
+        mostrar {
+            ContatosListaDialogo(
+                fonte = fonte,
+                clientes = donos,
+                conversas = bindingsAtuais.value,
+                onSalvar = { salvos += it },
+                onFechar = { fechou++ },
+                bancoCarregado = true,
+            )
+        }
+        settle()
+        clicar("Já conversaram")
+        clicar("Marcar os 14 como cliente")
+        mostra("Marcar os 14 como cliente?")
+
+        // Os dois já carregaram e ninguém sobrou para marcar: a confirmação fecha em vez de mostrar 0.
+        bindingsAtuais.value = emptyList()
+        girar()
+        naoMostra("Marcar os 0 como cliente?", "Marcar os 14 como cliente?")
+
+        // Se vínculos aparecerem depois, a confirmação já foi fechada e não reabre sozinha.
+        bindingsAtuais.value = bindings
+        settle()
+        naoMostra("Marcar os 14 como cliente?")
     }
 
     @Test

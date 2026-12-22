@@ -93,6 +93,8 @@ data class RobotStatus(
     val paidEndingSoon: Boolean = false,
     /** O plano pago guardado neste aparelho já venceu (o robô parou, os dados continuam). */
     val paidExpired: Boolean = false,
+    /** `false` quando a leitura das conversas falhou (diferencia falha de zero conversas de verdade). */
+    val contagemConferida: Boolean = true,
 ) {
     val isActive: Boolean get() =
         !paused &&
@@ -213,13 +215,13 @@ suspend fun readRobotStatus(
     } catch (_: RuntimeException) {
         // O aviso é um extra: nunca derruba a leitura do estado.
     }
-    val counts = try {
-        conversationStatusCounts(db.dao().messagingBindings().first(), db.dao().conversations().first(), now)
+    val (counts, contagemConferida) = try {
+        conversationStatusCounts(db.dao().messagingBindings().first(), db.dao().conversations().first(), now) to true
     } catch (cancelled: CancellationException) {
         throw cancelled
     } catch (_: Exception) {
         // A contagem das conversas é acessória: falha só nela não pode travar o estado nem a chave do robô.
-        ConversationStatusCounts()
+        ConversationStatusCounts() to false
     }
     RobotStatus(
         licensed = licensed,
@@ -240,6 +242,7 @@ suspend fun readRobotStatus(
         paidEndsAt = paidEndsAt,
         paidEndingSoon = view.paidActive && paidEndsAt != null && isPaidEndingSoon(paidEndsAt, effectiveNow),
         paidExpired = view.paidExpired,
+        contagemConferida = contagemConferida,
     )
 }
 

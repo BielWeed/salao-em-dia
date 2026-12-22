@@ -4,6 +4,8 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.unit.dp
@@ -46,8 +48,10 @@ class ClientesVazioTest : ClientesHarness() {
         Column(Modifier.fillMaxWidth().padding(horizontal = 24.dp)) { ClientesVazioBloqueados(onBloquearDosContatos = { bloqueou++ }) }
     }
 
-    private fun erro(escala: Float? = null) = mostrar(fontScale = escala) {
-        Column(Modifier.fillMaxWidth().padding(horizontal = 24.dp)) { ClientesErro(onTentarDeNovo = { tentou++ }) }
+    private fun erro(escala: Float? = null, tentando: Boolean = false) = mostrar(fontScale = escala) {
+        Column(Modifier.fillMaxWidth().padding(horizontal = 24.dp)) {
+            ClientesErro(onTentarDeNovo = { tentou++ }, tentando = tentando)
+        }
     }
 
     @Test
@@ -175,5 +179,17 @@ class ClientesVazioTest : ClientesHarness() {
         erro(escala = 2f)
         capturar("t5e-02d-2x")
         mostra("Tentar de novo")
+    }
+
+    @Test
+    fun `retrying load error disables the button, shows Tentando with polite liveRegion and ignores clicks`() {
+        erro(tentando = true)
+        mostra("Não deu para carregar agora", "Nada foi apagado. Seus clientes continuam guardados.", "Tentando…")
+        naoMostra("Tentar de novo")
+        val botao = nodeWithText("Tentando…")
+        assertFalse("o botão fica desligado enquanto tenta", botao.isEnabled())
+        assertEquals(LiveRegionMode.Polite, botao.config.getOrNull(SemanticsProperties.LiveRegion))
+        botao.config.getOrNull(SemanticsActions.OnClick)?.action?.invoke()
+        assertEquals("toque no botão desligado não dispara nova leitura", 0, tentou)
     }
 }

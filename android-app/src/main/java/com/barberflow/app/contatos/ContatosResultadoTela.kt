@@ -33,10 +33,12 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -83,6 +85,8 @@ internal fun ContatosResultadoTela(
     var ocupado by remember { mutableStateOf(false) }
     var desfeito by remember(recibo) { mutableStateOf(recibo.desfeito) }
     var pergunta by remember { mutableStateOf<EfeitoDesfazer?>(null) }
+    // Girar não fecha a pergunta: só o "estava aberta" é guardado, e a previsão é lida de novo (o banco pode ter mudado).
+    var perguntaAberta by rememberSaveable { mutableStateOf(false) }
     var falhou by remember { mutableStateOf(false) }
 
     fun sair() {
@@ -96,6 +100,7 @@ internal fun ContatosResultadoTela(
         escopo.launch {
             try {
                 pergunta = previsao()
+                perguntaAberta = true
             } catch (cancelado: CancellationException) {
                 throw cancelado
             } catch (_: RuntimeException) {
@@ -106,9 +111,14 @@ internal fun ContatosResultadoTela(
         }
     }
 
+    fun fecharPergunta() {
+        pergunta = null
+        perguntaAberta = false
+    }
+
     fun confirmar() {
         if (ocupado) return
-        pergunta = null
+        fecharPergunta()
         ocupado = true
         escopo.launch {
             try {
@@ -126,6 +136,8 @@ internal fun ContatosResultadoTela(
             }
         }
     }
+
+    LaunchedEffect(Unit) { if (perguntaAberta && desfeito == null) perguntar() }
 
     // Lambda, nunca `::sair`: o Compose guardaria a primeira referência (ver ContatosListaTela).
     BackHandler { sair() }
@@ -175,7 +187,7 @@ internal fun ContatosResultadoTela(
             confirmar = ContatosTextos.DESFAZER,
             perigoso = false,
             sempreEmpilhado = false,
-            onCancelar = { pergunta = null },
+            onCancelar = { fecharPergunta() },
             onConfirmar = { confirmar() },
         )
     }

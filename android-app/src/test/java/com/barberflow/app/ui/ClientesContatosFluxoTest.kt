@@ -327,4 +327,31 @@ class ClientesContatosFluxoTest : ClientesTelaHarness() {
         naoMostra("Ver clientes", ContatosTextos.SALVAR_FALHOU_TITULO, "Contatos do celular", "Salvar escolhas")
         mostra("Clientes")
     }
+
+    @Test
+    fun `rotation in Clientes passes messagingBindingsLoaded so marcar os N waits for bindings without flashing zero`() {
+        val contatoBruno = celular("k-bruno", "Bruno Lima", "(34) 99702-3344")
+        agenda.leitura = LeituraContatos.Lidos(listOf(contatoBruno, contatoThiago, carlos), truncado = false)
+        abrirListaDeContatos()
+        clicar("Já conversaram")
+        clicar("Marcar os 2 como cliente")
+        mostra("Marcar os 2 como cliente?")
+
+        // Simula rotação com contatos prontos antes de AppData.messagingBindingsLoaded virar true.
+        dados = lerDados(carregado = false).copy(messagingBindings = emptyList())
+        girar()
+        esperar("os contatos foram relidos após girar") { agenda.leituras.get() >= 2 }
+        settle()
+        naoMostra("Marcar os 0 como cliente?", "Marcar os 2 como cliente?")
+
+        // Os vínculos chegam antes dos clientes: a conta ainda incluiria quem já é cliente, então continua esperando.
+        dados = lerDados(carregado = true).copy(clients = emptyList(), clientsLoaded = false)
+        settle()
+        assertTrue("sem os clientes não há pergunta: ${texts()}", texts().none { it.startsWith("Marcar os ") && it.endsWith("?") })
+
+        dados = lerDados(carregado = true)
+        settle()
+        mostra("Marcar os 2 como cliente?")
+        naoMostra("Marcar os 0 como cliente?")
+    }
 }

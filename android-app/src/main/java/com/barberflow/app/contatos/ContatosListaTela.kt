@@ -106,6 +106,7 @@ import androidx.compose.ui.window.DialogProperties
 import com.barberflow.app.data.ClientEntity
 import com.barberflow.app.data.MessagingBindingEntity
 import com.barberflow.app.ui.AoLadoOuEmbaixo
+import com.barberflow.app.ui.DicaDaBusca
 import com.barberflow.app.ui.TelaCheiaDialog
 import com.barberflow.app.ui.ladosLivres
 import com.barberflow.app.ui.theme.BarberColors
@@ -245,6 +246,7 @@ internal fun ContatosListaTela(
     modifier: Modifier = Modifier,
     onTentarDeNovo: () -> Unit = {},
     salvando: Boolean = false,
+    bancoCarregado: Boolean = true,
 ) {
     val cores = MaterialTheme.colorScheme
     val lidos = leitura as? LeituraContatos.Lidos
@@ -259,6 +261,8 @@ internal fun ContatosListaTela(
     val busca = estado.busca
     val filtro = estado.filtro
     val contagens = remember(lista, busca, chavesEscolhidas) { contagensContatos(lista, busca, chavesEscolhidas) }
+    // O subtítulo fala da agenda inteira, como em "Todos": com uma busca sem resultado, "Nenhum contato conversou com você" seria falso.
+    val jaConversaramAoTodo = remember(lista) { lista.count { it.conversaId != null } }
     val visiveis = remember(lista, busca, filtro, chavesEscolhidas) {
         val base = when (filtro) {
             FiltroContatos.TODOS -> lista
@@ -324,7 +328,7 @@ internal fun ContatosListaTela(
                     text = when {
                         leitura == null -> ContatosTextos.LISTA_LENDO
                         lidos == null -> ""
-                        filtro == FiltroContatos.JA_CONVERSARAM -> ContatosTextos.listaSubtituloJaConversaram(contagens.jaConversaram)
+                        filtro == FiltroContatos.JA_CONVERSARAM -> ContatosTextos.listaSubtituloJaConversaram(jaConversaramAoTodo)
                         filtro == FiltroContatos.ESCOLHIDOS -> ContatosTextos.listaSubtituloEscolhidos(validas.size)
                         else -> ContatosTextos.listaSubtitulo(lista.size)
                     },
@@ -348,7 +352,7 @@ internal fun ContatosListaTela(
             }
             Box(Modifier.weight(1f).fillMaxWidth()) {
                 when {
-                    leitura == null -> EsqueletoDaLista()
+                    leitura == null -> EsqueletoDaLista(anunciarLeitura = telaBaixa)
                     leitura is LeituraContatos.SemPermissao -> EstadoVazio(
                         icone = Icons.Outlined.Lock,
                         titulo = ContatosTextos.SEM_ACESSO_TITULO,
@@ -470,27 +474,32 @@ internal fun ContatosListaTela(
         }
     }
 
-    if (estado.confirmarMarcar && lidos != null) {
-        val pulados = visiveis.count { it.aceita(TipoEscolha.CLIENTE) && it.chave !in marcas && it.perguntaNumero() }
-        ConfirmacaoDialogo(
-            titulo = ContatosTextos.marcarTitulo(visiveis.size),
-            texto = ContatosTextos.MARCAR_TEXTO,
-            textoExtra = if (pulados > 0) ContatosTextos.marcarPulados(pulados) else null,
-            cancelar = ContatosTextos.CANCELAR,
-            confirmar = ContatosTextos.MARCAR,
-            perigoso = false,
-            sempreEmpilhado = false,
-            onCancelar = { estado.confirmarMarcar = false },
-            onConfirmar = {
-                val novas = estado.marcas.toMutableMap()
-                // Só quem ainda não tem escolha: uma escolha do dono (um Bloquear, um Cliente já com número) nunca é trocada.
-                for (item in visiveis) {
-                    if (item.aceita(TipoEscolha.CLIENTE) && item.chave !in novas && !item.perguntaNumero()) novas[item.chave] = MarcaContato(TipoEscolha.CLIENTE)
-                }
-                estado.marcas = novas
-                estado.confirmarMarcar = false
-            },
-        )
+    if (estado.confirmarMarcar && lidos != null && bancoCarregado) {
+        if (visiveis.isEmpty()) {
+            // Os contatos, os clientes e os vínculos já chegaram e ninguém sobrou para marcar: fecha sem piscar "Marcar os 0".
+            LaunchedEffect(Unit) { estado.confirmarMarcar = false }
+        } else {
+            val pulados = visiveis.count { it.aceita(TipoEscolha.CLIENTE) && it.chave !in marcas && it.perguntaNumero() }
+            ConfirmacaoDialogo(
+                titulo = ContatosTextos.marcarTitulo(visiveis.size),
+                texto = ContatosTextos.MARCAR_TEXTO,
+                textoExtra = if (pulados > 0) ContatosTextos.marcarPulados(pulados) else null,
+                cancelar = ContatosTextos.CANCELAR,
+                confirmar = ContatosTextos.MARCAR,
+                perigoso = false,
+                sempreEmpilhado = false,
+                onCancelar = { estado.confirmarMarcar = false },
+                onConfirmar = {
+                    val novas = estado.marcas.toMutableMap()
+                    // Só quem ainda não tem escolha: uma escolha do dono (um Bloquear, um Cliente já com número) nunca é trocada.
+                    for (item in visiveis) {
+                        if (item.aceita(TipoEscolha.CLIENTE) && item.chave !in novas && !item.perguntaNumero()) novas[item.chave] = MarcaContato(TipoEscolha.CLIENTE)
+                    }
+                    estado.marcas = novas
+                    estado.confirmarMarcar = false
+                },
+            )
+        }
     }
 
     if (estado.confirmarSair) {
@@ -544,6 +553,7 @@ internal fun ContatosListaDialogo(
     onSalvar: (ContatosEscolhas) -> Unit,
     onFechar: () -> Unit,
     salvando: Boolean = false,
+    bancoCarregado: Boolean = true,
 ) {
     val estado = rememberContatosListaEstado()
     var tentativa by rememberSaveable { mutableIntStateOf(0) }
@@ -566,6 +576,7 @@ internal fun ContatosListaDialogo(
                 onFechar = onFechar,
                 onTentarDeNovo = { tentativa++ },
                 salvando = salvando,
+                bancoCarregado = bancoCarregado,
             )
         }
     }
@@ -634,13 +645,7 @@ private fun BuscaContatos(valor: String, onValor: (String) -> Unit, modifier: Mo
                     Spacer(Modifier.width(12.dp))
                     Box(Modifier.weight(1f).padding(vertical = 12.dp), contentAlignment = Alignment.CenterStart) {
                         if (valor.isEmpty()) {
-                            Text(
-                                text = ContatosTextos.BUSCA_CONTATOS,
-                                style = MaterialTheme.typography.bodyMedium.copy(fontSize = 15.sp),
-                                color = cores.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
+                            DicaDaBusca(ContatosTextos.BUSCA_CONTATOS, curta = ContatosTextos.BUSCA_CURTA)
                         }
                         campo()
                     }
@@ -1086,12 +1091,26 @@ private fun EstadoVazio(icone: ImageVector, titulo: String, texto: String, botao
     }
 }
 
-/** 09d: cinco linhas em esqueleto enquanto os contatos são lidos. Só enfeite: quem lê a tela ouve "Lendo os contatos". */
+/**
+ * 09d: cinco linhas em esqueleto enquanto os contatos são lidos. Em pé é só enfeite (o subtítulo acima já anuncia
+ * "Lendo os contatos do celular…"); em [anunciarLeitura] (tela baixa, sem subtítulo) o próprio esqueleto anuncia a
+ * leitura para o leitor de tela.
+ */
 @Composable
-private fun EsqueletoDaLista() {
+private fun EsqueletoDaLista(anunciarLeitura: Boolean = false) {
     val cores = MaterialTheme.colorScheme
     val larguras = listOf(112.dp, 92.dp, 124.dp, 80.dp, 104.dp)
-    Column(Modifier.fillMaxSize().padding(start = 24.dp, end = 24.dp, top = 4.dp).clearAndSetSemantics {}) {
+    Column(
+        Modifier
+            .fillMaxSize()
+            .padding(start = 24.dp, end = 24.dp, top = 4.dp)
+            .clearAndSetSemantics {
+                if (anunciarLeitura) {
+                    contentDescription = ContatosTextos.LISTA_LENDO
+                    liveRegion = LiveRegionMode.Polite
+                }
+            },
+    ) {
         for ((i, largura) in larguras.withIndex()) {
             Row(
                 modifier = Modifier.fillMaxWidth().height(72.dp).cartaoDaLinha(i == 0, i == larguras.lastIndex, cores.surface, cores.outlineVariant)

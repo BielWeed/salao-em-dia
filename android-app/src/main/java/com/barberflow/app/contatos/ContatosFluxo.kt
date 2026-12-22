@@ -250,6 +250,7 @@ internal fun ContatosFluxoTela(
     clientes: List<ClientEntity>,
     conversas: List<MessagingBindingEntity>,
     criarImportacao: () -> ContatosImportacao,
+    bancoCarregado: Boolean = true,
 ) {
     if (fluxo.etapa == EtapaContatos.FECHADO) return
     val importacao = remember(db, fluxo) { fluxo.importacaoPara(db, criarImportacao) }
@@ -268,6 +269,7 @@ internal fun ContatosFluxoTela(
                 onSalvar = { fluxo.salvar(it, importacao) },
                 onFechar = { fluxo.fechar() },
                 salvando = fluxo.salvando,
+                bancoCarregado = bancoCarregado,
             )
             if (fluxo.falhouAoSalvar) {
                 ConfirmacaoDialogo(

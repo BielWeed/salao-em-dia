@@ -36,6 +36,8 @@ internal object ClientesTextos {
 
     // ---- Busca, filtros e atalhos
     const val BUSCA_TODOS = "Buscar por nome ou telefone"
+    /** Com letra grande, quando a dica inteira não cabe: uma palavra inteira em vez de "Buscar por nome ou telef…". */
+    const val BUSCA_CURTA = "Buscar"
     const val BUSCA_COM_VOCE = "Buscar em Com você"
     const val BUSCA_BLOQUEADOS = "Buscar em Bloqueados"
     const val FILTRO_TODOS = "Todos"
@@ -87,6 +89,7 @@ internal object ClientesTextos {
     const val ERRO_TITULO = "Não deu para carregar agora"
     const val ERRO_TEXTO = "Nada foi apagado. Seus clientes continuam guardados."
     const val ERRO_TENTAR_DE_NOVO = "Tentar de novo"
+    const val ERRO_TENTANDO = "Tentando…"
 
     // ---- Selos e linhas de estado (lista, telas 01 a 03)
     const val COM_VOCE = "Com você"

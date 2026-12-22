@@ -128,6 +128,7 @@ internal fun ClientesVazioBloqueados(
 internal fun ClientesErro(
     onTentarDeNovo: () -> Unit,
     modifier: Modifier = Modifier,
+    tentando: Boolean = false,
 ) {
     val cores = MaterialTheme.colorScheme
     Surface(
@@ -156,11 +157,14 @@ internal fun ClientesErro(
                     )
                 }
                 BotaoContorno(
-                    texto = ClientesTextos.ERRO_TENTAR_DE_NOVO,
+                    texto = if (tentando) ClientesTextos.ERRO_TENTANDO else ClientesTextos.ERRO_TENTAR_DE_NOVO,
                     icone = Icons.Outlined.Refresh,
                     onClick = onTentarDeNovo,
-                    modifier = Modifier.padding(top = 20.dp),
+                    modifier = Modifier
+                        .padding(top = 20.dp)
+                        .semantics { if (tentando) liveRegion = LiveRegionMode.Polite },
                     larguraTotal = false,
+                    habilitado = !tentando,
                 )
             }
         }
@@ -229,8 +233,10 @@ private fun BotaoContorno(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     larguraTotal: Boolean = true,
+    habilitado: Boolean = true,
 ) {
     val cores = MaterialTheme.colorScheme
+    val tom = if (habilitado) cores.onSurface else cores.onSurfaceVariant.copy(alpha = 0.6f)
     Row(
         modifier = modifier
             .then(if (larguraTotal) Modifier.fillMaxWidth() else Modifier)
@@ -238,17 +244,17 @@ private fun BotaoContorno(
             .clip(RoundedCornerShape(24.dp))
             .background(cores.surface)
             .border(1.dp, cores.outlineVariant, RoundedCornerShape(24.dp))
-            .clickable(role = Role.Button, onClick = onClick)
+            .clickable(enabled = habilitado, role = Role.Button, onClick = { if (habilitado) onClick() })
             .padding(horizontal = 24.dp, vertical = 10.dp),
         horizontalArrangement = Arrangement.Center,
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Icon(icone, contentDescription = null, tint = cores.onSurface, modifier = Modifier.size(18.dp))
+        Icon(icone, contentDescription = null, tint = tom, modifier = Modifier.size(18.dp))
         Spacer(Modifier.width(12.dp))
         Text(
             text = texto,
             style = MaterialTheme.typography.labelLarge.copy(fontSize = 16.sp, fontWeight = FontWeight.Medium),
-            color = cores.onSurface,
+            color = tom,
             textAlign = TextAlign.Center,
             modifier = Modifier.weight(1f, fill = false),
         )

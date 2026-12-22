@@ -94,6 +94,7 @@ internal const val ERASE_COMPLETE_MESSAGE =
     "Dados excluídos. Automação pausada e consentimento removido."
 internal const val ERASE_PREFERENCES_CLEANUP_NOTICE =
     "Dados excluídos. A automação permanece pausada, mas não foi possível limpar suas preferências. Confira o consentimento em Instalação › Ligar o robô antes de reativar."
+internal const val CONVERSATIONS_RETRY_MIN_MS = 600L
 
 internal fun exportBackupFailureMessage(error: Throwable): String = when (error) {
     is OutOfMemoryError -> EXPORT_OUT_OF_MEMORY_MESSAGE
@@ -207,10 +208,22 @@ internal fun OperationalApp(
     // Só esta leitura falha em silêncio de propósito (não derruba o app), mas Clientes avisa: o cartão "Esperando o barbeiro" sumiria sem explicação.
     // Não zera no retry: o collectAsState guarda a última lista até o novo fluxo emitir, então limpar antes piscaria estado velho.
     var conversationsFailed by remember(db, dataFlows) { mutableStateOf(false) }
+    // "Tentando…": número da tentativa pedida no botão, a última que respondeu (bem ou mal) e a última que já ficou o tempo
+    // mínimo na tela. Sem o mínimo, uma falha imediata voltaria no mesmo quadro e o botão pareceria morto.
+    var retrySeq by remember(db, dataFlows) { mutableIntStateOf(0) }
+    var retryAnswered by remember(db, dataFlows) { mutableIntStateOf(0) }
+    var retryShown by remember(db, dataFlows) { mutableIntStateOf(0) }
+    fun isRetryingConversations(): Boolean = minOf(retryAnswered, retryShown) < retrySeq
+    LaunchedEffect(db, dataFlows, retrySeq) {
+        val seq = retrySeq
+        delay(CONVERSATIONS_RETRY_MIN_MS)
+        retryShown = seq
+    }
     val conversationsOrNull: List<ConversationSessionEntity>? by remember(dataFlows, dbRetry) {
+        val seq = retrySeq
         safeDatabaseFlow(
-            create = { dataFlows.conversations().onEach { conversationsFailed = false } },
-            onFailure = { conversationsFailed = true },
+            create = { dataFlows.conversations().onEach { conversationsFailed = false; retryAnswered = seq } },
+            onFailure = { conversationsFailed = true; retryAnswered = seq },
         )
     }.collectAsState(initial = null)
     val botSettings: BotSettingsEntity? by remember(dataFlows, dbRetry) { safeDatabaseFlow(dataFlows.settings, onDbFailure) }.collectAsState(initial = null)
@@ -461,6 +474,7 @@ internal fun OperationalApp(
         conversations = conversationsOrNull.orEmpty(),
         conversationsLoaded = conversationsOrNull != null,
         conversationsFailed = conversationsFailed,
+        conversationsRetrying = isRetryingConversations(),
     )
     val host = ScreenHost(
         busy = busy, execute = execute, navigate = navigate, onOpenAppointment = { appointmentActionsId = it },
@@ -542,7 +556,12 @@ internal fun OperationalApp(
                             // Direto em `nav` (não por `go`): atender o pedido não é navegar e não pode apagar o aviso na tela.
                             onComVoceAtendido = { nav = nav.consumeClientesComVoce() },
                             // 02d: relê tudo; a falha das conversas só sai depois da primeira leitura boa da nova tentativa.
-                            onTentarDeNovo = { dbRetry += 1 },
+                            onTentarDeNovo = {
+                                if (!isRetryingConversations()) {
+                                    retrySeq += 1
+                                    dbRetry += 1
+                                }
+                            },
                         )
                     }
                     MainTab.BARBEARIA -> BarbeariaScreen(db, data, host, nav.barbeariaSection, barbeariaSectionRequest)

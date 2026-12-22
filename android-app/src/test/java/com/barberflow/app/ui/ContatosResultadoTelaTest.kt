@@ -78,6 +78,25 @@ class ContatosResultadoTelaTest : ClientesHarness() {
             "Distribuidora Gelo e Mãe voltam a receber resposta do robô. " +
             "Quem já tem horário ou conversa fica: Gustavo Reis continua cliente e só perde o telefone trazido."
 
+    @Test
+    fun `rotating keeps the undo question open and cancelling it stays cancelled`() {
+        abrir()
+        clicar("Desfazer esta importação")
+        mostra(textoDoDesfazer)
+        assertEquals(1, previsoes)
+
+        girar()
+        mostra(textoDoDesfazer)
+        assertEquals("a previsão é lida de novo", 2, previsoes)
+        assertEquals("girar não desfaz nada", 0, desfeitos)
+
+        clicar("Cancelar")
+        girar()
+        naoMostra(textoDoDesfazer)
+        assertEquals(2, previsoes)
+        assertEquals(0, desfeitos)
+    }
+
     // ---- 10 ---------------------------------------------------------------------------------------------------------
 
     @Test

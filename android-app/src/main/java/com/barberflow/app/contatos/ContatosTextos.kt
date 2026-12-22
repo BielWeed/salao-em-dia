@@ -65,6 +65,7 @@ internal object ContatosTextos {
         else -> "$quantos contatos escolhidos."
     }
     const val BUSCA_CONTATOS = "Buscar nos contatos"
+    const val BUSCA_CURTA = "Buscar"
     const val LIMPAR_BUSCA = "Limpar busca"
     const val FILTRO_TODOS = "Todos"
     const val FILTRO_JA_CONVERSARAM = "Já conversaram"

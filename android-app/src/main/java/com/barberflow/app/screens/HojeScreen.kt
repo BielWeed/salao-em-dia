@@ -142,8 +142,7 @@ internal fun HojeScreen(db: AppDatabase, data: AppData, host: ScreenHost) {
     val openClientes = { host.navigate(Destination.Tab(MainTab.CLIENTES)) }
     val openRoboGuia = { host.navigate(Destination.RoboGuia) }
     val openAtualizacoes = { host.navigate(Destination.InstalacaoItem(InstallItem.ATUALIZACOES)) }
-    val attentionSummary = robot?.let { formatConversationAttention(0, it.pausedConversations) }
-    val attentionCount = robot?.pausedConversations?.coerceAtLeast(0) ?: 0
+    val attention = buildConversationsAttention(robot)
     val listState = rememberLazyListState()
 
     Box(Modifier.fillMaxSize()) {
@@ -185,12 +184,14 @@ internal fun HojeScreen(db: AppDatabase, data: AppData, host: ScreenHost) {
                 }
             }
 
-            if (attentionSummary != null && attentionCount > 0) {
+            if (attention != null) {
                 item(key = "conversations-attention") {
                     ConversationsAttentionCard(
-                        count = attentionCount,
-                        summary = attentionSummary,
-                        onClick = openClientesComVoce,
+                        model = attention,
+                        onClick = when (attention) {
+                            is ConversationsAttentionModel.Pending -> openClientesComVoce
+                            ConversationsAttentionModel.Unchecked -> openClientes
+                        },
                     )
                 }
             }
@@ -613,8 +614,23 @@ private fun UpdateAvailableBanner(onClick: () -> Unit) {
     }
 }
 
+internal const val CONVERSATIONS_UNCHECKED_TEXT = "Não deu para conferir as conversas agora"
+
+internal sealed interface ConversationsAttentionModel {
+    data class Pending(val count: Int, val summary: String) : ConversationsAttentionModel
+    data object Unchecked : ConversationsAttentionModel
+}
+
+internal fun buildConversationsAttention(status: RobotStatus?): ConversationsAttentionModel? {
+    if (status == null) return null
+    if (!status.contagemConferida) return ConversationsAttentionModel.Unchecked
+    val count = status.pausedConversations.coerceAtLeast(0)
+    val summary = formatConversationAttention(0, count) ?: return null
+    return ConversationsAttentionModel.Pending(count = count, summary = summary)
+}
+
 @Composable
-private fun ConversationsAttentionCard(count: Int, summary: String, onClick: () -> Unit) {
+private fun ConversationsAttentionCard(model: ConversationsAttentionModel, onClick: () -> Unit) {
     Surface(
         onClick = onClick,
         shape = MaterialTheme.shapes.medium,
@@ -622,47 +638,75 @@ private fun ConversationsAttentionCard(count: Int, summary: String, onClick: () 
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
         modifier = Modifier
             .fillMaxWidth()
-            .heightIn(min = 56.dp),
+            .heightIn(min = if (model is ConversationsAttentionModel.Pending) 56.dp else 48.dp),
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 14.dp),
+                .padding(
+                    horizontal = 16.dp,
+                    vertical = if (model is ConversationsAttentionModel.Pending) 14.dp else 12.dp,
+                ),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Box(
-                modifier = Modifier
-                    .size(36.dp)
-                    .clip(CircleShape)
-                    .background(MaterialTheme.colorScheme.primaryContainer),
-                contentAlignment = Alignment.Center,
-            ) {
-                Text(
-                    text = count.toString(),
-                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
-                    color = MaterialTheme.colorScheme.onPrimaryContainer,
-                )
+            when (model) {
+                is ConversationsAttentionModel.Pending -> {
+                    Box(
+                        modifier = Modifier
+                            .size(36.dp)
+                            .clip(CircleShape)
+                            .background(MaterialTheme.colorScheme.primaryContainer),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = model.count.toString(),
+                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                        )
+                    }
+                    Spacer(Modifier.width(12.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            text = "Conversas esperando você",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
+                        Spacer(Modifier.height(2.dp))
+                        Text(
+                            text = model.summary,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Spacer(Modifier.width(8.dp))
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                    )
+                }
+                ConversationsAttentionModel.Unchecked -> {
+                    Box(
+                        Modifier
+                            .size(8.dp)
+                            .clip(CircleShape)
+                            .background(MaterialTheme.colorScheme.outline),
+                    )
+                    Spacer(Modifier.width(10.dp))
+                    Text(
+                        text = CONVERSATIONS_UNCHECKED_TEXT,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
             }
-            Spacer(Modifier.width(12.dp))
-            Column(Modifier.weight(1f)) {
-                Text(
-                    text = "Conversas esperando você",
-                    style = MaterialTheme.typography.titleMedium,
-                    color = MaterialTheme.colorScheme.onSurface,
-                )
-                Spacer(Modifier.height(2.dp))
-                Text(
-                    text = summary,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-            Spacer(Modifier.width(8.dp))
-            Icon(
-                imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.onPrimaryContainer,
-            )
         }
     }
 }

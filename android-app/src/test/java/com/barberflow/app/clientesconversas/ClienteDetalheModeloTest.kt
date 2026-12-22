@@ -375,4 +375,25 @@ class ClienteDetalheModeloTest {
         // O provisório SEM conversa continua cliente (ninguém some).
         assertEquals(3, candidatosDeCliente(listOf(bruno2, provisorio, andre), emptyList()).size)
     }
+
+    @Test
+    fun `phone number without letters is not cut at the first space in status sentences`() {
+        assertEquals("+55 34 99877-1203", primeiroNomeDe("+55 34 99877-1203"))
+        assertEquals("(34) 99877-1203", primeiroNomeDe("  (34) 99877-1203  "))
+        assertEquals("Bruno", primeiroNomeDe("Bruno Lima"))
+        assertEquals("André", primeiroNomeDe("  André Souza "))
+
+        val tel = "+55 34 99877-1203"
+        val pausada = conversa("p1", tel, null, lastSeenAt = at("08:58"), paused = true, pausedAt = at("08:58"))
+        val dPausada = detalhe(Mundo(emptyList(), listOf(pausada)), tel, roboLigado = false)
+        assertEquals("Quando ligar, +55 34 99877-1203 continua com você até 09:58", dPausada.status.quandoLigar)
+
+        val modeloErro = montarClientes(emptyList(), listOf(pausada), emptyList(), emptyList(), now, zone, FiltroClientes.TODOS, erro = true)
+        val linhaErro = (modeloErro.linhas + modeloErro.queEscreveram).single { it.nome == tel }
+        val dErro = montarDetalhe(
+            linhaErro, emptyList(), listOf(pausada), emptyList(), emptyList(), now, zone,
+            roboGeralLigado = false, conversasLidas = false,
+        )
+        assertEquals("Não deu para conferir a conversa de +55 34 99877-1203 agora", dErro.status.quandoLigar)
+    }
 }
