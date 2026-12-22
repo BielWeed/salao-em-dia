@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.res.Configuration
 import android.os.Bundle
 import android.os.Looper
+import android.provider.Settings
 import android.view.View
 import android.view.ViewGroup
 import androidx.activity.ComponentActivity
@@ -45,6 +46,8 @@ import org.robolectric.android.controller.ActivityController
 import org.robolectric.shadows.ShadowDialog
 import org.robolectric.annotation.Config
 import java.time.Duration
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 
 /** Activity de teste: sobe o app inteiro no estado pedido, como a MainActivity faz com o banco real. */
 class ShellTestActivity : ComponentActivity() {
@@ -93,8 +96,18 @@ abstract class ShellHarness {
     protected lateinit var db: AppDatabase
     protected var controller: ActivityController<ShellTestActivity>? = null
 
+    @Volatile private var travaVenceu = false
+
+    /** Segura o banco até o teste soltar. Se vencer o prazo, a gravação terminou ANTES do giro e o teste não provou nada. */
+    protected fun esperaSoltar(trava: CountDownLatch) {
+        if (!trava.await(20, TimeUnit.SECONDS)) travaVenceu = true
+    }
+
     @Before fun setUp() {
         val context = ApplicationProvider.getApplicationContext<Context>()
+        // Sem animação: com a rodinha de "gravando" na tela, o relógio do teste nunca assenta e o toque só volta quando a
+        // gravação termina.
+        Settings.Global.putFloat(context.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 0f)
         db = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java).build()
         // Abre o banco já, na thread do teste: o Room abre sob demanda na primeira consulta, e um teste que termina
         // antes disso (só lê a primeira composição) fechava o banco enquanto outra thread ainda o abria. Resultado:
@@ -111,6 +124,7 @@ abstract class ShellHarness {
         ShellTestActivity.database = null
         ShellTestActivity.fontScale = null
         db.close()
+        assertFalse("a trava do banco venceu sozinha: o teste não chegou a girar ou sair no meio da gravação", travaVenceu)
     }
 
     protected fun finishOnboarding(done: Boolean) {

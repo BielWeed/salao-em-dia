@@ -1136,7 +1136,7 @@ class BarbeariaDefectsTest : ShellHarness() {
         // O banco fica ocupado: a gravação não termina enquanto o nome gravado já chega na tela.
         val segura = CountDownLatch(1)
         val segurando = CountDownLatch(1)
-        val ocupado = thread { db.runInTransaction { segurando.countDown(); segura.await(20, TimeUnit.SECONDS) } }
+        val ocupado = thread { db.runInTransaction { segurando.countDown(); esperaSoltar(segura) } }
         try {
             assertTrue(segurando.await(10, TimeUnit.SECONDS))
             activity.flowClick("Salvar nome")
@@ -1167,7 +1167,7 @@ class BarbeariaDefectsTest : ShellHarness() {
         val rotated: ShellTestActivity
         val segura = CountDownLatch(1)
         val segurando = CountDownLatch(1)
-        val ocupado = thread { db.runInTransaction { segurando.countDown(); segura.await(20, TimeUnit.SECONDS) } }
+        val ocupado = thread { db.runInTransaction { segurando.countDown(); esperaSoltar(segura) } }
         try {
             assertTrue(segurando.await(10, TimeUnit.SECONDS))
             activity.click("Salvar nome")
@@ -1624,7 +1624,7 @@ class BarbeariaDefectsTest : ShellHarness() {
 
         val segura = CountDownLatch(1)
         val segurando = CountDownLatch(1)
-        val ocupado = thread { db.runInTransaction { segurando.countDown(); segura.await(20, TimeUnit.SECONDS) } }
+        val ocupado = thread { db.runInTransaction { segurando.countDown(); esperaSoltar(segura) } }
         try {
             assertTrue(segurando.await(10, TimeUnit.SECONDS))
             activity.flowClick("Salvar nome")
@@ -2043,7 +2043,7 @@ class BarbeariaDefectsTest : ShellHarness() {
         val rotatedAfterCreate: ShellTestActivity
         val holdCreate = CountDownLatch(1)
         val holdingCreate = CountDownLatch(1)
-        val createBlocker = thread { db.runInTransaction { holdingCreate.countDown(); holdCreate.await(20, TimeUnit.SECONDS) } }
+        val createBlocker = thread { db.runInTransaction { holdingCreate.countDown(); esperaSoltar(holdCreate) } }
         try {
             assertTrue(holdingCreate.await(10, TimeUnit.SECONDS))
             activity.click("Adicionar serviço")
@@ -2071,7 +2071,7 @@ class BarbeariaDefectsTest : ShellHarness() {
         val rotatedAfterEdit: ShellTestActivity
         val holdEdit = CountDownLatch(1)
         val holdingEdit = CountDownLatch(1)
-        val editBlocker = thread { db.runInTransaction { holdingEdit.countDown(); holdEdit.await(20, TimeUnit.SECONDS) } }
+        val editBlocker = thread { db.runInTransaction { holdingEdit.countDown(); esperaSoltar(holdEdit) } }
         try {
             assertTrue(holdingEdit.await(10, TimeUnit.SECONDS))
             rotatedAfterEdit = run {
@@ -2116,7 +2116,7 @@ class BarbeariaDefectsTest : ShellHarness() {
             val rotatedHours: ShellTestActivity
             val holdHours = CountDownLatch(1)
             val holdingHours = CountDownLatch(1)
-            val hoursBlocker = thread { db.runInTransaction { holdingHours.countDown(); holdHours.await(20, TimeUnit.SECONDS) } }
+            val hoursBlocker = thread { db.runInTransaction { holdingHours.countDown(); esperaSoltar(holdHours) } }
             try {
                 assertTrue(holdingHours.await(10, TimeUnit.SECONDS))
                 activity.click("Salvar jornada")
@@ -2147,7 +2147,7 @@ class BarbeariaDefectsTest : ShellHarness() {
             val rotatedBlock: ShellTestActivity
             val holdBlock = CountDownLatch(1)
             val holdingBlock = CountDownLatch(1)
-            val blockBlocker = thread { db.runInTransaction { holdingBlock.countDown(); holdBlock.await(20, TimeUnit.SECONDS) } }
+            val blockBlocker = thread { db.runInTransaction { holdingBlock.countDown(); esperaSoltar(holdBlock) } }
             try {
                 assertTrue(holdingBlock.await(10, TimeUnit.SECONDS))
                 rotatedHours.click("Salvar bloqueio")
@@ -2189,7 +2189,7 @@ class BarbeariaDefectsTest : ShellHarness() {
             runBlocking {
                 db.withTransaction {
                     holding.countDown()
-                    hold.await(20, TimeUnit.SECONDS)
+                    esperaSoltar(hold)
                     // Outro profissional recebe o mesmo nome antes de o lock soltar -> a gravação em andamento falha por duplicidade após o giro.
                     db.dao().saveProfessional(ProfessionalEntity("p-duplicado", "Mateus Braga", active = true))
                 }
@@ -2245,7 +2245,7 @@ class BarbeariaDefectsTest : ShellHarness() {
         val rotated: ShellTestActivity
         val holdFirst = CountDownLatch(1)
         val holdingFirst = CountDownLatch(1)
-        val firstBlocker = thread { db.runInTransaction { holdingFirst.countDown(); holdFirst.await(20, TimeUnit.SECONDS) } }
+        val firstBlocker = thread { db.runInTransaction { holdingFirst.countDown(); esperaSoltar(holdFirst) } }
         try {
             assertTrue(holdingFirst.await(10, TimeUnit.SECONDS))
             activity.click("Salvar nome")
@@ -2282,7 +2282,7 @@ class BarbeariaDefectsTest : ShellHarness() {
 
         val holdSecond = CountDownLatch(1)
         val holdingSecond = CountDownLatch(1)
-        val secondBlocker = thread { db.runInTransaction { holdingSecond.countDown(); holdSecond.await(20, TimeUnit.SECONDS) } }
+        val secondBlocker = thread { db.runInTransaction { holdingSecond.countDown(); esperaSoltar(holdSecond) } }
         try {
             assertTrue(holdingSecond.await(10, TimeUnit.SECONDS))
             rotated.click("Salvar nome")

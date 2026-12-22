@@ -440,7 +440,7 @@ class SettingsPanelDefectsTest : ShellHarness() {
         val rotatedAfterName: ShellTestActivity
         val holdName = CountDownLatch(1)
         val holdingName = CountDownLatch(1)
-        val nameBlocker = thread { db.runInTransaction { holdingName.countDown(); holdName.await(20, TimeUnit.SECONDS) } }
+        val nameBlocker = thread { db.runInTransaction { holdingName.countDown(); esperaSoltar(holdName) } }
         try {
             assertTrue(holdingName.await(10, TimeUnit.SECONDS))
             activity.click("Salvar nome")
@@ -470,7 +470,7 @@ class SettingsPanelDefectsTest : ShellHarness() {
         val rotatedAfterPix: ShellTestActivity
         val holdPix = CountDownLatch(1)
         val holdingPix = CountDownLatch(1)
-        val pixBlocker = thread { db.runInTransaction { holdingPix.countDown(); holdPix.await(20, TimeUnit.SECONDS) } }
+        val pixBlocker = thread { db.runInTransaction { holdingPix.countDown(); esperaSoltar(holdPix) } }
         try {
             assertTrue(holdingPix.await(10, TimeUnit.SECONDS))
             rotatedAfterName.clickLast("Salvar")
@@ -511,7 +511,7 @@ class SettingsPanelDefectsTest : ShellHarness() {
 
         val hold = CountDownLatch(1)
         val holding = CountDownLatch(1)
-        val blocker = thread { db.runInTransaction { holding.countDown(); hold.await(20, TimeUnit.SECONDS) } }
+        val blocker = thread { db.runInTransaction { holding.countDown(); esperaSoltar(hold) } }
         try {
             assertTrue(holding.await(10, TimeUnit.SECONDS))
             check(consentCheckbox.config[SemanticsActions.OnClick].action!!.invoke()) { "checkbox de contagens recusou o toque" }
