@@ -460,7 +460,7 @@ class UpdateManifestWatermarkTest : CacaK4UpdateBase() {
         assertFalse(prefs.contains(SharedPrefsUpdateCheckStore.KEY_MAX_MANIFEST_ISSUED_AT))
 
         simulateProcessRestart() // o app abre já na 6
-        store.clearCachedUpdate()
+        store.writeCachedUpdate(null)
 
         assertEquals(2_000L, store.readMaxManifestIssuedAt())
         val v7 = update(7)
