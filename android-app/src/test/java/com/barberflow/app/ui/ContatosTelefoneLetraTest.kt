@@ -62,7 +62,8 @@ class ContatosTelefoneLetraTest : ClientesHarness() {
     fun `phone numbers stay whole at 2_0x on a narrow screen`() = confere(2.0f)
 
     @Test
-    @Config(sdk = [34], qualifiers = "w320dp-h640dp-xhdpi")
+    // 340 dp: "2 números" cabe ao lado e o telefone não. Em 320 dp nem "2 números" cabe, e o seletor desce com razão.
+    @Config(sdk = [34], qualifiers = "w340dp-h640dp-xhdpi")
     fun `selector stays beside a short name with two numbers at 1_3x on a narrow screen and drops when the phone does not fit`() {
         val contatos = listOf(
             ContatoCelular(
