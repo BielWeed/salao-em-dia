@@ -328,9 +328,15 @@ internal class ContatosImportacao(
 
             completarTelefones()
             val vistos = HashSet<String>()
-            // Quem vira Cliente é decidido ANTES de quem é bloqueado (a ordem de dentro de cada grupo não muda): o telefone de um
-            // cliente novo vence o Bloquear de outro contato com o mesmo telefone, esteja ele antes ou depois na lista (F3).
-            for (escolha in escolhas.escolhas.sortedBy { it.tipo != TipoEscolha.CLIENTE }) {
+            // Quem vira Cliente é decidido ANTES de quem é bloqueado: o telefone de um cliente novo vence o Bloquear de outro
+            // contato com o mesmo telefone, esteja ele antes ou depois na lista (F3). Entre os clientes, primeiro quem já tem o
+            // cadastro provisório do robô: a mesma pessoa salva duas vezes nos contatos fica no cadastro que tem a conversa e os
+            // horários, e o outro contato é que é pulado. No resto, a ordem da lista não muda.
+            val ordem = compareBy<EscolhaContato>(
+                { it.tipo != TipoEscolha.CLIENTE },
+                { it.tipo == TipoEscolha.CLIENTE && porChave[it.contato.chave]?.provisorioId == null },
+            )
+            for (escolha in escolhas.escolhas.sortedWith(ordem)) {
                 val pedido = escolha.contato
                 if (!vistos.add(pedido.chave)) continue
                 val nome = pedido.contato.nome
