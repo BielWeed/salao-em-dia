@@ -30,6 +30,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.relocation.BringIntoViewRequester
 import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.rememberScrollState
@@ -61,6 +62,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -351,7 +353,11 @@ internal fun ContatosListaTela(
                 else -> {
                     val podeMarcarTodos = filtro == FiltroContatos.JA_CONVERSARAM && visiveis.size >= 2 &&
                         visiveis.any { it.aceita(TipoEscolha.CLIENTE) && it.chave !in marcas }
+                    // Outra aba ou outra busca começa do topo: senão a lista segurava a posição e "Marcar os N" ficava acima
+                    // da vista. A mesma aba depois de girar o aparelho continua onde estava.
+                    val rolagem = key(filtro, busca) { rememberLazyListState() }
                     LazyColumn(
+                        state = rolagem,
                         modifier = Modifier.fillMaxSize(),
                         contentPadding = PaddingValues(start = 24.dp, end = 24.dp, top = 4.dp, bottom = 24.dp),
                     ) {
