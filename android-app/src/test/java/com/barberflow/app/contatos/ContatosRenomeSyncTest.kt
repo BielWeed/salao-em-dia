@@ -807,6 +807,8 @@ class ContatosRenomeSyncTest {
         dao.saveMessagingBinding(marcador(velhoId, "Carlos", "c-carlos"))
         dao.insertEvent(InboundEventEntity(variosEventKey(velhoId), 100L))
         dao.insertEvent(InboundEventEntity(marcadoEventKey(velhoId), 150L))
+        val conversaJunto = "wa:" + "9".repeat(64)
+        dao.insertEvent(InboundEventEntity(juntoEventKey(velhoId, conversaJunto), 160L))
         val leituraCarlos = lidos(contato("k-carlos-novo", "Carlos Silva", "(34) 99877-1203", "(34) 98888-1111"))
 
         db.openHelper.writableDatabase.execSQL(
@@ -828,6 +830,8 @@ class ContatosRenomeSyncTest {
         assertEquals("varios: acompanha o novo id do marcador", 1, dao.inboundEventCount(variosEventKey(novoId)))
         assertEquals("a hora do bloqueio também", 150L, dao.inboundEventAt(marcadoEventKey(novoId)))
         assertNull(dao.inboundEventAt(marcadoEventKey(velhoId)))
+        assertEquals("a ligação com a conversa da mesma pessoa também", 160L, dao.inboundEventAt(juntoEventKey(novoId, conversaJunto)))
+        assertNull(dao.inboundEventAt(juntoEventKey(velhoId, conversaJunto)))
 
         // Parte 2: fusão com marcador já existente no novo id preserva a marca varios:.
         dao.saveClient(ClientEntity("c-diego", "Diego", "(34) 99811-2020"))

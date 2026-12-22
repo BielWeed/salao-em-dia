@@ -4,11 +4,15 @@ import androidx.room.withTransaction
 import com.barberflow.app.contatos.apagarMarcasDoMarcador
 import com.barberflow.app.contatos.contactDisplayName
 import com.barberflow.app.contatos.contactNameKey
+import com.barberflow.app.contatos.gravarEscolhaDoDono
 import com.barberflow.app.contatos.gravarMarcaComHora
 import com.barberflow.app.contatos.isContactPreBlock
 import com.barberflow.app.contatos.isMatchableLabel
 import com.barberflow.app.contatos.marcadoEventKey
 import com.barberflow.app.contatos.preBlockId
+import com.barberflow.app.contatos.soltaEventKey
+import com.barberflow.app.contatos.juntoEventKey
+import com.barberflow.app.contatos.variosEventKey
 import com.barberflow.app.conversation.ConversationMenuEntity
 import com.barberflow.app.data.AppDatabase
 import com.barberflow.app.data.AppointmentEntity
@@ -25,7 +29,13 @@ import com.barberflow.app.messaging.nextGeneration
  * [menu] é o menu numerado que o robô tinha mandado ("1 = Remarcar..."): o bloqueio o apaga junto com a sessão, e sem ele o "1"
  * do cliente depois do Desfazer não teria a que se referir.
  */
-internal class FotoBloqueio(val binding: MessagingBindingEntity, val session: ConversationSessionEntity?, val menu: ConversationMenuEntity? = null)
+internal class FotoBloqueio(
+    val binding: MessagingBindingEntity,
+    val session: ConversationSessionEntity?,
+    val menu: ConversationMenuEntity? = null,
+    /** A hora em que o dono tinha desbloqueado esta conversa à mão, se tinha: o bloqueio apaga a marca e o desfazer a devolve. */
+    val soltaEm: Long? = null,
+)
 
 /** Por que um cliente pode ou não ser removido (D4: qualquer linha de horário, de qualquer estado, impede). */
 internal sealed interface PodeRemover {
@@ -88,7 +98,7 @@ class ClientesAcoes(
             for (id in ids.distinct()) {
                 val binding = dao.messagingBinding(id) ?: continue
                 if (binding.blocked) continue
-                val foto = FotoBloqueio(binding, dao.conversation(id), db.menus().get(id))
+                val foto = FotoBloqueio(binding, dao.conversation(id), db.menus().get(id), dao.inboundEventAt(soltaEventKey(id)))
                 // O ConversationBindings interno não avisa ninguém (ver [religarELimpar]): o aviso é nosso, depois da transação.
                 if (ConversationBindings(db).block(id)) bloqueadas += foto
             }
@@ -155,6 +165,7 @@ class ClientesAcoes(
                 lastProcessedAt = atual.lastProcessedAt.coerceAtMost(now),
             ),
         )
+        foto.soltaEm?.let { gravarMarcaComHora(dao, soltaEventKey(antes.conversationId), it) }
         val sessao = foto.session
         if (sessao != null && dao.conversation(atual.conversationId) == null && dao.client(sessao.clientId) != null) dao.saveConversation(sessao)
         // O menu volta com a mesma regra da sessão (só se não existir) e só junto de uma sessão: menu sem sessão não tem a que servir.
@@ -183,7 +194,8 @@ class ClientesAcoes(
             val unicos = ids.distinct()
             val linhas = unicos.mapNotNull { id -> dao.messagingBinding(id)?.takeIf { it.blocked } }
             val protegidos = if (unicos.size > 1 && linhas.any { isContactPreBlock(it) }) {
-                marcadoresComOutroBloqueado(linhas, unicos.toHashSet())
+                marcadoresComOutroBloqueado(linhas, unicos.toHashSet()) +
+                    if (marcarSolta) marcadoresTalvezDeOutraPessoa(linhas) else emptySet()
             } else {
                 emptySet()
             }
@@ -233,6 +245,32 @@ class ClientesAcoes(
         }
         return candidatos.mapNotNullTo(HashSet()) { (id, chave) -> id.takeIf { chave in chavesOutrasBloqueadas } }
     }
+
+    /**
+     * Desbloquear à mão uma conversa que divide a linha com um marcador só apaga o marcador quando ele traz a marca de contato com
+     * vários números ([variosEventKey]) ou a de que nasceu junto do bloqueio desta conversa ([juntoEventKey]). Sem elas, ninguém sabe se o bloqueio pedido pelos contatos é desta pessoa ou de outra com o
+     * mesmo nome: ele fica (a conversa solta não volta a ser bloqueada por ele) e a tela avisa ([marcadorQueFicou]).
+     */
+    private suspend fun marcadoresTalvezDeOutraPessoa(linhas: List<MessagingBindingEntity>): Set<String> {
+        val chavesDasConversas = linhas.filter { !isContactPreBlock(it) && isMatchableLabel(it.displayLabel) }
+            .mapTo(HashSet()) { contactNameKey(it.displayLabel) }
+        val ficam = HashSet<String>()
+        for (marcador in linhas) {
+            if (!isContactPreBlock(marcador) || contactNameKey(marcador.displayLabel) !in chavesDasConversas) continue
+            val dono = marcador.clientId?.let { dao.client(it) }
+            if (dono != null && !dono.ehProvisorioDoRobo()) continue
+            if (dao.inboundEventCount(variosEventKey(marcador.conversationId)) > 0) continue
+            val daMesmaPessoa = linhas.any {
+                !isContactPreBlock(it) && dao.inboundEventCount(juntoEventKey(marcador.conversationId, it.conversationId)) > 0
+            }
+            if (!daMesmaPessoa) ficam += marcador.conversationId
+        }
+        return ficam
+    }
+
+    /** Depois de [desbloquear] as linhas [ids]: algum marcador delas continua bloqueando quem ainda não escreveu? */
+    internal suspend fun marcadorQueFicou(ids: List<String>): Boolean =
+        ids.any { id -> dao.messagingBinding(id)?.let { isContactPreBlock(it) } == true }
 
     /** Pode remover? Leitura só; [removerCliente] confere de novo dentro da transação. */
     internal suspend fun podeRemover(clientId: String, now: Long): PodeRemover = db.withTransaction { checar(clientId, now) }
@@ -304,7 +342,7 @@ class ClientesAcoes(
                     blocked = true, pausedAt = 0L,
                 ),
             )
-            gravarMarcaComHora(dao, marcadoEventKey(id), now)
+            gravarEscolhaDoDono(dao, marcadoEventKey(id), now)
             true
         }
     }

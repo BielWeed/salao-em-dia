@@ -12,19 +12,32 @@ import androidx.test.core.app.ApplicationProvider
 import com.barberflow.app.agenda.limparPermitirEncaixe
 import com.barberflow.app.agenda.permitirEncaixe
 import com.barberflow.app.agenda.salvarPermitirEncaixe
+import com.barberflow.app.clientesconversas.ClientesAcoes
 import com.barberflow.app.contatos.ContatoCelular
+import com.barberflow.app.contatos.ContatosEscolhas
 import com.barberflow.app.contatos.ContatosFonte
+import com.barberflow.app.contatos.ContatosImportacao
+import com.barberflow.app.contatos.EscolhaContato
 import com.barberflow.app.contatos.FonteDeContatos
 import com.barberflow.app.contatos.LeituraContatos
 import com.barberflow.app.contatos.NumeroContato
 import com.barberflow.app.contatos.OrigemCliente
+import com.barberflow.app.contatos.ResultadoGravacao
+import com.barberflow.app.contatos.TipoEscolha
 import com.barberflow.app.contatos.decodeOrigem
 import com.barberflow.app.contatos.devolvidaEventKey
 import com.barberflow.app.contatos.ehConversaDaDonaSemCliente
 import com.barberflow.app.contatos.ehConversaReconhecivel
 import com.barberflow.app.contatos.encodeOrigem
+import com.barberflow.app.contatos.gravarMarcaComHora
 import com.barberflow.app.contatos.isContactPreBlock
+import com.barberflow.app.contatos.juntoEventKey
+import com.barberflow.app.contatos.marcadoEventKey
 import com.barberflow.app.contatos.preBlockId
+import com.barberflow.app.contatos.reconhecerContatos
+import com.barberflow.app.contatos.separadaEventKey
+import com.barberflow.app.contatos.soltaEventKey
+import com.barberflow.app.contatos.variosEventKey
 import com.barberflow.app.conversation.ConversationMenuEntity
 import com.barberflow.app.data.*
 import com.barberflow.app.messaging.ConversationBindings
@@ -1113,7 +1126,7 @@ class LocalDataTransferTest {
     fun `exportBackupToUri never opens or deletes existing backup when database read fails`() = withDatabase { db ->
         seedBackup(db)
         val context = ApplicationProvider.getApplicationContext<Context>()
-        val existingContent = """{"application":"Barber Flow","existing":"copia-antiga"}"""
+        val existingContent = """{"application":"Salão em Dia","existing":"copia-antiga"}"""
         val existingFile = File(context.cacheDir, "existing-backup-${System.nanoTime()}.json")
         existingFile.writeText(existingContent, Charsets.UTF_8)
         val existingUri = Uri.fromFile(existingFile)
@@ -2362,8 +2375,9 @@ class LocalDataTransferTest {
             assertTrue(beforeExportSep.paused && beforeExportSep.pausedAt > 0L && beforeExportSep.automationSince > 0L)
             assertFalse(ehConversaDaDonaSemCliente(beforeExportSep))
 
-            // 2) Conversa já devolvida e depois pausada de novo pela fala da dona: na cópia tem automationSince > 0
-            //    (indistinguível de uma separada porque inbound_events não vai na cópia), então também não pode ser marcada.
+            // 2) Conversa já devolvida e depois pausada de novo pela fala da dona: tem automationSince > 0 e marca devolvida:.
+            //    Em cópia antiga sem ownerMarks continua indistinguível de uma separada (não pode ser marcada); na cópia nova
+            //    com ownerMarks, a marca devolvida: da mesma geração a distingue da separada e preserva o reconhecimento.
             OperationalMessageProcessor(db, fake, { true }, now = { t0 }).process(
                 OperationalBatch(
                     returnedThenPausedChat,
@@ -2386,21 +2400,56 @@ class LocalDataTransferTest {
             assertTrue(beforeExportRet.paused && beforeExportRet.pausedAt > 0L && beforeExportRet.automationSince > 0L)
 
             val backup = LocalDataTransfer(db, now = { exportNow }).exportJson()
+            val legacyBackupWithoutMarks = JSONObject(backup).apply { remove("ownerMarks") }.toString()
             val restoreTransfer = LocalDataTransfer(db, now = { restoreNow })
+
+            // Cópia antiga (sem ownerMarks): nenhuma conversa com automationSince > 0 ganha marca devolvida:.
+            restoreTransfer.erase()
+            restoreTransfer.restoreJson(legacyBackupWithoutMarks)
+            val restoredSepLegacy = requireNotNull(db.dao().messagingBinding(separatedChat))
+            val restoredRetLegacy = requireNotNull(db.dao().messagingBinding(returnedThenPausedChat))
+            assertEquals(0, db.dao().inboundEventCount(devolvidaEventKey(separatedChat, restoreNow)))
+            assertEquals(0, db.dao().inboundEventCount(devolvidaEventKey(returnedThenPausedChat, restoreNow)))
+            assertFalse(ehConversaReconhecivel(db, restoredSepLegacy))
+            assertFalse(ehConversaReconhecivel(db, restoredRetLegacy))
+
+            val tReturnRet = restoreNow + 10_000L
+            assertEquals(ReturnToRobotResult.RETURNED, bindings.returnToRobot(returnedThenPausedChat, now = tReturnRet))
+            val afterReturnRetLegacy = requireNotNull(db.dao().messagingBinding(returnedThenPausedChat))
+            assertEquals(0, db.dao().inboundEventCount(devolvidaEventKey(returnedThenPausedChat, afterReturnRetLegacy.automationSince)))
+            assertFalse(ehConversaReconhecivel(db, afterReturnRetLegacy))
+            assertEquals(
+                SendResult.Sent,
+                OperationalMessageProcessor(db, FakeMessagingAdapter(), { true }, now = { tReturnRet + 5_000L }).process(
+                    OperationalBatch(
+                        returnedThenPausedChat,
+                        OperationalIdentitySource.SHORTCUT,
+                        "Lara Rocha",
+                        listOf(OperationalEvent("msg-ret-legacy", "Oi", tReturnRet + 5_000L, own = false)),
+                    ),
+                ),
+            )
+            assertNotEquals("lara", requireNotNull(db.dao().messagingBinding(returnedThenPausedChat)).clientId)
+            assertEquals("ASK_NAME", db.dao().conversation(returnedThenPausedChat)?.step)
+            assertEquals(OrigemCliente.Contatos("Lara Rocha"), decodeOrigem(db.dao().client("lara")?.source))
+
+            // Cópia nova (com ownerMarks): a conversa separada segue nunca marcada e sem religar a Davi;
+            // já a devolvida mantém o reconhecimento pela marca devolvida: da mesma geração.
             restoreTransfer.erase()
             restoreTransfer.restoreJson(backup)
 
             val restoredSep = requireNotNull(db.dao().messagingBinding(separatedChat))
             val restoredRet = requireNotNull(db.dao().messagingBinding(returnedThenPausedChat))
             assertEquals(0, db.dao().inboundEventCount(devolvidaEventKey(separatedChat, restoreNow)))
-            assertEquals(0, db.dao().inboundEventCount(devolvidaEventKey(returnedThenPausedChat, restoreNow)))
+            assertEquals(1, db.dao().inboundEventCount(devolvidaEventKey(returnedThenPausedChat, restoreNow)))
             assertFalse(ehConversaReconhecivel(db, restoredSep))
-            assertFalse(ehConversaReconhecivel(db, restoredRet))
+            assertTrue(ehConversaReconhecivel(db, restoredRet))
 
             // Passada 1 hora da restauração, a conversa separada NÃO volta a ligar ao cliente importado.
+            val fakeNew = FakeMessagingAdapter()
             assertEquals(
                 SendResult.Sent,
-                OperationalMessageProcessor(db, fake, { true }, now = { afterOneHour }).process(
+                OperationalMessageProcessor(db, fakeNew, { true }, now = { afterOneHour }).process(
                     OperationalBatch(
                         separatedChat,
                         OperationalIdentitySource.SHORTCUT,
@@ -2415,15 +2464,14 @@ class LocalDataTransferTest {
             assertEquals(OrigemCliente.Contatos("Davi Lemos"), decodeOrigem(db.dao().client("davi")?.source))
             assertEquals(3, db.dao().clients().first().size)
 
-            // E na conversa já devolvida com automationSince > 0, "Devolver ao robô" também não liga por engano.
-            val tReturnRet = restoreNow + 10_000L
+            // Já a conversa devolvida preserva o reconhecimento após Devolver e liga a Lara sem duplicar cliente.
             assertEquals(ReturnToRobotResult.RETURNED, bindings.returnToRobot(returnedThenPausedChat, now = tReturnRet))
             val afterReturnRet = requireNotNull(db.dao().messagingBinding(returnedThenPausedChat))
-            assertEquals(0, db.dao().inboundEventCount(devolvidaEventKey(returnedThenPausedChat, afterReturnRet.automationSince)))
-            assertFalse(ehConversaReconhecivel(db, afterReturnRet))
+            assertEquals(1, db.dao().inboundEventCount(devolvidaEventKey(returnedThenPausedChat, afterReturnRet.automationSince)))
+            assertTrue(ehConversaReconhecivel(db, afterReturnRet))
             assertEquals(
                 SendResult.Sent,
-                OperationalMessageProcessor(db, fake, { true }, now = { tReturnRet + 5_000L }).process(
+                OperationalMessageProcessor(db, fakeNew, { true }, now = { tReturnRet + 5_000L }).process(
                     OperationalBatch(
                         returnedThenPausedChat,
                         OperationalIdentitySource.SHORTCUT,
@@ -2432,9 +2480,9 @@ class LocalDataTransferTest {
                     ),
                 ),
             )
-            assertNotEquals("lara", requireNotNull(db.dao().messagingBinding(returnedThenPausedChat)).clientId)
-            assertEquals("ASK_NAME", db.dao().conversation(returnedThenPausedChat)?.step)
-            assertEquals(OrigemCliente.Contatos("Lara Rocha"), decodeOrigem(db.dao().client("lara")?.source))
+            assertEquals("lara", requireNotNull(db.dao().messagingBinding(returnedThenPausedChat)).clientId)
+            assertEquals("contatos", db.dao().client("lara")?.source)
+            assertNotEquals("ASK_NAME", db.dao().conversation(returnedThenPausedChat)?.step)
         } finally {
             FonteDeContatos.atual = previousContactsSource
         }
@@ -2631,6 +2679,750 @@ class LocalDataTransferTest {
 
         // Nenhum dado local foi tocado.
         assertEquals(snapshotBefore, JSONObject(transfer.exportJson()).getJSONObject("tables").toString())
+    }
+
+    @Test(timeout = 30_000)
+    fun `export and restore roundtrip preserves all six owner marks with original timestamps and ignores orphans or non-preblock markers`() = withDatabase { db ->
+        seedBackup(db)
+        db.dao().saveProfessionalService(ProfessionalServiceEntity("barber", "cut"))
+        val t0 = Instant.parse("2026-09-16T12:00:00Z").toEpochMilli()
+        val exportNow = t0 + 5 * 60_000L
+        // Relógio local na restauração atrás das horas das marcas: não pode limitar a hora original das marcas.
+        val restoreNow = t0 + 1_000L
+        val chatSolta = "wa:" + "1".repeat(64)
+        val chatSeparada = "wa:" + "2".repeat(64)
+        val chatDevolvida = "wa:" + "3".repeat(64)
+        val chatBloqueadaReal = "wa:" + "4".repeat(64)
+        val marcadorId = preBlockId("lookup-roundtrip-marcas")
+        val marcadorOrfao = preBlockId("lookup-orfao-marcas")
+        val soltaAt = t0 + 20_000L
+        val separadaAt = t0 + 30_000L
+        val marcadoAt = t0 + 40_000L
+        val variosAt = t0 + 50_000L
+        val genAntiga = t0 + 10_000L
+
+        val dao = db.dao()
+        dao.saveMessagingBinding(
+            MessagingBindingEntity(marcadorId, "Diego Moura", null, paused = true, lastSeenAt = 0L, blocked = true, pausedAt = 0L),
+        )
+        dao.saveMessagingBinding(
+            MessagingBindingEntity(chatBloqueadaReal, "Bloqueio Real", null, paused = true, lastSeenAt = t0, blocked = true, pausedAt = 0L),
+        )
+        dao.saveMessagingBinding(
+            MessagingBindingEntity(
+                conversationId = chatDevolvida,
+                displayLabel = "Conversa",
+                clientId = null,
+                paused = true,
+                lastSeenAt = t0,
+                automationSince = genAntiga,
+                lastProcessedAt = 0L,
+                blocked = false,
+                pausedAt = exportNow - 60_000L,
+            ),
+        )
+        dao.insertEvent(InboundEventEntity(soltaEventKey(chatSolta), soltaAt))
+        dao.insertEvent(InboundEventEntity(separadaEventKey(chatSeparada), separadaAt))
+        dao.insertEvent(InboundEventEntity(marcadoEventKey(marcadorId), marcadoAt))
+        dao.insertEvent(InboundEventEntity(variosEventKey(marcadorId), variosAt))
+        dao.insertEvent(InboundEventEntity(juntoEventKey(marcadorId, chatBloqueadaReal), variosAt + 1L))
+        dao.insertEvent(InboundEventEntity(devolvidaEventKey(chatDevolvida, genAntiga), genAntiga))
+
+        val exported = LocalDataTransfer(db, now = { exportNow }).exportJson()
+        val root = JSONObject(exported)
+        assertEquals(15, root.getInt("databaseVersion"))
+        assertTrue("cópia deve trazer ownerMarks no nível principal", root.has("ownerMarks"))
+        val exportedMarks = root.getJSONArray("ownerMarks")
+        val exportedMap = (0 until exportedMarks.length()).associate { i ->
+            val obj = exportedMarks.getJSONObject(i)
+            obj.getString("key") to obj.getLong("at")
+        }
+        assertEquals(
+            mapOf(
+                soltaEventKey(chatSolta) to soltaAt,
+                separadaEventKey(chatSeparada) to separadaAt,
+                marcadoEventKey(marcadorId) to marcadoAt,
+                variosEventKey(marcadorId) to variosAt,
+                juntoEventKey(marcadorId, chatBloqueadaReal) to variosAt + 1L,
+                devolvidaEventKey(chatDevolvida, genAntiga) to genAntiga,
+            ),
+            exportedMap,
+        )
+
+        val restoreTransfer = LocalDataTransfer(db, now = { restoreNow })
+        restoreTransfer.erase()
+        assertEquals("Apagar todos os dados limpa inbound_events", 0, countTableRows(db, "inbound_events"))
+        restoreTransfer.restoreJson(exported)
+
+        assertEquals(soltaAt, dao.inboundEventAt(soltaEventKey(chatSolta)))
+        assertEquals(separadaAt, dao.inboundEventAt(separadaEventKey(chatSeparada)))
+        assertEquals(marcadoAt, dao.inboundEventAt(marcadoEventKey(marcadorId)))
+        assertEquals(variosAt, dao.inboundEventAt(variosEventKey(marcadorId)))
+        assertEquals("devolvida: da cópia nunca entra com geração antiga", 0, dao.inboundEventCount(devolvidaEventKey(chatDevolvida, genAntiga)))
+        assertEquals("devolvida: entra com a geração nova", restoreNow, dao.inboundEventAt(devolvidaEventKey(chatDevolvida, restoreNow)))
+        assertTrue(ehConversaReconhecivel(db, requireNotNull(dao.messagingBinding(chatDevolvida))))
+        assertEquals(variosAt + 1L, dao.inboundEventAt(juntoEventKey(marcadorId, chatBloqueadaReal)))
+        assertEquals(6, countTableRows(db, "inbound_events"))
+        // Salão: quem faz cada serviço volta junto com as marcas.
+        assertEquals(listOf(ProfessionalServiceEntity("barber", "cut")), dao.professionalServices().first())
+
+        // ownerMarks vindo ANTES de tables, com campos desconhecidos no objeto, marcas órfãs, marcas em conversa real
+        // bloqueada (!isContactPreBlock), prefixos fora dos seis e ids inválidos: tudo ignorado sem recusar.
+        val marksWithExtras = JSONArray()
+        for (i in 0 until exportedMarks.length()) {
+            val item = JSONObject(exportedMarks.getJSONObject(i).toString())
+            if (i == 0) item.put("extraIgnored", JSONObject().put("flag", true))
+            marksWithExtras.put(item)
+        }
+        marksWithExtras.put(JSONObject().put("key", marcadoEventKey(marcadorOrfao)).put("at", 100L))
+        marksWithExtras.put(JSONObject().put("key", variosEventKey(marcadorOrfao)).put("at", 100L))
+        marksWithExtras.put(JSONObject().put("key", marcadoEventKey(chatBloqueadaReal)).put("at", 100L))
+        marksWithExtras.put(JSONObject().put("key", variosEventKey(chatBloqueadaReal)).put("at", 100L))
+        marksWithExtras.put(JSONObject().put("key", juntoEventKey(marcadorOrfao, chatSolta)).put("at", 100L))
+        marksWithExtras.put(JSONObject().put("key", "junto:$marcadorId:fora-do-padrao").put("at", 100L))
+        marksWithExtras.put(JSONObject().put("key", "desconhecido:$chatSolta").put("at", 100L))
+        marksWithExtras.put(JSONObject().put("key", "solta:chat-fora-do-padrao").put("at", 100L))
+        marksWithExtras.put(JSONObject().put("key", "devolvida:$chatDevolvida:0").put("at", 100L))
+        marksWithExtras.put(JSONObject().put("key", "devolvida:$chatDevolvida:abc").put("at", 100L))
+        marksWithExtras.put(JSONObject().put("key", devolvidaEventKey(chatDevolvida, genAntiga + 999L)).put("at", 100L))
+
+        val ownerMarksBeforeTables = buildString {
+            append('{')
+            append("\"application\":\"Salão em Dia\",")
+            append("\"databaseVersion\":15,")
+            append("\"exportedAt\":").append(JSONObject.quote(root.getString("exportedAt"))).append(',')
+            append("\"ownerMarks\":").append(marksWithExtras.toString()).append(',')
+            append("\"tables\":").append(root.getJSONObject("tables").toString())
+            append('}')
+        }
+        restoreTransfer.erase()
+        restoreTransfer.restoreStream(ByteArrayInputStream(ownerMarksBeforeTables.toByteArray(Charsets.UTF_8)))
+
+        assertEquals(soltaAt, dao.inboundEventAt(soltaEventKey(chatSolta)))
+        assertEquals(separadaAt, dao.inboundEventAt(separadaEventKey(chatSeparada)))
+        assertEquals(marcadoAt, dao.inboundEventAt(marcadoEventKey(marcadorId)))
+        assertEquals(variosAt, dao.inboundEventAt(variosEventKey(marcadorId)))
+        assertEquals(restoreNow, dao.inboundEventAt(devolvidaEventKey(chatDevolvida, restoreNow)))
+        assertNull(dao.inboundEventAt(marcadoEventKey(marcadorOrfao)))
+        assertNull(dao.inboundEventAt(variosEventKey(marcadorOrfao)))
+        assertNull(dao.inboundEventAt(marcadoEventKey(chatBloqueadaReal)))
+        assertNull(dao.inboundEventAt(variosEventKey(chatBloqueadaReal)))
+        assertEquals(6, countTableRows(db, "inbound_events"))
+        // Salão: quem faz cada serviço volta junto com as marcas.
+        assertEquals(listOf(ProfessionalServiceEntity("barber", "cut")), dao.professionalServices().first())
+
+        // Apagar todos os dados continua limpando todas as marcas.
+        restoreTransfer.erase()
+        assertEquals(0, countTableRows(db, "inbound_events"))
+    }
+
+    @Test(timeout = 30_000)
+    fun `pre-blocked two-number contact survives restore and blocks both numbers when they write`() = withDatabase { db ->
+        val t0 = Instant.parse("2026-09-16T12:00:00Z").toEpochMilli()
+        val exportNow = t0 + 5_000L
+        val restoreNow = t0 + 10_000L
+        val msg1Time = restoreNow + 5_000L
+        val msg2Time = restoreNow + 10_000L
+        val chat1 = "wa:" + "a".repeat(64)
+        val chat2 = "wa:" + "b".repeat(64)
+
+        db.dao().saveSettings(BotSettingsEntity(paused = false))
+        db.dao().saveService(ServiceEntity("cut", "Corte", 30, 3500, active = true))
+        db.dao().saveProfessional(ProfessionalEntity("barber", "Barbeiro", active = true))
+        db.dao().saveProfessionalService(ProfessionalServiceEntity("barber", "cut"))
+        db.dao().saveWorkingHours(WorkingHoursEntity("wed", "barber", 3, 9 * 60, 18 * 60))
+
+        val contato = ContatoCelular(
+            contactId = 31L,
+            chave = "k-eduardo-dois",
+            nome = "Eduardo Faria",
+            numeros = listOf(
+                NumeroContato("(34) 99111-1111", null, 2, null),
+                NumeroContato("(34) 99222-2222", null, 2, null),
+            ),
+        )
+        val fonte = object : ContatosFonte {
+            override suspend fun ler(): LeituraContatos = LeituraContatos.Lidos(listOf(contato), truncado = false)
+        }
+        val reconhecido = reconhecerContatos(listOf(contato), emptyList(), emptyList()).single()
+        val gravacao = ContatosImportacao(db, fonte, agora = { t0 }).gravar(
+            ContatosEscolhas(
+                escolhas = listOf(EscolhaContato(reconhecido, TipoEscolha.BLOQUEAR, numero = null)),
+                completarTelefone = emptyList(),
+            ),
+        )
+        assertTrue(gravacao is ResultadoGravacao.Gravado)
+        val marcadorId = preBlockId(contato.chave)
+        assertEquals(1, db.dao().inboundEventCount(variosEventKey(marcadorId)))
+        assertEquals(1, db.dao().inboundEventCount(marcadoEventKey(marcadorId)))
+
+        val backup = LocalDataTransfer(db, now = { exportNow }).exportJson()
+        val restoreTransfer = LocalDataTransfer(db, now = { restoreNow })
+        restoreTransfer.erase()
+        restoreTransfer.restoreJson(backup)
+
+        assertEquals(1, db.dao().inboundEventCount(variosEventKey(marcadorId)))
+        assertEquals(t0, db.dao().inboundEventAt(marcadoEventKey(marcadorId)))
+
+        val fake = FakeMessagingAdapter()
+        // 1º número escreve: nasce bloqueado e mantém o marcador por causa de varios:.
+        assertNull(
+            OperationalMessageProcessor(db, fake, { true }, now = { msg1Time }).process(
+                OperationalBatch(
+                    chat1,
+                    OperationalIdentitySource.SHORTCUT,
+                    "Eduardo Faria",
+                    listOf(OperationalEvent("ev-edu-1", "Oi, tem horário?", msg1Time, own = false)),
+                ),
+            ),
+        )
+        assertTrue(requireNotNull(db.dao().messagingBinding(chat1)).blocked)
+        assertNotNull("marcador com varios: deve continuar de pé para o segundo número", db.dao().messagingBinding(marcadorId))
+
+        // 2º número escreve: também nasce bloqueado e o robô continua calado.
+        assertNull(
+            OperationalMessageProcessor(db, fake, { true }, now = { msg2Time }).process(
+                OperationalBatch(
+                    chat2,
+                    OperationalIdentitySource.SHORTCUT,
+                    "Eduardo Faria",
+                    listOf(OperationalEvent("ev-edu-2", "Oi do outro chip", msg2Time, own = false)),
+                ),
+            ),
+        )
+        assertTrue(requireNotNull(db.dao().messagingBinding(chat2)).blocked)
+        assertNotNull(db.dao().messagingBinding(marcadorId))
+        assertTrue("nenhum dos dois números pode receber resposta do robô", fake.sent.isEmpty())
+    }
+
+    @Test(timeout = 30_000)
+    fun `manually unblocked conversation stays answered after restore when label becomes old marker name while newer block still wins`() = withDatabase { db ->
+        val t0 = Instant.parse("2026-09-16T12:00:00Z").toEpochMilli()
+        val tMarcadoAntigo = t0 + 1_000L
+        val tDesbloqueioPaulo = t0 + 15_000L
+        val tDesbloqueioMarcos = t0 + 10_000L
+        val tMarcadoNovo = t0 + 20_000L
+        val exportNow = t0 + 25_000L
+        // Relógio atrasado no aparelho novo: a ordem entre solta: e marcado: precisa seguir a hora original.
+        val restoreNow = t0 + 2_000L
+        val chatSolta = "wa:" + "c".repeat(64)
+        val chatRebloqueada = "wa:" + "d".repeat(64)
+        val marcadorMarcos = preBlockId("lookup-marcos-antigo")
+        val marcadorPaulo = preBlockId("lookup-paulo-novo")
+
+        val dao = db.dao()
+        dao.saveSettings(BotSettingsEntity(paused = false))
+        dao.saveService(ServiceEntity("cut", "Corte", 30, 3500, active = true))
+        dao.saveProfessional(ProfessionalEntity("barber", "Barbeiro", active = true))
+        dao.saveProfessionalService(ProfessionalServiceEntity("barber", "cut"))
+        dao.saveWorkingHours(WorkingHoursEntity("wed", "barber", 3, 9 * 60, 18 * 60))
+
+        // Caso 1: marcador antigo + conversa desbloqueada à mão depois -> continua atendida quando o rótulo vira o nome.
+        dao.saveMessagingBinding(
+            MessagingBindingEntity(marcadorMarcos, "Marcos Silva", null, paused = true, lastSeenAt = 0L, blocked = true, pausedAt = 0L),
+        )
+        gravarMarcaComHora(dao, marcadoEventKey(marcadorMarcos), tMarcadoAntigo)
+        dao.insertEvent(InboundEventEntity(variosEventKey(marcadorMarcos), tMarcadoAntigo))
+        dao.saveClient(ClientEntity("prov-marcos", "Cliente", "", source = "whatsapp", nameConfirmed = false))
+        dao.saveMessagingBinding(
+            MessagingBindingEntity(chatSolta, "+55 34 99811-2233", "prov-marcos", paused = true, lastSeenAt = t0, blocked = true, pausedAt = 0L),
+        )
+        assertEquals(1, ClientesAcoes(db).desbloquear(listOf(chatSolta), tDesbloqueioMarcos))
+
+        // Caso 2: conversa desbloqueada à mão antes + bloqueio pedido depois -> o bloqueio mais novo vence.
+        dao.saveClient(ClientEntity("prov-paulo", "Cliente", "", source = "whatsapp", nameConfirmed = false))
+        dao.saveMessagingBinding(
+            MessagingBindingEntity(chatRebloqueada, "+55 34 99822-3344", "prov-paulo", paused = true, lastSeenAt = t0, blocked = true, pausedAt = 0L),
+        )
+        assertEquals(1, ClientesAcoes(db).desbloquear(listOf(chatRebloqueada), tDesbloqueioPaulo))
+        dao.saveMessagingBinding(
+            MessagingBindingEntity(marcadorPaulo, "Paulo Viana", null, paused = true, lastSeenAt = 0L, blocked = true, pausedAt = 0L),
+        )
+        gravarMarcaComHora(dao, marcadoEventKey(marcadorPaulo), tMarcadoNovo)
+
+        val backup = LocalDataTransfer(db, now = { exportNow }).exportJson()
+        val restoreTransfer = LocalDataTransfer(db, now = { restoreNow })
+        restoreTransfer.erase()
+        restoreTransfer.restoreJson(backup)
+
+        assertEquals(tDesbloqueioMarcos, dao.inboundEventAt(soltaEventKey(chatSolta)))
+        assertEquals(tMarcadoAntigo, dao.inboundEventAt(marcadoEventKey(marcadorMarcos)))
+        assertEquals(tDesbloqueioPaulo, dao.inboundEventAt(soltaEventKey(chatRebloqueada)))
+        assertEquals(tMarcadoNovo, dao.inboundEventAt(marcadoEventKey(marcadorPaulo)))
+
+        val fake = FakeMessagingAdapter()
+        val tMsgMarcos = t0 + 30_000L
+        assertEquals(
+            SendResult.Sent,
+            OperationalMessageProcessor(db, fake, { true }, now = { tMsgMarcos }).process(
+                OperationalBatch(
+                    chatSolta,
+                    OperationalIdentitySource.SHORTCUT,
+                    "Marcos Silva",
+                    listOf(OperationalEvent("ev-marcos", "Oi, quero agendar", tMsgMarcos, own = false)),
+                ),
+            ),
+        )
+        val aberta = requireNotNull(dao.messagingBinding(chatSolta))
+        assertFalse("conversa desbloqueada à mão não pode voltar a bloquear com marcador antigo", aberta.blocked)
+        assertEquals("Marcos Silva", aberta.displayLabel)
+        assertNotNull("marcador antigo continua intacto para outro número", dao.messagingBinding(marcadorMarcos))
+
+        val tMsgPaulo = t0 + 31_000L
+        assertNull(
+            OperationalMessageProcessor(db, fake, { true }, now = { tMsgPaulo }).process(
+                OperationalBatch(
+                    chatRebloqueada,
+                    OperationalIdentitySource.SHORTCUT,
+                    "Paulo Viana",
+                    listOf(OperationalEvent("ev-paulo", "Oi", tMsgPaulo, own = false)),
+                ),
+            ),
+        )
+        assertTrue("bloqueio mais novo deve vencer desbloqueio antigo", requireNotNull(dao.messagingBinding(chatRebloqueada)).blocked)
+        assertNull("marcador consumido pelo bloqueio mais novo", dao.messagingBinding(marcadorPaulo))
+        assertEquals("só a conversa desbloqueada recebeu resposta", 1, fake.sent.size)
+    }
+
+    @Test(timeout = 30_000)
+    fun `separated conversation stays unlinked from imported contact after restore`() = withDatabase { db ->
+        val t0 = Instant.parse("2026-09-16T12:00:00Z").toEpochMilli()
+        val tSeparar = t0 + 5_000L
+        val exportNow = t0 + 10_000L
+        val restoreNow = t0 + 20_000L
+        val tMsg = t0 + 30_000L
+        val chat = "wa:" + "e".repeat(64)
+
+        val previousContactsSource = FonteDeContatos.atual
+        try {
+            FonteDeContatos.atual = object : ContatosFonte {
+                override suspend fun ler(): LeituraContatos = LeituraContatos.Lidos(
+                    listOf(ContatoCelular(41L, "k-bruno-sep", "Bruno Costa", listOf(NumeroContato("(34) 99333-4444", null, 2, null)))),
+                    truncado = false,
+                )
+            }
+            val dao = db.dao()
+            dao.saveSettings(BotSettingsEntity(paused = false))
+            dao.saveService(ServiceEntity("cut", "Corte", 30, 3500, active = true))
+            dao.saveProfessional(ProfessionalEntity("barber", "Barbeiro", active = true))
+            dao.saveProfessionalService(ProfessionalServiceEntity("barber", "cut"))
+            dao.saveWorkingHours(WorkingHoursEntity("wed", "barber", 3, 9 * 60, 18 * 60))
+            dao.saveClient(
+                ClientEntity("bruno", "Bruno Costa", "34 99333-4444", source = encodeOrigem(OrigemCliente.Contatos("Bruno Costa"))),
+            )
+            dao.saveMessagingBinding(
+                MessagingBindingEntity(chat, "Bruno Costa", "bruno", paused = false, lastSeenAt = t0, blocked = false, pausedAt = 0L),
+            )
+            assertTrue(ConversationBindings(db).separate(chat, tSeparar))
+
+            val backup = LocalDataTransfer(db, now = { exportNow }).exportJson()
+            val restoreTransfer = LocalDataTransfer(db, now = { restoreNow })
+            restoreTransfer.erase()
+            restoreTransfer.restoreJson(backup)
+
+            assertNull("conversa separada sem cliente e ativa não restaura vínculo", dao.messagingBinding(chat))
+            assertEquals("marca separada: sobrevive à restauração", tSeparar, dao.inboundEventAt(separadaEventKey(chat)))
+
+            val fake = FakeMessagingAdapter()
+            assertEquals(
+                SendResult.Sent,
+                OperationalMessageProcessor(db, fake, { true }, now = { tMsg }).process(
+                    OperationalBatch(
+                        chat,
+                        OperationalIdentitySource.SHORTCUT,
+                        "Bruno Costa",
+                        listOf(OperationalEvent("ev-sep-msg", "Oi", tMsg, own = false)),
+                    ),
+                ),
+            )
+            val after = requireNotNull(dao.messagingBinding(chat))
+            assertNotEquals("conversa separada não pode voltar a ligar ao cliente", "bruno", after.clientId)
+            assertEquals("ASK_NAME", dao.conversation(chat)?.step)
+            assertEquals(OrigemCliente.Contatos("Bruno Costa"), decodeOrigem(dao.client("bruno")?.source))
+            assertEquals(2, dao.clients().first().size)
+        } finally {
+            FonteDeContatos.atual = previousContactsSource
+        }
+    }
+
+    @Test(timeout = 30_000)
+    fun `restoring twice before the person writes keeps owner-only recognition alive`() = withDatabase { db ->
+        val t0 = Instant.parse("2026-09-16T12:00:00Z").toEpochMilli()
+        val export1Now = t0 + 5 * 60_000L
+        val restore1Now = export1Now + 5 * 60_000L
+        val export2Now = restore1Now + 5 * 60_000L
+        val restore2Now = export2Now + 5 * 60_000L
+        val afterOneHour = restore2Now + PAUSE_AUTO_RESUME_MS + 60_000L
+        val chatContato = "wa:" + "1".repeat(64)
+        val chatBloqueio = "wa:" + "2".repeat(64)
+        val marcadorRenan = preBlockId("lookup-renan-2x")
+
+        val previousContactsSource = FonteDeContatos.atual
+        try {
+            FonteDeContatos.atual = object : ContatosFonte {
+                override suspend fun ler(): LeituraContatos = LeituraContatos.Lidos(
+                    listOf(ContatoCelular(51L, "k-helena-2x", "Helena Prado", listOf(NumeroContato("(34) 99412-8801", null, 2, null)))),
+                    truncado = false,
+                )
+            }
+            val dao = db.dao()
+            dao.saveSettings(BotSettingsEntity(paused = true))
+            dao.saveService(ServiceEntity("cut", "Corte", 30, 3500, active = true))
+            dao.saveProfessional(ProfessionalEntity("barber", "Barbeiro", active = true))
+            dao.saveProfessionalService(ProfessionalServiceEntity("barber", "cut"))
+            dao.saveWorkingHours(WorkingHoursEntity("wed", "barber", 3, 9 * 60, 18 * 60))
+            dao.saveClient(
+                ClientEntity("helena", "Helena Prado", "34 99412-8801", source = encodeOrigem(OrigemCliente.Contatos("Helena Prado"))),
+            )
+            dao.saveMessagingBinding(
+                MessagingBindingEntity(marcadorRenan, "Renan Moura", null, paused = true, lastSeenAt = 0L, blocked = true, pausedAt = 0L),
+            )
+
+            val fake = FakeMessagingAdapter()
+            OperationalMessageProcessor(db, fake, { true }, now = { t0 }).process(
+                OperationalBatch(
+                    chatContato,
+                    OperationalIdentitySource.SHORTCUT,
+                    "Helena Prado",
+                    listOf(OperationalEvent("own-2x-helena", "Já te respondo", t0, own = true)),
+                ),
+            )
+            OperationalMessageProcessor(db, fake, { true }, now = { t0 }).process(
+                OperationalBatch(
+                    chatBloqueio,
+                    OperationalIdentitySource.SHORTCUT,
+                    "Renan Moura",
+                    listOf(OperationalEvent("own-2x-renan", "Já te respondo", t0, own = true)),
+                ),
+            )
+            assertTrue(ehConversaDaDonaSemCliente(requireNotNull(dao.messagingBinding(chatContato))))
+            assertTrue(ehConversaDaDonaSemCliente(requireNotNull(dao.messagingBinding(chatBloqueio))))
+
+            // 1ª ida e volta: grava automationSince = restore1Now e devolvida:<chat>:<restore1Now>.
+            val backup1 = LocalDataTransfer(db, now = { export1Now }).exportJson()
+            val restore1 = LocalDataTransfer(db, now = { restore1Now })
+            restore1.erase()
+            restore1.restoreJson(backup1)
+            assertEquals(restore1Now, dao.messagingBinding(chatContato)?.automationSince)
+            assertEquals(1, dao.inboundEventCount(devolvidaEventKey(chatContato, restore1Now)))
+            assertEquals(1, dao.inboundEventCount(devolvidaEventKey(chatBloqueio, restore1Now)))
+
+            // 2ª ida e volta antes de a pessoa escrever: preserva o reconhecimento na geração restore2Now.
+            val backup2 = LocalDataTransfer(db, now = { export2Now }).exportJson()
+            val restore2 = LocalDataTransfer(db, now = { restore2Now })
+            restore2.erase()
+            restore2.restoreJson(backup2)
+
+            val restoredContato = requireNotNull(dao.messagingBinding(chatContato))
+            val restoredBloqueio = requireNotNull(dao.messagingBinding(chatBloqueio))
+            assertEquals(restore2Now, restoredContato.automationSince)
+            assertEquals(restore2Now, restoredBloqueio.automationSince)
+            assertEquals(0, dao.inboundEventCount(devolvidaEventKey(chatContato, restore1Now)))
+            assertEquals(1, dao.inboundEventCount(devolvidaEventKey(chatContato, restore2Now)))
+            assertEquals(0, dao.inboundEventCount(devolvidaEventKey(chatBloqueio, restore1Now)))
+            assertEquals(1, dao.inboundEventCount(devolvidaEventKey(chatBloqueio, restore2Now)))
+            assertTrue(ehConversaReconhecivel(db, restoredContato))
+            assertTrue(ehConversaReconhecivel(db, restoredBloqueio))
+
+            assertEquals(
+                SendResult.Sent,
+                OperationalMessageProcessor(db, fake, { true }, now = { afterOneHour }).process(
+                    OperationalBatch(
+                        chatContato,
+                        OperationalIdentitySource.SHORTCUT,
+                        "Helena Prado",
+                        listOf(OperationalEvent("msg-2x-helena", "Oi", afterOneHour, own = false)),
+                    ),
+                ),
+            )
+            assertEquals("helena", dao.messagingBinding(chatContato)?.clientId)
+            assertEquals("contatos", dao.client("helena")?.source)
+            assertEquals(1, dao.clients().first().size)
+            assertEquals(1, fake.sent.size)
+            assertTrue("cumprimenta pelo nome: ${fake.sent[0].second}", fake.sent[0].second.contains("Helena"))
+            assertNotEquals("ASK_NAME", dao.conversation(chatContato)?.step)
+
+            assertNull(
+                OperationalMessageProcessor(db, fake, { true }, now = { afterOneHour }).process(
+                    OperationalBatch(
+                        chatBloqueio,
+                        OperationalIdentitySource.SHORTCUT,
+                        "Renan Moura",
+                        listOf(OperationalEvent("msg-2x-renan", "Oi", afterOneHour, own = false)),
+                    ),
+                ),
+            )
+            assertTrue(requireNotNull(dao.messagingBinding(chatBloqueio)).blocked)
+            assertNull(dao.messagingBinding(marcadorRenan))
+            assertEquals(1, fake.sent.size)
+        } finally {
+            FonteDeContatos.atual = previousContactsSource
+        }
+    }
+
+    @Test(timeout = 30_000)
+    fun `legacy backup without ownerMarks or with null ownerMarks restores as before and unknown top-level field is skipped`() = withDatabase { db ->
+        seedBackup(db)
+        val t0 = Instant.parse("2026-09-16T12:00:00Z").toEpochMilli()
+        val exportNow = t0 + 60_000L
+        val restoreNow = t0 + 120_000L
+        val ownerOnlyChat = "wa:" + "5".repeat(64)
+        val soltaChat = "wa:" + "6".repeat(64)
+
+        val dao = db.dao()
+        dao.saveMessagingBinding(
+            MessagingBindingEntity(
+                conversationId = ownerOnlyChat,
+                displayLabel = "Conversa",
+                clientId = null,
+                paused = true,
+                lastSeenAt = t0,
+                automationSince = 0L,
+                lastProcessedAt = 0L,
+                blocked = false,
+                pausedAt = t0,
+            ),
+        )
+        dao.insertEvent(InboundEventEntity(soltaEventKey(soltaChat), t0 + 1_000L))
+
+        val exported = LocalDataTransfer(db, now = { exportNow }).exportJson()
+        val exportedRoot = JSONObject(exported)
+        assertEquals(1, exportedRoot.getJSONArray("ownerMarks").length())
+
+        val restoreTransfer = LocalDataTransfer(db, now = { restoreNow })
+
+        // 1) Cópia antiga sem ownerMarks restaura exatamente como antes.
+        val withoutField = JSONObject(exported).apply { remove("ownerMarks") }.toString()
+        restoreTransfer.erase()
+        restoreTransfer.restoreJson(withoutField)
+        assertEquals("Pessoa fictícia", dao.client("client")?.name)
+        assertEquals(1, dao.inboundEventCount(devolvidaEventKey(ownerOnlyChat, restoreNow)))
+        assertEquals(0, dao.inboundEventCount(soltaEventKey(soltaChat)))
+
+        // 2) ownerMarks nulo equivale a ausente.
+        val withNullField = JSONObject(exported).put("ownerMarks", JSONObject.NULL).toString()
+        restoreTransfer.erase()
+        restoreTransfer.restoreJson(withNullField)
+        assertEquals("Pessoa fictícia", dao.client("client")?.name)
+        assertEquals(1, dao.inboundEventCount(devolvidaEventKey(ownerOnlyChat, restoreNow)))
+        assertEquals(0, dao.inboundEventCount(soltaEventKey(soltaChat)))
+
+        // 3) Campo desconhecido no nível principal é pulado (mesmo mecanismo pelo qual versões publicadas abrem cópias com ownerMarks).
+        val withUnknownTopLevel = JSONObject(withoutField)
+            .put("unknownFutureField", JSONObject().put("version", 2).put("items", JSONArray().put("a").put(99)))
+            .toString()
+        restoreTransfer.erase()
+        restoreTransfer.restoreJson(withUnknownTopLevel)
+        assertEquals("Pessoa fictícia", dao.client("client")?.name)
+        assertEquals(1, dao.inboundEventCount(devolvidaEventKey(ownerOnlyChat, restoreNow)))
+    }
+
+    @Test(timeout = 30_000)
+    fun `export never leaks client message keys from inbound_events into ownerMarks or anywhere in backup JSON`() = withDatabase { db ->
+        val t0 = Instant.parse("2026-09-16T12:00:00Z").toEpochMilli()
+        val chat = "wa:" + "7".repeat(64)
+        val marcadorId = preBlockId("lookup-privacidade")
+        val dao = db.dao()
+        dao.saveSettings(BotSettingsEntity(paused = false))
+        dao.saveService(ServiceEntity("cut", "Corte", 30, 3500, active = true))
+        dao.saveProfessional(ProfessionalEntity("barber", "Barbeiro", active = true))
+        dao.saveProfessionalService(ProfessionalServiceEntity("barber", "cut"))
+        dao.saveWorkingHours(WorkingHoursEntity("wed", "barber", 3, 9 * 60, 18 * 60))
+        dao.saveClient(ClientEntity("client", "Pessoa fictícia", "+5511999999999"))
+        dao.saveMessagingBinding(MessagingBindingEntity(chat, "Pessoa fictícia", "client", paused = false, lastSeenAt = t0 - 1_000L))
+
+        val clientEventKey = "evt-real-cliente-98765"
+        assertEquals(
+            SendResult.Sent,
+            OperationalMessageProcessor(db, FakeMessagingAdapter(), { true }, now = { t0 }).process(
+                OperationalBatch(
+                    chat,
+                    OperationalIdentitySource.SHORTCUT,
+                    "Pessoa fictícia",
+                    listOf(OperationalEvent(clientEventKey, "Oi", t0, own = false)),
+                ),
+            ),
+        )
+        assertEquals("mensagem do cliente foi gravada em inbound_events", 1, dao.inboundEventCount(clientEventKey))
+
+        val nonOwnerKeys = listOf(
+            clientEventKey,
+            "msg-cliente-secreta",
+            "solta",
+            "solta;falso",
+            "marcado",
+            "marcado;falso",
+            "varios",
+            "varios;falso",
+            "separada",
+            "separada;falso",
+            "devolvida",
+            "devolvida;falso",
+            "zzz-cliente",
+        )
+        for (key in nonOwnerKeys.drop(1)) {
+            dao.insertEvent(InboundEventEntity(key, t0))
+        }
+        val expectedOwnerKeys = mapOf(
+            soltaEventKey(chat) to (t0 + 1L),
+            marcadoEventKey(marcadorId) to (t0 + 2L),
+            variosEventKey(marcadorId) to (t0 + 3L),
+            separadaEventKey(chat) to (t0 + 4L),
+            devolvidaEventKey(chat, t0 + 5L) to (t0 + 5L),
+        )
+        for ((key, at) in expectedOwnerKeys) {
+            dao.insertEvent(InboundEventEntity(key, at))
+        }
+
+        val exported = LocalDataTransfer(db, now = { t0 + 10_000L }).exportJson()
+        val exportedMarks = JSONObject(exported).getJSONArray("ownerMarks")
+        val exportedMap = (0 until exportedMarks.length()).associate { i ->
+            val obj = exportedMarks.getJSONObject(i)
+            obj.getString("key") to obj.getLong("at")
+        }
+        assertEquals(expectedOwnerKeys, exportedMap)
+        for (forbidden in nonOwnerKeys) {
+            assertFalse("chave '$forbidden' nunca pode aparecer no arquivo exportado", exported.contains("\"$forbidden\""))
+        }
+    }
+
+    @Test(timeout = 60_000)
+    fun `corrupted ownerMarks and record limit overflow reject backup without modifying database`() = withDatabase { db ->
+        seedBackup(db)
+        val localChat = "wa:" + "8".repeat(64)
+        val validSoltaKey = soltaEventKey(localChat)
+        val localMarkAt = 1_234L
+        db.dao().insertEvent(InboundEventEntity(validSoltaKey, localMarkAt))
+
+        val transfer = LocalDataTransfer(db)
+        val valid = transfer.exportJson()
+        val validRoot = JSONObject(valid)
+        val snapshotTablesBefore = validRoot.getJSONObject("tables").toString()
+        val validTablesJson = snapshotTablesBefore
+
+        suspend fun assertCorruptedBothPaths(json: String, reason: String) {
+            val fromJson = runCatching { transfer.restoreJson(json) }.exceptionOrNull() as? BackupValidationException
+            assertNotNull("restoreJson deveria rejeitar ($reason)", fromJson)
+            assertEquals("restoreJson deveria devolver CORRUPTED_DATA ($reason)", BackupValidationError.CORRUPTED_DATA, fromJson!!.error)
+            val fromStream = runCatching {
+                transfer.validateBackupStream(ByteArrayInputStream(json.toByteArray(Charsets.UTF_8)))
+            }.exceptionOrNull() as? BackupValidationException
+            assertNotNull("validateBackupStream deveria rejeitar ($reason)", fromStream)
+            assertEquals("validateBackupStream deveria devolver CORRUPTED_DATA ($reason)", BackupValidationError.CORRUPTED_DATA, fromStream!!.error)
+        }
+
+        // 1) Formato errado do campo ou dos elementos.
+        for ((reason, badValue) in listOf<Pair<String, Any>>(
+            "objeto em vez de matriz" to JSONObject(),
+            "texto em vez de matriz" to "invalido",
+            "número em vez de matriz" to 123,
+            "booleano em vez de matriz" to true,
+            "elemento nulo" to JSONArray().put(JSONObject.NULL),
+            "elemento texto" to JSONArray().put("x"),
+            "elemento número" to JSONArray().put(123),
+        )) {
+            assertCorruptedBothPaths(JSONObject(valid).put("ownerMarks", badValue).toString(), reason)
+        }
+
+        // 2) key ou at inválidos, ausentes ou negativos.
+        val badRows = listOf(
+            "sem key" to JSONObject().put("at", 10L),
+            "key nula" to JSONObject().put("key", JSONObject.NULL).put("at", 10L),
+            "key vazia" to JSONObject().put("key", "").put("at", 10L),
+            "key em branco" to JSONObject().put("key", "   ").put("at", 10L),
+            "key numérica" to JSONObject().put("key", 123).put("at", 10L),
+            "key booleana" to JSONObject().put("key", true).put("at", 10L),
+            "sem at" to JSONObject().put("key", validSoltaKey),
+            "at nulo" to JSONObject().put("key", validSoltaKey).put("at", JSONObject.NULL),
+            "at negativo" to JSONObject().put("key", validSoltaKey).put("at", -1L),
+            "at decimal" to JSONObject().put("key", validSoltaKey).put("at", 12.5),
+            "at texto" to JSONObject().put("key", validSoltaKey).put("at", "100"),
+            "at booleano" to JSONObject().put("key", validSoltaKey).put("at", true),
+        )
+        for ((reason, row) in badRows) {
+            assertCorruptedBothPaths(JSONObject(valid).put("ownerMarks", JSONArray().put(row)).toString(), reason)
+        }
+
+        // 3) Chave repetida (inclusive com prefixo desconhecido) e campo ownerMarks duplicado no nível principal.
+        for ((reason, dupKey) in listOf("chave válida repetida" to validSoltaKey, "chave ignorada repetida" to "outro:1")) {
+            val dupArray = JSONArray()
+                .put(JSONObject().put("key", dupKey).put("at", 10L))
+                .put(JSONObject().put("key", dupKey).put("at", 20L))
+            assertCorruptedBothPaths(JSONObject(valid).put("ownerMarks", dupArray).toString(), reason)
+        }
+        val duplicateRootKey = """{"application":"Salão em Dia","databaseVersion":15,"exportedAt":"2026-09-16T12:00:00Z","tables":$validTablesJson,"ownerMarks":[],"ownerMarks":[]}"""
+        assertCorruptedBothPaths(duplicateRootKey, "ownerMarks duplicado na raiz")
+
+        // 4) ownerMarks estragado ANTES do cabeçalho: respeita a prioridade de erro do cabeçalho (como settings).
+        val badMarksBeforeValidHeader = """{"ownerMarks":[{"key":"$validSoltaKey","at":-1}],"tables":$validTablesJson,"application":"Salão em Dia","databaseVersion":15,"exportedAt":"2026-09-16T12:00:00Z"}"""
+        assertCorruptedBothPaths(badMarksBeforeValidHeader, "ownerMarks estragado antes de cabeçalho válido")
+
+        val badMarksBeforeOtherApp = """{"ownerMarks":[{"key":"$validSoltaKey","at":-1}],"tables":$validTablesJson,"application":"Outro App","databaseVersion":15,"exportedAt":"2026-09-16T12:00:00Z"}"""
+        val otherAppErr = runCatching { transfer.restoreJson(badMarksBeforeOtherApp) }.exceptionOrNull() as? BackupValidationException
+        assertEquals(BackupValidationError.NOT_BARBER_FLOW, otherAppErr?.error)
+
+        val badMarksBeforeNewerVersion = """{"ownerMarks":[{"key":"$validSoltaKey","at":-1}],"tables":$validTablesJson,"application":"Salão em Dia","databaseVersion":99,"exportedAt":"2026-09-16T12:00:00Z"}"""
+        val newerVersionErr = runCatching { transfer.restoreJson(badMarksBeforeNewerVersion) }.exceptionOrNull() as? BackupValidationException
+        assertEquals(BackupValidationError.NEWER_APP_VERSION, newerVersionErr?.error)
+
+        // 5) Limite de 60 mil registros conta ownerMarks na leitura (antes e depois de tables).
+        val noAppointmentsTables = JSONObject(validTablesJson).put("appointments", JSONArray())
+        val baseWithoutAppointments = JSONObject(valid)
+            .put("tables", noAppointmentsTables)
+            .put("ownerMarks", JSONArray())
+            .toString()
+        // 5 linhas restauráveis fora de clients + 59.994 clients + 1 ownerMark = 60.000 (no limite exato: aceita).
+        val atLimitJson = buildBackupWithManyClients(baseWithoutAppointments, LocalDataTransfer.MAX_RESTORE_RECORDS - 6)
+            .replace("\"ownerMarks\":[]", "\"ownerMarks\":[{\"key\":\"$validSoltaKey\",\"at\":100}]")
+        transfer.validateBackup(atLimitJson)
+
+        // 5 linhas fora de clients + 59.995 clients + 1 ownerMark = 60.001 (passa do limite: recusa).
+        val overClientsBackup = buildBackupWithManyClients(baseWithoutAppointments, LocalDataTransfer.MAX_RESTORE_RECORDS - 5)
+        val overTablesJson = JSONObject(overClientsBackup).getJSONObject("tables").toString()
+        val oneMarkJson = """[{"key":"$validSoltaKey","at":100}]"""
+        for (overJson in listOf(
+            """{"application":"Salão em Dia","databaseVersion":15,"exportedAt":"2026-09-16T12:00:00Z","tables":$overTablesJson,"ownerMarks":$oneMarkJson}""",
+            """{"application":"Salão em Dia","databaseVersion":15,"exportedAt":"2026-09-16T12:00:00Z","ownerMarks":$oneMarkJson,"tables":$overTablesJson}""",
+        )) {
+            val overErr = runCatching { transfer.restoreJson(overJson) }.exceptionOrNull() as? BackupValidationException
+            assertNotNull("esperava TOO_MANY_RECORDS", overErr)
+            assertEquals(BackupValidationError.TOO_MANY_RECORDS, overErr!!.error)
+        }
+        val overBeforeNewer = """{"ownerMarks":$oneMarkJson,"tables":$overTablesJson,"application":"Salão em Dia","databaseVersion":99,"exportedAt":"2026-09-16T12:00:00Z"}"""
+        val overNewerErr = runCatching { transfer.restoreJson(overBeforeNewer) }.exceptionOrNull() as? BackupValidationException
+        assertEquals(BackupValidationError.NEWER_APP_VERSION, overNewerErr?.error)
+
+        // Banco local (tabelas e marca local) continua intacto após todas as recusas.
+        assertEquals(snapshotTablesBefore, JSONObject(transfer.exportJson()).getJSONObject("tables").toString())
+        assertEquals(localMarkAt, db.dao().inboundEventAt(validSoltaKey))
+
+        // 6) Limite de 60 mil registros também conta ownerMarks na exportação.
+        val exportDb = Room.inMemoryDatabaseBuilder(ApplicationProvider.getApplicationContext<Context>(), AppDatabase::class.java).build()
+        try {
+            exportDb.withTransaction {
+                exportDb.openHelper.writableDatabase.compileStatement(
+                    "INSERT INTO clients (id, name, phone, source, nameConfirmed) VALUES (?, ?, ?, NULL, 1)",
+                ).use { stmt ->
+                    for (i in 0 until LocalDataTransfer.MAX_RESTORE_RECORDS - 1) {
+                        stmt.bindString(1, "c$i")
+                        stmt.bindString(2, "C")
+                        stmt.bindString(3, "")
+                        stmt.executeInsert()
+                    }
+                }
+                exportDb.dao().insertEvent(InboundEventEntity(validSoltaKey, 100L))
+            }
+            val atLimitSummary = LocalDataTransfer(exportDb).exportToStream(ByteArrayOutputStream())
+            assertEquals(LocalDataTransfer.MAX_RESTORE_RECORDS.toLong(), atLimitSummary.restorableRecordCount)
+            assertTrue(atLimitSummary.supportsRestore)
+
+            exportDb.dao().insertEvent(InboundEventEntity(separadaEventKey(localChat), 200L))
+            val overLimitSummary = LocalDataTransfer(exportDb).exportToStream(ByteArrayOutputStream())
+            assertEquals((LocalDataTransfer.MAX_RESTORE_RECORDS + 1).toLong(), overLimitSummary.restorableRecordCount)
+            assertFalse(overLimitSummary.supportsRestore)
+        } finally {
+            exportDb.close()
+        }
     }
 
     private fun withDatabase(block: suspend (AppDatabase) -> Unit) = runBlocking {

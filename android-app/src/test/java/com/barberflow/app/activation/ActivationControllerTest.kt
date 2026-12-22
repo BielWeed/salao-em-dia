@@ -242,6 +242,26 @@ class ActivationControllerTest {
         }
     }
 
+    @Test fun pastedWithEditorSwappedDashes_activates() = runBlocking {
+        // Emite um código válido que contenha '-' para garantir que cada substituição altere o texto colado.
+        val token = (1..100).firstNotNullOf { validToken().takeIf { '-' in it } }
+        val dashes = listOf(
+            '\u2010', '\u2011', '\u2012', '\u2013', '\u2014', '\u2015',
+            '\u2212', '\uFE58', '\uFE63', '\uFF0D',
+        )
+        for (dash in dashes) {
+            val label = "U+%04X".format(dash.code)
+            val swapped = token.replace('-', dash)
+            assertFalse(label, swapped == token)
+            val store = FakeStore()
+            val c = controller(store)
+            c.initialize()
+            assertEquals(label, ActivationResult.ACTIVATED, c.activate(swapped))
+            assertEquals(label, token, store.value)
+            assertTrue(label, c.view().automationAllowed)
+        }
+    }
+
     @Test fun normalize_extractsTokenAndKeepsUnderscoreAndHyphen() {
         val token = "eyJhbGciOiJFUzI1NiIsAA-_.BBBBBBBBBB_-.${"C".repeat(40)}-_"
         assertEquals(token, normalizeActivationInput(token))

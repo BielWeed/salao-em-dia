@@ -694,6 +694,10 @@ internal class ContatosImportacao(
                 } else {
                     renovarMarcadores(nome, listOfNotNull(atual.marcadorId, id))
                 }
+                // O marcador deste contato e as conversas dele são a mesma pessoa: desbloquear à mão solta os dois.
+                if (dao.messagingBinding(id)?.let { isContactPreBlock(it) } == true) {
+                    for (conversa in reais) dao.insertEvent(InboundEventEntity(juntoEventKey(id, conversa.conversationId), agoraMs))
+                }
                 val mudou = fotosDoContato.isNotEmpty() || faltaOutroNumero
                 if (mudou) {
                     if (jaBloqueadas.isNotEmpty()) jaBloqueadasPorNome[nome] = jaBloqueadas
@@ -716,7 +720,7 @@ internal class ContatosImportacao(
             } else {
                 dao.deleteInboundEvent(variosEventKey(id))
             }
-            gravarMarcaComHora(dao, marcadoEventKey(id), agoraMs)
+            gravarEscolhaDoDono(dao, marcadoEventKey(id), agoraMs)
             marcadores += MarcadorGravado(id, contato.nome, umNumeroSo = numerosDistintos(contato).size <= 1)
         }
 
@@ -726,7 +730,7 @@ internal class ContatosImportacao(
             val doNome = conversas.filter { isContactPreBlock(it) && contactNameKey(it.displayLabel) in chavesDoNome }
             for (id in (ids + doNome.map { it.conversationId }).distinct()) {
                 val marcador = dao.messagingBinding(id) ?: continue
-                if (isContactPreBlock(marcador)) gravarMarcaComHora(dao, marcadoEventKey(id), agoraMs)
+                if (isContactPreBlock(marcador)) gravarEscolhaDoDono(dao, marcadoEventKey(id), agoraMs)
             }
         }
 

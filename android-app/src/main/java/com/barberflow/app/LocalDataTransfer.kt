@@ -7,11 +7,20 @@ import android.util.JsonToken
 import android.util.JsonWriter
 import android.util.MalformedJsonException
 import androidx.room.withTransaction
+import androidx.sqlite.db.SimpleSQLiteQuery
 import com.barberflow.app.agenda.limparPermitirEncaixe
 import com.barberflow.app.agenda.permitirEncaixe
 import com.barberflow.app.agenda.salvarPermitirEncaixe
+import com.barberflow.app.contatos.DEVOLVIDA_EVENT_PREFIX
+import com.barberflow.app.contatos.JUNTO_EVENT_PREFIX
+import com.barberflow.app.contatos.MARCADO_EVENT_PREFIX
+import com.barberflow.app.contatos.SEPARADA_EVENT_PREFIX
+import com.barberflow.app.contatos.SOLTA_EVENT_PREFIX
+import com.barberflow.app.contatos.VARIOS_EVENT_PREFIX
 import com.barberflow.app.contatos.devolvidaEventKey
 import com.barberflow.app.contatos.ehConversaDaDonaSemCliente
+import com.barberflow.app.contatos.ehConversaDevolvidaReconhecivel
+import com.barberflow.app.contatos.isContactPreBlock
 import com.barberflow.app.data.*
 import com.barberflow.app.messaging.PAUSE_AUTO_RESUME_MS
 import kotlinx.coroutines.CancellationException
@@ -87,6 +96,18 @@ class LocalDataTransfer(
             "appointments", "working_hours", "time_blocks", "professional_services", "clients",
             "professionals", "services", "bot_settings",
         )
+        // Intervalos [prefixo, prefixo com ';' no lugar de ':') usam o índice da PK de inbound_events sem varrer mensagens.
+        private val OWNER_MARK_KEY_RANGES = listOf(
+            SOLTA_EVENT_PREFIX,
+            MARCADO_EVENT_PREFIX,
+            VARIOS_EVENT_PREFIX,
+            JUNTO_EVENT_PREFIX,
+            SEPARADA_EVENT_PREFIX,
+            DEVOLVIDA_EVENT_PREFIX,
+        ).map { prefix ->
+            require(prefix.endsWith(':'))
+            prefix to (prefix.dropLast(1) + ';')
+        }
 
         /** Lê o arquivo de cópia respeitando o teto de 25 MB antes de qualquer alteração local. */
         fun readBackupStream(input: InputStream): String = try {
@@ -133,10 +154,19 @@ class LocalDataTransfer(
         internal val blocks: List<TimeBlockEntity>,
         internal val appointments: List<AppointmentEntity>,
         internal val bindings: List<MessagingBindingEntity>,
-        internal val devolvidaEvents: List<InboundEventEntity>,
+        internal val ownerMarkEvents: List<InboundEventEntity>,
         internal val restoredPreferences: ConversationPreferencesEntity?,
         internal val settings: BotSettingsEntity,
         internal val permitirEncaixe: Boolean?,
+    )
+
+    private enum class OwnerMarkKind { SOLTA, MARCADO, VARIOS, JUNTO, SEPARADA, DEVOLVIDA }
+
+    private data class RawOwnerMark(
+        val key: String,
+        val kind: OwnerMarkKind,
+        val targetId: String,
+        val at: Long,
     )
 
     private data class RawAppointment(
@@ -379,6 +409,24 @@ class LocalDataTransfer(
                     writer.name("permitirEncaixe").value(encaixeSetting)
                     writer.endObject()
                 }
+                writer.name("ownerMarks").beginArray()
+                for ((lower, upper) in OWNER_MARK_KEY_RANGES) {
+                    readable.query(
+                        SimpleSQLiteQuery(
+                            "SELECT eventKey, receivedAt FROM inbound_events WHERE eventKey >= ? AND eventKey < ? ORDER BY eventKey",
+                            arrayOf<Any>(lower, upper),
+                        ),
+                    ).use { cursor ->
+                        while (cursor.moveToNext()) {
+                            writer.beginObject()
+                            writer.name("key").value(cursor.getString(0))
+                            writer.name("at").value(cursor.getLong(1))
+                            writer.endObject()
+                            restorableCount += 1L
+                        }
+                    }
+                }
+                writer.endArray()
                 writer.endObject()
                 writer.flush()
                 buffered.flush()
@@ -453,7 +501,7 @@ class LocalDataTransfer(
                     // Historical intervals survive changes to service duration, active flags and working hours.
                     validated.appointments.forEach { dao.insertAppointment(it) }
                     validated.bindings.forEach { dao.saveMessagingBinding(it) }
-                    validated.devolvidaEvents.forEach { dao.insertEvent(it) }
+                    validated.ownerMarkEvents.forEach { dao.insertEvent(it) }
                     validated.restoredPreferences?.let { dao.saveConversationPreferences(it) }
                     dao.saveSettings(validated.settings)
                     beforeTransactionCommit()
@@ -528,7 +576,17 @@ class LocalDataTransfer(
             var seenSettings = false
             var permitirEncaixe: Boolean? = null
             var deferredSettingsError: BackupValidationException? = null
+            var ownerMarks: List<RawOwnerMark> = emptyList()
+            var deferredOwnerMarksError: BackupValidationException? = null
+            var restorableCount = 0
             val seenRootKeys = HashSet<String>(8)
+
+            fun countRestorableRow() {
+                restorableCount += 1
+                if (restorableCount > MAX_RESTORE_RECORDS) {
+                    throw BackupValidationException(BackupValidationError.TOO_MANY_RECORDS)
+                }
+            }
 
             fun headerKnownInvalid(): Boolean {
                 val version = databaseVersion
@@ -600,7 +658,7 @@ class LocalDataTransfer(
                             stream.skipValue()
                         } else {
                             try {
-                                tablesData = readTables(stream, nowMs)
+                                tablesData = readTables(stream, nowMs, ::countRestorableRow)
                             } catch (e: BackupValidationException) {
                                 if (e.error == BackupValidationError.FILE_TOO_LARGE ||
                                     e.error == BackupValidationError.OUT_OF_MEMORY ||
@@ -636,6 +694,32 @@ class LocalDataTransfer(
                                     throw wrapped
                                 }
                                 deferredSettingsError = wrapped
+                                finishSkippedPropertyValue(stream)
+                            }
+                        }
+                    }
+                    "ownerMarks" -> {
+                        if (headerKnownInvalid()) {
+                            stream.skipValue()
+                        } else {
+                            try {
+                                ownerMarks = readOwnerMarks(stream, ::countRestorableRow)
+                            } catch (e: BackupValidationException) {
+                                if (e.error == BackupValidationError.FILE_TOO_LARGE ||
+                                    e.error == BackupValidationError.OUT_OF_MEMORY ||
+                                    e.error == BackupValidationError.READ_FAILED ||
+                                    headerKnownValid()
+                                ) {
+                                    throw e
+                                }
+                                deferredOwnerMarksError = e
+                                finishSkippedPropertyValue(stream)
+                            } catch (e: IllegalArgumentException) {
+                                val wrapped = BackupValidationException(BackupValidationError.CORRUPTED_DATA, cause = e)
+                                if (headerKnownValid()) {
+                                    throw wrapped
+                                }
+                                deferredOwnerMarksError = wrapped
                                 finishSkippedPropertyValue(stream)
                             }
                         }
@@ -685,8 +769,9 @@ class LocalDataTransfer(
                 throw BackupValidationException(BackupValidationError.CORRUPTED_DATA)
             }
             deferredSettingsError?.let { throw it }
+            deferredOwnerMarksError?.let { throw it }
 
-            return buildValidatedBackup(parsedTables, if (seenSettings) permitirEncaixe else null, nowMs, resolvedVersion, exportedAtMs)
+            return buildValidatedBackup(parsedTables, ownerMarks, if (seenSettings) permitirEncaixe else null, nowMs, resolvedVersion, exportedAtMs)
         } catch (e: BackupValidationException) {
             throw e
         } catch (oom: OutOfMemoryError) {
@@ -719,7 +804,7 @@ class LocalDataTransfer(
         }
     }
 
-    private fun readTables(stream: JsonStream, nowMs: Long): ParsedTables {
+    private fun readTables(stream: JsonStream, nowMs: Long, countRestorableRow: () -> Unit): ParsedTables {
         require(stream.peek() == JsonToken.BEGIN_OBJECT) { "Invalid backup tables" }
         val seenTables = HashSet<String>(EXPORT_TABLES.size)
         val services = ArrayList<ServiceEntity>()
@@ -736,14 +821,6 @@ class LocalDataTransfer(
         val rawBindings = ArrayList<RawBinding>()
         var restoredPreferences: ConversationPreferencesEntity? = null
         var settings: BotSettingsEntity? = null
-        var restorableCount = 0
-
-        fun countRestorableRow() {
-            restorableCount += 1
-            if (restorableCount > MAX_RESTORE_RECORDS) {
-                throw BackupValidationException(BackupValidationError.TOO_MANY_RECORDS)
-            }
-        }
 
         stream.beginObject()
         while (stream.hasNext()) {
@@ -891,6 +968,7 @@ class LocalDataTransfer(
 
     private fun buildValidatedBackup(
         parsed: ParsedTables,
+        ownerMarks: List<RawOwnerMark>,
         permitirEncaixe: Boolean?,
         nowMs: Long,
         databaseVersion: Long,
@@ -935,7 +1013,10 @@ class LocalDataTransfer(
                 }
             }
         }
-        val devolvidaEvents = ArrayList<InboundEventEntity>()
+        val backupDevolvidaKeys = ownerMarks.asSequence()
+            .filter { it.kind == OwnerMarkKind.DEVOLVIDA }
+            .mapTo(HashSet()) { it.key }
+        val ownerMarkEvents = ArrayList<InboundEventEntity>()
         val bindings = parsed.rawBindings.mapNotNull { raw ->
             val resolvedClientId = raw.clientId?.takeIf { id -> id in clientIds }
             // Pausa de 1 hora que já tinha vencido quando a cópia foi feita: na tela ela já aparecia como "robô ativo"
@@ -961,23 +1042,24 @@ class LocalDataTransfer(
                 // (pausedAt = 0 na cópia) continua assim; cópia antiga sem o campo trata a pausa como de 1 hora; bloqueada nunca expira.
                 pausedAt = if (!raw.blocked && wasPaused && (raw.pausedAt == null || raw.pausedAt > 0L)) nowMs else 0L,
             )
-            // Conversa criada só pela fala da dona volta com automationSince = nowMs para não reprocessar histórico;
-            // a marca preserva o reconhecimento na primeira mensagem sem confundir com conversa separada (automationSince > 0).
-            val wasOwnerOnlyUnlinked = ehConversaDaDonaSemCliente(
-                MessagingBindingEntity(
-                    conversationId = raw.conversationId,
-                    displayLabel = raw.displayLabel,
-                    clientId = raw.clientId,
-                    paused = raw.wasPaused,
-                    lastSeenAt = raw.lastSeenAt,
-                    automationSince = raw.automationSince,
-                    lastProcessedAt = raw.lastProcessedAt,
-                    blocked = raw.blocked,
-                    pausedAt = raw.pausedAt ?: 0L,
-                ),
+            // Conversa criada só pela fala da dona (ou já devolvida/restaurada antes, com marca devolvida: da mesma geração)
+            // volta com automationSince = nowMs para não reprocessar histórico; a marca preserva o reconhecimento na primeira
+            // mensagem sem confundir com conversa separada (automationSince > 0 sem marca devolvida: da geração).
+            val rawEntity = MessagingBindingEntity(
+                conversationId = raw.conversationId,
+                displayLabel = raw.displayLabel,
+                clientId = raw.clientId,
+                paused = raw.wasPaused,
+                lastSeenAt = raw.lastSeenAt,
+                automationSince = raw.automationSince,
+                lastProcessedAt = raw.lastProcessedAt,
+                blocked = raw.blocked,
+                pausedAt = raw.pausedAt ?: 0L,
             )
+            val wasOwnerOnlyUnlinked = ehConversaDaDonaSemCliente(rawEntity) ||
+                (ehConversaDevolvidaReconhecivel(rawEntity) && devolvidaEventKey(raw.conversationId, raw.automationSince) in backupDevolvidaKeys)
             if (wasOwnerOnlyUnlinked && nowMs > 0L) {
-                devolvidaEvents.add(InboundEventEntity(devolvidaEventKey(raw.conversationId, nowMs), nowMs))
+                ownerMarkEvents.add(InboundEventEntity(devolvidaEventKey(raw.conversationId, nowMs), nowMs))
             }
             restored
         }
@@ -990,6 +1072,22 @@ class LocalDataTransfer(
                     ProfessionalServiceEntity(professionalId = professional.id, serviceId = service.id)
                 }
             }
+        val restoredPreBlockIds = bindings.asSequence()
+            .filter { isContactPreBlock(it) }
+            .mapTo(HashSet()) { it.conversationId }
+        for (mark in ownerMarks) {
+            when (mark.kind) {
+                // Hora original mantida sem limitar ao relógio local: o que vale é a ordem entre solta: e marcado:.
+                OwnerMarkKind.SOLTA, OwnerMarkKind.SEPARADA ->
+                    ownerMarkEvents.add(InboundEventEntity(mark.key, mark.at))
+                OwnerMarkKind.MARCADO, OwnerMarkKind.VARIOS, OwnerMarkKind.JUNTO ->
+                    if (mark.targetId in restoredPreBlockIds) {
+                        ownerMarkEvents.add(InboundEventEntity(mark.key, mark.at))
+                    }
+                // A geração muda na restauração; a marca nova já foi gerada acima quando a conversa ainda era reconhecível.
+                OwnerMarkKind.DEVOLVIDA -> Unit
+            }
+        }
         return ValidatedBackup(
             services = parsed.services,
             professionals = parsed.professionals,
@@ -999,7 +1097,7 @@ class LocalDataTransfer(
             blocks = parsed.blocks,
             appointments = appointments,
             bindings = bindings,
-            devolvidaEvents = devolvidaEvents,
+            ownerMarkEvents = ownerMarkEvents,
             restoredPreferences = parsed.restoredPreferences,
             settings = parsed.settings ?: BotSettingsEntity(paused = true),
             permitirEncaixe = permitirEncaixe,
@@ -1431,6 +1529,75 @@ class LocalDataTransfer(
         }
         stream.endObject()
         return permitirEncaixe
+    }
+
+    private fun readOwnerMarks(
+        stream: JsonStream,
+        countRestorableRow: () -> Unit,
+    ): List<RawOwnerMark> {
+        if (skipIfNull(stream)) return emptyList()
+        require(stream.peek() == JsonToken.BEGIN_ARRAY) { "Invalid backup ownerMarks" }
+        val seenKeys = HashSet<String>()
+        val marks = ArrayList<RawOwnerMark>()
+        stream.beginArray()
+        while (stream.hasNext()) {
+            countRestorableRow()
+            require(stream.peek() == JsonToken.BEGIN_OBJECT) { "Invalid backup ownerMark row" }
+            stream.beginObject()
+            var key: String? = null
+            var at: Long? = null
+            while (stream.hasNext()) {
+                when (stream.nextName()) {
+                    "key" -> key = readStrictString(stream, "key")
+                    "at" -> {
+                        val parsedAt = readStrictLong(stream, "at")
+                        require(parsedAt >= 0L) { "Invalid ownerMark timestamp" }
+                        at = parsedAt
+                    }
+                    else -> stream.skipValue()
+                }
+            }
+            stream.endObject()
+            val resolvedKey = requireField(key, "key")
+            val resolvedAt = requireField(at, "at")
+            require(seenKeys.add(resolvedKey)) { "Duplicate backup identity" }
+            parseOwnerMark(resolvedKey, resolvedAt)?.let { marks.add(it) }
+        }
+        stream.endArray()
+        return marks
+    }
+
+    private fun parseOwnerMark(key: String, at: Long): RawOwnerMark? {
+        fun singleId(prefix: String, kind: OwnerMarkKind): RawOwnerMark? {
+            val id = key.removePrefix(prefix)
+            return if (WA_CONVERSATION_ID.matches(id)) RawOwnerMark(key, kind, id, at) else null
+        }
+        return when {
+            key.startsWith(SOLTA_EVENT_PREFIX) -> singleId(SOLTA_EVENT_PREFIX, OwnerMarkKind.SOLTA)
+            key.startsWith(MARCADO_EVENT_PREFIX) -> singleId(MARCADO_EVENT_PREFIX, OwnerMarkKind.MARCADO)
+            key.startsWith(VARIOS_EVENT_PREFIX) -> singleId(VARIOS_EVENT_PREFIX, OwnerMarkKind.VARIOS)
+            key.startsWith(JUNTO_EVENT_PREFIX) -> {
+                val rest = key.removePrefix(JUNTO_EVENT_PREFIX)
+                val sep = rest.lastIndexOf(":wa:")
+                if (sep <= 0) return null
+                val marcadorId = rest.substring(0, sep)
+                if (!WA_CONVERSATION_ID.matches(marcadorId) || !WA_CONVERSATION_ID.matches(rest.substring(sep + 1))) return null
+                RawOwnerMark(key, OwnerMarkKind.JUNTO, marcadorId, at)
+            }
+            key.startsWith(SEPARADA_EVENT_PREFIX) -> singleId(SEPARADA_EVENT_PREFIX, OwnerMarkKind.SEPARADA)
+            key.startsWith(DEVOLVIDA_EVENT_PREFIX) -> {
+                val rest = key.removePrefix(DEVOLVIDA_EVENT_PREFIX)
+                val sep = rest.lastIndexOf(':')
+                if (sep <= 0) return null
+                val conversationId = rest.substring(0, sep)
+                val generationText = rest.substring(sep + 1)
+                val generation = generationText.toLongOrNull() ?: return null
+                if (generation <= 0L || generation.toString() != generationText) return null
+                if (!WA_CONVERSATION_ID.matches(conversationId)) return null
+                RawOwnerMark(key, OwnerMarkKind.DEVOLVIDA, conversationId, at)
+            }
+            else -> null
+        }
     }
 
     private fun skipIfNull(stream: JsonStream): Boolean {

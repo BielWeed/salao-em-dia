@@ -423,7 +423,8 @@ internal fun OperationalApp(
         }
     }
     var onboardingStatusTick by remember { mutableIntStateOf(0) }
-    if (!onboardingCompleted && onboardingProgress?.localSchedulingReady == true) {
+    // Quando o passo a passo está aberto, o próprio OnboardingPanel lê o estado e conclui; evita conclusão duplicada.
+    if (!onboardingCompleted && !nav.showOnboarding && onboardingProgress?.localSchedulingReady == true) {
         val lifecycleOwner = LocalLifecycleOwner.current
         DisposableEffect(context) {
             val appContext = context.applicationContext ?: context
@@ -436,18 +437,21 @@ internal fun OperationalApp(
         }
         LaunchedEffect(context, lifecycleOwner, nav, onboardingProgress, onboardingStatusTick) {
             lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
-                val status = try {
-                    readOnboardingRuntimeStatus(context)
-                } catch (cancelled: CancellationException) {
-                    throw cancelled
-                } catch (_: Exception) {
-                    null
-                }
-                if (onboardingProgress.allStepsReady(status)) {
-                    val saved = withContext(Dispatchers.IO) {
-                        onboardingPreferences.edit().putBoolean("completed", true).commit()
+                while (!onboardingCompleted) {
+                    val status = try {
+                        readOnboardingRuntimeStatus(context)
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (_: Exception) {
+                        null
                     }
-                    if (saved) onboardingCompleted = true
+                    if (onboardingProgress.allStepsReady(status)) {
+                        val saved = withContext(Dispatchers.IO) {
+                            onboardingPreferences.edit().putBoolean("completed", true).commit()
+                        }
+                        if (saved) onboardingCompleted = true
+                    }
+                    delay(1500)
                 }
             }
         }

@@ -101,6 +101,24 @@ class ActivationStoreTest {
         else assertTrue(wrote.exceptionOrNull() is ActivationStorageException)
     }
 
+    @Test fun corruptedContent_throwsCorruptedSubclass_whileIoErrorThrowsBaseException() {
+        val corruptedCases = listOf(
+            "vazio" to ByteArray(0),
+            "17 KiB" to ByteArray(17 * 1024) { 'A'.code.toByte() },
+            "UTF-8 inválido" to byteArrayOf(0x41, 0xC3.toByte(), 0x28, 0xFF.toByte()),
+        )
+        for ((name, bytes) in corruptedCases) {
+            file.writeBytes(bytes)
+            val error = assertThrows(name, CorruptedActivationStorageException::class.java) { store.read() }
+            assertTrue(name, ActivationStorageException::class.java.isInstance(error))
+        }
+
+        file.delete()
+        file.mkdirs()
+        val ioError = assertThrows(ActivationStorageException::class.java) { store.read() }
+        assertFalse("falha real de leitura não pode ser tratada como conteúdo estragado", ioError is CorruptedActivationStorageException)
+    }
+
     @Test fun interruptedWrite_backupIsRecovered() {
         // Queda de energia no meio da troca: sobra só o .bak com o valor anterior.
         store.write("valor-anterior")

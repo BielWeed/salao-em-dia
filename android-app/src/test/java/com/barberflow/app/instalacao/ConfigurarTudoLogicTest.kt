@@ -59,6 +59,42 @@ class ConfigurarTudoLogicTest {
     }
 
     @Test
+    fun `etapasPendentes omits ROBO on unsupported android while keeping ATIVACAO and BATERIA`() {
+        assertEquals(
+            listOf(EtapaInstalacao.ATIVACAO, EtapaInstalacao.BATERIA),
+            etapasPendentes(licensed = false, roboPronto = false, bateriaLivre = false, androidSuportado = false),
+        )
+        assertEquals(
+            listOf(EtapaInstalacao.ATIVACAO, EtapaInstalacao.BATERIA),
+            etapasPendentes(licensed = false, roboPronto = false, bateriaLivre = null, androidSuportado = false),
+        )
+        assertEquals(
+            listOf(EtapaInstalacao.ATIVACAO),
+            etapasPendentes(licensed = false, roboPronto = false, bateriaLivre = true, androidSuportado = false),
+        )
+        assertEquals(
+            listOf(EtapaInstalacao.BATERIA),
+            etapasPendentes(licensed = true, roboPronto = false, bateriaLivre = false, androidSuportado = false),
+        )
+        assertEquals(
+            listOf(EtapaInstalacao.BATERIA),
+            etapasPendentes(licensed = true, roboPronto = false, bateriaLivre = null, androidSuportado = false),
+        )
+        assertEquals(
+            emptyList<EtapaInstalacao>(),
+            etapasPendentes(licensed = true, roboPronto = false, bateriaLivre = true, androidSuportado = false),
+        )
+        assertEquals(
+            emptyList<EtapaInstalacao>(),
+            etapasPendentes(licensed = true, roboPronto = true, bateriaLivre = true, androidSuportado = false),
+        )
+        assertEquals(
+            listOf(EtapaInstalacao.ROBO),
+            etapasPendentes(licensed = true, roboPronto = false, bateriaLivre = true, androidSuportado = true),
+        )
+    }
+
+    @Test
     fun `proximaEtapa picks first pending step different from atual`() {
         val todas = listOf(EtapaInstalacao.ATIVACAO, EtapaInstalacao.ROBO, EtapaInstalacao.BATERIA)
         assertEquals(EtapaInstalacao.ATIVACAO, proximaEtapa(todas, atual = null))

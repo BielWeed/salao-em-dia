@@ -5,6 +5,8 @@ import androidx.room.Room
 import androidx.room.withTransaction
 import androidx.test.core.app.ApplicationProvider
 import com.barberflow.app.contatos.isContactPreBlock
+import com.barberflow.app.contatos.juntoEventKey
+import com.barberflow.app.contatos.marcadoEventKey
 import com.barberflow.app.contatos.preBlockId
 import com.barberflow.app.contatos.soltaEventKey
 import com.barberflow.app.contatos.variosEventKey
@@ -122,6 +124,19 @@ class ClientesAcoesTest {
         AppointmentEntity(id, clientId, "barber", "cut", inicio, inicio + 1_800_000L, status)
 
     // ------------------------------------------------------------------ desfazer bloqueio
+
+    @Test
+    fun `undoing a block gives back the earlier manual unblock with its original time`() = runBlocking {
+        dao.saveMessagingBinding(conversa(brunoId, "Bruno Lima", null, lastSeenAt = at("08:00")).copy(blocked = true, paused = true))
+        assertTrue(bindings.unblock(brunoId, at("08:30")))
+        assertEquals(at("08:30"), dao.inboundEventAt(soltaEventKey(brunoId)))
+
+        val fotos = acoes.bloquearComFotos(listOf(brunoId))
+        assertNull("bloquear apaga o desbloqueio anterior", dao.inboundEventAt(soltaEventKey(brunoId)))
+        assertTrue(acoes.desfazerBloqueios(fotos, at("09:12")))
+        assertFalse(requireNotNull(dao.messagingBinding(brunoId)).blocked)
+        assertEquals("volta com a hora de antes", at("08:30"), dao.inboundEventAt(soltaEventKey(brunoId)))
+    }
 
     @Test
     fun `undo after block restores com voce volta 09 58 and the barber request session`() = runBlocking {
@@ -769,6 +784,8 @@ class ClientesAcoesTest {
         val marcadorId = preBlockId("k-caio")
         dao.saveMessagingBinding(conversa(brunoId, "Caio", null, paused = true, blocked = true))
         dao.saveMessagingBinding(conversa(marcadorId, "Caio", null, paused = true, blocked = true, lastSeenAt = 0L))
+        // Contato com vários números: o marcador é sabidamente da mesma pessoa.
+        dao.insertEvent(InboundEventEntity(variosEventKey(marcadorId), now))
         db.openHelper.writableDatabase.execSQL(
             "CREATE TRIGGER nao_apaga_marcador BEFORE DELETE ON messaging_bindings BEGIN SELECT RAISE(ABORT, 'falha de teste'); END",
         )
@@ -798,6 +815,48 @@ class ClientesAcoesTest {
         // Desbloquear o marcador diretamente na linha própria dele continua apagando.
         assertEquals(1, acoes.desbloquear(listOf(marcadorHomonimo), at("09:14")))
         assertNull(dao.messagingBinding(marcadorHomonimo))
+    }
+
+    @Test
+    fun `unblocking one person keeps the contacts block of another person with the same name`() = runBlocking {
+        // Ana 1 foi bloqueada na conversa (rótulo de telefone) e depois salva como "Ana"; Ana 2 foi bloqueada pelos contatos e não escreveu.
+        val ana1 = brunoId
+        val ana2 = preBlockId("k-ana-2")
+        dao.saveMessagingBinding(conversa(ana1, "Ana", null, paused = true, blocked = true))
+        dao.saveMessagingBinding(conversa(ana2, "Ana", null, paused = true, blocked = true, lastSeenAt = 0L))
+        dao.insertEvent(InboundEventEntity(marcadoEventKey(ana2), at("09:00")))
+
+        assertEquals(1, acoes.desbloquear(listOf(ana1, ana2), at("09:12")))
+        assertFalse(requireNotNull(dao.messagingBinding(ana1)).blocked)
+        assertNotNull("quem ainda não escreveu continua bloqueada", dao.messagingBinding(ana2))
+        assertEquals(1, dao.inboundEventCount(marcadoEventKey(ana2)))
+        assertTrue("a tela avisa que sobrou um bloqueio", acoes.marcadorQueFicou(listOf(ana1, ana2)))
+
+        // Na linha própria, desbloquear apaga o marcador como sempre.
+        assertEquals(1, acoes.desbloquear(listOf(ana2), at("09:13")))
+        assertNull(dao.messagingBinding(ana2))
+        assertFalse(acoes.marcadorQueFicou(listOf(ana2)))
+
+        // O Desfazer da importação apaga o marcador que ela mesma criou, com ou sem conversa junto.
+        dao.saveMessagingBinding(conversa(ana1, "Ana", null, paused = true, blocked = true))
+        dao.saveMessagingBinding(conversa(ana2, "Ana", null, paused = true, blocked = true, lastSeenAt = 0L))
+        assertEquals(2, acoes.desbloquearDoDesfazer(listOf(ana1, ana2), at("09:14")))
+        assertNull(dao.messagingBinding(ana2))
+
+        // A marca de "mesma pessoa" amarra o marcador a UMA conversa: a de outra conversa não solta a Ana 2.
+        dao.saveMessagingBinding(conversa(ana1, "Ana", null, paused = true, blocked = true))
+        dao.saveMessagingBinding(conversa(ana2, "Ana", null, paused = true, blocked = true, lastSeenAt = 0L))
+        val deOutraConversa = juntoEventKey(ana2, "wa:" + "e".repeat(64))
+        dao.insertEvent(InboundEventEntity(deOutraConversa, at("09:15")))
+        assertEquals(1, acoes.desbloquear(listOf(ana1, ana2), at("09:16")))
+        assertNotNull(dao.messagingBinding(ana2))
+        // Bloqueados juntos pela importação: são a mesma pessoa, os dois saem e as marcas também.
+        dao.saveMessagingBinding(conversa(ana1, "Ana", null, paused = true, blocked = true))
+        dao.insertEvent(InboundEventEntity(juntoEventKey(ana2, ana1), at("09:17")))
+        assertEquals(2, acoes.desbloquear(listOf(ana1, ana2), at("09:18")))
+        assertNull(dao.messagingBinding(ana2))
+        assertEquals(0, dao.inboundEventCount(juntoEventKey(ana2, ana1)))
+        assertEquals(0, dao.inboundEventCount(deOutraConversa))
     }
 
     @Test

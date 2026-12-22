@@ -296,6 +296,7 @@ internal class ContatosRenomeSync(
             dao.deleteInboundEvent(marca(de))
             gravarMarcaComHora(dao, marca(para), maxOf(hora, dao.inboundEventAt(marca(para)) ?: hora))
         }
+        levarJunto(dao, de, para)
     }
 }
 

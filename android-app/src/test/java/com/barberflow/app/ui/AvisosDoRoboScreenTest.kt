@@ -7,6 +7,10 @@ import android.content.pm.ApplicationInfo
 import android.content.pm.PackageInfo
 import android.content.pm.PackageManager
 import android.provider.Settings
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsNode
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.getOrNull
 import androidx.test.core.app.ApplicationProvider
 import com.barberflow.app.activation.ActivationResult
 import com.barberflow.app.activation.ActivationRuntime
@@ -42,6 +46,23 @@ class AvisosDoRoboScreenTest : ShellHarness() {
         "Toque em Permitir: é assim que o app te avisa se o robô parar."
     private val guide = "Deixe as notificações do WhatsApp Business ligadas. Não silencie nem arquive conversa de cliente. " +
         "Conversa aberta na tela enquanto você digita, o robô não responde: é você atendendo."
+
+    private fun recreateActivity(): ShellTestActivity {
+        ShellTestActivity.initial = null
+        val active = requireNotNull(controller)
+        active.recreate()
+        settle()
+        return active.get()
+    }
+
+    private fun ShellTestActivity.findButton(label: String): SemanticsNode =
+        roots(this).asReversed().flatMap { it.walk().toList() }.firstOrNull { node ->
+            node.config.contains(SemanticsActions.OnClick) &&
+                node.walk().any { child -> child.config.getOrNull(SemanticsProperties.Text).orEmpty().any { it.text == label } }
+        } ?: error("nenhum botão '$label' na tela; tem: ${texts(this)}")
+
+    private fun ShellTestActivity.isDisabled(label: String): Boolean =
+        findButton(label).config.contains(SemanticsProperties.Disabled)
 
     @After fun cleanUp() {
         ActivationRuntime.resetForTest()
@@ -184,6 +205,47 @@ class AvisosDoRoboScreenTest : ShellHarness() {
         activity.click("Ligar o robô agora")
         activity.shows("Pronto! O robô está respondendo seus clientes.")
         assertNull(shadowOf(manager).getNotification(com.barberflow.app.messaging.RobotAlerts.NOTIFICATION_ID))
+    }
+
+    @Test fun `rapid double tap on Ligar o robo agora asks for alerts permission only once and disables button while waiting`() {
+        readyRobot(paused = true)
+        shadowOf(context as android.app.Application).denyPermissions(Manifest.permission.POST_NOTIFICATIONS)
+        val activity = launch(AppNavigationState().navigate(Destination.RoboGuia))
+        activity.shows("Falta só ligar o robô.", asking, "Ligar o robô agora")
+
+        val button = activity.findButton("Ligar o robô agora")
+        check(button.config[SemanticsActions.OnClick].action!!.invoke()) { "primeiro toque recusado" }
+        button.config[SemanticsActions.OnClick].action!!.invoke()
+        settle()
+
+        assertEquals("dois toques rápidos só podem gastar uma pergunta", 1, RobotWatchState(context).permissionRequests)
+        assertTrue("botão precisa ficar desabilitado enquanto a pergunta está aberta", activity.isDisabled("Ligar o robô agora"))
+        assertTrue("ainda aguardando a resposta da dona", MessagingSettings(context).paused)
+
+        val request = requireNotNull(shadowOf(activity).lastRequestedPermission)
+        activity.onRequestPermissionsResult(request.requestCode, request.requestedPermissions, intArrayOf(PackageManager.PERMISSION_DENIED))
+        settle()
+        activity.shows("Pronto! O robô está respondendo seus clientes.")
+        assertFalse("ligou normalmente após a resposta", MessagingSettings(context).paused)
+    }
+
+    @Test fun `recreating the screen while alerts prompt was open does not leave Ligar o robo agora stuck disabled`() {
+        readyRobot(paused = true)
+        shadowOf(context as android.app.Application).denyPermissions(Manifest.permission.POST_NOTIFICATIONS)
+        val activity = launch(AppNavigationState().navigate(Destination.RoboGuia))
+        activity.shows("Falta só ligar o robô.", "Ligar o robô agora")
+
+        activity.click("Ligar o robô agora")
+        assertEquals(1, RobotWatchState(context).permissionRequests)
+        assertTrue("enquanto aguarda resposta o botão fica desabilitado", activity.isDisabled("Ligar o robô agora"))
+
+        val recreated = recreateActivity()
+        recreated.shows("Falta só ligar o robô.", "Ligar o robô agora")
+        assertFalse("recriar sem resposta pendente não pode deixar o botão preso", recreated.isDisabled("Ligar o robô agora"))
+
+        recreated.click("Ligar o robô agora")
+        recreated.shows("Pronto! O robô está respondendo seus clientes.")
+        assertFalse("depois de recriar, tocar no botão volta a ligar o robô", MessagingSettings(context).paused)
     }
 
     // ---------- guia (spec E) ----------

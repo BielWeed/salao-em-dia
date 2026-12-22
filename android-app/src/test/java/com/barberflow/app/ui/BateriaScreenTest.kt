@@ -5,7 +5,14 @@ import android.content.Context
 import android.content.Intent
 import android.os.PowerManager
 import android.provider.Settings
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsNode
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.getOrNull
 import androidx.test.core.app.ApplicationProvider
+import com.barberflow.app.data.DataMaintenanceLock
+import com.barberflow.app.data.OutboxEntity
 import com.barberflow.app.instalacao.ERRO_ABRIR_AJUSTE_BATERIA
 import com.barberflow.app.instalacao.KEY_PASSO2_FEITO
 import com.barberflow.app.instalacao.PREFS_BATERIA
@@ -13,11 +20,18 @@ import com.barberflow.app.instalacao.bateriaManufacturerProvider
 import com.barberflow.app.instalacao.directBatteryExemptionEnabled
 import com.barberflow.app.instalacao.intentsLiberacaoBateria
 import com.barberflow.app.instalacao.settingsActivityLauncher
+import com.barberflow.app.messaging.MessagingSettings
 import com.barberflow.app.ui.shell.AppNavigationState
 import com.barberflow.app.ui.shell.Destination
 import com.barberflow.app.ui.shell.InstallItem
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -149,6 +163,117 @@ class BateriaScreenTest : ShellHarness() {
             activity.shows("Não foi possível abrir as configurações de bateria. Abra Configurações › Apps › Salão em Dia.")
         } finally {
             settingsActivityLauncher = previousLauncher
+        }
+    }
+
+    @Test
+    fun `health panel Ja conferi refuses without clearing alerts and reports assertive error while maintenance lock is busy`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val settings = MessagingSettings(context)
+        val warning =
+            "A resposta para Carlos já foi gravada na agenda, mas não foi enviada. Confira a conversa no WhatsApp."
+        fun ShellTestActivity.jaConferiButtons(): List<SemanticsNode> =
+            roots(this).asReversed().flatMap { it.walk().toList() }.filter { node ->
+                node.config.contains(SemanticsActions.OnClick) &&
+                    node.walk().any { child ->
+                        child.config.getOrNull(SemanticsProperties.Text).orEmpty().any { it.text == "Já conferi" }
+                    }
+            }
+        try {
+            settings.clearLocalData()
+            runBlocking {
+                db.dao().enqueue(
+                    OutboxEntity(
+                        id = "unc-health-lock-1",
+                        conversationId = "chat-health-lock-1",
+                        body = "Horário confirmado para Carlos",
+                        deduplicationKey = "confirm:unc-health-lock-1",
+                        state = "UNCERTAIN",
+                        attempts = 1,
+                    ),
+                )
+            }
+            settings.recordDismissedConfirmationWarning(warning, System.currentTimeMillis() - 60_000L)
+
+            val activity = launch(AppNavigationState().navigate(Destination.InstalacaoItem(InstallItem.FUNCIONAMENTO)))
+            activity.shows("Ferramentas de suporte", "Já conferi")
+            activity.click("Ferramentas de suporte")
+            activity.shows(
+                "Saúde do sistema",
+                "Estado atualizado localmente.",
+                "Confira as conversas com resultado incerto. Elas não serão repetidas automaticamente.",
+                warning,
+            )
+
+            // O primeiro "Já conferi" é do cartão de Funcionamento; o último é o do HealthPanel.
+            val buttonsBefore = activity.jaConferiButtons()
+            assertEquals("esperava os botões Já conferi de Funcionamento e HealthPanel", 2, buttonsBefore.size)
+
+            val enteredMaintenance = CompletableDeferred<Unit>()
+            val releaseMaintenance = CompletableDeferred<Unit>()
+            val maintenanceJob = CoroutineScope(Dispatchers.IO).launch {
+                DataMaintenanceLock.withMaintenance {
+                    enteredMaintenance.complete(Unit)
+                    releaseMaintenance.await()
+                }
+            }
+            try {
+                runBlocking { enteredMaintenance.await() }
+                assertTrue(DataMaintenanceLock.isMaintenanceActive)
+
+                check(buttonsBefore.last().config[SemanticsActions.OnClick].action!!.invoke()) {
+                    "o botão Já conferi do HealthPanel recusou o toque"
+                }
+                settle()
+
+                val expectedError = "Não foi possível marcar como conferido agora. Tente novamente."
+                activity.shows(expectedError)
+                val assertiveError = roots(activity).asReversed().flatMap { it.walk().toList() }.firstOrNull { node ->
+                    node.config.getOrNull(SemanticsProperties.LiveRegion) == LiveRegionMode.Assertive &&
+                        node.walk().any { child ->
+                            child.config.getOrNull(SemanticsProperties.Text).orEmpty().any { it.text == expectedError }
+                        }
+                }
+                assertNotNull("erro do HealthPanel precisa anunciar com liveRegion Assertive (feedbackIsError = true)", assertiveError)
+                assertTrue(
+                    "com a trava ocupada não pode apagar nem dizer que nada está pendente; textos: ${texts(activity)}",
+                    texts(activity).none {
+                        it.contains("Nenhuma resposta incerta pendente") ||
+                            it.contains("marcados como conferidos") ||
+                            it.contains("marcadas como conferidas")
+                    },
+                )
+                assertEquals("UNCERTAIN", runBlocking { db.dao().outboxMessage("unc-health-lock-1")?.state })
+                assertEquals(1, settings.dismissedConfirmationWarnings.size)
+                assertEquals(2, activity.jaConferiButtons().size)
+                activity.shows(
+                    "Confira as conversas com resultado incerto. Elas não serão repetidas automaticamente.",
+                    warning,
+                )
+            } finally {
+                releaseMaintenance.complete(Unit)
+                runBlocking { maintenanceJob.join() }
+            }
+            assertFalse(DataMaintenanceLock.isMaintenanceActive)
+
+            val buttonsAfter = activity.jaConferiButtons()
+            assertEquals(2, buttonsAfter.size)
+            check(buttonsAfter.last().config[SemanticsActions.OnClick].action!!.invoke()) {
+                "o botão Já conferi do HealthPanel recusou o toque após liberar a trava"
+            }
+            settle()
+
+            activity.shows("Respostas incertas e avisos de confirmação marcados como conferidos. Nada foi reenviado.")
+            assertEquals("FAILED", runBlocking { db.dao().outboxMessage("unc-health-lock-1")?.state })
+            assertTrue(settings.dismissedConfirmationWarnings.isEmpty())
+            var tries = 0
+            while (texts(activity).any { it == "Já conferi" } && tries++ < 40) {
+                Thread.sleep(25)
+                settle()
+            }
+            activity.doesNotShow("Já conferi", warning)
+        } finally {
+            settings.clearLocalData()
         }
     }
 

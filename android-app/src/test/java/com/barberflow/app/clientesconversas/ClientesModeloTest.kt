@@ -587,6 +587,24 @@ class ClientesModeloTest {
     }
 
     @Test
+    fun `marker of the same name stays visible in bloqueados when the client also has an active conversation`() {
+        val rodrigo = cliente("Rodrigo Alves", "(34) 99258-6610")
+        val bloqueada = conversa("c1", "Rodrigo", rodrigo.id, at("08:40"), paused = true, blocked = true)
+        val ativa = conversa("c2", "Rodrigo Alves", rodrigo.id, at("08:50"), paused = false, blocked = false)
+        val marcador = conversa("m1", "Rodrigo", null, 0L, paused = true, blocked = true).copy(conversationId = preBlockId("k-rodrigo"))
+        val m = montar(
+            clientes = listOf(rodrigo),
+            conversas = listOf(bloqueada, ativa, marcador),
+            sessoes = emptyList(),
+            horarios = emptyList(),
+            filtro = FiltroClientes.BLOQUEADOS,
+        )
+        assertEquals(1, m.bloqueados)
+        assertEquals(listOf(marcador.conversationId), m.linhas.single().conversationIds)
+        assertTrue(m.linhas.single().marcador)
+    }
+
+    @Test
     fun `marker stays separate without a unique real blocked conversation of the same name and two real conversations stay separate`() {
         val marcCaio = conversa("m1", "Caio", null, 0L, paused = true, blocked = true).copy(conversationId = preBlockId("k-caio"))
         val convAtiva = conversa("c1", "Caio", null, at("08:50"), paused = false, blocked = false)

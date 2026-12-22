@@ -200,6 +200,9 @@ internal fun montarClientes(
             }.distinct().singleOrNull()
             if (donoUnico == null || donosDeMarcador.size > 1 || donoUnico !in donosDeMarcador) continue
         }
+        // Cliente que também tem conversa ativa não aparece em Bloqueados: absorvido por ele, o marcador sumiria da lista.
+        val algumComConversaAtiva = reais.any { real -> real.clientId?.let { doCliente[it] }.orEmpty().any { !it.blocked } }
+        if (algumComConversaAtiva) continue
         marcadoresAbsorvidos += marcador.conversationId
         val clientesJaComMarcador = HashSet<String>()
         for (real in reais) {

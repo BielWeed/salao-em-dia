@@ -46,6 +46,9 @@ import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.LocalTime
 import java.time.ZoneId
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import kotlin.concurrent.thread
 
 class BarbeariaDefectsFlowActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -988,6 +991,50 @@ class BarbeariaDefectsTest : ShellHarness() {
         rotated.shows("Vinícius Prado")
         assertEquals("Vinícius Prado", rotated.awaitEditableText("Nome do profissional", "Vinícius Prado"))
     }
+
+    @Test
+    fun `what is typed while the professional name is being saved is not lost when the saved name arrives`() {
+        val profissional = ProfessionalEntity("p-nome", "Bruno Lima", active = true)
+        runBlocking { db.dao().saveProfessional(profissional) }
+        val profissionais = MutableStateFlow(listOf(profissional))
+        val flows = OperationalDataFlows(
+            services = { db.dao().services() },
+            professionals = { profissionais },
+            clients = { db.dao().clients() },
+            appointments = { db.dao().appointments() },
+            workingHours = { db.dao().workingHours() },
+            timeBlocks = { db.dao().timeBlocks() },
+            messagingBindings = { db.dao().messagingBindings() },
+            settings = { db.dao().settings() },
+        )
+        val activity = launchWithFlows(AppNavigationState().navigate(Destination.Tab(MainTab.BARBEARIA)), flows)
+        activity.flowShows("Bruno Lima")
+        activity.flowClick("Bruno Lima")
+        activity.flowShows("Salvar nome")
+        activity.flowSetText("Nome do profissional", "Bruno Reis")
+
+        // O banco fica ocupado: a gravação não termina enquanto o nome gravado já chega na tela.
+        val segura = CountDownLatch(1)
+        val segurando = CountDownLatch(1)
+        val ocupado = thread { db.runInTransaction { segurando.countDown(); segura.await(20, TimeUnit.SECONDS) } }
+        try {
+            assertTrue(segurando.await(10, TimeUnit.SECONDS))
+            activity.flowClick("Salvar nome")
+            activity.flowSetText("Nome do profissional", "Bruno Reis Neto")
+            profissionais.value = listOf(profissional.copy(name = "Bruno Reis"))
+            repeat(4) { flowSettle() }
+            assertTrue("o que foi digitado durante o salvar fica no campo", "Bruno Reis Neto" in flowFieldTexts(activity))
+        } finally {
+            segura.countDown()
+            ocupado.join(10_000)
+        }
+        activity.flowShows("Profissional salvo.")
+        assertTrue("e continua lá depois de gravar", "Bruno Reis Neto" in flowFieldTexts(activity))
+        assertEquals("Bruno Reis", runBlocking { db.dao().professional("p-nome")?.name })
+    }
+
+    private fun flowFieldTexts(activity: BarbeariaDefectsFlowActivity): List<String> =
+        flowRoots(activity).flatMap { it.walk().toList() }.mapNotNull { it.config.getOrNull(SemanticsProperties.EditableText)?.text }
 
     @Test
     fun `TeamSchedulePanel editing hours follows external change and deletion without wiping unsaved edits on unrelated updates or rotation`() {

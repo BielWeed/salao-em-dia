@@ -366,4 +366,127 @@ class ActivationRuntimeTest {
         assertEquals(ActivationProblem.PAID_EXPIRED, reopenedPlay.view().problem)
         Unit
     }
+
+    @Test fun fileBacked_paidAndTrialOverCorruptedEmptyOrHugeFile_activateAndSurviveRestart(): Unit = runBlocking {
+        val id = DeviceCode.deviceIdFor("0123456789abcdef", context.packageName)
+        val target = File(context.noBackupFilesDir, "activation.v1")
+        val clockFile = File(context.noBackupFilesDir, "activation-clock.v1")
+        val now = trialStart
+        val bad = listOf(
+            "vazio" to ByteArray(0),
+            "17 KiB" to ByteArray(17 * 1024) { 'A'.code.toByte() },
+            "binário" to byteArrayOf(0, -1, -2, 0x7f, 0xC3.toByte()),
+        )
+        for ((name, bytes) in bad) {
+            target.parentFile!!.mkdirs()
+            clockFile.delete()
+            target.writeBytes(bytes)
+            val paidController = ActivationRuntime.newController(context, keys.verifier) { now }
+            paidController.initialize()
+            assertFalse(name, paidController.view().automationAllowed)
+            assertEquals(name, ActivationProblem.STORAGE, paidController.view().problem)
+            val paidCode = keys.paidToken(id, now, now.plus(java.time.Duration.ofDays(30)))
+            assertEquals("$name (pago)", ActivationResult.ACTIVATED, paidController.activate(paidCode))
+            assertTrue("$name (pago)", paidController.view().paidActive)
+            assertNull("$name (pago)", paidController.view().problem)
+            val paidRestarted = ActivationRuntime.newController(context, keys.verifier) { now }
+            paidRestarted.initialize()
+            assertTrue("$name (pago após reinício)", paidRestarted.view().paidActive)
+
+            clockFile.delete()
+            target.writeBytes(bytes)
+            val trialController = ActivationRuntime.newController(context, keys.verifier) { now }
+            trialController.initialize()
+            assertFalse(name, trialController.view().automationAllowed)
+            assertEquals(name, ActivationProblem.STORAGE, trialController.view().problem)
+            val trialCode = keys.trialToken(id, now, now.plus(java.time.Duration.ofDays(7)))
+            assertEquals("$name (teste)", ActivationResult.ACTIVATED, trialController.activate(trialCode))
+            assertTrue("$name (teste)", trialController.view().trialActive)
+            assertNull("$name (teste)", trialController.view().problem)
+            val trialRestarted = ActivationRuntime.newController(context, keys.verifier) { now }
+            trialRestarted.initialize()
+            assertTrue("$name (teste após reinício)", trialRestarted.view().trialActive)
+        }
+        Unit
+    }
+
+    @Test fun fileBacked_expiredPaidAndTrialOverCorruptedFile_remainRefusedWithoutOverwriting(): Unit = runBlocking {
+        val id = DeviceCode.deviceIdFor("0123456789abcdef", context.packageName)
+        val target = File(context.noBackupFilesDir, "activation.v1")
+        val clockFile = File(context.noBackupFilesDir, "activation-clock.v1")
+        val now = trialStart
+        val expiredPaid = keys.paidToken(
+            id,
+            now.minus(java.time.Duration.ofDays(40)),
+            now.minus(java.time.Duration.ofDays(10)),
+        )
+        val expiredTrial = keys.trialToken(
+            id,
+            now.minus(java.time.Duration.ofDays(10)),
+            now.minus(java.time.Duration.ofDays(3)),
+        )
+        val bad = listOf(
+            "vazio" to ByteArray(0),
+            "17 KiB" to ByteArray(17 * 1024) { 'A'.code.toByte() },
+            "binário" to byteArrayOf(0, -1, -2, 0x7f, 0xC3.toByte()),
+        )
+        for ((name, bytes) in bad) {
+            target.parentFile!!.mkdirs()
+            clockFile.delete()
+            target.writeBytes(bytes)
+            val c = ActivationRuntime.newController(context, keys.verifier) { now }
+            c.initialize()
+            assertEquals(name, ActivationProblem.STORAGE, c.view().problem)
+            assertEquals("$name (pago vencido)", ActivationResult.PAID_EXPIRED, c.activate(expiredPaid))
+            assertTrue("$name (pago vencido não sobrescreve)", target.readBytes().contentEquals(bytes))
+            assertEquals("$name (teste vencido)", ActivationResult.TRIAL_EXPIRED, c.activate(expiredTrial))
+            assertTrue("$name (teste vencido não sobrescreve)", target.readBytes().contentEquals(bytes))
+            assertFalse(name, c.view().automationAllowed)
+            assertEquals(name, ActivationProblem.STORAGE, c.view().problem)
+        }
+        Unit
+    }
+
+    @Test fun realReadFailure_refusesPaidAndTrialWithStorageWithoutWriting(): Unit = runBlocking {
+        val id = DeviceCode.deviceIdFor("0123456789abcdef", context.packageName)
+        val now = trialStart
+        val paidCode = keys.paidToken(id, now, now.plus(java.time.Duration.ofDays(30)))
+        val trialCode = keys.trialToken(id, now, now.plus(java.time.Duration.ofDays(7)))
+
+        var writes = 0
+        val failingStore = object : ActivationStore {
+            override fun read(): String? = throw ActivationStorageException()
+            override fun write(value: String) { writes++ }
+            override fun clear() = Unit
+        }
+        val controller = ActivationController(
+            store = failingStore,
+            verifier = keys.verifier,
+            deviceId = { id },
+            clockStore = MemoryActivationClockStore(),
+            clock = { now },
+        )
+        controller.initialize()
+        assertEquals(ActivationProblem.STORAGE, controller.view().problem)
+        assertEquals(ActivationResult.STORAGE, controller.activate(paidCode))
+        assertEquals(ActivationResult.STORAGE, controller.activate(trialCode))
+        assertEquals(0, writes)
+        assertFalse(controller.view().automationAllowed)
+
+        // Também com FileActivationStore real quando o caminho falha na leitura (pasta no lugar do arquivo).
+        val target = File(context.noBackupFilesDir, "activation.v1")
+        try {
+            target.deleteRecursively()
+            target.mkdirs()
+            val real = ActivationRuntime.newController(context, keys.verifier) { now }
+            real.initialize()
+            assertEquals(ActivationProblem.STORAGE, real.view().problem)
+            assertEquals(ActivationResult.STORAGE, real.activate(paidCode))
+            assertEquals(ActivationResult.STORAGE, real.activate(trialCode))
+            assertTrue("falha real de leitura não pode sobrescrever o caminho", target.isDirectory)
+        } finally {
+            target.deleteRecursively()
+        }
+        Unit
+    }
 }

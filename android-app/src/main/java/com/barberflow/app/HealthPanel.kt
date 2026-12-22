@@ -172,29 +172,35 @@ fun HealthPanel(
                                 scope.launch {
                                     loading = true
                                     try {
-                                        // Sob a mesma trava do envio: nunca marca como falha uma mensagem
-                                        // que está no meio do adapter.send.
-                                        val (updated, clearedDismissed) = withContext(Dispatchers.IO) {
+                                        // Sob a mesma trava do envio: não marca como falha uma mensagem no meio
+                                        // do adapter.send nem limpa avisos durante restauração ou exclusão.
+                                        val acknowledged = withContext(Dispatchers.IO) {
                                             val ackUncertain = DataMaintenanceLock.withProcessingIfIdle {
                                                 db.dao().acknowledgeUncertainOutbox()
-                                            } ?: 0
+                                            } ?: return@withContext null
                                             val cleared = MessagingSettings(context).clearDismissedConfirmationWarnings()
                                             ackUncertain to cleared
                                         }
-                                        dismissedWarnings = emptyList()
-                                        snapshot = capture()
-                                        onAcknowledged()
-                                        feedback = when {
-                                            updated > 0 && clearedDismissed > 0 ->
-                                                "Respostas incertas e avisos de confirmação marcados como conferidos. Nada foi reenviado."
-                                            updated > 0 ->
-                                                "Respostas incertas marcadas como conferidas. Nada foi reenviado."
-                                            clearedDismissed > 0 ->
-                                                "Avisos de confirmação marcados como conferidos. Nada foi reenviado."
-                                            else ->
-                                                "Nenhuma resposta incerta pendente."
+                                        if (acknowledged == null) {
+                                            feedback = "Não foi possível marcar como conferido agora. Tente novamente."
+                                            feedbackIsError = true
+                                        } else {
+                                            val (updated, clearedDismissed) = acknowledged
+                                            dismissedWarnings = emptyList()
+                                            snapshot = capture()
+                                            onAcknowledged()
+                                            feedback = when {
+                                                updated > 0 && clearedDismissed > 0 ->
+                                                    "Respostas incertas e avisos de confirmação marcados como conferidos. Nada foi reenviado."
+                                                updated > 0 ->
+                                                    "Respostas incertas marcadas como conferidas. Nada foi reenviado."
+                                                clearedDismissed > 0 ->
+                                                    "Avisos de confirmação marcados como conferidos. Nada foi reenviado."
+                                                else ->
+                                                    "Nenhuma resposta incerta pendente."
+                                            }
+                                            feedbackIsError = false
                                         }
-                                        feedbackIsError = false
                                     } catch (cancelled: CancellationException) {
                                         throw cancelled
                                     } catch (_: Exception) {

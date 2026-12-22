@@ -121,4 +121,50 @@ class ExemploConversaTest {
         assertTrue(formal.last().texto.contains("*Valor total:* R$ 60"))
         assertFalse(formal.last().texto.contains("💰"))
     }
+
+    @Test
+    fun `pix key adds payment line only to confirmation details across all four presets`() {
+        val chave = "caixa@barbeariadolucas.com"
+        for (style in ConversationStyles.presetIds) {
+            val baloes = exemploConversa(style, chavePix = "  $chave  ")
+            assertEquals("Estilo $style deve ter 14 balões", 14, baloes.size)
+            baloes.dropLast(1).forEachIndexed { index, balao ->
+                assertFalse("Balão $index em $style não pode citar Pix: ${balao.texto}", balao.texto.contains("Pix"))
+                assertFalse("Balão $index em $style não pode citar a chave: ${balao.texto}", balao.texto.contains(chave))
+                assertFalse("Balão $index em $style não pode ter emoji de Pix: ${balao.texto}", balao.texto.contains("💸"))
+            }
+
+            val confirmacao = baloes.last().texto
+            assertFalse("Não pode vazar placeholder em $style: $confirmacao", confirmacao.contains("{{"))
+            assertFalse("Não pode vazar placeholder em $style: $confirmacao", confirmacao.contains("}}"))
+            if (ConversationStyles.usesDecorativeEmojis(style)) {
+                assertTrue(
+                    "Estilo $style deve mostrar linha do Pix com emoji após o profissional:\n$confirmacao",
+                    confirmacao.contains("💈 *Profissional:* João\n💸 *Pagamento por Pix:* $chave\n\n"),
+                )
+            } else {
+                assertTrue(
+                    "Estilo $style deve mostrar linha do Pix sem emoji após o profissional:\n$confirmacao",
+                    confirmacao.contains("*Profissional:* João\n*Pagamento por Pix:* $chave\n\n"),
+                )
+                assertFalse("Estilo $style não deve exibir emoji de Pix:\n$confirmacao", confirmacao.contains("💸"))
+            }
+        }
+    }
+
+    @Test
+    fun `empty or blank pix key omits payment line across all four presets`() {
+        for (style in ConversationStyles.presetIds) {
+            val semPix = exemploConversa(style)
+            for (vazia in listOf("", "   ")) {
+                val baloes = exemploConversa(style, chavePix = vazia)
+                assertEquals("Estilo $style com chave '$vazia' deve ser igual ao padrão sem Pix", semPix, baloes)
+                baloes.forEachIndexed { index, balao ->
+                    assertFalse("Balão $index em $style não pode citar Pix: ${balao.texto}", balao.texto.contains("Pagamento por Pix"))
+                    assertFalse("Balão $index em $style não pode ter emoji de Pix: ${balao.texto}", balao.texto.contains("💸"))
+                    assertFalse("Balão $index em $style não pode vazar placeholder: ${balao.texto}", balao.texto.contains("{{"))
+                }
+            }
+        }
+    }
 }

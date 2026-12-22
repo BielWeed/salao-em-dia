@@ -673,7 +673,7 @@ class ConversationBindingsTest {
         assertEquals(0L, expiredAfterRelink.pausedAt)
     }
 
-    @Test fun `unblock records solta marker in the same transaction, block clears it, undo helper omits it and restore drops it`() = runBlocking {
+    @Test fun `unblock records solta marker in the same transaction, block clears it, undo helper omits it and restore keeps it`() = runBlocking {
         val t0 = 1_700_000_000_000L
         bindings.observe(id, "+55 34 99877-1203", t0)
         assertTrue(bindings.block(id))
@@ -713,11 +713,13 @@ class ConversationBindingsTest {
         assertFalse(bindings.get(other)!!.blocked)
         assertEquals(0, db.dao().inboundEventCount(soltaEventKey(other)))
 
-        // Restaurar cópia limpa inbound_events e perde a marca solta:, como acontece com separada:.
+        // A cópia leva a marca solta: com a hora dela: restaurar não faz o desbloqueio à mão ser esquecido.
         assertTrue(bindings.unblock(id, t0 + 4_000L))
         assertEquals(1, db.dao().inboundEventCount(soltaEventKey(id)))
+        val horaDaSolta = db.dao().inboundEventAt(soltaEventKey(id))
         val backup = LocalDataTransfer(db).exportJson()
         LocalDataTransfer(db).restoreJson(backup)
-        assertEquals(0, db.dao().inboundEventCount(soltaEventKey(id)))
+        assertEquals(1, db.dao().inboundEventCount(soltaEventKey(id)))
+        assertEquals(horaDaSolta, db.dao().inboundEventAt(soltaEventKey(id)))
     }
 }

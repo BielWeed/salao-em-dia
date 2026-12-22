@@ -146,9 +146,13 @@ fun RoboGuiaScreen(
     var salvandoTermo by remember { mutableStateOf(false) }
     var ligandoRobo by remember { mutableStateOf(false) }
     var demorandoConectar by remember { mutableStateOf(false) }
+    // A instrução fica na tela ao girar o celular e ao voltar das configurações: só sai quando o passo muda ou o atalho abre.
     var erroPasso by rememberSaveable { mutableStateOf<String?>(null) }
+    var passoDoErro by rememberSaveable { mutableStateOf<Int?>(null) }
     var erroLigar by rememberSaveable { mutableStateOf<String?>(null) }
     var erroLoja by rememberSaveable { mutableStateOf<String?>(null) }
+    // Janela de avisos aberta por este botão: segura o segundo toque. Não é gravado, para o botão nunca nascer preso.
+    var perguntandoAvisos by remember { mutableStateOf(false) }
 
     val atualizarEstados: suspend () -> Unit = {
         val pausadoAgora = lerPausadoForaDaThreadPrincipal { settings.paused }
@@ -167,9 +171,8 @@ fun RoboGuiaScreen(
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 scope.launch { atualizarEstados() }
-                erroPasso = null
                 erroLigar = null
-                erroLoja = null
+                perguntandoAvisos = false
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -201,8 +204,12 @@ fun RoboGuiaScreen(
         ),
     )
 
+    LaunchedEffect(whatsappBusinessInstalado) {
+        if (whatsappBusinessInstalado) erroLoja = null
+    }
+
     LaunchedEffect(progresso.passoAtual, androidSuportado) {
-        erroPasso = null
+        if (passoDoErro != progresso.passoAtual) erroPasso = null
         if (androidSuportado && progresso.passoAtual == 3) {
             demorandoConectar = false
             AppStartup.rebindListener(context)
@@ -216,6 +223,7 @@ fun RoboGuiaScreen(
     val abrirAcessoNotificacoes = {
         val abriu = abrirConfiguracao(context, Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
         erroPasso = if (abriu) null else NOTIFICATION_SETTINGS_FALLBACK
+        passoDoErro = progresso.passoAtual
     }
     val abrirInformacoesApp = {
         val intent = Intent(
@@ -224,6 +232,7 @@ fun RoboGuiaScreen(
         )
         val abriu = abrirConfiguracao(context, intent)
         erroPasso = if (abriu) null else APP_DETAILS_SETTINGS_FALLBACK
+        passoDoErro = progresso.passoAtual
     }
     val abrirLojaBusiness = {
         val abriu = abrirLojaWhatsAppBusiness(context)
@@ -233,9 +242,10 @@ fun RoboGuiaScreen(
     // Avisos no celular (spec A): na instalação nova a pergunta vem junto de "Ligar o robô agora", com a frase aprovada.
     var aguardandoAvisos by rememberSaveable { mutableStateOf(false) }
     // Liga o robô (depois da pergunta de avisos, se houve). Roda a partir do botão ou da resposta da janela de permissão.
-    val ligarRobo: () -> Unit = {
+    val ligarRobo: () -> Unit = ligar@{
+        if (ligandoRobo) return@ligar
+        ligandoRobo = true
         scope.launch {
-            ligandoRobo = true
             try {
                 val resultado = withContext(Dispatchers.IO) {
                     val activation = ActivationRuntime.get(context).also { it.initialize() }
@@ -305,6 +315,7 @@ fun RoboGuiaScreen(
 
     val perguntarAvisos = rememberAskAlertsPermission {
         // Qualquer resposta (Permitir, Não permitir ou fechar a janela) liga o robô: o aviso é um extra, nunca uma exigência.
+        perguntandoAvisos = false
         if (aguardandoAvisos) {
             aguardandoAvisos = false
             ligarRobo()
@@ -446,6 +457,7 @@ fun RoboGuiaScreen(
                                             throw cancelled
                                         } catch (_: Exception) {
                                             erroPasso = "Não foi possível salvar agora. Tente de novo."
+                                            passoDoErro = progresso.passoAtual
                                         } finally {
                                             salvandoTermo = false
                                         }
@@ -588,12 +600,15 @@ fun RoboGuiaScreen(
                                 explicacao = "Os 3 passos estão prontos, mas o robô ainda está pausado. Toque abaixo para começar a responder quem escrever no WhatsApp Business.",
                                 erro = erroLigar,
                                 rotuloBotao = "Ligar o robô agora",
-                                botaoHabilitado = !ligandoRobo,
+                                botaoHabilitado = !ligandoRobo && !perguntandoAvisos,
                                 avisoAntesDoBotao = if (acaoAvisos == AlertsAction.ASK) AVISO_PERGUNTA_NOTIFICACAO else null,
                                 onClick = {
-                                    if (acaoAvisos == AlertsAction.ASK) {
+                                    if (perguntandoAvisos) {
+                                        // Segundo toque antes de a janela aparecer: a pergunta já foi feita.
+                                    } else if (acaoAvisos == AlertsAction.ASK) {
                                         // O celular vai perguntar. Liga o robô qualquer que seja a resposta (veja `perguntarAvisos`).
                                         aguardandoAvisos = true
+                                        perguntandoAvisos = true
                                         perguntarAvisos()
                                     } else {
                                         ligarRobo()

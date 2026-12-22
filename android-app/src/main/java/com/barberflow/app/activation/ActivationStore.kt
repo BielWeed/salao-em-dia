@@ -4,6 +4,7 @@ import android.util.AtomicFile
 import java.io.File
 import java.io.FileOutputStream
 import java.nio.ByteBuffer
+import java.nio.charset.CharacterCodingException
 import java.nio.charset.CodingErrorAction
 
 /** Onde o código de ativação (um token compacto) fica entre uma abertura do app e a próxima. */
@@ -14,7 +15,10 @@ interface ActivationStore {
     fun clear()
 }
 
-class ActivationStorageException : Exception("Não foi possível acessar o código de ativação guardado.")
+open class ActivationStorageException : Exception("Não foi possível acessar o código de ativação guardado.")
+
+/** Arquivo lido do disco, mas com conteúdo estragado (vazio, acima do limite ou fora de UTF-8). */
+class CorruptedActivationStorageException : ActivationStorageException()
 
 /**
  * Arquivo UTF-8 puro (o token, sem cifra: é uma assinatura pública, não um segredo), de no máximo
@@ -38,13 +42,19 @@ class FileActivationStore(private val file: File) : ActivationStore {
                     if (read == -1) break
                     count += read
                 }
-                if (count !in 1..MAX_FILE_BYTES) throw ActivationStorageException()
+                if (count !in 1..MAX_FILE_BYTES) throw CorruptedActivationStorageException()
                 buffer.copyOf(count)
             }
-            Charsets.UTF_8.newDecoder()
-                .onMalformedInput(CodingErrorAction.REPORT)
-                .onUnmappableCharacter(CodingErrorAction.REPORT)
-                .decode(ByteBuffer.wrap(bytes)).toString()
+            try {
+                Charsets.UTF_8.newDecoder()
+                    .onMalformedInput(CodingErrorAction.REPORT)
+                    .onUnmappableCharacter(CodingErrorAction.REPORT)
+                    .decode(ByteBuffer.wrap(bytes)).toString()
+            } catch (_: CharacterCodingException) {
+                throw CorruptedActivationStorageException()
+            }
+        } catch (corrupted: CorruptedActivationStorageException) {
+            throw corrupted
         } catch (_: Exception) {
             throw ActivationStorageException()
         }

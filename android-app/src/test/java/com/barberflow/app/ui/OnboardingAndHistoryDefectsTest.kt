@@ -1,6 +1,7 @@
 package com.barberflow.app.ui
 
 import android.content.Context
+import android.content.SharedPreferences
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageInfo
 import android.provider.Settings
@@ -63,7 +64,7 @@ class OnboardingAndHistoryDefectsTest : ShellHarness() {
 
     private fun awaitCondition(message: String, condition: () -> Boolean) {
         var tries = 0
-        while (!condition() && tries++ < 60) {
+        while (!condition() && tries++ < 160) {
             Thread.sleep(25)
             settle()
         }
@@ -369,5 +370,129 @@ class OnboardingAndHistoryDefectsTest : ShellHarness() {
             "o aviso do histórico não pode mandar exportar cópia; textos: $allTexts",
             allTexts.any { it.contains("100 registros mais recentes") && it.contains("exporte", ignoreCase = true) },
         )
+    }
+
+    private fun seedAlmostReadyOnboarding(context: Context): File {
+        runBlocking {
+            db.dao().saveService(ServiceEntity("s1", "Corte", 30, 3_500L))
+            db.dao().saveProfessional(ProfessionalEntity("p1", "Renato"))
+            db.dao().saveWorkingHours(WorkingHoursEntity("w1", "p1", 1, 9 * 60, 18 * 60))
+            db.dao().saveClient(ClientEntity("c1", "Bruno", "34998765432"))
+        }
+        Settings.Secure.putString(context.contentResolver, Settings.Secure.ANDROID_ID, "0123456789abcdef")
+        val keysDir = File(context.cacheDir, "test-keys-${System.nanoTime()}").apply { mkdirs() }
+        val keys = TestKeys(keysDir)
+        val deviceId = DeviceCode.deviceIdFor("0123456789abcdef", context.packageName)
+        val activationController = ActivationRuntime.newController(context, keys.verifier)
+        runBlocking {
+            activationController.initialize()
+            assertEquals(ActivationResult.ACTIVATED, activationController.activate(keys.issuer().issue(deviceId)))
+        }
+        ActivationRuntime.setForTest(activationController)
+        Settings.Secure.putString(
+            context.contentResolver,
+            "enabled_notification_listeners",
+            "${context.packageName}/com.barberflow.app.messaging.WhatsAppNotificationService",
+        )
+        installFakeWhatsAppBusiness(context)
+        MessagingSettings(context).apply {
+            operationalEnabled = true
+            paused = false
+            setListenerConnected(false)
+        }
+        return keysDir
+    }
+
+    @Test
+    fun `onboarding panel polls while resumed and completes step 5 once when listener connects later without leaving screen`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val settings = MessagingSettings(context)
+        val onboardingPrefs = context.getSharedPreferences("onboarding", Context.MODE_PRIVATE)
+        var keysDir: File? = null
+        var completedWrites = 0
+        val prefsListener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+            if (key == "completed") completedWrites += 1
+        }
+        try {
+            keysDir = seedAlmostReadyOnboarding(context)
+            finishOnboarding(false)
+            onboardingPrefs.registerOnSharedPreferenceChangeListener(prefsListener)
+
+            val activity = launch(null)
+            activity.shows("Vamos preparar seu salão", "4 de 5 prontos", "Ligar o robô")
+            assertFalse(onboardingCompleted())
+
+            // Releituras periódicas enquanto desconectado não podem piscar "carregando" (0 de 5 prontos).
+            repeat(7) {
+                Thread.sleep(25)
+                settle()
+                activity.doesNotShow("0 de 5 prontos")
+            }
+            activity.shows("4 de 5 prontos")
+            assertFalse(onboardingCompleted())
+
+            // Serviço conecta depois sem sair da tela nem pausar/retomar a Activity.
+            settings.setListenerConnected(true)
+            // A tela relê a cada 1,5 s de relógio real, mais do que `shows` espera: primeiro a conclusão, depois o texto.
+            awaitCondition("passo 5 concluindo precisa gravar completed = true") { onboardingCompleted() }
+            activity.shows("Tudo pronto!", "5 de 5 prontos")
+
+            // Continua na tela por mais alguns ciclos: não grava uma segunda conclusão nem pisca carregando.
+            repeat(12) {
+                Thread.sleep(25)
+                settle()
+                activity.doesNotShow("0 de 5 prontos")
+            }
+            activity.shows("Tudo pronto!", "5 de 5 prontos")
+            assertEquals("conclusão deve ser gravada uma única vez", 1, completedWrites)
+        } finally {
+            onboardingPrefs.unregisterOnSharedPreferenceChangeListener(prefsListener)
+            ActivationRuntime.resetForTest()
+            settings.setListenerConnected(false)
+            keysDir?.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `operational app auto completion polls while resumed and completes once when listener connects later without leaving screen`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val settings = MessagingSettings(context)
+        val onboardingPrefs = context.getSharedPreferences("onboarding", Context.MODE_PRIVATE)
+        var keysDir: File? = null
+        var completedWrites = 0
+        val prefsListener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+            if (key == "completed") completedWrites += 1
+        }
+        try {
+            keysDir = seedAlmostReadyOnboarding(context)
+            finishOnboarding(false)
+            onboardingPrefs.registerOnSharedPreferenceChangeListener(prefsListener)
+
+            val activity = launch(null)
+            activity.shows("Vamos preparar seu salão", "4 de 5 prontos", "Ligar o robô")
+            activity.click("Ligar o robô")
+            activity.shows("Bruno")
+            activity.doesNotShow("Vamos preparar seu salão")
+            assertFalse("abrir o passo não conclui o guia", onboardingCompleted())
+
+            // Serviço conecta depois sem sair da tela e sem alterar messaging_safety.
+            settings.setListenerConnected(true)
+            awaitCondition("conclusão automática precisa detectar o serviço conectando depois") { onboardingCompleted() }
+
+            repeat(12) {
+                Thread.sleep(25)
+                settle()
+            }
+            assertEquals("conclusão automática deve gravar completed uma única vez", 1, completedWrites)
+
+            val reopened = relaunch(null)
+            reopened.shows("PREVISTO NO DIA", *barLabels.toTypedArray())
+            reopened.doesNotShow("Vamos preparar seu salão", "Tudo pronto!")
+        } finally {
+            onboardingPrefs.unregisterOnSharedPreferenceChangeListener(prefsListener)
+            ActivationRuntime.resetForTest()
+            settings.setListenerConnected(false)
+            keysDir?.deleteRecursively()
+        }
     }
 }

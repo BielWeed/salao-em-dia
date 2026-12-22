@@ -220,7 +220,11 @@ data class ConversationSessionEntity(
     @Insert(onConflict = OnConflictStrategy.IGNORE) suspend fun insertEvent(value: InboundEventEntity): Long
     @Query("SELECT COUNT(*) FROM inbound_events WHERE eventKey=:eventKey") suspend fun inboundEventCount(eventKey: String): Int
     @Query("SELECT receivedAt FROM inbound_events WHERE eventKey=:eventKey") suspend fun inboundEventAt(eventKey: String): Long?
+    /** A maior hora entre as chaves de [de] (inclusive) até [ate] (exclusive): usa o índice da chave, não varre a tabela. */
+    @Query("SELECT MAX(receivedAt) FROM inbound_events WHERE eventKey>=:de AND eventKey<:ate") suspend fun ultimaHoraDeEventos(de: String, ate: String): Long?
     @Query("DELETE FROM inbound_events WHERE eventKey=:eventKey") suspend fun deleteInboundEvent(eventKey: String)
+    /** As chaves de [de] (inclusive) até [ate] (exclusive), pelo índice da chave. */
+    @Query("SELECT eventKey FROM inbound_events WHERE eventKey>=:de AND eventKey<:ate") suspend fun chavesDeEventos(de: String, ate: String): List<String>
     @Insert(onConflict = OnConflictStrategy.IGNORE) suspend fun enqueue(value: OutboxEntity): Long
     @Query("SELECT * FROM bot_settings WHERE singleton=1") fun settings(): Flow<BotSettingsEntity?>
     @Insert(onConflict = OnConflictStrategy.REPLACE) suspend fun saveSettings(value: BotSettingsEntity)

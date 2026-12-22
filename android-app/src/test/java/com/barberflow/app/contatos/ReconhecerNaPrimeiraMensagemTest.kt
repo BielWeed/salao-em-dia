@@ -1442,4 +1442,48 @@ class ReconhecerNaPrimeiraMensagemTest {
         assertTrue(bindings.get(chat4)!!.blocked)
         assertNull("marcador sem varios: continua sendo apagado", bindings.get(mLucas))
     }
+
+    @Test fun `with two people of the same name only the block asked after the manual unblock is spent on the freed conversation`() = runBlocking {
+        db.dao().saveSettings(BotSettingsEntity(paused = false))
+        db.dao().saveMessagingBinding(
+            MessagingBindingEntity(chat, "+55 34 99877-1203", null, paused = true, lastSeenAt = clock - 10_000L, blocked = true, pausedAt = 0L),
+        )
+        val antigo = marcador("lookup-joao-antigo", "João")
+        gravarEscolhaDoDono(db.dao(), marcadoEventKey(antigo), clock - 9_000L)
+        assertTrue(bindings.unblock(chat, clock - 5_000L))
+
+        // Controle: só o pedido antigo com este nome não pega a conversa solta depois dele.
+        assertEquals(SendResult.Sent, processor(clock).process(batch(chat, "João", "e-hom-1", "Oi", time = clock)))
+        assertFalse(bindings.get(chat)!!.blocked)
+
+        // Outro João é bloqueado depois: a conversa muda de rótulo para "João" e só o pedido novo é gasto.
+        db.dao().saveMessagingBinding(db.dao().messagingBinding(chat)!!.copy(displayLabel = "+55 34 99877-1203", clientId = null))
+        val novo = marcador("lookup-joao-novo", "João")
+        gravarEscolhaDoDono(db.dao(), marcadoEventKey(novo), clock + 1_000L)
+        assertNull(processor(clock + 2_000L).process(batch(chat, "João", "e-hom-2", "Oi", time = clock + 2_000L)))
+        assertTrue(bindings.get(chat)!!.blocked)
+        assertNull("o pedido novo é o que valeu", bindings.get(novo))
+        assertNotNull("o pedido antigo segue guardado para o outro número", bindings.get(antigo))
+    }
+
+    @Test fun `the newest owner choice wins even when the phone clock was ahead and was corrected`() = runBlocking {
+        db.dao().saveSettings(BotSettingsEntity(paused = false))
+        db.dao().saveMessagingBinding(
+            MessagingBindingEntity(chat, "+55 34 99877-1203", null, paused = true, lastSeenAt = clock - 10_000L, blocked = true, pausedAt = 0L),
+        )
+        // Desbloqueou com o relógio um dia adiantado; acertou o relógio e bloqueou pelos contatos.
+        assertTrue(bindings.unblock(chat, clock + 86_400_000L))
+        val m = marcador("lookup-joao-relogio", "João")
+        gravarEscolhaDoDono(db.dao(), marcadoEventKey(m), clock)
+        assertTrue(db.dao().inboundEventAt(marcadoEventKey(m))!! > db.dao().inboundEventAt(soltaEventKey(chat))!!)
+
+        assertNull(processor(clock + 1_000L).process(batch(chat, "João", "e-relogio", "Oi", time = clock + 1_000L)))
+        assertTrue("o bloqueio é a escolha mais nova", bindings.get(chat)!!.blocked)
+
+        // E o contrário: desbloquear agora, com a hora certa, vence o bloqueio que ficou com hora adiantada.
+        val outro = marcador("lookup-joao-relogio-2", "João")
+        gravarEscolhaDoDono(db.dao(), marcadoEventKey(outro), clock + 2_000L)
+        assertTrue(bindings.unblock(chat, clock + 3_000L))
+        assertTrue(db.dao().inboundEventAt(soltaEventKey(chat))!! > db.dao().inboundEventAt(marcadoEventKey(outro))!!)
+    }
 }

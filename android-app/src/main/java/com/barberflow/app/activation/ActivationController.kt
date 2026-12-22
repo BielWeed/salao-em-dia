@@ -78,11 +78,15 @@ private const val SIGNATURE_MIN = 20
 private fun isTokenChar(ch: Char): Boolean =
     ch in 'A'..'Z' || ch in 'a'..'z' || ch in '0'..'9' || ch == '_' || ch == '-'
 
+private fun isAlternateDash(ch: Char): Boolean =
+    ch in '\u2010'..'\u2015' || ch == '\u2212' || ch == '\uFE58' || ch == '\uFE63' || ch == '\uFF0D'
+
 /**
  * Tira de um texto colado (WhatsApp, e-mail, bloco de notas) só o token de ativação: remove invisíveis
  * (`\p{Cf}`: espaço de largura zero, BOM...), espaços de qualquer tipo (inclusive NBSP), quebras de linha e
- * a marcação `*`, `~` e crase; depois extrai o token `a.b.c`. Nunca remove `_` nem `-`, que fazem parte do
- * token. Sem token reconhecível devolve texto vazio.
+ * a marcação `*`, `~` e crase; troca traços tipográficos (U+2010 a U+2015, U+2212, U+FE58, U+FE63 e U+FF0D)
+ * por `-`; depois extrai o token `a.b.c`. Nunca remove `_` nem `-`, que fazem parte do token. Sem token
+ * reconhecível devolve texto vazio.
  *
  * A extração é linear no tamanho do texto: nada de expressão regular com retrocesso (um texto de 64 K sem
  * ponto chegou a levar 17 s). O texto é cortado em blocos de caracteres de token e pontos; em cada bloco, da
@@ -96,7 +100,7 @@ fun normalizeActivationInput(raw: String): String {
         if (ch.isWhitespace() || Character.isSpaceChar(ch) || ch.isISOControl() ||
             ch.category == CharCategory.FORMAT || ch == '*' || ch == '~' || ch == '`'
         ) continue
-        cleaned.append(ch)
+        cleaned.append(if (isAlternateDash(ch)) '-' else ch)
     }
     var start = 0
     while (start < cleaned.length) {
@@ -256,6 +260,8 @@ class ActivationController internal constructor(
     private suspend fun readStoredOnDisk(): Result<String?> = withContext(Dispatchers.IO) {
         try {
             Result.success(store.read())
+        } catch (corrupted: CorruptedActivationStorageException) {
+            Result.failure(corrupted)
         } catch (_: Exception) {
             Result.failure(ActivationStorageException())
         }
@@ -263,7 +269,9 @@ class ActivationController internal constructor(
 
     private suspend fun activateTrial(token: String, found: Classified.Trial, id: UUID): ActivationResult {
         val onDisk = readStoredOnDisk()
-        if (onDisk.isFailure) return ActivationResult.STORAGE
+        val readError = onDisk.exceptionOrNull()
+        // Só conteúdo estragado conta como "sem plano legível"; falha real de leitura continua STORAGE.
+        if (readError != null && readError !is CorruptedActivationStorageException) return ActivationResult.STORAGE
         var storedTrial: Classified.Trial? = null
         onDisk.getOrNull()?.let { raw ->
             when (val stored = classifySafely(raw, id)) {
@@ -282,7 +290,8 @@ class ActivationController internal constructor(
 
     private suspend fun activatePaid(token: String, found: Classified.Paid, id: UUID): ActivationResult {
         val onDisk = readStoredOnDisk()
-        if (onDisk.isFailure) return ActivationResult.STORAGE
+        val readError = onDisk.exceptionOrNull()
+        if (readError != null && readError !is CorruptedActivationStorageException) return ActivationResult.STORAGE
         var storedPaid: Classified.Paid? = null
         onDisk.getOrNull()?.let { raw ->
             when (val stored = classifySafely(raw, id)) {

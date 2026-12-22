@@ -80,6 +80,7 @@ fun exemploConversa(
     estilo: String,
     hoje: LocalDate = DEFAULT_EXEMPLO_TODAY,
     nomeBarbearia: String = "",
+    chavePix: String = "",
 ): List<BalaoExemplo> {
     val selection = presetSelectionFor(estilo)
 
@@ -183,9 +184,12 @@ fun exemploConversa(
         reviewSummary,
         rendered("review_cta_menus"),
     )
+    val confirmedDetailsValues = chavePix.trim().takeIf { it.isNotEmpty() }
+        ?.let { fullValues + ("pix" to it) }
+        ?: fullValues
     val confirmedReply = joinBlocks(
         rendered("confirmed", fullValues, withClientName = true),
-        rendered("confirmed_details_menus", fullValues),
+        rendered("confirmed_details_menus", confirmedDetailsValues),
     )
 
     return listOf(

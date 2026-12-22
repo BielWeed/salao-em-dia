@@ -9,11 +9,12 @@ import com.barberflow.app.data.MessagingBindingEntity
 import java.util.concurrent.CancellationException
 
 private const val ROTULO_MAX = 120
-private const val DEVOLVIDA_EVENT_PREFIX = "devolvida:"
-private const val SEPARADA_EVENT_PREFIX = "separada:"
-private const val SOLTA_EVENT_PREFIX = "solta:"
-private const val VARIOS_EVENT_PREFIX = "varios:"
-private const val MARCADO_EVENT_PREFIX = "marcado:"
+internal const val DEVOLVIDA_EVENT_PREFIX = "devolvida:"
+internal const val SEPARADA_EVENT_PREFIX = "separada:"
+internal const val SOLTA_EVENT_PREFIX = "solta:"
+internal const val VARIOS_EVENT_PREFIX = "varios:"
+internal const val MARCADO_EVENT_PREFIX = "marcado:"
+internal const val JUNTO_EVENT_PREFIX = "junto:"
 
 /** Onde o reconhecimento lê a agenda do celular. Quem monta o app põe aqui; sem fonte, nunca se liga a cliente. */
 internal object FonteDeContatos {
@@ -30,7 +31,8 @@ internal fun ehConversaDaDonaSemCliente(b: MessagingBindingEntity): Boolean =
 
 /**
  * Marca gravada em `inbound_events` na mesma transação do "Devolver ao robô" para manter o reconhecimento de uma conversa
- * que nasceu só pela fala da dona, amarrada à geração exata ([automationSince]) criada pelo resume.
+ * que nasceu só pela fala da dona, amarrada à geração exata ([automationSince]) criada pelo resume. Vai na cópia de
+ * segurança (`LocalDataTransfer`, campo `ownerMarks`) para recriar a marca na geração nova ao restaurar.
  */
 internal fun devolvidaEventKey(conversationId: String, automationSince: Long): String =
     "$DEVOLVIDA_EVENT_PREFIX$conversationId:$automationSince"
@@ -41,8 +43,8 @@ internal fun devolvidaEventKey(conversationId: String, automationSince: Long): S
  * (`pruneUnknownBindings`). Não impede marcador de bloqueio antes de escrever e é apagada quando o dono religa a conversa
  * de propósito (`ConversationBindings.relink`).
  *
- * Ao restaurar uma cópia de segurança (`LocalDataTransfer`), a tabela `inbound_events` é apagada (não vai na cópia) e
- * vínculos sem cliente, ativos e não bloqueados também não são restaurados; portanto esta marca não sobrevive à restauração.
+ * Vai na cópia de segurança (`LocalDataTransfer`, campo `ownerMarks`) com a hora original, sobrevivendo à restauração;
+ * "Apagar todos os dados" continua apagando tudo.
  */
 internal fun separadaEventKey(conversationId: String): String =
     "$SEPARADA_EVENT_PREFIX$conversationId"
@@ -51,7 +53,7 @@ internal fun separadaEventKey(conversationId: String): String =
  * Marca gravada em `inbound_events` na mesma transação do desbloqueio à mão (`ConversationBindings.unblock`) para impedir
  * que um marcador de bloqueio de mesmo nome bloqueie esta conversa de novo ao mudar o rótulo (ou se a linha sem cliente for
  * removida após 7 dias em `pruneUnknownBindings` e recriada), sem gastar o marcador do outro número. É apagada ao bloquear
- * novamente (`ConversationBindings.block`) e não sobrevive à restauração de cópia (`LocalDataTransfer` limpa `inbound_events`).
+ * novamente (`ConversationBindings.block`), perde para um marcador pedido depois dela ([marcadoEventKey]) e vai na cópia de segurança (`LocalDataTransfer`, campo `ownerMarks`) com a hora original.
  */
 internal fun soltaEventKey(conversationId: String): String =
     "$SOLTA_EVENT_PREFIX$conversationId"
@@ -59,7 +61,8 @@ internal fun soltaEventKey(conversationId: String): String =
 /**
  * Marca gravada em `inbound_events` na mesma transação do marcador de bloqueio quando o contato tem mais de um número ainda
  * sem conversa alcançada: o marcador não é apagado ao virar conversa, continuando válido para os outros números. É apagada
- * junto com o marcador, acompanha a troca de id em `ContatosRenomeSync` e não sobrevive à restauração de cópia.
+ * junto com o marcador, acompanha a troca de id em `ContatosRenomeSync` e vai na cópia de segurança (`LocalDataTransfer`,
+ * campo `ownerMarks`) junto do marcador.
  */
 internal fun variosEventKey(marcadorId: String): String =
     "$VARIOS_EVENT_PREFIX$marcadorId"
@@ -67,9 +70,23 @@ internal fun variosEventKey(marcadorId: String): String =
 /**
  * A hora em que o dono pediu o bloqueio que o marcador guarda. Entre ela e a de [soltaEventKey] vence a escolha mais nova:
  * sem a hora, um desbloqueio antigo valeria para sempre contra um bloqueio pedido depois. Marcador de versão antiga não tem.
+ * Vai na cópia de segurança (`LocalDataTransfer`, campo `ownerMarks`) com a hora original junto do marcador.
  */
 internal fun marcadoEventKey(marcadorId: String): String =
     "$MARCADO_EVENT_PREFIX$marcadorId"
+
+/**
+ * A importação bloqueou esta conversa e criou o marcador para outro número do MESMO contato: os dois são a mesma pessoa, e
+ * desbloqueá-la à mão solta os dois. Sem esta marca (nem [variosEventKey]), o marcador pode ser de um homônimo e fica. É apagada
+ * com o marcador, acompanha a troca de id em `ContatosRenomeSync` e vai na cópia de segurança junto do marcador.
+ */
+internal fun juntoEventKey(marcadorId: String, conversationId: String): String =
+    "${juntoPrefixo(marcadorId)}$conversationId"
+
+private fun juntoPrefixo(marcadorId: String): String = "$JUNTO_EVENT_PREFIX$marcadorId:"
+
+private suspend fun chavesJunto(dao: BarberDao, marcadorId: String): List<String> =
+    juntoPrefixo(marcadorId).let { dao.chavesDeEventos(it, it.dropLast(1) + ";") }
 
 /** Grava a marca com esta hora mesmo se ela já existir (`insertEvent` sozinho manteria a hora velha). */
 internal suspend fun gravarMarcaComHora(dao: BarberDao, eventKey: String, hora: Long) {
@@ -77,17 +94,53 @@ internal suspend fun gravarMarcaComHora(dao: BarberDao, eventKey: String, hora: 
     dao.insertEvent(InboundEventEntity(eventKey, hora))
 }
 
+/**
+ * Grava uma escolha do dono (desbloquear à mão, bloquear antes de escrever) com hora sempre maior que a de qualquer outra já
+ * guardada. Só a ordem importa: se o relógio do celular estava adiantado e foi acertado, a escolha de agora continua a mais nova.
+ */
+internal suspend fun gravarEscolhaDoDono(dao: BarberDao, eventKey: String, agora: Long) {
+    // ';' vem logo depois de ':' na tabela de caracteres: o intervalo pega todas as chaves com o prefixo.
+    val ultima = listOf(SOLTA_EVENT_PREFIX, MARCADO_EVENT_PREFIX)
+        .mapNotNull { dao.ultimaHoraDeEventos(it, it.dropLast(1) + ";") }
+        .maxOrNull()
+    gravarMarcaComHora(dao, eventKey, if (ultima == null) agora else maxOf(agora, ultima + 1))
+}
+
 /** O marcador foi apagado: as marcas dele saem junto. */
 internal suspend fun apagarMarcasDoMarcador(dao: BarberDao, marcadorId: String) {
     dao.deleteInboundEvent(variosEventKey(marcadorId))
     dao.deleteInboundEvent(marcadoEventKey(marcadorId))
+    chavesJunto(dao, marcadorId).forEach { dao.deleteInboundEvent(it) }
 }
 
-/** O dono desbloqueou esta conversa à mão, e nenhum destes marcadores foi pedido depois disso? */
-private suspend fun desbloqueioAindaVale(dao: BarberDao, conversationId: String, marcadores: List<MessagingBindingEntity>): Boolean {
-    val solta = dao.inboundEventAt(soltaEventKey(conversationId)) ?: return false
-    return marcadores.none { (dao.inboundEventAt(marcadoEventKey(it.conversationId)) ?: 0L) > solta }
+/** O marcador trocou de id: as conversas da mesma pessoa continuam ligadas a ele. */
+internal suspend fun levarJunto(dao: BarberDao, de: String, para: String) {
+    for (chave in chavesJunto(dao, de)) {
+        val nova = juntoEventKey(para, chave.removePrefix(juntoPrefixo(de)))
+        dao.inboundEventAt(chave)?.let { dao.insertEvent(InboundEventEntity(nova, it)) }
+        dao.deleteInboundEvent(chave)
+    }
 }
+
+/**
+ * Os [marcadores] que valem para esta conversa. Se o dono a desbloqueou à mão, só os pedidos DEPOIS disso: o mais antigo continua
+ * guardado para o outro número (ou para o homônimo) e não pode ser gasto aqui.
+ */
+private suspend fun marcadoresQueValem(
+    dao: BarberDao,
+    conversationId: String,
+    marcadores: List<MessagingBindingEntity>,
+): List<MessagingBindingEntity> {
+    val solta = dao.inboundEventAt(soltaEventKey(conversationId)) ?: return marcadores
+    return marcadores.filter { (dao.inboundEventAt(marcadoEventKey(it.conversationId)) ?: 0L) > solta }
+}
+
+/**
+ * Forma da conversa que a marca `devolvida:` mantém reconhecível (sem cliente, não bloqueada, nunca processada e com
+ * geração positiva). Usada por [ehConversaReconhecivel] e pela restauração de cópia (`LocalDataTransfer`).
+ */
+internal fun ehConversaDevolvidaReconhecivel(b: MessagingBindingEntity): Boolean =
+    b.clientId == null && !b.blocked && b.lastProcessedAt == 0L && b.automationSince > 0L
 
 /**
  * Conversa ainda elegível para o reconhecimento na primeira mensagem: a forma atual ([ehConversaDaDonaSemCliente]) OU
@@ -96,7 +149,7 @@ private suspend fun desbloqueioAindaVale(dao: BarberDao, conversationId: String,
  */
 internal suspend fun ehConversaReconhecivel(db: AppDatabase, b: MessagingBindingEntity): Boolean {
     if (ehConversaDaDonaSemCliente(b)) return true
-    if (b.clientId != null || b.blocked || b.lastProcessedAt != 0L || b.automationSince <= 0L) return false
+    if (!ehConversaDevolvidaReconhecivel(b)) return false
     return db.dao().inboundEventCount(devolvidaEventKey(b.conversationId, b.automationSince)) > 0
 }
 
@@ -141,11 +194,12 @@ internal suspend fun reconhecerNaPrimeiraMensagem(
     val clientes = db.clientesDao()
     val mostrado = label.take(ROTULO_MAX)
 
-    val marcadores = clientes.contactPreBlocks().filter { contactNameKey(it.displayLabel) == chave }
-    if (marcadores.isNotEmpty()) {
+    val comEsteNome = clientes.contactPreBlocks().filter { contactNameKey(it.displayLabel) == chave }
+    if (comEsteNome.isNotEmpty()) {
         // Conversa desbloqueada à mão pelo dono (e eventualmente podada após 7 dias): a escolha dele vence o marcador,
         // que fica intacto para o outro número. A menos que o bloqueio tenha sido pedido DEPOIS do desbloqueio.
-        if (desbloqueioAindaVale(dao, id, marcadores)) return false
+        val marcadores = marcadoresQueValem(dao, id, comEsteNome)
+        if (marcadores.isEmpty()) return false
         dao.deleteInboundEvent(soltaEventKey(id))
         // Mais de um marcador com o mesmo nome (homônimos): não dá para saber de quem é; nasce bloqueada SEM cliente, e só um
         // marcador é consumido. Cliente apagado enquanto o marcador esperava também não vira vínculo.
@@ -246,11 +300,12 @@ internal suspend fun bloquearAoMudarRotulo(
     val keyNova = contactNameKey(mostrado)
     if (keyNova == contactNameKey(atual.displayLabel)) return false
     val clientes = db.clientesDao()
-    val marcadores = clientes.contactPreBlocks().filter { contactNameKey(it.displayLabel) == keyNova }
-    if (marcadores.isEmpty()) return false
+    val comEsteNome = clientes.contactPreBlocks().filter { contactNameKey(it.displayLabel) == keyNova }
+    if (comEsteNome.isEmpty()) return false
     val dao = db.dao()
     // Conversa desbloqueada à mão pelo dono depois deste bloqueio: não bloqueia de novo e não gasta o marcador do outro número.
-    if (desbloqueioAindaVale(dao, atual.conversationId, marcadores)) return false
+    val marcadores = marcadoresQueValem(dao, atual.conversationId, comEsteNome)
+    if (marcadores.isEmpty()) return false
     val consumido = marcadores.firstOrNull { atual.clientId != null && it.clientId == atual.clientId }
         ?: marcadores.firstOrNull { it.clientId == null }
     if (consumido != null) {

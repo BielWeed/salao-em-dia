@@ -14,7 +14,9 @@ import com.barberflow.app.clientesconversas.candidatosDeCliente
 import com.barberflow.app.contatos.OrigemCliente
 import com.barberflow.app.contatos.encodeOrigem
 import com.barberflow.app.contatos.preBlockId
+import com.barberflow.app.contatos.variosEventKey
 import com.barberflow.app.data.ConversationSessionEntity
+import com.barberflow.app.data.InboundEventEntity
 import com.barberflow.app.data.MessagingBindingEntity
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
@@ -221,6 +223,7 @@ class ClienteDetalheSheetTest : ClientesSheetHarness() {
             lastSeenAt = 0L, blocked = true, pausedAt = 0L,
         )
         semear(conversas = listOf(convCaio, marcCaio))
+        runBlocking { db.dao().insertEvent(InboundEventEntity(variosEventKey(marcCaio.conversationId), at("08:00"))) }
         abrir("Caio")
         mostra(
             "Bloqueado",
@@ -237,6 +240,25 @@ class ClienteDetalheSheetTest : ClientesSheetHarness() {
         assertNull(binding(marcCaio.conversationId))
         assertTrue(runBlocking { db.clientesDao().contactPreBlocks().isEmpty() })
         assertEquals(listOf("Conversa desbloqueada."), mensagens.toList())
+    }
+
+    @Test
+    fun `desbloquear keeps a contacts block that may belong to another person of the same name and says so`() {
+        val conv = conversa("c1", "Caio", null, paused = true, blocked = true)
+        val marcador = MessagingBindingEntity(
+            conversationId = preBlockId("k-outro-caio"), displayLabel = "Caio", clientId = null, paused = true,
+            lastSeenAt = 0L, blocked = true, pausedAt = 0L,
+        )
+        semear(conversas = listOf(conv, marcador))
+        abrir("Caio")
+        clicar("Desbloquear")
+        esperar("desbloqueou a conversa") { binding(conv.conversationId)?.blocked == false }
+        esperar("a folha fechou") { !aberta }
+        assertNotNull("o outro bloqueio continua", binding(marcador.conversationId))
+        assertEquals(
+            listOf("Conversa desbloqueada. Há outro bloqueio com este nome, feito pelos contatos. Ele continua em Bloqueados."),
+            mensagens.toList(),
+        )
     }
 
     // ---- 05: bloquear, numa transação, com a foto do Desfazer ---------------------------------------------------------

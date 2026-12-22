@@ -367,7 +367,9 @@ fun SettingsPanel(
                         value = businessName,
                         onValueChange = {
                             businessNameTouched = true
+                            // Mesmo cuidado de normalizeBusinessName: não corta emoji ao meio no limite.
                             businessName = it.take(BUSINESS_NAME_MAX_LENGTH)
+                                .let { cut -> if (cut.isNotEmpty() && cut.last().isHighSurrogate()) cut.dropLast(1) else cut }
                             businessNameFeedback = ""
                         },
                         label = { Text("Nome do salão") },
@@ -906,10 +908,18 @@ fun SettingsPanel(
     }
 
     if (exampleDialogOpen) {
+        val previewPixKey = if (paymentMode == "PIX") {
+            // Mesma regra de salvar Pagamento: aceita a chave já salva sem máscara e normaliza a digitada agora.
+            (pixKey.trim().takeIf { it.isNotEmpty() && it == preferences.pixKey }
+                ?: normalizePixKey(pixKey)).orEmpty()
+        } else {
+            ""
+        }
         ExemploConversaDialog(
             initialStylePresetId = stylePresetId,
             busy = busy,
             businessName = businessName,
+            pixKey = previewPixKey,
             onUseStyle = { chosen ->
                 val picked = presetSelectionFor(chosen.stylePresetId)
                 presetTouched = true

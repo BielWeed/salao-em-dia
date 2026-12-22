@@ -133,4 +133,21 @@ class RobotStatusFailureTest {
         assertEquals(0, healthy.pausedConversations)
         assertTrue(healthy.contagemConferida)
     }
+
+    @Test
+    fun `readRobotStatus treats disabled WhatsApp Business package as not installed`() = runBlocking {
+        val disabled = PackageInfo().apply {
+            packageName = WHATSAPP_BUSINESS_PACKAGE
+            applicationInfo = ApplicationInfo().apply {
+                packageName = WHATSAPP_BUSINESS_PACKAGE
+                enabled = false
+            }
+        }
+        shadowOf(context.packageManager).installPackage(disabled)
+
+        assertFalse(isWhatsAppBusinessInstalled(context))
+        val status = readRobotStatus(context, db)
+        assertFalse(status.whatsappBusinessInstalled)
+        assertFalse(status.isActive)
+    }
 }

@@ -57,6 +57,7 @@ import com.barberflow.app.ui.shell.InstallItem
 import com.barberflow.app.ui.shell.MainTab
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.withContext
 
@@ -95,14 +96,17 @@ fun OnboardingPanel(
 
     LaunchedEffect(context, lifecycleOwner, refresh) {
         lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
-            status = try {
-                readOnboardingRuntimeStatus(context)
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (_: Exception) {
-                null
+            while (true) {
+                status = try {
+                    readOnboardingRuntimeStatus(context)
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    null
+                }
+                statusRead = true
+                delay(1500)
             }
-            statusRead = true
         }
     }
 

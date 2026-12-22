@@ -38,13 +38,14 @@ internal fun isAndroidSupportedForRobot(sdkInt: Int = robotSdkIntProvider()): Bo
 
 internal fun isWhatsAppBusinessInstalled(context: Context): Boolean = try {
     val pm = context.packageManager
-    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+    val info = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
         pm.getPackageInfo(WHATSAPP_BUSINESS_PACKAGE, PackageManager.PackageInfoFlags.of(0))
     } else {
         @Suppress("DEPRECATION")
         pm.getPackageInfo(WHATSAPP_BUSINESS_PACKAGE, 0)
     }
-    true
+    // App desativado nas configurações do Android continua listado no PackageManager, mas com enabled = false.
+    info.applicationInfo?.enabled ?: true
 } catch (_: PackageManager.NameNotFoundException) {
     false
 } catch (_: RuntimeException) {

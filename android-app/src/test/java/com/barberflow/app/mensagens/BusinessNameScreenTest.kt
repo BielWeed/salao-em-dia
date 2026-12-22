@@ -157,4 +157,19 @@ class BusinessNameScreenTest : ShellHarness() {
         activity.doesNotShow("Sair sem salvar?")
         assertFalse(activity.isFinishing)
     }
+
+    @Test
+    fun `typing at 59 char limit drops trailing emoji instead of leaving broken surrogate half`() {
+        val activity = launch(AppNavigationState().navigate(Destination.InstalacaoItem(InstallItem.MENSAGENS)))
+        activity.shows("Seu salão", "Nome do salão")
+
+        val barberPole = "\uD83D\uDC88"
+        activity.setText("Nome do salão", "a".repeat(58) + barberPole)
+        val cut = activity.editableText("Nome do salão")
+        assertEquals("a".repeat(58), cut)
+        assertFalse("não pode sobrar metade de par substituto no campo", cut.any { it.isSurrogate() })
+
+        activity.setText("Nome do salão", "a".repeat(57) + barberPole)
+        assertEquals("a".repeat(57) + barberPole, activity.editableText("Nome do salão"))
+    }
 }

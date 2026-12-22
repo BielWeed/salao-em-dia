@@ -283,4 +283,75 @@ class MensagensScreenTest : ShellHarness() {
             activity.isDisabled("Salvar tempo"),
         )
     }
+
+    @Test
+    fun `ver exemplo reflects current pix selection normalized key invalid key and barbearia mode`() {
+        fun ShellTestActivity.openExampleAndReadTexts(): String {
+            click("Ver exemplo")
+            shows("Exemplo de conversa")
+            if (texts(this).any { it == "Mostrar tudo" }) {
+                click("Mostrar tudo")
+            }
+            return roots(this).last().walk()
+                .flatMap { it.config.getOrNull(SemanticsProperties.Text).orEmpty().map { t -> t.text } }
+                .joinToString("\n")
+        }
+
+        val activity = launch(AppNavigationState().navigate(Destination.InstalacaoItem(InstallItem.MENSAGENS)))
+        activity.shows("Jeito de falar", "Pagamento", "Ver exemplo")
+
+        // 1) Pix selecionado na tela (ainda sem salvar) com celular válido: prévia mostra a chave como seria salva.
+        activity.click("Pix")
+        activity.setText("Sua chave Pix", "(11) 98765-4321")
+        val withNormalizedPix = activity.openExampleAndReadTexts()
+        assertTrue(
+            "Prévia deve mostrar a chave Pix normalizada na confirmação:\n$withNormalizedPix",
+            withNormalizedPix.contains("💸 Pagamento por Pix: +5511987654321"),
+        )
+        assertEquals(
+            "Linha do Pix deve aparecer só uma vez na conversa de exemplo",
+            1,
+            Regex("Pagamento por Pix:").findAll(withNormalizedPix).count(),
+        )
+        activity.click("Formal")
+        val formalWithPix = roots(activity).last().walk()
+            .flatMap { it.config.getOrNull(SemanticsProperties.Text).orEmpty().map { t -> t.text } }
+            .joinToString("\n")
+        assertTrue(
+            "Estilo Formal na prévia deve mostrar a chave Pix sem emoji:\n$formalWithPix",
+            formalWithPix.contains("Pagamento por Pix: +5511987654321"),
+        )
+        assertFalse("Estilo Formal na prévia não deve mostrar 💸:\n$formalWithPix", formalWithPix.contains("💸"))
+        activity.click("Fechar")
+
+        // 2) Chave inválida na tela: prévia omite a linha do Pix.
+        activity.setText("Sua chave Pix", "chave-invalida")
+        val withInvalidPix = activity.openExampleAndReadTexts()
+        assertFalse("Chave inválida não pode aparecer na prévia:\n$withInvalidPix", withInvalidPix.contains("Pagamento por Pix"))
+        assertFalse("Chave inválida não pode vazar na prévia:\n$withInvalidPix", withInvalidPix.contains("chave-invalida"))
+        activity.click("Fechar")
+
+        // 3) Pagar na barbearia escolhido (mesmo com chave válida digitada antes): prévia omite a linha do Pix.
+        activity.setText("Sua chave Pix", "(11) 98765-4321")
+        activity.click("Pagar no salão")
+        val withBarbeariaMode = activity.openExampleAndReadTexts()
+        assertFalse("Modo barbearia não pode mostrar linha do Pix:\n$withBarbeariaMode", withBarbeariaMode.contains("Pagamento por Pix"))
+        assertFalse("Modo barbearia não pode mostrar chave na prévia:\n$withBarbeariaMode", withBarbeariaMode.contains("+5511987654321"))
+        activity.click("Fechar")
+
+        // 4) Chave já salva sem máscara (CPF que seria ambíguo se digitado do zero) continua aparecendo na prévia.
+        runBlocking {
+            db.dao().saveConversationPreferences(
+                ConversationPreferencesEntity(paymentMode = "PIX", pixKey = "34999990059"),
+            )
+        }
+        val reopened = relaunch(AppNavigationState().navigate(Destination.InstalacaoItem(InstallItem.MENSAGENS)))
+        reopened.shows("Vai como CPF: 34999990059")
+        val withSavedCpf = reopened.openExampleAndReadTexts()
+        assertTrue(
+            "Prévia deve mostrar a chave CPF já salva sem máscara:\n$withSavedCpf",
+            withSavedCpf.contains("💸 Pagamento por Pix: 34999990059"),
+        )
+        reopened.click("Fechar")
+    }
 }

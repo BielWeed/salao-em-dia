@@ -231,6 +231,8 @@ internal fun BarbeariaScreen(
     var editProName by rememberSaveable { mutableStateOf("") }
     // Guarda o último nome gravado observado: acompanha troca externa sem apagar digitação nem perder texto na rotação.
     var lastSavedProName by rememberSaveable { mutableStateOf<String?>(null) }
+    // O nome que ESTA tela mandou gravar: quando ele chega do banco, o que a pessoa continuou digitando no campo não se perde.
+    var proNameBeingSaved by remember { mutableStateOf<String?>(null) }
     var editProNameError by rememberSaveable { mutableStateOf<String?>(null) }
     var editProServiceIdsJson by rememberSaveable { mutableStateOf("[]") }
     var editProServicesDirty by rememberSaveable { mutableStateOf(false) }
@@ -269,7 +271,9 @@ internal fun BarbeariaScreen(
     }
     LaunchedEffect(selectedProfessional?.id, selectedProfessional?.name) {
         val current = selectedProfessional ?: return@LaunchedEffect
-        if (lastSavedProName != current.name) {
+        if (current.name == proNameBeingSaved) {
+            lastSavedProName = current.name
+        } else if (lastSavedProName != current.name) {
             editProName = current.name
             editProNameError = null
             lastSavedProName = current.name
@@ -443,6 +447,7 @@ internal fun BarbeariaScreen(
                 editProNameError = error
                 if (error == null) {
                     val targetId = selectedProfessional.id
+                    proNameBeingSaved = trimmed
                     host.execute {
                         db.withTransaction {
                             val latest = dao.professional(targetId)
@@ -455,6 +460,7 @@ internal fun BarbeariaScreen(
                         withContext(Dispatchers.Main) {
                             if (selectedProfessionalId == targetId) {
                                 lastSavedProName = trimmed
+                                proNameBeingSaved = null
                                 if (editProName.trim() == trimmed) {
                                     editProName = trimmed
                                 }
