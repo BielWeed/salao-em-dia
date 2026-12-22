@@ -39,12 +39,14 @@ class ClienteEditarSheetTest : ClientesSheetHarness() {
         aberta = true
         val regra = remocao ?: cliente?.let { podeRemoverDe(it.id, horariosNoBanco, agora) } ?: PodeRemover.Pode
         val todos = clientesNoBanco.toList()
+        val dele = conversasDoBanco().filter { it.clientId != null && it.clientId == cliente?.id }
         mostrar {
             if (aberta) {
                 ClienteEditarSheet(
                     cliente = cliente,
                     clientes = todos,
                     nomeNoWhatsApp = nomeNoWhatsApp,
+                    conversasDoCliente = dele,
                     remocao = regra,
                     zone = zone,
                     db = db,
@@ -151,6 +153,26 @@ class ClienteEditarSheetTest : ClientesSheetHarness() {
         // A conversa ficou, sem cliente: a próxima mensagem cai em "não é cliente" e o robô pergunta o nome.
         assertNull(binding(conversaGustavo.conversationId)?.clientId)
         assertEquals("a conversa nunca tem de apontar para um cliente que não existe", 0, conversasDoBanco().count { it.clientId == gustavo.id })
+    }
+
+    @Test
+    fun `remove of a blocked client says he stays blocked and never promises an answer`() {
+        val bloqueada = conversa("g1", "Gustavo", gustavo).copy(blocked = true, paused = true)
+        semear(listOf(gustavo), listOf(bloqueada))
+        abrir(gustavo)
+        clicar("Remover cliente")
+        mostra("Ele sai de Clientes, mas continua bloqueado: o robô não responde. Para mudar isso, desbloqueie em Bloqueados.")
+        clicar("Remover")
+        esperar("o cliente saiu") { clienteNoBanco(gustavo.id) == null }
+        assertTrue("remover não desbloqueia", binding(bloqueada.conversationId)!!.blocked)
+    }
+
+    @Test
+    fun `remove of a client with one blocked and one active conversation tells them apart`() {
+        semear(listOf(gustavo), listOf(conversa("g1", "Gustavo", gustavo).copy(blocked = true, paused = true), conversa("g2", "Gustavo Reis", gustavo)))
+        abrir(gustavo)
+        clicar("Remover cliente")
+        mostra("Ele sai de Clientes. A conversa bloqueada continua bloqueada. Na que está ativa, o robô volta a perguntar o nome.")
     }
 
     // ---- Cadastrar e salvar (o formulário que morava na tela) ----------------------------------------------------------------

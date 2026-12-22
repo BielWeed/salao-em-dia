@@ -239,8 +239,15 @@ internal object ClientesTextos {
     const val REMOVER_CLIENTE = "Remover cliente"
     const val REMOVER_AVISO = "Só dá para remover quem nunca teve horário."
     fun removerTitulo(nome: String): String = "Remover $nome?"
-    const val REMOVER_MENSAGEM =
+    private const val REMOVER_MENSAGEM =
         "Ele sai de Clientes. Se escrever de novo, volta a aparecer como “não é cliente” e o robô pergunta o nome."
+
+    /** Remover não desbloqueia: com conversa bloqueada, prometer que o robô pergunta o nome seria falso. */
+    fun removerMensagem(temBloqueada: Boolean, temAtiva: Boolean): String = when {
+        !temBloqueada -> REMOVER_MENSAGEM
+        !temAtiva -> "Ele sai de Clientes, mas continua bloqueado: o robô não responde. Para mudar isso, desbloqueie em Bloqueados."
+        else -> "Ele sai de Clientes. A conversa bloqueada continua bloqueada. Na que está ativa, o robô volta a perguntar o nome."
+    }
     const val REMOVER_CONFIRMAR = "Remover"
     const val REMOVER_RECUSADO_HISTORICO = "Tem horários no histórico. Não dá para remover."
 

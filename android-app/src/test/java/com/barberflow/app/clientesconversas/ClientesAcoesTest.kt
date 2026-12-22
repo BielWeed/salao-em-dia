@@ -6,6 +6,8 @@ import androidx.room.withTransaction
 import androidx.test.core.app.ApplicationProvider
 import com.barberflow.app.contatos.isContactPreBlock
 import com.barberflow.app.contatos.preBlockId
+import com.barberflow.app.contatos.soltaEventKey
+import com.barberflow.app.contatos.variosEventKey
 import com.barberflow.app.conversation.ConversationMenuEntity
 import com.barberflow.app.conversation.PersistentConversationCoordinator
 import com.barberflow.app.conversation.Step
@@ -15,6 +17,7 @@ import com.barberflow.app.data.BookingStore
 import com.barberflow.app.data.BotSettingsEntity
 import com.barberflow.app.data.ClientEntity
 import com.barberflow.app.data.ConversationSessionEntity
+import com.barberflow.app.data.InboundEventEntity
 import com.barberflow.app.data.MessagingBindingEntity
 import com.barberflow.app.data.OutboxEntity
 import com.barberflow.app.data.ProfessionalEntity
@@ -758,5 +761,97 @@ class ClientesAcoesTest {
         }
         assertEquals(PodeRemover.TemFuturo(at("10:00", "2026-12-22")), podeRemoverDe("c-futuro", todos, now))
         assertEquals(PodeRemover.TemHistorico, podeRemoverDe("c-cancelado", todos, now))
+    }
+
+    @Test
+    fun `unblock releases the real conversation and deletes the name-matched marker in one transaction and protects a homonym marker`() = runBlocking {
+        // Parte 1: conversa real + marcador solto na mesma transação (falha ao apagar o marcador reverte o desbloqueio).
+        val marcadorId = preBlockId("k-caio")
+        dao.saveMessagingBinding(conversa(brunoId, "Caio", null, paused = true, blocked = true))
+        dao.saveMessagingBinding(conversa(marcadorId, "Caio", null, paused = true, blocked = true, lastSeenAt = 0L))
+        db.openHelper.writableDatabase.execSQL(
+            "CREATE TRIGGER nao_apaga_marcador BEFORE DELETE ON messaging_bindings BEGIN SELECT RAISE(ABORT, 'falha de teste'); END",
+        )
+        val falhou = runCatching { acoes.desbloquear(listOf(brunoId, marcadorId), at("09:12")) }
+        assertTrue(falhou.isFailure)
+        assertTrue("rollback mantém a conversa bloqueada", requireNotNull(dao.messagingBinding(brunoId)).blocked)
+        assertNotNull("rollback mantém o marcador", dao.messagingBinding(marcadorId))
+        assertTrue("aviso só sai depois de gravar", saiuDaEspera.isEmpty())
+
+        db.openHelper.writableDatabase.execSQL("DROP TRIGGER nao_apaga_marcador")
+        assertEquals(2, acoes.desbloquear(listOf(brunoId, marcadorId), at("09:12")))
+        assertFalse(requireNotNull(dao.messagingBinding(brunoId)).blocked)
+        assertNull(dao.messagingBinding(marcadorId))
+        assertEquals(listOf(brunoId), saiuDaEspera)
+
+        // Parte 2: havendo outra conversa real bloqueada com o mesmo nome (homônimo), o marcador não é apagado junto.
+        val marcadorHomonimo = preBlockId("k-caio-homonimo")
+        dao.saveMessagingBinding(conversa(felipeId, "Caio", null, paused = true, blocked = true))
+        dao.saveMessagingBinding(conversa(gustavoId, "caio ", null, paused = true, blocked = true))
+        dao.saveMessagingBinding(conversa(marcadorHomonimo, "Caio", null, paused = true, blocked = true, lastSeenAt = 0L))
+
+        assertEquals(1, acoes.desbloquear(listOf(felipeId, marcadorHomonimo), at("09:13")))
+        assertFalse("a conversa escolhida foi desbloqueada", requireNotNull(dao.messagingBinding(felipeId)).blocked)
+        assertTrue("a conversa do homônimo continua bloqueada", requireNotNull(dao.messagingBinding(gustavoId)).blocked)
+        assertNotNull("na dúvida de homônimo, o marcador continua", dao.messagingBinding(marcadorHomonimo))
+
+        // Desbloquear o marcador diretamente na linha própria dele continua apagando.
+        assertEquals(1, acoes.desbloquear(listOf(marcadorHomonimo), at("09:14")))
+        assertNull(dao.messagingBinding(marcadorHomonimo))
+    }
+
+    @Test
+    fun `unblock manages solta and varios flags atomically and keeps varios until the last same-name conversation is unblocked`() = runBlocking {
+        // Parte 1: apagar marcador por desbloquear remove varios: na mesma transação (e rollback mantém ambos).
+        val mJoao = preBlockId("k-joao-varios")
+        dao.saveMessagingBinding(conversa(mJoao, "João", null, paused = true, blocked = true, lastSeenAt = 0L))
+        dao.insertEvent(InboundEventEntity(variosEventKey(mJoao), now))
+        db.openHelper.writableDatabase.execSQL(
+            "CREATE TRIGGER bloqueia_delete_varios BEFORE DELETE ON inbound_events BEGIN SELECT RAISE(ABORT, 'falha'); END",
+        )
+        assertTrue(runCatching { acoes.desbloquear(listOf(mJoao), at("09:12")) }.isFailure)
+        db.openHelper.writableDatabase.execSQL("DROP TRIGGER bloqueia_delete_varios")
+        assertNotNull("rollback mantém o marcador", dao.messagingBinding(mJoao))
+        assertEquals("rollback mantém varios:", 1, dao.inboundEventCount(variosEventKey(mJoao)))
+
+        assertEquals(1, acoes.desbloquear(listOf(mJoao), at("09:12")))
+        assertNull(dao.messagingBinding(mJoao))
+        assertEquals(0, dao.inboundEventCount(variosEventKey(mJoao)))
+
+        // Parte 2: desbloquearMarcador também limpa varios:.
+        val mPedro = preBlockId("k-pedro-varios")
+        dao.saveMessagingBinding(conversa(mPedro, "Pedro", null, paused = true, blocked = true, lastSeenAt = 0L))
+        dao.insertEvent(InboundEventEntity(variosEventKey(mPedro), now))
+        assertTrue(acoes.desbloquearMarcador(mPedro))
+        assertNull(dao.messagingBinding(mPedro))
+        assertEquals(0, dao.inboundEventCount(variosEventKey(mPedro)))
+
+        // Parte 3: desbloquear conversa real grava solta:, bloquearComFotos apaga solta:, desbloquearDoDesfazer não grava solta:.
+        dao.saveMessagingBinding(conversa(brunoId, "+55 34 99702-3344", null, paused = true, blocked = true))
+        assertEquals(1, acoes.desbloquear(listOf(brunoId), at("09:13")))
+        assertEquals(1, dao.inboundEventCount(soltaEventKey(brunoId)))
+        assertEquals(1, acoes.bloquearComFotos(listOf(brunoId)).size)
+        assertEquals(0, dao.inboundEventCount(soltaEventKey(brunoId)))
+        assertEquals(1, acoes.desbloquearDoDesfazer(listOf(brunoId), at("09:14")))
+        assertEquals(0, dao.inboundEventCount(soltaEventKey(brunoId)))
+
+        // Parte 4: com duas conversas bloqueadas + marcador com varios:, o 1º desbloqueio protege o marcador e o 2º apaga marcador + varios:.
+        val mCaio = preBlockId("k-caio-dois-nums")
+        dao.saveMessagingBinding(conversa(felipeId, "Caio", null, paused = true, blocked = true))
+        dao.saveMessagingBinding(conversa(gustavoId, "Caio", null, paused = true, blocked = true))
+        dao.saveMessagingBinding(conversa(mCaio, "Caio", null, paused = true, blocked = true, lastSeenAt = 0L))
+        dao.insertEvent(InboundEventEntity(variosEventKey(mCaio), now))
+
+        assertEquals(1, acoes.desbloquear(listOf(felipeId, mCaio), at("09:15")))
+        assertFalse(dao.messagingBinding(felipeId)!!.blocked)
+        assertEquals(1, dao.inboundEventCount(soltaEventKey(felipeId)))
+        assertNotNull("enquanto sobra outra conversa bloqueada, o marcador fica", dao.messagingBinding(mCaio))
+        assertEquals(1, dao.inboundEventCount(variosEventKey(mCaio)))
+
+        assertEquals(2, acoes.desbloquear(listOf(gustavoId, mCaio), at("09:16")))
+        assertFalse(dao.messagingBinding(gustavoId)!!.blocked)
+        assertEquals(1, dao.inboundEventCount(soltaEventKey(gustavoId)))
+        assertNull("ao soltar a última bloqueada de mesmo nome, o marcador sai", dao.messagingBinding(mCaio))
+        assertEquals("a marca varios: sai junto do marcador", 0, dao.inboundEventCount(variosEventKey(mCaio)))
     }
 }

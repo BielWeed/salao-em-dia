@@ -46,6 +46,9 @@ private const val BLOCK_SAVED_NOTICE = "Bloqueio salvo. Confira os agendamentos 
 private fun daysFromMask(mask: Int): Set<Int> =
     (1..7).filter { mask and (1 shl (it - 1)) != 0 }.toSet()
 
+private fun workingHoursSnapshot(row: WorkingHoursEntity): String =
+    "${row.professionalId}:${row.dayOfWeek}:${row.startMinute}:${row.endMinute}"
+
 private sealed interface PendingScheduleAction {
     data object None : PendingScheduleAction
 
@@ -163,16 +166,20 @@ fun TeamSchedulePanel(db: AppDatabase, professionals: List<ProfessionalEntity>, 
             readFailedAttempt = attempt
         }
     }
-    val (hours, blocks) = key(db, readRetry) {
+    val (hoursOrNull, blocks) = key(db, readRetry) {
         val attempt = readRetry
         val onError = { recordReadError(attempt) }
-        val hoursState by remember { safeDatabaseFlow({ db.dao().workingHours() }, onError) }.collectAsState(emptyList())
+        val hoursState: List<WorkingHoursEntity>? by remember { safeDatabaseFlow({ db.dao().workingHours() }, onError) }.collectAsState(initial = null)
         val blocksState by remember { safeDatabaseFlow({ db.dao().timeBlocks() }, onError) }.collectAsState(emptyList())
         hoursState to blocksState
     }
+    val hoursLoaded = hoursOrNull != null
+    val hours = hoursOrNull.orEmpty()
     var selected by rememberSaveable(initialProfessionalId) { mutableStateOf(initialProfessionalId.orEmpty()) }
     var chooser by rememberSaveable { mutableStateOf(false) }
     var editing by rememberSaveable { mutableStateOf<String?>(null) }
+    // Último valor gravado observado do horário em edição: acompanha troca externa sem apagar ajustes locais nem quebrar rotação.
+    var editingSavedSnapshot by rememberSaveable { mutableStateOf<String?>(null) }
     var dayMask by rememberSaveable { mutableIntStateOf(0) }
     var start by rememberSaveable { mutableIntStateOf(540) }
     var end by rememberSaveable { mutableIntStateOf(1080) }
@@ -220,6 +227,34 @@ fun TeamSchedulePanel(db: AppDatabase, professionals: List<ProfessionalEntity>, 
             pendingAction = PendingScheduleAction.None
         }
     }
+    val editingRow = editing?.let { id ->
+        hours.find { it.id == id && it.professionalId == selected }
+    }
+    LaunchedEffect(hoursLoaded, selected, editing, editingRow) {
+        if (!hoursLoaded || selected.isEmpty()) return@LaunchedEffect
+        val editingId = editing ?: return@LaunchedEffect
+        if (editingRow == null) {
+            editing = null
+            editingSavedSnapshot = null
+            dayMask = 0
+            lunch = false
+            if ((pendingAction as? PendingScheduleAction.SaveDraft)?.replacingId == editingId) {
+                pendingAction = PendingScheduleAction.None
+            }
+        } else {
+            val currentSnapshot = workingHoursSnapshot(editingRow)
+            if (editingSavedSnapshot != currentSnapshot) {
+                dayMask = 1 shl (editingRow.dayOfWeek - 1)
+                start = editingRow.startMinute
+                end = editingRow.endMinute
+                lunch = false
+                editingSavedSnapshot = currentSnapshot
+                if ((pendingAction as? PendingScheduleAction.SaveDraft)?.replacingId == editingId) {
+                    pendingAction = PendingScheduleAction.None
+                }
+            }
+        }
+    }
     Text("Horários de atendimento", style = MaterialTheme.typography.titleLarge)
     if (readError) {
         Card(modifier = Modifier.fillMaxWidth()) {
@@ -244,7 +279,7 @@ fun TeamSchedulePanel(db: AppDatabase, professionals: List<ProfessionalEntity>, 
         }
         DropdownMenu(expanded = chooser, onDismissRequest = { chooser = false }) {
             professionals.forEach { person -> DropdownMenuItem(text = { Text(person.name) }, onClick = {
-                selected = person.id; editing = null; dayMask = 0; pendingAction = PendingScheduleAction.None; chooser = false
+                selected = person.id; editing = null; editingSavedSnapshot = null; dayMask = 0; pendingAction = PendingScheduleAction.None; chooser = false
             }) }
         }
     }
@@ -316,6 +351,7 @@ fun TeamSchedulePanel(db: AppDatabase, professionals: List<ProfessionalEntity>, 
                     ScheduleSaveResult.Saved -> {
                         withContext(Dispatchers.Main) {
                             editing = null
+                            editingSavedSnapshot = null
                             dayMask = 0
                         }
                         SCHEDULE_SAVED_MESSAGE
@@ -323,7 +359,7 @@ fun TeamSchedulePanel(db: AppDatabase, professionals: List<ProfessionalEntity>, 
                 }
             }
         }) { Text(if (editing == null) "Salvar jornada" else "Salvar alteração") }
-        if (editing != null) TextButton(enabled = !busy, onClick = { editing = null; dayMask = 0; lunch = false; pendingAction = PendingScheduleAction.None }) { Text("Cancelar edição") }
+        if (editing != null) TextButton(enabled = !busy, onClick = { editing = null; editingSavedSnapshot = null; dayMask = 0; lunch = false; pendingAction = PendingScheduleAction.None }) { Text("Cancelar edição") }
         val ownHours = hours.filter { it.professionalId == selected }
         if (!readError && ownHours.isEmpty()) Text("Nenhum expediente cadastrado para este profissional.")
         ownHours.groupBy { it.dayOfWeek }.forEach { (day, rows) ->
@@ -336,7 +372,7 @@ fun TeamSchedulePanel(db: AppDatabase, professionals: List<ProfessionalEntity>, 
                                 Text("${clockLabel(row.startMinute)}–${clockLabel(row.endMinute)}")
                                 Row {
                                     TextButton(enabled = !busy, onClick = {
-                                        editing = row.id; dayMask = 1 shl (day-1); start = row.startMinute; end = row.endMinute; lunch = false; workingExpanded = true
+                                        editing = row.id; editingSavedSnapshot = workingHoursSnapshot(row); dayMask = 1 shl (day-1); start = row.startMinute; end = row.endMinute; lunch = false; workingExpanded = true
                                     }) { Text("Editar horário") }
                                     TextButton(
                                         enabled = !busy,
@@ -480,7 +516,12 @@ fun TeamSchedulePanel(db: AppDatabase, professionals: List<ProfessionalEntity>, 
                                         }
                                         ScheduleSaveResult.Saved -> {
                                             withContext(Dispatchers.Main) {
-                                                if (editing == activePending.workingHoursId) editing = null
+                                                if (editing == activePending.workingHoursId) {
+                                                    editing = null
+                                                    editingSavedSnapshot = null
+                                                    dayMask = 0
+                                                    lunch = false
+                                                }
                                             }
                                             WORKING_HOURS_REMOVED_MESSAGE
                                         }
@@ -511,7 +552,12 @@ fun TeamSchedulePanel(db: AppDatabase, professionals: List<ProfessionalEntity>, 
                                         force = true,
                                     )
                                     withContext(Dispatchers.Main) {
-                                        if (editing == activePending.workingHoursId) editing = null
+                                        if (editing == activePending.workingHoursId) {
+                                            editing = null
+                                            editingSavedSnapshot = null
+                                            dayMask = 0
+                                            lunch = false
+                                        }
                                     }
                                     WORKING_HOURS_REMOVED_MESSAGE
                                 }
@@ -550,6 +596,7 @@ fun TeamSchedulePanel(db: AppDatabase, professionals: List<ProfessionalEntity>, 
                                 )
                                 withContext(Dispatchers.Main) {
                                     editing = null
+                                    editingSavedSnapshot = null
                                     dayMask = 0
                                 }
                                 SCHEDULE_SAVED_MESSAGE

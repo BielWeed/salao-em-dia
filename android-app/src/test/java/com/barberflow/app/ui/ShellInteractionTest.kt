@@ -12,6 +12,7 @@ import androidx.test.core.app.ApplicationProvider
 import com.barberflow.app.agenda.manualReserveFailureMessage
 import com.barberflow.app.data.AppointmentEntity
 import com.barberflow.app.data.ClientEntity
+import com.barberflow.app.data.DataMaintenanceLock
 import com.barberflow.app.data.OutboxEntity
 import com.barberflow.app.data.ProfessionalEntity
 import com.barberflow.app.data.ProfessionalServiceEntity
@@ -39,7 +40,11 @@ import com.barberflow.app.instalacao.WHATSAPP_BUSINESS_PACKAGE
 import com.barberflow.app.instalacao.settingsActivityLauncher
 import com.barberflow.licensing.DeviceCode
 import java.io.File
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -210,6 +215,113 @@ class ShellInteractionTest : ShellHarness() {
             activity.doesNotShow(warning, "Já conferi")
             assertTrue(settings.dismissedConfirmationWarnings.isEmpty())
             activity.shows("O robô respondeu a última mensagem.")
+        } finally {
+            settings.clearLocalData()
+        }
+    }
+
+    @Test fun `Funcionamento shows uncertain card without opening support tools, clears both alerts and refuses when maintenance lock is busy`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val settings = com.barberflow.app.messaging.MessagingSettings(context)
+        val warning =
+            "A resposta para Marcos já foi gravada na agenda, mas não foi enviada. Confira a conversa no WhatsApp."
+        try {
+            settings.clearLocalData()
+
+            // 1) Só resposta incerta: cartão e botão "Já conferi" aparecem sem abrir "Ferramentas de suporte".
+            runBlocking {
+                db.dao().enqueue(
+                    OutboxEntity(
+                        id = "unc-func-1",
+                        conversationId = "chat-func-1",
+                        body = "Horário confirmado para Marcos",
+                        deduplicationKey = "confirm:unc-func-1",
+                        state = "UNCERTAIN",
+                        attempts = 1,
+                    ),
+                )
+            }
+            val single = launch(AppNavigationState().navigate(Destination.InstalacaoItem(InstallItem.FUNCIONAMENTO)))
+            single.shows(
+                "1 resposta precisa de conferência nas conversas",
+                "1 resposta com resultado incerto. Confira a conversa no WhatsApp.",
+                "Já conferi",
+            )
+            single.doesNotShow("Saúde do sistema")
+
+            single.click("Já conferi")
+            val clearedSingle = awaitDb({ db.dao().outboxMessage("unc-func-1") }, { it?.state == "FAILED" })
+            assertEquals("FAILED", clearedSingle?.state)
+            single.shows("Respostas incertas marcadas como conferidas. Nada foi reenviado.")
+            single.doesNotShow("Já conferi", "1 resposta com resultado incerto. Confira a conversa no WhatsApp.")
+
+            // 2) Respostas incertas + aviso de confirmação juntos: recusa com trava ocupada sem limpar nada, e limpa ambos depois.
+            runBlocking {
+                db.dao().enqueue(
+                    OutboxEntity(
+                        id = "unc-func-2",
+                        conversationId = "chat-func-2",
+                        body = "Horário confirmado para Pedro",
+                        deduplicationKey = "confirm:unc-func-2",
+                        state = "UNCERTAIN",
+                        attempts = 1,
+                    ),
+                )
+                db.dao().enqueue(
+                    OutboxEntity(
+                        id = "unc-func-3",
+                        conversationId = "chat-func-3",
+                        body = "Horário confirmado para Lucas",
+                        deduplicationKey = "confirm:unc-func-3",
+                        state = "UNCERTAIN",
+                        attempts = 1,
+                    ),
+                )
+            }
+            settings.recordDismissedConfirmationWarning(warning, System.currentTimeMillis() - 60_000L)
+
+            val both = relaunch(AppNavigationState().navigate(Destination.InstalacaoItem(InstallItem.FUNCIONAMENTO)))
+            both.shows(
+                "2 respostas com resultado incerto. Confira as conversas no WhatsApp.",
+                warning,
+                "Já conferi",
+            )
+            both.doesNotShow("Saúde do sistema")
+
+            val enteredMaintenance = CompletableDeferred<Unit>()
+            val releaseMaintenance = CompletableDeferred<Unit>()
+            val maintenanceJob = CoroutineScope(Dispatchers.IO).launch {
+                DataMaintenanceLock.withMaintenance {
+                    enteredMaintenance.complete(Unit)
+                    releaseMaintenance.await()
+                }
+            }
+            try {
+                runBlocking { enteredMaintenance.await() }
+                assertTrue(DataMaintenanceLock.isMaintenanceActive)
+
+                both.click("Já conferi")
+                both.shows("Não foi possível marcar como conferido agora. Tente novamente.")
+                assertTrue(
+                    "com a trava ocupada não pode fingir que limpou; textos: ${texts(both)}",
+                    texts(both).none { it.contains("marcados como conferidos") || it.contains("marcadas como conferidas") },
+                )
+                assertEquals("UNCERTAIN", runBlocking { db.dao().outboxMessage("unc-func-2")?.state })
+                assertEquals("UNCERTAIN", runBlocking { db.dao().outboxMessage("unc-func-3")?.state })
+                assertEquals(1, settings.dismissedConfirmationWarnings.size)
+                both.shows("Já conferi", "2 respostas com resultado incerto. Confira as conversas no WhatsApp.", warning)
+            } finally {
+                releaseMaintenance.complete(Unit)
+                runBlocking { maintenanceJob.join() }
+            }
+            assertFalse(DataMaintenanceLock.isMaintenanceActive)
+
+            both.click("Já conferi")
+            assertEquals("FAILED", awaitDb({ db.dao().outboxMessage("unc-func-2")?.state }, { it == "FAILED" }))
+            assertEquals("FAILED", awaitDb({ db.dao().outboxMessage("unc-func-3")?.state }, { it == "FAILED" }))
+            both.shows("Respostas incertas e avisos de confirmação marcados como conferidos. Nada foi reenviado.")
+            both.doesNotShow("Já conferi", warning, "2 respostas com resultado incerto. Confira as conversas no WhatsApp.")
+            assertTrue(settings.dismissedConfirmationWarnings.isEmpty())
         } finally {
             settings.clearLocalData()
         }

@@ -223,7 +223,7 @@ private fun ContatoCelular.temOTelefone(telefone: String): Boolean {
 }
 
 /** Quantos telefones diferentes o contato tem (o mesmo telefone com e sem DDD, +55 ou operadora conta uma vez). */
-internal fun numerosDiferentes(contato: ContatoCelular): Int {
+private fun numerosDiferentes(contato: ContatoCelular): Int {
     val lista = ArrayList<NumeroContato>(contato.numeros.size)
     for (numero in contato.numeros) juntarNumero(lista, numero)
     return lista.size

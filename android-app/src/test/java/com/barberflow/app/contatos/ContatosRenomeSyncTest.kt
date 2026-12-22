@@ -11,6 +11,7 @@ import com.barberflow.app.clientesconversas.ClientesAcoes
 import com.barberflow.app.data.AppDatabase
 import com.barberflow.app.data.ClientEntity
 import com.barberflow.app.data.ConversationSessionEntity
+import com.barberflow.app.data.InboundEventEntity
 import com.barberflow.app.data.MessagingBindingEntity
 import kotlinx.coroutines.runBlocking
 import org.junit.After
@@ -795,5 +796,55 @@ class ContatosRenomeSyncTest {
         assertEquals(0, r.clientesAtualizados)
         assertEquals("João", dao.messagingBinding(idJoao)!!.displayLabel)
         assertEquals("Paulo", origemDe("c-paulo").nomeNoWhatsApp)
+    }
+
+    @Test
+    fun `renaming a marker that changes its id migrates varios atomically and preserves it when merging markers`() = runBlocking {
+        // Parte 1: troca de id para um destino novo (existente == null) e rollback em falha no meio.
+        dao.saveClient(ClientEntity("c-carlos", "Carlos", "(34) 99877-1203"))
+        val velhoId = preBlockId("k-carlos-velho")
+        val novoId = preBlockId("k-carlos-novo")
+        dao.saveMessagingBinding(marcador(velhoId, "Carlos", "c-carlos"))
+        dao.insertEvent(InboundEventEntity(variosEventKey(velhoId), 100L))
+        dao.insertEvent(InboundEventEntity(marcadoEventKey(velhoId), 150L))
+        val leituraCarlos = lidos(contato("k-carlos-novo", "Carlos Silva", "(34) 99877-1203", "(34) 98888-1111"))
+
+        db.openHelper.writableDatabase.execSQL(
+            "CREATE TRIGGER bloqueia_insert_varios BEFORE INSERT ON inbound_events BEGIN SELECT RAISE(ABORT, 'falha'); END",
+        )
+        val falhou = sincronizar(leituraCarlos)
+        db.openHelper.writableDatabase.execSQL("DROP TRIGGER bloqueia_insert_varios")
+        assertEquals(ResultadoRenomeSync.Falhou, falhou)
+        assertNotNull("rollback mantém o marcador antigo", dao.messagingBinding(velhoId))
+        assertNull(dao.messagingBinding(novoId))
+        assertEquals("rollback mantém varios: no id antigo", 1, dao.inboundEventCount(variosEventKey(velhoId)))
+        assertEquals(0, dao.inboundEventCount(variosEventKey(novoId)))
+
+        val r1 = concluido(sincronizar(leituraCarlos))
+        assertEquals(1, r1.marcadoresAtualizados)
+        assertNull(dao.messagingBinding(velhoId))
+        assertEquals("Carlos Silva", dao.messagingBinding(novoId)!!.displayLabel)
+        assertEquals("varios: antigo é removido", 0, dao.inboundEventCount(variosEventKey(velhoId)))
+        assertEquals("varios: acompanha o novo id do marcador", 1, dao.inboundEventCount(variosEventKey(novoId)))
+        assertEquals("a hora do bloqueio também", 150L, dao.inboundEventAt(marcadoEventKey(novoId)))
+        assertNull(dao.inboundEventAt(marcadoEventKey(velhoId)))
+
+        // Parte 2: fusão com marcador já existente no novo id preserva a marca varios:.
+        dao.saveClient(ClientEntity("c-diego", "Diego", "(34) 99811-2020"))
+        val velhoDiego = preBlockId("k-diego-velho")
+        val novoDiego = preBlockId("k-diego-novo")
+        dao.saveMessagingBinding(marcador(velhoDiego, "Diego", "c-diego"))
+        dao.saveMessagingBinding(marcador(novoDiego, "Diego", null))
+        dao.insertEvent(InboundEventEntity(variosEventKey(velhoDiego), 200L))
+        dao.insertEvent(InboundEventEntity(marcadoEventKey(velhoDiego), 300L))
+        dao.insertEvent(InboundEventEntity(marcadoEventKey(novoDiego), 250L))
+
+        val r2 = concluido(sincronizar(lidos(contato("k-diego-novo", "Diego", "(34) 99811-2020", "(34) 97777-3333"))))
+        assertEquals(1, r2.marcadoresAtualizados)
+        assertNull(dao.messagingBinding(velhoDiego))
+        assertEquals("c-diego", dao.messagingBinding(novoDiego)!!.clientId)
+        assertEquals(0, dao.inboundEventCount(variosEventKey(velhoDiego)))
+        assertEquals("varios: acompanha a fusão para o marcador sobrevivente", 1, dao.inboundEventCount(variosEventKey(novoDiego)))
+        assertEquals("na fusão fica a hora mais nova", 300L, dao.inboundEventAt(marcadoEventKey(novoDiego)))
     }
 }

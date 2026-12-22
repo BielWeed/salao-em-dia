@@ -472,4 +472,40 @@ class ClienteDetalheModeloTest {
             assertEquals(esperadoDuas, detalhe(duasBloqueadas, "Rodrigo Alves", robo = robo).status.texto)
         }
     }
+
+    @Test
+    fun `merged marker with blocked real conversation is included in unblock ids and never counted in conversation texts`() {
+        // Sem cliente: conversa real bloqueada + marcador com o mesmo nome.
+        val convCaio = conversa("c1", "Caio", null, lastSeenAt = at("08:50"), paused = true, blocked = true)
+        val marcCaio = MessagingBindingEntity(
+            conversationId = preBlockId("k-caio"), displayLabel = "Caio", clientId = null, paused = true,
+            lastSeenAt = 0L, blocked = true, pausedAt = 0L,
+        )
+        val dSemCliente = detalhe(Mundo(emptyList(), listOf(convCaio, marcCaio)), "Caio")
+        assertEquals(listOf(convCaio.conversationId, marcCaio.conversationId), dSemCliente.desbloquearConversaIds)
+        assertEquals(ClientesTextos.STATUS_BLOQUEADO_TEXTO, dSemCliente.status.texto)
+        assertFalse(dSemCliente.desbloquearPedeConfirmacao)
+        assertEquals(listOf("Escreveu há 20 min · não é cliente"), dSemCliente.subtitulos)
+
+        // Cliente confirmado com 1 conversa bloqueada + marcador sem cliente: texto de 1 conversa, NO WHATSAPP sem o marcador.
+        val rodrigo = cliente("Rodrigo Alves", "(34) 99258-6610")
+        val convRodrigo = conversa("d1", "Rodrigo", rodrigo.id, paused = true, blocked = true)
+        val marcRodrigo = MessagingBindingEntity(
+            conversationId = preBlockId("k-rodrigo"), displayLabel = "Rodrigo", clientId = null, paused = true,
+            lastSeenAt = 0L, blocked = true, pausedAt = 0L,
+        )
+        val dCliente = detalhe(Mundo(listOf(rodrigo), listOf(convRodrigo, marcRodrigo)), "Rodrigo Alves")
+        assertEquals(listOf(convRodrigo.conversationId, marcRodrigo.conversationId), dCliente.desbloquearConversaIds)
+        assertEquals(ClientesTextos.STATUS_BLOQUEADO_TEXTO, dCliente.status.texto)
+        assertEquals(listOf(convRodrigo.conversationId), (dCliente.whatsapp as BlocoWhatsApp.Conversas).itens.map { it.id })
+
+        // Cliente confirmado com 2 conversas bloqueadas de nomes diferentes + marcador: diz "as 2 conversas", nunca "as 3".
+        val convRodrigo2 = conversa("d2", "Rodrigo Trabalho", rodrigo.id, paused = true, blocked = true)
+        val dDuas = detalhe(Mundo(listOf(rodrigo), listOf(convRodrigo, convRodrigo2, marcRodrigo)), "Rodrigo Alves")
+        assertEquals(listOf(convRodrigo.conversationId, convRodrigo2.conversationId, marcRodrigo.conversationId), dDuas.desbloquearConversaIds)
+        assertEquals(
+            "Se desbloquear, as 2 conversas voltam e você indica qual é dele em Corrigir; até lá o robô não responde.",
+            dDuas.status.texto,
+        )
+    }
 }

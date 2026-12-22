@@ -57,117 +57,128 @@ class OutboxDispatcher(
      * cancelou o horário enquanto a resposta esperava) fica FORA do texto: o aviso sai sozinho.
      */
     suspend fun dispatch(id: String, withConfirmations: List<String> = emptyList()): SendResult? {
-        val claim = db.withTransaction {
-            val dao = db.dao()
-            if (DataMaintenanceLock.isMaintenanceActive) return@withTransaction null
-            val item = dao.outboxMessage(id) ?: return@withTransaction null
-            val conversation = dao.conversation(item.conversationId)
-            if (pauseGate(item.conversationId) || deferGate(item.conversationId) || conversation?.paused == true ||
-                humanBlocks(item.deduplicationKey, conversation?.step)
-            ) {
-                return@withTransaction null
-            }
-            val claimedAt = now()
-            if (dao.claimOutbox(id, claimedAt) != 1) return@withTransaction null
-            // Aviso/lembrete adiado: a janela de 10 min conta de quando a linha SAI, não de quando foi criada.
-            HumanWaiting.rekeyedAt(item.conversationId, item.deduplicationKey, claimedAt)?.let { dao.rekeyClaimedOutbox(id, it) }
-            val wanted = if (HumanWaiting.isNotice(item.deduplicationKey)) withConfirmations.distinct().filter { it != id } else emptyList()
-            val candidates = wanted.mapNotNull { partnerId ->
-                dao.outboxMessage(partnerId)?.takeIf {
-                    it.conversationId == item.conversationId &&
-                        HumanWaiting.isBookingConfirmation(it.deduplicationKey) &&
-                        it.state == "PENDING" &&
-                        it.nextAttemptAt <= claimedAt &&
-                        it.attempts < 3
-                }
-            }
-            // Se o texto combinado passar do limite seguro (4000), envia SÓ o aviso e mantém a confirmação como linha própria.
-            val partners = if (
-                candidates.isNotEmpty() &&
-                combinedFitsLimit(candidates.map { it.body }, item.body)
-            ) {
-                candidates.filter { partner -> dao.claimOutbox(partner.id, claimedAt) == 1 }
-            } else {
-                emptyList()
-            }
-            Claim(item, partners)
-        } ?: return null
-        val message = claim.message
-        val claimedPartners = claim.partners
-        suspend fun forGroup(action: suspend (String) -> Unit) {
-            action(id)
-            for (partner in claimedPartners) action(partner.id)
-        }
-        // Consent/license may have changed while the durable claim was being committed.
-        if (DataMaintenanceLock.isMaintenanceActive) {
-            forGroup { db.dao().unclaimOutbox(it) }
-            return null
-        }
-        val conversation = db.dao().conversation(message.conversationId)
-        if (pauseGate(message.conversationId) || conversation?.paused == true || humanBlocks(message.deduplicationKey, conversation?.step)) {
-            forGroup { db.dao().finishOutbox(it, "CANCELLED") }
-            return null
-        }
-        if (deferGate(message.conversationId) || DataMaintenanceLock.isMaintenanceActive) {
-            forGroup { db.dao().unclaimOutbox(it) }
-            return null
-        }
-        if (db.dao().outboxMessage(id)?.state != "UNCERTAIN") {
-            return null
-        }
-        // Uma confirmação cancelada depois da reivindicação (o dono cancelou o horário) não vai no texto.
-        val partners = claimedPartners.filter { db.dao().outboxMessage(it.id)?.state == "UNCERTAIN" }
-        val rawBody = (partners.map { it.body } + message.body).joinToString("\n\n")
-        val body = truncateOutboundBody(rawBody)
-        val bodyOverwritten = body != message.body
-        if (bodyOverwritten) db.dao().setClaimedOutboxBody(id, body)
-        // Claim before the external side effect. Process death or uncertain failure must never replay it.
-        // withContext relança o cancelamento na saída mesmo quando o envio já voltou: guarda o resultado para gravar
-        // o estado real (SENT etc.) e só depois devolve o cancelamento. Sem resultado, segue incerto como antes.
-        var delivered: SendResult? = null
-        var cancelledAfterResult: CancellationException? = null
-        val result = try { withContext(OutboxSend(id, partners.map { it.id })) { adapter.send(message.conversationId, body).also { delivered = it } } }
-        catch (cancelled: CancellationException) { cancelledAfterResult = cancelled; delivered ?: throw cancelled }
-        catch (_: Exception) { return SendResult.Failed("Resultado incerto; verifique a conversa antes de qualquer novo envio.") }
-        val quotaBlocked = MessagingSettings.isQuotaUnavailable(result)
-        val attemptsBefore = maxOf(message.attempts, partners.maxOfOrNull { it.attempts } ?: 0)
-        withContext(NonCancellable) {
-            db.withTransaction {
+        var remainingConfirmations = withConfirmations
+        while (true) {
+            val claim = db.withTransaction {
                 val dao = db.dao()
-                val partnerDropped = result is SendResult.Unavailable &&
-                    !quotaBlocked &&
-                    partners.isNotEmpty() &&
-                    dao.outboxMessage(id)?.state == "UNCERTAIN" &&
-                    partners.any { dao.outboxMessage(it.id)?.state != "UNCERTAIN" }
-                if (partnerDropped) {
-                    // Só o parceiro deixou de estar reivindicado (ex.: horário cancelado no meio):
-                    // nada foi entregue, o aviso principal volta com o próprio texto e sem gastar tentativa,
-                    // para a próxima tentativa montar sem o parceiro cancelado.
-                    val retryAt = now()
-                    if (bodyOverwritten) dao.setClaimedOutboxBody(id, message.body)
-                    dao.unclaimOutboxForRetry(id, retryAt)
-                    for (partner in partners) dao.unclaimOutboxForRetry(partner.id, retryAt)
-                } else if (retryUnavailable && !quotaBlocked && result is SendResult.Unavailable && attemptsBefore < 2) {
-                    val delay = if (attemptsBefore == 0) 1_000L else 5_000L
-                    val next = Math.addExact(now(), delay)
-                    // Nada foi entregue: o aviso volta com o próprio texto, e a próxima tentativa monta o texto de novo.
-                    if (bodyOverwritten) dao.setClaimedOutboxBody(id, message.body)
-                    dao.retryOutbox(id, next)
-                    for (partner in partners) dao.retryOutbox(partner.id, next)
-                } else {
-                    val terminalState = when {
-                        result is SendResult.Sent -> "SENT"
-                        result is SendResult.Unavailable && (quotaBlocked || cancelOnUnavailable) -> "CANCELLED"
-                        else -> "FAILED"
+                if (DataMaintenanceLock.isMaintenanceActive) return@withTransaction null
+                val item = dao.outboxMessage(id) ?: return@withTransaction null
+                val conversation = dao.conversation(item.conversationId)
+                if (pauseGate(item.conversationId) || deferGate(item.conversationId) || conversation?.paused == true ||
+                    humanBlocks(item.deduplicationKey, conversation?.step)
+                ) {
+                    return@withTransaction null
+                }
+                val claimedAt = now()
+                if (dao.claimOutbox(id, claimedAt) != 1) return@withTransaction null
+                // Aviso/lembrete adiado: a janela de 10 min conta de quando a linha SAI, não de quando foi criada.
+                HumanWaiting.rekeyedAt(item.conversationId, item.deduplicationKey, claimedAt)?.let { dao.rekeyClaimedOutbox(id, it) }
+                val wanted = if (HumanWaiting.isNotice(item.deduplicationKey)) remainingConfirmations.distinct().filter { it != id } else emptyList()
+                val candidates = wanted.mapNotNull { partnerId ->
+                    dao.outboxMessage(partnerId)?.takeIf {
+                        it.conversationId == item.conversationId &&
+                            HumanWaiting.isBookingConfirmation(it.deduplicationKey) &&
+                            it.state == "PENDING" &&
+                            it.nextAttemptAt <= claimedAt &&
+                            it.attempts < 3
                     }
-                    if (bodyOverwritten && result is SendResult.Unavailable) dao.setClaimedOutboxBody(id, message.body)
-                    dao.finishOutbox(id, terminalState)
-                    for (partner in partners) dao.finishOutbox(partner.id, terminalState)
+                }
+                // Se o texto combinado passar do limite seguro (4000), envia SÓ o aviso e mantém a confirmação como linha própria.
+                val partners = if (
+                    candidates.isNotEmpty() &&
+                    combinedFitsLimit(candidates.map { it.body }, item.body)
+                ) {
+                    candidates.filter { partner -> dao.claimOutbox(partner.id, claimedAt) == 1 }
+                } else {
+                    emptyList()
+                }
+                Claim(item, partners)
+            } ?: return null
+            val message = claim.message
+            val claimedPartners = claim.partners
+            suspend fun forGroup(action: suspend (String) -> Unit) {
+                action(id)
+                for (partner in claimedPartners) action(partner.id)
+            }
+            // Consent/license may have changed while the durable claim was being committed.
+            if (DataMaintenanceLock.isMaintenanceActive) {
+                forGroup { db.dao().unclaimOutbox(it) }
+                return null
+            }
+            val conversation = db.dao().conversation(message.conversationId)
+            if (pauseGate(message.conversationId) || conversation?.paused == true || humanBlocks(message.deduplicationKey, conversation?.step)) {
+                forGroup { db.dao().finishOutbox(it, "CANCELLED") }
+                return null
+            }
+            if (deferGate(message.conversationId) || DataMaintenanceLock.isMaintenanceActive) {
+                forGroup { db.dao().unclaimOutbox(it) }
+                return null
+            }
+            if (db.dao().outboxMessage(id)?.state != "UNCERTAIN") {
+                return null
+            }
+            // Uma confirmação cancelada depois da reivindicação (o dono cancelou o horário) não vai no texto.
+            val partners = claimedPartners.filter { db.dao().outboxMessage(it.id)?.state == "UNCERTAIN" }
+            val rawBody = (partners.map { it.body } + message.body).joinToString("\n\n")
+            val body = truncateOutboundBody(rawBody)
+            val bodyOverwritten = body != message.body
+            if (bodyOverwritten) db.dao().setClaimedOutboxBody(id, body)
+            // Claim before the external side effect. Process death or uncertain failure must never replay it.
+            // withContext relança o cancelamento na saída mesmo quando o envio já voltou: guarda o resultado para gravar
+            // o estado real (SENT etc.) e só depois devolve o cancelamento. Sem resultado, segue incerto como antes.
+            var delivered: SendResult? = null
+            var cancelledAfterResult: CancellationException? = null
+            val result = try { withContext(OutboxSend(id, partners.map { it.id })) { adapter.send(message.conversationId, body).also { delivered = it } } }
+            catch (cancelled: CancellationException) { cancelledAfterResult = cancelled; delivered ?: throw cancelled }
+            catch (_: Exception) { return SendResult.Failed("Resultado incerto; verifique a conversa antes de qualquer novo envio.") }
+            val quotaBlocked = MessagingSettings.isQuotaUnavailable(result)
+            val attemptsBefore = maxOf(message.attempts, partners.maxOfOrNull { it.attempts } ?: 0)
+            val survivingPartners: List<String>? = withContext(NonCancellable) {
+                db.withTransaction {
+                    val dao = db.dao()
+                    val partnerDropped = result is SendResult.Unavailable &&
+                        !quotaBlocked &&
+                        partners.isNotEmpty() &&
+                        dao.outboxMessage(id)?.state == "UNCERTAIN" &&
+                        partners.any { dao.outboxMessage(it.id)?.state != "UNCERTAIN" }
+                    if (partnerDropped) {
+                        // Só o parceiro deixou de estar reivindicado (ex.: horário cancelado no meio):
+                        // nada foi entregue; devolve o aviso sem gastar tentativa e tenta já de novo só com os
+                        // parceiros sobreviventes (lista sempre menor, sem laço infinito e sem depender de work.attempt).
+                        if (bodyOverwritten) dao.setClaimedOutboxBody(id, message.body)
+                        val noticeUnclaimed = dao.unclaimOutboxForRetry(id, 0L) == 1
+                        val survived = partners.mapNotNull { partner ->
+                            partner.id.takeIf { dao.unclaimOutboxForRetry(it, 0L) == 1 }
+                        }
+                        if (noticeUnclaimed && survived.size < partners.size) survived else null
+                    } else if (retryUnavailable && !quotaBlocked && result is SendResult.Unavailable && attemptsBefore < 2) {
+                        val delay = if (attemptsBefore == 0) 1_000L else 5_000L
+                        val next = Math.addExact(now(), delay)
+                        // Nada foi entregue: o aviso volta com o próprio texto, e a próxima tentativa monta o texto de novo.
+                        if (bodyOverwritten) dao.setClaimedOutboxBody(id, message.body)
+                        dao.retryOutbox(id, next)
+                        for (partner in partners) dao.retryOutbox(partner.id, next)
+                        null
+                    } else {
+                        val terminalState = when {
+                            result is SendResult.Sent -> "SENT"
+                            result is SendResult.Unavailable && (quotaBlocked || cancelOnUnavailable) -> "CANCELLED"
+                            else -> "FAILED"
+                        }
+                        if (bodyOverwritten && result is SendResult.Unavailable) dao.setClaimedOutboxBody(id, message.body)
+                        dao.finishOutbox(id, terminalState)
+                        for (partner in partners) dao.finishOutbox(partner.id, terminalState)
+                        null
+                    }
                 }
             }
+            cancelledAfterResult?.let { throw it }
+            if (survivingPartners != null) {
+                remainingConfirmations = survivingPartners
+                continue
+            }
+            return result
         }
-        cancelledAfterResult?.let { throw it }
-        return result
     }
 
     companion object {

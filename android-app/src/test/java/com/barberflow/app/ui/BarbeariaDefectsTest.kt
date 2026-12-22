@@ -1,10 +1,19 @@
 package com.barberflow.app.ui
 
+import android.os.Bundle
+import android.os.Looper
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.ExperimentalComposeUiApi
+import androidx.compose.ui.InternalComposeUiApi
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.text.AnnotatedString
+import com.barberflow.app.OperationalApp
+import com.barberflow.app.OperationalDataFlows
 import com.barberflow.app.agenda.agendaNowEpochMs
 import com.barberflow.app.data.AppointmentEntity
 import com.barberflow.app.data.ClientEntity
@@ -15,18 +24,40 @@ import com.barberflow.app.screens.barbeariaNowEpochMs
 import com.barberflow.app.ui.shell.AppNavigationState
 import com.barberflow.app.ui.shell.Destination
 import com.barberflow.app.ui.shell.MainTab
+import com.barberflow.app.ui.theme.BarberTheme
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.runBlocking
+import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.robolectric.Robolectric
+import org.robolectric.Shadows.shadowOf
+import org.robolectric.android.controller.ActivityController
 import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowDialog
+import java.time.Duration
 import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.LocalTime
 import java.time.ZoneId
+
+class BarbeariaDefectsFlowActivity : ComponentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        val content = requireNotNull(contentProvider)
+        setContent { BarberTheme { content() } }
+    }
+
+    companion object {
+        var contentProvider: (@Composable () -> Unit)? = null
+    }
+}
 
 /**
  * Testes de tela em Robolectric/Compose para os defeitos do cadastro da Barbearia:
@@ -37,6 +68,197 @@ import java.time.ZoneId
 @RunWith(FreshSandboxRunner::class)
 @Config(sdk = [34], qualifiers = "w360dp-h900dp")
 class BarbeariaDefectsTest : ShellHarness() {
+
+    private var flowController: ActivityController<BarbeariaDefectsFlowActivity>? = null
+
+    @After
+    fun tearDownFlowActivity() {
+        flowController?.let { runCatching { it.pause().stop().destroy() } }
+        flowController = null
+        BarbeariaDefectsFlowActivity.contentProvider = null
+    }
+
+    private fun launchWithFlows(
+        state: AppNavigationState,
+        flows: OperationalDataFlows,
+    ): BarbeariaDefectsFlowActivity {
+        BarbeariaDefectsFlowActivity.contentProvider = {
+            OperationalApp(db = db, initialState = state, dataFlows = flows)
+        }
+        val started = Robolectric.buildActivity(BarbeariaDefectsFlowActivity::class.java).setup()
+        flowController = started
+        flowSettle()
+        return started.get()
+    }
+
+    @OptIn(InternalComposeUiApi::class, ExperimentalComposeUiApi::class)
+    private fun flowSettle() {
+        repeat(3) {
+            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(100))
+            val activity = flowController?.get() ?: return@repeat
+            val windows = listOf(activity.window.decorView) +
+                ShadowDialog.getShownDialogs().filter { it.isShowing }.mapNotNull { it.window?.decorView }
+            windows.filter { it.isAttachedToWindow }.mapNotNull { findRoot(it) }.forEach { it.measureAndLayoutForTest() }
+        }
+    }
+
+    @OptIn(InternalComposeUiApi::class)
+    private fun flowRoots(activity: BarbeariaDefectsFlowActivity): List<SemanticsNode> {
+        val windows = listOf(activity.window.decorView) +
+            ShadowDialog.getShownDialogs().filter { it.isShowing }.mapNotNull { it.window?.decorView }
+        return windows.mapNotNull { findRoot(it)?.semanticsOwner?.rootSemanticsNode }
+            .also { check(it.isNotEmpty()) { "Compose não montou" } }
+    }
+
+    private fun flowTexts(activity: BarbeariaDefectsFlowActivity): List<String> =
+        flowRoots(activity).flatMap { it.walk().toList() }
+            .flatMap { it.config.getOrNull(SemanticsProperties.Text).orEmpty().map { text -> text.text } }
+
+    private fun BarbeariaDefectsFlowActivity.flowShows(vararg expected: String) {
+        var on = flowTexts(this)
+        var tries = 0
+        while (expected.any { text -> on.none { it.contains(text) } } && tries++ < 40) {
+            Thread.sleep(25)
+            flowSettle()
+            on = flowTexts(this)
+        }
+        for (text in expected) {
+            assertTrue("esperava '$text' na tela; tem: $on", on.any { it.contains(text) })
+        }
+    }
+
+    private fun BarbeariaDefectsFlowActivity.flowDoesNotShow(vararg unexpected: String) {
+        val on = flowTexts(this)
+        for (text in unexpected) {
+            assertFalse("não esperava '$text' na tela; tem: $on", on.any { it == text })
+        }
+    }
+
+    private fun BarbeariaDefectsFlowActivity.flowClick(label: String) {
+        val node = flowRoots(this).asReversed().flatMap { it.walk().toList() }.firstOrNull { node ->
+            node.config.contains(SemanticsActions.OnClick) &&
+                node.walk().any { child -> child.config.getOrNull(SemanticsProperties.Text).orEmpty().any { it.text == label } }
+        } ?: error("nenhum botão '$label' na tela; textos: ${flowTexts(this)}")
+        val ret = node.config[SemanticsActions.OnClick].action!!.invoke()
+        check(ret) { "o botão '$label' recusou o toque" }
+        flowSettle()
+    }
+
+    private fun BarbeariaDefectsFlowActivity.flowSetText(label: String, value: String) {
+        val node = flowRoots(this).asReversed().flatMap { it.walk().toList() }.firstOrNull { node ->
+            node.config.contains(SemanticsActions.SetText) &&
+                node.walk().any { child -> child.config.getOrNull(SemanticsProperties.Text).orEmpty().any { it.text == label } }
+        } ?: error("nenhum campo '$label' na tela; textos: ${flowTexts(this)}")
+        val ok = node.config[SemanticsActions.SetText].action!!.invoke(AnnotatedString(value))
+        check(ok) { "o campo '$label' recusou o texto '$value'" }
+        flowSettle()
+    }
+
+    private fun BarbeariaDefectsFlowActivity.flowAwaitEnabled(label: String) {
+        var tries = 0
+        while (tries++ < 40) {
+            val node = flowRoots(this).asReversed().flatMap { it.walk().toList() }.firstOrNull { candidate ->
+                candidate.config.contains(SemanticsActions.OnClick) &&
+                    candidate.walk().any { child -> child.config.getOrNull(SemanticsProperties.Text).orEmpty().any { it.text == label } }
+            }
+            if (node != null && !node.config.contains(SemanticsProperties.Disabled)) return
+            Thread.sleep(25)
+            flowSettle()
+        }
+    }
+
+    private fun BarbeariaDefectsFlowActivity.flowAssertShownOnlyInsideOverlay(expectedText: String) {
+        flowShows(expectedText)
+        val allRoots = flowRoots(this)
+        assertTrue("esperava folha ou diálogo ainda aberto; janelas=${allRoots.size}", allRoots.size >= 2)
+        val mainTexts = allRoots.first().allTexts()
+        val overlayTexts = allRoots.drop(1).flatMap { it.allTexts() }
+        assertTrue(
+            "aviso '$expectedText' precisa aparecer dentro da folha/diálogo; overlay=$overlayTexts, main=$mainTexts",
+            overlayTexts.any { it.contains(expectedText) },
+        )
+        assertFalse(
+            "aviso '$expectedText' não pode aparecer atrás da folha/diálogo na janela principal; main=$mainTexts",
+            mainTexts.any { it.contains(expectedText) },
+        )
+    }
+
+    private fun <T> awaitFlowDb(read: suspend () -> T, ok: (T) -> Boolean): T {
+        var value = runBlocking { read() }
+        var tries = 0
+        while (!ok(value) && tries++ < 40) {
+            Thread.sleep(25)
+            flowSettle()
+            value = runBlocking { read() }
+        }
+        return value
+    }
+
+    private fun recreateActivity(): ShellTestActivity {
+        ShellTestActivity.initial = null
+        val active = requireNotNull(controller)
+        active.recreate()
+        settle()
+        return active.get()
+    }
+
+    private fun ShellTestActivity.editableText(label: String): String {
+        val node = roots(this).asReversed().flatMap { it.walk().toList() }.firstOrNull { candidate ->
+            candidate.config.contains(SemanticsActions.SetText) &&
+                candidate.walk().any { child -> child.config.getOrNull(SemanticsProperties.Text).orEmpty().any { it.text == label } }
+        } ?: error("nenhum campo '$label' na tela; textos: ${texts(this)}")
+        return node.config.getOrNull(SemanticsProperties.EditableText)?.text.orEmpty()
+    }
+
+    private fun ShellTestActivity.awaitEditableText(label: String, expected: String): String {
+        var value = editableText(label)
+        var tries = 0
+        while (value != expected && tries++ < 40) {
+            Thread.sleep(25)
+            settle()
+            value = editableText(label)
+        }
+        return value
+    }
+
+    private fun ShellTestActivity.clickByContentDescription(description: String) {
+        val node = roots(this).asReversed().flatMap { it.walk().toList() }.firstOrNull { node ->
+            node.config.contains(SemanticsActions.OnClick) &&
+                node.walk().any { child ->
+                    child.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty()
+                        .any { desc -> desc == description || desc.startsWith("$description, ") }
+                }
+        } ?: error("nenhum botão com descrição '$description' na tela; textos: ${texts(this)}")
+        val ret = node.config[SemanticsActions.OnClick].action!!.invoke()
+        check(ret) { "o botão '$description' recusou o toque" }
+        settle()
+    }
+
+    private fun ShellTestActivity.isChipSelected(description: String): Boolean =
+        roots(this).asReversed().flatMap { it.walk().toList() }.any { node ->
+            node.config.getOrNull(SemanticsProperties.Selected) == true &&
+                node.walk().any { child ->
+                    child.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty()
+                        .any { desc -> desc == description || desc.startsWith("$description, ") }
+                }
+        }
+
+    private fun ShellTestActivity.buttonTexts(label: String): List<String> {
+        val node = roots(this).asReversed().flatMap { it.walk().toList() }.firstOrNull { candidate ->
+            candidate.config.contains(SemanticsActions.OnClick) &&
+                candidate.walk().any { child -> child.config.getOrNull(SemanticsProperties.Text).orEmpty().any { it.text == label } }
+        } ?: error("nenhum botão '$label' na tela; textos: ${texts(this)}")
+        return node.allTexts()
+    }
+
+    private fun awaitCondition(condition: () -> Boolean): Boolean {
+        var tries = 0
+        while (!condition() && tries++ < 40) {
+            Thread.sleep(25)
+            settle()
+        }
+        return condition()
+    }
 
     private fun SemanticsNode.allTexts(): List<String> =
         walk().flatMap { it.config.getOrNull(SemanticsProperties.Text).orEmpty().map { t -> t.text } }.toList()
@@ -568,5 +790,263 @@ class BarbeariaDefectsTest : ShellHarness() {
         } finally {
             barbeariaNowEpochMs = System::currentTimeMillis
         }
+    }
+
+    @Test
+    fun `deactivating service or professional checks database appointments even when screen list is stale`() {
+        val zone = ZoneId.of("America/Sao_Paulo")
+        val monday = LocalDate.of(2031, 3, 10)
+        val fakeNow = LocalDateTime.of(monday, LocalTime.of(9, 0)).atZone(zone).toInstant().toEpochMilli()
+        val hourMs = 3_600_000L
+        val halfHourMs = 1_800_000L
+        barbeariaNowEpochMs = { fakeNow }
+        try {
+            runBlocking {
+                db.dao().saveClient(ClientEntity("c-stale", "Tiago Nunes", "11911112222"))
+                db.dao().saveService(ServiceEntity("s-stale", "Corte Navalhado", 40, 4_500L, active = true))
+                db.dao().saveProfessional(ProfessionalEntity("p-stale", "Diego Alves", active = true))
+                db.dao().insertAppointment(
+                    AppointmentEntity(
+                        id = "a-stale-1",
+                        clientId = "c-stale",
+                        professionalId = "p-stale",
+                        serviceId = "s-stale",
+                        startsAtEpochMs = fakeNow + hourMs,
+                        endsAtEpochMs = fakeNow + hourMs + halfHourMs,
+                        status = "CONFIRMED",
+                        priceCents = 4_500L,
+                    ),
+                )
+            }
+
+            // A tela já recebeu appointmentsLoaded = true com lista vazia (foto antiga antes do robô marcar).
+            val flows = OperationalDataFlows(
+                services = { db.dao().services() },
+                professionals = { db.dao().professionals() },
+                clients = { db.dao().clients() },
+                appointments = { flowOf(emptyList()) },
+                workingHours = { db.dao().workingHours() },
+                timeBlocks = { db.dao().timeBlocks() },
+                messagingBindings = { db.dao().messagingBindings() },
+                settings = { db.dao().settings() },
+            )
+            val activity = launchWithFlows(AppNavigationState().navigate(Destination.Tab(MainTab.BARBEARIA)), flows)
+            activity.flowShows("Corte Navalhado", "Diego Alves")
+
+            // 1) Desativar serviço precisa enxergar o agendamento real do banco e abrir confirmação.
+            val expectedServiceMsg =
+                "Corte Navalhado tem 1 horário marcado. Ele continua valendo, mas não poderá ser remarcado enquanto estiver desativado. Desativar mesmo assim?"
+            activity.flowClick("Corte Navalhado")
+            activity.flowShows("Editar serviço", "Serviço ativo")
+            activity.flowClick("Serviço ativo")
+            activity.flowShows("Desativar serviço?", expectedServiceMsg, "Desativar", "Cancelar")
+            assertEquals(true, runBlocking { db.dao().service("s-stale")?.active })
+
+            activity.flowClick("Cancelar")
+            activity.flowDoesNotShow("Desativar serviço?")
+            assertEquals(true, runBlocking { db.dao().service("s-stale")?.active })
+
+            activity.flowAwaitEnabled("Serviço ativo")
+            activity.flowClick("Serviço ativo")
+            activity.flowShows("Desativar serviço?", expectedServiceMsg, "Desativar")
+            activity.flowClick("Desativar")
+            activity.flowDoesNotShow("Desativar serviço?")
+            assertEquals(false, awaitFlowDb({ db.dao().service("s-stale")?.active }, { it == false }))
+            activity.flowShows("Serviço atualizado. Agendamentos existentes foram preservados.")
+            activity.flowAwaitEnabled("Cancelar")
+            activity.flowClick("Cancelar")
+            activity.flowDoesNotShow("Editar serviço")
+
+            // 2) Desativar profissional também precisa enxergar o agendamento real do banco e abrir confirmação.
+            val expectedProMsg =
+                "Diego Alves tem 1 horário marcado. Ele continua valendo, mas não poderá ser remarcado enquanto estiver desativado. Desativar mesmo assim?"
+            activity.flowClick("Diego Alves")
+            activity.flowShows("Aceita novas reservas")
+            activity.flowClick("Aceita novas reservas")
+            activity.flowShows("Desativar profissional?", expectedProMsg, "Desativar", "Cancelar")
+            assertEquals(true, runBlocking { db.dao().professional("p-stale")?.active })
+
+            activity.flowClick("Desativar")
+            activity.flowDoesNotShow("Desativar profissional?")
+            assertEquals(false, awaitFlowDb({ db.dao().professional("p-stale")?.active }, { it == false }))
+            activity.flowShows("Profissional atualizado. Agendamentos existentes foram preservados.")
+        } finally {
+            barbeariaNowEpochMs = System::currentTimeMillis
+        }
+    }
+
+    @Test
+    fun `editing or toggling deleted service or professional refuses with notice without recreating while new creation still works`() {
+        val staleService = ServiceEntity("s-gone", "Degradê", 35, 4_000L, active = true)
+        val stalePro = ProfessionalEntity("p-gone", "Caio Rocha", active = true)
+        // A tela mostra registros que já não existem no banco (ex.: apagados antes da tela receber a nova lista).
+        val flows = OperationalDataFlows(
+            services = { MutableStateFlow(listOf(staleService)) },
+            professionals = { MutableStateFlow(listOf(stalePro)) },
+            clients = { db.dao().clients() },
+            appointments = { db.dao().appointments() },
+            workingHours = { db.dao().workingHours() },
+            timeBlocks = { db.dao().timeBlocks() },
+            messagingBindings = { db.dao().messagingBindings() },
+            settings = { db.dao().settings() },
+        )
+
+        val activity = launchWithFlows(AppNavigationState().navigate(Destination.Tab(MainTab.BARBEARIA)), flows)
+        activity.flowShows("Degradê", "Caio Rocha")
+
+        // 1) Serviço apagado: alternar ativo e salvar edição recusam dentro da folha e não recriam o registro.
+        val serviceDeletedMessage = "Este serviço foi apagado. Feche e confira a lista."
+        activity.flowClick("Degradê")
+        activity.flowShows("Editar serviço", "Serviço ativo", "Salvar serviço")
+        activity.flowClick("Serviço ativo")
+        activity.flowAssertShownOnlyInsideOverlay(serviceDeletedMessage)
+        assertNull("alternar serviço apagado não pode recriá-lo", runBlocking { db.dao().service("s-gone") })
+
+        activity.flowAwaitEnabled("Salvar serviço")
+        activity.flowSetText("Nome do serviço", "Degradê Navalhado")
+        activity.flowClick("Salvar serviço")
+        activity.flowAssertShownOnlyInsideOverlay(serviceDeletedMessage)
+        assertNull("salvar serviço apagado não pode recriá-lo", runBlocking { db.dao().service("s-gone") })
+        activity.flowAwaitEnabled("Cancelar")
+        activity.flowClick("Cancelar")
+        activity.flowDoesNotShow("Editar serviço")
+
+        // 2) Cadastro novo de serviço continua salvando normalmente.
+        activity.flowClick("+ Adicionar")
+        activity.flowShows("Novo serviço", "Adicionar serviço")
+        activity.flowSetText("Nome do serviço", "Platinado")
+        activity.flowSetText("Duração em minutos", "60")
+        activity.flowSetText("Preço em reais", "90,00")
+        activity.flowClick("Adicionar serviço")
+        activity.flowShows("Serviço salvo.")
+        val created = awaitFlowDb({ db.dao().services().first() }, { it.size == 1 })
+        assertEquals("Platinado", created.single().name)
+        assertEquals(60, created.single().durationMinutes)
+        assertEquals(9_000L, created.single().priceCents)
+        assertTrue(created.single().active)
+
+        // 3) Profissional apagado: salvar nome e alternar ativo recusam com aviso e não recriam o registro.
+        val proDeletedMessage = "Este profissional foi apagado. Volte e confira a lista."
+        activity.flowClick("Caio Rocha")
+        activity.flowShows("Salvar nome", "Aceita novas reservas")
+        activity.flowSetText("Nome do profissional", "Caio Mendes")
+        activity.flowClick("Salvar nome")
+        activity.flowShows(proDeletedMessage)
+        assertNull("salvar nome de profissional apagado não pode recriá-lo", runBlocking { db.dao().professional("p-gone") })
+
+        activity.flowClick(proDeletedMessage)
+        activity.flowDoesNotShow(proDeletedMessage)
+
+        activity.flowAwaitEnabled("Aceita novas reservas")
+        activity.flowClick("Aceita novas reservas")
+        activity.flowShows(proDeletedMessage)
+        assertNull("desativar profissional apagado não pode recriá-lo", runBlocking { db.dao().professional("p-gone") })
+    }
+
+    @Test
+    fun `professional detail follows external name change without wiping unsaved edits on unrelated updates or rotation`() {
+        runBlocking {
+            db.dao().saveProfessional(ProfessionalEntity("p1", "Bruno Lima", active = true))
+            db.dao().saveProfessional(ProfessionalEntity("p2", "Henrique Dias", active = true))
+        }
+
+        val activity = launch(AppNavigationState().navigate(Destination.Tab(MainTab.BARBEARIA)))
+        activity.shows("Bruno Lima", "Henrique Dias")
+        activity.click("Bruno Lima")
+        activity.shows("Salvar nome", "Aceita novas reservas")
+        assertEquals("Bruno Lima", activity.editableText("Nome do profissional"))
+
+        // 1) Restauração de cópia (ou troca externa no banco) atualiza o campo para o nome restaurado.
+        runBlocking { db.dao().saveProfessional(ProfessionalEntity("p1", "Otávio Silva", active = true)) }
+        activity.shows("Otávio Silva")
+        assertEquals("Otávio Silva", activity.awaitEditableText("Nome do profissional", "Otávio Silva"))
+
+        activity.click("Salvar nome")
+        activity.shows("Profissional salvo.")
+        assertEquals("Otávio Silva", runBlocking { db.dao().professional("p1")?.name })
+
+        // 2) Mudança sem relação com o nome (pausar o profissional ou renomear outro) não apaga o que o dono digita.
+        activity.setText("Nome do profissional", "Otávio Rascunho")
+        runBlocking {
+            db.dao().saveProfessional(ProfessionalEntity("p1", "Otávio Silva", active = false))
+            db.dao().saveProfessional(ProfessionalEntity("p2", "Henrique Souza", active = true))
+        }
+        activity.shows("Pausado para novos agendamentos.")
+        Thread.sleep(100)
+        settle()
+        assertEquals("Otávio Rascunho", activity.editableText("Nome do profissional"))
+
+        // 3) Rotação preserva o texto digitado em vez de trocá-lo pelo nome gravado no banco.
+        val rotated = recreateActivity()
+        rotated.shows("Salvar nome", "Pausado para novos agendamentos.")
+        Thread.sleep(100)
+        settle()
+        assertEquals("Otávio Rascunho", rotated.editableText("Nome do profissional"))
+
+        // 4) Nova troca externa do nome gravado após a rotação volta a atualizar o campo.
+        runBlocking { db.dao().saveProfessional(ProfessionalEntity("p1", "Vinícius Prado", active = false)) }
+        rotated.shows("Vinícius Prado")
+        assertEquals("Vinícius Prado", rotated.awaitEditableText("Nome do profissional", "Vinícius Prado"))
+    }
+
+    @Test
+    fun `TeamSchedulePanel editing hours follows external change and deletion without wiping unsaved edits on unrelated updates or rotation`() {
+        runBlocking {
+            db.dao().saveProfessional(ProfessionalEntity("p1", "Renato Souza", active = true))
+            db.dao().saveWorkingHours(WorkingHoursEntity("w1", "p1", 1, 9 * 60, 18 * 60))
+        }
+
+        val activity = launch(AppNavigationState().navigate(Destination.Tab(MainTab.BARBEARIA)))
+        activity.shows("Renato Souza")
+        activity.click("Renato Souza")
+        activity.shows("Segunda-feira", "09:00–18:00", "Editar horário")
+        activity.click("Editar horário")
+        activity.shows("Salvar alteração", "Cancelar edição")
+        assertTrue(activity.buttonTexts("Abertura").contains("09:00"))
+        assertTrue(activity.buttonTexts("Fechamento").contains("18:00"))
+
+        // 1) Restauração de cópia (troca externa de w1 no banco) atualiza os campos em edição.
+        runBlocking { db.dao().saveWorkingHours(WorkingHoursEntity("w1", "p1", 2, 10 * 60, 17 * 60)) }
+        activity.shows("Terça-feira", "10:00–17:00")
+        assertTrue(
+            "os campos em edição precisam acompanhar a mudança externa do horário gravado",
+            awaitCondition {
+                activity.buttonTexts("Abertura").contains("10:00") &&
+                    activity.buttonTexts("Fechamento").contains("17:00") &&
+                    activity.isChipSelected("Terça-feira") &&
+                    !activity.isChipSelected("Segunda-feira")
+            },
+        )
+
+        // 2) Mudança sem relação com w1 (outro horário w2) não apaga ajustes locais feitos pelo dono.
+        activity.clickByContentDescription("Quarta-feira")
+        activity.click("Tem intervalo?")
+        activity.shows("Início do intervalo", "Fim do intervalo")
+        assertTrue(activity.isChipSelected("Quarta-feira"))
+
+        runBlocking { db.dao().saveWorkingHours(WorkingHoursEntity("w2", "p1", 5, 8 * 60, 12 * 60)) }
+        activity.shows("Sexta-feira", "08:00–12:00")
+        Thread.sleep(100)
+        settle()
+        assertTrue("chip Terça-feira precisa continuar marcado", activity.isChipSelected("Terça-feira"))
+        assertTrue("chip Quarta-feira precisa continuar marcado", activity.isChipSelected("Quarta-feira"))
+        assertTrue(activity.buttonTexts("Abertura").contains("10:00"))
+        assertTrue(activity.buttonTexts("Fechamento").contains("17:00"))
+        activity.shows("Início do intervalo", "Salvar alteração")
+
+        // 3) Rotação preserva os ajustes locais em edição sem trocá-los pelos valores gravados.
+        val rotated = recreateActivity()
+        rotated.shows("Sexta-feira", "08:00–12:00", "Salvar alteração", "Início do intervalo")
+        Thread.sleep(100)
+        settle()
+        assertTrue("chip Terça-feira precisa sobreviver à rotação", rotated.isChipSelected("Terça-feira"))
+        assertTrue("chip Quarta-feira precisa sobreviver à rotação", rotated.isChipSelected("Quarta-feira"))
+        assertTrue(rotated.buttonTexts("Abertura").contains("10:00"))
+        assertTrue(rotated.buttonTexts("Fechamento").contains("17:00"))
+
+        // 4) Remoção externa do horário em edição sai do modo de edição.
+        runBlocking { db.dao().deleteWorkingHours("w1") }
+        rotated.shows("Salvar jornada")
+        rotated.doesNotShow("Cancelar edição", "Salvar alteração", "10:00–17:00")
     }
 }

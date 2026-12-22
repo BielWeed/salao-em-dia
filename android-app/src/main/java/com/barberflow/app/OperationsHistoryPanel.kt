@@ -1091,7 +1091,7 @@ private fun CollapsibleHistoryCard(
                         }
                         if (hasMoreEvents) {
                             Text(
-                                text = "Mostrando os 100 registros mais recentes. Para ver tudo, exporte em Instalação › Cópia de segurança.",
+                                text = "Mostrando os 100 registros mais recentes.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )

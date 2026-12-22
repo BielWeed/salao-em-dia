@@ -12,8 +12,10 @@ import com.barberflow.app.barbearia.phoneMatchesDigitQuery
 import com.barberflow.app.barbearia.sortClientsForDisplay
 import com.barberflow.app.contatos.OrigemCliente
 import com.barberflow.app.contatos.contactDisplayName
+import com.barberflow.app.contatos.contactNameKey
 import com.barberflow.app.contatos.decodeOrigem
 import com.barberflow.app.contatos.isContactPreBlock
+import com.barberflow.app.contatos.isMatchableLabel
 import com.barberflow.app.data.AppointmentEntity
 import com.barberflow.app.data.ClientEntity
 import com.barberflow.app.data.ConversationSessionEntity
@@ -163,9 +165,58 @@ internal fun montarClientes(
     // Conversas de quem é cliente de verdade, por cliente; o resto é "não é cliente".
     val doCliente = HashMap<String, MutableList<MessagingBindingEntity>>()
     val deQuemNaoECliente = ArrayList<MessagingBindingEntity>()
+    val reaisBloqueadasPorNome = HashMap<String, MutableList<MessagingBindingEntity>>()
+    val marcadoresSoltosPorNome = HashMap<String, MutableList<MessagingBindingEntity>>()
+    val donosDeMarcadorPorNome = HashMap<String, MutableSet<String>>()
     for (b in bindings) {
-        val dono = b.clientId?.let { clientePorId[it] }
-        if (dono == null || provisorioComConversa(dono)) deQuemNaoECliente += b else doCliente.getOrPut(dono.id) { ArrayList() } += b
+        val dono = b.clientId?.let { clientePorId[it] }?.takeUnless { provisorioComConversa(it) }
+        if (dono != null) {
+            doCliente.getOrPut(dono.id) { ArrayList() } += b
+        } else {
+            deQuemNaoECliente += b
+        }
+        if (b.blocked && isMatchableLabel(b.displayLabel)) {
+            val chaveNome = contactNameKey(b.displayLabel)
+            when {
+                !isContactPreBlock(b) -> reaisBloqueadasPorNome.getOrPut(chaveNome) { ArrayList(1) } += b
+                dono != null -> donosDeMarcadorPorNome.getOrPut(chaveNome) { HashSet(1) } += dono.id
+                else -> marcadoresSoltosPorNome.getOrPut(chaveNome) { ArrayList(1) } += b
+            }
+        }
+    }
+
+    // Marcador sem cliente acompanha as conversas reais bloqueadas com a mesma chave de nome, para não aparecer em linha
+    // própria nem contar uma pessoa a mais quando o marcador sobrevive (contato com vários números). Se houver outro
+    // marcador com o mesmo nome (possível homônimo), cada marcador segue em linha própria.
+    val marcadoresAbsorvidos = HashSet<String>()
+    val marcadorDaConversa = HashMap<String, MessagingBindingEntity>()
+    for ((keyNome, marcadoresDoNome) in marcadoresSoltosPorNome) {
+        val marcador = marcadoresDoNome.singleOrNull() ?: continue
+        val reais = reaisBloqueadasPorNome[keyNome] ?: continue
+        val donosDeMarcador = donosDeMarcadorPorNome[keyNome]
+        if (donosDeMarcador != null) {
+            val donoUnico = reais.map { real ->
+                real.clientId?.let { clientePorId[it] }?.takeUnless { provisorioComConversa(it) }?.id
+            }.distinct().singleOrNull()
+            if (donoUnico == null || donosDeMarcador.size > 1 || donoUnico !in donosDeMarcador) continue
+        }
+        marcadoresAbsorvidos += marcador.conversationId
+        val clientesJaComMarcador = HashSet<String>()
+        for (real in reais) {
+            val donoReal = real.clientId?.let { clientePorId[it] }?.takeUnless { provisorioComConversa(it) }
+            if (donoReal != null) {
+                if (clientesJaComMarcador.add(donoReal.id)) {
+                    doCliente.getOrPut(donoReal.id) { ArrayList() } += marcador
+                }
+            } else {
+                marcadorDaConversa[real.conversationId] = marcador
+            }
+        }
+    }
+    val semCadastroVisiveis = if (marcadoresAbsorvidos.isEmpty()) {
+        deQuemNaoECliente
+    } else {
+        deQuemNaoECliente.filterNot { it.conversationId in marcadoresAbsorvidos }
     }
 
     val statuses = buildClientStatuses(appointments, now, zone)
@@ -183,7 +234,9 @@ internal fun montarClientes(
         val conversas = doCliente[c.id].orEmpty()
         pessoasClientes[c.id] = pessoaCliente(c, conversas, estadoDaConversaPorId, statuses[c.id], ultimaVisita[c.id], now, zone)
     }
-    val pessoasSemCadastro = deQuemNaoECliente.map { pessoaSemCadastro(it, estadoDaConversaPorId.getValue(it.conversationId), now, zone) }
+    val pessoasSemCadastro = semCadastroVisiveis.map {
+        pessoaSemCadastro(it, estadoDaConversaPorId.getValue(it.conversationId), marcadorDaConversa[it.conversationId], now, zone)
+    }
     val pessoaPorConversa = pessoasSemCadastro.associateBy { it.conversationIds.first() }
 
     val todasAsPessoas = pessoasClientes.values + pessoasSemCadastro
@@ -207,7 +260,7 @@ internal fun montarClientes(
             // Os clientes na ordem de sempre (alfabética pt-BR); quem escreveu e não é cliente, do mais recente ao mais antigo.
             linhas = sortClientsForDisplay(clientesDaLista).mapNotNull { pessoasClientes[it.id] }
                 .filter(::passa).map { it.paraLinha(filtro, zone) }
-            queEscreveram = deQuemNaoECliente.filter { !it.blocked }
+            queEscreveram = semCadastroVisiveis.filter { !it.blocked }
                 .sortedWith(compareByDescending<MessagingBindingEntity> { it.lastSeenAt }.thenBy { contactDisplayName(it.displayLabel) }.thenBy { it.conversationId })
                 .map { pessoaPorConversa.getValue(it.conversationId) }
                 .filter(::passa).map { it.paraLinha(filtro, zone) }
@@ -323,14 +376,21 @@ private fun pessoaCliente(
     )
 }
 
-private fun pessoaSemCadastro(binding: MessagingBindingEntity, estado: ConversaEstado, now: Long, zone: ZoneId): PessoaBase {
+private fun pessoaSemCadastro(
+    binding: MessagingBindingEntity,
+    estado: ConversaEstado,
+    marcadorAbsorvido: MessagingBindingEntity?,
+    now: Long,
+    zone: ZoneId,
+): PessoaBase {
     val rotulo = contactDisplayName(binding.displayLabel)
     val nome = if (rotulo.isEmpty() || rotulo.startsWith("wa:", ignoreCase = true)) CONTATO_SEM_NOME else rotulo
     val marcador = isContactPreBlock(binding)
+    val ids = if (marcadorAbsorvido == null) listOf(binding.conversationId) else listOf(binding.conversationId, marcadorAbsorvido.conversationId)
     return PessoaBase(
         chave = "w:${binding.conversationId}",
         clientId = null,
-        conversationIds = listOf(binding.conversationId),
+        conversationIds = ids,
         nome = nome,
         naoECliente = true,
         estado = estado,

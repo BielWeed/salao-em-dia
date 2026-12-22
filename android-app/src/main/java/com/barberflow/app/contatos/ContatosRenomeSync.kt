@@ -275,16 +275,27 @@ internal class ContatosRenomeSync(
             existente == null -> {
                 clientes.deleteMessagingBinding(marcador.conversationId)
                 dao.saveMessagingBinding(marcador.copy(conversationId = novoId, displayLabel = rotulo))
+                levarMarcas(marcador.conversationId, novoId)
             }
             // Já há um marcador com a identidade nova (a mesma pessoa bloqueada duas vezes): fica um só, ainda bloqueado.
             isContactPreBlock(existente) -> {
                 clientes.deleteMessagingBinding(marcador.conversationId)
                 dao.saveMessagingBinding(existente.copy(displayLabel = rotulo, clientId = existente.clientId ?: marcador.clientId))
+                levarMarcas(marcador.conversationId, novoId)
             }
             // A identidade nova é de uma conversa de verdade: nunca se mexe nela. O marcador só acompanha o nome.
             else -> dao.saveMessagingBinding(marcador.copy(displayLabel = rotulo))
         }
         return true
+    }
+
+    /** As marcas do marcador acompanham a troca de id; se o destino já tinha a dele, fica a hora mais nova. */
+    private suspend fun levarMarcas(de: String, para: String) {
+        for (marca in listOf(::variosEventKey, ::marcadoEventKey)) {
+            val hora = dao.inboundEventAt(marca(de)) ?: continue
+            dao.deleteInboundEvent(marca(de))
+            gravarMarcaComHora(dao, marca(para), maxOf(hora, dao.inboundEventAt(marca(para)) ?: hora))
+        }
     }
 }
 

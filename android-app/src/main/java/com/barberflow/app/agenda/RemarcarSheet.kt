@@ -68,6 +68,7 @@ import com.barberflow.app.ui.FeedbackNotice
 import com.barberflow.app.ui.FolhaSemVoltarProprio
 import com.barberflow.app.ui.VoltarDaFolha
 import com.barberflow.app.ui.feedbackErrorMessage
+import com.barberflow.app.ui.rememberFechamentoDaFolha
 import com.barberflow.app.ui.runInsideOverlay
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -289,16 +290,21 @@ internal fun RemarcarSheet(
         skipPartiallyExpanded = true,
         confirmValueChange = { target -> target != SheetValue.Hidden || canDismissRemarcarSheet(busyNow) },
     )
+    val fechamento = rememberFechamentoDaFolha(
+        sheetState = sheetState,
+        podeFechar = canDismissRemarcarSheet(host.busy),
+        onFechar = { dispatchRemarcarSheetDismiss(busyNow, onDismiss) },
+    )
 
     ModalBottomSheet(
-        onDismissRequest = { dispatchRemarcarSheetDismiss(host.busy, onDismiss) },
+        onDismissRequest = fechamento.aoDispensar,
         sheetState = sheetState,
         properties = FolhaSemVoltarProprio,
         containerColor = MaterialTheme.colorScheme.surface,
         contentColor = MaterialTheme.colorScheme.onSurface,
         dragHandle = { BottomSheetDefaults.DragHandle(color = AgendaDragHandleColor) },
     ) {
-        VoltarDaFolha(sheetState, podeFechar = canDismissRemarcarSheet(host.busy), onFechar = { dispatchRemarcarSheetDismiss(busyNow, onDismiss) })
+        VoltarDaFolha(fechamento)
         when (sheetStep) {
             RemarcarSheetStep.SUMMARY -> {
             // Passo 1: folha curta com resumo, "Remarcar horário", "Trocar cliente" e "Cancelar agendamento".

@@ -66,7 +66,7 @@ class ClienteSheetsLetraGrandeTest : ClientesSheetHarness() {
         mostrar(fontScale = escala) {
             if (aberta) {
                 ClienteEditarSheet(
-                    cliente = cliente, clientes = todos, nomeNoWhatsApp = nomeNoWhatsApp, remocao = regra, zone = zone, db = db,
+                    cliente = cliente, clientes = todos, nomeNoWhatsApp = nomeNoWhatsApp, conversasDoCliente = emptyList(), remocao = regra, zone = zone, db = db,
                     acoes = acoes, host = hostAgora(), onFechar = { aberta = false }, onUsarCliente = {},
                 )
             }

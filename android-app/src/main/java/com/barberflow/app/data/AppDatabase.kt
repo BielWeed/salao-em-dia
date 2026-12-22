@@ -219,6 +219,7 @@ data class ConversationSessionEntity(
     @Insert(onConflict = OnConflictStrategy.ABORT) suspend fun insertAppointment(value: AppointmentEntity)
     @Insert(onConflict = OnConflictStrategy.IGNORE) suspend fun insertEvent(value: InboundEventEntity): Long
     @Query("SELECT COUNT(*) FROM inbound_events WHERE eventKey=:eventKey") suspend fun inboundEventCount(eventKey: String): Int
+    @Query("SELECT receivedAt FROM inbound_events WHERE eventKey=:eventKey") suspend fun inboundEventAt(eventKey: String): Long?
     @Query("DELETE FROM inbound_events WHERE eventKey=:eventKey") suspend fun deleteInboundEvent(eventKey: String)
     @Insert(onConflict = OnConflictStrategy.IGNORE) suspend fun enqueue(value: OutboxEntity): Long
     @Query("SELECT * FROM bot_settings WHERE singleton=1") fun settings(): Flow<BotSettingsEntity?>

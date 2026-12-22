@@ -230,19 +230,27 @@ internal object ContatosTextos {
     fun desfazerTexto(efeito: EfeitoDesfazer): String {
         val saem = efeito.saem
         val desbloqueados = efeito.desbloqueados
+        val parciais = efeito.desbloqueadosEmParte
         val deixam = efeito.deixamDeSerCliente
         val deixamComHorario = efeito.deixamDeSerClienteComHorario
         val saindo = saem.size + deixam.size + deixamComHorario.size
-        val contagens = ArrayList<String>(2)
+        val contagens = ArrayList<String>(3)
         if (saindo > 0) contagens += if (saindo == 1) "Sai 1 cliente" else "Saem $saindo clientes"
         if (desbloqueados.isNotEmpty()) {
             contagens += if (desbloqueados.size == 1) "1 contato é desbloqueado" else "${desbloqueados.size} contatos são desbloqueados"
         }
-        val frases = ArrayList<String>(6)
+        if (parciais.isNotEmpty()) {
+            contagens += when {
+                desbloqueados.isNotEmpty() -> "${parciais.size} em parte"
+                parciais.size == 1 -> "1 contato é desbloqueado em parte"
+                else -> "${parciais.size} contatos são desbloqueados em parte"
+            }
+        }
+        val frases = ArrayList<String>(8)
         frases += when (contagens.size) {
             0 -> "Ninguém sai nem é desbloqueado."
             1 -> "${contagens[0]}."
-            else -> "${contagens[0]} e ${contagens[1]}."
+            else -> contagens.dropLast(1).joinToString(", ") + " e " + contagens.last() + "."
         }
         if (saem.isNotEmpty()) frases += "${listaDeNomes(saem)} ${if (saem.size == 1) "sai" else "saem"} de Clientes."
         if (deixam.isNotEmpty()) {
@@ -262,12 +270,18 @@ internal object ContatosTextos {
         }
         val ficam = efeito.ficamComoEstao
         if (ficam.isNotEmpty()) frases += if (ficam.size == 1) "Fica como está: ${ficam[0]}." else "Ficam como estão: ${listaDeNomes(ficam)}."
+        val seguem = efeito.seguemBloqueados
+        if (parciais.isNotEmpty()) frases += fraseBloqueioParcial(parciais)
+        if (seguem.isNotEmpty()) {
+            frases += "${listaDeNomes(seguem)} ${if (seguem.size == 1) "continua bloqueado" else "continuam bloqueados"}."
+        }
+        if (parciais.isNotEmpty() || seguem.isNotEmpty()) frases += "Desbloqueie em Clientes."
         return frases.joinToString(" ")
     }
 
     /** O que a tela diz depois de desfazer (no passado, e conta o que não deu para desfazer). */
     fun desfeitoTexto(efeito: EfeitoDesfazer): String {
-        val frases = ArrayList<String>(6)
+        val frases = ArrayList<String>(8)
         val saem = efeito.saem
         if (saem.isNotEmpty()) frases += "${listaDeNomes(saem)} ${if (saem.size == 1) "saiu" else "saíram"} de Clientes."
         val deixam = efeito.deixamDeSerCliente
@@ -290,10 +304,19 @@ internal object ContatosTextos {
         }
         val ficam = efeito.ficamComoEstao
         if (ficam.isNotEmpty()) frases += "${listaDeNomes(ficam)} ${if (ficam.size == 1) "fica como está" else "ficam como estão"}."
+        val parciais = efeito.desbloqueadosEmParte
         val seguem = efeito.seguemBloqueados
+        if (parciais.isNotEmpty()) frases += fraseBloqueioParcial(parciais)
         if (seguem.isNotEmpty()) {
-            frases += "${listaDeNomes(seguem)} ${if (seguem.size == 1) "continua bloqueado" else "continuam bloqueados"}. Desbloqueie em Clientes."
+            frases += "${listaDeNomes(seguem)} ${if (seguem.size == 1) "continua bloqueado" else "continuam bloqueados"}."
         }
+        if (parciais.isNotEmpty() || seguem.isNotEmpty()) frases += "Desbloqueie em Clientes."
         return if (frases.isEmpty()) "Nada para desfazer." else frases.joinToString(" ")
+    }
+
+    private fun fraseBloqueioParcial(nomes: List<String>): String = if (nomes.size == 1) {
+        "${nomes[0]} volta a receber resposta em um dos números; o outro continua bloqueado."
+    } else {
+        "${listaDeNomes(nomes)} voltam a receber resposta em um dos números; os outros continuam bloqueados."
     }
 }

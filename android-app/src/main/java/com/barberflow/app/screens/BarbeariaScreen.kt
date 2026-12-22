@@ -75,6 +75,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.room.withTransaction
 import com.barberflow.app.TeamSchedulePanel
 import com.barberflow.app.agenda.rememberPermitirEncaixeControl
 import com.barberflow.app.barbearia.ServiceSuggestion
@@ -106,6 +107,7 @@ import com.barberflow.app.barbearia.servicePriceErrorMessage
 import com.barberflow.app.ui.FeedbackNotice
 import com.barberflow.app.ui.FolhaSemVoltarProprio
 import com.barberflow.app.ui.VoltarDaFolha
+import com.barberflow.app.ui.rememberFechamentoDaFolha
 import com.barberflow.app.ui.runInsideOverlay
 import com.barberflow.app.ui.shell.BarbeariaSection
 import com.barberflow.app.ui.shell.ScreenColumn
@@ -124,6 +126,61 @@ private const val SERVICE_ACTIVE_UPDATED_MESSAGE =
     "Serviço atualizado. Agendamentos existentes foram preservados."
 private const val PROFESSIONAL_ACTIVE_UPDATED_MESSAGE =
     "Profissional atualizado. Agendamentos existentes foram preservados."
+private const val SERVICE_DELETED_ERROR_MESSAGE =
+    "Este serviço foi apagado. Feche e confira a lista."
+private const val PROFESSIONAL_DELETED_ERROR_MESSAGE =
+    "Este profissional foi apagado. Volte e confira a lista."
+
+private sealed interface ActiveUpdateResult {
+    data object Saved : ActiveUpdateResult
+    data class NeedsConfirmation(val futureCount: Int) : ActiveUpdateResult
+}
+
+private suspend fun setServiceActiveCheckingConflicts(
+    db: AppDatabase,
+    serviceId: String,
+    active: Boolean,
+    nowEpochMs: Long,
+    force: Boolean = false,
+): ActiveUpdateResult = db.withTransaction {
+    val dao = db.dao()
+    val latest = dao.service(serviceId) ?: throw FeedbackNotice(SERVICE_DELETED_ERROR_MESSAGE)
+    if (!active && !force && latest.active) {
+        val futureCount = countFutureConfirmedAppointmentsForService(
+            serviceId = serviceId,
+            appointments = dao.confirmedAppointmentsOverlapping(nowEpochMs, Long.MAX_VALUE),
+            nowEpochMs = nowEpochMs,
+        )
+        if (futureCount > 0) {
+            return@withTransaction ActiveUpdateResult.NeedsConfirmation(futureCount)
+        }
+    }
+    dao.saveService(latest.copy(active = active))
+    ActiveUpdateResult.Saved
+}
+
+private suspend fun setProfessionalActiveCheckingConflicts(
+    db: AppDatabase,
+    professionalId: String,
+    active: Boolean,
+    nowEpochMs: Long,
+    force: Boolean = false,
+): ActiveUpdateResult = db.withTransaction {
+    val dao = db.dao()
+    val latest = dao.professional(professionalId) ?: throw FeedbackNotice(PROFESSIONAL_DELETED_ERROR_MESSAGE)
+    if (!active && !force && latest.active) {
+        val futureCount = countFutureConfirmedAppointmentsForProfessional(
+            professionalId = professionalId,
+            appointments = dao.futureConfirmedAppointmentsForProfessional(professionalId, nowEpochMs),
+            nowEpochMs = nowEpochMs,
+        )
+        if (futureCount > 0) {
+            return@withTransaction ActiveUpdateResult.NeedsConfirmation(futureCount)
+        }
+    }
+    dao.saveProfessional(latest.copy(active = active))
+    ActiveUpdateResult.Saved
+}
 
 @Volatile
 internal var barbeariaNowEpochMs: () -> Long = System::currentTimeMillis
@@ -172,6 +229,8 @@ internal fun BarbeariaScreen(
 
     var selectedProfessionalId by rememberSaveable { mutableStateOf<String?>(null) }
     var editProName by rememberSaveable { mutableStateOf("") }
+    // Guarda o último nome gravado observado: acompanha troca externa sem apagar digitação nem perder texto na rotação.
+    var lastSavedProName by rememberSaveable { mutableStateOf<String?>(null) }
     var editProNameError by rememberSaveable { mutableStateOf<String?>(null) }
     var editProServiceIdsJson by rememberSaveable { mutableStateOf("[]") }
     var editProServicesDirty by rememberSaveable { mutableStateOf(false) }
@@ -184,6 +243,7 @@ internal fun BarbeariaScreen(
     LaunchedEffect(sectionRequest) {
         if (sectionRequest > handledSectionRequest) {
             selectedProfessionalId = null
+            lastSavedProName = null
             editProNameError = null
             confirmDeactivateProId = null
             serviceSheetOpen = false
@@ -203,7 +263,16 @@ internal fun BarbeariaScreen(
         if (data.professionalsLoaded && selectedProfessionalId != null && professionals.none { it.id == selectedProfessionalId }) {
             selectedProfessionalId = null
             editProServicesDirty = false
+            lastSavedProName = null
             confirmDeactivateProId = null
+        }
+    }
+    LaunchedEffect(selectedProfessional?.id, selectedProfessional?.name) {
+        val current = selectedProfessional ?: return@LaunchedEffect
+        if (lastSavedProName != current.name) {
+            editProName = current.name
+            editProNameError = null
+            lastSavedProName = current.name
         }
     }
 
@@ -247,8 +316,7 @@ internal fun BarbeariaScreen(
         }
     }
 
-    fun saveServiceActive(target: ServiceEntity, active: Boolean) {
-        val targetId = target.id
+    fun saveServiceActive(targetId: String, active: Boolean, force: Boolean) {
         serviceSheetError = null
         serviceSheetNotice = null
         host.execute {
@@ -256,23 +324,54 @@ internal fun BarbeariaScreen(
                 serviceSheetNotice = null
                 serviceSheetError = it
             }) {
-                val latest = dao.service(targetId) ?: target
-                dao.saveService(latest.copy(active = active))
-                withContext(Dispatchers.Main) {
-                    serviceSheetError = null
-                    serviceSheetNotice = SERVICE_ACTIVE_UPDATED_MESSAGE
+                when (
+                    val result = setServiceActiveCheckingConflicts(
+                        db = db,
+                        serviceId = targetId,
+                        active = active,
+                        nowEpochMs = barbeariaNowEpochMs(),
+                        force = force,
+                    )
+                ) {
+                    is ActiveUpdateResult.NeedsConfirmation -> {
+                        withContext(Dispatchers.Main) {
+                            confirmDeactivateServiceId = targetId
+                            confirmDeactivateServiceCount = result.futureCount
+                        }
+                        ""
+                    }
+                    ActiveUpdateResult.Saved -> {
+                        withContext(Dispatchers.Main) {
+                            serviceSheetError = null
+                            serviceSheetNotice = SERVICE_ACTIVE_UPDATED_MESSAGE
+                        }
+                        ""
+                    }
                 }
-                ""
             }
         }
     }
 
-    fun saveProfessionalActive(target: ProfessionalEntity, active: Boolean) {
-        val targetId = target.id
+    fun saveProfessionalActive(targetId: String, active: Boolean, force: Boolean) {
         host.execute {
-            val latest = dao.professional(targetId) ?: target
-            dao.saveProfessional(latest.copy(active = active))
-            PROFESSIONAL_ACTIVE_UPDATED_MESSAGE
+            when (
+                val result = setProfessionalActiveCheckingConflicts(
+                    db = db,
+                    professionalId = targetId,
+                    active = active,
+                    nowEpochMs = barbeariaNowEpochMs(),
+                    force = force,
+                )
+            ) {
+                is ActiveUpdateResult.NeedsConfirmation -> {
+                    withContext(Dispatchers.Main) {
+                        confirmDeactivateProId = targetId
+                        confirmDeactivateProCount = result.futureCount
+                    }
+                    ""
+                }
+                ActiveUpdateResult.Saved -> PROFESSIONAL_ACTIVE_UPDATED_MESSAGE
+            }
         }
     }
 
@@ -288,6 +387,7 @@ internal fun BarbeariaScreen(
     BackHandler(enabled = selectedProfessional != null) {
         selectedProfessionalId = null
         editProServicesDirty = false
+        lastSavedProName = null
         confirmDeactivateProId = null
     }
 
@@ -344,53 +444,28 @@ internal fun BarbeariaScreen(
                 if (error == null) {
                     val targetId = selectedProfessional.id
                     host.execute {
-                        if (hasDuplicateProfessionalName(trimmed, dao.professionals().first(), excludingId = targetId)) {
-                            throw FeedbackNotice(DUPLICATE_PROFESSIONAL_NAME_MESSAGE)
+                        db.withTransaction {
+                            val latest = dao.professional(targetId)
+                                ?: throw FeedbackNotice(PROFESSIONAL_DELETED_ERROR_MESSAGE)
+                            if (hasDuplicateProfessionalName(trimmed, dao.professionals().first(), excludingId = targetId)) {
+                                throw FeedbackNotice(DUPLICATE_PROFESSIONAL_NAME_MESSAGE)
+                            }
+                            dao.saveProfessional(latest.copy(name = trimmed))
                         }
-                        val latest = dao.professional(targetId) ?: selectedProfessional
-                        dao.saveProfessional(latest.copy(name = trimmed))
+                        withContext(Dispatchers.Main) {
+                            if (selectedProfessionalId == targetId) {
+                                lastSavedProName = trimmed
+                                if (editProName.trim() == trimmed) {
+                                    editProName = trimmed
+                                }
+                            }
+                        }
                         "Profissional salvo."
                     }
                 }
             },
             onToggleActive = { active ->
-                if (!active) {
-                    if (data.appointmentsLoaded) {
-                        val futureCount = countFutureConfirmedAppointmentsForProfessional(
-                            professionalId = selectedProfessional.id,
-                            appointments = data.appointments,
-                            nowEpochMs = barbeariaNowEpochMs(),
-                        )
-                        if (futureCount > 0) {
-                            confirmDeactivateProId = selectedProfessional.id
-                            confirmDeactivateProCount = futureCount
-                        } else {
-                            saveProfessionalActive(selectedProfessional, active = false)
-                        }
-                    } else {
-                        val target = selectedProfessional
-                        host.execute {
-                            val futureCount = countFutureConfirmedAppointmentsForProfessional(
-                                professionalId = target.id,
-                                appointments = dao.appointments().first(),
-                                nowEpochMs = barbeariaNowEpochMs(),
-                            )
-                            if (futureCount > 0) {
-                                withContext(Dispatchers.Main) {
-                                    confirmDeactivateProId = target.id
-                                    confirmDeactivateProCount = futureCount
-                                }
-                                ""
-                            } else {
-                                val latest = dao.professional(target.id) ?: target
-                                dao.saveProfessional(latest.copy(active = false))
-                                PROFESSIONAL_ACTIVE_UPDATED_MESSAGE
-                            }
-                        }
-                    }
-                } else {
-                    saveProfessionalActive(selectedProfessional, active = true)
-                }
+                saveProfessionalActive(selectedProfessional.id, active = active, force = active)
             },
             onToggleService = { svcId, checked ->
                 val updated = if (checked) selectedProServiceIds + svcId else selectedProServiceIds - svcId
@@ -409,6 +484,7 @@ internal fun BarbeariaScreen(
             onBack = {
                 selectedProfessionalId = null
                 editProServicesDirty = false
+                lastSavedProName = null
                 confirmDeactivateProId = null
             },
         )
@@ -550,6 +626,7 @@ internal fun BarbeariaScreen(
                                 onClick = {
                                     selectedProfessionalId = person.id
                                     editProName = person.name
+                                    lastSavedProName = person.name
                                     editProNameError = null
                                     editProServiceIdsJson = encodeIdSet(
                                         data.professionalServices.filter { it.professionalId == person.id }.map { it.serviceId },
@@ -653,14 +730,19 @@ internal fun BarbeariaScreen(
                 confirmDeactivateServiceId = null
             }
         }
+        val fechamento = rememberFechamentoDaFolha(
+            sheetState = sheetState,
+            podeFechar = canDismissBarbeariaSheet(host.busy),
+            onFechar = closeSheet,
+        )
         ModalBottomSheet(
-            onDismissRequest = closeSheet,
+            onDismissRequest = fechamento.aoDispensar,
             sheetState = sheetState,
             properties = FolhaSemVoltarProprio,
             containerColor = MaterialTheme.colorScheme.surface,
             shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
         ) {
-            VoltarDaFolha(sheetState, podeFechar = canDismissBarbeariaSheet(host.busy), onFechar = closeSheet)
+            VoltarDaFolha(fechamento)
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -831,54 +913,7 @@ internal fun BarbeariaScreen(
                                 enabled = !host.busy,
                                 role = Role.Switch,
                                 onValueChange = { active ->
-                                    if (!active) {
-                                        if (data.appointmentsLoaded) {
-                                            val futureCount = countFutureConfirmedAppointmentsForService(
-                                                serviceId = editingService.id,
-                                                appointments = data.appointments,
-                                                nowEpochMs = barbeariaNowEpochMs(),
-                                            )
-                                            if (futureCount > 0) {
-                                                confirmDeactivateServiceId = editingService.id
-                                                confirmDeactivateServiceCount = futureCount
-                                            } else {
-                                                saveServiceActive(editingService, active = false)
-                                            }
-                                        } else {
-                                            val target = editingService
-                                            serviceSheetError = null
-                                            serviceSheetNotice = null
-                                            host.execute {
-                                                runInsideOverlay(onError = {
-                                                    serviceSheetNotice = null
-                                                    serviceSheetError = it
-                                                }) {
-                                                    val futureCount = countFutureConfirmedAppointmentsForService(
-                                                        serviceId = target.id,
-                                                        appointments = dao.appointments().first(),
-                                                        nowEpochMs = barbeariaNowEpochMs(),
-                                                    )
-                                                    if (futureCount > 0) {
-                                                        withContext(Dispatchers.Main) {
-                                                            confirmDeactivateServiceId = target.id
-                                                            confirmDeactivateServiceCount = futureCount
-                                                        }
-                                                        ""
-                                                    } else {
-                                                        val latest = dao.service(target.id) ?: target
-                                                        dao.saveService(latest.copy(active = false))
-                                                        withContext(Dispatchers.Main) {
-                                                            serviceSheetError = null
-                                                            serviceSheetNotice = SERVICE_ACTIVE_UPDATED_MESSAGE
-                                                        }
-                                                        ""
-                                                    }
-                                                }
-                                            }
-                                        }
-                                    } else {
-                                        saveServiceActive(editingService, active = true)
-                                    }
+                                    saveServiceActive(editingService.id, active = active, force = active)
                                 },
                             ),
                         verticalAlignment = Alignment.CenterVertically,
@@ -954,28 +989,35 @@ internal fun BarbeariaScreen(
                                     serviceSheetNotice = null
                                     serviceSheetError = it
                                 }) {
-                                    if (hasDuplicateServiceName(trimmedName, dao.services().first(), excludingId = existingId)) {
-                                        throw FeedbackNotice(DUPLICATE_SERVICE_NAME_MESSAGE)
-                                    }
-                                    // Editar não pode reativar um serviço que o dono desativou: preserva o `active` do banco.
-                                    val previous = existingId?.let { dao.service(it) }
-                                    val active = previous?.active ?: true
-                                    // Sem exigir preço anterior > 0: em 35 → 0 → 40 os horários guardados a 35 continuam a 35 e o aviso vale.
-                                    val futureCount = if (previous != null && previous.priceCents != parsedCents) {
-                                        countFutureFrozenPriceAppointmentsForService(
-                                            serviceId = targetId,
-                                            appointments = dao.appointments().first(),
-                                            nowEpochMs = barbeariaNowEpochMs(),
-                                            newPriceCents = parsedCents,
+                                    val futureCount = db.withTransaction {
+                                        // Editar não pode reativar um serviço que o dono desativou nem recriar um já apagado.
+                                        val previous = existingId?.let { dao.service(it) }
+                                        if (existingId != null && previous == null) {
+                                            throw FeedbackNotice(SERVICE_DELETED_ERROR_MESSAGE)
+                                        }
+                                        if (hasDuplicateServiceName(trimmedName, dao.services().first(), excludingId = existingId)) {
+                                            throw FeedbackNotice(DUPLICATE_SERVICE_NAME_MESSAGE)
+                                        }
+                                        val active = previous?.active ?: true
+                                        // Sem exigir preço anterior > 0: em 35 → 0 → 40 os horários guardados a 35 continuam a 35 e o aviso vale.
+                                        val nowEpochMs = barbeariaNowEpochMs()
+                                        val frozenCount = if (previous != null && previous.priceCents != parsedCents) {
+                                            countFutureFrozenPriceAppointmentsForService(
+                                                serviceId = targetId,
+                                                appointments = dao.confirmedAppointmentsOverlapping(nowEpochMs, Long.MAX_VALUE),
+                                                nowEpochMs = nowEpochMs,
+                                                newPriceCents = parsedCents,
+                                            )
+                                        } else {
+                                            0
+                                        }
+                                        saveServiceWithProfessionals(
+                                            db = db,
+                                            service = ServiceEntity(targetId, trimmedName, parsedDuration, parsedCents, active),
+                                            professionalIds = selectedProIds,
                                         )
-                                    } else {
-                                        0
+                                        frozenCount
                                     }
-                                    saveServiceWithProfessionals(
-                                        db = db,
-                                        service = ServiceEntity(targetId, trimmedName, parsedDuration, parsedCents, active),
-                                        professionalIds = selectedProIds,
-                                    )
                                     if (futureCount > 0) {
                                         priceChangeNotice = servicePriceChangedWithFutureAppointmentsMessage(futureCount)
                                     }
@@ -1043,14 +1085,19 @@ internal fun BarbeariaScreen(
                 newProSaveError = null
             }
         }
+        val fechamento = rememberFechamentoDaFolha(
+            sheetState = sheetState,
+            podeFechar = canDismissBarbeariaSheet(host.busy),
+            onFechar = closeSheet,
+        )
         ModalBottomSheet(
-            onDismissRequest = closeSheet,
+            onDismissRequest = fechamento.aoDispensar,
             sheetState = sheetState,
             properties = FolhaSemVoltarProprio,
             containerColor = MaterialTheme.colorScheme.surface,
             shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
         ) {
-            VoltarDaFolha(sheetState, podeFechar = canDismissBarbeariaSheet(host.busy), onFechar = closeSheet)
+            VoltarDaFolha(fechamento)
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1216,7 +1263,7 @@ internal fun BarbeariaScreen(
                     onClick = {
                         val target = confirmDeactivateService
                         confirmDeactivateServiceId = null
-                        saveServiceActive(target, active = false)
+                        saveServiceActive(target.id, active = false, force = true)
                     },
                 ) {
                     Text("Desativar")
@@ -1248,7 +1295,7 @@ internal fun BarbeariaScreen(
                     onClick = {
                         val target = confirmDeactivatePro
                         confirmDeactivateProId = null
-                        saveProfessionalActive(target, active = false)
+                        saveProfessionalActive(target.id, active = false, force = true)
                     },
                 ) {
                     Text("Desativar")

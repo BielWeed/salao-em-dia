@@ -11,6 +11,8 @@ import androidx.activity.compose.setContent
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.ExperimentalComposeUiApi
@@ -31,6 +33,7 @@ import com.barberflow.app.screens.ScreenHost
 import com.barberflow.app.screens.barbeariaNowEpochMs
 import com.barberflow.app.screens.canDismissBarbeariaSheet
 import com.barberflow.app.ui.theme.BarberTheme
+import kotlinx.coroutines.CompletableDeferred
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -43,6 +46,7 @@ import org.robolectric.Robolectric
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.android.controller.ActivityController
 import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowChoreographer
 import org.robolectric.shadows.ShadowDialog
 import java.time.Duration
 import java.time.LocalDate
@@ -186,10 +190,35 @@ class BarbeariaSheetBusyDismissTest {
     private fun BarbeariaSheetBusyTestActivity.isDisabled(label: String): Boolean =
         findButton(label).config.contains(SemanticsProperties.Disabled)
 
-    private fun BarbeariaSheetBusyTestActivity.click(label: String) {
+    private fun BarbeariaSheetBusyTestActivity.tap(label: String) {
         val node = findButton(label)
         val ret = node.config[SemanticsActions.OnClick].action!!.invoke()
         check(ret) { "o botão '$label' recusou o toque" }
+    }
+
+    private fun BarbeariaSheetBusyTestActivity.tapOutsideSheet() {
+        val scrim = roots(this).last().walk().firstOrNull { node ->
+            node.config.contains(SemanticsActions.OnClick) &&
+                node.config.getOrNull(SemanticsProperties.Text).isNullOrEmpty() &&
+                !node.config.getOrNull(SemanticsProperties.ContentDescription).isNullOrEmpty()
+        } ?: error("nenhum scrim encontrado na janela da folha")
+        val ret = scrim.config[SemanticsActions.OnClick].action!!.invoke()
+        check(ret) { "o toque fora da folha foi recusado" }
+    }
+
+    /** Sem isto o Robolectric roda a descida inteira num idle só, e não existe "enquanto a folha desce". */
+    private fun umQuadroPorVez() {
+        ShadowChoreographer.setPaused(true)
+        ShadowChoreographer.setFrameDelay(Duration.ofMillis(16))
+    }
+
+    private fun advance(millis: Long) {
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(millis))
+        flushPendingLayout()
+    }
+
+    private fun BarbeariaSheetBusyTestActivity.click(label: String) {
+        tap(label)
         settle()
     }
 
@@ -362,6 +391,172 @@ class BarbeariaSheetBusyDismissTest {
             texts(activity).none { it == "Novo profissional" }
         }
         activity.doesNotShow("Novo profissional", "Adicionar profissional")
+    }
+
+    @Test
+    fun `BarbeariaScreen service sheet returns to screen when tapping outside and saving while it slides down`() {
+        val data = AppData(
+            services = listOf(ServiceEntity("s-barba", "Barba completa", 30, 4_000L, active = true)),
+            professionals = listOf(ProfessionalEntity("p-bruno", "Bruno", active = true)),
+            clients = emptyList(),
+            appointments = emptyList(),
+            workingHours = emptyList(),
+            timeBlocks = emptyList(),
+            messagingBindings = emptyList(),
+            botSettings = null,
+            zone = zone,
+        )
+        var busy by mutableStateOf(false)
+        val releaseSave = CompletableDeferred<Unit>()
+        val expectedError = "Este serviço foi apagado. Feche e confira a lista."
+
+        val activity = launch {
+            val scope = rememberCoroutineScope()
+            val runExecute = remember(scope) {
+                operationalExecute(
+                    scope = scope,
+                    onBusyChange = { busy = it },
+                    onFeedback = { _, _ -> },
+                )
+            }
+            BarbeariaScreen(
+                db = db,
+                data = data,
+                host = ScreenHost(
+                    busy = busy,
+                    execute = { block ->
+                        runExecute {
+                            releaseSave.await()
+                            block()
+                        }
+                    },
+                    navigate = {},
+                    onOpenAppointment = {},
+                ),
+            )
+        }
+
+        activity.shows("Serviços", "Barba completa")
+        activity.click("Barba completa")
+        activity.shows("Editar serviço", "Salvar serviço", "Cancelar")
+
+        val sheetDialog = ShadowDialog.getShownDialogs().lastOrNull { it.isShowing } as? ComponentDialog
+        assertNotNull("esperava folha de serviço aberta", sheetDialog)
+        repeat(5) { settle() }
+        val topBeforeDismiss = activity.topOf("Salvar serviço")
+        umQuadroPorVez()
+
+        // Toca fora da folha e, enquanto ela desce, toca em Salvar serviço.
+        activity.tapOutsideSheet()
+        repeat(4) { advance(20) }
+        assertTrue("esperava a folha já descendo antes do toque em Salvar", activity.topOf("Salvar serviço") > topBeforeDismiss)
+        activity.tap("Salvar serviço")
+        advance(20)
+        assertTrue("salvar precisa marcar busy = true", busy)
+
+        // Mesmo depois do tempo inteiro da descida, a folha tem de voltar para a tela em vez de ficar invisível.
+        repeat(12) { settle() }
+        assertTrue("folha não pode fechar enquanto grava", sheetDialog!!.isShowing)
+        activity.assertStayedAt(topBeforeDismiss, "Salvar serviço", "tocar fora e salvar na descida")
+
+        // A gravação falha (serviço não está no banco): o erro aparece com a folha no lugar.
+        releaseSave.complete(Unit)
+        awaitCondition("gravação precisa terminar") { !busy }
+        activity.shows("Editar serviço", expectedError)
+        activity.assertStayedAt(topBeforeDismiss, "Salvar serviço", "erro após tocar fora e salvar")
+
+        // Com o app livre depois do erro, tocar fora volta a fechar normalmente.
+        activity.tapOutsideSheet()
+        awaitCondition("tocar fora deve fechar a folha depois do erro") {
+            texts(activity).none { it == "Editar serviço" }
+        }
+        activity.doesNotShow("Editar serviço", "Salvar serviço")
+    }
+
+    @Test
+    fun `BarbeariaScreen service sheet returns to screen when back and save race and save fails before hide finishes`() {
+        val data = AppData(
+            services = listOf(ServiceEntity("s-sobrancelha", "Sobrancelha", 20, 2_500L, active = true)),
+            professionals = listOf(ProfessionalEntity("p-lucas", "Lucas", active = true)),
+            clients = emptyList(),
+            appointments = emptyList(),
+            workingHours = emptyList(),
+            timeBlocks = emptyList(),
+            messagingBindings = emptyList(),
+            botSettings = null,
+            zone = zone,
+        )
+        var busy by mutableStateOf(false)
+        val releaseSave = CompletableDeferred<Unit>()
+        val expectedError = "Este serviço foi apagado. Feche e confira a lista."
+
+        val activity = launch {
+            val scope = rememberCoroutineScope()
+            val runExecute = remember(scope) {
+                operationalExecute(
+                    scope = scope,
+                    onBusyChange = { busy = it },
+                    onFeedback = { _, _ -> },
+                )
+            }
+            BarbeariaScreen(
+                db = db,
+                data = data,
+                host = ScreenHost(
+                    busy = busy,
+                    execute = { block ->
+                        runExecute {
+                            releaseSave.await()
+                            block()
+                        }
+                    },
+                    navigate = {},
+                    onOpenAppointment = {},
+                ),
+            )
+        }
+
+        activity.shows("Serviços", "Sobrancelha")
+        activity.click("Sobrancelha")
+        activity.shows("Editar serviço", "Salvar serviço", "Cancelar")
+
+        val sheetDialog = ShadowDialog.getShownDialogs().lastOrNull { it.isShowing } as? ComponentDialog
+        assertNotNull("esperava folha de serviço aberta", sheetDialog)
+        repeat(5) { settle() }
+        val topBeforeDismiss = activity.topOf("Salvar serviço")
+        umQuadroPorVez()
+
+        // Aperta Voltar e, com a folha descendo, toca em Salvar; a gravação falha ANTES de a descida acabar.
+        sheetDialog!!.onBackPressedDispatcher.onBackPressed()
+        repeat(4) { advance(20) }
+        assertTrue("esperava a folha já descendo antes do toque em Salvar", activity.topOf("Salvar serviço") > topBeforeDismiss)
+        activity.tap("Salvar serviço")
+        advance(20)
+        assertTrue("salvar precisa marcar busy = true durante a descida", busy)
+
+        // Libera a gravação para falhar sem avançar o relógio da animação: busy volta a false antes de hide() terminar.
+        releaseSave.complete(Unit)
+        var tries = 0
+        while (busy && tries++ < 80) {
+            Thread.sleep(25)
+            shadowOf(Looper.getMainLooper()).idle()
+            flushPendingLayout()
+        }
+        assertFalse("gravação precisa ter falhado antes de a descida acabar", busy)
+        advance(20)
+
+        // Deixa toda animação terminar: a folha tem de voltar ao lugar exibindo o erro, e não fechar.
+        repeat(12) { settle() }
+        assertTrue("folha precisa continuar aberta para mostrar o erro", sheetDialog.isShowing)
+        activity.shows("Editar serviço", expectedError)
+        activity.assertStayedAt(topBeforeDismiss, "Salvar serviço", "voltar com gravação que falha na descida")
+
+        // Depois de ver o erro, apertar Voltar de novo fecha a folha normalmente.
+        sheetDialog.onBackPressedDispatcher.onBackPressed()
+        awaitCondition("voltar deve fechar a folha depois do erro") {
+            texts(activity).none { it == "Editar serviço" }
+        }
+        activity.doesNotShow("Editar serviço", "Salvar serviço")
     }
 
     @Test

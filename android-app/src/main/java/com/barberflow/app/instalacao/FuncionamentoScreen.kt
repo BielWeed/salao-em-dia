@@ -52,6 +52,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import com.barberflow.app.HealthPanel
 import com.barberflow.app.data.AppDatabase
+import com.barberflow.app.data.DataMaintenanceLock
 import com.barberflow.app.messaging.DismissedConfirmationWarning
 import com.barberflow.app.messaging.MessagingSettings
 import com.barberflow.app.messaging.StoppedWithoutWarning
@@ -59,6 +60,7 @@ import com.barberflow.app.messaging.StoppedWithoutWarningCounts
 import com.barberflow.app.messaging.rememberRobotStatus
 import com.barberflow.app.saveBusinessTimezone
 import com.barberflow.app.screens.Execute
+import com.barberflow.app.ui.FeedbackNotice
 import com.barberflow.app.ui.theme.BarberColors
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -201,6 +203,7 @@ internal fun FuncionamentoPanel(
         }
     }
 
+    val uncertainCount = if (health.failed) 0L else (health.outbox?.uncertain ?: 0L).coerceAtLeast(0L)
     val showGeneralDiagnostic = dismissedWarnings.isEmpty() ||
         dismissedWarnings.none { it.message == lastDiagnostic.trim() }
 
@@ -217,7 +220,7 @@ internal fun FuncionamentoPanel(
                 color = MaterialTheme.colorScheme.onSurface,
                 modifier = Modifier.semantics { heading() },
             )
-            if (dismissedWarnings.isNotEmpty()) {
+            if (uncertainCount > 0L || dismissedWarnings.isNotEmpty()) {
                 Surface(
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(12.dp),
@@ -231,6 +234,17 @@ internal fun FuncionamentoPanel(
                             .padding(12.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
+                        if (uncertainCount > 0L) {
+                            Text(
+                                text = if (uncertainCount == 1L) {
+                                    "1 resposta com resultado incerto. Confira a conversa no WhatsApp."
+                                } else {
+                                    "$uncertainCount respostas com resultado incerto. Confira as conversas no WhatsApp."
+                                },
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                            )
+                        }
                         dismissedWarnings.forEach { warning ->
                             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                 Text(
@@ -257,20 +271,43 @@ internal fun FuncionamentoPanel(
                             modifier = Modifier.heightIn(min = 48.dp),
                             onClick = {
                                 execute {
+                                    // Sob a mesma trava do envio: não marca como falha uma resposta ainda em envio
+                                    // nem limpa avisos durante restauração ou exclusão.
+                                    val updated = DataMaintenanceLock.withProcessingIfIdle {
+                                        db.dao().acknowledgeUncertainOutbox()
+                                    } ?: throw FeedbackNotice(
+                                        "Não foi possível marcar como conferido agora. Tente novamente.",
+                                    )
                                     val cleared = settings.clearDismissedConfirmationWarnings()
+                                    val nextDismissed = settings.dismissedConfirmationWarnings
                                     val (nextDiagnostic, nextDiagnosticAt) =
                                         settings.lastDiagnostic to settings.lastDiagnosticAt
                                     withContext(Dispatchers.Main) {
-                                        dismissedWarnings = emptyList()
+                                        dismissedWarnings = nextDismissed
                                         lastDiagnostic = nextDiagnostic
                                         lastDiagnosticAt = nextDiagnosticAt
                                         healthPanelRefresh++
+                                    }
+                                    val nextHealth = try {
+                                        readInstallationHealth(context, db)
+                                    } catch (cancelled: CancellationException) {
+                                        throw cancelled
+                                    } catch (_: Exception) {
+                                        null
+                                    }
+                                    withContext(Dispatchers.Main) {
+                                        if (nextHealth != null) health = nextHealth
                                         refreshTick++
                                     }
-                                    if (cleared > 0) {
-                                        "Avisos de confirmação marcados como conferidos. Nada foi reenviado."
-                                    } else {
-                                        "Nenhum aviso de confirmação pendente."
+                                    when {
+                                        updated > 0 && cleared > 0 ->
+                                            "Respostas incertas e avisos de confirmação marcados como conferidos. Nada foi reenviado."
+                                        updated > 0 ->
+                                            "Respostas incertas marcadas como conferidas. Nada foi reenviado."
+                                        cleared > 0 ->
+                                            "Avisos de confirmação marcados como conferidos. Nada foi reenviado."
+                                        else ->
+                                            "Nenhum aviso pendente."
                                     }
                                 }
                             },

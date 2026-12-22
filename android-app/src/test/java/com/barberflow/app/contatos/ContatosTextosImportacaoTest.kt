@@ -13,7 +13,8 @@ class ContatosTextosImportacaoTest {
         seguem: List<String> = emptyList(),
         deixam: List<String> = emptyList(),
         deixamComHorario: List<String> = emptyList(),
-    ) = EfeitoDesfazer(saem, desbloqueados, continuam, ficam, seguem, deixam, deixamComHorario)
+        parciais: List<String> = emptyList(),
+    ) = EfeitoDesfazer(saem, desbloqueados, continuam, ficam, seguem, deixam, deixamComHorario, parciais)
 
     @Test
     fun `undo tells who stops being a client and keeps the conversation`() {
@@ -192,6 +193,65 @@ class ContatosTextosImportacaoTest {
         assertEquals(
             "Bloqueado. O número também está em A, B, C, D e mais 1, que já escreveram. Se for a mesma pessoa, bloqueie as conversas dela em Clientes.",
             ContatosTextos.bloqueadoDetalhe(jaEstava = false, outrosQueEscreveram = listOf("A", "B", "C", "D", "E")),
+        )
+    }
+
+    @Test
+    fun `the question before undo also says who stays blocked in singular and plural`() {
+        assertEquals(
+            "Ninguém sai nem é desbloqueado. Gelo continua bloqueado. Desbloqueie em Clientes.",
+            ContatosTextos.desfazerTexto(efeito(seguem = listOf("Gelo"))),
+        )
+        assertEquals(
+            "Sai 1 cliente. Carlos Mendes sai de Clientes. Gelo e João continuam bloqueados. Desbloqueie em Clientes.",
+            ContatosTextos.desfazerTexto(efeito(saem = listOf("Carlos Mendes"), seguem = listOf("Gelo", "João"))),
+        )
+    }
+
+    @Test
+    fun `partial unblock in singular and plural never says nobody is unblocked`() {
+        val singular = efeito(parciais = listOf("João"))
+        assertEquals(
+            "1 contato é desbloqueado em parte. João volta a receber resposta em um dos números; o outro continua bloqueado. Desbloqueie em Clientes.",
+            ContatosTextos.desfazerTexto(singular),
+        )
+        assertEquals(
+            "João volta a receber resposta em um dos números; o outro continua bloqueado. Desbloqueie em Clientes.",
+            ContatosTextos.desfeitoTexto(singular),
+        )
+
+        val plural = efeito(parciais = listOf("João", "Pedro"))
+        assertEquals(
+            "2 contatos são desbloqueados em parte. João e Pedro voltam a receber resposta em um dos números; os outros continuam bloqueados. Desbloqueie em Clientes.",
+            ContatosTextos.desfazerTexto(plural),
+        )
+        assertEquals(
+            "João e Pedro voltam a receber resposta em um dos números; os outros continuam bloqueados. Desbloqueie em Clientes.",
+            ContatosTextos.desfeitoTexto(plural),
+        )
+
+        val comTodos = efeito(
+            saem = listOf("Carlos Mendes"),
+            desbloqueados = listOf("Mãe"),
+            parciais = listOf("João"),
+            seguem = listOf("Gelo"),
+        )
+        assertEquals(
+            "Sai 1 cliente, 1 contato é desbloqueado e 1 em parte. Carlos Mendes sai de Clientes. Mãe volta a receber resposta do robô. " +
+                "João volta a receber resposta em um dos números; o outro continua bloqueado. Gelo continua bloqueado. Desbloqueie em Clientes.",
+            ContatosTextos.desfazerTexto(comTodos),
+        )
+        assertEquals(
+            "Carlos Mendes saiu de Clientes. Mãe volta a receber resposta do robô. " +
+                "João volta a receber resposta em um dos números; o outro continua bloqueado. Gelo continua bloqueado. Desbloqueie em Clientes.",
+            ContatosTextos.desfeitoTexto(comTodos),
+        )
+
+        val clienteEParcial = efeito(saem = listOf("Carlos Mendes"), parciais = listOf("João", "Pedro"))
+        assertEquals(
+            "Sai 1 cliente e 2 contatos são desbloqueados em parte. Carlos Mendes sai de Clientes. " +
+                "João e Pedro voltam a receber resposta em um dos números; os outros continuam bloqueados. Desbloqueie em Clientes.",
+            ContatosTextos.desfazerTexto(clienteEParcial),
         )
     }
 }

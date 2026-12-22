@@ -4,10 +4,19 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ModalBottomSheetProperties
 import androidx.compose.material3.SheetState
+import androidx.compose.material3.SheetValue
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 
 /**
@@ -19,30 +28,137 @@ import kotlinx.coroutines.launch
 internal val FolhaSemVoltarProprio = ModalBottomSheetProperties(shouldDismissOnBackPress = false)
 
 /**
- * O voltar do celular numa folha aberta com [FolhaSemVoltarProprio]. Chamar DENTRO do conteúdo da folha: é a janela dela que recebe o
- * voltar, e um BackHandler do lado de fora nunca é chamado. Enquanto [podeFechar] é falso o voltar é engolido. Com [passoAnterior] a
- * folha só volta um passo; sem ele, desliza para fora e chama [onFechar].
+ * Coordena o fechamento de uma folha (tocar fora, arrastar e voltar do celular) com gravações em andamento.
+ *
+ * Resolve duas corridas da material3 1.3.1:
+ * 1. Tocar fora/arrastar e salvar enquanto a folha desce: a biblioteca termina `hide()` (chamando `onDismissRequest` ou deixando a folha
+ *    deslizada para fora) sem chamar `show()`. Ao recusar o fechamento ou ver uma gravação começar durante a descida, a folha volta.
+ * 2. Voltar/tocar fora e salvar com a gravação falhando antes de `hide()` acabar: `podeFechar` já voltou a verdadeiro, mas como uma
+ *    gravação começou durante a descida, a folha volta para mostrar o erro (se deu certo, a própria tela tira a folha da composição e
+ *    cancela o escopo).
  */
 @OptIn(ExperimentalMaterial3Api::class)
-@Composable
-internal fun VoltarDaFolha(
-    sheetState: SheetState,
-    podeFechar: Boolean,
-    onFechar: () -> Unit,
-    passoAnterior: (() -> Unit)? = null,
+internal class FechamentoDaFolha internal constructor(
+    private val sheetState: SheetState,
+    private val escopo: CoroutineScope,
+    podeFecharInicial: Boolean,
+    onFecharInicial: () -> Unit,
 ) {
-    val escopo = rememberCoroutineScope()
-    val podeFecharAgora by rememberUpdatedState(podeFechar)
-    val fecharAgora by rememberUpdatedState(onFechar)
-    BackHandler {
+    internal var podeFecharAgora by mutableStateOf(podeFecharInicial)
+    internal var gravacoesIniciadas by mutableIntStateOf(0)
+    internal var fecharAgora: () -> Unit = onFecharInicial
+
+    // Só passa a vigiar a folha depois que a animação inicial de abertura saiu de Hidden (abrir já ocupado não muda nada).
+    private var jaAbriu = false
+    private var gravacoesNaDescida: Int? = null
+    private var descidaRecusada = false
+    private var fechou = false
+    private var reabrirJob: Job? = null
+
+    val aoDispensar: () -> Unit = {
+        val interrompida = descidaRecusada || (gravacoesNaDescida != null && gravacoesNaDescida != gravacoesIniciadas)
+        if (!podeFecharAgora || interrompida) {
+            descidaRecusada = true
+            reabrir()
+        } else {
+            fecharUmaVez()
+        }
+    }
+
+    internal fun voltar(passoAnterior: (() -> Unit)?) {
         when {
             !podeFecharAgora -> Unit
             passoAnterior != null -> passoAnterior()
-            else -> escopo.launch {
-                sheetState.hide()
-                // Salvar e voltar quase juntos: a gravação começou com a folha já deslizando. Ela volta, senão um erro ficaria escondido.
-                if (!podeFecharAgora) sheetState.show()
-            }.invokeOnCompletion { if (!sheetState.isVisible) fecharAgora() }
+            else -> {
+                val base = gravacoesIniciadas
+                escopo.launch {
+                    if (!podeFecharAgora || gravacoesIniciadas != base) return@launch
+                    gravacoesNaDescida = base
+                    sheetState.hide()
+                    if (!podeFecharAgora || descidaRecusada || gravacoesIniciadas != base) {
+                        descidaRecusada = true
+                        reabrir()
+                    } else if (!sheetState.isVisible) {
+                        fecharUmaVez()
+                    }
+                }
+            }
         }
     }
+
+    internal suspend fun vigiar() {
+        snapshotFlow {
+            EstadoDescida(
+                indoEsconder = sheetState.targetValue == SheetValue.Hidden,
+                podeFechar = podeFecharAgora,
+                gravacoes = gravacoesIniciadas,
+            )
+        }.collect { estado ->
+            if (!estado.indoEsconder) {
+                jaAbriu = true
+                gravacoesNaDescida = null
+                descidaRecusada = false
+                fechou = false
+                return@collect
+            }
+            if (!jaAbriu) return@collect
+            val base = gravacoesNaDescida ?: estado.gravacoes.also { gravacoesNaDescida = it }
+            if (!estado.podeFechar || estado.gravacoes != base) {
+                descidaRecusada = true
+                reabrir()
+            }
+        }
+    }
+
+    private fun reabrir() {
+        if (reabrirJob?.isActive == true) return
+        reabrirJob = escopo.launch { sheetState.show() }
+    }
+
+    private fun fecharUmaVez() {
+        if (fechou) return
+        fechou = true
+        fecharAgora()
+    }
+
+    private data class EstadoDescida(
+        val indoEsconder: Boolean,
+        val podeFechar: Boolean,
+        val gravacoes: Int,
+    )
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun rememberFechamentoDaFolha(
+    sheetState: SheetState,
+    podeFechar: Boolean,
+    onFechar: () -> Unit,
+): FechamentoDaFolha {
+    val escopo = rememberCoroutineScope()
+    val fechamento = remember(sheetState, escopo) {
+        FechamentoDaFolha(sheetState, escopo, podeFechar, onFechar)
+    }
+    SideEffect {
+        if (fechamento.podeFecharAgora && !podeFechar) {
+            fechamento.gravacoesIniciadas++
+        }
+        fechamento.podeFecharAgora = podeFechar
+        fechamento.fecharAgora = onFechar
+    }
+    LaunchedEffect(fechamento) { fechamento.vigiar() }
+    return fechamento
+}
+
+/**
+ * O voltar do celular numa folha aberta com [FolhaSemVoltarProprio]. Chamar DENTRO do conteúdo da folha: é a janela dela que recebe o
+ * voltar, e um BackHandler do lado de fora nunca é chamado. Enquanto `podeFechar` é falso o voltar é engolido. Com [passoAnterior] a
+ * folha só volta um passo; sem ele, desliza para fora e fecha via [fechamento].
+ */
+@Composable
+internal fun VoltarDaFolha(
+    fechamento: FechamentoDaFolha,
+    passoAnterior: (() -> Unit)? = null,
+) {
+    BackHandler { fechamento.voltar(passoAnterior) }
 }

@@ -7,13 +7,14 @@ import com.barberflow.app.conversation.OutboxSend
 import com.barberflow.app.data.AppointmentEntity
 import com.barberflow.app.data.BookingStore
 import com.barberflow.app.data.ConversationSessionEntity
+import com.barberflow.app.data.InboundEventEntity
 import com.barberflow.app.data.OutboxEntity
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -40,10 +41,10 @@ class ConfirmationCancelDeliveryRaceTest : BarberWaitingTestBase() {
     private fun chatMinuteQuotaCount(): Int =
         safetyPrefs.getInt("op_count_${NotificationParser.digest(chat)}", 0)
 
-    private suspend fun goToReview() {
+    private suspend fun goToReview(prefix: String = "pre") {
         for ((i, body) in listOf("oi", "1", "1", "1", "1", "1").withIndex()) {
             t += 1_000L
-            proc().process(batch(event("pre$i", body, t)))
+            proc().process(batch(event("$prefix$i", body, t)))
         }
         assertEquals("REVIEW", db.dao().conversation(chat)?.step)
         fake.sent.clear()
@@ -139,32 +140,24 @@ class ConfirmationCancelDeliveryRaceTest : BarberWaitingTestBase() {
 
         val firstResult = proc(adapter = racingAdapter).process(batch(*events))
 
-        assertEquals(1, sendCalls)
-        assertTrue("1ª tentativa barrada com Unavailable: $firstResult", firstResult is SendResult.Unavailable)
-        assertTrue("nada saiu com a confirmação cancelada: ${sent()}", sent().isEmpty())
-        assertEquals("CANCELLED", db.dao().outboxMessage("reply:c1")?.state)
-        val noticeAfterFirst = requireNotNull(db.dao().outboxMessage("reply:c2"))
-        assertEquals("o aviso principal volta para PENDING", "PENDING", noticeAfterFirst.state)
-        assertEquals("o aviso principal volta com o próprio texto", confirmation, noticeAfterFirst.body)
-        assertEquals("não gastou tentativa à toa", 0, noticeAfterFirst.attempts)
-        assertEquals("tentativa barrada não consome cota global", hourBefore, hourQuotaCount())
-        assertEquals("tentativa barrada não consome cota da conversa", minuteBefore, chatMinuteQuotaCount())
-        assertNotNull("o serviço consegue agendar a próxima tentativa", findOperationalPendingRetryAt(db, batch(*events)))
-        assertTrue(settings.dismissedConfirmationWarnings.isEmpty())
-
-        // Próxima tentativa: monta sem o parceiro cancelado e envia só o aviso.
-        val secondResult = proc(adapter = racingAdapter).process(batch(*events))
-
         assertEquals(2, sendCalls)
-        assertEquals(SendResult.Sent, secondResult)
+        assertEquals("após parceiro cancelado, o despachante reenvia já só o aviso", SendResult.Sent, firstResult)
         assertEquals("sai só o aviso, sem a confirmação cancelada", listOf(confirmation), sent())
         assertEquals("CANCELLED", db.dao().outboxMessage("reply:c1")?.state)
-        val noticeAfterSecond = requireNotNull(db.dao().outboxMessage("reply:c2"))
-        assertEquals("SENT", noticeAfterSecond.state)
-        assertEquals(confirmation, noticeAfterSecond.body)
-        assertEquals(1, noticeAfterSecond.attempts)
+        val noticeAfterFirst = requireNotNull(db.dao().outboxMessage("reply:c2"))
+        assertEquals("SENT", noticeAfterFirst.state)
+        assertEquals("o aviso principal guarda o próprio texto", confirmation, noticeAfterFirst.body)
+        assertEquals("não gastou tentativa à toa na volta barrada", 1, noticeAfterFirst.attempts)
         assertEquals("cota consumida apenas no envio efetivo", hourBefore + 1, hourQuotaCount())
         assertEquals(minuteBefore + 1, chatMinuteQuotaCount())
+        assertNull(findOperationalPendingRetryAt(db, batch(*events)))
+        assertTrue(settings.dismissedConfirmationWarnings.isEmpty())
+
+        // Reprocessar o mesmo lote depois nunca duplica o aviso.
+        val secondResult = proc(adapter = racingAdapter).process(batch(*events))
+        assertNull(secondResult)
+        assertEquals(2, sendCalls)
+        assertEquals(listOf(confirmation), sent())
     }
 
     @Test(timeout = 30_000)
@@ -220,21 +213,18 @@ class ConfirmationCancelDeliveryRaceTest : BarberWaitingTestBase() {
             )
 
             val first = dispatcher.dispatch(scenario.noticeId, listOf(scenario.confirmId))
-            assertTrue("${scenario.label}: 1ª tentativa barrada: $first", first is SendResult.Unavailable)
-            assertTrue("${scenario.label}: nada saiu na 1ª tentativa", sent().isEmpty())
+            assertEquals("${scenario.label}: reenvia já só o aviso sem perder a linha", SendResult.Sent, first)
+            assertEquals("${scenario.label}: 1ª barrada + 2ª entregue", 2, calls)
+            assertEquals("${scenario.label}: texto enviado sem a confirmação", listOf(confirmation), sent())
             assertEquals("${scenario.label}: parceiro continua CANCELLED", "CANCELLED", db.dao().outboxMessage(scenario.confirmId)?.state)
             val noticeAfterFirst = requireNotNull(db.dao().outboxMessage(scenario.noticeId))
-            assertEquals("${scenario.label}: aviso não pode se perder", "PENDING", noticeAfterFirst.state)
-            assertEquals("${scenario.label}: aviso volta com o próprio texto", confirmation, noticeAfterFirst.body)
-            assertEquals("${scenario.label}: tentativa não é gasta à toa", scenario.initialAttempts, noticeAfterFirst.attempts)
-            assertEquals("${scenario.label}: tentativa barrada não consome cota", hourBefore, hourQuotaCount())
+            assertEquals("SENT", noticeAfterFirst.state)
+            assertEquals("${scenario.label}: aviso guarda o próprio texto", confirmation, noticeAfterFirst.body)
+            assertEquals("${scenario.label}: tentativa da volta barrada não é gasta", scenario.initialAttempts + 1, noticeAfterFirst.attempts)
+            assertEquals("${scenario.label}: cota consumida só uma vez", hourBefore + 1, hourQuotaCount())
 
-            val second = dispatcher.dispatch(scenario.noticeId, listOf(scenario.confirmId))
-            assertEquals("${scenario.label}: próxima tentativa envia só o aviso", SendResult.Sent, second)
-            assertEquals("${scenario.label}: texto enviado sem a confirmação", listOf(confirmation), sent())
-            assertEquals("SENT", db.dao().outboxMessage(scenario.noticeId)?.state)
-            assertEquals("CANCELLED", db.dao().outboxMessage(scenario.confirmId)?.state)
-            assertEquals(hourBefore + 1, hourQuotaCount())
+            assertNull("${scenario.label}: chamada repetida não duplica", dispatcher.dispatch(scenario.noticeId, listOf(scenario.confirmId)))
+            assertEquals(2, calls)
         }
     }
 
@@ -258,20 +248,18 @@ class ConfirmationCancelDeliveryRaceTest : BarberWaitingTestBase() {
         }
         val dispatcher = OutboxDispatcher(db, racingAdapter, pauseGate = { false }, retryUnavailable = true, now = { t })
 
-        assertTrue(dispatcher.dispatch("reply:n-pair", listOf("reply:p1", "reply:p2")) is SendResult.Unavailable)
-        assertTrue(sent().isEmpty())
-        assertEquals("CANCELLED", db.dao().outboxMessage("reply:p1")?.state)
-        assertEquals("PENDING", db.dao().outboxMessage("reply:p2")?.state)
-        assertEquals(0, db.dao().outboxMessage("reply:p2")?.attempts)
-        assertEquals("PENDING", db.dao().outboxMessage("reply:n-pair")?.state)
-        assertEquals(0, db.dao().outboxMessage("reply:n-pair")?.attempts)
-        assertEquals(confirmation, db.dao().outboxMessage("reply:n-pair")?.body)
-
         assertEquals(SendResult.Sent, dispatcher.dispatch("reply:n-pair", listOf("reply:p1", "reply:p2")))
+        assertEquals(2, calls)
         assertEquals(listOf("Horário 2 confirmado\n\n$confirmation"), sent())
         assertEquals("CANCELLED", db.dao().outboxMessage("reply:p1")?.state)
         assertEquals("SENT", db.dao().outboxMessage("reply:p2")?.state)
+        assertEquals(1, db.dao().outboxMessage("reply:p2")?.attempts)
         assertEquals("SENT", db.dao().outboxMessage("reply:n-pair")?.state)
+        assertEquals(1, db.dao().outboxMessage("reply:n-pair")?.attempts)
+        assertEquals("Horário 2 confirmado\n\n$confirmation", db.dao().outboxMessage("reply:n-pair")?.body)
+
+        assertNull(dispatcher.dispatch("reply:n-pair", listOf("reply:p1", "reply:p2")))
+        assertEquals(2, calls)
     }
 
     @Test(timeout = 30_000)
@@ -372,5 +360,385 @@ class ConfirmationCancelDeliveryRaceTest : BarberWaitingTestBase() {
         assertEquals(2, permittedCalls)
         assertEquals(2, effectCalls)
         assertFalse(settings.paused)
+    }
+
+    @Test(timeout = 30_000)
+    fun `cancelling first booking during send skips cancelled confirmation and sends second still valid confirmation once`() = runBlocking {
+        goToReview()
+        t += 5_000L
+        val firstSlotStart = clock + 25 * 60 * 60_000L
+        db.dao().insertAppointment(
+            AppointmentEntity("apt-alfa", "client", "barber", "cut", firstSlotStart, firstSlotStart + 30 * 60_000L, "CONFIRMED"),
+        )
+        // Evento antigo já visto com confirmação PENDING na fila (rowid menor -> entra 1º no lote).
+        db.dao().insertEvent(InboundEventEntity("ev-alfa", t - 1_000L))
+        db.dao().enqueue(OutboxEntity("reply:ev-alfa", chat, "Horário Alfa confirmado", "confirm:ev-alfa|a:apt-alfa"))
+        val twoConfirmBatch = batch(event("ev-alfa", "confirmar", t - 1_000L), event("ev-beta", "1", t))
+
+        val hourBefore = hourQuotaCount()
+        val minuteBefore = chatMinuteQuotaCount()
+        var sendCalls = 0
+        val racingAdapter = object : MessagingAdapter {
+            override suspend fun send(conversationId: String, body: String): SendResult {
+                sendCalls++
+                if (sendCalls == 1) {
+                    assertEquals("UNCERTAIN", db.dao().outboxMessage("reply:ev-alfa")?.state)
+                    assertEquals("PENDING", db.dao().outboxMessage("reply:ev-beta")?.state)
+                    assertTrue(BookingStore(db).cancel("apt-alfa"))
+                }
+                return gated.send(conversationId, body)
+            }
+        }
+
+        val result = proc(adapter = racingAdapter).process(twoConfirmBatch)
+
+        assertEquals("segunda confirmação ainda válida deve sair no mesmo lote", SendResult.Sent, result)
+        assertEquals(2, sendCalls)
+        assertEquals("só a confirmação ainda válida deve sair: ${sent()}", 1, sent().size)
+        assertTrue("confirmação do segundo horário deve sair: ${sent()}", sent().single().contains("09:30"))
+        assertFalse("confirmação cancelada não pode sair: ${sent()}", sent().single().contains("Horário Alfa"))
+        assertEquals("CANCELLED", db.dao().outboxMessage("reply:ev-alfa")?.state)
+        assertEquals("SENT", db.dao().outboxMessage("reply:ev-beta")?.state)
+        assertTrue(db.dao().pendingOutboxForConversation(chat).isEmpty())
+        assertNull(findOperationalPendingRetryAt(db, twoConfirmBatch))
+        assertEquals("cota gasta apenas no envio efetivo", hourBefore + 1, hourQuotaCount())
+        assertEquals(minuteBefore + 1, chatMinuteQuotaCount())
+        assertTrue("horário cancelado de propósito não gera aviso falso", settings.dismissedConfirmationWarnings.isEmpty())
+
+        // Reprocessar o mesmo lote nunca envia a segunda confirmação duas vezes.
+        t += 5_000L
+        assertNull(proc().process(twoConfirmBatch))
+        assertEquals(1, sent().size)
+    }
+
+    @Test(timeout = 30_000)
+    fun `cancelling booking during send cancels trailing conversation prompt so customer gets neither false info nor stuck pending row`() = runBlocking {
+        goToReview()
+        t += 2_000L
+        val combinedBatch = batch(event("p1", "1", t - 1L), event("p2", "obrigado", t))
+        val hourBefore = hourQuotaCount()
+        val minuteBefore = chatMinuteQuotaCount()
+        var sendCalls = 0
+        val racingAdapter = object : MessagingAdapter {
+            override suspend fun send(conversationId: String, body: String): SendResult {
+                sendCalls++
+                if (sendCalls == 1) {
+                    assertEquals("UNCERTAIN", db.dao().outboxMessage("reply:p1")?.state)
+                    assertEquals("PENDING", db.dao().outboxMessage("reply:p2")?.state)
+                    assertTrue(BookingStore(db).cancel(booked().id))
+                }
+                return gated.send(conversationId, body)
+            }
+        }
+
+        val result = proc(adapter = racingAdapter).process(combinedBatch)
+
+        assertEquals(1, sendCalls)
+        assertTrue("corrida devolve Unavailable: $result", result is SendResult.Unavailable)
+        assertTrue("nem a confirmação cancelada nem o texto de ação concluída podem sair: ${sent()}", sent().isEmpty())
+        assertEquals("CANCELLED", db.dao().outboxMessage("reply:p1")?.state)
+        assertEquals("linha seguinte da conversa não pode ficar presa em PENDING", "CANCELLED", db.dao().outboxMessage("reply:p2")?.state)
+        assertTrue(db.dao().pendingOutboxForConversation(chat).isEmpty())
+        assertEquals(hourBefore, hourQuotaCount())
+        assertEquals(minuteBefore, chatMinuteQuotaCount())
+        assertTrue(settings.dismissedConfirmationWarnings.isEmpty())
+
+        // Próxima mensagem do cliente funciona normalmente sem ressuscitar o prompt cancelado.
+        t += 2_000L
+        assertEquals(SendResult.Sent, proc().process(batch(event("p3", "0", t))))
+        assertEquals(1, sent().size)
+        assertTrue("menu principal sai normalmente: ${sent()}", sent().single().contains("1️⃣ *Agendar horário*"))
+        assertFalse(sent().single().contains("concluída", ignoreCase = true))
+    }
+
+    @Test(timeout = 30_000)
+    fun `quota exhaustion, owner pause, block, robot off and dismissed notification still stop batch before second confirmation`() = runBlocking {
+        suspend fun prepareTwoConfirmations(prefix: String, slotOffsetHours: Long): Triple<OperationalBatch, String, String> {
+            t += 2_000L
+            assertTrue(bindings.resume(chat, t))
+            fake.sent.clear()
+            settings.clearDismissedConfirmationWarnings()
+            goToReview("$prefix-pre")
+            t += 5_000L
+            val firstId = "apt-$prefix"
+            val firstEventId = "$prefix-a"
+            val secondEventId = "$prefix-b"
+            val start = clock + slotOffsetHours * 60 * 60_000L
+            db.dao().insertAppointment(AppointmentEntity(firstId, "client", "barber", "cut", start, start + 30 * 60_000L, "CONFIRMED"))
+            db.dao().insertEvent(InboundEventEntity(firstEventId, t - 1_000L))
+            db.dao().enqueue(OutboxEntity("reply:$firstEventId", chat, "Horário $prefix confirmado", "confirm:$firstEventId|a:$firstId"))
+            return Triple(batch(event(firstEventId, "confirmar", t - 1_000L), event(secondEventId, "1", t)), firstId, secondEventId)
+        }
+
+        // 1) Cota da conversa estourada no despacho: para o lote inteiro e não envia a 2ª confirmação.
+        run {
+            val (b, _, secondEventId) = prepareTwoConfirmations("quota", 26L)
+            val generation = requireNotNull(bindings.get(chat)).automationSince
+            val pacing = ReplyPacing {
+                repeat(MessagingSettings.MAX_CONVERSATION_MINUTE_REPLIES) { settings.claimOperationalReply(chat, t, generation) }
+            }
+            val result = proc(pacing = pacing).process(b)
+            assertTrue("cota estourada devolve Unavailable: $result", result is SendResult.Unavailable)
+            assertTrue("nenhuma confirmação pode sair após cota estourada: ${sent()}", sent().isEmpty())
+            assertEquals("CANCELLED", db.dao().outboxMessage("reply:$secondEventId")?.state)
+        }
+
+        // 2) Pausa do dono junto do cancelamento do 1º horário: 2ª confirmação não sai e avisa o dono.
+        run {
+            val (b, firstId, secondEventId) = prepareTwoConfirmations("pause", 28L)
+            val adapter = object : MessagingAdapter {
+                override suspend fun send(conversationId: String, body: String): SendResult {
+                    assertTrue(BookingStore(db).cancel(firstId))
+                    assertTrue(bindings.pause(chat, now = t))
+                    return gated.send(conversationId, body)
+                }
+            }
+            assertNull(proc(adapter = adapter).process(b))
+            assertTrue("pausa do dono deve barrar a 2ª confirmação: ${sent()}", sent().isEmpty())
+            assertEquals("CANCELLED", db.dao().outboxMessage("reply:$secondEventId")?.state)
+            assertTrue(settings.isConfirmationWarningRecorded("reply:$secondEventId"))
+        }
+
+        // 3) Bloqueio da conversa junto do cancelamento do 1º horário: 2ª confirmação não sai.
+        run {
+            val (b, firstId, secondEventId) = prepareTwoConfirmations("block", 30L)
+            val adapter = object : MessagingAdapter {
+                override suspend fun send(conversationId: String, body: String): SendResult {
+                    assertTrue(BookingStore(db).cancel(firstId))
+                    assertTrue(bindings.block(chat))
+                    return gated.send(conversationId, body)
+                }
+            }
+            assertNull(proc(adapter = adapter).process(b))
+            assertTrue("bloqueio deve barrar a 2ª confirmação: ${sent()}", sent().isEmpty())
+            assertEquals("CANCELLED", db.dao().outboxMessage("reply:$secondEventId")?.state)
+            t += 1_000L
+            assertTrue(bindings.unblock(chat, t))
+        }
+
+        // 4) Robô desligado junto do cancelamento do 1º horário: 2ª confirmação não sai.
+        run {
+            val (b, firstId, secondEventId) = prepareTwoConfirmations("off", 32L)
+            val adapter = object : MessagingAdapter {
+                override suspend fun send(conversationId: String, body: String): SendResult {
+                    assertTrue(BookingStore(db).cancel(firstId))
+                    settings.operationalEnabled = false
+                    return gated.send(conversationId, body)
+                }
+            }
+            assertNull(proc(adapter = adapter).process(b))
+            assertTrue("robô desligado deve barrar a 2ª confirmação: ${sent()}", sent().isEmpty())
+            assertEquals("CANCELLED", db.dao().outboxMessage("reply:$secondEventId")?.state)
+            settings.operationalEnabled = true
+            settings.paused = false
+        }
+
+        // 5) Notificação dispensada junto do cancelamento do 1º horário: 2ª confirmação não sai e avisa o dono.
+        run {
+            val (b, firstId, secondEventId) = prepareTwoConfirmations("dismiss", 34L)
+            var snapshotValid = true
+            var dismissed = false
+            val adapter = object : MessagingAdapter {
+                override suspend fun send(conversationId: String, body: String): SendResult {
+                    assertTrue(BookingStore(db).cancel(firstId))
+                    snapshotValid = false
+                    dismissed = true
+                    return gated.send(conversationId, body)
+                }
+            }
+            val processor = OperationalMessageProcessor(
+                db = db,
+                adapter = adapter,
+                enabled = { !settings.paused },
+                now = { t },
+                onDispatch = { expected = it },
+                settings = settings,
+                snapshotCurrent = { snapshotValid },
+                notificationDismissed = { dismissed },
+            )
+            assertNull(processor.process(b))
+            assertTrue("notificação dispensada deve barrar a 2ª confirmação: ${sent()}", sent().isEmpty())
+            assertEquals("PENDING", db.dao().outboxMessage("reply:$secondEventId")?.state)
+            assertTrue(settings.isConfirmationWarningRecorded("reply:$secondEventId"))
+        }
+    }
+
+    @Test(timeout = 30_000)
+    fun `cancelling booking during send returns race unavailable that never increments op_failures or triggers three-failure pause`() = runBlocking {
+        goToReview()
+        repeat(2) { settings.recordOperationalResult(SendResult.Failed("falha-previa-$it")) }
+        assertEquals(2, safetyPrefs.getInt("op_failures", 0))
+        assertFalse(settings.paused)
+
+        t += 2_000L
+        val ev = event("race-strike", "1", t)
+        val singleBatch = batch(ev)
+        val racingAdapter = object : MessagingAdapter {
+            override suspend fun send(conversationId: String, body: String): SendResult {
+                assertTrue(BookingStore(db).cancel(booked().id))
+                return gated.send(conversationId, body)
+            }
+        }
+
+        val result = requireNotNull(proc(adapter = racingAdapter).process(singleBatch))
+        assertTrue("deliverIfCurrent devolve Unavailable: $result", result is SendResult.Unavailable)
+        assertTrue("o motivo precisa estar em RACE_UNAVAILABLE_REASONS", MessagingSettings.isRaceUnavailable(result))
+
+        val retry = finalizeOperationalAttempt(
+            result = result,
+            work = QueuedOperationalWork(singleBatch, "key-race-strike", attempt = 0),
+            settings = settings,
+            canRetry = { true },
+            findPendingRetryAt = { findOperationalPendingRetryAt(db, singleBatch) },
+        )
+        assertNull(retry)
+        assertEquals("cancelar horário não soma para a 3ª falha", 2, safetyPrefs.getInt("op_failures", 0))
+        assertFalse("cancelar horário não pode disparar pausa automática por 3 falhas", settings.paused)
+
+        repeat(3) { settings.recordOperationalResult(result) }
+        assertEquals(2, safetyPrefs.getInt("op_failures", 0))
+        assertFalse(settings.paused)
+    }
+
+    @Test(timeout = 30_000)
+    fun `partner cancelled on last service attempt MAX_RETRIES still delivers notice instead of leaving it pending forever`() = runBlocking {
+        goToReview()
+        t += 2_000L
+        val combinedBatch = batch(event("last-c1", "1", t - 1L), event("last-c2", "atendente", t))
+        var phase = 0
+        var lastAttemptCalls = 0
+        val adapter = object : MessagingAdapter {
+            override suspend fun send(conversationId: String, body: String): SendResult = when (phase) {
+                0, 1 -> SendResult.Unavailable("Notificação indisponível")
+                else -> {
+                    lastAttemptCalls++
+                    if (lastAttemptCalls == 1) {
+                        assertEquals("UNCERTAIN", db.dao().outboxMessage("reply:last-c1")?.state)
+                        assertEquals("UNCERTAIN", db.dao().outboxMessage("reply:last-c2")?.state)
+                        assertTrue(BookingStore(db).cancel(booked().id))
+                    }
+                    gated.send(conversationId, body)
+                }
+            }
+        }
+
+        // Tentativa 0 (work.attempt = 0): Unavailable normal -> attempts = 1, backoff 1 s.
+        val r0 = proc(adapter = adapter).process(combinedBatch)
+        assertTrue(r0 is SendResult.Unavailable)
+        assertEquals(1, db.dao().outboxMessage("reply:last-c2")?.attempts)
+        val d0 = finalizeOperationalAttempt(
+            result = r0,
+            work = QueuedOperationalWork(combinedBatch, "key-last", attempt = 0),
+            settings = settings,
+            canRetry = { true },
+            findPendingRetryAt = { findOperationalPendingRetryAt(db, combinedBatch) },
+        )
+        assertEquals(RetryDirective(t + 1_000L), d0)
+
+        // Tentativa 1 (work.attempt = 1): segundo Unavailable normal -> attempts = 2, backoff 5 s.
+        t += 1_000L
+        phase = 1
+        val r1 = proc(adapter = adapter).process(combinedBatch)
+        assertTrue(r1 is SendResult.Unavailable)
+        assertEquals(2, db.dao().outboxMessage("reply:last-c2")?.attempts)
+        val d1 = finalizeOperationalAttempt(
+            result = r1,
+            work = QueuedOperationalWork(combinedBatch, "key-last", attempt = 1),
+            settings = settings,
+            canRetry = { true },
+            findPendingRetryAt = { findOperationalPendingRetryAt(db, combinedBatch) },
+        )
+        assertEquals(RetryDirective(t + 5_000L), d1)
+
+        // Tentativa 2 (work.attempt == MAX_RETRIES): dono cancela o horário durante o envio -> aviso sai na hora.
+        t += 5_000L
+        phase = 2
+        val r2 = proc(adapter = adapter).process(combinedBatch)
+        val d2 = finalizeOperationalAttempt(
+            result = r2,
+            work = QueuedOperationalWork(combinedBatch, "key-last", attempt = OperationalEventDispatcher.MAX_RETRIES),
+            settings = settings,
+            canRetry = { true },
+            findPendingRetryAt = { findOperationalPendingRetryAt(db, combinedBatch) },
+        )
+
+        assertNull(d2)
+        assertEquals(SendResult.Sent, r2)
+        assertEquals(2, lastAttemptCalls)
+        assertEquals("o aviso tem de sair mesmo caindo em MAX_RETRIES", listOf(confirmation), sent())
+        assertEquals("CANCELLED", db.dao().outboxMessage("reply:last-c1")?.state)
+        val notice = requireNotNull(db.dao().outboxMessage("reply:last-c2"))
+        assertEquals("SENT", notice.state)
+        assertEquals(3, notice.attempts)
+        assertEquals(confirmation, notice.body)
+        assertTrue(db.dao().pendingOutboxForConversation(chat).isEmpty())
+        assertEquals(0, safetyPrefs.getInt("op_failures", 0))
+    }
+
+    @Test(timeout = 30_000)
+    fun `partnerDropped retries at most once per dropped partner and stops cleanly without infinite loop when notice itself is unavailable`() = runBlocking {
+        db.dao().saveConversation(ConversationSessionEntity(chat, "client", "HUMAN", null, null, null, null, false, clock, "bk-loop"))
+        expected = requireNotNull(bindings.get(chat))
+
+        // Parte A: 2 parceiros cancelados um por volta -> 3 chamadas no total (1 por parceiro derrubado + envio final do aviso).
+        db.dao().insertAppointment(AppointmentEntity("apt-k1", "client", "barber", "cut", clock + 3_600_000L, clock + 5_400_000L, "CONFIRMED"))
+        db.dao().insertAppointment(AppointmentEntity("apt-k2", "client", "barber", "cut", clock + 7_200_000L, clock + 9_000_000L, "CONFIRMED"))
+        db.dao().enqueue(OutboxEntity("reply:k1", chat, "Horário K1 confirmado", "confirm:k1|a:apt-k1"))
+        db.dao().enqueue(OutboxEntity("reply:k2", chat, "Horário K2 confirmado", "confirm:k2|a:apt-k2"))
+        db.dao().enqueue(OutboxEntity("reply:n-casc", chat, confirmation, HumanWaiting.handoffKey(chat, t, "n-casc")))
+
+        var cascadeCalls = 0
+        val cascadeAdapter = object : MessagingAdapter {
+            override suspend fun send(conversationId: String, body: String): SendResult {
+                cascadeCalls++
+                when (cascadeCalls) {
+                    1 -> assertTrue(BookingStore(db).cancel("apt-k1"))
+                    2 -> assertTrue(BookingStore(db).cancel("apt-k2"))
+                }
+                return gated.send(conversationId, body)
+            }
+        }
+        val cascadeResult = OutboxDispatcher(db, cascadeAdapter, pauseGate = { false }, retryUnavailable = true, now = { t })
+            .dispatch("reply:n-casc", listOf("reply:k1", "reply:k2"))
+
+        assertEquals(SendResult.Sent, cascadeResult)
+        assertEquals(3, cascadeCalls)
+        assertEquals(listOf(confirmation), sent())
+        assertEquals("CANCELLED", db.dao().outboxMessage("reply:k1")?.state)
+        assertEquals("CANCELLED", db.dao().outboxMessage("reply:k2")?.state)
+        val noticeCascade = requireNotNull(db.dao().outboxMessage("reply:n-casc"))
+        assertEquals("SENT", noticeCascade.state)
+        assertEquals(1, noticeCascade.attempts)
+        assertEquals(confirmation, noticeCascade.body)
+
+        // Parte B: após derrubar o único parceiro, se o próprio aviso continuar indisponível na 3ª tentativa, encerra em FAILED sem laço.
+        t += 1_000L
+        fake.sent.clear()
+        db.dao().insertAppointment(AppointmentEntity("apt-k3", "client", "barber", "cut", clock + 10_800_000L, clock + 12_600_000L, "CONFIRMED"))
+        db.dao().enqueue(OutboxEntity("reply:k3", chat, "Horário K3 confirmado", "confirm:k3|a:apt-k3", attempts = 2))
+        db.dao().enqueue(OutboxEntity("reply:n-unavail", chat, confirmation, HumanWaiting.handoffKey(chat, t, "n-unavail"), attempts = 2))
+
+        var unavailCalls = 0
+        val unavailAdapter = object : MessagingAdapter {
+            override suspend fun send(conversationId: String, body: String): SendResult {
+                unavailCalls++
+                if (unavailCalls == 1) {
+                    assertTrue(BookingStore(db).cancel("apt-k3"))
+                    return gated.send(conversationId, body)
+                }
+                return SendResult.Unavailable("Sem ação de resposta compatível")
+            }
+        }
+        val unavailResult = OutboxDispatcher(db, unavailAdapter, pauseGate = { false }, retryUnavailable = true, now = { t })
+            .dispatch("reply:n-unavail", listOf("reply:k3"))
+
+        assertEquals(SendResult.Unavailable("Sem ação de resposta compatível"), unavailResult)
+        assertEquals("sem laço infinito: apenas 1 volta para o parceiro cancelado + 1 tentativa do aviso", 2, unavailCalls)
+        assertTrue(sent().isEmpty())
+        assertEquals("CANCELLED", db.dao().outboxMessage("reply:k3")?.state)
+        val noticeFailed = requireNotNull(db.dao().outboxMessage("reply:n-unavail"))
+        assertEquals("FAILED", noticeFailed.state)
+        assertEquals(3, noticeFailed.attempts)
+        assertEquals(confirmation, noticeFailed.body)
     }
 }

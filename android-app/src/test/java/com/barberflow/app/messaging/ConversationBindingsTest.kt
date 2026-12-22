@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import com.barberflow.app.LocalDataTransfer
+import com.barberflow.app.contatos.soltaEventKey
 import com.barberflow.app.conversation.ConversationMenuEntity
 import com.barberflow.app.data.*
 import kotlinx.coroutines.runBlocking
@@ -670,5 +671,53 @@ class ConversationBindingsTest {
         val expiredAfterRelink = requireNotNull(bindings.get(id))
         assertFalse(expiredAfterRelink.paused)
         assertEquals(0L, expiredAfterRelink.pausedAt)
+    }
+
+    @Test fun `unblock records solta marker in the same transaction, block clears it, undo helper omits it and restore drops it`() = runBlocking {
+        val t0 = 1_700_000_000_000L
+        bindings.observe(id, "+55 34 99877-1203", t0)
+        assertTrue(bindings.block(id))
+        assertEquals(0, db.dao().inboundEventCount(soltaEventKey(id)))
+
+        // Desbloquear à mão grava solta:<id> na mesma transação.
+        assertTrue(bindings.unblock(id, t0 + 1_000L))
+        assertEquals(1, db.dao().inboundEventCount(soltaEventKey(id)))
+
+        // Falha ao gravar solta: reverte também o desbloqueio.
+        bindings.observe(other, "+55 34 98811-4455", t0)
+        assertTrue(bindings.block(other))
+        db.openHelper.writableDatabase.execSQL(
+            "CREATE TRIGGER bloqueia_insert_solta BEFORE INSERT ON inbound_events BEGIN SELECT RAISE(ABORT, 'falha'); END",
+        )
+        val falhaUnblock = runCatching { bindings.unblock(other, t0 + 2_000L) }
+        db.openHelper.writableDatabase.execSQL("DROP TRIGGER bloqueia_insert_solta")
+        assertTrue(falhaUnblock.isFailure)
+        assertTrue("rollback mantém a conversa bloqueada", bindings.get(other)!!.blocked)
+        assertEquals(0, db.dao().inboundEventCount(soltaEventKey(other)))
+
+        // Bloquear de novo apaga a marca na mesma transação (e rollback mantém a marca).
+        db.openHelper.writableDatabase.execSQL(
+            "CREATE TRIGGER bloqueia_delete_solta BEFORE DELETE ON inbound_events BEGIN SELECT RAISE(ABORT, 'falha'); END",
+        )
+        val falhaBlock = runCatching { bindings.block(id) }
+        db.openHelper.writableDatabase.execSQL("DROP TRIGGER bloqueia_delete_solta")
+        assertTrue(falhaBlock.isFailure)
+        assertFalse("rollback mantém a conversa desbloqueada", bindings.get(id)!!.blocked)
+        assertEquals(1, db.dao().inboundEventCount(soltaEventKey(id)))
+
+        assertTrue(bindings.block(id))
+        assertEquals(0, db.dao().inboundEventCount(soltaEventKey(id)))
+
+        // Desbloqueio do Desfazer da importação não grava solta:.
+        assertTrue(bindings.unblockSemMarcaSolta(other, t0 + 3_000L))
+        assertFalse(bindings.get(other)!!.blocked)
+        assertEquals(0, db.dao().inboundEventCount(soltaEventKey(other)))
+
+        // Restaurar cópia limpa inbound_events e perde a marca solta:, como acontece com separada:.
+        assertTrue(bindings.unblock(id, t0 + 4_000L))
+        assertEquals(1, db.dao().inboundEventCount(soltaEventKey(id)))
+        val backup = LocalDataTransfer(db).exportJson()
+        LocalDataTransfer(db).restoreJson(backup)
+        assertEquals(0, db.dao().inboundEventCount(soltaEventKey(id)))
     }
 }

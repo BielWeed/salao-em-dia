@@ -10,6 +10,8 @@ import androidx.room.withTransaction
 import com.barberflow.app.agenda.limparPermitirEncaixe
 import com.barberflow.app.agenda.permitirEncaixe
 import com.barberflow.app.agenda.salvarPermitirEncaixe
+import com.barberflow.app.contatos.devolvidaEventKey
+import com.barberflow.app.contatos.ehConversaDaDonaSemCliente
 import com.barberflow.app.data.*
 import com.barberflow.app.messaging.PAUSE_AUTO_RESUME_MS
 import kotlinx.coroutines.CancellationException
@@ -38,6 +40,7 @@ enum class BackupValidationError(val userMessage: String) {
     NEWER_APP_VERSION("Esta cópia foi feita numa versão mais nova do app."),
     OLDER_UNSUPPORTED_VERSION("Esta cópia é de uma versão antiga demais e não pode ser restaurada."),
     CORRUPTED_DATA("Arquivo de cópia inválido ou corrompido. Nada foi alterado."),
+    READ_FAILED("Não foi possível ler o arquivo escolhido. Nada foi alterado."),
     OUT_OF_MEMORY("Faltou memória no celular para restaurar esta cópia. Feche outros apps e tente novamente. Nada foi alterado."),
 }
 
@@ -100,6 +103,12 @@ class LocalDataTransfer(
                 }
                 bytes.toString("UTF-8")
             }
+        } catch (e: BackupValidationException) {
+            throw e
+        } catch (e: java.io.IOException) {
+            throw BackupValidationException(BackupValidationError.READ_FAILED, cause = e)
+        } catch (e: SecurityException) {
+            throw BackupValidationException(BackupValidationError.READ_FAILED, cause = e)
         } catch (oom: OutOfMemoryError) {
             throw BackupValidationException(BackupValidationError.OUT_OF_MEMORY, cause = oom)
         }
@@ -124,6 +133,7 @@ class LocalDataTransfer(
         internal val blocks: List<TimeBlockEntity>,
         internal val appointments: List<AppointmentEntity>,
         internal val bindings: List<MessagingBindingEntity>,
+        internal val devolvidaEvents: List<InboundEventEntity>,
         internal val restoredPreferences: ConversationPreferencesEntity?,
         internal val settings: BotSettingsEntity,
         internal val permitirEncaixe: Boolean?,
@@ -147,6 +157,8 @@ class LocalDataTransfer(
         val wasPaused: Boolean,
         val blocked: Boolean,
         val lastSeenAt: Long,
+        val automationSince: Long = 0L,
+        val lastProcessedAt: Long = 0L,
         /** null = cópia anterior à v15 do banco (sem o campo); 0 = pausa que só sai com "Devolver"; > 0 = pausa de 1 hora. */
         val pausedAt: Long? = null,
     )
@@ -198,7 +210,14 @@ class LocalDataTransfer(
         private var bytesRead: Long = 0L
 
         override fun read(): Int {
-            val value = delegate.read()
+            // Falha do stream vira READ_FAILED aqui para não se confundir com o IOException do JsonReader estrito.
+            val value = try {
+                delegate.read()
+            } catch (e: java.io.IOException) {
+                throw BackupValidationException(BackupValidationError.READ_FAILED, cause = e)
+            } catch (e: SecurityException) {
+                throw BackupValidationException(BackupValidationError.READ_FAILED, cause = e)
+            }
             if (value != -1) {
                 bytesRead += 1L
                 if (bytesRead > maxBytes.toLong()) {
@@ -209,7 +228,13 @@ class LocalDataTransfer(
         }
 
         override fun read(b: ByteArray, off: Int, len: Int): Int {
-            val count = delegate.read(b, off, len)
+            val count = try {
+                delegate.read(b, off, len)
+            } catch (e: java.io.IOException) {
+                throw BackupValidationException(BackupValidationError.READ_FAILED, cause = e)
+            } catch (e: SecurityException) {
+                throw BackupValidationException(BackupValidationError.READ_FAILED, cause = e)
+            }
             if (count > 0) {
                 bytesRead += count.toLong()
                 if (bytesRead > maxBytes.toLong()) {
@@ -220,7 +245,13 @@ class LocalDataTransfer(
         }
 
         override fun close() {
-            delegate.close()
+            try {
+                delegate.close()
+            } catch (e: java.io.IOException) {
+                throw BackupValidationException(BackupValidationError.READ_FAILED, cause = e)
+            } catch (e: SecurityException) {
+                throw BackupValidationException(BackupValidationError.READ_FAILED, cause = e)
+            }
         }
     }
 
@@ -422,6 +453,7 @@ class LocalDataTransfer(
                     // Historical intervals survive changes to service duration, active flags and working hours.
                     validated.appointments.forEach { dao.insertAppointment(it) }
                     validated.bindings.forEach { dao.saveMessagingBinding(it) }
+                    validated.devolvidaEvents.forEach { dao.insertEvent(it) }
                     validated.restoredPreferences?.let { dao.saveConversationPreferences(it) }
                     dao.saveSettings(validated.settings)
                     beforeTransactionCommit()
@@ -572,6 +604,7 @@ class LocalDataTransfer(
                             } catch (e: BackupValidationException) {
                                 if (e.error == BackupValidationError.FILE_TOO_LARGE ||
                                     e.error == BackupValidationError.OUT_OF_MEMORY ||
+                                    e.error == BackupValidationError.READ_FAILED ||
                                     headerKnownValid()
                                 ) {
                                     throw e
@@ -902,6 +935,7 @@ class LocalDataTransfer(
                 }
             }
         }
+        val devolvidaEvents = ArrayList<InboundEventEntity>()
         val bindings = parsed.rawBindings.mapNotNull { raw ->
             val resolvedClientId = raw.clientId?.takeIf { id -> id in clientIds }
             // Pausa de 1 hora que já tinha vencido quando a cópia foi feita: na tela ela já aparecia como "robô ativo"
@@ -912,7 +946,7 @@ class LocalDataTransfer(
             val wasPaused = raw.wasPaused && !pauseAlreadyExpired
             val manuallyPausedUnlinked = databaseVersion >= 11L && raw.clientId == null && wasPaused
             if (!raw.blocked && resolvedClientId == null && !manuallyPausedUnlinked) return@mapNotNull null
-            MessagingBindingEntity(
+            val restored = MessagingBindingEntity(
                 conversationId = raw.conversationId,
                 displayLabel = raw.displayLabel,
                 clientId = resolvedClientId,
@@ -927,6 +961,25 @@ class LocalDataTransfer(
                 // (pausedAt = 0 na cópia) continua assim; cópia antiga sem o campo trata a pausa como de 1 hora; bloqueada nunca expira.
                 pausedAt = if (!raw.blocked && wasPaused && (raw.pausedAt == null || raw.pausedAt > 0L)) nowMs else 0L,
             )
+            // Conversa criada só pela fala da dona volta com automationSince = nowMs para não reprocessar histórico;
+            // a marca preserva o reconhecimento na primeira mensagem sem confundir com conversa separada (automationSince > 0).
+            val wasOwnerOnlyUnlinked = ehConversaDaDonaSemCliente(
+                MessagingBindingEntity(
+                    conversationId = raw.conversationId,
+                    displayLabel = raw.displayLabel,
+                    clientId = raw.clientId,
+                    paused = raw.wasPaused,
+                    lastSeenAt = raw.lastSeenAt,
+                    automationSince = raw.automationSince,
+                    lastProcessedAt = raw.lastProcessedAt,
+                    blocked = raw.blocked,
+                    pausedAt = raw.pausedAt ?: 0L,
+                ),
+            )
+            if (wasOwnerOnlyUnlinked && nowMs > 0L) {
+                devolvidaEvents.add(InboundEventEntity(devolvidaEventKey(raw.conversationId, nowMs), nowMs))
+            }
+            restored
         }
         val professionalServices = parsed.professionalServices
             // Vínculo de profissional ou serviço que não está na cópia é descartado (não recusa a cópia).
@@ -946,6 +999,7 @@ class LocalDataTransfer(
             blocks = parsed.blocks,
             appointments = appointments,
             bindings = bindings,
+            devolvidaEvents = devolvidaEvents,
             restoredPreferences = parsed.restoredPreferences,
             settings = parsed.settings ?: BotSettingsEntity(paused = true),
             permitirEncaixe = permitirEncaixe,
@@ -1203,6 +1257,8 @@ class LocalDataTransfer(
         var wasPaused = false
         var blocked = false
         var lastSeenAt = 0L
+        var automationSince = 0L
+        var lastProcessedAt = 0L
         var pausedAt: Long? = null
         while (stream.hasNext()) {
             when (stream.nextName()) {
@@ -1217,11 +1273,27 @@ class LocalDataTransfer(
                 }
                 "paused" -> wasPaused = if (skipIfNull(stream)) false else readStrictFlag(stream, "paused")
                 "blocked" -> blocked = if (skipIfNull(stream)) false else readStrictFlag(stream, "blocked")
-                "lastSeenAt" -> lastSeenAt = if (skipIfNull(stream)) 0L else readStrictLong(stream, "lastSeenAt").coerceIn(0L, nowMs)
-                "automationSince" -> if (!skipIfNull(stream)) readStrictLong(stream, "automationSince")
-                "lastProcessedAt" -> if (!skipIfNull(stream)) readStrictLong(stream, "lastProcessedAt")
+                "lastSeenAt" -> {
+                    if (skipIfNull(stream)) {
+                        lastSeenAt = 0L
+                    } else {
+                        val parsedLastSeenAt = readStrictLong(stream, "lastSeenAt")
+                        require(parsedLastSeenAt >= 0L) { "Invalid lastSeenAt" }
+                        lastSeenAt = parsedLastSeenAt.coerceAtMost(nowMs)
+                    }
+                }
+                "automationSince" -> automationSince = if (skipIfNull(stream)) 0L else readStrictLong(stream, "automationSince")
+                "lastProcessedAt" -> lastProcessedAt = if (skipIfNull(stream)) 0L else readStrictLong(stream, "lastProcessedAt")
                 "invalidStreak" -> if (!skipIfNull(stream)) readStrictInt(stream, "invalidStreak")
-                "pausedAt" -> pausedAt = if (skipIfNull(stream)) null else readStrictLong(stream, "pausedAt")
+                "pausedAt" -> {
+                    if (skipIfNull(stream)) {
+                        pausedAt = null
+                    } else {
+                        val parsedPausedAt = readStrictLong(stream, "pausedAt")
+                        require(parsedPausedAt >= 0L) { "Invalid pausedAt" }
+                        pausedAt = parsedPausedAt
+                    }
+                }
                 else -> stream.skipValue()
             }
         }
@@ -1236,6 +1308,8 @@ class LocalDataTransfer(
             wasPaused = wasPaused,
             blocked = blocked,
             lastSeenAt = lastSeenAt,
+            automationSince = automationSince,
+            lastProcessedAt = lastProcessedAt,
             pausedAt = pausedAt,
         )
     }

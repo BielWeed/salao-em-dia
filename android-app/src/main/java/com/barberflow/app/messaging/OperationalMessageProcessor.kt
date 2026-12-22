@@ -266,7 +266,8 @@ class OperationalMessageProcessor(
             }
             return@withLock null
         }
-        val bindings = ConversationBindings(db)
+        val observedLeftWaiting = mutableListOf<String>()
+        val bindings = ConversationBindings(db, onLeftWaiting = { observedLeftWaiting += it })
         val wasEnabled = enabled()
         // Ouvinte caiu entre a checagem do serviço e aqui: a bandeja não está legível, então "robô desligado" seria falso e
         // queimaria a mensagem em inbound_events. Nada é gravado; a releitura da bandeja na reconexão traz a mensagem de volta.
@@ -275,6 +276,9 @@ class OperationalMessageProcessor(
         // Conversa já conhecida continua atualizando nome/lastSeenAt; fala do dono sem vínculo continua pausando dentro da transação.
         if (wasEnabled && (events.any { !it.own && !it.media } || bindings.get(batch.identityHash) != null)) {
             bindings.observe(batch.identityHash, batch.displayLabel, currentTime)
+            if (observedLeftWaiting.isNotEmpty()) {
+                deliverOwnerNotices(observedLeftWaiting.map { OwnerNotice.LeftWaiting(it, resetThrottle = true) })
+            }
         }
         // Avisos recolhidos DENTRO da transação e entregues só se ela gravar: lote desfeito (StaleBatchException) não avisa.
         val ownerNotices = mutableListOf<OwnerNotice>()
@@ -1017,8 +1021,24 @@ class OperationalMessageProcessor(
                 // durante a espera (a dona remarcou, ou trocou o cliente) muda o horário junto, e a diferença o denuncia.
                 val bookedSlots = outcome.bookedSlots
                 var finalResult: SendResult? = null
+                var cancelledConfirmationResult: SendResult? = null
                 var anySent = false
+                var paced = false
+                val cancelledPromptIndices = HashSet<Int>()
+                // Pergunta/menu da conversa (`reply:<evento>`) não traz metadado que a separe de textos
+                // ligados ao horário cancelado ("Essa ação já foi concluída", lista de horários, limite de 2);
+                // cancelar evita informação falsa e impede que a linha fique presa em PENDING.
+                suspend fun cancelFollowingPrompts(fromIndex: Int) {
+                    for (j in (fromIndex + 1) until outcome.items.size) {
+                        val next = outcome.items[j]
+                        if (!next.isConfirmation && !next.isNotice) {
+                            db.dao().cancelOutboxById(next.outboxId)
+                            cancelledPromptIndices += j
+                        }
+                    }
+                }
                 for ((index, item) in outcome.items.withIndex()) {
+                    if (index in cancelledPromptIndices) continue
                     val isSecondaryAfterSent = anySent && index > 0 && !item.isConfirmation
                     when (val gate = evaluateDispatchGate(item.outboxId, expectedClient, generation)) {
                         DispatchGate.Ready -> Unit
@@ -1032,6 +1052,10 @@ class OperationalMessageProcessor(
                                 db.dao().cancelOutboxById(item.outboxId)
                                 break
                             }
+                            if (confirmationDroppedByBookingChange(item, bookedSlots)) {
+                                cancelFollowingPrompts(index)
+                                continue
+                            }
                             if (gate.notificationDismissed) {
                                 recordDismissedConfirmationIfNeeded(expectedClient, outcome.items, index)
                             }
@@ -1039,7 +1063,8 @@ class OperationalMessageProcessor(
                             return@withLock finalResult
                         }
                     }
-                    if (replyPacing !== ReplyPacing.None && !anySent) {
+                    if (replyPacing !== ReplyPacing.None && !paced) {
+                        paced = true
                         // Wait outside any database transaction and before claiming the outbox row so cancellation or
                         // process death during the delay never leaves an UNCERTAIN send.
                         replyPacing.beforeSend()
@@ -1051,6 +1076,10 @@ class OperationalMessageProcessor(
                                 return@withLock finalResult
                             }
                             is DispatchGate.Defer -> {
+                                if (confirmationDroppedByBookingChange(item, bookedSlots)) {
+                                    cancelFollowingPrompts(index)
+                                    continue
+                                }
                                 if (gate.notificationDismissed) {
                                     recordDismissedConfirmationIfNeeded(expectedClient, outcome.items, index)
                                 }
@@ -1104,6 +1133,14 @@ class OperationalMessageProcessor(
                             ) {
                                 recordDismissedConfirmationIfNeeded(expectedClient, outcome.items, index)
                             } else if (currentState == "CANCELLED") {
+                                if (!MessagingSettings.isQuotaUnavailable(result) &&
+                                    result is SendResult.Unavailable &&
+                                    confirmationDroppedByBookingChange(item, bookedSlots)
+                                ) {
+                                    cancelFollowingPrompts(index)
+                                    cancelledConfirmationResult = result
+                                    continue
+                                }
                                 // O despachante cancelou a linha ao reivindicar o envio (a cota do minuto da conversa ou a da hora
                                 // estourou DENTRO do despacho, depois de o portão ver "pronto"): a confirmação do horário gravado morre.
                                 warnConfirmationsCancelledElsewhere(outcome.items, index, expectedClient, bookedSlots)
@@ -1114,6 +1151,10 @@ class OperationalMessageProcessor(
                         db.dao().cancelOutboxById(item.outboxId)
                         break
                     } else {
+                        if (confirmationDroppedByBookingChange(item, bookedSlots)) {
+                            cancelFollowingPrompts(index)
+                            continue
+                        }
                         if (!DataMaintenanceLock.isMaintenanceActive &&
                             db.dao().outboxMessage(item.outboxId)?.state == "PENDING" &&
                             enabled() &&
@@ -1126,7 +1167,7 @@ class OperationalMessageProcessor(
                         return@withLock finalResult
                     }
                 }
-                finalResult
+                finalResult ?: cancelledConfirmationResult
             }
         }
     }
@@ -1266,6 +1307,16 @@ class OperationalMessageProcessor(
                     bookedSlotStillOnAgenda(row.deduplicationKey, bookedSlots[id])
             }
         if (lost.isNotEmpty()) recordUnsentConfirmationWarning(clientId, lost)
+    }
+
+    /** Confirmação isolada cancelada porque o próprio horário mudou ou foi cancelado (não por pausa, bloqueio ou cota). */
+    private suspend fun confirmationDroppedByBookingChange(
+        item: DispatchItem,
+        bookedSlots: Map<String, BookedSlot>,
+    ): Boolean {
+        if (DataMaintenanceLock.isMaintenanceActive || !item.isConfirmation || item.confirmationIds.isNotEmpty()) return false
+        val row = db.dao().outboxMessage(item.outboxId) ?: return false
+        return row.state == "CANCELLED" && !bookedSlotStillOnAgenda(row.deduplicationKey, bookedSlots[item.outboxId])
     }
 
     /**

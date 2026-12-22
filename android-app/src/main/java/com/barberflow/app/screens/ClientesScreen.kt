@@ -698,6 +698,7 @@ internal fun ClientesTela(
                 cliente = clienteEmEdicao,
                 clientes = data.clients,
                 nomeNoWhatsApp = clienteEmEdicao?.let { nomeNoWhatsAppDe(it, data.messagingBindings) },
+                conversasDoCliente = data.messagingBindings.filter { it.clientId != null && it.clientId == editarClienteId },
                 remocao = clienteEmEdicao?.let { podeRemoverDe(it.id, data.appointments, nowEpochMs) } ?: PodeRemover.Pode,
                 zone = data.zone,
                 db = db,

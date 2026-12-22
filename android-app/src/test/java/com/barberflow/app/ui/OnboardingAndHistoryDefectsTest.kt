@@ -9,11 +9,13 @@ import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
+import androidx.room.withTransaction
 import androidx.test.core.app.ApplicationProvider
 import com.barberflow.app.activation.ActivationResult
 import com.barberflow.app.activation.ActivationRuntime
 import com.barberflow.app.activation.TestKeys
 import com.barberflow.app.data.AppointmentEntity
+import com.barberflow.app.data.AuditEventEntity
 import com.barberflow.app.data.ClientEntity
 import com.barberflow.app.data.ProfessionalEntity
 import com.barberflow.app.data.ReminderEntity
@@ -332,6 +334,40 @@ class OnboardingAndHistoryDefectsTest : ShellHarness() {
         assertTrue(
             "o aviso de marcar como feito precisa continuar no topo acima dos lembretes; feedback=$topFeedbackBounds, heading=$remindersHeadingBounds",
             topFeedbackBounds.bottom <= remindersHeadingBounds.top + 1f,
+        )
+    }
+
+    @Test
+    fun `history truncation notice states 100 most recent records without claiming backup exports history`() {
+        val baseTime = System.currentTimeMillis() - 10_000_000L
+        runBlocking {
+            db.withTransaction {
+                for (index in 1..100) {
+                    db.dao().insertAuditEvent(
+                        AuditEventEntity(
+                            id = "audit-$index",
+                            kind = "BOOKED",
+                            appointmentId = null,
+                            occurredAt = baseTime + index * 1_000L,
+                        ),
+                    )
+                }
+            }
+        }
+
+        val activity = launch(AppNavigationState().navigate(Destination.InstalacaoItem(InstallItem.HISTORICO)))
+        activity.shows("Lembretes e histórico", "Histórico", "100 registros · toque para ver")
+        activity.click("Histórico")
+        activity.shows("Mostrando os 100 registros mais recentes.")
+
+        val allTexts = texts(activity)
+        assertTrue(
+            "esperava o aviso exato de 100 registros sem mandar exportar cópia; textos: $allTexts",
+            allTexts.any { it == "Mostrando os 100 registros mais recentes." },
+        )
+        assertFalse(
+            "o aviso do histórico não pode mandar exportar cópia; textos: $allTexts",
+            allTexts.any { it.contains("100 registros mais recentes") && it.contains("exporte", ignoreCase = true) },
         )
     }
 }

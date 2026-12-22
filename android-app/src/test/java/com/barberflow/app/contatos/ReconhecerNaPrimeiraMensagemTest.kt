@@ -9,6 +9,7 @@ import com.barberflow.app.data.AppDatabase
 import com.barberflow.app.data.BotSettingsEntity
 import com.barberflow.app.data.ClientEntity
 import com.barberflow.app.data.ConversationSessionEntity
+import com.barberflow.app.data.InboundEventEntity
 import com.barberflow.app.data.MessagingBindingEntity
 import com.barberflow.app.data.OutboxEntity
 import com.barberflow.app.data.ProfessionalEntity
@@ -21,6 +22,7 @@ import com.barberflow.app.messaging.OperationalBatch
 import com.barberflow.app.messaging.OperationalEvent
 import com.barberflow.app.messaging.OperationalIdentitySource
 import com.barberflow.app.messaging.OperationalMessageProcessor
+import com.barberflow.app.messaging.OwnerNotice
 import com.barberflow.app.messaging.SendResult
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
@@ -1125,5 +1127,319 @@ class ReconhecerNaPrimeiraMensagemTest {
         bindings.observe(chat, "~Maria", clock + 5_000L)
         assertFalse(bindings.get(chat)!!.blocked)
         assertNotNull(bindings.get(mTil))
+    }
+
+    @Test fun `label change to another client marker still blocks confirmed client when both share the same phone with area code`() = runBlocking {
+        db.dao().saveClient(ClientEntity("c-outro", "Outro João", "(34) 99877-1203"))
+        val mOutro = marcador("cliente:c-outro", "João", clientId = "c-outro")
+
+        // Caso 1: cliente confirmado sem telefone, mas o rótulo antigo da conversa é o mesmo telefone (com DDD).
+        db.dao().saveClient(ClientEntity("c-joao", "João Confirmado", ""))
+        db.dao().saveMessagingBinding(
+            MessagingBindingEntity(
+                conversationId = chat,
+                displayLabel = "\u202A+55\u00A034\u00A099877-1203\u202C",
+                clientId = "c-joao",
+                paused = false,
+                lastSeenAt = clock - 5_000L,
+                automationSince = clock - 10_000L,
+                lastProcessedAt = clock - 5_000L,
+            ),
+        )
+        assertNull(processor(clock).process(batch(chat, "João", "e1", "Oi", time = clock)))
+        val b1 = requireNotNull(bindings.get(chat))
+        assertTrue("mesmo telefone no rótulo antigo com DDD deve bloquear", b1.blocked)
+        assertEquals("mantém o clientId da conversa", "c-joao", b1.clientId)
+        assertEquals("João", b1.displayLabel)
+        assertNotNull("marcador do outro cliente permanece", bindings.get(mOutro))
+        assertTrue("robô calado", fake.sent.isEmpty())
+
+        // Caso 2: rótulo antigo é nome, mas o telefone do cliente confirmado da conversa bate com DDD dos dois lados.
+        db.dao().saveClient(ClientEntity("c-joao-2", "João Segundo Cadastro", "+55 34 99877-1203"))
+        db.dao().saveMessagingBinding(
+            MessagingBindingEntity(
+                conversationId = chat2,
+                displayLabel = "João Antigo",
+                clientId = "c-joao-2",
+                paused = false,
+                lastSeenAt = clock - 5_000L,
+                automationSince = clock - 10_000L,
+                lastProcessedAt = clock - 5_000L,
+            ),
+        )
+        assertNull(processor(clock).process(batch(chat2, "João", "e2", "Oi", time = clock)))
+        val b2 = requireNotNull(bindings.get(chat2))
+        assertTrue("mesmo telefone do cliente com DDD deve bloquear", b2.blocked)
+        assertEquals("mantém o clientId da conversa", "c-joao-2", b2.clientId)
+        assertNotNull("marcador do outro cliente permanece", bindings.get(mOutro))
+        assertTrue("robô calado", fake.sent.isEmpty())
+
+        // Caso 3: sem DDD nos dois lados não pode bloquear.
+        val chatSemDdd = "wa:" + "c".repeat(64)
+        db.dao().saveClient(ClientEntity("c-ana-1", "Ana 1", "99444-5555"))
+        db.dao().saveClient(ClientEntity("c-ana-2", "Ana 2", "99444-5555"))
+        val mAna = marcador("cliente:c-ana-1", "Ana", clientId = "c-ana-1")
+        db.dao().saveMessagingBinding(
+            MessagingBindingEntity(
+                conversationId = chatSemDdd,
+                displayLabel = "Ana Antiga",
+                clientId = "c-ana-2",
+                paused = false,
+                lastSeenAt = clock - 5_000L,
+                automationSince = clock - 10_000L,
+                lastProcessedAt = clock - 5_000L,
+            ),
+        )
+        assertEquals(SendResult.Sent, processor(clock).process(batch(chatSemDdd, "Ana", "e3", "Oi", time = clock)))
+        assertFalse("sem DDD dos dois lados não bloqueia", bindings.get(chatSemDdd)!!.blocked)
+        assertNotNull(bindings.get(mAna))
+
+        // Caso 4: DDD diferente não pode bloquear.
+        val chatOutroDdd = "wa:" + "d".repeat(64)
+        db.dao().saveClient(ClientEntity("c-beto-sp", "Beto SP", "(11) 99666-7777"))
+        db.dao().saveClient(ClientEntity("c-beto-mg", "Beto MG", "(34) 99666-7777"))
+        val mBeto = marcador("cliente:c-beto-sp", "Beto", clientId = "c-beto-sp")
+        db.dao().saveMessagingBinding(
+            MessagingBindingEntity(
+                conversationId = chatOutroDdd,
+                displayLabel = "+55 34 99666-7777",
+                clientId = "c-beto-mg",
+                paused = false,
+                lastSeenAt = clock - 5_000L,
+                automationSince = clock - 10_000L,
+                lastProcessedAt = clock - 5_000L,
+            ),
+        )
+        assertEquals(SendResult.Sent, processor(clock).process(batch(chatOutroDdd, "Beto", "e4", "Oi", time = clock)))
+        assertFalse("DDD diferente não bloqueia", bindings.get(chatOutroDdd)!!.blocked)
+        assertNotNull(bindings.get(mBeto))
+    }
+
+    @Test fun `blocking on label change calls onLeftWaiting outside the transaction only when committed and emits LeftWaiting in processor`() = runBlocking {
+        val avisos = mutableListOf<String>()
+        val dentroDaTransacao = mutableListOf<Boolean>()
+        val comAviso = ConversationBindings(
+            db,
+            onLeftWaiting = { id ->
+                avisos += id
+                dentroDaTransacao += db.inTransaction()
+            },
+        )
+        db.dao().saveClient(ClientEntity("c-espera", "João", "(34) 99877-1203"))
+        db.dao().saveMessagingBinding(
+            MessagingBindingEntity(
+                conversationId = chat,
+                displayLabel = "+55 34 99877-1203",
+                clientId = "c-espera",
+                paused = false,
+                lastSeenAt = clock - 5_000L,
+                automationSince = clock - 10_000L,
+                lastProcessedAt = clock - 5_000L,
+            ),
+        )
+        db.dao().saveConversation(
+            ConversationSessionEntity(chat, "c-espera", "HUMAN", null, null, null, null, false, clock - 5_000L, "bk-h1"),
+        )
+        marcador("lookup-joao-aviso", "João")
+
+        // Mudança de rótulo sem bloqueio não dispara onLeftWaiting.
+        comAviso.observe(chat, "Sem Marcador", clock - 1_000L)
+        assertTrue(avisos.isEmpty())
+
+        // Mudança de rótulo que bloqueia dispara onLeftWaiting FORA da transação, depois de gravar.
+        comAviso.observe(chat, "João", clock)
+        assertTrue(comAviso.get(chat)!!.blocked)
+        assertNull(db.dao().conversation(chat))
+        assertEquals(listOf(chat), avisos)
+        assertEquals("onLeftWaiting precisa rodar fora da transação", listOf(false), dentroDaTransacao)
+
+        // Transação que falha ao gravar faz rollback e NÃO chama onLeftWaiting.
+        db.dao().saveClient(ClientEntity("c-pedro", "Pedro", "(34) 99877-1204"))
+        db.dao().saveMessagingBinding(
+            MessagingBindingEntity(
+                conversationId = chat2,
+                displayLabel = "+55 34 99877-1204",
+                clientId = "c-pedro",
+                paused = false,
+                lastSeenAt = clock - 5_000L,
+                automationSince = clock - 10_000L,
+                lastProcessedAt = clock - 5_000L,
+            ),
+        )
+        db.dao().saveConversation(
+            ConversationSessionEntity(chat2, "c-pedro", "HUMAN", null, null, null, null, false, clock - 5_000L, "bk-h2"),
+        )
+        marcador("lookup-pedro-aviso", "Pedro")
+        db.openHelper.writableDatabase.execSQL(
+            "CREATE TRIGGER recusa_bloqueio_rotulo BEFORE UPDATE ON messaging_bindings " +
+                "WHEN NEW.conversationId = '$chat2' AND NEW.blocked = 1 " +
+                "BEGIN SELECT RAISE(ABORT, 'falha de teste'); END",
+        )
+        val erro = runCatching { comAviso.observe(chat2, "Pedro", clock) }.exceptionOrNull()
+        db.openHelper.writableDatabase.execSQL("DROP TRIGGER recusa_bloqueio_rotulo")
+        assertNotNull("o trigger abortou a gravação", erro)
+        assertFalse("rollback manteve a conversa desbloqueada", comAviso.get(chat2)!!.blocked)
+        assertNotNull("rollback manteve a sessão HUMAN", db.dao().conversation(chat2))
+        assertEquals("transação desfeita não chama onLeftWaiting", listOf(chat), avisos)
+
+        // Pelo OperationalMessageProcessor (caminho real do robô): entrega OwnerNotice.LeftWaiting fora da transação.
+        val chat3 = "wa:" + "e".repeat(64)
+        db.dao().saveClient(ClientEntity("c-lucas", "Lucas", "(34) 99877-1205"))
+        db.dao().saveMessagingBinding(
+            MessagingBindingEntity(
+                conversationId = chat3,
+                displayLabel = "+55 34 99877-1205",
+                clientId = "c-lucas",
+                paused = false,
+                lastSeenAt = clock - 5_000L,
+                automationSince = clock - 10_000L,
+                lastProcessedAt = clock - 5_000L,
+            ),
+        )
+        db.dao().saveConversation(
+            ConversationSessionEntity(chat3, "c-lucas", "HUMAN", null, null, null, null, false, clock - 5_000L, "bk-h3"),
+        )
+        marcador("lookup-lucas-aviso", "Lucas")
+        val notices = mutableListOf<OwnerNotice>()
+        val noticeInTx = mutableListOf<Boolean>()
+        val proc = OperationalMessageProcessor(
+            db, fake, { true }, now = { clock },
+            onOwnerNotice = { notice ->
+                notices += notice
+                noticeInTx += db.inTransaction()
+            },
+        )
+        assertNull(proc.process(batch(chat3, "Lucas", "e-lucas", "Oi", time = clock)))
+        assertTrue(bindings.get(chat3)!!.blocked)
+        assertNull(db.dao().conversation(chat3))
+        assertEquals(listOf(OwnerNotice.LeftWaiting(chat3, resetThrottle = true)), notices)
+        assertEquals(listOf(false), noticeInTx)
+    }
+
+    @Test fun `manually unblocked phone-labeled conversation is not re-blocked on label change and keeps marker for the other number`() = runBlocking {
+        db.dao().saveSettings(BotSettingsEntity(paused = false))
+        val marcadorId = marcador("lookup-joao-solta", "João")
+        db.dao().saveMessagingBinding(
+            MessagingBindingEntity(
+                conversationId = chat,
+                displayLabel = "+55 34 99877-1203",
+                clientId = null,
+                paused = true,
+                lastSeenAt = clock - 10_000L,
+                blocked = true,
+                pausedAt = 0L,
+            ),
+        )
+
+        // Dono desbloqueia à mão só a conversa do telefone: a marca solta:<chat> protege a escolha dele.
+        assertEquals(1, ClientesAcoes(db).desbloquear(listOf(chat), clock - 5_000L))
+        assertEquals(1, db.dao().inboundEventCount(soltaEventKey(chat)))
+
+        // João escreve e o rótulo muda para "João": não bloqueia de novo, o robô responde e o marcador fica para o outro número.
+        assertEquals(SendResult.Sent, processor(clock).process(batch(chat, "João", "e-solta-1", "Oi", time = clock)))
+        val aberta = requireNotNull(bindings.get(chat))
+        assertFalse("escolha mais recente do dono tem de valer", aberta.blocked)
+        assertEquals("João", aberta.displayLabel)
+        assertNotNull("o marcador não pode ser gasto pela conversa desbloqueada", bindings.get(marcadorId))
+
+        // O outro número escreve como "João": nasce bloqueado e consome o marcador.
+        assertNull(processor(clock + 1_000L).process(batch(chat2, "João", "e-solta-2", "Oi do segundo número", time = clock + 1_000L)))
+        assertTrue(bindings.get(chat2)!!.blocked)
+        assertNull(bindings.get(marcadorId))
+
+        // Bloquear de novo à mão apaga a marca solta:.
+        val chat3 = "wa:" + "c".repeat(64)
+        db.dao().saveMessagingBinding(
+            MessagingBindingEntity(
+                conversationId = chat3,
+                displayLabel = "+55 34 99111-2233",
+                clientId = null,
+                paused = true,
+                lastSeenAt = clock - 10_000L,
+                blocked = true,
+                pausedAt = 0L,
+            ),
+        )
+        assertTrue(bindings.unblock(chat3, clock - 5_000L))
+        assertEquals(1, db.dao().inboundEventCount(soltaEventKey(chat3)))
+        assertTrue(bindings.block(chat3))
+        assertEquals(0, db.dao().inboundEventCount(soltaEventKey(chat3)))
+        // Sem a marca (por exemplo após Desfazer), mudar de rótulo para um marcador volta a bloquear.
+        assertTrue(bindings.unblockSemMarcaSolta(chat3, clock - 2_000L))
+        marcador("lookup-pedro-reblock", "Pedro")
+        assertNull(processor(clock + 2_000L).process(batch(chat3, "Pedro", "e-solta-3", "Oi", time = clock + 2_000L)))
+        assertTrue(bindings.get(chat3)!!.blocked)
+    }
+
+    @Test fun `manually unblocked conversation pruned after 7 days is not born blocked by marker and keeps marker for the other number`() = runBlocking {
+        db.dao().saveSettings(BotSettingsEntity(paused = false))
+        val marcadorId = marcador("lookup-joao-prune", "João")
+        db.dao().saveMessagingBinding(
+            MessagingBindingEntity(
+                conversationId = chat,
+                displayLabel = "+55 34 99877-1203",
+                clientId = null,
+                paused = true,
+                lastSeenAt = clock,
+                blocked = true,
+                pausedAt = 0L,
+            ),
+        )
+        assertTrue(bindings.unblock(chat, clock + 1_000L))
+        assertEquals(1, db.dao().inboundEventCount(soltaEventKey(chat)))
+
+        // Passados mais de 7 dias, pruneUnknownBindings remove a conversa sem cliente, mas solta:<chat> fica em inbound_events.
+        val oitoDiasDepois = clock + 8 * 86_400_000L
+        bindings.observe("wa:" + "d".repeat(64), "Outro", oitoDiasDepois)
+        assertNull("a conversa antiga sem cliente foi podada", bindings.get(chat))
+        assertEquals(1, db.dao().inboundEventCount(soltaEventKey(chat)))
+
+        // João escreve de novo já com rótulo "João": não pode nascer bloqueado e não gasta o marcador do outro número.
+        assertEquals(
+            SendResult.Sent,
+            processor(oitoDiasDepois + 1_000L).process(batch(chat, "João", "e-prune-1", "Oi", time = oitoDiasDepois + 1_000L)),
+        )
+        assertFalse("conversa recriada com solta: não nasce bloqueada", bindings.get(chat)!!.blocked)
+        assertNotNull("o marcador continua valendo para o outro número", bindings.get(marcadorId))
+
+        // O outro número ainda nasce bloqueado pelo marcador preservado.
+        assertNull(
+            processor(oitoDiasDepois + 2_000L).process(batch(chat2, "João", "e-prune-2", "Oi", time = oitoDiasDepois + 2_000L)),
+        )
+        assertTrue(bindings.get(chat2)!!.blocked)
+        assertNull(bindings.get(marcadorId))
+    }
+
+    @Test fun `multi-number marker survives materialization and label change to block every number while single-number marker is consumed`() = runBlocking {
+        db.dao().saveSettings(BotSettingsEntity(paused = false))
+        val mJoao = marcador("lookup-joao-varios", "João")
+        db.dao().insertEvent(InboundEventEntity(variosEventKey(mJoao), clock))
+
+        // 1º número escreve: nasce bloqueado e o marcador fica.
+        assertNull(processor(clock).process(batch(chat, "João", "e-v1", "Oi", time = clock)))
+        assertTrue(bindings.get(chat)!!.blocked)
+        assertNotNull("marcador com varios: não é apagado no 1º número", bindings.get(mJoao))
+
+        // 2º número escreve: também nasce bloqueado e o marcador segue valendo.
+        assertNull(processor(clock + 1_000L).process(batch(chat2, "João", "e-v2", "Oi de novo", time = clock + 1_000L)))
+        assertTrue(bindings.get(chat2)!!.blocked)
+        assertNotNull("marcador com varios: segue valendo para mais números", bindings.get(mJoao))
+
+        // 3º número já conhecido (rótulo telefone) muda de rótulo para "João": bloqueia e ainda preserva o marcador.
+        val chat3 = "wa:" + "e".repeat(64)
+        db.dao().saveMessagingBinding(
+            MessagingBindingEntity(chat3, "+55 34 99555-3333", null, paused = false, lastSeenAt = clock - 5_000L),
+        )
+        assertNull(processor(clock + 2_000L).process(batch(chat3, "João", "e-v3", "Oi do 3º", time = clock + 2_000L)))
+        assertTrue(bindings.get(chat3)!!.blocked)
+        assertNotNull(bindings.get(mJoao))
+        assertTrue("robô ficou calado para todos os números bloqueados", fake.sent.isEmpty())
+
+        // Controle: marcador sem varios: (1 número só) continua sendo gasto na primeira conversa.
+        val mLucas = marcador("lookup-lucas-um", "Lucas")
+        val chat4 = "wa:" + "f".repeat(64)
+        assertNull(processor(clock + 3_000L).process(batch(chat4, "Lucas", "e-v4", "Oi", time = clock + 3_000L)))
+        assertTrue(bindings.get(chat4)!!.blocked)
+        assertNull("marcador sem varios: continua sendo apagado", bindings.get(mLucas))
     }
 }

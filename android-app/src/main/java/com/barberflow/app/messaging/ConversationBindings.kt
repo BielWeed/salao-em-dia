@@ -4,9 +4,12 @@ import com.barberflow.app.contatos.LeituraContatos
 import com.barberflow.app.contatos.bloquearAoMudarRotulo
 import com.barberflow.app.contatos.devolvidaEventKey
 import com.barberflow.app.contatos.ehConversaReconhecivel
+import com.barberflow.app.contatos.gravarMarcaComHora
+import com.barberflow.app.contatos.isContactPreBlock
 import com.barberflow.app.contatos.lerAgendaParaReconhecer
 import com.barberflow.app.contatos.reconhecerNaPrimeiraMensagem
 import com.barberflow.app.contatos.separadaEventKey
+import com.barberflow.app.contatos.soltaEventKey
 import com.barberflow.app.conversation.HumanWaiting
 import com.barberflow.app.conversation.OutboxSend
 import kotlinx.coroutines.currentCoroutineContext
@@ -73,20 +76,20 @@ class ConversationBindings(
         // A agenda do celular (se o reconhecimento for precisar dela) é lida ANTES e FORA da transação: o Room não fica preso
         // esperando o ContentResolver.
         val agenda = lerAgendaParaReconhecer(db, id, label.take(120))
-        observeEmTransacao(id, label, now, agenda)
+        if (observeEmTransacao(id, label, now, agenda)) onLeftWaiting(id)
     }
-    private suspend fun observeEmTransacao(id: String, label: String, now: Long, agenda: LeituraContatos?) = db.withTransaction {
+    private suspend fun observeEmTransacao(id: String, label: String, now: Long, agenda: LeituraContatos?): Boolean = db.withTransaction {
         require(id.matches(Regex("wa:[0-9a-f]{64}")) && now >= 0)
         val dao = db.dao()
         val current = dao.messagingBinding(id)
-        if (current != null && current.lastSeenAt > now) return@withTransaction
+        if (current != null && current.lastSeenAt > now) return@withTransaction false
         dao.pruneUnknownBindings(now - 7 * 86_400_000L)
         // Conversa que o app ainda não conhece (ou a que só a fala do dono criou, mesmo após Devolver ao robô): reconhece quem o dono já
         // trouxe ou bloqueou pelo nome. Antes da cota, porque quem nasce ligado ou bloqueado não é um desconhecido e não ocupa vaga.
         if ((current == null || ehConversaReconhecivel(db, current)) &&
             reconhecerNaPrimeiraMensagem(db, id, label.take(120), now, current, agenda)
-        ) return@withTransaction
-        if (current == null && dao.unknownBindingCount() >= 100) return@withTransaction
+        ) return@withTransaction false
+        if (current == null && dao.unknownBindingCount() >= 100) return@withTransaction false
         val incomingLabel = label.take(120)
         val preservedLabel = if (
             current != null &&
@@ -99,7 +102,7 @@ class ConversationBindings(
             incomingLabel
         }
         if (current != null && !current.blocked && bloquearAoMudarRotulo(db, current, preservedLabel, now)) {
-            return@withTransaction
+            return@withTransaction true
         }
         val updated = current?.copy(displayLabel = preservedLabel, lastSeenAt = now)
             ?: ConversationBinding(
@@ -115,6 +118,7 @@ class ConversationBindings(
                 pausedAt = 0,
             )
         dao.saveMessagingBinding(updated)
+        false
     }
     suspend fun get(id: String): ConversationBinding? = db.dao().messagingBinding(id)
     suspend fun clientLinkedElsewhere(id: String, clientId: String): Boolean =
@@ -281,12 +285,18 @@ class ConversationBindings(
         db.dao().cancelPendingOutbox(id)
         db.dao().deleteConversation(id)
         db.menus().delete(id)
+        db.dao().deleteInboundEvent(soltaEventKey(id))
         true
     }
     /** Unblocks this conversation so the next incoming message is handled again. */
     suspend fun unblock(id: String, now: Long = System.currentTimeMillis()): Boolean =
-        unblockInTransaction(id, now).also { if (it) onLeftWaiting(id) }
-    private suspend fun unblockInTransaction(id: String, now: Long): Boolean = db.withTransaction {
+        unblockInTransaction(id, now, marcarSolta = true).also { if (it) onLeftWaiting(id) }
+
+    /** Desbloqueio do Desfazer da importação: não é escolha à mão, então não grava a marca `solta:`. */
+    internal suspend fun unblockSemMarcaSolta(id: String, now: Long = System.currentTimeMillis()): Boolean =
+        unblockInTransaction(id, now, marcarSolta = false).also { if (it) onLeftWaiting(id) }
+
+    private suspend fun unblockInTransaction(id: String, now: Long, marcarSolta: Boolean): Boolean = db.withTransaction {
         require(now >= 0)
         val current = get(id) ?: return@withTransaction false
         db.dao().cancelPendingOutbox(id)
@@ -302,6 +312,9 @@ class ConversationBindings(
                 lastProcessedAt = current.lastProcessedAt.coerceAtMost(now),
             ),
         )
+        if (marcarSolta && current.blocked && !isContactPreBlock(current)) {
+            gravarMarcaComHora(db.dao(), soltaEventKey(id), now)
+        }
         true
     }
     /** Serializes the final effect with operator rebind/pause/block transactions. Claim is committed separately. */

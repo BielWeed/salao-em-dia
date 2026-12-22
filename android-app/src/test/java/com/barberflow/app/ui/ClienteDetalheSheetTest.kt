@@ -13,11 +13,14 @@ import com.barberflow.app.clientesconversas.FotoBloqueio
 import com.barberflow.app.clientesconversas.candidatosDeCliente
 import com.barberflow.app.contatos.OrigemCliente
 import com.barberflow.app.contatos.encodeOrigem
+import com.barberflow.app.contatos.preBlockId
 import com.barberflow.app.data.ConversationSessionEntity
+import com.barberflow.app.data.MessagingBindingEntity
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -208,6 +211,32 @@ class ClienteDetalheSheetTest : ClientesSheetHarness() {
         naoMostra("O robô não responde esta pessoa. Se desbloquear, ele volta a responder na próxima mensagem.")
         clicar("Desbloquear")
         esperar("as duas desbloquearam") { binding(a.conversationId)?.blocked == false && binding(b.conversationId)?.blocked == false }
+    }
+
+    @Test
+    fun `desbloquear on a merged blocked conversation and marker unblocks the conversation and deletes the marker`() {
+        val convCaio = conversa("c1", "Caio", null, paused = true, blocked = true)
+        val marcCaio = MessagingBindingEntity(
+            conversationId = preBlockId("k-caio"), displayLabel = "Caio", clientId = null, paused = true,
+            lastSeenAt = 0L, blocked = true, pausedAt = 0L,
+        )
+        semear(conversas = listOf(convCaio, marcCaio))
+        abrir("Caio")
+        mostra(
+            "Bloqueado",
+            "O robô não responde esta pessoa. Se desbloquear, ele volta a responder na próxima mensagem.",
+            "Desbloquear",
+        )
+        naoMostra("Se desbloquear, as 2 conversas voltam e você indica qual é dele em Corrigir; até lá o robô não responde.")
+
+        clicar("Desbloquear")
+        esperar("desbloqueou a conversa e apagou o marcador") {
+            binding(convCaio.conversationId)?.blocked == false && binding(marcCaio.conversationId) == null
+        }
+        esperar("a folha fechou") { !aberta }
+        assertNull(binding(marcCaio.conversationId))
+        assertTrue(runBlocking { db.clientesDao().contactPreBlocks().isEmpty() })
+        assertEquals(listOf("Conversa desbloqueada."), mensagens.toList())
     }
 
     // ---- 05: bloquear, numa transação, com a foto do Desfazer ---------------------------------------------------------
