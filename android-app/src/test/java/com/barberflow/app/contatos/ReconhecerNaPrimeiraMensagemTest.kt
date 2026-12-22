@@ -945,7 +945,8 @@ class ReconhecerNaPrimeiraMensagemTest {
         assertEquals("consome apenas um marcador sem cliente", 1, db.clientesDao().contactPreBlocks().size)
         assertTrue("mensagem que trouxe o rótulo novo não recebe resposta", fake.sent.isEmpty())
         assertEquals("nenhum cliente novo criado", 1, clientCount())
-        assertEquals("não lê agenda", 0, fonte.chamadas)
+        assertEquals("lê a agenda para conferir marcador sem cliente", 1, fonte.chamadas)
+        assertFalse("a agenda é lida FORA da transação do Room", fonte.lidaDentroDeTransacao)
     }
 
     @Test fun `label change to pre-blocked name blocks a confirmed-client conversation keeping its client and consuming own or unlinked marker`() = runBlocking {

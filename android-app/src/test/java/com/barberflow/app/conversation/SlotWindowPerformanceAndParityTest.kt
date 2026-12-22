@@ -233,9 +233,10 @@ class SlotWindowPerformanceAndParityTest {
             assertEquals(Step.DATE, dateFuture.session.step)
             assertEquals(Step.DATE, dateHistory.session.step)
             assertEquals(dateFuture.reply, dateHistory.reply)
+            // Cada menu guarda o id da própria mensagem: só ele difere entre os dois bancos.
             assertEquals(
-                MenuSnapshot.read(dbFutureOnly.menus().get("any-main")),
-                MenuSnapshot.read(dbHistory.menus().get("any-main")),
+                MenuSnapshot.read(dbFutureOnly.menus().get("any-main"))?.copy(outboxId = null),
+                MenuSnapshot.read(dbHistory.menus().get("any-main"))?.copy(outboxId = null),
             )
 
             val dateReply = requireNotNull(dateHistory.reply)
@@ -277,8 +278,8 @@ class SlotWindowPerformanceAndParityTest {
                 val slotsHistory = send(dbHistory, dayOption, chat)
                 assertEquals("Dia $dayOption deve gerar o mesmo menu", slotsFuture.reply, slotsHistory.reply)
                 assertEquals(
-                    MenuSnapshot.read(dbFutureOnly.menus().get(chat)),
-                    MenuSnapshot.read(dbHistory.menus().get(chat)),
+                    MenuSnapshot.read(dbFutureOnly.menus().get(chat))?.copy(outboxId = null),
+                    MenuSnapshot.read(dbHistory.menus().get(chat))?.copy(outboxId = null),
                 )
             }
         } finally {

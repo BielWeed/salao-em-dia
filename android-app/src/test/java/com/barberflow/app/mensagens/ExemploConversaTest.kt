@@ -124,7 +124,7 @@ class ExemploConversaTest {
 
     @Test
     fun `pix key adds payment line only to confirmation details across all four presets`() {
-        val chave = "caixa@barbeariadolucas.com"
+        val chave = "caixa@salaodajuliana.com"
         for (style in ConversationStyles.presetIds) {
             val baloes = exemploConversa(style, chavePix = "  $chave  ")
             assertEquals("Estilo $style deve ter 14 balões", 14, baloes.size)
@@ -140,12 +140,12 @@ class ExemploConversaTest {
             if (ConversationStyles.usesDecorativeEmojis(style)) {
                 assertTrue(
                     "Estilo $style deve mostrar linha do Pix com emoji após o profissional:\n$confirmacao",
-                    confirmacao.contains("💈 *Profissional:* João\n💸 *Pagamento por Pix:* $chave\n\n"),
+                    confirmacao.contains("👤 *Profissional:* Juliana\n💸 *Pagamento por Pix:* $chave\n\n"),
                 )
             } else {
                 assertTrue(
                     "Estilo $style deve mostrar linha do Pix sem emoji após o profissional:\n$confirmacao",
-                    confirmacao.contains("*Profissional:* João\n*Pagamento por Pix:* $chave\n\n"),
+                    confirmacao.contains("*Profissional:* Juliana\n*Pagamento por Pix:* $chave\n\n"),
                 )
                 assertFalse("Estilo $style não deve exibir emoji de Pix:\n$confirmacao", confirmacao.contains("💸"))
             }

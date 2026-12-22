@@ -1105,8 +1105,35 @@ class OperationalMessageProcessor(
                             // Primary confirmation already succeeded; do not fail or retry a secondary message if the notification closed.
                             break
                         }
+                        val currentState = db.dao().outboxMessage(item.outboxId)?.state
+                        if (item.isConfirmation &&
+                            currentState == "CANCELLED" &&
+                            !MessagingSettings.isQuotaUnavailable(result) &&
+                            result is SendResult.Unavailable &&
+                            confirmationDroppedByBookingChange(item, bookedSlots)
+                        ) {
+                            cancelFollowingPrompts(index)
+                            cancelledConfirmationResult = result
+                            continue
+                        }
+                        if (result is SendResult.Unavailable &&
+                            !DataMaintenanceLock.isMaintenanceActive &&
+                            dispatchBlocked(batch.identityHash, expectedClient, generation, item.isNotice)
+                        ) {
+                            // Pausa do robô ou assunção da conversa durante o envio: o despachante pode ter devolvido
+                            // a linha a PENDING para uma nova tentativa que não vai acontecer; cancela o que sobrou e avisa.
+                            cancelRemainingItems(outcome.items, index, expectedClient)
+                            warnConfirmationsCancelledElsewhere(outcome.items, index, expectedClient, bookedSlots)
+                            if (currentState == "FAILED" && item.isConfirmation) {
+                                val failedIds = item.confirmationIds.ifEmpty { listOf(item.outboxId) }
+                                    .filter { db.dao().outboxMessage(it)?.state == "FAILED" && settings?.isConfirmationWarningRecorded(it) != true }
+                                if (failedIds.isNotEmpty()) {
+                                    recordUnsentConfirmationWarning(expectedClient, failedIds)
+                                }
+                            }
+                            return@withLock result
+                        }
                         if (item.isConfirmation) {
-                            val currentState = db.dao().outboxMessage(item.outboxId)?.state
                             if (currentState == "FAILED" || currentState == "UNCERTAIN") {
                                 for (j in (index + 1) until outcome.items.size) {
                                     if (!outcome.items[j].isConfirmation) {
@@ -1133,14 +1160,6 @@ class OperationalMessageProcessor(
                             ) {
                                 recordDismissedConfirmationIfNeeded(expectedClient, outcome.items, index)
                             } else if (currentState == "CANCELLED") {
-                                if (!MessagingSettings.isQuotaUnavailable(result) &&
-                                    result is SendResult.Unavailable &&
-                                    confirmationDroppedByBookingChange(item, bookedSlots)
-                                ) {
-                                    cancelFollowingPrompts(index)
-                                    cancelledConfirmationResult = result
-                                    continue
-                                }
                                 // O despachante cancelou a linha ao reivindicar o envio (a cota do minuto da conversa ou a da hora
                                 // estourou DENTRO do despacho, depois de o portão ver "pronto"): a confirmação do horário gravado morre.
                                 warnConfirmationsCancelledElsewhere(outcome.items, index, expectedClient, bookedSlots)
@@ -1154,6 +1173,14 @@ class OperationalMessageProcessor(
                         if (confirmationDroppedByBookingChange(item, bookedSlots)) {
                             cancelFollowingPrompts(index)
                             continue
+                        }
+                        if (!DataMaintenanceLock.isMaintenanceActive &&
+                            dispatchBlocked(batch.identityHash, expectedClient, generation, item.isNotice)
+                        ) {
+                            // Pausa ou mudança de vínculo entre o portão e a reivindicação: OutboxDispatcher não cancela antes do claim.
+                            cancelRemainingItems(outcome.items, index, expectedClient)
+                            warnConfirmationsCancelledElsewhere(outcome.items, index, expectedClient, bookedSlots)
+                            return@withLock finalResult
                         }
                         if (!DataMaintenanceLock.isMaintenanceActive &&
                             db.dao().outboxMessage(item.outboxId)?.state == "PENDING" &&

@@ -73,8 +73,8 @@ class ConversationBindings(
     private val onLeftWaiting: (String) -> Unit = {},
 ) {
     suspend fun observe(id: String, label: String, now: Long) {
-        // A agenda do celular (se o reconhecimento for precisar dela) é lida ANTES e FORA da transação: o Room não fica preso
-        // esperando o ContentResolver.
+        // A agenda do celular (se o reconhecimento ou a mudança de rótulo precisar dela) é lida ANTES e FORA da transação:
+        // o Room não fica preso esperando o ContentResolver.
         val agenda = lerAgendaParaReconhecer(db, id, label.take(120))
         if (observeEmTransacao(id, label, now, agenda)) onLeftWaiting(id)
     }
@@ -101,7 +101,7 @@ class ConversationBindings(
         } else {
             incomingLabel
         }
-        if (current != null && !current.blocked && bloquearAoMudarRotulo(db, current, preservedLabel, now)) {
+        if (current != null && !current.blocked && bloquearAoMudarRotulo(db, current, preservedLabel, now, agenda)) {
             return@withTransaction true
         }
         val updated = current?.copy(displayLabel = preservedLabel, lastSeenAt = now)

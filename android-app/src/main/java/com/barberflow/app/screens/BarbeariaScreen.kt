@@ -130,6 +130,17 @@ private const val SERVICE_DELETED_ERROR_MESSAGE =
     "Este serviço foi apagado. Feche e confira a lista."
 private const val PROFESSIONAL_DELETED_ERROR_MESSAGE =
     "Este profissional foi apagado. Volte e confira a lista."
+internal const val MAX_CATALOG_NAME_LENGTH = 120
+
+/** Limita a digitação/colagem de nome no cadastro sem partir par substituto (emoji) ao meio. */
+internal fun limitCatalogName(raw: String, maxChars: Int = MAX_CATALOG_NAME_LENGTH): String {
+    if (raw.length <= maxChars) return raw
+    var cut = maxChars
+    while (cut > 0 && raw[cut - 1].isHighSurrogate()) {
+        cut -= 1
+    }
+    return raw.substring(0, cut)
+}
 
 private sealed interface ActiveUpdateResult {
     data object Saved : ActiveUpdateResult
@@ -433,7 +444,7 @@ internal fun BarbeariaScreen(
             nameError = editProNameError,
             selectedServiceIds = selectedProServiceIds,
             onNameChange = {
-                editProName = it
+                editProName = limitCatalogName(it)
                 if (editProNameError != null) editProNameError = null
             },
             onSaveName = {
@@ -793,7 +804,7 @@ internal fun BarbeariaScreen(
                 OutlinedTextField(
                     value = serviceName,
                     onValueChange = {
-                        serviceName = it
+                        serviceName = limitCatalogName(it)
                         selectedSuggestionName = null
                         if (serviceNameError != null) serviceNameError = null
                         serviceSheetError = null
@@ -1128,7 +1139,7 @@ internal fun BarbeariaScreen(
                 OutlinedTextField(
                     value = newProName,
                     onValueChange = {
-                        newProName = it
+                        newProName = limitCatalogName(it)
                         if (newProNameError != null) newProNameError = null
                         newProSaveError = null
                     },

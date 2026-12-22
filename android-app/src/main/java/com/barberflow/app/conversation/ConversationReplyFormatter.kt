@@ -5,6 +5,7 @@ import com.barberflow.app.data.ConversationPreferencesEntity
 import com.barberflow.app.data.effectivePriceCents
 import com.barberflow.app.data.businessNameOf
 import com.barberflow.app.data.normalizeBusinessName
+import com.barberflow.app.messaging.truncateWithEllipsis
 import java.text.Normalizer
 import java.time.Instant
 import java.time.LocalDate
@@ -69,11 +70,13 @@ class ConversationReplyFormatter(private val db: AppDatabase) {
             confirmedClient?.let { put("client", it) }
             firstName?.let { put("name", it) }
             val service = db.dao().service(session.service ?: target?.serviceId.orEmpty())
-            service?.name?.let { put("service", it) }
+            service?.name?.let { put("service", truncateWithEllipsis(it, PersistentConversationCoordinator.MAX_CATALOG_NAME_DISPLAY_LENGTH)) }
             val effectivePrice = if (target != null) effectivePriceCents(target, service) else service?.priceCents ?: 0L
             formatServicePrice(effectivePrice)?.let { put("price", it) }
             if (session.professional == "qualquer") put("professional", "qualquer profissional disponível")
-            else db.dao().professional(session.professional ?: target?.professionalId.orEmpty())?.name?.let { put("professional", it) }
+            else db.dao().professional(session.professional ?: target?.professionalId.orEmpty())?.name?.let {
+                put("professional", truncateWithEllipsis(it, PersistentConversationCoordinator.MAX_CATALOG_NAME_DISPLAY_LENGTH))
+            }
             date?.let { put("date", it) }
             val time = session.time ?: targetTime?.format(DateTimeFormatter.ofPattern("HH:mm"))
             time?.let { put("time", it) }

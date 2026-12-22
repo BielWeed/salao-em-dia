@@ -1096,4 +1096,70 @@ class BarbeariaDefectsTest : ShellHarness() {
         rotated.shows("Salvar jornada")
         rotated.doesNotShow("Cancelar edição", "Salvar alteração", "10:00–17:00")
     }
+
+    @Test
+    fun `service and professional name inputs cap at 120 chars without splitting emoji while existing longer names stay stored`() {
+        val legacyServiceName = "S".repeat(150)
+        val legacyProName = "P".repeat(150)
+        runBlocking {
+            db.dao().saveService(ServiceEntity("s-legacy", legacyServiceName, 30, 3_500L))
+            db.dao().saveProfessional(ProfessionalEntity("p-legacy", legacyProName))
+        }
+
+        val activity = launch(AppNavigationState().navigate(Destination.Tab(MainTab.BARBEARIA)))
+        activity.shows("Serviços", "Equipe")
+
+        // 1) Novo serviço: corta em 120 sem partir emoji ao meio e aceita 120 exatos.
+        activity.click("+ Adicionar")
+        activity.shows("Novo serviço", "Nome do serviço", "Adicionar serviço")
+        activity.setText("Nome do serviço", "A".repeat(119) + "😀" + "Z".repeat(50))
+        assertEquals("A".repeat(119), activity.editableText("Nome do serviço"))
+        activity.setText("Nome do serviço", "C".repeat(120))
+        assertEquals("C".repeat(120), activity.editableText("Nome do serviço"))
+        activity.setText("Nome do serviço", "D".repeat(150))
+        assertEquals("D".repeat(120), activity.editableText("Nome do serviço"))
+        activity.click("Adicionar serviço")
+        activity.shows("Serviço salvo.", "D".repeat(120))
+        val savedService = awaitDb({ db.dao().services().first() }, { it.size == 2 })
+            .single { it.id != "s-legacy" }
+        assertEquals("D".repeat(120), savedService.name)
+        settle()
+        activity.doesNotShow("Novo serviço")
+
+        // 2) Editar serviço: emoji inteiro que termina no 120º char é preservado.
+        activity.click("D".repeat(120))
+        activity.shows("Editar serviço", "Salvar serviço")
+        activity.setText("Nome do serviço", "E".repeat(118) + "😀" + "Z".repeat(20))
+        assertEquals("E".repeat(118) + "😀", activity.editableText("Nome do serviço"))
+        activity.click("Cancelar")
+        activity.doesNotShow("Editar serviço")
+
+        // 3) Novo profissional: corta em 120 sem partir emoji ao meio.
+        activity.clickLast("+ Adicionar")
+        activity.shows("Novo profissional", "Nome do profissional", "Adicionar profissional")
+        activity.setText("Nome do profissional", "M".repeat(119) + "💈" + "Z".repeat(30))
+        assertEquals("M".repeat(119), activity.editableText("Nome do profissional"))
+        activity.setText("Nome do profissional", "N".repeat(150))
+        assertEquals("N".repeat(120), activity.editableText("Nome do profissional"))
+        activity.click("Adicionar profissional")
+        activity.shows("Profissional salvo.", "N".repeat(120))
+        val savedPro = awaitDb({ db.dao().professionals().first() }, { it.size == 2 })
+            .single { it.id != "p-legacy" }
+        assertEquals("N".repeat(120), savedPro.name)
+        settle()
+        activity.doesNotShow("Novo profissional")
+
+        // 4) Editar nome do profissional no detalhe: corta em 120 sem partir emoji ao meio.
+        activity.click("N".repeat(120))
+        activity.shows("Salvar nome", "Aceita novas reservas")
+        activity.setText("Nome do profissional", "R".repeat(119) + "💈" + "Z".repeat(30))
+        assertEquals("R".repeat(119), activity.editableText("Nome do profissional"))
+        activity.click("Salvar nome")
+        activity.shows("Profissional salvo.")
+        assertEquals("R".repeat(119), awaitDb({ db.dao().professional(savedPro.id)?.name }, { it == "R".repeat(119) }))
+
+        // 5) Nomes já gravados maiores que 120 continuam gravados intactos no banco.
+        assertEquals(legacyServiceName, runBlocking { db.dao().service("s-legacy")?.name })
+        assertEquals(legacyProName, runBlocking { db.dao().professional("p-legacy")?.name })
+    }
 }

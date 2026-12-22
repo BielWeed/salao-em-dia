@@ -1,6 +1,7 @@
 package com.barberflow.app.messaging
 
 import com.barberflow.app.conversation.HumanWaiting
+import com.barberflow.app.conversation.MenuSnapshot
 import com.barberflow.app.conversation.OutboxDispatcher
 import com.barberflow.app.data.AppointmentEntity
 import com.barberflow.app.data.BookingStore
@@ -425,5 +426,40 @@ class BarberRequestAfterBookingTest : BarberWaitingTestBase() {
         assertEquals("PENDING", confirmRow.state)
         assertEquals(0, confirmRow.attempts)
         assertEquals(bigConfirmation, confirmRow.body)
+    }
+
+    @Test fun `confirming and asking agendamentos in the same batch when notification closes after confirmation does not let next 1 select blindly`() = runBlocking {
+        goToReview()
+        t += 2000
+        deliver(event("c1", "1", t - 1), event("c2", "agendamentos", t))
+        assertEquals("CONFIRMED", booked().status)
+        assertEquals("SENT", db.dao().outboxMessage("reply:c1")?.state)
+        assertEquals("CANCELLED", db.dao().outboxMessage("reply:c2")?.state)
+        assertEquals("so a confirmacao saiu antes de a notificacao fechar", 1, sent().size)
+        assertTrue(sent().single(), sent().single().contains("Horário confirmado"))
+        val unsentMenu = requireNotNull(MenuSnapshot.read(db.menus().get(chat)))
+        assertEquals("APPOINTMENTS", unsentMenu.kind)
+        assertEquals("reply:c2", unsentMenu.outboxId)
+
+        // A lista de agendamentos foi CANCELLED; o proximo "1" nao pode abrir ACTION as cegas.
+        t += 2000
+        deliver(event("c3", "1", t))
+        assertEquals("CONFIRMED", booked().status)
+        assertEquals("APPOINTMENTS", MenuSnapshot.read(db.menus().get(chat))?.kind)
+        assertEquals("reply:c3", MenuSnapshot.read(db.menus().get(chat))?.rebuiltOutboxId)
+        assertEquals("reply:c3", MenuSnapshot.read(db.menus().get(chat))?.outboxId)
+        assertEquals("SENT", db.dao().outboxMessage("reply:c3")?.state)
+        assertEquals(0, bindings.get(chat)?.invalidStreak)
+        assertEquals(2, sent().size)
+        assertTrue(sent().last(), sent().last().contains("1️⃣ Corte com João") && sent().last().contains("09:30"))
+        assertFalse("nao pode abrir Reagendar/Cancelar sem o cliente ter visto a lista", sent().last().contains("1️⃣ *Reagendar*"))
+
+        // Depois que a lista saiu, o proximo "1" abre o agendamento normalmente.
+        t += 2000
+        deliver(event("c4", "1", t))
+        assertEquals("ACTION", MenuSnapshot.read(db.menus().get(chat))?.kind)
+        assertEquals(3, sent().size)
+        assertTrue(sent().last(), sent().last().contains("1️⃣ *Reagendar*"))
+        assertTrue(sent().last(), sent().last().contains("2️⃣ *Cancelar*"))
     }
 }

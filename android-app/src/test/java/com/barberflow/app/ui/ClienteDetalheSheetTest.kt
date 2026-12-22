@@ -256,7 +256,7 @@ class ClienteDetalheSheetTest : ClientesSheetHarness() {
         esperar("a folha fechou") { !aberta }
         assertNotNull("o outro bloqueio continua", binding(marcador.conversationId))
         assertEquals(
-            listOf("Conversa desbloqueada. Há outro bloqueio com este nome, feito pelos contatos. Ele continua em Bloqueados."),
+            listOf("Conversa desbloqueada. Ainda há um bloqueio com este nome em Bloqueados. Se for outro número desta pessoa, desbloqueie lá também."),
             mensagens.toList(),
         )
     }

@@ -1,12 +1,32 @@
 package com.barberflow.app.conversation
 
+import android.content.Context
+import androidx.room.Room
+import androidx.test.core.app.ApplicationProvider
+import com.barberflow.app.data.AppDatabase
+import com.barberflow.app.data.BotSettingsEntity
+import com.barberflow.app.data.ClientEntity
+import com.barberflow.app.data.ProfessionalEntity
+import com.barberflow.app.data.ProfessionalServiceEntity
+import com.barberflow.app.data.ServiceEntity
+import com.barberflow.app.data.WorkingHoursEntity
+import com.barberflow.app.messaging.FakeMessagingAdapter
+import com.barberflow.app.messaging.MAX_OUTBOUND_BODY_LENGTH
+import com.barberflow.app.messaging.SendResult
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import java.time.Instant
 
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [28])
 class ServicePriceMessagingTest {
 
     @Test
@@ -198,5 +218,201 @@ class ServicePriceMessagingTest {
         assertFalse(encoded.contains("{{"))
         assertEquals("Total: [Valor]", MessageEditorCodec.display(encoded))
         assertEquals(raw, MessageEditorCodec.toBody(encoded))
+    }
+
+    private fun hasOrphanSurrogate(text: String): Boolean {
+        var i = 0
+        while (i < text.length) {
+            val ch = text[i]
+            if (ch.isHighSurrogate()) {
+                if (i + 1 >= text.length || !text[i + 1].isLowSurrogate()) return true
+                i += 2
+            } else if (ch.isLowSurrogate()) {
+                return true
+            } else {
+                i += 1
+            }
+        }
+        return false
+    }
+
+    @Test
+    fun `long service and professional names truncate to 120 chars with ellipsis across review confirmation reschedule cancel and no-slots notice`() = runBlocking {
+        val db = Room.inMemoryDatabaseBuilder(
+            ApplicationProvider.getApplicationContext<Context>(),
+            AppDatabase::class.java,
+        ).build()
+        try {
+            val now = Instant.parse("2026-09-16T12:00:00Z").toEpochMilli() // quarta 09:00 America/Sao_Paulo
+            val longService = "S".repeat(118) + "😀" + "X".repeat(3780)
+            val longProf = "P".repeat(118) + "💈" + "Y".repeat(3780)
+            val expectedService = "S".repeat(118) + "…"
+            val expectedProf = "P".repeat(118) + "…"
+
+            db.dao().saveSettings(BotSettingsEntity(paused = false, timezone = "America/Sao_Paulo"))
+            db.dao().saveClient(ClientEntity("client", "Maria", ""))
+            db.dao().saveService(ServiceEntity("svc-long", longService, 30, 3500L))
+            db.dao().saveProfessional(ProfessionalEntity("pro-long", longProf))
+            db.dao().saveProfessionalService(ProfessionalServiceEntity("pro-long", "svc-long")) // Salão: profissional só atende o serviço vinculado
+            db.dao().saveWorkingHours(WorkingHoursEntity("wed", "pro-long", 3, 9 * 60, 18 * 60))
+            db.dao().saveWorkingHours(WorkingHoursEntity("thu", "pro-long", 4, 9 * 60, 18 * 60))
+
+            var seq = 0
+            val fake = FakeMessagingAdapter()
+            suspend fun sendAndDeliver(text: String, chat: String = "chat-long"): Pair<ProcessResult, String> {
+                val res = PersistentConversationCoordinator(db).process("ln-${seq++}", chat, "client", text, now)
+                val outboxId = requireNotNull(res.outboxId)
+                assertEquals(SendResult.Sent, OutboxDispatcher(db, fake, pauseGate = { false }).dispatch(outboxId))
+                return res to fake.sent.last().second
+            }
+
+            // 1) Resumo antes de confirmar (Step.REVIEW): não estoura 4.000 chars e mantém 1 Confirmar / 2 Corrigir.
+            sendAndDeliver("oi")
+            sendAndDeliver("1")
+            sendAndDeliver("1")
+            sendAndDeliver("1")
+            sendAndDeliver("1")
+            val (review, deliveredReview) = sendAndDeliver("1")
+            assertEquals(Step.REVIEW, review.session.step)
+            assertTrue("Resumo excedeu 4000 chars (${deliveredReview.length})", deliveredReview.length <= MAX_OUTBOUND_BODY_LENGTH)
+            assertTrue(deliveredReview.contains("*Serviço:* $expectedService"))
+            assertTrue(deliveredReview.contains("*Profissional:* $expectedProf"))
+            assertTrue("Resumo precisa manter 1 Confirmar:\n$deliveredReview", deliveredReview.contains("1️⃣ *Confirmar*"))
+            assertTrue("Resumo precisa manter 2 Corrigir:\n$deliveredReview", deliveredReview.contains("2️⃣ *Corrigir*"))
+            assertTrue(deliveredReview.contains("0️⃣ Menu principal"))
+            assertFalse(deliveredReview.contains("XXXX"))
+            assertFalse(deliveredReview.contains("YYYY"))
+            assertFalse("Emoji não pode deixar surrogate órfão", hasOrphanSurrogate(deliveredReview))
+
+            // 2) Confirmação do agendamento.
+            val (confirmed, deliveredConfirm) = sendAndDeliver("1")
+            assertEquals(Step.COMPLETE, confirmed.session.step)
+            assertTrue(deliveredConfirm.length <= MAX_OUTBOUND_BODY_LENGTH)
+            assertTrue(deliveredConfirm.contains("*Serviço:* $expectedService"))
+            assertTrue(deliveredConfirm.contains("*Profissional:* $expectedProf"))
+            assertTrue(deliveredConfirm.contains("0️⃣ Menu principal"))
+            assertFalse(deliveredConfirm.contains("XXXX"))
+            assertFalse(deliveredConfirm.contains("YYYY"))
+            assertFalse(hasOrphanSurrogate(deliveredConfirm))
+
+            // 3) Resumo e confirmação de reagendamento.
+            sendAndDeliver("0")
+            sendAndDeliver("2")
+            sendAndDeliver("1")
+            sendAndDeliver("1")
+            sendAndDeliver("2")
+            val (reschedReview, deliveredReschedReview) = sendAndDeliver("1")
+            assertEquals(Step.REVIEW, reschedReview.session.step)
+            assertTrue(deliveredReschedReview.contains("*Serviço:* $expectedService"))
+            assertTrue(deliveredReschedReview.contains("*Profissional:* $expectedProf"))
+            assertTrue(deliveredReschedReview.contains("1️⃣ *Confirmar*"))
+            assertTrue(deliveredReschedReview.contains("2️⃣ *Corrigir*"))
+            assertFalse(hasOrphanSurrogate(deliveredReschedReview))
+
+            val (rescheduled, deliveredResched) = sendAndDeliver("1")
+            assertEquals(Step.COMPLETE, rescheduled.session.step)
+            assertTrue(deliveredResched.contains("*Serviço:* $expectedService"))
+            assertTrue(deliveredResched.contains("*Profissional:* $expectedProf"))
+            assertTrue(deliveredResched.contains("0️⃣ Menu principal"))
+            assertFalse(deliveredResched.contains("XXXX"))
+            assertFalse(deliveredResched.contains("YYYY"))
+            assertFalse(hasOrphanSurrogate(deliveredResched))
+
+            // 4) Resumo de cancelamento (ConversationReplyFormatter).
+            sendAndDeliver("0")
+            sendAndDeliver("2")
+            sendAndDeliver("1")
+            sendAndDeliver("2")
+            val (cancelled, deliveredCancel) = sendAndDeliver("1")
+            assertEquals(Step.COMPLETE, cancelled.session.step)
+            assertTrue(deliveredCancel.length <= MAX_OUTBOUND_BODY_LENGTH)
+            assertTrue(
+                "Resumo de cancelamento deve cortar nomes em 120:\n$deliveredCancel",
+                deliveredCancel.contains("*$expectedService* com *$expectedProf*"),
+            )
+            assertTrue(deliveredCancel.contains("0️⃣ Menu principal"))
+            assertFalse(deliveredCancel.contains("XXXX"))
+            assertFalse(deliveredCancel.contains("YYYY"))
+            assertFalse(hasOrphanSurrogate(deliveredCancel))
+
+            // 5) Aviso de profissional sem vaga nos próximos 7 dias.
+            db.dao().saveProfessional(ProfessionalEntity("pro-free", "Carlos"))
+            db.dao().saveProfessionalService(ProfessionalServiceEntity("pro-free", "svc-long")) // Salão: profissional só atende o serviço vinculado
+            db.dao().saveWorkingHours(WorkingHoursEntity("wed-free", "pro-free", 3, 9 * 60, 18 * 60))
+            db.dao().deleteWorkingHours("wed")
+            db.dao().deleteWorkingHours("thu")
+            sendAndDeliver("oi", "chat-no-days")
+            sendAndDeliver("1", "chat-no-days")
+            sendAndDeliver("1", "chat-no-days")
+            // Ordem alfabética: 1 = Carlos, 2 = PPP...
+            val (noDays, deliveredNoDays) = sendAndDeliver("2", "chat-no-days")
+            assertEquals(Step.PROFESSIONAL, noDays.session.step)
+            assertTrue(deliveredNoDays.length <= MAX_OUTBOUND_BODY_LENGTH)
+            assertTrue(
+                "Aviso de profissional sem vaga deve cortar nome em 120:\n$deliveredNoDays",
+                deliveredNoDays.contains("*$expectedProf* não tem horário livre nos próximos 7 dias. Escolha outro profissional:"),
+            )
+            assertTrue(deliveredNoDays.contains("1️⃣ Carlos"))
+            assertTrue(deliveredNoDays.contains("0️⃣ Menu principal"))
+            assertFalse(deliveredNoDays.contains("YYYY"))
+            assertFalse(hasOrphanSurrogate(deliveredNoDays))
+
+            // 6) Nomes já gravados no banco permanecem intactos (só o texto enviado é cortado).
+            assertEquals(longService, db.dao().service("svc-long")?.name)
+            assertEquals(longProf, db.dao().professional("pro-long")?.name)
+        } finally {
+            db.close()
+        }
+    }
+
+    @Test
+    fun `service and professional names of exactly 120 chars are sent intact without ellipsis`() = runBlocking {
+        val db = Room.inMemoryDatabaseBuilder(
+            ApplicationProvider.getApplicationContext<Context>(),
+            AppDatabase::class.java,
+        ).build()
+        try {
+            val now = Instant.parse("2026-09-16T12:00:00Z").toEpochMilli()
+            val exactService = "A".repeat(120)
+            val exactProf = "B".repeat(120)
+
+            db.dao().saveSettings(BotSettingsEntity(paused = false, timezone = "America/Sao_Paulo"))
+            db.dao().saveClient(ClientEntity("client", "Maria", ""))
+            db.dao().saveService(ServiceEntity("svc-120", exactService, 30, 3500L))
+            db.dao().saveProfessional(ProfessionalEntity("pro-120", exactProf))
+            db.dao().saveProfessionalService(ProfessionalServiceEntity("pro-120", "svc-120")) // Salão: profissional só atende o serviço vinculado
+            db.dao().saveWorkingHours(WorkingHoursEntity("wed", "pro-120", 3, 9 * 60, 18 * 60))
+
+            var seq = 0
+            suspend fun send(text: String, chat: String = "chat-120") =
+                PersistentConversationCoordinator(db).process("ex-${seq++}", chat, "client", text, now)
+
+            listOf("oi", "1", "1", "1", "1").forEach { send(it) }
+            val review = send("1").reply!!
+            assertTrue(review.contains("*Serviço:* $exactService\n"))
+            assertTrue(review.contains("*Profissional:* $exactProf\n"))
+            assertFalse(review.contains("…"))
+
+            val confirmed = send("1").reply!!
+            assertTrue(confirmed.contains("*Serviço:* $exactService\n"))
+            assertTrue(confirmed.contains("*Profissional:* $exactProf\n"))
+            assertFalse(confirmed.contains("…"))
+
+            listOf("0", "2", "1", "2").forEach { send(it) }
+            val cancelled = send("1").reply!!
+            assertTrue(cancelled.contains("*$exactService* com *$exactProf*"))
+            assertFalse(cancelled.contains("…"))
+
+            db.dao().saveProfessional(ProfessionalEntity("pro-other", "Carlos"))
+            db.dao().saveProfessionalService(ProfessionalServiceEntity("pro-other", "svc-120")) // Salão: profissional só atende o serviço vinculado
+            db.dao().saveWorkingHours(WorkingHoursEntity("wed-o", "pro-other", 3, 9 * 60, 18 * 60))
+            db.dao().deleteWorkingHours("wed")
+            listOf("oi", "1", "1").forEach { send(it, "chat-120-nodays") }
+            // Ordem alfabética: 1 = BBB..., 2 = Carlos.
+            val noDays = send("1", "chat-120-nodays").reply!!
+            assertTrue(noDays.contains("*$exactProf* não tem horário livre nos próximos 7 dias. Escolha outro profissional:"))
+        } finally {
+            db.close()
+        }
     }
 }

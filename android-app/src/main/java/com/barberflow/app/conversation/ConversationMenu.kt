@@ -17,14 +17,22 @@ private val MENU_LINE_BREAKS = Regex("[\r\n]+")
 
 /**
  * Lê o número de opção de menu digitado pelo cliente, aceitando os keycaps exibidos pelo robô
- * (0️⃣…9️⃣, com ou sem U+FE0F, e 🔟 -> 10). Textos com conteúdo extra retornam null.
+ * (0️⃣…9️⃣, com ou sem U+FE0F, e 🔟 -> 10) e um zero à esquerda para 1 a 9 ("01" = 1).
+ * Recusa "00", sinal ("+1", "-1") e textos com conteúdo extra.
  */
 internal fun menuOptionNumber(text: String): Int? {
     val cleaned = text.trim()
         .replace("\uFE0F", "")
         .replace("\u20E3", "")
     if (cleaned == "\uD83D\uDD1F") return 10
-    return cleaned.toIntOrNull()
+    if (cleaned == "0") return 0
+    if (cleaned.length == 2 && cleaned[0] == '0' && cleaned[1] in '1'..'9') {
+        return cleaned[1] - '0'
+    }
+    if (cleaned.isNotEmpty() && cleaned[0] in '1'..'9' && cleaned.all { it in '0'..'9' }) {
+        return cleaned.toIntOrNull()
+    }
+    return null
 }
 
 /** Formata preço em reais (pt-BR) somente para valores positivos; preço <= 0 retorna null. */
@@ -129,6 +137,7 @@ internal data class MenuSnapshot(
     val hasMore: Boolean = false,
     val hasPrevious: Boolean = false,
     val rebuiltOutboxId: String? = null,
+    val outboxId: String? = null,
 ) {
     fun lines(): String {
         val optionLines = items.mapIndexed { index, item ->
@@ -184,6 +193,7 @@ internal data class MenuSnapshot(
         if (hasMore) json.put("hasMore", true)
         if (hasPrevious) json.put("hasPrevious", true)
         rebuiltOutboxId?.let { json.put("rebuiltOutboxId", it) }
+        outboxId?.let { json.put("outboxId", it) }
         return ConversationMenuEntity(id, kind, json.toString(), now)
     }
     companion object {
@@ -202,6 +212,7 @@ internal data class MenuSnapshot(
                     json.optBoolean("hasMore", false),
                     json.optBoolean("hasPrevious", false),
                     if (json.isNull("rebuiltOutboxId")) null else json.optString("rebuiltOutboxId", "").ifEmpty { null },
+                    if (json.isNull("outboxId")) null else json.optString("outboxId", "").ifEmpty { null },
                 )
             } catch (_: JSONException) { null }
         }

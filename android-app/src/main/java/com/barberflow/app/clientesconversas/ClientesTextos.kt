@@ -216,7 +216,7 @@ internal object ClientesTextos {
     const val DEVOLVER_FALHOU = "Não foi possível devolver ao robô."
     const val DESBLOQUEADA = "Conversa desbloqueada."
     const val DESBLOQUEADA_COM_MARCADOR =
-        "Conversa desbloqueada. Há outro bloqueio com este nome, feito pelos contatos. Ele continua em Bloqueados."
+        "Conversa desbloqueada. Ainda há um bloqueio com este nome em Bloqueados. Se for outro número desta pessoa, desbloqueie lá também."
     const val CONVERSA_NAO_ENCONTRADA = "Conversa não encontrada."
     const val CLIENTE_ATUALIZADO = "Cliente da conversa atualizado."
     const val TROCAR_FALHOU = "Não foi possível trocar o cliente."

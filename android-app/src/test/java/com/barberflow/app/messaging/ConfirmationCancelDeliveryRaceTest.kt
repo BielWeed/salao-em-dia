@@ -741,4 +741,121 @@ class ConfirmationCancelDeliveryRaceTest : BarberWaitingTestBase() {
         assertEquals(3, noticeFailed.attempts)
         assertEquals(confirmation, noticeFailed.body)
     }
+
+    @Test(timeout = 30_000)
+    fun `pausing robot or owner taking over chat during second confirmation in two-pass batch cancels leftover and warns owner`() = runBlocking {
+        // Parte A: pausa global do robô durante o envio da 2ª confirmação (já reivindicada como UNCERTAIN).
+        goToReview("p2a")
+        t += 5_000L
+        val firstStartA = clock + 25 * 60 * 60_000L
+        db.dao().insertAppointment(
+            AppointmentEntity("apt-p2a", "client", "barber", "cut", firstStartA, firstStartA + 30 * 60_000L, "CONFIRMED"),
+        )
+        db.dao().insertEvent(InboundEventEntity("ev-p2a-1", t - 1_000L))
+        db.dao().enqueue(OutboxEntity("reply:ev-p2a-1", chat, "Horário Alfa confirmado", "confirm:ev-p2a-1|a:apt-p2a"))
+        val batchA = batch(event("ev-p2a-1", "confirmar", t - 1_000L), event("ev-p2a-2", "1", t))
+
+        var callsA = 0
+        val adapterA = object : MessagingAdapter {
+            override suspend fun send(conversationId: String, body: String): SendResult {
+                callsA++
+                if (callsA == 2) {
+                    assertEquals("UNCERTAIN", db.dao().outboxMessage("reply:ev-p2a-2")?.state)
+                    settings.paused = true
+                }
+                return gated.send(conversationId, body)
+            }
+        }
+        val resultA = proc(adapter = adapterA).process(batchA)
+        assertTrue("2ª volta bloqueada por pausa devolve Unavailable: $resultA", resultA is SendResult.Unavailable)
+        assertEquals(2, callsA)
+        assertEquals("só a 1ª confirmação saiu: ${sent()}", 1, sent().size)
+        assertEquals("SENT", db.dao().outboxMessage("reply:ev-p2a-1")?.state)
+        assertEquals("2ª confirmação não pode ficar PENDING", "CANCELLED", db.dao().outboxMessage("reply:ev-p2a-2")?.state)
+        assertTrue(db.dao().pendingOutboxForConversation(chat).isEmpty())
+        assertNull(findOperationalPendingRetryAt(db, batchA))
+        assertTrue("dono precisa ser avisado da confirmação não enviada", settings.isConfirmationWarningRecorded("reply:ev-p2a-2"))
+        assertTrue(settings.dismissedConfirmationWarnings.any { it.message.contains("já foi gravada na agenda, mas não foi enviada") })
+        assertEquals(0, safetyPrefs.getInt("op_failures", 0))
+
+        // Parte B: dono assume a conversa (bindings.pause) durante o envio da 2ª confirmação (já em UNCERTAIN).
+        settings.paused = false
+        t += 2_000L
+        assertTrue(bindings.resume(chat, t))
+        fake.sent.clear()
+        settings.clearDismissedConfirmationWarnings()
+        goToReview("p2b")
+        t += 5_000L
+        val firstStartB = clock + 28 * 60 * 60_000L
+        db.dao().insertAppointment(
+            AppointmentEntity("apt-p2b", "client", "barber", "cut", firstStartB, firstStartB + 30 * 60_000L, "CONFIRMED"),
+        )
+        db.dao().insertEvent(InboundEventEntity("ev-p2b-1", t - 1_000L))
+        db.dao().enqueue(OutboxEntity("reply:ev-p2b-1", chat, "Horário Gama confirmado", "confirm:ev-p2b-1|a:apt-p2b"))
+        val batchB = batch(event("ev-p2b-1", "confirmar", t - 1_000L), event("ev-p2b-2", "1", t))
+
+        var callsB = 0
+        val adapterB = object : MessagingAdapter {
+            override suspend fun send(conversationId: String, body: String): SendResult {
+                callsB++
+                if (callsB == 2) {
+                    assertEquals("UNCERTAIN", db.dao().outboxMessage("reply:ev-p2b-2")?.state)
+                    assertTrue(bindings.pause(chat, now = t))
+                }
+                return gated.send(conversationId, body)
+            }
+        }
+        val resultB = proc(adapter = adapterB).process(batchB)
+        assertTrue("2ª volta bloqueada por pausa da conversa devolve Unavailable: $resultB", resultB is SendResult.Unavailable)
+        assertEquals(2, callsB)
+        assertEquals("só a 1ª confirmação saiu: ${sent()}", 1, sent().size)
+        assertEquals("SENT", db.dao().outboxMessage("reply:ev-p2b-1")?.state)
+        assertEquals("2ª confirmação não pode ficar PENDING após pausa da conversa", "CANCELLED", db.dao().outboxMessage("reply:ev-p2b-2")?.state)
+        assertTrue(db.dao().pendingOutboxForConversation(chat).isEmpty())
+        assertNull(findOperationalPendingRetryAt(db, batchB))
+        assertTrue("dono precisa ser avisado da confirmação não enviada", settings.isConfirmationWarningRecorded("reply:ev-p2b-2"))
+        assertTrue(settings.dismissedConfirmationWarnings.any { it.message.contains("já foi gravada na agenda, mas não foi enviada") })
+    }
+
+    @Test(timeout = 30_000)
+    fun `pausing robot between dispatch gate and claim of second confirmation cancels leftover and warns owner`() = runBlocking {
+        goToReview("gate2")
+        t += 5_000L
+        val firstStart = clock + 25 * 60 * 60_000L
+        db.dao().insertAppointment(
+            AppointmentEntity("apt-gate2", "client", "barber", "cut", firstStart, firstStart + 30 * 60_000L, "CONFIRMED"),
+        )
+        db.dao().insertEvent(InboundEventEntity("ev-gate2-1", t - 1_000L))
+        db.dao().enqueue(OutboxEntity("reply:ev-gate2-1", chat, "Horário Delta confirmado", "confirm:ev-gate2-1|a:apt-gate2"))
+        val twoConfirmBatch = batch(event("ev-gate2-1", "confirmar", t - 1_000L), event("ev-gate2-2", "1", t))
+
+        var firstSent = false
+        var pausedAfterGate = false
+        val adapter = object : MessagingAdapter {
+            override suspend fun send(conversationId: String, body: String): SendResult {
+                val res = gated.send(conversationId, body)
+                if (res == SendResult.Sent) firstSent = true
+                return res
+            }
+        }
+        val snapshot: suspend () -> Boolean = {
+            if (firstSent && !pausedAfterGate) {
+                // Simula o dono pausando logo após o portão aprovar a 2ª volta e antes de OutboxDispatcher reivindicar.
+                pausedAfterGate = true
+                settings.paused = true
+            }
+            true
+        }
+
+        val result = proc(adapter = adapter, snapshotCurrent = snapshot).process(twoConfirmBatch)
+
+        assertTrue(pausedAfterGate)
+        assertEquals(SendResult.Sent, result)
+        assertEquals("só a 1ª confirmação saiu: ${sent()}", 1, sent().size)
+        assertEquals("SENT", db.dao().outboxMessage("reply:ev-gate2-1")?.state)
+        assertEquals("2ª confirmação não pode ficar PENDING", "CANCELLED", db.dao().outboxMessage("reply:ev-gate2-2")?.state)
+        assertTrue(db.dao().pendingOutboxForConversation(chat).isEmpty())
+        assertTrue("dono precisa ser avisado da confirmação não enviada", settings.isConfirmationWarningRecorded("reply:ev-gate2-2"))
+        assertTrue(settings.dismissedConfirmationWarnings.any { it.message.contains("já foi gravada na agenda, mas não foi enviada") })
+    }
 }
