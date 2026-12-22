@@ -492,7 +492,7 @@ class ReconhecerAposDevolverTest {
         val tSeparar = clock + 5_000L
         assertTrue(bindings.separate(chat, tSeparar))
         val tLimpeza = tSeparar + 8L * 86_400_000L
-        bindings.observe("outra-conversa-da-limpeza", "Outro Contato", tLimpeza)
+        bindings.observe("wa:" + "7".repeat(64), "Outro Contato", tLimpeza)
         assertNull("a limpeza apagou a linha separada", bindings.get(chat))
 
         val tFala = tLimpeza + 5_000L
