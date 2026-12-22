@@ -23,6 +23,7 @@ import com.barberflow.app.contatos.reconhecerContatos
 import com.barberflow.app.contatos.rememberContatosListaEstado
 import com.barberflow.app.data.ClientEntity
 import com.barberflow.app.data.MessagingBindingEntity
+import kotlinx.coroutines.CompletableDeferred
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -680,6 +681,57 @@ class ContatosListaTelaTest : ClientesHarness() {
             leituras++
             return leitura
         }
+    }
+
+    private class FonteLenta : ContatosFonte {
+        var proxima: CompletableDeferred<LeituraContatos> = CompletableDeferred()
+        override suspend fun ler(): LeituraContatos = proxima.await()
+    }
+
+    @Test
+    fun `rotation with a slow source keeps the qual numero question open after reading finishes`() {
+        val fonte = FonteLenta().apply { proxima.complete(lidos(elenco)) }
+        mostrar { ContatosListaDialogo(fonte, clientes, conversas, onSalvar = { salvos += it }, onFechar = { fechou++ }) }
+        settle()
+        marcar("Cliente", "Paulo Freitas")
+        mostra("Qual número é o do WhatsApp?")
+
+        val releitura = CompletableDeferred<LeituraContatos>()
+        fonte.proxima = releitura
+        girar()
+        mostra("Lendo os contatos do celular…")
+        naoMostra("Qual número é o do WhatsApp?")
+
+        releitura.complete(lidos(elenco))
+        settle()
+        mostra("Qual número é o do WhatsApp?", "Paulo Freitas tem 2 números nos contatos. O robô precisa saber qual é o do WhatsApp.")
+        clicar("Usar este número")
+        salvar()
+        assertEquals("Paulo Freitas", salvos.single().escolhas.single().contato.contato.nome)
+    }
+
+    @Test
+    fun `rotation with a slow source hides marcar os N while reading and restores the right count`() {
+        val (contatos, bindings, donos) = quatorzeQueConversaram()
+        val fonte = FonteLenta().apply { proxima.complete(lidos(contatos)) }
+        mostrar { ContatosListaDialogo(fonte, donos, bindings, onSalvar = { salvos += it }, onFechar = { fechou++ }) }
+        settle()
+        clicar("Já conversaram")
+        clicar("Marcar os 14 como cliente")
+        mostra("Marcar os 14 como cliente?")
+
+        val releitura = CompletableDeferred<LeituraContatos>()
+        fonte.proxima = releitura
+        girar()
+        mostra("Lendo os contatos do celular…")
+        naoMostra("Marcar os 0 como cliente?", "Marcar os 14 como cliente?")
+
+        releitura.complete(lidos(contatos))
+        settle()
+        mostra("Marcar os 14 como cliente?")
+        naoMostra("Marcar os 0 como cliente?")
+        clicar("Marcar")
+        mostra("13 clientes")
     }
 
     @Test

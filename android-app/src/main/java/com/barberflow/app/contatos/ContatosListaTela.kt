@@ -16,10 +16,12 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -82,6 +84,7 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
@@ -89,12 +92,14 @@ import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.paneTitle
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.DialogProperties
@@ -282,35 +287,65 @@ internal fun ContatosListaTela(
         }
     }
 
+    // Celular deitado: pela tela, nunca pela altura que sobra com o teclado (em pé, digitar mudaria o desenho).
+    val telaBaixa = LocalConfiguration.current.screenHeightDp < 480
+    // Lido só com a tela baixa: em pé, a tela inteira se refaria a cada quadro do teclado subindo.
+    val soBusca = telaBaixa && WindowInsets.ime.getBottom(LocalDensity.current) > 0
+
     // Lambda, nunca `::aoVoltar`: duas referências a função local são IGUAIS, e o Compose guardaria a primeira (com as escolhas de antes).
     BackHandler { aoVoltar() }
 
-    Column(modifier.fillMaxSize().background(cores.background).statusBarsPadding().imePadding()) {
+    Column(
+        modifier
+            .fillMaxSize()
+            .background(cores.background)
+            .statusBarsPadding()
+            .imePadding()
+            .semantics { if (telaBaixa) paneTitle = ContatosTextos.LISTA_TITULO },
+    ) {
         Column(Modifier.weight(1f).fillMaxWidth().ladosLivres()) {
-            Cabecalho(onVoltar = { aoVoltar() })
-            Text(
-                text = when {
-                    leitura == null -> ContatosTextos.LISTA_LENDO
-                    lidos == null -> ""
-                    filtro == FiltroContatos.JA_CONVERSARAM -> ContatosTextos.listaSubtituloJaConversaram(contagens.jaConversaram)
-                    filtro == FiltroContatos.ESCOLHIDOS -> ContatosTextos.listaSubtituloEscolhidos(validas.size)
-                    else -> ContatosTextos.listaSubtitulo(lista.size)
-                },
-                style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp, lineHeight = 18.sp),
-                color = cores.onSurfaceVariant,
-                modifier = Modifier.fillMaxWidth().padding(start = 24.dp, end = 24.dp, top = 4.dp).semantics { liveRegion = LiveRegionMode.Polite },
-            )
-            BuscaContatos(
-                valor = busca,
-                onValor = { estado.busca = it },
-                modifier = Modifier.padding(start = 24.dp, end = 24.dp, top = 8.dp),
-            )
-            FiltrosContatos(
-                filtro = filtro,
-                contagens = if (lidos != null) contagens else null,
-                onFiltro = { estado.filtro = it },
-                modifier = Modifier.padding(top = 4.dp),
-            )
+            if (telaBaixa) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(start = 12.dp, end = 24.dp, top = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    IconButton(onClick = { aoVoltar() }, modifier = Modifier.size(48.dp)) {
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = ContatosTextos.VOLTAR, tint = cores.onSurface)
+                    }
+                    BuscaContatos(
+                        valor = busca,
+                        onValor = { estado.busca = it },
+                        modifier = Modifier.weight(1f).padding(start = 4.dp),
+                    )
+                }
+            } else {
+                Cabecalho(onVoltar = { aoVoltar() })
+                Text(
+                    text = when {
+                        leitura == null -> ContatosTextos.LISTA_LENDO
+                        lidos == null -> ""
+                        filtro == FiltroContatos.JA_CONVERSARAM -> ContatosTextos.listaSubtituloJaConversaram(contagens.jaConversaram)
+                        filtro == FiltroContatos.ESCOLHIDOS -> ContatosTextos.listaSubtituloEscolhidos(validas.size)
+                        else -> ContatosTextos.listaSubtitulo(lista.size)
+                    },
+                    style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp, lineHeight = 18.sp),
+                    color = cores.onSurfaceVariant,
+                    modifier = Modifier.fillMaxWidth().padding(start = 24.dp, end = 24.dp, top = 4.dp).semantics { liveRegion = LiveRegionMode.Polite },
+                )
+                BuscaContatos(
+                    valor = busca,
+                    onValor = { estado.busca = it },
+                    modifier = Modifier.padding(start = 24.dp, end = 24.dp, top = 8.dp),
+                )
+            }
+            if (!soBusca) {
+                FiltrosContatos(
+                    filtro = filtro,
+                    contagens = if (lidos != null) contagens else null,
+                    onFiltro = { estado.filtro = it },
+                    modifier = Modifier.padding(top = if (telaBaixa) 0.dp else 4.dp),
+                )
+            }
             Box(Modifier.weight(1f).fillMaxWidth()) {
                 when {
                     leitura == null -> EsqueletoDaLista()
@@ -419,20 +454,23 @@ internal fun ContatosListaTela(
                 }
             }
         }
-        Rodape(
-            resumo = ContatosTextos.resumoEscolhas(escolhasDeClientes, escolhasDeBloqueados),
-            vazio = totalEscolhido == 0,
-            ligado = lidos != null && validas.isNotEmpty() && !salvando,
-            onSalvar = {
-                // O botão desligado não deixa tocar; este teste cobre o caminho dos leitores de tela, que chamam a ação direto.
-                if (lidos != null && validas.isNotEmpty() && !salvando) {
-                    onSalvar(ContatosEscolhas(escolhas = validas, completarTelefone = lista.filter { it.reconhecimento is Reconhecimento.JaEClientePeloWhatsApp }))
-                }
-            },
-        )
+        if (!soBusca) {
+            Rodape(
+                resumo = ContatosTextos.resumoEscolhas(escolhasDeClientes, escolhasDeBloqueados),
+                vazio = totalEscolhido == 0,
+                ligado = lidos != null && validas.isNotEmpty() && !salvando,
+                onSalvar = {
+                    // O botão desligado não deixa tocar; este teste cobre o caminho dos leitores de tela, que chamam a ação direto.
+                    if (lidos != null && validas.isNotEmpty() && !salvando) {
+                        onSalvar(ContatosEscolhas(escolhas = validas, completarTelefone = lista.filter { it.reconhecimento is Reconhecimento.JaEClientePeloWhatsApp }))
+                    }
+                },
+                compacto = telaBaixa,
+            )
+        }
     }
 
-    if (estado.confirmarMarcar) {
+    if (estado.confirmarMarcar && lidos != null) {
         val pulados = visiveis.count { it.aceita(TipoEscolha.CLIENTE) && it.chave !in marcas && it.perguntaNumero() }
         ConfirmacaoDialogo(
             titulo = ContatosTextos.marcarTitulo(visiveis.size),
@@ -475,11 +513,8 @@ internal fun ContatosListaTela(
     val perguntando = estado.perguntarChave
     if (perguntando != null) {
         val alvo = lista.firstOrNull { it.chave == perguntando }
-        if (alvo == null) {
-            // O contato saiu da leitura com a pergunta aberta: não há mais de quem perguntar.
-            LaunchedEffect(perguntando) { estado.perguntarChave = null }
-        } else {
-            QualNumeroSheet(
+        when {
+            alvo != null -> QualNumeroSheet(
                 contato = alvo.contato,
                 onUsar = { indice ->
                     if (alvo.aceita(TipoEscolha.CLIENTE)) estado.marcar(alvo.chave, MarcaContato(TipoEscolha.CLIENTE, indice))
@@ -487,6 +522,10 @@ internal fun ContatosListaTela(
                 },
                 onCancelar = { estado.perguntarChave = null },
             )
+            lidos != null -> {
+                // O contato saiu da leitura com a pergunta aberta: não há mais de quem perguntar.
+                LaunchedEffect(perguntando) { estado.perguntarChave = null }
+            }
         }
     }
 }
@@ -752,6 +791,35 @@ private fun ContatoLinha(
     val seletor = item.temSeletor()
     val escala = LocalDensity.current.fontScale
     val letraGrande = escala >= ESCALA_SELETOR_EMBAIXO
+    val numero = contato.numeros.firstOrNull()?.numero.orEmpty()
+    val textoSecundario: String
+    val ehSelo: Boolean
+    when {
+        item.reconhecimento is Reconhecimento.JaEClientePeloWhatsApp -> {
+            textoSecundario = ContatosTextos.JA_E_CLIENTE_WHATSAPP
+            ehSelo = true
+        }
+        item.reconhecimento is Reconhecimento.JaECliente -> {
+            textoSecundario = numero
+            ehSelo = false
+        }
+        item.marcadorId != null -> {
+            textoSecundario = ContatosTextos.JA_BLOQUEADO
+            ehSelo = true
+        }
+        item.nomeRepetido && !explicadoPeloCartao -> {
+            textoSecundario = ContatosTextos.comEsteNome(tamanhoDoGrupo)
+            ehSelo = true
+        }
+        item.perguntaNumero() && !item.nomeRepetido -> {
+            textoSecundario = ContatosTextos.DOIS_NUMEROS
+            ehSelo = false
+        }
+        else -> {
+            textoSecundario = numero
+            ehSelo = false
+        }
+    }
     val linha: @Composable () -> Unit = {
         Column(Modifier.padding(end = 8.dp)) {
             Text(
@@ -761,28 +829,30 @@ private fun ContatoLinha(
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
-            val numero = contato.numeros.firstOrNull()?.numero.orEmpty()
             when {
                 item.reconhecimento is Reconhecimento.JaEClientePeloWhatsApp ->
-                    SeloDaLinha(Icons.Outlined.Check, BarberColors.Ok, BarberColors.OkText, ContatosTextos.JA_E_CLIENTE_WHATSAPP)
-                item.reconhecimento is Reconhecimento.JaECliente -> TextoDaLinha(numero)
-                item.marcadorId != null -> SeloDaLinha(Icons.Outlined.Block, cores.onSurfaceVariant, cores.onSurfaceVariant, ContatosTextos.JA_BLOQUEADO)
+                    SeloDaLinha(Icons.Outlined.Check, BarberColors.Ok, BarberColors.OkText, textoSecundario)
+                item.reconhecimento is Reconhecimento.JaECliente -> TextoDaLinha(textoSecundario)
+                item.marcadorId != null -> SeloDaLinha(Icons.Outlined.Block, cores.onSurfaceVariant, cores.onSurfaceVariant, textoSecundario)
                 item.nomeRepetido && !explicadoPeloCartao ->
-                    SeloDaLinha(Icons.Outlined.WarningAmber, BarberColors.WaitingDot, BarberColors.WaitingText, ContatosTextos.comEsteNome(tamanhoDoGrupo))
-                item.perguntaNumero() && !item.nomeRepetido -> TextoDaLinha(ContatosTextos.DOIS_NUMEROS)
-                else -> TextoDaLinha(numero)
+                    SeloDaLinha(Icons.Outlined.WarningAmber, BarberColors.WaitingDot, BarberColors.WaitingText, textoSecundario)
+                else -> TextoDaLinha(textoSecundario)
             }
         }
     }
     val descricaoDoNumero = if (item.nomeRepetido) contato.numeros.firstOrNull()?.numero else null
     Box(Modifier.fillMaxWidth().heightIn(min = 72.dp).cartaoDaLinha(primeiro, ultimo, cores.surface, cores.outlineVariant)) {
         when {
-            // "Já é cliente" desce para baixo quando, ao lado, o telefone não caberia inteiro numa linha.
+            // "Já é cliente" desce para baixo quando, ao lado, o texto da segunda linha não caberia inteiro numa linha.
             !seletor -> {
-                val estiloDoNumero = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp, lineHeight = 17.sp)
-                val numero = contato.numeros.firstOrNull()?.numero.orEmpty()
+                val estiloSecundario = MaterialTheme.typography.bodySmall.copy(
+                    fontSize = 13.sp,
+                    lineHeight = 17.sp,
+                    fontWeight = if (ehSelo) FontWeight.Medium else FontWeight.Normal,
+                )
                 val medidor = rememberTextMeasurer()
-                val larguraDoNumero = with(LocalDensity.current) { medidor.measure(numero, estiloDoNumero).size.width + 8.dp.roundToPx() }
+                val extra = if (ehSelo) 28.dp else 8.dp
+                val larguraSecundaria = with(LocalDensity.current) { medidor.measure(textoSecundario, estiloSecundario).size.width + extra.roundToPx() }
                 AoLadoOuEmbaixo(
                     principal = { Box { linha() } },
                     lateral = {
@@ -796,7 +866,7 @@ private fun ContatoLinha(
                         }
                     },
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp).semantics(mergeDescendants = true) {},
-                    larguraMinima = larguraDoNumero,
+                    larguraMinima = larguraSecundaria,
                     sempreAoLado = escala <= 1f,
                     vaoEmbaixo = 4.dp,
                 )
@@ -807,16 +877,20 @@ private fun ContatoLinha(
             }
             // Letra pouco maior: fica ao lado enquanto o nome não precisar partir uma palavra; senão desce, inteiro.
             else -> {
-                // Ao lado, o número também tem de caber inteiro numa linha: senão o seletor desce, igual em todas as linhas.
-                val estiloDoNumero = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp, lineHeight = 17.sp)
-                val numero = contato.numeros.firstOrNull()?.numero.orEmpty()
+                // Ao lado, o texto que aparece na segunda linha também tem de caber inteiro: senão o seletor desce.
+                val estiloSecundario = MaterialTheme.typography.bodySmall.copy(
+                    fontSize = 13.sp,
+                    lineHeight = 17.sp,
+                    fontWeight = if (ehSelo) FontWeight.Medium else FontWeight.Normal,
+                )
                 val medidor = rememberTextMeasurer()
-                val larguraDoNumero = with(LocalDensity.current) { medidor.measure(numero, estiloDoNumero).size.width + 8.dp.roundToPx() }
+                val extra = if (ehSelo) 28.dp else 8.dp
+                val larguraSecundaria = with(LocalDensity.current) { medidor.measure(textoSecundario, estiloSecundario).size.width + extra.roundToPx() }
                 AoLadoOuEmbaixo(
                     principal = { Box(Modifier.padding(vertical = 6.dp)) { linha() } },
                     lateral = { Seletor(item, marca, descricaoDoNumero, onTocar, Modifier, larguraTotal = false) },
                     modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 8.dp),
-                    larguraMinima = larguraDoNumero,
+                    larguraMinima = larguraSecundaria,
                     sempreAoLado = escala <= 1f,
                 )
             }
@@ -1036,30 +1110,60 @@ private fun EsqueletoDaLista() {
 
 /** O rodapé: o resumo das escolhas e o botão principal. "Salvar escolhas" só liga com alguma escolha (09d desligado). */
 @Composable
-private fun Rodape(resumo: String, vazio: Boolean, ligado: Boolean, onSalvar: () -> Unit) {
+private fun Rodape(resumo: String, vazio: Boolean, ligado: Boolean, onSalvar: () -> Unit, compacto: Boolean = false) {
     val cores = MaterialTheme.colorScheme
     Column(Modifier.fillMaxWidth().background(cores.surface)) {
         HorizontalDivider(color = cores.outlineVariant)
-        Column(Modifier.fillMaxWidth().ladosLivres().navigationBarsPadding().padding(start = 24.dp, end = 24.dp, top = 16.dp, bottom = 16.dp)) {
-            Text(
-                text = resumo,
-                style = MaterialTheme.typography.bodyMedium.copy(fontSize = 14.sp, lineHeight = 20.sp, fontWeight = FontWeight.Medium),
-                color = if (vazio) cores.onSurfaceVariant else cores.onSurface,
-                modifier = Modifier.fillMaxWidth().padding(bottom = 14.dp),
-            )
-            ListaBotaoPrincipal(texto = ContatosTextos.SALVAR_ESCOLHAS, onClick = onSalvar, habilitado = ligado)
+        if (compacto) {
+            Row(
+                modifier = Modifier.fillMaxWidth().ladosLivres().navigationBarsPadding()
+                    .padding(horizontal = 24.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(16.dp),
+            ) {
+                Text(
+                    text = resumo,
+                    style = MaterialTheme.typography.bodyMedium.copy(fontSize = 14.sp, lineHeight = 20.sp, fontWeight = FontWeight.Medium),
+                    color = if (vazio) cores.onSurfaceVariant else cores.onSurface,
+                    modifier = Modifier.weight(1f),
+                )
+                ListaBotaoPrincipal(
+                    texto = ContatosTextos.SALVAR_ESCOLHAS,
+                    onClick = onSalvar,
+                    habilitado = ligado,
+                    larguraTotal = false,
+                    alturaMinima = 48.dp,
+                )
+            }
+        } else {
+            Column(Modifier.fillMaxWidth().ladosLivres().navigationBarsPadding().padding(start = 24.dp, end = 24.dp, top = 16.dp, bottom = 16.dp)) {
+                Text(
+                    text = resumo,
+                    style = MaterialTheme.typography.bodyMedium.copy(fontSize = 14.sp, lineHeight = 20.sp, fontWeight = FontWeight.Medium),
+                    color = if (vazio) cores.onSurfaceVariant else cores.onSurface,
+                    modifier = Modifier.fillMaxWidth().padding(bottom = 14.dp),
+                )
+                ListaBotaoPrincipal(texto = ContatosTextos.SALVAR_ESCOLHAS, onClick = onSalvar, habilitado = ligado)
+            }
         }
     }
 }
 
 /** O botão cheio de cor do app (terracota), 56 dp, na largura toda. Desligado: o cinza-quente do tema. */
 @Composable
-internal fun ListaBotaoPrincipal(texto: String, onClick: () -> Unit, modifier: Modifier = Modifier, habilitado: Boolean = true) {
+internal fun ListaBotaoPrincipal(
+    texto: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    habilitado: Boolean = true,
+    larguraTotal: Boolean = true,
+    alturaMinima: Dp = 56.dp,
+) {
     val cores = MaterialTheme.colorScheme
     Box(
         modifier = modifier
-            .fillMaxWidth()
-            .heightIn(min = 56.dp)
+            .then(if (larguraTotal) Modifier.fillMaxWidth() else Modifier)
+            .heightIn(min = alturaMinima)
             .clip(RoundedCornerShape(16.dp))
             .background(if (habilitado) cores.primary else cores.surfaceVariant)
             .clickable(enabled = habilitado, role = Role.Button, onClick = onClick)
