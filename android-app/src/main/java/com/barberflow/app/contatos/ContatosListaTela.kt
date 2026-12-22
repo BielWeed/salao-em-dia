@@ -98,6 +98,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.DialogProperties
 import com.barberflow.app.data.ClientEntity
 import com.barberflow.app.data.MessagingBindingEntity
+import com.barberflow.app.ui.AoLadoOuEmbaixo
 import com.barberflow.app.ui.TelaCheiaDialog
 import com.barberflow.app.ui.theme.BarberColors
 
@@ -740,7 +741,8 @@ private fun ContatoLinha(
     val cores = MaterialTheme.colorScheme
     val contato = item.contato
     val seletor = item.temSeletor()
-    val letraGrande = LocalDensity.current.fontScale >= ESCALA_SELETOR_EMBAIXO
+    val escala = LocalDensity.current.fontScale
+    val letraGrande = escala >= ESCALA_SELETOR_EMBAIXO
     val linha: @Composable () -> Unit = {
         Column(Modifier.padding(end = 8.dp)) {
             Text(
@@ -784,13 +786,13 @@ private fun ContatoLinha(
                 linha()
                 Seletor(item, marca, descricaoDoNumero, onTocar, Modifier.fillMaxWidth().padding(top = 4.dp), larguraTotal = true)
             }
-            else -> Row(
+            // Letra pouco maior: fica ao lado enquanto o nome não precisar partir uma palavra; senão desce, inteiro.
+            else -> AoLadoOuEmbaixo(
+                principal = { Box(Modifier.padding(vertical = 6.dp)) { linha() } },
+                lateral = { Seletor(item, marca, descricaoDoNumero, onTocar, Modifier, larguraTotal = false) },
                 modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Box(Modifier.weight(1f).padding(vertical = 6.dp)) { linha() }
-                Seletor(item, marca, descricaoDoNumero, onTocar, Modifier, larguraTotal = false)
-            }
+                sempreAoLado = escala <= 1f,
+            )
         }
     }
 }
@@ -890,8 +892,9 @@ private fun SegmentoDoSeletor(
         contentAlignment = Alignment.Center,
     ) {
         Box(
-            // 68 dp por segmento, como no desenho (o nome ganha o resto da linha); preenche só quando o seletor ocupa a linha toda.
-            modifier = (if (larguraTotal) Modifier.fillMaxWidth() else Modifier.width(68.dp))
+            // 68 dp por segmento, como no desenho (o nome ganha o resto da linha); cresce se a letra grande pedir, para o rótulo
+            // nunca sair cortado, e preenche quando o seletor ocupa a linha toda.
+            modifier = (if (larguraTotal) Modifier.fillMaxWidth() else Modifier.widthIn(min = 68.dp))
                 .heightIn(min = 36.dp)
                 .clip(forma)
                 .background(fundo)
