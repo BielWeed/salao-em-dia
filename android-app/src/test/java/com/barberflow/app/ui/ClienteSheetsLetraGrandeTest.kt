@@ -325,7 +325,7 @@ class ClienteSheetsLetraGrandeTest : ClientesSheetHarness() {
     fun `foto 04i remover recusado`() {
         comFoto()
         semear(listOf(bruno), horarios = listOf(horaDe(bruno.id, "10:00", "2026-12-03")))
-        abrirEditar(bruno)
+        abrirEditar(bruno, nomeNoWhatsApp = "Bruno Lima")
         capturar("t6-04i-remover-recusado")
     }
 
