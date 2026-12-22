@@ -37,23 +37,30 @@ class CacaK4aUpdateTest : CacaK4UpdateBase() {
         assertEquals(3_000L, store.readCachedOfferIssuedAt(7))
     }
 
-    @Test fun `caca K4a - the retirement of the version on screen proven by its own stamp does not erase the cache of the other version`() {
-        val (_, apk6, v7) = v6WaitsForTheSystemDialogAndV7LandsInTheCache(v6Stamp = 2_000L)
+    @Test fun `caca K4a - a reading newer than the version on screen but older than the newest manifest read changes nothing, and the next good one retires both`() {
+        val (v6, apk6, v7) = v6WaitsForTheSystemDialogAndV7LandsInTheCache(v6Stamp = 2_000L)
 
-        // 2500: mais nova que o manifesto da 6 (2000) e mais velha que o da 7 (3000). Retira a 6; a 7 e de depois da leitura.
-        UpdateRuntime.publishBackgroundNoUpdate(app, readingIssuedAt = 2_500L)
+        // 2500: mais nova que o manifesto da 6 (2000) e mais velha que o da 7 (3000), que este aparelho ja leu. Desde a K5 ela nao entra.
+        assertFalse(UpdateRuntime.publishBackgroundNoUpdate(app, readingIssuedAt = 2_500L))
 
+        assertEquals("a 6 segue esperando o dialogo", UpdateCheckState.AwaitingConfirmation(v6), UpdateRuntime.state.value)
+        assertTrue("a sessao da 6 nao foi abandonada: $abandoned", abandoned.isEmpty())
+        assertTrue("o APK da 6 segue", apk6.exists())
+        assertEquals("o cache da 7 segue", v7, store.readCachedUpdate())
+        assertEquals(3_000L, store.readCachedOfferIssuedAt(7))
+
+        assertTrue(UpdateRuntime.publishBackgroundNoUpdate(app, readingIssuedAt = 3_500L))
         assertEquals(UpdateCheckState.UpToDate, UpdateRuntime.state.value)
         assertEquals("a sessao da 6 foi abandonada", listOf(60), abandoned)
         assertFalse("o APK da 6 saiu", apk6.exists())
-        assertEquals("o cache da 7 NAO e apagado pela retirada da 6", v7, store.readCachedUpdate())
-        assertEquals(3_000L, store.readCachedOfferIssuedAt(7))
+        assertNull("a 7 tambem saiu do canal", store.readCachedUpdate())
     }
 
     @Test fun `caca K4a - a version on screen with no known stamp is still retired by a reading, and the cache of the other version stays`() {
         val (_, apk6, v7) = v6WaitsForTheSystemDialogAndV7LandsInTheCache(v6Stamp = 0L)
 
-        UpdateRuntime.publishBackgroundNoUpdate(app, readingIssuedAt = 1_000L)
+        // Leitura sem carimbo: desde a K5, uma de 1000 seria recusada na entrada (este aparelho ja leu a 7, de 3000).
+        UpdateRuntime.publishBackgroundNoUpdate(app, readingIssuedAt = 0L)
 
         assertEquals(UpdateCheckState.UpToDate, UpdateRuntime.state.value)
         assertFalse(apk6.exists())

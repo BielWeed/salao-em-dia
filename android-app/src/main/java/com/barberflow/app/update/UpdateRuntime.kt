@@ -254,10 +254,11 @@ object UpdateRuntime {
             store = StartupCheckTimestampStore(store, clockMillis),
             now = clockMillis,
             fetcher = { config ->
-                readManifest(config).also {
-                    reading = it
-                    fetchSucceeded = true
-                }.update
+                val read = readManifest(config)
+                if (!admitReading(appContext, read.issuedAt)) throw StaleManifestReadingException()
+                reading = read
+                fetchSucceeded = true
+                read.update
             },
         )
         val candidate = checker.checkIfDue()
@@ -273,8 +274,10 @@ object UpdateRuntime {
                 // Só retira o que a leitura PROVA retirado (K3b): a abertura que leu o manifesto velho enquanto o vigia anunciava o novo
                 // não apaga a oferta, o cache nem o APK dele.
                 synchronized(scopeLock) {
-                    applyNoUpdateAvailable(appContext, nowMs, readingStamp)
-                    clearCachedOfferIfWithdrawn(appContext, readingStamp)
+                    if (admitReading(appContext, readingStamp)) {
+                        applyNoUpdateAvailable(appContext, nowMs, readingStamp)
+                        clearCachedOfferIfWithdrawn(appContext, readingStamp)
+                    }
                 }
                 // A consulta deu certo e o canal não oferece versão válida: o aviso da versão retirada sai da bandeja, como no
                 // vigia. Sem isto a consulta gravava `last_check`, o vigia pulava a rede e o aviso ficava até 1 h a mais.
@@ -373,6 +376,18 @@ object UpdateRuntime {
     }
 
     /**
+     * K5: a porta de entrada de TODA leitura do canal (abertura, vigia e "Procurar atualização"). `false` = o manifesto é mais velho que
+     * o mais novo que este aparelho já leu (um CDN atrasado): nada pode mudar com ele. Sem isto, uma versão RETIRADA voltava: a
+     * retirada apagava a oferta com o carimbo dela, e não sobrava com o que comparar.
+     *
+     * Quem lê a rede chama uma vez ao receber (para a leitura velha não gastar a janela de 1 h) e quem aplica chama DE NOVO já com
+     * [scopeLock]: entre as duas, outra rota pode ter lido um manifesto mais novo. Repetir não faz mal: o mesmo carimbo entra.
+     */
+    internal fun admitReading(context: Context?, readingIssuedAt: Long): Boolean = synchronized(scopeLock) {
+        storeFor(context)?.admitManifestIssuedAt(readingIssuedAt) ?: true
+    }
+
+    /**
      * A oferta que o app tem agora: a da tela, senão a do aviso em tela, senão a do cache; a primeira que ainda vale (maior que a
      * instalada e dentro da validade). Com [scopeLock] adquirido.
      */
@@ -391,6 +406,14 @@ object UpdateRuntime {
         val cached = store?.let { runCatching { it.readCachedUpdate() }.getOrNull() } ?: return null
         return cached.takeIf { it.versionCode > installedVersionCodeProvider() && !isUpdateExpired(it, clockMillis()) }
     }
+
+    /**
+     * A oferta que volta à tela quando a consulta manual foi recusada: entre a da tela e a do cache, a de MAIOR carimbo (no empate, a da
+     * tela). Com a consulta em voo o vigia só escreve no cache: se o canal voltou da 7 para a 6 nesse meio, repor a da tela
+     * devolveria o botão "Atualizar agora" da 7 retirada. Com [scopeLock] adquirido.
+     */
+    private fun newestKnownOfferLocked(store: SharedPrefsUpdateCheckStore?): VerifiedUpdate? =
+        listOfNotNull(currentOfferLocked(store), validCachedOfferLocked(store)).maxByOrNull { offerIssuedAtLocked(store, it) }
 
     /**
      * A leitura de carimbo [readingIssuedAt] que oferece [candidate] é atrasada demais para trocar as ofertas que o app já conhece? Alguma
@@ -447,6 +470,7 @@ object UpdateRuntime {
      * avisa na bandeja de uma oferta aceita.
      */
     private fun acceptReadingOfferLocked(appContext: Context, candidate: VerifiedUpdate, readingIssuedAt: Long): Boolean {
+        if (!admitReading(appContext, readingIssuedAt)) return false
         val store = storeFor(appContext)
         val current = currentOfferLocked(store)
         val currentStamp = current?.let { offerIssuedAtLocked(store, it) } ?: ManifestReading.UNKNOWN_ISSUED_AT
@@ -530,15 +554,18 @@ object UpdateRuntime {
     /**
      * O vigia consultou em segundo plano e a versão que ele tinha anunciado não está mais no canal: a oferta some da tela
      * também. Sem isto o aviso ficava até 1 h (a abertura do app não repete a rede dentro da janela de 1 h do vigia).
+     * Devolve `false` quando a leitura é velha demais para entrar ([admitReading]) e nada mudou.
      */
-    internal fun publishBackgroundNoUpdate(context: Context, readingIssuedAt: Long = ManifestReading.UNKNOWN_ISSUED_AT) {
-        if (!selfUpdateEnabled()) return
+    internal fun publishBackgroundNoUpdate(context: Context, readingIssuedAt: Long = ManifestReading.UNKNOWN_ISSUED_AT): Boolean {
+        if (!selfUpdateEnabled()) return false
         val appContext = context.applicationContext ?: context
         lastAppContext = appContext
         synchronized(scopeLock) {
+            if (!admitReading(appContext, readingIssuedAt)) return false
             applyNoUpdateAvailable(appContext, clockMillis(), readingIssuedAt)
             clearCachedOfferIfWithdrawn(appContext, readingIssuedAt)
         }
+        return true
     }
 
     /**
@@ -642,6 +669,8 @@ object UpdateRuntime {
     fun ensureStartupCleanup(context: Context) {
         val appContext = context.applicationContext ?: context
         lastAppContext = appContext
+        // K5: grava a semente (cache ou aviso de uma versão anterior do app) antes de a limpeza abaixo poder apagá-los.
+        storeFor(appContext)?.let { admitReading(appContext, it.readMaxManifestIssuedAt()) }
         UpdateNotification.clearIfInstalled(appContext, installedVersionCodeProvider())
         hydrateCachedUpdate(appContext)
         if (!downloadActive.get() && startupCleanupDone.compareAndSet(false, true)) {
@@ -678,6 +707,13 @@ object UpdateRuntime {
                         if (activeJob === self) {
                             activeJob = null
                             val targetContext = appContext ?: lastAppContext
+                            if (!admitReading(targetContext, reading.issuedAt)) {
+                                // K5: leitura velha não prova nada, nem que o app está em dia: fica a oferta que havia ou "tente mais tarde".
+                                val offer = newestKnownOfferLocked(storeFor(targetContext))
+                                _availableBannerUpdate.value = offer
+                                _state.value = offer?.let { UpdateCheckState.Available(it) } ?: UpdateCheckState.Failed(UpdateErrorKind.OUT_OF_VALIDITY)
+                                return@synchronized
+                            }
                             // Consulta manual que chegou ao fim: abrir o app e o vigia não repetem a rede dentro da hora.
                             // Só no sucesso: com falha de rede a próxima abertura ainda tenta.
                             recordCheckDone(targetContext)
@@ -695,8 +731,9 @@ object UpdateRuntime {
                                     withdrawn = true
                                     withdrawnContext = targetContext
                                 } else {
-                                    _availableBannerUpdate.value = offer
-                                    _state.value = UpdateCheckState.Available(offer)
+                                    val kept = newestKnownOfferLocked(store) ?: offer
+                                    _availableBannerUpdate.value = kept
+                                    _state.value = UpdateCheckState.Available(kept)
                                 }
                             } else {
                                 val store = storeFor(targetContext)
@@ -704,9 +741,10 @@ object UpdateRuntime {
                                 val currentStamp = current?.let { offerIssuedAtLocked(store, it) } ?: ManifestReading.UNKNOWN_ISSUED_AT
                                 val replaced = current?.takeIf { candidate.versionCode < it.versionCode }
                                 if (current != null && isStaleAgainstKnownOffers(store, candidate, reading.issuedAt, current)) {
-                                    // K4d, K4j e K4l: leitura atrasada que oferece outra versão (menor ou maior): a oferta atual fica, na tela e no cache.
-                                    _availableBannerUpdate.value = current
-                                    _state.value = UpdateCheckState.Available(current)
+                                    // K4d, K4j e K4l: leitura atrasada que oferece outra versão (menor ou maior): a oferta conhecida mais nova fica, na tela e no cache.
+                                    val kept = newestKnownOfferLocked(store) ?: current
+                                    _availableBannerUpdate.value = kept
+                                    _state.value = UpdateCheckState.Available(kept)
                                 } else {
                                     if (current != null) rememberOfferStamp(current.versionCode, currentStamp)
                                     validCachedOfferLocked(store)?.let { rememberOfferStamp(it.versionCode, offerIssuedAtLocked(store, it)) }

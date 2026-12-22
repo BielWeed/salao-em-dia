@@ -63,7 +63,8 @@ class CacaK4lUpdateTest : CacaK4UpdateBase() {
 
         assertTrue("a consulta de fato rodou", readerCalls > 0)
         assertV7StillInCache(v7)
-        assertEquals(UpdateCheckState.Available(v6), UpdateRuntime.state.value)
+        // Achado da Adega (22/12): recusada a leitura, a tela fica com a oferta conhecida de MAIOR carimbo, nao com a que ela mostrava.
+        assertEquals(UpdateCheckState.Available(v7), UpdateRuntime.state.value)
     }
 
     @Test fun `caca K4l control - a manifest of the version on screen as new as the one in the cache puts that version back in the cache`() {

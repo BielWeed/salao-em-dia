@@ -182,17 +182,18 @@ internal object UpdateBackgroundCheck {
                     now = clock,
                     intervalMs = INTERVAL_MS,
                     fetcher = { config ->
-                        try {
-                            fetchWithTimeout(config, installedVersion, clock).also {
-                                reading = it
-                                fetchSucceeded = true
-                            }.update
+                        val fetched = try {
+                            fetchWithTimeout(config, installedVersion, clock)
                         } catch (error: Exception) {
                             val code = diagnosticCodeFor(error)
                             Log.w(TAG, "checagem em segundo plano falhou ($code): ${error.javaClass.simpleName}")
                             runCatching { store.writeLastBackgroundDiagnostic(code) }
                             throw error
                         }
+                        if (!UpdateRuntime.admitReading(appContext, fetched.issuedAt)) throw StaleManifestReadingException()
+                        reading = fetched
+                        fetchSucceeded = true
+                        fetched.update
                     },
                 )
                 val candidate = checker.checkIfDue()

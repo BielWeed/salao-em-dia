@@ -108,6 +108,29 @@ class SharedPrefsUpdateCheckStore(context: Context) : UpdateCheckTimestampStore 
         return if (readLastNotifiedVersionCode() == versionCode) readLastNotifiedManifestIssuedAt() else ManifestReading.UNKNOWN_ISSUED_AT
     }
 
+    /**
+     * Marca d'água do canal (K5): o MAIOR `issuedAt` de manifesto válido que este aparelho já leu. Sobrevive à retirada (que apaga a
+     * oferta e o carimbo dela) e ao fim do processo. Sem a chave (quem vem da 0.5.35 ou antes), vale o maior carimbo que ficou
+     * gravado: o do cache ou o do aviso. 0 = nenhum conhecido.
+     */
+    fun readMaxManifestIssuedAt(): Long = prefs.getLong(
+        KEY_MAX_MANIFEST_ISSUED_AT,
+        maxOf(prefs.getLong(KEY_CACHED_ISSUED_AT, ManifestReading.UNKNOWN_ISSUED_AT), readLastNotifiedManifestIssuedAt()),
+    ).coerceAtLeast(ManifestReading.UNKNOWN_ISSUED_AT)
+
+    /**
+     * A leitura de carimbo [issuedAt] entra? `false` só quando ela é MAIS VELHA que a marca d'água (igual entra). Quando entra, a marca
+     * sobe junto. Carimbo desconhecido (0) entra e não grava nada, como antes da K5. Chamar com `UpdateRuntime.scopeLock`.
+     */
+    fun admitManifestIssuedAt(issuedAt: Long): Boolean {
+        if (issuedAt <= ManifestReading.UNKNOWN_ISSUED_AT) return true
+        if (issuedAt < readMaxManifestIssuedAt()) return false
+        if (prefs.getLong(KEY_MAX_MANIFEST_ISSUED_AT, ManifestReading.UNKNOWN_ISSUED_AT) != issuedAt) {
+            prefs.edit().putLong(KEY_MAX_MANIFEST_ISSUED_AT, issuedAt).apply()
+        }
+        return true
+    }
+
     /** Instante da última checagem em segundo plano (carimbo próprio, independente da janela de 1 h da abertura). */
     fun readLastBackgroundCheckMs(): Long = prefs.getLong(KEY_LAST_BACKGROUND_CHECK_MS, 0L)
 
@@ -189,11 +212,15 @@ class SharedPrefsUpdateCheckStore(context: Context) : UpdateCheckTimestampStore 
         internal const val KEY_CACHED_EXPIRES_AT: String = "cached_update_expires_at"
         internal const val KEY_CACHED_ISSUED_AT: String = "cached_update_manifest_issued_at"
         internal const val KEY_CACHED_ISSUED_AT_VERSION: String = "cached_update_manifest_issued_at_version"
+        internal const val KEY_MAX_MANIFEST_ISSUED_AT: String = "max_manifest_issued_at"
         private const val MAX_DIAGNOSTIC_LENGTH: Int = 120
         private val VERSION_NAME_REGEX = Regex("[0-9A-Za-z][0-9A-Za-z.+_-]{0,39}")
         private val SHA256_REGEX = Regex("[a-f0-9]{64}")
     }
 }
+
+/** A leitura trouxe um manifesto mais velho que o mais novo que este aparelho já leu (K5): vale como se não tivesse havido leitura. */
+internal class StaleManifestReadingException : Exception()
 
 /**
  * Checagem automática silenciosa ao abrir o app:
@@ -243,6 +270,9 @@ class UpdateAutoChecker(
             if (candidate != null && isUpdateExpired(candidate, currentNow)) null else candidate
         } catch (cancelled: CancellationException) {
             throw cancelled
+        } catch (_: StaleManifestReadingException) {
+            // Não é consulta feita nem falha de rede: a próxima abertura (ou o vigia) lê de novo.
+            null
         } catch (_: Exception) {
             store.writeLastFailureMs(currentNow)
             null

@@ -70,7 +70,8 @@ class CacaK4gUpdateTest : CacaK4UpdateBase() {
         UpdateRuntime.ensureStartupCleanup(app)
         assertEquals(UpdateCheckState.Available(offered), UpdateRuntime.state.value)
 
-        UpdateRuntime.publishBackgroundNoUpdate(app, readingIssuedAt = 1_000L)
+        // Leitura sem carimbo: se o 5000 da 7 valesse para a 6, ela nao a retiraria. (Desde a K5, uma de 1000 nem entraria.)
+        UpdateRuntime.publishBackgroundNoUpdate(app, readingIssuedAt = 0L)
 
         assertEquals("sem amarra segura, vale o de antes: a leitura retira", UpdateCheckState.UpToDate, UpdateRuntime.state.value)
         assertNull(store.readCachedUpdate())
