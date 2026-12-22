@@ -408,9 +408,9 @@ object UpdateRuntime {
     }
 
     /**
-     * A oferta que volta à tela quando a consulta manual foi recusada: entre a da tela e a do cache, a de MAIOR carimbo (no empate, a da
-     * tela). Com a consulta em voo o vigia só escreve no cache: se o canal voltou da 7 para a 6 nesse meio, repor a da tela
-     * devolveria o botão "Atualizar agora" da 7 retirada. Com [scopeLock] adquirido.
+     * Entre a oferta da tela e a do cache, a de MAIOR carimbo (no empate, a da tela): a que fica quando uma leitura que ENTROU não prova
+     * a retirada delas. Com a consulta em voo o vigia só escreve no cache, e a do cache pode ser a mais nova. Para a leitura recusada pela
+     * marca d'água, ver [offerAfterStaleReadingLocked]. Com [scopeLock] adquirido.
      */
     private fun newestKnownOfferLocked(store: SharedPrefsUpdateCheckStore?): VerifiedUpdate? =
         listOfNotNull(currentOfferLocked(store), validCachedOfferLocked(store)).maxByOrNull { offerIssuedAtLocked(store, it) }

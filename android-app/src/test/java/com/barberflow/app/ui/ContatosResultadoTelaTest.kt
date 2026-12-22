@@ -3,6 +3,7 @@ package com.barberflow.app.ui
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.ui.semantics.SemanticsNode
 import com.barberflow.app.contatos.ContatosResultadoTela
+import com.barberflow.app.contatos.ContatosTextos
 import com.barberflow.app.contatos.ConversaDoNovo
 import com.barberflow.app.contatos.EfeitoDesfazer
 import com.barberflow.app.contatos.LinhaImportacao
@@ -110,6 +111,17 @@ class ContatosResultadoTelaTest : ClientesHarness() {
         naoMostra(textoDoDesfazer)
         assertEquals("só a pergunta do toque foi feita", 1, previsoes)
         assertEquals(1, desfeitos)
+    }
+
+    @Test
+    fun `an undo that fails after the phone turned says so on the new screen, and asking again clears it`() {
+        abrir()
+        naoMostra(ContatosTextos.DESFAZER_FALHOU)
+        elenco.desfazerFalhou = true
+        settle()
+        mostra(ContatosTextos.DESFAZER_FALHOU, "Desfazer esta importação")
+        clicar("Desfazer esta importação")
+        assertFalse(elenco.desfazerFalhou)
     }
 
     @Test

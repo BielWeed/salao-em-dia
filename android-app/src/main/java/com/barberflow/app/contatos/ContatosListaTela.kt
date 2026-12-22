@@ -282,7 +282,14 @@ internal fun ContatosListaTela(
 
     fun aoVoltar() {
         if (salvando) return
+        estado.confirmarMarcar = false
         if (totalEscolhido > 0) estado.confirmarSair = true else onFechar()
+    }
+
+    // Outra busca é outra lista: a pergunta "Marcar os N" que um giro deixou esperando a leitura não volta com outro N.
+    fun aoBuscar(texto: String) {
+        if (texto != estado.busca) estado.confirmarMarcar = false
+        estado.busca = texto
     }
 
     fun aoTocar(item: ContatoReconhecido, tipo: TipoEscolha) {
@@ -321,7 +328,7 @@ internal fun ContatosListaTela(
                     }
                     BuscaContatos(
                         valor = busca,
-                        onValor = { estado.busca = it },
+                        onValor = { aoBuscar(it) },
                         modifier = Modifier.weight(1f).padding(start = 4.dp),
                     )
                 }
@@ -341,7 +348,7 @@ internal fun ContatosListaTela(
                 )
                 BuscaContatos(
                     valor = busca,
-                    onValor = { estado.busca = it },
+                    onValor = { aoBuscar(it) },
                     modifier = Modifier.padding(start = 24.dp, end = 24.dp, top = 8.dp),
                 )
             }
@@ -380,7 +387,7 @@ internal fun ContatosListaTela(
                             titulo = ContatosTextos.nenhumContatoCom(busca.trim()),
                             texto = ContatosTextos.CONFIRA_O_NOME,
                             botao = ContatosTextos.LIMPAR_BUSCA,
-                            onBotao = { estado.busca = "" },
+                            onBotao = { aoBuscar("") },
                         )
                         filtro == FiltroContatos.ESCOLHIDOS -> EstadoVazio(
                             icone = Icons.Outlined.Contacts,

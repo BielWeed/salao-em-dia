@@ -192,4 +192,10 @@ class ClientesVazioTest : ClientesHarness() {
         botao.config.getOrNull(SemanticsActions.OnClick)?.action?.invoke()
         assertEquals("toque no botão desligado não dispara nova leitura", 0, tentou)
     }
+
+    @Test
+    fun `the retry button stays a polite liveRegion so a second failure is announced`() {
+        erro()
+        assertEquals(LiveRegionMode.Polite, nodeWithText("Tentar de novo").config.getOrNull(SemanticsProperties.LiveRegion))
+    }
 }

@@ -778,6 +778,28 @@ class ContatosListaTelaTest : ClientesHarness() {
     }
 
     @Test
+    fun `changing the search while the list is read again after rotating gives up on marcar os N`() {
+        val (contatos, bindings, donos) = quatorzeQueConversaram()
+        val fonte = FonteLenta().apply { proxima.complete(lidos(contatos)) }
+        mostrar { ContatosListaDialogo(fonte, donos, bindings, onSalvar = { salvos += it }, onFechar = { fechou++ }) }
+        settle()
+        clicar("Já conversaram")
+        escrever("Zap")
+        clicar("Marcar os 13 como cliente")
+        mostra("Marcar os 13 como cliente?")
+
+        val releitura = CompletableDeferred<LeituraContatos>()
+        fonte.proxima = releitura
+        girar()
+        escrever("")
+        releitura.complete(lidos(contatos))
+        settle()
+
+        mostra("Marcar os 14 como cliente")
+        naoMostra("Marcar os 14 como cliente?", "Marcar os 13 como cliente?")
+    }
+
+    @Test
     fun `marcar os N closes when after rotating the only one left to mark is gone`() {
         val (contatos, bindings, donos) = quatorzeQueConversaram()
         val donosAtuais = mutableStateOf(donos)

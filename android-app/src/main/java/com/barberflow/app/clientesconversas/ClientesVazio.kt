@@ -162,7 +162,8 @@ internal fun ClientesErro(
                     onClick = onTentarDeNovo,
                     modifier = Modifier
                         .padding(top = 20.dp)
-                        .semantics { if (tentando) liveRegion = LiveRegionMode.Polite },
+                        // Sempre: "Tentando…" e, se falhar outra vez, a volta de "Tentar de novo". Só enquanto tentava, a falha era muda.
+                        .semantics { liveRegion = LiveRegionMode.Polite },
                     larguraTotal = false,
                     habilitado = !tentando,
                 )

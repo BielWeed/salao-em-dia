@@ -110,6 +110,9 @@ internal class ReciboImportacao internal constructor(
      */
     internal var desfeito: ResultadoDesfazer.Desfeito? by mutableStateOf(null)
 
+    /** O último Desfazer confirmado falhou (nada mudou). Mora aqui para a tela que nasceu com um giro no meio também contar isso. */
+    internal var desfazerFalhou: Boolean by mutableStateOf(false)
+
     /** A pergunta do Desfazer estava aberta: girar não a fecha. Mora no recibo para morrer com ele e nunca abrir em outra importação. */
     internal var perguntaAberta = false
 
@@ -558,11 +561,18 @@ internal class ContatosImportacao(
                             Desfazimento(recibo, agora(), executar = true).rodar()
                         }
                     }
-                    if (efeito == null) ResultadoDesfazer.Falhou else ResultadoDesfazer.Desfeito(efeito).also { recibo.desfeito = it }
+                    if (efeito == null) {
+                        ResultadoDesfazer.Falhou.also { recibo.desfazerFalhou = true }
+                    } else {
+                        ResultadoDesfazer.Desfeito(efeito).also {
+                            recibo.desfeito = it
+                            recibo.desfazerFalhou = false
+                        }
+                    }
                 } catch (cancelado: CancellationException) {
                     throw cancelado
                 } catch (_: RuntimeException) {
-                    ResultadoDesfazer.Falhou
+                    ResultadoDesfazer.Falhou.also { recibo.desfazerFalhou = true }
                 }
             }
         } finally {

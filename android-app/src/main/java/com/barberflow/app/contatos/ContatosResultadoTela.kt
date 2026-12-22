@@ -95,6 +95,7 @@ internal fun ContatosResultadoTela(
         if (ocupado) return
         ocupado = true
         falhou = false
+        recibo.desfazerFalhou = false
         escopo.launch {
             try {
                 pergunta = previsao()
@@ -154,7 +155,7 @@ internal fun ContatosResultadoTela(
             contentPadding = PaddingValues(start = 24.dp, end = 24.dp, top = 4.dp, bottom = 8.dp),
         ) {
             item(key = "cabecalho") {
-                Cabecalho(recibo = recibo, feito = feito, falhou = falhou)
+                Cabecalho(recibo = recibo, feito = feito, falhou = feito == null && (falhou || recibo.desfazerFalhou))
             }
             if (feito == null) {
                 itemsIndexed(recibo.linhas) { i, linha ->

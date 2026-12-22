@@ -866,8 +866,10 @@ class ContatosImportacaoTest {
         assertSame(ResultadoDesfazer.Falhou, r)
         assertEquals(antes, runBlocking { clientes.allClients() }.sortedBy { it.id } to runBlocking { clientes.allMessagingBindings() }.sortedBy { it.conversationId })
         assertNull("falhou: o carimbo de desfeito não vale", recibo.desfeito)
+        assertTrue("o recibo conta a falha para a tela que nascer depois", recibo.desfazerFalhou)
         db.openHelper.writableDatabase.execSQL("DROP TRIGGER recusa_apagar_marcador")
         assertTrue(runBlocking { importacao.desfazer(recibo) } is ResultadoDesfazer.Desfeito)
+        assertFalse("deu certo: a falha de antes não vale mais", recibo.desfazerFalhou)
         assertNull(clientePorNome("Carlos Mendes"))
     }
 
