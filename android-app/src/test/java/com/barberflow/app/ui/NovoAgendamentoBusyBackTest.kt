@@ -28,6 +28,7 @@ import com.barberflow.app.agenda.agendaNowEpochMs
 import com.barberflow.app.data.AppDatabase
 import com.barberflow.app.data.ClientEntity
 import com.barberflow.app.data.ProfessionalEntity
+import com.barberflow.app.data.ProfessionalServiceEntity
 import com.barberflow.app.data.ServiceEntity
 import com.barberflow.app.data.WorkingHoursEntity
 import com.barberflow.app.isBackBlocked
@@ -307,6 +308,7 @@ class NovoAgendamentoBusyBackTest {
             db.dao().saveClient(ClientEntity("c1", "Maria", "34991234567"))
             db.dao().saveProfessional(ProfessionalEntity("p1", "Rafael", active = true))
             db.dao().saveService(ServiceEntity("s1", "Corte", 30, 3_500L, active = true))
+            db.dao().saveProfessionalService(ProfessionalServiceEntity("p1", "s1"))
             db.dao().saveWorkingHours(WorkingHoursEntity("w1", "p1", day.dayOfWeek.value, 9 * 60, 18 * 60))
         }
         val initialInBooking = AppNavigationState()
