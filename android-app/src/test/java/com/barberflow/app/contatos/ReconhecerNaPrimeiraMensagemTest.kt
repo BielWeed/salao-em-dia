@@ -766,14 +766,38 @@ class ReconhecerNaPrimeiraMensagemTest {
         assertTrue("nasce bloqueada pelo marcador", bloqueada.blocked)
         assertTrue(bloqueada.paused)
         assertEquals(0L, bloqueada.pausedAt)
-        assertEquals("bruno", bloqueada.clientId)
+        assertNull("separada não volta ao cliente pelo marcador", bloqueada.clientId)
         assertFalse(isContactPreBlock(bloqueada))
-        assertNull("marcador consumido", bindings.get(markerId))
-        assertTrue(db.clientesDao().contactPreBlocks().isEmpty())
+        assertNotNull("o cliente do marcador segue bloqueado", bindings.get(markerId))
         assertEquals("robô calado", sentAntes, fake.sent.size)
         assertNull(db.dao().conversation(chat))
         assertEquals("nenhum cadastro provisório", 1, clientCount())
         assertEquals("marcador não lê agenda", 0, fonte.chamadas)
+
+        assertTrue(bindings.unblock(chat, tNova + 10_000L))
+        val tDepois = tNova + 20_000L
+        assertEquals(SendResult.Sent, processor(tDepois).process(batch(chat, "Bruninho", "e2", "Oi", time = tDepois)))
+        assertNotEquals("desbloquear não devolve a conversa ao cliente separado", "bruno", requireNotNull(bindings.get(chat)).clientId)
+    }
+
+    @Test fun `separated conversation consumes a pre-block marker that belongs to no client`() = runBlocking {
+        contato("bruno", "Bruno Lima", OrigemCliente.Contatos(nomeNoWhatsApp = "Bruno Lima", apelido = "Bruninho"))
+        agenda(celular("Bruninho"))
+        assertEquals(SendResult.Sent, processor(clock).process(batch(chat, "Bruninho", "e0", "Oi", time = clock)))
+        val tSeparar = clock + 10_000L
+        assertTrue(bindings.separate(chat, tSeparar))
+        val depois8Dias = tSeparar + 8L * 86_400_000L
+        bindings.observe(chat2, "Outro Contato", depois8Dias)
+        assertNull(bindings.get(chat))
+        val markerId = marcador("contato:k-bruninho", "Bruninho")
+
+        val tNova = depois8Dias + 5_000L
+        assertNull(processor(tNova).process(batch(chat, "Bruninho", "e1", "Oi", time = tNova)))
+
+        val bloqueada = requireNotNull(bindings.get(chat))
+        assertTrue(bloqueada.blocked)
+        assertNull(bloqueada.clientId)
+        assertNull("marcador sem cliente é desta pessoa: consumido", bindings.get(markerId))
     }
 
     @Test fun `relinking a separated conversation from the screen clears the mark so deleting the row allows recognition again`() = runBlocking {

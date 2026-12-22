@@ -484,6 +484,28 @@ class ReconhecerAposDevolverTest {
         assertNotRecognizedAfter("Bruno Lima", "bruno", markerId, tDevolver + 5_000L)
     }
 
+    /** A limpeza de 7 dias apaga a linha, a fala da dona cria outra e o Devolver a marca: ela separou, então segue sem religar. */
+    @Test fun `separated conversation cleaned after 7 days stays apart even when owner speaks and returns it to robot`() = runBlocking {
+        contato("gustavo", "Gustavo Reis", OrigemCliente.Contatos("Gustavo Reis"))
+        agenda(celular("Gustavo Reis"))
+        audioEFalaDaDona(chat, "Gustavo Reis", "sep7", at = clock)
+        val tSeparar = clock + 5_000L
+        assertTrue(bindings.separate(chat, tSeparar))
+        val tLimpeza = tSeparar + 8L * 86_400_000L
+        bindings.observe("outra-conversa-da-limpeza", "Outro Contato", tLimpeza)
+        assertNull("a limpeza apagou a linha separada", bindings.get(chat))
+
+        val tFala = tLimpeza + 5_000L
+        processor(tFala).process(batch(chat, "Conversa", falaDaDona("dona-depois-da-limpeza", "Já falo", tFala)))
+        val tDevolver = tFala + 5_000L
+        assertEquals(ReturnToRobotResult.RETURNED, bindings.returnToRobot(chat, now = tDevolver))
+        assertTrue("a forma voltou a ser reconhecível", ehConversaReconhecivel(db, requireNotNull(bindings.get(chat))))
+
+        val tTexto = tDevolver + 5_000L
+        assertEquals(SendResult.Sent, processor(tTexto).process(batch(chat, "Gustavo Reis", texto("txt-sep7", "Oi", tTexto))))
+        assertNotEquals("separada nunca religa sozinha", "gustavo", requireNotNull(bindings.get(chat)).clientId)
+    }
+
     // ---- 6. Primeira mensagem só depois de 1 h da fala da dona, em texto e em mídia ---------------------------------
 
     @Test fun `first message only after one hour from owner speech recognizes in both text and media`() = runBlocking {

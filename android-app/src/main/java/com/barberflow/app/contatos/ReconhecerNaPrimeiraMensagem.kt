@@ -65,6 +65,7 @@ internal suspend fun ehConversaReconhecivel(db: AppDatabase, b: MessagingBinding
  * Na ordem, a primeira que valer:
  *  1. Há marcador de "bloquear antes de escrever" com a mesma chave de nome: a conversa NASCE bloqueada (mantém o cliente do
  *     marcador) e o marcador é apagado. Bloqueio vem primeiro e vale também para homônimo: é o lado seguro.
+ *     A conversa que o dono separou ([separadaEventKey]) nasce bloqueada sem cliente, e o marcador que é de um cliente fica.
  *  2. Há UM cliente trazido dos contatos cujo nome no WhatsApp ou apelido tem a mesma chave, sem conversa nenhuma, a conversa
  *     não foi separada pelo dono ([separadaEventKey]), E a agenda do celular ([agenda], lida ANTES, fora da transação)
  *     confirma: tem um contato com esse nome cujo telefone é o do cliente (ou mais de um contato com esse nome onde todos
@@ -97,9 +98,16 @@ internal suspend fun reconhecerNaPrimeiraMensagem(
     if (marcadores.isNotEmpty()) {
         // Mais de um marcador com o mesmo nome (homônimos): não dá para saber de quem é; nasce bloqueada SEM cliente, e só um
         // marcador é consumido. Cliente apagado enquanto o marcador esperava também não vira vínculo.
-        val dono = marcadores.map { it.clientId }.distinct().singleOrNull()?.takeIf { dao.client(it) != null }
+        // Conversa que o dono separou também nasce bloqueada SEM cliente: ligada ao do marcador, ela voltaria a ser dele no Desbloquear.
+        val separada = dao.inboundEventCount(separadaEventKey(id)) > 0
+        val dono = marcadores.map { it.clientId }.distinct().singleOrNull()?.takeIf { !separada && dao.client(it) != null }
         // Todos apontam para o mesmo cliente que existe: são o mesmo bloqueio gravado por dois caminhos (contato e cliente), saem juntos.
-        val consumidos = if (dono != null) marcadores else marcadores.take(1)
+        // Na separada, o marcador de um cliente fica: a conversa não é a dele, e ele segue bloqueado para quando escrever.
+        val consumidos = when {
+            dono != null -> marcadores
+            separada -> marcadores.filter { it.clientId == null }.take(1)
+            else -> marcadores.take(1)
+        }
         consumidos.forEach { clientes.deleteMessagingBinding(it.conversationId) }
         if (atual != null) {
             // Igual a bloquear a conversa (ConversationBindings.block): nada pendente, nenhuma sessão, nenhum menu.
