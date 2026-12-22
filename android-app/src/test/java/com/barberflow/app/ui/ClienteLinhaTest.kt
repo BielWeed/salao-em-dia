@@ -121,7 +121,7 @@ class ClienteLinhaTest : ClientesHarness() {
         val caixa = caixaDa("Felipe Ramos")
         val nome = unmergedTextInside("Felipe Ramos", caixa).boundsInRoot
         val selo = unmergedTextInside("Pediu atendimento", caixa).boundsInRoot
-        val data = unmergedTextInside("09:06", caixa).boundsInRoot
+        val data = unmergedTextInside("Última mensagem às 09:06", caixa).boundsInRoot
         assertTrue("em 2x a data desce, abaixo do nome: nome $nome, data $data", data.top >= nome.bottom - 1f)
         assertTrue("e não fica na altura do nome", data.center.y > nome.center.y + nome.height / 2)
         assertTrue("o nome inteiro cabe sem ceder lugar para a data: ${nome.width}", nome.width > 0f)
@@ -190,7 +190,8 @@ class ClienteLinhaTest : ClientesHarness() {
             mostrarLinhas(marcos, escala = escala)
             val caixa = caixaDa("Marcos Silva")
             assertTrue("em ${escala}x a linha de 3 linhas cresce: ${clickableWithText("Marcos Silva").heightDp()}", clickableWithText("Marcos Silva").heightDp() >= 80f)
-            for (texto in listOf("Marcos Silva", "2 conversas neste cliente", "Resolva em Corrigir", "Ontem")) {
+            val quando = if (escala >= 2f) "Última mensagem ontem" else "Ontem"
+            for (texto in listOf("Marcos Silva", "2 conversas neste cliente", "Resolva em Corrigir", quando)) {
                 val caixaTexto = unmergedTextInside(texto, caixa).boundsInRoot
                 assertTrue(
                     "em ${escala}x '$texto' vaza da linha: $caixaTexto em $caixa",

@@ -67,6 +67,13 @@ internal object ClientesTextos {
     fun ultimaVisita(data: String): String = "Última visita $data"
     fun veio(data: String): String = "Veio $data"
 
+    /** A data solta numa linha própria, dita por extenso: [quando] é "09:06", "Ontem" ou "28 nov". */
+    fun ultimaMensagem(quando: String): String = when {
+        quando.equals("ontem", ignoreCase = true) -> "Última mensagem ontem"
+        ':' in quando -> "Última mensagem às $quando"
+        else -> "Última mensagem em $quando"
+    }
+
     // ---- Telas vazias e erro (01e, 02c, 03b, 02d)
     const val VAZIO_TODOS_TITULO = "Nenhum cliente ainda"
     const val VAZIO_TODOS_TEXTO = "Traga os clientes dos contatos do celular. Quem escrever no WhatsApp, o robô cadastra sozinho."

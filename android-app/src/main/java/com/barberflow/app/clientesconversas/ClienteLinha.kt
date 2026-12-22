@@ -100,7 +100,8 @@ internal fun ClienteLinha(
                         with(densidade) { 12.dp.roundToPx() } > coluna
                     )
             )
-        val data = linha.data
+        // Embaixo de "Volta sozinho às 10:06" uma hora solta confunde: ali ela diz o que é.
+        val data = if (dataEmbaixo && linha.terceiraLinha != null) linha.data?.let(ClientesTextos::ultimaMensagem) else linha.data
         val descricao = listOfNotNull(linha.nome, linha.segundaLinha, linha.terceiraLinha, data).joinToString(", ")
         Row(
             modifier = Modifier
