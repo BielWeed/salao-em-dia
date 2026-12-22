@@ -538,4 +538,34 @@ class UpdateManifestWatermarkTest : CacaK4UpdateBase() {
         simulateProcessRestart()
         assertEquals(UpdateCheckState.Available(v7), UpdateRuntime.state.value)
     }
+
+    // 12. O processo morreu entre gravar a marca (2000) e tirar o aviso da versão 7 (1000) da bandeja: ao reabrir, o aviso some.
+    // Sem o conserto: cache e APK saíam na abertura, mas a notificação de nova versão continuava na bandeja.
+    @Test
+    fun `12 - a tray notice older than the watermark is cleared when the app opens`() {
+        val v7 = update(7)
+        UpdateBackgroundCheck.manifestReader = { _, _, _ -> ManifestReading(v7, 1_000L) }
+        assertTrue("vigia anuncia a versão 7", UpdateBackgroundCheck.runIfDue(app))
+        assertNotNull("aviso da 7 está na bandeja", trayNotice())
+        assertEquals(1_000L, store.readLastNotifiedManifestIssuedAt())
+        assertTrue(store.admitManifestIssuedAt(2_000L))
+
+        simulateProcessRestart()
+
+        assertNull("aviso de versão retirada saiu da bandeja", trayNotice())
+        assertTrue(store.isNotificationCleared())
+
+        // Controle: aviso com carimbo 2000 (igual à marca) continua na bandeja.
+        resetScenario()
+        val v7Fresh = update(7)
+        UpdateBackgroundCheck.manifestReader = { _, _, _ -> ManifestReading(v7Fresh, 2_000L) }
+        assertTrue("vigia anuncia a versão 7 no manifesto 2000", UpdateBackgroundCheck.runIfDue(app))
+        assertNotNull(trayNotice())
+        assertEquals(2_000L, store.readMaxManifestIssuedAt())
+
+        simulateProcessRestart()
+
+        assertNotNull("aviso do manifesto mais novo já lido continua na bandeja", trayNotice())
+        assertFalse(store.isNotificationCleared())
+    }
 }

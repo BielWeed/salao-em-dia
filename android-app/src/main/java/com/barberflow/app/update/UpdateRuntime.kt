@@ -591,6 +591,7 @@ object UpdateRuntime {
      */
     private fun hydrateCachedUpdate(appContext: Context) {
         if (!selfUpdateEnabled() || configProvider() == null) return
+        var withdrawnWatermark = ManifestReading.UNKNOWN_ISSUED_AT
         synchronized(scopeLock) {
             val store = SharedPrefsUpdateCheckStore(appContext)
             val cached = runCatching { store.readCachedUpdate() }.getOrNull() ?: return
@@ -609,11 +610,13 @@ object UpdateRuntime {
             // O processo pode ter morrido entre gravar a marca d'água e retirar a oferta: a do disco, mais velha que a marca, já saiu do
             // canal, e "Atualizar agora" a instalaria do disco, sem rede. Se foi só reassinada, a próxima consulta a traz de volta.
             val stamp = offerIssuedAtLocked(store, cached)
+            val watermark = store.readMaxManifestIssuedAt()
             if (offerOnScreen(_state.value)?.versionCode != cached.versionCode &&
-                stamp > ManifestReading.UNKNOWN_ISSUED_AT && stamp < store.readMaxManifestIssuedAt()
+                stamp > ManifestReading.UNKNOWN_ISSUED_AT && stamp < watermark
             ) {
                 discardWithdrawnOffer(appContext, cached)
-                return
+                withdrawnWatermark = watermark
+                return@synchronized
             }
             when (val current = _state.value) {
                 is UpdateCheckState.NotConfigured,
@@ -631,6 +634,10 @@ object UpdateRuntime {
                 }
                 else -> Unit
             }
+        }
+        // O aviso dela sai da bandeja também: tocar nele não acharia versão nenhuma. Fora de [scopeLock], como nas outras retiradas.
+        if (withdrawnWatermark > ManifestReading.UNKNOWN_ISSUED_AT) {
+            clearWithdrawnNotice(appContext, withdrawnWatermark)
         }
     }
 

@@ -308,12 +308,18 @@ private fun subtitulos(
 private fun status(estado: ConversaEstado, naoECliente: Boolean, primeiroNome: String, zone: ZoneId, robo: RoboAgora, bloqueadasReais: Int): StatusDetalhe {
     val faltaPasso = robo == RoboAgora.FALTA_PASSO
     if (estado is ConversaEstado.RoboDesligadoParaTodos) {
+        // Pedido ainda sem resposta (sem hora de volta): é a pessoa esperando, com o robô parado ou não.
+        val quandoLigar = if (estado.debaixo is ConversaEstado.PediuBarbeiro && estado.debaixo.voltaEm == null) {
+            ClientesTextos.quandoLigarPediuBarbeiro(primeiroNome)
+        } else {
+            estado.linhaQuandoLigar(primeiroNome, zone, if (faltaPasso) ClientesTextos.QUANDO_VOLTAR else ClientesTextos.QUANDO_LIGAR)
+        }
         return StatusDetalhe(
             icone = null,
             ponto = PontoStatus.ESCURO,
             titulo = if (faltaPasso) ClientesTextos.STATUS_PARADO_TITULO else ClientesTextos.ROBO_DESLIGADO,
             texto = if (faltaPasso) ClientesTextos.STATUS_PARADO_TEXTO else ClientesTextos.STATUS_DESLIGADO_TEXTO,
-            quandoLigar = estado.linhaQuandoLigar(primeiroNome, zone, if (faltaPasso) ClientesTextos.QUANDO_VOLTAR else ClientesTextos.QUANDO_LIGAR),
+            quandoLigar = quandoLigar,
         )
     }
     return when (estado) {
@@ -337,7 +343,10 @@ private fun status(estado: ConversaEstado, naoECliente: Boolean, primeiroNome: S
         ConversaEstado.DuasConversas ->
             StatusDetalhe(ConversaIcone.BALOES, null, ClientesTextos.DUAS_CONVERSAS, ClientesTextos.STATUS_DUAS_TEXTO, null)
         ConversaEstado.Bloqueado, ConversaEstado.BloqueadoSemEscrever ->
-            StatusDetalhe(ConversaIcone.PROIBIDO, null, ClientesTextos.STATUS_BLOQUEADO_TITULO, ClientesTextos.statusBloqueadoTexto(bloqueadasReais), null)
+            StatusDetalhe(
+                ConversaIcone.PROIBIDO, null, ClientesTextos.STATUS_BLOQUEADO_TITULO,
+                ClientesTextos.statusBloqueadoTexto(bloqueadasReais, roboParado = faltaPasso || robo == RoboAgora.DESLIGADO), null,
+            )
         ConversaEstado.AindaNaoEscreveu ->
             StatusDetalhe(
                 null, PontoStatus.CLARO, ClientesTextos.STATUS_AINDA_NAO_TITULO,

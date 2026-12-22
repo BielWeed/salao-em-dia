@@ -604,7 +604,7 @@ class PersistentConversationCoordinator(
                 }
             }
             return when (back.session.step) {
-                Step.START -> mainMenu(conversationId, now, engine)
+                Step.START, Step.ASK_NAME -> mainMenu(conversationId, now, engine)
                 Step.SERVICE -> servicesMenu(conversationId, now, menusOnly)
                 Step.PROFESSIONAL -> invalidSelectedServiceTransition(conversationId, clientId, now, back.session, menu, menusOnly)
                     ?: professionalsMenu(conversationId, now, back.session, menu?.service, menusOnly)

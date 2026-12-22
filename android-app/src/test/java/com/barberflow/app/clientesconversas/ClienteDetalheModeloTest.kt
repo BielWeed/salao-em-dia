@@ -412,4 +412,64 @@ class ClienteDetalheModeloTest {
         )
         assertEquals("Não deu para conferir a conversa de +55 34 99877-1203 agora", dErro.status.quandoLigar)
     }
+
+    @Test
+    fun `barber request with robot off or missing step says the client is waiting for you`() {
+        val felipe = cliente("Felipe Ramos", "(34) 99540-1188")
+        val c = conversa("f1", "Felipe Ramos", felipe.id, lastSeenAt = at("09:06"))
+        val mundo = Mundo(listOf(felipe), listOf(c), listOf(humana(c, at("09:06"))))
+
+        val desligado = detalhe(mundo, "Felipe Ramos", robo = RoboAgora.DESLIGADO)
+        assertEquals(ClientesTextos.ROBO_DESLIGADO, desligado.status.titulo)
+        assertEquals(ClientesTextos.STATUS_DESLIGADO_TEXTO, desligado.status.texto)
+        assertEquals("Felipe pediu atendimento e espera você.", desligado.status.quandoLigar)
+        assertEquals(c.conversationId, desligado.devolverConversaId)
+
+        val faltaPasso = detalhe(mundo, "Felipe Ramos", robo = RoboAgora.FALTA_PASSO)
+        assertEquals(ClientesTextos.STATUS_PARADO_TITULO, faltaPasso.status.titulo)
+        assertEquals(ClientesTextos.STATUS_PARADO_TEXTO, faltaPasso.status.texto)
+        assertEquals("Felipe pediu atendimento e espera você.", faltaPasso.status.quandoLigar)
+        assertEquals(c.conversationId, faltaPasso.devolverConversaId)
+    }
+
+    @Test
+    fun `blocked detail with robot stopped says it replies when working again and keeps other states unchanged`() {
+        val rodrigo = cliente("Rodrigo Alves", "(34) 99258-6610")
+        val umaBloqueada = Mundo(listOf(rodrigo), listOf(conversa("d1", "Rodrigo Alves", rodrigo.id, blocked = true, paused = true)))
+        val esperadoParado = "O robô não responde esta pessoa. Se desbloquear, ele responde quando voltar a funcionar."
+
+        for (robo in listOf(RoboAgora.DESLIGADO, RoboAgora.FALTA_PASSO)) {
+            assertEquals(esperadoParado, detalhe(umaBloqueada, "Rodrigo Alves", robo = robo).status.texto)
+        }
+        for (robo in listOf(RoboAgora.RESPONDE, RoboAgora.CONFERINDO)) {
+            assertEquals(ClientesTextos.STATUS_BLOQUEADO_TEXTO, detalhe(umaBloqueada, "Rodrigo Alves", robo = robo).status.texto)
+        }
+
+        // Marcador de bloqueio antes de escrever (BloqueadoSemEscrever) segue a mesma regra.
+        val diego = contato("Diego Costa", "Diego Costa")
+        val marcador = MessagingBindingEntity(
+            conversationId = preBlockId("cliente:${diego.id}"), displayLabel = "Diego Costa", clientId = diego.id, paused = true,
+            lastSeenAt = 0L, blocked = true, pausedAt = 0L,
+        )
+        val semEscrever = Mundo(listOf(diego), listOf(marcador))
+        for (robo in listOf(RoboAgora.DESLIGADO, RoboAgora.FALTA_PASSO)) {
+            assertEquals(esperadoParado, detalhe(semEscrever, "Diego Costa", robo = robo).status.texto)
+        }
+        for (robo in listOf(RoboAgora.RESPONDE, RoboAgora.CONFERINDO)) {
+            assertEquals(ClientesTextos.STATUS_BLOQUEADO_TEXTO, detalhe(semEscrever, "Diego Costa", robo = robo).status.texto)
+        }
+
+        // Duas conversas bloqueadas não mudam, mesmo com o robô parado.
+        val duasBloqueadas = Mundo(
+            listOf(rodrigo),
+            listOf(
+                conversa("d1", "Rodrigo Alves", rodrigo.id, blocked = true, paused = true),
+                conversa("d2", "Rodrigo", rodrigo.id, blocked = true, paused = true),
+            ),
+        )
+        val esperadoDuas = "Se desbloquear, as 2 conversas voltam e você indica qual é dele em Corrigir; até lá o robô não responde."
+        for (robo in listOf(RoboAgora.DESLIGADO, RoboAgora.FALTA_PASSO)) {
+            assertEquals(esperadoDuas, detalhe(duasBloqueadas, "Rodrigo Alves", robo = robo).status.texto)
+        }
+    }
 }

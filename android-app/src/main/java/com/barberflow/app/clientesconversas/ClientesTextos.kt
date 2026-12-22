@@ -110,6 +110,7 @@ internal object ClientesTextos {
     fun quandoLigarContinuaAte(nome: String, hora: String, quando: String = QUANDO_LIGAR): String = "$quando, $nome continua com você até $hora"
     fun quandoLigarContinuaAteDevolver(nome: String, quando: String = QUANDO_LIGAR): String = "$quando, $nome continua com você até você devolver"
     fun quandoLigarJaVolta(nome: String, quando: String = QUANDO_LIGAR): String = "$quando, $nome já volta ao robô"
+    fun quandoLigarPediuBarbeiro(nome: String): String = "$nome pediu atendimento e espera você."
     const val QUANDO_LIGAR = "Quando ligar"
     // Falta um passo: ele não foi desligado, então não é "ligar".
     const val QUANDO_VOLTAR = "Quando o robô voltar"
@@ -157,11 +158,13 @@ internal object ClientesTextos {
     const val STATUS_BLOQUEADO_TITULO = "Bloqueado"
     const val STATUS_BLOQUEADO_TEXTO =
         "O robô não responde esta pessoa. Se desbloquear, ele volta a responder na próxima mensagem."
+    const val STATUS_BLOQUEADO_PARADO_TEXTO =
+        "O robô não responde esta pessoa. Se desbloquear, ele responde quando voltar a funcionar."
 
     /** Com 2+ conversas bloqueadas, desbloquear traz todas de volta e o robô não responde até o dono corrigir (D2). */
-    fun statusBloqueadoTexto(conversas: Int): String =
+    fun statusBloqueadoTexto(conversas: Int, roboParado: Boolean = false): String =
         if (conversas < 2) {
-            STATUS_BLOQUEADO_TEXTO
+            if (roboParado) STATUS_BLOQUEADO_PARADO_TEXTO else STATUS_BLOQUEADO_TEXTO
         } else {
             "Se desbloquear, as $conversas conversas voltam e você indica qual é dele em Corrigir; até lá o robô não responde."
         }

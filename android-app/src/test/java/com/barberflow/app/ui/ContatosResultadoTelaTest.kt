@@ -236,7 +236,7 @@ class ContatosResultadoTelaTest : ClientesHarness() {
                 ),
             ),
         )
-        mostra("Conversa ligada", "Conversa não ligada. Use Corrigir conversa.")
+        mostra("Conversa ligada", "Conversa não ligada. Abra a conversa em Clientes para ligar.")
         naoMostra("Ainda não escreveu")
     }
 

@@ -397,4 +397,18 @@ class AutoNameAndBookingLimitTest {
             assertFalse("[$command] não pode confirmar o nome", db.dao().client(clientId)!!.nameConfirmed)
         }
     }
+
+    @Test fun `voltar with confirmed name and session in ask name shows main menu and moves to service`() = runBlocking {
+        assertEquals(Step.ASK_NAME, send("wa-chat", "wa-client", "oi").session.step)
+        db.dao().saveClient(ClientEntity("wa-client", "Marcos", "", source = "whatsapp", nameConfirmed = true))
+
+        val back = send("wa-chat", "wa-client", "voltar")
+        assertEquals(Step.SERVICE, back.session.step)
+        assertEquals("SERVICE", db.dao().conversation("wa-chat")?.step)
+        assertFalse(back.unrecognizedInput)
+        assertEquals("MAIN", db.menus().get("wa-chat")?.kind)
+        val reply = requireNotNull(back.reply)
+        assertTrue(reply, reply.contains("1️⃣ *Agendar horário*"))
+        assertFalse(reply, reply.contains("Voltamos uma etapa"))
+    }
 }
