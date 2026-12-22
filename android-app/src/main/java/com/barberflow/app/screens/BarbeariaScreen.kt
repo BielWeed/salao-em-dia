@@ -283,6 +283,7 @@ internal fun BarbeariaScreen(
     var savingServiceName by rememberSaveable { mutableStateOf("") }
     var savingServiceDuration by rememberSaveable { mutableIntStateOf(0) }
     var savingServicePrice by rememberSaveable { mutableLongStateOf(-1L) }
+    var savingServiceProfessionalIdsJson by rememberSaveable { mutableStateOf("[]") }
 
     var newProSheetOpen by rememberSaveable { mutableStateOf(false) }
     var newProName by rememberSaveable { mutableStateOf("") }
@@ -335,7 +336,7 @@ internal fun BarbeariaScreen(
         editingServiceId == null -> hasUnsavedServiceProfessionals || hasUnsavedServiceEdits(null, serviceName, serviceDuration, servicePrice)
         editingService != null ->
             hasUnsavedServiceProfessionals || hasUnsavedServiceEdits(editingService, serviceName, serviceDuration, servicePrice)
-        else -> false
+        else -> hasUnsavedServiceProfessionals
     }
     val hasUnsavedNewProChanges = newProSheetOpen && (
         newProName.isNotBlank() ||
@@ -359,17 +360,13 @@ internal fun BarbeariaScreen(
 
     val waitingLoadedForSectionRequest =
         (selectedProfessionalId != null && !data.professionalsLoaded) ||
-            (serviceSheetOpen && editingServiceId != null && !data.servicesLoaded) ||
-            // Só do Salão: caixa mexida e a lista gravada ainda chegando; sem ela não dá para saber se mudou.
-            (selectedProfessionalId != null && editProServicesDirty && !data.professionalServicesLoaded) ||
-            (serviceSheetOpen && serviceProfessionalsDirty && savedServiceProfessionalIds == null) ||
-            (newProSheetOpen && newProServicesDirty && defaultNewProServiceIds == null)
+            (serviceSheetOpen && editingServiceId != null && !data.servicesLoaded)
     val hasUnsavedForSectionRequest = hasUnsavedProDetail || hasUnsavedServiceChanges || hasUnsavedNewProChanges
     val clearForSectionRequest = sectionRequest > handledSectionRequest &&
         !waitingLoadedForSectionRequest &&
         !hasUnsavedForSectionRequest
 
-    LaunchedEffect(sectionRequest, data.professionalsLoaded, data.servicesLoaded, data.professionalServicesLoaded) {
+    LaunchedEffect(sectionRequest, data.professionalsLoaded, data.servicesLoaded) {
         if (sectionRequest > handledSectionRequest && !waitingLoadedForSectionRequest) {
             when {
                 hasUnsavedProDetail -> {
@@ -450,9 +447,11 @@ internal fun BarbeariaScreen(
         editProServicesDirty,
         editProServiceIdsJson,
         proServicesJustSavedJson,
+        host.busy,
     ) {
         val proId = selectedProfessional?.id ?: return@LaunchedEffect
-        if (!data.professionalServicesLoaded) return@LaunchedEffect
+        // Gravando: a lista ainda pode ser a antiga; quem decide é o fim da gravação.
+        if (!data.professionalServicesLoaded || host.busy) return@LaunchedEffect
         val saved = data.professionalServices.filter { it.professionalId == proId }.mapTo(HashSet()) { it.serviceId }
         proServicesJustSavedJson?.let { justSaved ->
             if (decodeIdSet(justSaved) != saved) return@LaunchedEffect
@@ -478,14 +477,15 @@ internal fun BarbeariaScreen(
             pendingSectionScrollOnDiscard = false
         }
     }
-    LaunchedEffect(data.servicesLoaded, serviceSheetOpen, host.busy, savingServiceId, services) {
+    LaunchedEffect(data.servicesLoaded, serviceSheetOpen, host.busy, savingServiceId, services, savedServiceProfessionalIds) {
         val pendingId = savingServiceId ?: return@LaunchedEffect
         if (!data.servicesLoaded || !serviceSheetOpen || host.busy) return@LaunchedEffect
         val arrived = services.find { it.id == pendingId } ?: return@LaunchedEffect
         val matches = savingServiceIsNew || (
             arrived.name == savingServiceName &&
                 arrived.durationMinutes == savingServiceDuration &&
-                arrived.priceCents == savingServicePrice
+                arrived.priceCents == savingServicePrice &&
+                savedServiceProfessionalIds == decodeIdSet(savingServiceProfessionalIdsJson)
             )
         if (matches) {
             savingServiceId = null
@@ -1327,13 +1327,15 @@ internal fun BarbeariaScreen(
                                 currentService == null ||
                                 currentService.name != trimmedName ||
                                 currentService.durationMinutes != parsedDuration ||
-                                currentService.priceCents != parsedCents
+                                currentService.priceCents != parsedCents ||
+                                savedServiceProfessionalIds != selectedProIds
                             if (tracksPostRotationClose) {
                                 savingServiceId = targetId
                                 savingServiceIsNew = existingId == null
                                 savingServiceName = trimmedName
                                 savingServiceDuration = parsedDuration
                                 savingServicePrice = parsedCents
+                                savingServiceProfessionalIdsJson = encodeIdSet(selectedProIds)
                             } else {
                                 savingServiceId = null
                             }

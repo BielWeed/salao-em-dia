@@ -396,6 +396,40 @@ class SalaoVinculosTest : ShellHarness() {
         naoMostra("Novo profissional", "Sair sem salvar?")
     }
 
+    @Test
+    fun `rotating while saving only who does a service closes the sheet`() {
+        semear()
+        abrir(vinculos = { db.dao().professionalServices() })
+        clicar("Manicure")
+        espera("os vínculos precisam chegar") { !desligado("Bia") }
+        clicar("Bia")
+        girarGravando("Salvar serviço")
+
+        espera("a gravação tem de sobreviver ao giro") { quemFaz("s1").toSet() == setOf("p1", "p2") }
+        naoMostra("Editar serviço", "Sair sem salvar?")
+    }
+
+    @Test
+    fun `guide still asks when the links did not load and the screen keeps opening items after leaving`() {
+        semear()
+        var vinculos: () -> Flow<List<ProfessionalServiceEntity>> = { db.dao().professionalServices() }
+        abrir(vinculos = { vinculos() })
+        clicar("Ana")
+        espera("os vínculos precisam chegar") { !desligado("Manicure") }
+        clicar("Manicure")
+        vinculos = vinculosDepoisDe(CompletableDeferred())
+        tela!!.recreate()
+        assenta()
+        mostra("Serviços que faz")
+
+        irPeloPassoAPasso()
+        mostra("Sair sem salvar?")
+        clicar("Sair sem salvar")
+        naoMostra("Sair sem salvar?", "Serviços que faz")
+        clicar("Bia")
+        mostra("Serviços que faz")
+    }
+
     private fun irPeloPassoAPasso() {
         clicar("Hoje")
         clicar("Instalação")
