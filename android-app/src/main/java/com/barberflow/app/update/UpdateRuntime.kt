@@ -416,6 +416,22 @@ object UpdateRuntime {
         listOfNotNull(currentOfferLocked(store), validCachedOfferLocked(store)).maxByOrNull { offerIssuedAtLocked(store, it) }
 
     /**
+     * A consulta manual foi recusada por ser mais velha que a marca d'água: que oferta volta à tela? Só a que o manifesto mais novo já lido
+     * ainda oferece. Toda leitura aceita renova o carimbo da versão que oferece ou a retira; com a consulta em voo, porém, a retirada não
+     * mexe na oferta da tela nem no APK. Então oferta conhecida com carimbo ABAIXO da marca já saiu do canal: sai do cache e do disco
+     * aqui, senão "Atualizar agora" a instalaria do disco, sem rede. Com [scopeLock] adquirido.
+     */
+    private fun offerAfterStaleReadingLocked(context: Context?): VerifiedUpdate? {
+        val store = storeFor(context)
+        val watermark = store?.readMaxManifestIssuedAt() ?: ManifestReading.UNKNOWN_ISSUED_AT
+        val (stillOffered, withdrawn) = listOfNotNull(currentOfferLocked(store), validCachedOfferLocked(store))
+            .distinctBy { it.versionCode }
+            .partition { offerIssuedAtLocked(store, it) >= watermark }
+        withdrawn.forEach { discardWithdrawnOffer(context, it) }
+        return stillOffered.firstOrNull()
+    }
+
+    /**
      * A leitura de carimbo [readingIssuedAt] que oferece [candidate] é atrasada demais para trocar as ofertas que o app já conhece? Alguma
      * oferta conhecida (a [current], da tela ou do aviso, e a do cache) é de OUTRA versão e a leitura não prova que o canal a retirou (K4d, K4j
      * e K4l): um CDN atrasado serve um manifesto mais velho que o da oferta, e ele não a troca nem no cache. A mesma versão nunca é atrasada.
@@ -670,7 +686,7 @@ object UpdateRuntime {
         val appContext = context.applicationContext ?: context
         lastAppContext = appContext
         // K5: grava a semente (cache ou aviso de uma versão anterior do app) antes de a limpeza abaixo poder apagá-los.
-        storeFor(appContext)?.let { admitReading(appContext, it.readMaxManifestIssuedAt()) }
+        runCatching { storeFor(appContext)?.let { admitReading(appContext, it.readMaxManifestIssuedAt()) } }
         UpdateNotification.clearIfInstalled(appContext, installedVersionCodeProvider())
         hydrateCachedUpdate(appContext)
         if (!downloadActive.get() && startupCleanupDone.compareAndSet(false, true)) {
@@ -708,8 +724,8 @@ object UpdateRuntime {
                             activeJob = null
                             val targetContext = appContext ?: lastAppContext
                             if (!admitReading(targetContext, reading.issuedAt)) {
-                                // K5: leitura velha não prova nada, nem que o app está em dia: fica a oferta que havia ou "tente mais tarde".
-                                val offer = newestKnownOfferLocked(storeFor(targetContext))
+                                // K5: leitura velha não prova nada, nem que o app está em dia: fica a oferta que o canal ainda tem ou "tente mais tarde".
+                                val offer = offerAfterStaleReadingLocked(targetContext)
                                 _availableBannerUpdate.value = offer
                                 _state.value = offer?.let { UpdateCheckState.Available(it) } ?: UpdateCheckState.Failed(UpdateErrorKind.OUT_OF_VALIDITY)
                                 return@synchronized

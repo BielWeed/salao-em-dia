@@ -190,7 +190,10 @@ internal object UpdateBackgroundCheck {
                             runCatching { store.writeLastBackgroundDiagnostic(code) }
                             throw error
                         }
-                        if (!UpdateRuntime.admitReading(appContext, fetched.issuedAt)) throw StaleManifestReadingException()
+                        if (!UpdateRuntime.admitReading(appContext, fetched.issuedAt)) {
+                            runCatching { store.writeLastBackgroundDiagnostic("stale_manifest") }
+                            throw StaleManifestReadingException()
+                        }
                         reading = fetched
                         fetchSucceeded = true
                         fetched.update
@@ -214,13 +217,14 @@ internal object UpdateBackgroundCheck {
                         false
                     }
                 } else {
-                    runCatching { store.writeLastBackgroundDiagnostic("up_to_date") }
                     // Versão retirada do canal: o aviso dela não pode ficar na bandeja, e a tela, o cache e o APK saem em
                     // `publishBackgroundNoUpdate`. Só com prova de que o manifesto lido é da oferta ou posterior a ela: um CDN atrasado
                     // também responde "sem versão nova", com um manifesto mais velho (K3b).
                     val readingStamp = reading?.issuedAt ?: ManifestReading.UNKNOWN_ISSUED_AT
                     notifications.clearIfWithdrawn(installedVersion, readingStamp)
-                    UpdateRuntime.publishBackgroundNoUpdate(appContext, readingStamp)
+                    if (UpdateRuntime.publishBackgroundNoUpdate(appContext, readingStamp)) {
+                        runCatching { store.writeLastBackgroundDiagnostic("up_to_date") }
+                    }
                     false
                 }
             } finally {

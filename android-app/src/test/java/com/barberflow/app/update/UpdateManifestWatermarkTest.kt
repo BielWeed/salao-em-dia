@@ -422,11 +422,12 @@ class UpdateManifestWatermarkTest : CacaK4UpdateBase() {
     @Test
     fun `7 - channel goes back while a manual check is in flight - a stale answer puts the newest known offer on screen, not the withdrawn one`() {
         UpdateRuntime.installedVersionCodeProvider = { 5 }
-        val v6 = update(6)
-        val v7 = update(7)
-        for (stale in listOf(ManifestReading(null, 2_000L), ManifestReading(v7, 3_000L))) {
+        for (withOffer in listOf(false, true)) {
             resetScenario()
             UpdateRuntime.installedVersionCodeProvider = { 5 }
+            val v6 = update(6)
+            val v7 = update(7)
+            val stale = if (withOffer) ManifestReading(v7, 3_000L) else ManifestReading(null, 2_000L)
             assertTrue(UpdateRuntime.publishBackgroundUpdate(app, v7, 3_000L))
             assertEquals(UpdateCheckState.Available(v7), UpdateRuntime.state.value)
             val reading = CountDownLatch(1)
@@ -449,6 +450,7 @@ class UpdateManifestWatermarkTest : CacaK4UpdateBase() {
             assertEquals(UpdateCheckState.Available(v6), UpdateRuntime.state.value)
             assertEquals(v6, UpdateRuntime.availableBannerUpdate.value)
             assertEquals(v6, store.readCachedUpdate())
+            assertFalse("o APK da 7 retirada saiu do disco", apkFile(7).exists())
         }
     }
 
@@ -467,5 +469,51 @@ class UpdateManifestWatermarkTest : CacaK4UpdateBase() {
         assertFalse(UpdateRuntime.publishBackgroundUpdate(app, v7, 1_000L))
         assertNull(store.readCachedUpdate())
         assertTrue(UpdateRuntime.publishBackgroundUpdate(app, v7, 3_000L))
+    }
+
+    // 9. A retirada mais comum: o canal volta para a versão JÁ instalada (6) com a consulta manual em voo. O cache fica vazio e só a tela
+    // ainda lembra da 7. Sem o conserto: a resposta velha devolve a 7 à tela, e o APK dela, conferido no disco, instala sem rede.
+    @Test
+    fun `9 - channel goes back to the installed version while a manual check is in flight - the withdrawn one leaves the screen and the disk`() {
+        for (withOffer in listOf(false, true)) {
+            resetScenario()
+            val v7 = update(7)
+            assertTrue(UpdateRuntime.publishBackgroundUpdate(app, v7, 3_000L))
+            assertEquals(UpdateCheckState.Available(v7), UpdateRuntime.state.value)
+            assertTrue(apkFile(7).exists())
+            val stale = if (withOffer) ManifestReading(v7, 3_000L) else ManifestReading(null, 2_000L)
+            val reading = CountDownLatch(1)
+            val release = CountDownLatch(1)
+            UpdateRuntime.manifestReader = {
+                reading.countDown()
+                release.await(10, TimeUnit.SECONDS)
+                stale
+            }
+            try {
+                UpdateRuntime.checkForUpdates(app)
+                assertTrue("a consulta manual está em voo", reading.await(10, TimeUnit.SECONDS))
+                assertTrue("a retirada é legítima", UpdateRuntime.publishBackgroundNoUpdate(app, 4_000L))
+            } finally {
+                release.countDown()
+            }
+            awaitManualCheck()
+
+            assertEquals(UpdateCheckState.Failed(UpdateErrorKind.OUT_OF_VALIDITY), UpdateRuntime.state.value)
+            assertNull(UpdateRuntime.availableBannerUpdate.value)
+            assertNull(store.readCachedUpdate())
+            assertFalse("o APK da versão retirada saiu do disco", apkFile(7).exists())
+        }
+    }
+
+    // 10. O vigia recusou uma leitura velha: o diagnóstico diz isso, em vez de continuar contando a consulta anterior.
+    @Test
+    fun `10 - the watchdog leaves a trace of a stale manifest`() {
+        val v7 = offerV7WithdrawAt2000AndRestart()
+        assertEquals("up_to_date", store.readLastBackgroundDiagnostic())
+        UpdateBackgroundCheck.manifestReader = { _, _, _ -> ManifestReading(v7, 1_000L) }
+
+        assertFalse(UpdateBackgroundCheck.runIfDue(app))
+
+        assertEquals("stale_manifest", store.readLastBackgroundDiagnostic())
     }
 }
