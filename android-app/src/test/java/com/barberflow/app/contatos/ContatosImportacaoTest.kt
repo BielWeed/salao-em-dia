@@ -1856,6 +1856,26 @@ class ContatosImportacaoTest {
         assertFalse(runBlocking { dao.messagingBinding("wa:joao") }!!.blocked)
     }
 
+    /** As duas conversas não podem ser ligadas (qual delas?), mas são do cliente que acabou de nascer: o robô não pode ficar calado com ele. */
+    @Test
+    fun `cliente on one contact wins over bloquear on the other contact of the same person even with two open conversations`() {
+        val joaoChip = contato("k-joao-chip", "João", "(34) 99000-1111")
+        val joaoGoogle = contato("k-joao-google", "João", "+55 34 99000-1111")
+        runBlocking {
+            dao.saveMessagingBinding(conversa("wa:joao-1", "João"))
+            dao.saveMessagingBinding(conversa("wa:joao-2", "João"))
+        }
+        val agenda = listOf(joaoGoogle, joaoChip)
+
+        val recibo = recibo(gravar(daTela(agenda, cliqueBloquear(joaoGoogle), cliqueCliente(joaoChip)), agenda))
+
+        assertEquals(1, recibo.clientesNovos)
+        assertEquals(0, recibo.bloqueados)
+        assertEquals(listOf("João" to MotivoPulo.JA_E_CLIENTE), pulados(recibo).map { it.nome to it.motivo })
+        assertFalse(runBlocking { dao.messagingBinding("wa:joao-1") }!!.blocked)
+        assertFalse(runBlocking { dao.messagingBinding("wa:joao-2") }!!.blocked)
+    }
+
     @Test
     fun `same name with different numbers or a contact with two numbers keeps homonym behavior`() {
         // Números diferentes: continua homônimo (não confirma provisório, sem nome pendente, Bloquear recusado).

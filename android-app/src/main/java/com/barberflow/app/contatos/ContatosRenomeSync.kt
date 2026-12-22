@@ -121,7 +121,7 @@ private class Catalogo(clientes: List<ClientEntity>, private val conversas: List
  * - Marcador de bloqueio: acha o contato pela chave (a identidade do marcador) ou, se a chave mudou, pelo telefone do
  *   cliente a que ele está ligado; troca o rótulo (e a identidade, se a chave que a gerou mudou). Continua bloqueado.
  *
- * Dúvida nunca renomeia: telefone sem DDD, dois contatos com o mesmo telefone, o nome antigo ainda nos contatos (outra
+ * Dúvida nunca renomeia: telefone sem DDD, dois contatos com o mesmo telefone (salvo a mesma pessoa, [saoMesmaPessoa]), o nome antigo ainda nos contatos (outra
  * pessoa com o mesmo telefone), lista cortada em 5000 (o contato antigo pode estar no pedaço não lido; só vale o caminho
  * pela chave e pelo telefone não), nome novo que não serve para reconhecer ninguém, e nome novo que já é de outro (outro
  * contato, nome, nome no WhatsApp ou apelido de outro cliente, rótulo de outra conversa): o cliente não o aprende e o
