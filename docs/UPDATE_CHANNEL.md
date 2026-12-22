@@ -69,7 +69,7 @@ As chaves e o manifesto são gerados localmente pelo módulo `:license-tool`, us
 A Release `v<versão>`, com o APK, já tem de estar no GitHub. A referência de `--anterior` é o manifesto que está no ar, lido de um clone novo da branch `canal-atualizacao`. Use caminhos completos: a ferramenta roda com a pasta atual em `license-tool`, e um caminho relativo não acha o arquivo. O caminho não pode ter espaço (se a pasta do repositório tiver, copie o APK e o `output-metadata.json` para uma que não tenha e ajuste `$apk`).
 
 ```powershell
-$versao = '0.5.40'                                # a versão que vai ao ar
+$versao = '0.5.41'                                # a versão que vai ao ar
 $base   = Join-Path $env:SystemDrive 'salao-em-dia-tmp'
 $apk    = (Resolve-Path 'android-app\build\outputs\apk\release').Path
 if ("$base$apk" -match '\s') { throw "Use pastas sem espaço no nome: $base | $apk" }
