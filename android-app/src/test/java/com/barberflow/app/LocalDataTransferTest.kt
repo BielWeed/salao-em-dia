@@ -3484,7 +3484,7 @@ class LocalDataTransferTest {
     }
 
     @Test(timeout = 30_000)
-    fun `junto recorded when a multi-number marker blocks a conversation survives backup restore and still unlocks both numbers`() = withDatabase { db ->
+    fun `junto linking a multi-number marker to a conversation survives backup restore and still unlocks both numbers`() = withDatabase { db ->
         val t0 = Instant.parse("2026-09-16T12:00:00Z").toEpochMilli()
         val chat1 = "wa:" + "b1".repeat(32)
         val chat2 = "wa:" + "b2".repeat(32)
@@ -3508,7 +3508,7 @@ class LocalDataTransferTest {
         db.dao().insertEvent(InboundEventEntity(variosEventKey(mLaura), t0))
         db.dao().insertEvent(InboundEventEntity(marcadoEventKey(mLaura), t0))
 
-        // 1º número escreve: nasce bloqueado e grava junto: ligando a conversa ao marcador.
+        // 1º número escreve e nasce bloqueado; a importação grava junto: ligando a conversa ao marcador.
         val fakeAntes = FakeMessagingAdapter()
         val procAntes = OperationalMessageProcessor(db, fakeAntes, { true }, now = { t0 + 1_000L })
         assertNull(
@@ -3517,14 +3517,14 @@ class LocalDataTransferTest {
             ),
         )
         assertTrue(db.dao().messagingBinding(chat1)!!.blocked)
-        assertEquals(t0 + 1_000L, db.dao().inboundEventAt(juntoEventKey(mLaura, chat1)))
+        db.dao().insertEvent(InboundEventEntity(juntoEventKey(mLaura, chat1), t0))
 
         // Exporta e restaura em banco limpo: junto: volta com o marcador.
         val exported = LocalDataTransfer(db, now = { t0 + 2_000L }).exportJson()
         val restoreTransfer = LocalDataTransfer(db, now = { t0 + 3_000L })
         restoreTransfer.erase()
         restoreTransfer.restoreJson(exported)
-        assertEquals(t0 + 1_000L, db.dao().inboundEventAt(juntoEventKey(mLaura, chat1)))
+        assertEquals(t0, db.dao().inboundEventAt(juntoEventKey(mLaura, chat1)))
         assertEquals(1, db.dao().inboundEventCount(variosEventKey(mLaura)))
 
         // Após a restauração, desbloquear à mão solta a conversa E apaga o marcador, liberando o 2º número.

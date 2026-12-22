@@ -88,9 +88,12 @@ internal fun formatChangeClientConfirmMessage(
     zone: ZoneId,
     currentClientName: String,
     newClientName: String,
+    nowEpochMs: Long = startsAtEpochMs,
 ): String {
     val startZoned = Instant.ofEpochMilli(startsAtEpochMs).atZone(zone)
-    val dayMonth = startZoned.toLocalDate().format(CHANGE_CLIENT_DAY_MONTH_FORMATTER)
+    val todayYear = Instant.ofEpochMilli(nowEpochMs).atZone(zone).year
+    val dateFormatter = if (startZoned.year == todayYear) CHANGE_CLIENT_DAY_MONTH_FORMATTER else DATE_BR_FORMATTER
+    val dayMonth = startZoned.toLocalDate().format(dateFormatter)
     val time = startZoned.toLocalTime().format(TIME_FORMATTER)
     return "Passar o horário de $dayMonth às $time de $currentClientName para $newClientName?"
 }
@@ -502,6 +505,7 @@ internal fun TrocarClienteConfirmDialog(
     enabled: Boolean,
     onConfirm: () -> Unit,
     onDismiss: () -> Unit,
+    nowEpochMs: Long = startsAtEpochMs,
 ) {
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -513,6 +517,7 @@ internal fun TrocarClienteConfirmDialog(
                     zone = zone,
                     currentClientName = currentClientName,
                     newClientName = newClientName,
+                    nowEpochMs = nowEpochMs,
                 ),
             )
         },

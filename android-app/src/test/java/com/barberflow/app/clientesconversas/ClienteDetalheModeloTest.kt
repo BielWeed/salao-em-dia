@@ -508,4 +508,24 @@ class ClienteDetalheModeloTest {
             dDuas.status.texto,
         )
     }
+
+    @Test
+    fun `detail subtitle includes year when last visit or non-client message is in another year`() {
+        val silvio = cliente("Sílvio Prado", "(34) 99511-2233")
+        val mundoPassado = Mundo(
+            clients = listOf(silvio),
+            bindings = listOf(conversa("s1", "Sílvio Prado", silvio.id)),
+            appointments = listOf(visita(silvio.id, "14:00", "2025-12-15")),
+        )
+        assertEquals(
+            listOf("(34) 99511-2233 · Cadastrado por você", "Última visita 15 dez 2025"),
+            detalhe(mundoPassado, "Sílvio Prado").subtitulos,
+        )
+
+        val visitanteAntigo = conversa("v1", "Otávio", null, lastSeenAt = at("11:00", "2025-12-15"))
+        assertEquals(
+            listOf("Escreveu em 15 dez 2025 · não é cliente"),
+            detalhe(Mundo(emptyList(), listOf(visitanteAntigo)), "Otávio").subtitulos,
+        )
+    }
 }

@@ -714,6 +714,7 @@ internal fun ClientesTela(
                     editarAberto = false
                     editarClienteId = null
                 },
+                nowEpochMs = nowEpochMs,
             )
         }
     }

@@ -8,6 +8,7 @@ import java.time.Instant
 import java.util.Base64
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicLong
+import kotlin.math.abs
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.sync.Mutex
@@ -59,6 +60,15 @@ private val ACTIVATION_CLOCK: Instant = Instant.parse("9999-01-01T00:00:00Z")
 
 /** Limite máximo de validade aceito para o código do revisor do Google Play. */
 private val REVIEW_MAX_DURATION: Duration = Duration.ofDays(DeviceCode.REVIEW_MAX_DAYS.toLong())
+/** Até quanto o relógio pode adiantar de uma vez sem desconfiança: erro desse tamanho custa no máximo um dia do plano. */
+private const val JUMP_LIMIT_MS = 24 * 60 * 60 * 1000L
+/**
+ * Quanto tempo um salto maior tem de ficar de pé para valer. Mais que uma tarde com a data adiantada de propósito (jogo, teste) e
+ * menos que um dia: há celular que encerra o app todo dia, e nele o relógio visto pararia de andar.
+ */
+private const val JUMP_CONFIRM_MS = 6 * 60 * 60 * 1000L
+/** Folga entre a hora do celular e o tempo desde que ele ligou (acertos automáticos de segundos). */
+private const val JUMP_DRIFT_MS = 2 * 60 * 1000L
 
 private const val MAX_RAW_INPUT_CHARS = 65_536
 
@@ -142,6 +152,9 @@ private fun tokenIn(block: String): String? {
  *   (relógio, arquivo do relógio, vencimento) pode trancar quem já pagou para sempre.
  * - Planos com prazo dependem do relógio, mas "agora" nunca anda para trás: vale o maior entre o relógio do celular,
  *   o maior instante já visto (`seen`, só em memória aqui e num arquivo À PARTE) e o `issuedAt` do próprio código.
+ * - Um salto grande do relógio para a frente (operadora, bateria zerada, ajuste errado) só entra em `seen` depois de o relógio
+ *   andar certo por [JUMP_CONFIRM_MS], medido pelo tempo desde que o celular ligou ([uptime]). Sem isso, segundos com a data errada
+ *   venciam para sempre um plano pago. Enquanto a data estiver errada o plano aparece vencido, e volta quando ela é corrigida.
  * - `view()` nunca grava em disco. O instante visto é gravado em `initialize`, `activate` e [checkpointClock] (vigia).
  */
 class ActivationController internal constructor(
@@ -150,6 +163,8 @@ class ActivationController internal constructor(
     private val deviceId: () -> UUID?,
     private val clockStore: ActivationClockStore,
     private val acceptReviewCode: Boolean = false,
+    /** Milissegundos desde que o celular ligou (não muda com o ajuste da hora). Sem ele, todo instante é aceito na hora. */
+    private val uptime: (() -> Long)? = null,
     private val clock: () -> Instant = Instant::now,
 ) {
     constructor(store: ActivationStore, verifier: LicenseVerifier, deviceId: () -> UUID?) :
@@ -161,8 +176,17 @@ class ActivationController internal constructor(
         val storageProblem: Boolean = false,
     )
 
-    /** [activeUntil]: vencimento do plano com prazo ATIVO que esta vista mostra; é até aí que o cache vale. */
-    private data class Cached(val state: State, val deviceId: UUID?, val view: ActivationView, val activeUntil: Instant?)
+    /** [activeUntil]: vencimento do plano com prazo ATIVO que esta vista mostra; é até aí que o cache vale. [issuedAt]: a emissão dele. */
+    private data class Cached(
+        val state: State,
+        val deviceId: UUID?,
+        val view: ActivationView,
+        val activeUntil: Instant?,
+        val issuedAt: Instant,
+    )
+
+    /** O começo de um salto do relógio ainda não confirmado. */
+    private data class Jump(val wallMs: Long, val uptimeMs: Long)
 
     private sealed interface Classified {
         data class Lifetime(val license: VerifiedLicense) : Classified
@@ -180,6 +204,7 @@ class ActivationController internal constructor(
     private val seen = AtomicLong(0L)
     /** Último valor que sei que está no arquivo do relógio (lido ou gravado). */
     @Volatile private var persistedSeen = 0L
+    @Volatile private var jump: Jump? = null
 
     /**
      * Lê o código guardado. Idempotente quando saudável; enquanto o problema for `STORAGE` tenta de
@@ -209,14 +234,17 @@ class ActivationController internal constructor(
         cached?.let { hit ->
             if (hit.state == current && hit.deviceId == id) {
                 val until = hit.activeUntil ?: return hit.view
-                observe(rawNow, until)
+                observe(rawNow, until, hit.issuedAt)
                 // O cache de um plano com prazo ATIVO vale só até o vencimento: depois disso, recalcula (nada de "válido preso").
                 if (later(rawNow, seenInstant()).isBefore(until)) return hit.view
             }
         }
         val computed = compute(current, id, rawNow)
         val activeUntil = if (computed.trialActive || computed.paidActive) computed.expiresAt else null
-        cached = Cached(current, id, computed, activeUntil)
+        // Vencido só pelo relógio de agora não fica guardado: se ele estava adiantado, a leitura depois da correção libera de novo.
+        val expiredOnlyNow = (computed.trialExpired || computed.paidExpired) && computed.expiresAt?.isAfter(seenInstant()) == true
+        val issuedAt = if (activeUntil == null) null else current.token?.let { declaredClaims(it)?.issuedAt }
+        cached = if (expiredOnlyNow) null else Cached(current, id, computed, activeUntil, issuedAt ?: Instant.EPOCH)
         return computed
     }
 
@@ -251,7 +279,7 @@ class ActivationController internal constructor(
         when (val found = classifySafely(token, id)) {
             Classified.Invalid -> ActivationResult.INVALID_CODE
             Classified.WrongDevice -> ActivationResult.WRONG_DEVICE
-            is Classified.Lifetime -> write(token, expiresAt = null)
+            is Classified.Lifetime -> write(token, expiresAt = null, issuedAt = found.license.issuedAt)
             is Classified.Trial -> activateTrial(token, found, id)
             is Classified.Paid -> activatePaid(token, found, id)
         }
@@ -285,7 +313,7 @@ class ActivationController internal constructor(
         val effective = later(later(rawNow, seenInstant()), found.license.issuedAt)
         if (!found.expiresAt.isAfter(effective)) return ActivationResult.TRIAL_EXPIRED
         storedTrial?.let { if (!found.expiresAt.isAfter(it.expiresAt)) return ActivationResult.TRIAL_NOT_NEWER }
-        return write(token, expiresAt = found.expiresAt)
+        return write(token, expiresAt = found.expiresAt, issuedAt = found.license.issuedAt)
     }
 
     private suspend fun activatePaid(token: String, found: Classified.Paid, id: UUID): ActivationResult {
@@ -304,11 +332,11 @@ class ActivationController internal constructor(
         val effective = later(later(rawNow, seenInstant()), found.license.issuedAt)
         if (!found.expiresAt.isAfter(effective)) return ActivationResult.PAID_EXPIRED
         storedPaid?.let { if (!found.expiresAt.isAfter(it.expiresAt)) return ActivationResult.PAID_NOT_NEWER }
-        return write(token, expiresAt = found.expiresAt)
+        return write(token, expiresAt = found.expiresAt, issuedAt = found.license.issuedAt)
     }
 
     /** Gravar e publicar o estado andam juntos e NÃO podem ser cancelados no meio. */
-    private suspend fun write(token: String, expiresAt: Instant?): ActivationResult {
+    private suspend fun write(token: String, expiresAt: Instant?, issuedAt: Instant): ActivationResult {
         // Girar a tela ou sair durante o fsync gravava o arquivo mas deixava o processo inteiro em "Ainda não ativado".
         val stored = withContext(NonCancellable) {
             val written = withContext(Dispatchers.IO) {
@@ -322,7 +350,7 @@ class ActivationController internal constructor(
             if (written) {
                 state = State(initialized = true, token = token)
                 if (expiresAt != null) {
-                    observe(clock(), expiresAt)
+                    observe(clock(), expiresAt, issuedAt)
                     withContext(Dispatchers.IO) { persistClockIfChanged() }
                 }
             }
@@ -364,11 +392,30 @@ class ActivationController internal constructor(
 
     private fun seenInstant(): Instant = Instant.ofEpochMilli(seen.get())
 
-    /** Registra o instante de agora, sem passar do vencimento do teste em jogo (o teto da emenda 5). */
-    private fun observe(rawNow: Instant, cap: Instant) {
+    /**
+     * Registra o instante de agora, sem passar do vencimento do teste em jogo (o teto da emenda 5). Um salto além de
+     * [JUMP_LIMIT_MS] do que já se sabe (o visto ou a emissão do código) espera a confirmação.
+     */
+    private fun observe(rawNow: Instant, cap: Instant, issuedAt: Instant) {
+        if (!confirmed(rawNow.toEpochMilli(), maxOf(seen.get(), issuedAt.toEpochMilli()))) return
         val capped = if (rawNow.isAfter(cap)) cap else rawNow
         val millis = capped.toEpochMilli()
         seen.accumulateAndGet(millis) { current, candidate -> if (candidate > current) candidate else current }
+    }
+
+    private fun confirmed(wallMs: Long, knownMs: Long): Boolean {
+        val up = uptime?.invoke() ?: return true
+        if (wallMs - knownMs <= JUMP_LIMIT_MS) {
+            jump = null
+            return true
+        }
+        val start = jump
+        // Mudou de novo no meio da espera: conta do começo.
+        if (start == null || abs((wallMs - start.wallMs) - (up - start.uptimeMs)) > JUMP_DRIFT_MS) {
+            jump = Jump(wallMs, up)
+            return false
+        }
+        return up - start.uptimeMs >= JUMP_CONFIRM_MS
     }
 
     private fun loadClock() {
@@ -432,7 +479,7 @@ class ActivationController internal constructor(
         code: String,
         rawNow: Instant,
     ): ActivationView {
-        observe(rawNow, expiresAt)
+        observe(rawNow, expiresAt, license.issuedAt)
         val effective = later(later(rawNow, seenInstant()), license.issuedAt)
         val live = expiresAt.isAfter(effective)
         val isTrial = plan == ActivationPlan.TRIAL

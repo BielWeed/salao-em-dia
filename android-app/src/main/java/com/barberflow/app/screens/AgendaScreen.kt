@@ -131,6 +131,8 @@ internal fun AgendaScreen(db: AppDatabase, data: AppData, host: ScreenHost) {
     var userSelectedDate by rememberSaveable { mutableStateOf(false) }
     var selectedDateText by rememberSaveable { mutableStateOf(today.toString()) }
     LaunchedEffect(zone, today) {
+        // O dia escolhido virou hoje: volta a acompanhar o relógio, senão amanhã a tela fica presa em ontem.
+        if (selectedDateText == today.toString()) userSelectedDate = false
         if (!userSelectedDate) {
             val todayText = today.toString()
             if (selectedDateText != todayText) {

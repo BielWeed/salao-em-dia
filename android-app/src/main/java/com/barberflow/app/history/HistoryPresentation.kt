@@ -24,7 +24,9 @@ private const val MILLIS_PER_MINUTE = 60_000L
 
 private val CLOCK_FORMATTER: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm")
 private val DAY_MONTH_FORMATTER: DateTimeFormatter = DateTimeFormatter.ofPattern("dd/MM")
+private val DAY_MONTH_YEAR_FORMATTER: DateTimeFormatter = DateTimeFormatter.ofPattern("dd/MM/yyyy")
 private val HISTORY_DATE_TIME_FORMATTER: DateTimeFormatter = DateTimeFormatter.ofPattern("dd/MM HH:mm")
+private val HISTORY_DATE_TIME_YEAR_FORMATTER: DateTimeFormatter = DateTimeFormatter.ofPattern("dd/MM/yyyy HH:mm")
 
 /** Opções rápidas de antecedência exibidas como chips ao criar um lembrete. */
 internal enum class ReminderLeadOption(val label: String, val minutes: Int) {
@@ -174,15 +176,19 @@ internal fun translateAuditKind(kind: String): String {
     }
 }
 
-/** Formata a data/hora curta do histórico no padrão "16/12 14:32". */
-internal fun formatHistoryDateTime(epochMs: Long, zone: ZoneId): String =
-    Instant.ofEpochMilli(epochMs).atZone(zone).format(HISTORY_DATE_TIME_FORMATTER)
+/** Formata a data/hora curta do histórico no padrão "16/12 14:32" (ou "16/12/2025 14:32" em outro ano). */
+internal fun formatHistoryDateTime(epochMs: Long, zone: ZoneId, nowEpochMs: Long = epochMs): String {
+    val target = Instant.ofEpochMilli(epochMs).atZone(zone)
+    val todayYear = Instant.ofEpochMilli(nowEpochMs).atZone(zone).year
+    val formatter = if (target.year == todayYear) HISTORY_DATE_TIME_FORMATTER else HISTORY_DATE_TIME_YEAR_FORMATTER
+    return target.format(formatter)
+}
 
 /** Formata apenas a hora no padrão "14:32". */
 internal fun formatClockTime(epochMs: Long, zone: ZoneId): String =
     Instant.ofEpochMilli(epochMs).atZone(zone).format(CLOCK_FORMATTER)
 
-/** Formata o dia relativo ao momento atual ("Hoje", "Amanhã", "Ontem" ou "16/12"). */
+/** Formata o dia relativo ao momento atual ("Hoje", "Amanhã", "Ontem", "16/12" ou "05/01/2027" em outro ano). */
 internal fun formatRelativeDay(epochMs: Long, nowEpochMs: Long, zone: ZoneId): String {
     val targetDate = Instant.ofEpochMilli(epochMs).atZone(zone).toLocalDate()
     val today = Instant.ofEpochMilli(nowEpochMs).atZone(zone).toLocalDate()
@@ -190,7 +196,7 @@ internal fun formatRelativeDay(epochMs: Long, nowEpochMs: Long, zone: ZoneId): S
         today -> "Hoje"
         today.plusDays(1) -> "Amanhã"
         today.minusDays(1) -> "Ontem"
-        else -> targetDate.format(DAY_MONTH_FORMATTER)
+        else -> targetDate.format(if (targetDate.year == today.year) DAY_MONTH_FORMATTER else DAY_MONTH_YEAR_FORMATTER)
     }
 }
 
@@ -273,7 +279,7 @@ internal fun buildHistoryScreenModel(
                 id = event.id,
                 title = translateAuditKind(event.kind),
                 clientName = clientName,
-                dateTimeLabel = formatHistoryDateTime(event.occurredAt, zone),
+                dateTimeLabel = formatHistoryDateTime(event.occurredAt, zone, nowEpochMs),
             )
         }
 

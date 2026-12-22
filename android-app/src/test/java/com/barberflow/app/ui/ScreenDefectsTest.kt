@@ -760,6 +760,47 @@ class ScreenDefectsTest : ShellHarness() {
     }
 
     @Test
+    fun `agenda keeps following today after the picked day becomes today`() {
+        val zone = ZoneId.of("America/Sao_Paulo")
+        val monday = LocalDate.of(2031, 2, 3)
+        fun at(day: Int, hour: Int, minute: Int = 0) =
+            LocalDateTime.of(LocalDate.of(2031, 2, day), LocalTime.of(hour, minute)).atZone(zone).toInstant().toEpochMilli()
+        var fakeNow = at(3, 23, 55)
+        agendaNowEpochMs = { fakeNow }
+        try {
+            runBlocking {
+                db.dao().saveProfessional(ProfessionalEntity("p1", "Rafael"))
+                db.dao().saveService(ServiceEntity("s1", "Corte", 30, 3_500L))
+                listOf("João", "Maria", "Paula").forEachIndexed { i, name ->
+                    db.dao().saveClient(ClientEntity("c$i", name, ""))
+                    val start = at(monday.dayOfMonth + i, 10)
+                    db.dao().insertAppointment(AppointmentEntity("a$i", "c$i", "p1", "s1", start, start + 1_800_000L, "CONFIRMED"))
+                }
+            }
+            val activity = launch(AppNavigationState().navigate(Destination.Tab(MainTab.AGENDA)))
+            activity.shows("João")
+            activity.clickByContentDescription("Ter, dia 4")
+            activity.shows("Maria", "Ir para hoje")
+
+            // Terça chega: o dia escolhido é hoje, e a faixa some.
+            controller!!.pause(); settle()
+            fakeNow = at(4, 8)
+            controller!!.resume(); settle()
+            activity.shows("Maria")
+            activity.doesNotShow("Ir para hoje")
+
+            // Quarta chega: a Agenda acompanha, em vez de ficar presa na terça.
+            controller!!.pause(); settle()
+            fakeNow = at(5, 8)
+            controller!!.resume(); settle()
+            activity.shows("Paula")
+            activity.doesNotShow("Maria", "Ir para hoje")
+        } finally {
+            agendaNowEpochMs = System::currentTimeMillis
+        }
+    }
+
+    @Test
     fun `agenda tracks midnight rollover after picking tomorrow and returning to today via day chip`() {
         val zone = ZoneId.of("America/Sao_Paulo")
         val monday = LocalDate.of(2031, 2, 3)

@@ -371,4 +371,66 @@ class BookingAlertsTest {
         say("1", key = "confirm-booking", p = processor(sink = { throw IllegalStateException("sistema falhou") }))
         assertEquals(1, db.appointmentsCount())
     }
+
+    @Test fun `texts include the year only on dates outside the notice year evaluating each reschedule date independently`() {
+        val now2026 = epoch("2026-12-28", "09:00")
+        val dec29 = epoch("2026-12-29", "10:00")
+        val dec30 = epoch("2026-12-30", "14:00")
+        val jan2 = epoch("2027-01-02", "15:30") // sábado
+        val jan5 = epoch("2027-01-05", "11:00")
+
+        val bookedNextYear = BookingNotice(BookingChangeKind.BOOKED, "a-ano", "Carla Lima", jan2, null, "Corte", "Marcos", zone, now2026)
+        assertEquals("Sábado 02/01/2027 às 15:30 · Corte com Marcos", BookingAlerts.text(bookedNextYear))
+
+        val cancelledNextYear = bookedNextYear.copy(kind = BookingChangeKind.CANCELLED, previousStartsAtEpochMs = jan2)
+        assertEquals("02/01/2027 às 15:30 ficou livre", BookingAlerts.text(cancelledNextYear))
+
+        val movedToNextYear = bookedNextYear.copy(kind = BookingChangeKind.RESCHEDULED, previousStartsAtEpochMs = dec29, startsAtEpochMs = jan2)
+        assertEquals("29/12 às 10:00 → 02/01/2027 às 15:30", BookingAlerts.text(movedToNextYear))
+
+        val movedBackToCurrentYear = bookedNextYear.copy(kind = BookingChangeKind.RESCHEDULED, previousStartsAtEpochMs = jan2, startsAtEpochMs = dec30)
+        assertEquals("02/01/2027 às 15:30 → 30/12 às 14:00", BookingAlerts.text(movedBackToCurrentYear))
+
+        val movedWithinNextYear = bookedNextYear.copy(kind = BookingChangeKind.RESCHEDULED, previousStartsAtEpochMs = jan2, startsAtEpochMs = jan5)
+        assertEquals("02/01/2027 às 15:30 → 05/01/2027 às 11:00", BookingAlerts.text(movedWithinNextYear))
+
+        val movedWithoutOld = bookedNextYear.copy(kind = BookingChangeKind.RESCHEDULED, previousStartsAtEpochMs = null, startsAtEpochMs = jan2)
+        assertEquals("Agora 02/01/2027 às 15:30", BookingAlerts.text(movedWithoutOld))
+
+        // Virada de ano no fuso da barbearia: 01:30 UTC de 01/01/2027 ainda é 2026 em São Paulo.
+        val edge = Instant.parse("2027-01-01T01:30:00Z").toEpochMilli()
+        val jan2Utc = LocalDateTime.of(2027, 1, 2, 15, 0).atZone(ZoneId.of("UTC")).toInstant().toEpochMilli()
+        assertEquals(
+            "02/01/2027 às 12:00 ficou livre",
+            BookingAlerts.text(BookingNotice(BookingChangeKind.CANCELLED, "a-tz", "Carla Lima", jan2Utc, jan2Utc, "Corte", "Marcos", zone, edge)),
+        )
+        assertEquals(
+            "02/01 às 15:00 ficou livre",
+            BookingAlerts.text(BookingNotice(BookingChangeKind.CANCELLED, "a-tz", "Carla Lima", jan2Utc, jan2Utc, "Corte", "Marcos", ZoneId.of("UTC"), edge)),
+        )
+    }
+
+    @Test fun `booking delivered across year boundary carries the batch clock into the notification text`() = runBlocking {
+        // 1) Fluxo completo pelo OperationalMessageProcessor: em 31/12/2026 o primeiro dia livre é sábado 02/01/2027.
+        db.dao().saveWorkingHours(WorkingHoursEntity("sat", "barber", 6, 9 * 60, 18 * 60))
+        t = epoch("2026-12-31", "09:00")
+        val booked = bookThroughTheRobot()
+        val bookedAt = Instant.ofEpochMilli(booked.startsAtEpochMs).atZone(zone)
+        val hhmm = "%02d:%02d".format(bookedAt.hour, bookedAt.minute)
+        val bookedNotice = requireNotNull(posted("novo:${booked.id}"))
+        assertEquals("Sábado 02/01/2027 às $hhmm · Corte com Marcos", bookedNotice.bigText())
+
+        // 2) Consolidação + entrega preservam o relógio do lote ao remarcar de 31/12/2026 para 02/01/2027.
+        val batchAt = epoch("2026-12-30", "11:00")
+        val old2026 = epoch("2026-12-31", "10:00")
+        val consolidated = consolidateOwnerNotices(
+            listOf(
+                OwnerNotice.BookingChanged(BookingChange(BookingChangeKind.RESCHEDULED, booked.id, old2026), batchAt),
+                OwnerNotice.BookingChanged(BookingChange(BookingChangeKind.RESCHEDULED, booked.id, epoch("2027-01-02", "11:00")), batchAt + 5_000L),
+            ),
+        )
+        OwnerNoticeDelivery.deliver(context, db, consolidated.single())
+        val movedNotice = requireNotNull(posted("remarcado:${booked.id}:${booked.startsAtEpochMs}"))
+        assertEquals("31/12 às 10:00 → 02/01/2027 às $hhmm", movedNotice.bigText())
+    }
 }

@@ -300,8 +300,9 @@ private fun subtitulos(
     val ultimaVisita = appointments
         .filter { it.clientId == cliente.id && it.status == "CONFIRMED" && it.startsAtEpochMs < now }
         .maxOfOrNull { it.startsAtEpochMs }
+    val anoHoje = Instant.ofEpochMilli(now).atZone(zone).year
     val segunda = ultimaVisita
-        ?.let { ClientesTextos.ultimaVisita(formatShortDayMonth(Instant.ofEpochMilli(it).atZone(zone).toLocalDate())) }
+        ?.let { ClientesTextos.ultimaVisita(formatShortDayMonth(Instant.ofEpochMilli(it).atZone(zone).toLocalDate(), anoHoje)) }
         ?: ClientesTextos.AINDA_NAO_VEIO
     return listOf(primeira, segunda)
 }

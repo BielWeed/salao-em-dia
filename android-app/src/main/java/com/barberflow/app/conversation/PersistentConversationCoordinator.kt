@@ -486,7 +486,7 @@ class PersistentConversationCoordinator(
         val prefix = askNamePrefix(clientId, bookingKey)
         return db.dao().outboxForConversation(conversationId, 100)
             .takeWhile { !it.deduplicationKey.startsWith(HumanWaiting.HANDOFF_PREFIX) }
-            .any { it.deduplicationKey.startsWith(prefix) && (it.state == "SENT" || it.state == "UNCERTAIN") }
+            .any { it.deduplicationKey.startsWith(prefix) && it.podeTerChegado }
     }
 
     /**
@@ -497,7 +497,7 @@ class PersistentConversationCoordinator(
     private suspend fun rebuiltMenuReachedClient(conversationId: String, menu: MenuSnapshot?): Boolean {
         val outboxId = menu?.rebuiltOutboxId ?: return true
         val row = db.dao().outboxMessage(outboxId) ?: return false
-        return row.conversationId == conversationId && (row.state == "SENT" || row.state == "UNCERTAIN")
+        return row.conversationId == conversationId && row.podeTerChegado
     }
 
     /**
@@ -509,14 +509,14 @@ class PersistentConversationCoordinator(
         val rebuiltId = menu.rebuiltOutboxId
         if (rebuiltId != null) {
             val row = db.dao().outboxMessage(rebuiltId) ?: return true
-            return row.conversationId != conversationId || (row.state != "SENT" && row.state != "UNCERTAIN")
+            return row.conversationId != conversationId || !row.podeTerChegado
         }
         val sentId = menu.outboxId ?: return false
         val row = db.dao().outboxMessage(sentId) ?: return true
         if (row.conversationId != conversationId) return true
-        return when (row.state) {
-            "SENT", "UNCERTAIN" -> false
-            "PENDING" -> sentId !in enqueuedOutboxIds
+        return when {
+            row.podeTerChegado -> false
+            row.state == "PENDING" -> sentId !in enqueuedOutboxIds
             else -> true
         }
     }

@@ -733,4 +733,44 @@ class ClientesModeloTest {
         assertFalse(linha.marcador)
         assertEquals(listOf(r1.conversationId, r2.conversationId, marcRodrigo.conversationId), linha.conversationIds)
     }
+
+    @Test
+    fun `visit and conversation dates include year only when it differs from now`() {
+        val silvio = cliente("Sílvio Prado", "(34) 99511-2233")
+        val eduardo = cliente("Eduardo Neri", "(34) 99522-3344")
+        val convSilvio = conversa("s1", "Sílvio Prado", silvio.id, at("11:00", "2025-12-15"), paused = true, pausedAt = at("08:50"))
+        val visitanteAntigo = conversa("v1", "Otávio", null, at("11:00", "2025-12-15"))
+        val horarios = listOf(
+            visita(silvio.id, "14:00", "2025-12-15"),
+            visita(eduardo.id, "09:30", "2027-01-05"),
+        )
+
+        val todos = montar(
+            clientes = listOf(silvio, eduardo),
+            conversas = listOf(convSilvio, visitanteAntigo),
+            sessoes = emptyList(),
+            horarios = horarios,
+            filtro = FiltroClientes.TODOS,
+        )
+        assertEquals("Veio 15 dez 2025", todos.linhas.single { it.nome == "Sílvio Prado" }.data)
+        assertEquals("Volta 5 jan 2027", todos.linhas.single { it.nome == "Eduardo Neri" }.data)
+
+        val estranho = todos.queEscreveram.single { it.nome == "Otávio" }
+        assertEquals("15 dez 2025", estranho.data)
+        assertEquals("Escreveu em 15 dez 2025 · não é cliente", estranho.segundaLinha)
+
+        val comVoce = montar(
+            clientes = listOf(silvio),
+            conversas = listOf(convSilvio),
+            sessoes = emptyList(),
+            horarios = horarios,
+            filtro = FiltroClientes.COM_VOCE,
+        )
+        assertEquals("15 dez 2025", comVoce.linhas.single().data)
+
+        // Virada de ano no dia seguinte (31/12/2026 -> 01/01/2027): "ontem" continua relativo; 30/12 leva ano.
+        val primeiroJan = at("09:00", "2027-01-01")
+        assertEquals("ontem", quandoEscreveu(at("18:00", "2026-12-31"), primeiroJan, zone))
+        assertEquals("em 30 dez 2026", quandoEscreveu(at("18:00", "2026-12-30"), primeiroJan, zone))
+    }
 }

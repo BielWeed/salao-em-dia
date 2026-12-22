@@ -946,8 +946,16 @@ class ClientesAcoesTest {
         // Quando junto: prova que a conversa foi bloqueada por aquele marcador com varios:, desbloquear solta os dois e limpa tudo.
         val anaA1 = felipeId
         dao.saveMessagingBinding(conversa(anaA1, "Ana", null, paused = true, blocked = true))
+        // Marca de versão antiga, com a hora da mensagem (depois do pedido dos contatos): só o nome casou, o marcador fica.
         dao.insertEvent(InboundEventEntity(juntoEventKey(marcadorAnaA, anaA1), at("09:13")))
-        assertEquals(2, acoes.desbloquear(listOf(anaA1, marcadorAnaA), at("09:14")))
+        assertEquals(1, acoes.desbloquear(listOf(anaA1, marcadorAnaA), at("09:14")))
+        assertNotNull(dao.messagingBinding(marcadorAnaA))
+
+        // Marca da importação, na hora do pedido: é a mesma pessoa.
+        dao.saveMessagingBinding(conversa(anaA1, "Ana", null, paused = true, blocked = true))
+        dao.deleteInboundEvent(juntoEventKey(marcadorAnaA, anaA1))
+        dao.insertEvent(InboundEventEntity(juntoEventKey(marcadorAnaA, anaA1), at("09:00")))
+        assertEquals(2, acoes.desbloquear(listOf(anaA1, marcadorAnaA), at("09:15")))
         assertFalse(requireNotNull(dao.messagingBinding(anaA1)).blocked)
         assertNull(dao.messagingBinding(marcadorAnaA))
         assertEquals(0, dao.inboundEventCount(variosEventKey(marcadorAnaA)))

@@ -252,6 +252,8 @@ fun TeamSchedulePanel(
     // (inclusive na chegada do fuso do banco e na virada da meia-noite).
     var datePicked by rememberSaveable { mutableStateOf(false) }
     LaunchedEffect(zone, today) {
+        // A data escolhida chegou ou já passou: volta a acompanhar hoje.
+        if (!LocalDate.parse(dateValue).isAfter(today)) datePicked = false
         if (!datePicked) {
             val todayText = today.toString()
             if (dateValue != todayText) {

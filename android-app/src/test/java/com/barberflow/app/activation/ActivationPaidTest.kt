@@ -442,6 +442,83 @@ class ActivationPaidTest {
         assertEquals(ActivationProblem.PAID_EXPIRED, restarted.view().problem)
     }
 
+    /** Como no aparelho: além da hora do celular, o tempo desde que ele ligou, que não muda quando a hora é ajustada. */
+    private var uptimeMs = 0L
+
+    private fun phone(store: ActivationStore, clockStore: ActivationClockStore) =
+        ActivationController(store, keys.verifier, { device }, clockStore, clock = { now }, uptime = { uptimeMs })
+
+    private fun pass(time: Duration) {
+        now = now.plus(time)
+        uptimeMs += time.toMillis()
+    }
+
+    @Test fun briefClockJump_pastPaidExpiry_comesBackWhenThePhoneClockIsFixed() = runBlocking {
+        val store = PaidSharedStore()
+        val clockStore = PaidFakeClockStore()
+        val c = phone(store, clockStore)
+        c.initialize()
+        assertEquals(ActivationResult.ACTIVATED, c.activate(paid(days = 180)))
+        pass(Duration.ofHours(2))
+        val real = now
+
+        now = Instant.parse("2027-01-01T00:00:00Z")
+        repeat(30) {
+            assertFalse("com a data errada o plano aparece vencido", c.view().automationAllowed)
+            pass(Duration.ofMinutes(10))
+            c.checkpointClock()
+        }
+        now = real.plus(Duration.ofHours(5))
+        assertTrue("data corrigida: o plano pago volta", c.view().automationAllowed)
+        c.checkpointClock()
+        assertEquals("a data errada não foi gravada", now, clockStore.value)
+
+        // E continua valendo depois de o processo reiniciar, inclusive se foi ele que abriu com a data errada.
+        now = Instant.parse("2027-01-01T00:00:00Z")
+        val restarted = phone(store, clockStore)
+        restarted.initialize()
+        assertFalse(restarted.view().automationAllowed)
+        now = real.plus(Duration.ofHours(6))
+        assertTrue(restarted.view().automationAllowed)
+    }
+
+    @Test fun jumpThatStays_isAccepted_andSettingTheClockBackGivesNoDays() = runBlocking {
+        val store = PaidSharedStore()
+        val clockStore = PaidFakeClockStore()
+        val c = phone(store, clockStore)
+        c.initialize()
+        c.activate(paid(days = 30))
+        // Celular guardado por 31 dias: o plano venceu de verdade.
+        pass(Duration.ofDays(31))
+        repeat(37) {
+            assertFalse(c.view().automationAllowed)
+            c.checkpointClock()
+            pass(Duration.ofMinutes(10))
+        }
+        c.checkpointClock()
+        assertEquals(expiryOf(), clockStore.value)
+        now = t0.plus(Duration.ofDays(5))
+        assertFalse("atrasar o relógio não devolve dias", c.view().automationAllowed)
+    }
+
+    @Test fun dailyUse_recordsTheClockAtOnce_soSettingItBackAfterExpiryGivesNoDays() = runBlocking {
+        val store = PaidSharedStore()
+        val clockStore = PaidFakeClockStore()
+        val c = phone(store, clockStore)
+        c.initialize()
+        c.activate(paid(days = 30))
+        repeat(60) {
+            pass(Duration.ofHours(12))
+            c.checkpointClock()
+        }
+        assertEquals(expiryOf(), clockStore.value)
+        now = t0.plus(Duration.ofDays(3))
+        assertFalse(c.view().automationAllowed)
+        val restarted = phone(store, clockStore)
+        restarted.initialize()
+        assertFalse(restarted.view().automationAllowed)
+    }
+
     @Test fun savedClock_neverGoesPastActivePaidExpiry_soFutureJumpDoesNotPoisonRenewal() = runBlocking {
         val store = PaidSharedStore()
         val clockStore = PaidFakeClockStore()

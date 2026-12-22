@@ -356,7 +356,7 @@ private fun pessoaCliente(
     val telefone = formatPhone(cliente.phone)
     val visita: Pair<String?, Boolean> = when {
         status != null && status.text.isNotEmpty() -> status.text to status.isToday
-        ultimaVisitaMs != null -> ClientesTextos.veio(formatShortDayMonth(diaDe(ultimaVisitaMs, zone))) to false
+        ultimaVisitaMs != null -> ClientesTextos.veio(formatShortDayMonth(diaDe(ultimaVisitaMs, zone), diaDe(now, zone).year)) to false
         else -> null to false
     }
     val maisRecente = ativas.maxOfOrNull { it.lastSeenAt } ?: 0L
@@ -479,7 +479,7 @@ private fun dataDaConversa(epochMs: Long, now: Long, zone: ZoneId): String? {
     return when (dia) {
         hoje -> horaCurta(epochMs, zone)
         hoje.minusDays(1) -> ONTEM
-        else -> formatShortDayMonth(dia)
+        else -> formatShortDayMonth(dia, hoje.year)
     }
 }
 
@@ -496,6 +496,6 @@ internal fun quandoEscreveu(epochMs: Long, now: Long, zone: ZoneId): String {
     return when (dia) {
         hoje -> "há ${diff / HORA_MS} h"
         hoje.minusDays(1) -> "ontem"
-        else -> "em ${formatShortDayMonth(dia)}"
+        else -> "em ${formatShortDayMonth(dia, hoje.year)}"
     }
 }

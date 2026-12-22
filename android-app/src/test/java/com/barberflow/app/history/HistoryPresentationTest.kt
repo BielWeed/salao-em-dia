@@ -399,4 +399,66 @@ class HistoryPresentationTest {
         assertEquals("Maria", byId["r-seq2"]?.clientName)
         assertEquals("Clara", byId["r-58-seq3"]?.clientName)
     }
+
+    @Test
+    fun `formatRelativeDay formatHistoryDateTime and buildHistoryScreenModel include year only when it differs from now`() {
+        val dec30 = epochMs(LocalDate.of(2026, 12, 30), LocalTime.of(10, 0))
+        val dec31 = epochMs(LocalDate.of(2026, 12, 31), LocalTime.of(10, 0))
+        val jan1Next = epochMs(LocalDate.of(2027, 1, 1), LocalTime.of(10, 0))
+        val jan5Next = epochMs(LocalDate.of(2027, 1, 5), LocalTime.of(14, 0))
+        val dec28Prev = epochMs(LocalDate.of(2025, 12, 28), LocalTime.of(16, 45))
+
+        // Relativos de 1 dia continuam sem data mesmo cruzando a virada do ano.
+        assertEquals("Amanhã", formatRelativeDay(jan1Next, dec31, zone))
+        assertEquals("Ontem", formatRelativeDay(dec31, jan1Next, zone))
+        assertEquals("05/01/2027", formatRelativeDay(jan5Next, dec30, zone))
+        assertEquals("28/12/2025", formatRelativeDay(dec28Prev, dec30, zone))
+        assertEquals("16/12", formatRelativeDay(epochMs(today, LocalTime.of(10, 0)), dec30, zone))
+
+        assertEquals("28/12/2025 16:45", formatHistoryDateTime(dec28Prev, zone, dec30))
+        assertEquals("05/01/2027 14:00", formatHistoryDateTime(jan5Next, zone, dec30))
+        assertEquals("16/12 10:00", formatHistoryDateTime(epochMs(today, LocalTime.of(10, 0)), zone, dec30))
+
+        // Fuso na virada: 01:30 UTC de 01/01/2027 ainda é 2026 em São Paulo.
+        val edge = java.time.Instant.parse("2027-01-01T01:30:00Z").toEpochMilli()
+        val jan10Utc = epochMs(LocalDate.of(2027, 1, 10), LocalTime.of(15, 0), ZoneId.of("UTC"))
+        assertEquals("10/01/2027", formatRelativeDay(jan10Utc, edge, zone))
+        assertEquals("10/01", formatRelativeDay(jan10Utc, edge, ZoneId.of("UTC")))
+        assertEquals("10/01/2027 12:00", formatHistoryDateTime(jan10Utc, zone, edge))
+        assertEquals("10/01 15:00", formatHistoryDateTime(jan10Utc, ZoneId.of("UTC"), edge))
+
+        val client = ClientEntity("c-ano", "Luciana Costa", "")
+        val bookingNextYear = AppointmentEntity("a-2027", "c-ano", "p1", "s1", jan5Next, jan5Next + 1_800_000L, "CONFIRMED")
+        val reminderNextYear = ReminderEntity(
+            id = "r-2027",
+            appointmentId = "a-2027",
+            dueAtEpochMs = epochMs(LocalDate.of(2027, 1, 4), LocalTime.of(14, 0)),
+            status = "PENDING",
+            requestKey = "k-2027",
+            appointmentStartsAtEpochMs = jan5Next,
+        )
+        val auditPrevYear = AuditEventEntity("e-2025", "BOOKED", "a-2027", dec28Prev)
+        val auditSameYear = AuditEventEntity("e-2026", "RESCHEDULED", "a-2027", epochMs(today, LocalTime.of(11, 20)))
+
+        val model = buildHistoryScreenModel(
+            appointments = listOf(bookingNextYear),
+            reminders = listOf(reminderNextYear),
+            audit = listOf(auditPrevYear, auditSameYear),
+            clients = listOf(client),
+            nowEpochMs = dec30,
+            zone = zone,
+        )
+
+        val choice = model.futureBookings.single()
+        assertEquals("05/01/2027", choice.dayLabel)
+        assertEquals("05/01/2027 14:00 · Luciana Costa", choice.summaryLabel)
+
+        val reminder = model.reminders.single()
+        assertEquals("04/01/2027", reminder.dayLabel)
+        assertEquals("Horário: 05/01/2027 às 14:00", reminder.appointmentLabel)
+
+        val eventsById = model.events.associateBy { it.id }
+        assertEquals("28/12/2025 16:45", eventsById["e-2025"]?.dateTimeLabel)
+        assertEquals("16/12 11:20", eventsById["e-2026"]?.dateTimeLabel)
+    }
 }

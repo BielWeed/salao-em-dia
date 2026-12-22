@@ -852,7 +852,7 @@ class OperationalMessageProcessor(
                         humanNoticeId = result.outboxId
                         ownerNotices += OwnerNotice.BarberRequested(batch.identityHash, currentTime)
                     }
-                    result.bookingChange?.let { ownerNotices += OwnerNotice.BookingChanged(it) }
+                    result.bookingChange?.let { ownerNotices += OwnerNotice.BookingChanged(it, currentTime) }
                 }
             }
             // A newer notification can replace this snapshot while a confirmation is being persisted.

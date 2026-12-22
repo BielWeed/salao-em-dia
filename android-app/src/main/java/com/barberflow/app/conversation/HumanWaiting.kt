@@ -1,6 +1,7 @@
 package com.barberflow.app.conversation
 
 import com.barberflow.app.data.OutboxEntity
+import com.barberflow.app.data.podeTerChegado
 
 /**
  * O cliente pediu o barbeiro e a conversa está em HUMAN (decisão do dono, 18/12/2026).
@@ -86,7 +87,7 @@ object HumanWaiting {
      * continua contando. Contar a recusada gastava um dos 3 lembretes e calava 10 min por uma mensagem que nunca saiu.
      */
     private fun counts(row: OutboxEntity): Boolean =
-        row.state == "PENDING" || row.state == "UNCERTAIN" || row.state == "SENT"
+        row.state == "PENDING" || row.podeTerChegado
 
     /**
      * @property carry aviso ou lembrete ainda PENDENTE (adiado por pacing ou notificação trocada): continua valendo, não se

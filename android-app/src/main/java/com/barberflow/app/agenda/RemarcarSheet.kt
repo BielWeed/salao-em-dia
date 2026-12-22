@@ -939,6 +939,7 @@ internal fun RemarcarSheet(
             newClientName = targetName,
             enabled = !host.busy,
             onDismiss = { if (!host.busy) pendingNewClientId = null },
+            nowEpochMs = nowEpochMs,
             onConfirm = {
                 val apptId = appointment.id
                 val targetId = targetClient.id

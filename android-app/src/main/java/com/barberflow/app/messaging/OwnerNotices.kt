@@ -39,8 +39,8 @@ sealed interface OwnerNotice {
      */
     data class LeftWaiting(val conversationId: String, val resetThrottle: Boolean = false) : OwnerNotice
 
-    /** O robô criou, cancelou ou remarcou um horário de verdade. */
-    data class BookingChanged(val change: BookingChange) : OwnerNotice
+    /** O robô criou, cancelou ou remarcou um horário de verdade. [at] é a hora do lote, para saber o ano atual no aviso. */
+    data class BookingChanged(val change: BookingChange, val at: Long = 0L) : OwnerNotice
 }
 
 /** Tudo que o aviso de horário precisa para ser escrito. Separado do banco para o texto ser testado sozinho. */
@@ -53,6 +53,7 @@ internal data class BookingNotice(
     val serviceName: String,
     val professionalName: String,
     val zone: ZoneId,
+    val nowEpochMs: Long = startsAtEpochMs,
 )
 
 /**
@@ -67,10 +68,12 @@ internal data class BookingNotice(
  */
 internal fun consolidateOwnerNotices(notices: List<OwnerNotice>): List<OwnerNotice> {
     val folded = LinkedHashMap<String, BookingChange?>()
+    val lastAt = HashMap<String, Long>()
     for (notice in notices) {
         if (notice !is OwnerNotice.BookingChanged) continue
         val change = notice.change
         folded[change.appointmentId] = if (change.appointmentId in folded) mergeBookingChange(folded[change.appointmentId], change) else change
+        if (notice.at > 0L) lastAt[change.appointmentId] = notice.at
     }
     val emitted = HashSet<String>()
     val result = ArrayList<OwnerNotice>(notices.size)
@@ -81,7 +84,7 @@ internal fun consolidateOwnerNotices(notices: List<OwnerNotice>): List<OwnerNoti
         }
         val id = notice.change.appointmentId
         if (!emitted.add(id)) continue
-        folded[id]?.let { result += OwnerNotice.BookingChanged(it) }
+        folded[id]?.let { result += OwnerNotice.BookingChanged(it, lastAt[id] ?: 0L) }
     }
     return result
 }
@@ -115,7 +118,7 @@ internal object OwnerNoticeDelivery {
                 } else {
                     BarberRequestAlerts(context).cancel(notice.conversationId)
                 }
-                is OwnerNotice.BookingChanged -> deliverBooking(context, db, notice.change)
+                is OwnerNotice.BookingChanged -> deliverBooking(context, db, notice.change, notice.at)
             }
         } catch (cancelled: CancellationException) {
             throw cancelled
@@ -141,7 +144,7 @@ internal object OwnerNoticeDelivery {
         if (posted && rings) throttle.record(conversationId, at)
     }
 
-    private suspend fun deliverBooking(context: Context, db: AppDatabase, change: BookingChange) {
+    private suspend fun deliverBooking(context: Context, db: AppDatabase, change: BookingChange, at: Long) {
         val dao = db.dao()
         val appointment = dao.appointment(change.appointmentId) ?: return
         val expected = if (change.kind == BookingChangeKind.CANCELLED) "CANCELLED" else "CONFIRMED"
@@ -172,6 +175,7 @@ internal object OwnerNoticeDelivery {
                 serviceName = dao.service(appointment.serviceId)?.name ?: "Serviço",
                 professionalName = dao.professional(appointment.professionalId)?.name ?: "Profissional",
                 zone = zone,
+                nowEpochMs = if (at > 0L) at else System.currentTimeMillis(),
             ),
         )
     }
@@ -279,6 +283,7 @@ internal class BookingAlerts(
         const val NOTIFICATION_ID = 7106
 
         private val DAY_MONTH: DateTimeFormatter = DateTimeFormatter.ofPattern("dd/MM", AGENDA_LOCALE)
+        private val DAY_MONTH_YEAR: DateTimeFormatter = DateTimeFormatter.ofPattern("dd/MM/yyyy", AGENDA_LOCALE)
 
         fun tagFor(notice: BookingNotice): String = when (notice.kind) {
             BookingChangeKind.BOOKED -> "novo:${notice.appointmentId}"
@@ -299,9 +304,11 @@ internal class BookingAlerts(
         }
 
         fun text(notice: BookingNotice): String {
+            val todayYear = Instant.ofEpochMilli(notice.nowEpochMs).atZone(notice.zone).year
             fun dayAndTime(epochMs: Long): String {
                 val at = Instant.ofEpochMilli(epochMs).atZone(notice.zone)
-                return "${at.format(DAY_MONTH)} às ${at.format(TIME_FORMATTER)}"
+                val dayFormatter = if (at.year == todayYear) DAY_MONTH else DAY_MONTH_YEAR
+                return "${at.format(dayFormatter)} às ${at.format(TIME_FORMATTER)}"
             }
             return when (notice.kind) {
                 BookingChangeKind.BOOKED -> {

@@ -3743,12 +3743,14 @@ class ContatosImportacaoTest {
         assertNotNull(runBlocking { dao.messagingBinding(mMarcos) })
         assertEquals(1, runBlocking { dao.inboundEventCount(variosEventKey(mMarcos)) })
 
-        // Desbloquear a 2ª linha solta chat2 e apaga marcador + varios:.
+        // Desbloquear a 2ª linha solta chat2; o marcador fica (só o nome casou) até o dono desbloquear o que sobrou.
         relogio += 5_000L
         val detalhe2 = runBlocking {
             montarDetalhe(linhasMarcos[1], clientes.allClients(), clientes.allMessagingBindings(), emptyList(), emptyList(), relogio, zona, RoboAgora.RESPONDE)
         }
-        assertEquals(2, runBlocking { ClientesAcoes(db).desbloquear(detalhe2.desbloquearConversaIds, relogio) })
+        assertEquals(1, runBlocking { ClientesAcoes(db).desbloquear(detalhe2.desbloquearConversaIds, relogio) })
+        assertTrue(runBlocking { ClientesAcoes(db).marcadorQueFicou(detalhe2.desbloquearConversaIds) })
+        assertEquals(1, runBlocking { ClientesAcoes(db).desbloquear(listOf(mMarcos), relogio) })
         assertNull(runBlocking { dao.messagingBinding(mMarcos) })
         assertEquals(0, runBlocking { dao.inboundEventCount(variosEventKey(mMarcos)) })
 
@@ -4217,7 +4219,7 @@ class ContatosImportacaoTest {
         assertEquals(1, runBlocking { dao.inboundEventCount(variosEventKey(mAnaA)) })
         assertTrue(runBlocking { acoes.marcadorQueFicou(detalheAnaB.desbloquearConversaIds) })
 
-        // 3. Ana A escreve pelo 1º número: nasce bloqueada pelo marcador com varios: e grava junto:.
+        // 3. Ana A escreve pelo 1º número: nasce bloqueada pelo marcador com varios:, sem junto: (só o nome casou).
         relogio += 5_000L
         assertNull(
             runBlocking {
@@ -4226,13 +4228,19 @@ class ContatosImportacaoTest {
         )
         assertTrue(runBlocking { dao.messagingBinding(chatAnaA1) }!!.blocked)
         assertNotNull(runBlocking { dao.messagingBinding(mAnaA) })
-        assertEquals(1, runBlocking { dao.inboundEventCount(juntoEventKey(mAnaA, chatAnaA1)) })
+        assertEquals(0, runBlocking { dao.inboundEventCount(juntoEventKey(mAnaA, chatAnaA1)) })
         assertTrue("robô ficou calado para Ana A bloqueada", mensagensLocais.sent.isEmpty())
 
-        // 4. Desbloquear à mão a conversa bloqueada pelo marcador solta também o outro número da Ana A.
+        // 4. Quem escreveu pode ser outra Ana: desbloquear solta só essa conversa, o bloqueio dos contatos fica e a tela avisa.
         relogio += 5_000L
-        assertEquals(2, runBlocking { acoes.desbloquear(listOf(chatAnaA1, mAnaA), relogio) })
+        assertEquals(1, runBlocking { acoes.desbloquear(listOf(chatAnaA1, mAnaA), relogio) })
         assertFalse(runBlocking { dao.messagingBinding(chatAnaA1) }!!.blocked)
+        assertNotNull("a Ana bloqueada pelos contatos não pode ser solta", runBlocking { dao.messagingBinding(mAnaA) })
+        assertTrue(runBlocking { acoes.marcadorQueFicou(listOf(chatAnaA1, mAnaA)) })
+
+        // Era a mesma pessoa: um segundo toque em Desbloquear solta o que ficou.
+        relogio += 5_000L
+        assertEquals(1, runBlocking { acoes.desbloquear(listOf(chatAnaA1, mAnaA), relogio) })
         assertNull(runBlocking { dao.messagingBinding(mAnaA) })
         assertEquals(0, runBlocking { dao.inboundEventCount(variosEventKey(mAnaA)) })
         assertEquals(0, runBlocking { dao.inboundEventCount(juntoEventKey(mAnaA, chatAnaA1)) })
@@ -4247,7 +4255,7 @@ class ContatosImportacaoTest {
         assertFalse("o 2º número também foi liberado", runBlocking { dao.messagingBinding(chatAnaA2) }!!.blocked)
         assertEquals(1, mensagensLocais.sent.size)
 
-        // 5. Desfazer da importação também limpa junto: quando o marcador com varios: já bloqueou um número.
+        // 5. Desfazer da importação também solta a conversa quando o marcador com varios: já bloqueou um número.
         relogio += 5_000L
         val beto = contato("k-beto-desfazer", "Beto", "(34) 99200-0001", "(34) 99200-0002")
         val mBeto = preBlockId(beto.chave)
@@ -4259,7 +4267,6 @@ class ContatosImportacaoTest {
                 proc.process(OperationalBatch(chatBeto1, OperationalIdentitySource.SHORTCUT, "Beto", listOf(OperationalEvent("ev-beto-1", "Oi", relogio, false))))
             },
         )
-        assertEquals(1, runBlocking { dao.inboundEventCount(juntoEventKey(mBeto, chatBeto1)) })
         val efeitoBeto = (runBlocking { imp.desfazer(reciboBeto) } as ResultadoDesfazer.Desfeito).efeito
         assertEquals(listOf("Beto"), efeitoBeto.desbloqueados)
         assertFalse(runBlocking { dao.messagingBinding(chatBeto1) }!!.blocked)

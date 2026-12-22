@@ -76,14 +76,22 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.time.Instant
 import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 import java.util.UUID
 
+private val RECUSA_DIA_MES: DateTimeFormatter = DateTimeFormatter.ofPattern("dd/MM")
+private val RECUSA_DIA_MES_ANO: DateTimeFormatter = DateTimeFormatter.ofPattern("dd/MM/yyyy")
+
 /** O que a folha de editar diz no lugar do link "Remover cliente" quando não dá para remover. Nulo: pode remover. */
-internal fun textoRemocaoRecusada(motivo: PodeRemover, zone: ZoneId): String? = when (motivo) {
+internal fun textoRemocaoRecusada(motivo: PodeRemover, zone: ZoneId, nowEpochMs: Long): String? = when (motivo) {
     PodeRemover.Pode -> null
     PodeRemover.TemHistorico -> ClientesTextos.REMOVER_RECUSADO_HISTORICO
-    is PodeRemover.TemFuturo ->
-        ClientesTextos.removerRecusadoFuturo(Instant.ofEpochMilli(motivo.startsAtEpochMs).atZone(zone).dayOfMonth)
+    is PodeRemover.TemFuturo -> {
+        val dia = Instant.ofEpochMilli(motivo.startsAtEpochMs).atZone(zone).toLocalDate()
+        val hoje = Instant.ofEpochMilli(nowEpochMs).atZone(zone).toLocalDate()
+        val data = dia.format(if (dia.year == hoje.year) RECUSA_DIA_MES else RECUSA_DIA_MES_ANO)
+        ClientesTextos.removerRecusadoFuturo(data)
+    }
     PodeRemover.NaoExiste -> CLIENT_DELETED_ERROR_MESSAGE
 }
 
@@ -111,6 +119,7 @@ internal fun ClienteEditarSheet(
     host: ScreenHost,
     onFechar: () -> Unit,
     onUsarCliente: (String) -> Unit,
+    nowEpochMs: Long = clientesNowEpochMs(),
 ) {
     val ocupadoAgora by rememberUpdatedState(host.busy)
     // O nome de quando a folha abriu: se o robô renomear o cliente enquanto a folha está aberta, salvar só o telefone não pode
@@ -129,7 +138,7 @@ internal fun ClienteEditarSheet(
     val duplicado = duplicadoId?.let { id -> clientes.firstOrNull { it.id == id } }
     // A recusa de agora (dentro da transação) vale mais que a que a folha calculou ao abrir.
     var recusaAgora by rememberSaveable { mutableStateOf<String?>(null) }
-    val recusa = recusaAgora ?: textoRemocaoRecusada(remocao, zone)
+    val recusa = recusaAgora ?: textoRemocaoRecusada(remocao, zone, nowEpochMs)
 
     fun salvar() {
         val nomeLimpo = nome.trim()
@@ -365,13 +374,14 @@ internal fun ClienteEditarSheet(
                 erro = null
                 host.execute {
                     runInsideOverlay(onError = { erro = it }) {
-                        when (val r = acoes.removerCliente(cliente.id, clientesNowEpochMs())) {
+                        val agora = clientesNowEpochMs()
+                        when (val r = acoes.removerCliente(cliente.id, agora)) {
                             ResultadoRemocao.Removido -> {
                                 withContext(Dispatchers.Main) { onFechar() }
                                 ClientesTextos.CLIENTE_REMOVIDO
                             }
                             is ResultadoRemocao.Recusado -> {
-                                recusaAgora = textoRemocaoRecusada(r.motivo, zone)
+                                recusaAgora = textoRemocaoRecusada(r.motivo, zone, agora)
                                 ""
                             }
                         }

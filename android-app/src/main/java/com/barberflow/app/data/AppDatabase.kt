@@ -304,7 +304,7 @@ data class ConversationSessionEntity(
     @Query("UPDATE outbox SET state='PENDING', attempts=CASE WHEN attempts>0 THEN attempts-1 ELSE 0 END, nextAttemptAt=:next WHERE id=:id AND state='UNCERTAIN'") suspend fun unclaimOutboxForRetry(id: String, next: Long): Int
     @Query("UPDATE outbox SET state='PENDING', nextAttemptAt=:next WHERE id=:id AND state='UNCERTAIN' AND attempts<3") suspend fun retryOutbox(id: String, next: Long): Int
     @Query("UPDATE outbox SET state=:state WHERE id=:id AND state='UNCERTAIN'") suspend fun finishOutbox(id: String, state: String)
-    @Query("UPDATE outbox SET state='FAILED' WHERE state='UNCERTAIN'") suspend fun acknowledgeUncertainOutbox(): Int
+    @Query("UPDATE outbox SET state='FAILED', nextAttemptAt=-1 WHERE state='UNCERTAIN'") suspend fun acknowledgeUncertainOutbox(): Int
 }
 
 @Database(entities=[AppointmentEntity::class, InboundEventEntity::class, OutboxEntity::class, BotSettingsEntity::class,
@@ -447,6 +447,13 @@ abstract class AppDatabase : RoomDatabase() {
         }
     }
 }
+
+/**
+ * A mensagem saiu, ou pode ter saído. "Já conferi" tira o envio incerto da lista de avisos (vira FAILED com `nextAttemptAt` -1), mas
+ * o cliente pode ter visto a lista: tratá-la como não entregue faria o robô ignorar o número dele e mandar tudo de novo.
+ */
+internal val OutboxEntity.podeTerChegado: Boolean
+    get() = state == "SENT" || state == "UNCERTAIN" || (state == "FAILED" && nextAttemptAt == -1L)
 
 /** Cabe junto com a marca nos 60 caracteres que a coluna frameTitle já aceita (sem migração). */
 const val BUSINESS_NAME_MAX_LENGTH = 59

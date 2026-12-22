@@ -9,6 +9,7 @@ import androidx.compose.ui.semantics.SemanticsActions
 import com.barberflow.app.clientesconversas.ClienteEditarSheet
 import com.barberflow.app.clientesconversas.PodeRemover
 import com.barberflow.app.clientesconversas.podeRemoverDe
+import com.barberflow.app.clientesconversas.textoRemocaoRecusada
 import com.barberflow.app.data.ClientEntity
 import com.barberflow.app.data.ReminderEntity
 import com.barberflow.app.data.scopedReminderRequestKey
@@ -23,6 +24,9 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowDialog
+import java.time.Instant
+import java.time.LocalDateTime
+import java.time.ZoneId
 
 /**
  * A folha de cadastrar e editar cliente, com o "Remover cliente" no pé (telas 04g, 04h e 04i). Banco de verdade em memória:
@@ -118,7 +122,7 @@ class ClienteEditarSheetTest : ClientesSheetHarness() {
     fun `edit of client with a future appointment says the real day`() {
         semear(listOf(bruno), horarios = listOf(horaDe(bruno.id, "15:00", "2026-12-22")))
         abrir(bruno)
-        mostra("Tem horário dia 22. Não dá para remover.")
+        mostra("Tem horário em 22/12. Não dá para remover.")
         naoMostra("Remover cliente")
     }
 
@@ -139,7 +143,7 @@ class ClienteEditarSheetTest : ClientesSheetHarness() {
         runBlocking { db.dao().insertAppointment(horaDe(gustavo.id, "15:00", "2026-12-22")) }
         clicar("Remover cliente")
         clicar("Remover")
-        esperar("a recusa aparece na folha") { texts().contains("Tem horário dia 22. Não dá para remover.") }
+        esperar("a recusa aparece na folha") { texts().contains("Tem horário em 22/12. Não dá para remover.") }
         assertNotNull("o cliente continua cadastrado", clienteNoBanco(gustavo.id))
         assertTrue("a folha continua aberta", aberta)
         naoMostra("Remover cliente")
@@ -294,5 +298,38 @@ class ClienteEditarSheetTest : ClientesSheetHarness() {
         Snapshot.sendApplyNotifications()
         settle()
         assertFalse(desligado("Salvar cliente"))
+    }
+
+    @Test
+    fun `edit of client with a future appointment in another year shows day month and year`() {
+        semear(listOf(bruno), horarios = listOf(horaDe(bruno.id, "15:00", "2027-01-05")))
+        abrir(bruno)
+        mostra("Tem horário em 05/01/2027. Não dá para remover.")
+        naoMostra("Remover cliente")
+    }
+
+    @Test
+    fun `removal refused at action time for another year shows year and respects schedule timezone`() {
+        semear(listOf(gustavo))
+        abrir(gustavo)
+        mostra("Remover cliente")
+        runBlocking { db.dao().insertAppointment(horaDe(gustavo.id, "15:00", "2027-01-05")) }
+        clicar("Remover cliente")
+        clicar("Remover")
+        esperar("a recusa com ano aparece na folha") { texts().contains("Tem horário em 05/01/2027. Não dá para remover.") }
+        assertNotNull("o cliente continua cadastrado", clienteNoBanco(gustavo.id))
+        assertTrue("a folha continua aberta", aberta)
+
+        // Virada do ano: 01:30 UTC de 01/01/2027 ainda é 2026 em São Paulo.
+        val edge = Instant.parse("2027-01-01T01:30:00Z").toEpochMilli()
+        val jan5Utc = LocalDateTime.of(2027, 1, 5, 15, 0).atZone(ZoneId.of("UTC")).toInstant().toEpochMilli()
+        assertEquals(
+            "Tem horário em 05/01/2027. Não dá para remover.",
+            textoRemocaoRecusada(PodeRemover.TemFuturo(jan5Utc), zone, edge),
+        )
+        assertEquals(
+            "Tem horário em 05/01. Não dá para remover.",
+            textoRemocaoRecusada(PodeRemover.TemFuturo(jan5Utc), ZoneId.of("UTC"), edge),
+        )
     }
 }

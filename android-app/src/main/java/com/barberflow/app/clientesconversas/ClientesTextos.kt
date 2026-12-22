@@ -254,7 +254,7 @@ internal object ClientesTextos {
     const val REMOVER_RECUSADO_HISTORICO = "Tem horários ou lembretes no histórico. Não dá para remover."
 
     /** D4: depois de cancelar, a linha do horário continua, então a recusa vale também; o texto não manda cancelar. */
-    fun removerRecusadoFuturo(dia: Int): String = "Tem horário dia $dia. Não dá para remover."
+    fun removerRecusadoFuturo(data: String): String = "Tem horário em $data. Não dá para remover."
 
     // ---- Faixa depois de bloquear (03d)
     fun bloqueadoAviso(nome: String): String = "$nome bloqueado."

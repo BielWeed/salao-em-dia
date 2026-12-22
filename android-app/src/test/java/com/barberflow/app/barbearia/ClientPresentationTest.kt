@@ -957,4 +957,43 @@ class ClientPresentationTest {
         }
         assertEquals(expected.map { it.id }, sortClientsForDisplay(clients).map { it.id })
     }
+
+    @Test
+    fun `formatShortDayMonth visit summaries and statuses include year only when it differs from today in the schedule timezone`() {
+        assertEquals("15 dez 2025", formatShortDayMonth(LocalDate.of(2025, 12, 15), 2026))
+        assertEquals("5 jan 2027", formatShortDayMonth(LocalDate.of(2027, 1, 5), 2026))
+        assertEquals("3 dez", formatShortDayMonth(LocalDate.of(2026, 12, 3), 2026))
+
+        val dec22 = epochMs(LocalDate.of(2026, 12, 22), LocalTime.of(10, 0))
+        val past2025 = appointment("a-2025", "cli-ano", LocalDate.of(2025, 12, 15), LocalTime.of(14, 0))
+        val future2027 = appointment("a-2027", "cli-ano", LocalDate.of(2027, 1, 5), LocalTime.of(9, 30))
+
+        assertEquals(
+            "Veio 15 dez 2025 · volta 5 jan 2027",
+            buildClientVisitSummary("cli-ano", listOf(past2025, future2027), dec22, zone).text,
+        )
+        assertEquals(
+            "Veio 15 dez 2025",
+            buildClientVisitSummary("cli-ano", listOf(past2025), dec22, zone).text,
+        )
+        assertEquals(
+            "Volta 5 jan 2027",
+            buildClientVisitSummary("cli-ano", listOf(future2027), dec22, zone).text,
+        )
+        assertEquals(
+            "Volta 5 jan 2027",
+            buildClientStatus("cli-ano", listOf(future2027), dec22, zone).text,
+        )
+
+        // Virada de ano dentro da janela de 2..6 dias: dia da semana + data com ano novo.
+        val dec29 = epochMs(LocalDate.of(2026, 12, 29), LocalTime.of(10, 0))
+        val jan2 = appointment("a-jan2", "cli-ano", LocalDate.of(2027, 1, 2), LocalTime.of(11, 0))
+        assertEquals("Sáb, 2 jan 2027", buildClientStatus("cli-ano", listOf(jan2), dec29, zone).text)
+
+        // Mesmo instante: em São Paulo ainda é 31/12/2026 (2027 leva ano); em UTC já é 01/01/2027 (sem ano).
+        val newYearEdge = Instant.parse("2027-01-01T01:30:00Z").toEpochMilli()
+        val jan10Utc = appointment("a-fuso", "cli-fuso", LocalDate.of(2027, 1, 10), LocalTime.of(15, 0), targetZone = ZoneId.of("UTC"))
+        assertEquals("Volta 10 jan 2027", buildClientStatus("cli-fuso", listOf(jan10Utc), newYearEdge, zone).text)
+        assertEquals("Volta 10 jan", buildClientStatus("cli-fuso", listOf(jan10Utc), newYearEdge, ZoneId.of("UTC")).text)
+    }
 }

@@ -249,8 +249,7 @@ class ClientesAcoes(
 
     /**
      * Desbloquear à mão uma conversa que divide a linha com um marcador só apaga o marcador quando a marca [juntoEventKey]
-     * prova que os dois são da mesma pessoa (bloqueados juntos na importação ou conversa bloqueada por marcador com vários
-     * números). Sem ela, ninguém sabe se o bloqueio pedido pelos contatos é desta pessoa ou de outra com o mesmo nome: ele fica
+     * prova que os dois são da mesma pessoa (bloqueados juntos na importação). Sem ela, ninguém sabe se o bloqueio pedido pelos contatos é desta pessoa ou de outra com o mesmo nome: ele fica
      * (a conversa solta não volta a ser bloqueada por ele) e a tela avisa ([marcadorQueFicou]).
      */
     private suspend fun marcadoresTalvezDeOutraPessoa(linhas: List<MessagingBindingEntity>): Set<String> {
@@ -261,8 +260,12 @@ class ClientesAcoes(
             if (!isContactPreBlock(marcador) || contactNameKey(marcador.displayLabel) !in chavesDasConversas) continue
             val dono = marcador.clientId?.let { dao.client(it) }
             if (dono != null && !dono.ehProvisorioDoRobo()) continue
+            // Até a 0.5.48 a marca também nascia quando só o nome casava, com a hora da mensagem: mais nova que o pedido dos contatos.
+            // Essa não prova nada; a da importação nunca passa da hora do pedido.
+            val pedidoEm = dao.inboundEventAt(marcadoEventKey(marcador.conversationId)) ?: Long.MAX_VALUE
             val daMesmaPessoa = linhas.any {
-                !isContactPreBlock(it) && dao.inboundEventCount(juntoEventKey(marcador.conversationId, it.conversationId)) > 0
+                val juntoEm = if (isContactPreBlock(it)) null else dao.inboundEventAt(juntoEventKey(marcador.conversationId, it.conversationId))
+                juntoEm != null && juntoEm <= pedidoEm
             }
             if (!daMesmaPessoa) ficam += marcador.conversationId
         }

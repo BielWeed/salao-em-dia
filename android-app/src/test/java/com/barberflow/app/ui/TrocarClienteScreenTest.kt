@@ -918,4 +918,47 @@ class TrocarClienteScreenTest : ShellHarness() {
             agendaNowEpochMs = System::currentTimeMillis
         }
     }
+
+    @Test fun `TrocarCliente confirmation shows year when appointment is in another year relative to schedule clock`() {
+        val dec31 = LocalDate.of(2026, 12, 31)
+        val jan2Next = LocalDate.of(2027, 1, 2)
+        val fakeNow = LocalDateTime.of(dec31, LocalTime.of(9, 0)).atZone(zone).toInstant().toEpochMilli()
+        val start2026 = LocalDateTime.of(dec31, LocalTime.of(14, 0)).atZone(zone).toInstant().toEpochMilli()
+        val start2027 = LocalDateTime.of(jan2Next, LocalTime.of(10, 0)).atZone(zone).toInstant().toEpochMilli()
+        val duration = 1_800_000L
+        agendaNowEpochMs = { fakeNow }
+        try {
+            runBlocking {
+                db.dao().saveClient(ClientEntity("c1", "João", "11900000001"))
+                db.dao().saveClient(ClientEntity("c2", "Pedro", "11900000002"))
+                db.dao().saveProfessional(ProfessionalEntity("p1", "Diego"))
+                db.dao().saveService(ServiceEntity("s1", "Corte", 30, 5_000L))
+                db.dao().saveWorkingHours(WorkingHoursEntity("w-thu", "p1", dec31.dayOfWeek.value, 9 * 60, 18 * 60))
+                db.dao().saveWorkingHours(WorkingHoursEntity("w-sat", "p1", jan2Next.dayOfWeek.value, 9 * 60, 18 * 60))
+                db.dao().insertAppointment(AppointmentEntity("a1", "c1", "p1", "s1", start2026, start2026 + duration, "CONFIRMED"))
+            }
+
+            val activity = launch(AppNavigationState().navigate(Destination.Tab(MainTab.AGENDA)))
+            activity.shows("João")
+            activity.click("João")
+            activity.click("Trocar cliente")
+            activity.shows("ESCOLHA O CLIENTE", "Pedro")
+            activity.click("Pedro")
+            activity.shows("Passar o horário de 31/12 às 14:00 de João para Pedro?", "Passar horário")
+
+            // Horário passa para 2027 enquanto o diálogo está aberto: na nova confirmação aparece o ano 2027.
+            runBlocking {
+                assertTrue(BookingStore(db).reschedule("a1", start2027, start2027 + duration, "robot-year"))
+            }
+            settle()
+            activity.click("Passar horário")
+            activity.click("Pedro")
+            activity.shows("Passar o horário de 02/01/2027 às 10:00 de João para Pedro?", "Passar horário")
+            activity.click("Passar horário")
+            activity.shows("Horário passado para Pedro.")
+            assertEquals("c2", runBlocking { db.dao().appointment("a1")?.clientId })
+        } finally {
+            agendaNowEpochMs = System::currentTimeMillis
+        }
+    }
 }

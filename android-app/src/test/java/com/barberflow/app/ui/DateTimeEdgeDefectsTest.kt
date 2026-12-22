@@ -227,6 +227,27 @@ class DateTimeEdgeDefectsTest : ShellHarness() {
 
             activity.shows("Data: 10/02/2031")
             activity.doesNotShow("Data: 06/02/2031")
+
+            // O dia escolhido chega e passa: a data volta a acompanhar hoje, em vez de ficar no passado.
+            listOf(10, 11).forEach { day ->
+                controller!!.pause(); settle()
+                fakeNow = LocalDateTime.of(LocalDate.of(2031, 2, day), LocalTime.of(8, 0)).atZone(zone).toInstant().toEpochMilli()
+                controller!!.resume(); settle()
+                activity.shows("Data: $day/02/2031")
+            }
+            activity.doesNotShow("Data: 10/02/2031")
+
+            // Pular o dia escolhido inteiro (celular guardado) também não deixa a data para trás.
+            activity.clickPrefix("Data: ")
+            activity.shows("Selecione a data", "Selecionar")
+            check(activity.awaitDatePickerDay(13, 2031).config[SemanticsActions.OnClick].action!!.invoke()) { "dia 13 recusou o toque" }
+            settle()
+            activity.click("Selecionar")
+            activity.shows("Data: 13/02/2031")
+            controller!!.pause(); settle()
+            fakeNow = LocalDateTime.of(LocalDate.of(2031, 2, 15), LocalTime.of(8, 0)).atZone(zone).toInstant().toEpochMilli()
+            controller!!.resume(); settle()
+            activity.shows("Data: 15/02/2031")
         } finally {
             agendaNowEpochMs = System::currentTimeMillis
         }

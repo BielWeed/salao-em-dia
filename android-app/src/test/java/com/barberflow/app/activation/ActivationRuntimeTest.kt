@@ -21,6 +21,7 @@ import org.junit.rules.TemporaryFolder
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowSystemClock
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [28])
@@ -261,6 +262,10 @@ class ActivationRuntimeTest {
 
         now = expires.plus(java.time.Duration.ofHours(1))
         assertFalse(first.view().automationAllowed)
+        // O salto só é gravado depois de o relógio andar junto com o tempo desde que o celular ligou.
+        val wait = java.time.Duration.ofHours(7)
+        now = now.plus(wait)
+        ShadowSystemClock.advanceBy(wait)
         first.checkpointClock()
         now = trialStart.plus(java.time.Duration.ofDays(1)) // relógio atrasado + processo novo
         val restarted = ActivationRuntime.newController(context, keys.verifier) { now }

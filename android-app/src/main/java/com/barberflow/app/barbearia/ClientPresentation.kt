@@ -446,9 +446,11 @@ internal fun nameInitials(name: String, maxChars: Int = 2): String {
     return "${initials.first()}${initials.last()}".uppercase(CLIENT_LOCALE_PT_BR)
 }
 
-/** Data curta em pt-BR sem ponto no mês (ex.: "28 nov", "3 dez"). */
-internal fun formatShortDayMonth(date: LocalDate): String =
-    "${date.dayOfMonth} ${SHORT_MONTHS_PT_BR[date.monthValue - 1]}"
+/** Data curta em pt-BR sem ponto no mês (ex.: "28 nov", "3 dez", ou "15 dez 2025" em outro ano). */
+internal fun formatShortDayMonth(date: LocalDate, referenceYear: Int = date.year): String {
+    val base = "${date.dayOfMonth} ${SHORT_MONTHS_PT_BR[date.monthValue - 1]}"
+    return if (date.year == referenceYear) base else "$base ${date.year}"
+}
 
 /**
  * Deriva a linha de histórico/retorno do cliente a partir dos agendamentos confirmados no fuso da agenda:
@@ -499,11 +501,11 @@ private fun summarizeConfirmedAppointments(
     val nextDate = nextUpcomingMs?.let { Instant.ofEpochMilli(it).atZone(zone).toLocalDate() }
     val text = when {
         lastDate != null && nextDate != null ->
-            "Veio ${formatShortDayMonth(lastDate)} · volta ${formatShortDayMonth(nextDate)}"
+            "Veio ${formatShortDayMonth(lastDate, today.year)} · volta ${formatShortDayMonth(nextDate, today.year)}"
         lastDate != null ->
-            "Veio ${formatShortDayMonth(lastDate)}"
+            "Veio ${formatShortDayMonth(lastDate, today.year)}"
         nextDate != null ->
-            "Volta ${formatShortDayMonth(nextDate)}"
+            "Volta ${formatShortDayMonth(nextDate, today.year)}"
         else ->
             NEW_CLIENT_SUMMARY.text
     }
@@ -600,8 +602,8 @@ private fun summarizeClientStatus(
     val text = when {
         daysAhead == 1L -> "Amanhã, ${futureZoned.toLocalTime().format(CLIENT_TIME_FORMATTER)}"
         daysAhead in 2L..SHORT_STATUS_WEEKDAY_MAX_DAYS ->
-            "${CLIENT_SHORT_WEEKDAYS_PT_BR[futureDate.dayOfWeek.value - 1]}, ${formatShortDayMonth(futureDate)}"
-        else -> "Volta ${formatShortDayMonth(futureDate)}"
+            "${CLIENT_SHORT_WEEKDAYS_PT_BR[futureDate.dayOfWeek.value - 1]}, ${formatShortDayMonth(futureDate, today.year)}"
+        else -> "Volta ${formatShortDayMonth(futureDate, today.year)}"
     }
     return ClientStatusLabel(
         text = text,
