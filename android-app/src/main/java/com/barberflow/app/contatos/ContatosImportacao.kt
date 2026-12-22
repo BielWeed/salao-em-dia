@@ -59,11 +59,23 @@ internal enum class ConversaDoNovo { NAO_ESCREVEU, LIGADA, NAO_LIGADA }
 internal sealed interface LinhaImportacao {
     val nome: String
 
-    data class ClienteNovo(override val nome: String, val clientId: String, val conversa: ConversaDoNovo) : LinhaImportacao
+    data class ClienteNovo(
+        override val nome: String,
+        val clientId: String,
+        val conversa: ConversaDoNovo,
+        val conversaNoWhatsApp: String? = null,
+    ) : LinhaImportacao
     data class TelefoneCompletado(override val nome: String, val clientId: String, val telefone: String) : LinhaImportacao
 
-    /** [jaEstava]: já estava bloqueado antes desta importação (o desfazer não o desbloqueia). */
-    data class Bloqueado(override val nome: String, val jaEstava: Boolean) : LinhaImportacao
+    /**
+     * [jaEstava]: já estava bloqueado antes desta importação (o desfazer não o desbloqueia).
+     * [outrosQueEscreveram]: outros contatos da agenda com número em comum que já têm conversa real aberta (o marcador pelo nome não a alcança).
+     */
+    data class Bloqueado(
+        override val nome: String,
+        val jaEstava: Boolean,
+        val outrosQueEscreveram: List<String> = emptyList(),
+    ) : LinhaImportacao
     data class Pulado(override val nome: String, val motivo: MotivoPulo) : LinhaImportacao
 }
 
@@ -84,9 +96,9 @@ internal object ManutencoesTerminadas {
 
 /**
  * Um cliente como a importação o gravou: o desfazer só o remove se ele ainda estiver assim. [antes]: o cadastro provisório do robô que a
- * importação confirmou (nulo: o cliente nasceu nela), com [horariosAntes] horários já marcados.
+ * importação confirmou (nulo: o cliente nasceu nela), com os ids dos [horariosAntes] horários que já existiam antes da importação.
  */
-internal class ClienteGravado(val cliente: ClientEntity, val antes: ClientEntity? = null, val horariosAntes: Int = 0)
+internal class ClienteGravado(val cliente: ClientEntity, val antes: ClientEntity? = null, val horariosAntes: Set<String> = emptySet())
 internal class TelefoneGravado(val clientId: String, val telefone: String)
 internal class MarcadorGravado(val id: String, val nomeContato: String)
 internal class BloqueioGravado(val nomeContato: String, val foto: FotoBloqueio)
@@ -138,6 +150,8 @@ internal data class EfeitoDesfazer(
     val seguemBloqueados: List<String>,
     /** Quem só tinha escrito e a importação fez cliente: volta a ser só a conversa, como antes. */
     val deixamDeSerCliente: List<String> = emptyList(),
+    /** Quem só tinha escrito, a importação fez cliente e marcou horário depois: deixa de ser cliente, mas a conversa e o horário continuam. */
+    val deixamDeSerClienteComHorario: List<String> = emptyList(),
 )
 
 internal sealed interface ResultadoDesfazer {
@@ -170,6 +184,9 @@ private enum class Desfecho { VOLTOU, SEGUE, NADA }
 
 /** Nomes de contatos que a importação bloqueou e que caem no mesmo cliente (ou são ligados por um cliente em comum): decidem juntos (F2). */
 private class GrupoDeNomes(val nomes: MutableList<String> = ArrayList(), val clientes: MutableSet<String> = HashSet())
+
+/** Provisório achado pelo número em outro contato da agenda, com o nome como ele aparece no WhatsApp. */
+private class ProvisorioDeOutro(val cliente: ClientEntity, val nomeContato: String)
 
 /**
  * Salva o que a lista "Contatos do celular" escolheu ([ContatosEscolhas]) e desfaz a importação (T13). Nenhuma tabela nem coluna
@@ -238,7 +255,7 @@ internal class ContatosImportacao(
             LeituraContatos.Falhou -> return ResultadoGravacao.Falhou
         }
         return try {
-            val gravacao = Gravacao(escolhas, lidos.contatos, agora())
+            val gravacao = Gravacao(escolhas, lidos.contatos, lidos.truncado, agora())
             // Mesma exclusão do robô: com restaurar cópia ou apagar dados em andamento nada se grava, e a manutenção que chegar
             // no meio espera esta transação acabar. Uma que JÁ terminou depois do toque também aborta: a transação volta atrás.
             val recibo = DataMaintenanceLock.withProcessingIfIdle {
@@ -293,17 +310,22 @@ internal class ContatosImportacao(
     private inner class Gravacao(
         private val escolhas: ContatosEscolhas,
         private val contatos: List<ContatoCelular>,
+        private val agendaTruncada: Boolean,
         private val agoraMs: Long,
     ) {
         val avisos = ArrayList<String>()
         private val linhasClientes = ArrayList<LinhaImportacao>()
         private val linhasTelefones = ArrayList<LinhaImportacao>()
-        private val linhasBloqueios = ArrayList<LinhaImportacao>()
+        private val linhasBloqueios = ArrayList<LinhaImportacao.Bloqueado>()
         private val linhasPulos = ArrayList<LinhaImportacao>()
         private val criados = ArrayList<ClienteGravado>()
         private val completados = ArrayList<TelefoneGravado>()
         private val marcadores = ArrayList<MarcadorGravado>()
         private val bloqueios = ArrayList<BloqueioGravado>()
+        /** Bloqueios que caíram no marcador (posição em [linhasBloqueios] e o contato): conferidos no fim de [executar]. */
+        private val bloqueiosComMarcador = ArrayList<Pair<Int, ContatoCelular>>()
+        /** Nomes (chave) já bloqueados nesta importação: dois contatos da mesma pessoa (mesmo nome e número) bloqueiam uma vez só. */
+        private val nomesBloqueados = HashSet<String>()
 
         /**
          * Os números que ESTA gravação já deu a alguém: um contato que traz o mesmo telefone não vira outro cliente. Guarda todas as
@@ -320,9 +342,13 @@ internal class ContatosImportacao(
         private lateinit var porChave: Map<String, ContatoReconhecido>
         private lateinit var chavesRepetidas: Set<String>
 
-        /** Os contatos que têm o cadastro provisório do robô, e todos os números deles (ver [provisorioDoMesmoTelefone]). */
-        private lateinit var comProvisorio: List<ContatoReconhecido>
+        /** Os contatos com conversa de verdade (e, entre eles, os números de quem tem provisório; ver [provisorioDoMesmoTelefone]). */
+        private lateinit var comConversa: List<ContatoReconhecido>
         private val telefonesComProvisorio = TelefonesVistos()
+        /** Chaves dos contatos marcados Bloquear (e válidos na leitura de agora) nesta importação. */
+        private val chavesParaBloquear = HashSet<String>()
+        /** Conversas ligadas a um cliente novo nesta importação: não entram na exceção de bloqueio por conversa própria. */
+        private val conversasLigadas = HashSet<String>()
 
         suspend fun executar(): ReciboImportacao {
             todosClientes = clientes.allClients()
@@ -330,14 +356,26 @@ internal class ContatosImportacao(
             val lista = reconhecerContatos(contatos, todosClientes, conversas)
             porChave = lista.associateBy { it.chave }
             chavesRepetidas = lista.groupingBy { it.chave }.eachCount().filterValues { it > 1 }.keys
-            comProvisorio = lista.filter { it.provisorioId != null }
-            for (item in comProvisorio) item.contato.numeros.forEach { telefonesComProvisorio.adicionar(it) }
+            comConversa = lista.filter { it.conversaId != null }
+            for (item in comConversa) {
+                if (item.provisorioId != null) item.contato.numeros.forEach { telefonesComProvisorio.adicionar(it) }
+            }
 
             completarTelefones()
-            val vistos = HashSet<String>()
             // Quem vira Cliente é decidido ANTES de quem é bloqueado: o telefone de um cliente novo vence o Bloquear de outro
-            // contato com o mesmo telefone, esteja ele antes ou depois na lista (F3). Entre os clientes, a ordem é a de [vez].
-            for (escolha in escolhas.escolhas.sortedBy { vez(it) }) {
+            // contato com o mesmo telefone, esteja ele antes ou depois na lista (F3), salvo quando o bloqueado tem provisório próprio.
+            // Entre os clientes, a ordem é a de [vez].
+            val ordenadas = escolhas.escolhas.map { it to vez(it) }.sortedBy { it.second }.map { it.first }
+            val vistosBloquear = HashSet<String>()
+            for (escolha in ordenadas) {
+                val pedido = escolha.contato
+                if (!vistosBloquear.add(pedido.chave)) continue
+                val atual = porChave[pedido.chave] ?: continue
+                if (pedido.chave in chavesRepetidas || contactNameKey(atual.contato.nome) != contactNameKey(pedido.contato.nome)) continue
+                if (escolha.tipo == TipoEscolha.BLOQUEAR) chavesParaBloquear += pedido.chave
+            }
+            val vistos = HashSet<String>()
+            for (escolha in ordenadas) {
                 val pedido = escolha.contato
                 if (!vistos.add(pedido.chave)) continue
                 val nome = pedido.contato.nome
@@ -352,6 +390,7 @@ internal class ContatosImportacao(
                     TipoEscolha.BLOQUEAR -> bloquear(atual)
                 }
             }
+            anotarOutrosQueEscreveram()
             return ReciboImportacao(
                 linhas = linhasClientes + linhasTelefones + linhasBloqueios + linhasPulos,
                 clientes = criados,
@@ -364,14 +403,15 @@ internal class ContatosImportacao(
         /**
          * A mesma pessoa salva duas vezes nos contatos, com o mesmo número, vira UM cliente: o primeiro a gravar, e o outro é pulado.
          * Por isso vai antes quem tem o cadastro provisório do robô (a conversa e os horários estão nele), depois quem já conversou
-         * (a conversa é ligada a ele), e só então quem nunca escreveu. Dentro de cada grupo fica a ordem da lista.
+         * com conversa ligável ([conversaParaLigar]), e só então o resto. Dentro de cada grupo fica a ordem da lista.
          */
-        private fun vez(escolha: EscolhaContato): Int {
+        private suspend fun vez(escolha: EscolhaContato): Int {
             val atual = porChave[escolha.contato.chave]
             return when {
                 escolha.tipo != TipoEscolha.CLIENTE -> 3
-                atual?.provisorioId != null -> 0
-                atual?.reconhecimento is Reconhecimento.JaConversou -> 1
+                atual == null -> 2
+                atual.provisorioId != null -> 0
+                atual.reconhecimento is Reconhecimento.JaConversou && conversaParaLigar(atual) != null -> 1
                 else -> 2
             }
         }
@@ -395,10 +435,20 @@ internal class ContatosImportacao(
             }
             for ((clientId, doCliente) in porCliente) {
                 var completou = false
+                var chaveNomeCompletado: String? = null
+                var numeroCompletado: NumeroContato? = null
                 for (candidato in doCliente) {
                     val nome = candidato.contato.nome
                     when {
-                        completou -> pular(nome, MotivoPulo.MESMO_CLIENTE)
+                        completou -> {
+                            val primeiroNumero = numeroCompletado
+                            val numeroAtual = candidato.contato.numeros.singleOrNull()
+                            val mesmaDuplicata = chaveNomeCompletado == contactNameKey(nome) &&
+                                primeiroNumero != null &&
+                                numeroAtual != null &&
+                                mesmoTelefone(numeroAtual, primeiroNumero)
+                            if (!mesmaDuplicata) pular(nome, MotivoPulo.MESMO_CLIENTE)
+                        }
                         candidato.contato.numeros.size != 1 -> pular(nome, MotivoPulo.DOIS_NUMEROS)
                         else -> {
                             val numero = candidato.contato.numeros.single()
@@ -414,6 +464,8 @@ internal class ContatosImportacao(
                                     completados += TelefoneGravado(clientId, telefone)
                                     linhasTelefones += LinhaImportacao.TelefoneCompletado(nome, clientId, telefone)
                                     completou = true
+                                    chaveNomeCompletado = contactNameKey(nome)
+                                    numeroCompletado = numero
                                 }
                             }
                         }
@@ -454,20 +506,40 @@ internal class ContatosImportacao(
         }
 
         /**
+         * Só liga a conversa se não há dúvida de quem é: nome único na agenda, UMA conversa, e ela sem cliente (nunca se
+         * tira a conversa de quem já é cliente).
+         */
+        private suspend fun conversaParaLigar(
+            atual: ContatoReconhecido,
+            doNome: List<MessagingBindingEntity> = conversasDoNome(atual.contato.nome),
+        ): MessagingBindingEntity? =
+            doNome.singleOrNull()?.takeIf { !atual.nomeRepetido && semCliente(it) }
+
+        /**
          * O provisório da mesma pessoa salva com OUTRO nome nos contatos: a dona escolheu "Amigo João", e quem escreveu foi o "João",
          * com o mesmo número. Sem isto nascia um segundo cadastro, e a conversa e os horários ficavam no provisório.
          *
-         * Na dúvida não é ninguém: dois provisórios com o número, a conversa dele bloqueada, ou o contato dele com mais de um número
-         * (o fixo da casa é também o da mãe, e o cadastro com os horários do João viraria o dela). Dois cadastros a dona percebe;
-         * o cadastro de um dado a outro, não. O índice evita varrer a lista a cada contato.
+         * Na dúvida não é ninguém: agenda cortada no teto, só um dos dois números com DDD, outro contato com conversa de verdade no
+         * mesmo número (mesmo sem provisório), o contato do provisório marcado Bloquear nesta importação, a conversa dele bloqueada,
+         * marcador dele, ou o contato dele com mais de um número (o fixo da casa é também o da mãe, e o cadastro com os horários do
+         * João viraria o dela). Dois cadastros a dona percebe; o cadastro de um dado a outro, não. O índice evita varrer a lista a
+         * cada contato.
          */
-        private suspend fun provisorioDoMesmoTelefone(numero: NumeroContato): ClientEntity? {
-            if (!telefonesComProvisorio.contem(numero)) return null
-            val dono = comProvisorio.filter { item -> item.contato.numeros.any { mesmoTelefone(it, numero) } }
-                .distinctBy { it.provisorioId }.singleOrNull() ?: return null
+        private suspend fun provisorioDoMesmoTelefone(numero: NumeroContato): ProvisorioDeOutro? {
+            if (agendaTruncada || !telefonesComProvisorio.contem(numero)) return null
+            val noNumero = comConversa.filter { item -> item.contato.numeros.any { mesmoTelefone(it, numero) } }
+            val provisorioId = noNumero.map { it.provisorioId }.distinct().singleOrNull() ?: return null
+            val todosDoDono = comConversa.filter { it.provisorioId == provisorioId }
+            val dono = todosDoDono.firstOrNull() ?: return null
             val nome = dono.contato.nome
-            if (dono.doisNumeros || dono.marcadorId != null || marcadorDoNome(nome) || conversasDoNome(nome).any { it.blocked }) return null
-            return dono.provisorioId?.let { dao.client(it) }?.takeIf { it.ehProvisorioDoRobo() }
+            if (todosDoDono.any { it.chave in chavesParaBloquear || it.doisNumeros || it.marcadorId != null }) return null
+            if (marcadorDoNome(nome) || conversasDoNome(nome).any { it.blocked }) return null
+            val numerosDoDono = ArrayList<NumeroContato>(1)
+            for (item in todosDoDono) item.contato.numeros.forEach { juntarNumero(numerosDoDono, it) }
+            val numeroDoDono = numerosDoDono.singleOrNull() ?: return null
+            if (!mesmoTelefoneSemDuvidaDeDdd(numero, numeroDoDono)) return null
+            val cliente = dao.client(provisorioId)?.takeIf { it.ehProvisorioDoRobo() } ?: return null
+            return ProvisorioDeOutro(cliente, nome)
         }
 
         private suspend fun virarCliente(escolha: EscolhaContato, atual: ContatoReconhecido) {
@@ -488,10 +560,10 @@ internal class ContatosImportacao(
 
             val doNome = conversasDoNome(nome)
             if (doNome.any { it.blocked }) return pular(nome, MotivoPulo.CONVERSA_BLOQUEADA)
-            // Só liga a conversa se não há dúvida de quem é: nome único na agenda, UMA conversa, e ela sem cliente (nunca se
-            // tira a conversa de quem já é cliente).
-            val conversaParaLigar = doNome.singleOrNull()?.takeIf { !atual.nomeRepetido && semCliente(it) }
-            val antes = atual.provisorioId?.let { dao.client(it) } ?: if (doNome.isEmpty()) provisorioDoMesmoTelefone(numero) else null
+            val conversaParaLigar = conversaParaLigar(atual, doNome)
+            val antesProprio = atual.provisorioId?.let { dao.client(it) }
+            val provisorioDeOutro = if (antesProprio == null && doNome.isEmpty()) provisorioDoMesmoTelefone(numero) else null
+            val antes = antesProprio ?: provisorioDeOutro?.cliente
             // Quem é confirmado no provisório já tem a conversa: não há nome a esperar.
             val nomePendente = if (antes == null && doNome.isEmpty() && !atual.nomeRepetido && isMatchableLabel(nome) && !nomePendenteDeOutro(nome)) nomeParaOrigem(nome) else null
 
@@ -506,18 +578,20 @@ internal class ContatosImportacao(
             )
             dao.saveClient(novo)
             telefonesGravados.adicionar(numero)
-            criados += ClienteGravado(novo, antes, horariosAntes = if (antes == null) 0 else clientes.appointmentRowCount(id))
+            criados += ClienteGravado(novo, antes, horariosAntes = if (antes == null) emptySet() else clientes.appointmentIds(id).toSet())
             val conversa = when {
                 // Confirmado no próprio cadastro: a conversa já é dele. Se ele pediu o barbeiro, o pedido e o aviso continuam.
                 antes != null -> ConversaDoNovo.LIGADA
                 doNome.isEmpty() -> ConversaDoNovo.NAO_ESCREVEU
                 conversaParaLigar != null && acoes.religarELimpar(conversaParaLigar.conversationId, id, agoraMs) -> {
+                    conversasLigadas += conversaParaLigar.conversationId
                     avisos += conversaParaLigar.conversationId
                     ConversaDoNovo.LIGADA
                 }
                 else -> ConversaDoNovo.NAO_LIGADA
             }
-            linhasClientes += LinhaImportacao.ClienteNovo(nome, id, conversa)
+            val conversaNoWhatsApp = provisorioDeOutro?.nomeContato?.takeIf { contactNameKey(it) != contactNameKey(nome) }
+            linhasClientes += LinhaImportacao.ClienteNovo(nome, id, conversa, conversaNoWhatsApp)
         }
 
         private suspend fun semCliente(conversa: MessagingBindingEntity): Boolean {
@@ -533,6 +607,8 @@ internal class ContatosImportacao(
         private suspend fun bloquear(atual: ContatoReconhecido) {
             val contato = atual.contato
             val nome = contato.nome
+            val chaveDoNome = contactNameKey(nome)
+            if (chaveDoNome in nomesBloqueados) return
             if (atual.marcadorId != null) return pular(nome, MotivoPulo.TEM_MARCADOR)
             when (atual.reconhecimento) {
                 is Reconhecimento.JaECliente, is Reconhecimento.JaEClientePeloWhatsApp -> return pular(nome, MotivoPulo.JA_E_CLIENTE)
@@ -540,15 +616,20 @@ internal class ContatosImportacao(
             }
             // Um contato que traz o telefone de um cliente que ESTA importação acabou de criar também já é cliente: o reconhecimento
             // da lista foi feito antes e não o viu (H3). Os clientes novos já foram criados (ver [executar]), então a ordem da lista
-            // não muda a resposta.
-            if (atual.contato.numeros.any { jaGravado(it) }) return pular(nome, MotivoPulo.JA_E_CLIENTE)
+            // não muda a resposta (F3). Exceção: quando este contato continua dono de um cadastro provisório não confirmado (porque
+            // [provisorioDoMesmoTelefone] recusou dá-lo ao outro contato) ou tem conversa própria aberta não ligada a cliente
+            // confirmado (nem ligada nesta importação), o bloqueio pedido nele continua valendo.
+            val aindaProvisorio = atual.provisorioId?.let { dao.client(it)?.ehProvisorioDoRobo() } == true
+            if (!aindaProvisorio && !temConversaPropriaAberta(atual) && atual.contato.numeros.any { jaGravado(it) }) {
+                return pular(nome, MotivoPulo.JA_E_CLIENTE)
+            }
             if (atual.nomeRepetido) return pular(nome, MotivoPulo.NOME_REPETIDO)
             val rotulo = rotuloGravado(nome)
             if (!isMatchableLabel(rotulo)) return pular(nome, MotivoPulo.NOME_NAO_SERVE)
             val reais = conversasDoNome(nome)
             if (reais.isEmpty()) {
                 val id = preBlockId(contato.chave)
-                if (dao.messagingBinding(id) != null) return pular(nome, MotivoPulo.TEM_MARCADOR)
+                if (dao.messagingBinding(id) != null || marcadorDoNome(nome)) return pular(nome, MotivoPulo.TEM_MARCADOR)
                 dao.saveMessagingBinding(
                     MessagingBindingEntity(
                         conversationId = id, displayLabel = rotulo, clientId = null, paused = true, lastSeenAt = 0L,
@@ -556,7 +637,9 @@ internal class ContatosImportacao(
                     ),
                 )
                 marcadores += MarcadorGravado(id, nome)
+                bloqueiosComMarcador += linhasBloqueios.size to contato
                 linhasBloqueios += LinhaImportacao.Bloqueado(nome, jaEstava = false)
+                nomesBloqueados += chaveDoNome
             } else {
                 // Foto e bloqueio numa transação só (esta): uma mensagem entre os dois não some no desfazer.
                 val fotos = acoes.bloquearComFotos(reais.map { it.conversationId })
@@ -565,6 +648,56 @@ internal class ContatosImportacao(
                     avisos += foto.binding.conversationId
                 }
                 linhasBloqueios += LinhaImportacao.Bloqueado(nome, jaEstava = fotos.isEmpty())
+                nomesBloqueados += chaveDoNome
+            }
+        }
+
+        /**
+         * Este contato tem conversa real aberta (não marcador) que não foi ligada a um cliente nesta importação nem pertence a
+         * um cliente confirmado? Com nome repetido não há conversa própria.
+         */
+        private suspend fun temConversaPropriaAberta(atual: ContatoReconhecido): Boolean {
+            if (atual.nomeRepetido) return false
+            val abertas = conversasDoNome(atual.contato.nome)
+                .mapNotNull { dao.messagingBinding(it.conversationId) }
+                .filter { !isContactPreBlock(it) && !it.blocked }
+            if (abertas.isEmpty()) return false
+            return abertas.all { conversa ->
+                if (conversa.conversationId in conversasLigadas) return@all false
+                val dono = conversa.clientId?.let { dao.client(it) }
+                dono == null || dono.ehProvisorioDoRobo()
+            }
+        }
+
+        /**
+         * Quando um bloqueio caiu no marcador (sem conversa própria), avisa se outro contato da agenda tem número em comum e
+         * conversa de verdade ainda aberta depois de toda a importação: o marcador pelo nome não alcança essa conversa.
+         */
+        private suspend fun anotarOutrosQueEscreveram() {
+            if (bloqueiosComMarcador.isEmpty()) return
+            // Relê as conversas do banco dentro da mesma transação para enxergar bloqueios feitos nesta importação.
+            conversas = clientes.allMessagingBindings()
+            val chavesAbertas = conversas
+                .filter { !isContactPreBlock(it) && !it.blocked && isMatchableLabel(it.displayLabel) }
+                .mapTo(HashSet()) { contactNameKey(it.displayLabel) }
+            if (chavesAbertas.isEmpty()) return
+            val comConversaAberta = comConversa
+                .filter { !it.nomeRepetido && isMatchableLabel(it.contato.nome) && contactNameKey(it.contato.nome) in chavesAbertas }
+                .map { it.contato }
+            if (comConversaAberta.isEmpty()) return
+            val telefonesAbertos = TelefonesVistos()
+            for (outro in comConversaAberta) outro.numeros.forEach { telefonesAbertos.adicionar(it) }
+            for ((indice, bloqueado) in bloqueiosComMarcador) {
+                if (bloqueado.numeros.none { telefonesAbertos.contem(it) }) continue
+                val vistosDoBloqueado = TelefonesVistos()
+                bloqueado.numeros.forEach { vistosDoBloqueado.adicionar(it) }
+                val outros = comConversaAberta
+                    .filter { outro -> outro.chave != bloqueado.chave && outro.numeros.any { vistosDoBloqueado.contem(it) } }
+                    .distinctBy { contactNameKey(it.nome) }
+                    .map { it.nome }
+                if (outros.isNotEmpty()) {
+                    linhasBloqueios[indice] = linhasBloqueios[indice].copy(outrosQueEscreveram = outros)
+                }
             }
         }
     }
@@ -583,8 +716,10 @@ internal class ContatosImportacao(
      * - cliente criado que nunca teve horário nem conversa: SAI, mas só se continua exatamente como foi gravado (nome, telefone,
      *   confirmação e origem). Se a dona mexeu em qualquer um deles, fica como está (é dela);
      * - cliente criado (ou completado) COM horário ou conversa: fica, e só perde o telefone que veio dos contatos, se ainda for o
-     *   mesmo (nome e o resto não se tocam). Quem só tinha o cadastro provisório do robô, não foi mexido e não marcou nada desde então volta a ele (nunca é apagado: já existia): senão
-     *   a próxima importação o trataria como cliente e gravaria o telefone sem ninguém o escolher. Se o telefone já é outro (a dona o corrigiu), fica exatamente como está;
+     *   mesmo (nome e o resto não se tocam). Se o telefone já é outro (a dona o corrigiu), fica exatamente como está;
+     * - cadastro provisório do robô confirmado pela importação: nunca é apagado (já existia). Se ninguém mexeu nele, volta inteiro ao
+     *   que era (nome, telefone, origem e nome confirmado), e o horário marcado depois fica. Se a dona mudou qualquer um dos quatro,
+     *   ele é dela: vale a regra de cima. Devolver só os outros faria o robô perguntar o nome de novo e apagar a correção dela;
      * - marcador: desbloqueado (apagado) só se o NOME do marcador é o do contato; se o robô já o transformou em conversa de
      *   verdade (T8), desbloqueia a conversa bloqueada com esse nome, mas só se for UMA (com duas, não dá para saber qual é a da
      *   importação: nenhuma é desbloqueada e o nome vai para "seguem bloqueados"). Conversa que já estava bloqueada ao gravar nunca
@@ -641,12 +776,13 @@ internal class ContatosImportacao(
         private val ficam = ArrayList<String>()
         private val seguem = ArrayList<String>()
         private val voltam = ArrayList<String>()
+        private val voltamComHorario = ArrayList<String>()
 
         suspend fun rodar(): EfeitoDesfazer {
             for (gravado in recibo.clientes) desfazerCliente(gravado)
             for (gravado in recibo.telefones) desfazerTelefone(gravado)
             desfazerBloqueios()
-            return EfeitoDesfazer(saem, desbloqueados, continuam, ficam, seguem, voltam)
+            return EfeitoDesfazer(saem, desbloqueados, continuam, ficam, seguem, voltam, voltamComHorario)
         }
 
         private suspend fun perderTelefone(clientId: String) {
@@ -663,9 +799,10 @@ internal class ContatosImportacao(
                 atual.nameConfirmed == criado.nameConfirmed && atual.source == criado.source
             val antes = gravado.antes
             when {
-                antes != null && comoFoiGravado && horarios <= gravado.horariosAntes -> {
+                antes != null && comoFoiGravado -> {
                     if (executar) dao.saveClient(antes)
-                    voltam += atual.name
+                    val temHorarioNovo = clientes.confirmedAppointmentIds(atual.id).any { it !in gravado.horariosAntes }
+                    if (temHorarioNovo) voltamComHorario += atual.name else voltam += atual.name
                 }
                 temHorario || temConversa -> when {
                     // O telefone que o provisório já tinha não veio dos contatos: volta ele, nunca o vazio.

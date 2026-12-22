@@ -134,8 +134,26 @@ private fun stripComparisonBrazilDdi(
     stripExplicitPlus55 && startsWithExplicitBrazilDdi(trimmed, digits) -> digits.drop(2)
     (digits.length == 12 || digits.length == 13) && digits.startsWith("55") -> digits.drop(2)
     digits.length == 14 && digits.startsWith("550") && isBrazilianDdd(digits, startIndex = 3) -> digits.drop(2)
+    (digits.length == 14 || digits.length == 15) && digits.startsWith("0055") && isBrazilianDdd(digits, startIndex = 4) -> digits.drop(4)
+    (digits.length == 15 || digits.length == 16) && digits.startsWith("00550") && isBrazilianDdd(digits, startIndex = 5) -> digits.drop(4)
     else -> digits
 }
+
+/**
+ * Remove `0` + código de operadora de 2 dígitos (`[1-9][0-9]`) quando o que sobra é um número
+ * brasileiro completo (DDD válido + 8 ou 9 dígitos). Nunca toca `00...` (DDI internacional),
+ * `0800...` nem números curtos ou sem DDD.
+ */
+private fun stripComparisonCarrierCode(digits: String): String =
+    if ((digits.length == 13 || digits.length == 14) &&
+        digits.startsWith("0") &&
+        digits[1] in '1'..'9' &&
+        isBrazilianDdd(digits, startIndex = 3)
+    ) {
+        digits.drop(3)
+    } else {
+        digits
+    }
 
 private fun stripComparisonTrunkZero(digits: String, allowPartialPrefix: Boolean): String {
     if (!digits.startsWith("0")) return digits
@@ -191,9 +209,11 @@ private fun brazilianKeysMatchWithOptionalDdd(first: String, second: String): Bo
  * Chave de comparação de telefone usada apenas para aviso de duplicidade e busca na tela
  * (não altera o texto salvo no banco nem [normalizedPhoneDigits]).
  *
- * Para números brasileiros: remove DDI `55` (12–13 dígitos, 14 dígitos com `550` + DDD, ou busca
- * começando com `+55` quando [stripExplicitPlus55] é verdadeiro), remove o zero de tronco antes do
- * DDD e trata celular de 8 dígitos começando em `6..9` como equivalente a `9` + 8 dígitos.
+ * Para números brasileiros: remove DDI `55` (12–13 dígitos, 14 dígitos com `550` + DDD, `0055`
+ * seguido de DDD válido + 8 ou 9 dígitos — com ou sem zero de tronco — ou busca começando com
+ * `+55` quando [stripExplicitPlus55] é verdadeiro), remove `0` + operadora de 2 dígitos quando
+ * sobra um número brasileiro completo (DDD válido + 8 ou 9 dígitos), remove o zero de tronco
+ * antes do DDD e trata celular de 8 dígitos começando em `6..9` como equivalente a `9` + 8 dígitos.
  */
 internal fun phoneComparisonKey(raw: String, stripExplicitPlus55: Boolean = false): String {
     val trimmed = raw.trim()
@@ -205,7 +225,8 @@ internal fun phoneComparisonKey(raw: String, stripExplicitPlus55: Boolean = fals
     }
 
     val withoutDdi = stripComparisonBrazilDdi(trimmed, digits, stripExplicitPlus55)
-    val withoutTrunkZero = stripComparisonTrunkZero(withoutDdi, allowPartialPrefix = stripExplicitPlus55)
+    val withoutCarrier = stripComparisonCarrierCode(withoutDdi)
+    val withoutTrunkZero = stripComparisonTrunkZero(withoutCarrier, allowPartialPrefix = stripExplicitPlus55)
     return normalizeBrazilianMobileNinthDigit(withoutTrunkZero)
 }
 
@@ -273,8 +294,7 @@ internal fun phoneMatchesDigitQuery(phone: String, queryDigits: String): Boolean
         val afterDdi = rawQueryDigits.drop(2)
         if (afterDdi.isEmpty()) {
             return startsWithExplicitBrazilDdi(trimmedPhone, rawPhoneDigits) ||
-                ((rawPhoneDigits.length == 12 || rawPhoneDigits.length == 13) && rawPhoneDigits.startsWith("55")) ||
-                (rawPhoneDigits.length == 14 && rawPhoneDigits.startsWith("550") && isBrazilianDdd(rawPhoneDigits, startIndex = 3))
+                stripComparisonBrazilDdi(trimmedPhone, rawPhoneDigits, stripExplicitPlus55 = false) != rawPhoneDigits
         }
         val localPrefix = stripComparisonTrunkZero(afterDdi, allowPartialPrefix = true)
         if (localPrefix.isEmpty()) return false
@@ -289,11 +309,13 @@ internal fun phoneMatchesDigitQuery(phone: String, queryDigits: String): Boolean
 
     val withoutDdi = stripComparisonBrazilDdi(trimmedQuery, rawQueryDigits, stripExplicitPlus55 = false)
     val hadImplicitDdi = withoutDdi != rawQueryDigits
-    val withoutTrunkZero = stripComparisonTrunkZero(withoutDdi, allowPartialPrefix = true)
-    val hadTrunkZero = withoutTrunkZero != withoutDdi
+    val withoutCarrier = stripComparisonCarrierCode(withoutDdi)
+    val hadCarrierCode = withoutCarrier != withoutDdi
+    val withoutTrunkZero = stripComparisonTrunkZero(withoutCarrier, allowPartialPrefix = true)
+    val hadTrunkZero = withoutTrunkZero != withoutCarrier
     val queryKey = normalizeBrazilianMobileNinthDigit(withoutTrunkZero)
 
-    if (hadImplicitDdi || hadTrunkZero) {
+    if (hadImplicitDdi || hadCarrierCode || hadTrunkZero) {
         if (withoutTrunkZero.isEmpty()) return false
         if (phoneKey.startsWith(withoutTrunkZero) || phoneKey.startsWith(queryKey)) return true
         if (phoneWithoutNinth != null && phoneWithoutNinth.startsWith(withoutTrunkZero)) return true

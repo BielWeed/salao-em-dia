@@ -63,12 +63,26 @@ internal fun NumeroContato.formasParaComparar(): List<String> {
     return formas
 }
 
-private fun NumeroContato.temDdd(): Boolean = formasParaComparar().any { phoneComparisonKey(it).length >= 10 }
+internal fun NumeroContato.temDdd(): Boolean = formasParaComparar().any { phoneComparisonKey(it).length >= 10 }
 
 /** O mesmo telefone: alguma forma de um bate com alguma forma do outro (máscara, +55, 9º dígito, falta do DDD, operadora). */
 internal fun mesmoTelefone(a: NumeroContato, b: NumeroContato): Boolean {
     val formasB = b.formasParaComparar()
     return a.formasParaComparar().any { fa -> formasB.any { fb -> phonesMatchForComparison(fa, fb) } }
+}
+
+/**
+ * Mesmo telefone sem supor DDD ausente: quando os dois têm DDD (inclusive pelo número normalizado), compara só as formas
+ * com DDD; quando só um tem DDD, é dúvida e devolve falso.
+ */
+internal fun mesmoTelefoneSemDuvidaDeDdd(a: NumeroContato, b: NumeroContato): Boolean {
+    val aTemDdd = a.temDdd()
+    if (aTemDdd != b.temDdd()) return false
+    if (!aTemDdd) return mesmoTelefone(a, b)
+    val formasB = b.formasParaComparar().filter { phoneComparisonKey(it).length >= 10 }
+    return a.formasParaComparar()
+        .filter { phoneComparisonKey(it).length >= 10 }
+        .any { fa -> formasB.any { fb -> phonesMatchForComparison(fa, fb) } }
 }
 
 /**

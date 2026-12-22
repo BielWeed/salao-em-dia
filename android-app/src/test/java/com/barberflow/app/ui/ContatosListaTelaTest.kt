@@ -91,6 +91,24 @@ internal class ContatosListaTelaTest : ContatosListaHarness() {
     }
 
     @Test
+    fun `same person twice with same name and same phone does not show homonym hints and enables bloquear`() {
+        val joao1 = contato("k-joao1", "João", num("(34) 99000-1111"))
+        val joao2 = contato("k-joao2", "João", num("+55 34 99000-1111"))
+        abrir(leitura = lidos(listOf(joao1, joao2)), clientes = emptyList(), conversas = emptyList())
+
+        naoMostra("2 com este nome")
+        val bloqueios = allNodes().filter {
+            it.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty().contains("Bloquear, João")
+        }
+        assertEquals(2, bloqueios.size)
+        assertTrue("Bloquear fica liberado nos dois contatos da mesma pessoa", bloqueios.all { it.isEnabled() })
+
+        escrever("João")
+        naoMostra("2 contatos com este nome", "Cliente continua liberado: pelo telefone, o app sabe quem é.")
+        assertTrue(texts().none { it.startsWith("No WhatsApp os dois aparecem") })
+    }
+
+    @Test
     fun `cliente and bloquear are exclusive and a second touch takes the choice back`() {
         abrir()
         marcar("Cliente", "Carlos Mendes")

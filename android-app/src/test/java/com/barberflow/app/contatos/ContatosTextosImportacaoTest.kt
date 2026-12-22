@@ -12,13 +12,45 @@ class ContatosTextosImportacaoTest {
         ficam: List<String> = emptyList(),
         seguem: List<String> = emptyList(),
         deixam: List<String> = emptyList(),
-    ) = EfeitoDesfazer(saem, desbloqueados, continuam, ficam, seguem, deixam)
+        deixamComHorario: List<String> = emptyList(),
+    ) = EfeitoDesfazer(saem, desbloqueados, continuam, ficam, seguem, deixam, deixamComHorario)
 
     @Test
     fun `undo tells who stops being a client and keeps the conversation`() {
         val efeito = efeito(saem = listOf("Carlos"), deixam = listOf("João"))
         assertEquals("Saem 2 clientes. Carlos sai de Clientes. João deixa de ser cliente, mas a conversa continua.", ContatosTextos.desfazerTexto(efeito))
         assertEquals("Carlos saiu de Clientes. João deixou de ser cliente, mas a conversa continua.", ContatosTextos.desfeitoTexto(efeito))
+    }
+
+    @Test
+    fun `undo tells when a confirmed provisional client also keeps a new appointment`() {
+        val singular = efeito(deixamComHorario = listOf("João"))
+        assertEquals(
+            "Sai 1 cliente. João deixa de ser cliente, mas a conversa e o horário continuam.",
+            ContatosTextos.desfazerTexto(singular),
+        )
+        assertEquals(
+            "João deixou de ser cliente, mas a conversa e o horário continuam.",
+            ContatosTextos.desfeitoTexto(singular),
+        )
+
+        val plural = efeito(saem = listOf("Carlos"), deixamComHorario = listOf("João", "Pedro"))
+        assertEquals(
+            "Saem 3 clientes. Carlos sai de Clientes. João e Pedro deixam de ser cliente, mas a conversa e o horário continuam.",
+            ContatosTextos.desfazerTexto(plural),
+        )
+        assertEquals(
+            "Carlos saiu de Clientes. João e Pedro deixaram de ser cliente, mas a conversa e o horário continuam.",
+            ContatosTextos.desfeitoTexto(plural),
+        )
+    }
+
+    @Test
+    fun `linked conversation from another contact names who wrote on WhatsApp`() {
+        assertEquals(
+            "Conversa ligada. No WhatsApp aparece como João.",
+            ContatosTextos.conversaLigadaDeOutro("João"),
+        )
     }
 
     @Test
@@ -143,5 +175,23 @@ class ContatosTextosImportacaoTest {
             ),
         )
         assertEquals("Nada para desfazer.", ContatosTextos.desfeitoTexto(efeito()))
+    }
+
+    @Test
+    fun `blocked row detail warns in singular and plural and cuts long lists of names`() {
+        assertEquals("Bloqueado", ContatosTextos.bloqueadoDetalhe(jaEstava = false))
+        assertEquals("Já estava bloqueado", ContatosTextos.bloqueadoDetalhe(jaEstava = true))
+        assertEquals(
+            "Bloqueado. O número também está em João, que já escreveu. Se for a mesma pessoa, bloqueie a conversa dela em Clientes.",
+            ContatosTextos.bloqueadoDetalhe(jaEstava = false, outrosQueEscreveram = listOf("João")),
+        )
+        assertEquals(
+            "Bloqueado. O número também está em João e João Trabalho, que já escreveram. Se for a mesma pessoa, bloqueie as conversas dela em Clientes.",
+            ContatosTextos.bloqueadoDetalhe(jaEstava = false, outrosQueEscreveram = listOf("João", "João Trabalho")),
+        )
+        assertEquals(
+            "Bloqueado. O número também está em A, B, C, D e mais 1, que já escreveram. Se for a mesma pessoa, bloqueie as conversas dela em Clientes.",
+            ContatosTextos.bloqueadoDetalhe(jaEstava = false, outrosQueEscreveram = listOf("A", "B", "C", "D", "E")),
+        )
     }
 }

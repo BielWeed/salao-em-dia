@@ -37,7 +37,7 @@ private fun chaveDe(nome: String): String = contactNameKey(nomeParaOrigem(nome) 
 
 /** O que os contatos lidos sabem dizer, indexado para não comparar cada cliente com os 5000 contatos. */
 private class IndiceContatos(contatos: List<ContatoCelular>) {
-    private val contagemPorNome: Map<String, Int> = contatos.groupingBy { chaveDe(it.nome) }.eachCount()
+    private val porNome: Map<String, List<ContatoCelular>> = contatos.groupBy { chaveDe(it.nome) }
 
     private val porSufixo: Map<String, List<ContatoCelular>> = HashMap<String, MutableList<ContatoCelular>>().also { mapa ->
         for (contato in contatos) for (numero in contato.numeros) for (forma in numero.formasParaComparar()) {
@@ -54,10 +54,20 @@ private class IndiceContatos(contatos: List<ContatoCelular>) {
     fun contatoPorHash(hash: String): ContatoCelular? = porHash[hash]
 
     /** Algum contato tem este nome (a chave de [chaveDe])? */
-    fun temNome(chaveDoNome: String): Boolean = chaveDoNome in contagemPorNome
+    fun temNome(keyDoNome: String): Boolean = keyDoNome in porNome
 
-    /** Mais de um contato com este nome? Então ele não identifica ninguém sozinho. */
-    fun nomeRepetido(chaveDoNome: String): Boolean = (contagemPorNome[chaveDoNome] ?: 0) > 1
+    /** Mais de uma pessoa com este nome? Contatos com o mesmo número único contam como uma pessoa ([saoMesmaPessoa]). */
+    fun nomeRepetido(keyDoNome: String): Boolean {
+        val grupo = porNome[keyDoNome] ?: return false
+        return !saoMesmaPessoa(grupo)
+    }
+
+    /** Outro contato com número em comum ainda usa [keyDoNome]? Então o marcador não pode largar esse nome. */
+    fun outroComMesmoNumeroUsaNome(contato: ContatoCelular, keyDoNome: String): Boolean =
+        porNome[keyDoNome].orEmpty().any { outro ->
+            outro.chave != contato.chave &&
+                contato.numeros.any { n1 -> outro.numeros.any { n2 -> mesmoTelefoneSemDuvidaDeDdd(n1, n2) } }
+        }
 
     /** Os contatos que têm este telefone (com DDD dos dois lados; a comparação é a do app, [phonesMatchForComparison]). */
     fun comTelefone(telefone: String): List<ContatoCelular> {
@@ -205,13 +215,17 @@ internal class ContatosRenomeSync(
                 val nomeNovo = nomeParaOrigem(contato.nome) ?: continue
                 val chaveNova = contactNameKey(nomeNovo)
                 if (chaveNova == chaveDoRotulo) continue
+                if (indice.outroComMesmoNumeroUsaNome(contato, chaveDoRotulo)) continue
                 if (nomeJaEDeOutro(indice, catalogo, chaveNova, marcador)) continue
             } else {
                 if (listaCortada) continue
                 val clientId = marcador.clientId ?: continue
                 val cliente = dao.client(clientId) ?: continue
                 if (cliente.phone.isBlank()) continue
-                contato = indice.comTelefone(cliente.phone).singleOrNull() ?: continue
+                val encontrados = indice.comTelefone(cliente.phone)
+                contato = encontrados.singleOrNull()
+                    ?: encontrados.takeIf { it.size > 1 && it.map { c -> chaveDe(c.nome) }.distinct().size == 1 && saoMesmaPessoa(it) }?.first()
+                    ?: continue
                 if (!isMatchableLabel(contato.nome)) continue
                 val nomeNovo = nomeParaOrigem(contato.nome) ?: continue
                 val chaveNova = contactNameKey(nomeNovo)

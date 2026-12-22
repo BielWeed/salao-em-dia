@@ -626,4 +626,82 @@ class ReconhecerNaPrimeiraMensagemTest {
         assertNull(bindings.get(chat)!!.clientId)
         assertEquals(1, db.clientesDao().contactPreBlocks().size)
     }
+
+    /** O telefone conferido seria o do próprio cliente: não prova que foi ELE quem escreveu com o nome antigo (pode ser um homônimo). */
+    @Test fun `old name of a renamed contact never links when no contact in the agenda has it`() = runBlocking {
+        val origem = OrigemCliente.Contatos(nomeNoWhatsApp = "Carlos Barba", apelido = "Carlos Mendes")
+        contato("carlos", "Carlos Mendes", origem)
+        agenda(celular("Carlos Barba"))
+
+        bindings.observe(chat, "Carlos Mendes", clock)
+
+        assertNull(bindings.get(chat)!!.clientId)
+        assertEquals(origem, decodeOrigem(db.dao().client("carlos")!!.source))
+    }
+
+    // ---- Mesma pessoa duas vezes na agenda com mesmo nome e mesmo número -----------------------------------------------
+
+    @Test fun `duplicate contacts with the same name and the same single client phone still link`() = runBlocking {
+        contato("gustavo", "Gustavo Reis", OrigemCliente.Contatos("Gustavo Reis"))
+        agenda(
+            celular("Gustavo Reis", "(34) 99877-1203", id = 1),
+            celular("Gustavo Reis", "+55 34 99877-1203", id = 2),
+            celular("gustavo  REIS", "015 34 99877-1203", id = 3),
+        )
+
+        processor().process(batch(chat, "Gustavo Reis", "e1"))
+
+        assertEquals("gustavo", bindings.get(chat)!!.clientId)
+        assertEquals(1, clientCount())
+        assertEquals("contatos", db.dao().client("gustavo")!!.source)
+        assertNotEquals("ASK_NAME", db.dao().conversation(chat)?.step)
+    }
+
+    @Test fun `duplicate contacts with the same name still refuse when any contact has two numbers`() = runBlocking {
+        contato("paulo", "Paulo Freitas", OrigemCliente.Contatos("Paulo Freitas"))
+        agenda(
+            celular("Paulo Freitas", telefoneNaAgenda, id = 1),
+            ContatoCelular(
+                2,
+                "k2",
+                "Paulo Freitas",
+                listOf(NumeroContato(telefoneNaAgenda, null, 2, null), NumeroContato("(34) 3212-4567", null, 3, null)),
+            ),
+        )
+
+        bindings.observe(chat, "Paulo Freitas", clock)
+
+        assertNull(bindings.get(chat)!!.clientId)
+        assertEquals(OrigemCliente.Contatos("Paulo Freitas"), decodeOrigem(db.dao().client("paulo")!!.source))
+    }
+
+    @Test fun `duplicate contacts with the same name still refuse when phone differs, area codes conflict, or one has no number`() = runBlocking {
+        // Mesmo número nos dois contatos, mas diferente do telefone do cliente: recusa.
+        contato("paulo", "Paulo Freitas", OrigemCliente.Contatos("Paulo Freitas"), phone = "34 99111-0001")
+        agenda(
+            celular("Paulo Freitas", "(34) 99222-0002", id = 1),
+            celular("Paulo Freitas", "(34) 99222-0002", id = 2),
+        )
+        bindings.observe(chat, "Paulo Freitas", clock)
+        assertNull(bindings.get(chat)!!.clientId)
+
+        // Cliente sem DDD e dois contatos com mesmo assinante mas DDDs diferentes: não são o mesmo telefone.
+        contato("maria", "Maria Souza", OrigemCliente.Contatos("Maria"), phone = "99877-1203")
+        agenda(
+            celular("Maria", "(34) 99877-1203", id = 1),
+            celular("Maria", "(11) 99877-1203", id = 2),
+        )
+        bindings.observe(chat2, "Maria", clock)
+        assertNull(bindings.get(chat2)!!.clientId)
+
+        // Um contato com o telefone do cliente e outro sem número: recusa.
+        val chat3 = "wa:" + "c".repeat(64)
+        contato("diego", "Diego Costa", OrigemCliente.Contatos("Diego Costa"))
+        agenda(
+            celular("Diego Costa", telefoneNaAgenda, id = 1),
+            ContatoCelular(2, "k2", "Diego Costa", emptyList()),
+        )
+        bindings.observe(chat3, "Diego Costa", clock)
+        assertNull(bindings.get(chat3)!!.clientId)
+    }
 }

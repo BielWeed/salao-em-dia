@@ -414,4 +414,113 @@ class ContatosReconhecimentoTest {
         assertEquals(null, resultado[2].marcadorId)
         assertEquals(null, resultado[3].marcadorId)
     }
+
+    @Test
+    fun `a provisional robot client with two conversations has null provisorioId`() {
+        val provisorio = clientes.map { if (it.id == "c-gustavo") it.copy(nameConfirmed = false) else it }
+        val eu = contato("k-gustavo", "Gustavo Reis", "(34) 99555-0001")
+
+        // Duas conversas do mesmo cadastro provisório com nomes diferentes.
+        val nomesDiferentes = reconhecer(
+            eu,
+            clientes = provisorio,
+            conversas = conversas + conversa("wa:gustavo-outro", "Gustavo Trabalho", "c-gustavo"),
+        ).single()
+        assertEquals(Reconhecimento.JaConversou("wa:gustavo"), nomesDiferentes.reconhecimento)
+        assertNull("cadastro provisório com duas conversas não pode ser confirmado automaticamente", nomesDiferentes.provisorioId)
+
+        // Duas conversas do mesmo cadastro provisório com o mesmo nome.
+        val mesmoNome = reconhecer(
+            eu,
+            clientes = provisorio,
+            conversas = conversas + conversa("wa:gustavo-2", "Gustavo Reis", "c-gustavo"),
+        ).single()
+        assertEquals(Reconhecimento.JaConversou("wa:gustavo"), mesmoNome.reconhecimento)
+        assertNull(mesmoNome.provisorioId)
+    }
+
+    @Test
+    fun `same person twice with same name and same single phone is not repeated`() {
+        val provisorio = clientes.map { if (it.id == "c-gustavo") it.copy(nameConfirmed = false) else it }
+        val resultado = reconhecer(
+            contato("k-g1", "Gustavo Reis", "(34) 99555-0001"),
+            contato("k-g2", "gustavo  REIS", "+55 34 99555-0001"),
+            clientes = provisorio,
+        )
+
+        assertTrue(resultado.none { it.nomeRepetido })
+        assertTrue(resultado.all { it.bloquearLiberado })
+        assertTrue(resultado.all { it.provisorioId == "c-gustavo" })
+    }
+
+    @Test
+    fun `same name with different phones, two numbers, or area code conflict stays repeated`() {
+        val provisorio = clientes.map { if (it.id == "c-gustavo") it.copy(nameConfirmed = false) else it }
+
+        val umComDois = reconhecer(
+            contato("k-g1", "Gustavo Reis", "(34) 99555-0001"),
+            contato("k-g2", "Gustavo Reis", "(34) 99555-0001", "(34) 3232-5000"),
+            clientes = provisorio,
+        )
+        assertTrue(umComDois.all { it.nomeRepetido && !it.bloquearLiberado && it.provisorioId == null })
+
+        // Contato sem DDD contra dois DDDs diferentes: comparação par a par pega o conflito entre DDD 34 e DDD 11.
+        val conflitoDdd = reconhecer(
+            contato("k-g0", "Gustavo Reis", "99555-0001"),
+            contato("k-g1", "Gustavo Reis", "(34) 99555-0001"),
+            contato("k-g2", "Gustavo Reis", "(11) 99555-0001"),
+            clientes = provisorio,
+        )
+        assertTrue(conflitoDdd.all { it.nomeRepetido && !it.bloquearLiberado && it.provisorioId == null })
+
+        // Um contato sem DDD contra outro com DDD também é dúvida: continua homônimo e não confirma o provisório.
+        val provDdd11 = clientes.map { if (it.id == "c-gustavo") it.copy(nameConfirmed = false, phone = "(11) 99555-0001") else it }
+        val semDddContraDdd = reconhecer(
+            contato("k-g0", "Gustavo Reis", "99555-0001"),
+            contato("k-g1", "Gustavo Reis", "(34) 99555-0001"),
+            clientes = provDdd11,
+        )
+        assertTrue(semDddContraDdd.all { it.nomeRepetido && !it.bloquearLiberado && it.provisorioId == null })
+    }
+
+    @Test
+    fun `same name with normalized area code and another area code or missing area code stays homonym`() {
+        val joaoNorm34 = ContatoCelular(1, "k-j1", "João", listOf(NumeroContato("99000-1111", "+5534990001111", 2, null)))
+        val joaoDdd11 = contato("k-j2", "João", "(11) 99000-1111")
+        val joaoDdd34 = contato("k-j3", "João", "(34) 99000-1111")
+        val joaoSemDdd = contato("k-j4", "João", "99000-1111")
+        val joaoSemDddSemNove = contato("k-j5", "João", "9000-1111")
+
+        // Forma sem DDD nunca casa quando os dois lados têm DDD (inclusive pelo número normalizado).
+        assertFalse(saoMesmaPessoa(listOf(joaoNorm34, joaoDdd11)))
+        val dddsDiferentes = reconhecer(joaoNorm34, joaoDdd11)
+        assertTrue(dddsDiferentes.all { it.nomeRepetido && !it.bloquearLiberado })
+
+        // Mesmo DDD (um via normalizado, outro explícito): continua sendo a mesma pessoa.
+        assertTrue(saoMesmaPessoa(listOf(joaoNorm34, joaoDdd34)))
+        val mesmoDdd = reconhecer(joaoNorm34, joaoDdd34)
+        assertTrue(mesmoDdd.none { it.nomeRepetido } && mesmoDdd.all { it.bloquearLiberado })
+
+        // Um sem DDD contra outro com DDD: dúvida, continua homônimo.
+        assertFalse(saoMesmaPessoa(listOf(joaoSemDdd, joaoDdd34)))
+        assertFalse(saoMesmaPessoa(listOf(joaoSemDdd, joaoNorm34)))
+        val umSemDdd = reconhecer(joaoSemDdd, joaoDdd34)
+        assertTrue(umSemDdd.all { it.nomeRepetido && !it.bloquearLiberado })
+
+        // Nenhum dos dois tem DDD: continua contando como uma pessoa.
+        assertTrue(saoMesmaPessoa(listOf(joaoSemDdd, joaoSemDddSemNove)))
+    }
+
+    @Test
+    fun `block marker on one duplicate of the same person is also seen on the other`() {
+        val marcador = conversa(preBlockId("k-g1"), "João", visto = 0, bloqueada = true)
+        val resultado = reconhecer(
+            contato("k-g1", "João", "(34) 99000-1111"),
+            contato("k-g2", "João", "+55 34 99000-1111"),
+            conversas = conversas + marcador,
+        )
+
+        assertTrue(resultado.none { it.nomeRepetido })
+        assertTrue(resultado.all { it.marcadorId == preBlockId("k-g1") })
+    }
 }

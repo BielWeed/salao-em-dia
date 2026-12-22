@@ -677,4 +677,123 @@ class ContatosRenomeSyncTest {
         assertEquals(0, segunda.marcadoresAtualizados)
         assertEquals(depois, todasAsLinhas())
     }
+
+    // ------------------------------------------------------------------ mesma pessoa duas vezes na agenda
+
+    @Test
+    fun `renaming both duplicate contacts of the same person updates the block marker and the pending client`() = runBlocking {
+        // Sem cliente: dois contatos "João" com o mesmo número e um marcador; os dois mudam para "João Silva".
+        val idMarcador = preBlockId("k-joao-1")
+        dao.saveMessagingBinding(marcador(idMarcador, "João"))
+
+        val rMarcador = concluido(
+            sincronizar(
+                lidos(
+                    contato("k-joao-1", "João Silva", "(34) 99000-1111"),
+                    contato("k-joao-2", "João Silva", "+55 34 99000-1111"),
+                ),
+            ),
+        )
+
+        assertEquals(1, rMarcador.marcadoresAtualizados)
+        assertEquals("João Silva", dao.messagingBinding(idMarcador)!!.displayLabel)
+        assertTrue(dao.messagingBinding(idMarcador)!!.blocked)
+
+        // Cliente com nome pendente e marcador do cliente: os dois contatos mudam para "Carlos Silva".
+        val carlosAntes = contato("k-c1", "Carlos", "(34) 99877-1203")
+        dao.saveClient(ClientEntity("c-carlos", "Carlos", "(34) 99877-1203", encodeOrigem(origemTrazidaDoContato(carlosAntes, "Carlos"))))
+        val idCliente = preBlockId("cliente:c-carlos")
+        dao.saveMessagingBinding(marcador(idCliente, "Carlos", "c-carlos"))
+
+        val rCliente = concluido(
+            sincronizar(
+                lidos(
+                    contato("k-c1", "Carlos Silva", "(34) 99877-1203"),
+                    contato("k-c2", "Carlos Silva", "+55 34 99877-1203"),
+                ),
+            ),
+        )
+
+        assertEquals(1, rCliente.clientesAtualizados)
+        assertEquals(1, rCliente.marcadoresAtualizados)
+        assertEquals("Carlos Silva", origemDe("c-carlos").nomeNoWhatsApp)
+        assertEquals("Carlos", origemDe("c-carlos").apelido)
+        assertEquals("Carlos Silva", dao.messagingBinding(idCliente)!!.displayLabel)
+        assertTrue(dao.messagingBinding(idCliente)!!.blocked)
+    }
+
+    @Test
+    fun `renaming only one duplicate contact keeps the old marker label while the pending client keeps both names`() = runBlocking {
+        // Marcador sem cliente: só o contato da chave mudou para "João Silva", o outro com o mesmo número ainda é "João".
+        val idJoao = preBlockId("k-joao-1")
+        dao.saveMessagingBinding(marcador(idJoao, "João"))
+
+        val rJoao = concluido(
+            sincronizar(
+                lidos(
+                    contato("k-joao-1", "João Silva", "(34) 99000-1111"),
+                    contato("k-joao-2", "João", "+55 34 99000-1111"),
+                ),
+            ),
+        )
+
+        assertEquals(0, rJoao.marcadoresAtualizados)
+        assertEquals("João", dao.messagingBinding(idJoao)!!.displayLabel)
+        assertTrue(dao.messagingBinding(idJoao)!!.blocked)
+
+        // Cliente com nome pendente + marcador do cliente: renomeia só um dos dois contatos.
+        val carlosAntes = contato("k-c1", "Carlos", "(34) 99877-1203")
+        dao.saveClient(ClientEntity("c-carlos", "Carlos", "(34) 99877-1203", encodeOrigem(origemTrazidaDoContato(carlosAntes, "Carlos"))))
+        val idCarlos = preBlockId("cliente:c-carlos")
+        dao.saveMessagingBinding(marcador(idCarlos, "Carlos", "c-carlos"))
+
+        val rCarlos = concluido(
+            sincronizar(
+                lidos(
+                    contato("k-c1", "Carlos Silva", "(34) 99877-1203"),
+                    contato("k-c2", "Carlos", "+55 34 99877-1203"),
+                ),
+            ),
+        )
+
+        assertEquals("o cliente aprende o nome novo e guarda o antigo como apelido", 1, rCarlos.clientesAtualizados)
+        assertEquals("Carlos Silva", origemDe("c-carlos").nomeNoWhatsApp)
+        assertEquals("Carlos", origemDe("c-carlos").apelido)
+        assertEquals("o marcador não larga o nome antigo enquanto o outro contato ainda o usa", 0, rCarlos.marcadoresAtualizados)
+        assertEquals("Carlos", dao.messagingBinding(idCarlos)!!.displayLabel)
+
+        // Outro contato com o nome antigo mas OUTRO número é outra pessoa: o marcador acompanha o contato renomeado.
+        val idGelo = preBlockId("k-gelo")
+        dao.saveMessagingBinding(marcador(idGelo, "Gelo"))
+
+        val rOutro = concluido(
+            sincronizar(
+                lidos(
+                    contato("k-gelo", "Gelo Novo", "(34) 3232-1100"),
+                    contato("k-gelo-outro", "Gelo", "(34) 98888-2222"),
+                ),
+            ),
+        )
+
+        assertEquals(1, rOutro.marcadoresAtualizados)
+        assertEquals("Gelo Novo", dao.messagingBinding(idGelo)!!.displayLabel)
+    }
+
+    @Test
+    fun `renaming to a name shared with another area code via normalized number does not update marker or client`() = runBlocking {
+        val joaoNorm34 = ContatoCelular(1L, "k-j1", "João Silva", listOf(NumeroContato("99000-1111", "+5534990001111", Phone.TYPE_MOBILE, null)))
+        val joaoDdd11 = contato("k-j2", "João Silva", "(11) 99000-1111")
+        val idJoao = preBlockId("k-j1")
+        dao.saveMessagingBinding(marcador(idJoao, "João"))
+        val pauloNorm34 = ContatoCelular(3L, "k-p1", "Paulo Silva", listOf(NumeroContato("99111-2222", "+5534991112222", Phone.TYPE_MOBILE, null)))
+        val pauloDdd11 = contato("k-p2", "Paulo Silva", "(11) 99111-2222")
+        dao.saveClient(ClientEntity("c-paulo", "Paulo", "(34) 99111-2222", encodeOrigem(origemTrazidaDoContato(pauloNorm34, "Paulo"))))
+
+        val r = concluido(sincronizar(lidos(joaoNorm34, joaoDdd11, pauloNorm34, pauloDdd11)))
+
+        assertEquals(0, r.marcadoresAtualizados)
+        assertEquals(0, r.clientesAtualizados)
+        assertEquals("João", dao.messagingBinding(idJoao)!!.displayLabel)
+        assertEquals("Paulo", origemDe("c-paulo").nomeNoWhatsApp)
+    }
 }

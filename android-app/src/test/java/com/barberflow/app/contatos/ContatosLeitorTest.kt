@@ -359,4 +359,22 @@ class ContatosLeitorTest {
         assertEquals(listOf("(34) 99321-4455"), contatos.getValue("k-b").numeros.map { it.numero })
         assertEquals(listOf("(34) 99876-1122", "(31) 99876-1122"), contatos.getValue("k-c").numeros.map { it.numero })
     }
+
+    @Test
+    fun `mesmoTelefoneSemDuvidaDeDdd compares area codes when both have one and refuses doubt`() {
+        val semDddNormalizado34 = NumeroContato("99000-1111", "+5534990001111", Phone.TYPE_MOBILE, null)
+        val comDdd11 = NumeroContato("(11) 99000-1111", null, Phone.TYPE_MOBILE, null)
+        val comDdd34 = NumeroContato("(34) 99000-1111", null, Phone.TYPE_MOBILE, null)
+        val semDdd = NumeroContato("99000-1111", null, Phone.TYPE_MOBILE, null)
+        val semDddSemNove = NumeroContato("9000-1111", null, Phone.TYPE_MOBILE, null)
+
+        assertFalse(mesmoTelefoneSemDuvidaDeDdd(semDddNormalizado34, comDdd11))
+        assertTrue(mesmoTelefoneSemDuvidaDeDdd(semDddNormalizado34, comDdd34))
+        assertFalse(mesmoTelefoneSemDuvidaDeDdd(semDdd, comDdd34))
+        assertFalse(mesmoTelefoneSemDuvidaDeDdd(semDddNormalizado34, semDdd))
+        assertTrue(mesmoTelefoneSemDuvidaDeDdd(semDdd, semDddSemNove))
+        // mesmoTelefone continua igual para quem depende dele.
+        assertTrue(mesmoTelefone(semDddNormalizado34, comDdd11))
+        assertTrue(mesmoTelefone(semDdd, comDdd34))
+    }
 }

@@ -33,13 +33,14 @@ internal fun ehConversaDaDonaSemCliente(b: MessagingBindingEntity): Boolean =
  *  1. Há marcador de "bloquear antes de escrever" com a mesma chave de nome: a conversa NASCE bloqueada (mantém o cliente do
  *     marcador) e o marcador é apagado. Bloqueio vem primeiro e vale também para homônimo: é o lado seguro.
  *  2. Há UM cliente trazido dos contatos cujo nome no WhatsApp ou apelido tem a mesma chave, sem conversa nenhuma, E a agenda
- *     do celular ([agenda], lida ANTES, fora da transação) confirma: tem EXATAMENTE um contato com esse nome e o telefone dele
- *     é o do cliente. Aí a conversa fica ligada a ele (com o robô ligado, ou com a pausa da dona se foi ela quem escreveu
- *     primeiro) e o nome pendente do cliente some (o apelido fica).
+ *     do celular ([agenda], lida ANTES, fora da transação) confirma: tem um contato com esse nome cujo telefone é o do cliente
+ *     (ou mais de um contato com esse nome onde todos têm exatamente um número e ele é o telefone do cliente em todos). Aí a
+ *     conversa fica ligada a ele (com o robô ligado, ou com a pausa da dona se foi ela quem escreveu primeiro) e o nome pendente
+ *     do cliente some (o apelido fica).
  *  3. Nada disso: devolve falso e quem chamou faz o que sempre fez (conversa sem cliente; o robô cadastra o cliente).
  *
- * Sem permissão, leitura que falhou, nenhum contato ou dois ou mais com o nome: não liga. Foi o que fechou o risco de um
- * estranho com o mesmo nome (outra "Maria") virar o cliente.
+ * Sem permissão, leitura que falhou, nenhum contato confirmado ou dois ou mais com o nome que não sejam o mesmo número único:
+ * não liga. Foi o que fechou o risco de um estranho com o mesmo nome (outra "Maria") virar o cliente.
  *
  * PRECISA rodar dentro da transação de quem chama: a conversa e a baixa do marcador/nome pendente são um passo só.
  * Devolve verdadeiro quando já gravou a conversa [id] (quem chamou não grava mais nada).
@@ -139,15 +140,28 @@ private suspend fun candidatoDosContatos(db: AppDatabase, chave: String): Pair<C
 }
 
 /**
- * A agenda do celular diz que é ele: leitura bem-sucedida, EXATAMENTE um contato com este nome de exibição, e um dos números
- * dele é o telefone do cliente. O estranho de mesmo nome (outra "Maria") deixa dois contatos, ou um contato com outro telefone.
+ * A agenda do celular diz que é ele: leitura bem-sucedida, há contato com este nome de exibição, e o telefone dele é o do cliente.
+ * Um contato: basta um dos números. Dois ou mais: só se TODOS têm um número só e ele é o telefone do cliente (a mesma pessoa salva mais
+ * de uma vez). O estranho de mesmo nome (outra "Maria") deixa um contato com outro telefone, e recusa.
+ *
+ * Contato RENOMEADO que ainda chega com o nome antigo não é ligado, de propósito: com o nome antigo fora da agenda, nada prova quem
+ * escreveu (pode ser um homônimo salvo só no WhatsApp), e ligar errado mostra o horário de um ao outro. Custa um cadastro a mais.
  */
 private fun agendaConfirma(agenda: LeituraContatos?, chave: String, cliente: ClientEntity): Boolean {
     val lidos = agenda as? LeituraContatos.Lidos ?: return false
-    val doMesmoNome = lidos.contatos.filter { contactNameKey(it.nome) == chave }
-    val contato = doMesmoNome.singleOrNull() ?: return false
-    return contato.numeros.flatMap { it.formasParaComparar() }.any { phonesMatchForComparison(cliente.phone, it) }
+    return contatosConfirmamCliente(lidos.contatos.filter { contactNameKey(it.nome) == chave }, cliente.phone)
 }
+
+private fun contatosConfirmamCliente(contatos: List<ContatoCelular>, telefoneCliente: String): Boolean {
+    if (!saoMesmaPessoa(contatos)) return false
+    return contatos.all { contatoTemOTelefone(it, telefoneCliente) }
+}
+
+private fun contatoTemOTelefone(contato: ContatoCelular, telefoneCliente: String): Boolean =
+    contato.numeros.any { numeroConfirmaCliente(it, telefoneCliente) }
+
+private fun numeroConfirmaCliente(numero: NumeroContato, telefoneCliente: String): Boolean =
+    numero.formasParaComparar().any { phonesMatchForComparison(telefoneCliente, it) }
 
 /**
  * Lê a agenda do celular para o reconhecimento, ANTES e FORA da transação do Room (a leitura da agenda pode demorar e ninguém

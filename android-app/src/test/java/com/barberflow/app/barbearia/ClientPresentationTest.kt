@@ -762,4 +762,109 @@ class ClientPresentationTest {
         assertEquals("Informe de 8 a 15 dígitos, sem letras, ou deixe em branco.", clientPhoneErrorText("12a"))
         assertEquals("Informe de 8 a 15 dígitos, sem letras, ou deixe em branco.", clientPhoneErrorText("123"))
     }
+
+    @Test
+    fun `phoneComparisonKey normalizes carrier code and 0055 for complete Brazilian numbers only`() {
+        // Celular com 9 dígitos: normal, operadora (0 + 2 dígitos) e 0055 viram a mesma chave
+        assertEquals("34991234567", phoneComparisonKey("(34) 99123-4567"))
+        assertEquals("34991234567", phoneComparisonKey("015 34 99123-4567"))
+        assertEquals("34991234567", phoneComparisonKey("0055 34 99123-4567"))
+        assertEquals("34991234567", phoneComparisonKey("0055 034 99123-4567"))
+
+        // Celular de 8 dígitos (sem o 9º) com operadora e 0055
+        assertEquals("34991234567", phoneComparisonKey("015 34 9123-4567"))
+        assertEquals("34991234567", phoneComparisonKey("0055 34 9123-4567"))
+        assertEquals("34988123456", phoneComparisonKey("021 34 8812-3456"))
+        assertEquals("34988123456", phoneComparisonKey("0055 34 8812-3456"))
+
+        // Fixo (8 dígitos) com operadora e 0055
+        assertEquals("3432124567", phoneComparisonKey("(34) 3212-4567"))
+        assertEquals("3432124567", phoneComparisonKey("015 34 3212-4567"))
+        assertEquals("3432124567", phoneComparisonKey("0055 34 3212-4567"))
+        assertEquals("3432124567", phoneComparisonKey("0055 034 3212-4567"))
+
+        // DDD 55 com operadora e 0055
+        assertEquals("55991234567", phoneComparisonKey("041 55 99123-4567"))
+        assertEquals("55991234567", phoneComparisonKey("0055 55 99123-4567"))
+
+        // Duplicidade em ambas as direções (salvo com operadora/0055 ou sem)
+        val salvoComOperadora = ClientEntity("c1", "Maria", "015 34 99123-4567")
+        val salvoCom0055Fixo = ClientEntity("c2", "Barbearia Fixo", "0055 34 3212-4567")
+        val salvoNormalSem9 = ClientEntity("c3", "Bruno", "(34) 8812-3456")
+        val clients = listOf(salvoComOperadora, salvoCom0055Fixo, salvoNormalSem9)
+
+        assertEquals(salvoComOperadora, findDuplicateClientByPhone("(34) 99123-4567", clients))
+        assertEquals(salvoComOperadora, findDuplicateClientByPhone("0055 34 99123-4567", clients))
+        assertEquals(salvoComOperadora, findDuplicateClientByPhone("021 34 9123-4567", clients))
+        assertEquals(salvoCom0055Fixo, findDuplicateClientByPhone("(34) 3212-4567", clients))
+        assertEquals(salvoCom0055Fixo, findDuplicateClientByPhone("031 34 3212-4567", clients))
+        assertEquals(salvoNormalSem9, findDuplicateClientByPhone("015 34 98812-3456", clients))
+        assertEquals(salvoNormalSem9, findDuplicateClientByPhone("0055 34 8812-3456", clients))
+
+        // Casos que precisam continuar recusando (0800, curtos, DDD inválido, longos, estrangeiros, +55 015)
+        assertEquals("08001234567", phoneComparisonKey("0800 123 4567"))
+        assertEquals("0800123456789", phoneComparisonKey("0800 123 456789"))
+        assertEquals("01500991234567", phoneComparisonKey("015 00 99123-4567"))
+        assertEquals("01530991234567", phoneComparisonKey("015 30 99123-4567"))
+        assertEquals("0055991234567", phoneComparisonKey("0055 99123-4567"))
+        assertEquals("005500991234567", phoneComparisonKey("0055 00 99123-4567"))
+        assertEquals("0055341234", phoneComparisonKey("0055 34 1234"))
+        assertEquals("015349912345678", phoneComparisonKey("015 34 99123-45678"))
+        assertEquals("0055349912345678", phoneComparisonKey("0055 34 99123-45678"))
+        assertEquals("0012125550143", phoneComparisonKey("001 212 555 0143"))
+        assertEquals("00351912345678", phoneComparisonKey("00351 912 345 678"))
+        assertEquals("12025550143", phoneComparisonKey("+1 202 555 0143"))
+        assertEquals("", phoneComparisonKey("+55 015 34 99123-4567"))
+
+        assertFalse(phonesMatchForComparison("(34) 99123-4567", "015 11 99123-4567"))
+        assertFalse(phonesMatchForComparison("(34) 99123-4567", "0055 11 99123-4567"))
+        assertFalse(phonesMatchForComparison("(34) 99123-4567", "015 99123-4567"))
+        assertFalse(phonesMatchForComparison("(34) 99123-4567", "0055 99123-4567"))
+        assertFalse(phonesMatchForComparison("(55) 99123-4567", "0055 99123-4567"))
+        assertFalse(phonesMatchForComparison("(34) 99123-4567", "+0055 34 99123-4567"))
+        assertFalse(phonesMatchForComparison("(51) 91234-5678", "00351 912 345 678"))
+        assertFalse(phonesMatchForComparison("(21) 2555-0143", "001 212 555 0143"))
+        assertFalse(phonesMatchForComparison("(34) 3212-4567", "015 34 93212-4567"))
+
+        // normalizedPhoneDigits não altera o que existe fora da chave de comparação
+        assertEquals("01534991234567", normalizedPhoneDigits("015 34 99123-4567"))
+        assertEquals("005534991234567", normalizedPhoneDigits("0055 34 99123-4567"))
+    }
+
+    @Test
+    fun `phoneMatchesDigitQuery handles carrier code and 0055 in both directions without false matches`() {
+        val comOperadora = ClientEntity("c1", "Maria", "015 34 99123-4567")
+        val com0055Sem9 = ClientEntity("c2", "Carlos", "0055 34 8812-3456")
+        val fixoNormal = ClientEntity("c3", "Barbearia Fixo", "(34) 3212-4567")
+        val ddd15 = ClientEntity("c4", "Sorocaba", "(15) 3222-1234")
+        val clients = listOf(comOperadora, com0055Sem9, fixoNormal, ddd15)
+
+        // Salvo com operadora ou 0055 achado por busca normal, +55, sem 9º ou prefixo original
+        assertEquals(listOf("c1"), filterClients(clients, "(34) 99123-4567").map { it.id })
+        assertEquals(listOf("c1"), filterClients(clients, "+55 34 991").map { it.id })
+        assertEquals(listOf("c1"), filterClients(clients, "34 9123-4567").map { it.id })
+        assertEquals(listOf("c1"), filterClients(clients, "0055 34 99123-4567").map { it.id })
+        assertEquals(listOf("c1"), filterClients(clients, "015 34").map { it.id })
+
+        assertEquals(listOf("c2"), filterClients(clients, "(34) 98812-3456").map { it.id })
+        assertEquals(listOf("c2"), filterClients(clients, "+55 34 988").map { it.id })
+        assertEquals(listOf("c2"), filterClients(clients, "015 34 8812-3456").map { it.id })
+        assertEquals(listOf("c2"), filterClients(clients, "+55").map { it.id })
+
+        // Salvo normal achado por busca completa com operadora ou 0055
+        assertEquals(listOf("c3"), filterClients(clients, "015 34 3212-4567").map { it.id })
+        assertEquals(listOf("c3"), filterClients(clients, "0055 34 3212-4567").map { it.id })
+        assertTrue(phoneMatchesDigitQuery("(34) 99123-4567", "015 34 9123-4567"))
+        assertTrue(phoneMatchesDigitQuery("(34) 99123-4567", "0055 34 9123-4567"))
+
+        // Busca parcial com zero de tronco + DDD 15 continua encontrando o cliente de DDD 15
+        assertEquals(listOf("c4"), filterClients(clients, "015 3222").map { it.id })
+
+        // Casos que precisam continuar recusando na busca
+        assertFalse(phoneMatchesDigitQuery("(34) 99123-4567", "015 11 99123-4567"))
+        assertFalse(phoneMatchesDigitQuery("(34) 99123-4567", "0055 11 99123-4567"))
+        assertFalse(phoneMatchesDigitQuery("(34) 99123-4567", "0055 99123-4567"))
+        assertFalse(phoneMatchesDigitQuery("(55) 99123-4567", "0055 99123-4567"))
+        assertFalse(phoneMatchesDigitQuery("(51) 91234-5678", "00351 912 345 678"))
+    }
 }

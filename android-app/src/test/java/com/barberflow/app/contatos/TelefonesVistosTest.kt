@@ -39,9 +39,11 @@ class TelefonesVistosTest {
         // O 9º dígito de um celular de 8 dígitos e o +55 também não separam ninguém.
         assertTrue(comDdd.contem(num("(34) 9123-4567")))
         assertTrue(comDdd.contem(num("+55 34 99123-4567")))
-        // O "015" da operadora só se resolve pelo número internacional que o celular sabe (H8): sozinho, é outro número.
-        assertFalse(comDdd.contem(num("015 34 99123-4567")))
-        assertTrue(comDdd.contem(num("015 34 99123-4567", "+5534991234567")))
+        // Código de operadora (0 + 2 dígitos) e 0055 já batem sozinhos; "+55 015 ..." ainda depende do normalizado (H8).
+        assertTrue(comDdd.contem(num("015 34 99123-4567")))
+        assertTrue(comDdd.contem(num("0055 34 99123-4567")))
+        assertFalse(comDdd.contem(num("+55 015 34 99123-4567")))
+        assertTrue(comDdd.contem(num("+55 015 34 99123-4567", "+5534991234567")))
     }
 
     @Test

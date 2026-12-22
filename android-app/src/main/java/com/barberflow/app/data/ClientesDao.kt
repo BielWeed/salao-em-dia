@@ -13,6 +13,10 @@ import androidx.room.Query
 @Dao interface ClientesDao {
     /** Todas as linhas de horário do cliente, de qualquer estado (passado, futuro, cancelado). Quem tem alguma não pode ser removido. */
     @Query("SELECT COUNT(*) FROM appointments WHERE clientId=:clientId") suspend fun appointmentRowCount(clientId: String): Int
+    /** Os ids dos horários já gravados do cliente (para o desfazer distinguir horários marcados depois da importação). */
+    @Query("SELECT id FROM appointments WHERE clientId=:clientId") suspend fun appointmentIds(clientId: String): List<String>
+    /** Os ids dos horários não cancelados do cliente (mesmo critério do resto do app: só `CONFIRMED` conta como ativo). */
+    @Query("SELECT id FROM appointments WHERE clientId=:clientId AND status='CONFIRMED'") suspend fun confirmedAppointmentIds(clientId: String): List<String>
     /** O próximo horário confirmado do cliente (mesma regra de `BarberDao.upcoming`: começa agora ou depois). */
     @Query("SELECT * FROM appointments WHERE clientId=:clientId AND status='CONFIRMED' AND startsAtEpochMs>=:now ORDER BY startsAtEpochMs LIMIT 1")
     suspend fun firstFutureConfirmed(clientId: String, now: Long): AppointmentEntity?
