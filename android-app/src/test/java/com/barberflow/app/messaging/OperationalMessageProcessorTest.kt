@@ -3702,4 +3702,131 @@ class OperationalMessageProcessorTest {
         assertEquals(1, fake.sent.size)
         assertTrue(fake.sent.single().second.contains("1️⃣ *Agendar horário*"))
     }
+
+    @Test fun `pull back of future marks still pauses for owner speech from 6 to 59 minutes ago in active, expired-pause and stale batches`() = runBlocking {
+        val minute = 60_000L
+        val farAhead = clock + 3 * 60 * minute
+        val current = requireNotNull(bindings.get(chat))
+
+        // 1) Lote ativo com marcas horas no futuro: fala do dono de 30 min atrás ainda pausa em vez de o robô responder por cima.
+        db.dao().saveMessagingBinding(
+            current.copy(
+                paused = false,
+                pausedAt = 0L,
+                lastSeenAt = farAhead,
+                automationSince = farAhead,
+                lastProcessedAt = farAhead,
+            ),
+        )
+        val owner30m = event("pb-own-30m", "Pode deixar que eu resolvo", own = true, time = clock - 30 * minute)
+        val clientFresh = event("pb-cli-fresh", "oi", own = false, time = clock - 1_000L)
+        assertNull(processor().process(batch(owner30m, clientFresh)))
+        assertTrue("fala do dono de 30 min atrás precisa calar o robô no lote do pull-back", fake.sent.isEmpty())
+        val afterActive = requireNotNull(bindings.get(chat))
+        assertTrue(afterActive.paused)
+        assertEquals(clock - 30 * minute, afterActive.pausedAt)
+        assertTrue("corte salvo em automationSince continua na janela de 5 min", afterActive.automationSince < clock - 5 * minute)
+        assertTrue(hasInboundEvent("pb-own-30m"))
+
+        // 2) Pausa já vencida com automationSince no futuro: fala do dono de 20 min atrás impede auto-resume e renova a pausa.
+        fake.sent.clear()
+        db.dao().saveMessagingBinding(
+            afterActive.copy(
+                paused = true,
+                pausedAt = clock - 61 * minute,
+                lastSeenAt = farAhead,
+                automationSince = farAhead,
+                lastProcessedAt = farAhead,
+            ),
+        )
+        val owner20m = event("pb-own-20m", "Já confirmo para você", own = true, time = clock - 20 * minute)
+        val clientExp = event("pb-cli-exp", "oi", own = false, time = clock - 1_000L)
+        assertNull(processor().process(batch(owner20m, clientExp)))
+        assertTrue(fake.sent.isEmpty())
+        val afterExpired = requireNotNull(bindings.get(chat))
+        assertTrue(afterExpired.paused)
+        assertEquals(clock - 20 * minute, afterExpired.pausedAt)
+
+        // 3) Lote descartado (pauseForOwnerSpeechOfStaleBatch) com marcas no futuro: fala de 25 min atrás pausa a conversa.
+        val staleChat = "wa:" + "9".repeat(64)
+        db.dao().saveClient(ClientEntity("client-stale-pb", "Renato", ""))
+        bindings.observe(staleChat, "Renato", clock - 120 * minute)
+        assertTrue(bindings.link(staleChat, "client-stale-pb"))
+        assertTrue(bindings.resume(staleChat, 0))
+        db.dao().saveMessagingBinding(
+            requireNotNull(bindings.get(staleChat)).copy(
+                paused = false,
+                pausedAt = 0L,
+                lastSeenAt = farAhead,
+                automationSince = farAhead,
+                lastProcessedAt = farAhead,
+            ),
+        )
+        val staleOwner25m = event("pb-stale-own-25m", "Combinado, te espero", own = true, time = clock - 25 * minute)
+        val staleBatch = OperationalBatch(
+            staleChat,
+            OperationalIdentitySource.SHORTCUT,
+            "Renato",
+            listOf(staleOwner25m, event("pb-stale-cli", "oi", own = false, time = clock - 1_000L)),
+        )
+        assertNull(
+            OperationalMessageProcessor(db, fake, { true }, now = { clock }, snapshotCurrent = { false })
+                .process(staleBatch),
+        )
+        val afterStale = requireNotNull(bindings.get(staleChat))
+        assertTrue("lote descartado com marca futura precisa pausar pela fala do dono de 25 min atrás", afterStale.paused)
+        assertEquals(clock - 25 * minute, afterStale.pausedAt)
+        assertTrue(hasInboundEvent("pb-stale-own-25m"))
+
+        // 3b) Lote descartado em conversa já pausada com pausedAt futuro: fala de 15 min atrás corrige pausedAt.
+        db.dao().saveMessagingBinding(
+            afterStale.copy(paused = true, pausedAt = farAhead, automationSince = farAhead),
+        )
+        val staleOwner15m = event("pb-stale-own-15m", "Mandei lá no seu WhatsApp", own = true, time = clock - 15 * minute)
+        OperationalMessageProcessor(db, fake, { true }, now = { clock }).recordOwnerSpeechOfStaleBatch(
+            OperationalBatch(staleChat, OperationalIdentitySource.SHORTCUT, "Renato", listOf(staleOwner15m)),
+        )
+        assertEquals(clock - 15 * minute, bindings.get(staleChat)!!.pausedAt)
+    }
+
+    @Test fun `pull back of future marks still ignores old customer message over 5 minutes and normal resume ignores older owner speech`() = runBlocking {
+        val minute = 60_000L
+        val farAhead = clock + 3 * 60 * minute
+        val current = requireNotNull(bindings.get(chat))
+
+        // 1) Mesmo com receivedAt fresco (dentro da fila de 30 min), mensagem antiga de cliente (> 5 min) segue bloqueada pelo pull-back.
+        db.dao().saveMessagingBinding(
+            current.copy(
+                paused = false,
+                pausedAt = 0L,
+                lastSeenAt = farAhead,
+                automationSince = farAhead,
+                lastProcessedAt = farAhead,
+            ),
+        )
+        val oldClient6m = event("pb-ctrl-old-6m", "oi antigo", own = false, time = clock - 6 * minute)
+        assertNull(
+            processor().process(
+                batch(oldClient6m),
+                receivedAt = mapOf(oldClient6m.eventKey to oldClient6m.timestamp + 1_000L),
+            ),
+        )
+        assertTrue("mensagem de cliente de 6 min atrás não pode ser respondida após pull-back", fake.sent.isEmpty())
+        assertNull(db.dao().outboxMessage("reply:pb-ctrl-old-6m"))
+        assertFalse(bindings.get(chat)!!.paused)
+
+        // 2) Relógio normal (sem pull-back): fala do dono anterior ao resume continua ignorada nos caminhos normal e stale.
+        assertTrue(bindings.resume(chat, clock - 2 * minute))
+        val ownBeforeResume = event("pb-ctrl-own-old", "Já falei antes", own = true, time = clock - 20 * minute)
+        val clientAfterResume = event("pb-ctrl-cli-new", "oi", own = false, time = clock - 1_000L)
+        assertNull(
+            OperationalMessageProcessor(db, fake, { true }, now = { clock }, snapshotCurrent = { false })
+                .process(batch(ownBeforeResume, clientAfterResume)),
+        )
+        assertFalse("fala anterior ao resume normal não pausa no caminho stale", bindings.get(chat)!!.paused)
+
+        assertEquals(SendResult.Sent, processor().process(batch(ownBeforeResume, clientAfterResume)))
+        assertFalse("fala anterior ao resume normal não pausa no caminho ativo", bindings.get(chat)!!.paused)
+        assertEquals(1, fake.sent.size)
+    }
 }

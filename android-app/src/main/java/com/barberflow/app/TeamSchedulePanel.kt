@@ -28,7 +28,9 @@ import androidx.lifecycle.repeatOnLifecycle
 import com.barberflow.app.agenda.agendaNowEpochMs
 import com.barberflow.app.data.*
 import com.barberflow.app.ui.FeedbackNotice
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import java.time.*
@@ -36,6 +38,12 @@ import java.time.format.DateTimeFormatter
 import java.util.Locale
 
 private const val CLOCK_REFRESH_MS = 30_000L
+private const val DEFAULT_SCHEDULE_START = 540
+private const val DEFAULT_SCHEDULE_END = 1080
+private const val DEFAULT_LUNCH_START = 720
+private const val DEFAULT_LUNCH_END = 780
+private const val DEFAULT_BLOCK_START = 540
+private const val DEFAULT_BLOCK_END = 1080
 private val dayNames = listOf("Segunda-feira", "Terça-feira", "Quarta-feira", "Quinta-feira", "Sexta-feira", "Sábado", "Domingo")
 private fun clockLabel(minute: Int) = String.format(Locale.forLanguageTag("pt-BR"), "%02d:%02d", minute / 60, minute % 60)
 private val brazilDate = DateTimeFormatter.ofPattern("dd/MM/yyyy", Locale.forLanguageTag("pt-BR"))
@@ -48,6 +56,33 @@ private fun daysFromMask(mask: Int): Set<Int> =
 
 private fun workingHoursSnapshot(row: WorkingHoursEntity): String =
     "${row.professionalId}:${row.dayOfWeek}:${row.startMinute}:${row.endMinute}"
+
+private fun parseWorkingHoursSnapshot(snapshot: String?): Triple<Int, Int, Int>? {
+    val parts = snapshot?.split(':') ?: return null
+    if (parts.size < 4) return null
+    val dayOfWeek = parts[parts.size - 3].toIntOrNull()?.takeIf { it in 1..7 } ?: return null
+    val startMinute = parts[parts.size - 2].toIntOrNull() ?: return null
+    val endMinute = parts[parts.size - 1].toIntOrNull() ?: return null
+    return Triple(dayOfWeek, startMinute, endMinute)
+}
+
+private fun scheduleDraftWindowsSignature(
+    professionalId: String,
+    dayMask: Int,
+    start: Int,
+    end: Int,
+    breakStart: Int?,
+    breakEnd: Int?,
+): String {
+    val ranges = if (breakStart != null && breakEnd != null) {
+        listOf(start to breakStart, breakEnd to end)
+    } else {
+        listOf(start to end)
+    }
+    return daysFromMask(dayMask).sorted().flatMap { day ->
+        ranges.map { (from, until) -> "$professionalId:$day:$from:$until" }
+    }.joinToString("|")
+}
 
 private sealed interface PendingScheduleAction {
     data object None : PendingScheduleAction
@@ -189,11 +224,17 @@ fun TeamSchedulePanel(
     // Último valor gravado observado do horário em edição: acompanha troca externa sem apagar ajustes locais nem quebrar rotação.
     var editingSavedSnapshot by rememberSaveable { mutableStateOf<String?>(null) }
     var dayMask by rememberSaveable { mutableIntStateOf(0) }
-    var start by rememberSaveable { mutableIntStateOf(540) }
-    var end by rememberSaveable { mutableIntStateOf(1080) }
+    var start by rememberSaveable { mutableIntStateOf(DEFAULT_SCHEDULE_START) }
+    var end by rememberSaveable { mutableIntStateOf(DEFAULT_SCHEDULE_END) }
     var lunch by rememberSaveable { mutableStateOf(false) }
-    var lunchStart by rememberSaveable { mutableIntStateOf(720) }
-    var lunchEnd by rememberSaveable { mutableIntStateOf(780) }
+    var lunchStart by rememberSaveable { mutableIntStateOf(DEFAULT_LUNCH_START) }
+    var lunchEnd by rememberSaveable { mutableIntStateOf(DEFAULT_LUNCH_END) }
+    // Ponto de partida do rascunho: depois de salvar, as mesmas horas ficam prontas para o próximo dia e não contam como mudança.
+    var baseStart by rememberSaveable { mutableIntStateOf(DEFAULT_SCHEDULE_START) }
+    var baseEnd by rememberSaveable { mutableIntStateOf(DEFAULT_SCHEDULE_END) }
+    var baseLunch by rememberSaveable { mutableStateOf(false) }
+    var baseLunchStart by rememberSaveable { mutableIntStateOf(DEFAULT_LUNCH_START) }
+    var baseLunchEnd by rememberSaveable { mutableIntStateOf(DEFAULT_LUNCH_END) }
     var workingExpanded by rememberSaveable { mutableStateOf(true) }
     val lifecycleOwner = LocalLifecycleOwner.current
     var nowEpochMs by remember { mutableLongStateOf(agendaNowEpochMs()) }
@@ -219,11 +260,41 @@ fun TeamSchedulePanel(
         }
     }
     var allDay by rememberSaveable { mutableStateOf(true) }
-    var blockStart by rememberSaveable { mutableIntStateOf(540) }
-    var blockEnd by rememberSaveable { mutableIntStateOf(1080) }
+    var blockStart by rememberSaveable { mutableIntStateOf(DEFAULT_BLOCK_START) }
+    var blockEnd by rememberSaveable { mutableIntStateOf(DEFAULT_BLOCK_END) }
     var dateDialog by rememberSaveable { mutableStateOf(false) }
+    // Assinaturas do que ESTA tela mandou gravar: se girar no meio, limpa o rascunho assim que o dado chegar do banco.
+    var savingDraftSignature by rememberSaveable { mutableStateOf<String?>(null) }
+    var savingBlockSignature by rememberSaveable { mutableStateOf<String?>(null) }
     var pendingAction by rememberSaveable(stateSaver = PendingScheduleActionSaver) {
         mutableStateOf<PendingScheduleAction>(PendingScheduleAction.None)
+    }
+    fun resetWorkingDraft() {
+        editing = null
+        editingSavedSnapshot = null
+        dayMask = 0
+        start = baseStart
+        end = baseEnd
+        lunch = baseLunch
+        lunchStart = baseLunchStart
+        lunchEnd = baseLunchEnd
+        savingDraftSignature = null
+    }
+    fun workingDraftSaved() {
+        baseStart = start
+        baseEnd = end
+        baseLunch = lunch
+        baseLunchStart = lunchStart
+        baseLunchEnd = lunchEnd
+        resetWorkingDraft()
+    }
+    fun resetBlockDraft() {
+        datePicked = false
+        dateValue = scheduleToday(zone).toString()
+        allDay = true
+        blockStart = DEFAULT_BLOCK_START
+        blockEnd = DEFAULT_BLOCK_END
+        savingBlockSignature = null
     }
     LaunchedEffect(professionals.map { it.id }, initialProfessionalId) {
         if (professionals.none { it.id == selected }) {
@@ -242,10 +313,7 @@ fun TeamSchedulePanel(
         if (!hoursLoaded || selected.isEmpty()) return@LaunchedEffect
         val editingId = editing ?: return@LaunchedEffect
         if (editingRow == null) {
-            editing = null
-            editingSavedSnapshot = null
-            dayMask = 0
-            lunch = false
+            resetWorkingDraft()
             if ((pendingAction as? PendingScheduleAction.SaveDraft)?.replacingId == editingId) {
                 pendingAction = PendingScheduleAction.None
             }
@@ -256,6 +324,9 @@ fun TeamSchedulePanel(
                 start = editingRow.startMinute
                 end = editingRow.endMinute
                 lunch = false
+                lunchStart = DEFAULT_LUNCH_START
+                lunchEnd = DEFAULT_LUNCH_END
+                savingDraftSignature = null
                 editingSavedSnapshot = currentSnapshot
                 if ((pendingAction as? PendingScheduleAction.SaveDraft)?.replacingId == editingId) {
                     pendingAction = PendingScheduleAction.None
@@ -263,9 +334,44 @@ fun TeamSchedulePanel(
             }
         }
     }
-    // Dias marcados sem salvar ou edição de horário aberta contam como alteração pendente; padrões vazios da tela não.
-    // Lido aqui, na composição: lido só dentro do SideEffect, marcar um dia não redesenharia este trecho e o aviso não sairia.
-    val unsavedChanges = editing != null || dayMask != 0
+    LaunchedEffect(hoursLoaded, busy, selected, savingDraftSignature, hours) {
+        val signature = savingDraftSignature ?: return@LaunchedEffect
+        if (!hoursLoaded || busy || selected.isEmpty()) return@LaunchedEffect
+        val expected = signature.split('|').filter { it.isNotEmpty() }
+        val existingSnapshots = hours.mapTo(HashSet()) { workingHoursSnapshot(it) }
+        if (expected.isNotEmpty() && expected.all { it in existingSnapshots }) {
+            workingDraftSaved()
+        }
+    }
+    LaunchedEffect(busy, selected, savingBlockSignature, blocks) {
+        val signature = savingBlockSignature ?: return@LaunchedEffect
+        if (busy || selected.isEmpty()) return@LaunchedEffect
+        if (blocks.any { "${it.professionalId}:${it.startsAtEpochMs}:${it.endsAtEpochMs}" == signature }) {
+            resetBlockDraft()
+        }
+    }
+    // Qualquer ajuste diferente do padrão inicial (ou do horário carregado do banco, na edição) conta como alteração pendente.
+    // Lido aqui, na composição: lido só dentro do SideEffect, mudar um campo não redesenharia este trecho e o aviso não sairia.
+    val unsavedWorking = if (editing != null) {
+        val saved = editingRow?.let { Triple(it.dayOfWeek, it.startMinute, it.endMinute) }
+            ?: parseWorkingHoursSnapshot(editingSavedSnapshot)
+        if (saved != null) {
+            dayMask != (1 shl (saved.first - 1)) ||
+                start != saved.second ||
+                end != saved.third ||
+                lunch
+        } else {
+            dayMask != 0 || start != baseStart || end != baseEnd || lunch
+        }
+    } else {
+        dayMask != 0 ||
+            start != baseStart ||
+            end != baseEnd ||
+            lunch != baseLunch ||
+            (lunch && (lunchStart != baseLunchStart || lunchEnd != baseLunchEnd))
+    }
+    val unsavedBlock = (datePicked && dateValue != today.toString()) || !allDay
+    val unsavedChanges = unsavedWorking || unsavedBlock
     SideEffect { onUnsavedChangesChange(unsavedChanges) }
     Text("Horários de atendimento", style = MaterialTheme.typography.titleLarge)
     if (readError) {
@@ -291,7 +397,7 @@ fun TeamSchedulePanel(
         }
         DropdownMenu(expanded = chooser, onDismissRequest = { chooser = false }) {
             professionals.forEach { person -> DropdownMenuItem(text = { Text(person.name) }, onClick = {
-                selected = person.id; editing = null; editingSavedSnapshot = null; dayMask = 0; pendingAction = PendingScheduleAction.None; chooser = false
+                selected = person.id; resetWorkingDraft(); resetBlockDraft(); pendingAction = PendingScheduleAction.None; chooser = false
             }) }
         }
     }
@@ -299,12 +405,12 @@ fun TeamSchedulePanel(
         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             dayNames.forEachIndexed { index, day ->
                 FilterChip(selected = dayMask and (1 shl index) != 0, enabled = !busy, modifier = Modifier.semantics { contentDescription = day },
-                    onClick = { dayMask = dayMask xor (1 shl index) }, label = { Text(day.substringBefore('-').take(3)) })
+                    onClick = { savingDraftSignature = null; dayMask = dayMask xor (1 shl index) }, label = { Text(day.substringBefore('-').take(3)) })
             }
         }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            ScheduleTime("Abertura", start, !busy, Modifier.weight(1f)) { start = it }
-            ScheduleTime("Fechamento", end, !busy, Modifier.weight(1f), allowEndOfDay = true) { end = it }
+            ScheduleTime("Abertura", start, !busy, Modifier.weight(1f)) { savingDraftSignature = null; start = it }
+            ScheduleTime("Fechamento", end, !busy, Modifier.weight(1f), allowEndOfDay = true) { savingDraftSignature = null; end = it }
         }
         Row(
             modifier = Modifier
@@ -314,7 +420,7 @@ fun TeamSchedulePanel(
                     value = lunch,
                     enabled = !busy,
                     role = Role.Checkbox,
-                    onValueChange = { lunch = it },
+                    onValueChange = { savingDraftSignature = null; lunch = it },
                 ),
             horizontalArrangement = Arrangement.spacedBy(12.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -323,8 +429,8 @@ fun TeamSchedulePanel(
             Text("Tem intervalo?")
         }
         if (lunch) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            ScheduleTime("Início do intervalo", lunchStart, !busy, Modifier.weight(1f)) { lunchStart = it }
-            ScheduleTime("Fim do intervalo", lunchEnd, !busy, Modifier.weight(1f)) { lunchEnd = it }
+            ScheduleTime("Início do intervalo", lunchStart, !busy, Modifier.weight(1f)) { savingDraftSignature = null; lunchStart = it }
+            ScheduleTime("Fim do intervalo", lunchEnd, !busy, Modifier.weight(1f)) { savingDraftSignature = null; lunchEnd = it }
         }
         Button(enabled = !busy && selected.isNotEmpty() && dayMask != 0, onClick = {
             val person = selected
@@ -335,18 +441,43 @@ fun TeamSchedulePanel(
             val breakFrom = if (lunch) lunchStart else null
             val breakUntil = if (lunch) lunchEnd else null
             val draft = ScheduleDraft(daysFromMask(mask), from, until, breakFrom, breakUntil)
+            val expectedDraftSignature = if (replace == null) {
+                scheduleDraftWindowsSignature(person, mask, from, until, breakFrom, breakUntil).takeIf { sig ->
+                    val existingSnapshots = hours.mapTo(HashSet()) { workingHoursSnapshot(it) }
+                    sig.split('|').any { it.isNotEmpty() && it !in existingSnapshots }
+                }
+            } else {
+                null
+            }
+            savingDraftSignature = expectedDraftSignature
             execute {
-                when (val result = saveScheduleDraftCheckingConflicts(
-                    db = db,
-                    professional = person,
-                    draft = draft,
-                    replacing = replace,
-                    zone = zone,
-                    nowEpochMs = scheduleNowEpochMs(),
-                    force = false,
-                )) {
+                val result = try {
+                    // Sobrevive ao giro enquanto grava; na tela recriada, o rascunho limpa quando a jornada chegar do banco.
+                    withContext(NonCancellable) {
+                        saveScheduleDraftCheckingConflicts(
+                            db = db,
+                            professional = person,
+                            draft = draft,
+                            replacing = replace,
+                            zone = zone,
+                            nowEpochMs = scheduleNowEpochMs(),
+                            force = false,
+                        )
+                    }
+                } catch (error: Exception) {
+                    if (error !is CancellationException) {
+                        withContext(Dispatchers.Main) {
+                            if (savingDraftSignature == expectedDraftSignature) {
+                                savingDraftSignature = null
+                            }
+                        }
+                    }
+                    throw error
+                }
+                when (result) {
                     is ScheduleSaveResult.NeedsConfirmation -> {
                         withContext(Dispatchers.Main) {
+                            savingDraftSignature = null
                             pendingAction = PendingScheduleAction.SaveDraft(
                                 professionalId = person,
                                 replacingId = replace,
@@ -362,16 +493,14 @@ fun TeamSchedulePanel(
                     }
                     ScheduleSaveResult.Saved -> {
                         withContext(Dispatchers.Main) {
-                            editing = null
-                            editingSavedSnapshot = null
-                            dayMask = 0
+                            workingDraftSaved()
                         }
                         SCHEDULE_SAVED_MESSAGE
                     }
                 }
             }
         }) { Text(if (editing == null) "Salvar jornada" else "Salvar alteração") }
-        if (editing != null) TextButton(enabled = !busy, onClick = { editing = null; editingSavedSnapshot = null; dayMask = 0; lunch = false; pendingAction = PendingScheduleAction.None }) { Text("Cancelar edição") }
+        if (editing != null) TextButton(enabled = !busy, onClick = { resetWorkingDraft(); pendingAction = PendingScheduleAction.None }) { Text("Cancelar edição") }
         val ownHours = hours.filter { it.professionalId == selected }
         if (!readError && ownHours.isEmpty()) Text("Nenhum expediente cadastrado para este profissional.")
         ownHours.groupBy { it.dayOfWeek }.forEach { (day, rows) ->
@@ -384,7 +513,7 @@ fun TeamSchedulePanel(
                                 Text("${clockLabel(row.startMinute)}–${clockLabel(row.endMinute)}")
                                 Row {
                                     TextButton(enabled = !busy, onClick = {
-                                        editing = row.id; editingSavedSnapshot = workingHoursSnapshot(row); dayMask = 1 shl (day-1); start = row.startMinute; end = row.endMinute; lunch = false; workingExpanded = true
+                                        editing = row.id; editingSavedSnapshot = workingHoursSnapshot(row); dayMask = 1 shl (day-1); start = row.startMinute; end = row.endMinute; lunch = false; lunchStart = DEFAULT_LUNCH_START; lunchEnd = DEFAULT_LUNCH_END; savingDraftSignature = null; workingExpanded = true
                                     }) { Text("Editar horário") }
                                     TextButton(
                                         enabled = !busy,
@@ -429,7 +558,7 @@ fun TeamSchedulePanel(
                     value = allDay,
                     enabled = !busy,
                     role = Role.Checkbox,
-                    onValueChange = { allDay = it },
+                    onValueChange = { savingBlockSignature = null; allDay = it },
                 ),
             horizontalArrangement = Arrangement.spacedBy(12.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -438,8 +567,8 @@ fun TeamSchedulePanel(
             Text("Dia inteiro")
         }
         if (!allDay) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            ScheduleTime("Início", blockStart, !busy, Modifier.weight(1f)) { blockStart = it }
-            ScheduleTime("Fim", blockEnd, !busy, Modifier.weight(1f), allowEndOfDay = true) { blockEnd = it }
+            ScheduleTime("Início", blockStart, !busy, Modifier.weight(1f)) { savingBlockSignature = null; blockStart = it }
+            ScheduleTime("Fim", blockEnd, !busy, Modifier.weight(1f), allowEndOfDay = true) { savingBlockSignature = null; blockEnd = it }
         }
         Text("Agendamentos já marcados não são cancelados. Confira a agenda ao criar uma folga.")
         Button(enabled = !busy && selected.isNotEmpty(), onClick = {
@@ -449,19 +578,43 @@ fun TeamSchedulePanel(
             val from = blockStart
             val to = blockEnd
             val reason = if (full) "Folga — dia inteiro" else "Bloqueio manual"
+            val expectedBlockSignature = runCatching { scheduleBlockRange(date, zone, full, from, to) }
+                .getOrNull()
+                ?.let { "$person:${it.first}:${it.second}" }
+                ?.takeIf { sig ->
+                    blocks.none { "${it.professionalId}:${it.startsAtEpochMs}:${it.endsAtEpochMs}" == sig }
+                }
+            savingBlockSignature = expectedBlockSignature
             execute {
-                val range = scheduleBlockRange(date, zone, full, from, to)
-                when (val result = saveTimeBlockCheckingConflicts(
-                    db = db,
-                    professional = person,
-                    startsAtEpochMs = range.first,
-                    endsAtEpochMs = range.second,
-                    reason = reason,
-                    nowEpochMs = scheduleNowEpochMs(),
-                    force = false,
-                )) {
+                val (result, range) = try {
+                    val computedRange = scheduleBlockRange(date, zone, full, from, to)
+                    // Sobrevive ao giro enquanto grava; na tela recriada, o rascunho limpa quando o bloqueio chegar do banco.
+                    val saveResult = withContext(NonCancellable) {
+                        saveTimeBlockCheckingConflicts(
+                            db = db,
+                            professional = person,
+                            startsAtEpochMs = computedRange.first,
+                            endsAtEpochMs = computedRange.second,
+                            reason = reason,
+                            nowEpochMs = scheduleNowEpochMs(),
+                            force = false,
+                        )
+                    }
+                    saveResult to computedRange
+                } catch (error: Exception) {
+                    if (error !is CancellationException) {
+                        withContext(Dispatchers.Main) {
+                            if (savingBlockSignature == expectedBlockSignature) {
+                                savingBlockSignature = null
+                            }
+                        }
+                    }
+                    throw error
+                }
+                when (result) {
                     is ScheduleSaveResult.NeedsConfirmation -> {
                         withContext(Dispatchers.Main) {
+                            savingBlockSignature = null
                             pendingAction = PendingScheduleAction.SaveBlock(
                                 professionalId = person,
                                 startsAtEpochMs = range.first,
@@ -472,7 +625,12 @@ fun TeamSchedulePanel(
                         }
                         ""
                     }
-                    ScheduleSaveResult.Saved -> throw FeedbackNotice(BLOCK_SAVED_NOTICE)
+                    ScheduleSaveResult.Saved -> {
+                        withContext(Dispatchers.Main) {
+                            resetBlockDraft()
+                        }
+                        throw FeedbackNotice(BLOCK_SAVED_NOTICE)
+                    }
                 }
             }
         }) { Text("Salvar bloqueio") }
@@ -486,13 +644,14 @@ fun TeamSchedulePanel(
                         val to = Instant.ofEpochMilli(block.endsAtEpochMs).atZone(zone)
                         Text(from.format(brazilDate), style = MaterialTheme.typography.titleSmall)
                         Text(if (from.toLocalTime() == LocalTime.MIDNIGHT && to.toLocalTime() == LocalTime.MIDNIGHT && to.toLocalDate() == from.toLocalDate().plusDays(1)) "Dia inteiro" else "${from.format(DateTimeFormatter.ofPattern("HH:mm"))} até ${to.format(DateTimeFormatter.ofPattern("dd/MM/yyyy HH:mm"))}")
-                        ScheduleRemove("Remover bloqueio", "Este período ficará disponível conforme a jornada do profissional.", !busy) { execute { db.dao().deleteTimeBlock(block.id); "Bloqueio removido." } }
+                        ScheduleRemove("Remover bloqueio", "Este período ficará disponível conforme a jornada do profissional.", !busy) { execute { withContext(NonCancellable) { db.dao().deleteTimeBlock(block.id) }; "Bloqueio removido." } }
                     }
                 }
             }
         }
     }
     if (dateDialog) ScheduleDate(LocalDate.parse(dateValue), { dateDialog = false }) { picked ->
+        savingBlockSignature = null
         datePicked = picked != today
         dateValue = picked.toString()
         dateDialog = false
@@ -512,14 +671,16 @@ fun TeamSchedulePanel(
                             onClick = {
                                 pendingAction = PendingScheduleAction.None
                                 execute {
-                                    when (val result = deleteWorkingHoursCheckingConflicts(
-                                        db = db,
-                                        professional = activePending.professionalId,
-                                        workingHoursId = activePending.workingHoursId,
-                                        zone = zone,
-                                        nowEpochMs = scheduleNowEpochMs(),
-                                        force = false,
-                                    )) {
+                                    when (val result = withContext(NonCancellable) {
+                                        deleteWorkingHoursCheckingConflicts(
+                                            db = db,
+                                            professional = activePending.professionalId,
+                                            workingHoursId = activePending.workingHoursId,
+                                            zone = zone,
+                                            nowEpochMs = scheduleNowEpochMs(),
+                                            force = false,
+                                        )
+                                    }) {
                                         is ScheduleSaveResult.NeedsConfirmation -> {
                                             withContext(Dispatchers.Main) {
                                                 pendingAction = activePending.copy(affectedCount = result.affectedCount)
@@ -529,10 +690,7 @@ fun TeamSchedulePanel(
                                         ScheduleSaveResult.Saved -> {
                                             withContext(Dispatchers.Main) {
                                                 if (editing == activePending.workingHoursId) {
-                                                    editing = null
-                                                    editingSavedSnapshot = null
-                                                    dayMask = 0
-                                                    lunch = false
+                                                    resetWorkingDraft()
                                                 }
                                             }
                                             WORKING_HOURS_REMOVED_MESSAGE
@@ -555,20 +713,19 @@ fun TeamSchedulePanel(
                             onClick = {
                                 pendingAction = PendingScheduleAction.None
                                 execute {
-                                    deleteWorkingHoursCheckingConflicts(
-                                        db = db,
-                                        professional = activePending.professionalId,
-                                        workingHoursId = activePending.workingHoursId,
-                                        zone = zone,
-                                        nowEpochMs = scheduleNowEpochMs(),
-                                        force = true,
-                                    )
+                                    withContext(NonCancellable) {
+                                        deleteWorkingHoursCheckingConflicts(
+                                            db = db,
+                                            professional = activePending.professionalId,
+                                            workingHoursId = activePending.workingHoursId,
+                                            zone = zone,
+                                            nowEpochMs = scheduleNowEpochMs(),
+                                            force = true,
+                                        )
+                                    }
                                     withContext(Dispatchers.Main) {
                                         if (editing == activePending.workingHoursId) {
-                                            editing = null
-                                            editingSavedSnapshot = null
-                                            dayMask = 0
-                                            lunch = false
+                                            resetWorkingDraft()
                                         }
                                     }
                                     WORKING_HOURS_REMOVED_MESSAGE
@@ -597,19 +754,19 @@ fun TeamSchedulePanel(
                                 breakEnd = activePending.breakEnd,
                             )
                             execute {
-                                saveScheduleDraftCheckingConflicts(
-                                    db = db,
-                                    professional = activePending.professionalId,
-                                    draft = draft,
-                                    replacing = activePending.replacingId,
-                                    zone = zone,
-                                    nowEpochMs = scheduleNowEpochMs(),
-                                    force = true,
-                                )
+                                withContext(NonCancellable) {
+                                    saveScheduleDraftCheckingConflicts(
+                                        db = db,
+                                        professional = activePending.professionalId,
+                                        draft = draft,
+                                        replacing = activePending.replacingId,
+                                        zone = zone,
+                                        nowEpochMs = scheduleNowEpochMs(),
+                                        force = true,
+                                    )
+                                }
                                 withContext(Dispatchers.Main) {
-                                    editing = null
-                                    editingSavedSnapshot = null
-                                    dayMask = 0
+                                    workingDraftSaved()
                                 }
                                 SCHEDULE_SAVED_MESSAGE
                             }
@@ -628,16 +785,38 @@ fun TeamSchedulePanel(
                         enabled = !busy,
                         onClick = {
                             pendingAction = PendingScheduleAction.None
+                            val expectedBlockSignature =
+                                "${activePending.professionalId}:${activePending.startsAtEpochMs}:${activePending.endsAtEpochMs}"
+                                    .takeIf { sig ->
+                                        blocks.none { "${it.professionalId}:${it.startsAtEpochMs}:${it.endsAtEpochMs}" == sig }
+                                    }
+                            savingBlockSignature = expectedBlockSignature
                             execute {
-                                saveTimeBlockCheckingConflicts(
-                                    db = db,
-                                    professional = activePending.professionalId,
-                                    startsAtEpochMs = activePending.startsAtEpochMs,
-                                    endsAtEpochMs = activePending.endsAtEpochMs,
-                                    reason = activePending.reason,
-                                    nowEpochMs = scheduleNowEpochMs(),
-                                    force = true,
-                                )
+                                try {
+                                    withContext(NonCancellable) {
+                                        saveTimeBlockCheckingConflicts(
+                                            db = db,
+                                            professional = activePending.professionalId,
+                                            startsAtEpochMs = activePending.startsAtEpochMs,
+                                            endsAtEpochMs = activePending.endsAtEpochMs,
+                                            reason = activePending.reason,
+                                            nowEpochMs = scheduleNowEpochMs(),
+                                            force = true,
+                                        )
+                                    }
+                                } catch (error: Exception) {
+                                    if (error !is CancellationException) {
+                                        withContext(Dispatchers.Main) {
+                                            if (savingBlockSignature == expectedBlockSignature) {
+                                                savingBlockSignature = null
+                                            }
+                                        }
+                                    }
+                                    throw error
+                                }
+                                withContext(Dispatchers.Main) {
+                                    resetBlockDraft()
+                                }
                                 throw FeedbackNotice(BLOCK_SAVED_NOTICE)
                             }
                         },

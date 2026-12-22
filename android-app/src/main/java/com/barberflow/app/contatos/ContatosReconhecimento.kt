@@ -161,19 +161,22 @@ internal fun reconhecerContatos(
     clientes: List<ClientEntity>,
     conversas: List<MessagingBindingEntity>,
 ): List<ContatoReconhecido> {
+    // Cada nome é normalizado uma vez só.
+    val chavesPorNome = HashMap<String, String>()
+    fun chaveDe(nome: String): String = chavesPorNome.getOrPut(nome) { contactNameKey(nome) }
     val clientesPorId = clientes.associateBy { it.id }
     val porTelefone = ProcuraPorTelefone(clientes)
     val conversasPorNome: Map<String, List<MessagingBindingEntity>> = conversas
         .filter { !isContactPreBlock(it) && isMatchableLabel(it.displayLabel) }
-        .groupBy { contactNameKey(it.displayLabel) }
+        .groupBy { chaveDe(it.displayLabel) }
         .mapValues { (_, lista) -> lista.sortedBy { it.conversationId } }
     val marcadores: Set<String> = conversas.filter { isContactPreBlock(it) }.map { it.conversationId }.toSet()
     val conversasPorCliente: Map<String?, Int> = conversas.groupingBy { it.clientId }.eachCount()
-    val contatosPorNome: Map<String, List<ContatoCelular>> = contatos.groupBy { contactNameKey(it.nome) }
+    val contatosPorNome: Map<String, List<ContatoCelular>> = contatos.groupBy { chaveDe(it.nome) }
     val nomesRepetidos: Set<String> = contatosPorNome.filterValues { !saoMesmaPessoa(it) }.keys
 
     return contatos.map { contato ->
-        val chaveDoNome = contactNameKey(contato.nome)
+        val chaveDoNome = chaveDe(contato.nome)
         val grupo = contatosPorNome.getValue(chaveDoNome)
         val repetido = chaveDoNome in nomesRepetidos
         val conversasDoNome = if (isMatchableLabel(contato.nome)) conversasPorNome[chaveDoNome].orEmpty() else emptyList()

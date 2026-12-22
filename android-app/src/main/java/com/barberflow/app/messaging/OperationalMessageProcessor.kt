@@ -344,8 +344,8 @@ class OperationalMessageProcessor(
             val canAutoResume = expiredPause && wasEnabled && enabled()
             val afterResumeBinding = if (canAutoResume) {
                 val ownerSpeechCutoff = maxOf(
-                    effectiveClockMark(loadedBinding!!.pausedAt, currentTime),
-                    effectiveClockMark(loadedBinding.automationSince, currentTime),
+                    effectiveOwnClockMark(loadedBinding!!.pausedAt, currentTime),
+                    effectiveOwnClockMark(loadedBinding.automationSince, currentTime),
                 )
                 val hasNewOwnerSpeech = eventsAndCarried.any { event ->
                     event.own &&
@@ -374,6 +374,8 @@ class OperationalMessageProcessor(
             } else {
                 null
             }
+            // No lote em que automationSince veio do futuro e foi puxado para 5 min, a fala do dono dos últimos 60 min continua valendo.
+            val ownAutomationSince = afterResumeBinding?.let { effectiveOwnClockMark(it.automationSince, currentTime) } ?: 0L
             if (initialBinding == null || initialBinding.paused || missingLinkedClient || duplicateLinkedClient || disabled) {
                 if (!snapshotCurrent()) throw StaleBatchException()
                 cancelAllPending()
@@ -383,7 +385,7 @@ class OperationalMessageProcessor(
                 for (event in eventsAndCarried) {
                     if (dao.insertEvent(InboundEventEntity(event.eventKey, currentTime)) != -1L) {
                         if (event.own) {
-                            if ((initialBinding == null || event.timestamp > initialBinding.automationSince) &&
+                            if ((initialBinding == null || event.timestamp > ownAutomationSince) &&
                                 isHumanOwnSpeech(batch.identityHash, event)
                             ) {
                                 ownSeen = true
@@ -445,7 +447,7 @@ class OperationalMessageProcessor(
             var unseenOwn = false
             var unseenOwnAt = 0L
             var newOwnEcho = false
-            for (event in eventsAndCarried.filter { it.own && it.timestamp > initialBinding.automationSince }) {
+            for (event in eventsAndCarried.filter { it.own && it.timestamp > ownAutomationSince }) {
                 if (dao.insertEvent(InboundEventEntity(event.eventKey, currentTime)) != -1L) {
                     if (isHumanOwnSpeech(batch.identityHash, event)) {
                         unseenOwn = true
@@ -1262,8 +1264,8 @@ class OperationalMessageProcessor(
             ) {
                 return@withTransaction
             }
-            val effectiveAutomationSince = effectiveClockMark(binding.automationSince, currentTime)
-            val effectivePausedAt = effectiveClockMark(binding.pausedAt, currentTime)
+            val effectiveAutomationSince = effectiveOwnClockMark(binding.automationSince, currentTime)
+            val effectivePausedAt = effectiveOwnClockMark(binding.pausedAt, currentTime)
             var ownerSpoke = false
             var ownerSpokeAt = 0L
             for (event in ownEvents) {
@@ -1309,14 +1311,17 @@ class OperationalMessageProcessor(
      * Encerra confirmações PENDING deste lote quando a bandeja continuou ilegível até o limite de tentativas
      * (ou sem autorização) e a resposta não vai mais sair, gravando o aviso ao dono para cada uma ainda não avisada.
      */
-    internal suspend fun cancelPendingConfirmationsOfStaleBatch(batch: OperationalBatch) {
+    internal suspend fun cancelPendingConfirmationsOfStaleBatch(
+        batch: OperationalBatch,
+        allInConversation: Boolean = false,
+    ) {
         DataMaintenanceLock.withProcessingIfIdle {
             if (!batch.identityHash.matches(IDENTITY_HASH_REGEX)) return@withProcessingIfIdle Unit
             val batchOutboxIds = batch.events.asSequence()
                 .filter { !it.own && !it.media }
                 .map { "reply:${it.eventKey}" }
                 .toSet()
-            if (batchOutboxIds.isEmpty()) return@withProcessingIfIdle Unit
+            if (!allInConversation && batchOutboxIds.isEmpty()) return@withProcessingIfIdle Unit
             val cancelled = mutableListOf<String>()
             var clientId: String? = null
             db.withTransaction {
@@ -1324,7 +1329,7 @@ class OperationalMessageProcessor(
                 val binding = dao.messagingBinding(batch.identityHash)
                 if (binding?.blocked == true) return@withTransaction
                 for (row in dao.pendingConfirmations(batch.identityHash)) {
-                    if (row.id in batchOutboxIds && dao.cancelOutboxById(row.id) == 1) {
+                    if ((allInConversation || row.id in batchOutboxIds) && dao.cancelOutboxById(row.id) == 1) {
                         cancelled += row.id
                     }
                 }

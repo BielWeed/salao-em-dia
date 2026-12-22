@@ -7,6 +7,7 @@ import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.text.AnnotatedString
 import com.barberflow.app.conversation.ConversationStyles
+import com.barberflow.app.data.businessNameOf
 import com.barberflow.app.ui.FreshSandboxRunner
 import com.barberflow.app.ui.ShellHarness
 import com.barberflow.app.ui.ShellTestActivity
@@ -20,6 +21,9 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.annotation.Config
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import kotlin.concurrent.thread
 
 /**
  * Testes de regressão em Robolectric/Compose para o painel Mensagens do robô (SettingsPanel):
@@ -40,6 +44,26 @@ class SettingsPanelDefectsTest : ShellHarness() {
         active.recreate()
         settle()
         return active.get()
+    }
+
+    private fun <T> awaitDb(read: suspend () -> T, ok: (T) -> Boolean): T {
+        var value = runBlocking { read() }
+        var tries = 0
+        while (!ok(value) && tries++ < 40) {
+            Thread.sleep(25)
+            settle()
+            value = runBlocking { read() }
+        }
+        return value
+    }
+
+    private fun awaitCondition(message: String, condition: () -> Boolean) {
+        var tries = 0
+        while (!condition() && tries++ < 40) {
+            Thread.sleep(25)
+            settle()
+        }
+        assertTrue(message, condition())
     }
 
     private fun blockTableWrites(table: String) {
@@ -402,5 +426,109 @@ class SettingsPanelDefectsTest : ShellHarness() {
         rotatedTimeout.shows("Para o robô funcionar", "Mensagens do robô")
         rotatedTimeout.doesNotShow("Sair sem salvar?")
         assertFalse(rotatedTimeout.isFinishing)
+    }
+
+    @Test
+    fun `rotating while saving message settings finishes saving and clears unsaved indicator`() {
+        val activity = launch(AppNavigationState().navigate(Destination.InstalacaoItem(InstallItem.MENSAGENS)))
+        activity.shows("Seu salão", "Nome do salão", "Salvar nome")
+
+        // 1) Nome do salão: girar no meio da gravação conclui o salvamento e limpa "Alteração não salva".
+        activity.setText("Nome do salão", "Salão do Téo")
+        activity.shows("Alteração não salva")
+
+        val rotatedAfterName: ShellTestActivity
+        val holdName = CountDownLatch(1)
+        val holdingName = CountDownLatch(1)
+        val nameBlocker = thread { db.runInTransaction { holdingName.countDown(); holdName.await(20, TimeUnit.SECONDS) } }
+        try {
+            assertTrue(holdingName.await(10, TimeUnit.SECONDS))
+            activity.click("Salvar nome")
+            Thread.sleep(100)
+            rotatedAfterName = recreateActivity()
+        } finally {
+            holdName.countDown()
+            nameBlocker.join(10_000)
+        }
+
+        val savedName = awaitDb(
+            { businessNameOf(db.dao().conversationPreferences()?.frameTitle.orEmpty()) },
+            { it == "Salão do Téo" },
+        )
+        assertEquals("a gravação do nome do salão tem de sobreviver ao giro", "Salão do Téo", savedName)
+        rotatedAfterName.shows("Seu salão", "Nome do salão")
+        awaitCondition("Alteração não salva precisa sumir após o nome salvo chegar do banco") {
+            texts(rotatedAfterName).none { it == "Alteração não salva" }
+        }
+        assertEquals("Salão do Téo", rotatedAfterName.editableText("Nome do salão"))
+
+        // 2) Pagamento Pix com máscara: girar no meio conclui, normaliza o campo e limpa "Alteração não salva".
+        rotatedAfterName.click("Pix")
+        rotatedAfterName.setText("Sua chave Pix", "(34) 99876-5432")
+        rotatedAfterName.shows("Alteração não salva")
+
+        val rotatedAfterPix: ShellTestActivity
+        val holdPix = CountDownLatch(1)
+        val holdingPix = CountDownLatch(1)
+        val pixBlocker = thread { db.runInTransaction { holdingPix.countDown(); holdPix.await(20, TimeUnit.SECONDS) } }
+        try {
+            assertTrue(holdingPix.await(10, TimeUnit.SECONDS))
+            rotatedAfterName.clickLast("Salvar")
+            Thread.sleep(100)
+            rotatedAfterPix = recreateActivity()
+        } finally {
+            holdPix.countDown()
+            pixBlocker.join(10_000)
+        }
+
+        val savedPrefs = awaitDb(
+            { db.dao().conversationPreferences() },
+            { it?.paymentMode == "PIX" && it.pixKey == "+5534998765432" },
+        )
+        assertEquals("PIX", savedPrefs?.paymentMode)
+        assertEquals("+5534998765432", savedPrefs?.pixKey)
+        rotatedAfterPix.shows("Pagamento", "Sua chave Pix")
+        awaitCondition("Alteração não salva do Pix precisa sumir e a chave normalizada precisa aparecer") {
+            texts(rotatedAfterPix).none { it == "Alteração não salva" } &&
+                rotatedAfterPix.editableText("Sua chave Pix") == "+5534998765432"
+        }
+
+        rotatedAfterPix.onBackPressedDispatcher.onBackPressed()
+        settle()
+        rotatedAfterPix.shows("Para o robô funcionar", "Mensagens do robô")
+        rotatedAfterPix.doesNotShow("Sair sem salvar?")
+    }
+
+    @Test
+    fun `leaving message settings while saving finishes writing to database`() {
+        val activity = launch(AppNavigationState().navigate(Destination.InstalacaoItem(InstallItem.MENSAGENS)))
+        activity.shows("Jeito de falar", "Mais opções")
+        activity.click("Mais opções")
+        activity.shows("Contagens neste aparelho", "Autorizo guardar estas contagens neste aparelho.")
+
+        val consentCheckbox = roots(activity).first().walk()
+            .first { it.config.contains(SemanticsProperties.ToggleableState) }
+
+        val hold = CountDownLatch(1)
+        val holding = CountDownLatch(1)
+        val blocker = thread { db.runInTransaction { holding.countDown(); hold.await(20, TimeUnit.SECONDS) } }
+        try {
+            assertTrue(holding.await(10, TimeUnit.SECONDS))
+            check(consentCheckbox.config[SemanticsActions.OnClick].action!!.invoke()) { "checkbox de contagens recusou o toque" }
+            settle()
+            Thread.sleep(100)
+            activity.onBackPressedDispatcher.onBackPressed()
+            settle()
+            activity.shows("Para o robô funcionar", "Mensagens do robô")
+        } finally {
+            hold.countDown()
+            blocker.join(10_000)
+        }
+
+        val savedConsent = awaitDb(
+            { db.dao().conversationPreferences()?.metricsConsent },
+            { it == true },
+        )
+        assertEquals("sair da tela durante a gravação não pode cancelar o salvamento", true, savedConsent)
     }
 }

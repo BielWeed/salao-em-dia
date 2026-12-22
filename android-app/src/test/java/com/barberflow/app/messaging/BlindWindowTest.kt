@@ -1346,4 +1346,93 @@ class BlindWindowTest {
             posted.bigText(),
         )
     }
+
+    @Test
+    fun `retryPending discards pending notice older than 24 hours and still delivers a recent one while paused by owner`() {
+        val windowFrom = baseClock
+        clock = windowFrom
+
+        // Parte A: janela com mais de 24 h -> descarta a postagem pendente em vez de aparecer dias depois.
+        assertTrue(BlindWindowNotice(context, now = { clock }).record(windowFrom, chatAna, "Ana"))
+        simulateProcessDeathWithBlindNoticeDiskPreserved()
+
+        clock = windowFrom + BlindWindowNotice.PENDING_MAX_AGE_MS + 1L
+        val controllerOld = Robolectric.buildService(WhatsAppNotificationService::class.java).create()
+        try {
+            val service = controllerOld.get()
+            service.clock = { clock }
+            service.activeNotificationsProvider = { emptyArray() }
+            service.onListenerConnected()
+            flushNotice()
+            assertNull("aviso pendente de janela com mais de 24 h deve ser descartado", notice())
+        } finally {
+            controllerOld.destroy()
+        }
+        clock = windowFrom + 10 * minute
+        assertFalse(
+            "após descartado, o aviso antigo não pode voltar a ser agendado",
+            BlindWindowNotice(context, now = { clock }).retryPending(),
+        )
+        flushNotice()
+        assertNull(notice())
+
+        // Parte B: dentro de 24 h o aviso sai na reconexão, mesmo com o robô pausado: esperar a pausa acabar o deixaria sem quem o postasse.
+        BlindWindowNotice(context).clear()
+        clock = windowFrom
+        assertTrue(BlindWindowNotice(context, now = { clock }).record(windowFrom, chatJoao, "João"))
+        simulateProcessDeathWithBlindNoticeDiskPreserved()
+
+        settings().paused = true
+        clock = windowFrom + 2 * 60 * minute
+        val controllerPaused = Robolectric.buildService(WhatsAppNotificationService::class.java).create()
+        try {
+            val service = controllerPaused.get()
+            service.clock = { clock }
+            service.activeNotificationsProvider = { emptyArray() }
+            service.onListenerConnected()
+            flushNotice()
+        } finally {
+            controllerPaused.destroy()
+        }
+        val posted = requireNotNull(notice())
+        assertEquals("1 cliente ficou sem resposta", posted.title())
+        assertEquals(
+            "O robô ficou parado e não deu tempo de responder: João. Responda pelo WhatsApp.",
+            posted.bigText(),
+        )
+    }
+
+    @Test
+    fun `retryPending still delivers pending notice up to 24 hours when robot is running and does not repeat`() {
+        val windowFrom = baseClock
+        clock = windowFrom
+        assertTrue(BlindWindowNotice(context, now = { clock }).record(windowFrom, chatAna, "Ana"))
+        simulateProcessDeathWithBlindNoticeDiskPreserved()
+
+        // Exatamente 24 h depois, com o robô rodando: entrega normalmente.
+        clock = windowFrom + BlindWindowNotice.PENDING_MAX_AGE_MS
+        val controller = Robolectric.buildService(WhatsAppNotificationService::class.java).create()
+        try {
+            val service = controller.get()
+            service.clock = { clock }
+            service.activeNotificationsProvider = { emptyArray() }
+            service.onListenerConnected()
+            flushNotice()
+            val posted = requireNotNull(notice())
+            assertEquals("1 cliente ficou sem resposta", posted.title())
+            assertEquals(
+                "O robô ficou parado e não deu tempo de responder: Ana. Responda pelo WhatsApp.",
+                posted.bigText(),
+            )
+
+            // Já entregue: não repete na próxima reconexão nem em chamada direta.
+            manager.cancel(BlindWindowNotice.NOTIFICATION_ID)
+            service.onListenerConnected()
+            assertFalse(BlindWindowNotice(context, now = { clock }).retryPending())
+            flushNotice()
+            assertNull(notice())
+        } finally {
+            controller.destroy()
+        }
+    }
 }

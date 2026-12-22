@@ -432,3 +432,11 @@ internal fun pulledBackClockMark(now: Long): Long =
 
 internal fun effectiveClockMark(mark: Long, now: Long): Long =
     if (mark - now > FUTURE_GENERATION_TOLERANCE_MS) pulledBackClockMark(now) else mark
+
+// Para fala do dono quando a marca veio do futuro: mantém a janela de 60 min sem afrouxar o corte de 5 min do cliente.
+internal fun effectiveOwnClockMark(mark: Long, now: Long): Long =
+    if (mark - now > FUTURE_GENERATION_TOLERANCE_MS) {
+        (now - OperationalEventAge.OWN_OBSERVABLE_MS - 1L).coerceAtLeast(0L)
+    } else {
+        mark
+    }

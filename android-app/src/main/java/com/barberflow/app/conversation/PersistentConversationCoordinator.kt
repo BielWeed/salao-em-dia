@@ -1121,7 +1121,8 @@ class PersistentConversationCoordinator(
             if (input == "voltar") return appointmentsMenu(conversationId, clientId, now, menusOnly)
                 .let { it.copy(menuRebuilt = it.session.step == Step.SERVICE) }
             if (menusOnly && optionNumber == 0) return mainMenu(conversationId, now, engine)
-            if (menuUndelivered && isOptionNumber) {
+            // Palavras exatas só valem depois que o cartão ACTION chega ao cliente, igual aos números.
+            if (menuUndelivered && (isOptionNumber || input == "reagendar" || input == "cancelar")) {
                 val target = snapshot.target
                 val booking = target?.let { db.dao().appointment(it.id) }
                 if (target == null || booking == null || !validBooking(booking, clientId, now) || !bookingMatchesChoice(booking, target)) {

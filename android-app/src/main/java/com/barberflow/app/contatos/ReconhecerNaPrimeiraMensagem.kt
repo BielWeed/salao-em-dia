@@ -107,6 +107,16 @@ internal suspend fun gravarEscolhaDoDono(dao: BarberDao, eventKey: String, agora
     gravarMarcaComHora(dao, eventKey, if (ultima == null) agora else maxOf(agora, ultima + 1))
 }
 
+/**
+ * A agenda provou que os pedidos [deOutraPessoa] não são desta conversa: guarda a resposta com a hora do mais novo DELES, e não a de
+ * agora, para que um bloqueio mais novo pedido com outro nome da mesma pessoa continue valendo. Nunca volta uma escolha posterior.
+ */
+private suspend fun soltarDosPedidos(dao: BarberDao, conversationId: String, deOutraPessoa: List<MessagingBindingEntity>) {
+    val pedidos = deOutraPessoa.maxOf { dao.inboundEventAt(marcadoEventKey(it.conversationId)) ?: 0L }
+    val chave = soltaEventKey(conversationId)
+    gravarMarcaComHora(dao, chave, maxOf(pedidos, dao.inboundEventAt(chave) ?: 0L))
+}
+
 /** O marcador foi apagado: as marcas dele saem junto. */
 internal suspend fun apagarMarcasDoMarcador(dao: BarberDao, marcadorId: String) {
     dao.deleteInboundEvent(variosEventKey(marcadorId))
@@ -263,8 +273,8 @@ internal suspend fun reconhecerNaPrimeiraMensagem(
             return true
         }
         // A agenda provou que os pedidos guardados são de outra pessoa. O telefone que provou isso some do rótulo agora, então a
-        // resposta fica gravada: sem ela, a próxima mensagem bloquearia. Bloqueio pedido DEPOIS disto volta a valer.
-        gravarEscolhaDoDono(dao, soltaEventKey(id), now)
+        // resposta fica gravada: sem ela, a próxima mensagem bloquearia. Bloqueio mais novo que esses pedidos continua valendo.
+        soltarDosPedidos(dao, id, validos)
     }
 
     val (cliente, origem) = candidatoDosContatos(db, chave) ?: return false
@@ -328,7 +338,13 @@ internal suspend fun bloquearAoMudarRotulo(
     if (marcadores.isEmpty()) return false
     val clienteDaConversa = atual.clientId?.let { dao.client(it) }
     val validos = marcadoresSemOutraPessoa(marcadores, agenda, keyNova, atual.displayLabel, clienteDaConversa)
-    if (validos.isEmpty()) return false
+    if (validos.isEmpty()) {
+        // A agenda provou que os pedidos guardados são de outra pessoa e o telefone vai sumir do rótulo; guarda a resposta.
+        if (agenda is LeituraContatos.Lidos) {
+            soltarDosPedidos(dao, atual.conversationId, marcadores)
+        }
+        return false
+    }
     val consumido = validos.firstOrNull { atual.clientId != null && it.clientId == atual.clientId }
         ?: validos.firstOrNull { it.clientId == null }
     if (consumido != null) {

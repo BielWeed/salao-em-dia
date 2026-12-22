@@ -244,6 +244,42 @@ internal class RobotAlerts(
         return builder.build()
     }
 
+    /**
+     * O arquivo de dados se danificou e o robô foi desligado: avisa mesmo com o app fechado. Não passa por [raise], que só fala
+     * com o robô ligado. Nunca lança.
+     */
+    fun raiseDataDamaged() {
+        try {
+            if (!canPost(context)) return
+            ensureChannels()
+            val open = PendingIntent.getActivity(
+                context,
+                DATA_DAMAGED_ID,
+                Intent(context, MainActivity::class.java)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP),
+                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+            )
+            val notification = NotificationCompat.Builder(context, CHANNEL_PARADO)
+                .setSmallIcon(R.drawable.ic_stat_robo)
+                .setContentTitle(TITLE_DATA_DAMAGED)
+                .setContentText(TEXT_DATA_DAMAGED)
+                .setStyle(NotificationCompat.BigTextStyle().bigText(TEXT_DATA_DAMAGED))
+                .setContentIntent(open)
+                .setAutoCancel(true)
+                .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+                .setCategory(NotificationCompat.CATEGORY_STATUS)
+                .setPriority(NotificationCompat.PRIORITY_HIGH)
+                .build()
+            context.getSystemService(NotificationManager::class.java)?.notify(DATA_DAMAGED_ID, notification)
+        } catch (error: Exception) {
+            Log.w(TAG, "aviso de dados danificados não saiu: ${error.javaClass.simpleName}")
+        }
+    }
+
+    fun cancelDataDamaged() {
+        runCatching { context.getSystemService(NotificationManager::class.java)?.cancel(DATA_DAMAGED_ID) }
+    }
+
     /** Também usado pelo lembrete do teste grátis, que sai pelo mesmo canal que toca. */
     internal fun ensureChannels() {
         val manager = context.getSystemService(NotificationManager::class.java) ?: return
@@ -280,9 +316,12 @@ internal class RobotAlerts(
         private const val REQUEST_OPEN_APP = 7101
         private const val REQUEST_OPEN_ACTIVATION = 7108
         private const val REQUEST_OPEN_ROBO_GUIA = 7111
+        internal const val DATA_DAMAGED_ID = 7115
         const val SOUND_GUARD_MS = 30 * 60_000L
 
         const val TITLE_STOPPED = "O robô parou de responder no WhatsApp"
+        const val TITLE_DATA_DAMAGED = "Os dados deste celular se danificaram"
+        const val TEXT_DATA_DAMAGED = "O robô foi desligado e ninguém recebe resposta automática. Toque aqui para escolher como continuar."
         const val TEXT_FALHAS =
             "Algumas respostas não saíram e ele parou por segurança. Toque aqui, confira as conversas e ligue o robô de novo."
         const val TEXT_DESCONECTADO = "O celular desligou o robô. Toque aqui para ligar de novo."

@@ -557,20 +557,26 @@ class UpdateRuntimeTest {
             UpdateRuntime.state.value,
         )
 
-        // 3) Passa 1 h (oldUpdate já venceu) e sai newerUpdate -> executeStartupTasks troca o alvo para newerUpdate.
+        // 3) Passa 1 h (oldUpdate já venceu) e sai newerUpdate -> executeStartupTasks volta para Available(newerUpdate) sem baixar sozinho.
         currentNow += UpdateAutoChecker.INTERVAL_MS
         assertTrue(isUpdateExpired(oldUpdate, currentNow))
         UpdateRuntime.manifestFetcher = { newerUpdate }
         UpdateRuntime.runStartupTasks(app)
         assertEquals(
-            UpdateCheckState.NeedsPermission(newerUpdate, permissionStillDenied = true),
+            UpdateCheckState.Available(newerUpdate),
             UpdateRuntime.state.value,
         )
         assertEquals(newerUpdate, UpdateRuntime.availableBannerUpdate.value)
 
-        // 4) Ao liberar a permissão depois, baixa e instala a versão nova (nunca a antiga nem EXPIRED).
+        // 4) Ao liberar a permissão depois, não baixa newerUpdate sozinho; ao tocar em atualizar, baixa e instala a versão nova (nunca a antiga nem EXPIRED).
         UpdateRuntime.canInstallChecker = { true }
         UpdateRuntime.onResumeInUpdatePanel(app)
+        Thread.sleep(150)
+        assertEquals(UpdateCheckState.Available(newerUpdate), UpdateRuntime.state.value)
+        assertEquals(-1, downloadedVersion.get())
+        assertEquals(-1, installedVersion.get())
+
+        UpdateRuntime.startUpdate(app, newerUpdate)
         val awaiting = awaitState { it is UpdateCheckState.AwaitingConfirmation }
         assertEquals(UpdateCheckState.AwaitingConfirmation(newerUpdate), awaiting)
         assertEquals(newVersionCode, downloadedVersion.get())
@@ -821,4 +827,137 @@ class UpdateRuntimeTest {
             assertTrue("não deve agendar alarme de atualização quando SELF_UPDATE_ENABLED é false", shadowOf(alarmManager).scheduledAlarms.isEmpty())
             assertNull("UpdateInstallReceiver não deve abrir atividade quando SELF_UPDATE_ENABLED é false", shadowOf(app).nextStartedActivity)
         }
+
+    @Test(timeout = 30_000)
+    fun `newer version arriving while in permission settings with process alive offers it without auto-downloading`() {
+        val v2 = sampleUpdate(versionCode = BuildConfig.VERSION_CODE + 1, versionName = "0.9.10")
+        val v3 = sampleUpdate(versionCode = BuildConfig.VERSION_CODE + 2, versionName = "0.9.11")
+        val downloadCalls = AtomicInteger(0)
+        val installCalls = AtomicInteger(0)
+
+        fun configureMocks(canInstall: Boolean) {
+            UpdateRuntime.configProvider = { testConfig }
+            UpdateRuntime.clockMillis = { nowMs }
+            UpdateRuntime.canInstallChecker = { canInstall }
+            UpdateRuntime.permissionSettingsOpener = { true }
+            UpdateRuntime.apkDownloader = { _, _, _, _ ->
+                downloadCalls.incrementAndGet()
+                error("não pode baixar V3 sozinho sem o dono vê-la")
+            }
+            UpdateRuntime.apkValidator = { _, _, _ -> ApkValidationResult.Valid }
+            UpdateRuntime.apkInstaller = { _, _, _, _, onCreated ->
+                installCalls.incrementAndGet()
+                onCreated(88)
+                88
+            }
+        }
+
+        // 1) Checagem em segundo plano traz V3 enquanto o dono foi aos Ajustes permitir a V2 (processo vivo).
+        configureMocks(canInstall = false)
+        UpdateRuntime.setAvailableUpdateForTest(v2)
+        UpdateRuntime.startUpdate(app, v2)
+        assertEquals(UpdateCheckState.NeedsPermission(v2), UpdateRuntime.state.value)
+        UpdateRuntime.openPermissionSettings(app)
+
+        assertTrue(UpdateRuntime.publishBackgroundUpdate(app, v3, manifestIssuedAt = 2_000L))
+        assertEquals(
+            "chegar V3 durante os Ajustes deve voltar para a oferta da V3",
+            UpdateCheckState.Available(v3),
+            UpdateRuntime.state.value,
+        )
+        assertEquals(v3, UpdateRuntime.availableBannerUpdate.value)
+        assertNull(SharedPrefsUpdateCheckStore(app).readPendingPermissionReturn())
+
+        UpdateRuntime.canInstallChecker = { true }
+        UpdateRuntime.onResumeInUpdatePanel(app)
+        Thread.sleep(200)
+        assertEquals(UpdateCheckState.Available(v3), UpdateRuntime.state.value)
+        assertEquals("volta dos Ajustes não pode baixar V3 sozinho", 0, downloadCalls.get())
+        assertEquals("volta dos Ajustes não pode instalar V3 sozinho", 0, installCalls.get())
+
+        // 2) Hidratação do cache com V3 mais nova enquanto a tela está em NeedsPermission(V2) segue a mesma regra.
+        UpdateRuntime.resetForTest()
+        app.getSharedPreferences(SharedPrefsUpdateCheckStore.PREFS_NAME, Context.MODE_PRIVATE).edit().clear().commit()
+        configureMocks(canInstall = false)
+        UpdateRuntime.setAvailableUpdateForTest(v2)
+        UpdateRuntime.startUpdate(app, v2)
+        UpdateRuntime.openPermissionSettings(app)
+        SharedPrefsUpdateCheckStore(app).writeCachedUpdate(v3, 3_000L)
+
+        UpdateRuntime.ensureStartupCleanup(app)
+        assertEquals(UpdateCheckState.Available(v3), UpdateRuntime.state.value)
+        assertNull(SharedPrefsUpdateCheckStore(app).readPendingPermissionReturn())
+
+        UpdateRuntime.canInstallChecker = { true }
+        UpdateRuntime.onResumeInUpdatePanel(app)
+        Thread.sleep(200)
+        assertEquals(UpdateCheckState.Available(v3), UpdateRuntime.state.value)
+        assertEquals(0, downloadCalls.get())
+        assertEquals(0, installCalls.get())
+    }
+
+    @Test(timeout = 30_000)
+    fun `returning from permission settings for the same version with process alive still resumes automatically`() {
+        val apkBytes = byteArrayOf(0x50, 0x4B, 0x03, 0x04, 15, 25, 35)
+        val apkSha = MessageDigest.getInstance("SHA-256").digest(apkBytes).toLowerHex()
+        val v2 = sampleUpdate(versionCode = BuildConfig.VERSION_CODE + 1, versionName = "0.9.10", sha256 = apkSha)
+        val v2Resigned = v2.copy(expiresAt = nowMs + 2L * 86_400_000L)
+        val downloadCalls = AtomicInteger(0)
+        val installCalls = AtomicInteger(0)
+
+        fun configureMocks() {
+            UpdateRuntime.configProvider = { testConfig }
+            UpdateRuntime.clockMillis = { nowMs }
+            UpdateRuntime.canInstallChecker = { false }
+            UpdateRuntime.permissionSettingsOpener = { true }
+            UpdateRuntime.apkDownloader = { dir, target, _, _ ->
+                downloadCalls.incrementAndGet()
+                dir.mkdirs()
+                File(dir, "${target.versionCode}.apk").apply { writeBytes(apkBytes) }
+            }
+            UpdateRuntime.apkValidator = { _, _, _ -> ApkValidationResult.Valid }
+            UpdateRuntime.apkInstaller = { _, _, _, _, onCreated ->
+                val id = 90 + installCalls.incrementAndGet()
+                onCreated(id)
+                id
+            }
+        }
+
+        // 1) Caso comum: pediu V2, foi aos Ajustes, liberou a permissão e voltou -> retoma V2 sozinho.
+        configureMocks()
+        UpdateRuntime.setAvailableUpdateForTest(v2)
+        UpdateRuntime.startUpdate(app, v2)
+        assertEquals(UpdateCheckState.NeedsPermission(v2), UpdateRuntime.state.value)
+        UpdateRuntime.openPermissionSettings(app)
+
+        UpdateRuntime.canInstallChecker = { true }
+        UpdateRuntime.onResumeInUpdatePanel(app)
+        assertEquals(
+            UpdateCheckState.AwaitingConfirmation(v2),
+            awaitState { it is UpdateCheckState.AwaitingConfirmation },
+        )
+        assertEquals(1, downloadCalls.get())
+        assertEquals(1, installCalls.get())
+
+        // 2) Checagem em segundo plano que traz a MESMA versão V2 (ex.: reassinada) durante os Ajustes continua retomando sozinho.
+        UpdateRuntime.resetForTest()
+        UpdateCleanup.updatesDir(app).deleteRecursively()
+        app.getSharedPreferences(SharedPrefsUpdateCheckStore.PREFS_NAME, Context.MODE_PRIVATE).edit().clear().commit()
+        configureMocks()
+        UpdateRuntime.setAvailableUpdateForTest(v2)
+        UpdateRuntime.startUpdate(app, v2)
+        UpdateRuntime.openPermissionSettings(app)
+
+        assertTrue(UpdateRuntime.publishBackgroundUpdate(app, v2Resigned, manifestIssuedAt = 2_000L))
+        assertEquals(UpdateCheckState.NeedsPermission(v2Resigned), UpdateRuntime.state.value)
+
+        UpdateRuntime.canInstallChecker = { true }
+        UpdateRuntime.onResumeInUpdatePanel(app)
+        assertEquals(
+            UpdateCheckState.AwaitingConfirmation(v2Resigned),
+            awaitState { it is UpdateCheckState.AwaitingConfirmation },
+        )
+        assertEquals(2, downloadCalls.get())
+        assertEquals(2, installCalls.get())
+    }
 }

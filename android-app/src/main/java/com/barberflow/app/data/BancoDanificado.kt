@@ -1,0 +1,174 @@
+package com.barberflow.app.data
+
+import android.content.Context
+import android.content.Intent
+import android.database.sqlite.SQLiteException
+import androidx.sqlite.db.SupportSQLiteDatabase
+import androidx.sqlite.db.SupportSQLiteOpenHelper
+import androidx.sqlite.db.framework.FrameworkSQLiteOpenHelperFactory
+import com.barberflow.app.messaging.MessagingSettings
+import com.barberflow.app.messaging.RobotAlerts
+import com.barberflow.app.messaging.clearLocalDataAndStopRobotExtras
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import java.io.File
+import java.util.Collections
+import java.util.WeakHashMap
+
+/** A marca durável: quando o arquivo se danificou e com que nome foi guardado. */
+internal data class DanoNoBanco(val hora: Long, val arquivo: String)
+
+/**
+ * O padrão do Android, quando o arquivo do banco está danificado, APAGA tudo em silêncio. Aqui ele é guardado ao lado,
+ * o robô é desligado e fica uma marca para a tela avisar. Só o `onCorruption` muda: a abertura normal é a do framework.
+ */
+internal object BancoDanificado {
+    private const val PREFERENCIAS = "banco_danificado"
+    private const val SUFIXO = ".danificado-"
+    private val LADOS = listOf("-wal", "-shm", "-journal")
+    private const val CONJUNTOS_GUARDADOS = 2
+    private val trava = Any()
+    private val estado = MutableStateFlow<DanoNoBanco?>(null)
+    // Conexões já guardadas: um segundo aviso atrasado da mesma conexão não pode levar embora o arquivo novo.
+    private val tratadas = Collections.newSetFromMap(WeakHashMap<SupportSQLiteDatabase, Boolean>())
+
+    /** Costura de teste: a troca de nome que pode falhar. */
+    @Volatile internal var renomear: (File, File) -> Boolean = { de, para -> de.renameTo(para) }
+
+    /** O arquivo foi trocado com uma conexão aberta: o Room não religa nela o aviso de mudança, e as listas parariam de atualizar. */
+    private var trocadoEmUso = false
+
+    /** Costura de teste: reabre o app num processo novo (não volta). */
+    @Volatile internal var reabrirApp: (Context) -> Unit = { context ->
+        val tela = requireNotNull(context.packageManager.getLaunchIntentForPackage(context.packageName)?.component)
+        Thread.sleep(300) // O que foi gravado com apply() ainda pode estar a caminho do disco.
+        context.startActivity(Intent.makeRestartActivityTask(tela))
+        Runtime.getRuntime().exit(0)
+    }
+
+    val fabrica = SupportSQLiteOpenHelper.Factory { c ->
+        FrameworkSQLiteOpenHelperFactory().create(
+            SupportSQLiteOpenHelper.Configuration.builder(c.context)
+                .name(c.name)
+                .callback(Guarda(c.context, c.name, c.callback))
+                .noBackupDirectory(c.useNoBackupDirectory)
+                .allowDataLossOnRecovery(c.allowDataLossOnRecovery)
+                .build(),
+        )
+    }
+
+    private class Guarda(
+        private val context: Context,
+        private val nome: String?,
+        private val dono: SupportSQLiteOpenHelper.Callback,
+    ) : SupportSQLiteOpenHelper.Callback(dono.version) {
+        override fun onConfigure(db: SupportSQLiteDatabase) = dono.onConfigure(db)
+        override fun onCreate(db: SupportSQLiteDatabase) = dono.onCreate(db)
+        override fun onUpgrade(db: SupportSQLiteDatabase, oldVersion: Int, newVersion: Int) = dono.onUpgrade(db, oldVersion, newVersion)
+        override fun onDowngrade(db: SupportSQLiteDatabase, oldVersion: Int, newVersion: Int) = dono.onDowngrade(db, oldVersion, newVersion)
+        override fun onOpen(db: SupportSQLiteDatabase) = dono.onOpen(db)
+        override fun onCorruption(db: SupportSQLiteDatabase) {
+            if (nome == null || nome == ":memory:") dono.onCorruption(db) else guardar(context, db)
+        }
+    }
+
+    /** A marca para a tela: acende também se o dano aparecer com o app aberto. */
+    fun observar(context: Context): StateFlow<DanoNoBanco?> {
+        estado.compareAndSet(null, ler(context))
+        return estado
+    }
+
+    /** Tira a marca só se ainda for a que a dona viu: um dano novo no meio do caminho fica. */
+    fun tirar(context: Context, vista: DanoNoBanco) = synchronized(trava) {
+        if (ler(context) == vista && gravar(context, null)) {
+            RobotAlerts(context).cancelDataDamaged()
+            if (trocadoEmUso) runCatching { reabrirApp(context) }
+            estado.value = null
+        }
+    }
+
+    /** Arquivos já guardados ao lado do banco [nome]. */
+    fun guardados(context: Context, nome: String): List<File> = aoLado(context.getDatabasePath(nome))
+
+    private fun aoLado(principal: File): List<File> =
+        principal.parentFile?.listFiles { f -> f.name.startsWith(principal.name + SUFIXO) }.orEmpty().toList()
+
+    private fun preferencias(context: Context) = context.getSharedPreferences(PREFERENCIAS, Context.MODE_PRIVATE)
+
+    private fun ler(context: Context): DanoNoBanco? {
+        val p = preferencias(context)
+        return p.getString("arquivo", null)?.let { DanoNoBanco(p.getLong("hora", 0L), it) }
+    }
+
+    private fun gravar(context: Context, dano: DanoNoBanco?): Boolean {
+        val e = preferencias(context).edit().clear()
+        if (dano != null) e.putLong("hora", dano.hora).putString("arquivo", dano.arquivo)
+        return e.commit()
+    }
+
+    internal fun guardar(context: Context, db: SupportSQLiteDatabase): Unit = synchronized(trava) {
+        if (db in tratadas) return
+        val principal = File(requireNotNull(db.path))
+        var hora = System.currentTimeMillis()
+        while (File(principal.path + SUFIXO + hora).exists()) hora++
+        val destino = File(principal.path + SUFIXO + hora)
+        val anterior = ler(context)
+        val dano = DanoNoBanco(hora, destino.name)
+        try {
+            // Ordem que importa: marca durável, robô desligado e só então mexer no arquivo.
+            if (!gravar(context, dano)) throw SQLiteException("Não deu para registrar o dano; nada foi movido")
+            clearLocalDataAndStopRobotExtras(context) {
+                MessagingSettings(context).run {
+                    clearLocalData()
+                    operationalEnabled = false
+                }
+            }
+            val aberta = db.isOpen
+            runCatching { db.close() }
+            // O SQLite pode já ter consumido o -wal ao fechar a conexão com defeito (as páginas válidas vão para o
+            // arquivo principal). Guarda o que existir neste momento.
+            mover(principal, destino)
+            if (aberta) {
+                tratadas.add(db)
+                trocadoEmUso = true
+            }
+        } catch (falha: Throwable) {
+            gravar(context, anterior)
+            estado.value = anterior
+            throw falha
+        }
+        estado.value = dano
+        RobotAlerts(context).raiseDataDamaged()
+        // Fica o de agora e, dos outros, o maior: num dano atrás do outro, os novos nascem quase vazios.
+        aoLado(principal).groupBy { it.name.removePrefix(principal.name + SUFIXO).substringBefore('-') }
+            .filterKeys { it != hora.toString() }
+            .entries.sortedWith(compareByDescending<Map.Entry<String, List<File>>> { c -> c.value.sumOf { it.length() } }.thenByDescending { it.key.toLongOrNull() })
+            .drop(CONJUNTOS_GUARDADOS - 1)
+            .forEach { conjunto -> conjunto.value.forEach { it.delete() } }
+    }
+
+    /** Tudo ou nada: renomeia; o que não renomear é copiado e só some depois de TODAS as cópias darem certo. */
+    private fun mover(de: File, para: File) {
+        val renomeados = mutableListOf<Pair<File, File>>()
+        val copiados = mutableListOf<Pair<File, File>>()
+        try {
+            for (lado in listOf("") + LADOS) {
+                val par = File(de.path + lado) to File(para.path + lado)
+                if (!par.first.exists()) continue
+                if (renomear(par.first, par.second)) {
+                    renomeados += par
+                } else {
+                    copiados += par
+                    par.first.copyTo(par.second)
+                }
+            }
+        } catch (falha: Exception) {
+            copiados.forEach { it.second.delete() }
+            renomeados.forEach { it.second.renameTo(it.first) }
+            throw SQLiteException("Não deu para guardar o arquivo danificado; nada foi apagado", falha)
+        }
+        copiados.forEach {
+            if (!it.first.delete() && it.first.exists()) throw SQLiteException("Arquivo copiado, mas o original não saiu")
+        }
+    }
+}

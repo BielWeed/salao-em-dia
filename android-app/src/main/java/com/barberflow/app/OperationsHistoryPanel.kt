@@ -94,10 +94,15 @@ import com.barberflow.app.instalacao.GuiaCardShape
 import com.barberflow.app.instalacao.GuiaPrimaryStepButton
 import com.barberflow.app.ui.theme.BarberColors
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.time.ZoneId
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -210,12 +215,13 @@ internal fun OperationsHistoryPanel(
         },
         action: suspend () -> Pair<String, Boolean>,
     ) {
-        if (!executeInFlight.compareAndSet(false, true)) return
+        if (!scope.isActive || !executeInFlight.compareAndSet(false, true)) return
         busy = true
         val job = try {
-            scope.launch {
+            scope.launch(start = CoroutineStart.UNDISPATCHED) {
                 try {
-                    val (message, isError) = action()
+                    // Sobrevive ao giro e à saída da tela enquanto grava no banco.
+                    val (message, isError) = withContext(Dispatchers.IO + NonCancellable) { action() }
                     onResult(message, isError)
                     now = System.currentTimeMillis()
                 } catch (cancelled: CancellationException) {

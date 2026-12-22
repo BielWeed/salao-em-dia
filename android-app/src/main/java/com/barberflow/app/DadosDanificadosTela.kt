@@ -1,0 +1,152 @@
+package com.barberflow.app
+
+import android.content.Context
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
+import com.barberflow.app.data.AppDatabase
+import com.barberflow.app.data.BancoDanificado
+import com.barberflow.app.data.DanoNoBanco
+import com.barberflow.app.instalacao.GuiaPrimaryStepButton
+import com.barberflow.app.messaging.MessagingSettings
+import com.barberflow.app.messaging.clearLocalDataAndStopRobotExtras
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+/** Toma o lugar do app enquanto a marca de dano existir: só sai restaurando uma cópia ou começando do zero. */
+@Composable
+internal fun DadosDanificadosTela(
+    db: AppDatabase,
+    dano: DanoNoBanco,
+    restaurar: suspend (Context, Uri) -> RestoreCompletion = { context, uri -> restaurarCopia(context, db, uri) },
+    zerar: suspend (Context) -> RestoreCompletion = { context -> comecarDoZero(context, db) },
+) {
+    val context = LocalContext.current.applicationContext
+    val scope = rememberCoroutineScope()
+    var ocupado by remember { mutableStateOf(false) }
+    var aviso by rememberSaveable { mutableStateOf("") }
+    var confirmar by rememberSaveable { mutableStateOf(false) }
+    // [trabalho] devolve se terminou; a marca só sai se ainda for a que estava na tela quando a dona escolheu.
+    fun sair(trabalho: suspend () -> Boolean, falha: (Throwable?) -> String) {
+        if (ocupado) return
+        ocupado = true
+        aviso = ""
+        val vista = dano
+        scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            aviso = withContext(NonCancellable + Dispatchers.IO) {
+                try {
+                    if (trabalho()) {
+                        BancoDanificado.tirar(context, vista)
+                        ""
+                    } else {
+                        falha(null)
+                    }
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (erro: Throwable) {
+                    falha(erro)
+                }
+            }
+            ocupado = false
+        }
+    }
+    val escolherCopia = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) sair({ restaurar(context, uri); true }, ::falhaAoRestaurar)
+    }
+    Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+        Column(
+            modifier = Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()
+                .verticalScroll(rememberScrollState()).padding(horizontal = 24.dp, vertical = 32.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp, Alignment.CenterVertically),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Text(
+                "Os dados deste celular se danificaram",
+                style = MaterialTheme.typography.headlineSmall,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.semantics { heading() },
+            )
+            Text(
+                "O arquivo danificado foi guardado neste celular e o robô do WhatsApp foi desligado, " +
+                    "para não oferecer horário que já está marcado.\n\n" +
+                    "Se você tem uma cópia salva, toque em Restaurar uma cópia. Se não tem, toque em Começar do zero. " +
+                    "Depois ligue o robô de novo em Instalação.",
+                style = MaterialTheme.typography.bodyLarge,
+                textAlign = TextAlign.Center,
+            )
+            if (ocupado) LinearProgressIndicator(Modifier.fillMaxWidth())
+            if (aviso.isNotEmpty()) {
+                Text(
+                    aviso,
+                    color = MaterialTheme.colorScheme.error,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.semantics { liveRegion = LiveRegionMode.Assertive },
+                )
+            }
+            GuiaPrimaryStepButton(
+                label = "Restaurar uma cópia",
+                onClick = { escolherCopia.launch(arrayOf("application/json", "text/plain", "application/octet-stream")) },
+                enabled = !ocupado,
+            )
+            OutlinedButton(
+                onClick = { confirmar = true },
+                enabled = !ocupado,
+                modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp),
+            ) { Text("Começar do zero") }
+        }
+    }
+    if (confirmar) {
+        AlertDialog(
+            onDismissRequest = { confirmar = false },
+            title = { Text("Começar do zero?") },
+            text = { Text("A agenda, os clientes e os serviços começam vazios. O arquivo danificado continua guardado.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmar = false
+                    sair({ zerar(context) == RestoreCompletion.COMPLETE }) { "Não deu para começar do zero. Tente de novo." }
+                }) { Text("Sim, começar do zero") }
+            },
+            dismissButton = { TextButton(onClick = { confirmar = false }) { Text("Voltar") } },
+        )
+    }
+}
+
+/** Sem falar em dados preservados (não há o que preservar aqui) nem em termo técnico. */
+private fun falhaAoRestaurar(erro: Throwable?): String =
+    (erro as? BackupValidationException)?.takeIf { it.error != BackupValidationError.CORRUPTED_DATA }?.userMessage
+        ?: "Não deu para restaurar essa cópia. Tente de novo ou escolha outra."
+
+private suspend fun restaurarCopia(context: Context, db: AppDatabase, uri: Uri): RestoreCompletion =
+    restoreBackupFromUri(context, db, uri, clearPreferences = {
+        clearLocalDataAndStopRobotExtras(context) { MessagingSettings(context).clearLocalData() }
+    })
+
+private suspend fun comecarDoZero(context: Context, db: AppDatabase): RestoreCompletion {
+    val robo = MessagingSettings(context)
+    val pausa = MaintenancePause(robo)
+    return eraseAllLocalData(
+        pauseBeforeWrite = pausa::pause,
+        undoPauseOnFailure = pausa::undo,
+        erase = { LocalDataTransfer(db).erase(context, manterGuardados = true) },
+        clearPreferences = { clearLocalDataAndStopRobotExtras(context) { robo.clearLocalData() } },
+    )
+}

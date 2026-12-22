@@ -6,6 +6,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.ComponentDialog
 import androidx.activity.compose.setContent
 import androidx.compose.runtime.Composable
+import androidx.room.withTransaction
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.InternalComposeUiApi
 import androidx.compose.ui.semantics.SemanticsActions
@@ -268,6 +269,76 @@ class BarbeariaDefectsTest : ShellHarness() {
                 candidate.walk().any { child -> child.config.getOrNull(SemanticsProperties.Text).orEmpty().any { it.text == label } }
         } ?: error("nenhum botão '$label' na tela; textos: ${texts(this)}")
         return node.allTexts()
+    }
+
+    private fun ShellTestActivity.clickPrefix(prefix: String) {
+        val node = roots(this).asReversed().flatMap { it.walk().toList() }.firstOrNull { candidate ->
+            candidate.config.contains(SemanticsActions.OnClick) &&
+                candidate.walk().any { child ->
+                    child.config.getOrNull(SemanticsProperties.Text).orEmpty().any { it.text.startsWith(prefix) }
+                }
+        } ?: error("nenhum botão começando com '$prefix' na tela; textos: ${texts(this)}")
+        val ret = node.config[SemanticsActions.OnClick].action!!.invoke()
+        check(ret) { "o botão '$prefix' recusou o toque" }
+        settle()
+    }
+
+    private fun ShellTestActivity.awaitDatePickerDay(dayOfMonth: Int, year: Int): SemanticsNode {
+        val dayRegex = Regex("(?<!\\d)$dayOfMonth(?!\\d)")
+        val yearText = year.toString()
+        fun find(): SemanticsNode? {
+            val dialogRoot = roots(this).lastOrNull() ?: return null
+            return dialogRoot.walk().firstOrNull { node ->
+                if (!node.config.contains(SemanticsProperties.Selected) || !node.config.contains(SemanticsActions.OnClick)) {
+                    return@firstOrNull false
+                }
+                val labels = node.config.getOrNull(SemanticsProperties.Text).orEmpty().map { it.text } +
+                    node.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty()
+                labels.any { label -> yearText in label && dayRegex.containsMatchIn(label) }
+            }
+        }
+        var found = find()
+        var tries = 0
+        while (found == null && tries++ < 40) {
+            Thread.sleep(25)
+            settle()
+            found = find()
+        }
+        return found ?: error("dia $dayOfMonth/$year não encontrado no DatePicker; textos: ${texts(this)}")
+    }
+
+    private fun ShellTestActivity.pickHour(buttonLabel: String, hour: Int, expectedClock: String) {
+        click(buttonLabel)
+        shows("Selecionar", "Cancelar")
+        val hourRegex = Regex("(?<!\\d)0?$hour(?!\\d)")
+        val dialogRoot = roots(this).last()
+        val hourNode = dialogRoot.walk().firstOrNull { node ->
+            node.config.contains(SemanticsActions.OnClick) &&
+                node.config.contains(SemanticsProperties.Selected) &&
+                node.config.getOrNull(SemanticsProperties.Text).isNullOrEmpty() &&
+                node.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty()
+                    .any { desc -> hourRegex.containsMatchIn(desc) }
+        } ?: error(
+            "hora $hour não encontrada no seletor '$buttonLabel'; descrições: " +
+                dialogRoot.walk().flatMap { it.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty() }.toList(),
+        )
+        // Toque de verdade no mostrador: a ação de semântica do TimePicker calcula o ângulo sem a posição do número neste ambiente.
+        val alvo = hourNode.boundsInWindow.center
+        val janela = ShadowDialog.getShownDialogs().last { it.isShowing }.window!!.decorView
+        val agora = android.os.SystemClock.uptimeMillis()
+        for (acao in listOf(android.view.MotionEvent.ACTION_DOWN, android.view.MotionEvent.ACTION_UP)) {
+            val evento = android.view.MotionEvent.obtain(agora, agora + 40L, acao, alvo.x, alvo.y, 0)
+            janela.dispatchTouchEvent(evento)
+            evento.recycle()
+            settle()
+        }
+        repeat(6) { settle() }
+        click("Selecionar")
+        doesNotShow("Selecionar")
+        assertTrue(
+            "botão '$buttonLabel' deveria mostrar '$expectedClock'; veio ${buttonTexts(buttonLabel)}",
+            buttonTexts(buttonLabel).contains(expectedClock),
+        )
     }
 
     private fun awaitCondition(condition: () -> Boolean): Boolean {
@@ -1485,11 +1556,20 @@ class BarbeariaDefectsTest : ShellHarness() {
         rotated.shows("Serviços", "Equipe")
         rotated.doesNotShow("Sair sem salvar?")
 
-        // 4) Edição de horário aberta: pergunta ao sair; Cancelar edição volta a sair direto.
+        // 4) Edição de horário aberta: sem alteração sai direto; com alteração pergunta ao sair e Cancelar edição volta a sair direto.
         rotated.click("Eduardo Ramos")
         rotated.shows("Segunda-feira", "Editar horário")
         rotated.click("Editar horário")
         rotated.shows("Salvar alteração", "Cancelar edição")
+        rotated.clickByContentDescription("Voltar")
+        rotated.shows("Serviços", "Equipe")
+        rotated.doesNotShow("Sair sem salvar?")
+
+        rotated.click("Eduardo Ramos")
+        rotated.shows("Segunda-feira", "Editar horário")
+        rotated.click("Editar horário")
+        rotated.shows("Salvar alteração", "Cancelar edição")
+        rotated.click("Tem intervalo?")
         rotated.clickByContentDescription("Voltar")
         rotated.shows("Sair sem salvar?", "Continuar editando", "Sair sem salvar")
         rotated.click("Continuar editando")
@@ -1673,5 +1753,549 @@ class BarbeariaDefectsTest : ShellHarness() {
         activity.click("Salvar nome")
         assertEquals("Matheus Rocha Jr", awaitDb({ db.dao().professional(createdPro.id)?.name }, { it == "Matheus Rocha Jr" }))
         activity.shows("Profissional salvo.")
+    }
+
+    @Test
+    fun `professional detail guards unsaved schedule time, break and time block edits without selected days and ignores defaults`() {
+        val zone = ZoneId.of("America/Sao_Paulo")
+        val monday = LocalDate.of(2031, 2, 3)
+        val fakeNow = LocalDateTime.of(monday, LocalTime.of(9, 0)).atZone(zone).toInstant().toEpochMilli()
+        agendaNowEpochMs = { fakeNow }
+        try {
+            runBlocking {
+                db.dao().saveProfessional(ProfessionalEntity("p1", "Vítor Alencar", active = true))
+            }
+
+            val activity = launch(AppNavigationState().navigate(Destination.Tab(MainTab.BARBEARIA)))
+            activity.shows("Vítor Alencar")
+
+            // 1) Abrir "Folgas e bloqueios" sem mexer não conta como mudança.
+            activity.click("Vítor Alencar")
+            activity.shows("Jornada semanal", "Folgas e bloqueios")
+            activity.click("Folgas e bloqueios")
+            activity.shows("Data: 03/02/2031", "Dia inteiro", "Salvar bloqueio")
+            activity.clickByContentDescription("Voltar")
+            activity.shows("Serviços", "Equipe")
+            activity.doesNotShow("Sair sem salvar?")
+
+            // 2) Hora de abertura alterada sem nenhum dia marcado pergunta; voltar para 09:00 volta a sair direto.
+            activity.click("Vítor Alencar")
+            activity.shows("Abertura", "09:00")
+            activity.pickHour("Abertura", 8, "08:00")
+            activity.clickByContentDescription("Voltar")
+            activity.shows("Sair sem salvar?", "Continuar editando", "Sair sem salvar")
+            activity.click("Continuar editando")
+            activity.doesNotShow("Sair sem salvar?")
+            assertTrue(activity.buttonTexts("Abertura").contains("08:00"))
+
+            activity.pickHour("Abertura", 9, "09:00")
+            activity.clickByContentDescription("Voltar")
+            activity.shows("Serviços", "Equipe")
+            activity.doesNotShow("Sair sem salvar?")
+
+            // 3) Hora de fechamento alterada sem nenhum dia marcado pergunta; voltar para 18:00 volta a sair direto.
+            activity.click("Vítor Alencar")
+            activity.shows("Fechamento", "18:00")
+            activity.pickHour("Fechamento", 19, "19:00")
+            activity.onBackPressedDispatcher.onBackPressed()
+            settle()
+            activity.shows("Sair sem salvar?", "Continuar editando", "Sair sem salvar")
+            activity.click("Continuar editando")
+            activity.doesNotShow("Sair sem salvar?")
+
+            activity.pickHour("Fechamento", 18, "18:00")
+            activity.onBackPressedDispatcher.onBackPressed()
+            settle()
+            activity.shows("Serviços", "Equipe")
+            activity.doesNotShow("Sair sem salvar?")
+
+            // 4) Intervalo marcado sem nenhum dia marcado pergunta; desmarcar volta a sair direto.
+            activity.click("Vítor Alencar")
+            activity.shows("Tem intervalo?")
+            activity.click("Tem intervalo?")
+            activity.shows("Início do intervalo", "Fim do intervalo")
+            activity.clickByContentDescription("Voltar")
+            activity.shows("Sair sem salvar?", "Continuar editando", "Sair sem salvar")
+            activity.click("Continuar editando")
+            activity.doesNotShow("Sair sem salvar?")
+
+            activity.click("Tem intervalo?")
+            activity.doesNotShow("Início do intervalo")
+            activity.clickByContentDescription("Voltar")
+            activity.shows("Serviços", "Equipe")
+            activity.doesNotShow("Sair sem salvar?")
+
+            // 4b) Salvar um dia mantém as horas escolhidas para o próximo dia, e sair depois não pergunta.
+            activity.click("Vítor Alencar")
+            activity.pickHour("Abertura", 8, "08:00")
+            activity.clickByContentDescription("Segunda-feira")
+            activity.click("Salvar jornada")
+            assertEquals(1, awaitDb({ db.dao().workingHours().first().size }, { it == 1 }))
+            activity.shows("08:00–18:00")
+            assertTrue("a abertura escolhida continua pronta para o próximo dia", activity.buttonTexts("Abertura").contains("08:00"))
+            activity.clickByContentDescription("Voltar")
+            activity.shows("Serviços", "Equipe")
+            activity.doesNotShow("Sair sem salvar?")
+
+            // 5) Data de folga diferente de hoje pergunta; voltar para hoje sai direto.
+            activity.click("Vítor Alencar")
+            activity.click("Folgas e bloqueios")
+            activity.shows("Data: 03/02/2031")
+            activity.clickPrefix("Data: ")
+            activity.shows("Selecione a data", "Selecionar")
+            val day10 = activity.awaitDatePickerDay(10, 2031)
+            check(day10.config[SemanticsActions.OnClick].action!!.invoke()) { "dia 10 recusou o toque" }
+            settle()
+            activity.click("Selecionar")
+            activity.shows("Data: 10/02/2031")
+
+            activity.clickByContentDescription("Voltar")
+            activity.shows("Sair sem salvar?", "Continuar editando", "Sair sem salvar")
+            activity.click("Continuar editando")
+            activity.doesNotShow("Sair sem salvar?")
+            activity.shows("Data: 10/02/2031")
+
+            activity.clickPrefix("Data: ")
+            activity.shows("Selecione a data", "Selecionar")
+            val day3 = activity.awaitDatePickerDay(3, 2031)
+            check(day3.config[SemanticsActions.OnClick].action!!.invoke()) { "dia 3 recusou o toque" }
+            settle()
+            activity.click("Selecionar")
+            activity.shows("Data: 03/02/2031")
+            activity.clickByContentDescription("Voltar")
+            activity.shows("Serviços", "Equipe")
+            activity.doesNotShow("Sair sem salvar?")
+
+            // 6) Desmarcar "Dia inteiro" e alterar horário de folga pergunta; salvar limpa o rascunho e sai direto.
+            activity.click("Vítor Alencar")
+            activity.click("Folgas e bloqueios")
+            activity.shows("Dia inteiro")
+            activity.click("Dia inteiro")
+            activity.shows("Início", "Fim")
+            activity.pickHour("Início", 10, "10:00")
+            activity.onBackPressedDispatcher.onBackPressed()
+            settle()
+            activity.shows("Sair sem salvar?", "Continuar editando", "Sair sem salvar")
+            activity.click("Continuar editando")
+            activity.doesNotShow("Sair sem salvar?")
+
+            activity.click("Salvar bloqueio")
+            assertEquals(1, awaitDb({ db.dao().allTimeBlocks().size }, { it == 1 }))
+            activity.shows("Bloqueio salvo. Confira os agendamentos já marcados.")
+            activity.onBackPressedDispatcher.onBackPressed()
+            settle()
+            activity.shows("Serviços", "Equipe")
+            activity.doesNotShow("Sair sem salvar?")
+        } finally {
+            agendaNowEpochMs = System::currentTimeMillis
+        }
+    }
+
+    @Test
+    fun `professional detail editing working hours skips discard prompt when unchanged and asks only when differing from database`() {
+        runBlocking {
+            db.dao().saveProfessional(ProfessionalEntity("p1", "Sérgio Paiva", active = true))
+            // Horário propositalmente diferente do padrão (09:00–18:00) para provar comparação com o banco.
+            db.dao().saveWorkingHours(WorkingHoursEntity("w1", "p1", 2, 10 * 60, 17 * 60))
+        }
+
+        val activity = launch(AppNavigationState().navigate(Destination.Tab(MainTab.BARBEARIA)))
+        activity.shows("Sérgio Paiva")
+
+        // 1) Abrir "Editar horário" sem alterar nada sai direto.
+        activity.click("Sérgio Paiva")
+        activity.shows("Terça-feira", "10:00–17:00", "Editar horário")
+        activity.click("Editar horário")
+        activity.shows("Salvar alteração", "Cancelar edição")
+        assertTrue(activity.buttonTexts("Abertura").contains("10:00"))
+        assertTrue(activity.buttonTexts("Fechamento").contains("17:00"))
+        activity.clickByContentDescription("Voltar")
+        activity.shows("Serviços", "Equipe")
+        activity.doesNotShow("Sair sem salvar?")
+
+        // 2) Mesmo após girar com a edição intacta aberta, sair não pergunta.
+        activity.click("Sérgio Paiva")
+        activity.click("Editar horário")
+        activity.shows("Salvar alteração")
+        val rotated = recreateActivity()
+        rotated.shows("Salvar alteração", "Cancelar edição")
+        rotated.onBackPressedDispatcher.onBackPressed()
+        settle()
+        rotated.shows("Serviços", "Equipe")
+        rotated.doesNotShow("Sair sem salvar?")
+
+        // 3) Mudar a abertura para 09:00 (padrão de criação, mas diferente de 10:00 do banco) pergunta; voltar para 10:00 sai direto.
+        rotated.click("Sérgio Paiva")
+        rotated.click("Editar horário")
+        rotated.pickHour("Abertura", 9, "09:00")
+        rotated.clickByContentDescription("Voltar")
+        rotated.shows("Sair sem salvar?", "Continuar editando", "Sair sem salvar")
+        rotated.click("Continuar editando")
+        rotated.doesNotShow("Sair sem salvar?")
+
+        rotated.pickHour("Abertura", 10, "10:00")
+        rotated.clickByContentDescription("Voltar")
+        rotated.shows("Serviços", "Equipe")
+        rotated.doesNotShow("Sair sem salvar?")
+
+        // 4) Marcar outro dia pergunta; cancelar edição limpa (inclusive abertura/fechamento) e volta a sair direto.
+        rotated.click("Sérgio Paiva")
+        rotated.click("Editar horário")
+        rotated.clickByContentDescription("Quarta-feira")
+        rotated.onBackPressedDispatcher.onBackPressed()
+        settle()
+        rotated.shows("Sair sem salvar?", "Continuar editando", "Sair sem salvar")
+        rotated.click("Continuar editando")
+        rotated.doesNotShow("Sair sem salvar?")
+
+        rotated.click("Cancelar edição")
+        rotated.doesNotShow("Cancelar edição")
+        rotated.onBackPressedDispatcher.onBackPressed()
+        settle()
+        rotated.shows("Serviços", "Equipe")
+        rotated.doesNotShow("Sair sem salvar?")
+    }
+
+    @Test
+    fun `opening Barbearia from onboarding guide asks to discard when professional detail has unsaved edits and survives rotation`() {
+        runBlocking {
+            for (index in 1..6) {
+                db.dao().saveService(ServiceEntity("s$index", "Serviço $index", 30, 3_500L))
+            }
+            db.dao().saveProfessional(ProfessionalEntity("p1", "Danilo Faria", active = true))
+        }
+
+        val activity = launch(AppNavigationState().navigate(Destination.Tab(MainTab.BARBEARIA)))
+        activity.shows("Serviço 1", "Danilo Faria")
+
+        // 1) Nome alterado sem salvar: abrir Barbearia pelo passo a passo (Ajuda) pergunta em vez de zerar calado.
+        activity.click("Danilo Faria")
+        activity.shows("Salvar nome")
+        activity.setText("Nome do profissional", "Danilo Faria Jr")
+
+        activity.click("Hoje")
+        activity.shows("PREVISTO NO DIA")
+        activity.click("Instalação")
+        activity.shows("Ajuda")
+        activity.click("Ajuda")
+        activity.shows("Vamos preparar seu salão", "Cadastrar equipe")
+        activity.click("Cadastrar equipe")
+
+        activity.shows("Sair sem salvar?", "Continuar editando", "Sair sem salvar", "Salvar nome")
+        activity.click("Continuar editando")
+        activity.doesNotShow("Sair sem salvar?")
+        assertEquals("Danilo Faria Jr", activity.editableText("Nome do profissional"))
+
+        // 2) Repetindo o caminho, a pergunta sobrevive ao giro e "Sair sem salvar" fecha o detalhe descartando a edição.
+        activity.click("Hoje")
+        activity.click("Instalação")
+        activity.click("Ajuda")
+        activity.shows("Cadastrar equipe")
+        activity.click("Cadastrar equipe")
+        activity.shows("Sair sem salvar?", "Continuar editando", "Sair sem salvar")
+
+        val rotated = recreateActivity()
+        rotated.shows("Sair sem salvar?", "Continuar editando", "Sair sem salvar")
+        rotated.click("Sair sem salvar")
+        rotated.shows("Salão", "Serviços", "Equipe", "Danilo Faria")
+        rotated.doesNotShow("Sair sem salvar?", "Salvar nome")
+        assertEquals("Danilo Faria", runBlocking { db.dao().professional("p1")?.name })
+
+        // 3) Mudança apenas na jornada também passa pela pergunta ao abrir "Serviços" pelo passo a passo.
+        rotated.click("Danilo Faria")
+        rotated.shows("Jornada semanal")
+        rotated.clickByContentDescription("Quinta-feira")
+        assertTrue(rotated.isChipSelected("Quinta-feira"))
+
+        rotated.click("Hoje")
+        rotated.click("Instalação")
+        rotated.click("Ajuda")
+        rotated.shows("Serviços")
+        rotated.click("Serviços")
+        rotated.shows("Sair sem salvar?", "Continuar editando", "Sair sem salvar")
+        rotated.click("Continuar editando")
+        rotated.doesNotShow("Sair sem salvar?")
+        assertTrue("Continuar editando precisa manter Quinta-feira marcada", rotated.isChipSelected("Quinta-feira"))
+
+        rotated.click("Hoje")
+        rotated.click("Instalação")
+        rotated.click("Ajuda")
+        rotated.shows("Serviços")
+        rotated.click("Serviços")
+        rotated.shows("Sair sem salvar?", "Sair sem salvar")
+        rotated.click("Sair sem salvar")
+        rotated.shows("Salão", "Serviço 1")
+        rotated.doesNotShow("Sair sem salvar?", "Salvar nome")
+    }
+
+    @Test
+    fun `rotating while saving a new or edited service finishes saving and closes the sheet`() {
+        val activity = launch(AppNavigationState().navigate(Destination.Tab(MainTab.BARBEARIA)))
+        activity.shows("Serviços", "+ Adicionar")
+
+        // 1) Novo serviço: girar durante a gravação conclui o salvamento no banco e fecha a folha na tela recriada.
+        activity.click("+ Adicionar")
+        activity.shows("Novo serviço", "Adicionar serviço")
+        activity.setText("Nome do serviço", "Corte Navalhado")
+        activity.setText("Duração em minutos", "40")
+        activity.setText("Preço em reais", "55,00")
+
+        val rotatedAfterCreate: ShellTestActivity
+        val holdCreate = CountDownLatch(1)
+        val holdingCreate = CountDownLatch(1)
+        val createBlocker = thread { db.runInTransaction { holdingCreate.countDown(); holdCreate.await(20, TimeUnit.SECONDS) } }
+        try {
+            assertTrue(holdingCreate.await(10, TimeUnit.SECONDS))
+            activity.click("Adicionar serviço")
+            Thread.sleep(100)
+            rotatedAfterCreate = recreateActivity()
+        } finally {
+            holdCreate.countDown()
+            createBlocker.join(10_000)
+        }
+
+        val createdList = awaitDb({ db.dao().services().first() }, { it.size == 1 })
+        assertEquals("a gravação do novo serviço tem de sobreviver ao giro", 1, createdList.size)
+        val created = createdList.single()
+        assertEquals("Corte Navalhado", created.name)
+        assertEquals(40, created.durationMinutes)
+        assertEquals(5_500L, created.priceCents)
+        rotatedAfterCreate.shows("Corte Navalhado", "R$ 55")
+        assertTrue("a folha de novo serviço deve fechar após o dado salvo chegar", awaitCondition { texts(rotatedAfterCreate).none { it == "Novo serviço" } })
+
+        // 2) Editar serviço: girar durante a gravação conclui o novo preço no banco e fecha a folha na tela recriada.
+        rotatedAfterCreate.click("Corte Navalhado")
+        rotatedAfterCreate.shows("Editar serviço", "Salvar serviço")
+        rotatedAfterCreate.setText("Preço em reais", "65,00")
+
+        val rotatedAfterEdit: ShellTestActivity
+        val holdEdit = CountDownLatch(1)
+        val holdingEdit = CountDownLatch(1)
+        val editBlocker = thread { db.runInTransaction { holdingEdit.countDown(); holdEdit.await(20, TimeUnit.SECONDS) } }
+        try {
+            assertTrue(holdingEdit.await(10, TimeUnit.SECONDS))
+            rotatedAfterEdit = run {
+                rotatedAfterCreate.click("Salvar serviço")
+                Thread.sleep(100)
+                recreateActivity()
+            }
+        } finally {
+            holdEdit.countDown()
+            editBlocker.join(10_000)
+        }
+
+        assertEquals(
+            "a edição do serviço tem de sobreviver ao giro",
+            6_500L,
+            awaitDb({ db.dao().service(created.id)?.priceCents }, { it == 6_500L }),
+        )
+        rotatedAfterEdit.shows("Corte Navalhado", "R$ 65")
+        assertTrue("a folha de editar serviço deve fechar após o dado salvo chegar", awaitCondition { texts(rotatedAfterEdit).none { it == "Editar serviço" } })
+    }
+
+    @Test
+    fun `rotating while saving working hours or a time block finishes saving and clears the draft`() {
+        val zone = ZoneId.of("America/Sao_Paulo")
+        val monday = LocalDate.of(2031, 2, 3)
+        val fakeNow = LocalDateTime.of(monday, LocalTime.of(9, 0)).atZone(zone).toInstant().toEpochMilli()
+        agendaNowEpochMs = { fakeNow }
+        try {
+            runBlocking {
+                db.dao().saveProfessional(ProfessionalEntity("p-jornada", "Fábio Neves", active = true))
+            }
+
+            val activity = launch(AppNavigationState().navigate(Destination.Tab(MainTab.BARBEARIA)))
+            activity.shows("Fábio Neves")
+            activity.click("Fábio Neves")
+            activity.shows("Jornada semanal")
+
+            // 1) Salvar jornada: girar no meio conclui a gravação no banco, limpa o rascunho e sair não pergunta.
+            activity.clickByContentDescription("Quarta-feira")
+            assertTrue(activity.isChipSelected("Quarta-feira"))
+
+            val rotatedHours: ShellTestActivity
+            val holdHours = CountDownLatch(1)
+            val holdingHours = CountDownLatch(1)
+            val hoursBlocker = thread { db.runInTransaction { holdingHours.countDown(); holdHours.await(20, TimeUnit.SECONDS) } }
+            try {
+                assertTrue(holdingHours.await(10, TimeUnit.SECONDS))
+                activity.click("Salvar jornada")
+                Thread.sleep(100)
+                rotatedHours = recreateActivity()
+            } finally {
+                holdHours.countDown()
+                hoursBlocker.join(10_000)
+            }
+
+            val savedHours = awaitDb({ db.dao().allWorkingHours().filter { it.professionalId == "p-jornada" } }, { it.size == 1 })
+            assertEquals("a gravação da jornada tem de sobreviver ao giro", 1, savedHours.size)
+            assertEquals(3, savedHours.single().dayOfWeek)
+            rotatedHours.shows("Quarta-feira", "09:00–18:00")
+            assertTrue("o chip precisa desmarcar quando a jornada salva chega", awaitCondition { !rotatedHours.isChipSelected("Quarta-feira") })
+            rotatedHours.onBackPressedDispatcher.onBackPressed()
+            settle()
+            rotatedHours.shows("Serviços", "Equipe")
+            rotatedHours.doesNotShow("Sair sem salvar?")
+
+            // 2) Salvar bloqueio: girar no meio conclui a gravação no banco, limpa o rascunho e sair não pergunta.
+            rotatedHours.click("Fábio Neves")
+            rotatedHours.click("Folgas e bloqueios")
+            rotatedHours.shows("Dia inteiro", "Salvar bloqueio")
+            rotatedHours.click("Dia inteiro")
+            rotatedHours.shows("Início", "Fim")
+
+            val rotatedBlock: ShellTestActivity
+            val holdBlock = CountDownLatch(1)
+            val holdingBlock = CountDownLatch(1)
+            val blockBlocker = thread { db.runInTransaction { holdingBlock.countDown(); holdBlock.await(20, TimeUnit.SECONDS) } }
+            try {
+                assertTrue(holdingBlock.await(10, TimeUnit.SECONDS))
+                rotatedHours.click("Salvar bloqueio")
+                Thread.sleep(100)
+                rotatedBlock = recreateActivity()
+            } finally {
+                holdBlock.countDown()
+                blockBlocker.join(10_000)
+            }
+
+            val savedBlocks = awaitDb({ db.dao().allTimeBlocks().filter { it.professionalId == "p-jornada" } }, { it.size == 1 })
+            assertEquals("a gravação do bloqueio tem de sobreviver ao giro", 1, savedBlocks.size)
+            rotatedBlock.shows("09:00 até 03/02/2031 18:00")
+            assertTrue("os campos de período devem voltar para Dia inteiro após salvar", awaitCondition { texts(rotatedBlock).none { it == "Início" } })
+            rotatedBlock.onBackPressedDispatcher.onBackPressed()
+            settle()
+            rotatedBlock.shows("Serviços", "Equipe")
+            rotatedBlock.doesNotShow("Sair sem salvar?")
+        } finally {
+            agendaNowEpochMs = System::currentTimeMillis
+        }
+    }
+
+    @Test
+    fun `rotating while a professional name save fails clears the pending marker so leaving warns and restoring the real name leaves directly`() {
+        runBlocking {
+            db.dao().saveProfessional(ProfessionalEntity("p-giro-falha", "Mateus Vieira", active = true))
+        }
+        val activity = launch(AppNavigationState().navigate(Destination.Tab(MainTab.BARBEARIA)))
+        activity.shows("Mateus Vieira")
+        activity.click("Mateus Vieira")
+        activity.shows("Salvar nome")
+        activity.setText("Nome do profissional", "Mateus Braga")
+
+        val rotated: ShellTestActivity
+        val hold = CountDownLatch(1)
+        val holding = CountDownLatch(1)
+        val blocker = thread {
+            runBlocking {
+                db.withTransaction {
+                    holding.countDown()
+                    hold.await(20, TimeUnit.SECONDS)
+                    // Outro profissional recebe o mesmo nome antes de o lock soltar -> a gravação em andamento falha por duplicidade após o giro.
+                    db.dao().saveProfessional(ProfessionalEntity("p-duplicado", "Mateus Braga", active = true))
+                }
+            }
+        }
+        try {
+            assertTrue(holding.await(10, TimeUnit.SECONDS))
+            activity.click("Salvar nome")
+            Thread.sleep(100)
+            rotated = recreateActivity()
+        } finally {
+            hold.countDown()
+            blocker.join(10_000)
+        }
+
+        assertNotNull(awaitDb({ db.dao().professional("p-duplicado") }, { it != null }))
+        rotated.shows("Salvar nome")
+        Thread.sleep(200)
+        settle()
+        assertEquals("Mateus Vieira", runBlocking { db.dao().professional("p-giro-falha")?.name })
+        assertEquals("Mateus Braga", rotated.editableText("Nome do profissional"))
+
+        // 1) Sair com o nome não salvo precisa perguntar "Sair sem salvar?".
+        rotated.onBackPressedDispatcher.onBackPressed()
+        settle()
+        rotated.shows("Sair sem salvar?", "Continuar editando", "Sair sem salvar")
+        rotated.click("Continuar editando")
+        rotated.doesNotShow("Sair sem salvar?")
+        assertEquals("Mateus Braga", rotated.editableText("Nome do profissional"))
+
+        // 2) Digitar de volta o nome verdadeiro do banco precisa sair direto sem perguntar.
+        rotated.setText("Nome do profissional", "Mateus Vieira")
+        rotated.onBackPressedDispatcher.onBackPressed()
+        settle()
+        rotated.shows("Serviços", "Equipe", "Mateus Vieira")
+        rotated.doesNotShow("Sair sem salvar?")
+    }
+
+    @Test
+    fun `rotating while a professional name save succeeds still preserves extra typing and leaves directly when unchanged`() {
+        runBlocking {
+            db.dao().saveProfessional(ProfessionalEntity("p-giro-ok-1", "Marcos Silva", active = true))
+            db.dao().saveProfessional(ProfessionalEntity("p-giro-ok-2", "Renan Costa", active = true))
+        }
+        val activity = launch(AppNavigationState().navigate(Destination.Tab(MainTab.BARBEARIA)))
+        activity.shows("Marcos Silva", "Renan Costa")
+
+        // 1) Gira no meio da gravação com digitação extra: preserva o texto digitado e sai direto ao voltar para o nome salvo.
+        activity.click("Marcos Silva")
+        activity.shows("Salvar nome")
+        activity.setText("Nome do profissional", "Marcos Prado")
+
+        val rotated: ShellTestActivity
+        val holdFirst = CountDownLatch(1)
+        val holdingFirst = CountDownLatch(1)
+        val firstBlocker = thread { db.runInTransaction { holdingFirst.countDown(); holdFirst.await(20, TimeUnit.SECONDS) } }
+        try {
+            assertTrue(holdingFirst.await(10, TimeUnit.SECONDS))
+            activity.click("Salvar nome")
+            activity.setText("Nome do profissional", "Marcos Prado Jr")
+            Thread.sleep(100)
+            rotated = recreateActivity()
+        } finally {
+            holdFirst.countDown()
+            firstBlocker.join(10_000)
+        }
+
+        assertEquals("Marcos Prado", awaitDb({ db.dao().professional("p-giro-ok-1")?.name }, { it == "Marcos Prado" }))
+        rotated.shows("Marcos Prado", "Salvar nome")
+        Thread.sleep(100)
+        settle()
+        assertEquals("Marcos Prado Jr", rotated.editableText("Nome do profissional"))
+
+        rotated.onBackPressedDispatcher.onBackPressed()
+        settle()
+        rotated.shows("Sair sem salvar?", "Continuar editando", "Sair sem salvar")
+        rotated.click("Continuar editando")
+        rotated.doesNotShow("Sair sem salvar?")
+
+        rotated.setText("Nome do profissional", "Marcos Prado")
+        rotated.onBackPressedDispatcher.onBackPressed()
+        settle()
+        rotated.shows("Serviços", "Equipe", "Marcos Prado")
+        rotated.doesNotShow("Sair sem salvar?")
+
+        // 2) Sem giro, enquanto a gravação ainda está em andamento, digitar e voltar ao nome em gravação continua saindo direto.
+        rotated.click("Renan Costa")
+        rotated.shows("Salvar nome")
+        rotated.setText("Nome do profissional", "Renan Souza")
+
+        val holdSecond = CountDownLatch(1)
+        val holdingSecond = CountDownLatch(1)
+        val secondBlocker = thread { db.runInTransaction { holdingSecond.countDown(); holdSecond.await(20, TimeUnit.SECONDS) } }
+        try {
+            assertTrue(holdingSecond.await(10, TimeUnit.SECONDS))
+            rotated.click("Salvar nome")
+            rotated.setText("Nome do profissional", "Renan Souza Neto")
+            rotated.setText("Nome do profissional", "Renan Souza")
+            rotated.onBackPressedDispatcher.onBackPressed()
+            settle()
+            rotated.shows("Serviços", "Equipe")
+            rotated.doesNotShow("Sair sem salvar?")
+        } finally {
+            holdSecond.countDown()
+            secondBlocker.join(10_000)
+        }
+        assertEquals("Renan Souza", awaitDb({ db.dao().professional("p-giro-ok-2")?.name }, { it == "Renan Souza" }))
     }
 }

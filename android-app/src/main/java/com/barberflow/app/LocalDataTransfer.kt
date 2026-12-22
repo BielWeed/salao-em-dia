@@ -1667,8 +1667,12 @@ class LocalDataTransfer(
         return bytes
     }
 
-    internal suspend fun erase(context: Context? = null): RestoreCompletion = withContext(Dispatchers.IO) {
+    internal suspend fun erase(context: Context? = null, manterGuardados: Boolean = false): RestoreCompletion = withContext(Dispatchers.IO) {
         DataMaintenanceLock.withMaintenance {
+            // "Apagar tudo" leva também os arquivos danificados já guardados; a foto é de ANTES, para não levar um que nasça agora.
+            val alvo = resolveContext(context)
+            val nome = db.openHelper.databaseName
+            val guardados = if (manterGuardados || alvo == null || nome == null) emptyList() else BancoDanificado.guardados(alvo, nome)
             db.withTransaction {
                 val writable = db.openHelper.writableDatabase
                 for (name in WIPE_TABLES) {
@@ -1682,8 +1686,9 @@ class LocalDataTransfer(
             val file = runCatching { db.openHelper.writableDatabase }.getOrNull()
             if (file != null) runCatching { if (!file.inTransaction()) file.execSQL("VACUUM") }
             if (file != null) runCatching { file.query("PRAGMA wal_checkpoint(TRUNCATE)").use { it.moveToFirst() } }
-            val targetContext = resolveContext(context)
-            if (targetContext != null) {
+            val sobrou = guardados.count { !it.delete() && it.exists() } > 0
+            val targetContext = alvo
+            val limpeza = if (targetContext != null) {
                 // O banco já foi apagado: falha ao limpar a preferência de encaixe NUNCA pode subir como "dados preservados"
                 // (nem pular a parada do robô, que vem depois). Vira "limpeza pendente", como na restauração.
                 try {
@@ -1699,6 +1704,7 @@ class LocalDataTransfer(
             } else {
                 RestoreCompletion.COMPLETE
             }
+            if (sobrou) RestoreCompletion.PREFERENCES_CLEANUP_PENDING else limpeza
         }
     }
 }

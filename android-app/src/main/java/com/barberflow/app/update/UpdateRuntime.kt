@@ -526,7 +526,12 @@ object UpdateRuntime {
             }
             is UpdateCheckState.NeedsPermission -> {
                 _availableBannerUpdate.value = candidate
-                if (candidate != state.update) {
+                if (candidate.versionCode != state.update.versionCode) {
+                    // Só retoma sozinho para a versão pedida; outra versão volta para a oferta sem baixar sozinho.
+                    awaitingPermissionSettingsReturn = false
+                    clearPendingPermissionReturn(appContext)
+                    _state.value = UpdateCheckState.Available(candidate)
+                } else if (candidate != state.update) {
                     _state.value = state.copy(update = candidate)
                 }
             }
@@ -639,7 +644,13 @@ object UpdateRuntime {
                 is UpdateCheckState.NeedsPermission -> {
                     if (cached.versionCode > current.update.versionCode || isUpdateExpired(current.update, nowMs)) {
                         _availableBannerUpdate.value = cached
-                        _state.value = current.copy(update = cached)
+                        if (cached.versionCode != current.update.versionCode) {
+                            awaitingPermissionSettingsReturn = false
+                            clearPendingPermissionReturn(appContext)
+                            _state.value = UpdateCheckState.Available(cached)
+                        } else {
+                            _state.value = current.copy(update = cached)
+                        }
                     }
                 }
                 else -> Unit

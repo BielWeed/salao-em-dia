@@ -367,15 +367,17 @@ internal fun sortClientsForDisplay(clients: List<ClientEntity>): List<ClientEnti
         strength = Collator.SECONDARY
         decomposition = Collator.CANONICAL_DECOMPOSITION
     }
-    return clients.sortedWith { a, b ->
-        val nameA = a.name.trim()
-        val nameB = b.name.trim()
-        val byLocale = collator.compare(nameA, nameB)
-        if (byLocale != 0) return@sortedWith byLocale
-        val byExactName = nameA.compareTo(nameB)
-        if (byExactName != 0) return@sortedWith byExactName
-        a.id.compareTo(b.id)
-    }
+    // A chave de ordenação é calculada uma vez por cliente: comparar os textos de novo a cada par pesava com milhares de cadastros.
+    return clients
+        .map { client -> client.name.trim().let { name -> Triple(collator.getCollationKey(name), name, client) } }
+        .sortedWith { a, b ->
+            val byLocale = a.first.compareTo(b.first)
+            if (byLocale != 0) return@sortedWith byLocale
+            val byExactName = a.second.compareTo(b.second)
+            if (byExactName != 0) return@sortedWith byExactName
+            a.third.id.compareTo(b.third.id)
+        }
+        .map { it.third }
 }
 
 /** Filtra clientes por nome ou telefone sem diferenciar acento, maiúscula, máscara, DDI 55, zero de tronco ou 9º dígito. */
@@ -539,10 +541,12 @@ internal fun buildClientStatuses(
 ): Map<String, ClientStatusLabel> {
     if (appointments.isEmpty()) return emptyMap()
     val today = Instant.ofEpochMilli(nowEpochMs).atZone(zone).toLocalDate()
+    val todayStartMs = today.atStartOfDay(zone).toInstant().toEpochMilli()
+    val tomorrowStartMs = today.plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli()
     return appointments
         .filter { it.status == STATUS_CONFIRMED }
         .groupBy { it.clientId }
-        .mapValues { (_, list) -> summarizeClientStatus(list, nowEpochMs, zone, today) }
+        .mapValues { (_, list) -> summarizeClientStatus(list, nowEpochMs, zone, today, todayStartMs, tomorrowStartMs) }
 }
 
 private fun summarizeClientStatus(
@@ -550,6 +554,8 @@ private fun summarizeClientStatus(
     nowEpochMs: Long,
     zone: ZoneId,
     today: LocalDate = Instant.ofEpochMilli(nowEpochMs).atZone(zone).toLocalDate(),
+    todayStartMs: Long = today.atStartOfDay(zone).toInstant().toEpochMilli(),
+    tomorrowStartMs: Long = today.plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli(),
 ): ClientStatusLabel {
     if (confirmed.isEmpty()) return EMPTY_CLIENT_STATUS
 
@@ -559,8 +565,9 @@ private fun summarizeClientStatus(
 
     for (appointment in confirmed) {
         val start = appointment.startsAtEpochMs
-        val date = Instant.ofEpochMilli(start).atZone(zone).toLocalDate()
-        if (date == today) {
+        // Limites do dia em vez de converter o fuso de cada horário antigo.
+        if (start < todayStartMs) continue
+        if (start < tomorrowStartMs) {
             if (start >= nowEpochMs) {
                 if (firstTodayUpcomingMs == null || start < firstTodayUpcomingMs) {
                     firstTodayUpcomingMs = start
@@ -570,7 +577,7 @@ private fun summarizeClientStatus(
                     lastTodayPastMs = start
                 }
             }
-        } else if (date.isAfter(today)) {
+        } else {
             if (nextFutureMs == null || start < nextFutureMs) {
                 nextFutureMs = start
             }

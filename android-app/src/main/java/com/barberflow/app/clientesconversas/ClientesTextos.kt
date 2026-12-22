@@ -251,7 +251,7 @@ internal object ClientesTextos {
         else -> "Ele sai de Clientes. A conversa bloqueada continua bloqueada. Na que está ativa, o robô volta a perguntar o nome."
     }
     const val REMOVER_CONFIRMAR = "Remover"
-    const val REMOVER_RECUSADO_HISTORICO = "Tem horários no histórico. Não dá para remover."
+    const val REMOVER_RECUSADO_HISTORICO = "Tem horários ou lembretes no histórico. Não dá para remover."
 
     /** D4: depois de cancelar, a linha do horário continua, então a recusa vale também; o texto não manda cancelar. */
     fun removerRecusadoFuturo(dia: Int): String = "Tem horário dia $dia. Não dá para remover."

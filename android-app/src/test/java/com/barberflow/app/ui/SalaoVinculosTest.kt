@@ -8,6 +8,7 @@ import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.state.ToggleableState
+import androidx.compose.ui.text.AnnotatedString
 import com.barberflow.app.OperationalApp
 import com.barberflow.app.OperationalDataFlows
 import com.barberflow.app.data.ProfessionalEntity
@@ -34,6 +35,9 @@ import org.robolectric.android.controller.ActivityController
 import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowDialog
 import java.time.Duration
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import kotlin.concurrent.thread
 
 /** Quem faz cada serviço (só do Salão): a tela aberta antes de os vínculos chegarem do banco não pode apagá-los. */
 @RunWith(FreshSandboxRunner::class)
@@ -309,6 +313,118 @@ class SalaoVinculosTest : ShellHarness() {
         assertEquals(ToggleableState.On, caixa("Bia"))
         clicar("Cancelar")
         naoMostra("Sair sem salvar?", "Novo serviço")
+    }
+
+    @Test
+    fun `opening the team from the guide with unsaved boxes asks first and continuing keeps them`() {
+        semear()
+        abrir(vinculos = { db.dao().professionalServices() })
+        clicar("Bia")
+        espera("os vínculos precisam chegar") { !desligado("Manicure") }
+        clicar("Manicure")
+
+        irPeloPassoAPasso()
+        mostra("Sair sem salvar?")
+        clicar("Continuar editando")
+        assertEquals("a escolha não pode sumir ao continuar", ToggleableState.On, caixa("Manicure"))
+
+        irPeloPassoAPasso()
+        mostra("Sair sem salvar?")
+        clicar("Sair sem salvar")
+        naoMostra("Sair sem salvar?", "Serviços que faz")
+        assertEquals("sair sem salvar não grava", listOf("p1"), quemFaz("s1"))
+
+        // Sem nada por salvar, o passo a passo volta para a lista sem perguntar.
+        clicar("Bia")
+        espera("os vínculos precisam chegar") { !desligado("Manicure") }
+        assertEquals("a escolha descartada não pode voltar", ToggleableState.Off, caixa("Manicure"))
+        irPeloPassoAPasso()
+        naoMostra("Sair sem salvar?", "Serviços que faz")
+    }
+
+    @Test
+    fun `rotating while saving the services of a professional finishes saving and leaves without asking`() {
+        semear()
+        abrir(vinculos = { db.dao().professionalServices() })
+        clicar("Bia")
+        espera("os vínculos precisam chegar") { !desligado("Manicure") }
+        clicar("Manicure")
+        girarGravando("Salvar serviços")
+
+        espera("a gravação tem de sobreviver ao giro") { quemFaz("s1").toSet() == setOf("p1", "p2") }
+        mostra("Serviços que faz")
+        espera("a tela precisa liberar") { !desligado("Manicure") }
+        assertEquals(ToggleableState.On, caixa("Manicure"))
+        assenta()
+        voltar()
+        naoMostra("Sair sem salvar?", "Serviços que faz")
+    }
+
+    @Test
+    fun `rotating while adding a service keeps who does it and closes the sheet`() {
+        semear()
+        abrir(vinculos = { db.dao().professionalServices() })
+        clicar("+ Adicionar")
+        mostra("Novo serviço")
+        escrever("Nome do serviço", "Escova")
+        escrever("Duração em minutos", "40")
+        escrever("Preço em reais", "55,00")
+        clicar("Bia")
+        girarGravando("Adicionar serviço")
+
+        espera("a gravação tem de sobreviver ao giro") { runBlocking { db.dao().allServices() }.any { it.name == "Escova" } }
+        val novo = runBlocking { db.dao().allServices() }.single { it.name == "Escova" }
+        assertEquals("só quem ficou marcada faz o serviço novo", listOf("p1"), quemFaz(novo.id))
+        naoMostra("Novo serviço", "Sair sem salvar?")
+    }
+
+    @Test
+    fun `rotating while adding a professional keeps the chosen services and closes the sheet`() {
+        semear()
+        runBlocking { db.dao().saveService(ServiceEntity("s2", "Pedicure", 45, 5_000L)) }
+        abrir(vinculos = { db.dao().professionalServices() })
+        mostra("Pedicure")
+        clicarUltimo("+ Adicionar")
+        mostra("Novo profissional")
+        escrever("Nome do profissional", "Carla")
+        clicar("Manicure")
+        girarGravando("Adicionar profissional")
+
+        espera("a gravação tem de sobreviver ao giro") { runBlocking { db.dao().allProfessionals() }.any { it.name == "Carla" } }
+        val nova = runBlocking { db.dao().allProfessionals() }.single { it.name == "Carla" }
+        assertEquals(listOf("s2"), runBlocking { db.dao().professionalServicesForProfessional(nova.id) }.map { it.serviceId })
+        naoMostra("Novo profissional", "Sair sem salvar?")
+    }
+
+    private fun irPeloPassoAPasso() {
+        clicar("Hoje")
+        clicar("Instalação")
+        clicar("Ajuda")
+        mostra("Cadastrar equipe")
+        clicar("Cadastrar equipe")
+    }
+
+    /** Toca em gravar com o banco ocupado e gira a tela antes de a gravação conseguir terminar. */
+    private fun girarGravando(rotulo: String) {
+        val soltar = CountDownLatch(1)
+        val ocupado = CountDownLatch(1)
+        val dono = thread { db.runInTransaction { ocupado.countDown(); soltar.await(20, TimeUnit.SECONDS) } }
+        try {
+            assertTrue(ocupado.await(10, TimeUnit.SECONDS))
+            clicar(rotulo)
+            Thread.sleep(100)
+            tela!!.recreate()
+            assenta()
+        } finally {
+            soltar.countDown()
+            dono.join(10_000)
+        }
+    }
+
+    private fun escrever(campo: String, valor: String) {
+        val no = nos().first { it.config.contains(SemanticsActions.SetText) && it.temTexto(campo) }
+        check(no.config[SemanticsActions.SetText].action!!.invoke(AnnotatedString(valor))) { "o campo '$campo' recusou o texto" }
+        assenta()
     }
 
     private fun semear() = runBlocking {

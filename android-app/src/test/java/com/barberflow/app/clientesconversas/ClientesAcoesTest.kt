@@ -24,8 +24,12 @@ import com.barberflow.app.data.MessagingBindingEntity
 import com.barberflow.app.data.OutboxEntity
 import com.barberflow.app.data.ProfessionalEntity
 import com.barberflow.app.data.ProfessionalServiceEntity
+import com.barberflow.app.data.ReminderEntity
+import com.barberflow.app.data.ReminderStore
 import com.barberflow.app.data.ServiceEntity
 import com.barberflow.app.data.WorkingHoursEntity
+import com.barberflow.app.data.scopedReminderRequestKey
+import com.barberflow.app.history.reminderRequestKey
 import com.barberflow.app.messaging.ConversationBindings
 import com.barberflow.app.messaging.ConversationDisplayState
 import com.barberflow.app.messaging.conversationDisplayState
@@ -950,5 +954,77 @@ class ClientesAcoesTest {
         assertEquals(0, dao.inboundEventCount(marcadoEventKey(marcadorAnaA)))
         assertEquals(0, dao.inboundEventCount(juntoEventKey(marcadorAnaA, anaA1)))
         assertFalse(acoes.marcadorQueFicou(listOf(anaA1, marcadorAnaA)))
+    }
+
+    @Test
+    fun `remove is refused as TemHistorico when client only appears in reminders and matches key format exactly`() = runBlocking {
+        val inicio = at("15:00")
+        dao.saveClient(cliente("c-dono", "Dono Horário", "34991000001"))
+        dao.saveClient(cliente("c-ana", "Ana Paula", "34991000002"))
+        dao.saveClient(cliente("c-seq", "Caio Lima"))
+        dao.saveClient(cliente("c-v1", "Lia Costa"))
+        dao.saveClient(cliente("c1", "Pedro Um"))
+        dao.saveClient(cliente("c10", "Pedro Dez"))
+        dao.saveClient(cliente("a%b_c", "Cliente Curinga"))
+        dao.saveClient(cliente("aXbYc", "Cliente Letra"))
+        dao.saveClient(cliente("d%e_f", "Cliente Porcento"))
+        dao.saveClient(cliente("dXeYf", "Cliente Normal"))
+        dao.saveClient(cliente("c-case", "Case Min"))
+        dao.saveClient(cliente("C-CASE", "Case Mai"))
+        dao.saveClient(cliente("c-falso", "Falso Prefixo"))
+        dao.saveClient(cliente("prov-rem", "Contato Lembrete", source = "whatsapp", confirmado = false))
+
+        // Caso real: Ana teve o horário com lembrete, depois o horário foi passado para outro cliente.
+        dao.insertAppointment(horario("a-troca", "c-ana", inicio))
+        val lembreteAna = ReminderStore(db).create("a-troca", at("14:00"), reminderRequestKey("a-troca", at("14:00")), now)!!
+        assertEquals("PENDING", lembreteAna.status)
+        assertTrue(BookingStore(db).changeClient("a-troca", "c-dono").changed)
+        assertEquals(0, clientes.appointmentRowCount("c-ana"))
+        assertEquals("CANCELLED", dao.reminder(lembreteAna.id)?.status)
+
+        // Lembrete com sufixo de sequência (:2), chave v1 (sem startsAt), ids parecidos, curingas %/_ e caixa diferente.
+        dao.insertReminder(
+            ReminderEntity("r-seq", "a-troca", at("14:15"), "DONE", scopedReminderRequestKey(reminderRequestKey("a-troca", at("14:15")), "c-seq", inicio, sequence = 2), inicio),
+        )
+        dao.insertReminder(
+            ReminderEntity("r-v1", "a-troca", at("14:20"), "DONE", scopedReminderRequestKey(reminderRequestKey("a-troca", at("14:20")), "c-v1")),
+        )
+        dao.insertReminder(
+            ReminderEntity("r-c10", "a-troca", at("14:25"), "DONE", scopedReminderRequestKey(reminderRequestKey("a-troca", at("14:25")), "c10", inicio), inicio),
+        )
+        dao.insertReminder(
+            ReminderEntity("r-letra", "a-troca", at("14:30"), "DONE", scopedReminderRequestKey(reminderRequestKey("a-troca", at("14:30")), "aXbYc", inicio), inicio),
+        )
+        dao.insertReminder(
+            ReminderEntity("r-porcento", "a-troca", at("14:35"), "DONE", scopedReminderRequestKey(reminderRequestKey("a-troca", at("14:35")), "d%e_f", inicio), inicio),
+        )
+        dao.insertReminder(
+            ReminderEntity("r-case", "a-troca", at("14:40"), "DONE", scopedReminderRequestKey(reminderRequestKey("a-troca", at("14:40")), "C-CASE", inicio), inicio),
+        )
+        dao.insertReminder(
+            ReminderEntity("r-falso", "a-troca", at("14:45"), "DONE", "c:7:c-falso:nao-e-hash", inicio),
+        )
+        dao.insertReminder(
+            ReminderEntity("r-prov", "a-troca", at("14:50"), "DONE", scopedReminderRequestKey(reminderRequestKey("a-troca", at("14:50")), "prov-rem", inicio), inicio),
+        )
+
+        // Todos os clientes que aparecem em lembrete pendente ou concluído são recusados como TemHistorico e ficam no banco.
+        for (bloqueado in listOf("c-seq", "c-v1", "c10", "aXbYc", "d%e_f", "C-CASE")) {
+            assertEquals(bloqueado, PodeRemover.TemHistorico, acoes.podeRemover(bloqueado, now))
+            assertEquals(bloqueado, ResultadoRemocao.Recusado(PodeRemover.TemHistorico), acoes.removerCliente(bloqueado, now))
+            assertNotNull(bloqueado, dao.client(bloqueado))
+        }
+
+        // Lembrete só cancelado (Ana, o cadastro duplicado), prefixo parecido (c1 vs c10), curingas %/_ literais, caixa diferente e chave inválida não bloqueiam.
+        for (livre in listOf("c-ana", "c1", "a%b_c", "dXeYf", "c-case", "c-falso")) {
+            assertEquals(livre, PodeRemover.Pode, acoes.podeRemover(livre, now))
+            assertEquals(livre, ResultadoRemocao.Removido, acoes.removerCliente(livre, now))
+            assertNull(livre, dao.client(livre))
+        }
+
+        // Religar conversa não apaga cliente provisório que ainda aparece em lembrete.
+        dao.saveMessagingBinding(conversa(gustavoId, "Contato Lembrete", "prov-rem"))
+        assertTrue(acoes.religarELimpar(gustavoId, "c-dono", now))
+        assertNotNull("provisório com lembrete continua no banco", dao.client("prov-rem"))
     }
 }

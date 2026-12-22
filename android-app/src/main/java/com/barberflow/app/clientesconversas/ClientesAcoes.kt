@@ -18,6 +18,8 @@ import com.barberflow.app.data.AppointmentEntity
 import com.barberflow.app.data.ClientEntity
 import com.barberflow.app.data.ConversationSessionEntity
 import com.barberflow.app.data.MessagingBindingEntity
+import com.barberflow.app.data.reminderClientIdFromRequestKey
+import com.barberflow.app.data.reminderClientKeyRange
 import com.barberflow.app.messaging.ConversationBindings
 import com.barberflow.app.messaging.nextGeneration
 
@@ -40,7 +42,7 @@ internal class FotoBloqueio(
 internal sealed interface PodeRemover {
     object Pode : PodeRemover
 
-    /** Tem horário no passado ou cancelado. A linha continua no banco, então não dá para remover. */
+    /** Tem horário no passado ou cancelado, ou lembrete no histórico. A linha continua no banco, então não dá para remover. */
     object TemHistorico : PodeRemover
 
     /** Tem horário confirmado daqui para a frente: [startsAtEpochMs] é o primeiro. */
@@ -276,9 +278,17 @@ class ClientesAcoes(
 
     private suspend fun checar(clientId: String, now: Long): PodeRemover {
         if (dao.client(clientId) == null) return PodeRemover.NaoExiste
-        if (clientes.appointmentRowCount(clientId) == 0) return PodeRemover.Pode
+        if (clientes.appointmentRowCount(clientId) == 0) {
+            return if (temLembreteDoCliente(clientId)) PodeRemover.TemHistorico else PodeRemover.Pode
+        }
         val futuro = clientes.firstFutureConfirmed(clientId, now)
         return if (futuro != null) PodeRemover.TemFuturo(futuro.startsAtEpochMs) else PodeRemover.TemHistorico
+    }
+
+    /** O cliente aparece em lembrete pendente ou concluído; removê-lo trocaria o nome por "Cliente". Cancelado não prende cadastro duplicado. */
+    private suspend fun temLembreteDoCliente(clientId: String): Boolean {
+        val (de, ate) = reminderClientKeyRange(clientId) ?: return false
+        return clientes.reminderKeysInRange(de, ate).any { reminderClientIdFromRequestKey(it) == clientId }
     }
 
     /**
@@ -379,6 +389,7 @@ class ClientesAcoes(
     private suspend fun orfaoProvisorio(cliente: ClientEntity): Boolean {
         if (cliente.source != "whatsapp" || cliente.nameConfirmed || cliente.phone.isNotBlank()) return false
         return clientes.appointmentRowCount(cliente.id) == 0 &&
+            !temLembreteDoCliente(cliente.id) &&
             clientes.bindingsOfClientAll(cliente.id).isEmpty() &&
             clientes.sessionCountOfClient(cliente.id) == 0
     }

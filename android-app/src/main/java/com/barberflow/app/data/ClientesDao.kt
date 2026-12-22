@@ -13,6 +13,8 @@ import androidx.room.Query
 @Dao interface ClientesDao {
     /** Todas as linhas de horário do cliente, de qualquer estado (passado, futuro, cancelado). Quem tem alguma não pode ser removido. */
     @Query("SELECT COUNT(*) FROM appointments WHERE clientId=:clientId") suspend fun appointmentRowCount(clientId: String): Int
+    /** Chaves de lembretes não cancelados no intervalo [de] (inclusive) até [ate] (exclusive), pelo índice único de `requestKey`. */
+    @Query("SELECT requestKey FROM reminders WHERE requestKey >= :de AND requestKey < :ate AND status != 'CANCELLED'") suspend fun reminderKeysInRange(de: String, ate: String): List<String>
     /** Os ids dos horários já gravados do cliente (para o desfazer distinguir horários marcados depois da importação). */
     @Query("SELECT id FROM appointments WHERE clientId=:clientId") suspend fun appointmentIds(clientId: String): List<String>
     /** Os ids dos horários não cancelados do cliente (mesmo critério do resto do app: só `CONFIRMED` conta como ativo). */

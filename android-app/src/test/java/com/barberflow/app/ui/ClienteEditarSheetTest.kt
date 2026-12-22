@@ -10,6 +10,9 @@ import com.barberflow.app.clientesconversas.ClienteEditarSheet
 import com.barberflow.app.clientesconversas.PodeRemover
 import com.barberflow.app.clientesconversas.podeRemoverDe
 import com.barberflow.app.data.ClientEntity
+import com.barberflow.app.data.ReminderEntity
+import com.barberflow.app.data.scopedReminderRequestKey
+import com.barberflow.app.history.reminderRequestKey
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -106,7 +109,7 @@ class ClienteEditarSheetTest : ClientesSheetHarness() {
     fun `edit of client with history shows the refusal band and no remover link`() {
         semear(listOf(bruno), horarios = listOf(horaDe(bruno.id, "10:00", "2026-12-03")))
         abrir(bruno)
-        mostra("Editar cliente", "Tem horários no histórico. Não dá para remover.", "Salvar cliente")
+        mostra("Editar cliente", "Tem horários ou lembretes no histórico. Não dá para remover.", "Salvar cliente")
         assertEquals("com telefone o campo mostra o número, não o aviso", "(34) 99702-3344", textoDesenhadoDoCampo("Telefone"))
         naoMostra("Remover cliente", "Só dá para remover quem nunca teve horário.")
     }
@@ -123,7 +126,7 @@ class ClienteEditarSheetTest : ClientesSheetHarness() {
     fun `a cancelled appointment still blocks removal and says history`() {
         semear(listOf(bruno), horarios = listOf(horaDe(bruno.id, "15:00", "2026-12-22", status = "CANCELLED")))
         abrir(bruno)
-        mostra("Tem horários no histórico. Não dá para remover.")
+        mostra("Tem horários ou lembretes no histórico. Não dá para remover.")
         naoMostra("Remover cliente")
     }
 
@@ -137,6 +140,32 @@ class ClienteEditarSheetTest : ClientesSheetHarness() {
         clicar("Remover cliente")
         clicar("Remover")
         esperar("a recusa aparece na folha") { texts().contains("Tem horário dia 22. Não dá para remover.") }
+        assertNotNull("o cliente continua cadastrado", clienteNoBanco(gustavo.id))
+        assertTrue("a folha continua aberta", aberta)
+        naoMostra("Remover cliente")
+    }
+
+    @Test
+    fun `removal refused when client only appears in a reminder keeps the client and shows the history reason`() {
+        val horarioBruno = horaDe(bruno.id, "15:00", "2026-12-22")
+        semear(listOf(gustavo, bruno), horarios = listOf(horarioBruno))
+        val due = horarioBruno.startsAtEpochMs - 3_600_000L
+        runBlocking {
+            db.dao().insertReminder(
+                ReminderEntity(
+                    id = "r-gustavo",
+                    appointmentId = horarioBruno.id,
+                    dueAtEpochMs = due,
+                    status = "DONE",
+                    requestKey = scopedReminderRequestKey(reminderRequestKey(horarioBruno.id, due), gustavo.id, horarioBruno.startsAtEpochMs),
+                    appointmentStartsAtEpochMs = horarioBruno.startsAtEpochMs,
+                ),
+            )
+        }
+        abrir(gustavo)
+        clicar("Remover cliente")
+        clicar("Remover")
+        esperar("a recusa aparece na folha") { texts().contains("Tem horários ou lembretes no histórico. Não dá para remover.") }
         assertNotNull("o cliente continua cadastrado", clienteNoBanco(gustavo.id))
         assertTrue("a folha continua aberta", aberta)
         naoMostra("Remover cliente")

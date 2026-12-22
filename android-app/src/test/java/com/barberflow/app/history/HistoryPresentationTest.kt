@@ -4,6 +4,7 @@ import com.barberflow.app.data.AppointmentEntity
 import com.barberflow.app.data.AuditEventEntity
 import com.barberflow.app.data.ClientEntity
 import com.barberflow.app.data.ReminderEntity
+import com.barberflow.app.data.reminderClientIdFromRequestKey
 import com.barberflow.app.data.scopedReminderRequestKey
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -354,5 +355,48 @@ class HistoryPresentationTest {
             "Não deu para criar o lembrete. O horário do lembrete precisa estar no futuro." to true,
             reminderCreateFeedback(null, appointmentMoved = false),
         )
+    }
+
+    @Test
+    fun `buildHistoryScreenModel keeps client name on reminders with sequence suffix and rejects malformed suffixes`() {
+        val now = epochMs(today, LocalTime.of(13, 0))
+        val id58 = "c58-" + "a".repeat(54)
+        val maria = ClientEntity("c1", "Maria", "")
+        val joao = ClientEntity("c2", "João", "")
+        val clara = ClientEntity(id58, "Clara", "")
+        val start = epochMs(today, LocalTime.of(15, 0))
+        val due1 = epochMs(today, LocalTime.of(14, 0))
+        val due2 = epochMs(today, LocalTime.of(14, 30))
+        val booking = AppointmentEntity("a1", "c2", "p1", "s1", start, start + 1_800_000L, "CONFIRMED")
+
+        val keySeq2 = scopedReminderRequestKey(reminderRequestKey("a1", due1), "c1", start, sequence = 2)
+        val key58Seq3 = scopedReminderRequestKey(reminderRequestKey("a1", due2), id58, start, sequence = 3)
+        assertTrue(keySeq2.endsWith(":2"))
+        assertTrue(key58Seq3.endsWith(":3"))
+        assertEquals("c1", reminderClientIdFromRequestKey(keySeq2))
+        assertEquals(id58, reminderClientIdFromRequestKey(key58Seq3))
+
+        val baseKey = scopedReminderRequestKey(reminderRequestKey("a1", due1), "c1", start)
+        assertNull(reminderClientIdFromRequestKey("$baseKey:1"))
+        assertNull(reminderClientIdFromRequestKey("$baseKey:02"))
+        assertNull(reminderClientIdFromRequestKey("$baseKey:abc"))
+        assertNull(reminderClientIdFromRequestKey("$baseKey:2:3"))
+        assertNull(reminderClientIdFromRequestKey("$baseKey:"))
+
+        val model = buildHistoryScreenModel(
+            appointments = listOf(booking),
+            reminders = listOf(
+                ReminderEntity("r-seq2", "a1", due1, "CANCELLED", keySeq2, start),
+                ReminderEntity("r-58-seq3", "a1", due2, "DONE", key58Seq3, start),
+            ),
+            audit = emptyList(),
+            clients = listOf(maria, joao, clara),
+            nowEpochMs = now,
+            zone = zone,
+        )
+
+        val byId = model.reminders.associateBy { it.id }
+        assertEquals("Maria", byId["r-seq2"]?.clientName)
+        assertEquals("Clara", byId["r-58-seq3"]?.clientName)
     }
 }

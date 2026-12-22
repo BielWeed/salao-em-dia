@@ -359,6 +359,17 @@ internal class ContatosImportacao(
 
         private fun jaGravado(numero: NumeroContato): Boolean = telefonesGravados.contem(numero)
 
+        // Os mesmos nomes são comparados milhares de vezes numa importação grande, com a trava que o robô também usa: cada texto
+        // é normalizado uma vez só. São funções puras do texto, então guardar a resposta não muda nenhum resultado.
+        private val chavesPorNome = HashMap<String, String>()
+        private val chavesGravadasPorNome = HashMap<String, String>()
+        private val nomesQueServem = HashMap<String, Boolean>()
+        private val origensPorTexto = HashMap<String?, OrigemCliente>()
+        private fun contactNameKey(raw: String): String = chavesPorNome.getOrPut(raw) { com.barberflow.app.contatos.contactNameKey(raw) }
+        private fun chaveGravada(nome: String): String = chavesGravadasPorNome.getOrPut(nome) { this@ContatosImportacao.chaveGravada(nome) }
+        private fun isMatchableLabel(raw: String): Boolean = nomesQueServem.getOrPut(raw) { com.barberflow.app.contatos.isMatchableLabel(raw) }
+        private fun decodeOrigem(source: String?): OrigemCliente = origensPorTexto.getOrPut(source) { com.barberflow.app.contatos.decodeOrigem(source) }
+
         private lateinit var todosClientes: List<ClientEntity>
         private lateinit var conversas: List<MessagingBindingEntity>
         /** Conversas reais (não marcadores) cujo rótulo tem cara de telefone com DDD, ordenadas por id. */

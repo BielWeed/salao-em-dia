@@ -86,12 +86,18 @@ class LocalHistoryTest {
         assertTrue(reminders.markDone(done!!.id))
         assertTrue(reminders.markDone(done.id))
         assertFalse(reminders.cancel(done.id))
-        assertEquals("DONE", reminders.create("booking", start - 60000, "done", now)!!.status)
+        assertEquals(done.copy(status = "DONE"), reminders.create("booking", start - 60000, "done", now))
         val cancelled = reminders.create("booking", start - 120000, "cancel", now)!!
         assertTrue(reminders.cancel(cancelled.id))
         assertTrue(reminders.cancel(cancelled.id))
         assertFalse(reminders.markDone(cancelled.id))
-        assertEquals("CANCELLED", reminders.create("booking", start - 120000, "cancel", now)!!.status)
+        // Um novo toque cria outro lembrete com sufixo de sequência; o antigo continua CANCELLED e nunca revive.
+        val recreated = reminders.create("booking", start - 120000, "cancel", now)!!
+        assertEquals("PENDING", recreated.status)
+        assertNotEquals(cancelled.id, recreated.id)
+        assertNotEquals(cancelled.requestKey, recreated.requestKey)
+        assertEquals("CANCELLED", db.dao().reminder(cancelled.id)!!.status)
+        assertEquals(cancelled.requestKey, db.dao().reminder(cancelled.id)!!.requestKey)
         assertFalse(reminders.markDone("missing"))
     }
 
@@ -384,5 +390,151 @@ class LocalHistoryTest {
         // Agendamento que já foi cancelado também não ganha lembrete, com ou sem horário esperado.
         assertTrue(bookings.cancel("booking"))
         assertNull(reminders.create("booking", later - 600_000L, "after-cancel", now, expectedStartsAtEpochMs = later))
+    }
+
+    @Test fun `rescheduling back and switching client back recreate cancelled reminder with sequence suffix`() = runBlocking {
+        val duration = 1_800_000L
+        val start15 = now + 6 * 3_600_000L
+        val start16 = now + 7 * 3_600_000L
+        val due14 = start15 - 3_600_000L
+        val keyResched = reminderRequestKey("a-resched", due14)
+
+        // 1) Remarcar 15:00 -> 16:00 -> 15:00 cancela o 1º; novo toque cria o 2º com sufixo :2.
+        assertTrue(bookings.reserve(AppointmentEntity("a-resched", "client", "barber", "cut", start15, start15 + duration, "CONFIRMED")))
+        val first = reminders.create("a-resched", due14, keyResched, now)!!
+        assertEquals("PENDING", first.status)
+
+        assertTrue(bookings.reschedule("a-resched", start16, start16 + duration, "op-to-16"))
+        assertEquals("CANCELLED", db.dao().reminder(first.id)?.status)
+        assertTrue(bookings.reschedule("a-resched", start15, start15 + duration, "op-back-15"))
+
+        val second = reminders.create("a-resched", due14, keyResched, now)!!
+        assertEquals("PENDING", second.status)
+        assertNotEquals(first.id, second.id)
+        assertNotEquals(first.requestKey, second.requestKey)
+        assertTrue(second.requestKey.endsWith(":2"))
+        assertTrue(second.requestKey.length <= 128)
+        assertEquals("client", reminderClientIdFromRequestKey(second.requestKey))
+        // O lembrete antigo continua CANCELLED no histórico com a chave original.
+        assertEquals("CANCELLED", db.dao().reminder(first.id)?.status)
+        assertEquals(first.requestKey, db.dao().reminder(first.id)?.requestKey)
+        // Toque repetido devolve o pendente novo sem criar terceiro.
+        assertEquals(second, reminders.create("a-resched", due14, keyResched, now))
+        // Payload diferente nunca reutiliza a chave mesmo após cancelamento.
+        assertNull(reminders.create("a-resched", due14 - 60_000L, keyResched, now))
+
+        // Segunda volta 15:00 -> 16:00 -> 15:00 cria sequência :3; depois de DONE continua recusando.
+        assertTrue(bookings.reschedule("a-resched", start16, start16 + duration, "op-to-16-2"))
+        assertTrue(bookings.reschedule("a-resched", start15, start15 + duration, "op-back-15-2"))
+        val third = reminders.create("a-resched", due14, keyResched, now)!!
+        assertEquals("PENDING", third.status)
+        assertTrue(third.requestKey.endsWith(":3"))
+        assertEquals("client", reminderClientIdFromRequestKey(third.requestKey))
+        assertTrue(reminders.markDone(third.id))
+        val afterDone = reminders.create("a-resched", due14, keyResched, now)!!
+        assertEquals(third.id, afterDone.id)
+        assertEquals("DONE", afterDone.status)
+        assertEquals(3, db.dao().reminders().first().count { it.appointmentId == "a-resched" })
+
+        // 2) Trocar cliente Maria -> João -> Maria permite recriar o lembrete para Maria.
+        db.dao().saveClient(ClientEntity("client-joao", "João", "+5511988887777"))
+        val start13 = now + 4 * 3_600_000L
+        val due12 = start13 - 3_600_000L
+        val keySwap = reminderRequestKey("a-swap", due12)
+        assertTrue(bookings.reserve(AppointmentEntity("a-swap", "client", "barber", "cut", start13, start13 + duration, "CONFIRMED")))
+        val mariaFirst = reminders.create("a-swap", due12, keySwap, now)!!
+        assertTrue(bookings.changeClient("a-swap", "client-joao").changed)
+        assertEquals("CANCELLED", db.dao().reminder(mariaFirst.id)?.status)
+        assertTrue(bookings.changeClient("a-swap", "client").changed)
+
+        val mariaSecond = reminders.create("a-swap", due12, keySwap, now)!!
+        assertEquals("PENDING", mariaSecond.status)
+        assertNotEquals(mariaFirst.id, mariaSecond.id)
+        assertTrue(mariaSecond.requestKey.endsWith(":2"))
+        assertEquals("client", reminderClientIdFromRequestKey(mariaSecond.requestKey))
+        assertEquals("CANCELLED", db.dao().reminder(mariaFirst.id)?.status)
+        assertEquals(mariaSecond, reminders.create("a-swap", due12, keySwap, now))
+
+        // 3) clientId nos limites de 128 caracteres (58, 90 e 99 chars) nunca estoura o limite ao adicionar sufixo.
+        val id58 = "c58-" + "a".repeat(54)
+        val id90 = "c90-" + "b".repeat(86)
+        val id99 = "c99-" + "d".repeat(95)
+        db.dao().saveClient(ClientEntity(id58, "Cliente 58", ""))
+        db.dao().saveClient(ClientEntity(id90, "Cliente 90", ""))
+        db.dao().saveClient(ClientEntity(id99, "Cliente 99", ""))
+        val boundaryCases = listOf(
+            Triple("a-len58", id58, now + 2 * 3_600_000L),
+            Triple("a-len90", id90, now + 3 * 3_600_000L),
+            Triple("a-len99", id99, now + 8 * 3_600_000L),
+        )
+        for ((aptId, cid, aptStart) in boundaryCases) {
+            val aptDue = aptStart - 1_800_000L
+            val aptKey = reminderRequestKey(aptId, aptDue)
+            assertTrue(bookings.reserve(AppointmentEntity(aptId, cid, "barber", "cut", aptStart, aptStart + duration, "CONFIRMED")))
+            val r1 = reminders.create(aptId, aptDue, aptKey, now)!!
+            assertTrue(r1.requestKey.length <= 128)
+            assertTrue(reminders.cancel(r1.id))
+            val r2 = reminders.create(aptId, aptDue, aptKey, now)!!
+            assertEquals("PENDING", r2.status)
+            assertTrue("chave com sufixo deve respeitar 128 chars (${r2.requestKey.length})", r2.requestKey.length <= 128)
+            assertTrue(r2.requestKey.endsWith(":2"))
+            assertEquals(r2, reminders.create(aptId, aptDue, aptKey, now))
+            if (cid == id58) {
+                assertEquals(id58, reminderClientIdFromRequestKey(r2.requestKey))
+            }
+        }
+
+        // 4) Cópia de segurança exporta e restaura sem erro com chaves com sufixo.
+        val transfer = LocalDataTransfer(db)
+        val backup = transfer.exportJson()
+        val exportedKeys = JSONObject(backup).getJSONObject("tables").getJSONArray("reminders").let { rows ->
+            (0 until rows.length()).map { rows.getJSONObject(it).getString("requestKey") }
+        }
+        assertTrue(exportedKeys.contains(second.requestKey))
+        assertTrue(exportedKeys.contains(third.requestKey))
+        transfer.restoreJson(backup)
+        assertNotNull(db.dao().appointment("a-resched"))
+    }
+
+    @Test fun `create rejects overdue reminder and cancelled appointment before returning existing reminder`() = runBlocking {
+        val duration = 1_800_000L
+        val start15 = now + 6 * 3_600_000L
+        val due14 = start15 - 3_600_000L
+        val keyOverdue = reminderRequestKey("a-overdue", due14)
+        assertTrue(bookings.reserve(AppointmentEntity("a-overdue", "client", "barber", "cut", start15, start15 + duration, "CONFIRMED")))
+        val pending = reminders.create("a-overdue", due14, keyOverdue, now)!!
+        assertEquals("PENDING", pending.status)
+
+        // Com o vencimento já alcançado ou passado, nunca devolve o lembrete existente como se tivesse sido criado.
+        assertNull(reminders.create("a-overdue", due14, keyOverdue, due14))
+        assertNull(reminders.create("a-overdue", due14, keyOverdue, due14 + 60_000L))
+        assertNull(reminders.create("a-overdue", due14, keyOverdue, start15))
+        // Enquanto ainda está no futuro, segue idempotente.
+        assertEquals(pending, reminders.create("a-overdue", due14, keyOverdue, now))
+
+        // Com o horário cancelado, nunca devolve o lembrete DONE existente (evita mensagem de "lembrete encerrado").
+        val start16 = now + 7 * 3_600_000L
+        val due15 = start16 - 3_600_000L
+        val keyDone = reminderRequestKey("a-cancelled-done", due15)
+        assertTrue(bookings.reserve(AppointmentEntity("a-cancelled-done", "client", "barber", "cut", start16, start16 + duration, "CONFIRMED")))
+        val done = reminders.create("a-cancelled-done", due15, keyDone, now)!!
+        assertTrue(reminders.markDone(done.id))
+        assertTrue(bookings.cancel("a-cancelled-done"))
+        assertNull(reminders.create("a-cancelled-done", due15, keyDone, now))
+
+        // O mesmo vale para chaves legadas pendentes (v1 com clientId e chave crua) quando venceu ou cancelou.
+        val start14 = now + 5 * 3_600_000L
+        val due13 = start14 - 3_600_000L
+        val due1330 = start14 - 1_800_000L
+        val keyLegacyV1 = reminderRequestKey("a-legacy", due13)
+        val keyLegacyRaw = reminderRequestKey("a-legacy", due1330)
+        assertTrue(bookings.reserve(AppointmentEntity("a-legacy", "client", "barber", "cut", start14, start14 + duration, "CONFIRMED")))
+        db.dao().insertReminder(ReminderEntity("leg-v1", "a-legacy", due13, "PENDING", scopedReminderRequestKey(keyLegacyV1, "client")))
+        db.dao().insertReminder(ReminderEntity("leg-raw", "a-legacy", due1330, "PENDING", keyLegacyRaw))
+        assertNull(reminders.create("a-legacy", due13, keyLegacyV1, due13))
+        assertNull(reminders.create("a-legacy", due1330, keyLegacyRaw, due1330 + 1_000L))
+        assertTrue(bookings.cancel("a-legacy"))
+        assertNull(reminders.create("a-legacy", due13, keyLegacyV1, now))
+        assertNull(reminders.create("a-legacy", due1330, keyLegacyRaw, now))
     }
 }

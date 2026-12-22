@@ -65,8 +65,13 @@ import com.barberflow.app.mensagens.normalizePixKey
 import com.barberflow.app.mensagens.presetSelectionFor
 import com.barberflow.app.mensagens.stylePresetOptions
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.util.concurrent.atomic.AtomicBoolean
 
 private enum class SettingsFeedbackTarget {
@@ -108,19 +113,26 @@ fun SettingsPanel(
 
     var businessNameTouched by rememberSaveable { mutableStateOf(false) }
     var businessName by rememberSaveable { mutableStateOf("") }
+    // Valores que ESTA tela mandou gravar: se girar no meio, limpa o marcador quando o valor salvo chegar do banco.
+    var businessNameBeingSaved by rememberSaveable { mutableStateOf<String?>(null) }
 
     var presetTouched by rememberSaveable { mutableStateOf(false) }
     var stylePresetId by rememberSaveable { mutableStateOf(ConversationStyles.PADRAO) }
+    var presetBeingSaved by rememberSaveable { mutableStateOf<String?>(null) }
     var exampleDialogOpen by rememberSaveable { mutableStateOf(false) }
 
     var paymentTouched by rememberSaveable { mutableStateOf(false) }
     var paymentMode by rememberSaveable { mutableStateOf("BARBEARIA") }
     var pixKey by rememberSaveable { mutableStateOf("") }
     var pixKeyError by rememberSaveable { mutableStateOf(false) }
+    var paymentModeBeingSaved by rememberSaveable { mutableStateOf<String?>(null) }
+    var pixKeyBeingSaved by rememberSaveable { mutableStateOf<String?>(null) }
 
     var moreOptionsOpen by rememberSaveable { mutableStateOf(false) }
     var timeoutTouched by rememberSaveable { mutableStateOf(false) }
     var timeout by rememberSaveable { mutableStateOf("30") }
+    var timeoutBeingSaved by rememberSaveable { mutableStateOf<Int?>(null) }
+    var timeoutResetFromInput by rememberSaveable { mutableStateOf<String?>(null) }
     var confirmRevoke by rememberSaveable { mutableStateOf(false) }
     var confirmDiscardExit by rememberSaveable { mutableStateOf(false) }
     var allowExitWithoutSaving by remember { mutableStateOf(false) }
@@ -137,18 +149,56 @@ fun SettingsPanel(
             }.collect { (configuration, counters) ->
                 preferences = configuration
                 metrics = counters
-                if (!businessNameTouched) {
-                    businessName = businessNameOf(configuration.frameTitle)
+                val savedBusinessName = businessNameOf(configuration.frameTitle)
+                if (businessNameBeingSaved != null && savedBusinessName == businessNameBeingSaved) {
+                    if (normalizeBusinessName(businessName) == savedBusinessName) {
+                        businessNameTouched = false
+                        businessName = savedBusinessName
+                    }
+                    businessNameBeingSaved = null
+                } else if (!businessNameTouched) {
+                    businessName = savedBusinessName
                 }
-                if (!presetTouched) {
-                    stylePresetId = presetSelectionFor(configuration.stylePresetId).stylePresetId
+                val savedPreset = presetSelectionFor(configuration.stylePresetId).stylePresetId
+                if (presetBeingSaved != null && savedPreset == presetBeingSaved) {
+                    if (stylePresetId == savedPreset) {
+                        presetTouched = false
+                    }
+                    presetBeingSaved = null
+                } else if (!presetTouched) {
+                    stylePresetId = savedPreset
                 }
-                if (!paymentTouched) {
+                if (paymentModeBeingSaved != null &&
+                    configuration.paymentMode == paymentModeBeingSaved &&
+                    configuration.pixKey == pixKeyBeingSaved
+                ) {
+                    val matchesCurrent = paymentMode == configuration.paymentMode && (
+                        paymentMode != "PIX" ||
+                            pixKey.trim() == configuration.pixKey ||
+                            normalizePixKey(pixKey) == configuration.pixKey
+                        )
+                    if (matchesCurrent) {
+                        paymentTouched = false
+                        pixKey = configuration.pixKey
+                        pixKeyError = false
+                    }
+                    paymentModeBeingSaved = null
+                    pixKeyBeingSaved = null
+                } else if (!paymentTouched) {
                     paymentMode = configuration.paymentMode
                     pixKey = configuration.pixKey
                     pixKeyError = false
                 }
-                if (!timeoutTouched) {
+                if (timeoutBeingSaved != null && configuration.timeoutMinutes == timeoutBeingSaved) {
+                    val matchesCurrent = timeout.trim().toIntOrNull() == timeoutBeingSaved ||
+                        (timeoutResetFromInput != null && timeout == timeoutResetFromInput)
+                    if (matchesCurrent) {
+                        timeoutTouched = false
+                        timeout = configuration.timeoutMinutes.toString()
+                    }
+                    timeoutBeingSaved = null
+                    timeoutResetFromInput = null
+                } else if (!timeoutTouched) {
                     timeout = configuration.timeoutMinutes.toString()
                 }
                 loading = false
@@ -211,25 +261,31 @@ fun SettingsPanel(
         target: SettingsFeedbackTarget,
         success: String,
         onSuccess: () -> Unit = {},
+        onError: () -> Unit = {},
         action: suspend () -> Unit,
     ) {
-        if (!executeInFlight.compareAndSet(false, true)) return
+        if (!scope.isActive || !executeInFlight.compareAndSet(false, true)) return
         busy = true
         val job = try {
-            scope.launch {
+            scope.launch(start = CoroutineStart.UNDISPATCHED) {
                 try {
-                    action()
+                    // Sobrevive ao giro e à saída da tela enquanto grava no banco.
+                    withContext(Dispatchers.IO + NonCancellable) {
+                        action()
+                    }
                     onSuccess()
                     showFeedback(target, success, isError = false)
                 } catch (cancelled: CancellationException) {
                     throw cancelled
                 } catch (_: IllegalArgumentException) {
+                    onError()
                     showFeedback(
                         target,
                         "Escolha um tempo entre 1 e 120 minutos. Os valores anteriores foram mantidos.",
                         isError = true,
                     )
                 } catch (_: Exception) {
+                    onError()
                     showFeedback(
                         target,
                         "Não foi possível salvar agora. Tente novamente.",
@@ -395,12 +451,19 @@ fun SettingsPanel(
                             } else {
                                 "Nome do salão salvo. Já vale para as próximas mensagens."
                             }
+                            businessNameBeingSaved = normalized
                             execute(
                                 target = SettingsFeedbackTarget.BUSINESS_NAME,
                                 success = successMessage,
                                 onSuccess = {
                                     businessNameTouched = false
                                     businessName = normalized
+                                    businessNameBeingSaved = null
+                                },
+                                onError = {
+                                    if (businessNameBeingSaved == normalized) {
+                                        businessNameBeingSaved = null
+                                    }
                                 },
                             ) {
                                 settings.saveBusinessName(normalized)
@@ -481,10 +544,19 @@ fun SettingsPanel(
                         enabled = canEdit,
                         onClick = {
                             val picked = presetSelectionFor(stylePresetId)
+                            presetBeingSaved = picked.stylePresetId
                             execute(
                                 target = SettingsFeedbackTarget.STYLE,
                                 success = "Jeito de falar salvo. Já vale para as próximas mensagens.",
-                                onSuccess = { presetTouched = false },
+                                onSuccess = {
+                                    presetTouched = false
+                                    presetBeingSaved = null
+                                },
+                                onError = {
+                                    if (presetBeingSaved == picked.stylePresetId) {
+                                        presetBeingSaved = null
+                                    }
+                                },
                             ) {
                                 settings.saveServicePreset(
                                     menusOnly = true,
@@ -603,12 +675,22 @@ fun SettingsPanel(
                                     paymentFeedback = ""
                                 } else {
                                     pixKeyError = false
+                                    paymentModeBeingSaved = "PIX"
+                                    pixKeyBeingSaved = normalized
                                     execute(
                                         target = SettingsFeedbackTarget.PAYMENT,
                                         success = "Pagamento salvo. Já vale para os próximos agendamentos.",
                                         onSuccess = {
                                             paymentTouched = false
                                             pixKey = normalized
+                                            paymentModeBeingSaved = null
+                                            pixKeyBeingSaved = null
+                                        },
+                                        onError = {
+                                            if (paymentModeBeingSaved == "PIX" && pixKeyBeingSaved == normalized) {
+                                                paymentModeBeingSaved = null
+                                                pixKeyBeingSaved = null
+                                            }
                                         },
                                     ) {
                                         settings.savePayment("PIX", normalized)
@@ -616,12 +698,25 @@ fun SettingsPanel(
                                 }
                             } else {
                                 pixKeyError = false
+                                val savedPixKey = preferences.pixKey
+                                paymentModeBeingSaved = "BARBEARIA"
+                                pixKeyBeingSaved = savedPixKey
                                 execute(
                                     target = SettingsFeedbackTarget.PAYMENT,
                                     success = "Pagamento salvo. Já vale para os próximos agendamentos.",
-                                    onSuccess = { paymentTouched = false },
+                                    onSuccess = {
+                                        paymentTouched = false
+                                        paymentModeBeingSaved = null
+                                        pixKeyBeingSaved = null
+                                    },
+                                    onError = {
+                                        if (paymentModeBeingSaved == "BARBEARIA" && pixKeyBeingSaved == savedPixKey) {
+                                            paymentModeBeingSaved = null
+                                            pixKeyBeingSaved = null
+                                        }
+                                    },
                                 ) {
-                                    settings.savePayment("BARBEARIA", preferences.pixKey)
+                                    settings.savePayment("BARBEARIA", savedPixKey)
                                 }
                             }
                         },
@@ -692,18 +787,29 @@ fun SettingsPanel(
                         enabled = canEdit && timeoutValid,
                         onClick = {
                             val minutes = timeout.trim().toIntOrNull() ?: return@GuiaPrimaryStepButton
+                            val currentGreeting = preferences.greeting
+                            val currentInvalidInput = preferences.invalidInput
+                            timeoutBeingSaved = minutes
+                            timeoutResetFromInput = null
                             execute(
                                 target = SettingsFeedbackTarget.TIMEOUT_SAVE,
                                 success = "Tempo de espera salvo neste aparelho.",
                                 onSuccess = {
                                     timeoutTouched = false
                                     timeout = minutes.toString()
+                                    timeoutBeingSaved = null
+                                    timeoutResetFromInput = null
+                                },
+                                onError = {
+                                    if (timeoutBeingSaved == minutes && timeoutResetFromInput == null) {
+                                        timeoutBeingSaved = null
+                                    }
                                 },
                             ) {
                                 settings.save(
                                     minutes,
-                                    preferences.greeting,
-                                    preferences.invalidInput,
+                                    currentGreeting,
+                                    currentInvalidInput,
                                 )
                             }
                         },
@@ -719,15 +825,28 @@ fun SettingsPanel(
                         label = "Voltar para 30 minutos",
                         enabled = canEdit,
                         onClick = {
+                            val currentGreeting = preferences.greeting
+                            val currentInvalidInput = preferences.invalidInput
+                            val previousInput = timeout
+                            timeoutBeingSaved = 30
+                            timeoutResetFromInput = previousInput
                             execute(
                                 target = SettingsFeedbackTarget.TIMEOUT_RESET,
                                 success = "Tempo de espera voltou para 30 minutos.",
                                 onSuccess = {
                                     timeoutTouched = false
                                     timeout = "30"
+                                    timeoutBeingSaved = null
+                                    timeoutResetFromInput = null
+                                },
+                                onError = {
+                                    if (timeoutBeingSaved == 30 && timeoutResetFromInput == previousInput) {
+                                        timeoutBeingSaved = null
+                                        timeoutResetFromInput = null
+                                    }
                                 },
                             ) {
-                                settings.save(30, preferences.greeting, preferences.invalidInput)
+                                settings.save(30, currentGreeting, currentInvalidInput)
                             }
                         },
                     )
@@ -924,11 +1043,20 @@ fun SettingsPanel(
                 val picked = presetSelectionFor(chosen.stylePresetId)
                 presetTouched = true
                 stylePresetId = picked.stylePresetId
+                presetBeingSaved = picked.stylePresetId
                 exampleDialogOpen = false
                 execute(
                     target = SettingsFeedbackTarget.STYLE,
                     success = "Jeito de falar salvo. Já vale para as próximas mensagens.",
-                    onSuccess = { presetTouched = false },
+                    onSuccess = {
+                        presetTouched = false
+                        presetBeingSaved = null
+                    },
+                    onError = {
+                        if (presetBeingSaved == picked.stylePresetId) {
+                            presetBeingSaved = null
+                        }
+                    },
                 ) {
                     settings.saveServicePreset(
                         menusOnly = true,

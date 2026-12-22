@@ -19,6 +19,7 @@ import com.barberflow.app.data.AppointmentEntity
 import com.barberflow.app.data.AuditEventEntity
 import com.barberflow.app.data.ClientEntity
 import com.barberflow.app.data.ProfessionalEntity
+import com.barberflow.app.data.ProfessionalServiceEntity
 import com.barberflow.app.data.ReminderEntity
 import com.barberflow.app.data.ServiceEntity
 import com.barberflow.app.data.WorkingHoursEntity
@@ -28,6 +29,7 @@ import com.barberflow.app.ui.shell.AppNavigationState
 import com.barberflow.app.ui.shell.Destination
 import com.barberflow.app.ui.shell.InstallItem
 import com.barberflow.licensing.DeviceCode
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -37,6 +39,9 @@ import org.junit.runner.RunWith
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import java.io.File
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import kotlin.concurrent.thread
 
 /**
  * Testes de regressão em Robolectric/Compose para:
@@ -493,6 +498,146 @@ class OnboardingAndHistoryDefectsTest : ShellHarness() {
             ActivationRuntime.resetForTest()
             settings.setListenerConnected(false)
             keysDir?.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `rotating while creating or finishing a reminder finishes saving in database`() {
+        val futureStart = System.currentTimeMillis() + 2L * 86_400_000L
+        runBlocking {
+            db.dao().saveService(ServiceEntity("s1", "Corte", 30, 3_500L))
+            db.dao().saveProfessional(ProfessionalEntity("p1", "Rafael"))
+            db.dao().saveProfessionalService(ProfessionalServiceEntity("p1", "s1")) // Salão: profissional só atende o serviço vinculado
+            db.dao().saveClient(ClientEntity("c-rot", "Breno Luz", "34991112233"))
+            db.dao().insertAppointment(
+                AppointmentEntity("a-rot", "c-rot", "p1", "s1", futureStart, futureStart + 1_800_000L, "CONFIRMED"),
+            )
+        }
+
+        val activity = launch(AppNavigationState().navigate(Destination.InstalacaoItem(InstallItem.HISTORICO)))
+        activity.shows("Lembretes e histórico", "Escolher horário", "Criar lembrete")
+        activity.click("Escolher horário")
+        activity.shows("Breno Luz")
+        activity.click("Breno Luz")
+        activity.shows("Horário escolhido")
+
+        // 1) Criar lembrete: girar durante a gravação conclui o insert no banco e mostra o lembrete na tela recriada.
+        val rotatedAfterCreate: ShellTestActivity
+        val holdCreate = CountDownLatch(1)
+        val holdingCreate = CountDownLatch(1)
+        val createBlocker = thread { db.runInTransaction { holdingCreate.countDown(); holdCreate.await(20, TimeUnit.SECONDS) } }
+        try {
+            assertTrue(holdingCreate.await(10, TimeUnit.SECONDS))
+            activity.click("Criar lembrete")
+            Thread.sleep(100)
+            rotatedAfterCreate = recreateActivity()
+        } finally {
+            holdCreate.countDown()
+            createBlocker.join(10_000)
+        }
+
+        awaitCondition("a criação do lembrete tem de sobreviver ao giro") {
+            runBlocking { db.dao().reminders().first() }.any { it.appointmentId == "a-rot" && it.status == "PENDING" }
+        }
+        rotatedAfterCreate.shows("Breno Luz", "Feito")
+
+        // 2) Marcar como feito: girar durante a gravação conclui o update no banco.
+        val createdId = runBlocking { db.dao().reminders().first().single().id }
+        val rotatedAfterDone: ShellTestActivity
+        val holdDone = CountDownLatch(1)
+        val holdingDone = CountDownLatch(1)
+        val doneBlocker = thread { db.runInTransaction { holdingDone.countDown(); holdDone.await(20, TimeUnit.SECONDS) } }
+        try {
+            assertTrue(holdingDone.await(10, TimeUnit.SECONDS))
+            rotatedAfterCreate.click("Feito")
+            Thread.sleep(100)
+            rotatedAfterDone = recreateActivity()
+        } finally {
+            holdDone.countDown()
+            doneBlocker.join(10_000)
+        }
+
+        awaitCondition("marcar lembrete como feito tem de sobreviver ao giro") {
+            runBlocking { db.dao().reminder(createdId)?.status } == "DONE"
+        }
+        rotatedAfterDone.shows("Breno Luz", "Feito")
+        awaitCondition("botão Cancelar do lembrete concluído precisa sumir na tela recriada") {
+            texts(rotatedAfterDone).none { it == "Cancelar" }
+        }
+    }
+
+    @Test
+    fun `leaving reminders screen while creating or cancelling a reminder finishes saving in database`() {
+        val futureStart = System.currentTimeMillis() + 2L * 86_400_000L
+        runBlocking {
+            db.dao().saveService(ServiceEntity("s1", "Corte", 30, 3_500L))
+            db.dao().saveProfessional(ProfessionalEntity("p1", "Rafael"))
+            db.dao().saveProfessionalService(ProfessionalServiceEntity("p1", "s1")) // Salão: profissional só atende o serviço vinculado
+            db.dao().saveClient(ClientEntity("c-exit", "Caio Prado", "34994445566"))
+            db.dao().insertAppointment(
+                AppointmentEntity("a-exit", "c-exit", "p1", "s1", futureStart, futureStart + 1_800_000L, "CONFIRMED"),
+            )
+            db.dao().insertReminder(
+                ReminderEntity(
+                    id = "r-exit",
+                    appointmentId = "a-exit",
+                    dueAtEpochMs = futureStart - 30 * 60_000L,
+                    status = "PENDING",
+                    requestKey = "req-exit-1",
+                ),
+            )
+        }
+
+        val activity = launch(AppNavigationState().navigate(Destination.InstalacaoItem(InstallItem.HISTORICO)))
+        activity.shows("Lembretes e histórico", "Caio Prado", "Cancelar")
+
+        // 1) Cancelar lembrete e sair imediatamente para Instalação: a gravação termina no banco.
+        activity.click("Cancelar")
+        activity.shows("Cancelar este lembrete?", "Cancelar lembrete")
+        val holdCancel = CountDownLatch(1)
+        val holdingCancel = CountDownLatch(1)
+        val cancelBlocker = thread { db.runInTransaction { holdingCancel.countDown(); holdCancel.await(20, TimeUnit.SECONDS) } }
+        try {
+            assertTrue(holdingCancel.await(10, TimeUnit.SECONDS))
+            activity.click("Cancelar lembrete")
+            Thread.sleep(100)
+            activity.onBackPressedDispatcher.onBackPressed()
+            settle()
+            activity.shows("Para o robô funcionar", "Histórico e lembretes")
+        } finally {
+            holdCancel.countDown()
+            cancelBlocker.join(10_000)
+        }
+
+        awaitCondition("cancelar lembrete e sair da tela não pode abortar a gravação") {
+            runBlocking { db.dao().reminder("r-exit")?.status } == "CANCELLED"
+        }
+
+        // 2) Criar novo lembrete e sair imediatamente para Instalação: a gravação termina no banco.
+        activity.click("Histórico e lembretes")
+        activity.shows("Escolher horário", "Criar lembrete")
+        activity.click("Escolher horário")
+        activity.shows("Caio Prado")
+        activity.click("Caio Prado")
+        activity.shows("Horário escolhido")
+
+        val holdCreate = CountDownLatch(1)
+        val holdingCreate = CountDownLatch(1)
+        val createBlocker = thread { db.runInTransaction { holdingCreate.countDown(); holdCreate.await(20, TimeUnit.SECONDS) } }
+        try {
+            assertTrue(holdingCreate.await(10, TimeUnit.SECONDS))
+            activity.click("Criar lembrete")
+            Thread.sleep(100)
+            activity.onBackPressedDispatcher.onBackPressed()
+            settle()
+            activity.shows("Para o robô funcionar", "Histórico e lembretes")
+        } finally {
+            holdCreate.countDown()
+            createBlocker.join(10_000)
+        }
+
+        awaitCondition("criar lembrete e sair da tela não pode abortar a gravação") {
+            runBlocking { db.dao().reminders().first() }.any { it.appointmentId == "a-exit" && it.status == "PENDING" }
         }
     }
 }

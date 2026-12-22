@@ -326,6 +326,7 @@ abstract class AppDatabase : RoomDatabase() {
         fun open(context: Context): AppDatabase = instance ?: synchronized(this) {
             val appContext = context.applicationContext ?: context
             instance ?: Room.databaseBuilder(appContext, AppDatabase::class.java, "barber-flow.db")
+                .openHelperFactory(BancoDanificado.fabrica)
                 .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12, MIGRATION_12_13, MIGRATION_13_14, MIGRATION_14_15).build().also {
                     instanceAppContext = appContext
                     instance = it
@@ -514,13 +515,15 @@ private const val REMINDER_KEY_CLIENT_PREFIX = "c:"
 private const val REMINDER_KEY_HASH_ONLY_PREFIX = "ch:"
 private const val REMINDER_KEY_MAX_LENGTH = 128
 
-private fun formatScopedReminderKey(clientId: String, digest: String): String {
-    if (clientId.isBlank()) return "$REMINDER_KEY_HASH_ONLY_PREFIX$digest"
+private fun formatScopedReminderKey(clientId: String, digest: String, sequence: Int = 1): String {
+    require(sequence >= 1)
+    val suffix = if (sequence == 1) "" else ":$sequence"
+    if (clientId.isBlank()) return "$REMINDER_KEY_HASH_ONLY_PREFIX$digest$suffix"
     val prefix = "$REMINDER_KEY_CLIENT_PREFIX${clientId.length}:$clientId:"
     return when {
-        prefix.length + digest.length <= REMINDER_KEY_MAX_LENGTH -> "$prefix$digest"
-        prefix.length + 32 <= REMINDER_KEY_MAX_LENGTH -> "$prefix${digest.substring(0, 32)}"
-        else -> "$REMINDER_KEY_HASH_ONLY_PREFIX$digest"
+        prefix.length + digest.length + suffix.length <= REMINDER_KEY_MAX_LENGTH -> "$prefix$digest$suffix"
+        prefix.length + 32 + suffix.length <= REMINDER_KEY_MAX_LENGTH -> "$prefix${digest.substring(0, 32)}$suffix"
+        else -> "$REMINDER_KEY_HASH_ONLY_PREFIX$digest$suffix"
     }
 }
 
@@ -537,6 +540,14 @@ internal fun scopedReminderRequestKey(requestKey: String, clientId: String): Str
     return formatScopedReminderKey(clientId, digest)
 }
 
+private fun scopedReminderDigest(
+    requestKey: String,
+    clientId: String,
+    appointmentStartsAtEpochMs: Long,
+): String = MessageDigest.getInstance("SHA-256")
+    .digest("s:$appointmentStartsAtEpochMs:${clientId.length}:$clientId:${requestKey.length}:$requestKey".toByteArray(Charsets.UTF_8))
+    .joinToString("") { String.format(Locale.ROOT, "%02x", it) }
+
 /**
  * Escopa a chave de idempotência pelo cliente e pelo início atual do agendamento (`startsAtEpochMs`),
  * permitindo recriar um lembrete no mesmo vencimento depois de remarcar o horário sem perder o
@@ -546,11 +557,18 @@ internal fun scopedReminderRequestKey(
     requestKey: String,
     clientId: String,
     appointmentStartsAtEpochMs: Long,
-): String {
-    val digest = MessageDigest.getInstance("SHA-256")
-        .digest("s:$appointmentStartsAtEpochMs:${clientId.length}:$clientId:${requestKey.length}:$requestKey".toByteArray(Charsets.UTF_8))
-        .joinToString("") { String.format(Locale.ROOT, "%02x", it) }
-    return formatScopedReminderKey(clientId, digest)
+    sequence: Int = 1,
+): String = formatScopedReminderKey(
+    clientId,
+    scopedReminderDigest(requestKey, clientId, appointmentStartsAtEpochMs),
+    sequence,
+)
+
+/** Intervalo `[de, ate)` que casa exatamente o prefixo de [clientId] no índice único `reminders.requestKey`. */
+internal fun reminderClientKeyRange(clientId: String): Pair<String, String>? {
+    if (clientId.isBlank()) return null
+    val prefix = "$REMINDER_KEY_CLIENT_PREFIX${clientId.length}:$clientId:"
+    return prefix to (prefix.dropLast(1) + ';')
 }
 
 /** Extrai o `clientId` gravado por [scopedReminderRequestKey], ou `null` para chaves legadas. */
@@ -560,11 +578,20 @@ internal fun reminderClientIdFromRequestKey(requestKey: String): String? {
     val secondColon = requestKey.indexOf(':', startIndex = firstColon + 1)
     if (secondColon <= firstColon + 1) return null
     val len = requestKey.substring(firstColon + 1, secondColon).toIntOrNull() ?: return null
-    if (len <= 0) return null
     val clientStart = secondColon + 1
+    if (len <= 0 || len >= requestKey.length - clientStart) return null
     val clientEnd = clientStart + len
-    if (clientEnd >= requestKey.length || requestKey[clientEnd] != ':') return null
-    val digest = requestKey.substring(clientEnd + 1)
+    if (requestKey[clientEnd] != ':') return null
+    val rest = requestKey.substring(clientEnd + 1)
+    val seqColon = rest.indexOf(':')
+    val digest = if (seqColon == -1) {
+        rest
+    } else {
+        val seqText = rest.substring(seqColon + 1)
+        val seq = seqText.toIntOrNull() ?: return null
+        if (seq < 2 || seq.toString() != seqText) return null
+        rest.substring(0, seqColon)
+    }
     if ((digest.length != 64 && digest.length != 32) || !digest.all { it in '0'..'9' || it in 'a'..'f' }) return null
     return requestKey.substring(clientStart, clientEnd).takeIf { it.isNotBlank() }
 }
@@ -578,9 +605,23 @@ class ReminderStore(private val db: AppDatabase) {
         // A tela calculou o vencimento em cima do horário que ela viu; se o agendamento mudou de horário nesse meio-tempo
         // (o robô remarcou), o vencimento não vale mais para o horário novo.
         if (expectedStartsAtEpochMs != null && appointment.startsAtEpochMs != expectedStartsAtEpochMs) return@withTransaction null
-        val scopedKey = scopedReminderRequestKey(requestKey, appointment.clientId, appointment.startsAtEpochMs)
-        dao.reminderByKey(scopedKey)?.let { existing ->
-            return@withTransaction existing.takeIf { it.appointmentId == appointmentId && it.dueAtEpochMs == dueAtEpochMs }
+        if (appointment.status != "CONFIRMED" || appointment.startsAtEpochMs <= now || dueAtEpochMs <= now || dueAtEpochMs > appointment.startsAtEpochMs)
+            return@withTransaction null
+        val digest = scopedReminderDigest(requestKey, appointment.clientId, appointment.startsAtEpochMs)
+        var sequence = 1
+        var targetKey = formatScopedReminderKey(appointment.clientId, digest, sequence)
+        while (true) {
+            val existing = dao.reminderByKey(targetKey) ?: break
+            if (existing.appointmentId != appointmentId || existing.dueAtEpochMs != dueAtEpochMs) {
+                return@withTransaction null
+            }
+            // Lembrete CANCELLED fica no histórico; um novo toque cria outro com sufixo de sequência.
+            if (existing.status != "CANCELLED") {
+                return@withTransaction existing
+            }
+            if (sequence == Int.MAX_VALUE) return@withTransaction null
+            sequence += 1
+            targetKey = formatScopedReminderKey(appointment.clientId, digest, sequence)
         }
         // Chaves legadas (sem startsAtEpochMs ou sem clientId): só reaproveitam enquanto pendentes;
         // encerrados antigos não bloqueiam remarcação nem troca de cliente.
@@ -595,9 +636,7 @@ class ReminderStore(private val db: AppDatabase) {
                 return@withTransaction legacy.takeIf { it.appointmentId == appointmentId && it.dueAtEpochMs == dueAtEpochMs }
             }
         }
-        if (appointment.status != "CONFIRMED" || appointment.startsAtEpochMs <= now || dueAtEpochMs <= now || dueAtEpochMs > appointment.startsAtEpochMs)
-            return@withTransaction null
-        ReminderEntity(UUID.randomUUID().toString(), appointmentId, dueAtEpochMs, "PENDING", scopedKey, appointment.startsAtEpochMs).also { dao.insertReminder(it) }
+        ReminderEntity(UUID.randomUUID().toString(), appointmentId, dueAtEpochMs, "PENDING", targetKey, appointment.startsAtEpochMs).also { dao.insertReminder(it) }
     }
     suspend fun markDone(id: String): Boolean = finish(id, "DONE")
     suspend fun cancel(id: String): Boolean = finish(id, "CANCELLED")

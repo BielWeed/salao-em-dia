@@ -1569,7 +1569,7 @@ class ReconhecerNaPrimeiraMensagemTest {
         assertNotNull("marcador de outra pessoa intacto", bindings.get(mOutra))
         val soltaDepois = requireNotNull(db.dao().inboundEventAt(soltaEventKey(chat)))
         assertTrue("a prova fica gravada", soltaDepois > horaDaSolta)
-        assertTrue("e vale contra o marcador que já existia", soltaDepois > db.dao().inboundEventAt(marcadoEventKey(mOutra))!!)
+        assertEquals("com a hora do pedido provado, para não derrubar um mais novo", db.dao().inboundEventAt(marcadoEventKey(mOutra)), soltaDepois)
         bindings.observe(chat, "Maria", clock + 1L)
         assertFalse("a mensagem seguinte não bloqueia", bindings.get(chat)!!.blocked)
 
@@ -1779,5 +1779,161 @@ class ReconhecerNaPrimeiraMensagemTest {
         assertEquals(1, db.dao().inboundEventCount(variosEventKey(mElisa)))
         assertEquals("não grava junto: quando marcador foi descartado", 0, db.dao().inboundEventCount(juntoEventKey(mElisa, c5)))
         assertEquals(1, fonte.chamadas)
+    }
+
+    // ---- Mudança de rótulo provada de outra pessoa pela agenda grava marca solta: -----------------------------------
+
+    @Test fun `label change proved by agenda to be another person records solta mark so later label change or prune does not re-block`() = runBlocking {
+        val mariaBloq = ContatoCelular(1L, "k-maria-rot-bloq", "Maria", listOf(NumeroContato("(34) 99111-1111", null, 2, null)))
+        val mariaConv = ContatoCelular(2L, "k-maria-rot-conv", "Maria", listOf(NumeroContato("(34) 99877-2222", null, 2, null)))
+        val mOutra = marcador(mariaBloq.chave, "Maria")
+        gravarEscolhaDoDono(db.dao(), marcadoEventKey(mOutra), clock - 20_000L)
+        // Conversa conhecida (não reconhecível): muda de rótulo telefone para "Maria" via bloquearAoMudarRotulo.
+        db.dao().saveMessagingBinding(
+            MessagingBindingEntity(
+                conversationId = chat,
+                displayLabel = "+55 34 99877-2222",
+                clientId = null,
+                paused = false,
+                lastSeenAt = clock - 5_000L,
+                automationSince = clock - 10_000L,
+                lastProcessedAt = clock - 5_000L,
+            ),
+        )
+        agenda(mariaBloq, mariaConv)
+
+        bindings.observe(chat, "Maria", clock)
+
+        val aposMudanca = requireNotNull(bindings.get(chat))
+        assertFalse("marcador provado de outra pessoa não bloqueia", aposMudanca.blocked)
+        assertEquals("Maria", aposMudanca.displayLabel)
+        assertNotNull("marcador da outra Maria segue intacto", bindings.get(mOutra))
+        assertEquals("prova da agenda precisa gravar solta: antes do telefone sumir do rótulo", 1, db.dao().inboundEventCount(soltaEventKey(chat)))
+        assertEquals(1, fonte.chamadas)
+        assertFalse(fonte.lidaDentroDeTransacao)
+
+        // Agora o telefone sumiu do rótulo: outra troca de rótulo de volta para "Maria" não pode rebloquear.
+        bindings.observe(chat, "Maria Silva", clock + 1_000L)
+        bindings.observe(chat, "Maria", clock + 2_000L)
+        assertFalse("sem telefone no rótulo, solta: impede bloquear pelo marcador antigo", bindings.get(chat)!!.blocked)
+        assertNotNull(bindings.get(mOutra))
+
+        // Mesmo após limpeza de 7 dias (conversa sem cliente podada), voltar como "Maria" não nasce bloqueado.
+        val depois8Dias = clock + 8L * 86_400_000L
+        bindings.observe(chat2, "Outro Contato", depois8Dias)
+        assertNull("conversa sem cliente foi podada", bindings.get(chat))
+        bindings.observe(chat, "Maria", depois8Dias + 1_000L)
+        assertFalse("após poda, solta: continua protegendo contra o marcador antigo", bindings.get(chat)!!.blocked)
+        assertNotNull("marcador segue intacto para a outra Maria", bindings.get(mOutra))
+
+        // A outra Maria em conversa nova ainda nasce bloqueada consumindo o marcador.
+        val outraConv = "wa:" + "9".repeat(64)
+        bindings.observe(outraConv, "Maria", depois8Dias + 2_000L)
+        assertTrue(bindings.get(outraConv)!!.blocked)
+        assertNull(bindings.get(mOutra))
+
+        // Bloqueio pedido DEPOIS da prova da agenda volta a valer.
+        bindings.observe(chat, "Maria Nova", depois8Dias + 3_000L)
+        val mDepois = marcador("k-maria-depois", "Maria")
+        gravarEscolhaDoDono(db.dao(), marcadoEventKey(mDepois), depois8Dias + 4_000L)
+        bindings.observe(chat, "Maria", depois8Dias + 5_000L)
+        assertTrue("bloqueio pedido depois de solta: precisa valer", bindings.get(chat)!!.blocked)
+        assertNull(bindings.get(mDepois))
+    }
+
+    @Test fun `proof about one name keeps a newer block asked under another name of the same person`() = runBlocking {
+        // O mesmo número está em dois contatos: "Maria" e "Maria Trabalho". O dono bloqueou o segundo; outra Maria também está bloqueada.
+        val outraMaria = ContatoCelular(1L, "k-dn-outra", "Maria", listOf(NumeroContato("(34) 99111-1111", null, 2, null)))
+        val maria = ContatoCelular(2L, "k-dn-maria", "Maria", listOf(NumeroContato("(34) 99877-2222", null, 2, null)))
+        val trabalho = ContatoCelular(3L, "k-dn-trabalho", "Maria Trabalho", listOf(NumeroContato("(34) 99877-2222", null, 2, null)))
+        gravarEscolhaDoDono(db.dao(), marcadoEventKey(marcador(outraMaria.chave, "Maria")), clock - 30_000L)
+        gravarEscolhaDoDono(db.dao(), marcadoEventKey(marcador(trabalho.chave, "Maria Trabalho")), clock - 20_000L)
+        db.dao().saveMessagingBinding(
+            MessagingBindingEntity(
+                conversationId = chat,
+                displayLabel = "+55 34 99877-2222",
+                clientId = null,
+                paused = false,
+                lastSeenAt = clock - 5_000L,
+                automationSince = clock - 10_000L,
+                lastProcessedAt = clock - 5_000L,
+            ),
+        )
+        agenda(outraMaria, maria, trabalho)
+
+        bindings.observe(chat, "Maria", clock)
+        assertFalse("o pedido da outra Maria não é dela", bindings.get(chat)!!.blocked)
+
+        bindings.observe(chat, "Maria Trabalho", clock + 1_000L)
+        assertTrue("o dono bloqueou esta pessoa pelo outro nome", bindings.get(chat)!!.blocked)
+    }
+
+    @Test fun `label change when agenda cannot be read blocks and never records solta mark`() = runBlocking {
+        suspend fun salvarConhecida(id: String, rotulo: String, clientId: String? = null) {
+            db.dao().saveMessagingBinding(
+                MessagingBindingEntity(
+                    conversationId = id,
+                    displayLabel = rotulo,
+                    clientId = clientId,
+                    paused = false,
+                    lastSeenAt = clock - 5_000L,
+                    automationSince = clock - 10_000L,
+                    lastProcessedAt = clock - 5_000L,
+                ),
+            )
+        }
+
+        // 1. Sem permissão: bloqueia e nunca grava solta:.
+        val c1 = "wa:" + "1".repeat(64)
+        val m1 = marcador("k-rot-sem-perm", "Carla")
+        salvarConhecida(c1, "+55 34 99877-2222")
+        fonte.leitura = LeituraContatos.SemPermissao
+        bindings.observe(c1, "Carla", clock)
+        assertTrue(bindings.get(c1)!!.blocked)
+        assertNull(bindings.get(m1))
+        assertEquals(0, db.dao().inboundEventCount(soltaEventKey(c1)))
+
+        // 2. Falha ao ler agenda: bloqueia e nunca grava solta:.
+        val c2 = "wa:" + "2".repeat(64)
+        val m2 = marcador("k-rot-falhou", "Rita")
+        salvarConhecida(c2, "+55 34 99877-2222")
+        fonte.leitura = LeituraContatos.Falhou
+        bindings.observe(c2, "Rita", clock)
+        assertTrue(bindings.get(c2)!!.blocked)
+        assertNull(bindings.get(m2))
+        assertEquals(0, db.dao().inboundEventCount(soltaEventKey(c2)))
+
+        // 3. Sem fonte de contatos (agenda nula): bloqueia e nunca grava solta:.
+        val c3 = "wa:" + "3".repeat(64)
+        val m3 = marcador("k-rot-nula", "Sônia")
+        salvarConhecida(c3, "+55 34 99877-2222")
+        FonteDeContatos.atual = null
+        bindings.observe(c3, "Sônia", clock)
+        assertTrue(bindings.get(c3)!!.blocked)
+        assertNull(bindings.get(m3))
+        assertEquals(0, db.dao().inboundEventCount(soltaEventKey(c3)))
+
+        // 4. Agenda lida mas marcador é da mesma pessoa: bloqueia e nunca grava solta:.
+        FonteDeContatos.atual = fonte
+        val c4 = "wa:" + "4".repeat(64)
+        val veraMesma = ContatoCelular(4L, "k-rot-vera", "Vera", listOf(NumeroContato("(34) 99877-2222", null, 2, null)))
+        val m4 = marcador(veraMesma.chave, "Vera")
+        salvarConhecida(c4, "+55 34 99877-2222")
+        agenda(veraMesma)
+        bindings.observe(c4, "Vera", clock)
+        assertTrue(bindings.get(c4)!!.blocked)
+        assertNull(bindings.get(m4))
+        assertEquals(0, db.dao().inboundEventCount(soltaEventKey(c4)))
+
+        // 5. Marcador de outro cliente em conversa com cliente confirmado (sem prova da agenda): não bloqueia e não grava solta:.
+        val c5 = "wa:" + "5".repeat(64)
+        db.dao().saveClient(ClientEntity("c-clara-1", "Clara 1", "(34) 99111-0000"))
+        db.dao().saveClient(ClientEntity("c-clara-2", "Clara 2", "(34) 99222-0000"))
+        val m5 = marcador("cliente:c-clara-1", "Clara", clientId = "c-clara-1")
+        salvarConhecida(c5, "Clara Antiga", clientId = "c-clara-2")
+        bindings.observe(c5, "Clara", clock)
+        assertFalse(bindings.get(c5)!!.blocked)
+        assertNotNull(bindings.get(m5))
+        assertEquals(0, db.dao().inboundEventCount(soltaEventKey(c5)))
     }
 }

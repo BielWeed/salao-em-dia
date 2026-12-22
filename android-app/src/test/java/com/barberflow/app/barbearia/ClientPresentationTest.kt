@@ -901,4 +901,60 @@ class ClientPresentationTest {
         assertEquals("0113245678912", normalizedPhoneDigits("011 3245-6789,12"))
         assertTrue(isValidClientPhone("011 3245-6789,12"))
     }
+
+    /** A conta de antes, com a data de cada horário no fuso: a de agora usa os limites do dia e tem de dar o mesmo. */
+    private fun statusConvertingEveryDate(rows: List<AppointmentEntity>, now: Long, z: ZoneId): ClientStatusLabel {
+        val today = Instant.ofEpochMilli(now).atZone(z).toLocalDate()
+        fun dateOf(row: AppointmentEntity) = Instant.ofEpochMilli(row.startsAtEpochMs).atZone(z).toLocalDate()
+        val ofToday = rows.filter { dateOf(it) == today }
+        val chosen = ofToday.filter { it.startsAtEpochMs >= now }.minByOrNull { it.startsAtEpochMs }
+            ?: ofToday.maxByOrNull { it.startsAtEpochMs }
+            ?: rows.filter { dateOf(it).isAfter(today) }.minByOrNull { it.startsAtEpochMs }
+            ?: return EMPTY_CLIENT_STATUS
+        return buildClientStatus(chosen.clientId, listOf(chosen), now, z)
+    }
+
+    @Test
+    fun `statuses by day limits match converting every date including midnight and clock changes`() {
+        val random = java.util.Random(20261222L)
+        // São Paulo teve horário de verão virando à meia-noite; Nova York vira de madrugada.
+        val moments = listOf(
+            zone to LocalDate.of(2026, 12, 22),
+            zone to LocalDate.of(2018, 11, 4),
+            zone to LocalDate.of(2018, 2, 17),
+            ZoneId.of("America/New_York") to LocalDate.of(2026, 3, 8),
+            ZoneId.of("America/New_York") to LocalDate.of(2026, 11, 1),
+        )
+        for ((z, day) in moments) {
+            val midnight = day.atStartOfDay(z).toInstant().toEpochMilli()
+            val nextMidnight = day.plusDays(1).atStartOfDay(z).toInstant().toEpochMilli()
+            val edges = listOf(midnight - 1, midnight, midnight + 1, nextMidnight - 1, nextMidnight, nextMidnight + 1)
+            for (now in edges + (midnight + 12 * 3_600_000L)) {
+                val rows = (0 until 300).map { i ->
+                    val start = if (i < 60) edges[i % edges.size] else midnight + (random.nextInt(12 * 24 * 60) - 6 * 24 * 60) * 60_000L
+                    AppointmentEntity("a$i", "c${random.nextInt(60)}", "p", "s", start, start + 60_000L, if (random.nextInt(5) == 0) "CANCELLED" else "CONFIRMED")
+                }
+                val expected = rows.filter { it.status == "CONFIRMED" }.groupBy { it.clientId }
+                    .mapValues { (_, list) -> statusConvertingEveryDate(list, now, z) }
+                assertEquals("$z $day $now", expected, buildClientStatuses(rows, now, z))
+            }
+        }
+    }
+
+    @Test
+    fun `sorting with precomputed keys keeps the order of comparing names pair by pair`() {
+        val random = java.util.Random(7L)
+        val names = listOf("Álvaro", "alvaro", "Alvaro ", " ana", "Ana", "ANA", "Ângela", "José", "Jose", "João", "joao", "Zé", "ze", "Çelia", "Celia", "~x", "123", "D'Ávila", "Davila", "Ana Lú", "Ana-Lu")
+        val clients = (0 until 400).map { ClientEntity("id${random.nextInt(100_000)}-$it", names[random.nextInt(names.size)] + if (random.nextBoolean()) "" else " ${names[random.nextInt(names.size)]}", "") }
+        val collator = java.text.Collator.getInstance(java.util.Locale.forLanguageTag("pt-BR")).apply {
+            strength = java.text.Collator.SECONDARY
+            decomposition = java.text.Collator.CANONICAL_DECOMPOSITION
+        }
+        val expected = clients.sortedWith { a, b ->
+            collator.compare(a.name.trim(), b.name.trim()).takeIf { it != 0 }
+                ?: a.name.trim().compareTo(b.name.trim()).takeIf { it != 0 }
+                ?: a.id.compareTo(b.id)
+        }
+        assertEquals(expected.map { it.id }, sortClientsForDisplay(clients).map { it.id })
+    }
 }

@@ -190,6 +190,12 @@ internal fun OperationalApp(
     openBateriaRequest: Int = 0,
 ) {
     val context = LocalContext.current
+    // Arquivo danificado: a tela própria toma o lugar de tudo, antes de qualquer leitura.
+    val dano by remember { BancoDanificado.observar(context.applicationContext) }.collectAsState()
+    dano?.let {
+        DadosDanificadosTela(db, it)
+        return
+    }
     val scope = rememberCoroutineScope()
     // Falha ao abrir/ler o banco não pode fechar o app: mostra a tela de recuperação e tenta de novo sob pedido.
     var dbReadFailed by remember(db, dataFlows) { mutableStateOf(false) }

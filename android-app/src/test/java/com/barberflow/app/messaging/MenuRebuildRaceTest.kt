@@ -1623,4 +1623,122 @@ class MenuRebuildRaceTest : BarberWaitingTestBase() {
         assertEquals("PROFESSIONAL", db.dao().conversation(chat)?.step)
         assertEquals("cut", db.dao().conversation(chat)?.service)
     }
+
+    @Test fun `failed action menu - exact words cancelar and reagendar resend action card and work after delivered`() = runBlocking {
+        val start1 = clock + 60 * 60_000L
+        val start2 = clock + 120 * 60_000L
+        db.dao().insertAppointment(AppointmentEntity("bk-aw1", "client", "barber", "cut", start1, start1 + 30 * 60_000L, "CONFIRMED"))
+        db.dao().insertAppointment(AppointmentEntity("bk-aw2", "client", "barber", "cut", start2, start2 + 30 * 60_000L, "CONFIRMED"))
+
+        clientSays("aw1", "oi", 0)
+        clientSays("aw2", "2", 2)
+        assertTrue(sent().last(), sent().last().contains("10:00"))
+
+        val beforeCancelWord = sent().size
+        t = clock + 4 * 60_000L
+        assertTrue(proc(adapter = FakeMessagingAdapter(fail = true)).process(batch(event("aw3", "1", t))) is SendResult.Failed)
+        val failedAction = requireNotNull(MenuSnapshot.read(db.menus().get(chat)))
+        assertEquals("ACTION", failedAction.kind)
+        assertEquals("bk-aw1", failedAction.target?.id)
+        assertEquals("FAILED", db.dao().outboxMessage("reply:aw3")?.state)
+        assertEquals(beforeCancelWord, sent().size)
+
+        // Com cartão ACTION não entregue, a palavra "cancelar" não pode abrir o cancelamento: mostra o cartão de novo.
+        clientSays("aw4", "cancelar", 6)
+        assertEquals("SERVICE", db.dao().conversation(chat)?.step)
+        assertNull(db.dao().conversation(chat)?.targetAppointmentId)
+        assertEquals("ACTION", MenuSnapshot.read(db.menus().get(chat))?.kind)
+        assertEquals("bk-aw1", MenuSnapshot.read(db.menus().get(chat))?.target?.id)
+        assertEquals("CONFIRMED", db.dao().appointment("bk-aw1")?.status)
+        assertEquals(0, bindings.get(chat)?.invalidStreak)
+        assertEquals("SENT", db.dao().outboxMessage("reply:aw4")?.state)
+        assertEquals(beforeCancelWord + 1, sent().size)
+        assertTrue(sent().last(), sent().last().contains("10:00"))
+        assertTrue(sent().last(), sent().last().contains("1️⃣ *Reagendar*"))
+        assertTrue(sent().last(), sent().last().contains("2️⃣ *Cancelar*"))
+        assertFalse(sent().last(), sent().last().contains("Confirmar cancelamento"))
+
+        // Depois que o cartão ACTION saiu, "cancelar" abre normalmente a revisão de cancelamento.
+        clientSays("aw5", "cancelar", 8)
+        assertEquals("REVIEW", db.dao().conversation(chat)?.step)
+        assertEquals("CANCEL", db.dao().conversation(chat)?.mode)
+        assertEquals("bk-aw1", db.dao().conversation(chat)?.targetAppointmentId)
+        assertTrue(sent().last(), sent().last().contains("1️⃣ *Confirmar cancelamento*"))
+
+        // Mesmo cuidado para a palavra "reagendar" em outra conversa com cartão ACTION não entregue.
+        val chatB = "wa:" + "d".repeat(64)
+        linkedChat(chatB, "client-aw-b", "Rafael Costa")
+        val startB = clock + 3 * 60 * 60_000L
+        db.dao().insertAppointment(AppointmentEntity("bk-aw-b1", "client-aw-b", "barber", "cut", startB, startB + 30 * 60_000L, "CONFIRMED"))
+
+        clientSays("awb1", "oi", 10, chatId = chatB)
+        clientSays("awb2", "2", 12, chatId = chatB)
+        val beforeRescheduleWord = sent().size
+        t = clock + 14 * 60_000L
+        assertTrue(proc(adapter = FakeMessagingAdapter(fail = true)).process(batch(event("awb3", "1", t), chatId = chatB)) is SendResult.Failed)
+        assertEquals("ACTION", MenuSnapshot.read(db.menus().get(chatB))?.kind)
+        assertEquals("FAILED", db.dao().outboxMessage("reply:awb3")?.state)
+
+        clientSays("awb4", " Reagendar ", 16, chatId = chatB)
+        assertEquals("SERVICE", db.dao().conversation(chatB)?.step)
+        assertEquals("BOOK", db.dao().conversation(chatB)?.mode)
+        assertNull(db.dao().conversation(chatB)?.targetAppointmentId)
+        assertEquals("ACTION", MenuSnapshot.read(db.menus().get(chatB))?.kind)
+        assertEquals("bk-aw-b1", MenuSnapshot.read(db.menus().get(chatB))?.target?.id)
+        assertEquals(0, bindings.get(chatB)?.invalidStreak)
+        assertEquals("SENT", db.dao().outboxMessage("reply:awb4")?.state)
+        assertEquals(beforeRescheduleWord + 1, sent().size)
+        assertTrue(sent().last(), sent().last().contains("12:00"))
+        assertTrue(sent().last(), sent().last().contains("1️⃣ *Reagendar*"))
+        assertTrue(sent().last(), sent().last().contains("2️⃣ *Cancelar*"))
+
+        // Depois que o cartão ACTION saiu, "reagendar" abre normalmente a escolha de nova data.
+        clientSays("awb5", "reagendar", 18, chatId = chatB)
+        assertEquals("DATE", db.dao().conversation(chatB)?.step)
+        assertEquals("RESCHEDULE", db.dao().conversation(chatB)?.mode)
+        assertEquals("bk-aw-b1", db.dao().conversation(chatB)?.targetAppointmentId)
+    }
+
+    @Test fun `pending action menu from previous batch - exact word cancelar resends action card instead of opening cancel review`() = runBlocking {
+        val start = clock + 2 * 60 * 60_000L
+        db.dao().insertAppointment(AppointmentEntity("bk-ap1", "client", "barber", "cut", start, start + 30 * 60_000L, "CONFIRMED"))
+
+        clientSays("apw1", "oi", 0)
+        clientSays("apw2", "2", 2)
+        val before = sent().size
+
+        // Cartão ACTION fica PENDING (adiado antes do envio) no lote anterior.
+        var snapshotValid = true
+        t = clock + 4 * 60_000L
+        assertNull(
+            proc(
+                pacing = ReplyPacing { snapshotValid = false },
+                snapshotCurrent = { snapshotValid },
+            ).process(batch(event("apw3", "1", t))),
+        )
+        assertEquals("ACTION", MenuSnapshot.read(db.menus().get(chat))?.kind)
+        assertEquals("PENDING", db.dao().outboxMessage("reply:apw3")?.state)
+        assertEquals(before, sent().size)
+
+        // Lote novo com "cancelar" enquanto o cartão ainda não chegou: cancela o pendente e reenvia o cartão ACTION.
+        t = clock + 6 * 60_000L
+        assertEquals(SendResult.Sent, proc().process(batch(event("apw4", "cancelar", t))))
+        assertEquals("SERVICE", db.dao().conversation(chat)?.step)
+        assertNull(db.dao().conversation(chat)?.targetAppointmentId)
+        assertEquals("CONFIRMED", db.dao().appointment("bk-ap1")?.status)
+        assertEquals(0, bindings.get(chat)?.invalidStreak)
+        assertEquals("CANCELLED", db.dao().outboxMessage("reply:apw3")?.state)
+        assertEquals("SENT", db.dao().outboxMessage("reply:apw4")?.state)
+        assertEquals(before + 1, sent().size)
+        assertTrue(sent().last(), sent().last().contains("11:00"))
+        assertTrue(sent().last(), sent().last().contains("1️⃣ *Reagendar*"))
+        assertTrue(sent().last(), sent().last().contains("2️⃣ *Cancelar*"))
+        assertFalse(sent().last(), sent().last().contains("Confirmar cancelamento"))
+
+        // Depois de entregue, "cancelar" abre a revisão de cancelamento normalmente.
+        clientSays("apw5", "cancelar", 8)
+        assertEquals("REVIEW", db.dao().conversation(chat)?.step)
+        assertEquals("CANCEL", db.dao().conversation(chat)?.mode)
+        assertEquals("bk-ap1", db.dao().conversation(chat)?.targetAppointmentId)
+    }
 }

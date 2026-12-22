@@ -50,6 +50,7 @@ import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
 
 /**
  * Condicoes reais de aparelho no servico de notificacoes (r6): reconexao rapida com destruicao da instancia
@@ -2098,6 +2099,513 @@ class RealPhoneServiceR6Test {
                 sentinelId = 92,
                 sentinelShortcut = "chat-a4e-sentinel",
             )
+        } finally {
+            controller.destroy()
+            memoryDb.close()
+            settings.setListenerConnected(false)
+            settings.clearLocalData()
+            ActivationRuntime.resetForTest()
+            File(context.noBackupFilesDir, "activation.v1").delete()
+            keysDir.deleteRecursively()
+        }
+    }
+
+    // ---------- Defeito 2: notificação trocada por outra key da mesma conversa durante o pacing ----------
+
+    @Test(timeout = 60_000)
+    fun `notification replaced with another key from same conversation during pacing does not warn falsely and delivers confirmation next`() = runBlocking {
+        File(context.noBackupFilesDir, "activation.v1").delete()
+        ActivationRuntime.resetForTest()
+        val keysDir = File(context.cacheDir, "d2-keys-${System.nanoTime()}").apply { mkdirs() }
+        Settings.Secure.putString(context.contentResolver, Settings.Secure.ANDROID_ID, "0123456789abcdef")
+        val keys = TestKeys(keysDir)
+        val deviceId = DeviceCode.deviceIdFor("0123456789abcdef", context.packageName)
+        val activation = ActivationRuntime.newController(context, keys.verifier)
+        activation.initialize()
+        assertEquals(ActivationResult.ACTIVATED, activation.activate(keys.issuer().issue(deviceId)))
+        ActivationRuntime.setForTest(activation)
+
+        val settings = MessagingSettings(context).apply {
+            setListenerConnected(false)
+            clearLocalData()
+            operationalEnabled = true
+            paused = false
+        }
+        val memoryDb = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java).build().also {
+            it.openHelper.writableDatabase
+        }
+        val controller = Robolectric.buildService(WhatsAppNotificationService::class.java).create()
+        try {
+            val dao = memoryDb.dao()
+            dao.saveSettings(BotSettingsEntity(paused = true))
+            dao.saveClient(ClientEntity("client-d2", "Fábio Costa", ""))
+            dao.saveService(ServiceEntity("cut", "Corte", 30, 1990))
+            dao.saveProfessional(ProfessionalEntity("barber", "João"))
+            dao.saveProfessionalService(ProfessionalServiceEntity("barber", "cut")) // Salão: profissional só atende o serviço vinculado
+            for (day in 1..7) {
+                dao.saveWorkingHours(WorkingHoursEntity("day-$day", "barber", day, 0, 24 * 60))
+            }
+
+            val now = System.currentTimeMillis()
+            val self = Person.Builder().setName("Loja").setKey("self").build()
+            val peer = Person.Builder().setName("Fábio Costa").setKey("peer-d2").build()
+            val actionName = "local.test.reply.d2"
+            val pending = PendingIntent.getBroadcast(context, 20, Intent(actionName), PendingIntent.FLAG_UPDATE_CURRENT)
+            shadowOf(pending).setCreatorPackage("com.whatsapp.w4b")
+            val replyAction = Notification.Action.Builder(null, "Responder", pending)
+                .setSemanticAction(Notification.Action.SEMANTIC_ACTION_REPLY)
+                .addRemoteInput(RemoteInput.Builder("reply").build())
+                .build()
+            fun makeSbn(id: Int, shortcut: String, messages: List<Pair<String, Long>>): StatusBarNotification {
+                val style = Notification.MessagingStyle(self).setGroupConversation(false)
+                for ((body, at) in messages) {
+                    style.addMessage(Notification.MessagingStyle.Message(body, at, peer))
+                }
+                return StatusBarNotification(
+                    "com.whatsapp.w4b", "com.whatsapp.w4b", id, null, 0, 0, 0,
+                    Notification.Builder(context, "test")
+                        .setSmallIcon(android.R.drawable.ic_dialog_info)
+                        .setShortcutId(shortcut)
+                        .addAction(replyAction)
+                        .setStyle(style)
+                        .build(),
+                    Process.myUserHandle(),
+                    messages.last().second,
+                )
+            }
+
+            val confirmSbn = makeSbn(20, "chat-d2", listOf("1" to (now - 1_000L)))
+            val replacedSbn = makeSbn(21, "chat-d2", listOf("1" to (now - 1_000L), "obrigado" to now))
+            val parsedConfirm = requireNotNull(OperationalNotificationParser.parse("com.whatsapp.w4b", 7L, confirmSbn.notification))
+            val parsedReplaced = requireNotNull(OperationalNotificationParser.parse("com.whatsapp.w4b", 7L, replacedSbn.notification))
+            val chatId = parsedConfirm.identityHash
+            val confirmKey = parsedConfirm.events.single().eventKey
+            val thanksKey = parsedReplaced.events[1].eventKey
+
+            val bindings = ConversationBindings(memoryDb)
+            bindings.observe(chatId, "Fábio Costa", now - 30_000L)
+            assertTrue(bindings.link(chatId, "client-d2"))
+            assertTrue(bindings.resume(chatId, 0))
+            val setupAdapter = FakeMessagingAdapter()
+            var setupTime = now - 20_000L
+            for ((index, body) in listOf("oi", "1", "1", "1", "2", "1").withIndex()) {
+                setupTime += 1_000L
+                OperationalMessageProcessor(memoryDb, setupAdapter, { true }, now = { setupTime }).process(
+                    OperationalBatch(chatId, OperationalIdentitySource.SHORTCUT, "Fábio Costa", listOf(OperationalEvent("d2-pre-$index", body, setupTime, own = false))),
+                )
+            }
+            assertEquals("REVIEW", dao.conversation(chatId)?.step)
+
+            val service = controller.get()
+            service.databaseProvider = { memoryDb }
+            service.profileSerialProvider = { 7L }
+            service.activeNotificationsProvider = { emptyArray() }
+            service.onListenerConnected()
+
+            val tray = AtomicReference<Array<StatusBarNotification>>(arrayOf(confirmSbn))
+            val swapped = AtomicBoolean(false)
+            val readsAfterSwap = AtomicInteger(0)
+            val twoReadsAfterSwap = CompletableDeferred<Unit>()
+            val sentinelStarted = CompletableDeferred<Unit>()
+
+            service.replyPacing = ReplyPacing {
+                if (swapped.compareAndSet(false, true)) {
+                    tray.set(arrayOf(replacedSbn))
+                }
+            }
+            service.activeNotificationsProvider = {
+                if (swapped.get()) {
+                    val count = readsAfterSwap.incrementAndGet()
+                    if (count >= 2) twoReadsAfterSwap.complete(Unit)
+                    if (count >= 3) sentinelStarted.complete(Unit)
+                }
+                tray.get()
+            }
+
+            service.onNotificationPosted(confirmSbn)
+            withTimeout(15_000) { twoReadsAfterSwap.await() }
+
+            // Sentinela na fila serial garante que o processamento de confirmSbn terminou antes das asserções.
+            service.onNotificationPosted(makeSbn(95, "chat-d2-sentinel", listOf("oi" to now)))
+            withTimeout(15_000) { sentinelStarted.await() }
+
+            assertEquals(1, dao.appointments().first().count { it.status == "CONFIRMED" })
+            assertEquals("PENDING", dao.outboxMessage("reply:$confirmKey")?.state)
+            assertFalse(
+                "notificação trocada por outra chave da mesma conversa durante o pacing não pode avisar falsamente",
+                settings.isConfirmationWarningRecorded("reply:$confirmKey"),
+            )
+            assertTrue(
+                "não pode haver aviso falso: ${settings.dismissedConfirmationWarnings}",
+                settings.dismissedConfirmationWarnings.isEmpty(),
+            )
+
+            // A notificação nova entra na fila e some só por um instante (o WhatsApp a tirou para pôr de novo): o robô relê em 1 s,
+            // e a confirmação sai normalmente sem nenhum aviso.
+            val readsBlinking = AtomicInteger(0)
+            service.activeNotificationsProvider = { if (readsBlinking.incrementAndGet() == 1) emptyArray() else arrayOf(replacedSbn) }
+            service.onNotificationPosted(replacedSbn)
+            withTimeout(15_000) {
+                while (dao.outboxMessage("reply:$confirmKey")?.state != "SENT" ||
+                    dao.outboxMessage("reply:$thanksKey")?.state != "SENT"
+                ) {
+                    delay(50)
+                }
+            }
+            assertEquals("SENT", dao.outboxMessage("reply:$confirmKey")?.state)
+            assertTrue(dao.pendingOutboxForConversation(chatId).isEmpty())
+            assertTrue(settings.dismissedConfirmationWarnings.isEmpty())
+        } finally {
+            controller.destroy()
+            memoryDb.close()
+            settings.setListenerConnected(false)
+            settings.clearLocalData()
+            ActivationRuntime.resetForTest()
+            File(context.noBackupFilesDir, "activation.v1").delete()
+            keysDir.deleteRecursively()
+        }
+    }
+
+    @Test(timeout = 60_000)
+    fun `notification genuinely dismissed during pacing still records confirmation warning once`() = runBlocking {
+        File(context.noBackupFilesDir, "activation.v1").delete()
+        ActivationRuntime.resetForTest()
+        val keysDir = File(context.cacheDir, "d2c-keys-${System.nanoTime()}").apply { mkdirs() }
+        Settings.Secure.putString(context.contentResolver, Settings.Secure.ANDROID_ID, "0123456789abcdef")
+        val keys = TestKeys(keysDir)
+        val deviceId = DeviceCode.deviceIdFor("0123456789abcdef", context.packageName)
+        val activation = ActivationRuntime.newController(context, keys.verifier)
+        activation.initialize()
+        assertEquals(ActivationResult.ACTIVATED, activation.activate(keys.issuer().issue(deviceId)))
+        ActivationRuntime.setForTest(activation)
+
+        val settings = MessagingSettings(context).apply {
+            setListenerConnected(false)
+            clearLocalData()
+            operationalEnabled = true
+            paused = false
+        }
+        val memoryDb = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java).build().also {
+            it.openHelper.writableDatabase
+        }
+        val controller = Robolectric.buildService(WhatsAppNotificationService::class.java).create()
+        try {
+            val dao = memoryDb.dao()
+            dao.saveSettings(BotSettingsEntity(paused = true))
+            dao.saveClient(ClientEntity("client-d2c", "Carla Dias", ""))
+            dao.saveService(ServiceEntity("cut", "Corte", 30, 1990))
+            dao.saveProfessional(ProfessionalEntity("barber", "João"))
+            dao.saveProfessionalService(ProfessionalServiceEntity("barber", "cut")) // Salão: profissional só atende o serviço vinculado
+            for (day in 1..7) {
+                dao.saveWorkingHours(WorkingHoursEntity("day-$day", "barber", day, 0, 24 * 60))
+            }
+
+            val now = System.currentTimeMillis()
+            val self = Person.Builder().setName("Loja").setKey("self").build()
+            val peer = Person.Builder().setName("Carla Dias").setKey("peer-d2c").build()
+            val otherPeer = Person.Builder().setName("Outro").setKey("peer-d2c-other").build()
+            fun makeSbn(id: Int, shortcut: String, sender: Person, body: String, at: Long): StatusBarNotification =
+                StatusBarNotification(
+                    "com.whatsapp.w4b", "com.whatsapp.w4b", id, null, 0, 0, 0,
+                    Notification.Builder(context, "test")
+                        .setSmallIcon(android.R.drawable.ic_dialog_info)
+                        .setShortcutId(shortcut)
+                        .setStyle(
+                            Notification.MessagingStyle(self)
+                                .setGroupConversation(false)
+                                .addMessage(Notification.MessagingStyle.Message(body, at, sender)),
+                        )
+                        .build(),
+                    Process.myUserHandle(),
+                    at,
+                )
+
+            val confirmSbn = makeSbn(22, "chat-d2-ctrl", peer, "1", now - 1_000L)
+            val otherChatSbn = makeSbn(23, "chat-d2-other", otherPeer, "oi", now)
+            val parsed = requireNotNull(OperationalNotificationParser.parse("com.whatsapp.w4b", 7L, confirmSbn.notification))
+            val chatId = parsed.identityHash
+            val confirmKey = parsed.events.single().eventKey
+
+            val bindings = ConversationBindings(memoryDb)
+            bindings.observe(chatId, "Carla Dias", now - 30_000L)
+            assertTrue(bindings.link(chatId, "client-d2c"))
+            assertTrue(bindings.resume(chatId, 0))
+            val setupAdapter = FakeMessagingAdapter()
+            var setupTime = now - 20_000L
+            for ((index, body) in listOf("oi", "1", "1", "1", "2", "1").withIndex()) {
+                setupTime += 1_000L
+                OperationalMessageProcessor(memoryDb, setupAdapter, { true }, now = { setupTime }).process(
+                    OperationalBatch(chatId, OperationalIdentitySource.SHORTCUT, "Carla Dias", listOf(OperationalEvent("d2c-pre-$index", body, setupTime, own = false))),
+                )
+            }
+            assertEquals("REVIEW", dao.conversation(chatId)?.step)
+
+            val service = controller.get()
+            service.databaseProvider = { memoryDb }
+            service.profileSerialProvider = { 7L }
+            service.activeNotificationsProvider = { emptyArray() }
+            service.onListenerConnected()
+
+            // Durante a espera, a notificação desta conversa some (sobra só a de outra conversa na bandeja).
+            val tray = AtomicReference<Array<StatusBarNotification>>(arrayOf(confirmSbn))
+            service.replyPacing = ReplyPacing { tray.set(arrayOf(otherChatSbn)) }
+            service.activeNotificationsProvider = { tray.get() }
+
+            service.onNotificationPosted(confirmSbn)
+            withTimeout(15_000) {
+                while (!settings.isConfirmationWarningRecorded("reply:$confirmKey")) delay(50)
+            }
+
+            assertEquals(1, dao.appointments().first().count { it.status == "CONFIRMED" })
+            assertEquals("PENDING", dao.outboxMessage("reply:$confirmKey")?.state)
+            assertEquals(1, settings.dismissedConfirmationWarnings.size)
+            assertTrue(settings.dismissedConfirmationWarnings.single().message.contains("Carla Dias"))
+            assertTrue(settings.dismissedConfirmationWarnings.single().message.contains("já foi gravada na agenda, mas não foi enviada"))
+        } finally {
+            controller.destroy()
+            memoryDb.close()
+            settings.setListenerConnected(false)
+            settings.clearLocalData()
+            ActivationRuntime.resetForTest()
+            File(context.noBackupFilesDir, "activation.v1").delete()
+            keysDir.deleteRecursively()
+        }
+    }
+
+    // ---------- Defeito 3: lote novo (attempt 0) que substituiu confirmação PENDING cuja notificação sumiu ----------
+
+    @Test(timeout = 60_000)
+    fun `new attempt-0 batch superseding pending confirmation whose notification disappears cancels confirmation and warns owner`() = runBlocking {
+        File(context.noBackupFilesDir, "activation.v1").delete()
+        ActivationRuntime.resetForTest()
+        val keysDir = File(context.cacheDir, "d3-keys-${System.nanoTime()}").apply { mkdirs() }
+        Settings.Secure.putString(context.contentResolver, Settings.Secure.ANDROID_ID, "0123456789abcdef")
+        val keys = TestKeys(keysDir)
+        val deviceId = DeviceCode.deviceIdFor("0123456789abcdef", context.packageName)
+        val activation = ActivationRuntime.newController(context, keys.verifier)
+        activation.initialize()
+        assertEquals(ActivationResult.ACTIVATED, activation.activate(keys.issuer().issue(deviceId)))
+        ActivationRuntime.setForTest(activation)
+
+        val settings = MessagingSettings(context).apply {
+            setListenerConnected(false)
+            clearLocalData()
+            operationalEnabled = true
+            paused = false
+        }
+        val memoryDb = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java).build().also {
+            it.openHelper.writableDatabase
+        }
+        val controller = Robolectric.buildService(WhatsAppNotificationService::class.java).create()
+        try {
+            val dao = memoryDb.dao()
+            dao.saveSettings(BotSettingsEntity(paused = true))
+            dao.saveClient(ClientEntity("client-d3a", "Rafael Lima", ""))
+            dao.saveClient(ClientEntity("client-d3b", "Marina Souza", ""))
+            dao.saveService(ServiceEntity("cut", "Corte", 30, 1990))
+            dao.saveProfessional(ProfessionalEntity("barber", "João"))
+            dao.saveProfessionalService(ProfessionalServiceEntity("barber", "cut")) // Salão: profissional só atende o serviço vinculado
+            for (day in 1..7) {
+                dao.saveWorkingHours(WorkingHoursEntity("day-$day", "barber", day, 0, 24 * 60))
+            }
+
+            val now = System.currentTimeMillis()
+            val self = Person.Builder().setName("Loja").setKey("self").build()
+            fun makeSbn(id: Int, shortcut: String, peer: Person, messages: List<Pair<String, Long>>): StatusBarNotification {
+                val style = Notification.MessagingStyle(self).setGroupConversation(false)
+                for ((body, at) in messages) {
+                    style.addMessage(Notification.MessagingStyle.Message(body, at, peer))
+                }
+                return StatusBarNotification(
+                    "com.whatsapp.w4b", "com.whatsapp.w4b", id, null, 0, 0, 0,
+                    Notification.Builder(context, "test")
+                        .setSmallIcon(android.R.drawable.ic_dialog_info)
+                        .setShortcutId(shortcut)
+                        .setStyle(style)
+                        .build(),
+                    Process.myUserHandle(),
+                    messages.last().second,
+                )
+            }
+
+            // Parte A: lote 1 grava confirmação PENDING; durante a espera, lote 2 (attempt 0) substitui na fila e a notificação some.
+            val peerA = Person.Builder().setName("Rafael Lima").setKey("peer-d3a").build()
+            val sbn1 = makeSbn(30, "chat-d3a", peerA, listOf("1" to (now - 1_000L)))
+            val sbn2 = makeSbn(31, "chat-d3a", peerA, listOf("1" to (now - 1_000L), "obrigado" to now))
+            val parsed1 = requireNotNull(OperationalNotificationParser.parse("com.whatsapp.w4b", 7L, sbn1.notification))
+            val chatIdA = parsed1.identityHash
+            val confirmKeyA = parsed1.events.single().eventKey
+
+            val bindings = ConversationBindings(memoryDb)
+            bindings.observe(chatIdA, "Rafael Lima", now - 30_000L)
+            assertTrue(bindings.link(chatIdA, "client-d3a"))
+            assertTrue(bindings.resume(chatIdA, 0))
+            val setupAdapter = FakeMessagingAdapter()
+            var setupTime = now - 20_000L
+            for ((index, body) in listOf("oi", "1", "1", "1", "2", "1").withIndex()) {
+                setupTime += 1_000L
+                OperationalMessageProcessor(memoryDb, setupAdapter, { true }, now = { setupTime }).process(
+                    OperationalBatch(chatIdA, OperationalIdentitySource.SHORTCUT, "Rafael Lima", listOf(OperationalEvent("d3a-pre-$index", body, setupTime, own = false))),
+                )
+            }
+            assertEquals("REVIEW", dao.conversation(chatIdA)?.step)
+
+            val service = controller.get()
+            service.databaseProvider = { memoryDb }
+            service.profileSerialProvider = { 7L }
+            service.activeNotificationsProvider = { emptyArray() }
+            service.onListenerConnected()
+
+            val swapped = AtomicBoolean(false)
+            val readsAfterSwap = AtomicInteger(0)
+            service.replyPacing = ReplyPacing {
+                if (swapped.compareAndSet(false, true)) {
+                    // Lote 2 entra na fila com attempt = 0; lote 1 ainda vê sbn2 na bandeja e não avisa.
+                    service.onNotificationPosted(sbn2)
+                }
+            }
+            service.activeNotificationsProvider = {
+                if (!swapped.get()) {
+                    arrayOf(sbn1)
+                } else if (readsAfterSwap.incrementAndGet() <= 2) {
+                    arrayOf(sbn2)
+                } else {
+                    // Antes do worker processar lote 2 (attempt 0), a notificação sumiu da bandeja.
+                    emptyArray()
+                }
+            }
+
+            service.onNotificationPosted(sbn1)
+            withTimeout(15_000) {
+                while (dao.outboxMessage("reply:$confirmKeyA")?.state != "CANCELLED" ||
+                    !settings.isConfirmationWarningRecorded("reply:$confirmKeyA")
+                ) {
+                    delay(50)
+                }
+            }
+
+            assertEquals("CANCELLED", dao.outboxMessage("reply:$confirmKeyA")?.state)
+            assertTrue(dao.pendingOutboxForConversation(chatIdA).isEmpty())
+            assertEquals(1, settings.dismissedConfirmationWarnings.size)
+            assertTrue(settings.dismissedConfirmationWarnings.single().message.contains("Rafael Lima"))
+
+            // Parte B: lote novo (attempt 0) sem o evento da confirmação anterior nos balões, cuja notificação sumiu.
+            val peerB = Person.Builder().setName("Marina Souza").setKey("peer-d3b").build()
+            val sbnOnlyNew = makeSbn(32, "chat-d3b", peerB, listOf("obrigado" to now))
+            val chatIdB = requireNotNull(OperationalNotificationParser.parse("com.whatsapp.w4b", 7L, sbnOnlyNew.notification)).identityHash
+            bindings.observe(chatIdB, "Marina Souza", now - 30_000L)
+            assertTrue(bindings.link(chatIdB, "client-d3b"))
+            assertTrue(bindings.resume(chatIdB, 0))
+            val slotStart = now + 4 * 24 * 60 * 60_000L
+            dao.insertAppointment(AppointmentEntity("apt-d3b", "client-d3b", "barber", "cut", slotStart, slotStart + 30 * 60_000L, "CONFIRMED"))
+            dao.insertEvent(InboundEventEntity("ev-d3b-confirm", now - 2_000L))
+            dao.enqueue(OutboxEntity("reply:ev-d3b-confirm", chatIdB, "Horário confirmado", "confirm:ev-d3b-confirm|a:apt-d3b"))
+
+            service.replyPacing = ReplyPacing.None
+            service.activeNotificationsProvider = { emptyArray() }
+            service.onNotificationPosted(sbnOnlyNew)
+            withTimeout(15_000) {
+                while (dao.outboxMessage("reply:ev-d3b-confirm")?.state != "CANCELLED" ||
+                    !settings.isConfirmationWarningRecorded("reply:ev-d3b-confirm")
+                ) {
+                    delay(50)
+                }
+            }
+
+            assertEquals("CANCELLED", dao.outboxMessage("reply:ev-d3b-confirm")?.state)
+            assertTrue(dao.pendingOutboxForConversation(chatIdB).isEmpty())
+            assertTrue(settings.dismissedConfirmationWarnings.any { it.message.contains("Marina Souza") })
+        } finally {
+            controller.destroy()
+            memoryDb.close()
+            settings.setListenerConnected(false)
+            settings.clearLocalData()
+            ActivationRuntime.resetForTest()
+            File(context.noBackupFilesDir, "activation.v1").delete()
+            keysDir.deleteRecursively()
+        }
+    }
+
+    @Test(timeout = 60_000)
+    fun `ordinary new attempt-0 batch whose notification disappears without pending confirmation records no false warning`() = runBlocking {
+        File(context.noBackupFilesDir, "activation.v1").delete()
+        ActivationRuntime.resetForTest()
+        val keysDir = File(context.cacheDir, "d3c-keys-${System.nanoTime()}").apply { mkdirs() }
+        Settings.Secure.putString(context.contentResolver, Settings.Secure.ANDROID_ID, "0123456789abcdef")
+        val keys = TestKeys(keysDir)
+        val deviceId = DeviceCode.deviceIdFor("0123456789abcdef", context.packageName)
+        val activation = ActivationRuntime.newController(context, keys.verifier)
+        activation.initialize()
+        assertEquals(ActivationResult.ACTIVATED, activation.activate(keys.issuer().issue(deviceId)))
+        ActivationRuntime.setForTest(activation)
+
+        val settings = MessagingSettings(context).apply {
+            setListenerConnected(false)
+            clearLocalData()
+            operationalEnabled = true
+            paused = false
+        }
+        val memoryDb = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java).build().also {
+            it.openHelper.writableDatabase
+        }
+        val controller = Robolectric.buildService(WhatsAppNotificationService::class.java).create()
+        try {
+            val dao = memoryDb.dao()
+            dao.saveSettings(BotSettingsEntity(paused = true))
+            dao.saveClient(ClientEntity("client-d3c", "Bruno Teles", ""))
+
+            val now = System.currentTimeMillis()
+            val self = Person.Builder().setName("Loja").setKey("self").build()
+            val peer = Person.Builder().setName("Bruno Teles").setKey("peer-d3c").build()
+            fun makeSbn(id: Int, shortcut: String, body: String): StatusBarNotification =
+                StatusBarNotification(
+                    "com.whatsapp.w4b", "com.whatsapp.w4b", id, null, 0, 0, 0,
+                    Notification.Builder(context, "test")
+                        .setSmallIcon(android.R.drawable.ic_dialog_info)
+                        .setShortcutId(shortcut)
+                        .setStyle(
+                            Notification.MessagingStyle(self)
+                                .setGroupConversation(false)
+                                .addMessage(Notification.MessagingStyle.Message(body, now, peer)),
+                        )
+                        .build(),
+                    Process.myUserHandle(),
+                    now,
+                )
+
+            val ordinarySbn = makeSbn(33, "chat-d3-ctrl", "oi")
+            val chatId = requireNotNull(OperationalNotificationParser.parse("com.whatsapp.w4b", 7L, ordinarySbn.notification)).identityHash
+            val bindings = ConversationBindings(memoryDb)
+            bindings.observe(chatId, "Bruno Teles", now - 30_000L)
+            assertTrue(bindings.link(chatId, "client-d3c"))
+            assertTrue(bindings.resume(chatId, 0))
+            // Prompt comum PENDING (não é confirmação de horário): não pode virar aviso falso.
+            dao.enqueue(OutboxEntity("reply:prompt-d3-ctrl", chatId, "Escolha o serviço", "prompt-d3-ctrl"))
+
+            val service = controller.get()
+            service.databaseProvider = { memoryDb }
+            service.profileSerialProvider = { 7L }
+            service.replyPacing = ReplyPacing.None
+            service.activeNotificationsProvider = { emptyArray() }
+            service.onListenerConnected()
+
+            val reads = AtomicInteger(0)
+            val firstDone = CompletableDeferred<Unit>()
+            val sentinelDone = CompletableDeferred<Unit>()
+            service.activeNotificationsProvider = {
+                val n = reads.incrementAndGet()
+                if (n >= 1) firstDone.complete(Unit)
+                if (n >= 2) sentinelDone.complete(Unit)
+                emptyArray()
+            }
+
+            service.onNotificationPosted(ordinarySbn)
+            withTimeout(15_000) { firstDone.await() }
+            service.onNotificationPosted(makeSbn(96, "chat-d3-ctrl-sentinel", "oi"))
+            withTimeout(15_000) { sentinelDone.await() }
+
+            assertTrue("lote novo comum sem confirmação pendente não gera aviso falso", settings.dismissedConfirmationWarnings.isEmpty())
+            assertEquals("prompt comum permanece intacto", "PENDING", dao.outboxMessage("reply:prompt-d3-ctrl")?.state)
         } finally {
             controller.destroy()
             memoryDb.close()
