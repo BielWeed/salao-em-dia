@@ -84,6 +84,8 @@ internal fun runCli(
     var downloadUrl: String? = null
     var diasRaw: String? = null
     var anteriorPath: String? = null
+    var canalPath: String? = null
+    var primeira = false
     var saidaPath: String? = null
     var chavePublica: String? = null
     val positional = mutableListOf<String>()
@@ -137,6 +139,10 @@ internal fun runCli(
                 consultar = true
                 index += 1
             }
+            arg == "--primeira" -> {
+                primeira = true
+                index += 1
+            }
             arg == "--meses" -> {
                 if (index + 1 >= args.size || args[index + 1].isBlank() || args[index + 1].startsWith("--")) {
                     err.println("Faltou informar o valor depois de --meses.")
@@ -155,7 +161,7 @@ internal fun runCli(
                 index += 1
             }
             arg == "--apk" || arg == "--metadata" || arg == "--url" ||
-                arg == "--dias" || arg == "--anterior" || arg == "--saida" ||
+                arg == "--dias" || arg == "--anterior" || arg == "--canal" || arg == "--saida" ||
                 arg == "--chave-publica" -> {
                 if (index + 1 >= args.size || args[index + 1].isBlank() || args[index + 1].startsWith("--")) {
                     err.println("Faltou informar o valor depois de $arg.")
@@ -168,13 +174,14 @@ internal fun runCli(
                     "--url" -> downloadUrl = value
                     "--dias" -> diasRaw = value
                     "--anterior" -> anteriorPath = value
+                    "--canal" -> canalPath = value
                     "--saida" -> saidaPath = value
                     "--chave-publica" -> chavePublica = value
                 }
                 index += 2
             }
             arg.startsWith("--apk=") || arg.startsWith("--metadata=") || arg.startsWith("--url=") ||
-                arg.startsWith("--dias=") || arg.startsWith("--anterior=") || arg.startsWith("--saida=") ||
+                arg.startsWith("--dias=") || arg.startsWith("--anterior=") || arg.startsWith("--canal=") || arg.startsWith("--saida=") ||
                 arg.startsWith("--chave-publica=") -> {
                 val eq = arg.indexOf('=')
                 val name = arg.substring(0, eq)
@@ -189,6 +196,7 @@ internal fun runCli(
                     "--url" -> downloadUrl = value
                     "--dias" -> diasRaw = value
                     "--anterior" -> anteriorPath = value
+                    "--canal" -> canalPath = value
                     "--saida" -> saidaPath = value
                     "--chave-publica" -> chavePublica = value
                 }
@@ -214,7 +222,7 @@ internal fun runCli(
     val vaultDir = customDir ?: defaultDirProvider()
     val vault = KeyVault(vaultDir)
     val hasManifestOnlyOptions = apkPath != null || metadataPath != null || downloadUrl != null ||
-        anteriorPath != null || saidaPath != null || chavePublica != null
+        anteriorPath != null || canalPath != null || primeira || saidaPath != null || chavePublica != null
     val hasManifestOptions = hasManifestOnlyOptions || diasRaw != null
     val hasPaidOptions = mesesRaw != null || doZero || consultar
 
@@ -323,7 +331,7 @@ internal fun runCli(
                     return 1
                 }
                 if (positional.size != 1 || cliente != null) {
-                    err.println("Uso: atualizacao-manifesto --apk <arquivo> --metadata <output-metadata.json> --url <downloadUrl> [--dias 120] [--anterior <manifest.json>] [--chave-publica <base64>] --saida <manifest.json> [--pasta <diretorio>]")
+                    err.println("Uso: atualizacao-manifesto --apk <arquivo> --metadata <output-metadata.json> --url <downloadUrl> (--anterior <manifest.json> [--canal <manifest.json>] | --canal <manifest.json> | --primeira) [--dias 120] [--chave-publica <base64>] --saida <manifest.json> [--pasta <diretorio>]")
                     return 1
                 }
                 handleUpdateManifest(
@@ -333,6 +341,8 @@ internal fun runCli(
                     downloadUrl = downloadUrl,
                     diasRaw = diasRaw,
                     anteriorPath = anteriorPath,
+                    canalPath = canalPath,
+                    primeira = primeira,
                     saidaPath = saidaPath,
                     chavePublica = chavePublica,
                     clock = clock,
@@ -621,6 +631,8 @@ private fun handleUpdateManifest(
     downloadUrl: String?,
     diasRaw: String?,
     anteriorPath: String?,
+    canalPath: String?,
+    primeira: Boolean,
     saidaPath: String?,
     chavePublica: String?,
     clock: () -> Instant,
@@ -655,6 +667,8 @@ private fun handleUpdateManifest(
             validityDays = validityDays,
             previousManifestFile = anteriorPath?.let(::File),
             expectedPublicKeyBase64 = chavePublica,
+            channelManifestFile = canalPath?.let(::File),
+            firstPublication = primeira,
         ),
     )
 
@@ -673,5 +687,5 @@ private fun printUsage(err: PrintStream) {
     err.println("  gerar [--teste [--dias <1 a 30>] | --meses <1|3|6> [--do-zero | --consultar]] <codigo-do-aparelho> [--cliente <nome>] [--pasta <diretorio>]")
     err.println("  gerar --revisor [--pasta <diretorio>]")
     err.println("  atualizacao-chaves [--pasta <diretorio>]")
-    err.println("  atualizacao-manifesto --apk <arquivo> --metadata <output-metadata.json> --url <downloadUrl> [--dias 120] [--anterior <manifest.json>] [--chave-publica <base64>] --saida <manifest.json> [--pasta <diretorio>]")
+    err.println("  atualizacao-manifesto --apk <arquivo> --metadata <output-metadata.json> --url <downloadUrl> (--anterior <manifest.json> [--canal <manifest.json>] | --canal <manifest.json> | --primeira) [--dias 120] [--chave-publica <base64>] --saida <manifest.json> [--pasta <diretorio>]")
 }

@@ -75,6 +75,7 @@ class UpdateManifestRoundTripTest {
                 downloadUrl = downloadUrl,
                 outputFile = outputFile,
                 validityDays = 180,
+                firstPublication = true,
             ),
         )
 

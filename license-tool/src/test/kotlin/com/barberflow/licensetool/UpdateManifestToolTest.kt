@@ -207,6 +207,7 @@ class UpdateManifestToolTest {
                 "--apk", apk.absolutePath,
                 "--metadata", metadata.absolutePath,
                 "--url", releaseUrl,
+                "--primeira",
                 "--saida", output.absolutePath,
                 "--pasta", dirA.absolutePath,
             ),
@@ -254,6 +255,7 @@ class UpdateManifestToolTest {
                 "--apk", apk.absolutePath,
                 "--metadata", metadata.absolutePath,
                 "--url", releaseUrl,
+                "--primeira",
                 "--saida", output.absolutePath,
                 "--pasta", dir.absolutePath,
             ),
@@ -320,6 +322,7 @@ class UpdateManifestToolTest {
                 "--metadata", metadata.absolutePath,
                 "--url", releaseUrl,
                 "--dias", "180",
+                "--primeira",
                 "--saida", okOut.absolutePath,
                 "--pasta", dir.absolutePath,
             ),
@@ -347,6 +350,7 @@ class UpdateManifestToolTest {
                     "--metadata", metadata.absolutePath,
                     "--url", releaseUrl,
                     "--dias", badDays,
+                    "--primeira",
                     "--saida", badOut.absolutePath,
                     "--pasta", dir.absolutePath,
                 ),
@@ -376,6 +380,7 @@ class UpdateManifestToolTest {
                     "--apk", apk.absolutePath,
                     "--metadata", meta6.absolutePath,
                     "--url", releaseUrl,
+                    "--primeira",
                     "--saida", manifestV6.absolutePath,
                     "--pasta", dir.absolutePath,
                 ),
@@ -400,7 +405,7 @@ class UpdateManifestToolTest {
             ),
             out = PrintStream(ByteArrayOutputStream(), true, Charsets.UTF_8),
             err = PrintStream(errEqual, true, Charsets.UTF_8),
-            clock = { fixedNow },
+            clock = { fixedNow.plusSeconds(1) },
         )
         assertEquals(1, codeEqual)
         assertTrue(errEqual.toString(Charsets.UTF_8).contains("maior", ignoreCase = true))
@@ -421,7 +426,7 @@ class UpdateManifestToolTest {
             ),
             out = PrintStream(ByteArrayOutputStream(), true, Charsets.UTF_8),
             err = PrintStream(ByteArrayOutputStream(), true, Charsets.UTF_8),
-            clock = { fixedNow },
+            clock = { fixedNow.plusSeconds(1) },
         )
         assertEquals(1, codeLower)
         assertFalse(outLower.exists())
@@ -440,7 +445,7 @@ class UpdateManifestToolTest {
             ),
             out = PrintStream(ByteArrayOutputStream(), true, Charsets.UTF_8),
             err = PrintStream(ByteArrayOutputStream(), true, Charsets.UTF_8),
-            clock = { fixedNow },
+            clock = { fixedNow.plusSeconds(1) },
         )
         assertEquals(0, codeHigher)
         assertEquals(
@@ -466,6 +471,7 @@ class UpdateManifestToolTest {
                     "--apk", apk.absolutePath,
                     "--metadata", metadata.absolutePath,
                     "--url", releaseUrl,
+                    "--primeira",
                     "--saida", output.absolutePath,
                     "--pasta", dir.absolutePath,
                 ),
@@ -487,6 +493,7 @@ class UpdateManifestToolTest {
                     "--apk", apk.absolutePath,
                     "--metadata", metadata.absolutePath,
                     "--url", "http://github.com/BielWeed/bgod/releases/download/v0.5.0/app.apk",
+                    "--primeira",
                     "--saida", output.absolutePath,
                     "--pasta", dir.absolutePath,
                 ),
@@ -514,6 +521,7 @@ class UpdateManifestToolTest {
                 "--apk", apk.absolutePath,
                 "--metadata", metadata.absolutePath,
                 "--url", releaseUrl,
+                "--primeira",
                 "--chave-publica", publicBase64,
                 "--saida", okOut1.absolutePath,
                 "--pasta", dir.absolutePath,
@@ -532,6 +540,7 @@ class UpdateManifestToolTest {
                 "--apk", apk.absolutePath,
                 "--metadata", metadata.absolutePath,
                 "--url", releaseUrl,
+                "--primeira",
                 "--chave-publica=$publicBase64",
                 "--saida", okOut2.absolutePath,
                 "--pasta", dir.absolutePath,
@@ -552,6 +561,7 @@ class UpdateManifestToolTest {
                 "--apk", apk.absolutePath,
                 "--metadata", metadata.absolutePath,
                 "--url", releaseUrl,
+                "--primeira",
                 "--chave-publica", otherPublicBase64,
                 "--saida", badOut.absolutePath,
                 "--pasta", dir.absolutePath,
@@ -582,6 +592,7 @@ class UpdateManifestToolTest {
                 "--apk", apk.absolutePath,
                 "--metadata", metadata.absolutePath,
                 "--url", releaseUrl,
+                "--primeira",
                 "--saida", output.absolutePath,
                 "--pasta", dir.absolutePath,
             ),
@@ -617,6 +628,7 @@ class UpdateManifestToolTest {
                 "--apk", apk.absolutePath,
                 "--metadata", metadata.absolutePath,
                 "--url", releaseUrl,
+                "--primeira",
                 "--saida", output.absolutePath,
                 "--pasta", dir.absolutePath,
             ),
@@ -647,6 +659,7 @@ class UpdateManifestToolTest {
                 downloadUrl = releaseUrl,
                 outputFile = output,
                 validityDays = 30,
+                firstPublication = true,
             ),
         )
         val raw = Files.readString(output.toPath(), Charsets.UTF_8)
@@ -672,6 +685,576 @@ class UpdateManifestToolTest {
                 nowMs = fixedNow.toEpochMilli(),
             )
         }
+    }
+
+    @Test
+    fun cli_atualizacaoManifesto_requiresReferenceOrPrimeira_andRejectsCombinations() {
+        val dir = File(tempFolder.root, "cofre-primeira")
+        UpdateKeyVault(dir).create()
+        val apk = writeFakeApk(File(tempFolder.root, "android-app-release.apk"))
+        val meta6 = writeAgpMetadata(File(tempFolder.root, "meta-6.json"), versionCode = 6, versionName = "0.5.0")
+        val existingOut = File(tempFolder.root, "saida-existente.json").apply {
+            writeText("manifesto-intacto", Charsets.UTF_8)
+        }
+        val originalOutBytes = existingOut.readBytes()
+
+        // Sem --anterior, sem --canal e sem --primeira: recusa dizendo o que passar e não altera --saida.
+        val errMissing = ByteArrayOutputStream()
+        val codeMissing = runCli(
+            args = arrayOf(
+                "atualizacao-manifesto",
+                "--apk", apk.absolutePath,
+                "--metadata", meta6.absolutePath,
+                "--url", releaseUrl,
+                "--saida", existingOut.absolutePath,
+                "--pasta", dir.absolutePath,
+            ),
+            out = PrintStream(ByteArrayOutputStream(), true, Charsets.UTF_8),
+            err = PrintStream(errMissing, true, Charsets.UTF_8),
+            clock = { fixedNow },
+        )
+        assertEquals(1, codeMissing)
+        val missingMsg = errMissing.toString(Charsets.UTF_8)
+        assertTrue("erro deve citar --anterior: $missingMsg", missingMsg.contains("--anterior"))
+        assertTrue("erro deve citar --canal: $missingMsg", missingMsg.contains("--canal"))
+        assertTrue("erro deve citar --primeira: $missingMsg", missingMsg.contains("--primeira"))
+        assertArrayEquals(originalOutBytes, existingOut.readBytes())
+
+        // Com --primeira: passa.
+        val firstManifest = File(tempFolder.root, "primeiro.json")
+        val errFirst = ByteArrayOutputStream()
+        val codeFirst = runCli(
+            args = arrayOf(
+                "atualizacao-manifesto",
+                "--apk", apk.absolutePath,
+                "--metadata", meta6.absolutePath,
+                "--url", releaseUrl,
+                "--primeira",
+                "--saida", firstManifest.absolutePath,
+                "--pasta", dir.absolutePath,
+            ),
+            out = PrintStream(ByteArrayOutputStream(), true, Charsets.UTF_8),
+            err = PrintStream(errFirst, true, Charsets.UTF_8),
+            clock = { fixedNow },
+        )
+        assertEquals("erro inesperado com --primeira: ${errFirst.toString(Charsets.UTF_8)}", 0, codeFirst)
+        assertTrue(firstManifest.isFile)
+
+        // --primeira junto com --anterior ou --canal (com espaço ou =): recusa sem alterar --saida.
+        val badCombos = listOf(
+            arrayOf("--primeira", "--anterior", firstManifest.absolutePath),
+            arrayOf("--primeira", "--canal", firstManifest.absolutePath),
+            arrayOf("--primeira", "--canal=${firstManifest.absolutePath}"),
+            arrayOf("--primeira", "--anterior", firstManifest.absolutePath, "--canal", firstManifest.absolutePath),
+        )
+        for (extra in badCombos) {
+            val errCombo = ByteArrayOutputStream()
+            val codeCombo = runCli(
+                args = arrayOf(
+                    "atualizacao-manifesto",
+                    "--apk", apk.absolutePath,
+                    "--metadata", meta6.absolutePath,
+                    "--url", releaseUrl,
+                    *extra,
+                    "--saida", existingOut.absolutePath,
+                    "--pasta", dir.absolutePath,
+                ),
+                out = PrintStream(ByteArrayOutputStream(), true, Charsets.UTF_8),
+                err = PrintStream(errCombo, true, Charsets.UTF_8),
+                clock = { fixedNow.plusSeconds(10) },
+            )
+            assertEquals("esperava recusa para ${extra.joinToString(" ")}", 1, codeCombo)
+            assertTrue(errCombo.toString(Charsets.UTF_8).contains("--primeira"))
+            assertArrayEquals(originalOutBytes, existingOut.readBytes())
+        }
+
+        // --canal sem valor / --canal= vazio recusam; --canal e --primeira recusam em outros comandos.
+        val errEmptyCanal = ByteArrayOutputStream()
+        assertEquals(
+            1,
+            runCli(
+                args = arrayOf("atualizacao-manifesto", "--canal="),
+                out = PrintStream(ByteArrayOutputStream(), true, Charsets.UTF_8),
+                err = PrintStream(errEmptyCanal, true, Charsets.UTF_8),
+            ),
+        )
+        assertTrue(errEmptyCanal.toString(Charsets.UTF_8).contains("--canal="))
+        assertEquals(
+            1,
+            runCli(
+                args = arrayOf("atualizacao-chaves", "--primeira", "--pasta", dir.absolutePath),
+                out = PrintStream(ByteArrayOutputStream(), true, Charsets.UTF_8),
+                err = PrintStream(ByteArrayOutputStream(), true, Charsets.UTF_8),
+            ),
+        )
+        assertEquals(
+            1,
+            runCli(
+                args = arrayOf("gerar", "--canal", firstManifest.absolutePath, "--pasta", dir.absolutePath),
+                out = PrintStream(ByteArrayOutputStream(), true, Charsets.UTF_8),
+                err = PrintStream(ByteArrayOutputStream(), true, Charsets.UTF_8),
+            ),
+        )
+
+        // Texto de ajuda menciona --anterior, --canal e --primeira.
+        val helpErr = ByteArrayOutputStream()
+        assertEquals(
+            1,
+            runCli(
+                args = emptyArray(),
+                out = PrintStream(ByteArrayOutputStream(), true, Charsets.UTF_8),
+                err = PrintStream(helpErr, true, Charsets.UTF_8),
+            ),
+        )
+        val helpText = helpErr.toString(Charsets.UTF_8)
+        assertTrue(helpText.contains("--anterior"))
+        assertTrue(helpText.contains("--canal"))
+        assertTrue(helpText.contains("--primeira"))
+    }
+
+    @Test
+    fun cli_atualizacaoManifesto_anterior_rejectsEqualOrOlderIssuedAtBeforeSigningAndAcceptsNewer() {
+        val dir = File(tempFolder.root, "cofre-carimbo-anterior")
+        val publicBase64 = UpdateKeyVault(dir).create()
+        val apk = writeFakeApk(File(tempFolder.root, "android-app-release.apk"))
+        val meta6 = writeAgpMetadata(File(tempFolder.root, "meta-6.json"), versionCode = 6, versionName = "0.5.0")
+        val meta7 = writeAgpMetadata(File(tempFolder.root, "meta-7.json"), versionCode = 7, versionName = "0.6.0")
+        val manifestFile = File(tempFolder.root, "manifest.json")
+
+        assertEquals(
+            0,
+            runCli(
+                args = arrayOf(
+                    "atualizacao-manifesto",
+                    "--apk", apk.absolutePath,
+                    "--metadata", meta6.absolutePath,
+                    "--url", releaseUrl,
+                    "--primeira",
+                    "--saida", manifestFile.absolutePath,
+                    "--pasta", dir.absolutePath,
+                ),
+                out = PrintStream(ByteArrayOutputStream(), true, Charsets.UTF_8),
+                err = PrintStream(ByteArrayOutputStream(), true, Charsets.UTF_8),
+                clock = { fixedNow },
+            ),
+        )
+        val originalBytes = manifestFile.readBytes()
+
+        // Carimbo igual (mesmo relógio): recusa, mostra os dois horários e causa provável, e preserva --saida (= --anterior).
+        val errEqual = ByteArrayOutputStream()
+        val codeEqual = runCli(
+            args = arrayOf(
+                "atualizacao-manifesto",
+                "--apk", apk.absolutePath,
+                "--metadata", meta7.absolutePath,
+                "--url", releaseUrl,
+                "--anterior", manifestFile.absolutePath,
+                "--saida", manifestFile.absolutePath,
+                "--pasta", dir.absolutePath,
+            ),
+            out = PrintStream(ByteArrayOutputStream(), true, Charsets.UTF_8),
+            err = PrintStream(errEqual, true, Charsets.UTF_8),
+            clock = { fixedNow },
+        )
+        assertEquals(1, codeEqual)
+        val equalMsg = errEqual.toString(Charsets.UTF_8)
+        assertTrue("deve mostrar horário legível: $equalMsg", equalMsg.contains("2026-12-15T15:00:00Z"))
+        assertTrue("deve mostrar horário em Brasília: $equalMsg", equalMsg.contains("15/12/2026 12:00:00"))
+        assertTrue("deve explicar causa provável (relógio): $equalMsg", equalMsg.contains("relógio do computador atrasado", ignoreCase = true))
+        assertTrue("deve explicar causa provável (assinado antes): $equalMsg", equalMsg.contains("já foi ao ar", ignoreCase = true))
+        assertArrayEquals(originalBytes, manifestFile.readBytes())
+
+        // Carimbo menor (relógio atrasado em 60s): recusa mostrando os dois horários, sem estragar --saida.
+        val errOlder = ByteArrayOutputStream()
+        val codeOlder = runCli(
+            args = arrayOf(
+                "atualizacao-manifesto",
+                "--apk", apk.absolutePath,
+                "--metadata", meta7.absolutePath,
+                "--url", releaseUrl,
+                "--anterior=${manifestFile.absolutePath}",
+                "--saida", manifestFile.absolutePath,
+                "--pasta", dir.absolutePath,
+            ),
+            out = PrintStream(ByteArrayOutputStream(), true, Charsets.UTF_8),
+            err = PrintStream(errOlder, true, Charsets.UTF_8),
+            clock = { fixedNow.minusSeconds(60) },
+        )
+        assertEquals(1, codeOlder)
+        val olderMsg = errOlder.toString(Charsets.UTF_8)
+        assertTrue("deve mostrar o horário novo: $olderMsg", olderMsg.contains("2026-12-15T14:59:00Z"))
+        assertTrue("deve mostrar o horário do anterior: $olderMsg", olderMsg.contains("2026-12-15T15:00:00Z"))
+        assertArrayEquals(originalBytes, manifestFile.readBytes())
+
+        // Recusa acontece ANTES de carregar a chave privada e assinar: mesmo com cofre vazio, falha pelo carimbo.
+        val emptyVault = File(tempFolder.root, "cofre-vazio-carimbo")
+        val errBeforeSign = ByteArrayOutputStream()
+        val codeBeforeSign = runCli(
+            args = arrayOf(
+                "atualizacao-manifesto",
+                "--apk", apk.absolutePath,
+                "--metadata", meta7.absolutePath,
+                "--url", releaseUrl,
+                "--anterior", manifestFile.absolutePath,
+                "--saida", manifestFile.absolutePath,
+                "--pasta", emptyVault.absolutePath,
+            ),
+            out = PrintStream(ByteArrayOutputStream(), true, Charsets.UTF_8),
+            err = PrintStream(errBeforeSign, true, Charsets.UTF_8),
+            clock = { fixedNow },
+        )
+        assertEquals(1, codeBeforeSign)
+        val beforeSignMsg = errBeforeSign.toString(Charsets.UTF_8)
+        assertTrue("recusa deve vir do carimbo antes de abrir a chave: $beforeSignMsg", beforeSignMsg.contains("issuedAt"))
+        assertFalse("não deve chegar a pedir a chave privada: $beforeSignMsg", beforeSignMsg.contains("chave-atualizacao.pk8"))
+        assertArrayEquals(originalBytes, manifestFile.readBytes())
+
+        // Carimbo maior (1 ms depois): passa e atualiza o arquivo.
+        val newerClock = fixedNow.plusMillis(1)
+        val errNewer = ByteArrayOutputStream()
+        val codeNewer = runCli(
+            args = arrayOf(
+                "atualizacao-manifesto",
+                "--apk", apk.absolutePath,
+                "--metadata", meta7.absolutePath,
+                "--url", releaseUrl,
+                "--anterior", manifestFile.absolutePath,
+                "--saida", manifestFile.absolutePath,
+                "--pasta", dir.absolutePath,
+            ),
+            out = PrintStream(ByteArrayOutputStream(), true, Charsets.UTF_8),
+            err = PrintStream(errNewer, true, Charsets.UTF_8),
+            clock = { newerClock },
+        )
+        assertEquals("erro inesperado: ${errNewer.toString(Charsets.UTF_8)}", 0, codeNewer)
+        val verified = UpdateManifestValidator.verifyEnvelope(
+            envelope = Files.readString(manifestFile.toPath(), Charsets.UTF_8),
+            expectedPackageName = "com.barberflow.app",
+            publicKeyBase64 = publicBase64,
+            nowMs = newerClock.toEpochMilli(),
+        )
+        assertEquals(7, verified.versionCode)
+        assertEquals(newerClock.toEpochMilli() - UpdateManifestValidator.DAY_MS, verified.issuedAt)
+    }
+
+    @Test
+    fun cli_atualizacaoManifesto_canal_allowsLowerVersionCodeAndChecksIssuedAtWithBothSyntaxes() {
+        val dir = File(tempFolder.root, "cofre-canal")
+        val publicBase64 = UpdateKeyVault(dir).create()
+        val apk = writeFakeApk(File(tempFolder.root, "android-app-release.apk"))
+        val meta6 = writeAgpMetadata(File(tempFolder.root, "meta-6.json"), versionCode = 6, versionName = "0.5.0")
+        val meta5 = writeAgpMetadata(File(tempFolder.root, "meta-5.json"), versionCode = 5, versionName = "0.4.9")
+        val meta4 = writeAgpMetadata(File(tempFolder.root, "meta-4.json"), versionCode = 4, versionName = "0.4.8")
+        val channelFile = File(tempFolder.root, "canal-manifest.json")
+
+        assertEquals(
+            0,
+            runCli(
+                args = arrayOf(
+                    "atualizacao-manifesto",
+                    "--apk", apk.absolutePath,
+                    "--metadata", meta6.absolutePath,
+                    "--url", releaseUrl,
+                    "--primeira",
+                    "--saida", channelFile.absolutePath,
+                    "--pasta", dir.absolutePath,
+                ),
+                out = PrintStream(ByteArrayOutputStream(), true, Charsets.UTF_8),
+                err = PrintStream(ByteArrayOutputStream(), true, Charsets.UTF_8),
+                clock = { fixedNow },
+            ),
+        )
+        val originalBytes = channelFile.readBytes()
+
+        // Carimbo igual com --canal: recusa e mantém --saida (= --canal) idêntico byte a byte.
+        val errEqual = ByteArrayOutputStream()
+        assertEquals(
+            1,
+            runCli(
+                args = arrayOf(
+                    "atualizacao-manifesto",
+                    "--apk", apk.absolutePath,
+                    "--metadata", meta5.absolutePath,
+                    "--url", releaseUrl,
+                    "--canal", channelFile.absolutePath,
+                    "--saida", channelFile.absolutePath,
+                    "--pasta", dir.absolutePath,
+                ),
+                out = PrintStream(ByteArrayOutputStream(), true, Charsets.UTF_8),
+                err = PrintStream(errEqual, true, Charsets.UTF_8),
+                clock = { fixedNow },
+            ),
+        )
+        assertTrue(errEqual.toString(Charsets.UTF_8).contains("manifesto do canal"))
+        assertTrue(errEqual.toString(Charsets.UTF_8).contains("2026-12-15T15:00:00Z"))
+        assertArrayEquals(originalBytes, channelFile.readBytes())
+
+        // Carimbo menor com --canal=<arquivo>: recusa e mantém --saida idêntico byte a byte.
+        val errOlder = ByteArrayOutputStream()
+        assertEquals(
+            1,
+            runCli(
+                args = arrayOf(
+                    "atualizacao-manifesto",
+                    "--apk", apk.absolutePath,
+                    "--metadata", meta5.absolutePath,
+                    "--url", releaseUrl,
+                    "--canal=${channelFile.absolutePath}",
+                    "--saida", channelFile.absolutePath,
+                    "--pasta", dir.absolutePath,
+                ),
+                out = PrintStream(ByteArrayOutputStream(), true, Charsets.UTF_8),
+                err = PrintStream(errOlder, true, Charsets.UTF_8),
+                clock = { fixedNow.minusSeconds(30) },
+            ),
+        )
+        val olderMsg = errOlder.toString(Charsets.UTF_8)
+        assertTrue(olderMsg.contains("2026-12-15T14:59:30Z"))
+        assertTrue(olderMsg.contains("2026-12-15T15:00:00Z"))
+        assertArrayEquals(originalBytes, channelFile.readBytes())
+
+        // Retirada: versionCode menor (5 < 6) com carimbo maior usando --canal=<arquivo> passa.
+        val t1 = fixedNow.plusSeconds(1)
+        val errRollbackEq = ByteArrayOutputStream()
+        val codeRollbackEq = runCli(
+            args = arrayOf(
+                "atualizacao-manifesto",
+                "--apk", apk.absolutePath,
+                "--metadata", meta5.absolutePath,
+                "--url", releaseUrl,
+                "--canal=${channelFile.absolutePath}",
+                "--saida", channelFile.absolutePath,
+                "--pasta", dir.absolutePath,
+            ),
+            out = PrintStream(ByteArrayOutputStream(), true, Charsets.UTF_8),
+            err = PrintStream(errRollbackEq, true, Charsets.UTF_8),
+            clock = { t1 },
+        )
+        assertEquals("erro inesperado: ${errRollbackEq.toString(Charsets.UTF_8)}", 0, codeRollbackEq)
+        val verifiedV5 = UpdateManifestValidator.verifyEnvelope(
+            envelope = Files.readString(channelFile.toPath(), Charsets.UTF_8),
+            expectedPackageName = "com.barberflow.app",
+            publicKeyBase64 = publicBase64,
+            nowMs = t1.toEpochMilli(),
+        )
+        assertEquals(5, verifiedV5.versionCode)
+        assertEquals(t1.toEpochMilli() - UpdateManifestValidator.DAY_MS, verifiedV5.issuedAt)
+
+        // Retirada com --canal <arquivo> (separado por espaço) também passa.
+        val t2 = fixedNow.plusSeconds(2)
+        assertEquals(
+            0,
+            runCli(
+                args = arrayOf(
+                    "atualizacao-manifesto",
+                    "--apk", apk.absolutePath,
+                    "--metadata", meta4.absolutePath,
+                    "--url", releaseUrl,
+                    "--canal", channelFile.absolutePath,
+                    "--saida", channelFile.absolutePath,
+                    "--pasta", dir.absolutePath,
+                ),
+                out = PrintStream(ByteArrayOutputStream(), true, Charsets.UTF_8),
+                err = PrintStream(ByteArrayOutputStream(), true, Charsets.UTF_8),
+                clock = { t2 },
+            ),
+        )
+        assertEquals(4, UpdateManifestValidator.readVersionCodeFromManifest(Files.readString(channelFile.toPath(), Charsets.UTF_8)))
+    }
+
+    @Test
+    fun cli_atualizacaoManifesto_anteriorAndCanalTogether_enforcesBothChecks() {
+        val dir = File(tempFolder.root, "cofre-ambos")
+        UpdateKeyVault(dir).create()
+        val apk = writeFakeApk(File(tempFolder.root, "android-app-release.apk"))
+        val meta6 = writeAgpMetadata(File(tempFolder.root, "meta-6.json"), versionCode = 6, versionName = "0.5.0")
+        val meta7 = writeAgpMetadata(File(tempFolder.root, "meta-7.json"), versionCode = 7, versionName = "0.6.0")
+        val meta8 = writeAgpMetadata(File(tempFolder.root, "meta-8.json"), versionCode = 8, versionName = "0.7.0")
+        val anteriorFile = File(tempFolder.root, "anterior-v6.json")
+        val canalFile = File(tempFolder.root, "canal-v7.json")
+        val outFile = File(tempFolder.root, "saida.json").apply { writeText("antes-dos-dois", Charsets.UTF_8) }
+        val originalOutBytes = outFile.readBytes()
+
+        // anterior = v6 em T0; canal = v7 em T0 + 10 min.
+        assertEquals(
+            0,
+            runCli(
+                args = arrayOf(
+                    "atualizacao-manifesto",
+                    "--apk", apk.absolutePath,
+                    "--metadata", meta6.absolutePath,
+                    "--url", releaseUrl,
+                    "--primeira",
+                    "--saida", anteriorFile.absolutePath,
+                    "--pasta", dir.absolutePath,
+                ),
+                out = PrintStream(ByteArrayOutputStream(), true, Charsets.UTF_8),
+                err = PrintStream(ByteArrayOutputStream(), true, Charsets.UTF_8),
+                clock = { fixedNow },
+            ),
+        )
+        assertEquals(
+            0,
+            runCli(
+                args = arrayOf(
+                    "atualizacao-manifesto",
+                    "--apk", apk.absolutePath,
+                    "--metadata", meta7.absolutePath,
+                    "--url", releaseUrl,
+                    "--anterior", anteriorFile.absolutePath,
+                    "--saida", canalFile.absolutePath,
+                    "--pasta", dir.absolutePath,
+                ),
+                out = PrintStream(ByteArrayOutputStream(), true, Charsets.UTF_8),
+                err = PrintStream(ByteArrayOutputStream(), true, Charsets.UTF_8),
+                clock = { fixedNow.plusSeconds(600) },
+            ),
+        )
+
+        // v8 em T0 + 5 min: passa no --anterior, mas falha no carimbo do --canal -> recusa e preserva --saida.
+        val errCanal = ByteArrayOutputStream()
+        assertEquals(
+            1,
+            runCli(
+                args = arrayOf(
+                    "atualizacao-manifesto",
+                    "--apk", apk.absolutePath,
+                    "--metadata", meta8.absolutePath,
+                    "--url", releaseUrl,
+                    "--anterior", anteriorFile.absolutePath,
+                    "--canal", canalFile.absolutePath,
+                    "--saida", outFile.absolutePath,
+                    "--pasta", dir.absolutePath,
+                ),
+                out = PrintStream(ByteArrayOutputStream(), true, Charsets.UTF_8),
+                err = PrintStream(errCanal, true, Charsets.UTF_8),
+                clock = { fixedNow.plusSeconds(300) },
+            ),
+        )
+        assertTrue(errCanal.toString(Charsets.UTF_8).contains("manifesto do canal"))
+        assertArrayEquals(originalOutBytes, outFile.readBytes())
+
+        // v6 em T0 + 15 min: passa no carimbo do --canal, mas falha no versionCode do --anterior -> recusa.
+        val errAnterior = ByteArrayOutputStream()
+        assertEquals(
+            1,
+            runCli(
+                args = arrayOf(
+                    "atualizacao-manifesto",
+                    "--apk", apk.absolutePath,
+                    "--metadata", meta6.absolutePath,
+                    "--url", releaseUrl,
+                    "--anterior", anteriorFile.absolutePath,
+                    "--canal", canalFile.absolutePath,
+                    "--saida", outFile.absolutePath,
+                    "--pasta", dir.absolutePath,
+                ),
+                out = PrintStream(ByteArrayOutputStream(), true, Charsets.UTF_8),
+                err = PrintStream(errAnterior, true, Charsets.UTF_8),
+                clock = { fixedNow.plusSeconds(900) },
+            ),
+        )
+        assertTrue(errAnterior.toString(Charsets.UTF_8).contains("versão nova", ignoreCase = true))
+        assertArrayEquals(originalOutBytes, outFile.readBytes())
+
+        // v8 em T0 + 15 min: passa nas duas conferências.
+        assertEquals(
+            0,
+            runCli(
+                args = arrayOf(
+                    "atualizacao-manifesto",
+                    "--apk", apk.absolutePath,
+                    "--metadata", meta8.absolutePath,
+                    "--url", releaseUrl,
+                    "--anterior", anteriorFile.absolutePath,
+                    "--canal", canalFile.absolutePath,
+                    "--saida", outFile.absolutePath,
+                    "--pasta", dir.absolutePath,
+                ),
+                out = PrintStream(ByteArrayOutputStream(), true, Charsets.UTF_8),
+                err = PrintStream(ByteArrayOutputStream(), true, Charsets.UTF_8),
+                clock = { fixedNow.plusSeconds(900) },
+            ),
+        )
+        assertEquals(8, UpdateManifestValidator.readVersionCodeFromManifest(Files.readString(outFile.toPath(), Charsets.UTF_8)))
+    }
+
+    @Test
+    fun cli_atualizacaoManifesto_rejectsDifferentPackageAndInvalidIssuedAtWithoutTouchingOutput() {
+        val dir = File(tempFolder.root, "cofre-invalidos")
+        UpdateKeyVault(dir).create()
+        val apk = writeFakeApk(File(tempFolder.root, "android-app-release.apk"))
+        val meta7 = writeAgpMetadata(File(tempFolder.root, "meta-7.json"), versionCode = 7, versionName = "0.6.0")
+        val validOldIssuedAt = fixedNow.minusSeconds(3600).toEpochMilli() - UpdateManifestValidator.DAY_MS
+
+        // Pacote diferente em --canal e em --anterior: recusa e mantém arquivo igual byte a byte.
+        val otherPkgManifest = writeRawManifest(
+            File(tempFolder.root, "outro-pacote.json"),
+            """{"packageName":"com.outro.app","versionCode":6,"issuedAt":$validOldIssuedAt}""",
+        )
+        val otherPkgBytes = otherPkgManifest.readBytes()
+        for (flag in listOf("--canal", "--anterior")) {
+            val errPkg = ByteArrayOutputStream()
+            val codePkg = runCli(
+                args = arrayOf(
+                    "atualizacao-manifesto",
+                    "--apk", apk.absolutePath,
+                    "--metadata", meta7.absolutePath,
+                    "--url", releaseUrl,
+                    flag, otherPkgManifest.absolutePath,
+                    "--saida", otherPkgManifest.absolutePath,
+                    "--pasta", dir.absolutePath,
+                ),
+                out = PrintStream(ByteArrayOutputStream(), true, Charsets.UTF_8),
+                err = PrintStream(errPkg, true, Charsets.UTF_8),
+                clock = { fixedNow },
+            )
+            assertEquals("esperava recusa por pacote diferente com $flag", 1, codePkg)
+            assertTrue("erro deve citar outro aplicativo ($flag): ${errPkg.toString(Charsets.UTF_8)}", errPkg.toString(Charsets.UTF_8).contains("com.outro.app"))
+            assertArrayEquals(otherPkgBytes, otherPkgManifest.readBytes())
+        }
+
+        // issuedAt ausente, não inteiro ou <= 0: recusa tanto em --canal quanto em --anterior, preservando --saida.
+        val badPayloads = mapOf(
+            "ausente" to """{"packageName":"com.barberflow.app","versionCode":6}""",
+            "string" to """{"packageName":"com.barberflow.app","versionCode":6,"issuedAt":"$validOldIssuedAt"}""",
+            "decimal" to """{"packageName":"com.barberflow.app","versionCode":6,"issuedAt":1700000000000.5}""",
+            "boolean" to """{"packageName":"com.barberflow.app","versionCode":6,"issuedAt":true}""",
+            "null" to """{"packageName":"com.barberflow.app","versionCode":6,"issuedAt":null}""",
+            "zero" to """{"packageName":"com.barberflow.app","versionCode":6,"issuedAt":0}""",
+            "negativo" to """{"packageName":"com.barberflow.app","versionCode":6,"issuedAt":-1}""",
+        )
+        for ((caseName, payloadJson) in badPayloads) {
+            val badFile = writeRawManifest(File(tempFolder.root, "bad-issuedAt-$caseName.json"), payloadJson)
+            val badBytes = badFile.readBytes()
+            for (flag in listOf("--canal", "--anterior")) {
+                val err = ByteArrayOutputStream()
+                val code = runCli(
+                    args = arrayOf(
+                        "atualizacao-manifesto",
+                        "--apk", apk.absolutePath,
+                        "--metadata", meta7.absolutePath,
+                        "--url", releaseUrl,
+                        flag, badFile.absolutePath,
+                        "--saida", badFile.absolutePath,
+                        "--pasta", dir.absolutePath,
+                    ),
+                    out = PrintStream(ByteArrayOutputStream(), true, Charsets.UTF_8),
+                    err = PrintStream(err, true, Charsets.UTF_8),
+                    clock = { fixedNow },
+                )
+                assertEquals("esperava recusa para issuedAt=$caseName com $flag", 1, code)
+                assertTrue("stderr vazio para issuedAt=$caseName com $flag", err.toString(Charsets.UTF_8).contains("issuedAt"))
+                assertArrayEquals("arquivo modificado na recusa ($caseName / $flag)", badBytes, badFile.readBytes())
+            }
+        }
+    }
+
+    private fun writeRawManifest(file: File, payloadJson: String): File {
+        val payloadB64 = Base64.getEncoder().encodeToString(payloadJson.toByteArray(Charsets.UTF_8))
+        val sigB64 = Base64.getEncoder().encodeToString(ByteArray(64) { 1 })
+        file.writeText("""{"payload":"$payloadB64","signature":"$sigB64"}""", Charsets.UTF_8)
+        return file
     }
 
     private fun assertPrivateMaterialAbsent(output: String, pkBytes: ByteArray, scalarHex: String) {

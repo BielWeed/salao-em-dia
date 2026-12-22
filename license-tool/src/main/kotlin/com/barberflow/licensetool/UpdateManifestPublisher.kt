@@ -11,7 +11,9 @@ import java.security.Signature
 import java.security.interfaces.ECPublicKey
 import java.security.spec.X509EncodedKeySpec
 import java.time.Instant
+import java.time.format.DateTimeFormatter
 import java.util.Base64
+import java.util.Locale
 
 /** Metadados lidos do `output-metadata.json` produzido pelo Android Gradle Plugin. */
 data class ApkMetadata(
@@ -39,6 +41,8 @@ data class UpdateManifestRequest(
     val validityDays: Int = UpdateManifestPublisher.DEFAULT_VALIDITY_DAYS,
     val previousManifestFile: File? = null,
     val expectedPublicKeyBase64: String? = null,
+    val channelManifestFile: File? = null,
+    val firstPublication: Boolean = false,
 )
 
 data class PublishedManifest(
@@ -184,30 +188,64 @@ object UpdateManifestValidator {
 
     /** Lê o `versionCode` de um manifesto anterior já publicado (para impedir publicar versão menor ou igual). */
     fun readVersionCodeFromManifest(envelope: String, expectedPackageName: String? = null): Int {
+        val data = readPayloadFromManifest(envelope, expectedPackageName, "Manifesto anterior", "manifesto anterior")
+        return readStrictVersionCode(data, "manifesto anterior")
+    }
+
+    /** Lê `versionCode` e `issuedAt` de um manifesto anterior já publicado. */
+    internal fun readPreviousManifest(envelope: String, expectedPackageName: String? = null): Pair<Int, Long> {
+        val data = readPayloadFromManifest(envelope, expectedPackageName, "Manifesto anterior", "manifesto anterior")
+        return readStrictVersionCode(data, "manifesto anterior") to readStrictIssuedAt(data, "manifesto anterior")
+    }
+
+    /** Lê o `issuedAt` do manifesto que está no canal (confere pacote e não compara `versionCode`). */
+    fun readIssuedAtFromManifest(envelope: String, expectedPackageName: String? = null): Long {
+        val data = readPayloadFromManifest(envelope, expectedPackageName, "Manifesto do canal", "manifesto do canal")
+        return readStrictIssuedAt(data, "manifesto do canal")
+    }
+
+    private fun readPayloadFromManifest(
+        envelope: String,
+        expectedPackageName: String?,
+        titleLabel: String,
+        lowerLabel: String,
+    ): Map<String, Any?> {
         val clean = envelope.trimStart('\uFEFF')
         require(clean.toByteArray(Charsets.UTF_8).size <= MAX_ENVELOPE_BYTES) {
-            "Manifesto anterior excede o tamanho máximo permitido."
+            "$titleLabel excede o tamanho máximo permitido."
         }
         val outer = SimpleJson.parseObject(clean)
         require(outer.keys == EXPECTED_OUTER_KEYS) {
-            "Manifesto anterior não está no formato esperado ('payload' e 'signature')."
+            "$titleLabel não está no formato esperado ('payload' e 'signature')."
         }
         val payloadBytes = Base64.getDecoder().decode(outer.strictString("payload"))
         require(payloadBytes.size in 1..MAX_PAYLOAD_BYTES) {
-            "Payload do manifesto anterior inválido."
+            "Payload do $lowerLabel inválido."
         }
         val data = SimpleJson.parseObject(payloadBytes.toString(Charsets.UTF_8))
         if (expectedPackageName != null) {
-            val previousPackage = data.strictString("packageName")
-            require(previousPackage == expectedPackageName) {
-                "Manifesto anterior é de outro aplicativo ($previousPackage)."
+            val manifestPackage = data.strictString("packageName")
+            require(manifestPackage == expectedPackageName) {
+                "$titleLabel é de outro aplicativo ($manifestPackage)."
             }
         }
+        return data
+    }
+
+    private fun readStrictVersionCode(data: Map<String, Any?>, lowerLabel: String): Int {
         val versionCodeLong = data.strictLong("versionCode")
         require(versionCodeLong in 1L..Int.MAX_VALUE.toLong()) {
-            "versionCode inválido no manifesto anterior."
+            "versionCode inválido no $lowerLabel."
         }
         return versionCodeLong.toInt()
+    }
+
+    private fun readStrictIssuedAt(data: Map<String, Any?>, lowerLabel: String): Long {
+        val issuedAt = data.strictLong("issuedAt")
+        require(issuedAt > 0L) {
+            "issuedAt inválido no $lowerLabel."
+        }
+        return issuedAt
     }
 }
 
@@ -307,6 +345,17 @@ class UpdateManifestPublisher(
     }
 
     fun publish(request: UpdateManifestRequest): PublishedManifest {
+        val previousFile = request.previousManifestFile
+        val channelFile = request.channelManifestFile
+        val hasReference = previousFile != null || channelFile != null
+        require(!(request.firstPublication && hasReference)) {
+            "A opção --primeira não pode ser combinada com --anterior nem com --canal."
+        }
+        require(hasReference || request.firstPublication) {
+            "Informe --anterior <manifest.json> (publicação normal), --canal <manifest.json> (retirada de versão) " +
+                "ou --primeira (apenas na primeira publicação do canal)."
+        }
+
         require(request.validityDays in MIN_VALIDITY_DAYS..UpdateManifestValidator.MAX_VALIDITY_DAYS) {
             "Validade em dias deve ficar entre $MIN_VALIDITY_DAYS e ${UpdateManifestValidator.MAX_VALIDITY_DAYS} " +
                 "(issuedAt recua 24h para tolerar relógios atrasados)."
@@ -315,26 +364,39 @@ class UpdateManifestPublisher(
 
         val metadata = readOutputMetadata(request.metadataFile, request.apkFile)
 
-        val previousFile = request.previousManifestFile
+        val nowMs = clock().toEpochMilli()
+        require(nowMs >= UpdateManifestValidator.DAY_MS) { "Relógio do sistema inválido." }
+        val issuedAt = nowMs - UpdateManifestValidator.DAY_MS
+        val expiresAt = issuedAt + request.validityDays.toLong() * UpdateManifestValidator.DAY_MS
+
         if (previousFile != null) {
             require(previousFile.isFile) {
                 "Manifesto anterior não encontrado: ${previousFile.path}"
             }
             val previousText = Files.readString(previousFile.toPath(), Charsets.UTF_8)
-            val previousVersionCode = UpdateManifestValidator.readVersionCodeFromManifest(
+            val (previousVersionCode, previousIssuedAt) = UpdateManifestValidator.readPreviousManifest(
                 envelope = previousText,
                 expectedPackageName = metadata.applicationId,
             )
             require(metadata.versionCode > previousVersionCode) {
                 "A versão nova (${metadata.versionCode}) precisa ser maior que a do manifesto anterior ($previousVersionCode)."
             }
+            requireNewerIssuedAt(issuedAt, previousIssuedAt, "manifesto anterior")
+        }
+
+        if (channelFile != null) {
+            require(channelFile.isFile) {
+                "Manifesto do canal não encontrado: ${channelFile.path}"
+            }
+            val channelText = Files.readString(channelFile.toPath(), Charsets.UTF_8)
+            val channelIssuedAt = UpdateManifestValidator.readIssuedAtFromManifest(
+                envelope = channelText,
+                expectedPackageName = metadata.applicationId,
+            )
+            requireNewerIssuedAt(issuedAt, channelIssuedAt, "manifesto do canal")
         }
 
         val sha256 = computeFileSha256(request.apkFile)
-        val nowMs = clock().toEpochMilli()
-        require(nowMs >= UpdateManifestValidator.DAY_MS) { "Relógio do sistema inválido." }
-        val issuedAt = nowMs - UpdateManifestValidator.DAY_MS
-        val expiresAt = issuedAt + request.validityDays.toLong() * UpdateManifestValidator.DAY_MS
 
         val expectedPayload = UpdateManifestPayload(
             packageName = metadata.applicationId,
@@ -428,6 +490,20 @@ class UpdateManifestPublisher(
         )
     }
 
+    private fun requireNewerIssuedAt(newIssuedAt: Long, referenceIssuedAt: Long, referenceLabel: String) {
+        require(newIssuedAt > referenceIssuedAt) {
+            "O carimbo (issuedAt) do manifesto novo (${formatIssuedAt(newIssuedAt)}) precisa ser maior que o do " +
+                "$referenceLabel (${formatIssuedAt(referenceIssuedAt)}). " +
+                "Causa provável: relógio do computador atrasado ou manifesto assinado antes de outro que já foi ao ar."
+        }
+    }
+
+    private fun formatIssuedAt(epochMs: Long): String {
+        val instant = Instant.ofEpochMilli(epochMs)
+        val br = BR_DATE_TIME.format(instant.atZone(ActivationIssuer.BUSINESS_ZONE))
+        return "$br Brasília / $instant"
+    }
+
     private fun serializePayload(payload: UpdateManifestPayload): String = buildString {
         append("{\"packageName\":")
         append(SimpleJson.escapeString(payload.packageName))
@@ -450,6 +526,7 @@ class UpdateManifestPublisher(
         const val DEFAULT_VALIDITY_DAYS = 120
         const val MIN_VALIDITY_DAYS = 2
         const val MAX_APK_BYTES = 150L * 1024L * 1024L
+        private val BR_DATE_TIME: DateTimeFormatter = DateTimeFormatter.ofPattern("dd/MM/yyyy HH:mm:ss", Locale.ROOT)
     }
 }
 
