@@ -28,7 +28,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [0, 1]
+        shard: [0, 1, 2]
     env:
       TEST_GRUPO: comum
       TEST_SHARD: ${{ matrix.shard }}
