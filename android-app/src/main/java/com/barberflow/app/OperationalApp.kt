@@ -69,6 +69,7 @@ import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -204,8 +205,14 @@ internal fun OperationalApp(
     // Leitura OPCIONAL (só alimenta o cartão "Esperando atendimento"): se a tabela das conversas falhar, o cartão some e o
     // app segue, como a tela Instalação já faz. Não vira a tela cheia de "Não deu para abrir seus dados".
     // Só esta leitura falha em silêncio de propósito (não derruba o app), mas Clientes avisa: o cartão "Esperando o barbeiro" sumiria sem explicação.
-    var conversationsFailed by remember(dataFlows, dbRetry) { mutableStateOf(false) }
-    val conversationsOrNull: List<ConversationSessionEntity>? by remember(dataFlows, dbRetry) { safeDatabaseFlow(dataFlows.conversations, { conversationsFailed = true }) }.collectAsState(initial = null)
+    // Não zera no retry: o collectAsState guarda a última lista até o novo fluxo emitir, então limpar antes piscaria estado velho.
+    var conversationsFailed by remember(db, dataFlows) { mutableStateOf(false) }
+    val conversationsOrNull: List<ConversationSessionEntity>? by remember(dataFlows, dbRetry) {
+        safeDatabaseFlow(
+            create = { dataFlows.conversations().onEach { conversationsFailed = false } },
+            onFailure = { conversationsFailed = true },
+        )
+    }.collectAsState(initial = null)
     val botSettings: BotSettingsEntity? by remember(dataFlows, dbRetry) { safeDatabaseFlow(dataFlows.settings, onDbFailure) }.collectAsState(initial = null)
     val onboardingPreferences = remember { context.getSharedPreferences("onboarding", android.content.Context.MODE_PRIVATE) }
     var nav by rememberSaveable(stateSaver = AppNavigationState.Saver) {
@@ -534,7 +541,7 @@ internal fun OperationalApp(
                             abrirComVoce = nav.clientesComVoce,
                             // Direto em `nav` (não por `go`): atender o pedido não é navegar e não pode apagar o aviso na tela.
                             onComVoceAtendido = { nav = nav.consumeClientesComVoce() },
-                            // 02d: relê tudo, e a falha das conversas se zera junto (o estado é chaveado por dbRetry).
+                            // 02d: relê tudo; a falha das conversas só sai depois da primeira leitura boa da nova tentativa.
                             onTentarDeNovo = { dbRetry += 1 },
                         )
                     }

@@ -129,6 +129,35 @@ class ClientesScreenErroTest : ClientesTelaHarness() {
     }
 
     @Test
+    fun `with no registered clients strangers stay visible with NaoConferido and an open sheet does not close on failure`() {
+        semear(emptyList(), listOf(estranho, thiago))
+        abrirTela()
+        clicar(ClientesTextos.verTodosQueEscreveram(2))
+        mostra("Thiago", "Com você · volta 09:40")
+        tocar(nodeWithDescription(linhaNaTela("Thiago")), "Thiago")
+        mostra(ClientesTextos.STATUS_COM_VOCE_TITULO, ClientesTextos.BOTAO_DEVOLVER)
+
+        falharConversas()
+        esperar("a folha continua aberta com estado não conferido") {
+            texts().contains(ClientesTextos.STATUS_NAO_CONFERIDO_TITULO)
+        }
+        mostra("Thiago", ClientesTextos.STATUS_NAO_CONFERIDO_TITULO, ClientesTextos.STATUS_NAO_CONFERIDO_TEXTO)
+        naoMostra(ClientesTextos.BOTAO_DEVOLVER, ClientesTextos.STATUS_COM_VOCE_TITULO)
+
+        // Fecha a folha para conferir a lista embaixo do cartão 02d.
+        telaVisivel = false
+        settle()
+        telaVisivel = true
+        settle()
+        mostra(ClientesTextos.ERRO_TITULO, "+55 34 99877-1203", ClientesTextos.verTodosQueEscreveram(2))
+        assertTrue("o cartão vem antes de quem escreveu", topo(ClientesTextos.ERRO_TITULO) < topo("+55 34 99877-1203"))
+        clicar(ClientesTextos.verTodosQueEscreveram(2))
+        assertEquals("+55 34 99877-1203, Escreveu há 5 min · não é cliente, 09:05", linhaNaTela("+55 34 99877-1203"))
+        assertEquals("Thiago, Escreveu há 30 min · não é cliente, 08:40", linhaNaTela("Thiago"))
+        naoMostra("Com você · volta 09:40", ClientesTextos.VAZIO_TODOS_TITULO)
+    }
+
+    @Test
     fun `the detail opened during the failure does not claim a conversation state and does not offer Devolver`() {
         semearElencoComPedido()
         abrirTela()
@@ -149,5 +178,16 @@ class ClientesScreenErroTest : ClientesTelaHarness() {
         buscar("Rodrigo")
         tocar(nodeWithDescription(linhaNaTela("Rodrigo Alves")), "Rodrigo Alves")
         mostra(ClientesTextos.STATUS_BLOQUEADO_TITULO, ClientesTextos.BOTAO_DESBLOQUEAR)
+    }
+
+    @Test
+    fun `with the robot off for everyone the detail still says the conversation was not checked`() {
+        semearElencoComPedido()
+        robo = robotLigado().copy(paused = true)
+        abrirTela()
+        falharConversas()
+        tocar(nodeWithDescription(linhaNaTela("Bruno Lima")), "Bruno Lima")
+        mostra(ClientesTextos.STATUS_DESLIGADO_TEXTO, "Não deu para conferir a conversa de Bruno agora")
+        naoMostra(ClientesTextos.BOTAO_DEVOLVER, "Quando ligar, Bruno continua com você até 09:58")
     }
 }

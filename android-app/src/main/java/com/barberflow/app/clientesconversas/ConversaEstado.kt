@@ -45,6 +45,9 @@ internal sealed interface QuandoLigar {
     /** A hora de voltar já passou: ao ligar, o robô responde de novo. */
     object JaVoltaAoRobo : QuandoLigar
 
+    /** A leitura das conversas falhou (02d): a pessoa pode ter pedido o barbeiro, e o detalhe diz que não conferiu. */
+    object NaoConferido : QuandoLigar
+
     /** Nada a dizer. */
     object Nada : QuandoLigar
 }
@@ -164,6 +167,7 @@ private fun quandoLigar(
     is ConversaEstado.PediuBarbeiro -> QuandoLigar.ContinuaComVoce(estado.voltaEm)
     is ConversaEstado.NaoEntendeu -> QuandoLigar.ContinuaComVoce(estado.voltaEm)
     ConversaEstado.RoboResponde -> if (pauseExpired(binding, now, session)) QuandoLigar.JaVoltaAoRobo else QuandoLigar.Nada
+    ConversaEstado.NaoConferido -> QuandoLigar.NaoConferido
     else -> QuandoLigar.Nada
 }
 
@@ -232,6 +236,7 @@ internal fun ConversaEstado.RoboDesligadoParaTodos.linhaQuandoLigar(nome: String
             q.ate?.let { ClientesTextos.quandoLigarContinuaAte(nome, horaCurta(it, zone)) }
                 ?: ClientesTextos.quandoLigarContinuaAteDevolver(nome)
         QuandoLigar.JaVoltaAoRobo -> ClientesTextos.quandoLigarJaVolta(nome)
+        QuandoLigar.NaoConferido -> ClientesTextos.conversaNaoConferida(nome)
         QuandoLigar.Nada -> null
     }
 

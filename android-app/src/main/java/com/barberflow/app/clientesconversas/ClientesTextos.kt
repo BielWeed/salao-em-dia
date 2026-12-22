@@ -105,6 +105,7 @@ internal object ClientesTextos {
     fun quandoLigarContinuaAte(nome: String, hora: String): String = "Quando ligar, $nome continua com você até $hora"
     fun quandoLigarContinuaAteDevolver(nome: String): String = "Quando ligar, $nome continua com você até você devolver"
     fun quandoLigarJaVolta(nome: String): String = "Quando ligar, $nome já volta ao robô"
+    fun conversaNaoConferida(nome: String): String = "Não deu para conferir a conversa de $nome agora"
 
     // ---- Detalhe da pessoa (04 a 06c)
     const val SECAO_ROBO = "ROBÔ PARA ESTA PESSOA"

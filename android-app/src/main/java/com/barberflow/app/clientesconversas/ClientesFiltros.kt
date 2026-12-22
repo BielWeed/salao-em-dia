@@ -41,7 +41,7 @@ import com.barberflow.app.ui.theme.BarberColors
 /**
  * Os três filtros de Clientes: Todos, Com você, Bloqueados (telas 01 a 03, 12 e 12b). A fileira ROLA de lado (o número de
  * dois dígitos com letra grande passa da borda, e tudo bem); o filtro escolhido sempre aparece inteiro. O número some quando
- * [comVoce] e [bloqueados] são nulos (o modelo os anula com erro de leitura, 02d, que a tela hoje não passa) e quando é zero (02c, 03b). Desenhado em 32 dp, com 48 dp de toque.
+ * [comVoce] e [bloqueados] são nulos (o modelo os anula com erro de leitura, 02d) e quando é zero (02c, 03b). Desenhado em 32 dp, com 48 dp de toque.
  */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable

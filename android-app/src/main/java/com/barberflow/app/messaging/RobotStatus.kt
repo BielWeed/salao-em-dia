@@ -213,7 +213,14 @@ suspend fun readRobotStatus(
     } catch (_: RuntimeException) {
         // O aviso é um extra: nunca derruba a leitura do estado.
     }
-    val counts = conversationStatusCounts(db.dao().messagingBindings().first(), db.dao().conversations().first(), now)
+    val counts = try {
+        conversationStatusCounts(db.dao().messagingBindings().first(), db.dao().conversations().first(), now)
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (_: Exception) {
+        // A contagem das conversas é acessória: falha só nela não pode travar o estado nem a chave do robô.
+        ConversationStatusCounts()
+    }
     RobotStatus(
         licensed = licensed,
         notificationPermission = NotificationManagerCompat.getEnabledListenerPackages(context).contains(context.packageName),

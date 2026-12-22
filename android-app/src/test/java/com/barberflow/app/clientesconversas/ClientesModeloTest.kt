@@ -268,12 +268,17 @@ class ClientesModeloTest {
             montar(filtro = FiltroClientes.BLOQUEADOS).linhas.map { it.nome },
             montar(erro = true, filtro = FiltroClientes.BLOQUEADOS).linhas.map { it.nome },
         )
-        // Sem nenhum cadastrado, só o cartão.
-        assertTrue(montar(clientes = emptyList(), horarios = emptyList(), erro = true).queEscreveram.isEmpty())
+        // Sem nenhum cadastrado, quem escreveu continua visível (os vínculos foram lidos), com estado NaoConferido.
+        val semCadastradosBom = montar(clientes = emptyList(), horarios = emptyList())
+        val semCadastradosComErro = montar(clientes = emptyList(), horarios = emptyList(), erro = true)
+        assertTrue(semCadastradosComErro.queEscreveram.isNotEmpty())
+        assertEquals(semCadastradosBom.queEscreveram.map { it.nome }, semCadastradosComErro.queEscreveram.map { it.nome })
+        assertTrue(semCadastradosComErro.queEscreveram.all { it.estado == ConversaEstado.NaoConferido })
         // Sem nada lido e com erro, os filtros também ficam (02d).
         val vazioComErro = montar(clientes = emptyList(), conversas = emptyList(), sessoes = emptyList(), horarios = emptyList(), erro = true)
         assertTrue(vazioComErro.mostraFiltros)
         assertNull(vazioComErro.comVoce)
+        assertTrue(vazioComErro.queEscreveram.isEmpty())
     }
 
     @Test

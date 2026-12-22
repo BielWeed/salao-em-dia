@@ -236,8 +236,6 @@ internal fun montarClientes(
         }
     }
     val cadastrados = clientesDaLista.size
-    // 02d: os clientes foram lidos e a lista continua embaixo do cartão; sem nenhum cadastrado, fica só o cartão.
-    val escreveramVisiveis = if (erro && cadastrados == 0) emptyList() else queEscreveram
     return ClientesModelo(
         cadastrados = cadastrados,
         cadastradosTexto = ClientesTextos.cadastrados(cadastrados),
@@ -245,13 +243,13 @@ internal fun montarClientes(
         comVoce = if (erro) null else totalComVoce,
         bloqueados = if (erro) null else totalBloqueados,
         mostraFiltros = erro || cadastrados > 0 || totalBloqueados > 0,
-        queEscreveram = escreveramVisiveis,
-        verTodos = if (escreveramVisiveis.size > 1) ClientesTextos.verTodosQueEscreveram(escreveramVisiveis.size) else null,
+        queEscreveram = queEscreveram,
+        verTodos = if (queEscreveram.size > 1) ClientesTextos.verTodosQueEscreveram(queEscreveram.size) else null,
         linhas = linhas,
         vazio = vazio,
         // Com você depende das conversas: sem a leitura delas, "0 resultados" afirmaria um vazio que ninguém conferiu.
         resultados = if (termo.isNotEmpty() && !(erro && filtro == FiltroClientes.COM_VOCE)) {
-            ClientesTextos.resultadosEm(linhas.size + escreveramVisiveis.size, nomeDoFiltro(filtro))
+            ClientesTextos.resultadosEm(linhas.size + queEscreveram.size, nomeDoFiltro(filtro))
         } else {
             null
         },

@@ -1,9 +1,12 @@
 package com.barberflow.app.ui
 
 import android.content.Context
+import android.content.pm.ApplicationInfo
+import android.content.pm.PackageInfo
 import android.database.sqlite.SQLiteException
 import android.os.Bundle
 import android.os.Looper
+import android.provider.Settings
 import android.view.View
 import android.view.ViewGroup
 import androidx.activity.ComponentActivity
@@ -17,25 +20,38 @@ import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
+import androidx.compose.ui.state.ToggleableState
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import com.barberflow.app.HistoryDataFlows
 import com.barberflow.app.OperationalApp
 import com.barberflow.app.OperationalDataFlows
 import com.barberflow.app.OperationsHistoryPanel
+import com.barberflow.app.activation.ActivationController
+import com.barberflow.app.activation.ActivationRuntime
+import com.barberflow.app.activation.MemoryActivationStore
+import com.barberflow.app.activation.MemoryClockStore
+import com.barberflow.app.activation.TestKeys
 import com.barberflow.app.data.AppDatabase
 import com.barberflow.app.data.AuditEventEntity
 import com.barberflow.app.data.ClientEntity
+import com.barberflow.app.data.ConversationSessionEntity
+import com.barberflow.app.data.MessagingBindingEntity
 import com.barberflow.app.data.ServiceEntity
+import com.barberflow.app.messaging.MessagingSettings
+import com.barberflow.app.messaging.WHATSAPP_BUSINESS_PACKAGE
 import com.barberflow.app.safeDatabaseFlow
 import com.barberflow.app.ui.shell.AppNavigationState
 import com.barberflow.app.ui.shell.Destination
 import com.barberflow.app.ui.shell.MainTab
 import com.barberflow.app.ui.shell.ScreenColumn
 import com.barberflow.app.ui.theme.BarberTheme
+import com.barberflow.licensing.DeviceCode
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.runBlocking
+import java.io.File
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -365,5 +381,149 @@ class DatabaseReadFailureDefectsTest {
             "1 registro · toque para ver",
         )
         activity.doesNotShow("Não deu para ler os lembretes agora. Nada foi alterado.", "Tentar de novo")
+    }
+
+    @Test
+    fun `ClientesScreen keeps the robot switch enabled and pauses the robot when conversation_sessions is dropped`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val settings = MessagingSettings(context)
+        var keysDir: File? = null
+        try {
+            Settings.Secure.putString(context.contentResolver, Settings.Secure.ANDROID_ID, "0123456789abcdef")
+            val deviceId = DeviceCode.deviceIdFor("0123456789abcdef", context.packageName)
+            keysDir = File(context.cacheDir, "test-keys-${System.nanoTime()}").apply { mkdirs() }
+            val keys = TestKeys(keysDir)
+            val token = keys.issuer().issue(deviceId)
+            ActivationRuntime.setForTest(
+                ActivationController(MemoryActivationStore(token), keys.verifier, { deviceId }, MemoryClockStore()),
+            )
+            Settings.Secure.putString(
+                context.contentResolver,
+                "enabled_notification_listeners",
+                "${context.packageName}/com.barberflow.app.messaging.WhatsAppNotificationService",
+            )
+            val info = PackageInfo().apply {
+                packageName = WHATSAPP_BUSINESS_PACKAGE
+                applicationInfo = ApplicationInfo().apply { packageName = WHATSAPP_BUSINESS_PACKAGE }
+            }
+            shadowOf(context.packageManager).installPackage(info)
+            context.getSharedPreferences("messaging_safety", Context.MODE_PRIVATE).edit().clear().commit()
+            context.getSharedPreferences("robot_watch", Context.MODE_PRIVATE).edit().clear().commit()
+            settings.operationalEnabled = true
+            settings.paused = false
+            settings.setListenerConnected(true)
+
+            db.openHelper.writableDatabase.execSQL("DROP TABLE conversation_sessions")
+
+            val activity = launch {
+                OperationalApp(
+                    db = db,
+                    initialState = AppNavigationState().navigate(Destination.Tab(MainTab.CLIENTES)),
+                )
+            }
+
+            activity.shows("Robô ligado", "Não deu para carregar agora")
+            activity.doesNotShow("Conferindo…")
+            val switchNode = roots(activity).flatMap { it.walk().toList() }
+                .first { it.config.contains(SemanticsProperties.ToggleableState) }
+            assertEquals(ToggleableState.On, switchNode.config[SemanticsProperties.ToggleableState])
+            assertFalse("a chave do robô não pode travar desabilitada", switchNode.config.contains(SemanticsProperties.Disabled))
+
+            check(switchNode.config[SemanticsActions.OnClick].action!!.invoke()) { "a chave do robô recusou o toque" }
+            settle()
+            activity.shows("Desligar o robô para todos?", "Desligar")
+            activity.click("Desligar")
+
+            awaitCondition { settings.paused }
+            assertTrue("desligar pela chave deve gravar paused = true", settings.paused)
+        } finally {
+            ActivationRuntime.resetForTest()
+            settings.setListenerConnected(false)
+            context.getSharedPreferences("messaging_safety", Context.MODE_PRIVATE).edit().clear().commit()
+            context.getSharedPreferences("robot_watch", Context.MODE_PRIVATE).edit().clear().commit()
+            keysDir?.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `conversations retry keeps the 02d card and hides stale Devolver until the new read succeeds`() {
+        val chatId = "wa:" + "4".repeat(56) + "feedface"
+        val now = System.currentTimeMillis()
+        val binding = MessagingBindingEntity(chatId, "Carlos Zap", null, paused = false, lastSeenAt = now - 60_000L)
+        val staleSession = ConversationSessionEntity(chatId, "x", "HUMAN", null, null, null, null, false, now - 60_000L, "k-stale")
+        runBlocking {
+            db.dao().saveMessagingBinding(binding)
+        }
+
+        val attempts = AtomicInteger(0)
+        val secondReadStarted = CompletableDeferred<Unit>()
+        val releaseSecondRead = CompletableDeferred<Unit>()
+        val flows = OperationalDataFlows(
+            services = { db.dao().services() },
+            professionals = { db.dao().professionals() },
+            clients = { db.dao().clients() },
+            appointments = { db.dao().appointments() },
+            workingHours = { db.dao().workingHours() },
+            timeBlocks = { db.dao().timeBlocks() },
+            messagingBindings = { db.dao().messagingBindings() },
+            settings = { db.dao().settings() },
+            conversations = {
+                if (attempts.incrementAndGet() == 1) {
+                    flow {
+                        emit(listOf(staleSession))
+                        throw SQLiteException("database disk image is malformed")
+                    }
+                } else {
+                    flow {
+                        secondReadStarted.complete(Unit)
+                        releaseSecondRead.await()
+                        emit(emptyList())
+                    }
+                }
+            },
+        )
+
+        try {
+            val activity = launch {
+                OperationalApp(
+                    db = db,
+                    initialState = AppNavigationState().navigate(Destination.Tab(MainTab.CLIENTES)),
+                    dataFlows = flows,
+                )
+            }
+
+            activity.shows("Não deu para carregar agora", "Tentar de novo")
+            activity.doesNotShow("Devolver ao robô")
+            assertEquals(1, attempts.get())
+
+            // Com 0 cadastrados, o filtro escolhido também não pode se perder enquanto a releitura não responde.
+            activity.click("Com você")
+            awaitCondition {
+                roots(activity).flatMap { it.walk().toList() }.any { node ->
+                    node.config.getOrNull(SemanticsProperties.Selected) == true &&
+                        node.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty().any { it.startsWith("Com você") }
+                }
+            }
+
+            activity.click("Tentar de novo")
+            awaitCondition { attempts.get() >= 2 && secondReadStarted.isCompleted }
+            settle()
+
+            activity.shows("Não deu para carregar agora", "Tentar de novo")
+            activity.doesNotShow("Devolver ao robô", "Ninguém esperando você")
+            assertTrue(
+                "o filtro escolhido não pode se perder enquanto a nova leitura não responde",
+                roots(activity).flatMap { it.walk().toList() }.any { node ->
+                    node.config.getOrNull(SemanticsProperties.Selected) == true &&
+                        node.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty().any { it.startsWith("Com você") }
+                },
+            )
+
+            releaseSecondRead.complete(Unit)
+            awaitCondition { texts(activity).none { it == "Não deu para carregar agora" } }
+            activity.doesNotShow("Não deu para carregar agora", "Tentar de novo", "Devolver ao robô")
+        } finally {
+            releaseSecondRead.complete(Unit)
+        }
     }
 }
