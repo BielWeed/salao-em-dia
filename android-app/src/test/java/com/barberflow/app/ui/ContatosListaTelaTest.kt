@@ -353,6 +353,18 @@ class ContatosListaTelaTest : ClientesHarness() {
         assertTrue("Escolhidos, 13" in descriptions())
     }
 
+    @Test
+    fun `when only someone with two numbers is left the card that would mark nobody goes away`() {
+        val (contatos, bindings, donos) = quatorzeQueConversaram()
+        val doisNumeros = contato("k-dois", "Zap Teste Dois", num("(34) 98800-2001"), num("(34) 3200-2002", tipo = 3))
+        abrir(leitura = lidos(contatos + doisNumeros), clientes = donos, conversas = bindings + conversa("wa:dois", "Zap Teste Dois"))
+        clicar("Já conversaram")
+        clicar("Marcar os 15 como cliente")
+        clicar("Marcar")
+        mostra("13 clientes")
+        assertTrue("nenhum cartão que não marca ninguém: ${texts()}", texts().none { it.startsWith("Marcar os ") })
+    }
+
     // ---- 09d: lendo --------------------------------------------------------------------------------------------------
 
     @Test
@@ -709,6 +721,81 @@ class ContatosListaTelaTest : ClientesHarness() {
         clicar("Usar este número")
         salvar()
         assertEquals("Paulo Freitas", salvos.single().escolhas.single().contato.contato.nome)
+    }
+
+    /** "Qual número" do Paulo aberta, giro, [noMeio] com a leitura ainda rodando, e a leitura chega com [contatos] e [donos]. */
+    private fun qualNumeroNaReleitura(
+        contatos: List<ContatoCelular> = elenco,
+        donos: List<ClientEntity> = clientes,
+        marcados: List<String> = emptyList(),
+        noMeio: () -> Unit = {},
+    ) {
+        val fonte = FonteLenta().apply { proxima.complete(lidos(elenco)) }
+        val donosAtuais = mutableStateOf(clientes)
+        mostrar { ContatosListaDialogo(fonte, donosAtuais.value, conversas, onSalvar = { salvos += it }, onFechar = { fechou++ }) }
+        settle()
+        marcados.forEach { marcar("Cliente", it) }
+        marcar("Cliente", "Paulo Freitas")
+        mostra("Qual número é o do WhatsApp?")
+        val releitura = CompletableDeferred<LeituraContatos>()
+        fonte.proxima = releitura
+        donosAtuais.value = donos
+        girar()
+        noMeio()
+        releitura.complete(lidos(contatos))
+        settle()
+    }
+
+    @Test
+    fun `changing the tab while the list is read again gives up on qual numero`() {
+        qualNumeroNaReleitura { clicar("Já conversaram") }
+        mostra("Rafael")
+        naoMostra("Qual número é o do WhatsApp?")
+    }
+
+    @Test
+    fun `changing the search while the list is read again gives up on qual numero`() {
+        qualNumeroNaReleitura { escrever("Paulo") }
+        mostra("Paulo Freitas")
+        naoMostra("Qual número é o do WhatsApp?")
+    }
+
+    @Test
+    fun `back while the list is read again asks only sair sem salvar`() {
+        qualNumeroNaReleitura(marcados = listOf("Carlos Mendes")) { tocar(nodeWithDescription("Voltar"), "Voltar") }
+        mostra("Sair sem salvar?")
+        naoMostra("Qual número é o do WhatsApp?")
+    }
+
+    @Test
+    fun `qual numero closes when the person became a client while turning`() {
+        qualNumeroNaReleitura(donos = clientes + cliente("c-paulo", "Paulo Freitas", "(34) 99876-1122"))
+        mostra("Paulo Freitas")
+        naoMostra("Qual número é o do WhatsApp?")
+    }
+
+    @Test
+    fun `qual numero closes when the person has a single number left`() {
+        qualNumeroNaReleitura(contatos = elenco.map { if (it === paulo) contato("k-paulo", "Paulo Freitas", num("(34) 99876-1122")) else it })
+        mostra("Paulo Freitas")
+        naoMostra("Qual número é o do WhatsApp?")
+        assertTrue("nada de 'tem 1 números': ${texts()}", texts().none { "tem 1 número" in it })
+    }
+
+    @Test
+    fun `sair sem salvar closes when the only choice stopped being valid`() {
+        val donos = mutableStateOf(clientes)
+        mostrar { ContatosListaDialogo(FonteFalsa(lidos(elenco)), donos.value, conversas, onSalvar = { salvos += it }, onFechar = { fechou++ }) }
+        settle()
+        marcar("Cliente", "Carlos Mendes")
+        tocar(nodeWithDescription("Voltar"), "Voltar")
+        mostra("Sair sem salvar?")
+        donos.value = clientes + cliente("c-carlos", "Carlos Mendes", "(34) 99321-4455")
+        settle()
+        naoMostra("Sair sem salvar?")
+        assertEquals("fechar a pergunta não fecha a lista", 0, fechou)
+        tocar(nodeWithDescription("Voltar"), "Voltar")
+        assertEquals(1, fechou)
     }
 
     @Test

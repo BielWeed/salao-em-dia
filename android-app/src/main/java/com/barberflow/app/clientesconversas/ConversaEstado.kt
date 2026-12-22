@@ -230,12 +230,16 @@ internal fun ConversaEstado.linhaDeVolta(zone: ZoneId): String? = when (val e = 
 }
 
 /** "Quando ligar, Bruno continua com você até 09:58" (04e). [nome] é o primeiro nome. Nulo quando não há o que dizer. */
-internal fun ConversaEstado.RoboDesligadoParaTodos.linhaQuandoLigar(nome: String, zone: ZoneId): String? =
+internal fun ConversaEstado.RoboDesligadoParaTodos.linhaQuandoLigar(
+    nome: String,
+    zone: ZoneId,
+    quando: String = ClientesTextos.QUANDO_LIGAR,
+): String? =
     when (val q = quandoLigar) {
         is QuandoLigar.ContinuaComVoce ->
-            q.ate?.let { ClientesTextos.quandoLigarContinuaAte(nome, horaCurta(it, zone)) }
-                ?: ClientesTextos.quandoLigarContinuaAteDevolver(nome)
-        QuandoLigar.JaVoltaAoRobo -> ClientesTextos.quandoLigarJaVolta(nome)
+            q.ate?.let { ClientesTextos.quandoLigarContinuaAte(nome, horaCurta(it, zone), quando) }
+                ?: ClientesTextos.quandoLigarContinuaAteDevolver(nome, quando)
+        QuandoLigar.JaVoltaAoRobo -> ClientesTextos.quandoLigarJaVolta(nome, quando)
         QuandoLigar.NaoConferido -> ClientesTextos.conversaNaoConferida(nome)
         QuandoLigar.Nada -> null
     }

@@ -101,6 +101,16 @@ internal fun roboGeralEstado(robot: RobotStatus?, atendendoAgora: Int): RoboGera
     )
 }
 
+/** O que o robô geral faz AGORA com quem escreve: é o que a ficha da pessoa e a aba "Com você" vazia podem afirmar. */
+internal enum class RoboAgora { RESPONDE, DESLIGADO, FALTA_PASSO, CONFERINDO }
+
+internal fun RoboGeralEstado.agora(): RoboAgora = when (this) {
+    is RoboGeralEstado.Ligado -> RoboAgora.RESPONDE
+    RoboGeralEstado.Desligado -> RoboAgora.DESLIGADO
+    is RoboGeralEstado.FaltaPasso -> RoboAgora.FALTA_PASSO
+    RoboGeralEstado.Conferindo -> RoboAgora.CONFERINDO
+}
+
 /**
  * Para onde o Resolver leva: o MESMO lugar que a frase do motivo manda ir. A frase põe as notificações e o termo antes da
  * ativação (ordem de [robotHeaderStatus]); o destino segue essa mesma ordem, senão o botão levaria a um lugar e a frase

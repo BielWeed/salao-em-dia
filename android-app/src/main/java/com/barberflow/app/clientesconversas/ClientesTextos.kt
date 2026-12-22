@@ -82,7 +82,9 @@ internal object ClientesTextos {
     const val VAZIO_COM_VOCE_TITULO = "Ninguém esperando você"
     const val VAZIO_COM_VOCE_TEXTO = "O robô está cuidando de todas as conversas."
     // Robô desligado, pausado ou sem um passo feito: "o robô está cuidando" seria mentira.
-    const val VAZIO_COM_VOCE_TEXTO_ROBO_PARADO = "Nenhuma conversa pediu você. Com o robô desligado, ninguém recebe resposta dele."
+    const val VAZIO_COM_VOCE_TEXTO_ROBO_PARADO = "Nenhuma conversa pediu você. Com o robô parado, ninguém recebe resposta dele."
+    // Sem saber ainda se ele responde (o estado não foi lido): só o que os dados mostram.
+    const val VAZIO_COM_VOCE_TEXTO_CONFERINDO = "Nenhuma conversa pediu você."
     const val VAZIO_BLOQUEADOS_TITULO = "Ninguém bloqueado"
     const val VAZIO_BLOQUEADOS_TEXTO =
         "Bloqueie quem não é cliente, como fornecedor ou família. O robô não responde essas pessoas."
@@ -105,9 +107,12 @@ internal object ClientesTextos {
     const val RESOLVA_EM_CORRIGIR = "Resolva em Corrigir"
 
     /** Segunda linha com o robô desligado para todos (04e). [nome] é o primeiro nome. */
-    fun quandoLigarContinuaAte(nome: String, hora: String): String = "Quando ligar, $nome continua com você até $hora"
-    fun quandoLigarContinuaAteDevolver(nome: String): String = "Quando ligar, $nome continua com você até você devolver"
-    fun quandoLigarJaVolta(nome: String): String = "Quando ligar, $nome já volta ao robô"
+    fun quandoLigarContinuaAte(nome: String, hora: String, quando: String = QUANDO_LIGAR): String = "$quando, $nome continua com você até $hora"
+    fun quandoLigarContinuaAteDevolver(nome: String, quando: String = QUANDO_LIGAR): String = "$quando, $nome continua com você até você devolver"
+    fun quandoLigarJaVolta(nome: String, quando: String = QUANDO_LIGAR): String = "$quando, $nome já volta ao robô"
+    const val QUANDO_LIGAR = "Quando ligar"
+    // Falta um passo: ele não foi desligado, então não é "ligar".
+    const val QUANDO_VOLTAR = "Quando o robô voltar"
     fun conversaNaoConferida(nome: String): String = "Não deu para conferir a conversa de $nome agora"
 
     // ---- Detalhe da pessoa (04 a 06c)
@@ -148,6 +153,7 @@ internal object ClientesTextos {
     const val STATUS_NAO_CONFERIDO_TEXTO = "Nada foi apagado. Toque em \"Tentar de novo\" na tela Clientes."
     const val STATUS_AINDA_NAO_TITULO = "Ainda não escreveu"
     const val STATUS_AINDA_NAO_TEXTO = "O robô responde quando ele escrever pela primeira vez."
+    const val STATUS_AINDA_NAO_PARADO_TEXTO = "Com o robô parado, ninguém recebe resposta dele."
     const val STATUS_BLOQUEADO_TITULO = "Bloqueado"
     const val STATUS_BLOQUEADO_TEXTO =
         "O robô não responde esta pessoa. Se desbloquear, ele volta a responder na próxima mensagem."
@@ -164,6 +170,11 @@ internal object ClientesTextos {
     fun desbloquearTitulo(nome: String): String = "Desbloquear $nome?"
     const val DESBLOQUEAR_AVISO =
         "Esta pessoa tem outra conversa ativa. Ao desbloquear, o robô vai parar de responder até você indicar em Corrigir qual conversa é dele."
+    // Falta um passo (ativação, permissão, conexão): ele não foi desligado, mas não responde ninguém.
+    const val STATUS_PARADO_TITULO = "O robô não está respondendo"
+    const val STATUS_PARADO_TEXTO = "Veja o motivo no topo de Clientes."
+    const val STATUS_CONFERINDO_TITULO = "Conferindo o robô…"
+    const val STATUS_CONFERINDO_TEXTO = "O app ainda está vendo se ele pode responder."
     const val STATUS_DESLIGADO_TEXTO = "Ligue no topo de Clientes. Enquanto estiver desligado, ninguém recebe resposta."
     const val STATUS_DUAS_TEXTO =
         "Para ninguém ver o horário de outra pessoa, o robô parou nas duas. Toque em Corrigir na conversa que não é dele."

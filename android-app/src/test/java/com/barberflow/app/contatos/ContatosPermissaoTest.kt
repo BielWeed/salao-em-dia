@@ -1,5 +1,6 @@
 package com.barberflow.app.contatos
 
+import androidx.compose.runtime.saveable.SaverScope
 import android.content.Context
 import androidx.test.core.app.ApplicationProvider
 import org.junit.Assert.assertEquals
@@ -30,7 +31,8 @@ class ContatosPermissaoTest {
 
         override var pediuAntes: Boolean = pediuAntes
 
-        fun controle() = ContatosPermissaoControle(
+        fun controle(pedido: PedidoDePermissao = PedidoDePermissao()) = ContatosPermissaoControle(
+            pedido = pedido,
             concedida = { concedida },
             podePerguntarDeNovo = { androidAindaPergunta },
             memoria = this,
@@ -40,6 +42,38 @@ class ContatosPermissaoTest {
             },
             abrirConfiguracoes = { aberturasDeConfiguracao++; configuracaoAbre },
         )
+    }
+
+    // ---- girar com a janela do Android aberta
+
+    /** O que o giro faz com o pedido: passa pelo estado salvo da tela e volta num objeto novo. */
+    private fun girado(pedido: PedidoDePermissao): PedidoDePermissao {
+        val salvo = with(PedidoDePermissao.Saver) { SaverScope { true }.save(pedido) }!!
+        return PedidoDePermissao.Saver.restore(salvo)!!
+    }
+
+    @Test fun `denying for good after turning with the system dialog open goes to the settings steps`() {
+        val celular = Celular(androidAindaPergunta = true, pediuAntes = true)
+        val pedido = PedidoDePermissao()
+        celular.controle(pedido).aoContinuar()
+
+        val depoisDoGiro = celular.controle(girado(pedido))
+        celular.androidAindaPergunta = false
+        depoisDoGiro.aoResponder(concedida = false)
+
+        assertEquals(ContatosPermissaoTela.NEGOU_DE_VEZ, depoisDoGiro.tela)
+    }
+
+    @Test fun `turning on tentar de novo stays there and the second silent denial goes to the settings steps`() {
+        val celular = Celular()
+        val pedido = PedidoDePermissao()
+        celular.controle(pedido).apply { aoContinuar(); aoResponder(concedida = false) }
+
+        val depoisDoGiro = celular.controle(girado(pedido))
+        assertEquals(ContatosPermissaoTela.NEGOU_UMA_VEZ, depoisDoGiro.tela)
+        depoisDoGiro.aoContinuar()
+        depoisDoGiro.aoResponder(concedida = false)
+        assertEquals(ContatosPermissaoTela.NEGOU_DE_VEZ, depoisDoGiro.tela)
     }
 
     // ---- a máquina de estado pura

@@ -91,7 +91,10 @@ internal data class ClientesModelo(
  * "não é cliente" (D3). Sem conversa, continua cliente: ninguém que tenha horário some da lista.
  */
 internal fun ClientEntity.ehProvisorioDoRoboComConversa(idsComConversa: Set<String>): Boolean =
-    source == "whatsapp" && !nameConfirmed && id in idsComConversa
+    ehProvisorioDoRobo() && id in idsComConversa
+
+/** O robô o criou na primeira mensagem e ninguém confirmou o nome ainda. */
+internal fun ClientEntity.ehProvisorioDoRobo(): Boolean = source == "whatsapp" && !nameConfirmed
 
 private const val JANELA_ATENDENDO_MS = 30 * 60_000L
 private const val MINUTO_MS = 60_000L

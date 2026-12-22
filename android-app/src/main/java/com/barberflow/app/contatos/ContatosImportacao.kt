@@ -81,8 +81,11 @@ internal object ManutencoesTerminadas {
     fun contar(): Int = total.get()
 }
 
-/** Um cliente como a importação o gravou: o desfazer só o remove se ele ainda estiver assim. */
-internal class ClienteGravado(val cliente: ClientEntity)
+/**
+ * Um cliente como a importação o gravou: o desfazer só o remove se ele ainda estiver assim. [antes]: o cadastro provisório do robô que a
+ * importação confirmou (nulo: o cliente nasceu nela), com [horariosAntes] horários já marcados.
+ */
+internal class ClienteGravado(val cliente: ClientEntity, val antes: ClientEntity? = null, val horariosAntes: Int = 0)
 internal class TelefoneGravado(val clientId: String, val telefone: String)
 internal class MarcadorGravado(val id: String, val nomeContato: String)
 internal class BloqueioGravado(val nomeContato: String, val foto: FotoBloqueio)
@@ -132,6 +135,8 @@ internal data class EfeitoDesfazer(
     val ficamComoEstao: List<String>,
     /** Bloqueios que o desfazer não tocou porque a conversa mudou (ou o marcador não é mais deste contato). */
     val seguemBloqueados: List<String>,
+    /** Quem só tinha escrito e a importação fez cliente: volta a ser só a conversa, como antes. */
+    val deixamDeSerCliente: List<String> = emptyList(),
 )
 
 internal sealed interface ResultadoDesfazer {
@@ -178,7 +183,8 @@ private class GrupoDeNomes(val nomes: MutableList<String> = ArrayList(), val cli
  * - **Cliente:** cria o cliente com origem "contatos" e a chave do contato (é só por ela que a T14 o renomeia), telefone do
  *   contato e `nameConfirmed = true` (o robô não pergunta o nome). O nome pendente (o que o robô casa na 1ª mensagem) só
  *   existe se o contato nunca conversou, o nome é único na agenda, serve para reconhecer alguém e nenhum outro cliente
- *   trazido dos contatos já o espera. "Já conversou": a conversa é religada ao novo cliente só se for UMA conversa, sem
+ *   trazido dos contatos já o espera. Quem só tem o cadastro provisório do robô é CONFIRMADO nele mesmo (mesmo id), e nada mais muda:
+ *   horário, conversa e pedido do barbeiro ficam. Outro "já conversou": a conversa é religada ao novo cliente só se for UMA conversa, sem
  *   cliente, e o nome for único; senão o cliente nasce e a conversa fica onde está. Conversa BLOQUEADA pelo dono: o contato
  *   NÃO vira cliente (desbloquear em silêncio soltaria o robô para quem o dono calou, e criar o cliente sem desbloquear
  *   deixaria um cliente com o robô calado); a tela de resultado diz o motivo.
@@ -448,8 +454,9 @@ internal class ContatosImportacao(
             val conversaParaLigar = doNome.singleOrNull()?.takeIf { !atual.nomeRepetido && semCliente(it) }
             val nomePendente = if (doNome.isEmpty() && !atual.nomeRepetido && isMatchableLabel(nome) && !nomePendenteDeOutro(nome)) nomeParaOrigem(nome) else null
 
-            val id = novoId()
-            check(dao.client(id) == null) { "id de cliente repetido" }
+            val antes = atual.provisorioId?.let { dao.client(it) }
+            val id = antes?.id ?: novoId()
+            check(antes != null || dao.client(id) == null) { "id de cliente repetido" }
             val novo = ClientEntity(
                 id = id,
                 name = nomeDoCliente(nome, telefone),
@@ -459,9 +466,11 @@ internal class ContatosImportacao(
             )
             dao.saveClient(novo)
             telefonesGravados.adicionar(numero)
-            criados += ClienteGravado(novo)
+            criados += ClienteGravado(novo, antes, horariosAntes = if (antes == null) 0 else clientes.appointmentRowCount(id))
             val conversa = when {
                 doNome.isEmpty() -> ConversaDoNovo.NAO_ESCREVEU
+                // Confirmado no próprio cadastro: a conversa já é dele. Se ele pediu o barbeiro, o pedido e o aviso continuam.
+                antes != null -> ConversaDoNovo.LIGADA
                 conversaParaLigar != null && acoes.religarELimpar(conversaParaLigar.conversationId, id, agoraMs) -> {
                     avisos += conversaParaLigar.conversationId
                     ConversaDoNovo.LIGADA
@@ -534,7 +543,8 @@ internal class ContatosImportacao(
      * - cliente criado que nunca teve horário nem conversa: SAI, mas só se continua exatamente como foi gravado (nome, telefone,
      *   confirmação e origem). Se a dona mexeu em qualquer um deles, fica como está (é dela);
      * - cliente criado (ou completado) COM horário ou conversa: fica, e só perde o telefone que veio dos contatos, se ainda for o
-     *   mesmo (nome e o resto não se tocam). Se o telefone já é outro (a dona o corrigiu), fica exatamente como está;
+     *   mesmo (nome e o resto não se tocam). Quem só tinha o cadastro provisório do robô, não foi mexido e não marcou nada desde então volta a ele (nunca é apagado: já existia): senão
+     *   a próxima importação o trataria como cliente e gravaria o telefone sem ninguém o escolher. Se o telefone já é outro (a dona o corrigiu), fica exatamente como está;
      * - marcador: desbloqueado (apagado) só se o NOME do marcador é o do contato; se o robô já o transformou em conversa de
      *   verdade (T8), desbloqueia a conversa bloqueada com esse nome, mas só se for UMA (com duas, não dá para saber qual é a da
      *   importação: nenhuma é desbloqueada e o nome vai para "seguem bloqueados"). Conversa que já estava bloqueada ao gravar nunca
@@ -590,12 +600,13 @@ internal class ContatosImportacao(
         private val continuam = ArrayList<String>()
         private val ficam = ArrayList<String>()
         private val seguem = ArrayList<String>()
+        private val voltam = ArrayList<String>()
 
         suspend fun rodar(): EfeitoDesfazer {
             for (gravado in recibo.clientes) desfazerCliente(gravado)
             for (gravado in recibo.telefones) desfazerTelefone(gravado)
             desfazerBloqueios()
-            return EfeitoDesfazer(saem, desbloqueados, continuam, ficam, seguem)
+            return EfeitoDesfazer(saem, desbloqueados, continuam, ficam, seguem, voltam)
         }
 
         private suspend fun perderTelefone(clientId: String) {
@@ -605,12 +616,23 @@ internal class ContatosImportacao(
         private suspend fun desfazerCliente(gravado: ClienteGravado) {
             val criado = gravado.cliente
             val atual = dao.client(criado.id) ?: return
-            val temHorario = clientes.appointmentRowCount(atual.id) > 0
+            val horarios = clientes.appointmentRowCount(atual.id)
+            val temHorario = horarios > 0
             val temConversa = clientes.bindingsOfClientAll(atual.id).isNotEmpty() || clientes.sessionCountOfClient(atual.id) > 0
             val comoFoiGravado = atual.name == criado.name && atual.phone == criado.phone &&
                 atual.nameConfirmed == criado.nameConfirmed && atual.source == criado.source
+            val antes = gravado.antes
             when {
+                antes != null && comoFoiGravado && horarios <= gravado.horariosAntes -> {
+                    if (executar) dao.saveClient(antes)
+                    voltam += atual.name
+                }
                 temHorario || temConversa -> when {
+                    // O telefone que o provisório já tinha não veio dos contatos: volta ele, nunca o vazio.
+                    antes != null && antes.phone.isNotBlank() && atual.phone == criado.phone -> {
+                        if (executar) check(clientes.updateClientPhone(atual.id, antes.phone) == 1) { "telefone não devolvido" }
+                        ficam += atual.name
+                    }
                     atual.phone == criado.phone -> {
                         perderTelefone(atual.id)
                         continuam += atual.name

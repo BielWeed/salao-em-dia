@@ -516,4 +516,26 @@ class UpdateManifestWatermarkTest : CacaK4UpdateBase() {
 
         assertEquals("stale_manifest", store.readLastBackgroundDiagnostic())
     }
+
+    // 11. O processo morreu entre gravar a marca (2000) e retirar a oferta 7 (1000): a do disco não volta à tela, nem o APK fica.
+    // Sem o conserto: a abertura mostrava a 7 retirada e "Atualizar agora" a instalava do disco.
+    @Test
+    fun `11 - an offer on disk older than the watermark does not come back when the app opens`() {
+        val v7 = update(7)
+        val apk7 = apkFile(7)
+        store.writeCachedUpdate(v7, 1_000L)
+        assertTrue(store.admitManifestIssuedAt(2_000L))
+
+        simulateProcessRestart()
+
+        assertFalse("a tela não oferece a versão retirada", UpdateRuntime.state.value is UpdateCheckState.Available)
+        assertNull(UpdateRuntime.availableBannerUpdate.value)
+        assertNull(store.readCachedUpdate())
+        assertFalse("o APK saiu do disco", apk7.exists())
+
+        // Controle: a oferta do manifesto mais novo já lido volta como sempre.
+        store.writeCachedUpdate(v7, 2_000L)
+        simulateProcessRestart()
+        assertEquals(UpdateCheckState.Available(v7), UpdateRuntime.state.value)
+    }
 }

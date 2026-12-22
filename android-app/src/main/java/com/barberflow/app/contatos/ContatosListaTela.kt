@@ -273,22 +273,29 @@ internal fun ContatosListaTela(
     }
     // O cartão "Marcar os N" e a pergunta dele valem SÓ para quem já conversou: a frase da pergunta afirma isso de todos.
     val podeMarcarTodos = lidos != null && filtro == FiltroContatos.JA_CONVERSARAM && visiveis.size >= 2 &&
-        visiveis.any { it.aceita(TipoEscolha.CLIENTE) && it.chave !in marcas }
+        // Quem tem dois números só entra pela pergunta da própria linha: sozinho, ele deixaria um cartão que não marca ninguém.
+        visiveis.any { it.aceita(TipoEscolha.CLIENTE) && it.chave !in marcas && !it.perguntaNumero() }
     // Com a lista ainda sem ler (ou que falhou) só se sabe o que as marcas guardadas dizem.
     val escolhasDeClientes = if (lidos != null) validas.count { it.tipo == TipoEscolha.CLIENTE } else marcas.values.count { it.tipo == TipoEscolha.CLIENTE }
     val escolhasDeBloqueados = if (lidos != null) validas.count { it.tipo == TipoEscolha.BLOQUEAR } else marcas.values.count { it.tipo == TipoEscolha.BLOQUEAR }
     val totalEscolhido = escolhasDeClientes + escolhasDeBloqueados
     val grupoDoCartao = remember(visiveis, busca) { if (busca.isBlank()) null else grupoRepetidoUnico(visiveis) }
 
+    // Depois de girar, uma pergunta aberta espera a releitura com a tela à mostra: quem mexe em outra coisa desistiu dela.
+    fun desistirDaPergunta() {
+        estado.confirmarMarcar = false
+        estado.perguntarChave = null
+    }
+
     fun aoVoltar() {
         if (salvando) return
-        estado.confirmarMarcar = false
+        desistirDaPergunta()
         if (totalEscolhido > 0) estado.confirmarSair = true else onFechar()
     }
 
     // Outra busca é outra lista: a pergunta "Marcar os N" que um giro deixou esperando a leitura não volta com outro N.
     fun aoBuscar(texto: String) {
-        if (texto != estado.busca) estado.confirmarMarcar = false
+        if (texto != estado.busca) desistirDaPergunta()
         estado.busca = texto
     }
 
@@ -357,8 +364,7 @@ internal fun ContatosListaTela(
                     filtro = filtro,
                     contagens = if (lidos != null) contagens else null,
                     onFiltro = {
-                        // Depois de girar, a pergunta "Marcar os N" espera a leitura com as abas à mostra: quem troca de aba desistiu dela.
-                        estado.confirmarMarcar = false
+                        desistirDaPergunta()
                         estado.filtro = it
                     },
                     modifier = Modifier.padding(top = if (telaBaixa) 0.dp else 4.dp),
@@ -515,7 +521,10 @@ internal fun ContatosListaTela(
         }
     }
 
-    if (estado.confirmarSair) {
+    if (estado.confirmarSair && totalEscolhido == 0) {
+        // As escolhas deixaram de valer com a pergunta aberta (viraram clientes, saíram da agenda): não há o que perder.
+        LaunchedEffect(Unit) { estado.confirmarSair = false }
+    } else if (estado.confirmarSair) {
         ConfirmacaoDialogo(
             titulo = ContatosTextos.SAIR_TITULO,
             texto = ContatosTextos.sairTexto(totalEscolhido),
@@ -533,19 +542,19 @@ internal fun ContatosListaTela(
     }
 
     val perguntando = estado.perguntarChave
-    if (perguntando != null) {
+    if (perguntando != null && lidos != null && bancoCarregado) {
         val alvo = lista.firstOrNull { it.chave == perguntando }
         when {
-            alvo != null -> QualNumeroSheet(
+            alvo != null && alvo.aceita(TipoEscolha.CLIENTE) && alvo.perguntaNumero() -> QualNumeroSheet(
                 contato = alvo.contato,
                 onUsar = { indice ->
-                    if (alvo.aceita(TipoEscolha.CLIENTE)) estado.marcar(alvo.chave, MarcaContato(TipoEscolha.CLIENTE, indice))
+                    estado.marcar(alvo.chave, MarcaContato(TipoEscolha.CLIENTE, indice))
                     estado.perguntarChave = null
                 },
                 onCancelar = { estado.perguntarChave = null },
             )
-            lidos != null -> {
-                // O contato saiu da leitura com a pergunta aberta: não há mais de quem perguntar.
+            else -> {
+                // O contato saiu da leitura, já virou cliente ou ficou com um número só: não há mais o que perguntar.
                 LaunchedEffect(perguntando) { estado.perguntarChave = null }
             }
         }

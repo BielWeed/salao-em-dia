@@ -59,18 +59,34 @@ class ClienteDetalheModeloTest {
     )
 
     /** O detalhe da pessoa [nome], achada na lista Todos (ou na que a tem) como a tela acharia. */
-    private fun detalhe(m: Mundo, nome: String, roboLigado: Boolean = true, quando: Long = now): ClienteDetalheModelo {
+    private fun detalhe(m: Mundo, nome: String, roboLigado: Boolean = true, quando: Long = now, robo: RoboAgora = if (roboLigado) RoboAgora.RESPONDE else RoboAgora.DESLIGADO): ClienteDetalheModelo {
         var linha: ClienteLinhaModelo? = null
         for (filtro in FiltroClientes.entries) {
             val modelo = montarClientes(m.clients, m.bindings, m.sessions, m.appointments, quando, zone, filtro)
             linha = (modelo.linhas + modelo.queEscreveram).firstOrNull { it.nome == nome }
             if (linha != null) break
         }
-        return montarDetalhe(requireNotNull(linha) { "sem linha para $nome" }, m.clients, m.bindings, m.sessions, m.appointments, quando, zone, roboLigado)
+        return montarDetalhe(requireNotNull(linha) { "sem linha para $nome" }, m.clients, m.bindings, m.sessions, m.appointments, quando, zone, robo)
     }
 
     private val bruno = cliente("Bruno Lima", "(34) 99702-3344")
     private val brunoConversa = conversa("b1", "Bruno Lima", bruno.id, paused = true, pausedAt = at("08:58"))
+
+    @Test
+    fun `the sheet only says respondendo when the robot can really answer`() {
+        val livre = Mundo(listOf(bruno), listOf(conversa("b1", "Bruno Lima", bruno.id)))
+        assertEquals(ClientesTextos.STATUS_RESPONDE_TITULO, detalhe(livre, "Bruno Lima").status.titulo)
+        val parado = detalhe(livre, "Bruno Lima", robo = RoboAgora.FALTA_PASSO).status
+        assertEquals("O robô não está respondendo", parado.titulo)
+        assertEquals("Veja o motivo no topo de Clientes.", parado.texto)
+        assertEquals(PontoStatus.ESCURO, parado.ponto)
+        assertEquals("Conferindo o robô…", detalhe(livre, "Bruno Lima", robo = RoboAgora.CONFERINDO).status.titulo)
+        // Quem está com você: nada de "volta sozinho às 09:58" com o robô mudo, mas o Devolver continua lá.
+        val comVoce = detalhe(Mundo(listOf(bruno), listOf(brunoConversa)), "Bruno Lima", robo = RoboAgora.FALTA_PASSO)
+        assertEquals("O robô não está respondendo", comVoce.status.titulo)
+        assertEquals("Quando o robô voltar, Bruno continua com você até 09:58", comVoce.status.quandoLigar)
+        assertEquals(brunoConversa.conversationId, comVoce.devolverConversaId)
+    }
 
     @Test
     fun `com voce detail says volta sozinho at 09 58 with devolver primary and bloquear`() {
@@ -392,7 +408,7 @@ class ClienteDetalheModeloTest {
         val linhaErro = (modeloErro.linhas + modeloErro.queEscreveram).single { it.nome == tel }
         val dErro = montarDetalhe(
             linhaErro, emptyList(), listOf(pausada), emptyList(), emptyList(), now, zone,
-            roboGeralLigado = false, conversasLidas = false,
+            robo = RoboAgora.DESLIGADO, conversasLidas = false,
         )
         assertEquals("Não deu para conferir a conversa de +55 34 99877-1203 agora", dErro.status.quandoLigar)
     }

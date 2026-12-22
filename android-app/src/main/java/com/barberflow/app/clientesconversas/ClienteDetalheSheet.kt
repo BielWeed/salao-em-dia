@@ -167,7 +167,7 @@ internal fun primeiroNomeDe(nome: String): String {
 /**
  * O detalhe de UMA pessoa (a [linha] da lista) com o que o banco tem agora. As conversas dela são as de [ClienteLinhaModelo.
  * conversationIds]; o estado de cada uma sai da MESMA regra da lista ([estadoDaConversa]) e, entre as ativas, a que mais
- * precisa do dono manda no texto e no botão Devolver. [roboGeralLigado] só muda o texto do status (04e), nunca os botões.
+ * precisa do dono manda no texto e no botão Devolver. [robo] só muda o texto do status (04e), nunca os botões.
  */
 internal fun montarDetalhe(
     linha: ClienteLinhaModelo,
@@ -177,9 +177,11 @@ internal fun montarDetalhe(
     appointments: List<AppointmentEntity>,
     now: Long,
     zone: ZoneId,
-    roboGeralLigado: Boolean,
+    robo: RoboAgora,
     conversasLidas: Boolean = true,
 ): ClienteDetalheModelo {
+    // Com um passo faltando ele também não responde nem volta sozinho para ninguém: o mesmo desenho do desligado (04e), com outro título.
+    val roboGeralLigado = robo == RoboAgora.RESPONDE || robo == RoboAgora.CONFERINDO
     val cliente = linha.clientId?.let { id -> clients.firstOrNull { it.id == id } }
     val porId = bindings.associateBy { it.conversationId }
     val sessaoPorId = sessions.associateBy { it.conversationId }
@@ -244,7 +246,7 @@ internal fun montarDetalhe(
         nome = nome,
         subtitulos = subtitulos(cliente, minhas, logica, appointments, now, zone),
         podeEditar = cliente != null,
-        status = status(estado, naoECliente, primeiroNome, zone, bloqueadasReais = bloqueadas.count { !isContactPreBlock(it) }),
+        status = status(estado, naoECliente, primeiroNome, zone, robo, bloqueadasReais = bloqueadas.count { !isContactPreBlock(it) }),
         devolverConversaId = devolver,
         bloquearConversaIds = ativas.map { it.conversationId },
         desbloquearConversaIds = bloqueadas.map { it.conversationId },
@@ -303,14 +305,15 @@ private fun subtitulos(
     return listOf(primeira, segunda)
 }
 
-private fun status(estado: ConversaEstado, naoECliente: Boolean, primeiroNome: String, zone: ZoneId, bloqueadasReais: Int): StatusDetalhe {
+private fun status(estado: ConversaEstado, naoECliente: Boolean, primeiroNome: String, zone: ZoneId, robo: RoboAgora, bloqueadasReais: Int): StatusDetalhe {
+    val faltaPasso = robo == RoboAgora.FALTA_PASSO
     if (estado is ConversaEstado.RoboDesligadoParaTodos) {
         return StatusDetalhe(
             icone = null,
             ponto = PontoStatus.ESCURO,
-            titulo = ClientesTextos.ROBO_DESLIGADO,
-            texto = ClientesTextos.STATUS_DESLIGADO_TEXTO,
-            quandoLigar = estado.linhaQuandoLigar(primeiroNome, zone),
+            titulo = if (faltaPasso) ClientesTextos.STATUS_PARADO_TITULO else ClientesTextos.ROBO_DESLIGADO,
+            texto = if (faltaPasso) ClientesTextos.STATUS_PARADO_TEXTO else ClientesTextos.STATUS_DESLIGADO_TEXTO,
+            quandoLigar = estado.linhaQuandoLigar(primeiroNome, zone, if (faltaPasso) ClientesTextos.QUANDO_VOLTAR else ClientesTextos.QUANDO_LIGAR),
         )
     }
     return when (estado) {
@@ -336,14 +339,23 @@ private fun status(estado: ConversaEstado, naoECliente: Boolean, primeiroNome: S
         ConversaEstado.Bloqueado, ConversaEstado.BloqueadoSemEscrever ->
             StatusDetalhe(ConversaIcone.PROIBIDO, null, ClientesTextos.STATUS_BLOQUEADO_TITULO, ClientesTextos.statusBloqueadoTexto(bloqueadasReais), null)
         ConversaEstado.AindaNaoEscreveu ->
-            StatusDetalhe(null, PontoStatus.CLARO, ClientesTextos.STATUS_AINDA_NAO_TITULO, ClientesTextos.STATUS_AINDA_NAO_TEXTO, null)
+            StatusDetalhe(
+                null, PontoStatus.CLARO, ClientesTextos.STATUS_AINDA_NAO_TITULO,
+                if (faltaPasso || robo == RoboAgora.DESLIGADO) ClientesTextos.STATUS_AINDA_NAO_PARADO_TEXTO else ClientesTextos.STATUS_AINDA_NAO_TEXTO,
+                null,
+            )
         ConversaEstado.NaoConferido -> StatusDetalhe(
             null, PontoStatus.CLARO, ClientesTextos.STATUS_NAO_CONFERIDO_TITULO, ClientesTextos.STATUS_NAO_CONFERIDO_TEXTO, null,
         )
-        ConversaEstado.RoboResponde -> StatusDetalhe(
-            null, PontoStatus.VERDE, ClientesTextos.STATUS_RESPONDE_TITULO,
-            if (naoECliente) ClientesTextos.STATUS_RESPONDE_NOVO_TEXTO else ClientesTextos.STATUS_RESPONDE_TEXTO, null,
-        )
+        // Parado ou desligado já saiu acima. Aqui ele responde, ou o app ainda não sabe.
+        ConversaEstado.RoboResponde -> if (robo == RoboAgora.CONFERINDO) {
+            StatusDetalhe(null, PontoStatus.CLARO, ClientesTextos.STATUS_CONFERINDO_TITULO, ClientesTextos.STATUS_CONFERINDO_TEXTO, null)
+        } else {
+            StatusDetalhe(
+                null, PontoStatus.VERDE, ClientesTextos.STATUS_RESPONDE_TITULO,
+                if (naoECliente) ClientesTextos.STATUS_RESPONDE_NOVO_TEXTO else ClientesTextos.STATUS_RESPONDE_TEXTO, null,
+            )
+        }
         is ConversaEstado.RoboDesligadoParaTodos -> error("tratado acima")
     }
 }

@@ -17,6 +17,7 @@ import com.barberflow.app.clientesconversas.ClientesAcoes
 import com.barberflow.app.clientesconversas.FiltroClientes
 import com.barberflow.app.clientesconversas.montarClientes
 import com.barberflow.app.clientesconversas.montarDetalhe
+import com.barberflow.app.clientesconversas.RoboAgora
 import com.barberflow.app.data.AppDatabase
 import com.barberflow.app.data.AppointmentEntity
 import com.barberflow.app.data.ClientEntity
@@ -149,7 +150,7 @@ abstract class ClientesSheetHarness : ClientesHarness() {
     }
 
     internal fun detalheDe(nome: String, roboLigado: Boolean = true): ClienteDetalheModelo =
-        montarDetalhe(linhaDe(nome), clientesNoBanco, conversasNoBanco, sessoesNoBanco, horariosNoBanco, agora, zone, roboLigado)
+        montarDetalhe(linhaDe(nome), clientesNoBanco, conversasNoBanco, sessoesNoBanco, horariosNoBanco, agora, zone, if (roboLigado) RoboAgora.RESPONDE else RoboAgora.DESLIGADO)
 
     // ---- Esperar o que roda fora da tela --------------------------------------------------------------------------
 

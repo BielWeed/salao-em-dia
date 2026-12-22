@@ -103,6 +103,8 @@ internal fun ContatosResultadoTela(
             } catch (cancelado: CancellationException) {
                 throw cancelado
             } catch (_: RuntimeException) {
+                // No recibo também: a tela que nascer de um giro conta a mesma falha.
+                recibo.desfazerFalhou = true
                 falhou = true
             } finally {
                 ocupado = false

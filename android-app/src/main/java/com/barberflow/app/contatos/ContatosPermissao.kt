@@ -15,6 +15,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.Saver
+import androidx.compose.runtime.saveable.listSaver
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
 import androidx.core.app.ActivityCompat
@@ -93,26 +96,22 @@ internal class ContatosPermissaoPrefs(context: Context) : PediuAntes {
  * @param abrirConfiguracoes abre as configurações deste app no celular; `false` se o aparelho não tem essa tela.
  */
 internal class ContatosPermissaoControle(
+    /** O que uma tela recriada (giro com a janela do Android aberta) precisa saber do pedido anterior. */
+    private val pedido: PedidoDePermissao = PedidoDePermissao(),
     private val concedida: () -> Boolean,
     private val podePerguntarDeNovo: () -> Boolean,
     private val memoria: PediuAntes,
     private val pedir: () -> Unit,
     private val abrirConfiguracoes: () -> Boolean,
 ) {
-    var tela: ContatosPermissaoTela by mutableStateOf(telaAoEntrar(concedida(), memoria.pediuAntes, podePerguntarDeNovo()))
+    var tela: ContatosPermissaoTela by mutableStateOf(
+        telaAoEntrar(concedida(), memoria.pediuAntes, podePerguntarDeNovo())
+            .let { if (it == ContatosPermissaoTela.EXPLICACAO && pedido.negouUmaVez) ContatosPermissaoTela.NEGOU_UMA_VEZ else it },
+    )
         private set
 
     /** Há um pedido aberto esperando a resposta do Android: toques repetidos esperam, para não perguntar duas vezes. */
     private var pedindo = false
-
-    /** O Android ainda deixava perguntar no instante em que o pedido saiu (guardado antes de abrir a janela). */
-    private var podiaPerguntarAntes = false
-
-    /**
-     * A resposta anterior foi "negada" SEM sinal nenhum (nem antes nem depois deixava perguntar de novo). No Android 11 ou mais
-     * é o que acontece quando a janela é fechada por fora ou pelo voltar: não é "negar de vez", o Android pergunta depois.
-     */
-    private var ultimaNegativaSemSinal = false
 
     /** "Continuar" (07) e "Tentar de novo" (08). Na tela das configurações não há o que pedir. */
     fun aoContinuar() {
@@ -122,7 +121,7 @@ internal class ContatosPermissaoControle(
         }
         if (tela != ContatosPermissaoTela.EXPLICACAO && tela != ContatosPermissaoTela.NEGOU_UMA_VEZ) return
         if (pedindo) return
-        podiaPerguntarAntes = podePerguntarDeNovo()
+        pedido.podiaPerguntarAntes = podePerguntarDeNovo()
         pedindo = true
         try {
             pedir()
@@ -140,21 +139,26 @@ internal class ContatosPermissaoControle(
      */
     fun aoResponder(concedida: Boolean) {
         pedindo = false
+        responder(concedida)
+        pedido.negouUmaVez = tela == ContatosPermissaoTela.NEGOU_UMA_VEZ
+    }
+
+    private fun responder(concedida: Boolean) {
         if (concedida) {
-            ultimaNegativaSemSinal = false
+            pedido.ultimaNegativaSemSinal = false
             tela = ContatosPermissaoTela.LIBERADA
             return
         }
         val aindaPergunta = podePerguntarDeNovo()
-        if (aindaPergunta || podiaPerguntarAntes) {
-            ultimaNegativaSemSinal = false
+        if (aindaPergunta || pedido.podiaPerguntarAntes) {
+            pedido.ultimaNegativaSemSinal = false
             memoria.pediuAntes = true
             tela = telaAposResposta(concedida = false, podePerguntarDeNovo = aindaPergunta)
-        } else if (ultimaNegativaSemSinal) {
+        } else if (pedido.ultimaNegativaSemSinal) {
             memoria.pediuAntes = true
             tela = ContatosPermissaoTela.NEGOU_DE_VEZ
         } else {
-            ultimaNegativaSemSinal = true
+            pedido.ultimaNegativaSemSinal = true
             tela = ContatosPermissaoTela.NEGOU_UMA_VEZ
         }
     }
@@ -171,6 +175,26 @@ internal class ContatosPermissaoControle(
     /** "Abrir configurações" (08b). Não muda de tela: o resultado aparece quando a dona volta ao app. */
     fun aoAbrirConfiguracoes() {
         configuracoesIndisponiveis = !abrirConfiguracoes()
+    }
+}
+
+/** O que se sabe do pedido de permissão entre abrir a janela do Android e a resposta. Girar recria a tela no meio disso: vai no estado salvo. */
+internal class PedidoDePermissao(
+    /** O Android ainda deixava perguntar no instante em que o pedido saiu (guardado antes de abrir a janela). */
+    var podiaPerguntarAntes: Boolean = false,
+    /**
+     * A resposta anterior foi "negada" SEM sinal nenhum (nem antes nem depois deixava perguntar de novo). No Android 11 ou mais
+     * é o que acontece quando a janela é fechada por fora ou pelo voltar: não é "negar de vez", o Android pergunta depois.
+     */
+    var ultimaNegativaSemSinal: Boolean = false,
+    /** A tela mostrava "Sem acesso aos contatos" com "Tentar de novo". */
+    var negouUmaVez: Boolean = false,
+) {
+    companion object {
+        val Saver: Saver<PedidoDePermissao, Any> = listSaver(
+            save = { listOf(it.podiaPerguntarAntes, it.ultimaNegativaSemSinal, it.negouUmaVez) },
+            restore = { PedidoDePermissao(it[0], it[1], it[2]) },
+        )
     }
 }
 
@@ -217,11 +241,13 @@ private class PonteDaResposta {
 internal fun rememberContatosPermissaoControle(): ContatosPermissaoControle {
     val context = LocalContext.current
     val ponte = remember { PonteDaResposta() }
+    val pedido = rememberSaveable(saver = PedidoDePermissao.Saver) { PedidoDePermissao() }
     val lancador = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { concedida ->
         ponte.controle?.aoResponder(concedida)
     }
     return remember(context, lancador) {
         ContatosPermissaoControle(
+            pedido = pedido,
             concedida = { temPermissaoDeContatos(context) },
             podePerguntarDeNovo = { androidAindaPergunta(context) },
             memoria = ContatosPermissaoPrefs(context),

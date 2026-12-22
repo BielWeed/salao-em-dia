@@ -606,6 +606,15 @@ object UpdateRuntime {
             // falhou) a K4a ficava sem como saber o carimbo da oferta que a tela ainda mostra.
             rememberOfferStamp(cached.versionCode, offerIssuedAtLocked(store, cached))
             if (isOperationRunningLocked()) return
+            // O processo pode ter morrido entre gravar a marca d'água e retirar a oferta: a do disco, mais velha que a marca, já saiu do
+            // canal, e "Atualizar agora" a instalaria do disco, sem rede. Se foi só reassinada, a próxima consulta a traz de volta.
+            val stamp = offerIssuedAtLocked(store, cached)
+            if (offerOnScreen(_state.value)?.versionCode != cached.versionCode &&
+                stamp > ManifestReading.UNKNOWN_ISSUED_AT && stamp < store.readMaxManifestIssuedAt()
+            ) {
+                discardWithdrawnOffer(appContext, cached)
+                return
+            }
             when (val current = _state.value) {
                 is UpdateCheckState.NotConfigured,
                 is UpdateCheckState.Idle,

@@ -678,6 +678,27 @@ class ClientesScreenTest : ClientesTelaHarness() {
         naoMostra(ClientesTextos.VAZIO_COM_VOCE_TEXTO)
     }
 
+    @Test
+    fun `com voce empty while the robot was not read yet says only what the data shows`() {
+        semear(listOf(andre), emptyList())
+        robo = null
+        abrirTela()
+        clicar("Com você")
+        mostra("Ninguém esperando você", ClientesTextos.VAZIO_COM_VOCE_TEXTO_CONFERINDO)
+        naoMostra(ClientesTextos.VAZIO_COM_VOCE_TEXTO, ClientesTextos.VAZIO_COM_VOCE_TEXTO_ROBO_PARADO)
+    }
+
+    @Test
+    fun `the sheet never says respondendo while the card on top says a step is missing`() {
+        semear(listOf(andre), listOf(conversa("a1", "André Souza", andre)))
+        robo = robotLigado().copy(licensed = false)
+        abrirTela()
+        mostra("Falta ativar este aparelho na Instalação.")
+        clicar("André Souza")
+        mostra(ClientesTextos.STATUS_PARADO_TITULO, ClientesTextos.STATUS_PARADO_TEXTO)
+        naoMostra(ClientesTextos.STATUS_RESPONDE_TITULO, ClientesTextos.STATUS_RESPONDE_TEXTO)
+    }
+
     // ---- T15, revisão: o ouvinte de notificações é religado ao abrir Clientes (o painel Conversas fazia) -------------------------
 
     private inner class EscutaReligada {

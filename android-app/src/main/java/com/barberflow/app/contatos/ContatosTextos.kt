@@ -219,8 +219,10 @@ internal object ContatosTextos {
     fun desfazerTexto(efeito: EfeitoDesfazer): String {
         val saem = efeito.saem
         val desbloqueados = efeito.desbloqueados
+        val deixam = efeito.deixamDeSerCliente
+        val saindo = saem.size + deixam.size
         val contagens = ArrayList<String>(2)
-        if (saem.isNotEmpty()) contagens += if (saem.size == 1) "Sai 1 cliente" else "Saem ${saem.size} clientes"
+        if (saindo > 0) contagens += if (saindo == 1) "Sai 1 cliente" else "Saem $saindo clientes"
         if (desbloqueados.isNotEmpty()) {
             contagens += if (desbloqueados.size == 1) "1 contato é desbloqueado" else "${desbloqueados.size} contatos são desbloqueados"
         }
@@ -231,6 +233,9 @@ internal object ContatosTextos {
             else -> "${contagens[0]} e ${contagens[1]}."
         }
         if (saem.isNotEmpty()) frases += "${listaDeNomes(saem)} ${if (saem.size == 1) "sai" else "saem"} de Clientes."
+        if (deixam.isNotEmpty()) {
+            frases += "${listaDeNomes(deixam)} ${if (deixam.size == 1) "deixa" else "deixam"} de ser cliente, mas a conversa continua."
+        }
         if (desbloqueados.isNotEmpty()) {
             frases += "${listaDeNomes(desbloqueados)} ${if (desbloqueados.size == 1) "volta" else "voltam"} a receber resposta do robô."
         }
@@ -250,6 +255,10 @@ internal object ContatosTextos {
         val frases = ArrayList<String>(5)
         val saem = efeito.saem
         if (saem.isNotEmpty()) frases += "${listaDeNomes(saem)} ${if (saem.size == 1) "saiu" else "saíram"} de Clientes."
+        val deixam = efeito.deixamDeSerCliente
+        if (deixam.isNotEmpty()) {
+            frases += "${listaDeNomes(deixam)} ${if (deixam.size == 1) "deixou" else "deixaram"} de ser cliente, mas a conversa continua."
+        }
         val desbloqueados = efeito.desbloqueados
         if (desbloqueados.isNotEmpty()) {
             frases += "${listaDeNomes(desbloqueados)} ${if (desbloqueados.size == 1) "volta" else "voltam"} a receber resposta do robô."

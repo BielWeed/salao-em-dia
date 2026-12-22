@@ -11,7 +11,15 @@ class ContatosTextosImportacaoTest {
         continuam: List<String> = emptyList(),
         ficam: List<String> = emptyList(),
         seguem: List<String> = emptyList(),
-    ) = EfeitoDesfazer(saem, desbloqueados, continuam, ficam, seguem)
+        deixam: List<String> = emptyList(),
+    ) = EfeitoDesfazer(saem, desbloqueados, continuam, ficam, seguem, deixam)
+
+    @Test
+    fun `undo tells who stops being a client and keeps the conversation`() {
+        val efeito = efeito(saem = listOf("Carlos"), deixam = listOf("João"))
+        assertEquals("Saem 2 clientes. Carlos sai de Clientes. João deixa de ser cliente, mas a conversa continua.", ContatosTextos.desfazerTexto(efeito))
+        assertEquals("Carlos saiu de Clientes. João deixou de ser cliente, mas a conversa continua.", ContatosTextos.desfeitoTexto(efeito))
+    }
 
     @Test
     fun `the receipt of the design`() {

@@ -85,15 +85,19 @@ internal fun ClientesVazioTodos(
 
 /**
  * 02c: Com você vazio. É notícia boa: o robô está dando conta, então não há botão. Só diz isso se o robô está de fato
- * respondendo ([roboCuidando]); desligado ou com um passo faltando, a frase é só o que se sabe: ninguém pediu a pessoa.
+ * respondendo ([robo]); desligado, com um passo faltando ou ainda sem saber, a frase é só o que se sabe: ninguém pediu a pessoa.
  */
 @Composable
-internal fun ClientesVazioComVoce(modifier: Modifier = Modifier, roboCuidando: Boolean = true) {
+internal fun ClientesVazioComVoce(modifier: Modifier = Modifier, robo: RoboAgora = RoboAgora.RESPONDE) {
     Column(modifier.fillMaxWidth().padding(top = 40.dp), horizontalAlignment = Alignment.CenterHorizontally) {
         Icon(Icons.Outlined.Check, contentDescription = null, tint = BarberColors.Ok, modifier = Modifier.size(48.dp))
         Titulo(ClientesTextos.VAZIO_COM_VOCE_TITULO, tamanho = 18.sp, modifier = Modifier.padding(top = 20.dp))
         Texto(
-            if (roboCuidando) ClientesTextos.VAZIO_COM_VOCE_TEXTO else ClientesTextos.VAZIO_COM_VOCE_TEXTO_ROBO_PARADO,
+            when (robo) {
+                RoboAgora.RESPONDE -> ClientesTextos.VAZIO_COM_VOCE_TEXTO
+                RoboAgora.CONFERINDO -> ClientesTextos.VAZIO_COM_VOCE_TEXTO_CONFERINDO
+                RoboAgora.FALTA_PASSO, RoboAgora.DESLIGADO -> ClientesTextos.VAZIO_COM_VOCE_TEXTO_ROBO_PARADO
+            },
             tamanho = 14.sp, linha = 20.sp, modifier = Modifier.padding(top = 10.dp, start = 24.dp, end = 24.dp),
         )
     }
