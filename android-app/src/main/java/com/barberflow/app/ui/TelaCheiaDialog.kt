@@ -3,13 +3,27 @@ package com.barberflow.app.ui
 import android.os.Build
 import android.view.Window
 import android.view.WindowManager
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.only
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.DialogWindowProvider
 import androidx.core.view.WindowCompat
+
+/**
+ * O respiro dos LADOS numa tela cheia, para o celular deitado: a barra de 3 botões (de um lado) e o recorte da câmera (do
+ * outro) não cobrem nada. Vai depois do fundo, para a cor seguir até a borda. Em pé é zero. O que é descontado aqui não é
+ * descontado de novo pelo `navigationBarsPadding`/`imePadding` de dentro.
+ */
+@Composable
+fun Modifier.ladosLivres(): Modifier = windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
 
 /**
  * Tela cheia por cima do app feita com `Dialog` (contatos, exemplo da conversa). UM lugar só para o que o Android 15 em diante

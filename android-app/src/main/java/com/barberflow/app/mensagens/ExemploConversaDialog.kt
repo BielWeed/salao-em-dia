@@ -1,5 +1,6 @@
 package com.barberflow.app.mensagens
 
+import com.barberflow.app.ui.ladosLivres
 import com.barberflow.app.ui.safeBottomBarPadding
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -162,6 +163,7 @@ internal fun ExemploConversaDialog(
                         modifier = Modifier
                             .fillMaxWidth()
                             .statusBarsPadding()
+                            .ladosLivres()
                             .padding(start = 4.dp, end = 8.dp, top = 8.dp, bottom = 8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
@@ -242,6 +244,7 @@ internal fun ExemploConversaDialog(
                         .weight(1f)
                         .fillMaxWidth()
                         .background(WhatsAppChatWallpaper)
+                        .ladosLivres()
                         .verticalScroll(scrollState)
                         .padding(horizontal = 12.dp, vertical = 12.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -285,6 +288,7 @@ internal fun ExemploConversaDialog(
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
+                            .ladosLivres()
                             .safeBottomBarPadding(),
                     ) {
                         HorizontalDivider(

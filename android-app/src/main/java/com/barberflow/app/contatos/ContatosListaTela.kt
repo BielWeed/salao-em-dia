@@ -102,6 +102,7 @@ import com.barberflow.app.data.ClientEntity
 import com.barberflow.app.data.MessagingBindingEntity
 import com.barberflow.app.ui.AoLadoOuEmbaixo
 import com.barberflow.app.ui.TelaCheiaDialog
+import com.barberflow.app.ui.ladosLivres
 import com.barberflow.app.ui.theme.BarberColors
 
 /**
@@ -285,131 +286,133 @@ internal fun ContatosListaTela(
     BackHandler { aoVoltar() }
 
     Column(modifier.fillMaxSize().background(cores.background).statusBarsPadding().imePadding()) {
-        Cabecalho(onVoltar = { aoVoltar() })
-        Text(
-            text = when {
-                leitura == null -> ContatosTextos.LISTA_LENDO
-                lidos == null -> ""
-                filtro == FiltroContatos.JA_CONVERSARAM -> ContatosTextos.listaSubtituloJaConversaram(contagens.jaConversaram)
-                filtro == FiltroContatos.ESCOLHIDOS -> ContatosTextos.listaSubtituloEscolhidos(validas.size)
-                else -> ContatosTextos.listaSubtitulo(lista.size)
-            },
-            style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp, lineHeight = 18.sp),
-            color = cores.onSurfaceVariant,
-            modifier = Modifier.fillMaxWidth().padding(start = 24.dp, end = 24.dp, top = 4.dp).semantics { liveRegion = LiveRegionMode.Polite },
-        )
-        BuscaContatos(
-            valor = busca,
-            onValor = { estado.busca = it },
-            modifier = Modifier.padding(start = 24.dp, end = 24.dp, top = 8.dp),
-        )
-        FiltrosContatos(
-            filtro = filtro,
-            contagens = if (lidos != null) contagens else null,
-            onFiltro = { estado.filtro = it },
-            modifier = Modifier.padding(top = 4.dp),
-        )
-        Box(Modifier.weight(1f).fillMaxWidth()) {
-            when {
-                leitura == null -> EsqueletoDaLista()
-                leitura is LeituraContatos.SemPermissao -> EstadoVazio(
-                    icone = Icons.Outlined.Lock,
-                    titulo = ContatosTextos.SEM_ACESSO_TITULO,
-                    texto = ContatosTextos.SEM_ACESSO_TEXTO,
-                    botao = ContatosTextos.FECHAR,
-                    onBotao = onFechar,
-                )
-                leitura is LeituraContatos.Falhou -> EstadoVazio(
-                    icone = Icons.Outlined.WarningAmber,
-                    titulo = ContatosTextos.ERRO_LEITURA_TITULO,
-                    texto = ContatosTextos.ERRO_LEITURA_TEXTO,
-                    botao = ContatosTextos.ERRO_LEITURA_TENTAR,
-                    onBotao = onTentarDeNovo,
-                )
-                visiveis.isEmpty() -> when {
-                    busca.isNotBlank() -> EstadoVazio(
-                        icone = Icons.Outlined.Search,
-                        titulo = ContatosTextos.nenhumContatoCom(busca.trim()),
-                        texto = ContatosTextos.CONFIRA_O_NOME,
-                        botao = ContatosTextos.LIMPAR_BUSCA,
-                        onBotao = { estado.busca = "" },
+        Column(Modifier.weight(1f).fillMaxWidth().ladosLivres()) {
+            Cabecalho(onVoltar = { aoVoltar() })
+            Text(
+                text = when {
+                    leitura == null -> ContatosTextos.LISTA_LENDO
+                    lidos == null -> ""
+                    filtro == FiltroContatos.JA_CONVERSARAM -> ContatosTextos.listaSubtituloJaConversaram(contagens.jaConversaram)
+                    filtro == FiltroContatos.ESCOLHIDOS -> ContatosTextos.listaSubtituloEscolhidos(validas.size)
+                    else -> ContatosTextos.listaSubtitulo(lista.size)
+                },
+                style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp, lineHeight = 18.sp),
+                color = cores.onSurfaceVariant,
+                modifier = Modifier.fillMaxWidth().padding(start = 24.dp, end = 24.dp, top = 4.dp).semantics { liveRegion = LiveRegionMode.Polite },
+            )
+            BuscaContatos(
+                valor = busca,
+                onValor = { estado.busca = it },
+                modifier = Modifier.padding(start = 24.dp, end = 24.dp, top = 8.dp),
+            )
+            FiltrosContatos(
+                filtro = filtro,
+                contagens = if (lidos != null) contagens else null,
+                onFiltro = { estado.filtro = it },
+                modifier = Modifier.padding(top = 4.dp),
+            )
+            Box(Modifier.weight(1f).fillMaxWidth()) {
+                when {
+                    leitura == null -> EsqueletoDaLista()
+                    leitura is LeituraContatos.SemPermissao -> EstadoVazio(
+                        icone = Icons.Outlined.Lock,
+                        titulo = ContatosTextos.SEM_ACESSO_TITULO,
+                        texto = ContatosTextos.SEM_ACESSO_TEXTO,
+                        botao = ContatosTextos.FECHAR,
+                        onBotao = onFechar,
                     )
-                    filtro == FiltroContatos.ESCOLHIDOS -> EstadoVazio(
-                        icone = Icons.Outlined.Contacts,
-                        titulo = ContatosTextos.VAZIO_ESCOLHIDOS_TITULO,
-                        texto = ContatosTextos.VAZIO_ESCOLHIDOS_TEXTO,
+                    leitura is LeituraContatos.Falhou -> EstadoVazio(
+                        icone = Icons.Outlined.WarningAmber,
+                        titulo = ContatosTextos.ERRO_LEITURA_TITULO,
+                        texto = ContatosTextos.ERRO_LEITURA_TEXTO,
+                        botao = ContatosTextos.ERRO_LEITURA_TENTAR,
+                        onBotao = onTentarDeNovo,
                     )
-                    filtro == FiltroContatos.JA_CONVERSARAM -> EstadoVazio(
-                        icone = Icons.Outlined.Contacts,
-                        titulo = ContatosTextos.VAZIO_JA_CONVERSARAM_TITULO,
-                        texto = ContatosTextos.VAZIO_JA_CONVERSARAM_TEXTO,
-                    )
-                    else -> EstadoVazio(
-                        icone = Icons.Outlined.Contacts,
-                        titulo = ContatosTextos.VAZIO_TODOS_TITULO,
-                        texto = ContatosTextos.VAZIO_TODOS_TEXTO,
-                    )
-                }
-                else -> {
-                    val podeMarcarTodos = filtro == FiltroContatos.JA_CONVERSARAM && visiveis.size >= 2 &&
-                        visiveis.any { it.aceita(TipoEscolha.CLIENTE) && it.chave !in marcas }
-                    // Outra aba ou outra busca começa do topo: senão a lista segurava a posição e "Marcar os N" ficava acima
-                    // da vista. A mesma aba depois de girar o aparelho continua onde estava.
-                    val rolagem = key(filtro, busca) { rememberLazyListState() }
-                    LazyColumn(
-                        state = rolagem,
-                        modifier = Modifier.fillMaxSize(),
-                        contentPadding = PaddingValues(start = 24.dp, end = 24.dp, top = 4.dp, bottom = 24.dp),
-                    ) {
-                        if (lidos != null && lidos.truncado) {
-                            item(key = "aviso-truncado") {
-                                CartaoDeAviso(
-                                    titulo = ContatosTextos.truncadoTitulo(TETO_CONTATOS),
-                                    texto = ContatosTextos.TRUNCADO_TEXTO,
-                                    modifier = Modifier.padding(bottom = 12.dp),
+                    visiveis.isEmpty() -> when {
+                        busca.isNotBlank() -> EstadoVazio(
+                            icone = Icons.Outlined.Search,
+                            titulo = ContatosTextos.nenhumContatoCom(busca.trim()),
+                            texto = ContatosTextos.CONFIRA_O_NOME,
+                            botao = ContatosTextos.LIMPAR_BUSCA,
+                            onBotao = { estado.busca = "" },
+                        )
+                        filtro == FiltroContatos.ESCOLHIDOS -> EstadoVazio(
+                            icone = Icons.Outlined.Contacts,
+                            titulo = ContatosTextos.VAZIO_ESCOLHIDOS_TITULO,
+                            texto = ContatosTextos.VAZIO_ESCOLHIDOS_TEXTO,
+                        )
+                        filtro == FiltroContatos.JA_CONVERSARAM -> EstadoVazio(
+                            icone = Icons.Outlined.Contacts,
+                            titulo = ContatosTextos.VAZIO_JA_CONVERSARAM_TITULO,
+                            texto = ContatosTextos.VAZIO_JA_CONVERSARAM_TEXTO,
+                        )
+                        else -> EstadoVazio(
+                            icone = Icons.Outlined.Contacts,
+                            titulo = ContatosTextos.VAZIO_TODOS_TITULO,
+                            texto = ContatosTextos.VAZIO_TODOS_TEXTO,
+                        )
+                    }
+                    else -> {
+                        val podeMarcarTodos = filtro == FiltroContatos.JA_CONVERSARAM && visiveis.size >= 2 &&
+                            visiveis.any { it.aceita(TipoEscolha.CLIENTE) && it.chave !in marcas }
+                        // Outra aba ou outra busca começa do topo: senão a lista segurava a posição e "Marcar os N" ficava acima
+                        // da vista. A mesma aba depois de girar o aparelho continua onde estava.
+                        val rolagem = key(filtro, busca) { rememberLazyListState() }
+                        LazyColumn(
+                            state = rolagem,
+                            modifier = Modifier.fillMaxSize(),
+                            contentPadding = PaddingValues(start = 24.dp, end = 24.dp, top = 4.dp, bottom = 24.dp),
+                        ) {
+                            if (lidos != null && lidos.truncado) {
+                                item(key = "aviso-truncado") {
+                                    CartaoDeAviso(
+                                        titulo = ContatosTextos.truncadoTitulo(TETO_CONTATOS),
+                                        texto = ContatosTextos.TRUNCADO_TEXTO,
+                                        modifier = Modifier.padding(bottom = 12.dp),
+                                    )
+                                }
+                            }
+                            if (podeMarcarTodos) {
+                                item(key = "marcar-todos") {
+                                    CartaoMarcarTodos(
+                                        quantos = visiveis.size,
+                                        onClick = { estado.confirmarMarcar = true },
+                                        modifier = Modifier.padding(bottom = 12.dp),
+                                    )
+                                }
+                            }
+                            if (grupoDoCartao != null) {
+                                item(key = "aviso-nome-repetido") {
+                                    val nome = visiveis.first { contactNameKey(it.contato.nome) == grupoDoCartao }.contato.nome
+                                    val quantos = tamanhoDosGrupos[grupoDoCartao] ?: 2
+                                    CartaoDeAviso(
+                                        titulo = ContatosTextos.repetidoTitulo(quantos),
+                                        texto = ContatosTextos.repetidoTexto(nome, quantos),
+                                        modifier = Modifier.padding(bottom = 12.dp),
+                                    )
+                                }
+                            }
+                            itemsIndexed(visiveis, key = if (chavesUnicas) ({ _: Int, item: ContatoReconhecido -> item.chave }) else null) { i, item ->
+                                val chaveDoNome = contactNameKey(item.contato.nome)
+                                ContatoLinha(
+                                    item = item,
+                                    marca = marcas[item.chave],
+                                    tamanhoDoGrupo = tamanhoDosGrupos[chaveDoNome] ?: 1,
+                                    explicadoPeloCartao = grupoDoCartao != null && chaveDoNome == grupoDoCartao,
+                                    primeiro = i == 0,
+                                    ultimo = i == visiveis.lastIndex,
+                                    onTocar = { tipo -> aoTocar(item, tipo) },
                                 )
                             }
-                        }
-                        if (podeMarcarTodos) {
-                            item(key = "marcar-todos") {
-                                CartaoMarcarTodos(
-                                    quantos = visiveis.size,
-                                    onClick = { estado.confirmarMarcar = true },
-                                    modifier = Modifier.padding(bottom = 12.dp),
-                                )
-                            }
-                        }
-                        if (grupoDoCartao != null) {
-                            item(key = "aviso-nome-repetido") {
-                                val nome = visiveis.first { contactNameKey(it.contato.nome) == grupoDoCartao }.contato.nome
-                                val quantos = tamanhoDosGrupos[grupoDoCartao] ?: 2
-                                CartaoDeAviso(
-                                    titulo = ContatosTextos.repetidoTitulo(quantos),
-                                    texto = ContatosTextos.repetidoTexto(nome, quantos),
-                                    modifier = Modifier.padding(bottom = 12.dp),
-                                )
-                            }
-                        }
-                        itemsIndexed(visiveis, key = if (chavesUnicas) ({ _: Int, item: ContatoReconhecido -> item.chave }) else null) { i, item ->
-                            val chaveDoNome = contactNameKey(item.contato.nome)
-                            ContatoLinha(
-                                item = item,
-                                marca = marcas[item.chave],
-                                tamanhoDoGrupo = tamanhoDosGrupos[chaveDoNome] ?: 1,
-                                explicadoPeloCartao = grupoDoCartao != null && chaveDoNome == grupoDoCartao,
-                                primeiro = i == 0,
-                                ultimo = i == visiveis.lastIndex,
-                                onTocar = { tipo -> aoTocar(item, tipo) },
-                            )
-                        }
-                        if (grupoDoCartao != null) {
-                            item(key = "nota-cliente-liberado") {
-                                Text(
-                                    text = ContatosTextos.REPETIDO_CLIENTE_LIBERADO,
-                                    style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp, lineHeight = 18.sp),
-                                    color = cores.onSurfaceVariant,
-                                    modifier = Modifier.padding(top = 12.dp),
-                                )
+                            if (grupoDoCartao != null) {
+                                item(key = "nota-cliente-liberado") {
+                                    Text(
+                                        text = ContatosTextos.REPETIDO_CLIENTE_LIBERADO,
+                                        style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp, lineHeight = 18.sp),
+                                        color = cores.onSurfaceVariant,
+                                        modifier = Modifier.padding(top = 12.dp),
+                                    )
+                                }
                             }
                         }
                     }
@@ -1029,7 +1032,7 @@ private fun Rodape(resumo: String, vazio: Boolean, ligado: Boolean, onSalvar: ()
     val cores = MaterialTheme.colorScheme
     Column(Modifier.fillMaxWidth().background(cores.surface)) {
         HorizontalDivider(color = cores.outlineVariant)
-        Column(Modifier.fillMaxWidth().navigationBarsPadding().padding(start = 24.dp, end = 24.dp, top = 16.dp, bottom = 16.dp)) {
+        Column(Modifier.fillMaxWidth().ladosLivres().navigationBarsPadding().padding(start = 24.dp, end = 24.dp, top = 16.dp, bottom = 16.dp)) {
             Text(
                 text = resumo,
                 style = MaterialTheme.typography.bodyMedium.copy(fontSize = 14.sp, lineHeight = 20.sp, fontWeight = FontWeight.Medium),

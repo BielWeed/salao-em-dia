@@ -52,6 +52,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.barberflow.app.ui.TelaCheiaDialog
+import com.barberflow.app.ui.ladosLivres
 import com.barberflow.app.ui.theme.BarberColors
 import java.util.concurrent.CancellationException
 import kotlinx.coroutines.launch
@@ -131,13 +132,13 @@ internal fun ContatosResultadoTela(
 
     val feito = desfeito
     Column(modifier.fillMaxSize().background(cores.background).statusBarsPadding()) {
-        Row(Modifier.fillMaxWidth().padding(start = 12.dp, end = 24.dp, top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.fillMaxWidth().ladosLivres().padding(start = 12.dp, end = 24.dp, top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
             IconButton(onClick = { sair() }, enabled = !ocupado, modifier = Modifier.size(48.dp)) {
                 Icon(Icons.Filled.Close, contentDescription = ContatosTextos.FECHAR, tint = cores.onSurface)
             }
         }
         LazyColumn(
-            modifier = Modifier.weight(1f).fillMaxWidth(),
+            modifier = Modifier.weight(1f).fillMaxWidth().ladosLivres(),
             contentPadding = PaddingValues(start = 24.dp, end = 24.dp, top = 4.dp, bottom = 8.dp),
         ) {
             item(key = "cabecalho") {
@@ -154,7 +155,7 @@ internal fun ContatosResultadoTela(
         }
         HorizontalDivider(color = cores.outlineVariant)
         Column(
-            Modifier.fillMaxWidth().background(cores.surface).navigationBarsPadding().padding(start = 24.dp, end = 24.dp, top = 8.dp, bottom = 8.dp),
+            Modifier.fillMaxWidth().background(cores.surface).ladosLivres().navigationBarsPadding().padding(start = 24.dp, end = 24.dp, top = 8.dp, bottom = 8.dp),
             verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             ListaBotaoPrincipal(texto = ContatosTextos.VER_CLIENTES, onClick = { if (!ocupado) onVerClientes() }, habilitado = !ocupado)

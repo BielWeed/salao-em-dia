@@ -56,6 +56,7 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.barberflow.app.ui.ladosLivres
 import com.barberflow.app.ui.theme.BarberColors
 
 /**
@@ -261,7 +262,7 @@ private fun MoldeDaTela(
     conteudo: @Composable ColumnScope.() -> Unit,
 ) {
     val cores = MaterialTheme.colorScheme
-    Column(modifier.fillMaxSize().background(cores.background).statusBarsPadding()) {
+    Column(modifier.fillMaxSize().background(cores.background).statusBarsPadding().ladosLivres()) {
         IconButton(onClick = onVoltar, modifier = Modifier.padding(start = 12.dp, top = 12.dp).size(48.dp)) {
             Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = ContatosTextos.VOLTAR, tint = cores.onSurface)
         }
