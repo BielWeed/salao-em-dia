@@ -125,4 +125,23 @@ class TelaCheiaDialogTest : ClientesHarness() {
             WindowCompat.getInsetsController(tela, tela.decorView).isAppearanceLightStatusBars,
         )
     }
+
+    // ---- recorte da câmera e teclado -------------------------------------------------------------------------------------
+
+    @Test
+    fun `controle - a janela como antes e flutuante e nao pede o recorte nem o ajuste do teclado`() {
+        val janela = mostrarDialogoComoAntes()
+        assertTrue("janela flutuante: o Android 15 nao forca o recorte ALWAYS nela", janela.isFloating)
+        assertNotEquals(WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS, janela.attributes.layoutInDisplayCutoutMode)
+        assertNotEquals(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE, janela.attributes.softInputMode and WindowManager.LayoutParams.SOFT_INPUT_MASK_ADJUST)
+    }
+
+    @Test
+    fun `a tela cheia usa a area do recorte e recebe o teclado como inset`() {
+        val janela = mostrarTelaCheia()
+        assertEquals(WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS, janela.attributes.layoutInDisplayCutoutMode)
+        @Suppress("DEPRECATION")
+        val ajuste = WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
+        assertEquals(ajuste, janela.attributes.softInputMode and WindowManager.LayoutParams.SOFT_INPUT_MASK_ADJUST)
+    }
 }

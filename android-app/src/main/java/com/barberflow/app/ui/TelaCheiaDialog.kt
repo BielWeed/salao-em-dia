@@ -79,6 +79,16 @@ internal fun Window.prepararTelaCheia(iconesEscurosNaBarraDeStatus: Boolean) {
         atributos.fitInsetsSides = 0
         attributes = atributos
     }
+    // A janela deste Dialog é "flutuante" (tema do app), e o Android 15 só força o uso do recorte da câmera nas que não são:
+    // deitado, ela desviaria do furo enquanto o Compose mede pela largura inteira, cortando o outro lado. Os respiros
+    // laterais das telas ([ladosLivres]) tiram o conteúdo de baixo do furo.
+    if (attributes.layoutInDisplayCutoutMode != WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS) {
+        attributes = attributes.apply { layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS }
+    }
+    // O Compose 1.7.6 não diz à janela do Dialog como tratar o teclado (Android 12+); sem isto o `imePadding` pode não
+    // receber o inset e o sistema empurra a janela para cima.
+    @Suppress("DEPRECATION")
+    setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
     val controle = WindowCompat.getInsetsController(this, decorView)
     controle.isAppearanceLightStatusBars = iconesEscurosNaBarraDeStatus
     controle.isAppearanceLightNavigationBars = true
