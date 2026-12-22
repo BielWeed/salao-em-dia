@@ -7,6 +7,7 @@ import com.barberflow.app.data.MessagingBindingEntity
 import java.util.concurrent.CancellationException
 
 private const val ROTULO_MAX = 120
+private const val DEVOLVIDA_EVENT_PREFIX = "devolvida:"
 
 /** Onde o reconhecimento lê a agenda do celular. Quem monta o app põe aqui; sem fonte, nunca se liga a cliente. */
 internal object FonteDeContatos {
@@ -20,6 +21,24 @@ internal object FonteDeContatos {
  */
 internal fun ehConversaDaDonaSemCliente(b: MessagingBindingEntity): Boolean =
     b.clientId == null && !b.blocked && b.paused && b.pausedAt > 0 && b.automationSince == 0L && b.lastProcessedAt == 0L
+
+/**
+ * Marca gravada em `inbound_events` na mesma transação do "Devolver ao robô" para manter o reconhecimento de uma conversa
+ * que nasceu só pela fala da dona, amarrada à geração exata ([automationSince]) criada pelo resume.
+ */
+internal fun devolvidaEventKey(conversationId: String, automationSince: Long): String =
+    "$DEVOLVIDA_EVENT_PREFIX$conversationId:$automationSince"
+
+/**
+ * Conversa ainda elegível para o reconhecimento na primeira mensagem: a forma atual ([ehConversaDaDonaSemCliente]) OU
+ * uma conversa devolvida a partir dela que segue na geração marcada em `inbound_events` (sem cliente, não bloqueada, nunca
+ * processada, `automationSince > 0`). Só consulta o banco quando a forma barata já bate.
+ */
+internal suspend fun ehConversaReconhecivel(db: AppDatabase, b: MessagingBindingEntity): Boolean {
+    if (ehConversaDaDonaSemCliente(b)) return true
+    if (b.clientId != null || b.blocked || b.lastProcessedAt != 0L || b.automationSince <= 0L) return false
+    return db.dao().inboundEventCount(devolvidaEventKey(b.conversationId, b.automationSince)) > 0
+}
 
 /**
  * O robô reconhece quem o dono já trouxe dos contatos na PRIMEIRA mensagem (ver `ConversationBindings.observe`).
@@ -53,7 +72,7 @@ internal suspend fun reconhecerNaPrimeiraMensagem(
     atual: MessagingBindingEntity?,
     agenda: LeituraContatos?,
 ): Boolean {
-    if (atual != null && !ehConversaDaDonaSemCliente(atual)) return false
+    if (atual != null && !ehConversaReconhecivel(db, atual)) return false
     if (!isMatchableLabel(label)) return false
     val chave = contactNameKey(label)
     val dao = db.dao()
@@ -173,7 +192,7 @@ internal suspend fun lerAgendaParaReconhecer(db: AppDatabase, id: String, label:
     val fonte = FonteDeContatos.atual ?: return null
     if (!isMatchableLabel(label)) return null
     val atual = db.dao().messagingBinding(id)
-    if (atual != null && !ehConversaDaDonaSemCliente(atual)) return null
+    if (atual != null && !ehConversaReconhecivel(db, atual)) return null
     val chave = contactNameKey(label)
     if (db.clientesDao().contactPreBlocks().any { contactNameKey(it.displayLabel) == chave }) return null
     candidatoDosContatos(db, chave) ?: return null
