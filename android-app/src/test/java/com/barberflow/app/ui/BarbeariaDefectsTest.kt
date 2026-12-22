@@ -1142,7 +1142,7 @@ class BarbeariaDefectsTest : ShellHarness() {
         activity.setText("Nome do profissional", "N".repeat(150))
         assertEquals("N".repeat(120), activity.editableText("Nome do profissional"))
         activity.click("Adicionar profissional")
-        activity.shows("Profissional salvo.", "N".repeat(120))
+        activity.shows("Cadastro salvo. Toque no nome para configurar o expediente.", "N".repeat(120))
         val savedPro = awaitDb({ db.dao().professionals().first() }, { it.size == 2 })
             .single { it.id != "p-legacy" }
         assertEquals("N".repeat(120), savedPro.name)
