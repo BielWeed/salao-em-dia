@@ -1,0 +1,212 @@
+package com.barberflow.app.ui
+
+import android.os.Looper
+import androidx.compose.ui.ExperimentalComposeUiApi
+import androidx.compose.ui.InternalComposeUiApi
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsNode
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.getOrNull
+import androidx.compose.ui.state.ToggleableState
+import com.barberflow.app.OperationalApp
+import com.barberflow.app.OperationalDataFlows
+import com.barberflow.app.data.ProfessionalEntity
+import com.barberflow.app.data.ProfessionalServiceEntity
+import com.barberflow.app.data.ServiceEntity
+import com.barberflow.app.ui.shell.AppNavigationState
+import com.barberflow.app.ui.shell.Destination
+import com.barberflow.app.ui.shell.MainTab
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.emitAll
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.runBlocking
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.Robolectric
+import org.robolectric.Shadows.shadowOf
+import org.robolectric.android.controller.ActivityController
+import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowDialog
+import java.time.Duration
+
+/** Quem faz cada serviço (só do Salão): a tela aberta antes de os vínculos chegarem do banco não pode apagá-los. */
+@RunWith(FreshSandboxRunner::class)
+@Config(sdk = [34], qualifiers = "w360dp-h900dp")
+class SalaoVinculosTest : ShellHarness() {
+    private var tela: ActivityController<BarbeariaDefectsFlowActivity>? = null
+
+    @After
+    fun fecharTela() {
+        tela?.let { runCatching { it.pause().stop().destroy() } }
+        tela = null
+        BarbeariaDefectsFlowActivity.contentProvider = null
+    }
+
+    @Test
+    fun `editing a service before the links load cannot save and keeps who does it`() {
+        semear()
+        val chegou = CompletableDeferred<Unit>()
+        abrir(vinculosDepoisDe(chegou))
+
+        clicar("Manicure")
+        mostra("Editar serviço", "Quem faz este serviço")
+        assertTrue("salvar antes de carregar apagaria os vínculos", desligado("Salvar serviço"))
+        assertTrue(desligado("Ana"))
+        assertFalse("não pode afirmar que ninguém faz", textos().any { it.startsWith("Ninguém faz este serviço") })
+
+        chegou.complete(Unit)
+        espera("a folha precisa liberar quando os vínculos chegam") { !desligado("Salvar serviço") }
+        assertEquals(ToggleableState.On, caixa("Ana"))
+        assertEquals(ToggleableState.Off, caixa("Bia"))
+        clicar("Salvar serviço")
+        mostra("Serviço salvo.")
+        assertEquals(listOf("p1"), quemFaz("s1"))
+    }
+
+    @Test
+    fun `professional services cannot be saved before the links load`() {
+        semear()
+        val chegou = CompletableDeferred<Unit>()
+        abrir(vinculosDepoisDe(chegou))
+
+        clicar("Ana")
+        mostra("Serviços que faz", "Salvar serviços")
+        assertTrue("salvar antes de carregar apagaria os vínculos", desligado("Salvar serviços"))
+        assertTrue(desligado("Manicure"))
+        assertFalse(textos().any { it == "Não faz nenhum serviço ainda" })
+
+        chegou.complete(Unit)
+        espera("a tela precisa liberar quando os vínculos chegam") { !desligado("Salvar serviços") }
+        assertEquals(ToggleableState.On, caixa("Manicure"))
+        clicar("Salvar serviços")
+        mostra("Serviços do profissional salvos.")
+        assertEquals(listOf("p1"), quemFaz("s1"))
+    }
+
+    @Test
+    fun `new service does not wait for the links`() {
+        semear()
+        abrir(vinculosDepoisDe(CompletableDeferred()))
+        clicar("+ Adicionar")
+        mostra("Novo serviço", "Quem faz este serviço")
+        assertFalse(desligado("Adicionar serviço"))
+        assertEquals(ToggleableState.On, caixa("Ana"))
+    }
+
+    @Test
+    fun `saving services of a deleted professional says so`() {
+        semear()
+        // A lista da tela ainda mostra a profissional que já saiu do banco.
+        val velha = MutableStateFlow(listOf(ProfessionalEntity("p-foi", "Carla")))
+        abrir(vinculos = { db.dao().professionalServices() }, profissionais = { velha })
+        clicar("Carla")
+        mostra("Serviços que faz", "Salvar serviços")
+        clicar("Manicure")
+        clicar("Salvar serviços")
+        mostra("Este profissional foi apagado. Volte e confira a lista.")
+        assertFalse(textos().any { it == "Serviços do profissional salvos." })
+        assertEquals(listOf("p1"), quemFaz("s1"))
+    }
+
+    private fun semear() = runBlocking {
+        db.dao().saveService(ServiceEntity("s1", "Manicure", 45, 4_500L))
+        db.dao().saveProfessional(ProfessionalEntity("p1", "Ana"))
+        db.dao().saveProfessional(ProfessionalEntity("p2", "Bia"))
+        db.dao().saveProfessionalService(ProfessionalServiceEntity("p1", "s1"))
+    }
+
+    private fun quemFaz(serviceId: String) =
+        runBlocking { db.dao().professionalServicesForService(serviceId).map { it.professionalId } }
+
+    private fun vinculosDepoisDe(chegou: CompletableDeferred<Unit>): () -> Flow<List<ProfessionalServiceEntity>> = {
+        flow {
+            chegou.await()
+            emitAll(db.dao().professionalServices())
+        }
+    }
+
+    private fun abrir(
+        vinculos: () -> Flow<List<ProfessionalServiceEntity>>,
+        profissionais: () -> Flow<List<ProfessionalEntity>> = { db.dao().professionals() },
+    ) {
+        val flows = OperationalDataFlows(
+            services = { db.dao().services() },
+            professionals = profissionais,
+            clients = { db.dao().clients() },
+            appointments = { db.dao().appointments() },
+            workingHours = { db.dao().workingHours() },
+            timeBlocks = { db.dao().timeBlocks() },
+            messagingBindings = { db.dao().messagingBindings() },
+            settings = { db.dao().settings() },
+            professionalServices = vinculos,
+        )
+        BarbeariaDefectsFlowActivity.contentProvider = {
+            OperationalApp(
+                db = db,
+                initialState = AppNavigationState().navigate(Destination.Tab(MainTab.BARBEARIA)),
+                dataFlows = flows,
+            )
+        }
+        tela = Robolectric.buildActivity(BarbeariaDefectsFlowActivity::class.java).setup()
+        assenta()
+        mostra("Manicure")
+    }
+
+    @OptIn(InternalComposeUiApi::class, ExperimentalComposeUiApi::class)
+    private fun assenta() {
+        repeat(3) {
+            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(100))
+            janelas().forEach { it.measureAndLayoutForTest() }
+        }
+    }
+
+    @OptIn(InternalComposeUiApi::class)
+    private fun janelas() = (
+        listOf(tela!!.get().window.decorView) +
+            ShadowDialog.getShownDialogs().filter { it.isShowing }.mapNotNull { it.window?.decorView }
+        ).filter { it.isAttachedToWindow }.mapNotNull { findRoot(it) }
+
+    /** Da janela de cima para a de baixo. */
+    @OptIn(InternalComposeUiApi::class)
+    private fun nos(): List<SemanticsNode> =
+        janelas().asReversed().flatMap { it.semanticsOwner.rootSemanticsNode.walk().toList() }
+
+    private fun textos(): List<String> =
+        nos().flatMap { it.config.getOrNull(SemanticsProperties.Text).orEmpty().map { texto -> texto.text } }
+
+    private fun espera(motivo: String, pronto: () -> Boolean) {
+        var tentativas = 0
+        while (!pronto() && tentativas++ < 40) {
+            Thread.sleep(25)
+            assenta()
+        }
+        assertTrue("$motivo; na tela: ${textos()}", pronto())
+    }
+
+    private fun mostra(vararg esperados: String) =
+        espera("esperava ${esperados.toList()}") { textos().let { on -> esperados.all { e -> on.any { it.contains(e) } } } }
+
+    private fun SemanticsNode.temTexto(rotulo: String) =
+        walk().any { no -> no.config.getOrNull(SemanticsProperties.Text).orEmpty().any { it.text == rotulo } }
+
+    private fun botao(rotulo: String): SemanticsNode =
+        nos().firstOrNull { it.config.contains(SemanticsActions.OnClick) && it.temTexto(rotulo) }
+            ?: error("nenhum botão '$rotulo'; na tela: ${textos()}")
+
+    private fun desligado(rotulo: String) = botao(rotulo).config.contains(SemanticsProperties.Disabled)
+
+    private fun caixa(rotulo: String): ToggleableState =
+        nos().first { it.config.contains(SemanticsProperties.ToggleableState) && it.temTexto(rotulo) }
+            .config[SemanticsProperties.ToggleableState]
+
+    private fun clicar(rotulo: String) {
+        check(botao(rotulo).config[SemanticsActions.OnClick].action!!.invoke()) { "o botão '$rotulo' recusou o toque" }
+        assenta()
+    }
+}

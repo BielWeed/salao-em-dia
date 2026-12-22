@@ -476,7 +476,10 @@ internal fun BarbeariaScreen(
                 val targetId = selectedProfessional.id
                 val idsToSave = decodeIdSet(editProServiceIdsJson)
                 host.execute {
-                    replaceServicesForProfessional(db, targetId, idsToSave)
+                    db.withTransaction {
+                        if (dao.professional(targetId) == null) throw FeedbackNotice(PROFESSIONAL_DELETED_ERROR_MESSAGE)
+                        replaceServicesForProfessional(db, targetId, idsToSave)
+                    }
                     withContext(Dispatchers.Main) { editProServicesDirty = false }
                     "Serviços do profissional salvos."
                 }
@@ -864,6 +867,8 @@ internal fun BarbeariaScreen(
                 )
 
                 val selectedServiceProIds = remember(serviceProfessionalIdsJson) { decodeIdSet(serviceProfessionalIdsJson) }
+                // Editando antes de os vínculos chegarem do banco, a lista ainda está vazia: salvar apagaria quem faz o serviço.
+                val linksReady = editingServiceId == null || data.professionalServicesLoaded
                 HorizontalDivider(color = MaterialTheme.colorScheme.surfaceVariant)
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text(
@@ -884,7 +889,7 @@ internal fun BarbeariaScreen(
                                 label = person.name,
                                 badge = if (!person.active) "Pausado" else null,
                                 checked = checked,
-                                enabled = !host.busy,
+                                enabled = !host.busy && linksReady,
                                 onCheckedChange = { isChecked ->
                                     val updated = if (isChecked) selectedServiceProIds + person.id else selectedServiceProIds - person.id
                                     serviceProfessionalIdsJson = encodeIdSet(updated)
@@ -892,7 +897,7 @@ internal fun BarbeariaScreen(
                                 },
                             )
                         }
-                        if (professionals.none { it.active && it.id in selectedServiceProIds }) {
+                        if (linksReady && professionals.none { it.active && it.id in selectedServiceProIds }) {
                             Text(
                                 text = "Ninguém faz este serviço — o robô não oferece",
                                 style = MaterialTheme.typography.bodySmall,
@@ -962,7 +967,7 @@ internal fun BarbeariaScreen(
                 }
 
                 Button(
-                    enabled = !host.busy,
+                    enabled = !host.busy && linksReady,
                     onClick = {
                         val trimmedName = serviceName.trim()
                         val parsedDuration = parseDurationMinutes(serviceDuration)
@@ -1439,11 +1444,11 @@ private fun ProfessionalDetailView(
                                 label = service.name,
                                 badge = if (!service.active) "Inativo" else null,
                                 checked = service.id in selectedServiceIds,
-                                enabled = !host.busy,
+                                enabled = !host.busy && data.professionalServicesLoaded,
                                 onCheckedChange = { checked -> onToggleService(service.id, checked) },
                             )
                         }
-                        if (selectedServiceIds.isEmpty()) {
+                        if (data.professionalServicesLoaded && selectedServiceIds.isEmpty()) {
                             Text(
                                 text = "Não faz nenhum serviço ainda",
                                 style = MaterialTheme.typography.bodySmall,
@@ -1451,7 +1456,7 @@ private fun ProfessionalDetailView(
                             )
                         }
                         Button(
-                            enabled = !host.busy,
+                            enabled = !host.busy && data.professionalServicesLoaded,
                             onClick = onSaveServices,
                             shape = MaterialTheme.shapes.medium,
                             modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
