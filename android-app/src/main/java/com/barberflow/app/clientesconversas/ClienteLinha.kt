@@ -4,6 +4,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -28,7 +29,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -38,7 +38,9 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -58,13 +60,17 @@ internal fun ConversaIcone.imageVector(): ImageVector = when (this) {
 /** Acima desta escala de letra (2x é a maior do Android) a data desce para uma linha própria, para nunca cortar o nome. */
 private const val ESCALA_DATA_EMBAIXO = 1.6f
 
+/** Tudo que a linha gasta de largura fora da coluna do nome: margens 16 + 14, avatar 40, vãos 16 + 8 e a seta 18. */
+private val FORA_DA_COLUNA = 112.dp
+
 private val LINHA_NOME = 20.sp
 private val LINHA_PEQUENA = 17.sp
 
 /**
  * A linha única de todas as listas de Clientes (telas 01, 02, 03 e 12b): 72 dp, 80 dp quando tem terceira linha (Com você).
  * Avatar com iniciais, ou ícone de pessoa quando não há nome certo; nome com a data na MESMA linha (à direita); segunda
- * linha com o selo de estado; terceira linha só em Com você. Com letra muito grande a data desce e a linha cresce. A linha
+ * linha com o selo de estado; terceira linha só em Com você. Com letra muito grande a data desce e a linha cresce; também
+ * desce quando, ao lado dela, um telefone (ou, com a letra aumentada, um nome) sairia cortado. A linha
  * inteira é um toque de 48 dp ou mais; o leitor de tela lê o conjunto ("Bruno Lima, Com você · volta 09:58, Veio 3 dez").
  *
  * [comDivisoria]: o filete de cima, que começa depois do avatar (a primeira linha de um cartão não tem).
@@ -77,11 +83,25 @@ internal fun ClienteLinha(
     comDivisoria: Boolean = false,
 ) {
     val cores = MaterialTheme.colorScheme
-    val dataEmbaixo = LocalDensity.current.fontScale >= ESCALA_DATA_EMBAIXO && linha.data != null
-    val descricao = remember(linha) {
-        listOfNotNull(linha.nome, linha.segundaLinha, linha.terceiraLinha, linha.data).joinToString(", ")
-    }
-    Box(modifier.fillMaxWidth()) {
+    val densidade = LocalDensity.current
+    val estiloDoNome = MaterialTheme.typography.titleMedium.copy(lineHeight = LINHA_NOME)
+    val estiloDaData = estiloDaData(linha)
+    val medidor = rememberTextMeasurer()
+    // Quem não é cliente é identificado só pelo telefone: ele nunca pode sair cortado.
+    val ehTelefone = linha.nome.none { it.isLetter() }
+    BoxWithConstraints(modifier.fillMaxWidth()) {
+        val coluna = with(densidade) { (maxWidth - FORA_DA_COLUNA).roundToPx() }
+        val dataEmbaixo = linha.data != null && (
+            densidade.fontScale >= ESCALA_DATA_EMBAIXO ||
+                (
+                    (densidade.fontScale > 1f || ehTelefone) &&
+                        medidor.measure(linha.nome, estiloDoNome).size.width +
+                        medidor.measure(linha.data, estiloDaData).size.width +
+                        with(densidade) { 12.dp.roundToPx() } > coluna
+                    )
+            )
+        val data = linha.data
+        val descricao = listOfNotNull(linha.nome, linha.segundaLinha, linha.terceiraLinha, data).joinToString(", ")
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -97,15 +117,19 @@ internal fun ClienteLinha(
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
                         text = linha.nome,
-                        style = MaterialTheme.typography.titleMedium.copy(lineHeight = LINHA_NOME),
+                        style = estiloDoNome,
                         color = cores.onSurface,
-                        maxLines = if (dataEmbaixo) 2 else 1,
+                        maxLines = when {
+                            !dataEmbaixo -> 1
+                            ehTelefone -> Int.MAX_VALUE
+                            else -> 2
+                        },
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f),
                     )
-                    if (!dataEmbaixo && linha.data != null) {
+                    if (!dataEmbaixo && data != null) {
                         Spacer(Modifier.width(12.dp))
-                        Data(linha)
+                        Data(linha, data)
                     }
                 }
                 linha.segundaLinha?.let { Selo(it, linha.icone) }
@@ -119,7 +143,7 @@ internal fun ClienteLinha(
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
-                if (dataEmbaixo) Data(linha, Modifier.padding(top = 3.dp))
+                if (dataEmbaixo && data != null) Data(linha, data, Modifier.padding(top = 3.dp))
             }
             Spacer(Modifier.width(8.dp))
             Icon(
@@ -136,18 +160,20 @@ internal fun ClienteLinha(
 }
 
 @Composable
-private fun Data(linha: ClienteLinhaModelo, modifier: Modifier = Modifier) {
+private fun estiloDaData(linha: ClienteLinhaModelo): TextStyle = MaterialTheme.typography.bodySmall.copy(
+    fontSize = 13.sp,
+    lineHeight = LINHA_PEQUENA,
+    letterSpacing = 0.sp,
+    fontWeight = if (linha.dataDeHoje) FontWeight.Medium else FontWeight.Normal,
+)
+
+@Composable
+private fun Data(linha: ClienteLinhaModelo, texto: String, modifier: Modifier = Modifier) {
     val cores = MaterialTheme.colorScheme
     Text(
-        text = linha.data.orEmpty(),
-        style = MaterialTheme.typography.bodySmall.copy(
-            fontSize = 13.sp,
-            lineHeight = LINHA_PEQUENA,
-            letterSpacing = 0.sp,
-            fontWeight = if (linha.dataDeHoje) FontWeight.Medium else FontWeight.Normal,
-        ),
+        text = texto,
+        style = estiloDaData(linha),
         color = if (linha.dataDeHoje) cores.primary else cores.onSurfaceVariant,
-        maxLines = 1,
         modifier = modifier,
     )
 }
