@@ -290,6 +290,8 @@ internal fun BarbeariaScreen(
     var editProNameError by rememberSaveable { mutableStateOf<String?>(null) }
     var editProServiceIdsJson by rememberSaveable { mutableStateOf("[]") }
     var editProServicesDirty by rememberSaveable { mutableStateOf(false) }
+    // O que ESTA tela acabou de gravar e ainda não voltou do banco: até lá, a lista antiga não pode desmarcar a caixa recém-salva.
+    var proServicesJustSavedJson by rememberSaveable { mutableStateOf<String?>(null) }
     var confirmDeactivateProId by rememberSaveable { mutableStateOf<String?>(null) }
     var confirmDeactivateProCount by rememberSaveable { mutableIntStateOf(0) }
     var hasUnsavedProSchedule by rememberSaveable { mutableStateOf(false) }
@@ -302,6 +304,7 @@ internal fun BarbeariaScreen(
         if (sectionRequest > handledSectionRequest) {
             selectedProfessionalId = null
             editProServicesDirty = false
+            proServicesJustSavedJson = null
             lastSavedProName = null
             proNameBeingSaved = null
             editProNameError = null
@@ -327,6 +330,7 @@ internal fun BarbeariaScreen(
         if (data.professionalsLoaded && selectedProfessionalId != null && professionals.none { it.id == selectedProfessionalId }) {
             selectedProfessionalId = null
             editProServicesDirty = false
+            proServicesJustSavedJson = null
             lastSavedProName = null
             proNameBeingSaved = null
             confirmDeactivateProId = null
@@ -347,12 +351,26 @@ internal fun BarbeariaScreen(
         }
     }
 
-    LaunchedEffect(selectedProfessional?.id, data.professionalServicesLoaded, data.professionalServices, editProServicesDirty) {
-        val proId = selectedProfessional?.id
-        if (proId != null && data.professionalServicesLoaded && !editProServicesDirty) {
-            editProServiceIdsJson = encodeIdSet(
-                data.professionalServices.filter { it.professionalId == proId }.map { it.serviceId },
-            )
+    LaunchedEffect(
+        selectedProfessional?.id,
+        data.professionalServicesLoaded,
+        data.professionalServices,
+        editProServicesDirty,
+        editProServiceIdsJson,
+        proServicesJustSavedJson,
+    ) {
+        val proId = selectedProfessional?.id ?: return@LaunchedEffect
+        if (!data.professionalServicesLoaded) return@LaunchedEffect
+        val saved = data.professionalServices.filter { it.professionalId == proId }.mapTo(HashSet()) { it.serviceId }
+        proServicesJustSavedJson?.let { justSaved ->
+            if (decodeIdSet(justSaved) != saved) return@LaunchedEffect
+            proServicesJustSavedJson = null
+        }
+        // Marcar e desmarcar volta a ser "nada mudou": a tela volta a acompanhar o banco.
+        if (!editProServicesDirty) {
+            editProServiceIdsJson = encodeIdSet(saved)
+        } else if (decodeIdSet(editProServiceIdsJson) == saved) {
+            editProServicesDirty = false
         }
     }
 
@@ -388,15 +406,39 @@ internal fun BarbeariaScreen(
         }
     }
 
+    // O que está gravado (serviço existente) ou o padrão (serviço novo: todas as ativas); nulo enquanto não chegou do banco.
+    val savedServiceProfessionalIds: Set<String>? = when (val svcId = editingServiceId) {
+        null -> if (data.professionalsLoaded) professionals.filter { it.active }.mapTo(HashSet()) { it.id } else null
+        else -> if (data.professionalServicesLoaded) {
+            data.professionalServices.filter { it.serviceId == svcId }.mapTo(HashSet()) { it.professionalId }
+        } else {
+            null
+        }
+    }
+    LaunchedEffect(serviceSheetOpen, savedServiceProfessionalIds, serviceProfessionalsDirty, serviceProfessionalIdsJson) {
+        if (!serviceSheetOpen || savedServiceProfessionalIds == null) return@LaunchedEffect
+        if (!serviceProfessionalsDirty) {
+            serviceProfessionalIdsJson = encodeIdSet(savedServiceProfessionalIds)
+        } else if (decodeIdSet(serviceProfessionalIdsJson) == savedServiceProfessionalIds) {
+            serviceProfessionalsDirty = false
+        }
+    }
+
+    // Profissional nova começa com todos os serviços, inclusive quando a lista chega do banco depois de a folha abrir.
+    val defaultNewProServiceIds: Set<String>? = if (data.servicesLoaded) services.mapTo(HashSet()) { it.id } else null
+    LaunchedEffect(newProSheetOpen, defaultNewProServiceIds, newProServicesDirty, newProServiceIdsJson) {
+        if (!newProSheetOpen || defaultNewProServiceIds == null) return@LaunchedEffect
+        if (!newProServicesDirty) {
+            newProServiceIdsJson = encodeIdSet(defaultNewProServiceIds)
+        } else if (decodeIdSet(newProServiceIdsJson) == defaultNewProServiceIds) {
+            newProServicesDirty = false
+        }
+    }
+
     // Só do Salão: quem faz o serviço também é alteração por salvar. Voltar ao que está gravado (ou ao padrão do novo), não.
-    // Vínculos ainda chegando do banco (logo depois de girar): não há com o que comparar, então a marca de mudança vale.
-    val hasUnsavedServiceProfessionals = serviceProfessionalsDirty && (
-        (editingServiceId != null && !data.professionalServicesLoaded) ||
-            decodeIdSet(serviceProfessionalIdsJson) != (
-                editingServiceId?.let { id -> data.professionalServices.filter { it.serviceId == id }.map { it.professionalId } }
-                    ?: professionals.filter { it.active }.map { it.id }
-                ).toSet()
-        )
+    // Ainda chegando do banco (logo depois de girar): não há com o que comparar, então a marca de mudança vale.
+    val hasUnsavedServiceProfessionals = serviceProfessionalsDirty &&
+        decodeIdSet(serviceProfessionalIdsJson) != savedServiceProfessionalIds
 
     fun saveServiceActive(targetId: String, active: Boolean, force: Boolean) {
         serviceSheetError = null
@@ -465,29 +507,23 @@ internal fun BarbeariaScreen(
         }
     }
 
-    LaunchedEffect(serviceSheetOpen, editingServiceId, data.professionalServicesLoaded, data.professionalServices, serviceProfessionalsDirty) {
-        val svcId = editingServiceId
-        if (serviceSheetOpen && svcId != null && data.professionalServicesLoaded && !serviceProfessionalsDirty) {
-            serviceProfessionalIdsJson = encodeIdSet(
-                data.professionalServices.filter { it.serviceId == svcId }.map { it.professionalId },
-            )
-        }
-    }
-
     // Um nome que esta tela mandou gravar e ainda está chegando do banco não conta como alteração não salva.
     val effectiveSavedProName = proNameBeingSaved ?: lastSavedProName ?: selectedProfessional?.name.orEmpty()
     val hasUnsavedProName = selectedProfessional != null && editProName.trim() != effectiveSavedProName.trim()
     // Só do Salão: marcar ou desmarcar um serviço que ela faz também conta. Voltar ao que está gravado, não.
     val hasUnsavedProServices = selectedProfessional != null && editProServicesDirty && (
-        !data.professionalServicesLoaded ||
-            decodeIdSet(editProServiceIdsJson) !=
-            data.professionalServices.filter { it.professionalId == selectedProfessional.id }.mapTo(HashSet()) { it.serviceId }
+        proServicesJustSavedJson?.let { decodeIdSet(editProServiceIdsJson) != decodeIdSet(it) } ?: (
+            !data.professionalServicesLoaded ||
+                decodeIdSet(editProServiceIdsJson) !=
+                data.professionalServices.filter { it.professionalId == selectedProfessional.id }.mapTo(HashSet()) { it.serviceId }
+            )
         )
     val hasUnsavedProDetail = hasUnsavedProName || hasUnsavedProSchedule || hasUnsavedProServices
 
     fun closeProfessionalDetail() {
         selectedProfessionalId = null
         editProServicesDirty = false
+        proServicesJustSavedJson = null
         lastSavedProName = null
         proNameBeingSaved = null
         editProNameError = null
@@ -609,11 +645,19 @@ internal fun BarbeariaScreen(
                 val targetId = selectedProfessional.id
                 val idsToSave = decodeIdSet(editProServiceIdsJson)
                 host.execute {
-                    db.withTransaction {
+                    // Lê de volta na mesma transação: serviço apagado no meio não é gravado e não pode ficar sendo esperado.
+                    val savedIds = db.withTransaction {
                         if (dao.professional(targetId) == null) throw FeedbackNotice(PROFESSIONAL_DELETED_ERROR_MESSAGE)
                         replaceServicesForProfessional(db, targetId, idsToSave)
+                        dao.professionalServicesForProfessional(targetId).map { it.serviceId }
                     }
-                    withContext(Dispatchers.Main) { editProServicesDirty = false }
+                    withContext(Dispatchers.Main) {
+                        if (selectedProfessionalId == targetId) {
+                            proServicesJustSavedJson = encodeIdSet(savedIds)
+                            editProServiceIdsJson = encodeIdSet(savedIds)
+                            editProServicesDirty = false
+                        }
+                    }
                     "Serviços do profissional salvos."
                 }
             },
@@ -771,6 +815,7 @@ internal fun BarbeariaScreen(
                                         data.professionalServices.filter { it.professionalId == person.id }.map { it.serviceId },
                                     )
                                     editProServicesDirty = false
+                                    proServicesJustSavedJson = null
                                     confirmDeactivateProId = null
                                     hasUnsavedProSchedule = false
                                     confirmDiscardProDetail = false
@@ -1247,7 +1292,7 @@ internal fun BarbeariaScreen(
 
     if (newProSheetOpen && !hasPendingSectionRequest) {
         val hasUnsavedNewPro = newProName.isNotBlank() ||
-            (newProServicesDirty && decodeIdSet(newProServiceIdsJson) != services.mapTo(HashSet()) { it.id })
+            (newProServicesDirty && decodeIdSet(newProServiceIdsJson) != defaultNewProServiceIds)
         val busyNow by rememberUpdatedState(host.busy)
         val hasUnsavedNewProNow by rememberUpdatedState(hasUnsavedNewPro)
         val closeSheet = {

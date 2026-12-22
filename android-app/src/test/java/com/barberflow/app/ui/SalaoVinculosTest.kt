@@ -250,6 +250,67 @@ class SalaoVinculosTest : ShellHarness() {
         assertEquals(emptyList<String>(), quemFaz("s1"))
     }
 
+    @Test
+    fun `a service just saved stays ticked while the database list is still the old one`() {
+        semear()
+        val antiga = listOf(ProfessionalServiceEntity("p1", "s1"))
+        val lista = MutableStateFlow(antiga)
+        abrir(vinculos = { lista })
+        clicar("Bia")
+        espera("os vínculos precisam chegar") { !desligado("Manicure") }
+        clicar("Manicure")
+        clicar("Salvar serviços")
+        mostra("Serviços do profissional salvos.")
+        espera("a tela precisa liberar depois de salvar") { !desligado("Manicure") }
+        assenta()
+        assertEquals("a lista antiga não pode desmarcar o que acabou de ser salvo", ToggleableState.On, caixa("Manicure"))
+
+        lista.value = antiga + ProfessionalServiceEntity("p2", "s1")
+        assenta()
+        assertEquals(ToggleableState.On, caixa("Manicure"))
+        voltar()
+        naoMostra("Sair sem salvar?", "Serviços que faz")
+        assertEquals(setOf("p1", "p2"), quemFaz("s1").toSet())
+    }
+
+    @Test
+    fun `ticking and unticking counts as nothing changed and the screen follows the database again`() {
+        semear()
+        abrir(vinculos = { db.dao().professionalServices() })
+        clicar("Manicure")
+        espera("os vínculos precisam chegar") { !desligado("Bia") }
+        clicar("Bia")
+        clicar("Bia")
+        runBlocking { db.dao().saveProfessionalService(ProfessionalServiceEntity("p2", "s1")) }
+        espera("a folha precisa acompanhar o banco") { caixa("Bia") == ToggleableState.On }
+        clicar("Cancelar")
+        naoMostra("Sair sem salvar?", "Editar serviço")
+        assertEquals(setOf("p1", "p2"), quemFaz("s1").toSet())
+    }
+
+    @Test
+    fun `new service opened before the team loads still starts with everyone`() {
+        semear()
+        val chegou = CompletableDeferred<Unit>()
+        abrir(
+            vinculos = { db.dao().professionalServices() },
+            profissionais = {
+                flow {
+                    chegou.await()
+                    emitAll(db.dao().professionals())
+                }
+            },
+        )
+        clicar("+ Adicionar")
+        mostra("Novo serviço", "Nenhum profissional cadastrado ainda.")
+        chegou.complete(Unit)
+        mostra("Bia")
+        espera("a equipe precisa vir marcada") { caixa("Ana") == ToggleableState.On }
+        assertEquals(ToggleableState.On, caixa("Bia"))
+        clicar("Cancelar")
+        naoMostra("Sair sem salvar?", "Novo serviço")
+    }
+
     private fun semear() = runBlocking {
         db.dao().saveService(ServiceEntity("s1", "Manicure", 45, 4_500L))
         db.dao().saveProfessional(ProfessionalEntity("p1", "Ana"))
