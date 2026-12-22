@@ -768,19 +768,29 @@ private fun ContatoLinha(
     val descricaoDoNumero = if (item.nomeRepetido) contato.numeros.firstOrNull()?.numero else null
     Box(Modifier.fillMaxWidth().heightIn(min = 72.dp).cartaoDaLinha(primeiro, ultimo, cores.surface, cores.outlineVariant)) {
         when {
-            !seletor -> Row(
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp).semantics(mergeDescendants = true) {},
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Box(Modifier.weight(1f)) { linha() }
-                if (item.reconhecimento is Reconhecimento.JaECliente) {
-                    Text(
-                        text = ContatosTextos.JA_E_CLIENTE,
-                        style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp, lineHeight = 17.sp, fontWeight = FontWeight.Medium),
-                        color = cores.onSurfaceVariant,
-                        textAlign = TextAlign.End,
-                    )
-                }
+            // "Já é cliente" desce para baixo quando, ao lado, o telefone não caberia inteiro numa linha.
+            !seletor -> {
+                val estiloDoNumero = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp, lineHeight = 17.sp)
+                val numero = contato.numeros.firstOrNull()?.numero.orEmpty()
+                val medidor = rememberTextMeasurer()
+                val larguraDoNumero = with(LocalDensity.current) { medidor.measure(numero, estiloDoNumero).size.width + 8.dp.roundToPx() }
+                AoLadoOuEmbaixo(
+                    principal = { Box { linha() } },
+                    lateral = {
+                        if (item.reconhecimento is Reconhecimento.JaECliente) {
+                            Text(
+                                text = ContatosTextos.JA_E_CLIENTE,
+                                style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp, lineHeight = 17.sp, fontWeight = FontWeight.Medium),
+                                color = cores.onSurfaceVariant,
+                                textAlign = TextAlign.End,
+                            )
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp).semantics(mergeDescendants = true) {},
+                    larguraMinima = larguraDoNumero,
+                    sempreAoLado = escala <= 1f,
+                    vaoEmbaixo = 4.dp,
+                )
             }
             letraGrande -> Column(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 8.dp)) {
                 linha()
@@ -803,7 +813,6 @@ private fun TextoDaLinha(texto: String) {
         text = texto,
         style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp, lineHeight = 17.sp),
         color = MaterialTheme.colorScheme.onSurfaceVariant,
-        maxLines = 2,
         modifier = Modifier.padding(top = 2.dp),
     )
 }
