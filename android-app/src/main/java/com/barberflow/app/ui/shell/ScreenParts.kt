@@ -28,6 +28,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
+import com.barberflow.app.ui.AoLadoOuEmbaixo
 
 /** Margem lateral das telas do desenho. */
 private val ScreenMargin = 24.dp
@@ -53,21 +54,22 @@ fun InstalacaoPill(onClick: () -> Unit, modifier: Modifier = Modifier, label: St
 
 /**
  * Cabeçalho das quatro abas: sobretítulo pequeno em caixa alta, título grande e a pílula Instalação
- * no canto direito. Toda tela de aba começa por ele.
+ * no canto direito. Toda tela de aba começa por ele. Com a letra tão grande que uma palavra do título não cabe ao lado da
+ * pílula, ela desce para a linha de baixo.
  */
 @Composable
 fun TabHeader(overline: String, title: String, onOpenInstalacao: () -> Unit, modifier: Modifier = Modifier) {
-    Row(
-        modifier.fillMaxWidth().padding(top = 16.dp, bottom = 8.dp),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Column(Modifier.weight(1f).padding(end = 12.dp)) {
-            Text(overline.uppercase(), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            Text(title, style = MaterialTheme.typography.headlineMedium, modifier = Modifier.semantics { heading() })
-        }
-        InstalacaoPill(onOpenInstalacao)
-    }
+    AoLadoOuEmbaixo(
+        principal = {
+            Column(Modifier.padding(end = 12.dp)) {
+                Text(overline.uppercase(), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(title, style = MaterialTheme.typography.headlineMedium, modifier = Modifier.semantics { heading() })
+            }
+        },
+        lateral = { InstalacaoPill(onOpenInstalacao) },
+        modifier = modifier.fillMaxWidth().padding(top = 16.dp, bottom = 8.dp),
+        vaoEmbaixo = 8.dp,
+    )
 }
 
 /** Cabeçalho da Instalação e dos seus itens: seta de voltar + título (+ ação opcional à direita). */

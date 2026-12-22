@@ -29,6 +29,7 @@ import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import com.barberflow.app.data.ClientEntity
@@ -262,6 +263,49 @@ abstract class ClientesHarness {
         val arquivo = java.io.File(pasta, "$nome.png")
         arquivo.parentFile?.mkdirs()
         arquivo.outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
+    }
+
+    /** O nó de texto próprio com este texto exato; o primeiro, se houver vários. */
+    protected fun textoSolto(texto: String): SemanticsNode =
+        allUnmergedNodes().firstOrNull { no -> no.config.getOrNull(SemanticsProperties.Text).orEmpty().singleOrNull()?.text == texto }
+            ?: error("nenhum texto '$texto'; textos: ${texts()}")
+
+    protected fun layoutMedido(no: SemanticsNode): TextLayoutResult {
+        val resultados = mutableListOf<TextLayoutResult>()
+        no.config.getOrNull(SemanticsActions.GetTextLayoutResult)?.action?.invoke(resultados) ?: error("sem layout")
+        return resultados.first()
+    }
+
+    /**
+     * O texto aparece INTEIRO (gráficos NATIVOS): sem reticências, sem linha que não coube, sem letra para fora e sem palavra
+     * partida no meio (quebrar entre palavras ou depois do hífen vale).
+     */
+    protected fun confereInteiro(no: SemanticsNode, onde: String) {
+        val layout = layoutMedido(no)
+        val texto = layout.layoutInput.text.text
+        val linhas = 0 until layout.lineCount
+        val maiorLinha = linhas.maxOf { layout.getLineRight(it) - layout.getLineLeft(it) }
+        assertTrue(
+            "$onde: '$texto' cortado (caixa=${layout.size} linhas=${layout.lineCount})",
+            !layout.didOverflowHeight && maiorLinha <= layout.size.width + 1f && linhas.none { layout.isLineEllipsized(it) } &&
+                layout.getLineEnd(layout.lineCount - 1) == texto.length,
+        )
+        for (linha in 0 until layout.lineCount - 1) {
+            val fim = layout.getLineEnd(linha)
+            assertFalse(
+                "$onde: palavra partida em '$texto' na posição $fim",
+                fim in 1 until texto.length && texto[fim - 1].isLetterOrDigit() && texto[fim].isLetterOrDigit(),
+            )
+        }
+    }
+
+    /** Arrasta a lista (o nó que rola de cima a baixo) [dy] pixels para o fim. */
+    protected fun rolarLista(dy: Float) {
+        val lista = allNodes().first {
+            it.config.contains(SemanticsActions.ScrollBy) && it.config.contains(SemanticsProperties.VerticalScrollAxisRange)
+        }
+        lista.config[SemanticsActions.ScrollBy].action!!.invoke(0f, dy)
+        settle()
     }
 
     /** Todo nó tocável da tela com a altura e a largura que o dedo alcança. */
