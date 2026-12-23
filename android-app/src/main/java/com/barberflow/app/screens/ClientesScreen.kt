@@ -106,6 +106,7 @@ import com.barberflow.app.clientesconversas.RoboGeralCard
 import com.barberflow.app.clientesconversas.VazioClientes
 import com.barberflow.app.clientesconversas.agora
 import com.barberflow.app.clientesconversas.candidatosDeCliente
+import com.barberflow.app.clientesconversas.horaCurta
 import com.barberflow.app.clientesconversas.montarClientes
 import com.barberflow.app.clientesconversas.montarDetalhe
 import com.barberflow.app.clientesconversas.nomeNoWhatsAppDe
@@ -145,6 +146,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
+import java.time.ZoneId
 
 private const val CLOCK_REFRESH_MS = 30_000L
 private val CLIENTS_LIST_HORIZONTAL_PADDING = 24.dp
@@ -455,6 +457,7 @@ internal fun ClientesTela(
                     WaitingForBarberCard(
                         waiting = waiting,
                         nowEpochMs = nowEpochMs,
+                        zone = data.zone,
                         busy = host.busy,
                         stackButton = stackWaitingButton,
                         onReturn = { request ->
@@ -987,17 +990,19 @@ internal const val WAITING_RETURN_LABEL = ClientesTextos.BOTAO_DEVOLVER
 /**
  * Cartão do topo da tela Clientes (desenho aprovado 18/12): quem pediu o barbeiro e está esperando, cada um com o botão
  * "Devolver ao robô". Os botões têm no mínimo 48dp e descem para baixo do nome quando a letra está grande ou a tela estreita.
- * O texto de ajuda NÃO promete volta sozinha (D1): pedido sem resposta só volta quando o dono devolve.
+ * O texto de ajuda só promete volta sozinha para quem o dono já respondeu no WhatsApp (D1).
  */
 @Composable
 private fun WaitingForBarberCard(
     waiting: List<WaitingForBarber>,
     nowEpochMs: Long,
+    zone: ZoneId,
     busy: Boolean,
     stackButton: Boolean,
     onReturn: (WaitingForBarber) -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val answeredCount = waiting.count { it.resumesAt != null }
     Surface(
         modifier = modifier.fillMaxWidth(),
         shape = CLIENTS_CARD_SHAPE_SINGLE,
@@ -1016,16 +1021,18 @@ private fun WaitingForBarberCard(
                     modifier = Modifier.semantics { heading() },
                 )
                 Text(
-                    text = ClientesTextos.ESPERANDO_AJUDA,
+                    text = ClientesTextos.esperandoAjuda(answeredCount, waiting.size),
                     style = MaterialTheme.typography.bodyMedium,
                     color = BarberColors.WaitingHelp,
                 )
             }
             waiting.forEachIndexed { index, request ->
                 if (index > 0) HorizontalDivider(thickness = 1.dp, color = BarberColors.WaitingBorder.copy(alpha = 0.4f))
+                val subtitle = request.resumesAt?.let { ClientesTextos.esperandoRespondido(horaCurta(it, zone)) }
+                    ?: formatAskedAgo(request.requestedAt, nowEpochMs)
                 WaitingForBarberRow(
                     request = request,
-                    askedAgo = formatAskedAgo(request.requestedAt, nowEpochMs),
+                    askedAgo = subtitle,
                     busy = busy,
                     stackButton = stackButton,
                     onReturn = { onReturn(request) },

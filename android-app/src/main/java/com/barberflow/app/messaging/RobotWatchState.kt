@@ -12,7 +12,7 @@ import android.content.Context
  * [markPauseReleasedAndAlive], que precisa saber se chegou ao disco antes de a pausa ser liberada (uma gravação pequena e rara).
  */
 internal class RobotWatchState(context: Context, private val now: () -> Long = System::currentTimeMillis) {
-    private val preferences = context.applicationContext.getSharedPreferences(FILE, Context.MODE_PRIVATE)
+    private val preferences = (context.applicationContext ?: context).getSharedPreferences(FILE, Context.MODE_PRIVATE)
 
     /** O ouvinte estava conectado da última vez que alguém soube dele. Só `onListenerConnected` liga e só `onListenerDisconnected`/`onDestroy` desligam. */
     var lastKnownConnected: Boolean
@@ -101,10 +101,21 @@ internal class RobotWatchState(context: Context, private val now: () -> Long = S
         preferences.edit().remove(KEY_FGS_FAILURE).remove(KEY_FGS_FAILURE_AT).apply()
     }
 
-    /** O modo "robô ligado" parou por falta de licença (permite religá-lo ao corrigir a data, mesmo sem aviso na bandeja). */
+    /** O modo "robô ligado" parou por falta de licença (só licença: permite rodar o vigia e religá-lo ao corrigir a data, mesmo sem aviso na bandeja). */
     var keepAliveStoppedForLicense: Boolean
         get() = preferences.getBoolean(KEY_STOPPED_FOR_LICENSE, false)
-        set(value) = preferences.edit().putBoolean(KEY_STOPPED_FOR_LICENSE, value).apply()
+        set(value) {
+            if (keepAliveStoppedForLicense == value) return
+            preferences.edit().putBoolean(KEY_STOPPED_FOR_LICENSE, value).apply()
+        }
+
+    /** O Android recusou ligar o modo "robô ligado" (ex.: segundo plano no reinício): o vigia e a mudança de hora tentam de novo até um início ser aceito. */
+    var keepAliveStartRefused: Boolean
+        get() = preferences.getBoolean(KEY_START_REFUSED, false)
+        set(value) {
+            if (keepAliveStartRefused == value) return
+            preferences.edit().putBoolean(KEY_START_REFUSED, value).apply()
+        }
 
     /** Último sinal de vida do ouvinte (gravado no máx. 1x/min, ou na conexão/desconexão). 0 = nunca gravado. */
     var lastAliveAt: Long
@@ -300,9 +311,39 @@ internal class RobotWatchState(context: Context, private val now: () -> Long = S
             .putLong(KEY_BLIND_MERGE_BARRIER_AT, 0L).apply()
     }
 
+    /**
+     * Hora da última restauração ou limpeza total que esvaziou `outbox`. Falas próprias anteriores não podem ser
+     * distinguidas de ecos do robô em conversas novas (`automationSince = 0`). Usa `commit()` (fora da thread
+     * principal) para sobreviver a fechar o app; fica em "robot_watch" para sobreviver à limpeza de "messaging_safety".
+     */
+    fun recordOwnSpeechCutoff(at: Long): Boolean = synchronized(CUTOFF_LOCK) {
+        val stamp = at.coerceAtLeast(0L)
+        if (stamp <= 0L) {
+            preferences.edit().remove(KEY_OWN_SPEECH_CUTOFF_AT).commit()
+        } else {
+            preferences.edit().putLong(KEY_OWN_SPEECH_CUTOFF_AT, stamp).commit()
+        }
+    }
+
+    /**
+     * Corte de fala própria ativo em [at], ou 0 se não há corte, se venceu, ou se ficou no futuro além de
+     * [FUTURE_GENERATION_TOLERANCE_MS] (relógio adiantado corrigido: remove do disco para não voltar a valer depois).
+     */
+    fun activeOwnSpeechCutoff(at: Long = now()): Long = synchronized(CUTOFF_LOCK) {
+        val cutoff = preferences.getLong(KEY_OWN_SPEECH_CUTOFF_AT, 0L)
+        if (cutoff <= 0L) return@synchronized 0L
+        if (at > 0L && (at - cutoff > OWN_SPEECH_CUTOFF_MAX_AGE_MS || cutoff - at > FUTURE_GENERATION_TOLERANCE_MS)) {
+            preferences.edit().remove(KEY_OWN_SPEECH_CUTOFF_AT).apply()
+            return@synchronized 0L
+        }
+        cutoff
+    }
+
     private companion object {
         val BLIND_LOCK = Any()
+        val CUTOFF_LOCK = Any()
         const val FILE = "robot_watch"
+        const val OWN_SPEECH_CUTOFF_MAX_AGE_MS = OperationalEventAge.OWN_OBSERVABLE_MS + OperationalEventAge.BLIND_ANSWER_LIMIT_MS
         const val MAX_REASON = 300
         const val KEY_LAST_CONNECTED = "listener_last_known_connected"
         const val KEY_STRIKES = "watchdog_disconnected_strikes"
@@ -320,6 +361,7 @@ internal class RobotWatchState(context: Context, private val now: () -> Long = S
         const val KEY_FGS_FAILURE = "keepalive_failure"
         const val KEY_FGS_FAILURE_AT = "keepalive_failure_at"
         const val KEY_STOPPED_FOR_LICENSE = "keepalive_stopped_for_license"
+        const val KEY_START_REFUSED = "keepalive_start_refused"
         const val KEY_LAST_ALIVE_AT = "listener_last_alive_at"
         const val KEY_BLIND_FROM = "blind_window_from"
         const val KEY_BLIND_UNTIL = "blind_window_until"
@@ -329,6 +371,7 @@ internal class RobotWatchState(context: Context, private val now: () -> Long = S
         const val KEY_BLIND_COUNT = "blind_window_count"
         const val KEY_BLIND_TOTAL_MS = "blind_total_duration_ms"
         const val KEY_BLIND_MAX_MS = "blind_max_duration_ms"
+        const val KEY_OWN_SPEECH_CUTOFF_AT = "outbox_cleared_own_cutoff_at"
     }
 }
 

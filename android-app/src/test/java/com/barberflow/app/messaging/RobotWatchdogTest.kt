@@ -48,6 +48,7 @@ class RobotWatchdogTest {
     private val originalEnabled = KeepAlive.enabled
     private val originalStarter = KeepAlive.starter
     private val originalBackground = RobotWatchdog.background
+    private val originalClock = RobotWatchdog.clock
     private var rebinds = 0
     private val starts = mutableListOf<Intent>()
     private val listener = "${RuntimeEnvironment.getApplication().packageName}/com.barberflow.app.messaging.WhatsAppNotificationService"
@@ -78,6 +79,7 @@ class RobotWatchdogTest {
         KeepAlive.enabled = originalEnabled
         KeepAlive.starter = originalStarter
         RobotWatchdog.background = originalBackground
+        RobotWatchdog.clock = originalClock
         MessagingSettings(context).setListenerConnected(false)
         grantListener(false)
     }
@@ -746,16 +748,21 @@ class RobotWatchdogTest {
         }
     }
 
-    @Test fun `boot and update keep keepAliveStoppedForLicense on start refusal, clear it on accept and clear it when Play disables keep-alive`() {
+    @Test fun `boot and update record keepAliveStartRefused on start refusal, clear it on accept and clear both when Play disables keep-alive`() {
         for (action in listOf(Intent.ACTION_BOOT_COMPLETED, Intent.ACTION_MY_PACKAGE_REPLACED)) {
             for (marcaAntes in listOf(true, false)) {
                 RobotWatchState(context).keepAliveStoppedForLicense = marcaAntes
+                RobotWatchState(context).keepAliveStartRefused = false
                 KeepAlive.starter = { _, _ -> throw ForegroundServiceStartNotAllowedException("segundo plano") }
 
                 RobotWatchdogReceiver().onReceive(context, Intent(action))
 
                 assertTrue(
-                    "$action recusado pelo Android tem de ficar marcado para tentar de novo (marca antes: $marcaAntes)",
+                    "$action recusado pelo Android tem de ligar keepAliveStartRefused (marca antes: $marcaAntes)",
+                    RobotWatchState(context).keepAliveStartRefused,
+                )
+                assertFalse(
+                    "$action recusado com licença válida não pode usar keepAliveStoppedForLicense (marca antes: $marcaAntes)",
                     RobotWatchState(context).keepAliveStoppedForLicense,
                 )
             }
@@ -765,13 +772,169 @@ class RobotWatchdogTest {
         KeepAlive.starter = { _, intent -> starts += intent }
         RobotWatchdogReceiver().onReceive(context, Intent(Intent.ACTION_BOOT_COMPLETED))
         assertEquals(1, starts.size)
-        assertFalse("aceite no boot gasta keepAliveStoppedForLicense", RobotWatchState(context).keepAliveStoppedForLicense)
+        assertFalse("aceite no boot apaga keepAliveStartRefused", RobotWatchState(context).keepAliveStartRefused)
+        assertFalse("aceite no boot mantém keepAliveStoppedForLicense apagada", RobotWatchState(context).keepAliveStoppedForLicense)
 
         starts.clear()
         KeepAlive.enabled = { false }
         RobotWatchState(context).keepAliveStoppedForLicense = true
+        RobotWatchState(context).keepAliveStartRefused = true
         RobotWatchdogReceiver().onReceive(context, Intent(Intent.ACTION_BOOT_COMPLETED))
         assertTrue("versão Play não chama starter", starts.isEmpty())
         assertFalse("versão Play limpa keepAliveStoppedForLicense no boot", RobotWatchState(context).keepAliveStoppedForLicense)
+        assertFalse("versão Play limpa keepAliveStartRefused no boot", RobotWatchState(context).keepAliveStartRefused)
+    }
+
+    @Test fun `boot with refused keep-alive and clock change a minute later retries keep-alive without alerting disconnection, then the ten-minute tick alerts`() {
+        var nowMs = 1_700_000_000_000L
+        RobotWatchdog.clock = { nowMs }
+        var refusedAttempts = 0
+        KeepAlive.starter = { _, _ ->
+            refusedAttempts++
+            throw ForegroundServiceStartNotAllowedException("segundo plano")
+        }
+
+        RobotWatchdogReceiver().onReceive(context, Intent(Intent.ACTION_BOOT_COMPLETED))
+        assertEquals("boot já tenta religar o ouvinte desconectado", 1, rebinds)
+        assertEquals(1, RobotWatchState(context).disconnectedStrikes)
+        assertEquals(1, refusedAttempts)
+        assertNull(alert())
+        assertTrue(RobotWatchState(context).keepAliveStartRefused)
+        assertFalse(RobotWatchState(context).keepAliveStoppedForLicense)
+
+        // 1 minuto depois: hora muda enquanto o Android ainda recusa — tenta KeepAlive, mantém a marca e não avisa queda.
+        nowMs += 60_000L
+        RobotWatchdogReceiver().onReceive(context, Intent(Intent.ACTION_TIME_CHANGED))
+        assertEquals("mudança de hora tenta religar o modo robô ligado", 2, refusedAttempts)
+        assertTrue("recusa repetida mantém keepAliveStartRefused", RobotWatchState(context).keepAliveStartRefused)
+        assertNull("mudança de hora após recusa não pode avisar desconexão", alert())
+        assertEquals("mudança de hora não mexe em disconnectedStrikes", 1, RobotWatchState(context).disconnectedStrikes)
+        assertEquals("mudança de hora não roda recover", 1, rebinds)
+
+        // Outro acerto de hora 1 minuto depois: agora o Android aceita — apaga a recusa e segue sem contar rodada.
+        nowMs += 60_000L
+        starts.clear()
+        KeepAlive.starter = { _, intent -> starts += intent }
+        RobotWatchdogReceiver().onReceive(context, Intent(Intent.ACTION_TIME_CHANGED))
+        assertEquals("mudança de hora religa o modo robô ligado", 1, starts.size)
+        assertFalse("início aceito apaga keepAliveStartRefused", RobotWatchState(context).keepAliveStartRefused)
+        assertNull("ainda sem aviso de desconexão antes da rodada real", alert())
+        assertEquals(1, RobotWatchState(context).disconnectedStrikes)
+        assertEquals(1, rebinds)
+        KeepAlive.startHandled()
+
+        // 10 minutos depois: a segunda rodada real do vigia conta e avisa desconexão como hoje.
+        nowMs += RobotWatchdog.INTERVAL_MS
+        RobotWatchdog.run(context)
+        assertEquals("rodada real tenta religar o ouvinte antes de avisar", 2, rebinds)
+        assertEquals("com a recusa já apagada, não chama KeepAlive.start de novo", 1, starts.size)
+        val raised = requireNotNull(alert())
+        assertEquals(RobotAlerts.TEXT_DESCONECTADO, raised.extras.getCharSequence(Notification.EXTRA_BIG_TEXT).toString())
+    }
+
+    @Test fun `clock change and watchdog runs with keepAliveStartRefused honor license, pause, disabled robot and disabled keep-alive`() {
+        val state = RobotWatchState(context)
+        val settings = MessagingSettings(context)
+        fun horaMudou() = RobotWatchdogReceiver().onReceive(context, Intent(Intent.ACTION_TIME_CHANGED))
+
+        // 1) Mudança de hora sem licença: não tenta ligar nem conta rodada.
+        state.disconnectedStrikes = 1
+        state.keepAliveStartRefused = true
+        robotLicenseProvider = { false }
+        starts.clear()
+        horaMudou()
+        assertTrue("sem licença não tenta ligar na mudança de hora", starts.isEmpty())
+        assertEquals("não mexe em disconnectedStrikes", 1, state.disconnectedStrikes)
+        assertNull(alert())
+
+        // 2) Mudança de hora na pausa por limite da hora (volta sozinha): mesma regra de run(), tenta ligar.
+        robotLicenseProvider = { true }
+        settings.pauseForGlobalHourlyLimit()
+        assertTrue(settings.pausedOnlyForHourlyLimit())
+        starts.clear()
+        horaMudou()
+        assertEquals("pausa da hora tenta religar na mudança de hora", 1, starts.size)
+        assertFalse("início aceito apaga keepAliveStartRefused", state.keepAliveStartRefused)
+        assertEquals("não mexe em disconnectedStrikes", 1, state.disconnectedStrikes)
+        KeepAlive.startHandled()
+
+        // 3) Mudança de hora com robô pausado pelo dono: apaga a recusa e não tenta.
+        settings.paused = true
+        state.keepAliveStartRefused = true
+        starts.clear()
+        horaMudou()
+        assertTrue("pausado pelo dono não tenta ligar", starts.isEmpty())
+        assertFalse("pausado pelo dono apaga keepAliveStartRefused", state.keepAliveStartRefused)
+
+        // 4) Mudança de hora com modo "robô ligado" desativado: apaga a recusa e não tenta.
+        settings.paused = false
+        KeepAlive.enabled = { false }
+        state.keepAliveStartRefused = true
+        starts.clear()
+        horaMudou()
+        assertTrue("modo desativado não tenta ligar", starts.isEmpty())
+        assertFalse("modo desativado apaga keepAliveStartRefused", state.keepAliveStartRefused)
+
+        // 5) Mudança de hora com robô desligado de propósito: apaga a recusa e não tenta.
+        KeepAlive.enabled = { true }
+        settings.operationalEnabled = false
+        state.keepAliveStartRefused = true
+        starts.clear()
+        horaMudou()
+        assertTrue("robô desligado não tenta ligar", starts.isEmpty())
+        assertFalse("robô desligado apaga keepAliveStartRefused", state.keepAliveStartRefused)
+
+        // 6) Rodadas normais do vigia continuam tentando enquanto recusado e param ao aceitar.
+        settings.operationalEnabled = true
+        settings.paused = false
+        settings.setListenerConnected(true)
+        state.keepAliveStartRefused = true
+        var refused = 0
+        KeepAlive.starter = { _, _ ->
+            refused++
+            throw ForegroundServiceStartNotAllowedException("segundo plano")
+        }
+        repeat(2) { RobotWatchdog.run(context) }
+        assertEquals("rodadas normais continuam tentando enquanto recusado", 2, refused)
+        assertTrue(state.keepAliveStartRefused)
+        assertFalse(state.keepAliveStoppedForLicense)
+
+        starts.clear()
+        KeepAlive.starter = { _, intent -> starts += intent }
+        RobotWatchdog.run(context)
+        assertEquals(1, starts.size)
+        assertFalse("aceite na rodada normal apaga keepAliveStartRefused", state.keepAliveStartRefused)
+        RobotWatchdog.run(context)
+        assertEquals("depois de aceito não tenta de novo", 1, starts.size)
+        KeepAlive.startHandled()
+
+        // 7) Rodada normal com robô pausado pelo dono, desligado ou modo desativado apaga a recusa sem tentar.
+        settings.paused = true
+        state.keepAliveStartRefused = true
+        starts.clear()
+        RobotWatchdog.run(context)
+        assertTrue(starts.isEmpty())
+        assertFalse("rodada com robô pausado apaga keepAliveStartRefused", state.keepAliveStartRefused)
+
+        state.keepAliveStartRefused = true
+        RobotWatchdogReceiver().onReceive(context, Intent(Intent.ACTION_BOOT_COMPLETED))
+        assertEquals("a pausa do dono não impede o modo robô ligado de subir no boot", 1, starts.size)
+        assertFalse("boot com robô pausado apaga keepAliveStartRefused", state.keepAliveStartRefused)
+        KeepAlive.startHandled()
+        starts.clear()
+
+        settings.paused = false
+        KeepAlive.enabled = { false }
+        state.keepAliveStartRefused = true
+        RobotWatchdog.run(context)
+        assertTrue(starts.isEmpty())
+        assertFalse("rodada com modo desativado apaga keepAliveStartRefused", state.keepAliveStartRefused)
+
+        KeepAlive.enabled = { true }
+        settings.operationalEnabled = false
+        state.keepAliveStartRefused = true
+        RobotWatchdog.run(context)
+        assertTrue(starts.isEmpty())
+        assertFalse("rodada com robô desligado apaga keepAliveStartRefused", state.keepAliveStartRefused)
     }
 }

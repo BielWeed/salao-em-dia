@@ -140,12 +140,12 @@ internal object ClientesTextos {
         }
     const val STATUS_PEDIU_TITULO = "Pediu atendimento"
 
-    /** [hora] nula: o pedido ainda sem resposta não volta sozinho (D1). Com hora, é o texto do desenho. */
+    /** [hora] nula: o pedido ainda sem resposta não volta sozinho (D1). Com hora, o dono já respondeu no WhatsApp. */
     fun statusPediuTexto(hora: String?): String =
         if (hora == null) {
             "O robô parou e espera você. Só volta quando você devolver."
         } else {
-            "O robô parou e espera você. Se ninguém responder, ele volta sozinho às $hora."
+            "Você respondeu no WhatsApp, então o robô parou. Ele volta sozinho às $hora."
         }
     const val STATUS_RESPONDE_TITULO = "Respondendo"
     const val STATUS_RESPONDE_TEXTO = "O robô responde esta pessoa sozinho."
@@ -267,6 +267,14 @@ internal object ClientesTextos {
     const val SEM_RESULTADO_TEXTO = "Tente buscar por outro nome ou número de telefone."
     fun esperandoTitulo(quantos: Int): String = "Esperando atendimento ($quantos)"
     const val ESPERANDO_AJUDA = "Pediram para falar com uma pessoa. O robô não responde eles até você devolver."
+    const val ESPERANDO_AJUDA_RESPONDIDOS = "Você já respondeu. O robô volta sozinho 1 hora depois da sua última mensagem."
+    const val ESPERANDO_AJUDA_MISTO = "Pediram para falar com uma pessoa. O robô só volta sozinho para quem você já respondeu."
+    fun esperandoRespondido(hora: String): String = "Você respondeu · volta às $hora"
+    fun esperandoAjuda(respondidos: Int, total: Int): String = when {
+        respondidos <= 0 -> ESPERANDO_AJUDA
+        respondidos >= total -> ESPERANDO_AJUDA_RESPONDIDOS
+        else -> ESPERANDO_AJUDA_MISTO
+    }
     const val ESPERANDO_JA_NAO = "Essa conversa já não está esperando atendimento."
     const val AGUARDE_COPIA = "Espere a cópia ou o apagamento de dados terminar e tente de novo."
     const val BLOQUEIO_DESFEITO = "Bloqueio desfeito."

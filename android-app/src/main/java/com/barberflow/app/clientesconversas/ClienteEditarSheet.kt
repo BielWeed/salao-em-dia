@@ -72,8 +72,7 @@ import com.barberflow.app.ui.FolhaSemVoltarProprio
 import com.barberflow.app.ui.VoltarDaFolha
 import com.barberflow.app.ui.rememberFechamentoDaFolha
 import com.barberflow.app.ui.runInsideOverlay
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
+import com.barberflow.app.ui.updateScreenAfterSave
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -166,7 +165,7 @@ internal fun ClienteEditarSheet(
                         ),
                     )
                 }
-                withContext(Dispatchers.Main) { onFechar() }
+                updateScreenAfterSave { onFechar() }
                 ClientesTextos.CLIENTE_SALVO
             }
         }
@@ -377,7 +376,7 @@ internal fun ClienteEditarSheet(
                         val agora = clientesNowEpochMs()
                         when (val r = acoes.removerCliente(cliente.id, agora)) {
                             ResultadoRemocao.Removido -> {
-                                withContext(Dispatchers.Main) { onFechar() }
+                                updateScreenAfterSave { onFechar() }
                                 ClientesTextos.CLIENTE_REMOVIDO
                             }
                             is ResultadoRemocao.Recusado -> {

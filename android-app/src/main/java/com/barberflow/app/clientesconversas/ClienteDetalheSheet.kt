@@ -83,6 +83,8 @@ import com.barberflow.app.ui.FolhaSemVoltarProprio
 import com.barberflow.app.ui.VoltarDaFolha
 import com.barberflow.app.ui.rememberFechamentoDaFolha
 import com.barberflow.app.ui.runInsideOverlay
+import com.barberflow.app.ui.finishDespiteRotation
+import com.barberflow.app.ui.updateScreenAfterSave
 import com.barberflow.app.ui.theme.BarberColors
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -428,8 +430,9 @@ internal fun ClienteDetalheSheet(
 
     suspend fun desbloquear(ids: List<String>): String {
         if (acoes.desbloquear(ids, clientesNowEpochMs()) == 0) throw FeedbackNotice(ClientesTextos.CONVERSA_NAO_ENCONTRADA)
-        val sobrou = acoes.marcadorQueFicou(ids)
-        withContext(Dispatchers.Main) { onFechar() }
+        // A gravação já aconteceu: o texto de resultado não pode se perder se a tela girar antes desta leitura.
+        val sobrou = finishDespiteRotation { acoes.marcadorQueFicou(ids) }
+        updateScreenAfterSave { onFechar() }
         return if (sobrou) ClientesTextos.DESBLOQUEADA_COM_MARCADOR else ClientesTextos.DESBLOQUEADA
     }
 
@@ -474,7 +477,7 @@ internal fun ClienteDetalheSheet(
                         rodar {
                             when (bindings.returnToRobot(id)) {
                                 ReturnToRobotResult.RETURNED -> {
-                                    withContext(Dispatchers.Main) { onFechar() }
+                                    updateScreenAfterSave { onFechar() }
                                     ClientesTextos.DEVOLVIDA
                                 }
                                 ReturnToRobotResult.CLIENT_LINKED_ELSEWHERE -> throw FeedbackNotice(CLIENT_LINKED_ELSEWHERE_MESSAGE)
@@ -536,7 +539,7 @@ internal fun ClienteDetalheSheet(
                         rodar {
                             when {
                                 acoes.religarELimpar(id, clienteId, clientesNowEpochMs()) -> {
-                                    withContext(Dispatchers.Main) { onFechar() }
+                                    updateScreenAfterSave { onFechar() }
                                     ClientesTextos.CLIENTE_ATUALIZADO
                                 }
                                 bindings.clientLinkedElsewhere(id, clienteId) -> throw FeedbackNotice(CLIENT_LINKED_ELSEWHERE_MESSAGE)
@@ -600,7 +603,7 @@ internal fun ClienteDetalheSheet(
                 separando = null
                 rodar {
                     if (!bindings.separate(idParaSeparar, clientesNowEpochMs())) throw FeedbackNotice(ClientesTextos.SEPARAR_FALHOU)
-                    withContext(Dispatchers.Main) { onFechar() }
+                    updateScreenAfterSave { onFechar() }
                     ClientesTextos.CONVERSA_SEPARADA
                 }
             },

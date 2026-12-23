@@ -86,6 +86,7 @@ import com.barberflow.app.messaging.ligarRobo
 import com.barberflow.app.messaging.readRobotStatus
 import com.barberflow.app.messaging.rememberRobotStatus
 import com.barberflow.app.ui.FeedbackNotice
+import com.barberflow.app.ui.updateScreenAfterSave
 import com.barberflow.app.ui.shell.BarbeariaSection
 import com.barberflow.app.ui.shell.Destination
 import com.barberflow.app.ui.shell.InstallItem
@@ -95,9 +96,7 @@ import com.barberflow.app.ui.shell.SubHeader
 import com.barberflow.app.ui.theme.BarberColors
 import com.barberflow.app.update.UpdatePanel
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.withContext
 
 internal const val PRIVACY_POLICY_URL = "https://bielweed.github.io/privacidade/"
 private const val PRIVACY_POLICY_FALLBACK_MESSAGE = "Abra no navegador: bielweed.github.io/privacidade"
@@ -201,12 +200,13 @@ internal fun InstalacaoScreen(
             val resultado = if (turnOn) ligarRobo(context) else desligarRobo(context)
             val refreshed = try {
                 readRobotStatus(context, db)
-            } catch (cancelled: CancellationException) {
-                throw cancelled
+            } catch (_: CancellationException) {
+                // Tela descartada pelo giro: a recriada lê o estado sozinha, mas o aviso segue.
+                null
             } catch (_: Exception) {
                 null
             }
-            withContext(Dispatchers.Main) {
+            updateScreenAfterSave {
                 toggledRobot = refreshed
                 healthRefresh++
             }

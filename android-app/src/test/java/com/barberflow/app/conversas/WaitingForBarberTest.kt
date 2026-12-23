@@ -3,6 +3,7 @@ package com.barberflow.app.conversas
 import com.barberflow.app.data.ClientEntity
 import com.barberflow.app.data.ConversationSessionEntity
 import com.barberflow.app.data.MessagingBindingEntity
+import com.barberflow.app.messaging.OperationalMessageProcessor
 import com.barberflow.app.messaging.PAUSE_AUTO_RESUME_MS
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -87,6 +88,45 @@ class WaitingForBarberTest {
         )
         val sessions = bindings.mapIndexed { idx, b -> session(b.conversationId, at = t0 + idx * 1_000L) }
         val list = waitingForBarber(bindings, sessions, clients, now = now)
-        assertEquals(listOf("answered-active", "unanswered", "permanent"), list.map { it.conversationId })
+        assertEquals(listOf("unanswered", "permanent", "answered-active"), list.map { it.conversationId })
+    }
+
+    @Test fun `resumesAt follows ConversaEstado pause rule and stays null when unanswered, permanent, limit-paused or shared`() {
+        val pausedAt = now - 20 * 60_000L
+        val bindings = listOf(
+            MessagingBindingEntity("answered", "Bruno", "c1", paused = true, lastSeenAt = pausedAt, pausedAt = pausedAt),
+            MessagingBindingEntity("unanswered", "Diego", "c2", paused = false, lastSeenAt = pausedAt, pausedAt = 0L),
+            MessagingBindingEntity("permanent", "Paulo", "c3", paused = true, lastSeenAt = pausedAt, pausedAt = 0L),
+            MessagingBindingEntity(
+                "limit", "Renato", "c4", paused = true, lastSeenAt = pausedAt, pausedAt = pausedAt,
+                invalidStreak = OperationalMessageProcessor.LOOP_BREAKER_LIMIT,
+            ),
+            MessagingBindingEntity("shared-a", "Marcos A", "c5", paused = true, lastSeenAt = pausedAt, pausedAt = pausedAt),
+            MessagingBindingEntity("shared-b", "Marcos B", "c5", paused = false, lastSeenAt = pausedAt, pausedAt = 0L),
+        )
+        val sessions = listOf("answered", "unanswered", "permanent", "limit", "shared-a").map { session(it) }
+        val byId = waitingForBarber(bindings, sessions, clients, now = now).associateBy { it.conversationId }
+        assertEquals(pausedAt + PAUSE_AUTO_RESUME_MS, byId.getValue("answered").resumesAt)
+        assertNull(byId.getValue("unanswered").resumesAt)
+        assertNull(byId.getValue("permanent").resumesAt)
+        assertNull(byId.getValue("limit").resumesAt)
+        assertNull(byId.getValue("shared-a").resumesAt)
+    }
+
+    @Test fun `unanswered requests come before answered ones and each group keeps oldest-first order`() {
+        val bindings = listOf(
+            MessagingBindingEntity("resp-antiga", "Carlos", "c1", paused = true, lastSeenAt = now, pausedAt = now - 10 * 60_000L),
+            MessagingBindingEntity("resp-recente", "André", "c2", paused = true, lastSeenAt = now, pausedAt = now - 40 * 60_000L),
+            MessagingBindingEntity("sem-recente", "Lucas", "c3", paused = false, lastSeenAt = now, pausedAt = 0L),
+            MessagingBindingEntity("sem-antiga", "Rafael", "c4", paused = false, lastSeenAt = now, pausedAt = 0L),
+        )
+        val sessions = listOf(
+            session("resp-antiga", at = now - 2 * 3_600_000L),
+            session("resp-recente", at = now - 3_600_000L),
+            session("sem-recente", at = now - 5 * 60_000L),
+            session("sem-antiga", at = now - 30 * 60_000L),
+        )
+        val list = waitingForBarber(bindings, sessions, clients, now = now)
+        assertEquals(listOf("sem-antiga", "sem-recente", "resp-antiga", "resp-recente"), list.map { it.conversationId })
     }
 }

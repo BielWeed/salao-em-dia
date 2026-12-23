@@ -74,7 +74,8 @@ internal fun feedbackErrorMessage(error: Exception): String = when (error) {
 /**
  * Executa uma ação iniciada dentro de folha inferior ou diálogo: em caso de falha, entrega a mensagem
  * de erro para aparecer na própria folha ([onError], na thread principal) e devolve vazio para o aviso
- * geral não aparecer atrás da janela aberta.
+ * geral não aparecer atrás da janela aberta. Se o giro descartou a folha antes de ela receber o erro,
+ * relança a exceção original para que o aviso geral mostre que não salvou, uma vez só.
  */
 internal suspend fun runInsideOverlay(
     onError: (String) -> Unit,
@@ -85,13 +86,30 @@ internal suspend fun runInsideOverlay(
 } catch (cancelled: CancellationException) {
     throw cancelled
 } catch (notice: FeedbackNotice) {
-    val message = notice.message.orEmpty()
-    withContext(mainDispatcher) { onError(message) }
-    ""
+    deliverOverlayErrorOrRethrow(notice, notice.message.orEmpty(), onError, mainDispatcher)
 } catch (error: Exception) {
-    val message = feedbackErrorMessage(error)
-    withContext(mainDispatcher) { onError(message) }
-    ""
+    deliverOverlayErrorOrRethrow(error, feedbackErrorMessage(error), onError, mainDispatcher)
+}
+
+private suspend fun deliverOverlayErrorOrRethrow(
+    failure: Exception,
+    message: String,
+    onError: (String) -> Unit,
+    mainDispatcher: CoroutineDispatcher,
+): String {
+    var delivered = false
+    val showInHost = try {
+        withContext(mainDispatcher) {
+            onError(message)
+            delivered = true
+        }
+        false
+    } catch (_: CancellationException) {
+        // Só devolve ao host se a folha foi descartada antes de receber; se já recebeu, evita duplicar.
+        !delivered
+    }
+    if (showInHost) throw failure
+    return ""
 }
 
 /**
@@ -110,8 +128,8 @@ internal suspend fun <T> finishDespiteRotation(block: suspend () -> T): T {
 }
 
 /**
- * Atualiza a tela que pediu uma gravação já concluída. Girar no meio cancela a ida à thread principal: a tela recriada se
- * acerta pelo banco, e aqui o cancelamento não pode levar junto o aviso que sai logo depois. Falso se não deu para atualizar.
+ * Atualiza a tela depois que a gravação já terminou; se o giro cancelou o escopo, ignora o cancelamento
+ * para o bloco seguir até devolver o texto de sucesso ou lançar a ressalva.
  */
 internal suspend fun updateScreenAfterSave(
     mainDispatcher: CoroutineDispatcher = Dispatchers.Main,
@@ -121,6 +139,21 @@ internal suspend fun updateScreenAfterSave(
     true
 } catch (_: CancellationException) {
     false
+}
+
+internal const val QUESTION_LOST_NOTICE = "A tela girou antes da confirmação e nada foi salvo. Toque de novo para continuar."
+
+/**
+ * Abre uma pergunta de confirmação antes de gravar. Se o giro descartou a tela antes de a pergunta aparecer, avisa que nada
+ * foi salvo: sem isso o toque sumiria calado.
+ */
+internal suspend fun askOnScreen(mainDispatcher: CoroutineDispatcher = Dispatchers.Main, ask: () -> Unit) {
+    var asked = false
+    updateScreenAfterSave(mainDispatcher) {
+        ask()
+        asked = true
+    }
+    if (!asked) throw FeedbackNotice(QUESTION_LOST_NOTICE)
 }
 
 internal fun operationalExecute(

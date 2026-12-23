@@ -67,9 +67,11 @@ object KeepAlive {
      * registro a cada rodada.
      */
     fun start(context: Context): Boolean {
-        if (!enabled()) return false
         val app = context.applicationContext
-        if (!MessagingSettings(app).operationalEnabled) return false
+        if (!enabled() || !MessagingSettings(app).operationalEnabled) {
+            RobotWatchState(app).keepAliveStartRefused = false
+            return false
+        }
         val failure: Exception? = synchronized(startStopLock) {
             // Marca ANTES de pedir: um stop concorrente já enxerga o início a caminho.
             pendingStarts.incrementAndGet()
@@ -83,7 +85,10 @@ object KeepAlive {
             }
         }
         if (failure == null) {
-            RobotWatchState(app).clearKeepAliveFailure()
+            val watchState = RobotWatchState(app)
+            watchState.clearKeepAliveFailure()
+            // Apaga só a recusa: nunca mexe em keepAliveStoppedForLicense (o serviço pode tê-la ligado ao conferir a licença).
+            watchState.keepAliveStartRefused = false
             return true
         }
         val recorded = RobotWatchState(app).recordKeepAliveFailure(
@@ -120,17 +125,23 @@ object KeepAlive {
 
     /** Liga se o robô deve rodar, para se não deve. Lê a licença: chamar só fora da thread principal. */
     fun reconcile(context: Context) {
-        if (!enabled()) return
         val app = context.applicationContext
+        if (!enabled()) {
+            RobotWatchState(app).keepAliveStartRefused = false
+            return
+        }
+        val watchState = RobotWatchState(app)
         if (robotShouldRun(app)) {
-            if (start(app)) {
-                val watchState = RobotWatchState(app)
-                if (watchState.keepAliveStoppedForLicense) watchState.keepAliveStoppedForLicense = false
+            // Limpa ANTES de start(): se o serviço subir já sem licença e religar a marca (RoboLigadoService), não a apaga.
+            watchState.keepAliveStoppedForLicense = false
+            if (!start(app)) {
+                val settings = MessagingSettings(app)
+                watchState.keepAliveStartRefused =
+                    settings.operationalEnabled && (!settings.paused || settings.pausedOnlyForHourlyLimit())
             }
         } else {
-            if (MessagingSettings(app).operationalEnabled) {
-                RobotWatchState(app).keepAliveStoppedForLicense = true
-            }
+            watchState.keepAliveStartRefused = false
+            watchState.keepAliveStoppedForLicense = MessagingSettings(app).operationalEnabled
             stop(app)
         }
     }
@@ -181,7 +192,10 @@ internal fun stopRobotExtras(context: Context) {
     val app = context.applicationContext
     try {
         RobotAlerts(app).clear()
-        RobotWatchState(app).keepAliveStoppedForLicense = false
+        RobotWatchState(app).apply {
+            keepAliveStoppedForLicense = false
+            keepAliveStartRefused = false
+        }
     } catch (error: RuntimeException) {
         Log.w("KeepAlive", "não consegui limpar o aviso: ${error.javaClass.simpleName}")
     }

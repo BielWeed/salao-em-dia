@@ -26,6 +26,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -89,6 +90,112 @@ class LetraGrandeTextoInteiroTest : ShellHarness() {
             node.config.contains(SemanticsActions.OnClick) &&
                 node.walk().any { child -> child.config.getOrNull(SemanticsProperties.Text).orEmpty().any { it.text == label } }
         } ?: error("nenhum botão '$label' na janela de cima; textos: ${texts(activity)}")
+
+    private fun ShellTestActivity.clickLast(label: String) {
+        val node = roots(this).asReversed().flatMap { it.walk().toList() }.lastOrNull { candidate ->
+            candidate.config.contains(SemanticsActions.OnClick) &&
+                candidate.walk().any { child -> child.config.getOrNull(SemanticsProperties.Text).orEmpty().any { it.text == label } }
+        } ?: error("nenhum botão '$label' na tela; textos: ${texts(this)}")
+        check(node.config[SemanticsActions.OnClick].action!!.invoke()) { "o botão '$label' recusou o toque" }
+        settle()
+    }
+
+    private fun ShellTestActivity.findTextField(label: String, onlyTopWindow: Boolean = true): SemanticsNode {
+        val searchRoots = if (onlyTopWindow) listOf(roots(this).last()) else roots(this).asReversed()
+        return searchRoots.flatMap { it.walk().toList() }.firstOrNull { node ->
+            node.config.contains(SemanticsActions.SetText) &&
+                node.walk().any { child -> child.config.getOrNull(SemanticsProperties.Text).orEmpty().any { it.text == label } }
+        } ?: error("nenhum campo '$label' na tela; textos: ${texts(this)}")
+    }
+
+    private fun ShellTestActivity.setFieldText(label: String, value: String, onlyTopWindow: Boolean = true) {
+        val field = findTextField(label, onlyTopWindow = onlyTopWindow)
+        check(field.config[SemanticsActions.SetText].action!!.invoke(AnnotatedString(value))) {
+            "o campo '$label' recusou '$value'"
+        }
+        settle()
+    }
+
+    private fun ShellTestActivity.findUnmergedTextInWindow(expected: String, onlyTopWindow: Boolean = true): SemanticsNode {
+        val searchRoots = if (onlyTopWindow) listOf(unmergedRoots(this).last()) else unmergedRoots(this).asReversed()
+        return searchRoots.flatMap { it.walk().toList() }.firstOrNull { node ->
+            node.config.getOrNull(SemanticsProperties.Text).orEmpty().singleOrNull()?.text == expected
+        } ?: error("nenhum nó de texto exato '$expected'; textos: ${texts(this)}")
+    }
+
+    private fun findVerticalScrollable(root: SemanticsNode): SemanticsNode =
+        root.walk().firstOrNull { node ->
+            node.config.contains(SemanticsProperties.VerticalScrollAxisRange) &&
+                node.config.contains(SemanticsActions.ScrollBy)
+        } ?: error("nenhum contêiner rolável vertical na janela")
+
+    private fun ShellTestActivity.scrollVerticallyBy(deltaY: Float, useTopWindow: Boolean) {
+        val root = if (useTopWindow) roots(this).last() else roots(this).first()
+        val scrollable = findVerticalScrollable(root)
+        check(scrollable.config[SemanticsActions.ScrollBy].action!!.invoke(0f, deltaY)) {
+            "rolagem vertical recusada ($deltaY)"
+        }
+        repeat(3) { settle() }
+    }
+
+    private fun ShellTestActivity.scrollToBottom(useTopWindow: Boolean) {
+        repeat(20) {
+            val root = if (useTopWindow) roots(this).last() else roots(this).first()
+            val axis = findVerticalScrollable(root).config[SemanticsProperties.VerticalScrollAxisRange]
+            val remaining = axis.maxValue() - axis.value()
+            if (remaining <= 1f) return
+            scrollVerticallyBy(minOf(240f, remaining), useTopWindow = useTopWindow)
+        }
+    }
+
+    private fun ShellTestActivity.assertFolhaAbertaEDentroDaTela(onde: String): Rect {
+        val dialog = ShadowDialog.getShownDialogs().lastOrNull { it.isShowing }
+        assertNotNull("$onde: a folha fechou inesperadamente", dialog)
+        val allRoots = roots(this)
+        assertTrue("$onde: esperava janela da folha aberta (janelas=${allRoots.size})", allRoots.size >= 2)
+        val janela = allRoots.last().boundsInRoot
+        val area = findVerticalScrollable(allRoots.last()).boundsInRoot
+        assertTrue(
+            "$onde: folha deslizou para fora da tela (area=$area, janela=$janela)",
+            area.height > 0f && area.top >= janela.top - 1f && area.bottom <= janela.bottom + 1f,
+        )
+        return area
+    }
+
+    private fun assertInteiroNaArea(node: SemanticsNode, area: Rect, onde: String) {
+        val b = node.boundsInRoot
+        assertTrue(
+            "$onde: fora ou cortado na área visível (bounds=$b, size=${node.size}, area=$area)",
+            b.width > 0f &&
+                b.height >= node.size.height - 1f &&
+                b.top >= area.top - 1f &&
+                b.bottom <= area.bottom + 1f,
+        )
+    }
+
+    private fun assertForaPeloTopo(node: SemanticsNode, area: Rect, onde: String) {
+        val b = node.boundsInRoot
+        assertTrue(
+            "$onde: o campo deveria estar fora ou cortado pelo topo antes do toque (bounds=$b, size=${node.size}, area=$area)",
+            b.top < area.top - 1f || b.height < node.size.height - 1f,
+        )
+    }
+
+    private fun ShellTestActivity.assertErroInteiroNaArea(
+        mensagem: String,
+        area: Rect,
+        onlyTopWindow: Boolean,
+        onde: String,
+    ) {
+        val node = findUnmergedTextInWindow(mensagem, onlyTopWindow = onlyTopWindow)
+        confereInteiro(node, onde)
+        val layout = layoutMedido(node)
+        assertInteiroNaArea(node, area, onde)
+        assertTrue(
+            "$onde: altura visível da mensagem menor que o texto medido (visivel=${node.boundsInRoot.height}, layout=${layout.size.height})",
+            node.boundsInRoot.height >= layout.size.height - 1f,
+        )
+    }
 
     private fun ShellTestActivity.setSearchQuery(value: String) {
         val field = roots(this).asReversed().flatMap { it.walk().toList() }.firstOrNull { node ->
@@ -283,5 +390,262 @@ class LetraGrandeTextoInteiroTest : ShellHarness() {
             "em 1.0x Fechar e Usar este estilo continuam lado a lado: fechar=$fecharNormal, usar=$usarNormal",
             abs(fecharNormal.top - usarNormal.top) < 4f && usarNormal.left >= fecharNormal.right - 1f,
         )
+    }
+
+    @Test
+    fun `hoje summary dark card stacks ATENDIMENTOS and PREVISTO NO DIA without breaking words at 1_5x and 2_0x and keeps them side by side at 1_0x`() {
+        for (escala in listOf(1.5f, 2.0f)) {
+            ShellTestActivity.fontScale = escala
+            val activity = if (controller == null) {
+                launch(AppNavigationState())
+            } else {
+                relaunch(AppNavigationState())
+            }
+            activity.shows("ATENDIMENTOS", "PREVISTO NO DIA")
+            val atendimentos = activity.findUnmergedText("ATENDIMENTOS")
+            val previsto = activity.findUnmergedText("PREVISTO NO DIA")
+            confereInteiro(atendimentos, "ATENDIMENTOS ${escala}x")
+            confereInteiro(previsto, "PREVISTO NO DIA ${escala}x")
+            val layoutAtendimentos = layoutMedido(atendimentos)
+            assertEquals("ATENDIMENTOS deve ficar em 1 linha em ${escala}x", 1, layoutAtendimentos.lineCount)
+            assertEquals(
+                "letra de ATENDIMENTOS não pode diminuir em ${escala}x",
+                11f,
+                layoutAtendimentos.layoutInput.style.fontSize.value,
+                0.01f,
+            )
+            assertTrue(
+                "em ${escala}x PREVISTO NO DIA fica abaixo de ATENDIMENTOS: atendimentos=${atendimentos.boundsInRoot}, previsto=${previsto.boundsInRoot}",
+                previsto.boundsInRoot.top >= atendimentos.boundsInRoot.bottom - 1f,
+            )
+        }
+
+        ShellTestActivity.fontScale = 1.0f
+        val normal = relaunch(AppNavigationState())
+        normal.shows("ATENDIMENTOS", "PREVISTO NO DIA")
+        val atendimentosNormal = normal.findUnmergedText("ATENDIMENTOS")
+        val previstoNormal = normal.findUnmergedText("PREVISTO NO DIA")
+        confereInteiro(atendimentosNormal, "ATENDIMENTOS 1.0x")
+        confereInteiro(previstoNormal, "PREVISTO NO DIA 1.0x")
+        assertEquals("ATENDIMENTOS deve ficar em 1 linha em 1.0x", 1, layoutMedido(atendimentosNormal).lineCount)
+        assertTrue(
+            "em 1.0x ATENDIMENTOS e PREVISTO NO DIA continuam lado a lado: atendimentos=${atendimentosNormal.boundsInRoot}, previsto=${previstoNormal.boundsInRoot}",
+            previstoNormal.boundsInRoot.left >= atendimentosNormal.boundsInRoot.right - 1f &&
+                abs(previstoNormal.boundsInRoot.top - atendimentosNormal.boundsInRoot.top) < 4f,
+        )
+    }
+
+    @Config(sdk = [34], qualifiers = "w320dp-h360dp-xhdpi")
+    @Test
+    fun `service sheet at fontScale 1_5x on small screen scrolls to first error on first and second tap keeping sheet on screen`() {
+        runBlocking {
+            db.dao().saveService(ServiceEntity("s1", "Corte tesoura", 30, 4_000L))
+        }
+        ShellTestActivity.fontScale = 1.5f
+        val activity = launch(AppNavigationState().navigate(Destination.Tab(MainTab.BARBEARIA)))
+        activity.shows("Serviços", "+ Adicionar")
+        activity.click("+ Adicionar")
+        activity.shows("Novo serviço", "Nome do serviço", "Adicionar serviço")
+        repeat(4) { settle() }
+
+        // 1º toque sem nome após rolar até o fim: leva até o campo e a mensagem, mantendo a folha aberta dentro da tela.
+        activity.scrollToBottom(useTopWindow = true)
+        val areaAntes1 = activity.assertFolhaAbertaEDentroDaTela("serviço 1.5x antes do 1º toque")
+        assertForaPeloTopo(activity.findTextField("Nome do serviço"), areaAntes1, "nome 1.5x antes do 1º toque")
+
+        activity.click("Adicionar serviço")
+        repeat(4) { settle() }
+        val areaApos1 = activity.assertFolhaAbertaEDentroDaTela("serviço 1.5x após 1º toque")
+        activity.shows("Novo serviço", "Informe o nome do serviço.")
+        assertInteiroNaArea(activity.findTextField("Nome do serviço"), areaApos1, "campo nome 1.5x 1º toque")
+        activity.assertErroInteiroNaArea("Informe o nome do serviço.", areaApos1, onlyTopWindow = true, onde = "erro nome 1.5x 1º toque")
+
+        // 2º toque com o erro já aceso, depois de rolar de volta para o fim.
+        activity.scrollToBottom(useTopWindow = true)
+        val areaAntes2 = activity.assertFolhaAbertaEDentroDaTela("serviço 1.5x antes do 2º toque")
+        assertForaPeloTopo(activity.findTextField("Nome do serviço"), areaAntes2, "nome 1.5x antes do 2º toque")
+
+        activity.click("Adicionar serviço")
+        repeat(4) { settle() }
+        val areaApos2 = activity.assertFolhaAbertaEDentroDaTela("serviço 1.5x após 2º toque")
+        assertInteiroNaArea(activity.findTextField("Nome do serviço"), areaApos2, "campo nome 1.5x 2º toque")
+        activity.assertErroInteiroNaArea("Informe o nome do serviço.", areaApos2, onlyTopWindow = true, onde = "erro nome 1.5x 2º toque")
+
+        // Prioridade: nome repetido + duração inválida + preço inválido -> leva primeiro para o nome.
+        activity.setFieldText("Nome do serviço", "Corte tesoura")
+        activity.setFieldText("Duração em minutos", "0")
+        activity.setFieldText("Preço em reais", "abc")
+        activity.scrollToBottom(useTopWindow = true)
+        val areaAntesDup = activity.assertFolhaAbertaEDentroDaTela("serviço 1.5x antes do nome repetido")
+        assertForaPeloTopo(activity.findTextField("Nome do serviço"), areaAntesDup, "nome repetido antes do toque")
+
+        activity.click("Adicionar serviço")
+        repeat(4) { settle() }
+        val areaAposDup = activity.assertFolhaAbertaEDentroDaTela("serviço 1.5x após nome repetido")
+        assertInteiroNaArea(activity.findTextField("Nome do serviço"), areaAposDup, "campo nome repetido 1.5x")
+        activity.assertErroInteiroNaArea("Já existe um serviço com esse nome.", areaAposDup, onlyTopWindow = true, onde = "erro nome repetido 1.5x")
+
+        // Nome válido, duração e preço inválidos -> leva para a duração.
+        activity.setFieldText("Nome do serviço", "Hidratação capilar")
+        activity.scrollToBottom(useTopWindow = true)
+        activity.click("Adicionar serviço")
+        repeat(4) { settle() }
+        val areaAposDur = activity.assertFolhaAbertaEDentroDaTela("serviço 1.5x após erro de duração")
+        assertInteiroNaArea(activity.findTextField("Duração em minutos"), areaAposDur, "campo duração 1.5x")
+        activity.assertErroInteiroNaArea(
+            "Informe um valor entre 1 e 1440 minutos.",
+            areaAposDur,
+            onlyTopWindow = true,
+            onde = "erro duração 1.5x",
+        )
+    }
+
+    @Config(sdk = [34], qualifiers = "w320dp-h380dp-xhdpi")
+    @Test
+    fun `service sheet at fontScale 2_0x shows full error message height for name and price keeping sheet on screen`() {
+        runBlocking {
+            db.dao().saveService(ServiceEntity("s1", "Barba tradicional", 30, 3_500L))
+        }
+        ShellTestActivity.fontScale = 2.0f
+        val activity = launch(AppNavigationState().navigate(Destination.Tab(MainTab.BARBEARIA)))
+        activity.shows("Serviços", "+ Adicionar", "Barba tradicional")
+
+        // 1) Novo serviço sem nome em 2.0x: 1º e 2º toque com altura inteira da mensagem visível.
+        activity.click("+ Adicionar")
+        activity.shows("Novo serviço", "Adicionar serviço")
+        repeat(4) { settle() }
+
+        for (vez in listOf("1º toque", "2º toque")) {
+            activity.scrollToBottom(useTopWindow = true)
+            val areaAntes = activity.assertFolhaAbertaEDentroDaTela("serviço 2.0x $vez antes")
+            assertForaPeloTopo(activity.findTextField("Nome do serviço"), areaAntes, "nome 2.0x $vez antes")
+
+            activity.click("Adicionar serviço")
+            repeat(4) { settle() }
+            val areaApos = activity.assertFolhaAbertaEDentroDaTela("serviço 2.0x $vez após")
+            assertInteiroNaArea(activity.findTextField("Nome do serviço"), areaApos, "campo nome 2.0x $vez")
+            activity.assertErroInteiroNaArea(
+                "Informe o nome do serviço.",
+                areaApos,
+                onlyTopWindow = true,
+                onde = "erro nome 2.0x $vez",
+            )
+        }
+
+        activity.click("Cancelar")
+        activity.doesNotShow("Novo serviço")
+
+        // 2) Editar serviço com duração inválida e depois preço acima do teto em 2.0x: saem pelo topo e voltam com erro inteiro.
+        activity.click("Barba tradicional")
+        activity.shows("Editar serviço", "Salvar serviço")
+        repeat(4) { settle() }
+        activity.setFieldText("Duração em minutos", "0")
+        activity.setFieldText("Preço em reais", "100000,00")
+
+        activity.scrollToBottom(useTopWindow = true)
+        val areaAntesDur = activity.assertFolhaAbertaEDentroDaTela("duração 2.0x antes")
+        assertForaPeloTopo(activity.findTextField("Duração em minutos"), areaAntesDur, "duração 2.0x antes")
+
+        activity.click("Salvar serviço")
+        repeat(4) { settle() }
+        val areaAposDur = activity.assertFolhaAbertaEDentroDaTela("duração 2.0x após")
+        assertInteiroNaArea(activity.findTextField("Duração em minutos"), areaAposDur, "campo duração 2.0x")
+        activity.assertErroInteiroNaArea(
+            "Informe um valor entre 1 e 1440 minutos.",
+            areaAposDur,
+            onlyTopWindow = true,
+            onde = "erro duração 2.0x",
+        )
+
+        // Corrige duração: agora o primeiro erro é o preço.
+        activity.setFieldText("Duração em minutos", "30")
+
+        for (vez in listOf("1º toque", "2º toque")) {
+            activity.scrollToBottom(useTopWindow = true)
+            val areaAntes = activity.assertFolhaAbertaEDentroDaTela("preço 2.0x $vez antes")
+            assertForaPeloTopo(activity.findTextField("Preço em reais"), areaAntes, "preço 2.0x $vez antes")
+
+            activity.click("Salvar serviço")
+            repeat(4) { settle() }
+            val areaApos = activity.assertFolhaAbertaEDentroDaTela("preço 2.0x $vez após")
+            assertInteiroNaArea(activity.findTextField("Preço em reais"), areaApos, "campo preço 2.0x $vez")
+            activity.assertErroInteiroNaArea(
+                "O preço máximo é R$ 99.999,99.",
+                areaApos,
+                onlyTopWindow = true,
+                onde = "erro preço 2.0x $vez",
+            )
+        }
+    }
+
+    @Config(sdk = [34], qualifiers = "w320dp-h320dp-xhdpi")
+    @Test
+    fun `new professional sheet at fontScale 2_0x on small screen scrolls to name error on first and second tap keeping sheet on screen`() {
+        ShellTestActivity.fontScale = 2.0f
+        val activity = launch(AppNavigationState().navigate(Destination.Tab(MainTab.BARBEARIA)))
+        activity.shows("Serviços", "Equipe")
+        activity.clickLast("+ Adicionar")
+        activity.shows("Novo profissional", "Adicionar profissional")
+        repeat(4) { settle() }
+
+        for (vez in listOf("1º toque", "2º toque")) {
+            activity.scrollToBottom(useTopWindow = true)
+            val areaAntes = activity.assertFolhaAbertaEDentroDaTela("novo profissional 2.0x $vez antes")
+            assertForaPeloTopo(activity.findTextField("Nome do profissional"), areaAntes, "nome pro 2.0x $vez antes")
+
+            activity.click("Adicionar profissional")
+            repeat(4) { settle() }
+            val areaApos = activity.assertFolhaAbertaEDentroDaTela("novo profissional 2.0x $vez após")
+            activity.shows("Novo profissional")
+            assertInteiroNaArea(activity.findTextField("Nome do profissional"), areaApos, "campo nome pro 2.0x $vez")
+            activity.assertErroInteiroNaArea(
+                "Informe o nome do profissional.",
+                areaApos,
+                onlyTopWindow = true,
+                onde = "erro nome pro 2.0x $vez",
+            )
+        }
+    }
+
+    @Config(sdk = [34], qualifiers = "w320dp-h420dp-xhdpi")
+    @Test
+    fun `professional detail at fontScale 2_0x scrolls back to name field and full error message on first and second tap`() {
+        runBlocking {
+            db.dao().saveProfessional(ProfessionalEntity("p1", "Fábio Monteiro"))
+        }
+        ShellTestActivity.fontScale = 2.0f
+        val activity = launch(AppNavigationState().navigate(Destination.Tab(MainTab.BARBEARIA)))
+        activity.shows("Fábio Monteiro")
+        activity.click("Fábio Monteiro")
+        activity.shows("Nome do profissional", "Salvar nome", "Jornada semanal")
+        activity.setFieldText("Nome do profissional", "", onlyTopWindow = false)
+
+        for (vez in listOf("1º toque", "2º toque")) {
+            val areaAntes = findVerticalScrollable(roots(activity).first()).boundsInRoot
+            val campoAntes = activity.findTextField("Nome do profissional", onlyTopWindow = false)
+            val distancia = (campoAntes.boundsInRoot.bottom - areaAntes.top + 16f).coerceAtLeast(160f)
+            activity.scrollVerticallyBy(distancia, useTopWindow = false)
+            val areaRolada = findVerticalScrollable(roots(activity).first()).boundsInRoot
+            assertForaPeloTopo(
+                activity.findTextField("Nome do profissional", onlyTopWindow = false),
+                areaRolada,
+                "detalhe pro 2.0x $vez antes",
+            )
+
+            activity.click("Salvar nome")
+            repeat(4) { settle() }
+            val areaApos = findVerticalScrollable(roots(activity).first()).boundsInRoot
+            assertInteiroNaArea(
+                activity.findTextField("Nome do profissional", onlyTopWindow = false),
+                areaApos,
+                "campo detalhe pro 2.0x $vez",
+            )
+            activity.assertErroInteiroNaArea(
+                "Informe o nome do profissional.",
+                areaApos,
+                onlyTopWindow = false,
+                onde = "erro detalhe pro 2.0x $vez",
+            )
+        }
     }
 }

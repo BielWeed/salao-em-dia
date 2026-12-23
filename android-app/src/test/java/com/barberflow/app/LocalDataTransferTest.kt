@@ -13,6 +13,10 @@ import com.barberflow.app.agenda.limparPermitirEncaixe
 import com.barberflow.app.agenda.permitirEncaixe
 import com.barberflow.app.agenda.salvarPermitirEncaixe
 import com.barberflow.app.clientesconversas.ClientesAcoes
+import com.barberflow.app.clientesconversas.ConversaEstado
+import com.barberflow.app.clientesconversas.estadoDaConversa
+import com.barberflow.app.clientesconversas.seloComVoce
+import com.barberflow.app.conversas.waitingForBarber
 import com.barberflow.app.contatos.ContatoCelular
 import com.barberflow.app.contatos.ContatosEscolhas
 import com.barberflow.app.contatos.ContatosFonte
@@ -41,6 +45,7 @@ import com.barberflow.app.contatos.separadaEventKey
 import com.barberflow.app.contatos.soltaEventKey
 import com.barberflow.app.contatos.variosEventKey
 import com.barberflow.app.conversation.ConversationMenuEntity
+import com.barberflow.app.conversation.HumanWaiting
 import com.barberflow.app.data.*
 import com.barberflow.app.messaging.ConversationBindings
 import com.barberflow.app.messaging.FakeMessagingAdapter
@@ -49,9 +54,12 @@ import com.barberflow.app.messaging.OperationalBatch
 import com.barberflow.app.messaging.OperationalEvent
 import com.barberflow.app.messaging.OperationalIdentitySource
 import com.barberflow.app.messaging.OperationalMessageProcessor
+import com.barberflow.app.messaging.OwnerNotice
 import com.barberflow.app.messaging.PAUSE_AUTO_RESUME_MS
 import com.barberflow.app.messaging.ReturnToRobotResult
+import com.barberflow.app.messaging.RobotWatchState
 import com.barberflow.app.messaging.SendResult
+import com.barberflow.app.messaging.clearLocalDataAndStopRobotExtras
 import com.barberflow.app.ui.feedbackErrorMessage
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
@@ -3677,6 +3685,580 @@ class LocalDataTransferTest {
             assertEquals(0, countTableRows(db, "inbound_events"))
         } finally {
             FonteDeContatos.atual = previousContactsSource
+        }
+    }
+
+    @Test(timeout = 30_000)
+    fun `restore preserves HUMAN waiting sessions for restored linked bindings across processor, UI, return by zero and owner give back`() = withDatabase { db ->
+        seedBackup(db)
+        val dao = db.dao()
+        dao.saveService(ServiceEntity("corte-social", "Corte Social", 30, 4000, true))
+        dao.saveProfessional(ProfessionalEntity("pro-marcos", "Marcos", true))
+        dao.saveProfessionalService(ProfessionalServiceEntity("pro-marcos", "corte-social")) // Salão: profissional só atende o que está marcado.
+        dao.saveWorkingHours(WorkingHoursEntity("wh-marcos", "pro-marcos", 1, 540, 1080))
+        dao.saveClient(ClientEntity("c-henrique", "Henrique Prado", "+5534991112233"))
+        dao.saveClient(ClientEntity("c-tiago", "Tiago Nogueira", "+5534994445566"))
+
+        val tAsk = 1_750_000_000_000L
+        val tExport = tAsk + 120_000L
+        val tRestore = tExport + 60_000L
+        val chatPediu = "wa:" + "d1".repeat(32)
+        val chatAtendido = "wa:" + "d2".repeat(32)
+        dao.saveMessagingBinding(MessagingBindingEntity(chatPediu, "Henrique Prado", "c-henrique", paused = false, lastSeenAt = tAsk - 1_000L))
+        dao.saveMessagingBinding(MessagingBindingEntity(chatAtendido, "Tiago Nogueira", "c-tiago", paused = false, lastSeenAt = tAsk - 1_000L))
+
+        val preFake = FakeMessagingAdapter()
+        val preNotices = mutableListOf<OwnerNotice>()
+        val preProcessor = OperationalMessageProcessor(db, preFake, { true }, now = { tAsk }, onOwnerNotice = { preNotices += it })
+        assertEquals(
+            SendResult.Sent,
+            preProcessor.process(OperationalBatch(chatPediu, OperationalIdentitySource.SHORTCUT, "Henrique Prado", listOf(OperationalEvent("ask-h", "atendente", tAsk, own = false)))),
+        )
+        assertEquals(
+            SendResult.Sent,
+            preProcessor.process(OperationalBatch(chatAtendido, OperationalIdentitySource.SHORTCUT, "Tiago Nogueira", listOf(OperationalEvent("ask-t", "atendente", tAsk, own = false)))),
+        )
+        assertEquals(2, preNotices.count { it is OwnerNotice.BarberRequested })
+        assertEquals("HUMAN", dao.conversation(chatPediu)?.step)
+        assertEquals("HUMAN", dao.conversation(chatAtendido)?.step)
+
+        val exported = LocalDataTransfer(db, now = { tExport }).exportJson()
+        val restoreTransfer = LocalDataTransfer(db, now = { tRestore })
+        restoreTransfer.erase()
+        restoreTransfer.restoreJson(exported)
+
+        val restoredPediu = requireNotNull(dao.conversation(chatPediu))
+        assertEquals("HUMAN", restoredPediu.step)
+        assertEquals("c-henrique", restoredPediu.clientId)
+        assertFalse(restoredPediu.paused)
+        assertEquals(tAsk, restoredPediu.updatedAt)
+        assertNull(restoredPediu.service)
+        assertNull(restoredPediu.professional)
+        assertNull(restoredPediu.date)
+        assertNull(restoredPediu.time)
+        assertEquals("", restoredPediu.bookingKey)
+        assertEquals("BOOK", restoredPediu.mode)
+        assertNull(restoredPediu.targetAppointmentId)
+
+        val waitingAfter = waitingForBarber(
+            bindings = dao.messagingBindings().first(),
+            sessions = dao.conversations().first(),
+            clients = dao.clients().first(),
+            now = tRestore + 10_000L,
+        )
+        assertEquals(setOf(chatPediu, chatAtendido), waitingAfter.map { it.conversationId }.toSet())
+        assertEquals(tAsk, waitingAfter.first { it.conversationId == chatPediu }.requestedAt)
+        val estadoPediu = estadoDaConversa(
+            binding = requireNotNull(dao.messagingBinding(chatPediu)),
+            session = restoredPediu,
+            shared = emptySet(),
+            now = tRestore + 10_000L,
+            roboGeralLigado = true,
+        )
+        assertEquals(ConversaEstado.PediuBarbeiro(voltaEm = null), estadoPediu)
+        assertEquals("Pediu atendimento", estadoPediu.seloComVoce())
+
+        // Cliente escreve depois de restaurar: não recebe o menu nem gera aviso repetido ao dono.
+        val postFake = FakeMessagingAdapter()
+        val postNotices = mutableListOf<OwnerNotice>()
+        var postNow = tRestore + 20_000L
+        val postProcessor = OperationalMessageProcessor(db, postFake, { true }, now = { postNow }, onOwnerNotice = { postNotices += it })
+        assertEquals(
+            SendResult.Sent,
+            postProcessor.process(OperationalBatch(chatPediu, OperationalIdentitySource.SHORTCUT, "Henrique Prado", listOf(OperationalEvent("pos-1", "tem alguém aí?", postNow, own = false)))),
+        )
+        assertEquals(listOf(chatPediu to HumanWaiting.REMINDER), postFake.sent)
+        assertTrue("não pode avisar o dono de novo para pedido já em andamento", postNotices.none { it is OwnerNotice.BarberRequested })
+        assertEquals(tAsk, dao.conversation(chatPediu)?.updatedAt)
+
+        postNow += 5_000L
+        assertNull(
+            postProcessor.process(OperationalBatch(chatPediu, OperationalIdentitySource.SHORTCUT, "Henrique Prado", listOf(OperationalEvent("pos-2", "atendente", postNow, own = false)))),
+        )
+        assertEquals(1, postFake.sent.size)
+        assertTrue("novo 'atendente' em HUMAN não repete aviso ao dono", postNotices.none { it is OwnerNotice.BarberRequested })
+
+        // "0" devolve ao robô e mostra o menu normal.
+        postNow += 5_000L
+        assertEquals(
+            SendResult.Sent,
+            postProcessor.process(OperationalBatch(chatPediu, OperationalIdentitySource.SHORTCUT, "Henrique Prado", listOf(OperationalEvent("pos-0", "0", postNow, own = false)))),
+        )
+        assertEquals(2, postFake.sent.size)
+        assertNotEquals(HumanWaiting.REMINDER, postFake.sent.last().second)
+        assertNotEquals(HumanWaiting.CONFIRMATION, postFake.sent.last().second)
+        assertNotEquals("HUMAN", dao.conversation(chatPediu)?.step)
+        assertTrue(postNotices.any { it is OwnerNotice.LeftWaiting && it.conversationId == chatPediu })
+        assertTrue(postNotices.none { it is OwnerNotice.BarberRequested })
+
+        // "Já atendi, devolver ao robô" funciona na outra conversa restaurada em HUMAN.
+        assertEquals(
+            ReturnToRobotResult.RETURNED,
+            ConversationBindings(db).returnToRobot(chatAtendido, requireWaitingForBarber = true, now = postNow + 1_000L),
+        )
+        assertNull(dao.conversation(chatAtendido))
+        assertTrue(
+            waitingForBarber(
+                bindings = dao.messagingBindings().first(),
+                sessions = dao.conversations().first(),
+                clients = dao.clients().first(),
+                now = postNow + 2_000L,
+            ).isEmpty(),
+        )
+    }
+
+    @Test(timeout = 30_000)
+    fun `restore handles HUMAN session edge cases without failing on legacy or malformed session rows`() = withDatabase { db ->
+        seedBackup(db)
+        val dao = db.dao()
+        dao.saveService(ServiceEntity("corte-ativo", "Corte", 30, 3500, true))
+        dao.saveProfessional(ProfessionalEntity("pro-ativo", "Rafael", true))
+        dao.saveProfessionalService(ProfessionalServiceEntity("pro-ativo", "corte-ativo")) // Salão: profissional só atende o que está marcado.
+        dao.saveWorkingHours(WorkingHoursEntity("wh-ativo", "pro-ativo", 1, 540, 1080))
+        dao.saveClient(ClientEntity("c-limite", "Danilo Costa", "+5534991000001"))
+        dao.saveClient(ClientEntity("c-limite-legado", "Renato Silva", "+5534991000002"))
+        dao.saveClient(ClientEntity("c-vencida", "Fábio Moura", "+5534991000003"))
+        dao.saveClient(ClientEntity("c-bloqueado", "Mauro Dias", "+5534991000004"))
+        dao.saveClient(ClientEntity("c-outro-passo", "Sérgio Rocha", "+5534991000005"))
+        dao.saveClient(ClientEntity("c-errado", "Caio Pinto", "+5534991000006"))
+        dao.saveClient(ClientEntity("c-sem-hora", "Otávio Reis", "+5534991000007"))
+        dao.saveClient(ClientEntity("c-futuro", "Vítor Melo", "+5534991000008"))
+
+        val t0 = 1_750_000_000_000L
+        val exportNow = t0 + 2 * PAUSE_AUTO_RESUME_MS
+        val restoreNow = exportNow + 60_000L
+
+        val chatLimite = "wa:" + "d3".repeat(32)
+        val chatLimiteLegado = "wa:" + "d4".repeat(32)
+        val chatVencida = "wa:" + "d5".repeat(32)
+        val chatBloqueado = "wa:" + "d6".repeat(32)
+        val chatOutroPasso = "wa:" + "d7".repeat(32)
+        val chatClienteErrado = "wa:" + "d8".repeat(32)
+        val chatOrfao = "wa:" + "d9".repeat(32)
+        val chatSemHora = "wa:" + "da".repeat(32)
+        val chatFuturo = "wa:" + "db".repeat(32)
+
+        dao.saveMessagingBinding(MessagingBindingEntity(chatLimite, "Danilo Costa", "c-limite", paused = true, lastSeenAt = t0, invalidStreak = 3, pausedAt = 0L))
+        dao.saveMessagingBinding(MessagingBindingEntity(chatLimiteLegado, "Renato Silva", "c-limite-legado", paused = true, lastSeenAt = t0, invalidStreak = 3, pausedAt = t0))
+        dao.saveMessagingBinding(MessagingBindingEntity(chatVencida, "Fábio Moura", "c-vencida", paused = true, lastSeenAt = t0, invalidStreak = 0, pausedAt = t0))
+        dao.saveMessagingBinding(MessagingBindingEntity(chatBloqueado, "Mauro Dias", "c-bloqueado", paused = true, lastSeenAt = t0, blocked = true))
+        dao.saveMessagingBinding(MessagingBindingEntity(chatOutroPasso, "Sérgio Rocha", "c-outro-passo", paused = false, lastSeenAt = t0))
+        dao.saveMessagingBinding(MessagingBindingEntity(chatClienteErrado, "Caio Pinto", "c-errado", paused = false, lastSeenAt = t0))
+        dao.saveMessagingBinding(MessagingBindingEntity(chatOrfao, "Sumido", "c-nao-veio", paused = false, lastSeenAt = t0))
+        dao.saveMessagingBinding(MessagingBindingEntity(chatSemHora, "Otávio Reis", "c-sem-hora", paused = false, lastSeenAt = t0))
+        dao.saveMessagingBinding(MessagingBindingEntity(chatFuturo, "Vítor Melo", "c-futuro", paused = false, lastSeenAt = t0))
+
+        dao.saveConversation(ConversationSessionEntity(chatLimite, "c-limite", "HUMAN", null, null, null, null, false, t0, "bk-1"))
+        dao.saveConversation(ConversationSessionEntity(chatLimiteLegado, "c-limite-legado", "HUMAN", null, null, null, null, false, t0, "bk-2"))
+        dao.saveConversation(ConversationSessionEntity(chatVencida, "c-vencida", "HUMAN", null, null, null, null, false, t0, "bk-3"))
+        dao.saveConversation(ConversationSessionEntity(chatBloqueado, "c-bloqueado", "HUMAN", null, null, null, null, false, t0, "bk-4"))
+        dao.saveConversation(ConversationSessionEntity(chatOutroPasso, "c-outro-passo", "SERVICE", "corte-ativo", null, null, null, false, t0, "bk-5"))
+        dao.saveConversation(ConversationSessionEntity(chatClienteErrado, "c-limite", "HUMAN", null, null, null, null, false, t0, "bk-6"))
+        dao.saveConversation(ConversationSessionEntity(chatOrfao, "c-nao-veio", "HUMAN", null, null, null, null, false, t0, "bk-7"))
+        dao.saveConversation(ConversationSessionEntity(chatSemHora, "c-sem-hora", "HUMAN", null, null, null, null, false, t0, "bk-8"))
+        dao.saveConversation(ConversationSessionEntity(chatFuturo, "c-futuro", "HUMAN", null, null, null, null, false, restoreNow + 3_600_000L, "bk-9"))
+
+        val root = JSONObject(LocalDataTransfer(db, now = { exportNow }).exportJson())
+        val bindingsArr = root.getJSONObject("tables").getJSONArray("messaging_bindings")
+        for (i in 0 until bindingsArr.length()) {
+            val row = bindingsArr.getJSONObject(i)
+            if (row.getString("conversationId") == chatLimiteLegado) {
+                row.remove("pausedAt")
+            }
+        }
+        val sessionsArr = root.getJSONObject("tables").getJSONArray("conversation_sessions")
+        for (i in 0 until sessionsArr.length()) {
+            val row = sessionsArr.getJSONObject(i)
+            if (row.getString("conversationId") == chatSemHora) {
+                row.remove("updatedAt")
+                row.remove("mode")
+            }
+        }
+        // Valores estranhos e duplicados em conversation_sessions nunca podem derrubar uma cópia que antes restaurava.
+        sessionsArr.put(JSONObject.NULL)
+        sessionsArr.put(42)
+        sessionsArr.put("lixo")
+        sessionsArr.put(JSONArray().put("x"))
+        sessionsArr.put(
+            JSONObject()
+                .put("conversationId", 123)
+                .put("clientId", JSONArray())
+                .put("step", JSONObject())
+                .put("updatedAt", "ontem"),
+        )
+        sessionsArr.put(
+            JSONObject()
+                .put("conversationId", chatSemHora)
+                .put("clientId", "c-sem-hora")
+                .put("step", "HUMAN")
+                .put("updatedAt", -999L),
+        )
+
+        val restoreTransfer = LocalDataTransfer(db, now = { restoreNow })
+        restoreTransfer.erase()
+        restoreTransfer.restoreJson(root.toString())
+
+        val limiteBinding = requireNotNull(dao.messagingBinding(chatLimite))
+        assertTrue(limiteBinding.paused)
+        assertEquals(0L, limiteBinding.pausedAt)
+        assertEquals(OperationalMessageProcessor.LOOP_BREAKER_LIMIT, limiteBinding.invalidStreak)
+        assertEquals("HUMAN", dao.conversation(chatLimite)?.step)
+
+        val legadoBinding = requireNotNull(dao.messagingBinding(chatLimiteLegado))
+        assertTrue("pedido de barbeiro pausado por limite em cópia antiga segue pausado sem prazo", legadoBinding.paused)
+        assertEquals(0L, legadoBinding.pausedAt)
+        assertEquals(OperationalMessageProcessor.LOOP_BREAKER_LIMIT, legadoBinding.invalidStreak)
+        assertEquals("HUMAN", dao.conversation(chatLimiteLegado)?.step)
+
+        val vencidaBinding = requireNotNull(dao.messagingBinding(chatVencida))
+        assertFalse("pausa de 1h vencida volta ao robô", vencidaBinding.paused)
+        assertEquals(0L, vencidaBinding.pausedAt)
+        assertNull("sessão HUMAN de pausa já vencida não pode ressuscitar", dao.conversation(chatVencida))
+
+        assertNull("bloqueada não recupera HUMAN", dao.conversation(chatBloqueado))
+        assertNull("outra etapa continua descartada", dao.conversation(chatOutroPasso))
+        assertNull("sessão de outro cliente não é restaurada", dao.conversation(chatClienteErrado))
+        assertNull("sessão cujo cliente não veio é descartada", dao.conversation(chatOrfao))
+        assertEquals(0L, requireNotNull(dao.conversation(chatSemHora)).updatedAt)
+        assertEquals("hora muito no futuro cai para 0 em vez de mentir 'Pediu agora'", 0L, requireNotNull(dao.conversation(chatFuturo)).updatedAt)
+
+        // Prova no processador: a conversa de pausa vencida volta a responder com o menu normal.
+        val fake = FakeMessagingAdapter()
+        val tMsg = restoreNow + 10_000L
+        assertEquals(
+            SendResult.Sent,
+            OperationalMessageProcessor(db, fake, { true }, now = { tMsg }).process(
+                OperationalBatch(chatVencida, OperationalIdentitySource.SHORTCUT, "Fábio Moura", listOf(OperationalEvent("venc-1", "oi", tMsg, own = false))),
+            ),
+        )
+        assertNotEquals(HumanWaiting.REMINDER, fake.sent.single().second)
+    }
+
+    @Test(timeout = 30_000)
+    fun `restore protects new conversations from old robot echoes after preference cleanup and app reopen while still pausing on owner speech after cutoff`() = withDatabase { db ->
+        seedBackup(db)
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val dao = db.dao()
+        dao.saveService(ServiceEntity("corte-eco", "Corte", 30, 3500, true))
+        dao.saveProfessional(ProfessionalEntity("pro-eco", "Rafael", true))
+        dao.saveProfessionalService(ProfessionalServiceEntity("pro-eco", "corte-eco")) // Salão: profissional só atende o que está marcado.
+        dao.saveWorkingHours(WorkingHoursEntity("wh-eco", "pro-eco", 1, 540, 1080))
+
+        val tBackup = 1_750_000_000_000L
+        val tBefore = tBackup + 60_000L
+        val tRestore = tBackup + 180_000L
+        val chatNovo = "wa:" + "e1".repeat(32)
+        val chatNovoPausado = "wa:" + "e2".repeat(32)
+        val chatDona = "wa:" + "e3".repeat(32)
+
+        try {
+            // Exporta uma cópia MAIS VELHA, antes das conversas novas existirem.
+            val olderBackup = LocalDataTransfer(db, now = { tBackup }, context = context).exportJson()
+
+            // Antes de restaurar, o robô responde à conversa nova (o texto fica na notificação do WhatsApp como fala própria).
+            val beforeFake = FakeMessagingAdapter()
+            assertEquals(
+                SendResult.Sent,
+                OperationalMessageProcessor(db, beforeFake, { true }, now = { tBefore }).process(
+                    OperationalBatch(chatNovo, OperationalIdentitySource.SHORTCUT, "Lucas Nogueira", listOf(OperationalEvent("pre-in", "oi", tBefore, own = false))),
+                ),
+            )
+            val robotReply = beforeFake.sent.single().second
+
+            // Restaura a cópia mais velha e roda a limpeza real das preferências do robô.
+            LocalDataTransfer(db, now = { tRestore }, context = context).restoreJson(olderBackup)
+            clearLocalDataAndStopRobotExtras(context) { MessagingSettings(context).clearLocalData() }
+            assertNull(dao.messagingBinding(chatNovo))
+            assertTrue(dao.outboxMessages().isEmpty())
+
+            // Mesmo com o robô ainda pausado logo após restaurar, eco anterior ao corte não pré-pausa conversa nova.
+            val pausedSettings = MessagingSettings(context)
+            assertTrue(pausedSettings.paused)
+            val tWhilePaused = tRestore + 10_000L
+            OperationalMessageProcessor(db, FakeMessagingAdapter(), { false }, now = { tWhilePaused }, settings = pausedSettings).process(
+                OperationalBatch(
+                    chatNovoPausado,
+                    OperationalIdentitySource.SHORTCUT,
+                    "Bruno Teixeira",
+                    listOf(
+                        OperationalEvent("old-echo-paused", robotReply, tBefore, own = true),
+                        OperationalEvent("in-while-paused", "oi", tWhilePaused, own = false),
+                    ),
+                ),
+            )
+            assertNull("eco velho com robô pausado não pode criar vínculo pausado", dao.messagingBinding(chatNovoPausado))
+
+            // Controle: fala do dono DEPOIS do corte com robô pausado cria vínculo pausado preservando automationSince = 0.
+            val tOwnerPaused = tRestore + 15_000L
+            OperationalMessageProcessor(db, FakeMessagingAdapter(), { false }, now = { tOwnerPaused }, settings = pausedSettings).process(
+                OperationalBatch(
+                    chatDona,
+                    OperationalIdentitySource.SHORTCUT,
+                    "Felipe Duarte",
+                    listOf(OperationalEvent("owner-after-paused", "Já te respondo", tOwnerPaused, own = true)),
+                ),
+            )
+            val donaBinding = requireNotNull(dao.messagingBinding(chatDona))
+            assertTrue(donaBinding.paused)
+            assertEquals("automationSince = 0 precisa continuar intacto para reconhecimento", 0L, donaBinding.automationSince)
+            assertTrue(ehConversaDaDonaSemCliente(donaBinding))
+
+            // Simula reabrir o app com novas instâncias de MessagingSettings e OperationalMessageProcessor e religar o robô.
+            val reopenedSettings = MessagingSettings(context).apply {
+                operationalEnabled = true
+                paused = false
+            }
+            val afterFake = FakeMessagingAdapter()
+            val tMsg = tRestore + 30_000L
+            assertEquals(
+                SendResult.Sent,
+                OperationalMessageProcessor(db, afterFake, { true }, now = { tMsg }, settings = reopenedSettings).process(
+                    OperationalBatch(
+                        chatNovo,
+                        OperationalIdentitySource.SHORTCUT,
+                        "Lucas Nogueira",
+                        listOf(
+                            OperationalEvent("old-robot-echo", robotReply, tBefore, own = true),
+                            OperationalEvent("new-client-msg", "oi", tMsg, own = false),
+                        ),
+                    ),
+                ),
+            )
+            assertEquals("eco anterior à restauração não pode pausar a conversa nova", 1, afterFake.sent.size)
+            assertFalse(requireNotNull(dao.messagingBinding(chatNovo)).paused)
+
+            // Controle: fala real do dono DEPOIS do corte continua pausando normalmente.
+            val tOwnerAfter = tRestore + 50_000L
+            assertNull(
+                OperationalMessageProcessor(db, afterFake, { true }, now = { tOwnerAfter + 1_000L }, settings = reopenedSettings).process(
+                    OperationalBatch(
+                        chatNovo,
+                        OperationalIdentitySource.SHORTCUT,
+                        "Lucas Nogueira",
+                        listOf(
+                            OperationalEvent("owner-after-restore", "Pode vir às 15h", tOwnerAfter, own = true),
+                            OperationalEvent("client-after-owner", "fechado", tOwnerAfter + 1_000L, own = false),
+                        ),
+                    ),
+                ),
+            )
+            val pausedAfterOwner = requireNotNull(dao.messagingBinding(chatNovo))
+            assertTrue("fala do dono depois do corte precisa pausar a conversa", pausedAfterOwner.paused)
+            assertEquals(tOwnerAfter, pausedAfterOwner.pausedAt)
+        } finally {
+            MessagingSettings(context).clearLocalData()
+            RobotWatchState(context).recordOwnSpeechCutoff(0L)
+        }
+    }
+
+    @Test(timeout = 30_000)
+    fun `erase protects new conversations from old robot echoes and discards a cutoff recorded with clock ahead when clock is corrected`() = withDatabase { db ->
+        seedBackup(db)
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val dao = db.dao()
+        dao.saveService(ServiceEntity("corte-apagar", "Corte", 30, 3500, true))
+        dao.saveProfessional(ProfessionalEntity("pro-apagar", "Rafael", true))
+        dao.saveProfessionalService(ProfessionalServiceEntity("pro-apagar", "corte-apagar")) // Salão: profissional só atende o que está marcado.
+        dao.saveWorkingHours(WorkingHoursEntity("wh-apagar", "pro-apagar", 1, 540, 1080))
+
+        val tBefore = 1_750_000_100_000L
+        val tErase = tBefore + 60_000L
+        val chatApagar = "wa:" + "e4".repeat(32)
+        val chatRelogio = "wa:" + "e5".repeat(32)
+
+        try {
+            val preFake = FakeMessagingAdapter()
+            assertEquals(
+                SendResult.Sent,
+                OperationalMessageProcessor(db, preFake, { true }, now = { tBefore }).process(
+                    OperationalBatch(chatApagar, OperationalIdentitySource.SHORTCUT, "Gustavo Alves", listOf(OperationalEvent("erase-pre", "oi", tBefore, own = false))),
+                ),
+            )
+            val oldRobotReply = preFake.sent.single().second
+
+            // Apagar todos os dados + limpeza real das preferências do robô.
+            assertEquals(RestoreCompletion.COMPLETE, LocalDataTransfer(db, now = { tErase }).erase(context))
+            clearLocalDataAndStopRobotExtras(context) { MessagingSettings(context).clearLocalData() }
+
+            // Reabre e reconfigura catálogo básico para o robô responder depois de apagar.
+            dao.saveService(ServiceEntity("corte-novo", "Corte", 30, 3500, true))
+            dao.saveProfessional(ProfessionalEntity("pro-novo", "Rafael", true))
+            dao.saveProfessionalService(ProfessionalServiceEntity("pro-novo", "corte-novo")) // Salão: profissional só atende o que está marcado.
+            dao.saveWorkingHours(WorkingHoursEntity("wh-novo", "pro-novo", 1, 540, 1080))
+            dao.saveSettings(BotSettingsEntity(paused = true, timezone = "America/Sao_Paulo"))
+            val settingsAfterErase = MessagingSettings(context).apply {
+                operationalEnabled = true
+                paused = false
+            }
+
+            val afterFake = FakeMessagingAdapter()
+            val tMsg = tErase + 30_000L
+            assertEquals(
+                SendResult.Sent,
+                OperationalMessageProcessor(db, afterFake, { true }, now = { tMsg }, settings = settingsAfterErase).process(
+                    OperationalBatch(
+                        chatApagar,
+                        OperationalIdentitySource.SHORTCUT,
+                        "Gustavo Alves",
+                        listOf(
+                            OperationalEvent("erase-old-echo", oldRobotReply, tBefore, own = true),
+                            OperationalEvent("erase-new-in", "oi", tMsg, own = false),
+                        ),
+                    ),
+                ),
+            )
+            assertEquals("eco anterior ao apagar tudo não pode pausar conversa nova", 1, afterFake.sent.size)
+            assertFalse(requireNotNull(dao.messagingBinding(chatApagar)).paused)
+
+            // Controle: fala do dono depois do corte de apagar tudo pausa normalmente.
+            val tOwner = tErase + 45_000L
+            assertNull(
+                OperationalMessageProcessor(db, afterFake, { true }, now = { tOwner }, settings = settingsAfterErase).process(
+                    OperationalBatch(
+                        chatApagar,
+                        OperationalIdentitySource.SHORTCUT,
+                        "Gustavo Alves",
+                        listOf(OperationalEvent("erase-owner-after", "Oi, te encaixo agora", tOwner, own = true)),
+                    ),
+                ),
+            )
+            assertTrue(requireNotNull(dao.messagingBinding(chatApagar)).paused)
+
+            // Relógio 2 horas adiantado ao apagar e depois corrigido: o corte no futuro é descartado e a fala do dono pausa.
+            val tReal = tErase + 120_000L
+            val tAhead = tReal + 2 * 3_600_000L
+            assertEquals(RestoreCompletion.COMPLETE, LocalDataTransfer(db, now = { tAhead }).erase(context))
+            dao.saveService(ServiceEntity("corte-rel", "Corte", 30, 3500, true))
+            dao.saveProfessional(ProfessionalEntity("pro-rel", "Rafael", true))
+            dao.saveProfessionalService(ProfessionalServiceEntity("pro-rel", "corte-rel")) // Salão: profissional só atende o que está marcado.
+            dao.saveWorkingHours(WorkingHoursEntity("wh-rel", "pro-rel", 1, 540, 1080))
+            dao.saveSettings(BotSettingsEntity(paused = true, timezone = "America/Sao_Paulo"))
+
+            val clockSettings = MessagingSettings(context).apply {
+                operationalEnabled = true
+                paused = false
+            }
+            val clockFake = FakeMessagingAdapter()
+            val tAfterFix = tReal + 60_000L
+            assertEquals(
+                SendResult.Sent,
+                OperationalMessageProcessor(db, clockFake, { true }, now = { tAfterFix }, settings = clockSettings).process(
+                    OperationalBatch(chatRelogio, OperationalIdentitySource.SHORTCUT, "Diego Ramos", listOf(OperationalEvent("clock-in", "oi", tAfterFix, own = false))),
+                ),
+            )
+            val tOwnerCorrected = tAfterFix + 10_000L
+            assertNull(
+                OperationalMessageProcessor(db, clockFake, { true }, now = { tOwnerCorrected }, settings = clockSettings).process(
+                    OperationalBatch(
+                        chatRelogio,
+                        OperationalIdentitySource.SHORTCUT,
+                        "Diego Ramos",
+                        listOf(OperationalEvent("clock-owner", "Pode vir", tOwnerCorrected, own = true)),
+                    ),
+                ),
+            )
+            assertTrue("corte gravado com relógio adiantado não pode ignorar fala do dono após corrigir", requireNotNull(dao.messagingBinding(chatRelogio)).paused)
+            assertEquals("corte no futuro removido do disco não pode acordar quando o relógio real alcançá-lo", 0L, RobotWatchState(context).activeOwnSpeechCutoff(tAhead - 60_000L))
+        } finally {
+            MessagingSettings(context).clearLocalData()
+            RobotWatchState(context).recordOwnSpeechCutoff(0L)
+        }
+    }
+
+    @Test(timeout = 30_000)
+    fun `restore preserves loop-breaker pause reason only when binding remains paused`() = withDatabase { db ->
+        seedBackup(db)
+        val dao = db.dao()
+        dao.saveClient(ClientEntity("c-loop", "André Lopes", "+5534992000001"))
+        dao.saveClient(ClientEntity("c-loop-fixo", "Paulo Henrique", "+5534992000002"))
+        dao.saveClient(ClientEntity("c-loop-vencido", "Márcio Vieira", "+5534992000003"))
+        dao.saveClient(ClientEntity("c-ativo-streak", "Igor Farias", "+5534992000004"))
+        dao.saveClient(ClientEntity("c-dono-streak", "Eduardo Lima", "+5534992000005"))
+        dao.saveClient(ClientEntity("c-bloq-streak", "Nelson Castro", "+5534992000006"))
+
+        val t0 = 1_750_000_000_000L
+        val exportNow = t0 + 2 * PAUSE_AUTO_RESUME_MS
+        val restoreNow = exportNow + 60_000L
+
+        val chatLoop = "wa:" + "f1".repeat(32)
+        val chatLoopFixo = "wa:" + "f2".repeat(32)
+        val chatLoopVencido = "wa:" + "f3".repeat(32)
+        val chatAtivo = "wa:" + "f4".repeat(32)
+        val chatDono = "wa:" + "f5".repeat(32)
+        val chatBloqueado = "wa:" + "f6".repeat(32)
+
+        dao.saveMessagingBinding(MessagingBindingEntity(chatLoop, "André Lopes", "c-loop", paused = true, lastSeenAt = exportNow, invalidStreak = 3, pausedAt = exportNow - 600_000L))
+        dao.saveMessagingBinding(MessagingBindingEntity(chatLoopFixo, "Paulo Henrique", "c-loop-fixo", paused = true, lastSeenAt = exportNow, invalidStreak = 3, pausedAt = 0L))
+        dao.saveMessagingBinding(MessagingBindingEntity(chatLoopVencido, "Márcio Vieira", "c-loop-vencido", paused = true, lastSeenAt = t0, invalidStreak = 3, pausedAt = t0))
+        dao.saveMessagingBinding(MessagingBindingEntity(chatAtivo, "Igor Farias", "c-ativo-streak", paused = false, lastSeenAt = exportNow, invalidStreak = 2, pausedAt = 0L))
+        dao.saveMessagingBinding(MessagingBindingEntity(chatDono, "Eduardo Lima", "c-dono-streak", paused = true, lastSeenAt = exportNow, invalidStreak = 2, pausedAt = exportNow - 600_000L))
+        dao.saveMessagingBinding(MessagingBindingEntity(chatBloqueado, "Nelson Castro", "c-bloq-streak", paused = true, lastSeenAt = exportNow, blocked = true, invalidStreak = 3, pausedAt = 0L))
+
+        val exported = LocalDataTransfer(db, now = { exportNow }).exportJson()
+        val restoreTransfer = LocalDataTransfer(db, now = { restoreNow })
+        restoreTransfer.erase()
+        restoreTransfer.restoreJson(exported)
+
+        val loop = requireNotNull(dao.messagingBinding(chatLoop))
+        assertTrue(loop.paused)
+        assertEquals(OperationalMessageProcessor.LOOP_BREAKER_LIMIT, loop.invalidStreak)
+        assertEquals(restoreNow, loop.pausedAt)
+        val estadoLoop = estadoDaConversa(loop, null, emptySet(), restoreNow + 1_000L, roboGeralLigado = true)
+        assertEquals(ConversaEstado.NaoEntendeu(restoreNow + PAUSE_AUTO_RESUME_MS), estadoLoop)
+        assertEquals("O robô não entendeu", estadoLoop.seloComVoce())
+
+        val loopFixo = requireNotNull(dao.messagingBinding(chatLoopFixo))
+        assertTrue(loopFixo.paused)
+        assertEquals(OperationalMessageProcessor.LOOP_BREAKER_LIMIT, loopFixo.invalidStreak)
+        assertEquals(0L, loopFixo.pausedAt)
+        val estadoFixo = estadoDaConversa(loopFixo, null, emptySet(), restoreNow + 1_000L, roboGeralLigado = true)
+        assertEquals(ConversaEstado.NaoEntendeu(null), estadoFixo)
+        assertEquals("O robô não entendeu", estadoFixo.seloComVoce())
+
+        val vencido = requireNotNull(dao.messagingBinding(chatLoopVencido))
+        assertFalse(vencido.paused)
+        assertEquals(0, vencido.invalidStreak)
+        assertEquals(0L, vencido.pausedAt)
+
+        val ativo = requireNotNull(dao.messagingBinding(chatAtivo))
+        assertFalse(ativo.paused)
+        assertEquals(0, ativo.invalidStreak)
+
+        val dono = requireNotNull(dao.messagingBinding(chatDono))
+        assertTrue(dono.paused)
+        assertEquals(0, dono.invalidStreak)
+        assertEquals("Você respondeu", estadoDaConversa(dono, null, emptySet(), restoreNow + 1_000L, roboGeralLigado = true).seloComVoce())
+
+        val bloqueado = requireNotNull(dao.messagingBinding(chatBloqueado))
+        assertTrue(bloqueado.blocked)
+        assertEquals(0, bloqueado.invalidStreak)
+    }
+
+    @Test(timeout = 30_000)
+    fun `trailing garbage after a Barber Flow backup reports corrupted data instead of not Barber Flow`() = withDatabase { db ->
+        seedBackup(db)
+        val transfer = LocalDataTransfer(db)
+        val valid = transfer.exportJson()
+
+        for (corrupted in listOf(valid + "lixo", valid + "{}", valid + " 123")) {
+            val fromJson = runCatching { transfer.restoreJson(corrupted) }.exceptionOrNull() as? BackupValidationException
+            assertNotNull("esperava BackupValidationException para lixo no fim", fromJson)
+            assertEquals(BackupValidationError.CORRUPTED_DATA, fromJson!!.error)
+            assertTrue(fromJson.userMessage.contains("Nada foi alterado"))
+
+            val fromStream = runCatching {
+                transfer.validateBackupStream(ByteArrayInputStream(corrupted.toByteArray(Charsets.UTF_8)))
+            }.exceptionOrNull() as? BackupValidationException
+            assertNotNull("esperava BackupValidationException em streaming para lixo no fim", fromStream)
+            assertEquals(BackupValidationError.CORRUPTED_DATA, fromStream!!.error)
+        }
+        assertEquals("Pessoa fictícia", db.dao().client("client")?.name)
+        assertNotNull(db.dao().appointment("booking"))
+
+        for (foreign in listOf("""{"application":"Outro App"}lixo""", """{}lixo""")) {
+            val error = runCatching { transfer.validateBackup(foreign) }.exceptionOrNull() as? BackupValidationException
+            assertNotNull(error)
+            assertEquals(BackupValidationError.NOT_BARBER_FLOW, error!!.error)
         }
     }
 

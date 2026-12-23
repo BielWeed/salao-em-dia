@@ -121,6 +121,7 @@ import com.barberflow.app.ui.VoltarDaFolha
 import com.barberflow.app.ui.finishDespiteRotation
 import com.barberflow.app.ui.rememberFechamentoDaFolha
 import com.barberflow.app.ui.runInsideOverlay
+import com.barberflow.app.ui.askOnScreen
 import com.barberflow.app.ui.updateScreenAfterSave
 import com.barberflow.app.ui.shell.BarbeariaSection
 import com.barberflow.app.ui.shell.ScreenColumn
@@ -128,9 +129,7 @@ import com.barberflow.app.ui.shell.SubHeader
 import com.barberflow.app.ui.shell.TabHeader
 import com.barberflow.app.ui.theme.BarberColors
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import java.util.UUID
 
@@ -635,7 +634,7 @@ internal fun BarbeariaScreen(
                     )
                 ) {
                     is ActiveUpdateResult.NeedsConfirmation -> {
-                        withContext(Dispatchers.Main) {
+                        askOnScreen {
                             confirmDeactivateServiceId = targetId
                             confirmDeactivateServiceCount = result.futureCount
                         }
@@ -678,7 +677,7 @@ internal fun BarbeariaScreen(
                 )
             ) {
                 is ActiveUpdateResult.NeedsConfirmation -> {
-                    withContext(Dispatchers.Main) {
+                    askOnScreen {
                         confirmDeactivateProId = targetId
                         confirmDeactivateProCount = result.futureCount
                     }
@@ -782,7 +781,7 @@ internal fun BarbeariaScreen(
                             }
                         } catch (error: Exception) {
                             if (error !is CancellationException) {
-                                withContext(Dispatchers.Main) {
+                                updateScreenAfterSave {
                                     if (selectedProfessionalId == targetId && proNameBeingSaved == trimmed) {
                                         proNameBeingSaved = null
                                     }
@@ -790,7 +789,7 @@ internal fun BarbeariaScreen(
                             }
                             throw error
                         }
-                        withContext(Dispatchers.Main) {
+                        updateScreenAfterSave {
                             if (selectedProfessionalId == targetId) {
                                 lastSavedProName = trimmed
                                 proNameBeingSaved = null
@@ -801,6 +800,9 @@ internal fun BarbeariaScreen(
                         }
                         "Profissional salvo."
                     }
+                    true
+                } else {
+                    false
                 }
             },
             onToggleActive = { active ->
@@ -1135,10 +1137,13 @@ internal fun BarbeariaScreen(
                     null
                 },
             )
+            val serviceScroll = rememberScrollState()
+            val serviceErrorScroll = rememberRolagemDeErro(serviceScroll)
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .verticalScroll(rememberScrollState())
+                    .areaDeErro(serviceErrorScroll)
+                    .verticalScroll(serviceScroll)
                     .navigationBarsPadding()
                     .imePadding()
                     .padding(horizontal = 24.dp, vertical = 8.dp),
@@ -1199,7 +1204,7 @@ internal fun BarbeariaScreen(
                         capitalization = KeyboardCapitalization.Sentences,
                         imeAction = ImeAction.Next,
                     ),
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier.fillMaxWidth().campoDeErro(serviceErrorScroll, "nome"),
                 )
 
                 OutlinedTextField(
@@ -1226,7 +1231,7 @@ internal fun BarbeariaScreen(
                         keyboardType = KeyboardType.Number,
                         imeAction = ImeAction.Next,
                     ),
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier.fillMaxWidth().campoDeErro(serviceErrorScroll, "duracao"),
                 )
 
                 OutlinedTextField(
@@ -1256,7 +1261,7 @@ internal fun BarbeariaScreen(
                         keyboardType = KeyboardType.Decimal,
                         imeAction = ImeAction.Done,
                     ),
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier.fillMaxWidth().campoDeErro(serviceErrorScroll, "preco"),
                 )
 
                 val selectedServiceProIds = remember(serviceProfessionalIdsJson) { decodeIdSet(serviceProfessionalIdsJson) }
@@ -1467,6 +1472,13 @@ internal fun BarbeariaScreen(
                                 priceChangeNotice?.let { throw FeedbackNotice(listOfNotNull(it, linkGap).joinToString(" ")) }
                                 savedOrWarn(result, linkGap)
                             }
+                        } else {
+                            val firstErrorField = when {
+                                nameError != null -> "nome"
+                                parsedDuration == null -> "duracao"
+                                else -> "preco"
+                            }
+                            serviceErrorScroll.mostrar(firstErrorField)
                         }
                     },
                     shape = MaterialTheme.shapes.medium,
@@ -1546,10 +1558,13 @@ internal fun BarbeariaScreen(
                     null
                 },
             )
+            val newProScroll = rememberScrollState()
+            val newProErrorScroll = rememberRolagemDeErro(newProScroll)
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .verticalScroll(rememberScrollState())
+                    .areaDeErro(newProErrorScroll)
+                    .verticalScroll(newProScroll)
                     .navigationBarsPadding()
                     .imePadding()
                     .padding(horizontal = 24.dp, vertical = 8.dp),
@@ -1585,7 +1600,7 @@ internal fun BarbeariaScreen(
                         capitalization = KeyboardCapitalization.Words,
                         imeAction = ImeAction.Done,
                     ),
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier.fillMaxWidth().campoDeErro(newProErrorScroll, "nome"),
                 )
 
                 val selectedNewProServiceIds = remember(newProServiceIdsJson) { decodeIdSet(newProServiceIdsJson) }
@@ -1670,7 +1685,7 @@ internal fun BarbeariaScreen(
                                             )
                                         }
                                     }
-                                    withContext(Dispatchers.Main) {
+                                    updateScreenAfterSave {
                                         savingNewProId = null
                                         newProSheetOpen = false
                                         newProName = ""
@@ -1683,6 +1698,8 @@ internal fun BarbeariaScreen(
                                     "Cadastro salvo. Toque no nome para configurar o expediente."
                                 }
                             }
+                        } else {
+                            newProErrorScroll.mostrar("nome")
                         }
                     },
                     shape = MaterialTheme.shapes.medium,
@@ -1874,16 +1891,18 @@ private fun ProfessionalDetailView(
     nameError: String?,
     selectedServiceIds: Set<String>,
     onNameChange: (String) -> Unit,
-    onSaveName: () -> Unit,
+    onSaveName: () -> Boolean,
     onToggleActive: (Boolean) -> Unit,
     onToggleService: (String, Boolean) -> Unit,
     onSaveServices: () -> Unit,
     onUnsavedScheduleChange: (Boolean) -> Unit,
     onBack: () -> Unit,
 ) {
+    val detailScroll = rememberScrollState()
+    val detailErrorScroll = rememberRolagemDeErro(detailScroll)
     Column(Modifier.fillMaxSize()) {
         SubHeader(title = professional.name, onBack = onBack)
-        ScreenColumn {
+        ScreenColumn(Modifier.areaDeErro(detailErrorScroll), detailScroll) {
             Surface(
                 modifier = Modifier.fillMaxWidth(),
                 shape = MaterialTheme.shapes.medium,
@@ -1912,12 +1931,16 @@ private fun ProfessionalDetailView(
                             capitalization = KeyboardCapitalization.Words,
                             imeAction = ImeAction.Done,
                         ),
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier.fillMaxWidth().campoDeErro(detailErrorScroll, "nome"),
                     )
 
                     Button(
                         enabled = !host.busy,
-                        onClick = onSaveName,
+                        onClick = {
+                            if (!onSaveName()) {
+                                detailErrorScroll.mostrar("nome")
+                            }
+                        },
                         shape = MaterialTheme.shapes.medium,
                         modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
                     ) {

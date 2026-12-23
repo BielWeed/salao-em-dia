@@ -120,7 +120,7 @@ internal fun estadoDaConversa(
 }
 
 /** A hora em que a pausa vence, no mesmo critério do [pauseExpired]; nulo quando a pausa não vence sozinha. */
-private fun voltaEmDaPausa(binding: MessagingBindingEntity, session: ConversationSessionEntity?): Long? =
+internal fun voltaEmDaPausa(binding: MessagingBindingEntity, session: ConversationSessionEntity?): Long? =
     if (binding.paused && binding.pausedAt > 0 && !isUnansweredHumanLimitPause(binding, session)) {
         binding.pausedAt + PAUSE_AUTO_RESUME_MS
     } else {

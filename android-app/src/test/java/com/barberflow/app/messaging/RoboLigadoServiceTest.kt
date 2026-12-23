@@ -384,6 +384,7 @@ class RoboLigadoServiceTest {
             MessagingSettings(context).operationalEnabled = false
             assertFalse(KeepAlive.start(context))
             MessagingSettings(context).operationalEnabled = true
+            MessagingSettings(context).paused = false // religar deixa o robô pausado
 
             KeepAlive.starter = { _, _ -> throw ForegroundServiceStartNotAllowedException("app em segundo plano") }
             assertFalse(KeepAlive.start(context))
@@ -408,23 +409,78 @@ class RoboLigadoServiceTest {
             assertTrue(state.keepAliveFailure!!.contains("SecurityException"))
             assertEquals(2, ShadowLog.getLogsForTag("KeepAlive").size)
 
-            // Reconcile também só gasta keepAliveStoppedForLicense quando o pedido é aceito.
+            // Reconcile com licença válida e início recusado limpa keepAliveStoppedForLicense e liga keepAliveStartRefused.
             state.keepAliveStoppedForLicense = true
             KeepAlive.reconcile(context)
-            assertTrue("reconcile com início recusado preserva a marca", state.keepAliveStoppedForLicense)
+            assertFalse("reconcile com licença válida limpa keepAliveStoppedForLicense", state.keepAliveStoppedForLicense)
+            assertTrue("reconcile com início recusado liga keepAliveStartRefused", state.keepAliveStartRefused)
 
             KeepAlive.starter = { _, _ -> }
             assertTrue(KeepAlive.start(context))
             assertNull(state.keepAliveFailure)
             assertEquals(0L, state.keepAliveFailureAt)
+            assertFalse("início aceito apaga keepAliveStartRefused", state.keepAliveStartRefused)
             val genAfterClear = sharedPrefsMemoryGeneration(prefs)
             assertTrue(KeepAlive.start(context))
             assertEquals("limpeza já vazia não toca no disco", genAfterClear, sharedPrefsMemoryGeneration(prefs))
 
+            state.keepAliveStoppedForLicense = true
             KeepAlive.reconcile(context)
-            assertFalse("reconcile com início aceito gasta a marca", state.keepAliveStoppedForLicense)
+            assertFalse("reconcile com início aceito gasta keepAliveStoppedForLicense", state.keepAliveStoppedForLicense)
         } finally {
             ShadowLog.clear()
         }
+    }
+
+    @Test fun `accepted start clears keepAliveStartRefused from any path and keeps keepAliveStoppedForLicense set by the service on expired license`() {
+        val state = RobotWatchState(context)
+
+        // 1) Início aceito diretamente por KeepAlive.start (ex.: abrir o app ou ligar o robô) apaga a recusa.
+        state.keepAliveStartRefused = true
+        KeepAlive.starter = { _, _ -> }
+        assertTrue(KeepAlive.start(context))
+        assertFalse("início aceito por qualquer caminho apaga keepAliveStartRefused", state.keepAliveStartRefused)
+        KeepAlive.startHandled()
+
+        // 2) Corrida com RoboLigadoService.kt:52 em KeepAlive.start: o serviço nasce, vê licença vencida e liga a marca de licença.
+        state.keepAliveStartRefused = true
+        state.keepAliveStoppedForLicense = false
+        robotLicenseProvider = { false }
+        var startedService: Service? = null
+        KeepAlive.starter = { _, intent ->
+            startedService = service().also { it.onStartCommand(intent, 0, 1) }
+        }
+        assertTrue("o Android aceitou o início do serviço", KeepAlive.start(context))
+        assertTrue("o serviço se desligou ao ver a licença vencida", shadowOf(requireNotNull(startedService)).isStoppedBySelf)
+        assertFalse("início aceito apaga keepAliveStartRefused", state.keepAliveStartRefused)
+        assertTrue(
+            "aceite de KeepAlive.start não pode apagar keepAliveStoppedForLicense ligada por RoboLigadoService",
+            state.keepAliveStoppedForLicense,
+        )
+
+        // 3) Mesma corrida durante KeepAlive.reconcile (licença vence entre reconcile e o serviço subir).
+        state.keepAliveStoppedForLicense = true
+        state.keepAliveStartRefused = true
+        var licenseReads = 0
+        robotLicenseProvider = { ++licenseReads == 1 }
+        KeepAlive.reconcile(context)
+        assertFalse("início aceito em reconcile apaga keepAliveStartRefused", state.keepAliveStartRefused)
+        assertTrue(
+            "reconcile não pode apagar keepAliveStoppedForLicense ligada pelo serviço na corrida",
+            state.keepAliveStoppedForLicense,
+        )
+
+        // 4) Mesma corrida durante RobotWatchdog.onBootOrUpdate.
+        state.keepAliveStoppedForLicense = true
+        state.keepAliveStartRefused = true
+        licenseReads = 0
+        robotLicenseProvider = { ++licenseReads == 1 }
+        RobotWatchdog.onBootOrUpdate(context)
+        assertFalse("início aceito no boot apaga keepAliveStartRefused", state.keepAliveStartRefused)
+        assertTrue(
+            "onBootOrUpdate não pode apagar keepAliveStoppedForLicense ligada pelo serviço na corrida",
+            state.keepAliveStoppedForLicense,
+        )
+        RobotWatchdog.cancel(context)
     }
 }

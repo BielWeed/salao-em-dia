@@ -23,7 +23,10 @@ import com.barberflow.app.contatos.ehConversaDaDonaSemCliente
 import com.barberflow.app.contatos.ehConversaDevolvidaReconhecivel
 import com.barberflow.app.contatos.isContactPreBlock
 import com.barberflow.app.data.*
+import com.barberflow.app.messaging.FUTURE_GENERATION_TOLERANCE_MS
+import com.barberflow.app.messaging.OperationalMessageProcessor
 import com.barberflow.app.messaging.PAUSE_AUTO_RESUME_MS
+import com.barberflow.app.messaging.RobotWatchState
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
@@ -158,6 +161,7 @@ class LocalDataTransfer(
         internal val blocks: List<TimeBlockEntity>,
         internal val appointments: List<AppointmentEntity>,
         internal val bindings: List<MessagingBindingEntity>,
+        internal val humanSessions: List<ConversationSessionEntity>,
         internal val ownerMarkEvents: List<InboundEventEntity>,
         internal val restoredPreferences: ConversationPreferencesEntity?,
         internal val settings: BotSettingsEntity,
@@ -193,8 +197,14 @@ class LocalDataTransfer(
         val lastSeenAt: Long,
         val automationSince: Long = 0L,
         val lastProcessedAt: Long = 0L,
+        val invalidStreak: Int = 0,
         /** null = cópia anterior à v15 do banco (sem o campo); 0 = pausa que só sai com "Devolver"; > 0 = pausa de 1 hora. */
         val pausedAt: Long? = null,
+    )
+
+    private data class RawHumanSession(
+        val clientId: String,
+        val updatedAt: Long,
     )
 
     private class ParsedTables(
@@ -210,6 +220,7 @@ class LocalDataTransfer(
         val blocks: List<TimeBlockEntity>,
         val rawAppointments: List<RawAppointment>,
         val rawBindings: List<RawBinding>,
+        val rawHumanSessions: Map<String, RawHumanSession>,
         val restoredPreferences: ConversationPreferencesEntity?,
         val settings: BotSettingsEntity?,
     )
@@ -505,6 +516,7 @@ class LocalDataTransfer(
                     // Historical intervals survive changes to service duration, active flags and working hours.
                     validated.appointments.forEach { dao.insertAppointment(it) }
                     validated.bindings.forEach { dao.saveMessagingBinding(it) }
+                    validated.humanSessions.forEach { dao.saveConversation(it) }
                     validated.ownerMarkEvents.forEach { dao.insertEvent(it) }
                     validated.restoredPreferences?.let { dao.saveConversationPreferences(it) }
                     dao.saveSettings(validated.settings)
@@ -514,23 +526,32 @@ class LocalDataTransfer(
                 throw BackupValidationException(BackupValidationError.OUT_OF_MEMORY, cause = oom)
             }
             if (targetContext != null) {
-                try {
+                val encaixeSaved = try {
                     val restoredPermitirEncaixe = validated.permitirEncaixe
-                    val saved = if (restoredPermitirEncaixe != null) {
+                    if (restoredPermitirEncaixe != null) {
                         salvarPermitirEncaixe(targetContext, restoredPermitirEncaixe)
                     } else {
                         limparPermitirEncaixe(targetContext)
                     }
-                    if (saved) RestoreCompletion.COMPLETE else RestoreCompletion.PREFERENCES_CLEANUP_PENDING
                 } catch (cancelled: CancellationException) {
                     throw cancelled
-                } catch (_: OutOfMemoryError) {
-                    // The database transaction has already committed. Never claim rollback here.
-                    RestoreCompletion.PREFERENCES_CLEANUP_PENDING
                 } catch (_: Throwable) {
                     // The database transaction has already committed. Never claim rollback here. Qualquer Error (não só OOM)
                     // cai aqui: se subisse, undoPauseIfItFailed o trataria como falha ANTES de gravar (desfaria a pausa e
                     // pularia o reset da memória do robô) com o banco já trocado.
+                    false
+                }
+                // Esvaziou `outbox`: registra o corte em "robot_watch" para ecos velhos do robô não pausarem conversas novas.
+                val cutoffSaved = try {
+                    RobotWatchState(targetContext).recordOwnSpeechCutoff(now().coerceAtLeast(0L))
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Throwable) {
+                    false
+                }
+                if (encaixeSaved && cutoffSaved) {
+                    RestoreCompletion.COMPLETE
+                } else {
                     RestoreCompletion.PREFERENCES_CLEANUP_PENDING
                 }
             } else {
@@ -733,13 +754,22 @@ class LocalDataTransfer(
             }
             stream.endObject()
 
+            val trailingError = if (identifiedBarberFlow) {
+                BackupValidationError.CORRUPTED_DATA
+            } else {
+                BackupValidationError.NOT_BARBER_FLOW
+            }
             val trailing = try {
                 stream.peek()
+            } catch (e: BackupValidationException) {
+                throw e
             } catch (e: MalformedJsonException) {
-                throw BackupValidationException(BackupValidationError.NOT_BARBER_FLOW, cause = e)
+                throw BackupValidationException(trailingError, cause = e)
+            } catch (e: java.io.IOException) {
+                throw BackupValidationException(trailingError, cause = e)
             }
             if (trailing != JsonToken.END_DOCUMENT) {
-                throw BackupValidationException(BackupValidationError.NOT_BARBER_FLOW)
+                throw BackupValidationException(trailingError)
             }
 
             if (application != "Salão em Dia") {
@@ -823,6 +853,7 @@ class LocalDataTransfer(
         val blocks = ArrayList<TimeBlockEntity>()
         val rawAppointments = ArrayList<RawAppointment>()
         val rawBindings = ArrayList<RawBinding>()
+        val rawHumanSessions = HashMap<String, RawHumanSession>()
         var restoredPreferences: ConversationPreferencesEntity? = null
         var settings: BotSettingsEntity? = null
 
@@ -944,8 +975,12 @@ class LocalDataTransfer(
                     }
                     stream.endArray()
                 }
+                "conversation_sessions" -> {
+                    // Só as sessões HUMAN voltam (para manter quem pediu o barbeiro); todas as outras e valores estranhos são ignorados sem contar no limite.
+                    readHumanSessions(stream, nowMs, rawHumanSessions)
+                }
                 else -> {
-                    // Runtime/audit tables (outbox, conversation_sessions, reminders, local_audit_events,
+                    // Runtime/audit tables (outbox, reminders, local_audit_events,
                     // conversation_menus, message_templates) are never restored and are skipped in streaming.
                     stream.skipValue()
                 }
@@ -965,6 +1000,7 @@ class LocalDataTransfer(
             blocks = blocks,
             rawAppointments = rawAppointments,
             rawBindings = rawBindings,
+            rawHumanSessions = rawHumanSessions,
             restoredPreferences = restoredPreferences,
             settings = settings,
         )
@@ -1021,12 +1057,27 @@ class LocalDataTransfer(
             .filter { it.kind == OwnerMarkKind.DEVOLVIDA }
             .mapTo(HashSet()) { it.key }
         val ownerMarkEvents = ArrayList<InboundEventEntity>()
+        val humanSessions = ArrayList<ConversationSessionEntity>()
         val bindings = parsed.rawBindings.mapNotNull { raw ->
             val resolvedClientId = raw.clientId?.takeIf { id -> id in clientIds }
+            val matchingHumanSession = if (!raw.blocked && resolvedClientId != null) {
+                parsed.rawHumanSessions[raw.conversationId]?.takeIf { it.clientId == resolvedClientId }
+            } else {
+                null
+            }
+            // Pedido de barbeiro ainda sem resposta pausado por limite nunca expira sozinho (mesma regra de isUnansweredHumanLimitPause).
+            val unansweredHumanLimitPause = !raw.blocked &&
+                raw.wasPaused &&
+                matchingHumanSession != null &&
+                raw.invalidStreak >= OperationalMessageProcessor.LOOP_BREAKER_LIMIT
             // Pausa de 1 hora que já tinha vencido quando a cópia foi feita: na tela ela já aparecia como "robô ativo"
             // (a volta no banco só acontece quando o cliente escreve). Restaurar não pode pausar de novo por mais 1 hora.
-            // Bloqueada, pausa sem prazo (pausedAt = 0) e cópia antiga sem o campo (null) seguem como estavam.
-            val pauseAlreadyExpired = !raw.blocked && raw.wasPaused && raw.pausedAt != null && raw.pausedAt > 0L &&
+            // Bloqueada, pausa sem prazo (pausedAt = 0), pedido de barbeiro pausado por limite e cópia antiga sem o campo (null) seguem como estavam.
+            val pauseAlreadyExpired = !raw.blocked &&
+                raw.wasPaused &&
+                !unansweredHumanLimitPause &&
+                raw.pausedAt != null &&
+                raw.pausedAt > 0L &&
                 exportedAtMs - raw.pausedAt >= PAUSE_AUTO_RESUME_MS
             val wasPaused = raw.wasPaused && !pauseAlreadyExpired
             val manuallyPausedUnlinked = databaseVersion >= 11L && raw.clientId == null && wasPaused
@@ -1041,11 +1092,39 @@ class LocalDataTransfer(
                 automationSince = nowMs,
                 lastProcessedAt = 0L,
                 blocked = raw.blocked,
-                invalidStreak = 0,
+                // Preserva o motivo "O robô não entendeu" só quando o vínculo restaurado continua pausado.
+                invalidStreak = if (!raw.blocked && wasPaused && raw.invalidStreak >= OperationalMessageProcessor.LOOP_BREAKER_LIMIT) {
+                    OperationalMessageProcessor.LOOP_BREAKER_LIMIT
+                } else {
+                    0
+                },
                 // Pausa de 1 hora restaurada recomeça o prazo a partir da restauração; pausa que só sai com "Devolver"
-                // (pausedAt = 0 na cópia) continua assim; cópia antiga sem o campo trata a pausa como de 1 hora; bloqueada nunca expira.
-                pausedAt = if (!raw.blocked && wasPaused && (raw.pausedAt == null || raw.pausedAt > 0L)) nowMs else 0L,
+                // (pausedAt = 0 na cópia ou pedido de barbeiro pausado por limite) continua assim; cópia antiga sem o campo
+                // trata a pausa comum como de 1 hora; bloqueada nunca expira.
+                pausedAt = if (!raw.blocked && wasPaused && !unansweredHumanLimitPause && (raw.pausedAt == null || raw.pausedAt > 0L)) {
+                    nowMs
+                } else {
+                    0L
+                },
             )
+            if (matchingHumanSession != null && !pauseAlreadyExpired && resolvedClientId != null) {
+                humanSessions.add(
+                    ConversationSessionEntity(
+                        conversationId = raw.conversationId,
+                        clientId = resolvedClientId,
+                        step = "HUMAN",
+                        service = null,
+                        professional = null,
+                        date = null,
+                        time = null,
+                        paused = false,
+                        updatedAt = matchingHumanSession.updatedAt,
+                        bookingKey = "",
+                        mode = "BOOK",
+                        targetAppointmentId = null,
+                    ),
+                )
+            }
             // Conversa criada só pela fala da dona (ou já devolvida/restaurada antes, com marca devolvida: da mesma geração)
             // volta com automationSince = nowMs para não reprocessar histórico; a marca preserva o reconhecimento na primeira
             // mensagem sem confundir com conversa separada (automationSince > 0 sem marca devolvida: da geração).
@@ -1101,6 +1180,7 @@ class LocalDataTransfer(
             blocks = parsed.blocks,
             appointments = appointments,
             bindings = bindings,
+            humanSessions = humanSessions,
             ownerMarkEvents = ownerMarkEvents,
             restoredPreferences = parsed.restoredPreferences,
             settings = parsed.settings ?: BotSettingsEntity(paused = true),
@@ -1361,6 +1441,7 @@ class LocalDataTransfer(
         var lastSeenAt = 0L
         var automationSince = 0L
         var lastProcessedAt = 0L
+        var invalidStreak = 0
         var pausedAt: Long? = null
         while (stream.hasNext()) {
             when (stream.nextName()) {
@@ -1386,7 +1467,7 @@ class LocalDataTransfer(
                 }
                 "automationSince" -> automationSince = if (skipIfNull(stream)) 0L else readStrictLong(stream, "automationSince")
                 "lastProcessedAt" -> lastProcessedAt = if (skipIfNull(stream)) 0L else readStrictLong(stream, "lastProcessedAt")
-                "invalidStreak" -> if (!skipIfNull(stream)) readStrictInt(stream, "invalidStreak")
+                "invalidStreak" -> invalidStreak = if (skipIfNull(stream)) 0 else readStrictInt(stream, "invalidStreak")
                 "pausedAt" -> {
                     if (skipIfNull(stream)) {
                         pausedAt = null
@@ -1412,8 +1493,80 @@ class LocalDataTransfer(
             lastSeenAt = lastSeenAt,
             automationSince = automationSince,
             lastProcessedAt = lastProcessedAt,
+            invalidStreak = invalidStreak,
             pausedAt = pausedAt,
         )
+    }
+
+    private fun readHumanSessions(
+        stream: JsonStream,
+        nowMs: Long,
+        out: MutableMap<String, RawHumanSession>,
+    ) {
+        stream.beginArray()
+        while (stream.hasNext()) {
+            if (stream.peek() != JsonToken.BEGIN_OBJECT) {
+                stream.skipValue()
+                continue
+            }
+            stream.beginObject()
+            var conversationId: String? = null
+            var clientId: String? = null
+            var step: String? = null
+            var updatedAt: Long? = null
+            while (stream.hasNext()) {
+                when (stream.nextName()) {
+                    "conversationId" -> {
+                        conversationId = if (stream.peek() == JsonToken.STRING) {
+                            stream.nextString()
+                        } else {
+                            stream.skipValue()
+                            null
+                        }
+                    }
+                    "clientId" -> {
+                        clientId = if (stream.peek() == JsonToken.STRING) {
+                            stream.nextString()
+                        } else {
+                            stream.skipValue()
+                            null
+                        }
+                    }
+                    "step" -> {
+                        step = if (stream.peek() == JsonToken.STRING) {
+                            stream.nextString()
+                        } else {
+                            stream.skipValue()
+                            null
+                        }
+                    }
+                    "updatedAt" -> {
+                        updatedAt = if (stream.peek() == JsonToken.NUMBER) {
+                            stream.nextString().toLongOrNull()
+                        } else {
+                            stream.skipValue()
+                            null
+                        }
+                    }
+                    else -> stream.skipValue()
+                }
+            }
+            stream.endObject()
+            if (step == "HUMAN" &&
+                conversationId != null &&
+                WA_CONVERSATION_ID.matches(conversationId) &&
+                !clientId.isNullOrBlank()
+            ) {
+                val safeUpdatedAt = when {
+                    updatedAt == null || updatedAt <= 0L -> 0L
+                    updatedAt - nowMs > FUTURE_GENERATION_TOLERANCE_MS -> 0L
+                    updatedAt > nowMs -> nowMs
+                    else -> updatedAt
+                }
+                out.putIfAbsent(conversationId, RawHumanSession(clientId = clientId, updatedAt = safeUpdatedAt))
+            }
+        }
+        stream.endArray()
     }
 
     private fun readConversationPreferencesRow(stream: JsonStream): ConversationPreferencesEntity {
@@ -1695,14 +1848,25 @@ class LocalDataTransfer(
             val limpeza = if (targetContext != null) {
                 // O banco já foi apagado: falha ao limpar a preferência de encaixe NUNCA pode subir como "dados preservados"
                 // (nem pular a parada do robô, que vem depois). Vira "limpeza pendente", como na restauração.
-                try {
-                    if (limparPermitirEncaixe(targetContext)) RestoreCompletion.COMPLETE else RestoreCompletion.PREFERENCES_CLEANUP_PENDING
+                val encaixeLimpo = try {
+                    limparPermitirEncaixe(targetContext)
                 } catch (cancelled: CancellationException) {
                     throw cancelled
-                } catch (_: OutOfMemoryError) {
-                    RestoreCompletion.PREFERENCES_CLEANUP_PENDING
                 } catch (_: Throwable) {
                     // Idem à restauração: o banco já foi apagado, então qualquer Error é limpeza pendente, nunca "falhou antes".
+                    false
+                }
+                // Esvaziou `outbox`: registra o corte em "robot_watch" para ecos velhos do robô não pausarem conversas novas.
+                val cutoffGravado = try {
+                    RobotWatchState(targetContext).recordOwnSpeechCutoff(now().coerceAtLeast(0L))
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Throwable) {
+                    false
+                }
+                if (encaixeLimpo && cutoffGravado) {
+                    RestoreCompletion.COMPLETE
+                } else {
                     RestoreCompletion.PREFERENCES_CLEANUP_PENDING
                 }
             } else {

@@ -32,12 +32,11 @@ import com.barberflow.app.agenda.AgendaTimePickerDialog
 import com.barberflow.app.agenda.agendaNowEpochMs
 import com.barberflow.app.data.*
 import com.barberflow.app.ui.FeedbackNotice
+import com.barberflow.app.ui.askOnScreen
 import com.barberflow.app.ui.finishDespiteRotation
 import com.barberflow.app.ui.updateScreenAfterSave
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.withContext
 import java.time.*
 import java.time.format.DateTimeFormatter
 import java.util.Locale
@@ -439,7 +438,26 @@ fun TeamSchedulePanel(
             first = { ScheduleTime("Início do intervalo", lunchStart, !busy, it) { savingDraftSignature = null; lunchStart = it } },
             second = { ScheduleTime("Fim do intervalo", lunchEnd, !busy, it) { savingDraftSignature = null; lunchEnd = it } },
         )
-        Button(enabled = !busy && selected.isNotEmpty() && dayMask != 0, onClick = {
+        val jornadaFalta = when {
+            selected.isEmpty() -> if (professionals.isEmpty()) {
+                "Cadastre um profissional para salvar."
+            } else {
+                "Escolha um profissional para salvar."
+            }
+            dayMask == 0 -> "Marque pelo menos um dia para salvar."
+            else -> null
+        }
+        if (jornadaFalta != null) {
+            Text(
+                text = jornadaFalta,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        Button(
+            enabled = !busy && selected.isNotEmpty() && dayMask != 0,
+            modifier = Modifier.semantics { jornadaFalta?.let { stateDescription = it } },
+            onClick = {
             val person = selected
             val replace = editing
             val mask = dayMask
@@ -473,7 +491,7 @@ fun TeamSchedulePanel(
                     }
                 } catch (error: Exception) {
                     if (error !is CancellationException) {
-                        withContext(Dispatchers.Main) {
+                        updateScreenAfterSave {
                             if (savingDraftSignature == expectedDraftSignature) {
                                 savingDraftSignature = null
                             }
@@ -483,7 +501,7 @@ fun TeamSchedulePanel(
                 }
                 when (result) {
                     is ScheduleSaveResult.NeedsConfirmation -> {
-                        withContext(Dispatchers.Main) {
+                        askOnScreen {
                             savingDraftSignature = null
                             pendingAction = PendingScheduleAction.SaveDraft(
                                 professionalId = person,
@@ -535,7 +553,7 @@ fun TeamSchedulePanel(
                                                     zone = zone,
                                                     nowEpochMs = scheduleNowEpochMs(),
                                                 )
-                                                withContext(Dispatchers.Main) {
+                                                askOnScreen {
                                                     pendingAction = PendingScheduleAction.RemoveWorkingHours(
                                                         professionalId = person,
                                                         workingHoursId = rowId,
@@ -578,7 +596,22 @@ fun TeamSchedulePanel(
             second = { ScheduleTime("Fim", blockEnd, !busy, it, allowEndOfDay = true) { savingBlockSignature = null; blockEnd = it } },
         )
         Text("Agendamentos já marcados não são cancelados. Confira a agenda ao criar uma folga.")
-        Button(enabled = !busy && selected.isNotEmpty(), onClick = {
+        val bloqueioFalta = when {
+            selected.isNotEmpty() -> null
+            professionals.isEmpty() -> "Cadastre um profissional para salvar."
+            else -> "Escolha um profissional para salvar."
+        }
+        if (bloqueioFalta != null) {
+            Text(
+                text = bloqueioFalta,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        Button(
+            enabled = !busy && selected.isNotEmpty(),
+            modifier = Modifier.semantics { bloqueioFalta?.let { stateDescription = it } },
+            onClick = {
             val person = selected
             val date = LocalDate.parse(dateValue)
             val full = allDay
@@ -610,7 +643,7 @@ fun TeamSchedulePanel(
                     saveResult to computedRange
                 } catch (error: Exception) {
                     if (error !is CancellationException) {
-                        withContext(Dispatchers.Main) {
+                        updateScreenAfterSave {
                             if (savingBlockSignature == expectedBlockSignature) {
                                 savingBlockSignature = null
                             }
@@ -620,7 +653,7 @@ fun TeamSchedulePanel(
                 }
                 when (result) {
                     is ScheduleSaveResult.NeedsConfirmation -> {
-                        withContext(Dispatchers.Main) {
+                        askOnScreen {
                             savingBlockSignature = null
                             pendingAction = PendingScheduleAction.SaveBlock(
                                 professionalId = person,
@@ -688,7 +721,7 @@ fun TeamSchedulePanel(
                                     )
                                     when (result) {
                                         is ScheduleSaveResult.NeedsConfirmation -> {
-                                            withContext(Dispatchers.Main) {
+                                            askOnScreen {
                                                 pendingAction = activePending.copy(affectedCount = result.affectedCount)
                                             }
                                             ""
@@ -810,7 +843,7 @@ fun TeamSchedulePanel(
                                     }
                                 } catch (error: Exception) {
                                     if (error !is CancellationException) {
-                                        withContext(Dispatchers.Main) {
+                                        updateScreenAfterSave {
                                             if (savingBlockSignature == expectedBlockSignature) {
                                                 savingBlockSignature = null
                                             }

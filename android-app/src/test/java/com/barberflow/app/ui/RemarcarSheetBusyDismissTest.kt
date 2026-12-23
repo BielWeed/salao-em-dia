@@ -23,6 +23,7 @@ import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.text.AnnotatedString
 import androidx.room.Room
+import androidx.room.RoomDatabase
 import androidx.test.core.app.ApplicationProvider
 import com.barberflow.app.OperationalApp
 import com.barberflow.app.OperationalDataFlows
@@ -65,7 +66,9 @@ import java.time.LocalDateTime
 import java.time.LocalTime
 import java.time.ZoneId
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executor
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.concurrent.thread
 
 class RemarcarSheetBusyTestActivity : ComponentActivity() {
@@ -1100,5 +1103,208 @@ class RemarcarSheetBusyDismissTest {
             start16,
             runBlocking { db.dao().appointment("a1")?.startsAtEpochMs },
         )
+    }
+
+    @Test
+    fun `rotating while rescheduling closes sheet and shows Agendamento atualizado once`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val segurarUpdate = AtomicBoolean(false)
+        val gravando = CountDownLatch(1)
+        val soltar = CountDownLatch(1)
+        val dbLocal = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java)
+            .setQueryCallback(
+                RoomDatabase.QueryCallback { sql, _ ->
+                    if (sql.startsWith("UPDATE", ignoreCase = true) &&
+                        sql.contains("appointments", ignoreCase = true) &&
+                        segurarUpdate.compareAndSet(true, false)
+                    ) {
+                        gravando.countDown()
+                        soltar.segura()
+                    }
+                },
+                Executor { it.run() },
+            )
+            .build()
+        dbLocal.openHelper.writableDatabase
+        try {
+            val start10 = LocalDateTime.of(day, LocalTime.of(10, 0)).atZone(zone).toInstant().toEpochMilli()
+            val start14 = LocalDateTime.of(day, LocalTime.of(14, 0)).atZone(zone).toInstant().toEpochMilli()
+            val duration = 1_800_000L
+            val client = ClientEntity("c-rem", "Otávio Mendes", "34993334455")
+            val pro = ProfessionalEntity("p-rem", "Breno")
+            val service = ServiceEntity("s-rem", "Corte degradê", 30, 4_500L)
+            val wh = WorkingHoursEntity("w-rem", "p-rem", day.dayOfWeek.value, 9 * 60, 18 * 60)
+            val appt = AppointmentEntity("a-rem", "c-rem", "p-rem", "s-rem", start14, start14 + duration, "CONFIRMED")
+            runBlocking {
+                dbLocal.dao().saveClient(client)
+                dbLocal.dao().saveProfessional(pro)
+                dbLocal.dao().saveService(service)
+                dbLocal.dao().saveWorkingHours(wh)
+                dbLocal.dao().insertAppointment(appt)
+            }
+            val flows = OperationalDataFlows(
+                services = { MutableStateFlow(listOf(service)) },
+                professionals = { MutableStateFlow(listOf(pro)) },
+                clients = { MutableStateFlow(listOf(client)) },
+                appointments = { dbLocal.dao().appointments().onStart { emit(listOf(appt)) } },
+                workingHours = { MutableStateFlow(listOf(wh)) },
+                timeBlocks = { MutableStateFlow(emptyList()) },
+                messagingBindings = { MutableStateFlow(emptyList()) },
+                settings = { MutableStateFlow(null) },
+            )
+            val initialInAgenda = AppNavigationState().navigate(Destination.Tab(MainTab.AGENDA))
+            val activity = launch { OperationalApp(db = dbLocal, initialState = initialInAgenda, dataFlows = flows) }
+            activity.shows("Otávio Mendes")
+            activity.click("Otávio Mendes")
+            activity.click("Remarcar horário")
+            activity.shows("Confirmar novo horário", "10:00")
+            activity.click("10:00")
+
+            val rotated: RemarcarSheetBusyTestActivity
+            try {
+                segurarUpdate.set(true)
+                activity.click("Confirmar novo horário")
+                assertTrue("esperava a remarcação entrar no banco", gravando.await(10, TimeUnit.SECONDS))
+                rotated = recreateActivity()
+                rotated.shows("Confirmar novo horário")
+                assertTrue(
+                    "Confirmar novo horário precisa continuar desabilitado enquanto grava após o giro",
+                    rotated.isDisabled("Confirmar novo horário"),
+                )
+            } finally {
+                soltar.countDown()
+            }
+
+            assertEquals(
+                start10,
+                awaitDb({ dbLocal.dao().appointment("a-rem")?.startsAtEpochMs }, { it == start10 }),
+            )
+            rotated.shows("10:00", "Otávio Mendes", "Agendamento atualizado.")
+            awaitCondition("folha de remarcar precisa fechar sozinha após concluir a gravação") {
+                roots(rotated).size == 1 && texts(rotated).none { it == "Confirmar novo horário" || it == "Remarcar horário" }
+            }
+            val noticeCount = roots(rotated).sumOf { root ->
+                root.walk().count { node ->
+                    node.config.getOrNull(SemanticsProperties.Text).orEmpty().any { it.text == "Agendamento atualizado." }
+                }
+            }
+            assertEquals("o aviso precisa aparecer uma vez só", 1, noticeCount)
+
+            // Dispensar o aviso e girar de novo: não reaparece, e abrir outra folha depois não a fecha sozinha.
+            rotated.click("Agendamento atualizado.")
+            rotated.doesNotShow("Agendamento atualizado.")
+            val rotatedAgain = recreateActivity()
+            rotatedAgain.shows("10:00", "Otávio Mendes")
+            rotatedAgain.doesNotShow("Agendamento atualizado.")
+            rotatedAgain.click("Otávio Mendes")
+            rotatedAgain.shows("Confirmado", "Remarcar horário")
+            settle()
+            rotatedAgain.shows("Confirmado", "Remarcar horário")
+        } finally {
+            soltar.countDown()
+            controller?.let { runCatching { it.pause().stop().destroy() } }
+            shadowOf(Looper.getMainLooper()).idle()
+            controller = null
+            dbLocal.close()
+        }
+    }
+
+    @Test
+    fun `rotating while cancelling closes sheet and shows Agendamento cancelado once`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val segurarUpdate = AtomicBoolean(false)
+        val gravando = CountDownLatch(1)
+        val soltar = CountDownLatch(1)
+        val dbLocal = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java)
+            .setQueryCallback(
+                RoomDatabase.QueryCallback { sql, _ ->
+                    if (sql.startsWith("UPDATE", ignoreCase = true) &&
+                        sql.contains("appointments", ignoreCase = true) &&
+                        segurarUpdate.compareAndSet(true, false)
+                    ) {
+                        gravando.countDown()
+                        soltar.segura()
+                    }
+                },
+                Executor { it.run() },
+            )
+            .build()
+        dbLocal.openHelper.writableDatabase
+        try {
+            val start15 = LocalDateTime.of(day, LocalTime.of(15, 0)).atZone(zone).toInstant().toEpochMilli()
+            val duration = 1_800_000L
+            val client = ClientEntity("c-can", "Renato Viana", "34994445566")
+            val pro = ProfessionalEntity("p-can", "Igor")
+            val service = ServiceEntity("s-can", "Barba completa", 30, 3_500L)
+            val wh = WorkingHoursEntity("w-can", "p-can", day.dayOfWeek.value, 9 * 60, 18 * 60)
+            val appt = AppointmentEntity("a-can", "c-can", "p-can", "s-can", start15, start15 + duration, "CONFIRMED")
+            runBlocking {
+                dbLocal.dao().saveClient(client)
+                dbLocal.dao().saveProfessional(pro)
+                dbLocal.dao().saveService(service)
+                dbLocal.dao().saveWorkingHours(wh)
+                dbLocal.dao().insertAppointment(appt)
+            }
+            val flows = OperationalDataFlows(
+                services = { MutableStateFlow(listOf(service)) },
+                professionals = { MutableStateFlow(listOf(pro)) },
+                clients = { MutableStateFlow(listOf(client)) },
+                appointments = { dbLocal.dao().appointments().onStart { emit(listOf(appt)) } },
+                workingHours = { MutableStateFlow(listOf(wh)) },
+                timeBlocks = { MutableStateFlow(emptyList()) },
+                messagingBindings = { MutableStateFlow(emptyList()) },
+                settings = { MutableStateFlow(null) },
+            )
+            val initialInAgenda = AppNavigationState().navigate(Destination.Tab(MainTab.AGENDA))
+            val activity = launch { OperationalApp(db = dbLocal, initialState = initialInAgenda, dataFlows = flows) }
+            activity.shows("Renato Viana")
+            activity.click("Renato Viana")
+            activity.shows("Confirmado", "Cancelar agendamento")
+            activity.click("Cancelar agendamento")
+            activity.shows("Confirmar cancelamento")
+
+            val rotated: RemarcarSheetBusyTestActivity
+            try {
+                segurarUpdate.set(true)
+                activity.click("Confirmar cancelamento")
+                assertTrue("esperava o cancelamento entrar no banco", gravando.await(10, TimeUnit.SECONDS))
+                rotated = recreateActivity()
+                rotated.shows("Confirmado", "Cancelar agendamento")
+                assertTrue(
+                    "Cancelar agendamento precisa continuar desabilitado enquanto grava após o giro",
+                    rotated.isDisabled("Cancelar agendamento"),
+                )
+            } finally {
+                soltar.countDown()
+            }
+
+            assertEquals(
+                "CANCELLED",
+                awaitDb({ dbLocal.dao().appointment("a-can")?.status }, { it == "CANCELLED" }),
+            )
+            rotated.shows("Agendamento cancelado.")
+            awaitCondition("folha de cancelar precisa fechar sozinha após concluir a gravação") {
+                roots(rotated).size == 1 && texts(rotated).none { it == "Cancelar agendamento" || it == "Confirmar cancelamento" }
+            }
+            val noticeCount = roots(rotated).sumOf { root ->
+                root.walk().count { node ->
+                    node.config.getOrNull(SemanticsProperties.Text).orEmpty().any { it.text == "Agendamento cancelado." }
+                }
+            }
+            assertEquals("o aviso precisa aparecer uma vez só", 1, noticeCount)
+
+            // Dispensar o aviso e girar de novo: não pode reaparecer.
+            rotated.click("Agendamento cancelado.")
+            rotated.doesNotShow("Agendamento cancelado.")
+            val rotatedAgain = recreateActivity()
+            rotatedAgain.shows("Dia", "Semana")
+            rotatedAgain.doesNotShow("Agendamento cancelado.")
+        } finally {
+            soltar.countDown()
+            controller?.let { runCatching { it.pause().stop().destroy() } }
+            shadowOf(Looper.getMainLooper()).idle()
+            controller = null
+            dbLocal.close()
+        }
     }
 }

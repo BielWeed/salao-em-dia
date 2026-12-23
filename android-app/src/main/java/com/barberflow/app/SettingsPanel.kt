@@ -626,6 +626,8 @@ fun SettingsPanel(
                     }
 
                     if (paymentMode == "PIX") {
+                        // Antes de salvar também: um CPF só com números e um dígito trocado pode ser lido como celular.
+                        val readKey = if (paymentTouched) normalizePixKey(pixKey) else pixKey.takeIf { it.isNotBlank() }
                         OutlinedTextField(
                             value = pixKey,
                             onValueChange = {
@@ -639,8 +641,8 @@ fun SettingsPanel(
                                 Text(
                                     text = if (pixKeyError) {
                                         "Chave Pix inválida ou com dois jeitos de ler. Digite o CPF com pontos (000.000.000-00), o CNPJ com pontos e barra, ou o celular com DDD entre parênteses ((34) 99999-1234)."
-                                    } else if (!paymentTouched && pixKey.isNotBlank()) {
-                                        "Vai como ${describePixKey(pixKey)}: $pixKey. Confira com cuidado: o dinheiro vai para esta chave."
+                                    } else if (readKey != null) {
+                                        "Vai como ${describePixKey(readKey)}: $readKey. Confira com cuidado: o dinheiro vai para esta chave."
                                     } else {
                                         "CPF, CNPJ, celular, e-mail ou chave aleatória. Confira com cuidado: o dinheiro vai para esta chave."
                                     },

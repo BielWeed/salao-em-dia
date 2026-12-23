@@ -103,6 +103,58 @@ class PixKeyTest {
     }
 
     @Test
+    fun `area code 55 with an extra digit is refused instead of becoming another area code`() {
+        listOf("(55) 99999-12340", "(55) 99999-123456", "( 55 ) 99999-12340", "55 99999-12340", "559999912340")
+            .forEach { assertNull(it, normalizePixKey(it)) }
+        assertEquals("+5555999991234", normalizePixKey("(55) 99999-1234"))
+        assertEquals("+555532101234", normalizePixKey("(55) 3210-1234"))
+        assertEquals("+5555999991234", normalizePixKey("+55 (55) 99999-1234"))
+        assertEquals("+5555999991234", normalizePixKey("55 (55) 99999-1234"))
+        // Celular sem o 9 da frente.
+        assertNull(normalizePixKey("(34) 9999-1234"))
+    }
+
+    @Test
+    fun `twelve digits that read both as area code 55 with an extra digit and as a landline with country code are refused`() {
+        listOf(
+            "55 99234-56780", "559923456780", "55 98412-34567", "(55 99234-56780)", "55) 99234-56780", "(55) 99234-56780",
+            "55-99234-56780", "55 99 3521-1234", "(55 99) 3521-1234",
+        ).forEach { assertNull(it, normalizePixKey(it)) }
+        listOf("55 (99) 3521-1234", "55(99)3521-1234", "(99) 3521-1234", "99 3521-1234", "+55 99 3521-1234", "+55 (99) 3521-1234")
+            .forEach { assertEquals(it, "+559935211234", normalizePixKey(it)) }
+        assertEquals("+5555992345678", normalizePixKey("55 99234-5678"))
+        assertEquals("+5599992345678", normalizePixKey("55 99 99234-5678"))
+        assertEquals("+553432101234", normalizePixKey("55 34 3210-1234"))
+    }
+
+    @Test
+    fun `extra digits after the hyphen are refused instead of shifting the number`() {
+        listOf(
+            "99234-56780", "+55 99234-56780", "55 3221-123456", "(55) 3221-123456", "+55 3221-123456", "99234 - 56780",
+            "98412-34567", "+5598412-34567",
+        ).forEach { assertNull(it, normalizePixKey(it)) }
+        listOf("34-99999-1234", "34-999991234", "(34) 9-9999-1234", "34 - 99999 1234", "(34) 9-99991234")
+            .forEach { assertEquals(it, "+5534999991234", normalizePixKey(it)) }
+        assertEquals("+351912345678", normalizePixKey("+351 9123-45678"))
+        assertEquals("11144477735", normalizePixKey("111444777-35"))
+    }
+
+    @Test
+    fun `digits grouped in a way no phone is written are refused`() {
+        listOf("55 193234-5678", "551932345678", "555 93234-5678", "(34) 9999-91234", "34 9999-91234", "(55) 9992-345678")
+            .forEach { assertNull(it, normalizePixKey(it)) }
+        listOf("55 19 3234-5678", "55 (19) 3234-5678", "(19) 3234-5678", "+551932345678", "1932345678")
+            .forEach { assertEquals(it, "+551932345678", normalizePixKey(it)) }
+        listOf("55 3432101234", "5534 3210-1234", "553432101234").forEach { assertEquals(it, "+553432101234", normalizePixKey(it)) }
+    }
+
+    @Test
+    fun `area codes that do not exist are refused`() {
+        listOf("(23) 99999-1234", "(59) 3234-5678", "+55 20 99999-1234", "5236 3210-1234", "(52) 99999-1234")
+            .forEach { assertNull(it, normalizePixKey(it)) }
+    }
+
+    @Test
     fun `plus 55 without area code is refused instead of reading 55 as the area code`() {
         assertNull(normalizePixKey("+55 99999-1234"))
         assertNull(normalizePixKey("+55 3210-1234"))

@@ -1,5 +1,6 @@
 package com.barberflow.app.conversas
 
+import com.barberflow.app.clientesconversas.voltaEmDaPausa
 import com.barberflow.app.data.ClientEntity
 import com.barberflow.app.data.ConversationSessionEntity
 import com.barberflow.app.data.MessagingBindingEntity
@@ -17,15 +18,18 @@ private const val MAX_CLOCK_SKEW_MS = 5L * MINUTE_MS
  * Um cliente que pediu para falar com o barbeiro e o robô parou de responder (sessão da conversa em HUMAN, não bloqueada).
  * [requestedAt] é o `updatedAt` da sessão: no robô de verdade nada reescreve uma sessão que já está em HUMAN (a hora do
  * pedido não anda com as mensagens seguintes; há teste travando isso). `null` se a hora não for confiável.
+ * [resumesAt] é a hora em que o robô volta sozinho (quando o dono já respondeu no WhatsApp); `null` para quem ainda não
+ * teve resposta ou não volta sozinho.
  */
 internal data class WaitingForBarber(
     val conversationId: String,
     val clientId: String?,
     val name: String,
     val requestedAt: Long?,
+    val resumesAt: Long? = null,
 )
 
-/** Conversas esperando o barbeiro, a mais antiga primeiro (quem espera há mais tempo aparece no topo). */
+/** Conversas esperando o barbeiro: quem ainda não teve resposta primeiro; dentro de cada grupo, a mais antiga primeiro. */
 internal fun waitingForBarber(
     bindings: List<MessagingBindingEntity>,
     sessions: List<ConversationSessionEntity>,
@@ -48,9 +52,19 @@ internal fun waitingForBarber(
                 clientId = binding.clientId,
                 name = safeConversationName(binding, binding.clientId?.let { clientsById[it] }),
                 requestedAt = session.updatedAt.takeIf { it > 0L },
+                // Com duas conversas no mesmo cliente o robô não volta sozinho (mesma regra de ConversaEstado).
+                resumesAt = if (binding.clientId != null && binding.clientId in shared) {
+                    null
+                } else {
+                    voltaEmDaPausa(binding, session)
+                },
             )
         }
-        .sortedWith(compareBy<WaitingForBarber> { it.requestedAt ?: Long.MAX_VALUE }.thenBy { it.name.lowercase() })
+        .sortedWith(
+            compareBy<WaitingForBarber> { it.resumesAt != null }
+                .thenBy { it.requestedAt ?: Long.MAX_VALUE }
+                .thenBy { it.name.lowercase() },
+        )
         .toList()
 }
 

@@ -102,6 +102,7 @@ import com.barberflow.app.screens.ScreenHost
 import com.barberflow.app.ui.FeedbackNotice
 import com.barberflow.app.ui.feedbackErrorMessage
 import com.barberflow.app.ui.finishDespiteRotation
+import com.barberflow.app.ui.updateScreenAfterSave
 import com.barberflow.app.ui.shell.Destination
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -614,7 +615,7 @@ internal fun NovoAgendamentoScreen(
                                         throw error
                                     }
                                     if (saved) {
-                                        withContext(Dispatchers.Main) {
+                                        updateScreenAfterSave {
                                             savingAppointmentId = null
                                             pendingAppointmentId = UUID.randomUUID().toString()
                                             reserveError = null
@@ -1165,7 +1166,7 @@ internal fun NovoAgendamentoScreen(
                     }
                     if (showInHost) throw saveFailure else ""
                 } else {
-                    withContext(Dispatchers.Main) {
+                    updateScreenAfterSave {
                         savingNewClientId = null
                         pendingNewClientId = UUID.randomUUID().toString()
                         clientId = createdId

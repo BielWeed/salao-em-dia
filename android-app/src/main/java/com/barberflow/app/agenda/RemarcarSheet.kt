@@ -73,8 +73,9 @@ import com.barberflow.app.ui.FeedbackNotice
 import com.barberflow.app.ui.FolhaSemVoltarProprio
 import com.barberflow.app.ui.VoltarDaFolha
 import com.barberflow.app.ui.feedbackErrorMessage
-import com.barberflow.app.ui.finishDespiteRotation
 import com.barberflow.app.ui.rememberFechamentoDaFolha
+import com.barberflow.app.ui.finishDespiteRotation
+import com.barberflow.app.ui.updateScreenAfterSave
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -923,7 +924,7 @@ internal fun RemarcarSheet(
                                 } else {
                                     val (hadPendingReminder, updated, current) = outcome!!
                                     if (updated) {
-                                        withContext(Dispatchers.Main) {
+                                        updateScreenAfterSave {
                                             savingRescheduleStartEpochMs = null
                                             rescheduleError = null
                                             onDismiss()
@@ -931,7 +932,7 @@ internal fun RemarcarSheet(
                                         formatRescheduleSuccessMessage(hadPendingReminder)
                                     } else if (current != null && current.status == STATUS_CONFIRMED && current.startsAtEpochMs == newStart) {
                                         // O robô remarcou para este mesmo horário um instante antes do toque: o que o dono queria já está valendo.
-                                        withContext(Dispatchers.Main) {
+                                        updateScreenAfterSave {
                                             savingRescheduleStartEpochMs = null
                                             rescheduleError = null
                                             onDismiss()
@@ -1153,7 +1154,7 @@ internal fun RemarcarSheet(
                                 }
                                 if (showInHost) throw failure else ""
                             } else if (cancelled) {
-                                withContext(Dispatchers.Main) {
+                                updateScreenAfterSave {
                                     savingCancel = false
                                     cancelError = null
                                     onDismiss()
@@ -1288,7 +1289,7 @@ internal fun RemarcarSheet(
                     } else {
                         val (result, currentStart, stillConfirmed) = outcome!!
                         if (result.changed) {
-                            withContext(Dispatchers.Main) {
+                            updateScreenAfterSave {
                                 savingChangeClientId = null
                                 changeClientError = null
                                 onDismiss()

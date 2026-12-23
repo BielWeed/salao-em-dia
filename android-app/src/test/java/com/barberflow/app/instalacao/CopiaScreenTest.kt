@@ -301,4 +301,20 @@ class CopiaScreenTest {
         settle()
         assertEquals(2, backCalls)
     }
+
+    @Test(timeout = 30_000)
+    fun `copia panel explains that changing phones requires a new code for the robot`() {
+        CopiaPanelTestActivity.reset()
+        val activity = launch()
+
+        val texts = allTexts(activity)
+        val combined = texts.joinToString("\n")
+        assertTrue(
+            "Texto da cópia deve avisar sobre código novo no outro celular; tinha: $texts",
+            combined.contains("Se trocar de aparelho, é só restaurar.") &&
+                combined.contains("outro celular") &&
+                combined.contains("código novo") &&
+                combined.contains("quem vendeu o app"),
+        )
+    }
 }

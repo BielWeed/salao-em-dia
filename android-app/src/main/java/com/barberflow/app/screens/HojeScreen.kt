@@ -842,6 +842,9 @@ private fun SummaryDarkCard(
     } else {
         MaterialTheme.typography.displayMedium
     }
+    val appointmentsLabel = "ATENDIMENTOS"
+    val revenueLabel = "PREVISTO NO DIA"
+    val labelStyle = MaterialTheme.typography.labelSmall
     val appointmentsStyle = MaterialTheme.typography.displayLarge
     val appointmentsText = totalAppointments.toString()
     val textMeasurer = rememberTextMeasurer()
@@ -855,7 +858,7 @@ private fun SummaryDarkCard(
         Column(Modifier.padding(24.dp)) {
             BoxWithConstraints(Modifier.fillMaxWidth()) {
                 val fullWidthPx = constraints.maxWidth
-                val dividerWidthPx = with(density) { 33.dp.roundToPx() }
+                val dividerWidthPx = with(density) { 16.dp.roundToPx() * 2 + 1.dp.roundToPx() }
                 val columnsWidthPx = (fullWidthPx - dividerWidthPx).coerceAtLeast(0)
                 val leftColumnWidthPx = (columnsWidthPx * 0.95f / 2.10f).toInt().coerceAtLeast(0)
                 val rightColumnWidthPx = (columnsWidthPx * 1.15f / 2.10f).toInt().coerceAtLeast(0)
@@ -863,8 +866,11 @@ private fun SummaryDarkCard(
 
                 val fitsSideBySide = remember(
                     textMeasurer,
+                    appointmentsLabel,
+                    revenueLabel,
                     appointmentsText,
                     expectedRevenueLabel,
+                    labelStyle,
                     appointmentsStyle,
                     revenueStyle,
                     leftColumnWidthPx,
@@ -874,6 +880,25 @@ private fun SummaryDarkCard(
                     if (fullWidthPx == Constraints.Infinity || leftColumnWidthPx <= 0 || rightColumnWidthPx <= 0) {
                         true
                     } else {
+                        // Mede as palavras dos rótulos na coluna real: evita partir "ATENDIMENTOS" no meio quando a letra cresce.
+                        val appointmentsLabelFits = !textMeasurer.measure(
+                            text = appointmentsLabel,
+                            style = labelStyle,
+                            softWrap = false,
+                            maxLines = 1,
+                            constraints = Constraints(maxWidth = leftColumnWidthPx),
+                            density = density,
+                        ).hasVisualOverflow
+                        val revenueLabelFits = revenueLabel.split(' ').all { word ->
+                            !textMeasurer.measure(
+                                text = word,
+                                style = labelStyle,
+                                softWrap = false,
+                                maxLines = 1,
+                                constraints = Constraints(maxWidth = rightColumnWidthPx),
+                                density = density,
+                            ).hasVisualOverflow
+                        }
                         val appointmentsFits = !textMeasurer.measure(
                             text = appointmentsText,
                             style = appointmentsStyle,
@@ -897,7 +922,7 @@ private fun SummaryDarkCard(
                             constraints = Constraints(maxWidth = rightColumnWidthPx),
                             density = density,
                         ).hasVisualOverflow
-                        appointmentsFits && revenueFits && numberTokenFits
+                        appointmentsLabelFits && revenueLabelFits && appointmentsFits && revenueFits && numberTokenFits
                     }
                 }
 
@@ -913,8 +938,8 @@ private fun SummaryDarkCard(
                                 .semantics(mergeDescendants = true) {},
                         ) {
                             Text(
-                                text = "ATENDIMENTOS",
-                                style = MaterialTheme.typography.labelSmall,
+                                text = appointmentsLabel,
+                                style = labelStyle,
                                 color = BarberColors.DarkCardLabel,
                             )
                             Spacer(Modifier.height(4.dp))
@@ -941,8 +966,8 @@ private fun SummaryDarkCard(
                             verticalArrangement = Arrangement.SpaceBetween,
                         ) {
                             Text(
-                                text = "PREVISTO NO DIA",
-                                style = MaterialTheme.typography.labelSmall,
+                                text = revenueLabel,
+                                style = labelStyle,
                                 color = BarberColors.DarkCardLabel,
                             )
                             Text(
@@ -993,8 +1018,8 @@ private fun SummaryDarkCard(
                                 .semantics(mergeDescendants = true) {},
                         ) {
                             Text(
-                                text = "ATENDIMENTOS",
-                                style = MaterialTheme.typography.labelSmall,
+                                text = appointmentsLabel,
+                                style = labelStyle,
                                 color = BarberColors.DarkCardLabel,
                             )
                             Spacer(Modifier.height(4.dp))
@@ -1017,8 +1042,8 @@ private fun SummaryDarkCard(
                                 .semantics(mergeDescendants = true) {},
                         ) {
                             Text(
-                                text = "PREVISTO NO DIA",
-                                style = MaterialTheme.typography.labelSmall,
+                                text = revenueLabel,
+                                style = labelStyle,
                                 color = BarberColors.DarkCardLabel,
                             )
                             Spacer(Modifier.height(4.dp))

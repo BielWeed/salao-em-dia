@@ -354,4 +354,22 @@ class MensagensScreenTest : ShellHarness() {
         )
         reopened.click("Fechar")
     }
+
+    @Test
+    fun `the key is read back to the owner while typing, before saving`() {
+        val activity = launch(AppNavigationState().navigate(Destination.InstalacaoItem(InstallItem.MENSAGENS)))
+        activity.click("Pix")
+
+        // CPF 349.999.900-59 só com números e o último trocado: seria salvo como o celular de outra pessoa.
+        activity.setText("Sua chave Pix", "34999990058")
+        activity.shows("Vai como Celular: +5534999990058")
+
+        activity.setText("Sua chave Pix", "349.999.900-59")
+        activity.shows("Vai como CPF: 34999990059")
+
+        activity.setText("Sua chave Pix", "99234-56780")
+        activity.shows("CPF, CNPJ, celular, e-mail ou chave aleatória.")
+        assertFalse("chave recusada não tem leitura", texts(activity).any { "Vai como" in it })
+        assertEquals("nada foi salvo só por digitar", "", runBlocking { db.dao().conversationPreferences() }?.pixKey.orEmpty())
+    }
 }

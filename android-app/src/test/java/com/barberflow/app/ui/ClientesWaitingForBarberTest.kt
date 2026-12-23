@@ -41,6 +41,7 @@ import org.robolectric.android.controller.ActivityController
 import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowDialog
 import java.time.Duration
+import java.time.LocalDateTime
 import java.time.ZoneId
 
 /**
@@ -286,5 +287,76 @@ class ClientesWaitingForBarberTest {
         // Com a letra grande a lista é preguiçosa: só as linhas que cabem na tela existem, então pelo menos uma está marcada.
         assertTrue(activity.count("Pediu atendimento") >= 1)
         assertFalse(texts(activity).none { it == "Esperando atendimento (2)" })
+    }
+
+    private fun at(hhmm: String, tz: ZoneId = zone): Long =
+        LocalDateTime.parse("2026-12-20T$hhmm:00").atZone(tz).toInstant().toEpochMilli()
+
+    @Test fun `when everyone waiting was already answered the card shows the return hour and the answered help text`() {
+        val fakeNow = at("09:30")
+        clientesNowEpochMs = { fakeNow }
+        val bindings = listOf(binding(chatMaria, maria, paused = true).copy(lastSeenAt = fakeNow, pausedAt = at("09:10")))
+        val sessions = listOf(human(chatMaria, maria.id, at("09:05")))
+        val activity = launch(data(bindings, sessions))
+        val on = texts(activity)
+        assertTrue("título mantém a contagem: $on", "Esperando atendimento (1)" in on)
+        assertTrue(
+            "ajuda de todos respondidos: $on",
+            "Você já respondeu. O robô volta sozinho 1 hora depois da sua última mensagem." in on,
+        )
+        assertFalse(
+            "não pode mostrar ajuda de sem resposta: $on",
+            "Pediram para falar com uma pessoa. O robô não responde eles até você devolver." in on,
+        )
+        assertTrue("linha mostra Você respondeu com hora: $on", "Você respondeu · volta às 10:10" in on)
+        assertTrue("não mostra Pediu há X para quem já teve resposta: $on", on.none { it.startsWith("Pediu há") || it == "Pediu agora" })
+        assertEquals(1, activity.returnButtons().size)
+    }
+
+    @Test fun `when unanswered and answered requests are mixed the card shows mixed help text and puts unanswered first`() {
+        val fakeNow = at("09:30")
+        clientesNowEpochMs = { fakeNow }
+        // José pediu muito antes, mas já foi respondido; Maria pediu depois e ainda espera resposta.
+        val bindings = listOf(
+            binding(chatJose, jose, paused = true).copy(lastSeenAt = fakeNow, pausedAt = at("09:10")),
+            binding(chatMaria, maria, paused = false).copy(lastSeenAt = fakeNow),
+        )
+        val sessions = listOf(
+            human(chatJose, jose.id, at("06:30")),
+            human(chatMaria, maria.id, at("09:18")),
+        )
+        val activity = launch(data(bindings, sessions))
+        val on = texts(activity)
+        assertTrue("Esperando atendimento (2)" in on)
+        assertTrue(
+            "ajuda mista: $on",
+            "Pediram para falar com uma pessoa. O robô só volta sozinho para quem você já respondeu." in on,
+        )
+        assertFalse("Pediram para falar com uma pessoa. O robô não responde eles até você devolver." in on)
+        assertFalse("Você já respondeu. O robô volta sozinho 1 hora depois da sua última mensagem." in on)
+        assertTrue("sem resposta continua mostrando Pediu há X: $on", "Pediu há 12 min" in on)
+        assertTrue("respondido mostra Você respondeu · volta às 10:10: $on", "Você respondeu · volta às 10:10" in on)
+        val buttons = activity.returnButtons()
+        assertEquals(2, buttons.size)
+        val order = buttons.sortedBy { it.boundsInRoot.top }
+            .map { it.config[SemanticsProperties.ContentDescription].first() }
+        assertEquals(
+            "quem ainda não teve resposta vem primeiro no cartão",
+            listOf("Devolver ao robô: Maria Souza", "Devolver ao robô: José Lima"),
+            order,
+        )
+    }
+
+    @Test fun `answered return hour in the waiting card follows the store timezone`() {
+        val manaus = ZoneId.of("America/Manaus")
+        val fakeNow = at("09:30", tz = zone)
+        clientesNowEpochMs = { fakeNow }
+        // 09:10 em São Paulo (UTC-3) = 08:10 em Manaus (UTC-4) -> volta às 09:10 em Manaus.
+        val bindings = listOf(binding(chatMaria, maria, paused = true).copy(lastSeenAt = fakeNow, pausedAt = at("09:10", tz = zone)))
+        val sessions = listOf(human(chatMaria, maria.id, at("09:05", tz = zone)))
+        val activity = launch(data(bindings, sessions).copy(zone = manaus))
+        val on = texts(activity)
+        assertTrue("hora no fuso do salão (Manaus): $on", "Você respondeu · volta às 09:10" in on)
+        assertFalse("não pode usar fuso de São Paulo quando a loja está em Manaus: $on", "Você respondeu · volta às 10:10" in on)
     }
 }

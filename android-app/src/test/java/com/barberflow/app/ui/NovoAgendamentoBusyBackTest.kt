@@ -23,6 +23,7 @@ import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.text.AnnotatedString
 import androidx.room.Room
+import androidx.room.RoomDatabase
 import androidx.test.core.app.ApplicationProvider
 import com.barberflow.app.AppStartup
 import com.barberflow.app.MainActivity
@@ -51,6 +52,7 @@ import com.barberflow.app.ui.theme.BarberTheme
 import com.barberflow.app.update.UpdateRuntime
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -72,7 +74,9 @@ import java.time.LocalDateTime
 import java.time.LocalTime
 import java.time.ZoneId
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executor
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.concurrent.thread
 
 class NovoAgendamentoBusyTestActivity : ComponentActivity() {
@@ -1574,6 +1578,103 @@ class NovoAgendamentoBusyBackTest {
         } finally {
             db.openHelper.writableDatabase.execSQL("DROP TRIGGER IF EXISTS fail_pro_insert_stop")
             db.openHelper.writableDatabase.execSQL("DROP TRIGGER IF EXISTS fail_pro_update_stop")
+        }
+    }
+
+    @Test
+    fun `rotating while booking closes NovoAgendamento and shows Agendamento salvo once`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val segurarInsert = AtomicBoolean(false)
+        val gravando = CountDownLatch(1)
+        val soltar = CountDownLatch(1)
+        val dbLocal = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java)
+            .setQueryCallback(
+                RoomDatabase.QueryCallback { sql, _ ->
+                    if (sql.startsWith("INSERT", ignoreCase = true) &&
+                        sql.contains("appointments", ignoreCase = true) &&
+                        segurarInsert.compareAndSet(true, false)
+                    ) {
+                        gravando.countDown()
+                        soltar.segura()
+                    }
+                },
+                Executor { it.run() },
+            )
+            .build()
+        dbLocal.openHelper.writableDatabase
+        try {
+            val client = ClientEntity("c-giro-aviso", "Heitor Fonseca", "34991112233")
+            val pro = ProfessionalEntity("p-giro-aviso", "Caio", active = true)
+            val service = ServiceEntity("s-giro-aviso", "Corte máquina", 30, 4_000L, active = true)
+            val wh = WorkingHoursEntity("w-giro-aviso", "p-giro-aviso", day.dayOfWeek.value, 9 * 60, 18 * 60)
+            val vinculo = ProfessionalServiceEntity("p-giro-aviso", "s-giro-aviso") // Salão: profissional só atende o que está marcado.
+            runBlocking {
+                dbLocal.dao().saveClient(client)
+                dbLocal.dao().saveProfessional(pro)
+                dbLocal.dao().saveService(service)
+                dbLocal.dao().saveProfessionalService(vinculo)
+                dbLocal.dao().saveWorkingHours(wh)
+            }
+            val flows = OperationalDataFlows(
+                services = { MutableStateFlow(listOf(service)) },
+                professionals = { MutableStateFlow(listOf(pro)) },
+                clients = { MutableStateFlow(listOf(client)) },
+                appointments = { dbLocal.dao().appointments().onStart { emit(emptyList()) } },
+                professionalServices = { MutableStateFlow(listOf(vinculo)) },
+                workingHours = { MutableStateFlow(listOf(wh)) },
+                timeBlocks = { MutableStateFlow(emptyList()) },
+                messagingBindings = { MutableStateFlow(emptyList()) },
+                settings = { MutableStateFlow(null) },
+            )
+            val initialInBooking = AppNavigationState()
+                .navigate(Destination.Tab(MainTab.AGENDA))
+                .navigate(Destination.NovoAgendamento(date = day.toString()))
+            val activity = launch { OperationalApp(db = dbLocal, initialState = initialInBooking, dataFlows = flows) }
+            activity.shows("Novo agendamento", "Heitor Fonseca", "10:00", "Confirmar agendamento")
+            activity.click("Heitor Fonseca")
+            activity.click("10:00")
+
+            val rotated: NovoAgendamentoBusyTestActivity
+            try {
+                segurarInsert.set(true)
+                activity.click("Confirmar agendamento")
+                assertTrue("esperava a gravação entrar no banco", gravando.await(10, TimeUnit.SECONDS))
+                rotated = recreateActivity()
+                rotated.shows("Novo agendamento", "Confirmar agendamento")
+                assertTrue(
+                    "botão Fechar precisa continuar desabilitado enquanto grava após o giro",
+                    findCloseButton(rotated).config.contains(SemanticsProperties.Disabled),
+                )
+            } finally {
+                soltar.countDown()
+            }
+
+            val saved = awaitDb({ dbLocal.dao().appointments().first() }, { it.size == 1 })
+            assertEquals("c-giro-aviso", saved.single().clientId)
+            rotated.shows("Dia", "Semana", "Heitor Fonseca", "Agendamento salvo.")
+            assertTrue(
+                "NovoAgendamento precisa fechar sozinho após concluir a gravação",
+                awaitCondition { texts(rotated).none { it == "Confirmar agendamento" } },
+            )
+            val noticeCount = roots(rotated).sumOf { root ->
+                root.walk().count { node ->
+                    node.config.getOrNull(SemanticsProperties.Text).orEmpty().any { it.text == "Agendamento salvo." }
+                }
+            }
+            assertEquals("o aviso precisa aparecer uma vez só", 1, noticeCount)
+
+            // Dispensar o aviso e girar de novo: não pode reaparecer.
+            rotated.click("Agendamento salvo.")
+            rotated.doesNotShow("Agendamento salvo.")
+            val rotatedAgain = recreateActivity()
+            rotatedAgain.shows("Dia", "Semana", "Heitor Fonseca")
+            rotatedAgain.doesNotShow("Agendamento salvo.")
+        } finally {
+            soltar.countDown()
+            controller?.let { runCatching { it.pause().stop().destroy() } }
+            shadowOf(Looper.getMainLooper()).idle()
+            controller = null
+            dbLocal.close()
         }
     }
 }

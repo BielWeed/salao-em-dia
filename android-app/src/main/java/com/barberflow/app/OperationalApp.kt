@@ -697,7 +697,16 @@ internal fun OperationalApp(
                     data,
                     host,
                     destination,
-                    onBack = { novoAgendamentoBackTarget(nav)?.let(go) },
+                    onBack = {
+                        novoAgendamentoBackTarget(nav)?.let { target ->
+                            // Ao fechar sozinho depois de girar durante a gravação, "Agendamento salvo." já chegou e não pode sumir.
+                            if (feedbackKindName == FeedbackKind.SUCCESS.name && feedback == "Agendamento salvo.") {
+                                nav = target
+                            } else {
+                                go(target)
+                            }
+                        }
+                    },
                 )
                 Destination.Bateria -> {
                     val etapasPendentes = rememberEtapasPendentes()

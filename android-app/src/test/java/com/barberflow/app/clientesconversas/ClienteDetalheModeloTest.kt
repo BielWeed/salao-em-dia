@@ -528,4 +528,23 @@ class ClienteDetalheModeloTest {
             detalhe(Mundo(emptyList(), listOf(visitanteAntigo)), "Otávio").subtitulos,
         )
     }
+
+    @Test
+    fun `barber request already answered by owner says you replied on whatsapp instead of if nobody answers`() {
+        val henrique = cliente("Henrique Prado", "(34) 99540-2211")
+        val conversaHenrique = conversa("h1", "Henrique Prado", henrique.id, lastSeenAt = at("09:06"))
+        val sessao = humana(conversaHenrique, at("09:06"))
+
+        val semResposta = detalhe(Mundo(listOf(henrique), listOf(conversaHenrique), listOf(sessao)), "Henrique Prado")
+        assertEquals("O robô parou e espera você. Só volta quando você devolver.", semResposta.status.texto)
+
+        val respondida = conversaHenrique.copy(paused = true, pausedAt = at("09:10"))
+        val comResposta = detalhe(Mundo(listOf(henrique), listOf(respondida), listOf(sessao)), "Henrique Prado")
+        assertEquals(ClientesTextos.STATUS_PEDIU_TITULO, comResposta.status.titulo)
+        assertEquals(
+            "Você respondeu no WhatsApp, então o robô parou. Ele volta sozinho às 10:10.",
+            comResposta.status.texto,
+        )
+        assertFalse(comResposta.status.texto.contains("Se ninguém responder"))
+    }
 }

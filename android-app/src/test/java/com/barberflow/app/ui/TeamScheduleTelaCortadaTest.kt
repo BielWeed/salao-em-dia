@@ -1,14 +1,24 @@
 package com.barberflow.app.ui
 
+import android.content.res.Configuration
+import android.os.Looper
 import android.view.WindowManager
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.InternalComposeUiApi
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.unit.Density
+import com.barberflow.app.TeamSchedulePanel
 import com.barberflow.app.agenda.agendaNowEpochMs
 import com.barberflow.app.data.ClientEntity
 import com.barberflow.app.data.ProfessionalEntity
@@ -17,6 +27,8 @@ import com.barberflow.app.data.WorkingHoursEntity
 import com.barberflow.app.ui.shell.AppNavigationState
 import com.barberflow.app.ui.shell.Destination
 import com.barberflow.app.ui.shell.MainTab
+import com.barberflow.app.ui.shell.ScreenColumn
+import com.barberflow.app.ui.theme.BarberTheme
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -24,10 +36,13 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.robolectric.Robolectric
 import org.robolectric.RuntimeEnvironment
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import org.robolectric.shadows.ShadowDialog
+import java.time.Duration
 import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.LocalTime
@@ -679,5 +694,168 @@ class TeamScheduleTelaCortadaTest : ShellHarness() {
             "botão Abertura deveria manter 14:30 após girar; veio ${activity.buttonTexts("Abertura")}",
             activity.buttonTexts("Abertura").contains("14:30"),
         )
+    }
+
+    @Test
+    fun `disabled save schedule button explains missing day above button at fontScale 2_0x and clears when a day is picked`() {
+        runBlocking {
+            db.dao().saveProfessional(ProfessionalEntity("p1", "Caio Nogueira"))
+        }
+        ShellTestActivity.fontScale = 2.0f
+        val activity = launch(AppNavigationState().navigate(Destination.Tab(MainTab.BARBEARIA)))
+        activity.shows("Equipe")
+        activity.scrollUntilClickableVisible("Caio Nogueira")
+        activity.click("Caio Nogueira")
+        activity.shows("Jornada semanal", "Salvar jornada")
+
+        val faltaDia = "Marque pelo menos um dia para salvar."
+        val dica = activity.scrollUntilVisible(faltaDia)
+        confereInteiro(dica, "dica de dia faltando 320dp 2.0x")
+        val salvarJornada = activity.scrollUntilClickableVisible("Salvar jornada")
+        assertTrue("Salvar jornada começa desligado sem dia escolhido", salvarJornada.config.contains(SemanticsProperties.Disabled))
+        assertEquals(faltaDia, salvarJornada.config.getOrNull(SemanticsProperties.StateDescription))
+        val dicaComBotao = activity.findUnmergedTextNode(faltaDia)
+        assertTrue(
+            "a dica precisa ficar visível acima de Salvar jornada (dica=${dicaComBotao.boundsInRoot}, botão=${salvarJornada.boundsInRoot})",
+            dicaComBotao.boundsInRoot.height > 0f &&
+                salvarJornada.boundsInRoot.height > 0f &&
+                dicaComBotao.boundsInRoot.bottom <= salvarJornada.boundsInRoot.top + 1f,
+        )
+
+        // Marcar um dia liga o botão e remove a dica.
+        activity.scrollToTop()
+        val segunda = roots(activity).first().walk().first { node ->
+            node.config.contains(SemanticsActions.OnClick) &&
+                node.walk().any { child ->
+                    child.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty()
+                        .any { desc -> desc == "Segunda-feira" || desc.startsWith("Segunda-feira, ") }
+                }
+        }
+        check(segunda.config[SemanticsActions.OnClick].action!!.invoke()) { "Segunda-feira recusou toque" }
+        settle()
+        activity.doesNotShow(faltaDia)
+        val salvarLigado = activity.findClickable("Salvar jornada")
+        assertFalse("Salvar jornada liga com dia marcado", salvarLigado.config.contains(SemanticsProperties.Disabled))
+        assertEquals(null, salvarLigado.config.getOrNull(SemanticsProperties.StateDescription))
+
+        // Desmarcar o único dia volta a mostrar a dica e desligar o botão.
+        val segundaDeNovo = roots(activity).first().walk().first { node ->
+            node.config.contains(SemanticsActions.OnClick) &&
+                node.walk().any { child ->
+                    child.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty()
+                        .any { desc -> desc == "Segunda-feira" || desc.startsWith("Segunda-feira, ") }
+                }
+        }
+        check(segundaDeNovo.config[SemanticsActions.OnClick].action!!.invoke()) { "Segunda-feira recusou desmarcar" }
+        settle()
+        activity.shows(faltaDia)
+        assertTrue(activity.findClickable("Salvar jornada").config.contains(SemanticsProperties.Disabled))
+
+        // Com profissional selecionado, Folgas e bloqueios mantém Salvar bloqueio ligado e sem aviso de falta.
+        activity.scrollUntilClickableVisible("Folgas e bloqueios")
+        activity.click("Folgas e bloqueios")
+        val salvarBloqueio = activity.scrollUntilClickableVisible("Salvar bloqueio")
+        assertFalse("Salvar bloqueio fica ligado com profissional escolhido", salvarBloqueio.config.contains(SemanticsProperties.Disabled))
+        activity.doesNotShow("Cadastre um profissional para salvar.", "Escolha um profissional para salvar.")
+    }
+
+    @OptIn(InternalComposeUiApi::class, ExperimentalComposeUiApi::class)
+    @Test
+    fun `TeamSchedulePanel without professionals explains why Salvar jornada and Salvar bloqueio are disabled at fontScale 2_0x`() {
+        val localController = Robolectric.buildActivity(ComponentActivity::class.java).setup()
+        try {
+            val hostActivity = localController.get()
+            hostActivity.setContent {
+                val baseDensity = LocalDensity.current
+                val scaledConfig = Configuration(LocalConfiguration.current).apply { fontScale = 2.0f }
+                CompositionLocalProvider(
+                    LocalConfiguration provides scaledConfig,
+                    LocalDensity provides Density(baseDensity.density, 2.0f),
+                ) {
+                    BarberTheme {
+                        ScreenColumn {
+                            TeamSchedulePanel(
+                                db = db,
+                                professionals = emptyList(),
+                                zone = zone,
+                                busy = false,
+                                execute = {},
+                            )
+                        }
+                    }
+                }
+            }
+            fun settleHost() {
+                repeat(3) {
+                    shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(100))
+                    findRoot(hostActivity.window.decorView)?.measureAndLayoutForTest()
+                }
+            }
+            fun mergedRoot(): SemanticsNode =
+                requireNotNull(findRoot(hostActivity.window.decorView)?.semanticsOwner?.rootSemanticsNode)
+            fun unmergedRoot(): SemanticsNode =
+                requireNotNull(findRoot(hostActivity.window.decorView)?.semanticsOwner?.unmergedRootSemanticsNode)
+            fun findButton(label: String): SemanticsNode =
+                mergedRoot().walk().first { node ->
+                    node.config.contains(SemanticsActions.OnClick) &&
+                        node.walk().any { child -> child.config.getOrNull(SemanticsProperties.Text).orEmpty().any { it.text == label } }
+                }
+            fun scrollHostUntilButtonVisible(label: String): SemanticsNode {
+                for (i in 0 until 25) {
+                    val root = mergedRoot()
+                    val maxBottom = root.boundsInRoot.bottom
+                    val button = findButton(label)
+                    val b = button.boundsInRoot
+                    if (b.height > 0f && b.top >= 0f && b.bottom <= maxBottom + 1f) {
+                        return button
+                    }
+                    val scrollable = findVerticalScrollableOrNull(root) ?: break
+                    val axis = scrollable.config[SemanticsProperties.VerticalScrollAxisRange]
+                    val remaining = axis.maxValue() - axis.value()
+                    if (remaining <= 1f) break
+                    check(scrollable.config[SemanticsActions.ScrollBy].action!!.invoke(0f, minOf(160f, remaining)))
+                    settleHost()
+                }
+                return findButton(label)
+            }
+
+            settleHost()
+            val faltaPro = "Cadastre um profissional para salvar."
+
+            val salvarJornada = scrollHostUntilButtonVisible("Salvar jornada")
+            assertTrue("Salvar jornada desligado sem profissional", salvarJornada.config.contains(SemanticsProperties.Disabled))
+            assertEquals(faltaPro, salvarJornada.config.getOrNull(SemanticsProperties.StateDescription))
+            val dicaJornada = unmergedRoot().walk().first { node ->
+                node.config.getOrNull(SemanticsProperties.Text).orEmpty().singleOrNull()?.text == faltaPro
+            }
+            confereInteiro(dicaJornada, "dica de profissional faltando na jornada 2.0x")
+            assertTrue(
+                "dica visível acima de Salvar jornada (dica=${dicaJornada.boundsInRoot}, botão=${salvarJornada.boundsInRoot})",
+                dicaJornada.boundsInRoot.height > 0f &&
+                    salvarJornada.boundsInRoot.height > 0f &&
+                    dicaJornada.boundsInRoot.bottom <= salvarJornada.boundsInRoot.top + 1f,
+            )
+
+            // Expande Folgas e bloqueios e confere a mesma explicação acima de Salvar bloqueio.
+            check(scrollHostUntilButtonVisible("Folgas e bloqueios").config[SemanticsActions.OnClick].action!!.invoke())
+            settleHost()
+            val salvarBloqueio = scrollHostUntilButtonVisible("Salvar bloqueio")
+            assertTrue("Salvar bloqueio desligado sem profissional", salvarBloqueio.config.contains(SemanticsProperties.Disabled))
+            assertEquals(faltaPro, salvarBloqueio.config.getOrNull(SemanticsProperties.StateDescription))
+            val dicas = unmergedRoot().walk().filter { node ->
+                node.config.getOrNull(SemanticsProperties.Text).orEmpty().singleOrNull()?.text == faltaPro
+            }.toList()
+            assertEquals("esperava a linha de falta acima de Salvar jornada e acima de Salvar bloqueio", 2, dicas.size)
+            val dicaBloqueio = dicas.last()
+            confereInteiro(dicaBloqueio, "dica de profissional faltando no bloqueio 2.0x")
+            assertTrue(
+                "dica visível acima de Salvar bloqueio (dica=${dicaBloqueio.boundsInRoot}, botão=${salvarBloqueio.boundsInRoot})",
+                dicaBloqueio.boundsInRoot.height > 0f &&
+                    salvarBloqueio.boundsInRoot.height > 0f &&
+                    dicaBloqueio.boundsInRoot.bottom <= salvarBloqueio.boundsInRoot.top + 1f,
+            )
+        } finally {
+            runCatching { localController.pause().stop().destroy() }
+        }
     }
 }

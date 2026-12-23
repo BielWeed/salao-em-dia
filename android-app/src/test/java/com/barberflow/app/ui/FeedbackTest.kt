@@ -353,4 +353,261 @@ class FeedbackTest {
         assertFalse(RESTORE_PREFERENCES_CLEANUP_NOTICE.contains("teste de mensagens", ignoreCase = true))
         assertFalse(RESTORE_PREFERENCES_CLEANUP_NOTICE.contains("Instalação › Funcionamento", ignoreCase = true))
     }
+
+    @Test fun `updateScreenAfterSave runs update while active and skips without throwing when cancelled`() = runBlocking {
+        var ranActive = false
+        val activeResult = withContext(Dispatchers.IO) {
+            updateScreenAfterSave(mainDispatcher = Dispatchers.Default) {
+                ranActive = true
+            }
+        }
+        assertTrue(activeResult)
+        assertTrue(ranActive)
+
+        val tela = Job()
+        var ranCancelled = false
+        var cancelledResult: Boolean? = null
+        val job = CoroutineScope(coroutineContext + tela).launch(Dispatchers.IO) {
+            withContext(NonCancellable) {
+                tela.cancel()
+            }
+            cancelledResult = updateScreenAfterSave(mainDispatcher = Dispatchers.Default) {
+                ranCancelled = true
+            }
+        }
+        job.join()
+        assertEquals(false, cancelledResult)
+        assertFalse(ranCancelled)
+    }
+
+    @Test fun `execute with updateScreenAfterSave delivers success and FeedbackNotice after rotation`() = runBlocking {
+        // 1) Texto de sucesso sobrevive ao giro quando a limpeza da tela usa updateScreenAfterSave.
+        val shownSuccess = mutableListOf<Pair<String, FeedbackKind>>()
+        val busySuccess = mutableListOf<Boolean>()
+        val gravandoSuccess = CompletableDeferred<Unit>()
+        val soltarSuccess = CountDownLatch(1)
+        var limpouTelaSuccess = false
+        val telaSuccess = Job()
+        val executeSuccess = operationalExecute(
+            scope = CoroutineScope(coroutineContext + telaSuccess),
+            dispatcher = Dispatchers.IO,
+            onBusyChange = { busySuccess += it },
+            onFeedback = { text, kind -> shownSuccess += text to kind },
+        )
+        executeSuccess {
+            withContext(NonCancellable) {
+                gravandoSuccess.complete(Unit)
+                check(soltarSuccess.await(10, TimeUnit.SECONDS)) { "a tela não foi cancelada" }
+            }
+            updateScreenAfterSave(mainDispatcher = Dispatchers.Default) {
+                limpouTelaSuccess = true
+            }
+            "Agendamento salvo."
+        }
+        gravandoSuccess.await()
+        telaSuccess.cancel()
+        soltarSuccess.countDown()
+        telaSuccess.join()
+        assertFalse(limpouTelaSuccess)
+        assertEquals(listOf("Agendamento salvo." to FeedbackKind.SUCCESS), shownSuccess)
+        assertEquals(listOf(true, false), busySuccess)
+
+        // 2) Ressalva (FeedbackNotice) lançada depois da limpeza também sobrevive ao giro.
+        val shownNotice = mutableListOf<Pair<String, FeedbackKind>>()
+        val busyNotice = mutableListOf<Boolean>()
+        val gravandoNotice = CompletableDeferred<Unit>()
+        val soltarNotice = CountDownLatch(1)
+        var limpouTelaNotice = false
+        val telaNotice = Job()
+        val executeNotice = operationalExecute(
+            scope = CoroutineScope(coroutineContext + telaNotice),
+            dispatcher = Dispatchers.IO,
+            onBusyChange = { busyNotice += it },
+            onFeedback = { text, kind -> shownNotice += text to kind },
+        )
+        executeNotice {
+            withContext(NonCancellable) {
+                gravandoNotice.complete(Unit)
+                check(soltarNotice.await(10, TimeUnit.SECONDS)) { "a tela não foi cancelada" }
+            }
+            updateScreenAfterSave(mainDispatcher = Dispatchers.Default) {
+                limpouTelaNotice = true
+            }
+            throw FeedbackNotice("Bloqueio salvo. Confira os agendamentos já marcados.")
+        }
+        gravandoNotice.await()
+        telaNotice.cancel()
+        soltarNotice.countDown()
+        telaNotice.join()
+        assertFalse(limpouTelaNotice)
+        assertEquals(
+            listOf("Bloqueio salvo. Confira os agendamentos já marcados." to FeedbackKind.WARNING),
+            shownNotice,
+        )
+        assertEquals(listOf(true, false), busyNotice)
+    }
+
+    @Test fun `cancelling before saving stays silent without running save or screen update`() = runBlocking {
+        val shown = mutableListOf<Pair<String, FeedbackKind>>()
+        val busyLog = mutableListOf<Boolean>()
+        val entrou = CompletableDeferred<Unit>()
+        val esperaAntesDeGravar = CompletableDeferred<Unit>()
+        var gravou = false
+        var limpouTela = false
+        val tela = Job()
+        val execute = operationalExecute(
+            scope = CoroutineScope(coroutineContext + tela),
+            dispatcher = Dispatchers.IO,
+            onBusyChange = { busyLog += it },
+            onFeedback = { text, kind -> shown += text to kind },
+        )
+        execute {
+            entrou.complete(Unit)
+            esperaAntesDeGravar.await()
+            withContext(NonCancellable) {
+                gravou = true
+            }
+            updateScreenAfterSave(mainDispatcher = Dispatchers.Default) {
+                limpouTela = true
+            }
+            "Agendamento salvo."
+        }
+        entrou.await()
+        tela.cancel()
+        tela.join()
+        assertFalse("cancelamento antes de gravar não pode gravar", gravou)
+        assertFalse("cancelamento antes de gravar não pode limpar a tela", limpouTela)
+        assertTrue("cancelamento antes de gravar não pode mostrar aviso; mostrou: $shown", shown.isEmpty())
+        assertEquals(listOf(true, false), busyLog)
+    }
+
+    @Test fun `runInsideOverlay rethrows FeedbackNotice and Exception to host when rotation cancels before overlay receives error`() = runBlocking {
+        // 1) Recusa (FeedbackNotice) após giro chega ao host como WARNING, sem acionar a folha descartada.
+        val shownNotice = mutableListOf<Pair<String, FeedbackKind>>()
+        val busyNotice = mutableListOf<Boolean>()
+        val overlayNoticeErrors = mutableListOf<String>()
+        val gravandoNotice = CompletableDeferred<Unit>()
+        val soltarNotice = CountDownLatch(1)
+        val telaNotice = Job()
+        val executeNotice = operationalExecute(
+            scope = CoroutineScope(coroutineContext + telaNotice),
+            dispatcher = Dispatchers.IO,
+            onBusyChange = { busyNotice += it },
+            onFeedback = { text, kind -> shownNotice += text to kind },
+        )
+        executeNotice {
+            runInsideOverlay(
+                onError = { overlayNoticeErrors += it },
+                mainDispatcher = Dispatchers.Default,
+            ) {
+                finishDespiteRotation {
+                    gravandoNotice.complete(Unit)
+                    check(soltarNotice.await(10, TimeUnit.SECONDS)) { "a tela não foi cancelada" }
+                    throw FeedbackNotice("Já existe um serviço com esse nome.")
+                }
+            }
+        }
+        gravandoNotice.await()
+        telaNotice.cancel()
+        soltarNotice.countDown()
+        telaNotice.join()
+        assertTrue("folha descartada não deve receber o erro", overlayNoticeErrors.isEmpty())
+        assertEquals(listOf("Já existe um serviço com esse nome." to FeedbackKind.WARNING), shownNotice)
+        assertEquals(listOf(true, false), busyNotice)
+
+        // 2) Erro genérico após giro chega ao host como ERROR, sem acionar a folha descartada.
+        val shownError = mutableListOf<Pair<String, FeedbackKind>>()
+        val busyError = mutableListOf<Boolean>()
+        val overlayGenericErrors = mutableListOf<String>()
+        val gravandoError = CompletableDeferred<Unit>()
+        val soltarError = CountDownLatch(1)
+        val telaError = Job()
+        val executeError = operationalExecute(
+            scope = CoroutineScope(coroutineContext + telaError),
+            dispatcher = Dispatchers.IO,
+            onBusyChange = { busyError += it },
+            onFeedback = { text, kind -> shownError += text to kind },
+        )
+        executeError {
+            runInsideOverlay(
+                onError = { overlayGenericErrors += it },
+                mainDispatcher = Dispatchers.Default,
+            ) {
+                finishDespiteRotation {
+                    gravandoError.complete(Unit)
+                    check(soltarError.await(10, TimeUnit.SECONDS)) { "a tela não foi cancelada" }
+                    throw IllegalStateException("falha de disco")
+                }
+            }
+        }
+        gravandoError.await()
+        telaError.cancel()
+        soltarError.countDown()
+        telaError.join()
+        assertTrue("folha descartada não deve receber o erro", overlayGenericErrors.isEmpty())
+        assertEquals(
+            listOf("Não foi possível salvar. Seus dados anteriores foram preservados." to FeedbackKind.ERROR),
+            shownError,
+        )
+        assertEquals(listOf(true, false), busyError)
+
+        // 3) Cancelamento antes de qualquer resposta continua calado.
+        val shownCancelled = mutableListOf<Pair<String, FeedbackKind>>()
+        val busyCancelled = mutableListOf<Boolean>()
+        val overlayCancelledErrors = mutableListOf<String>()
+        val entrou = CompletableDeferred<Unit>()
+        val aguarda = CompletableDeferred<Unit>()
+        val telaCancelled = Job()
+        val executeCancelled = operationalExecute(
+            scope = CoroutineScope(coroutineContext + telaCancelled),
+            dispatcher = Dispatchers.IO,
+            onBusyChange = { busyCancelled += it },
+            onFeedback = { text, kind -> shownCancelled += text to kind },
+        )
+        executeCancelled {
+            runInsideOverlay(
+                onError = { overlayCancelledErrors += it },
+                mainDispatcher = Dispatchers.Default,
+            ) {
+                entrou.complete(Unit)
+                aguarda.await()
+                "Serviço salvo."
+            }
+        }
+        entrou.await()
+        telaCancelled.cancel()
+        telaCancelled.join()
+        assertTrue(overlayCancelledErrors.isEmpty())
+        assertTrue("cancelamento antes de resposta não pode mostrar aviso", shownCancelled.isEmpty())
+        assertEquals(listOf(true, false), busyCancelled)
+    }
+
+    @Test fun `runInsideOverlay does not duplicate to host when overlay already received error before cancellation`() = runBlocking {
+        val shown = mutableListOf<Pair<String, FeedbackKind>>()
+        val busyLog = mutableListOf<Boolean>()
+        val overlayErrors = mutableListOf<String>()
+        val tela = Job()
+        val execute = operationalExecute(
+            scope = CoroutineScope(coroutineContext + tela),
+            dispatcher = Dispatchers.IO,
+            onBusyChange = { busyLog += it },
+            onFeedback = { text, kind -> shown += text to kind },
+        )
+        execute {
+            runInsideOverlay(
+                onError = { message ->
+                    overlayErrors += message
+                    // Simula cancelamento na fronteira logo após a folha já ter recebido o erro.
+                    tela.cancel()
+                },
+                mainDispatcher = Dispatchers.Default,
+            ) {
+                throw FeedbackNotice("Já existe um serviço com esse nome.")
+            }
+        }
+        tela.join()
+        assertEquals(listOf("Já existe um serviço com esse nome."), overlayErrors)
+        assertTrue("erro já entregue à folha não pode duplicar no host; mostrou: $shown", shown.isEmpty())
+        assertEquals(listOf(true, false), busyLog)
+    }
 }

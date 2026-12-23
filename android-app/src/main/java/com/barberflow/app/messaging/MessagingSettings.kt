@@ -120,6 +120,9 @@ class MessagingSettings(
         RobotWatchState(appContext).lastKnownConnected = value
     }
 
+    internal fun activeOwnSpeechCutoff(at: Long): Long =
+        RobotWatchState(appContext, now = now).activeOwnSpeechCutoff(at)
+
     /**
      * Entrega UMA vez o sinal de aviso que a trava gravou junto com a pausa (falhas, pausa da hora) ou com o fim dela.
      * Devolve `null` se nao ha sinal ou se ele ja ficou velho (a dona religou, a hora de voltar passou). Quem chama
