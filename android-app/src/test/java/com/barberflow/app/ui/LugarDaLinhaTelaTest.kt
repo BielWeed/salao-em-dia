@@ -1,6 +1,7 @@
 package com.barberflow.app.ui
 
 import android.os.Looper
+import android.os.SystemClock
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.InternalComposeUiApi
 import androidx.compose.ui.semantics.SemanticsActions
@@ -29,6 +30,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowChoreographer
 import org.robolectric.shadows.ShadowDialog
 import java.time.Duration
 
@@ -41,19 +43,38 @@ import java.time.Duration
 class LugarDaLinhaTelaTest : ShellHarness() {
 
     @OptIn(InternalComposeUiApi::class, ExperimentalComposeUiApi::class)
-    private fun avancarUmQuadro() {
-        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(20))
+    private fun avancarUmQuadro(ms: Long = 20L) {
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(ms))
         val activity = controller?.get() ?: return
         val windows = listOf(activity.window.decorView) +
             ShadowDialog.getShownDialogs().filter { it.isShowing }.mapNotNull { it.window?.decorView }
         windows.filter { it.isAttachedToWindow }.mapNotNull { findRoot(it) }.forEach { it.measureAndLayoutForTest() }
     }
 
+    /**
+     * Enquanto grava, a barra de progresso anima sem fim e cada quadro adiantava sozinho o relógio da tela: os 500 ms venciam
+     * antes do segundo toque. Assim um quadro só sai quando o teste anda o relógio.
+     */
+    private fun umQuadroPorVez() {
+        ShadowChoreographer.setPaused(true)
+        ShadowChoreographer.setFrameDelay(Duration.ofMillis(16))
+    }
+
+    /** O próprio teste se acusa se o relógio correr: aí o segundo toque não seria imediato. */
+    private fun confereToqueImediato(primeiroToqueMs: Long) {
+        val passou = SystemClock.uptimeMillis() - primeiroToqueMs
+        assertTrue("o relógio do teste correu $passou ms; o segundo toque não seria imediato", passou < ESPERA_MUDANCA_LUGAR_MS)
+    }
+
+    /**
+     * Espera a gravação, que corre em outra thread, andando só 1 ms no relógio da tela por volta: no total menos que
+     * [ESPERA_MUDANCA_LUGAR_MS]. Num computador lento o bloqueio não vence antes de o teste dar o segundo toque.
+     */
     private fun esperarQuadro(mensagem: String, condicao: () -> Boolean) {
-        var tentativas = 0
-        while (!condicao() && tentativas++ < 200) {
-            Thread.sleep(10)
-            avancarUmQuadro()
+        var tentativas = 0L
+        while (!condicao() && tentativas++ < ESPERA_MUDANCA_LUGAR_MS - 100L) {
+            Thread.sleep(20)
+            avancarUmQuadro(ms = 1L)
         }
         assertTrue(mensagem, condicao())
     }
@@ -100,6 +121,8 @@ class LugarDaLinhaTelaTest : ShellHarness() {
         val botaoBrunoInicial = botaoDevolver(activity, "Bruno Costa")
         assertTrue("Ana precisa aparecer acima de Bruno", botaoAna.boundsInRoot.top < botaoBrunoInicial.boundsInRoot.top)
 
+        umQuadroPorVez()
+        val primeiroToqueMs = SystemClock.uptimeMillis()
         tocarSemAvancar(botaoAna, "Devolver Ana")
         esperarQuadro("a 2ª conversa subiu e o botão voltou a ficar livre") {
             runBlocking { db.dao().conversation(chatAna) == null } &&
@@ -110,6 +133,7 @@ class LugarDaLinhaTelaTest : ShellHarness() {
         // Toque imediato (< 500 ms) na 2ª linha que acabou de subir: ignorado.
         val botaoBrunoSubiu = botaoDevolver(activity, "Bruno Costa")
         assertFalse("o botão do 2º já está habilitado (não é host.busy)", botaoBrunoSubiu.config.contains(SemanticsProperties.Disabled))
+        confereToqueImediato(primeiroToqueMs)
         tocarSemAvancar(botaoBrunoSubiu, "Devolver Bruno imediato")
         repeat(8) {
             Thread.sleep(25)
@@ -153,6 +177,8 @@ class LugarDaLinhaTelaTest : ShellHarness() {
         val iniciais = botoesFeito(activity)
         assertEquals("esperava 2 botões Feito", 2, iniciais.size)
 
+        umQuadroPorVez()
+        val primeiroToqueMs = SystemClock.uptimeMillis()
         tocarSemAvancar(iniciais.first(), "Feito 1º lembrete")
         esperarQuadro("o 1º lembrete foi concluído e o 2º subiu com o botão livre") {
             runBlocking { db.dao().reminder("r1")?.status } == "DONE" &&
@@ -162,6 +188,7 @@ class LugarDaLinhaTelaTest : ShellHarness() {
         // Toque imediato (< 500 ms) no 2º lembrete que acabou de subir: ignorado.
         val segundoBotao = botoesFeito(activity).single()
         assertFalse("o botão do 2º lembrete já está habilitado (não é host.busy)", segundoBotao.config.contains(SemanticsProperties.Disabled))
+        confereToqueImediato(primeiroToqueMs)
         tocarSemAvancar(segundoBotao, "Feito 2º lembrete imediato")
         repeat(8) {
             Thread.sleep(25)
