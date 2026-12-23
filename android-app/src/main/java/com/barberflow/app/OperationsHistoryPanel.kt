@@ -371,7 +371,7 @@ internal fun OperationsHistoryPanel(
                                     reminder = reminder,
                                     enabled = editable,
                                     onMarkDone = {
-                                        if (janela.podeTocar() && lugar.podeTocar()) {
+                                        if (lugar.podeTocar()) {
                                             execute {
                                                 if (store.markDone(reminder.id)) {
                                                     "Lembrete marcado como feito." to false

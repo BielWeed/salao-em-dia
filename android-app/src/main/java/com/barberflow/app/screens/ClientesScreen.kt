@@ -491,7 +491,7 @@ internal fun ClientesTela(
                         busy = host.busy,
                         stackButton = stackWaitingButton,
                         onReturn = { request ->
-                            janela.aoTocar {
+                            run {
                                 host.execute {
                                     when (finishDespiteRotation { returnBindings.returnToRobot(request.conversationId, requireWaitingForBarber = true) }) {
                                         ReturnToRobotResult.RETURNED -> ClientesTextos.DEVOLVIDA
