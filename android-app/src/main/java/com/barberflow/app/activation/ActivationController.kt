@@ -254,6 +254,12 @@ class ActivationController internal constructor(
      */
     fun effectiveNow(): Instant = later(clock(), seenInstant())
 
+    /** O plano aparece vencido só por uma data ainda não confirmada (ver [observe])? Corrigida a data, ele volta. */
+    fun expiredByUnconfirmedClock(): Boolean {
+        val current = view()
+        return (current.trialExpired || current.paidExpired) && current.expiresAt?.isAfter(seenInstant()) == true
+    }
+
     /**
      * Grava o maior instante já visto, se mudou (a rodada do vigia chama; a tela nunca). Nunca lança. Sem plano
      * com prazo guardado o valor não se mexe, então não há o que gravar.

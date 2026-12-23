@@ -1138,7 +1138,7 @@ class BarbeariaDefectsTest : ShellHarness() {
         // O banco fica ocupado: a gravação não termina enquanto o nome gravado já chega na tela.
         val segura = CountDownLatch(1)
         val segurando = CountDownLatch(1)
-        val ocupado = thread { db.runInTransaction { segurando.countDown(); esperaSoltar(segura) } }
+        val ocupado = thread { db.runInTransaction { segurando.countDown(); segura.segura() } }
         try {
             assertTrue(segurando.await(10, TimeUnit.SECONDS))
             activity.flowClick("Salvar nome")
@@ -1169,7 +1169,7 @@ class BarbeariaDefectsTest : ShellHarness() {
         val rotated: ShellTestActivity
         val segura = CountDownLatch(1)
         val segurando = CountDownLatch(1)
-        val ocupado = thread { db.runInTransaction { segurando.countDown(); esperaSoltar(segura) } }
+        val ocupado = thread { db.runInTransaction { segurando.countDown(); segura.segura() } }
         try {
             assertTrue(segurando.await(10, TimeUnit.SECONDS))
             activity.click("Salvar nome")
@@ -1626,7 +1626,7 @@ class BarbeariaDefectsTest : ShellHarness() {
 
         val segura = CountDownLatch(1)
         val segurando = CountDownLatch(1)
-        val ocupado = thread { db.runInTransaction { segurando.countDown(); esperaSoltar(segura) } }
+        val ocupado = thread { db.runInTransaction { segurando.countDown(); segura.segura() } }
         try {
             assertTrue(segurando.await(10, TimeUnit.SECONDS))
             activity.flowClick("Salvar nome")
@@ -2045,7 +2045,7 @@ class BarbeariaDefectsTest : ShellHarness() {
         val rotatedAfterCreate: ShellTestActivity
         val holdCreate = CountDownLatch(1)
         val holdingCreate = CountDownLatch(1)
-        val createBlocker = thread { db.runInTransaction { holdingCreate.countDown(); esperaSoltar(holdCreate) } }
+        val createBlocker = thread { db.runInTransaction { holdingCreate.countDown(); holdCreate.segura() } }
         try {
             assertTrue(holdingCreate.await(10, TimeUnit.SECONDS))
             activity.click("Adicionar serviço")
@@ -2073,7 +2073,7 @@ class BarbeariaDefectsTest : ShellHarness() {
         val rotatedAfterEdit: ShellTestActivity
         val holdEdit = CountDownLatch(1)
         val holdingEdit = CountDownLatch(1)
-        val editBlocker = thread { db.runInTransaction { holdingEdit.countDown(); esperaSoltar(holdEdit) } }
+        val editBlocker = thread { db.runInTransaction { holdingEdit.countDown(); holdEdit.segura() } }
         try {
             assertTrue(holdingEdit.await(10, TimeUnit.SECONDS))
             rotatedAfterEdit = run {
@@ -2118,7 +2118,7 @@ class BarbeariaDefectsTest : ShellHarness() {
             val rotatedHours: ShellTestActivity
             val holdHours = CountDownLatch(1)
             val holdingHours = CountDownLatch(1)
-            val hoursBlocker = thread { db.runInTransaction { holdingHours.countDown(); esperaSoltar(holdHours) } }
+            val hoursBlocker = thread { db.runInTransaction { holdingHours.countDown(); holdHours.segura() } }
             try {
                 assertTrue(holdingHours.await(10, TimeUnit.SECONDS))
                 activity.click("Salvar jornada")
@@ -2149,7 +2149,7 @@ class BarbeariaDefectsTest : ShellHarness() {
             val rotatedBlock: ShellTestActivity
             val holdBlock = CountDownLatch(1)
             val holdingBlock = CountDownLatch(1)
-            val blockBlocker = thread { db.runInTransaction { holdingBlock.countDown(); esperaSoltar(holdBlock) } }
+            val blockBlocker = thread { db.runInTransaction { holdingBlock.countDown(); holdBlock.segura() } }
             try {
                 assertTrue(holdingBlock.await(10, TimeUnit.SECONDS))
                 rotatedHours.click("Salvar bloqueio")
@@ -2191,7 +2191,7 @@ class BarbeariaDefectsTest : ShellHarness() {
             runBlocking {
                 db.withTransaction {
                     holding.countDown()
-                    esperaSoltar(hold)
+                    hold.segura()
                     // Outro profissional recebe o mesmo nome antes de o lock soltar -> a gravação em andamento falha por duplicidade após o giro.
                     db.dao().saveProfessional(ProfessionalEntity("p-duplicado", "Mateus Braga", active = true))
                 }
@@ -2247,7 +2247,7 @@ class BarbeariaDefectsTest : ShellHarness() {
         val rotated: ShellTestActivity
         val holdFirst = CountDownLatch(1)
         val holdingFirst = CountDownLatch(1)
-        val firstBlocker = thread { db.runInTransaction { holdingFirst.countDown(); esperaSoltar(holdFirst) } }
+        val firstBlocker = thread { db.runInTransaction { holdingFirst.countDown(); holdFirst.segura() } }
         try {
             assertTrue(holdingFirst.await(10, TimeUnit.SECONDS))
             activity.click("Salvar nome")
@@ -2284,7 +2284,7 @@ class BarbeariaDefectsTest : ShellHarness() {
 
         val holdSecond = CountDownLatch(1)
         val holdingSecond = CountDownLatch(1)
-        val secondBlocker = thread { db.runInTransaction { holdingSecond.countDown(); esperaSoltar(holdSecond) } }
+        val secondBlocker = thread { db.runInTransaction { holdingSecond.countDown(); holdSecond.segura() } }
         try {
             assertTrue(holdingSecond.await(10, TimeUnit.SECONDS))
             rotated.click("Salvar nome")
@@ -2299,5 +2299,165 @@ class BarbeariaDefectsTest : ShellHarness() {
             secondBlocker.join(10_000)
         }
         assertEquals("Renan Souza", awaitDb({ db.dao().professional("p-giro-ok-2")?.name }, { it == "Renan Souza" }))
+    }
+
+    @Test
+    fun `deactivating the last active service appends robot booking gap sentence without firing while another stays active`() {
+        runBlocking {
+            db.dao().saveService(ServiceEntity("s-gap-1", "Corte tesoura", 30, 4_000L, active = true))
+            db.dao().saveService(ServiceEntity("s-gap-2", "Barba completa", 20, 3_000L, active = true))
+        }
+        val warning = "Sem nenhum serviço ativo, o robô não consegue marcar horário."
+
+        val activity = launch(AppNavigationState().navigate(Destination.Tab(MainTab.BARBEARIA)))
+        activity.shows("Corte tesoura", "Barba completa")
+
+        // 1) Ainda resta outro serviço ativo: desativar o primeiro não acrescenta aviso.
+        activity.click("Corte tesoura")
+        activity.shows("Editar serviço", "Serviço ativo")
+        activity.click("Serviço ativo")
+        assertEquals(false, awaitDb({ db.dao().service("s-gap-1")?.active }, { it == false }))
+        activity.shows("Serviço atualizado. Agendamentos existentes foram preservados.")
+        activity.assertDoesNotContain(warning)
+        activity.awaitEnabled("Cancelar")
+        activity.click("Cancelar")
+        activity.doesNotShow("Editar serviço")
+
+        // 2) Desativar o último serviço ativo acrescenta a frase de atenção do robô.
+        activity.click("Barba completa")
+        activity.shows("Editar serviço", "Serviço ativo")
+        activity.click("Serviço ativo")
+        assertEquals(false, awaitDb({ db.dao().service("s-gap-2")?.active }, { it == false }))
+        activity.shows("Serviço atualizado. Agendamentos existentes foram preservados. $warning")
+
+        // 3) Reativar não mostra a frase de falta.
+        activity.awaitEnabled("Serviço ativo")
+        activity.click("Serviço ativo")
+        assertEquals(true, awaitDb({ db.dao().service("s-gap-2")?.active }, { it == true }))
+        activity.awaitEnabled("Serviço ativo")
+        activity.shows("Serviço atualizado. Agendamentos existentes foram preservados.")
+        activity.assertDoesNotContain(warning)
+
+        // 4) Com edição pendente na folha, desativar o último serviço ativo também acrescenta a frase.
+        activity.setText("Nome do serviço", "Barba navalhada")
+        activity.click("Serviço ativo")
+        assertEquals(false, awaitDb({ db.dao().service("s-gap-2")?.active }, { it == false }))
+        activity.awaitEnabled("Serviço ativo")
+        activity.shows("Serviço desativado. Falta salvar as outras mudanças. $warning")
+    }
+
+    @Test
+    fun `pausing the last active professional or last scheduled active professional appends the right robot warning`() {
+        runBlocking {
+            db.dao().saveProfessional(ProfessionalEntity("p-gap-1", "Felipe Rocha", active = true))
+            db.dao().saveProfessional(ProfessionalEntity("p-gap-2", "Bruno Lima", active = true))
+            db.dao().saveWorkingHours(WorkingHoursEntity("w-gap-1", "p-gap-1", 1, 9 * 60, 18 * 60))
+        }
+        val noProWarning = "Sem nenhum profissional ativo, o robô não consegue marcar horário."
+        val noHoursWarning = "Sem nenhum horário na jornada, o robô não consegue marcar horário."
+
+        val activity = launch(AppNavigationState().navigate(Destination.Tab(MainTab.BARBEARIA)))
+        activity.shows("Felipe Rocha", "Bruno Lima")
+
+        // 1) Pausar o único profissional ativo que tinha jornada deixa outro ativo, mas sem nenhum horário na jornada.
+        activity.click("Felipe Rocha")
+        activity.shows("Aceita novas reservas")
+        activity.click("Aceita novas reservas")
+        assertEquals(false, awaitDb({ db.dao().professional("p-gap-1")?.active }, { it == false }))
+        activity.awaitEnabled("Aceita novas reservas")
+        activity.shows("Profissional atualizado. Agendamentos existentes foram preservados. $noHoursWarning")
+        activity.assertDoesNotContain(noProWarning)
+
+        activity.onBackPressedDispatcher.onBackPressed()
+        settle()
+        activity.shows("Serviços", "Equipe", "Bruno Lima")
+
+        // 2) Pausar o último profissional ativo avisa que não há profissional ativo.
+        activity.click("Bruno Lima")
+        activity.shows("Aceita novas reservas")
+        activity.click("Aceita novas reservas")
+        assertEquals(false, awaitDb({ db.dao().professional("p-gap-2")?.active }, { it == false }))
+        activity.awaitEnabled("Aceita novas reservas")
+        activity.shows("Profissional atualizado. Agendamentos existentes foram preservados. $noProWarning")
+
+        // 3) Reativar não mostra aviso de falta.
+        activity.click("Aceita novas reservas")
+        assertEquals(true, awaitDb({ db.dao().professional("p-gap-2")?.active }, { it == true }))
+        activity.awaitEnabled("Aceita novas reservas")
+        activity.shows("Profissional atualizado. Agendamentos existentes foram preservados.")
+        activity.assertDoesNotContain("o robô não consegue marcar horário.")
+
+        // 4) Com jornada no outro profissional ativo, pausar Felipe não gera aviso.
+        runBlocking {
+            db.dao().saveWorkingHours(WorkingHoursEntity("w-gap-2", "p-gap-2", 2, 9 * 60, 18 * 60))
+            db.dao().saveProfessional(ProfessionalEntity("p-gap-1", "Felipe Rocha", active = true))
+        }
+        activity.onBackPressedDispatcher.onBackPressed()
+        settle()
+        activity.click("Felipe Rocha")
+        activity.shows("Aceita novas reservas", "Disponível para novos agendamentos.")
+        activity.click("Aceita novas reservas")
+        assertEquals(false, awaitDb({ db.dao().professional("p-gap-1")?.active }, { it == false }))
+        activity.awaitEnabled("Aceita novas reservas")
+        activity.shows("Profissional atualizado. Agendamentos existentes foram preservados.")
+        activity.assertDoesNotContain("o robô não consegue marcar horário.")
+    }
+
+    @Test
+    fun `removing the last working hours slot appends robot booking gap sentence both directly and after conflict confirmation`() {
+        val zone = ZoneId.of("America/Sao_Paulo")
+        val monday = LocalDate.of(2031, 3, 3)
+        val tuesday = LocalDate.of(2031, 3, 4)
+        val fakeNow = LocalDateTime.of(monday, LocalTime.of(8, 0)).atZone(zone).toInstant().toEpochMilli()
+        val tuesdayApptStart = LocalDateTime.of(tuesday, LocalTime.of(10, 0)).atZone(zone).toInstant().toEpochMilli()
+        val warning = "Sem nenhum horário na jornada, o robô não consegue marcar horário."
+        agendaNowEpochMs = { fakeNow }
+        try {
+            runBlocking {
+                db.dao().saveClient(ClientEntity("c-gap", "Renata", ""))
+                db.dao().saveService(ServiceEntity("s-gap", "Corte", 30, 3_500L, active = true))
+                db.dao().saveProfessional(ProfessionalEntity("p-gap", "Eduardo", active = true))
+                db.dao().saveWorkingHours(WorkingHoursEntity("w-mon", "p-gap", 1, 9 * 60, 18 * 60))
+                db.dao().saveWorkingHours(WorkingHoursEntity("w-tue", "p-gap", 2, 9 * 60, 18 * 60))
+                db.dao().insertAppointment(
+                    AppointmentEntity("a-tue", "c-gap", "p-gap", "s-gap", tuesdayApptStart, tuesdayApptStart + 1_800_000L, "CONFIRMED"),
+                )
+            }
+
+            val activity = launch(AppNavigationState().navigate(Destination.Tab(MainTab.BARBEARIA)))
+            activity.shows("Eduardo")
+            activity.click("Eduardo")
+            activity.shows("Segunda-feira", "Terça-feira", "Remover")
+
+            // 1) Remove segunda enquanto terça ainda existe: mensagem simples, sem aviso do robô.
+            activity.click("Remover")
+            activity.shows("Confirmar remoção", "Remover")
+            activity.click("Remover")
+            assertEquals(1, awaitDb({ db.dao().allWorkingHours().size }, { it == 1 }))
+            activity.shows("Horário removido.")
+            activity.assertDoesNotContain(warning)
+
+            // 2) Remove terça (último horário da jornada, com agendamento futuro): confirma e mostra aviso do robô.
+            activity.click("Remover")
+            activity.shows("Remover horário?", "Confirmar", "Voltar")
+            activity.click("Confirmar")
+            assertEquals(0, awaitDb({ db.dao().allWorkingHours().size }, { it == 0 }))
+            activity.shows("Horário removido. $warning")
+            activity.click("Horário removido. $warning")
+            activity.assertDoesNotContain("Horário removido.")
+
+            // 3) Caminho direto (sem conflito): adiciona quarta e remove o último horário -> também mostra aviso do robô.
+            runBlocking {
+                db.dao().saveWorkingHours(WorkingHoursEntity("w-wed", "p-gap", 3, 9 * 60, 18 * 60))
+            }
+            activity.shows("Quarta-feira", "Remover")
+            activity.click("Remover")
+            activity.shows("Confirmar remoção", "Remover")
+            activity.click("Remover")
+            assertEquals(0, awaitDb({ db.dao().allWorkingHours().size }, { it == 0 }))
+            activity.shows("Horário removido. $warning")
+        } finally {
+            agendaNowEpochMs = System::currentTimeMillis
+        }
     }
 }

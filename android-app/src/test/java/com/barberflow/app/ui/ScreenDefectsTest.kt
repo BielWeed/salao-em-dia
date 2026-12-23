@@ -664,8 +664,8 @@ class ScreenDefectsTest : ShellHarness() {
     fun `saving timezone in Funcionamento reanchors all day blocks for Rio_Branco and Noronha and announces count`() {
         val saoPaulo = ZoneId.of("America/Sao_Paulo")
         val rioBranco = ZoneId.of("America/Rio_Branco")
-        val (allDay1Start, allDay1End) = scheduleBlockRange(LocalDate.of(2026, 12, 25), saoPaulo, allDay = true, start = 0, end = 0)
-        val (timedStart, timedEnd) = scheduleBlockRange(LocalDate.of(2026, 12, 25), saoPaulo, allDay = false, start = 14 * 60, end = 16 * 60)
+        val (allDay1Start, allDay1End) = scheduleBlockRange(LocalDate.of(2031, 12, 25), saoPaulo, allDay = true, start = 0, end = 0)
+        val (timedStart, timedEnd) = scheduleBlockRange(LocalDate.of(2031, 12, 25), saoPaulo, allDay = false, start = 14 * 60, end = 16 * 60)
 
         runBlocking {
             db.dao().saveSettings(BotSettingsEntity(timezone = saoPaulo.id))
@@ -677,36 +677,53 @@ class ScreenDefectsTest : ShellHarness() {
         val activity = launch(AppNavigationState().navigate(Destination.InstalacaoItem(InstallItem.FUNCIONAMENTO)))
         activity.shows("Atual: Horário de Brasília", "Acre", "Salvar horário")
 
+        // Há um bloqueio parcial futuro (timed-1): pede confirmação antes de gravar e reancorar folgas.
         activity.click("Acre")
         activity.click("Salvar horário")
+        activity.shows(
+            "Trocar o fuso?",
+            "Seus bloqueios de horário vão aparecer com outra hora no app.",
+            "Trocar",
+            "Voltar",
+        )
+        activity.click("Trocar")
+        activity.doesNotShow("Trocar o fuso?")
         activity.shows(
             "Fuso horário salvo. 1 folga de dia inteiro foi ajustada para o novo fuso.",
             "Atual: Acre",
         )
         awaitDb({ db.dao().settingsValue() }, { it?.timezone == "America/Rio_Branco" })
         val afterAcre = runBlocking { db.dao().allTimeBlocks().associateBy { it.id } }
-        assertEquals(Instant.parse("2026-12-25T05:00:00Z").toEpochMilli(), afterAcre["all-day-1"]?.startsAtEpochMs)
-        assertEquals(Instant.parse("2026-12-26T05:00:00Z").toEpochMilli(), afterAcre["all-day-1"]?.endsAtEpochMs)
+        assertEquals(Instant.parse("2031-12-25T05:00:00Z").toEpochMilli(), afterAcre["all-day-1"]?.startsAtEpochMs)
+        assertEquals(Instant.parse("2031-12-26T05:00:00Z").toEpochMilli(), afterAcre["all-day-1"]?.endsAtEpochMs)
         assertEquals(timedStart, afterAcre["timed-1"]?.startsAtEpochMs)
         assertEquals(timedEnd, afterAcre["timed-1"]?.endsAtEpochMs)
 
         // Com 2 folgas de dia inteiro, trocar para Fernando de Noronha reancora ambas e avisa no plural.
-        val (allDay2Start, allDay2End) = scheduleBlockRange(LocalDate.of(2026, 12, 28), rioBranco, allDay = true, start = 0, end = 0)
+        val (allDay2Start, allDay2End) = scheduleBlockRange(LocalDate.of(2031, 12, 28), rioBranco, allDay = true, start = 0, end = 0)
         runBlocking {
             db.dao().saveTimeBlock(TimeBlockEntity("all-day-2", "p1", allDay2Start, allDay2End, "Folga — dia inteiro"))
         }
         activity.click("Fernando de Noronha")
         activity.click("Salvar horário")
         activity.shows(
+            "Trocar o fuso?",
+            "Seus bloqueios de horário vão aparecer com outra hora no app.",
+            "Trocar",
+            "Voltar",
+        )
+        activity.click("Trocar")
+        activity.doesNotShow("Trocar o fuso?")
+        activity.shows(
             "Fuso horário salvo. 2 folgas de dia inteiro foram ajustadas para o novo fuso.",
             "Atual: Fernando de Noronha",
         )
         awaitDb({ db.dao().settingsValue() }, { it?.timezone == "America/Noronha" })
         val afterNoronha = runBlocking { db.dao().allTimeBlocks().associateBy { it.id } }
-        assertEquals(Instant.parse("2026-12-25T02:00:00Z").toEpochMilli(), afterNoronha["all-day-1"]?.startsAtEpochMs)
-        assertEquals(Instant.parse("2026-12-26T02:00:00Z").toEpochMilli(), afterNoronha["all-day-1"]?.endsAtEpochMs)
-        assertEquals(Instant.parse("2026-12-28T02:00:00Z").toEpochMilli(), afterNoronha["all-day-2"]?.startsAtEpochMs)
-        assertEquals(Instant.parse("2026-12-29T02:00:00Z").toEpochMilli(), afterNoronha["all-day-2"]?.endsAtEpochMs)
+        assertEquals(Instant.parse("2031-12-25T02:00:00Z").toEpochMilli(), afterNoronha["all-day-1"]?.startsAtEpochMs)
+        assertEquals(Instant.parse("2031-12-26T02:00:00Z").toEpochMilli(), afterNoronha["all-day-1"]?.endsAtEpochMs)
+        assertEquals(Instant.parse("2031-12-28T02:00:00Z").toEpochMilli(), afterNoronha["all-day-2"]?.startsAtEpochMs)
+        assertEquals(Instant.parse("2031-12-29T02:00:00Z").toEpochMilli(), afterNoronha["all-day-2"]?.endsAtEpochMs)
         assertEquals(timedStart, afterNoronha["timed-1"]?.startsAtEpochMs)
         assertEquals(timedEnd, afterNoronha["timed-1"]?.endsAtEpochMs)
     }
@@ -957,5 +974,142 @@ class ScreenDefectsTest : ShellHarness() {
         } finally {
             agendaNowEpochMs = System::currentTimeMillis
         }
+    }
+
+    @Test
+    fun `changing timezone in Funcionamento with future confirmed appointments asks confirmation, survives rotation and saves on Trocar`() {
+        val saoPaulo = ZoneId.of("America/Sao_Paulo")
+        fun at(year: Int, month: Int, day: Int, hour: Int) =
+            LocalDateTime.of(year, month, day, hour, 0).atZone(saoPaulo).toInstant().toEpochMilli()
+
+        val future1Start = at(2031, 7, 10, 10)
+        val future2Start = at(2031, 7, 10, 11)
+        val pastStart = at(2020, 1, 10, 10)
+        val cancelledStart = at(2031, 7, 11, 14)
+        val (partialStart, partialEnd) = scheduleBlockRange(LocalDate.of(2031, 7, 12), saoPaulo, allDay = false, start = 15 * 60, end = 16 * 60)
+
+        runBlocking {
+            db.dao().saveSettings(BotSettingsEntity(timezone = saoPaulo.id))
+            db.dao().saveClient(ClientEntity("c-tz-1", "Aline", ""))
+            db.dao().saveClient(ClientEntity("c-tz-2", "Breno", ""))
+            db.dao().saveService(ServiceEntity("s-tz-1", "Corte", 30, 4_000L))
+            db.dao().saveProfessional(ProfessionalEntity("p-tz-1", "Rodrigo"))
+            db.dao().insertAppointment(AppointmentEntity("a-f1", "c-tz-1", "p-tz-1", "s-tz-1", future1Start, future1Start + 1_800_000L, "CONFIRMED"))
+            db.dao().insertAppointment(AppointmentEntity("a-f2", "c-tz-2", "p-tz-1", "s-tz-1", future2Start, future2Start + 1_800_000L, "CONFIRMED"))
+            db.dao().insertAppointment(AppointmentEntity("a-past", "c-tz-1", "p-tz-1", "s-tz-1", pastStart, pastStart + 1_800_000L, "CONFIRMED"))
+            db.dao().insertAppointment(AppointmentEntity("a-canc", "c-tz-2", "p-tz-1", "s-tz-1", cancelledStart, cancelledStart + 1_800_000L, "CANCELLED"))
+            db.dao().saveTimeBlock(TimeBlockEntity("b-part", "p-tz-1", partialStart, partialEnd, "Bloqueio manual"))
+        }
+
+        val expectedMsg = "2 horários já marcados vão aparecer com outra hora no app. Confira com os clientes."
+        val activity = launch(AppNavigationState().navigate(Destination.InstalacaoItem(InstallItem.FUNCIONAMENTO)))
+        activity.shows("Atual: Horário de Brasília", "Acre", "Salvar horário")
+
+        activity.click("Acre")
+        activity.click("Salvar horário")
+        activity.shows("Trocar o fuso?", expectedMsg, "Trocar", "Voltar")
+        assertEquals("America/Sao_Paulo", runBlocking { db.dao().settingsValue()?.timezone })
+
+        // Rotação mantém o diálogo de confirmação aberto; Voltar fecha sem gravar.
+        val rotated = recreateActivity()
+        rotated.shows("Trocar o fuso?", expectedMsg, "Trocar", "Voltar")
+        rotated.click("Voltar")
+        rotated.doesNotShow("Trocar o fuso?")
+        assertEquals("America/Sao_Paulo", runBlocking { db.dao().settingsValue()?.timezone })
+
+        // Confirmar em Trocar salva o novo fuso preservando os instantes dos agendamentos e sem jargão.
+        rotated.click("Salvar horário")
+        rotated.shows("Trocar o fuso?", expectedMsg, "Trocar", "Voltar")
+        rotated.click("Trocar")
+        rotated.doesNotShow("Trocar o fuso?")
+        rotated.shows("Fuso horário salvo.", "Atual: Acre")
+        assertTrue(
+            "mensagem de fuso salvo não deve trazer jargão técnico; tem: ${texts(rotated)}",
+            texts(rotated).none { it.contains("Instantes dos agendamentos") },
+        )
+        assertEquals("America/Rio_Branco", awaitDb({ db.dao().settingsValue()?.timezone }, { it == "America/Rio_Branco" }))
+        assertEquals(future1Start, runBlocking { db.dao().appointment("a-f1")?.startsAtEpochMs })
+        assertEquals(future2Start, runBlocking { db.dao().appointment("a-f2")?.startsAtEpochMs })
+        assertEquals(partialStart, runBlocking { db.dao().allTimeBlocks().first { it.id == "b-part" }.startsAtEpochMs })
+    }
+
+    @Test
+    fun `changing timezone in Funcionamento shows singular confirmation text for one future confirmed appointment`() {
+        val saoPaulo = ZoneId.of("America/Sao_Paulo")
+        val apptStart = LocalDateTime.of(2031, 8, 15, 9, 0).atZone(saoPaulo).toInstant().toEpochMilli()
+        val (partialStart, partialEnd) = scheduleBlockRange(LocalDate.of(2031, 8, 15), saoPaulo, allDay = false, start = 14 * 60, end = 15 * 60)
+
+        runBlocking {
+            db.dao().saveSettings(BotSettingsEntity(timezone = saoPaulo.id))
+            db.dao().saveClient(ClientEntity("c-sg", "Daniela", ""))
+            db.dao().saveService(ServiceEntity("s-sg", "Corte", 30, 4_000L))
+            db.dao().saveProfessional(ProfessionalEntity("p-sg", "Vinícius"))
+            db.dao().insertAppointment(AppointmentEntity("a-sg", "c-sg", "p-sg", "s-sg", apptStart, apptStart + 1_800_000L, "CONFIRMED"))
+            db.dao().saveTimeBlock(TimeBlockEntity("b-sg", "p-sg", partialStart, partialEnd, "Bloqueio manual"))
+        }
+
+        val activity = launch(AppNavigationState().navigate(Destination.InstalacaoItem(InstallItem.FUNCIONAMENTO)))
+        activity.shows("Atual: Horário de Brasília", "Fernando de Noronha", "Salvar horário")
+        activity.click("Fernando de Noronha")
+        activity.click("Salvar horário")
+        activity.shows(
+            "Trocar o fuso?",
+            "1 horário já marcado vai aparecer com outra hora no app. Confira com o cliente.",
+            "Trocar",
+            "Voltar",
+        )
+        activity.click("Trocar")
+        activity.doesNotShow("Trocar o fuso?")
+        activity.shows("Fuso horário salvo.", "Atual: Fernando de Noronha")
+        assertEquals("America/Noronha", awaitDb({ db.dao().settingsValue()?.timezone }, { it == "America/Noronha" }))
+        assertEquals(apptStart, runBlocking { db.dao().appointment("a-sg")?.startsAtEpochMs })
+    }
+
+    @Test
+    fun `changing timezone in Funcionamento saves directly when local times do not change or only all-day and non-future records exist`() {
+        val cuiaba = ZoneId.of("America/Cuiaba")
+        val manaus = ZoneId.of("America/Manaus")
+        val futureStart = LocalDateTime.of(2031, 9, 10, 10, 0).atZone(cuiaba).toInstant().toEpochMilli()
+        val (partialStart, partialEnd) = scheduleBlockRange(LocalDate.of(2031, 9, 10), cuiaba, allDay = false, start = 14 * 60, end = 16 * 60)
+
+        runBlocking {
+            db.dao().saveSettings(BotSettingsEntity(timezone = cuiaba.id))
+            db.dao().saveClient(ClientEntity("c-dir", "Camila", ""))
+            db.dao().saveService(ServiceEntity("s-dir", "Corte", 30, 4_000L))
+            db.dao().saveProfessional(ProfessionalEntity("p-dir", "Igor"))
+            db.dao().insertAppointment(AppointmentEntity("a-dir", "c-dir", "p-dir", "s-dir", futureStart, futureStart + 1_800_000L, "CONFIRMED"))
+            db.dao().saveTimeBlock(TimeBlockEntity("b-dir", "p-dir", partialStart, partialEnd, "Bloqueio manual"))
+        }
+
+        // 1) Cuiabá -> Manaus (mesma hora local UTC-4): salva direto sem abrir diálogo.
+        val activity = launch(AppNavigationState().navigate(Destination.InstalacaoItem(InstallItem.FUNCIONAMENTO)))
+        activity.shows("Atual: Mato Grosso e Mato Grosso do Sul", "Amazonas, Rondônia e Roraima", "Salvar horário")
+        activity.click("Amazonas, Rondônia e Roraima")
+        activity.click("Salvar horário")
+        activity.shows("Fuso horário salvo.", "Atual: Amazonas, Rondônia e Roraima")
+        assertEquals("America/Manaus", awaitDb({ db.dao().settingsValue()?.timezone }, { it == "America/Manaus" }))
+        activity.doesNotShow("Trocar o fuso?")
+
+        // 2) Manaus -> Brasília com apenas passado, cancelado e folga de dia inteiro: salva direto e reancora a folga.
+        val pastStart = LocalDateTime.of(2020, 5, 1, 10, 0).atZone(manaus).toInstant().toEpochMilli()
+        val (allDayStart, allDayEnd) = scheduleBlockRange(LocalDate.of(2031, 9, 20), manaus, allDay = true, start = 0, end = 0)
+        runBlocking {
+            db.dao().updateAppointment(AppointmentEntity("a-dir", "c-dir", "p-dir", "s-dir", futureStart, futureStart + 1_800_000L, "CANCELLED"))
+            db.dao().insertAppointment(AppointmentEntity("a-past", "c-dir", "p-dir", "s-dir", pastStart, pastStart + 1_800_000L, "CONFIRMED"))
+            db.dao().deleteTimeBlock("b-dir")
+            db.dao().saveTimeBlock(TimeBlockEntity("b-all-day", "p-dir", allDayStart, allDayEnd, "Folga — dia inteiro"))
+        }
+        settle()
+        activity.click("Horário de Brasília")
+        activity.click("Salvar horário")
+        activity.shows(
+            "Fuso horário salvo. 1 folga de dia inteiro foi ajustada para o novo fuso.",
+            "Atual: Horário de Brasília",
+        )
+        assertEquals("America/Sao_Paulo", awaitDb({ db.dao().settingsValue()?.timezone }, { it == "America/Sao_Paulo" }))
+        activity.doesNotShow("Trocar o fuso?")
+        val reanchored = runBlocking { db.dao().allTimeBlocks().first { it.id == "b-all-day" } }
+        assertEquals(Instant.parse("2031-09-20T03:00:00Z").toEpochMilli(), reanchored.startsAtEpochMs)
+        assertEquals(Instant.parse("2031-09-21T03:00:00Z").toEpochMilli(), reanchored.endsAtEpochMs)
     }
 }

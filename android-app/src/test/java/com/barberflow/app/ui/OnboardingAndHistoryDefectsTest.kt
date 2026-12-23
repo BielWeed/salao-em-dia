@@ -527,7 +527,7 @@ class OnboardingAndHistoryDefectsTest : ShellHarness() {
         val rotatedAfterCreate: ShellTestActivity
         val holdCreate = CountDownLatch(1)
         val holdingCreate = CountDownLatch(1)
-        val createBlocker = thread { db.runInTransaction { holdingCreate.countDown(); esperaSoltar(holdCreate) } }
+        val createBlocker = thread { db.runInTransaction { holdingCreate.countDown(); holdCreate.segura() } }
         try {
             assertTrue(holdingCreate.await(10, TimeUnit.SECONDS))
             activity.click("Criar lembrete")
@@ -548,7 +548,7 @@ class OnboardingAndHistoryDefectsTest : ShellHarness() {
         val rotatedAfterDone: ShellTestActivity
         val holdDone = CountDownLatch(1)
         val holdingDone = CountDownLatch(1)
-        val doneBlocker = thread { db.runInTransaction { holdingDone.countDown(); esperaSoltar(holdDone) } }
+        val doneBlocker = thread { db.runInTransaction { holdingDone.countDown(); holdDone.segura() } }
         try {
             assertTrue(holdingDone.await(10, TimeUnit.SECONDS))
             rotatedAfterCreate.click("Feito")
@@ -598,7 +598,7 @@ class OnboardingAndHistoryDefectsTest : ShellHarness() {
         activity.shows("Cancelar este lembrete?", "Cancelar lembrete")
         val holdCancel = CountDownLatch(1)
         val holdingCancel = CountDownLatch(1)
-        val cancelBlocker = thread { db.runInTransaction { holdingCancel.countDown(); esperaSoltar(holdCancel) } }
+        val cancelBlocker = thread { db.runInTransaction { holdingCancel.countDown(); holdCancel.segura() } }
         try {
             assertTrue(holdingCancel.await(10, TimeUnit.SECONDS))
             activity.click("Cancelar lembrete")
@@ -625,7 +625,7 @@ class OnboardingAndHistoryDefectsTest : ShellHarness() {
 
         val holdCreate = CountDownLatch(1)
         val holdingCreate = CountDownLatch(1)
-        val createBlocker = thread { db.runInTransaction { holdingCreate.countDown(); esperaSoltar(holdCreate) } }
+        val createBlocker = thread { db.runInTransaction { holdingCreate.countDown(); holdCreate.segura() } }
         try {
             assertTrue(holdingCreate.await(10, TimeUnit.SECONDS))
             activity.click("Criar lembrete")

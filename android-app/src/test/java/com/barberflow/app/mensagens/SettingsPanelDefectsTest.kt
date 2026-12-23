@@ -10,6 +10,7 @@ import com.barberflow.app.conversation.ConversationStyles
 import com.barberflow.app.data.businessNameOf
 import com.barberflow.app.ui.FreshSandboxRunner
 import com.barberflow.app.ui.ShellHarness
+import com.barberflow.app.ui.segura
 import com.barberflow.app.ui.ShellTestActivity
 import com.barberflow.app.ui.shell.AppNavigationState
 import com.barberflow.app.ui.shell.Destination
@@ -442,7 +443,7 @@ class SettingsPanelDefectsTest : ShellHarness() {
         val rotatedAfterName: ShellTestActivity
         val holdName = CountDownLatch(1)
         val holdingName = CountDownLatch(1)
-        val nameBlocker = thread { db.runInTransaction { holdingName.countDown(); esperaSoltar(holdName) } }
+        val nameBlocker = thread { db.runInTransaction { holdingName.countDown(); holdName.segura() } }
         try {
             assertTrue(holdingName.await(10, TimeUnit.SECONDS))
             activity.click("Salvar nome")
@@ -472,7 +473,7 @@ class SettingsPanelDefectsTest : ShellHarness() {
         val rotatedAfterPix: ShellTestActivity
         val holdPix = CountDownLatch(1)
         val holdingPix = CountDownLatch(1)
-        val pixBlocker = thread { db.runInTransaction { holdingPix.countDown(); esperaSoltar(holdPix) } }
+        val pixBlocker = thread { db.runInTransaction { holdingPix.countDown(); holdPix.segura() } }
         try {
             assertTrue(holdingPix.await(10, TimeUnit.SECONDS))
             rotatedAfterName.clickLast("Salvar")
@@ -513,7 +514,7 @@ class SettingsPanelDefectsTest : ShellHarness() {
 
         val hold = CountDownLatch(1)
         val holding = CountDownLatch(1)
-        val blocker = thread { db.runInTransaction { holding.countDown(); esperaSoltar(hold) } }
+        val blocker = thread { db.runInTransaction { holding.countDown(); hold.segura() } }
         try {
             assertTrue(holding.await(10, TimeUnit.SECONDS))
             check(consentCheckbox.config[SemanticsActions.OnClick].action!!.invoke()) { "checkbox de contagens recusou o toque" }

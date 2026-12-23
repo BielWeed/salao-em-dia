@@ -212,7 +212,10 @@ internal fun TrocarClienteStep(
                     leadingIcon = { Icon(Icons.Outlined.Search, contentDescription = null) },
                     trailingIcon = if (searchQuery.isNotEmpty()) {
                         {
-                            IconButton(onClick = { onSearchChange("") }) {
+                            IconButton(
+                                onClick = { if (enabled) onSearchChange("") },
+                                enabled = enabled,
+                            ) {
                                 Icon(Icons.Outlined.Close, contentDescription = "Limpar busca")
                             }
                         }

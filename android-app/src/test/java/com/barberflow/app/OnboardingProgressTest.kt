@@ -64,4 +64,47 @@ class OnboardingProgressTest {
         assertFalse(readyCatalog.allStepsReady(readyStatus.copy(whatsappBusinessInstalled = false)))
         assertFalse(readyCatalog.allStepsReady(readyStatus.copy(androidSupported = false)))
     }
+
+    @Test fun `robotBookingGapMessage prioritizes missing service then professional then hours and ignores clients`() {
+        val noService = OnboardingProgress.from(
+            services = listOf(service.copy(active = false)),
+            professionals = emptyList(),
+            hours = emptyList(),
+            clients = emptyList(),
+        )
+        assertEquals(
+            "Sem nenhum serviço ativo, o robô não consegue marcar horário.",
+            noService.robotBookingGapMessage,
+        )
+
+        val noProfessional = OnboardingProgress.from(
+            services = listOf(service),
+            professionals = listOf(professional.copy(active = false)),
+            hours = listOf(hours),
+            clients = listOf(client),
+        )
+        assertEquals(
+            "Sem nenhum profissional ativo, o robô não consegue marcar horário.",
+            noProfessional.robotBookingGapMessage,
+        )
+
+        val noHours = OnboardingProgress.from(
+            services = listOf(service),
+            professionals = listOf(professional),
+            hours = listOf(hours.copy(professionalId = "outro")),
+            clients = listOf(client),
+        )
+        assertEquals(
+            "Sem nenhum horário na jornada, o robô não consegue marcar horário.",
+            noHours.robotBookingGapMessage,
+        )
+
+        val readyWithoutClients = OnboardingProgress.from(
+            services = listOf(service),
+            professionals = listOf(professional),
+            hours = listOf(hours),
+            clients = emptyList(),
+        )
+        assertNull(readyWithoutClients.robotBookingGapMessage)
+    }
 }

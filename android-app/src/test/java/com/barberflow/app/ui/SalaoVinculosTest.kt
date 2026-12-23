@@ -444,7 +444,7 @@ class SalaoVinculosTest : ShellHarness() {
     private fun girarGravando(rotulo: String) {
         val soltar = CountDownLatch(1)
         val ocupado = CountDownLatch(1)
-        val dono = thread { db.runInTransaction { ocupado.countDown(); esperaSoltar(soltar) } }
+        val dono = thread { db.runInTransaction { ocupado.countDown(); soltar.segura() } }
         try {
             assertTrue(ocupado.await(10, TimeUnit.SECONDS))
             clicar(rotulo)

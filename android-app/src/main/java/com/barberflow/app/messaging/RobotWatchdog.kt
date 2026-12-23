@@ -171,7 +171,9 @@ internal object RobotWatchdog {
                         }
                     }
                     if (!robotLicenseProvider(app)) {
-                        cancel(app)
+                        // Data do celular ainda em dúvida: o alarme fica. É ele que confirma o vencimento ou, corrigida a data,
+                        // tira o aviso e volta a vigiar sem ninguém abrir o app.
+                        if (!expiredByUnconfirmedClock(app)) cancel(app)
                         KeepAlive.stop(app)
                         // Sem licença o robô não roda: o lembrete de bateria ("para o robô não parar") perdeu o sentido.
                         BatteryReminder.cancel(app)
@@ -193,6 +195,12 @@ internal object RobotWatchdog {
                 Log.w(TAG, "checagem de atualização no vigia falhou: ${error.javaClass.simpleName}")
             }
         }
+    }
+
+    private fun expiredByUnconfirmedClock(app: Context): Boolean = try {
+        ActivationRuntime.get(app).expiredByUnconfirmedClock()
+    } catch (_: Exception) {
+        false
     }
 
     /**

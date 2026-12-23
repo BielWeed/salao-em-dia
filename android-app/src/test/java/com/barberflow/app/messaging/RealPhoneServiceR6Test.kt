@@ -2205,7 +2205,7 @@ class RealPhoneServiceR6Test {
             val tray = AtomicReference<Array<StatusBarNotification>>(arrayOf(confirmSbn))
             val swapped = AtomicBoolean(false)
             val readsAfterSwap = AtomicInteger(0)
-            val twoReadsAfterSwap = CompletableDeferred<Unit>()
+            val trayBackAfterSwap = CompletableDeferred<Unit>()
             val sentinelStarted = CompletableDeferred<Unit>()
 
             service.replyPacing = ReplyPacing {
@@ -2213,17 +2213,16 @@ class RealPhoneServiceR6Test {
                     tray.set(arrayOf(replacedSbn))
                 }
             }
+            // Nas duas primeiras leituras depois da troca a bandeja está vazia: o WhatsApp tira a velha antes de pôr a nova.
             service.activeNotificationsProvider = {
-                if (swapped.get()) {
-                    val count = readsAfterSwap.incrementAndGet()
-                    if (count >= 2) twoReadsAfterSwap.complete(Unit)
-                    if (count >= 3) sentinelStarted.complete(Unit)
-                }
-                tray.get()
+                val count = if (swapped.get()) readsAfterSwap.incrementAndGet() else 0
+                if (count >= 3) trayBackAfterSwap.complete(Unit)
+                if (count >= 4) sentinelStarted.complete(Unit)
+                if (count == 1 || count == 2) emptyArray() else tray.get()
             }
 
             service.onNotificationPosted(confirmSbn)
-            withTimeout(15_000) { twoReadsAfterSwap.await() }
+            withTimeout(15_000) { trayBackAfterSwap.await() }
 
             // Sentinela na fila serial garante que o processamento de confirmSbn terminou antes das asserções.
             service.onNotificationPosted(makeSbn(95, "chat-d2-sentinel", listOf("oi" to now)))
@@ -2241,9 +2240,9 @@ class RealPhoneServiceR6Test {
             )
 
             // A notificação nova entra na fila e some só por um instante (o WhatsApp a tirou para pôr de novo): o robô relê em 1 s,
-            // e a confirmação sai normalmente sem nenhum aviso.
+            // também na segunda passada, e a confirmação sai normalmente sem nenhum aviso.
             val readsBlinking = AtomicInteger(0)
-            service.activeNotificationsProvider = { if (readsBlinking.incrementAndGet() == 1) emptyArray() else arrayOf(replacedSbn) }
+            service.activeNotificationsProvider = { if (readsBlinking.incrementAndGet() <= 2) emptyArray() else arrayOf(replacedSbn) }
             service.onNotificationPosted(replacedSbn)
             withTimeout(15_000) {
                 while (dao.outboxMessage("reply:$confirmKey")?.state != "SENT" ||

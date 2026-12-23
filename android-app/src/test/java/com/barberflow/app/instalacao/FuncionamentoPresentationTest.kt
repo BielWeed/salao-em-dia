@@ -1,12 +1,18 @@
 package com.barberflow.app.instalacao
 
+import com.barberflow.app.data.AppointmentEntity
+import com.barberflow.app.data.TimeBlockEntity
 import com.barberflow.app.diagnostics.DiagnosticOutboxCounts
 import com.barberflow.app.messaging.RobotStatus
+import com.barberflow.app.scheduleBlockRange
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.time.LocalDate
 import java.time.LocalDateTime
+import java.time.LocalTime
 import java.time.ZoneId
 
 class FuncionamentoPresentationTest {
@@ -274,7 +280,7 @@ class FuncionamentoPresentationTest {
     @Test
     fun `formatTimezoneSaveMessage formats zero, singular and plural adjusted all day blocks`() {
         assertEquals(
-            "Fuso horário salvo. Instantes dos agendamentos foram preservados.",
+            "Fuso horário salvo.",
             formatTimezoneSaveMessage(0),
         )
         assertEquals(
@@ -345,5 +351,146 @@ class FuncionamentoPresentationTest {
             ),
             many.last(),
         )
+    }
+
+    @Test
+    fun `evaluateTimezoneChangeImpact counts only future confirmed appointments and formats singular and plural`() {
+        val saoPaulo = ZoneId.of("America/Sao_Paulo")
+        val rioBranco = ZoneId.of("America/Rio_Branco")
+        fun at(day: Int, hour: Int, minute: Int = 0) =
+            LocalDateTime.of(2031, 6, day, hour, minute).atZone(saoPaulo).toInstant().toEpochMilli()
+
+        val now = at(10, 10, 0)
+        val past = AppointmentEntity("a-past", "c1", "p1", "s1", at(10, 9, 0), at(10, 9, 30), "CONFIRMED")
+        val exactNow = AppointmentEntity("a-now", "c1", "p1", "s1", now, at(10, 10, 30), "CONFIRMED")
+        val cancelled = AppointmentEntity("a-canc", "c1", "p1", "s1", at(11, 14, 0), at(11, 14, 30), "CANCELLED")
+        val futureOne = AppointmentEntity("a-f1", "c1", "p1", "s1", at(11, 15, 0), at(11, 15, 30), "CONFIRMED")
+        val futureTwo = AppointmentEntity("a-f2", "c2", "p1", "s1", at(12, 16, 0), at(12, 16, 30), "CONFIRMED")
+        val partialBlock = TimeBlockEntity("b-part", "p1", at(11, 17, 0), at(11, 18, 0), "Bloqueio manual")
+
+        val single = evaluateTimezoneChangeImpact(
+            oldZone = saoPaulo,
+            newZone = rioBranco,
+            appointments = listOf(past, exactNow, cancelled, futureOne),
+            timeBlocks = listOf(partialBlock),
+            nowEpochMs = now,
+        )
+        assertEquals(TimezoneChangeImpact(affectedAppointments = 1, affectedPartialBlocks = 1), single)
+        assertTrue(single.requiresConfirmation)
+        assertEquals(
+            "1 horário já marcado vai aparecer com outra hora no app. Confira com o cliente.",
+            timezoneChangeConfirmationMessage(single),
+        )
+
+        val plural = evaluateTimezoneChangeImpact(
+            oldZone = saoPaulo,
+            newZone = rioBranco,
+            appointments = listOf(past, exactNow, cancelled, futureOne, futureTwo),
+            timeBlocks = listOf(partialBlock),
+            nowEpochMs = now,
+        )
+        assertEquals(TimezoneChangeImpact(affectedAppointments = 2, affectedPartialBlocks = 1), plural)
+        assertEquals(
+            "2 horários já marcados vão aparecer com outra hora no app. Confira com os clientes.",
+            timezoneChangeConfirmationMessage(plural),
+        )
+    }
+
+    @Test
+    fun `evaluateTimezoneChangeImpact distinguishes future partial blocks from all-day and past blocks`() {
+        val saoPaulo = ZoneId.of("America/Sao_Paulo")
+        val noronha = ZoneId.of("America/Noronha")
+        val day = LocalDate.of(2031, 8, 20)
+        val now = LocalDateTime.of(day, LocalTime.of(10, 0)).atZone(saoPaulo).toInstant().toEpochMilli()
+
+        val (singleAllDayStart, singleAllDayEnd) = scheduleBlockRange(day.plusDays(1), saoPaulo, allDay = true, start = 0, end = 0)
+        val multiAllDayStart = day.plusDays(3).atStartOfDay(saoPaulo).toInstant().toEpochMilli()
+        val multiAllDayEnd = day.plusDays(6).atStartOfDay(saoPaulo).toInstant().toEpochMilli()
+        val (pastPartialStart, pastPartialEnd) = scheduleBlockRange(day, saoPaulo, allDay = false, start = 8 * 60, end = 10 * 60)
+        val (inProgressStart, inProgressEnd) = scheduleBlockRange(day, saoPaulo, allDay = false, start = 9 * 60, end = 12 * 60)
+        val (morningPartialStart, morningPartialEnd) = scheduleBlockRange(day.plusDays(2), saoPaulo, allDay = false, start = 0, end = 12 * 60)
+        val (afternoonPartialStart, afternoonPartialEnd) = scheduleBlockRange(day.plusDays(2), saoPaulo, allDay = false, start = 12 * 60, end = 24 * 60)
+
+        val onlyAllDayAndPast = evaluateTimezoneChangeImpact(
+            oldZone = saoPaulo,
+            newZone = noronha,
+            appointments = emptyList(),
+            timeBlocks = listOf(
+                TimeBlockEntity("b-all-1", "p1", singleAllDayStart, singleAllDayEnd, "Folga"),
+                TimeBlockEntity("b-all-2", "p1", multiAllDayStart, multiAllDayEnd, "Férias"),
+                TimeBlockEntity("b-past", "p1", pastPartialStart, pastPartialEnd, "Passado"),
+            ),
+            nowEpochMs = now,
+        )
+        assertFalse(onlyAllDayAndPast.requiresConfirmation)
+        assertEquals(TimezoneChangeImpact(0, 0), onlyAllDayAndPast)
+
+        val withPartials = evaluateTimezoneChangeImpact(
+            oldZone = saoPaulo,
+            newZone = noronha,
+            appointments = emptyList(),
+            timeBlocks = listOf(
+                TimeBlockEntity("b-all-1", "p1", singleAllDayStart, singleAllDayEnd, "Folga"),
+                TimeBlockEntity("b-now", "p1", inProgressStart, inProgressEnd, "Em andamento"),
+                TimeBlockEntity("b-am", "p1", morningPartialStart, morningPartialEnd, "Manhã"),
+                TimeBlockEntity("b-pm", "p1", afternoonPartialStart, afternoonPartialEnd, "Tarde"),
+            ),
+            nowEpochMs = now,
+        )
+        assertTrue(withPartials.requiresConfirmation)
+        assertEquals(TimezoneChangeImpact(affectedAppointments = 0, affectedPartialBlocks = 3), withPartials)
+        assertEquals(
+            "Seus bloqueios de horário vão aparecer com outra hora no app.",
+            timezoneChangeConfirmationMessage(withPartials),
+        )
+    }
+
+    @Test
+    fun `evaluateTimezoneChangeImpact skips confirmation when local time is unchanged across zones`() {
+        val cuiaba = ZoneId.of("America/Cuiaba")
+        val manaus = ZoneId.of("America/Manaus")
+        val newYork = ZoneId.of("America/New_York")
+        val now = LocalDateTime.of(2031, 1, 1, 8, 0).atZone(manaus).toInstant().toEpochMilli()
+
+        val cuiabaStart = LocalDateTime.of(2031, 5, 10, 14, 0).atZone(cuiaba).toInstant().toEpochMilli()
+        val cuiabaBlock = TimeBlockEntity("b1", "p1", cuiabaStart, cuiabaStart + 3_600_000L, "Parcial")
+        val cuiabaAppt = AppointmentEntity("a1", "c1", "p1", "s1", cuiabaStart, cuiabaStart + 1_800_000L, "CONFIRMED")
+
+        // Cuiabá e Manaus têm a mesma hora local (UTC-4): nada muda na tela, salva direto.
+        assertFalse(
+            evaluateTimezoneChangeImpact(
+                oldZone = cuiaba,
+                newZone = manaus,
+                appointments = listOf(cuiabaAppt),
+                timeBlocks = listOf(cuiabaBlock),
+                nowEpochMs = now,
+            ).requiresConfirmation,
+        )
+
+        // Mesmo fuso nunca exige confirmação.
+        assertFalse(
+            evaluateTimezoneChangeImpact(
+                oldZone = cuiaba,
+                newZone = cuiaba,
+                appointments = listOf(cuiabaAppt),
+                timeBlocks = listOf(cuiabaBlock),
+                nowEpochMs = now,
+            ).requiresConfirmation,
+        )
+
+        // Em fuso com horário de verão: julho (UTC-4) coincide com Manaus e não conta; janeiro (UTC-5) muda e conta.
+        val winterNyStart = LocalDateTime.of(2031, 1, 15, 10, 0).atZone(newYork).toInstant().toEpochMilli()
+        val summerNyStart = LocalDateTime.of(2031, 7, 15, 10, 0).atZone(newYork).toInstant().toEpochMilli()
+        val dstImpact = evaluateTimezoneChangeImpact(
+            oldZone = newYork,
+            newZone = manaus,
+            appointments = listOf(
+                AppointmentEntity("a-jan", "c1", "p1", "s1", winterNyStart, winterNyStart + 1_800_000L, "CONFIRMED"),
+                AppointmentEntity("a-jul", "c2", "p1", "s1", summerNyStart, summerNyStart + 1_800_000L, "CONFIRMED"),
+            ),
+            timeBlocks = emptyList(),
+            nowEpochMs = now,
+        )
+        assertEquals(TimezoneChangeImpact(affectedAppointments = 1, affectedPartialBlocks = 0), dstImpact)
     }
 }

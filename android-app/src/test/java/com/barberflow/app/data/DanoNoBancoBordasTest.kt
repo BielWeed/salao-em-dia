@@ -102,6 +102,20 @@ class DanoNoBancoBordasTest {
         assertNull(BancoDanificado.observar(context).value)
     }
 
+    @Test fun `copiado mas sem conseguir apagar um original tudo volta ao lugar`() {
+        semear()
+        val estragado = estragarCabecalho()
+        // Um dos arquivos ao lado não sai: vira uma pasta com coisa dentro logo antes da vez dele.
+        BancoDanificado.renomear = { _, _ -> File(principal.path + "-journal/preso").mkdirs(); false }
+
+        val resultado = consultar(abrir())
+
+        assertTrue("a falha tem de subir para a tela de erro: $resultado", resultado.exceptionOrNull() is SQLiteException)
+        assertArrayEquals(estragado, principal.readBytes())
+        assertNull(marca.getString("arquivo", null))
+        assertTrue("a cópia do que voltou não sobra", nomesGuardados().isEmpty())
+    }
+
     @Test fun `segundo aviso da mesma conexao nao leva o arquivo novo`() {
         semear()
         val db = abrir()

@@ -6,6 +6,7 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
 import android.os.Looper
+import android.provider.Settings
 import android.view.View
 import android.view.ViewGroup
 import androidx.activity.ComponentActivity
@@ -30,6 +31,7 @@ import com.barberflow.app.data.ClientEntity
 import com.barberflow.app.messaging.MessagingSettings
 import com.barberflow.app.ui.FreshSandboxRunner
 import com.barberflow.app.ui.theme.BarberTheme
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
@@ -81,6 +83,8 @@ class DadosDanificadosTelaTest {
     private val reaberturas = java.util.Collections.synchronizedList(mutableListOf<Boolean>())
 
     @Before fun preparar() {
+        // Sem isto a barra de progresso anima sem fim e o relógio do Robolectric não devolve o controle com um trabalho em curso.
+        Settings.Global.putFloat(context.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 0f)
         BancoDanificado.reabrirApp = { reaberturas += marca.contains("arquivo") }
         context.getSharedPreferences("onboarding", Context.MODE_PRIVATE).edit().putBoolean("completed", true).commit()
     }
@@ -287,6 +291,47 @@ class DadosDanificadosTelaTest {
     ) = montar {
         val dano by remember { BancoDanificado.observar(context) }.collectAsState()
         dano?.let { DadosDanificadosTela(db, it, restaurar = { _, _ -> restaurar() }, zerar = { zerar() }) }
+    }
+
+    private fun girar(): DadosDanificadosTestActivity {
+        val girada = requireNotNull(controller).recreate().get()
+        assentar()
+        return girada
+    }
+
+    private fun desligado(rotulo: String) = nos().any { no ->
+        no.config.contains(SemanticsProperties.Disabled) &&
+            no.arvore().any { f -> f.config.getOrNull(SemanticsProperties.Text).orEmpty().any { it.text == rotulo } }
+    }
+
+    @Test fun `girar durante a restauracao nao libera comecar do zero`() {
+        semear()
+        estragarCabecalho()
+        val db = abrir()
+        clientes(db)
+        val solta = CompletableDeferred<Unit>()
+        telaComSaidas(db, restaurar = { solta.await(); RestoreCompletion.COMPLETE }).escolherArquivo(ByteArray(1))
+
+        girar()
+
+        assertTrue("a cópia ainda está entrando; tem: ${textos()}", desligado("Começar do zero") && desligado("Restaurar uma cópia"))
+        solta.complete(Unit)
+        esperar({ "a marca não saiu" }) { !marca.contains("arquivo") }
+    }
+
+    @Test fun `copia ruim avisa mesmo se o celular girou no meio`() {
+        semear()
+        estragarCabecalho()
+        val db = abrir()
+        clientes(db)
+        val solta = CompletableDeferred<Unit>()
+        telaComSaidas(db, restaurar = { solta.await(); error("cópia ruim") }).escolherArquivo(ByteArray(1))
+
+        val girada = girar()
+        solta.complete(Unit)
+
+        girada.mostra("Não deu para restaurar essa cópia")
+        assertFalse("dá para tentar de novo", desligado("Restaurar uma cópia"))
     }
 
     @Test fun `novo dano no meio da restauracao mantem a marca`() {

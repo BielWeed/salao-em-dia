@@ -32,6 +32,12 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
+/** Vale para o processo, não para a tela: girar o celular no meio não pode liberar "Começar do zero" sobre a cópia que está entrando. */
+private object SaidaDoDano {
+    var emCurso by mutableStateOf(false)
+    var falha by mutableStateOf<Pair<DanoNoBanco, String>?>(null)
+}
+
 /** Toma o lugar do app enquanto a marca de dano existir: só sai restaurando uma cópia ou começando do zero. */
 @Composable
 internal fun DadosDanificadosTela(
@@ -42,31 +48,27 @@ internal fun DadosDanificadosTela(
 ) {
     val context = LocalContext.current.applicationContext
     val scope = rememberCoroutineScope()
-    var ocupado by remember { mutableStateOf(false) }
-    var aviso by rememberSaveable { mutableStateOf("") }
+    val ocupado = SaidaDoDano.emCurso
+    val aviso = SaidaDoDano.falha?.takeIf { it.first == dano }?.second.orEmpty()
     var confirmar by rememberSaveable { mutableStateOf(false) }
     // [trabalho] devolve se terminou; a marca só sai se ainda for a que estava na tela quando a dona escolheu.
     fun sair(trabalho: suspend () -> Boolean, falha: (Throwable?) -> String) {
-        if (ocupado) return
-        ocupado = true
-        aviso = ""
+        if (SaidaDoDano.emCurso) return
+        SaidaDoDano.emCurso = true
+        SaidaDoDano.falha = null
         val vista = dano
         scope.launch(start = CoroutineStart.UNDISPATCHED) {
-            aviso = withContext(NonCancellable + Dispatchers.IO) {
+            withContext(NonCancellable + Dispatchers.IO) {
                 try {
-                    if (trabalho()) {
-                        BancoDanificado.tirar(context, vista)
-                        ""
-                    } else {
-                        falha(null)
-                    }
+                    if (trabalho()) BancoDanificado.tirar(context, vista) else SaidaDoDano.falha = vista to falha(null)
                 } catch (cancelled: CancellationException) {
                     throw cancelled
                 } catch (erro: Throwable) {
-                    falha(erro)
+                    SaidaDoDano.falha = vista to falha(erro)
+                } finally {
+                    SaidaDoDano.emCurso = false
                 }
             }
-            ocupado = false
         }
     }
     val escolherCopia = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->

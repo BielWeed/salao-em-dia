@@ -15,6 +15,8 @@ import com.barberflow.app.data.ServiceEntity
 import com.barberflow.app.data.TimeBlockEntity
 import com.barberflow.app.data.WorkingHoursEntity
 import com.barberflow.app.mensagens.parseWhatsAppMarkdown
+import com.barberflow.app.messaging.FakeMessagingAdapter
+import com.barberflow.app.messaging.SendResult
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.After
@@ -476,7 +478,7 @@ class ConversationRobotDefectsTest {
         assertEquals(Step.START, emptyFromTime.session.step)
         assertNull(db.menus().get("chat-r2-from-time"))
         assertEquals(
-            "Esse horário acabou de ser ocupado. Escolha outro:\n\nNenhum dia disponível nos próximos 7 dias. Para falar com um atendente, escolha *3* no menu principal.\n0️⃣ Menu principal",
+            "Esse horário acabou de ser ocupado.\n\nNenhum dia disponível nos próximos 7 dias. Para falar com um atendente, escolha *3* no menu principal.\n0️⃣ Menu principal",
             emptyFromTime.reply,
         )
 
@@ -920,5 +922,438 @@ class ConversationRobotDefectsTest {
             "Nenhum dia disponível nos próximos 7 dias. Para falar com um atendente, escolha *3* no menu principal.\n0️⃣ Menu principal",
             reschedBlocked.reply,
         )
+    }
+
+    @Test
+    fun `closed day block or shortened hours in TIME uses unavailable notice without choose_date or duplicate order`() = runBlocking {
+        db.dao().saveWorkingHours(WorkingHoursEntity("thu", "barber", 4, 9 * 60, 18 * 60))
+
+        // Caso A: dono fecha quarta removendo o expediente, em todos os 4 estilos.
+        for (style in ConversationStyles.presetIds) {
+            db.dao().saveWorkingHours(WorkingHoursEntity("wed", "barber", 3, 9 * 60, 18 * 60))
+            db.dao().saveConversationPreferences(ConversationPreferencesEntity(stylePresetId = style))
+            val chat = "chat-closed-wed-$style"
+
+            listOf("oi", "1", "1", "1").forEach { send(it, chat = chat) }
+            val times = send("1", chat = chat)
+            assertEquals(Step.TIME, times.session.step)
+            assertTrue(times.reply!!.contains("1️⃣ 09:30"))
+
+            db.dao().deleteWorkingHours("wed")
+            val picked = send("1", chat = chat)
+            assertEquals("[$style] Deve cair na lista de dias", Step.DATE, picked.session.step)
+            assertEquals("[$style] Menu salvo deve ser DATE", "DATE", db.menus().get(chat)?.kind)
+            assertNotNull("[$style] Lista de dias refeita deve marcar menuRebuilt", MenuSnapshot.read(db.menus().get(chat))?.rebuiltOutboxId)
+            val reply = requireNotNull(picked.reply)
+            assertTrue(
+                "[$style] Deve começar com indisponível e ir direto para a lista de dias:\n$reply",
+                reply.startsWith("Esse horário não está mais disponível.\n\nSem horários livres nesse dia. Escolha outro dia:\n\n1️⃣ Amanhã 17/09"),
+            )
+            assertFalse("[$style] Não pode acusar ocupação:\n$reply", reply.contains("ocupado", ignoreCase = true))
+            assertFalse("[$style] Não pode repetir 'Escolha outro:' antes de 'Escolha outro dia:':\n$reply", reply.contains("Escolha outro:"))
+            assertFalse(
+                "[$style] Não pode antepor título choose_date ao aviso:\n$reply",
+                reply.contains("Qual dia", ignoreCase = true) || reply.contains("Qual data", ignoreCase = true) || reply.contains("📅"),
+            )
+        }
+
+        // Caso B: bloqueio de dia inteiro em Hoje 16/09 (cliente conclui escolhendo Amanhã 17/09).
+        db.dao().saveConversationPreferences(ConversationPreferencesEntity(stylePresetId = ConversationStyles.PADRAO))
+        db.dao().saveWorkingHours(WorkingHoursEntity("wed", "barber", 3, 9 * 60, 18 * 60))
+        listOf("oi", "1", "1", "1", "1").forEach { send(it, chat = "chat-block-day") }
+        db.dao().saveTimeBlock(TimeBlockEntity("folga-hoje", "barber", now - 9 * 60 * minute, now + 15 * 60 * minute, "Folga"))
+        val blockedDay = send("1", chat = "chat-block-day")
+        assertEquals(Step.DATE, blockedDay.session.step)
+        val blockReply = requireNotNull(blockedDay.reply)
+        assertTrue(
+            blockReply,
+            blockReply.startsWith("Esse horário não está mais disponível.\n\nSem horários livres nesse dia. Escolha outro dia:\n\n1️⃣ Amanhã 17/09"),
+        )
+        assertFalse(blockReply, blockReply.contains("ocupado", ignoreCase = true))
+        assertFalse(blockReply, blockReply.contains("Escolha outro:"))
+        assertFalse(blockReply, blockReply.contains("Qual dia", ignoreCase = true) || blockReply.contains("📅"))
+
+        assertEquals(Step.TIME, send("1", chat = "chat-block-day").session.step)
+        assertEquals(Step.REVIEW, send("1", chat = "chat-block-day").session.step)
+        val done = send("1", chat = "chat-block-day")
+        assertEquals(Step.COMPLETE, done.session.step)
+        assertEquals(now + 24 * 60 * minute, db.dao().appointment(requireNotNull(done.bookingId))!!.startsAtEpochMs)
+        db.dao().deleteTimeBlock("folga-hoje")
+
+        // Caso C: expediente encurtado para antes de agora (sem horários restantes no dia).
+        listOf("oi", "1", "1", "1", "1").forEach { send(it, chat = "chat-short-empty") }
+        db.dao().saveWorkingHours(WorkingHoursEntity("wed", "barber", 3, 8 * 60, 9 * 60))
+        val shortened = send("1", chat = "chat-short-empty")
+        assertEquals(Step.DATE, shortened.session.step)
+        val shortReply = requireNotNull(shortened.reply)
+        assertTrue(
+            shortReply,
+            shortReply.startsWith("Esse horário não está mais disponível.\n\nSem horários livres nesse dia. Escolha outro dia:\n\n1️⃣ Amanhã 17/09"),
+        )
+        assertFalse(shortReply, shortReply.contains("ocupado", ignoreCase = true))
+        assertFalse(shortReply, shortReply.contains("Escolha outro:"))
+        assertFalse(shortReply, shortReply.contains("Qual dia", ignoreCase = true) || shortReply.contains("📅"))
+    }
+
+    @Test
+    fun `partial block or shortened hours in TIME stays in TIME with unavailable notice and omits choose_time while booking conflict stays occupied`() = runBlocking {
+        // Caso A: bloqueio parcial 09:00..11:00 em todos os 4 estilos mantém Step.TIME sem choose_time.
+        for (style in ConversationStyles.presetIds) {
+            db.dao().deleteTimeBlock("blk-partial")
+            db.dao().saveConversationPreferences(ConversationPreferencesEntity(stylePresetId = style))
+            val chat = "chat-partial-$style"
+            listOf("oi", "1", "1", "1", "1").forEach { send(it, chat = chat) }
+            db.dao().saveTimeBlock(TimeBlockEntity("blk-partial", "barber", now, now + 120 * minute, "Compromisso"))
+
+            val picked = send("1", chat = chat)
+            assertEquals("[$style]", Step.TIME, picked.session.step)
+            val reply = requireNotNull(picked.reply)
+            assertTrue("[$style]:\n$reply", reply.startsWith("Esse horário não está mais disponível. Escolha outro:\n\n"))
+            assertFalse("[$style]:\n$reply", reply.contains("ocupado", ignoreCase = true))
+            assertFalse(
+                "[$style] Não pode antepor título choose_time:\n$reply",
+                reply.contains("Escolha o melhor horário") || reply.contains("Qual horário") || reply.contains("Que horas") || reply.contains("⏰"),
+            )
+            assertTrue("[$style]:\n$reply", reply.contains("1️⃣ 11:00"))
+            assertFalse("[$style]:\n$reply", reply.contains("09:30"))
+        }
+
+        // Caso B: expediente encurtado de 09:00..18:00 para 09:00..12:00 ao escolher 13:00 (opção 8).
+        db.dao().deleteTimeBlock("blk-partial")
+        db.dao().saveConversationPreferences(ConversationPreferencesEntity(stylePresetId = ConversationStyles.PADRAO))
+        listOf("oi", "1", "1", "1").forEach { send(it, chat = "chat-short-partial") }
+        val offered = send("1", chat = "chat-short-partial")
+        assertTrue(offered.reply!!.contains("8️⃣ 13:00"))
+        db.dao().saveWorkingHours(WorkingHoursEntity("wed", "barber", 3, 9 * 60, 12 * 60))
+
+        val pickedShort = send("8", chat = "chat-short-partial")
+        assertEquals(Step.TIME, pickedShort.session.step)
+        val shortReply = requireNotNull(pickedShort.reply)
+        assertTrue(shortReply, shortReply.startsWith("Esse horário não está mais disponível. Escolha outro:\n\n"))
+        assertFalse(shortReply, shortReply.contains("ocupado", ignoreCase = true))
+        assertFalse(shortReply, shortReply.contains("Escolha o melhor horário") || shortReply.contains("⏰"))
+        assertTrue(shortReply, shortReply.contains("1️⃣ 09:30"))
+        assertFalse(shortReply, shortReply.contains("13:00"))
+
+        // Caso C: outro agendamento ocupa o único horário do dia -> mantém "acabou de ser ocupado" sem "Escolha outro:" nem choose_date.
+        db.dao().saveWorkingHours(WorkingHoursEntity("wed", "barber", 3, 9 * 60 + 30, 10 * 60))
+        db.dao().saveWorkingHours(WorkingHoursEntity("thu", "barber", 4, 9 * 60, 18 * 60))
+        listOf("oi", "1", "1", "1", "1").forEach { send(it, chat = "chat-occ-last") }
+        assertTrue(
+            BookingStore(db).reserve(
+                AppointmentEntity("taken-last-wed", "other", "barber", "cut", now + 30 * minute, now + 60 * minute, "CONFIRMED"),
+            ),
+        )
+        val pickedOcc = send("1", chat = "chat-occ-last")
+        assertEquals(Step.DATE, pickedOcc.session.step)
+        val occReply = requireNotNull(pickedOcc.reply)
+        assertTrue(
+            occReply,
+            occReply.startsWith("Esse horário acabou de ser ocupado.\n\nSem horários livres nesse dia. Escolha outro dia:\n\n1️⃣ Amanhã 17/09"),
+        )
+        assertFalse(occReply, occReply.contains("Escolha outro:"))
+        assertFalse(occReply, occReply.contains("Qual dia", ignoreCase = true) || occReply.contains("📅"))
+    }
+
+    @Test
+    fun `confirm in REVIEW distinguishes block or closed day from booking conflict and omits question titles`() = runBlocking {
+        db.dao().saveWorkingHours(WorkingHoursEntity("thu", "barber", 4, 9 * 60, 18 * 60))
+
+        // Caso A: bloqueio parcial antes da confirmação volta para Step.TIME sem acusar ocupação nem choose_time.
+        listOf("oi", "1", "1", "1", "1").forEach { send(it, chat = "chat-cf-blk") }
+        assertEquals(Step.REVIEW, send("1", chat = "chat-cf-blk").session.step)
+        db.dao().saveTimeBlock(TimeBlockEntity("blk-cf-1", "barber", now + 30 * minute, now + 60 * minute, "Pausa"))
+
+        val refusedBlock = send("1", chat = "chat-cf-blk")
+        assertEquals(Step.TIME, refusedBlock.session.step)
+        assertTrue(db.dao().upcoming("client", now).isEmpty())
+        val blockReply = requireNotNull(refusedBlock.reply)
+        assertTrue(blockReply, blockReply.startsWith("Esse horário não está mais disponível.\n\n"))
+        assertFalse(blockReply, blockReply.contains("ocupado", ignoreCase = true))
+        assertFalse(blockReply, blockReply.contains("Escolha o melhor horário") || blockReply.contains("⏰"))
+        assertTrue(blockReply, blockReply.contains("1️⃣ 10:00"))
+        db.dao().deleteTimeBlock("blk-cf-1")
+
+        // Caso B: dia fechado antes da confirmação (em PADRAO e FORMAL) cai na lista de dias sem choose_date.
+        for (style in listOf(ConversationStyles.PADRAO, ConversationStyles.FORMAL)) {
+            db.dao().saveWorkingHours(WorkingHoursEntity("wed", "barber", 3, 9 * 60, 18 * 60))
+            db.dao().saveConversationPreferences(ConversationPreferencesEntity(stylePresetId = style))
+            val chat = "chat-cf-closed-$style"
+            listOf("oi", "1", "1", "1", "1").forEach { send(it, chat = chat) }
+            assertEquals(Step.REVIEW, send("1", chat = chat).session.step)
+            db.dao().deleteWorkingHours("wed")
+
+            val refused = send("1", chat = chat)
+            assertEquals("[$style]", Step.DATE, refused.session.step)
+            assertTrue(db.dao().upcoming("client", now).isEmpty())
+            val reply = requireNotNull(refused.reply)
+            assertTrue(
+                "[$style]:\n$reply",
+                reply.startsWith("Esse horário não está mais disponível.\n\nSem horários livres nesse dia. Escolha outro dia:\n\n1️⃣ Amanhã 17/09"),
+            )
+            assertFalse("[$style]:\n$reply", reply.contains("ocupado", ignoreCase = true))
+            assertFalse("[$style]:\n$reply", reply.contains("Escolha outro:"))
+            assertFalse(
+                "[$style]:\n$reply",
+                reply.contains("Qual dia", ignoreCase = true) || reply.contains("Qual data", ignoreCase = true) || reply.contains("📅"),
+            )
+        }
+
+        // Caso C: expediente encurtado antes da confirmação zera o dia e vai para lista de dias.
+        db.dao().saveConversationPreferences(ConversationPreferencesEntity(stylePresetId = ConversationStyles.PADRAO))
+        db.dao().saveWorkingHours(WorkingHoursEntity("wed", "barber", 3, 9 * 60, 18 * 60))
+        listOf("oi", "1", "1", "1", "1", "1").forEach { send(it, chat = "chat-cf-short") }
+        db.dao().saveWorkingHours(WorkingHoursEntity("wed", "barber", 3, 8 * 60, 9 * 60))
+        val refusedShort = send("1", chat = "chat-cf-short")
+        assertEquals(Step.DATE, refusedShort.session.step)
+        assertTrue(
+            refusedShort.reply!!,
+            refusedShort.reply!!.startsWith("Esse horário não está mais disponível.\n\nSem horários livres nesse dia. Escolha outro dia:\n\n1️⃣ Amanhã 17/09"),
+        )
+        assertFalse(refusedShort.reply!!.contains("ocupado", ignoreCase = true))
+
+        // Caso D: outro agendamento ocupa o horário antes da confirmação -> mantém "acabou de ser ocupado." sem choose_time.
+        db.dao().saveWorkingHours(WorkingHoursEntity("wed", "barber", 3, 9 * 60, 18 * 60))
+        listOf("oi", "1", "1", "1", "1", "1").forEach { send(it, chat = "chat-cf-occ") }
+        assertTrue(
+            BookingStore(db).reserve(
+                AppointmentEntity("taken-cf", "other", "barber", "cut", now + 30 * minute, now + 60 * minute, "CONFIRMED"),
+            ),
+        )
+        val refusedOcc = send("1", chat = "chat-cf-occ")
+        assertEquals(Step.TIME, refusedOcc.session.step)
+        val occReply = requireNotNull(refusedOcc.reply)
+        assertTrue(occReply, occReply.startsWith("Esse horário acabou de ser ocupado.\n\n"))
+        assertFalse(occReply, occReply.contains("Escolha o melhor horário") || occReply.contains("⏰"))
+        assertTrue(occReply, occReply.contains("1️⃣ 10:00"))
+    }
+
+    @Test
+    fun `undelivered review in REVIEW uses unavailable notice without choose_date or choose_time when blocked or day closed`() = runBlocking {
+        suspend fun sendOp(text: String, chat: String): ProcessResult =
+            PersistentConversationCoordinator(db).process("def-${seq++}", chat, "client", text, now, preservePendingPrompt = true)
+
+        suspend fun deliver(outboxId: String?) {
+            assertEquals(
+                SendResult.Sent,
+                OutboxDispatcher(db, FakeMessagingAdapter(), pauseGate = { false }).dispatch(requireNotNull(outboxId)),
+            )
+        }
+
+        suspend fun failDelivery(outboxId: String?) {
+            assertTrue(
+                OutboxDispatcher(db, FakeMessagingAdapter(fail = true), pauseGate = { false }).dispatch(requireNotNull(outboxId)) is SendResult.Failed,
+            )
+        }
+
+        db.dao().saveWorkingHours(WorkingHoursEntity("thu", "barber", 4, 9 * 60, 18 * 60))
+
+        // Caso A: resumo falhou no envio e o dono fechou o dia inteiro -> lista de dias sem acusar ocupação nem "Escolha outro:".
+        listOf("oi", "1", "1", "1", "1").forEach { deliver(sendOp(it, "chat-undel-day").outboxId) }
+        val reviewA = sendOp("1", "chat-undel-day")
+        assertEquals(Step.REVIEW, reviewA.session.step)
+        failDelivery(reviewA.outboxId)
+
+        db.dao().saveTimeBlock(TimeBlockEntity("blk-undel-day", "barber", now - 9 * 60 * minute, now + 15 * 60 * minute, "Folga"))
+        val retryA = sendOp("1", "chat-undel-day")
+        assertEquals(Step.DATE, retryA.session.step)
+        assertFalse(retryA.unrecognizedInput)
+        assertTrue(db.dao().upcoming("client", now).isEmpty())
+        val replyA = requireNotNull(retryA.reply)
+        assertTrue(
+            replyA,
+            replyA.startsWith("Esse horário não está mais disponível.\n\nSem horários livres nesse dia. Escolha outro dia:\n\n1️⃣ Amanhã 17/09"),
+        )
+        assertFalse(replyA, replyA.contains("ocupado", ignoreCase = true))
+        assertFalse(replyA, replyA.contains("Escolha outro:"))
+        assertFalse(replyA, replyA.contains("Qual dia", ignoreCase = true) || replyA.contains("📅"))
+        db.dao().deleteTimeBlock("blk-undel-day")
+
+        // Caso B: resumo falhou e bloqueio parcial cobriu só 09:30 -> lista de horários sem choose_time nem ocupação.
+        listOf("oi", "1", "1", "1", "1").forEach { deliver(sendOp(it, "chat-undel-part").outboxId) }
+        val reviewB = sendOp("1", "chat-undel-part")
+        assertEquals(Step.REVIEW, reviewB.session.step)
+        failDelivery(reviewB.outboxId)
+
+        db.dao().saveTimeBlock(TimeBlockEntity("blk-undel-part", "barber", now + 30 * minute, now + 60 * minute, "Pausa"))
+        val retryB = sendOp("1", "chat-undel-part")
+        assertEquals(Step.TIME, retryB.session.step)
+        assertTrue(db.dao().upcoming("client", now).isEmpty())
+        val replyB = requireNotNull(retryB.reply)
+        assertTrue(replyB, replyB.startsWith("Esse horário não está mais disponível. Escolha outro:\n\n"))
+        assertFalse(replyB, replyB.contains("ocupado", ignoreCase = true))
+        assertFalse(replyB, replyB.contains("Escolha o melhor horário") || replyB.contains("⏰"))
+        assertTrue(replyB, replyB.contains("1️⃣ 10:00"))
+        db.dao().deleteTimeBlock("blk-undel-part")
+
+        // Caso C: resumo falhou e outro cliente ocupou o único horário do dia -> ocupado + lista de dias sem "Escolha outro:".
+        db.dao().saveWorkingHours(WorkingHoursEntity("wed", "barber", 3, 9 * 60 + 30, 10 * 60))
+        listOf("oi", "1", "1", "1", "1").forEach { deliver(sendOp(it, "chat-undel-occ").outboxId) }
+        val reviewC = sendOp("1", "chat-undel-occ")
+        assertEquals(Step.REVIEW, reviewC.session.step)
+        failDelivery(reviewC.outboxId)
+
+        assertTrue(
+            BookingStore(db).reserve(
+                AppointmentEntity("taken-undel", "other", "barber", "cut", now + 30 * minute, now + 60 * minute, "CONFIRMED"),
+            ),
+        )
+        val retryC = sendOp("1", "chat-undel-occ")
+        assertEquals(Step.DATE, retryC.session.step)
+        assertTrue(db.dao().upcoming("client", now).isEmpty())
+        val replyC = requireNotNull(retryC.reply)
+        assertTrue(
+            replyC,
+            replyC.startsWith("Esse horário acabou de ser ocupado.\n\nSem horários livres nesse dia. Escolha outro dia:\n\n1️⃣ Amanhã 17/09"),
+        )
+        assertFalse(replyC, replyC.contains("Escolha outro:"))
+        assertFalse(replyC, replyC.contains("Qual dia", ignoreCase = true) || replyC.contains("📅"))
+    }
+
+    @Test
+    fun `day turned into day off in DATE omits choose_date and avoids Escolha outro when no days remain`() = runBlocking {
+        db.dao().saveWorkingHours(WorkingHoursEntity("thu", "barber", 4, 9 * 60, 18 * 60))
+
+        // Caso A: expediente da quarta removido enquanto cliente está em Step.DATE (todos os 4 estilos).
+        for (style in ConversationStyles.presetIds) {
+            db.dao().saveWorkingHours(WorkingHoursEntity("wed", "barber", 3, 9 * 60, 18 * 60))
+            db.dao().saveConversationPreferences(ConversationPreferencesEntity(stylePresetId = style))
+            val chat = "chat-date-off-$style"
+            listOf("oi", "1", "1").forEach { send(it, chat = chat) }
+            val dates = send("1", chat = chat)
+            assertEquals(Step.DATE, dates.session.step)
+            assertTrue(dates.reply!!.contains("1️⃣ Hoje 16/09"))
+
+            db.dao().deleteWorkingHours("wed")
+            val picked = send("1", chat = chat)
+            assertEquals("[$style]", Step.DATE, picked.session.step)
+            val reply = requireNotNull(picked.reply)
+            assertTrue("[$style]:\n$reply", reply.startsWith("Esse dia não está mais disponível. Escolha outro:\n\n1️⃣ Amanhã 17/09"))
+            assertFalse(
+                "[$style] Não pode antepor título choose_date:\n$reply",
+                reply.contains("Qual dia", ignoreCase = true) || reply.contains("Qual data", ignoreCase = true) || reply.contains("📅"),
+            )
+            assertFalse("[$style]:\n$reply", reply.contains("ocupado", ignoreCase = true))
+        }
+
+        // Caso B: folga de dia inteiro via TimeBlockEntity enquanto cliente está em Step.DATE (todos os 4 estilos).
+        db.dao().saveWorkingHours(WorkingHoursEntity("wed", "barber", 3, 9 * 60, 18 * 60))
+        for (style in ConversationStyles.presetIds) {
+            db.dao().deleteTimeBlock("blk-date-off")
+            db.dao().saveConversationPreferences(ConversationPreferencesEntity(stylePresetId = style))
+            val chat = "chat-date-blk-$style"
+            listOf("oi", "1", "1", "1").forEach { send(it, chat = chat) }
+            db.dao().saveTimeBlock(TimeBlockEntity("blk-date-off", "barber", now - 9 * 60 * minute, now + 15 * 60 * minute, "Folga"))
+
+            val picked = send("1", chat = chat)
+            assertEquals("[$style]", Step.DATE, picked.session.step)
+            val reply = requireNotNull(picked.reply)
+            assertTrue("[$style]:\n$reply", reply.startsWith("Sem horários livres nesse dia. Escolha outro dia:\n\n1️⃣ Amanhã 17/09"))
+            assertFalse(
+                "[$style] Não pode antepor título choose_date:\n$reply",
+                reply.contains("Qual dia", ignoreCase = true) || reply.contains("Qual data", ignoreCase = true) || reply.contains("📅"),
+            )
+            assertFalse("[$style]:\n$reply", reply.contains("ocupado", ignoreCase = true))
+        }
+
+        // Caso C: único dia dos próximos 7 dias vira folga em Step.DATE -> volta para START sem "Escolha outro:".
+        db.dao().deleteTimeBlock("blk-date-off")
+        db.dao().deleteWorkingHours("thu")
+        db.dao().saveConversationPreferences(ConversationPreferencesEntity(stylePresetId = ConversationStyles.PADRAO))
+        listOf("oi", "1", "1", "1").forEach { send(it, chat = "chat-date-none") }
+        db.dao().deleteWorkingHours("wed")
+        val noDays = send("1", chat = "chat-date-none")
+        assertEquals(Step.START, noDays.session.step)
+        assertNull(db.menus().get("chat-date-none"))
+        assertEquals(
+            "Esse dia não está mais disponível.\n\nNenhum dia disponível nos próximos 7 dias. Para falar com um atendente, escolha *3* no menu principal.\n0️⃣ Menu principal",
+            noDays.reply,
+        )
+    }
+
+    @Test
+    fun `past last slot in TIME and blocked day in reschedule TIME avoid duplicate orders and question titles`() = runBlocking {
+        // Caso A: último horário do dia passa do horário em Step.TIME -> lista de dias sem "Escolha outro:" nem choose_date.
+        db.dao().saveWorkingHours(WorkingHoursEntity("wed", "barber", 3, 9 * 60 + 30, 10 * 60))
+        db.dao().saveWorkingHours(WorkingHoursEntity("thu", "barber", 4, 9 * 60, 18 * 60))
+        val offerAt = now + 10 * minute // 09:10
+        val pickAt = now + 35 * minute // 09:35 (dentro do timeout de 30 min; 09:30 já passou)
+
+        listOf("oi", "1", "1", "1", "1").forEach { send(it, chat = "chat-past-last", at = offerAt) }
+        val pastDay = send("1", chat = "chat-past-last", at = pickAt)
+        assertEquals(Step.DATE, pastDay.session.step)
+        val pastReply = requireNotNull(pastDay.reply)
+        assertTrue(
+            pastReply,
+            pastReply.startsWith("Esse horário já passou.\n\nSem horários livres nesse dia. Escolha outro dia:\n\n1️⃣ Amanhã 17/09"),
+        )
+        assertFalse(pastReply, pastReply.contains("Escolha outro:"))
+        assertFalse(pastReply, pastReply.contains("Qual dia", ignoreCase = true) || pastReply.contains("📅"))
+        assertFalse(pastReply, pastReply.contains("ocupado", ignoreCase = true))
+
+        // Caso B: remarcação em Step.TIME quando o dono bloqueia o dia inteiro -> lista de dias sem acusar ocupação.
+        db.dao().saveWorkingHours(WorkingHoursEntity("wed", "barber", 3, 9 * 60, 18 * 60))
+        val originalStart = now + 25 * 60 * minute // quinta 17/09 às 10:00
+        assertTrue(
+            BookingStore(db).reserve(
+                AppointmentEntity("bk-resched-blk", "client", "barber", "cut", originalStart, originalStart + 30 * minute, "CONFIRMED"),
+            ),
+        )
+        send("agendamentos", chat = "chat-resched-blk")
+        send("1", chat = "chat-resched-blk")
+        assertEquals(Step.DATE, send("1", chat = "chat-resched-blk").session.step)
+        assertEquals(Step.TIME, send("1", chat = "chat-resched-blk").session.step)
+
+        db.dao().saveTimeBlock(TimeBlockEntity("blk-resched-wed", "barber", now - 9 * 60 * minute, now + 15 * 60 * minute, "Folga"))
+        val reschedPicked = send("1", chat = "chat-resched-blk")
+        assertEquals(Step.DATE, reschedPicked.session.step)
+        assertEquals(ConversationMode.RESCHEDULE, reschedPicked.session.mode)
+        assertEquals(originalStart, db.dao().appointment("bk-resched-blk")?.startsAtEpochMs)
+        val reschedReply = requireNotNull(reschedPicked.reply)
+        assertTrue(
+            reschedReply,
+            reschedReply.startsWith("Esse horário não está mais disponível.\n\nSem horários livres nesse dia. Escolha outro dia:\n\n1️⃣ Amanhã 17/09"),
+        )
+        assertFalse(reschedReply, reschedReply.contains("ocupado", ignoreCase = true))
+        assertFalse(reschedReply, reschedReply.contains("Escolha outro:"))
+        assertFalse(reschedReply, reschedReply.contains("Qual dia", ignoreCase = true) || reschedReply.contains("📅"))
+    }
+
+    @Test
+    fun `any professional blocked by owner reports unavailable and fallback to other professional keeps single order`() = runBlocking {
+        db.dao().saveProfessional(ProfessionalEntity("barber2", "Pedro", active = true))
+        db.dao().saveWorkingHours(WorkingHoursEntity("wed2", "barber2", 3, 9 * 60, 18 * 60))
+        db.dao().saveProfessionalService(ProfessionalServiceEntity("barber2", "cut")) // Salão: profissional só atende o que está marcado.
+
+        // Caso A: "Qualquer disponível" com bloqueio nos dois profissionais não acusa ocupação nem mostra choose_time.
+        listOf("oi", "1", "1", "3", "1").forEach { send(it, chat = "chat-any-blk") }
+        db.dao().saveTimeBlock(TimeBlockEntity("blk-any-1", "barber", now + 30 * minute, now + 60 * minute, "Reunião"))
+        db.dao().saveTimeBlock(TimeBlockEntity("blk-any-2", "barber2", now + 30 * minute, now + 60 * minute, "Reunião"))
+
+        val anyPicked = send("1", chat = "chat-any-blk")
+        assertEquals(Step.TIME, anyPicked.session.step)
+        val anyReply = requireNotNull(anyPicked.reply)
+        assertTrue(anyReply, anyReply.startsWith("Esse horário não está mais disponível. Escolha outro:\n\n"))
+        assertFalse(anyReply, anyReply.contains("ocupado", ignoreCase = true))
+        assertFalse(anyReply, anyReply.contains("Escolha o melhor horário") || anyReply.contains("⏰"))
+        assertTrue(anyReply, anyReply.contains("1️⃣ 10:00"))
+        db.dao().deleteTimeBlock("blk-any-1")
+        db.dao().deleteTimeBlock("blk-any-2")
+
+        // Caso B: profissional específico fecha único dia e cai na lista de outros profissionais com só uma ordem.
+        listOf("oi", "1", "1", "1", "1").forEach { send(it, chat = "chat-prof-fallback") }
+        db.dao().saveTimeBlock(TimeBlockEntity("blk-joao-all", "barber", now - 9 * 60 * minute, now + 15 * 60 * minute, "Folga"))
+
+        val profFallback = send("1", chat = "chat-prof-fallback")
+        assertEquals(Step.PROFESSIONAL, profFallback.session.step)
+        val profReply = requireNotNull(profFallback.reply)
+        assertTrue(
+            profReply,
+            profReply.startsWith("Esse horário não está mais disponível.\n\n*João* não tem horário livre nos próximos 7 dias. Escolha outro profissional:\n\n"),
+        )
+        assertFalse(profReply, profReply.contains("Escolha outro:"))
+        assertFalse(profReply, profReply.contains("ocupado", ignoreCase = true))
+        assertFalse(profReply, profReply.contains("Boa escolha", ignoreCase = true))
+        assertTrue(profReply, profReply.contains("2️⃣ Pedro"))
     }
 }

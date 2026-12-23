@@ -350,45 +350,85 @@ internal fun OperationalApp(
     // Trocar de lugar limpa o aviso da tela anterior (como a troca de aba sempre fez); a orientação inicial fecha dentro do estado.
     val go: (AppNavigationState) -> Unit = { nav = it; clearFeedback() }
     var handledOpenUpdatesRequest by remember { mutableIntStateOf(0) }
-    LaunchedEffect(openUpdatesRequest) {
-        if (openUpdatesRequest > handledOpenUpdatesRequest) {
-            handledOpenUpdatesRequest = openUpdatesRequest
-            appointmentActionsId = null
-            go(nav.navigate(Destination.InstalacaoItem(InstallItem.ATUALIZACOES)))
-        }
-    }
     var handledOpenActivationRequest by remember { mutableIntStateOf(0) }
-    LaunchedEffect(openActivationRequest) {
-        if (openActivationRequest > handledOpenActivationRequest) {
-            handledOpenActivationRequest = openActivationRequest
-            appointmentActionsId = null
-            go(nav.navigate(Destination.InstalacaoItem(InstallItem.ATIVACAO)))
-        }
-    }
     var handledOpenRoboGuiaRequest by remember { mutableIntStateOf(0) }
-    LaunchedEffect(openRoboGuiaRequest) {
-        if (openRoboGuiaRequest > handledOpenRoboGuiaRequest) {
-            handledOpenRoboGuiaRequest = openRoboGuiaRequest
-            appointmentActionsId = null
-            go(nav.navigate(Destination.RoboGuia))
-        }
-    }
     var handledOpenBateriaRequest by remember { mutableIntStateOf(0) }
-    LaunchedEffect(openBateriaRequest) {
-        if (openBateriaRequest > handledOpenBateriaRequest) {
-            handledOpenBateriaRequest = openBateriaRequest
-            appointmentActionsId = null
-            go(nav.navigate(Destination.Bateria))
+    var handledOpenTabRequest by remember { mutableIntStateOf(0) }
+    // Se a notificação chegou durante uma gravação, preserva o aviso de erro/atenção que nascer dela ao navegar.
+    var deferredNotificationFeedbackSeq by remember { mutableIntStateOf(-1) }
+    fun hasPendingOpenRequest(): Boolean =
+        openUpdatesRequest > handledOpenUpdatesRequest ||
+            openActivationRequest > handledOpenActivationRequest ||
+            openRoboGuiaRequest > handledOpenRoboGuiaRequest ||
+            openBateriaRequest > handledOpenBateriaRequest ||
+            openTabRequest > handledOpenTabRequest
+    fun applyNotificationNavigation(target: AppNavigationState) {
+        appointmentActionsId = null
+        val keepErrorFeedback = deferredNotificationFeedbackSeq >= 0 &&
+            feedbackSeq > deferredNotificationFeedbackSeq &&
+            feedback.isNotEmpty() &&
+            feedbackKind != FeedbackKind.SUCCESS
+        if (!hasPendingOpenRequest()) {
+            deferredNotificationFeedbackSeq = -1
+        }
+        if (keepErrorFeedback) {
+            nav = target
+        } else {
+            go(target)
         }
     }
-    var handledOpenTabRequest by remember { mutableIntStateOf(0) }
-    LaunchedEffect(openTabRequest) {
+    LaunchedEffect(openUpdatesRequest, busy) {
+        if (openUpdatesRequest > handledOpenUpdatesRequest) {
+            if (busy) {
+                if (deferredNotificationFeedbackSeq < 0) deferredNotificationFeedbackSeq = feedbackSeq
+            } else {
+                handledOpenUpdatesRequest = openUpdatesRequest
+                applyNotificationNavigation(nav.navigate(Destination.InstalacaoItem(InstallItem.ATUALIZACOES)))
+            }
+        }
+    }
+    LaunchedEffect(openActivationRequest, busy) {
+        if (openActivationRequest > handledOpenActivationRequest) {
+            if (busy) {
+                if (deferredNotificationFeedbackSeq < 0) deferredNotificationFeedbackSeq = feedbackSeq
+            } else {
+                handledOpenActivationRequest = openActivationRequest
+                applyNotificationNavigation(nav.navigate(Destination.InstalacaoItem(InstallItem.ATIVACAO)))
+            }
+        }
+    }
+    LaunchedEffect(openRoboGuiaRequest, busy) {
+        if (openRoboGuiaRequest > handledOpenRoboGuiaRequest) {
+            if (busy) {
+                if (deferredNotificationFeedbackSeq < 0) deferredNotificationFeedbackSeq = feedbackSeq
+            } else {
+                handledOpenRoboGuiaRequest = openRoboGuiaRequest
+                applyNotificationNavigation(nav.navigate(Destination.RoboGuia))
+            }
+        }
+    }
+    LaunchedEffect(openBateriaRequest, busy) {
+        if (openBateriaRequest > handledOpenBateriaRequest) {
+            if (busy) {
+                if (deferredNotificationFeedbackSeq < 0) deferredNotificationFeedbackSeq = feedbackSeq
+            } else {
+                handledOpenBateriaRequest = openBateriaRequest
+                applyNotificationNavigation(nav.navigate(Destination.Bateria))
+            }
+        }
+    }
+    LaunchedEffect(openTabRequest, openTab, busy) {
         if (openTabRequest > handledOpenTabRequest) {
-            handledOpenTabRequest = openTabRequest
-            val tab = openTab
-            if (tab != null) {
-                appointmentActionsId = null
-                go(nav.navigate(Destination.Tab(tab)))
+            if (busy) {
+                if (deferredNotificationFeedbackSeq < 0) deferredNotificationFeedbackSeq = feedbackSeq
+            } else {
+                handledOpenTabRequest = openTabRequest
+                val tab = openTab
+                if (tab != null) {
+                    applyNotificationNavigation(nav.navigate(Destination.Tab(tab)))
+                } else if (!hasPendingOpenRequest()) {
+                    deferredNotificationFeedbackSeq = -1
+                }
             }
         }
     }

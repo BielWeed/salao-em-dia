@@ -162,13 +162,16 @@ internal object BancoDanificado {
                     par.first.copyTo(par.second)
                 }
             }
+            copiados.forEach {
+                if (!it.first.delete() && it.first.exists()) throw SQLiteException("Arquivo copiado, mas o original não saiu")
+            }
         } catch (falha: Exception) {
-            copiados.forEach { it.second.delete() }
+            // Um original que já saiu volta da cópia; só se apaga a cópia de quem continua no lugar.
+            copiados.forEach { (original, copia) ->
+                if (original.exists()) copia.delete() else if (!copia.renameTo(original)) runCatching { copia.copyTo(original) }
+            }
             renomeados.forEach { it.second.renameTo(it.first) }
             throw SQLiteException("Não deu para guardar o arquivo danificado; nada foi apagado", falha)
-        }
-        copiados.forEach {
-            if (!it.first.delete() && it.first.exists()) throw SQLiteException("Arquivo copiado, mas o original não saiu")
         }
     }
 }

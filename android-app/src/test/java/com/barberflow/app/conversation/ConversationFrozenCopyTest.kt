@@ -115,7 +115,7 @@ class ConversationFrozenCopyTest {
         val taken = Instant.parse("2026-09-16T12:30:00Z").toEpochMilli()
         assertTrue(BookingStore(db).reserve(AppointmentEntity("bk", "client", "barber", "cut", taken, taken + 30 * 60_000L, "CONFIRMED")))
         assertEquals(
-            "⏰ *Escolha o melhor horário:*\n\nEsse horário acabou de ser ocupado. Escolha outro:\n\n" +
+            "Esse horário acabou de ser ocupado. Escolha outro:\n\n" +
                 "*🌅 Manhã*\n1️⃣ 10:00\n2️⃣ 10:30\n3️⃣ 11:00\n4️⃣ 11:30\n\n" +
                 "*☀️ Tarde*\n5️⃣ 12:00\n6️⃣ 12:30\n7️⃣ 13:00\n8️⃣ 13:30\n9️⃣ 14:00\n\n" +
                 "🔟 Ver mais horários\n\n" +

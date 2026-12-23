@@ -10,6 +10,7 @@ import androidx.activity.compose.setContent
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshots.Snapshot
@@ -20,13 +21,17 @@ import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
+import androidx.compose.ui.text.AnnotatedString
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import com.barberflow.app.OperationalApp
+import com.barberflow.app.OperationalDataFlows
 import com.barberflow.app.agenda.NovoAgendamentoScreen
 import com.barberflow.app.agenda.agendaNowEpochMs
 import com.barberflow.app.data.AppDatabase
+import com.barberflow.app.data.AppointmentEntity
 import com.barberflow.app.data.ClientEntity
+import com.barberflow.app.data.MessagingBindingEntity
 import com.barberflow.app.data.ProfessionalEntity
 import com.barberflow.app.data.ProfessionalServiceEntity
 import com.barberflow.app.data.ServiceEntity
@@ -40,6 +45,7 @@ import com.barberflow.app.ui.shell.AppShell
 import com.barberflow.app.ui.shell.Destination
 import com.barberflow.app.ui.shell.MainTab
 import com.barberflow.app.ui.theme.BarberTheme
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.After
@@ -59,6 +65,9 @@ import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.LocalTime
 import java.time.ZoneId
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import kotlin.concurrent.thread
 
 class NovoAgendamentoBusyTestActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -91,6 +100,7 @@ class NovoAgendamentoBusyBackTest {
     @Before
     fun setUp() {
         val context = ApplicationProvider.getApplicationContext<Context>()
+        preparaTrava(context)
         db = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java).build()
         db.openHelper.writableDatabase
         context.getSharedPreferences("onboarding", Context.MODE_PRIVATE)
@@ -106,6 +116,7 @@ class NovoAgendamentoBusyBackTest {
         controller = null
         NovoAgendamentoBusyTestActivity.contentProvider = null
         db.close()
+        confereTrava()
     }
 
     private fun sampleData(): AppData = AppData(
@@ -219,6 +230,59 @@ class NovoAgendamentoBusyBackTest {
             value = runBlocking { read() }
         }
         return value
+    }
+
+    private fun recreateActivity(): NovoAgendamentoBusyTestActivity {
+        val active = requireNotNull(controller)
+        active.recreate()
+        settle()
+        return active.get()
+    }
+
+    private fun awaitCondition(condition: () -> Boolean): Boolean {
+        var tries = 0
+        while (!condition() && tries++ < 40) {
+            Thread.sleep(25)
+            settle()
+        }
+        return condition()
+    }
+
+    private fun findClickableByText(activity: NovoAgendamentoBusyTestActivity, label: String): SemanticsNode =
+        roots(activity).asReversed().flatMap { it.walk().toList() }.firstOrNull { node ->
+            node.config.contains(SemanticsActions.OnClick) &&
+                node.walk().any { child -> child.config.getOrNull(SemanticsProperties.Text).orEmpty().any { it.text == label } }
+        } ?: error("nenhum botão '$label' na tela; tem: ${texts(activity)}")
+
+    private fun findClickableByDescription(activity: NovoAgendamentoBusyTestActivity, description: String): SemanticsNode {
+        fun SemanticsNode.isMatch() = config.contains(SemanticsActions.OnClick) &&
+            walk().any { it.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty().contains(description) }
+        return roots(activity).asReversed().flatMap { it.walk().toList() }.firstOrNull { node ->
+            node.isMatch() && node.walk().none { it !== node && it.isMatch() }
+        } ?: error("nenhum botão com descrição '$description' na tela; tem: ${texts(activity)}")
+    }
+
+    private fun NovoAgendamentoBusyTestActivity.setText(label: String, value: String) {
+        val node = roots(this).asReversed().flatMap { it.walk().toList() }.firstOrNull { candidate ->
+            candidate.config.contains(SemanticsActions.SetText) &&
+                candidate.walk().any { child -> child.config.getOrNull(SemanticsProperties.Text).orEmpty().any { it.text == label } }
+        } ?: error("nenhum campo '$label' na tela; tem: ${texts(this)}")
+        val ok = node.config[SemanticsActions.SetText].action!!.invoke(AnnotatedString(value))
+        check(ok) { "o campo '$label' recusou o texto '$value'" }
+        settle()
+    }
+
+    private fun NovoAgendamentoBusyTestActivity.findSearchField(): SemanticsNode =
+        roots(this).asReversed().flatMap { it.walk().toList() }.firstOrNull { node ->
+            // Sem exigir SetText: durante a gravação o campo fica desabilitado e perde essa ação.
+            node.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty()
+                .contains("Buscar cliente por nome ou telefone")
+        } ?: error("nenhum campo de busca na tela; tem: ${texts(this)}")
+
+    private fun NovoAgendamentoBusyTestActivity.setSearchQuery(value: String) {
+        val ok = findSearchField().config[SemanticsActions.SetText].action!!.invoke(AnnotatedString(value))
+        check(ok) { "o campo de busca recusou '$value'" }
+        settle()
     }
 
     @Test
@@ -352,5 +416,399 @@ class NovoAgendamentoBusyBackTest {
         val saved = awaitDb({ db.dao().appointments().first() }, { it.size == 1 })
         assertEquals(1, saved.size)
         assertEquals("c1", saved.single().clientId)
+    }
+
+    @Test
+    fun `NovoAgendamentoScreen hides provisional robot client with conversation from picker while keeping phone duplicate check`() {
+        val realClient = ClientEntity("c-real", "Daniela Rocha", "(34) 99210-4400")
+        val provisionalWithChat = ClientEntity(
+            id = "c-prov",
+            name = "Visitante Zap",
+            phone = "(34) 99333-1122",
+            source = "whatsapp",
+            nameConfirmed = false,
+        )
+        val provisionalBinding = MessagingBindingEntity(
+            conversationId = "wa:prov",
+            displayLabel = "Visitante Zap",
+            clientId = "c-prov",
+            paused = false,
+            lastSeenAt = fakeNow,
+        )
+        val provisionalWithoutChat = ClientEntity(
+            id = "c-prov-sem-conv",
+            name = "Otávio Mendes",
+            phone = "",
+            source = "whatsapp",
+            nameConfirmed = false,
+        )
+        runBlocking {
+            db.dao().saveClient(realClient)
+            db.dao().saveClient(provisionalWithChat)
+            db.dao().saveClient(provisionalWithoutChat)
+            db.dao().saveMessagingBinding(provisionalBinding)
+            db.dao().saveProfessional(ProfessionalEntity("p1", "Rafael", active = true))
+            db.dao().saveService(ServiceEntity("s1", "Corte", 30, 3_500L, active = true))
+            db.dao().saveProfessionalService(ProfessionalServiceEntity("p1", "s1")) // Salão: profissional só atende o que está marcado.
+            db.dao().saveWorkingHours(WorkingHoursEntity("w1", "p1", day.dayOfWeek.value, 9 * 60, 18 * 60))
+        }
+
+        val initialInBooking = AppNavigationState()
+            .navigate(Destination.Tab(MainTab.AGENDA))
+            .navigate(Destination.NovoAgendamento(date = day.toString()))
+        val activity = launch { OperationalApp(db = db, initialState = initialInBooking) }
+        activity.shows("Novo agendamento", "Daniela Rocha", "Otávio Mendes")
+        activity.doesNotShow("Visitante Zap")
+
+        // Nem pela busca o cadastro provisório com conversa pode aparecer para escolha.
+        activity.setSearchQuery("Visitante")
+        activity.shows("Nenhum cliente encontrado para \"Visitante\".")
+        activity.doesNotShow("Visitante Zap")
+
+        // Ao criar cliente rápido, a checagem de telefone repetido continua olhando todos os cadastros, como na aba Clientes.
+        check(findClickableByDescription(activity, "Limpar busca").config[SemanticsActions.OnClick].action!!.invoke())
+        settle()
+        activity.click("Cadastrar novo cliente")
+        activity.shows("Salvar cliente")
+        activity.setText("Nome do cliente", "Caio Teles")
+        activity.setText("Telefone", "(34) 99333-1122")
+        activity.click("Salvar cliente")
+        activity.shows("Já existe um cliente com esse telefone: Visitante Zap.", "Usar esse cliente", "Salvar mesmo assim")
+        activity.click("Cancelar")
+
+        // Quando só existe cadastro provisório com conversa, o seletor se comporta como catálogo vazio (sem busca).
+        val onlyProvisional = sampleData().copy(
+            clients = listOf(provisionalWithChat),
+            messagingBindings = listOf(provisionalBinding),
+        )
+        val emptyPicker = launch {
+            NovoAgendamentoScreen(
+                db = db,
+                data = onlyProvisional,
+                host = ScreenHost(busy = false, execute = {}, navigate = {}, onOpenAppointment = {}),
+                args = Destination.NovoAgendamento(date = day.toString()),
+                onBack = {},
+            )
+        }
+        emptyPicker.shows("Nenhum cliente cadastrado ainda.", "Cadastrar novo cliente")
+        emptyPicker.doesNotShow("Visitante Zap", "Buscar por nome ou telefone")
+    }
+
+    @Test
+    fun `rotating while saving a new appointment or quick client finishes saving without duplicates and reconciles the screen`() {
+        runBlocking {
+            db.dao().saveProfessional(ProfessionalEntity("p1", "Rafael", active = true))
+            db.dao().saveService(ServiceEntity("s1", "Corte", 30, 3_500L, active = true))
+            db.dao().saveProfessionalService(ProfessionalServiceEntity("p1", "s1")) // Salão: profissional só atende o que está marcado.
+            db.dao().saveWorkingHours(WorkingHoursEntity("w1", "p1", day.dayOfWeek.value, 9 * 60, 18 * 60))
+        }
+        val initialInBooking = AppNavigationState()
+            .navigate(Destination.Tab(MainTab.AGENDA))
+            .navigate(Destination.NovoAgendamento(date = day.toString()))
+        val activity = launch { OperationalApp(db = db, initialState = initialInBooking) }
+        activity.shows("Novo agendamento", "Cadastrar novo cliente")
+
+        // 1) Cliente rápido: girar no meio + tocar de novo salva UMA vez só (id estável), fecha o diálogo e seleciona o cliente.
+        activity.click("Cadastrar novo cliente")
+        activity.shows("Salvar cliente")
+        activity.setText("Nome do cliente", "Henrique Prado")
+        activity.setText("Telefone", "(34) 99412-8800")
+
+        val rotatedAfterClient: NovoAgendamentoBusyTestActivity
+        val holdClient = CountDownLatch(1)
+        val holdingClient = CountDownLatch(1)
+        val clientBlocker = thread { db.runInTransaction { holdingClient.countDown(); holdClient.segura() } }
+        try {
+            assertTrue(holdingClient.await(10, TimeUnit.SECONDS))
+            activity.click("Salvar cliente")
+            Thread.sleep(100)
+            rotatedAfterClient = recreateActivity()
+            rotatedAfterClient.click("Salvar cliente")
+            Thread.sleep(50)
+        } finally {
+            holdClient.countDown()
+            clientBlocker.join(10_000)
+        }
+        val savedClients = awaitDb({ db.dao().clients().first() }, { it.isNotEmpty() })
+        Thread.sleep(150)
+        settle()
+        val finalClientsAfterFirst = runBlocking { db.dao().clients().first() }
+        assertEquals("segundo toque após giro não pode criar outro cliente", 1, finalClientsAfterFirst.size)
+        assertEquals("Henrique Prado", savedClients.single().name)
+        rotatedAfterClient.shows("Henrique Prado", "Trocar")
+        assertTrue("diálogo de novo cliente deve fechar após salvar", awaitCondition { texts(rotatedAfterClient).none { it == "Salvar cliente" } })
+
+        // 2) Cliente rápido só com giro (sem segundo toque): grava no banco, fecha o diálogo e já seleciona o cliente.
+        rotatedAfterClient.click("Trocar")
+        rotatedAfterClient.click("Cadastrar novo cliente")
+        rotatedAfterClient.shows("Salvar cliente")
+        rotatedAfterClient.setText("Nome do cliente", "Mateus Braga")
+        rotatedAfterClient.setText("Telefone", "(34) 99512-0001")
+
+        val rotatedClientOnly: NovoAgendamentoBusyTestActivity
+        val holdClient2 = CountDownLatch(1)
+        val holdingClient2 = CountDownLatch(1)
+        val clientBlocker2 = thread { db.runInTransaction { holdingClient2.countDown(); holdClient2.segura() } }
+        try {
+            assertTrue(holdingClient2.await(10, TimeUnit.SECONDS))
+            rotatedAfterClient.click("Salvar cliente")
+            Thread.sleep(100)
+            rotatedClientOnly = recreateActivity()
+        } finally {
+            holdClient2.countDown()
+            clientBlocker2.join(10_000)
+        }
+        val twoClients = awaitDb({ db.dao().clients().first() }, { it.size == 2 })
+        assertTrue(twoClients.any { it.name == "Mateus Braga" })
+        rotatedClientOnly.shows("Mateus Braga", "Trocar")
+        assertTrue("diálogo de novo cliente deve fechar sozinho após girar", awaitCondition { texts(rotatedClientOnly).none { it == "Salvar cliente" } })
+
+        // 3) Reservar agendamento só com giro: conclui no banco e fecha a tela voltando para a Agenda.
+        rotatedClientOnly.shows("10:00", "Confirmar agendamento")
+        rotatedClientOnly.click("10:00")
+
+        val rotatedAfterBook: NovoAgendamentoBusyTestActivity
+        val holdBook = CountDownLatch(1)
+        val holdingBook = CountDownLatch(1)
+        val bookBlocker = thread { db.runInTransaction { holdingBook.countDown(); holdBook.segura() } }
+        try {
+            assertTrue(holdingBook.await(10, TimeUnit.SECONDS))
+            rotatedClientOnly.click("Confirmar agendamento")
+            Thread.sleep(100)
+            rotatedAfterBook = recreateActivity()
+        } finally {
+            holdBook.countDown()
+            bookBlocker.join(10_000)
+        }
+        val firstAppts = awaitDb({ db.dao().appointments().first() }, { it.size == 1 })
+        assertEquals("a gravação do agendamento tem de sobreviver ao giro", 1, firstAppts.size)
+        rotatedAfterBook.shows("Dia", "Semana", "Mateus Braga")
+        assertTrue(
+            "NovoAgendamentoScreen deve fechar voltando para a Agenda após o agendamento chegar",
+            awaitCondition { texts(rotatedAfterBook).none { it == "Confirmar agendamento" } },
+        )
+
+        // 4) Reservar com giro + segundo toque antes de o lock soltar: reutiliza o mesmo id em rememberSaveable, grava 1 e fecha sem erro.
+        val henrique = twoClients.first { it.name == "Henrique Prado" }
+        val pro = ProfessionalEntity("p1", "Rafael", active = true)
+        val service = ServiceEntity("s1", "Corte", 30, 3_500L, active = true)
+        val wh = WorkingHoursEntity("w1", "p1", day.dayOfWeek.value, 9 * 60, 18 * 60)
+        val apptsFlow = MutableStateFlow(firstAppts)
+        val flows = OperationalDataFlows(
+            services = { MutableStateFlow(listOf(service)) },
+            professionals = { MutableStateFlow(listOf(pro)) },
+            clients = { MutableStateFlow(listOf(henrique)) },
+            appointments = { apptsFlow },
+            workingHours = { MutableStateFlow(listOf(wh)) },
+            timeBlocks = { MutableStateFlow(emptyList()) },
+            messagingBindings = { MutableStateFlow(emptyList()) },
+            settings = { MutableStateFlow(null) },
+            professionalServices = { MutableStateFlow(listOf(ProfessionalServiceEntity("p1", "s1"))) },
+        )
+        val secondTapActivity = launch { OperationalApp(db = db, initialState = initialInBooking, dataFlows = flows) }
+        secondTapActivity.shows("Novo agendamento", "Henrique Prado", "11:00")
+        secondTapActivity.click("Henrique Prado")
+        secondTapActivity.click("11:00")
+
+        val rotatedSecondTap: NovoAgendamentoBusyTestActivity
+        val holdSecond = CountDownLatch(1)
+        val holdingSecond = CountDownLatch(1)
+        val secondBlocker = thread { db.runInTransaction { holdingSecond.countDown(); holdSecond.segura() } }
+        try {
+            assertTrue(holdingSecond.await(10, TimeUnit.SECONDS))
+            secondTapActivity.click("Confirmar agendamento")
+            Thread.sleep(100)
+            rotatedSecondTap = recreateActivity()
+            rotatedSecondTap.shows("Confirmar agendamento")
+            rotatedSecondTap.click("Confirmar agendamento")
+            Thread.sleep(50)
+        } finally {
+            holdSecond.countDown()
+            secondBlocker.join(10_000)
+        }
+        val afterSecondTap = awaitDb({ db.dao().appointments().first() }, { it.size == 2 })
+        Thread.sleep(150)
+        settle()
+        assertEquals("segundo toque após giro não pode criar agendamento duplicado", 2, runBlocking { db.dao().appointments().first() }.size)
+        assertTrue(afterSecondTap.any { it.clientId == henrique.id })
+        rotatedSecondTap.shows("Agendamento salvo.", "Dia", "Semana")
+        rotatedSecondTap.doesNotShow("Horário indisponível. Confira expediente e conflitos.", "Confirmar agendamento")
+    }
+
+    @Test
+    fun `OperationalApp defers notification openRequests while busy without losing error or navigation`() {
+        runBlocking {
+            db.dao().saveClient(ClientEntity("c1", "Maria", "34991234567"))
+            db.dao().saveProfessional(ProfessionalEntity("p1", "Rafael", active = true))
+            db.dao().saveService(ServiceEntity("s1", "Corte", 30, 3_500L, active = true))
+            db.dao().saveProfessionalService(ProfessionalServiceEntity("p1", "s1")) // Salão: profissional só atende o que está marcado.
+            db.dao().saveWorkingHours(WorkingHoursEntity("w1", "p1", day.dayOfWeek.value, 9 * 60, 18 * 60))
+        }
+        val initialInBooking = AppNavigationState()
+            .navigate(Destination.Tab(MainTab.AGENDA))
+            .navigate(Destination.NovoAgendamento(date = day.toString()))
+
+        // 1) Notificação durante gravação que falha: não desmonta a tela no meio; ao terminar, abre o destino sem apagar o erro.
+        db.openHelper.writableDatabase.execSQL(
+            "CREATE TRIGGER fail_appt_insert BEFORE INSERT ON appointments BEGIN SELECT RAISE(ABORT, 'forced'); END",
+        )
+        var openUpdatesRequest by mutableIntStateOf(0)
+        val failActivity = launch {
+            OperationalApp(
+                db = db,
+                initialState = initialInBooking,
+                openUpdatesRequest = openUpdatesRequest,
+            )
+        }
+        failActivity.shows("Novo agendamento", "Maria", "10:00", "Confirmar agendamento")
+        failActivity.click("Maria")
+        failActivity.click("10:00")
+
+        val holdFail = CountDownLatch(1)
+        val holdingFail = CountDownLatch(1)
+        val failBlocker = thread { db.runInTransaction { holdingFail.countDown(); holdFail.segura() } }
+        try {
+            assertTrue(holdingFail.await(10, TimeUnit.SECONDS))
+            failActivity.click("Confirmar agendamento")
+            assertTrue("precisa estar ocupado enquanto o banco segura a gravação", findCloseButton(failActivity).config.contains(SemanticsProperties.Disabled))
+
+            openUpdatesRequest += 1
+            Snapshot.sendApplyNotifications()
+            settle()
+            failActivity.shows("Novo agendamento", "Confirmar agendamento")
+            failActivity.doesNotShow("Versão do app")
+        } finally {
+            holdFail.countDown()
+            failBlocker.join(10_000)
+        }
+        failActivity.shows(
+            "Atualizações",
+            "Versão do app",
+            "Não foi possível salvar. Seus dados anteriores foram preservados.",
+        )
+        failActivity.doesNotShow("Confirmar agendamento")
+
+        // 2) Notificação de aba durante cancelamento em RemarcarSheet: espera terminar a gravação e então navega para Clientes.
+        db.openHelper.writableDatabase.execSQL("DROP TRIGGER fail_appt_insert")
+        val start12 = LocalDateTime.of(day, LocalTime.of(12, 0)).atZone(zone).toInstant().toEpochMilli()
+        runBlocking {
+            db.dao().insertAppointment(AppointmentEntity("a1", "c1", "p1", "s1", start12, start12 + 1_800_000L, "CONFIRMED"))
+        }
+        var openTabRequest by mutableIntStateOf(0)
+        var openTab by mutableStateOf<MainTab?>(null)
+        val sheetActivity = launch {
+            OperationalApp(
+                db = db,
+                initialState = AppNavigationState().navigate(Destination.Tab(MainTab.AGENDA)),
+                openTabRequest = openTabRequest,
+                openTab = openTab,
+            )
+        }
+        sheetActivity.shows("Maria")
+        sheetActivity.click("Maria")
+        sheetActivity.shows("Confirmado", "Cancelar agendamento")
+        sheetActivity.click("Cancelar agendamento")
+        sheetActivity.shows("Confirmar cancelamento")
+
+        val holdCancel = CountDownLatch(1)
+        val holdingCancel = CountDownLatch(1)
+        val cancelBlocker = thread { db.runInTransaction { holdingCancel.countDown(); holdCancel.segura() } }
+        try {
+            assertTrue(holdingCancel.await(10, TimeUnit.SECONDS))
+            sheetActivity.click("Confirmar cancelamento")
+
+            openTab = MainTab.CLIENTES
+            openTabRequest += 1
+            Snapshot.sendApplyNotifications()
+            settle()
+            sheetActivity.shows("Confirmado", "Cancelar agendamento")
+            sheetActivity.doesNotShow("1 CADASTRADO")
+        } finally {
+            holdCancel.countDown()
+            cancelBlocker.join(10_000)
+        }
+        assertEquals("CANCELLED", awaitDb({ db.dao().appointment("a1")?.status }, { it == "CANCELLED" }))
+        sheetActivity.shows("1 CADASTRADO", "Maria")
+    }
+
+    @Test
+    fun `NovoAgendamentoScreen disables Trocar, Limpar busca and Ver todos while busy`() {
+        val clients = listOf(
+            ClientEntity("c1", "Ana Lima", "34991000001"),
+            ClientEntity("c2", "Bruno Alves", "34991000002"),
+            ClientEntity("c3", "Carlos Dias", "34991000003"),
+            ClientEntity("c4", "Diego Melo", "34991000004"),
+            ClientEntity("c5", "Eduardo Reis", "34991000005"),
+            ClientEntity("c6", "Felipe Costa", "34991000006"),
+            ClientEntity("c7", "Gustavo Prado", "34991000007"),
+            ClientEntity("c8", "Maria Silva", "34991000008"),
+        )
+        val data = sampleData().copy(clients = clients)
+        var busy by mutableStateOf(false)
+
+        val activity = launch {
+            NovoAgendamentoScreen(
+                db = db,
+                data = data,
+                host = ScreenHost(busy = busy, execute = {}, navigate = {}, onOpenAppointment = {}),
+                args = Destination.NovoAgendamento(date = day.toString()),
+                onBack = {},
+            )
+        }
+        activity.shows("Novo agendamento", "Ver todos (8)")
+        assertFalse("Ver todos começa habilitado", findClickableByText(activity, "Ver todos (8)").config.contains(SemanticsProperties.Disabled))
+
+        // 1) "Ver todos" fica desabilitado e recusa ação enquanto busy = true.
+        busy = true
+        Snapshot.sendApplyNotifications()
+        settle()
+        val disabledShowAll = findClickableByText(activity, "Ver todos (8)")
+        assertTrue("Ver todos precisa ficar desabilitado enquanto busy = true", disabledShowAll.config.contains(SemanticsProperties.Disabled))
+        disabledShowAll.config[SemanticsActions.OnClick].action!!.invoke()
+        settle()
+        activity.shows("Ver todos (8)")
+
+        // 2) "Limpar busca" fica desabilitado e não apaga o termo enquanto busy = true.
+        busy = false
+        Snapshot.sendApplyNotifications()
+        settle()
+        activity.setSearchQuery("Maria")
+        activity.shows("Maria Silva")
+        assertFalse("Limpar busca começa habilitado", findClickableByDescription(activity, "Limpar busca").config.contains(SemanticsProperties.Disabled))
+
+        busy = true
+        Snapshot.sendApplyNotifications()
+        settle()
+        val disabledClear = findClickableByDescription(activity, "Limpar busca")
+        assertTrue("Limpar busca precisa ficar desabilitado enquanto busy = true", disabledClear.config.contains(SemanticsProperties.Disabled))
+        disabledClear.config[SemanticsActions.OnClick].action!!.invoke()
+        settle()
+        assertEquals("Maria", activity.findSearchField().config.getOrNull(SemanticsProperties.EditableText)?.text)
+        assertTrue("a busca precisa ficar desabilitada enquanto busy = true", activity.findSearchField().config.contains(SemanticsProperties.Disabled))
+
+        // 3) "Trocar" do cliente escolhido fica desabilitado e não desmarca enquanto busy = true.
+        busy = false
+        Snapshot.sendApplyNotifications()
+        settle()
+        activity.click("Maria Silva")
+        activity.shows("Maria Silva", "Trocar")
+        assertFalse("Trocar começa habilitado", findClickableByText(activity, "Trocar").config.contains(SemanticsProperties.Disabled))
+
+        busy = true
+        Snapshot.sendApplyNotifications()
+        settle()
+        val disabledSwap = findClickableByText(activity, "Trocar")
+        assertTrue("Trocar precisa ficar desabilitado enquanto busy = true", disabledSwap.config.contains(SemanticsProperties.Disabled))
+        disabledSwap.config[SemanticsActions.OnClick].action!!.invoke()
+        settle()
+        activity.shows("Maria Silva", "Trocar")
+        activity.doesNotShow("Cadastrar novo cliente")
+
+        busy = false
+        Snapshot.sendApplyNotifications()
+        settle()
+        assertFalse("Trocar precisa reabilitar quando busy = false", findClickableByText(activity, "Trocar").config.contains(SemanticsProperties.Disabled))
+        activity.click("Trocar")
+        activity.shows("Cadastrar novo cliente")
     }
 }

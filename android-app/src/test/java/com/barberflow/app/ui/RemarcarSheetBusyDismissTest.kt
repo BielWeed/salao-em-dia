@@ -20,6 +20,7 @@ import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
+import androidx.compose.ui.text.AnnotatedString
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import com.barberflow.app.agenda.RemarcarSheet
@@ -82,6 +83,7 @@ class RemarcarSheetBusyDismissTest {
     @Before
     fun setUp() {
         val context = ApplicationProvider.getApplicationContext<Context>()
+        preparaTrava(context)
         db = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java).build()
         db.openHelper.writableDatabase
         agendaNowEpochMs = { fakeNow }
@@ -95,6 +97,7 @@ class RemarcarSheetBusyDismissTest {
         controller = null
         RemarcarSheetBusyTestActivity.contentProvider = null
         db.close()
+        confereTrava()
     }
 
     private fun sampleData(status: String): Pair<AppData, AppointmentEntity> {
@@ -219,6 +222,27 @@ class RemarcarSheetBusyDismissTest {
             settle()
         }
         assertTrue(message, condition())
+    }
+
+    private fun findClickableByDescription(activity: RemarcarSheetBusyTestActivity, description: String): SemanticsNode {
+        fun SemanticsNode.isMatch() = config.contains(SemanticsActions.OnClick) &&
+            walk().any { it.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty().contains(description) }
+        return roots(activity).asReversed().flatMap { it.walk().toList() }.firstOrNull { node ->
+            node.isMatch() && node.walk().none { it !== node && it.isMatch() }
+        } ?: error("nenhum botão com descrição '$description' na tela; tem: ${texts(activity)}")
+    }
+
+    private fun RemarcarSheetBusyTestActivity.findSearchField(): SemanticsNode =
+        roots(this).asReversed().flatMap { it.walk().toList() }.firstOrNull { node ->
+            // Sem exigir SetText: durante a gravação o campo fica desabilitado e perde essa ação.
+            node.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty()
+                .contains("Buscar cliente por nome ou telefone")
+        } ?: error("nenhum campo de busca na tela; tem: ${texts(this)}")
+
+    private fun RemarcarSheetBusyTestActivity.setSearchQuery(value: String) {
+        val ok = findSearchField().config[SemanticsActions.SetText].action!!.invoke(AnnotatedString(value))
+        check(ok) { "o campo de busca recusou '$value'" }
+        settle()
     }
 
     @Test
@@ -374,5 +398,142 @@ class RemarcarSheetBusyDismissTest {
         Snapshot.sendApplyNotifications()
         settle()
         activity.shows("Corte · Rafael · R$ 50")
+    }
+
+    @Test
+    fun `RemarcarSheet back button returns to summary from Remarcar and Trocar cliente and stays blocked while busy`() {
+        val (baseData, appointment) = sampleData(status = "CONFIRMED")
+        val data = baseData.copy(
+            clients = baseData.clients + ClientEntity("c2", "João", "34998887777"),
+        )
+        var busy by mutableStateOf(false)
+        var open by mutableStateOf(true)
+        var dismissCount = 0
+
+        val activity = launch {
+            if (open) {
+                RemarcarSheet(
+                    db = db,
+                    data = data,
+                    host = ScreenHost(
+                        busy = busy,
+                        execute = {},
+                        navigate = {},
+                        onOpenAppointment = {},
+                    ),
+                    appointmentId = appointment.id,
+                    onDismiss = {
+                        dismissCount += 1
+                        open = false
+                    },
+                    appointmentsLoaded = true,
+                )
+            }
+        }
+
+        val pressSheetBack = {
+            val dialog = ShadowDialog.getShownDialogs().lastOrNull { it.isShowing } as? ComponentDialog
+            assertNotNull("esperava ModalBottomSheet aberto", dialog)
+            dialog!!.onBackPressedDispatcher.onBackPressed()
+            repeat(5) { settle() }
+        }
+
+        // 1) Em "Remarcar horário": voltar fica bloqueado enquanto grava, e quando livre volta ao resumo sem fechar a folha.
+        activity.shows("Confirmado", "Remarcar horário", "Trocar cliente")
+        activity.click("Remarcar horário")
+        activity.shows("Confirmar novo horário")
+
+        busy = true
+        Snapshot.sendApplyNotifications()
+        settle()
+        pressSheetBack()
+        assertEquals("voltar não pode fechar enquanto grava em Remarcar", 0, dismissCount)
+        assertTrue(open)
+        activity.shows("Confirmar novo horário")
+
+        busy = false
+        Snapshot.sendApplyNotifications()
+        settle()
+        pressSheetBack()
+        assertEquals("voltar de Remarcar deve retornar ao resumo sem fechar a folha", 0, dismissCount)
+        assertTrue(open)
+        activity.shows("Confirmado", "Remarcar horário", "Trocar cliente", "Cancelar agendamento")
+        activity.doesNotShow("Confirmar novo horário")
+
+        // 2) Em "Trocar cliente": voltar fica bloqueado enquanto grava, e quando livre volta ao resumo sem fechar a folha.
+        activity.click("Trocar cliente")
+        activity.shows("ESCOLHA O CLIENTE", "João")
+
+        busy = true
+        Snapshot.sendApplyNotifications()
+        settle()
+        pressSheetBack()
+        assertEquals("voltar não pode fechar enquanto grava em Trocar cliente", 0, dismissCount)
+        assertTrue(open)
+        activity.shows("ESCOLHA O CLIENTE", "João")
+
+        busy = false
+        Snapshot.sendApplyNotifications()
+        settle()
+        pressSheetBack()
+        assertEquals("voltar de Trocar cliente deve retornar ao resumo sem fechar a folha", 0, dismissCount)
+        assertTrue(open)
+        activity.shows("Confirmado", "Remarcar horário", "Trocar cliente", "Cancelar agendamento")
+        activity.doesNotShow("ESCOLHA O CLIENTE")
+
+        // 3) No resumo, voltar fecha a folha normalmente.
+        pressSheetBack()
+        awaitCondition("no resumo, voltar deve fechar a folha") { dismissCount == 1 && !open }
+    }
+
+    @Test
+    fun `TrocarCliente disables Limpar busca while busy`() {
+        val (baseData, appointment) = sampleData(status = "CONFIRMED")
+        val manyClients = baseData.clients + (2..9).map { index ->
+            ClientEntity("c$index", "Cliente $index", "3499000000$index")
+        }
+        val data = baseData.copy(clients = manyClients)
+        var busy by mutableStateOf(false)
+
+        val activity = launch {
+            RemarcarSheet(
+                db = db,
+                data = data,
+                host = ScreenHost(
+                    busy = busy,
+                    execute = {},
+                    navigate = {},
+                    onOpenAppointment = {},
+                ),
+                appointmentId = appointment.id,
+                onDismiss = {},
+                appointmentsLoaded = true,
+            )
+        }
+
+        activity.shows("Trocar cliente")
+        activity.click("Trocar cliente")
+        activity.shows("Buscar por nome", "Maria")
+        activity.setSearchQuery("Mar")
+        assertFalse("Limpar busca começa habilitado", findClickableByDescription(activity, "Limpar busca").config.contains(SemanticsProperties.Disabled))
+
+        busy = true
+        Snapshot.sendApplyNotifications()
+        settle()
+        val disabledClear = findClickableByDescription(activity, "Limpar busca")
+        assertTrue("Limpar busca precisa ficar desabilitado enquanto busy = true", disabledClear.config.contains(SemanticsProperties.Disabled))
+        disabledClear.config[SemanticsActions.OnClick].action!!.invoke()
+        settle()
+        assertEquals("Mar", activity.findSearchField().config.getOrNull(SemanticsProperties.EditableText)?.text)
+        assertTrue("a busca precisa ficar desabilitada enquanto busy = true", activity.findSearchField().config.contains(SemanticsProperties.Disabled))
+
+        busy = false
+        Snapshot.sendApplyNotifications()
+        settle()
+        val enabledClear = findClickableByDescription(activity, "Limpar busca")
+        assertFalse("Limpar busca precisa reabilitar quando busy = false", enabledClear.config.contains(SemanticsProperties.Disabled))
+        check(enabledClear.config[SemanticsActions.OnClick].action!!.invoke())
+        settle()
+        assertEquals("", activity.findSearchField().config.getOrNull(SemanticsProperties.EditableText)?.text)
     }
 }

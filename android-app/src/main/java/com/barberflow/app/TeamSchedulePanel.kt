@@ -25,6 +25,7 @@ import androidx.compose.ui.semantics.stateDescription
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
+import androidx.room.withTransaction
 import com.barberflow.app.agenda.agendaNowEpochMs
 import com.barberflow.app.data.*
 import com.barberflow.app.ui.FeedbackNotice
@@ -673,16 +674,15 @@ fun TeamSchedulePanel(
                             onClick = {
                                 pendingAction = PendingScheduleAction.None
                                 execute {
-                                    when (val result = withContext(NonCancellable) {
-                                        deleteWorkingHoursCheckingConflicts(
-                                            db = db,
-                                            professional = activePending.professionalId,
-                                            workingHoursId = activePending.workingHoursId,
-                                            zone = zone,
-                                            nowEpochMs = scheduleNowEpochMs(),
-                                            force = false,
-                                        )
-                                    }) {
+                                    val (result, bookingGapWarning) = deleteWorkingHoursCheckingBookingGap(
+                                        db = db,
+                                        professional = activePending.professionalId,
+                                        workingHoursId = activePending.workingHoursId,
+                                        zone = zone,
+                                        nowEpochMs = scheduleNowEpochMs(),
+                                        force = false,
+                                    )
+                                    when (result) {
                                         is ScheduleSaveResult.NeedsConfirmation -> {
                                             withContext(Dispatchers.Main) {
                                                 pendingAction = activePending.copy(affectedCount = result.affectedCount)
@@ -695,7 +695,8 @@ fun TeamSchedulePanel(
                                                     resetWorkingDraft()
                                                 }
                                             }
-                                            WORKING_HOURS_REMOVED_MESSAGE
+                                            bookingGapWarning?.let { "$WORKING_HOURS_REMOVED_MESSAGE $it" }
+                                                ?: WORKING_HOURS_REMOVED_MESSAGE
                                         }
                                     }
                                 }
@@ -715,22 +716,21 @@ fun TeamSchedulePanel(
                             onClick = {
                                 pendingAction = PendingScheduleAction.None
                                 execute {
-                                    withContext(NonCancellable) {
-                                        deleteWorkingHoursCheckingConflicts(
-                                            db = db,
-                                            professional = activePending.professionalId,
-                                            workingHoursId = activePending.workingHoursId,
-                                            zone = zone,
-                                            nowEpochMs = scheduleNowEpochMs(),
-                                            force = true,
-                                        )
-                                    }
+                                    val (_, bookingGapWarning) = deleteWorkingHoursCheckingBookingGap(
+                                        db = db,
+                                        professional = activePending.professionalId,
+                                        workingHoursId = activePending.workingHoursId,
+                                        zone = zone,
+                                        nowEpochMs = scheduleNowEpochMs(),
+                                        force = true,
+                                    )
                                     withContext(Dispatchers.Main) {
                                         if (editing == activePending.workingHoursId) {
                                             resetWorkingDraft()
                                         }
                                     }
-                                    WORKING_HOURS_REMOVED_MESSAGE
+                                    bookingGapWarning?.let { "$WORKING_HOURS_REMOVED_MESSAGE $it" }
+                                        ?: WORKING_HOURS_REMOVED_MESSAGE
                                 }
                             },
                         ) { Text("Confirmar") }
@@ -885,6 +885,47 @@ fun TeamSchedulePanel(
 }
 
 private fun scheduleNowEpochMs(): Long = com.barberflow.app.agenda.agendaNowEpochMs()
+
+/** Remove o horário e verifica na mesma transação se o salão ficou sem nenhuma jornada ativa. */
+private suspend fun deleteWorkingHoursCheckingBookingGap(
+    db: AppDatabase,
+    professional: String,
+    workingHoursId: String,
+    zone: ZoneId,
+    nowEpochMs: Long,
+    force: Boolean,
+): Pair<ScheduleSaveResult, String?> = withContext(NonCancellable) {
+    db.withTransaction {
+        val dao = db.dao()
+        val activeProfessionals = dao.activeProfessionals()
+        val hadHoursBefore = OnboardingProgress.from(
+            services = emptyList(),
+            professionals = activeProfessionals,
+            hours = dao.allWorkingHours(),
+            clients = emptyList(),
+        ).hoursReady
+        val result = deleteWorkingHoursCheckingConflicts(
+            db = db,
+            professional = professional,
+            workingHoursId = workingHoursId,
+            zone = zone,
+            nowEpochMs = nowEpochMs,
+            force = force,
+        )
+        val warning = if (result is ScheduleSaveResult.Saved && hadHoursBefore) {
+            val hasHoursAfter = OnboardingProgress.from(
+                services = emptyList(),
+                professionals = activeProfessionals,
+                hours = dao.allWorkingHours(),
+                clients = emptyList(),
+            ).hoursReady
+            if (!hasHoursAfter) NO_WORKING_HOURS_ROBOT_WARNING else null
+        } else {
+            null
+        }
+        result to warning
+    }
+}
 
 /** "Hoje" no fuso da barbearia, pelo mesmo relógio injetável da Agenda (testes fixam a hora). */
 private fun scheduleToday(zone: ZoneId, nowEpochMs: Long = scheduleNowEpochMs()): LocalDate =

@@ -393,4 +393,31 @@ class RobotStatusTest {
         )
         assertEquals("Não deu para conferir as conversas agora", CONVERSATIONS_UNCHECKED_TEXT)
     }
+
+    @Test fun `Hoje banner switches to attention when robot is active with a booking gap and leaves other states unchanged`() {
+        val gap = "Sem nenhum serviço ativo, o robô não consegue marcar horário."
+        val withGap = buildRobotBannerModel(ok.copy(alertsState = RobotAlertsState.StopAlertsOff), bookingGapMessage = gap)
+        assertTrue("falta de cadastro não altera RobotStatus.isActive", ok.isActive)
+        assertEquals(RobotBannerKind.MISSING_BOOKING_SETUP, withGap.kind)
+        assertEquals(gap, withGap.text)
+        assertEquals("Arrumar", withGap.actionLabel)
+        assertNull(withGap.alertsOffText)
+        assertNull(withGap.alertsActionLabel)
+
+        val ready = buildRobotBannerModel(ok, bookingGapMessage = null)
+        assertEquals(RobotBannerKind.ACTIVE, ready.kind)
+        assertEquals("Robô respondendo no WhatsApp", ready.text)
+
+        assertEquals(RobotBannerKind.CHECKING, buildRobotBannerModel(null, bookingGapMessage = gap).kind)
+        assertEquals(RobotBannerKind.OFF, buildRobotBannerModel(ok.copy(paused = true), bookingGapMessage = gap).kind)
+        assertEquals(RobotBannerKind.MISSING_ACTIVATION, buildRobotBannerModel(ok.copy(licensed = false), bookingGapMessage = gap).kind)
+        assertEquals(
+            RobotBannerKind.MISSING_WHATSAPP_BUSINESS,
+            buildRobotBannerModel(ok.copy(whatsappBusinessInstalled = false), bookingGapMessage = gap).kind,
+        )
+        assertEquals(
+            RobotBannerKind.UNSUPPORTED_ANDROID,
+            buildRobotBannerModel(ok.copy(androidSupported = false), bookingGapMessage = gap).kind,
+        )
+    }
 }

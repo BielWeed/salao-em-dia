@@ -66,6 +66,7 @@ import com.barberflow.app.data.AppDatabase
 import com.barberflow.app.activation.TRIAL_EXPIRED_MESSAGE
 import com.barberflow.app.activation.paidBannerText
 import com.barberflow.app.activation.paidExpiredMessage
+import com.barberflow.app.OnboardingProgress
 import com.barberflow.app.activation.shareDeviceCode
 import com.barberflow.app.activation.trialBannerText
 import com.barberflow.app.data.DEFAULT_STORE_ZONE
@@ -143,9 +144,30 @@ internal fun HojeScreen(db: AppDatabase, data: AppData, host: ScreenHost) {
     // cuidando de tudo" logo abaixo do aviso de que ele está desligado.
     val openClientesComVoce = host.openClientesComVoce
     val openClientes = { host.navigate(Destination.Tab(MainTab.CLIENTES)) }
+    val openBarbearia = { host.navigate(Destination.Tab(MainTab.BARBEARIA)) }
     val openRoboGuia = { host.navigate(Destination.RoboGuia) }
     val openAtualizacoes = { host.navigate(Destination.InstalacaoItem(InstallItem.ATUALIZACOES)) }
     val attention = buildConversationsAttention(robot)
+    // Só avalia falta de cadastro depois de serviços, equipe e jornadas chegarem do banco (evita piscar aviso falso).
+    val bookingGapMessage = remember(
+        data.servicesLoaded,
+        data.professionalsLoaded,
+        data.workingHoursLoaded,
+        data.services,
+        data.professionals,
+        data.workingHours,
+    ) {
+        if (data.servicesLoaded && data.professionalsLoaded && data.workingHoursLoaded) {
+            OnboardingProgress.from(
+                services = data.services,
+                professionals = data.professionals,
+                hours = data.workingHours,
+                clients = emptyList(),
+            ).robotBookingGapMessage
+        } else {
+            null
+        }
+    }
     val listState = rememberLazyListState()
 
     Box(Modifier.fillMaxSize()) {
@@ -167,7 +189,9 @@ internal fun HojeScreen(db: AppDatabase, data: AppData, host: ScreenHost) {
                 RobotStatusBanner(
                     status = robot,
                     zone = data.zone,
+                    bookingGapMessage = bookingGapMessage,
                     onOpenAtivacao = openAtivacao,
+                    onOpenBarbearia = openBarbearia,
                     onOpenConversas = openClientes,
                     onOpenRoboGuia = openRoboGuia,
                     onEnableAlerts = enableAlerts,
@@ -236,7 +260,7 @@ internal fun HojeScreen(db: AppDatabase, data: AppData, host: ScreenHost) {
     }
 }
 
-internal enum class RobotBannerKind { CHECKING, UNSUPPORTED_ANDROID, ACTIVE, MISSING_ACTIVATION, MISSING_WHATSAPP_BUSINESS, OFF }
+internal enum class RobotBannerKind { CHECKING, UNSUPPORTED_ANDROID, ACTIVE, MISSING_BOOKING_SETUP, MISSING_ACTIVATION, MISSING_WHATSAPP_BUSINESS, OFF }
 
 internal data class RobotBannerModel(
     val kind: RobotBannerKind,
@@ -278,6 +302,7 @@ internal fun buildRobotBannerModel(
     zone: ZoneId = DEFAULT_STORE_ZONE,
     // Versão Play (app só de consumo): o banner não abre o "Enviar pelo WhatsApp"; leva à tela de Ativação.
     playDistribution: Boolean = BuildConfig.PLAY_DISTRIBUTION,
+    bookingGapMessage: String? = null,
 ): RobotBannerModel {
     if (status == null) {
         return RobotBannerModel(
@@ -292,6 +317,13 @@ internal fun buildRobotBannerModel(
         )
     }
     if (status.isActive) {
+        if (!bookingGapMessage.isNullOrBlank()) {
+            return RobotBannerModel(
+                kind = RobotBannerKind.MISSING_BOOKING_SETUP,
+                text = bookingGapMessage,
+                actionLabel = "Arrumar",
+            )
+        }
         // Os dois canais novos ficam só em Funcionamento, para quem os desligou de propósito não ganhar alerta em Hoje.
         val alertsOffText = when (val alerts = status.effectiveAlertsState) {
             RobotAlertsState.Enabled -> null
@@ -357,12 +389,14 @@ internal fun buildRobotBannerModel(
 private fun RobotStatusBanner(
     status: RobotStatus?,
     zone: ZoneId,
+    bookingGapMessage: String?,
     onOpenAtivacao: () -> Unit,
+    onOpenBarbearia: () -> Unit,
     onOpenConversas: () -> Unit,
     onOpenRoboGuia: () -> Unit,
     onEnableAlerts: () -> Unit,
 ) {
-    val model = buildRobotBannerModel(status, zone)
+    val model = buildRobotBannerModel(status, zone, bookingGapMessage = bookingGapMessage)
     val context = LocalContext.current
     when (model.kind) {
         RobotBannerKind.CHECKING -> {
@@ -459,6 +493,44 @@ private fun RobotStatusBanner(
                             Text(text = alertsActionLabel, style = MaterialTheme.typography.labelLarge)
                         }
                     }
+                }
+            }
+        }
+
+        RobotBannerKind.MISSING_BOOKING_SETUP -> {
+            Surface(
+                onClick = onOpenBarbearia,
+                shape = RoundedCornerShape(24.dp),
+                color = MaterialTheme.colorScheme.primaryContainer,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp),
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Box(
+                        Modifier
+                            .size(8.dp)
+                            .clip(CircleShape)
+                            .background(MaterialTheme.colorScheme.primary),
+                    )
+                    Spacer(Modifier.width(10.dp))
+                    Text(
+                        text = model.text,
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Spacer(Modifier.width(12.dp))
+                    Text(
+                        text = model.actionLabel.orEmpty(),
+                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                    )
                 }
             }
         }

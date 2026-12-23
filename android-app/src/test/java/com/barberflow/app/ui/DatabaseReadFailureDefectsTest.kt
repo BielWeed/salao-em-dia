@@ -38,7 +38,9 @@ import com.barberflow.app.data.AuditEventEntity
 import com.barberflow.app.data.ClientEntity
 import com.barberflow.app.data.ConversationSessionEntity
 import com.barberflow.app.data.MessagingBindingEntity
+import com.barberflow.app.data.ProfessionalEntity
 import com.barberflow.app.data.ServiceEntity
+import com.barberflow.app.data.WorkingHoursEntity
 import com.barberflow.app.messaging.MessagingSettings
 import com.barberflow.app.messaging.WHATSAPP_BUSINESS_PACKAGE
 import com.barberflow.app.safeDatabaseFlow
@@ -647,6 +649,11 @@ class DatabaseReadFailureDefectsTest {
             settings.operationalEnabled = true
             settings.paused = false
             settings.setListenerConnected(true)
+            runBlocking {
+                db.dao().saveService(ServiceEntity("s-ready", "Corte", 30, 4_000L, active = true))
+                db.dao().saveProfessional(ProfessionalEntity("p-ready", "Thiago", active = true))
+                db.dao().saveWorkingHours(WorkingHoursEntity("w-ready", "p-ready", 1, 9 * 60, 18 * 60))
+            }
 
             // Controle: com o banco saudável e zero conversas de verdade, Hoje não mostra aviso nem cartão de conversas.
             val healthy = launch {

@@ -189,6 +189,38 @@ class PaidRobotTest {
         assertEquals("sem repetir o toque", 1, shadowOf(notifications).size())
     }
 
+    @Test fun `wrong phone date past the expiry keeps the watchdog, which recovers by itself or confirms the expiry`() {
+        var uptimeMs = 0L
+        controller = ActivationController(store, keys.verifier, { device }, clockStore, uptime = { uptimeMs }) { now }
+        runBlocking { controller.initialize() }
+        ActivationRuntime.setForTest(controller)
+        val expires = activatePaid(1)
+
+        now = expires.plus(Duration.ofDays(3))
+        RobotWatchdog.run(context)
+        assertEquals(RobotAlerts.TEXT_PLANO_VENCIDO, requireNotNull(alert()).text())
+        assertEquals("a data pode estar errada: o vigia continua", 1, alarms().size)
+
+        now = t0.plus(Duration.ofHours(1))
+        RobotWatchdog.run(context)
+        assertNull("data corrigida: o aviso sai sem ninguém abrir o app", alert())
+        assertTrue(readLicenseFromActivation(context))
+        assertEquals(1, alarms().size)
+
+        // Celular guardado por dias: o plano venceu de verdade, e o vigia só se desliga depois de confirmar.
+        now = expires.plus(Duration.ofDays(3))
+        RobotWatchdog.run(context)
+        repeat(24) {
+            assertEquals(1, alarms().size)
+            now = now.plus(Duration.ofMinutes(15))
+            uptimeMs += Duration.ofMinutes(15).toMillis()
+            RobotWatchdog.run(context)
+        }
+        assertTrue("vencimento confirmado: o vigia se desliga", alarms().isEmpty())
+        now = t0.plus(Duration.ofHours(2))
+        assertFalse("atrasar o relógio não devolve dias", readLicenseFromActivation(context))
+    }
+
     @Test fun `the paid-ended alert survives clearIfRunning without license and clears on activation`() {
         val expires = activatePaid(1)
         now = expires.plusSeconds(1)

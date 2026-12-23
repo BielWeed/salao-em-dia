@@ -143,7 +143,11 @@ class ShellInteractionTest : ShellHarness() {
 
         activity.click("Acre")
         activity.click("Salvar horário")
-        activity.shows("Fuso horário salvo. Instantes dos agendamentos foram preservados.")
+        activity.shows("Fuso horário salvo.")
+        assertTrue(
+            "mensagem de fuso salvo não deve trazer jargão técnico; tem: ${texts(activity)}",
+            texts(activity).none { it.contains("Instantes dos agendamentos") },
+        )
         val saved = awaitDb({ db.dao().settingsValue() }, { it?.timezone == "America/Rio_Branco" })
         assertEquals("America/Rio_Branco", saved?.timezone)
 

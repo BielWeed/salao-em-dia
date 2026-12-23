@@ -19,6 +19,7 @@ import com.barberflow.app.activation.MemoryClockStore
 import com.barberflow.app.activation.TestKeys
 import com.barberflow.app.data.ClientEntity
 import com.barberflow.app.data.ProfessionalEntity
+import com.barberflow.app.data.ProfessionalServiceEntity
 import com.barberflow.app.data.ServiceEntity
 import com.barberflow.app.data.WorkingHoursEntity
 import com.barberflow.app.instalacao.WHATSAPP_BUSINESS_MARKET_URI
@@ -174,6 +175,11 @@ class RoboGuiaScreenTest : ShellHarness() {
             runBlocking {
                 activationController.initialize()
                 assertEquals(ActivationResult.ACTIVATED, activationController.activate(keys.issuer().issue(deviceId)))
+                // Cadastro completo: sem serviço, equipe ou jornada, Hoje mostra a falta no lugar de "Robô respondendo".
+                db.dao().saveService(ServiceEntity("s1", "Corte", 30, 3_500L))
+                db.dao().saveProfessional(ProfessionalEntity("p1", "Rafael"))
+                db.dao().saveProfessionalService(ProfessionalServiceEntity("p1", "s1"))
+                db.dao().saveWorkingHours(WorkingHoursEntity("w1", "p1", 1, 9 * 60, 18 * 60))
             }
             ActivationRuntime.setForTest(activationController)
 
@@ -255,6 +261,7 @@ class RoboGuiaScreenTest : ShellHarness() {
                 assertEquals(ActivationResult.ACTIVATED, activationController.activate(keys.issuer().issue(deviceId)))
                 db.dao().saveService(ServiceEntity("s1", "Corte", 30, 3_500L))
                 db.dao().saveProfessional(ProfessionalEntity("p1", "Rafael"))
+                db.dao().saveProfessionalService(ProfessionalServiceEntity("p1", "s1"))
                 db.dao().saveWorkingHours(WorkingHoursEntity("w1", "p1", 1, 9 * 60, 18 * 60))
                 db.dao().saveClient(ClientEntity("c1", "Maria", "34991234567"))
             }

@@ -35,10 +35,15 @@ import java.time.LocalTime
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import kotlin.concurrent.thread
 
 @RunWith(FreshSandboxRunner::class)
 @Config(sdk = [34], qualifiers = "w360dp-h800dp")
 class TrocarClienteScreenTest : ShellHarness() {
+    override val semAnimacao = true
+
     private val zone = ZoneId.of("America/Sao_Paulo")
     private val dayMonthFormatter = DateTimeFormatter.ofPattern("dd/MM", Locale.forLanguageTag("pt-BR"))
 
@@ -98,6 +103,23 @@ class TrocarClienteScreenTest : ShellHarness() {
     private fun ShellTestActivity.topWindowTexts(): List<String> =
         roots(this).last().walk().toList()
             .flatMap { it.config.getOrNull(SemanticsProperties.Text).orEmpty().map { text -> text.text } }
+
+    private fun recreateActivity(): ShellTestActivity {
+        ShellTestActivity.initial = null
+        val active = requireNotNull(controller)
+        active.recreate()
+        settle()
+        return active.get()
+    }
+
+    private fun awaitCondition(condition: () -> Boolean): Boolean {
+        var tries = 0
+        while (!condition() && tries++ < 40) {
+            Thread.sleep(25)
+            settle()
+        }
+        return condition()
+    }
 
     @Test fun `tapping Trocar cliente, picking another client and confirming moves the appointment in the database`() {
         val today = LocalDate.now(zone)
@@ -957,6 +979,211 @@ class TrocarClienteScreenTest : ShellHarness() {
             activity.click("Passar horário")
             activity.shows("Horário passado para Pedro.")
             assertEquals("c2", runBlocking { db.dao().appointment("a1")?.clientId })
+        } finally {
+            agendaNowEpochMs = System::currentTimeMillis
+        }
+    }
+
+    @Test fun `Trocar cliente hides provisional robot client with conversation while keeping current appointment client name visible`() {
+        val day = LocalDate.of(2031, 2, 12)
+        val fakeNow = LocalDateTime.of(day, LocalTime.of(9, 0)).atZone(zone).toInstant().toEpochMilli()
+        val start12 = LocalDateTime.of(day, LocalTime.of(12, 0)).atZone(zone).toInstant().toEpochMilli()
+        val start14 = LocalDateTime.of(day, LocalTime.of(14, 0)).atZone(zone).toInstant().toEpochMilli()
+        val duration = 1_800_000L
+        agendaNowEpochMs = { fakeNow }
+        try {
+            runBlocking {
+                db.dao().saveClient(ClientEntity("c1", "Maria", "11900000001"))
+                db.dao().saveClient(ClientEntity("c2", "João", "11900000002"))
+                db.dao().saveClient(
+                    ClientEntity(
+                        id = "c-prov",
+                        name = "Desconhecido Zap",
+                        phone = "",
+                        source = "whatsapp",
+                        nameConfirmed = false,
+                    ),
+                )
+                db.dao().saveMessagingBinding(
+                    MessagingBindingEntity("wa:prov", "Desconhecido Zap", "c-prov", paused = false, lastSeenAt = fakeNow),
+                )
+                db.dao().saveClient(
+                    ClientEntity(
+                        id = "c-prov-sem-conv",
+                        name = "Lucas Sem Zap",
+                        phone = "",
+                        source = "whatsapp",
+                        nameConfirmed = false,
+                    ),
+                )
+                db.dao().saveClient(
+                    ClientEntity(
+                        id = "c-prov-atual",
+                        name = "Contato Novo",
+                        phone = "",
+                        source = "whatsapp",
+                        nameConfirmed = false,
+                    ),
+                )
+                db.dao().saveMessagingBinding(
+                    MessagingBindingEntity("wa:prov-atual", "Contato Novo", "c-prov-atual", paused = false, lastSeenAt = fakeNow),
+                )
+                db.dao().saveProfessional(ProfessionalEntity("p1", "Rafael"))
+                db.dao().saveService(ServiceEntity("s1", "Corte", 30, 5_000L))
+                db.dao().saveProfessionalService(ProfessionalServiceEntity("p1", "s1")) // Salão: profissional só atende o que está marcado.
+                db.dao().insertAppointment(AppointmentEntity("a1", "c1", "p1", "s1", start12, start12 + duration, "CONFIRMED"))
+                db.dao().insertAppointment(AppointmentEntity("a2", "c-prov-atual", "p1", "s1", start14, start14 + duration, "CONFIRMED"))
+            }
+
+            // 1) Lista de escolha em Trocar cliente esconde provisórios com conversa, mas mantém quem não tem conversa.
+            val activity = launch(AppNavigationState().navigate(Destination.Tab(MainTab.AGENDA)))
+            activity.shows("Maria", "Contato Novo")
+            activity.click("Maria")
+            activity.click("Trocar cliente")
+            activity.shows("ESCOLHA O CLIENTE", "Maria", "atual", "João", "Lucas Sem Zap")
+            val pickerTexts = activity.topWindowTexts()
+            assertFalse("provisório com conversa não pode aparecer para escolha; tem: $pickerTexts", "Desconhecido Zap" in pickerTexts)
+            assertFalse("outro provisório com conversa não pode aparecer para escolha; tem: $pickerTexts", "Contato Novo" in pickerTexts)
+
+            // 2) Se o agendamento aberto já estiver ligado a um provisório com conversa, o nome dele segue visível no resumo e na confirmação.
+            val second = relaunch(AppNavigationState().navigate(Destination.Tab(MainTab.AGENDA)))
+            second.shows("Contato Novo")
+            second.click("Contato Novo")
+            second.shows("Confirmado", "Contato Novo", "Remarcar horário", "Trocar cliente")
+            assertFalse("Remarcar horário continua habilitado", second.isDisabled("Remarcar horário"))
+
+            second.click("Trocar cliente")
+            second.shows("Contato Novo · Corte · Rafael", "ESCOLHA O CLIENTE", "João", "Maria")
+            val secondPickerTexts = second.topWindowTexts()
+            assertFalse("provisório com conversa não pode ser escolhido", "Desconhecido Zap" in secondPickerTexts)
+            assertFalse("provisório atual não entra como linha selecionável da lista", "Contato Novo" in secondPickerTexts)
+
+            second.click("João")
+            second.shows("Passar o horário de 12/02 às 14:00 de Contato Novo para João?", "Passar horário")
+            second.click("Passar horário")
+            second.shows("Horário passado para João.")
+            assertEquals("c2", awaitDb({ db.dao().appointment("a2")?.clientId }, { it == "c2" }))
+        } finally {
+            agendaNowEpochMs = System::currentTimeMillis
+        }
+    }
+
+    @Test fun `rotating while rescheduling, changing client or cancelling in RemarcarSheet finishes saving and closes the sheet`() {
+        val day = LocalDate.of(2031, 2, 12) // quarta-feira
+        val fakeNow = LocalDateTime.of(day, LocalTime.of(9, 0)).atZone(zone).toInstant().toEpochMilli()
+        val start11 = LocalDateTime.of(day, LocalTime.of(11, 0)).atZone(zone).toInstant().toEpochMilli()
+        val start14 = LocalDateTime.of(day, LocalTime.of(14, 0)).atZone(zone).toInstant().toEpochMilli()
+        val start15 = LocalDateTime.of(day, LocalTime.of(15, 0)).atZone(zone).toInstant().toEpochMilli()
+        val start16 = LocalDateTime.of(day, LocalTime.of(16, 0)).atZone(zone).toInstant().toEpochMilli()
+        val duration = 1_800_000L
+        agendaNowEpochMs = { fakeNow }
+        try {
+            runBlocking {
+                db.dao().saveClient(ClientEntity("c1", "Felipe", "11900000001"))
+                db.dao().saveClient(ClientEntity("c2", "Gustavo", "11900000002"))
+                db.dao().saveClient(ClientEntity("c3", "Henrique", "11900000003"))
+                db.dao().saveClient(ClientEntity("c4", "Bruno", "11900000004"))
+                db.dao().saveProfessional(ProfessionalEntity("p1", "Diego"))
+                db.dao().saveProfessional(ProfessionalEntity("p2", "Lucas"))
+                db.dao().saveService(ServiceEntity("s1", "Corte", 30, 5_000L))
+                db.dao().saveProfessionalService(ProfessionalServiceEntity("p1", "s1")) // Salão: profissional só atende o que está marcado.
+                db.dao().saveProfessionalService(ProfessionalServiceEntity("p2", "s1"))
+                db.dao().saveWorkingHours(WorkingHoursEntity("w-wed", "p1", day.dayOfWeek.value, 9 * 60, 18 * 60))
+                db.dao().insertAppointment(AppointmentEntity("a1", "c1", "p1", "s1", start14, start14 + duration, "CONFIRMED"))
+                db.dao().insertAppointment(AppointmentEntity("a2", "c2", "p1", "s1", start15, start15 + duration, "CONFIRMED"))
+                db.dao().insertAppointment(AppointmentEntity("a3", "c3", "p1", "s1", start16, start16 + duration, "CONFIRMED"))
+            }
+
+            // 1) Remarcar durante giro: conclui o novo horário no banco e fecha a folha na tela recriada.
+            val activity = launch(AppNavigationState().navigate(Destination.Tab(MainTab.AGENDA)))
+            activity.shows("Felipe", "Gustavo", "Henrique")
+            activity.click("Felipe")
+            activity.click("Remarcar horário")
+            activity.shows("Confirmar novo horário", "11:00")
+            activity.click("11:00")
+
+            val afterReschedule: ShellTestActivity
+            val holdReschedule = CountDownLatch(1)
+            val holdingReschedule = CountDownLatch(1)
+            val rescheduleBlocker = thread { db.runInTransaction { holdingReschedule.countDown(); holdReschedule.segura() } }
+            try {
+                assertTrue(holdingReschedule.await(10, TimeUnit.SECONDS))
+                activity.click("Confirmar novo horário")
+                Thread.sleep(100)
+                afterReschedule = recreateActivity()
+            } finally {
+                holdReschedule.countDown()
+                rescheduleBlocker.join(10_000)
+            }
+            assertEquals(
+                "a remarcação tem de sobreviver ao giro",
+                start11,
+                awaitDb({ db.dao().appointment("a1")?.startsAtEpochMs }, { it == start11 }),
+            )
+            assertTrue(
+                "folha de remarcar deve fechar após o novo horário chegar",
+                awaitCondition { texts(afterReschedule).none { it == "Confirmar novo horário" || it == "Remarcar horário" } },
+            )
+            afterReschedule.shows("11:00", "Felipe")
+
+            // 2) Trocar cliente durante giro: conclui a troca no banco e fecha a folha na tela recriada.
+            afterReschedule.click("Gustavo")
+            afterReschedule.click("Trocar cliente")
+            afterReschedule.shows("ESCOLHA O CLIENTE", "Bruno")
+            afterReschedule.click("Bruno")
+            afterReschedule.shows("Passar horário")
+
+            val afterChangeClient: ShellTestActivity
+            val holdChange = CountDownLatch(1)
+            val holdingChange = CountDownLatch(1)
+            val changeBlocker = thread { db.runInTransaction { holdingChange.countDown(); holdChange.segura() } }
+            try {
+                assertTrue(holdingChange.await(10, TimeUnit.SECONDS))
+                afterReschedule.click("Passar horário")
+                Thread.sleep(100)
+                afterChangeClient = recreateActivity()
+            } finally {
+                holdChange.countDown()
+                changeBlocker.join(10_000)
+            }
+            assertEquals(
+                "a troca de cliente tem de sobreviver ao giro",
+                "c4",
+                awaitDb({ db.dao().appointment("a2")?.clientId }, { it == "c4" }),
+            )
+            assertTrue(
+                "folha de trocar cliente deve fechar após a troca chegar",
+                awaitCondition { texts(afterChangeClient).none { it == "ESCOLHA O CLIENTE" || it == "Trocar cliente" } },
+            )
+            afterChangeClient.shows("Bruno")
+
+            // 3) Cancelar durante giro: conclui o cancelamento no banco e fecha a folha na tela recriada.
+            afterChangeClient.click("Henrique")
+            afterChangeClient.click("Cancelar agendamento")
+            afterChangeClient.shows("Confirmar cancelamento")
+
+            val afterCancel: ShellTestActivity
+            val holdCancel = CountDownLatch(1)
+            val holdingCancel = CountDownLatch(1)
+            val cancelBlocker = thread { db.runInTransaction { holdingCancel.countDown(); holdCancel.segura() } }
+            try {
+                assertTrue(holdingCancel.await(10, TimeUnit.SECONDS))
+                afterChangeClient.click("Confirmar cancelamento")
+                Thread.sleep(100)
+                afterCancel = recreateActivity()
+            } finally {
+                holdCancel.countDown()
+                cancelBlocker.join(10_000)
+            }
+            assertEquals(
+                "o cancelamento tem de sobreviver ao giro",
+                "CANCELLED",
+                awaitDb({ db.dao().appointment("a3")?.status }, { it == "CANCELLED" }),
+            )
+            assertTrue(
+                "folha de cancelar deve fechar após o cancelamento chegar",
+                awaitCondition { texts(afterCancel).none { it == "Cancelar agendamento" || it == "Fechar" } },
+            )
         } finally {
             agendaNowEpochMs = System::currentTimeMillis
         }

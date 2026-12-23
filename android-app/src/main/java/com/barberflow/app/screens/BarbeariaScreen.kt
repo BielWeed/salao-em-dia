@@ -78,6 +78,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.room.withTransaction
+import com.barberflow.app.NO_ACTIVE_PROFESSIONAL_ROBOT_WARNING
+import com.barberflow.app.NO_ACTIVE_SERVICE_ROBOT_WARNING
+import com.barberflow.app.NO_WORKING_HOURS_ROBOT_WARNING
+import com.barberflow.app.OnboardingProgress
 import com.barberflow.app.TeamSchedulePanel
 import com.barberflow.app.agenda.rememberPermitirEncaixeControl
 import com.barberflow.app.barbearia.ServiceSuggestion
@@ -183,7 +187,10 @@ private fun hasUnsavedServiceEdits(
 }
 
 private sealed interface ActiveUpdateResult {
-    data class Saved(val service: ServiceEntity? = null) : ActiveUpdateResult
+    data class Saved(
+        val service: ServiceEntity? = null,
+        val bookingGapWarning: String? = null,
+    ) : ActiveUpdateResult
     data class NeedsConfirmation(val futureCount: Int) : ActiveUpdateResult
 }
 
@@ -209,7 +216,18 @@ private suspend fun setServiceActiveCheckingConflicts(
         }
         val updated = latest.copy(active = active)
         dao.saveService(updated)
-        ActiveUpdateResult.Saved(updated)
+        val bookingGapWarning = if (!active && latest.active) {
+            val progress = OnboardingProgress.from(
+                services = dao.activeServices(),
+                professionals = emptyList(),
+                hours = emptyList(),
+                clients = emptyList(),
+            )
+            if (!progress.servicesReady) NO_ACTIVE_SERVICE_ROBOT_WARNING else null
+        } else {
+            null
+        }
+        ActiveUpdateResult.Saved(updated, bookingGapWarning = bookingGapWarning)
     }
 }
 
@@ -233,8 +251,35 @@ private suspend fun setProfessionalActiveCheckingConflicts(
                 return@withTransaction ActiveUpdateResult.NeedsConfirmation(futureCount)
             }
         }
+        val allHours = if (!active && latest.active) dao.allWorkingHours() else emptyList()
+        val hadHoursBefore = if (!active && latest.active) {
+            OnboardingProgress.from(
+                services = emptyList(),
+                professionals = dao.activeProfessionals(),
+                hours = allHours,
+                clients = emptyList(),
+            ).hoursReady
+        } else {
+            false
+        }
         dao.saveProfessional(latest.copy(active = active))
-        ActiveUpdateResult.Saved()
+        val bookingGapWarning = if (!active && latest.active) {
+            val afterProgress = OnboardingProgress.from(
+                services = emptyList(),
+                professionals = dao.activeProfessionals(),
+                hours = allHours,
+                clients = emptyList(),
+            )
+            when {
+                !afterProgress.professionalsReady -> NO_ACTIVE_PROFESSIONAL_ROBOT_WARNING
+                // Pausar o único profissional ativo que tinha jornada também deixa o robô sem horários.
+                hadHoursBefore && !afterProgress.hoursReady -> NO_WORKING_HOURS_ROBOT_WARNING
+                else -> null
+            }
+        } else {
+            null
+        }
+        ActiveUpdateResult.Saved(bookingGapWarning = bookingGapWarning)
     }
 }
 
@@ -366,7 +411,7 @@ internal fun BarbeariaScreen(
         !waitingLoadedForSectionRequest &&
         !hasUnsavedForSectionRequest
 
-    LaunchedEffect(sectionRequest, data.professionalsLoaded, data.servicesLoaded) {
+    LaunchedEffect(sectionRequest, data.professionalsLoaded, data.servicesLoaded, waitingLoadedForSectionRequest) {
         if (sectionRequest > handledSectionRequest && !waitingLoadedForSectionRequest) {
             when {
                 hasUnsavedProDetail -> {
@@ -590,11 +635,12 @@ internal fun BarbeariaScreen(
                             val hasPendingEdits = saved != null &&
                                 editingServiceId == targetId &&
                                 (hasUnsavedServiceEdits(saved, serviceName, serviceDuration, servicePrice) || hasUnsavedServiceProfessionals)
-                            serviceSheetNotice = when {
+                            val baseNotice = when {
                                 !hasPendingEdits -> SERVICE_ACTIVE_UPDATED_MESSAGE
                                 active -> SERVICE_ACTIVATED_PENDING_MESSAGE
                                 else -> SERVICE_DEACTIVATED_PENDING_MESSAGE
                             }
+                            serviceSheetNotice = result.bookingGapWarning?.let { "$baseNotice $it" } ?: baseNotice
                         }
                         ""
                     }
@@ -621,7 +667,9 @@ internal fun BarbeariaScreen(
                     }
                     ""
                 }
-                is ActiveUpdateResult.Saved -> PROFESSIONAL_ACTIVE_UPDATED_MESSAGE
+                is ActiveUpdateResult.Saved ->
+                    result.bookingGapWarning?.let { "$PROFESSIONAL_ACTIVE_UPDATED_MESSAGE $it" }
+                        ?: PROFESSIONAL_ACTIVE_UPDATED_MESSAGE
             }
         }
     }

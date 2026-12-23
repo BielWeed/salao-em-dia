@@ -21,6 +21,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -29,6 +30,7 @@ import androidx.compose.material3.RadioButton
 import androidx.compose.material3.RadioButtonDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -50,8 +52,10 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
+import androidx.room.withTransaction
 import com.barberflow.app.HealthPanel
 import com.barberflow.app.data.AppDatabase
+import com.barberflow.app.data.BotSettingsEntity
 import com.barberflow.app.data.DataMaintenanceLock
 import com.barberflow.app.messaging.DismissedConfirmationWarning
 import com.barberflow.app.messaging.MessagingSettings
@@ -64,6 +68,7 @@ import com.barberflow.app.ui.FeedbackNotice
 import com.barberflow.app.ui.theme.BarberColors
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import java.time.Instant
@@ -340,6 +345,9 @@ internal fun FuncionamentoPanel(
 
     var timezoneTouched by rememberSaveable { mutableStateOf(false) }
     var selectedZoneId by rememberSaveable { mutableStateOf(zone.id) }
+    var pendingTimezoneId by rememberSaveable { mutableStateOf<String?>(null) }
+    var pendingAffectedAppointments by rememberSaveable { mutableIntStateOf(0) }
+    var pendingAffectedPartialBlocks by rememberSaveable { mutableIntStateOf(0) }
     LaunchedEffect(zone.id) {
         if (!timezoneTouched) {
             selectedZoneId = zone.id
@@ -402,12 +410,47 @@ internal fun FuncionamentoPanel(
                     val chosenZoneId = selectedZoneId.trim()
                     execute {
                         val validZone = ZoneId.of(chosenZoneId)
-                        val adjustedBlocks = saveBusinessTimezone(db, validZone)
-                        withContext(Dispatchers.Main) {
-                            timezoneTouched = false
-                            selectedZoneId = validZone.id
+                        val nowEpochMs = System.currentTimeMillis()
+                        // Checa e, sem impacto, grava na mesma transação para não salvar sem perguntar se chegar agendamento no meio.
+                        val (impact, adjustedBlocks) = withContext(NonCancellable) {
+                            db.withTransaction {
+                                val dao = db.dao()
+                                val current = dao.settingsValue() ?: BotSettingsEntity()
+                                val currentZone = runCatching { ZoneId.of(current.timezone) }
+                                    .getOrDefault(ZoneId.of("America/Sao_Paulo"))
+                                val changeImpact = if (currentZone == validZone) {
+                                    TimezoneChangeImpact(0, 0)
+                                } else {
+                                    evaluateTimezoneChangeImpact(
+                                        oldZone = currentZone,
+                                        newZone = validZone,
+                                        appointments = dao.confirmedAppointmentsOverlapping(nowEpochMs, Long.MAX_VALUE),
+                                        timeBlocks = dao.timeBlocksOverlapping(nowEpochMs, Long.MAX_VALUE),
+                                        nowEpochMs = nowEpochMs,
+                                    )
+                                }
+                                val adjusted: Int? = if (changeImpact.requiresConfirmation) {
+                                    null
+                                } else {
+                                    saveBusinessTimezone(db, validZone)
+                                }
+                                changeImpact to adjusted
+                            }
                         }
-                        formatTimezoneSaveMessage(adjustedBlocks)
+                        if (adjustedBlocks == null) {
+                            withContext(Dispatchers.Main) {
+                                pendingTimezoneId = validZone.id
+                                pendingAffectedAppointments = impact.affectedAppointments
+                                pendingAffectedPartialBlocks = impact.affectedPartialBlocks
+                            }
+                            ""
+                        } else {
+                            withContext(Dispatchers.Main) {
+                                timezoneTouched = false
+                                selectedZoneId = validZone.id
+                            }
+                            formatTimezoneSaveMessage(adjustedBlocks)
+                        }
                     }
                 },
             )
@@ -477,6 +520,44 @@ internal fun FuncionamentoPanel(
     }
 
     Spacer(Modifier.height(16.dp))
+
+    val targetZoneId = pendingTimezoneId
+    if (targetZoneId != null) {
+        val impact = TimezoneChangeImpact(
+            affectedAppointments = pendingAffectedAppointments,
+            affectedPartialBlocks = pendingAffectedPartialBlocks,
+        )
+        AlertDialog(
+            onDismissRequest = { if (!busy) pendingTimezoneId = null },
+            title = { Text("Trocar o fuso?") },
+            text = { Text(timezoneChangeConfirmationMessage(impact)) },
+            confirmButton = {
+                TextButton(
+                    enabled = !busy,
+                    onClick = {
+                        pendingTimezoneId = null
+                        execute {
+                            val validZone = ZoneId.of(targetZoneId)
+                            val adjustedBlocks = withContext(NonCancellable) {
+                                saveBusinessTimezone(db, validZone)
+                            }
+                            withContext(Dispatchers.Main) {
+                                timezoneTouched = false
+                                selectedZoneId = validZone.id
+                            }
+                            formatTimezoneSaveMessage(adjustedBlocks)
+                        }
+                    },
+                ) { Text("Trocar") }
+            },
+            dismissButton = {
+                TextButton(
+                    enabled = !busy,
+                    onClick = { pendingTimezoneId = null },
+                ) { Text("Voltar") }
+            },
+        )
+    }
 }
 
 private val DIAGNOSTIC_LOCALE: Locale = Locale.forLanguageTag("pt-BR")
@@ -485,7 +566,7 @@ private val DIAGNOSTIC_DATE_FORMATTER: DateTimeFormatter = DateTimeFormatter.ofP
 
 internal fun formatTimezoneSaveMessage(adjustedAllDayBlocks: Int): String = when {
     adjustedAllDayBlocks <= 0 ->
-        "Fuso horário salvo. Instantes dos agendamentos foram preservados."
+        "Fuso horário salvo."
     adjustedAllDayBlocks == 1 ->
         "Fuso horário salvo. 1 folga de dia inteiro foi ajustada para o novo fuso."
     else ->

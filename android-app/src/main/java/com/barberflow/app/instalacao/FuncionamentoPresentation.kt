@@ -1,5 +1,7 @@
 package com.barberflow.app.instalacao
 
+import com.barberflow.app.data.AppointmentEntity
+import com.barberflow.app.data.TimeBlockEntity
 import com.barberflow.app.diagnostics.DiagnosticOutboxCounts
 import com.barberflow.app.messaging.RobotAlertsState
 import com.barberflow.app.messaging.RobotStatus
@@ -313,4 +315,86 @@ internal fun blockedAlertsText(channelNames: List<String>): String = when (chann
     0 -> ALERTS_OFF_TEXT
     1 -> "Um aviso está desligado no celular: ${channelNames[0]}"
     else -> "Avisos desligados no celular: ${channelNames.dropLast(1).joinToString(", ")} e ${channelNames.last()}"
+}
+
+private const val TIMEZONE_CHECK_STATUS_CONFIRMED = "CONFIRMED"
+
+internal data class TimezoneChangeImpact(
+    val affectedAppointments: Int,
+    val affectedPartialBlocks: Int,
+) {
+    val requiresConfirmation: Boolean
+        get() = affectedAppointments > 0 || affectedPartialBlocks > 0
+}
+
+/**
+ * Conta agendamentos futuros confirmados e bloqueios parciais futuros cujo horário mostrado
+ * muda ao trocar o fuso de [oldZone] para [newZone]. Folgas de dia inteiro ficam de fora
+ * porque são reancoradas nas mesmas datas locais ao salvar.
+ */
+internal fun evaluateTimezoneChangeImpact(
+    oldZone: ZoneId,
+    newZone: ZoneId,
+    appointments: List<AppointmentEntity>,
+    timeBlocks: List<TimeBlockEntity>,
+    nowEpochMs: Long,
+): TimezoneChangeImpact {
+    if (oldZone == newZone) return TimezoneChangeImpact(0, 0)
+    val affectedAppointments = appointments.count { appointment ->
+        appointment.status == TIMEZONE_CHECK_STATUS_CONFIRMED &&
+            appointment.startsAtEpochMs > nowEpochMs &&
+            intervalLocalDateTimeChanges(
+                startsAtEpochMs = appointment.startsAtEpochMs,
+                endsAtEpochMs = appointment.endsAtEpochMs,
+                oldZone = oldZone,
+                newZone = newZone,
+            )
+    }
+    val affectedPartialBlocks = timeBlocks.count { block ->
+        block.endsAtEpochMs > nowEpochMs &&
+            block.endsAtEpochMs > block.startsAtEpochMs &&
+            !isAllDayTimeBlockInZone(block, oldZone) &&
+            intervalLocalDateTimeChanges(
+                startsAtEpochMs = block.startsAtEpochMs,
+                endsAtEpochMs = block.endsAtEpochMs,
+                oldZone = oldZone,
+                newZone = newZone,
+            )
+    }
+    return TimezoneChangeImpact(
+        affectedAppointments = affectedAppointments,
+        affectedPartialBlocks = affectedPartialBlocks,
+    )
+}
+
+internal fun timezoneChangeConfirmationMessage(impact: TimezoneChangeImpact): String = when {
+    impact.affectedAppointments == 1 ->
+        "1 horário já marcado vai aparecer com outra hora no app. Confira com o cliente."
+    impact.affectedAppointments > 1 ->
+        "${impact.affectedAppointments} horários já marcados vão aparecer com outra hora no app. Confira com os clientes."
+    else ->
+        "Seus bloqueios de horário vão aparecer com outra hora no app."
+}
+
+private fun isAllDayTimeBlockInZone(block: TimeBlockEntity, zone: ZoneId): Boolean {
+    val startDate = Instant.ofEpochMilli(block.startsAtEpochMs).atZone(zone).toLocalDate()
+    val endDate = Instant.ofEpochMilli(block.endsAtEpochMs).atZone(zone).toLocalDate()
+    if (!endDate.isAfter(startDate)) return false
+    val expectedStartMs = startDate.atStartOfDay(zone).toInstant().toEpochMilli()
+    val expectedEndMs = endDate.atStartOfDay(zone).toInstant().toEpochMilli()
+    return block.startsAtEpochMs == expectedStartMs && block.endsAtEpochMs == expectedEndMs
+}
+
+private fun intervalLocalDateTimeChanges(
+    startsAtEpochMs: Long,
+    endsAtEpochMs: Long,
+    oldZone: ZoneId,
+    newZone: ZoneId,
+): Boolean {
+    val startOld = Instant.ofEpochMilli(startsAtEpochMs).atZone(oldZone).toLocalDateTime()
+    val startNew = Instant.ofEpochMilli(startsAtEpochMs).atZone(newZone).toLocalDateTime()
+    if (startOld != startNew) return true
+    val endOld = Instant.ofEpochMilli(endsAtEpochMs).atZone(oldZone).toLocalDateTime()
+    val endNew = Instant.ofEpochMilli(endsAtEpochMs).atZone(newZone).toLocalDateTime()
+    return endOld != endNew
 }
