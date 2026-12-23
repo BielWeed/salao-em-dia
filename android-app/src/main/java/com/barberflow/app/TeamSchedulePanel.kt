@@ -898,6 +898,7 @@ private suspend fun deleteWorkingHoursCheckingBookingGap(
     db.withTransaction {
         val dao = db.dao()
         val activeProfessionals = dao.activeProfessionals()
+        val linkGapBefore = currentRobotLinkGap(db)
         val hadHoursBefore = OnboardingProgress.from(
             services = emptyList(),
             professionals = activeProfessionals,
@@ -919,7 +920,7 @@ private suspend fun deleteWorkingHoursCheckingBookingGap(
                 hours = dao.allWorkingHours(),
                 clients = emptyList(),
             ).hoursReady
-            if (!hasHoursAfter) NO_WORKING_HOURS_ROBOT_WARNING else null
+            if (!hasHoursAfter) NO_WORKING_HOURS_ROBOT_WARNING else newRobotLinkGap(db, linkGapBefore)
         } else {
             null
         }

@@ -14,6 +14,7 @@ import com.barberflow.app.OperationalDataFlows
 import com.barberflow.app.data.ProfessionalEntity
 import com.barberflow.app.data.ProfessionalServiceEntity
 import com.barberflow.app.data.ServiceEntity
+import com.barberflow.app.data.WorkingHoursEntity
 import com.barberflow.app.ui.shell.AppNavigationState
 import com.barberflow.app.ui.shell.Destination
 import com.barberflow.app.ui.shell.MainTab
@@ -432,6 +433,72 @@ class SalaoVinculosTest : ShellHarness() {
         mostra("Serviços que faz")
     }
 
+    @Test
+    fun `pausing the only one who does the services warns the robot cannot book`() {
+        semearComJornada()
+        abrir(vinculos = { db.dao().professionalServices() })
+        clicar("Ana")
+        mostra("Aceita novas reservas")
+        clicar("Aceita novas reservas")
+        mostra("Profissional atualizado. Agendamentos existentes foram preservados. $SEM_NINGUEM")
+    }
+
+    @Test
+    fun `removing the only hours of who does the services warns the robot cannot book`() {
+        semearComJornada()
+        abrir(vinculos = { db.dao().professionalServices() })
+        clicar("Ana")
+        mostra("Segunda-feira")
+        clicar("Remover")
+        mostra("Confirmar remoção")
+        clicar("Remover")
+        mostra("Horário removido. Sem jornada de quem faz os serviços, o robô não consegue marcar horário.")
+    }
+
+    @Test
+    fun `unticking the last one who does the service warns once in both screens`() {
+        semearComJornada()
+        abrir(vinculos = { db.dao().professionalServices() })
+        clicar("Ana")
+        espera("os vínculos precisam chegar") { !desligado("Manicure") }
+        clicar("Manicure")
+        clicar("Salvar serviços")
+        mostra("Serviços do profissional salvos. $SEM_NINGUEM")
+
+        // Já estava assim: gravar de novo não repete o aviso.
+        espera("a tela precisa liberar depois de salvar") { !desligado("Salvar serviços") }
+        clicar("Salvar serviços")
+        espera("a segunda gravação não repete o aviso") { textos().any { it == "Serviços do profissional salvos." } }
+
+        // Pela folha do serviço: Ana volta e sai de novo.
+        voltar()
+        runBlocking { db.dao().saveProfessionalService(ProfessionalServiceEntity("p1", "s1")) }
+        clicar("Manicure")
+        espera("a folha precisa mostrar o vínculo novo") { caixa("Ana") == ToggleableState.On }
+        clicar("Ana")
+        clicar("Salvar serviço")
+        mostra("Serviço salvo. $SEM_NINGUEM")
+    }
+
+    @Test
+    fun `pausing the only service someone does warns even with another service active`() {
+        semearComJornada()
+        runBlocking { db.dao().saveService(ServiceEntity("s2", "Escova", 30, 5_000L)) }
+        abrir(vinculos = { db.dao().professionalServices() })
+        clicar("Manicure")
+        mostra("Serviço ativo")
+        clicar("Serviço ativo")
+        mostra("Serviço atualizado. Agendamentos existentes foram preservados. $SEM_NINGUEM")
+    }
+
+    private fun semearComJornada() {
+        semear()
+        runBlocking {
+            db.dao().saveWorkingHours(WorkingHoursEntity("w1", "p1", 1, 9 * 60, 18 * 60))
+            db.dao().saveWorkingHours(WorkingHoursEntity("w2", "p2", 2, 9 * 60, 18 * 60))
+        }
+    }
+
     private fun irPeloPassoAPasso() {
         clicar("Hoje")
         clicar("Instalação")
@@ -573,3 +640,5 @@ class SalaoVinculosTest : ShellHarness() {
         assenta()
     }
 }
+
+private const val SEM_NINGUEM = "Sem ninguém para fazer os serviços, o robô não consegue marcar horário."

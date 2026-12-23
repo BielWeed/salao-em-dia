@@ -26,6 +26,7 @@ import com.barberflow.app.activation.ActivationResult
 import com.barberflow.app.activation.ActivationRuntime
 import com.barberflow.app.activation.TestKeys
 import com.barberflow.app.data.ProfessionalEntity
+import com.barberflow.app.data.ProfessionalServiceEntity
 import com.barberflow.app.data.ServiceEntity
 import com.barberflow.app.data.WorkingHoursEntity
 import com.barberflow.app.instalacao.WHATSAPP_BUSINESS_PACKAGE
@@ -183,6 +184,7 @@ class AvisosDoRoboScreenTest : ShellHarness() {
             if (seedCatalog) {
                 db.dao().saveService(ServiceEntity("s-pronto", "Corte clássico", 30, 4_000L, active = true))
                 db.dao().saveProfessional(ProfessionalEntity("p-pronto", "Henrique", active = true))
+                db.dao().saveProfessionalService(ProfessionalServiceEntity("p-pronto", "s-pronto"))
                 db.dao().saveWorkingHours(WorkingHoursEntity("w-pronto", "p-pronto", 1, 9 * 60, 18 * 60))
             }
         }
@@ -458,6 +460,7 @@ class AvisosDoRoboScreenTest : ShellHarness() {
         runBlocking {
             db.dao().saveService(ServiceEntity("s-inativo", "Degradê", 40, 4_500L, active = false))
             db.dao().saveProfessional(ProfessionalEntity("p-ativo", "Danilo", active = true))
+            db.dao().saveProfessionalService(ProfessionalServiceEntity("p-ativo", "s-inativo"))
             db.dao().saveWorkingHours(WorkingHoursEntity("w-ativo", "p-ativo", 2, 9 * 60, 18 * 60))
         }
 
@@ -503,6 +506,14 @@ class AvisosDoRoboScreenTest : ShellHarness() {
             "Sem nenhum horário na jornada, o robô não consegue marcar horário.",
         )
 
+        // 5) Só do Salão: ninguém faz o serviço ativo. O aviso entra no lugar do banner verde e o toque abre Salão.
+        runBlocking { db.dao().deleteServicesForProfessional("p-ativo") }
+        val ninguemFaz = relaunch(AppNavigationState().navigate(Destination.Tab(MainTab.HOJE)))
+        ninguemFaz.shows("Sem ninguém para fazer os serviços, o robô não consegue marcar horário.", "Arrumar")
+        ninguemFaz.doesNotShow("Robô respondendo no WhatsApp")
+        ninguemFaz.click("Sem ninguém para fazer os serviços, o robô não consegue marcar horário.")
+        ninguemFaz.shows("SERVIÇOS E EQUIPE", "Salão", "Danilo")
+
         // Controle: com o robô pausado e sem jornada, prevalece "Robô desligado no WhatsApp".
         runBlocking { db.dao().deleteWorkingHours("w-volta") }
         MessagingSettings(context).paused = true
@@ -518,6 +529,7 @@ class AvisosDoRoboScreenTest : ShellHarness() {
         val servicesFlow = MutableSharedFlow<List<ServiceEntity>>(replay = 1)
         val professionalsFlow = MutableSharedFlow<List<ProfessionalEntity>>(replay = 1)
         val workingHoursFlow = MutableSharedFlow<List<WorkingHoursEntity>>(replay = 1)
+        val linksFlow = MutableSharedFlow<List<ProfessionalServiceEntity>>(replay = 1)
         val flows = OperationalDataFlows(
             services = { servicesFlow },
             professionals = { professionalsFlow },
@@ -527,6 +539,7 @@ class AvisosDoRoboScreenTest : ShellHarness() {
             timeBlocks = { flowOf(emptyList()) },
             messagingBindings = { flowOf(emptyList()) },
             settings = { flowOf(null) },
+            professionalServices = { linksFlow },
         )
 
         val activity = launchWithFlows(AppNavigationState().navigate(Destination.Tab(MainTab.HOJE)), flows)
@@ -565,5 +578,17 @@ class AvisosDoRoboScreenTest : ShellHarness() {
         flowSettle()
         activity.flowShows("Robô respondendo no WhatsApp")
         activity.flowDoesNotShow("Sem nenhum horário na jornada, o robô não consegue marcar horário.")
+
+        // Até aqui os vínculos (quem faz cada serviço) não chegaram, e nada piscou. Chegando vazios de verdade, avisa.
+        val semNinguem = "Sem ninguém para fazer os serviços, o robô não consegue marcar horário."
+        activity.flowDoesNotShow(semNinguem)
+        assertTrue(linksFlow.tryEmit(emptyList()))
+        flowSettle()
+        activity.flowShows(semNinguem, "Arrumar")
+        activity.flowDoesNotShow("Robô respondendo no WhatsApp")
+        assertTrue(linksFlow.tryEmit(listOf(ProfessionalServiceEntity("p1", "s1"))))
+        flowSettle()
+        activity.flowShows("Robô respondendo no WhatsApp")
+        activity.flowDoesNotShow(semNinguem)
     }
 }

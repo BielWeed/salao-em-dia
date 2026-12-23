@@ -83,6 +83,8 @@ import com.barberflow.app.NO_ACTIVE_SERVICE_ROBOT_WARNING
 import com.barberflow.app.NO_WORKING_HOURS_ROBOT_WARNING
 import com.barberflow.app.OnboardingProgress
 import com.barberflow.app.TeamSchedulePanel
+import com.barberflow.app.currentRobotLinkGap
+import com.barberflow.app.newRobotLinkGap
 import com.barberflow.app.agenda.rememberPermitirEncaixeControl
 import com.barberflow.app.barbearia.ServiceSuggestion
 import com.barberflow.app.barbearia.DUPLICATE_PROFESSIONAL_NAME_MESSAGE
@@ -214,6 +216,7 @@ private suspend fun setServiceActiveCheckingConflicts(
                 return@withTransaction ActiveUpdateResult.NeedsConfirmation(futureCount)
             }
         }
+        val linkGapBefore = currentRobotLinkGap(db)
         val updated = latest.copy(active = active)
         dao.saveService(updated)
         val bookingGapWarning = if (!active && latest.active) {
@@ -223,7 +226,7 @@ private suspend fun setServiceActiveCheckingConflicts(
                 hours = emptyList(),
                 clients = emptyList(),
             )
-            if (!progress.servicesReady) NO_ACTIVE_SERVICE_ROBOT_WARNING else null
+            if (!progress.servicesReady) NO_ACTIVE_SERVICE_ROBOT_WARNING else newRobotLinkGap(db, linkGapBefore)
         } else {
             null
         }
@@ -262,6 +265,7 @@ private suspend fun setProfessionalActiveCheckingConflicts(
         } else {
             false
         }
+        val linkGapBefore = currentRobotLinkGap(db)
         dao.saveProfessional(latest.copy(active = active))
         val bookingGapWarning = if (!active && latest.active) {
             val afterProgress = OnboardingProgress.from(
@@ -274,7 +278,7 @@ private suspend fun setProfessionalActiveCheckingConflicts(
                 !afterProgress.professionalsReady -> NO_ACTIVE_PROFESSIONAL_ROBOT_WARNING
                 // Pausar o único profissional ativo que tinha jornada também deixa o robô sem horários.
                 hadHoursBefore && !afterProgress.hoursReady -> NO_WORKING_HOURS_ROBOT_WARNING
-                else -> null
+                else -> newRobotLinkGap(db, linkGapBefore)
             }
         } else {
             null
@@ -805,11 +809,12 @@ internal fun BarbeariaScreen(
                 host.execute {
                     // Sobrevive ao giro enquanto grava. Lê de volta na mesma transação: serviço apagado no meio não é gravado e
                     // não pode ficar sendo esperado.
-                    val savedIds = withContext(NonCancellable) {
+                    val (savedIds, linkGap) = withContext(NonCancellable) {
                         db.withTransaction {
                             if (dao.professional(targetId) == null) throw FeedbackNotice(PROFESSIONAL_DELETED_ERROR_MESSAGE)
+                            val linkGapBefore = currentRobotLinkGap(db)
                             replaceServicesForProfessional(db, targetId, idsToSave)
-                            dao.professionalServicesForProfessional(targetId).map { it.serviceId }
+                            dao.professionalServicesForProfessional(targetId).map { it.serviceId } to newRobotLinkGap(db, linkGapBefore)
                         }
                     }
                     withContext(Dispatchers.Main) {
@@ -819,7 +824,7 @@ internal fun BarbeariaScreen(
                             editProServicesDirty = false
                         }
                     }
-                    "Serviços do profissional salvos."
+                    listOfNotNull("Serviços do profissional salvos.", linkGap).joinToString(" ")
                 }
             },
             onUnsavedScheduleChange = { dirty ->
@@ -1389,6 +1394,7 @@ internal fun BarbeariaScreen(
                             }
                             host.execute {
                                 var priceChangeNotice: String? = null
+                                var linkGap: String? = null
                                 val result = runInsideOverlay(onError = {
                                     savingServiceId = null
                                     serviceSheetNotice = null
@@ -1418,11 +1424,13 @@ internal fun BarbeariaScreen(
                                             } else {
                                                 0
                                             }
+                                            val linkGapBefore = currentRobotLinkGap(db)
                                             saveServiceWithProfessionals(
                                                 db = db,
                                                 service = ServiceEntity(targetId, trimmedName, parsedDuration, parsedCents, active),
                                                 professionalIds = selectedProIds,
                                             )
+                                            linkGap = newRobotLinkGap(db, linkGapBefore)
                                             frozenCount
                                         }
                                     }
@@ -1447,9 +1455,9 @@ internal fun BarbeariaScreen(
                                         confirmDeactivateServiceId = null
                                         confirmDiscardServiceSheet = false
                                     }
-                                    "Serviço salvo."
+                                    listOfNotNull("Serviço salvo.", linkGap).joinToString(" ")
                                 }
-                                priceChangeNotice?.let { throw FeedbackNotice(it) }
+                                priceChangeNotice?.let { throw FeedbackNotice(listOfNotNull(it, linkGap).joinToString(" ")) }
                                 result
                             }
                         }

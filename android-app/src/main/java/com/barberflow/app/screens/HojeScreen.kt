@@ -67,6 +67,7 @@ import com.barberflow.app.activation.TRIAL_EXPIRED_MESSAGE
 import com.barberflow.app.activation.paidBannerText
 import com.barberflow.app.activation.paidExpiredMessage
 import com.barberflow.app.OnboardingProgress
+import com.barberflow.app.robotLinkGapMessage
 import com.barberflow.app.activation.shareDeviceCode
 import com.barberflow.app.activation.trialBannerText
 import com.barberflow.app.data.DEFAULT_STORE_ZONE
@@ -156,6 +157,8 @@ internal fun HojeScreen(db: AppDatabase, data: AppData, host: ScreenHost) {
         data.services,
         data.professionals,
         data.workingHours,
+        data.professionalServicesLoaded,
+        data.professionalServices,
     ) {
         if (data.servicesLoaded && data.professionalsLoaded && data.workingHoursLoaded) {
             OnboardingProgress.from(
@@ -163,7 +166,11 @@ internal fun HojeScreen(db: AppDatabase, data: AppData, host: ScreenHost) {
                 professionals = data.professionals,
                 hours = data.workingHours,
                 clients = emptyList(),
-            ).robotBookingGapMessage
+            ).robotBookingGapMessage ?: if (data.professionalServicesLoaded) {
+                robotLinkGapMessage(data.services, data.professionals, data.workingHours, data.professionalServices)
+            } else {
+                null
+            }
         } else {
             null
         }
