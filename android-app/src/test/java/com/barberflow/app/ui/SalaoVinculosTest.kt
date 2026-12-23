@@ -11,6 +11,8 @@ import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.text.AnnotatedString
 import com.barberflow.app.OperationalApp
 import com.barberflow.app.OperationalDataFlows
+import com.barberflow.app.data.AppointmentEntity
+import com.barberflow.app.data.ClientEntity
 import com.barberflow.app.data.ProfessionalEntity
 import com.barberflow.app.data.ProfessionalServiceEntity
 import com.barberflow.app.data.ServiceEntity
@@ -604,6 +606,39 @@ class SalaoVinculosTest : ShellHarness() {
         clicar("Salvar jornada")
         espera("a jornada precisa gravar sem aviso") { textos().any { it == JORNADA_SALVA } }
         assertFalse(textos().any { it.contains("o robô não consegue marcar horário") })
+    }
+
+    @Test
+    fun `rotating while saving a day off still tells to check what is already booked`() {
+        semearComJornada()
+        abrir(vinculos = { db.dao().professionalServices() })
+        clicar("Bia")
+        mostra("Folgas e bloqueios")
+        clicar("Folgas e bloqueios")
+        mostra("Salvar bloqueio")
+        girarGravando("Salvar bloqueio")
+        ficaNaTela("Bloqueio salvo. Confira os agendamentos já marcados.")
+        assertEquals(1, runBlocking { db.dao().allTimeBlocks() }.size)
+    }
+
+    @Test
+    fun `rotating while saving a new price still tells the booked hours keep the old one`() {
+        semearComJornada()
+        val inicio = System.currentTimeMillis() + Duration.ofDays(1).toMillis()
+        runBlocking {
+            db.dao().saveClient(ClientEntity("c1", "Rita", "34999990000"))
+            db.dao().insertAppointment(
+                AppointmentEntity("a1", "c1", "p1", "s1", inicio, inicio + Duration.ofMinutes(45).toMillis(), "CONFIRMED", 4_500L),
+            )
+        }
+        abrir(vinculos = { db.dao().professionalServices() })
+        clicar("Manicure")
+        espera("os vínculos precisam chegar") { !desligado("Bia") }
+        escrever("Preço em reais", "60,00")
+        girarGravando("Salvar serviço")
+        ficaNaTela("Serviço salvo. 1 horário já marcado continua com o preço antigo.")
+        assertEquals(6_000L, runBlocking { db.dao().service("s1") }!!.priceCents)
+        naoMostra("Editar serviço", "Sair sem salvar?")
     }
 
     private fun semearComJornada() {
