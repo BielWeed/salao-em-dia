@@ -581,8 +581,6 @@ internal fun RemarcarSheet(
                                     fontWeight = FontWeight.Medium,
                                 ),
                                 color = MaterialTheme.colorScheme.onSurface,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
                             )
                         }
                     }
@@ -690,8 +688,7 @@ internal fun RemarcarSheet(
                         Text(
                             text = "Cancelar agendamento",
                             style = MaterialTheme.typography.labelLarge.copy(fontSize = 15.sp),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
+                            textAlign = TextAlign.Center,
                         )
                     }
                 } else {
@@ -750,15 +747,11 @@ internal fun RemarcarSheet(
                         text = "$clientName · $serviceName · $professionalName",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
                     )
                     Text(
                         text = "Marcado para ${formatFriendlyDate(originalStartZoned.toLocalDate(), today)} às ${originalStartZoned.toLocalTime().format(TIME_FORMATTER)}",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
                     )
                 }
 

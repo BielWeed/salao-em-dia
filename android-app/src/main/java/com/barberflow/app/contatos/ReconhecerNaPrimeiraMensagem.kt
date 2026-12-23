@@ -6,6 +6,7 @@ import com.barberflow.app.data.BarberDao
 import com.barberflow.app.data.ClientEntity
 import com.barberflow.app.data.InboundEventEntity
 import com.barberflow.app.data.MessagingBindingEntity
+import com.barberflow.app.data.OutboxEntity
 import java.util.concurrent.CancellationException
 
 private const val ROTULO_MAX = 120
@@ -359,6 +360,7 @@ internal suspend fun bloquearAoMudarRotulo(
     novoRotulo: String,
     now: Long,
     agenda: LeituraContatos? = null,
+    onPendingConfirmations: (clientId: String?, confirmations: List<OutboxEntity>) -> Unit = { _, _ -> },
 ): Boolean {
     if (atual.blocked) return false
     val mostrado = novoRotulo.take(ROTULO_MAX)
@@ -396,6 +398,9 @@ internal suspend fun bloquearAoMudarRotulo(
         }
     }
     val id = atual.conversationId
+    // Lê as confirmações PENDING e o cliente ANTES de cancelar a fila e apagar a sessão, na mesma transação.
+    val pendingConfirmations = dao.pendingConfirmations(id)
+    val clientId = atual.clientId ?: dao.conversation(id)?.clientId
     dao.deleteInboundEvent(soltaEventKey(id))
     dao.cancelPendingOutbox(id)
     dao.deleteConversation(id)
@@ -411,6 +416,9 @@ internal suspend fun bloquearAoMudarRotulo(
             lastSeenAt = now.coerceAtLeast(1L),
         ),
     )
+    if (pendingConfirmations.isNotEmpty()) {
+        onPendingConfirmations(clientId, pendingConfirmations)
+    }
     return true
 }
 

@@ -64,6 +64,7 @@ import com.barberflow.app.ui.feedbackErrorMessage
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.flow.first
@@ -1328,6 +1329,32 @@ class LocalDataTransferTest {
         assertTrue("OutOfMemoryError ao escrever no destino já truncado deve propagar para o aviso da UI", destinationOom is OutOfMemoryError)
         assertEquals(listOf(targetUri), deletedUris)
         assertEquals(tempsBefore, stagedTempFiles())
+    }
+
+    @Test(timeout = 30_000)
+    fun `rotating while the confirmed backup is still being read finishes the restore and returns its result`() = withDatabase { db ->
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        seedBackup(db)
+        val backup = JSONObject(LocalDataTransfer(db, context = context).exportJson()).apply {
+            getJSONObject("tables").getJSONArray("clients").getJSONObject(0).put("name", "Cliente Restaurado")
+        }.toString().toByteArray(Charsets.UTF_8)
+        var result: RestoreCompletion? = null
+        runBlocking {
+            launch(Dispatchers.IO) {
+                val telaQueGira = this
+                result = restoreBackupFromUri(
+                    context = context,
+                    db = db,
+                    uri = Uri.parse("content://barberflow.test/document/restore-giro.json"),
+                    openInputStream = { _, _ -> telaQueGira.cancel(); ByteArrayInputStream(backup) },
+                    pauseBeforeWrite = {},
+                    clearPreferences = {},
+                )
+            }.join()
+        }
+        assertEquals(RestoreCompletion.COMPLETE, result)
+        assertEquals("Cliente Restaurado", db.dao().client("client")?.name)
+        assertFalse(DataMaintenanceLock.isMaintenanceActive)
     }
 
     @Test(timeout = 30_000)

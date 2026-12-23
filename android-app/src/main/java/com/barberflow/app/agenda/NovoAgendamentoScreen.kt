@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -99,6 +100,8 @@ import com.barberflow.app.data.eligibleServicesForProfessional
 import com.barberflow.app.domain.performs
 import com.barberflow.app.screens.AppData
 import com.barberflow.app.screens.ScreenHost
+import com.barberflow.app.ui.AoLadoOuEmbaixo
+import com.barberflow.app.ui.DicaDaBusca
 import com.barberflow.app.ui.FeedbackNotice
 import com.barberflow.app.ui.feedbackErrorMessage
 import com.barberflow.app.ui.finishDespiteRotation
@@ -690,10 +693,11 @@ internal fun NovoAgendamentoScreen(
             }
             Text(
                 text = "Novo agendamento",
-                style = MaterialTheme.typography.titleLarge.copy(fontSize = 20.sp),
+                // Em 320 dp com letra 2x, "agendamento" em 20sp não cabe ao lado do Fechar e partiria no meio.
+                style = MaterialTheme.typography.titleLarge.copy(
+                    fontSize = if (density.fontScale > 1.5f && LocalConfiguration.current.screenWidthDp < 360) 18.sp else 20.sp,
+                ),
                 color = MaterialTheme.colorScheme.onSurface,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
                 modifier = Modifier
                     .weight(1f)
                     .semantics { heading() },
@@ -1392,39 +1396,43 @@ private fun SelectedClientCard(
                 )
             }
             Spacer(Modifier.width(12.dp))
-            Column(
+            AoLadoOuEmbaixo(
+                principal = {
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(
+                            text = displayName,
+                            style = MaterialTheme.typography.titleMedium,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = if (LocalDensity.current.fontScale > 1f) 2 else 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        if (formattedPhone.isNotEmpty()) {
+                            Text(
+                                text = formattedPhone,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.width(IntrinsicSize.Max),
+                            )
+                        }
+                    }
+                },
+                lateral = {
+                    TextButton(
+                        onClick = { if (enabled) onChangeClient() },
+                        enabled = enabled,
+                        colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.primary),
+                        modifier = Modifier.heightIn(min = 48.dp),
+                    ) {
+                        Text(
+                            text = "Trocar",
+                            maxLines = 1,
+                            softWrap = false,
+                        )
+                    }
+                },
                 modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(2.dp),
-            ) {
-                Text(
-                    text = displayName,
-                    style = MaterialTheme.typography.titleMedium,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                if (formattedPhone.isNotEmpty()) {
-                    Text(
-                        text = formattedPhone,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-            }
-            TextButton(
-                onClick = { if (enabled) onChangeClient() },
-                enabled = enabled,
-                colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.primary),
-                modifier = Modifier.heightIn(min = 48.dp),
-            ) {
-                Text(
-                    text = "Trocar",
-                    maxLines = 1,
-                    softWrap = false,
-                )
-            }
+                recuoEmbaixo = (-12).dp,
+            )
         }
     }
 }
@@ -1448,11 +1456,7 @@ private fun ClientPickerSection(
                 onValueChange = onSearchChange,
                 enabled = enabled,
                 placeholder = {
-                    Text(
-                        text = "Buscar por nome ou telefone",
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
+                    DicaDaBusca(texto = "Buscar por nome ou telefone", curta = "Buscar")
                 },
                 leadingIcon = { Icon(Icons.Outlined.Search, contentDescription = null) },
                 trailingIcon = if (searchQuery.isNotEmpty()) {

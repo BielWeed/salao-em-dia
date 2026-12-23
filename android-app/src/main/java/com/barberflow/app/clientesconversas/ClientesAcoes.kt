@@ -23,6 +23,7 @@ import com.barberflow.app.data.reminderClientIdFromRequestKey
 import com.barberflow.app.data.reminderClientKeyRange
 import com.barberflow.app.messaging.ConversationBindings
 import com.barberflow.app.messaging.nextGeneration
+import com.barberflow.app.ui.finishDespiteRotation
 
 /**
  * O que o dono tinha antes de bloquear, guardado SÓ em memória para "Desfazer" (a faixa de 03d some em segundos).
@@ -94,7 +95,7 @@ class ClientesAcoes(
      * fora e não gera foto. Tudo ou nada: se um bloqueio falha, nenhum vale e a falha chega a quem chamou. O aviso do celular
      * ("pediu o barbeiro") sai só depois de gravar. Devolve as fotos de quem foi mesmo bloqueado (vazio: nada mudou).
      */
-    internal suspend fun bloquearComFotos(ids: List<String>): List<FotoBloqueio> {
+    internal suspend fun bloquearComFotos(ids: List<String>): List<FotoBloqueio> = finishDespiteRotation {
         val fotos = db.withTransaction {
             val bloqueadas = mutableListOf<FotoBloqueio>()
             for (id in ids.distinct()) {
@@ -107,7 +108,7 @@ class ClientesAcoes(
             bloqueadas
         }
         fotos.forEach { onLeftWaiting(it.binding.conversationId) }
-        return fotos
+        fotos
     }
 
     /** Desfaz UM bloqueio (ver [desfazerBloqueios]). */
@@ -123,11 +124,13 @@ class ClientesAcoes(
      * respostas a uma conversa que o dono acabou de cortar; mandá-las agora seria o robô falando fora de hora).
      * A pausa de 1 hora volta com a hora ORIGINAL: se já passou, o robô retoma sozinho na próxima mensagem.
      */
-    internal suspend fun desfazerBloqueios(fotos: List<FotoBloqueio>, now: Long): Boolean = db.withTransaction {
-        require(now >= 0)
-        if (!grupoPodeVoltar(fotos)) return@withTransaction false
-        for (foto in fotos) restaurar(foto, now)
-        true
+    internal suspend fun desfazerBloqueios(fotos: List<FotoBloqueio>, now: Long): Boolean = finishDespiteRotation {
+        db.withTransaction {
+            require(now >= 0)
+            if (!grupoPodeVoltar(fotos)) return@withTransaction false
+            for (foto in fotos) restaurar(foto, now)
+            true
+        }
     }
 
     /**
@@ -183,7 +186,7 @@ class ClientesAcoes(
      * Tudo numa transação; devolve quantas linhas foram desbloqueadas.
      */
     internal suspend fun desbloquear(ids: List<String>, now: Long): Int =
-        desbloquearInterno(ids, now, marcarSolta = true)
+        finishDespiteRotation { desbloquearInterno(ids, now, marcarSolta = true) }
 
     /** Desbloqueio do Desfazer da importação: não é escolha à mão, então não grava a marca `solta:`. */
     internal suspend fun desbloquearDoDesfazer(ids: List<String>, now: Long): Int =
@@ -304,38 +307,40 @@ class ClientesAcoes(
      */
     internal suspend fun removerCliente(clientId: String, now: Long): ResultadoRemocao {
         require(now >= 0)
-        val liberadas = mutableListOf<String>()
-        val resultado = db.withTransaction {
-            liberadas.clear()
-            val motivo = checar(clientId, now)
-            if (motivo != PodeRemover.Pode) return@withTransaction ResultadoRemocao.Recusado(motivo)
-            for (conversa in clientes.bindingsOfClientAll(clientId)) {
-                if (conversa.blocked) {
-                    dao.saveMessagingBinding(conversa.copy(clientId = null))
-                } else {
-                    val id = conversa.conversationId
-                    dao.cancelPendingOutbox(id)
-                    dao.deleteConversation(id)
-                    db.menus().delete(id)
-                    dao.saveMessagingBinding(
-                        conversa.copy(
-                            clientId = null,
-                            paused = false,
-                            invalidStreak = 0,
-                            pausedAt = 0L,
-                            automationSince = nextGeneration(conversa.automationSince, now),
-                            lastProcessedAt = conversa.lastProcessedAt.coerceAtMost(now),
-                        ),
-                    )
-                    liberadas += id
+        return finishDespiteRotation {
+            val liberadas = mutableListOf<String>()
+            val resultado = db.withTransaction {
+                liberadas.clear()
+                val motivo = checar(clientId, now)
+                if (motivo != PodeRemover.Pode) return@withTransaction ResultadoRemocao.Recusado(motivo)
+                for (conversa in clientes.bindingsOfClientAll(clientId)) {
+                    if (conversa.blocked) {
+                        dao.saveMessagingBinding(conversa.copy(clientId = null))
+                    } else {
+                        val id = conversa.conversationId
+                        dao.cancelPendingOutbox(id)
+                        dao.deleteConversation(id)
+                        db.menus().delete(id)
+                        dao.saveMessagingBinding(
+                            conversa.copy(
+                                clientId = null,
+                                paused = false,
+                                invalidStreak = 0,
+                                pausedAt = 0L,
+                                automationSince = nextGeneration(conversa.automationSince, now),
+                                lastProcessedAt = conversa.lastProcessedAt.coerceAtMost(now),
+                            ),
+                        )
+                        liberadas += id
+                    }
                 }
+                clientes.deleteSessionsOfClient(clientId)
+                check(clientes.deleteClient(clientId) == 1)
+                ResultadoRemocao.Removido
             }
-            clientes.deleteSessionsOfClient(clientId)
-            check(clientes.deleteClient(clientId) == 1)
-            ResultadoRemocao.Removido
+            if (resultado == ResultadoRemocao.Removido) liberadas.forEach(onLeftWaiting)
+            resultado
         }
-        if (resultado == ResultadoRemocao.Removido) liberadas.forEach(onLeftWaiting)
-        return resultado
     }
 
     /**
@@ -377,7 +382,7 @@ class ClientesAcoes(
      * só se foi o robô quem criou (`source = "whatsapp"`, nome não confirmado, sem telefone) e ninguém mais o usa (sem
      * horário, sem conversa, bloqueada ou não, sem sessão). Cadastro do dono nunca é apagado.
      */
-    internal suspend fun religarELimpar(id: String, clientId: String, now: Long = System.currentTimeMillis()): Boolean {
+    internal suspend fun religarELimpar(id: String, clientId: String, now: Long = System.currentTimeMillis()): Boolean = finishDespiteRotation {
         val (religou, anterior) = db.withTransaction {
             val anterior = dao.messagingBinding(id)?.clientId
             // O aviso do celular é nosso (depois da transação); o ConversationBindings interno não avisa ninguém.
@@ -389,7 +394,7 @@ class ClientesAcoes(
             true to anterior
         }
         if (religou && anterior != clientId) onLeftWaiting(id)
-        return religou
+        religou
     }
 
     private suspend fun orfaoProvisorio(cliente: ClientEntity): Boolean {

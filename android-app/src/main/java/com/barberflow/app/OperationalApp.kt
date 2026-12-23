@@ -51,6 +51,7 @@ import com.barberflow.app.ui.FeedbackKind
 import com.barberflow.app.ui.FeedbackNotice
 import com.barberflow.app.ui.LocalFeedbackBottomReserve
 import com.barberflow.app.ui.feedbackAutoDismissMs
+import com.barberflow.app.ui.finishDespiteRotation
 import com.barberflow.app.ui.ladosLivres
 import com.barberflow.app.ui.operationalExecute
 import com.barberflow.app.ui.parseFeedbackKind
@@ -933,40 +934,43 @@ internal suspend fun restoreBackupFromUri(
 ): RestoreCompletion {
     val appContext = context.applicationContext ?: context
     val resolver = appContext.contentResolver
-    return validateAndRestoreWithCompletion(
-        prepare = {
-            try {
-                val input = try {
-                    openInputStream(resolver, uri)
+    // A pessoa já confirmou: girar o celular enquanto o arquivo ainda é LIDO também não interrompe calado.
+    return finishDespiteRotation {
+        validateAndRestoreWithCompletion(
+            prepare = {
+                try {
+                    val input = try {
+                        openInputStream(resolver, uri)
+                    } catch (e: BackupValidationException) {
+                        throw e
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (e: Exception) {
+                        throw BackupValidationException(BackupValidationError.READ_FAILED, cause = e)
+                    } ?: throw BackupValidationException(BackupValidationError.READ_FAILED)
+                    input.use { validateStream(it) }
                 } catch (e: BackupValidationException) {
                     throw e
-                } catch (cancelled: CancellationException) {
-                    throw cancelled
-                } catch (e: Exception) {
+                } catch (oom: OutOfMemoryError) {
+                    throw BackupValidationException(BackupValidationError.OUT_OF_MEMORY, cause = oom)
+                } catch (e: java.io.IOException) {
                     throw BackupValidationException(BackupValidationError.READ_FAILED, cause = e)
-                } ?: throw BackupValidationException(BackupValidationError.READ_FAILED)
-                input.use { validateStream(it) }
-            } catch (e: BackupValidationException) {
-                throw e
-            } catch (oom: OutOfMemoryError) {
-                throw BackupValidationException(BackupValidationError.OUT_OF_MEMORY, cause = oom)
-            } catch (e: java.io.IOException) {
-                throw BackupValidationException(BackupValidationError.READ_FAILED, cause = e)
-            } catch (e: SecurityException) {
-                throw BackupValidationException(BackupValidationError.READ_FAILED, cause = e)
-            }
-        },
-        pauseBeforeWrite = {
-            try {
-                pauseBeforeWrite()
-            } catch (oom: OutOfMemoryError) {
-                throw BackupValidationException(BackupValidationError.OUT_OF_MEMORY, cause = oom)
-            }
-        },
-        restore = restoreValidated,
-        clearPreferences = clearPreferences,
-        undoPauseOnFailure = undoPauseOnFailure,
-    )
+                } catch (e: SecurityException) {
+                    throw BackupValidationException(BackupValidationError.READ_FAILED, cause = e)
+                }
+            },
+            pauseBeforeWrite = {
+                try {
+                    pauseBeforeWrite()
+                } catch (oom: OutOfMemoryError) {
+                    throw BackupValidationException(BackupValidationError.OUT_OF_MEMORY, cause = oom)
+                }
+            },
+            restore = restoreValidated,
+            clearPreferences = clearPreferences,
+            undoPauseOnFailure = undoPauseOnFailure,
+        )
+    }
 }
 
 /**

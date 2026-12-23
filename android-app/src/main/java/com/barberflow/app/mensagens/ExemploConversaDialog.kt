@@ -1,5 +1,7 @@
 package com.barberflow.app.mensagens
 
+import androidx.compose.foundation.layout.IntrinsicSize
+import com.barberflow.app.ui.AoLadoOuEmbaixo
 import com.barberflow.app.ui.ladosLivres
 import com.barberflow.app.ui.safeBottomBarPadding
 import androidx.compose.foundation.BorderStroke
@@ -194,52 +196,58 @@ internal fun ExemploConversaDialog(
                             )
                         }
                         Spacer(Modifier.width(10.dp))
-                        Column(
+                        // Com letra grande "Mostrar tudo" desce em vez de cortar "Seu cliente".
+                        AoLadoOuEmbaixo(
+                            principal = {
+                                Column(
+                                    verticalArrangement = Arrangement.spacedBy(1.dp),
+                                ) {
+                                    Text(
+                                        text = "Seu cliente",
+                                        style = MaterialTheme.typography.titleMedium.copy(
+                                            fontSize = 16.sp,
+                                            lineHeight = 20.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                        ),
+                                        color = Color.White,
+                                        modifier = Modifier.width(IntrinsicSize.Max),
+                                    )
+                                    Text(
+                                        text = "online",
+                                        style = MaterialTheme.typography.bodySmall.copy(
+                                            fontSize = 12.sp,
+                                            lineHeight = 16.sp,
+                                        ),
+                                        color = WhatsAppHeaderSubtitle,
+                                    )
+                                }
+                            },
+                            lateral = {
+                                if (stillAnimating) {
+                                    TextButton(
+                                        onClick = {
+                                            skippedAnimation = true
+                                            revealedCount = baloes.size
+                                        },
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                                        modifier = Modifier.heightIn(min = 48.dp),
+                                    ) {
+                                        Text(
+                                            text = "Mostrar tudo",
+                                            style = MaterialTheme.typography.labelLarge.copy(
+                                                fontSize = 13.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                            ),
+                                            color = Color.White,
+                                            maxLines = 1,
+                                            softWrap = false,
+                                        )
+                                    }
+                                }
+                            },
                             modifier = Modifier.weight(1f),
-                            verticalArrangement = Arrangement.spacedBy(1.dp),
-                        ) {
-                            Text(
-                                text = "Seu cliente",
-                                style = MaterialTheme.typography.titleMedium.copy(
-                                    fontSize = 16.sp,
-                                    lineHeight = 20.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                ),
-                                color = Color.White,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            Text(
-                                text = "online",
-                                style = MaterialTheme.typography.bodySmall.copy(
-                                    fontSize = 12.sp,
-                                    lineHeight = 16.sp,
-                                ),
-                                color = WhatsAppHeaderSubtitle,
-                                maxLines = 1,
-                            )
-                        }
-                        if (stillAnimating) {
-                            TextButton(
-                                onClick = {
-                                    skippedAnimation = true
-                                    revealedCount = baloes.size
-                                },
-                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-                                modifier = Modifier.heightIn(min = 48.dp),
-                            ) {
-                                Text(
-                                    text = "Mostrar tudo",
-                                    style = MaterialTheme.typography.labelLarge.copy(
-                                        fontSize = 13.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                    ),
-                                    color = Color.White,
-                                    maxLines = 1,
-                                    softWrap = false,
-                                )
-                            }
-                        }
+                            recuoEmbaixo = (-10).dp,
+                        )
                     }
                 }
 

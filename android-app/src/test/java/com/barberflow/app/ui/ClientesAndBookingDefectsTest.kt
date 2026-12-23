@@ -1,37 +1,83 @@
 package com.barberflow.app.ui
 
+import android.content.Context
+import android.os.Bundle
+import android.os.Looper
+import android.provider.Settings
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.ExperimentalComposeUiApi
+import androidx.compose.ui.InternalComposeUiApi
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.text.AnnotatedString
+import androidx.room.Room
+import androidx.room.RoomDatabase
+import androidx.test.core.app.ApplicationProvider
+import com.barberflow.app.OperationalApp
+import com.barberflow.app.OperationalDataFlows
 import com.barberflow.app.agenda.agendaNowEpochMs
 import com.barberflow.app.conversation.PersistentConversationCoordinator
 import com.barberflow.app.conversation.Step
+import com.barberflow.app.data.AppDatabase
 import com.barberflow.app.data.AppointmentEntity
 import com.barberflow.app.data.BotSettingsEntity
 import com.barberflow.app.data.ClientEntity
+import com.barberflow.app.data.ConversationSessionEntity
+import com.barberflow.app.data.MessagingBindingEntity
 import com.barberflow.app.data.ProfessionalEntity
 import com.barberflow.app.data.ProfessionalServiceEntity
 import com.barberflow.app.data.ReminderEntity
 import com.barberflow.app.data.ServiceEntity
 import com.barberflow.app.data.WorkingHoursEntity
+import com.barberflow.app.messaging.CLIENT_LINKED_ELSEWHERE_MESSAGE
+import com.barberflow.app.screens.clientesNowEpochMs
 import com.barberflow.app.ui.shell.AppNavigationState
 import com.barberflow.app.ui.shell.Destination
 import com.barberflow.app.ui.shell.MainTab
+import com.barberflow.app.ui.theme.BarberTheme
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
+import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.robolectric.Robolectric
+import org.robolectric.Shadows.shadowOf
+import org.robolectric.android.controller.ActivityController
 import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowDialog
+import java.time.Duration
 import java.time.Instant
 import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.LocalTime
 import java.time.ZoneId
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executor
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
+
+class ClientesRotationFlowActivity : ComponentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        val content = requireNotNull(contentProvider)
+        setContent { BarberTheme { content() } }
+    }
+
+    companion object {
+        var contentProvider: (@Composable () -> Unit)? = null
+    }
+}
 
 /**
  * Testes de tela em Robolectric/Compose para os defeitos K1, K3, K4 e K5
@@ -40,6 +86,178 @@ import java.time.ZoneId
 @RunWith(FreshSandboxRunner::class)
 @Config(sdk = [34], qualifiers = "w360dp-h900dp")
 class ClientesAndBookingDefectsTest : ShellHarness() {
+
+    private var flowController: ActivityController<ClientesRotationFlowActivity>? = null
+    private var animacaoDesligadaParaTrava = false
+
+    @After
+    fun tearDownRotationFlow() {
+        clientesNowEpochMs = System::currentTimeMillis
+        flowController?.let { runCatching { it.pause().stop().destroy() } }
+        shadowOf(Looper.getMainLooper()).idle()
+        flowController = null
+        ClientesRotationFlowActivity.contentProvider = null
+        if (animacaoDesligadaParaTrava) {
+            animacaoDesligadaParaTrava = false
+            val context = ApplicationProvider.getApplicationContext<Context>()
+            Settings.Global.putFloat(context.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f)
+        }
+    }
+
+    private fun iniciarTravaDeAnimacao(): Context {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        preparaTrava(context, semAnimacao = true)
+        animacaoDesligadaParaTrava = true
+        return context
+    }
+
+    private fun launchClientesFlow(
+        database: AppDatabase,
+        flows: OperationalDataFlows = OperationalDataFlows.from(database),
+    ): ClientesRotationFlowActivity {
+        val state = AppNavigationState().navigate(Destination.Tab(MainTab.CLIENTES))
+        ClientesRotationFlowActivity.contentProvider = {
+            OperationalApp(db = database, initialState = state, dataFlows = flows)
+        }
+        val started = Robolectric.buildActivity(ClientesRotationFlowActivity::class.java).setup()
+        flowController = started
+        flowSettle()
+        return started.get()
+    }
+
+    private fun recreateFlowActivity(): ClientesRotationFlowActivity {
+        val active = requireNotNull(flowController)
+        active.recreate()
+        flowSettle()
+        return active.get()
+    }
+
+    @OptIn(InternalComposeUiApi::class, ExperimentalComposeUiApi::class)
+    private fun flowSettle() {
+        repeat(3) {
+            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(100))
+            val activity = flowController?.get() ?: return@repeat
+            val windows = listOf(activity.window.decorView) +
+                ShadowDialog.getShownDialogs().filter { it.isShowing }.mapNotNull { it.window?.decorView }
+            windows.filter { it.isAttachedToWindow }.mapNotNull { findRoot(it) }.forEach { it.measureAndLayoutForTest() }
+        }
+    }
+
+    @OptIn(InternalComposeUiApi::class)
+    private fun flowRoots(activity: ClientesRotationFlowActivity): List<SemanticsNode> {
+        val windows = listOf(activity.window.decorView) +
+            ShadowDialog.getShownDialogs().filter { it.isShowing }.mapNotNull { it.window?.decorView }
+        return windows.mapNotNull { findRoot(it)?.semanticsOwner?.rootSemanticsNode }
+            .also { check(it.isNotEmpty()) { "Compose não montou" } }
+    }
+
+    private fun SemanticsNode.allTexts(): List<String> =
+        walk().toList().flatMap { it.config.getOrNull(SemanticsProperties.Text).orEmpty().map { text -> text.text } }
+
+    private fun flowTexts(activity: ClientesRotationFlowActivity): List<String> =
+        flowRoots(activity).flatMap { it.allTexts() }
+
+    private fun ClientesRotationFlowActivity.flowShows(vararg expected: String) {
+        var on = flowTexts(this)
+        var tries = 0
+        while (expected.any { text -> on.none { it.contains(text) } } && tries++ < 40) {
+            Thread.sleep(25)
+            flowSettle()
+            on = flowTexts(this)
+        }
+        for (text in expected) {
+            assertTrue("esperava '$text' na tela; tem: $on", on.any { it.contains(text) })
+        }
+    }
+
+    private fun ClientesRotationFlowActivity.flowDoesNotShow(vararg unexpected: String) {
+        val on = flowTexts(this)
+        for (text in unexpected) {
+            assertFalse("não esperava '$text' na tela; tem: $on", on.any { it == text })
+        }
+    }
+
+    private fun ClientesRotationFlowActivity.flowClick(label: String) {
+        val node = flowRoots(this).asReversed().flatMap { it.walk().toList() }.firstOrNull { node ->
+            node.config.contains(SemanticsActions.OnClick) &&
+                node.walk().any { child -> child.config.getOrNull(SemanticsProperties.Text).orEmpty().any { it.text == label } }
+        } ?: error("nenhum botão '$label' na tela; textos: ${flowTexts(this)}")
+        val ret = node.config[SemanticsActions.OnClick].action!!.invoke()
+        check(ret) { "o botão '$label' recusou o toque" }
+        flowSettle()
+    }
+
+    private fun ClientesRotationFlowActivity.flowSetText(label: String, value: String) {
+        val node = flowRoots(this).asReversed().flatMap { it.walk().toList() }.firstOrNull { node ->
+            node.config.contains(SemanticsActions.SetText) &&
+                node.walk().any { child -> child.config.getOrNull(SemanticsProperties.Text).orEmpty().any { it.text == label } }
+        } ?: error("nenhum campo '$label' na tela; textos: ${flowTexts(this)}")
+        val ok = node.config[SemanticsActions.SetText].action!!.invoke(AnnotatedString(value))
+        check(ok) { "o campo '$label' recusou o texto '$value'" }
+        flowSettle()
+    }
+
+    private fun ClientesRotationFlowActivity.flowAssertShownOnlyInsideOverlay(expectedText: String) {
+        flowShows(expectedText)
+        var allRoots = flowRoots(this)
+        var mainTexts = allRoots.first().allTexts()
+        var overlayTexts = allRoots.drop(1).flatMap { it.allTexts() }
+        var tries = 0
+        while (
+            (allRoots.size < 2 || overlayTexts.none { it.contains(expectedText) } || mainTexts.any { it.contains(expectedText) }) &&
+            tries++ < 40
+        ) {
+            Thread.sleep(25)
+            flowSettle()
+            allRoots = flowRoots(this)
+            mainTexts = allRoots.first().allTexts()
+            overlayTexts = allRoots.drop(1).flatMap { it.allTexts() }
+        }
+        assertTrue("esperava folha ou diálogo ainda aberto; janelas=${allRoots.size}", allRoots.size >= 2)
+        assertTrue(
+            "aviso '$expectedText' precisa aparecer dentro da folha/diálogo; overlay=$overlayTexts, main=$mainTexts",
+            overlayTexts.any { it.contains(expectedText) },
+        )
+        assertFalse(
+            "aviso '$expectedText' não pode aparecer atrás da folha/diálogo na janela principal; main=$mainTexts",
+            mainTexts.any { it.contains(expectedText) },
+        )
+    }
+
+    private fun flowCountText(activity: ClientesRotationFlowActivity, exactText: String): Int =
+        flowRoots(activity).sumOf { root ->
+            root.walk().count { node ->
+                node.config.getOrNull(SemanticsProperties.Text).orEmpty().any { it.text == exactText }
+            }
+        }
+
+    private fun <T> awaitFlowDb(read: suspend () -> T, ok: (T) -> Boolean): T {
+        var value = runBlocking { read() }
+        var tries = 0
+        while (!ok(value) && tries++ < 40) {
+            Thread.sleep(25)
+            flowSettle()
+            value = runBlocking { read() }
+        }
+        return value
+    }
+
+    private fun awaitFlowCondition(message: String, check: () -> Boolean) {
+        var tries = 0
+        while (!check() && tries++ < 40) {
+            Thread.sleep(25)
+            flowSettle()
+        }
+        assertTrue(message, check())
+    }
+
+    private fun encerrarFlowLocal(dbLocal: AppDatabase) {
+        flowController?.let { runCatching { it.pause().stop().destroy() } }
+        shadowOf(Looper.getMainLooper()).idle()
+        flowController = null
+        ClientesRotationFlowActivity.contentProvider = null
+        dbLocal.close()
+    }
 
     private fun <T> awaitDb(read: suspend () -> T, ok: (T) -> Boolean): T {
         var value = runBlocking { read() }
@@ -578,5 +796,657 @@ class ClientesAndBookingDefectsTest : ShellHarness() {
         assertEquals("(34) 99123-4567", saved?.phone)
         assertEquals("whatsapp", saved?.source)
         assertTrue("nameConfirmed salvo pelo robô precisa sobreviver", saved?.nameConfirmed == true)
+    }
+
+    @Test
+    fun `rotating while saving new client persists client closes sheet and shows Cliente salvo once`() {
+        val context = iniciarTravaDeAnimacao()
+        val segurar = AtomicBoolean(false)
+        val gravando = CountDownLatch(1)
+        val soltar = CountDownLatch(1)
+        val dbLocal = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java)
+            .setQueryCallback(
+                RoomDatabase.QueryCallback { sql, _ ->
+                    if (Looper.myLooper() != Looper.getMainLooper() &&
+                        (sql.startsWith("INSERT", ignoreCase = true) || sql.startsWith("UPDATE", ignoreCase = true)) &&
+                        sql.contains("clients", ignoreCase = true) &&
+                        segurar.compareAndSet(true, false)
+                    ) {
+                        gravando.countDown()
+                        soltar.segura()
+                    }
+                },
+                Executor { it.run() },
+            )
+            .build()
+        dbLocal.openHelper.writableDatabase
+        try {
+            runBlocking { dbLocal.dao().saveClient(ClientEntity("c-base-giro", "Lucas Dias", "(34) 99000-1111")) }
+            val activity = launchClientesFlow(dbLocal)
+            activity.flowShows("Lucas Dias", "Novo cliente")
+            activity.flowClick("Novo cliente")
+            activity.flowShows("Adicionar cliente")
+            activity.flowSetText("Nome", "Murilo Alves")
+            activity.flowSetText("Telefone", "(34) 99611-2233")
+
+            val rotated: ClientesRotationFlowActivity
+            try {
+                segurar.set(true)
+                activity.flowClick("Adicionar cliente")
+                assertTrue("esperava a gravação do cliente entrar no banco", gravando.await(10, TimeUnit.SECONDS))
+                rotated = recreateFlowActivity()
+            } finally {
+                soltar.countDown()
+            }
+
+            val saved = awaitFlowDb(
+                { dbLocal.dao().clients().first() },
+                { list -> list.any { it.name == "Murilo Alves" && it.phone == "(34) 99611-2233" } },
+            )
+            assertTrue("cliente novo precisa terminar de gravar após o giro", saved.any { it.name == "Murilo Alves" })
+            rotated.flowShows("Cliente salvo.", "Murilo Alves")
+            awaitFlowCondition("folha de novo cliente precisa fechar sozinha após concluir a gravação") {
+                flowRoots(rotated).size == 1 && flowTexts(rotated).none { it == "Adicionar cliente" }
+            }
+            assertEquals("o aviso de cliente salvo precisa aparecer uma vez só", 1, flowCountText(rotated, "Cliente salvo."))
+        } finally {
+            soltar.countDown()
+            encerrarFlowLocal(dbLocal)
+        }
+    }
+
+    @Test
+    fun `rotating while saving client edit fails on database shows error only inside sheet`() {
+        val context = iniciarTravaDeAnimacao()
+        val segurar = AtomicBoolean(false)
+        val gravando = CountDownLatch(1)
+        val soltar = CountDownLatch(1)
+        val dbLocal = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java)
+            .setQueryCallback(
+                RoomDatabase.QueryCallback { sql, _ ->
+                    if (Looper.myLooper() != Looper.getMainLooper() &&
+                        sql.startsWith("SELECT", ignoreCase = true) &&
+                        sql.contains("clients", ignoreCase = true) &&
+                        segurar.compareAndSet(true, false)
+                    ) {
+                        gravando.countDown()
+                        soltar.segura()
+                    }
+                },
+                Executor { it.run() },
+            )
+            .build()
+        dbLocal.openHelper.writableDatabase
+        try {
+            runBlocking { dbLocal.dao().saveClient(ClientEntity("c-err-giro", "Eduardo Cunha", "(34) 99555-1122")) }
+            val activity = launchClientesFlow(dbLocal)
+            activity.flowShows("Eduardo Cunha")
+            activity.flowClick("Eduardo Cunha")
+            activity.flowClick("Editar")
+            activity.flowShows("Editar cliente", "Salvar cliente")
+            activity.flowSetText("Nome", "Eduardo Silva")
+
+            dbLocal.openHelper.writableDatabase.execSQL(
+                "CREATE TRIGGER fail_clients_ins_giro BEFORE INSERT ON clients BEGIN SELECT RAISE(ABORT, 'disk full'); END",
+            )
+            dbLocal.openHelper.writableDatabase.execSQL(
+                "CREATE TRIGGER fail_clients_upd_giro BEFORE UPDATE ON clients BEGIN SELECT RAISE(ABORT, 'disk full'); END",
+            )
+
+            val rotated: ClientesRotationFlowActivity
+            try {
+                segurar.set(true)
+                activity.flowClick("Salvar cliente")
+                assertTrue("esperava a edição do cliente entrar na transação", gravando.await(10, TimeUnit.SECONDS))
+                rotated = recreateFlowActivity()
+            } finally {
+                soltar.countDown()
+            }
+
+            val expectedError = "Não foi possível salvar. Seus dados anteriores foram preservados."
+            rotated.flowAssertShownOnlyInsideOverlay(expectedError)
+            rotated.flowShows("Editar cliente", "Salvar cliente")
+            assertEquals("Eduardo Cunha", runBlocking { dbLocal.dao().client("c-err-giro")?.name })
+            assertEquals("o erro precisa aparecer uma vez só, dentro da folha", 1, flowCountText(rotated, expectedError))
+        } finally {
+            soltar.countDown()
+            encerrarFlowLocal(dbLocal)
+        }
+    }
+
+    @Test
+    fun `rotating while removing client does not delete before confirmation and completes removal once confirmed`() {
+        val context = iniciarTravaDeAnimacao()
+        val segurar = AtomicBoolean(false)
+        val gravando = CountDownLatch(1)
+        val soltar = CountDownLatch(1)
+        val dbLocal = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java)
+            .setQueryCallback(
+                RoomDatabase.QueryCallback { sql, _ ->
+                    if (Looper.myLooper() != Looper.getMainLooper() &&
+                        sql.startsWith("DELETE", ignoreCase = true) &&
+                        sql.contains("clients", ignoreCase = true) &&
+                        segurar.compareAndSet(true, false)
+                    ) {
+                        gravando.countDown()
+                        soltar.segura()
+                    }
+                },
+                Executor { it.run() },
+            )
+            .build()
+        dbLocal.openHelper.writableDatabase
+        try {
+            runBlocking {
+                dbLocal.dao().saveClient(ClientEntity("c-rem-ok", "Lauro Teixeira", "(34) 99111-4455"))
+                dbLocal.dao().saveClient(ClientEntity("c-rem-outro", "Pedro Nunes", "(34) 99111-9999"))
+            }
+            val activity = launchClientesFlow(dbLocal)
+            activity.flowShows("Lauro Teixeira")
+            activity.flowClick("Lauro Teixeira")
+            activity.flowClick("Editar")
+            activity.flowShows("Editar cliente", "Remover cliente")
+            activity.flowClick("Remover cliente")
+            activity.flowShows("Remover Lauro Teixeira?", "Remover")
+
+            // Girar antes de confirmar não pode remover o cliente.
+            val beforeConfirm = recreateFlowActivity()
+            beforeConfirm.flowShows("Remover Lauro Teixeira?", "Remover")
+            assertNotNull("cliente não pode ser removido antes da confirmação", runBlocking { dbLocal.dao().client("c-rem-ok") })
+
+            val rotated: ClientesRotationFlowActivity
+            try {
+                segurar.set(true)
+                beforeConfirm.flowClick("Remover")
+                assertTrue("esperava a remoção entrar no banco", gravando.await(10, TimeUnit.SECONDS))
+                rotated = recreateFlowActivity()
+            } finally {
+                soltar.countDown()
+            }
+
+            assertNull(awaitFlowDb({ dbLocal.dao().client("c-rem-ok") }, { it == null }))
+            rotated.flowShows("Cliente removido.")
+            awaitFlowCondition("folha de editar precisa fechar após remover o cliente com giro") {
+                flowRoots(rotated).size == 1 && flowTexts(rotated).none { it == "Editar cliente" }
+            }
+            assertEquals("o aviso de cliente removido precisa aparecer uma vez só", 1, flowCountText(rotated, "Cliente removido."))
+        } finally {
+            soltar.countDown()
+            encerrarFlowLocal(dbLocal)
+        }
+    }
+
+    @Test
+    fun `rotating while removing client refused by new appointment shows refusal only inside sheet`() {
+        val context = iniciarTravaDeAnimacao()
+        val zone = ZoneId.of("America/Sao_Paulo")
+        val fakeNow = LocalDateTime.of(LocalDate.of(2031, 6, 10), LocalTime.of(9, 0)).atZone(zone).toInstant().toEpochMilli()
+        val apptStart = LocalDateTime.of(LocalDate.of(2031, 6, 15), LocalTime.of(14, 0)).atZone(zone).toInstant().toEpochMilli()
+        clientesNowEpochMs = { fakeNow }
+        val segurar = AtomicBoolean(false)
+        val gravando = CountDownLatch(1)
+        val soltar = CountDownLatch(1)
+        val dbLocal = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java)
+            .setQueryCallback(
+                RoomDatabase.QueryCallback { sql, _ ->
+                    if (Looper.myLooper() != Looper.getMainLooper() &&
+                        sql.startsWith("SELECT", ignoreCase = true) &&
+                        sql.contains("appointments", ignoreCase = true) &&
+                        segurar.compareAndSet(true, false)
+                    ) {
+                        gravando.countDown()
+                        soltar.segura()
+                    }
+                },
+                Executor { it.run() },
+            )
+            .build()
+        dbLocal.openHelper.writableDatabase
+        try {
+            runBlocking {
+                dbLocal.dao().saveClient(ClientEntity("c-rem-rec", "Fábio Mendes", "(34) 99222-6677"))
+                dbLocal.dao().saveService(ServiceEntity("s-rem-rec", "Corte", 30, 4_000L))
+                dbLocal.dao().saveProfessional(ProfessionalEntity("p-rem-rec", "Henrique"))
+            }
+            // Fluxo de horários congelado vazio: garante que a recusa na folha veio da transação via claimFailure.
+            val flows = OperationalDataFlows(
+                services = { dbLocal.dao().services() },
+                professionals = { dbLocal.dao().professionals() },
+                clients = { dbLocal.dao().clients() },
+                appointments = { MutableStateFlow(emptyList()) },
+                workingHours = { dbLocal.dao().workingHours() },
+                timeBlocks = { dbLocal.dao().timeBlocks() },
+                messagingBindings = { dbLocal.dao().messagingBindings() },
+                settings = { dbLocal.dao().settings() },
+                conversations = { dbLocal.dao().conversations() },
+            )
+            val activity = launchClientesFlow(dbLocal, flows)
+            activity.flowShows("Fábio Mendes")
+            activity.flowClick("Fábio Mendes")
+            activity.flowClick("Editar")
+            activity.flowShows("Editar cliente", "Remover cliente")
+            activity.flowClick("Remover cliente")
+            activity.flowShows("Remover Fábio Mendes?", "Remover")
+
+            // Horário futuro entra no banco antes da confirmação.
+            runBlocking {
+                dbLocal.dao().insertAppointment(
+                    AppointmentEntity("a-rem-rec", "c-rem-rec", "p-rem-rec", "s-rem-rec", apptStart, apptStart + 1_800_000L, "CONFIRMED"),
+                )
+            }
+
+            val rotated: ClientesRotationFlowActivity
+            try {
+                segurar.set(true)
+                activity.flowClick("Remover")
+                assertTrue("esperava a checagem de remoção entrar na transação", gravando.await(10, TimeUnit.SECONDS))
+                rotated = recreateFlowActivity()
+            } finally {
+                soltar.countDown()
+            }
+
+            val expectedRefusal = "Tem horário em 15/06. Não dá para remover."
+            rotated.flowAssertShownOnlyInsideOverlay(expectedRefusal)
+            assertNotNull("cliente com horário futuro não pode ser removido", runBlocking { dbLocal.dao().client("c-rem-rec") })
+            assertEquals("a recusa precisa aparecer uma vez só, dentro da folha", 1, flowCountText(rotated, expectedRefusal))
+        } finally {
+            soltar.countDown()
+            encerrarFlowLocal(dbLocal)
+        }
+    }
+
+    @Test
+    fun `rotating while blocking client does not block before confirmation and finishes without broken undo`() {
+        val context = iniciarTravaDeAnimacao()
+        val fakeNow = Instant.parse("2031-06-10T12:00:00Z").toEpochMilli()
+        clientesNowEpochMs = { fakeNow }
+        val segurar = AtomicBoolean(false)
+        val gravando = CountDownLatch(1)
+        val soltar = CountDownLatch(1)
+        val dbLocal = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java)
+            .setQueryCallback(
+                RoomDatabase.QueryCallback { sql, _ ->
+                    if (Looper.myLooper() != Looper.getMainLooper() &&
+                        (sql.startsWith("INSERT", ignoreCase = true) || sql.startsWith("UPDATE", ignoreCase = true)) &&
+                        sql.contains("messaging_bindings", ignoreCase = true) &&
+                        segurar.compareAndSet(true, false)
+                    ) {
+                        gravando.countDown()
+                        soltar.segura()
+                    }
+                },
+                Executor { it.run() },
+            )
+            .build()
+        dbLocal.openHelper.writableDatabase
+        try {
+            runBlocking {
+                dbLocal.dao().saveClient(ClientEntity("c-bloq-giro", "Igor Nogueira", "(34) 99333-8899"))
+                dbLocal.dao().saveMessagingBinding(
+                    MessagingBindingEntity("conv-bloq-giro", "Igor Nogueira", "c-bloq-giro", paused = false, lastSeenAt = fakeNow, blocked = false),
+                )
+            }
+            val activity = launchClientesFlow(dbLocal)
+            activity.flowShows("Igor Nogueira")
+            activity.flowClick("Igor Nogueira")
+            activity.flowShows("Bloquear")
+            activity.flowClick("Bloquear")
+            activity.flowShows("Bloquear Igor Nogueira?")
+
+            // Girar antes de confirmar não pode bloquear.
+            val beforeConfirm = recreateFlowActivity()
+            beforeConfirm.flowShows("Bloquear Igor Nogueira?")
+            assertFalse("não pode bloquear antes da confirmação", runBlocking { dbLocal.dao().messagingBinding("conv-bloq-giro")?.blocked == true })
+
+            val rotated: ClientesRotationFlowActivity
+            try {
+                segurar.set(true)
+                beforeConfirm.flowClick("Bloquear")
+                assertTrue("esperava o bloqueio entrar no banco", gravando.await(10, TimeUnit.SECONDS))
+                rotated = recreateFlowActivity()
+            } finally {
+                soltar.countDown()
+            }
+
+            assertEquals(true, awaitFlowDb({ dbLocal.dao().messagingBinding("conv-bloq-giro")?.blocked }, { it == true }))
+            rotated.flowShows("Igor Nogueira bloqueado.")
+            awaitFlowCondition("folha de detalhe precisa fechar após bloquear com giro") { flowRoots(rotated).size == 1 }
+            rotated.flowDoesNotShow("Desfazer")
+            assertEquals("o aviso de bloqueio precisa aparecer uma vez só", 1, flowCountText(rotated, "Igor Nogueira bloqueado."))
+        } finally {
+            soltar.countDown()
+            encerrarFlowLocal(dbLocal)
+        }
+    }
+
+    @Test
+    fun `rotating while undoing block restores conversation and shows Bloqueio desfeito once`() {
+        val context = iniciarTravaDeAnimacao()
+        val fakeNow = Instant.parse("2031-06-10T12:00:00Z").toEpochMilli()
+        clientesNowEpochMs = { fakeNow }
+        val segurar = AtomicBoolean(false)
+        val gravando = CountDownLatch(1)
+        val soltar = CountDownLatch(1)
+        val dbLocal = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java)
+            .setQueryCallback(
+                RoomDatabase.QueryCallback { sql, _ ->
+                    if (Looper.myLooper() != Looper.getMainLooper() &&
+                        (sql.startsWith("INSERT", ignoreCase = true) || sql.startsWith("UPDATE", ignoreCase = true)) &&
+                        sql.contains("messaging_bindings", ignoreCase = true) &&
+                        segurar.compareAndSet(true, false)
+                    ) {
+                        gravando.countDown()
+                        soltar.segura()
+                    }
+                },
+                Executor { it.run() },
+            )
+            .build()
+        dbLocal.openHelper.writableDatabase
+        try {
+            runBlocking {
+                dbLocal.dao().saveClient(ClientEntity("c-desf-giro", "Natan Rocha", "(34) 99444-7788"))
+                dbLocal.dao().saveMessagingBinding(
+                    MessagingBindingEntity("conv-desf-giro", "Natan Rocha", "c-desf-giro", paused = false, lastSeenAt = fakeNow, blocked = false),
+                )
+            }
+            val activity = launchClientesFlow(dbLocal)
+            activity.flowShows("Natan Rocha")
+            activity.flowClick("Natan Rocha")
+            activity.flowClick("Bloquear")
+            activity.flowShows("Bloquear Natan Rocha?")
+            activity.flowClick("Bloquear")
+            activity.flowShows("Natan Rocha bloqueado.", "Desfazer")
+            assertEquals(true, awaitFlowDb({ dbLocal.dao().messagingBinding("conv-desf-giro")?.blocked }, { it == true }))
+
+            val rotated: ClientesRotationFlowActivity
+            try {
+                segurar.set(true)
+                activity.flowClick("Desfazer")
+                assertTrue("esperava o desfazer bloqueio entrar no banco", gravando.await(10, TimeUnit.SECONDS))
+                rotated = recreateFlowActivity()
+            } finally {
+                soltar.countDown()
+            }
+
+            assertEquals(false, awaitFlowDb({ dbLocal.dao().messagingBinding("conv-desf-giro")?.blocked }, { it == false }))
+            rotated.flowShows("Bloqueio desfeito.")
+            assertEquals("o aviso de bloqueio desfeito precisa aparecer uma vez só", 1, flowCountText(rotated, "Bloqueio desfeito."))
+        } finally {
+            soltar.countDown()
+            encerrarFlowLocal(dbLocal)
+        }
+    }
+
+    @Test
+    fun `rotating while unblocking client completes unblock closes sheet and shows Conversa desbloqueada once`() {
+        val context = iniciarTravaDeAnimacao()
+        val fakeNow = Instant.parse("2031-06-10T12:00:00Z").toEpochMilli()
+        clientesNowEpochMs = { fakeNow }
+        val segurar = AtomicBoolean(false)
+        val gravando = CountDownLatch(1)
+        val soltar = CountDownLatch(1)
+        val dbLocal = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java)
+            .setQueryCallback(
+                RoomDatabase.QueryCallback { sql, _ ->
+                    if (Looper.myLooper() != Looper.getMainLooper() &&
+                        (sql.startsWith("INSERT", ignoreCase = true) || sql.startsWith("UPDATE", ignoreCase = true)) &&
+                        sql.contains("messaging_bindings", ignoreCase = true) &&
+                        segurar.compareAndSet(true, false)
+                    ) {
+                        gravando.countDown()
+                        soltar.segura()
+                    }
+                },
+                Executor { it.run() },
+            )
+            .build()
+        dbLocal.openHelper.writableDatabase
+        try {
+            runBlocking {
+                dbLocal.dao().saveClient(ClientEntity("c-unbl-giro", "Breno Costa", "(34) 99555-3344"))
+                dbLocal.dao().saveMessagingBinding(
+                    MessagingBindingEntity("conv-unbl-giro", "Breno Costa", "c-unbl-giro", paused = true, lastSeenAt = fakeNow, blocked = true),
+                )
+            }
+            val activity = launchClientesFlow(dbLocal)
+            activity.flowShows("Breno Costa")
+            activity.flowClick("Breno Costa")
+            activity.flowShows("Desbloquear")
+
+            val rotated: ClientesRotationFlowActivity
+            try {
+                segurar.set(true)
+                activity.flowClick("Desbloquear")
+                assertTrue("esperava o desbloqueio entrar no banco", gravando.await(10, TimeUnit.SECONDS))
+                rotated = recreateFlowActivity()
+            } finally {
+                soltar.countDown()
+            }
+
+            assertEquals(false, awaitFlowDb({ dbLocal.dao().messagingBinding("conv-unbl-giro")?.blocked }, { it == false }))
+            rotated.flowShows("Conversa desbloqueada.")
+            awaitFlowCondition("folha de detalhe precisa fechar após desbloquear com giro") { flowRoots(rotated).size == 1 }
+            assertEquals("o aviso de desbloqueio precisa aparecer uma vez só", 1, flowCountText(rotated, "Conversa desbloqueada."))
+        } finally {
+            soltar.countDown()
+            encerrarFlowLocal(dbLocal)
+        }
+    }
+
+    @Test
+    fun `rotating while separating conversation completes separate closes sheet and shows Conversa separada once`() {
+        val context = iniciarTravaDeAnimacao()
+        val fakeNow = Instant.parse("2031-06-10T12:00:00Z").toEpochMilli()
+        clientesNowEpochMs = { fakeNow }
+        val segurar = AtomicBoolean(false)
+        val gravando = CountDownLatch(1)
+        val soltar = CountDownLatch(1)
+        val dbLocal = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java)
+            .setQueryCallback(
+                RoomDatabase.QueryCallback { sql, _ ->
+                    if (Looper.myLooper() != Looper.getMainLooper() &&
+                        (sql.startsWith("INSERT", ignoreCase = true) || sql.startsWith("UPDATE", ignoreCase = true)) &&
+                        sql.contains("messaging_bindings", ignoreCase = true) &&
+                        segurar.compareAndSet(true, false)
+                    ) {
+                        gravando.countDown()
+                        soltar.segura()
+                    }
+                },
+                Executor { it.run() },
+            )
+            .build()
+        dbLocal.openHelper.writableDatabase
+        try {
+            runBlocking {
+                dbLocal.dao().saveClient(ClientEntity("c-sep-giro", "Danilo Farias", "(34) 99777-1122"))
+                dbLocal.dao().saveMessagingBinding(
+                    MessagingBindingEntity("conv-sep-giro", "Dani Zap", "c-sep-giro", paused = false, lastSeenAt = fakeNow, blocked = false),
+                )
+            }
+            val activity = launchClientesFlow(dbLocal)
+            activity.flowShows("Danilo Farias")
+            activity.flowClick("Danilo Farias")
+            activity.flowShows("Corrigir")
+            activity.flowClick("Corrigir")
+            activity.flowShows("Separar de Danilo Farias")
+            activity.flowClick("Separar de Danilo Farias")
+            activity.flowShows("Separar")
+
+            val rotated: ClientesRotationFlowActivity
+            try {
+                segurar.set(true)
+                activity.flowClick("Separar")
+                assertTrue("esperava a separação entrar no banco", gravando.await(10, TimeUnit.SECONDS))
+                rotated = recreateFlowActivity()
+            } finally {
+                soltar.countDown()
+            }
+
+            assertNull(awaitFlowDb({ dbLocal.dao().messagingBinding("conv-sep-giro")?.clientId }, { it == null }))
+            rotated.flowShows("Conversa separada do cliente.")
+            awaitFlowCondition("folha de detalhe precisa fechar após separar com giro") { flowRoots(rotated).size == 1 }
+            assertEquals("o aviso de separação precisa aparecer uma vez só", 1, flowCountText(rotated, "Conversa separada do cliente."))
+        } finally {
+            soltar.countDown()
+            encerrarFlowLocal(dbLocal)
+        }
+    }
+
+    @Test
+    fun `rotating while returning to robot from waiting card and detail sheet finishes and warns once`() {
+        val context = iniciarTravaDeAnimacao()
+        val fakeNow = Instant.parse("2031-06-10T12:00:00Z").toEpochMilli()
+        clientesNowEpochMs = { fakeNow }
+        val segurar = AtomicBoolean(false)
+        val gravando = AtomicReference(CountDownLatch(1))
+        val soltar = AtomicReference(CountDownLatch(1))
+        val dbLocal = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java)
+            .setQueryCallback(
+                RoomDatabase.QueryCallback { sql, _ ->
+                    if (Looper.myLooper() != Looper.getMainLooper() &&
+                        (sql.startsWith("INSERT", ignoreCase = true) || sql.startsWith("UPDATE", ignoreCase = true)) &&
+                        sql.contains("messaging_bindings", ignoreCase = true) &&
+                        segurar.compareAndSet(true, false)
+                    ) {
+                        gravando.get().countDown()
+                        soltar.get().segura()
+                    }
+                },
+                Executor { it.run() },
+            )
+            .build()
+        dbLocal.openHelper.writableDatabase
+        try {
+            runBlocking {
+                dbLocal.dao().saveClient(ClientEntity("c-wait-1", "Caio Ferraz", "(34) 99888-2211"))
+                dbLocal.dao().saveMessagingBinding(
+                    MessagingBindingEntity("conv-wait-1", "Caio Ferraz", "c-wait-1", paused = false, lastSeenAt = fakeNow - 120_000L, blocked = false),
+                )
+                dbLocal.dao().saveConversation(
+                    ConversationSessionEntity("conv-wait-1", "c-wait-1", "HUMAN", null, null, null, null, false, fakeNow - 120_000L, "k-conv-wait-1"),
+                )
+                dbLocal.dao().saveClient(ClientEntity("c-wait-2", "Vitor Sales", "(34) 99888-3322"))
+                dbLocal.dao().saveMessagingBinding(
+                    MessagingBindingEntity(
+                        "conv-wait-2",
+                        "Vitor Sales",
+                        "c-wait-2",
+                        paused = true,
+                        lastSeenAt = fakeNow - 60_000L,
+                        blocked = false,
+                        pausedAt = fakeNow - 60_000L,
+                    ),
+                )
+            }
+            val activity = launchClientesFlow(dbLocal)
+            activity.flowShows("Esperando atendimento (1)", "Caio Ferraz", "Devolver ao robô")
+
+            // 1) Cartão "Esperando atendimento" em ClientesScreen.
+            val rotated: ClientesRotationFlowActivity
+            try {
+                segurar.set(true)
+                activity.flowClick("Devolver ao robô")
+                assertTrue("esperava a devolução do cartão entrar no banco", gravando.get().await(10, TimeUnit.SECONDS))
+                rotated = recreateFlowActivity()
+            } finally {
+                soltar.get().countDown()
+            }
+
+            assertNull(awaitFlowDb({ dbLocal.dao().conversation("conv-wait-1") }, { it == null }))
+            rotated.flowShows("Conversa devolvida ao robô.")
+            assertEquals("o aviso do cartão precisa aparecer uma vez só", 1, flowCountText(rotated, "Conversa devolvida ao robô."))
+            rotated.flowClick("Conversa devolvida ao robô.")
+            rotated.flowDoesNotShow("Conversa devolvida ao robô.")
+
+            // 2) Folha ClienteDetalheSheet.
+            rotated.flowShows("Vitor Sales")
+            rotated.flowClick("Vitor Sales")
+            rotated.flowShows("Vitor Sales", "Devolver ao robô")
+            gravando.set(CountDownLatch(1))
+            soltar.set(CountDownLatch(1))
+            val rotatedAgain: ClientesRotationFlowActivity
+            try {
+                segurar.set(true)
+                rotated.flowClick("Devolver ao robô")
+                assertTrue("esperava a devolução da folha entrar no banco", gravando.get().await(10, TimeUnit.SECONDS))
+                rotatedAgain = recreateFlowActivity()
+            } finally {
+                soltar.get().countDown()
+            }
+
+            assertEquals(false, awaitFlowDb({ dbLocal.dao().messagingBinding("conv-wait-2")?.paused }, { it == false }))
+            rotatedAgain.flowShows("Conversa devolvida ao robô.")
+            awaitFlowCondition("folha de detalhe precisa fechar após devolver com giro") { flowRoots(rotatedAgain).size == 1 }
+            assertEquals("o aviso da folha precisa aparecer uma vez só", 1, flowCountText(rotatedAgain, "Conversa devolvida ao robô."))
+        } finally {
+            soltar.get().countDown()
+            encerrarFlowLocal(dbLocal)
+        }
+    }
+
+    @Test
+    fun `rotating while relinking conversation fails shows refusal only inside detail sheet`() {
+        val context = iniciarTravaDeAnimacao()
+        val fakeNow = Instant.parse("2031-06-10T12:00:00Z").toEpochMilli()
+        clientesNowEpochMs = { fakeNow }
+        val segurar = AtomicBoolean(false)
+        val gravando = CountDownLatch(1)
+        val soltar = CountDownLatch(1)
+        val dbLocal = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java)
+            .setQueryCallback(
+                RoomDatabase.QueryCallback { sql, _ ->
+                    if (Looper.myLooper() != Looper.getMainLooper() &&
+                        sql.startsWith("SELECT", ignoreCase = true) &&
+                        sql.contains("messaging_bindings", ignoreCase = true) &&
+                        segurar.compareAndSet(true, false)
+                    ) {
+                        gravando.countDown()
+                        soltar.segura()
+                    }
+                },
+                Executor { it.run() },
+            )
+            .build()
+        dbLocal.openHelper.writableDatabase
+        try {
+            runBlocking {
+                dbLocal.dao().saveClient(ClientEntity("c-rel-a", "Mateus Pinto", "(34) 99100-0001"))
+                dbLocal.dao().saveMessagingBinding(
+                    MessagingBindingEntity("conv-rel-a", "Mateus Zap", "c-rel-a", paused = false, lastSeenAt = fakeNow, blocked = false),
+                )
+                dbLocal.dao().saveClient(ClientEntity("c-rel-b", "Rafael Souza", "(34) 99100-0002"))
+                dbLocal.dao().saveMessagingBinding(
+                    MessagingBindingEntity("conv-rel-b", "Rafael Zap", "c-rel-b", paused = false, lastSeenAt = fakeNow, blocked = false),
+                )
+            }
+            val activity = launchClientesFlow(dbLocal)
+            activity.flowShows("Mateus Pinto")
+            activity.flowClick("Mateus Pinto")
+            activity.flowShows("Corrigir")
+            activity.flowClick("Corrigir")
+            activity.flowShows("É outro cliente")
+            activity.flowClick("É outro cliente")
+            activity.flowShows("Rafael Souza", "Confirmar")
+            activity.flowClick("Rafael Souza")
+
+            val rotated: ClientesRotationFlowActivity
+            try {
+                segurar.set(true)
+                activity.flowClick("Confirmar")
+                assertTrue("esperava a troca de cliente entrar na transação", gravando.await(10, TimeUnit.SECONDS))
+                rotated = recreateFlowActivity()
+            } finally {
+                soltar.countDown()
+            }
+
+            rotated.flowAssertShownOnlyInsideOverlay(CLIENT_LINKED_ELSEWHERE_MESSAGE)
+            assertEquals("c-rel-a", runBlocking { dbLocal.dao().messagingBinding("conv-rel-a")?.clientId })
+            assertEquals("a recusa precisa aparecer uma vez só, dentro da folha", 1, flowCountText(rotated, CLIENT_LINKED_ELSEWHERE_MESSAGE))
+        } finally {
+            soltar.countDown()
+            encerrarFlowLocal(dbLocal)
+        }
     }
 }

@@ -98,6 +98,7 @@ import com.barberflow.app.agenda.resolveFocusedProfessionalId
 import com.barberflow.app.agenda.weekMondayForPage
 import com.barberflow.app.agenda.weekPageForDate
 import com.barberflow.app.data.AppDatabase
+import com.barberflow.app.ui.AoLadoOuEmbaixo
 import com.barberflow.app.ui.shell.Destination
 import com.barberflow.app.ui.shell.TabHeader
 import com.barberflow.app.ui.theme.BarberColors
@@ -380,38 +381,38 @@ internal fun AgendaScreen(db: AppDatabase, data: AppData, host: ScreenHost) {
 
             if (selectedDate != today) {
                 item(key = "back-to-today") {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(
-                            text = if (viewMode == AgendaViewMode.DAY) {
-                                formatFriendlyDate(selectedDate, today)
-                            } else {
-                                formatWeekRangeLabel(selectedDate)
-                            },
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f),
-                        )
-                        TextButton(
-                            onClick = {
-                                userSelectedDate = false
-                                selectedDateText = today.toString()
-                            },
-                            modifier = Modifier.heightIn(min = 48.dp),
-                        ) {
+                    AoLadoOuEmbaixo(
+                        principal = {
                             Text(
-                                text = "Ir para hoje",
-                                color = MaterialTheme.colorScheme.primary,
-                                maxLines = 1,
-                                softWrap = false,
+                                text = if (viewMode == AgendaViewMode.DAY) {
+                                    formatFriendlyDate(selectedDate, today)
+                                } else {
+                                    formatWeekRangeLabel(selectedDate)
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.width(IntrinsicSize.Max),
                             )
-                        }
-                    }
+                        },
+                        lateral = {
+                            TextButton(
+                                onClick = {
+                                    userSelectedDate = false
+                                    selectedDateText = today.toString()
+                                },
+                                modifier = Modifier.heightIn(min = 48.dp),
+                            ) {
+                                Text(
+                                    text = "Ir para hoje",
+                                    color = MaterialTheme.colorScheme.primary,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                )
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                        recuoEmbaixo = (-12).dp,
+                    )
                 }
             } else if (viewMode == AgendaViewMode.WEEK) {
                 item(key = "week-range") {
@@ -419,8 +420,6 @@ internal fun AgendaScreen(db: AppDatabase, data: AppData, host: ScreenHost) {
                         text = formatWeekRangeLabel(selectedDate),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
                     )
                 }
             }

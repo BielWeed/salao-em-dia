@@ -80,6 +80,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.room.withTransaction
+import com.barberflow.app.LocalOperationalExecutionState
+import com.barberflow.app.LocalPendingNotificationNavigation
 import com.barberflow.app.NO_ACTIVE_PROFESSIONAL_ROBOT_WARNING
 import com.barberflow.app.NO_ACTIVE_SERVICE_ROBOT_WARNING
 import com.barberflow.app.NO_WORKING_HOURS_ROBOT_WARNING
@@ -115,6 +117,7 @@ import com.barberflow.app.data.replaceServicesForProfessional
 import com.barberflow.app.data.saveProfessionalWithServices
 import com.barberflow.app.data.saveServiceWithProfessionals
 import com.barberflow.app.barbearia.servicePriceErrorMessage
+import com.barberflow.app.ui.AoLadoOuEmbaixo
 import com.barberflow.app.ui.FeedbackNotice
 import com.barberflow.app.ui.FolhaSemVoltarProprio
 import com.barberflow.app.ui.VoltarDaFolha
@@ -129,7 +132,9 @@ import com.barberflow.app.ui.shell.SubHeader
 import com.barberflow.app.ui.shell.TabHeader
 import com.barberflow.app.ui.theme.BarberColors
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import java.util.UUID
 
@@ -315,6 +320,9 @@ internal fun BarbeariaScreen(
     val dao = db.dao()
     val services = data.services
     val professionals = data.professionals
+    val executionState = LocalOperationalExecutionState.current
+    val pendingNotificationNavigationNow by rememberUpdatedState(LocalPendingNotificationNavigation.current)
+    val executionFailureSeq = executionState?.failureSeq ?: 0
     val (permitirEncaixe, setPermitirEncaixe) = rememberPermitirEncaixeControl()
 
     var serviceSheetOpen by rememberSaveable { mutableStateOf(false) }
@@ -340,9 +348,10 @@ internal fun BarbeariaScreen(
     var savingServiceDuration by rememberSaveable { mutableIntStateOf(0) }
     var savingServicePrice by rememberSaveable { mutableLongStateOf(-1L) }
     var savingServiceProfessionalIdsJson by rememberSaveable { mutableStateOf("[]") }
-    // Serviço que ESTA tela mandou ativar ou desativar: se girar no meio, a folha recriada confirma quando a mudança chegar do banco.
-    var switchingServiceId by rememberSaveable { mutableStateOf<String?>(null) }
-    var switchingServiceTo by rememberSaveable { mutableStateOf(false) }
+    var savingServiceInFlight by rememberSaveable { mutableStateOf(false) }
+    var savingServiceFailureSeq by rememberSaveable { mutableIntStateOf(0) }
+    var togglingServiceId by rememberSaveable { mutableStateOf<String?>(null) }
+    var togglingServiceFailureSeq by rememberSaveable { mutableIntStateOf(0) }
 
     var newProSheetOpen by rememberSaveable { mutableStateOf(false) }
     var newProName by rememberSaveable { mutableStateOf("") }
@@ -352,6 +361,7 @@ internal fun BarbeariaScreen(
     var newProSaveError by rememberSaveable { mutableStateOf<String?>(null) }
     var confirmDiscardNewProSheet by rememberSaveable { mutableStateOf(false) }
     var savingNewProId by rememberSaveable { mutableStateOf<String?>(null) }
+    var savingNewProFailureSeq by rememberSaveable { mutableIntStateOf(0) }
 
     var selectedProfessionalId by rememberSaveable { mutableStateOf<String?>(null) }
     var editProName by rememberSaveable { mutableStateOf("") }
@@ -455,6 +465,8 @@ internal fun BarbeariaScreen(
                     confirmDiscardProDetail = false
                     serviceSheetOpen = false
                     savingServiceId = null
+                    savingServiceInFlight = false
+                    togglingServiceId = null
                     serviceSheetError = null
                     serviceSheetNotice = null
                     confirmDeactivateServiceId = null
@@ -527,6 +539,8 @@ internal fun BarbeariaScreen(
     LaunchedEffect(data.servicesLoaded, serviceSheetOpen, editingServiceId, editingService) {
         if (data.servicesLoaded && serviceSheetOpen && editingServiceId != null && editingService == null) {
             savingServiceId = null
+            savingServiceInFlight = false
+            togglingServiceId = null
             serviceSheetOpen = false
             editingServiceId = null
             serviceSheetError = null
@@ -536,18 +550,24 @@ internal fun BarbeariaScreen(
             pendingSectionScrollOnDiscard = false
         }
     }
-    LaunchedEffect(data.servicesLoaded, serviceSheetOpen, host.busy, savingServiceId, services, savedServiceProfessionalIds) {
+    LaunchedEffect(
+        data.servicesLoaded, data.professionalsLoaded, serviceSheetOpen, host.busy, savingServiceId, services, professionals,
+        savedServiceProfessionalIds,
+    ) {
         val pendingId = savingServiceId ?: return@LaunchedEffect
-        if (!data.servicesLoaded || !serviceSheetOpen || host.busy) return@LaunchedEffect
+        if (!data.servicesLoaded || !data.professionalsLoaded || !serviceSheetOpen || host.busy) return@LaunchedEffect
         val arrived = services.find { it.id == pendingId } ?: return@LaunchedEffect
         val matches = savingServiceIsNew || (
             arrived.name == savingServiceName &&
                 arrived.durationMinutes == savingServiceDuration &&
                 arrived.priceCents == savingServicePrice &&
-                savedServiceProfessionalIds == decodeIdSet(savingServiceProfessionalIdsJson)
+                savedServiceProfessionalIds ==
+                professionals.mapTo(HashSet()) { it.id }.apply { retainAll(decodeIdSet(savingServiceProfessionalIdsJson)) }
             )
         if (matches) {
             savingServiceId = null
+            savingServiceInFlight = false
+            togglingServiceId = null
             serviceSheetOpen = false
             editingServiceId = null
             selectedSuggestionName = null
@@ -579,6 +599,91 @@ internal fun BarbeariaScreen(
             newProSaveError = null
             confirmDiscardNewProSheet = false
             pendingSectionScrollOnDiscard = false
+        }
+    }
+    LaunchedEffect(data.servicesLoaded, host.busy, savingServiceInFlight, savingServiceFailureSeq, executionFailureSeq) {
+        if (!savingServiceInFlight || host.busy) return@LaunchedEffect
+        if (editingServiceId != null && !data.servicesLoaded) return@LaunchedEffect
+        if (executionFailureSeq < savingServiceFailureSeq) {
+            // O Android matou o app e o contador recomeçou: ainda não se sabe se gravou, quem responde é o banco.
+            savingServiceFailureSeq = executionFailureSeq
+        } else if (executionFailureSeq != savingServiceFailureSeq) {
+            val pendingId = savingServiceId
+            // Mudar o preço com horários futuros também lança FeedbackNotice mesmo tendo gravado:
+            // se o dado já está no banco, a folha vai fechar e o aviso fica no host, não dentro dela.
+            val committed = if (pendingId != null) {
+                try {
+                    withContext(Dispatchers.IO) {
+                        val stored = dao.service(pendingId)
+                        stored != null && (
+                            savingServiceIsNew || (
+                                stored.name == savingServiceName &&
+                                    stored.durationMinutes == savingServiceDuration &&
+                                    stored.priceCents == savingServicePrice &&
+                                    // Salão: quem faz o serviço também é parte do que foi gravado; profissional apagado no meio não conta.
+                                    dao.professionalServicesForService(pendingId).mapTo(HashSet()) { it.professionalId } ==
+                                    dao.allProfessionals().mapTo(HashSet()) { it.id }
+                                        .apply { retainAll(decodeIdSet(savingServiceProfessionalIdsJson)) }
+                                )
+                            )
+                    }
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    false
+                }
+            } else {
+                false
+            }
+            savingServiceInFlight = false
+            if (!committed) {
+                savingServiceId = null
+                if (serviceSheetOpen && (editingServiceId == null || editingService != null) &&
+                    !clearForSectionRequest && !pendingNotificationNavigationNow
+                ) {
+                    executionState?.claimFailure()?.let {
+                        serviceSheetNotice = null
+                        serviceSheetError = it
+                    }
+                }
+            }
+        }
+    }
+    LaunchedEffect(data.servicesLoaded, host.busy, togglingServiceId, togglingServiceFailureSeq, executionFailureSeq) {
+        val pendingId = togglingServiceId ?: return@LaunchedEffect
+        if (!data.servicesLoaded || host.busy) return@LaunchedEffect
+        if (executionFailureSeq < togglingServiceFailureSeq) {
+            togglingServiceFailureSeq = executionFailureSeq
+        } else if (executionFailureSeq != togglingServiceFailureSeq) {
+            togglingServiceId = null
+            if (serviceSheetOpen && editingService?.id == pendingId &&
+                !clearForSectionRequest && !pendingNotificationNavigationNow
+            ) {
+                executionState?.claimFailure()?.let { message ->
+                    val isActiveNotice = message.startsWith(SERVICE_ACTIVE_UPDATED_MESSAGE) ||
+                        message.startsWith(SERVICE_ACTIVATED_PENDING_MESSAGE) ||
+                        message.startsWith(SERVICE_DEACTIVATED_PENDING_MESSAGE)
+                    if (isActiveNotice) {
+                        serviceSheetError = null
+                        serviceSheetNotice = message
+                    } else {
+                        serviceSheetNotice = null
+                        serviceSheetError = message
+                    }
+                }
+            }
+        }
+    }
+    LaunchedEffect(host.busy, savingNewProId, savingNewProFailureSeq, executionFailureSeq) {
+        if (savingNewProId == null || host.busy) return@LaunchedEffect
+        if (executionFailureSeq < savingNewProFailureSeq) {
+            // O Android matou o app e o contador recomeçou: ainda não se sabe se gravou, quem responde é o banco.
+            savingNewProFailureSeq = executionFailureSeq
+        } else if (executionFailureSeq != savingNewProFailureSeq) {
+            savingNewProId = null
+            if (newProSheetOpen && !clearForSectionRequest && !pendingNotificationNavigationNow) {
+                executionState?.claimFailure()?.let { newProSaveError = it }
+            }
         }
     }
 
@@ -618,47 +723,26 @@ internal fun BarbeariaScreen(
         }
     }
 
-    fun serviceActiveNotice(saved: ServiceEntity?, active: Boolean): String {
-        val hasPendingEdits = saved != null &&
-            editingServiceId == saved.id &&
-            (hasUnsavedServiceEdits(saved, serviceName, serviceDuration, servicePrice) || hasUnsavedServiceProfessionals)
-        return when {
-            !hasPendingEdits -> SERVICE_ACTIVE_UPDATED_MESSAGE
-            active -> SERVICE_ACTIVATED_PENDING_MESSAGE
-            else -> SERVICE_DEACTIVATED_PENDING_MESSAGE
-        }
-    }
-
-    LaunchedEffect(
-        data.servicesLoaded, data.professionalServicesLoaded, serviceSheetOpen, editingServiceId, host.busy, switchingServiceId, services,
-    ) {
-        val pendingId = switchingServiceId ?: return@LaunchedEffect
-        if (!serviceSheetOpen || editingServiceId != pendingId) {
-            switchingServiceId = null
-            return@LaunchedEffect
-        }
-        if (!data.servicesLoaded || !data.professionalServicesLoaded || host.busy) return@LaunchedEffect
-        val arrived = services.find { it.id == pendingId } ?: return@LaunchedEffect
-        if (arrived.active == switchingServiceTo) {
-            switchingServiceId = null
-            serviceSheetNotice = serviceActiveNotice(arrived, arrived.active)
-        }
-    }
-
     fun saveServiceActive(targetId: String, active: Boolean, force: Boolean) {
         serviceSheetError = null
         serviceSheetNotice = null
-        switchingServiceId = targetId
-        switchingServiceTo = active
+        savingServiceInFlight = false
+        val draftEditingId = editingServiceId
+        val draftName = serviceName
+        val draftDuration = serviceDuration
+        val draftPrice = servicePrice
+        val draftUnsavedProfessionals = hasUnsavedServiceProfessionals
+        togglingServiceFailureSeq = executionState?.failureSeq ?: 0
+        togglingServiceId = targetId
         host.execute {
-            var undeliveredWarning: String? = null
-            val message = runInsideOverlay(onError = {
-                switchingServiceId = null
+            var rotationNotice: String? = null
+            val result = runInsideOverlay(onError = {
+                togglingServiceId = null
                 serviceSheetNotice = null
                 serviceSheetError = it
             }) {
                 when (
-                    val result = setServiceActiveCheckingConflicts(
+                    val update = setServiceActiveCheckingConflicts(
                         db = db,
                         serviceId = targetId,
                         active = active,
@@ -668,27 +752,45 @@ internal fun BarbeariaScreen(
                 ) {
                     is ActiveUpdateResult.NeedsConfirmation -> {
                         askOnScreen {
-                            switchingServiceId = null
+                            togglingServiceId = null
                             confirmDeactivateServiceId = targetId
-                            confirmDeactivateServiceCount = result.futureCount
+                            confirmDeactivateServiceCount = update.futureCount
                         }
                         ""
                     }
                     is ActiveUpdateResult.Saved -> {
-                        val shownInSheet = updateScreenAfterSave {
-                            switchingServiceId = null
+                        val saved = update.service
+                        val updatedOnScreen = updateScreenAfterSave {
+                            togglingServiceId = null
                             serviceSheetError = null
-                            val baseNotice = serviceActiveNotice(result.service, active)
-                            serviceSheetNotice = result.bookingGapWarning?.let { "$baseNotice $it" } ?: baseNotice
+                            val hasPendingEdits = saved != null &&
+                                editingServiceId == targetId &&
+                                (hasUnsavedServiceEdits(saved, serviceName, serviceDuration, servicePrice) || hasUnsavedServiceProfessionals)
+                            val baseNotice = when {
+                                !hasPendingEdits -> SERVICE_ACTIVE_UPDATED_MESSAGE
+                                active -> SERVICE_ACTIVATED_PENDING_MESSAGE
+                                else -> SERVICE_DEACTIVATED_PENDING_MESSAGE
+                            }
+                            serviceSheetNotice = update.bookingGapWarning?.let { "$baseNotice $it" } ?: baseNotice
                         }
-                        if (!shownInSheet) undeliveredWarning = result.bookingGapWarning
+                        if (!updatedOnScreen) {
+                            val hasPendingEdits = saved != null &&
+                                draftEditingId == targetId &&
+                                (hasUnsavedServiceEdits(saved, draftName, draftDuration, draftPrice) || draftUnsavedProfessionals)
+                            val baseNotice = when {
+                                !hasPendingEdits -> SERVICE_ACTIVE_UPDATED_MESSAGE
+                                active -> SERVICE_ACTIVATED_PENDING_MESSAGE
+                                else -> SERVICE_DEACTIVATED_PENDING_MESSAGE
+                            }
+                            rotationNotice = update.bookingGapWarning?.let { "$baseNotice $it" } ?: baseNotice
+                        }
                         ""
                     }
                 }
             }
-            // Girou no meio: a folha recriada confirma a mudança sozinha, mas não recebe este aviso; ele sai no pé da tela, atrás dela.
-            undeliveredWarning?.let { throw FeedbackNotice("$SERVICE_ACTIVE_UPDATED_MESSAGE $it") }
-            message
+            // Depois do giro a folha reabre; segue como FeedbackNotice para ela recolher via claimFailure.
+            rotationNotice?.let { throw FeedbackNotice(it) }
+            result
         }
     }
 
@@ -1113,6 +1215,8 @@ internal fun BarbeariaScreen(
         val closeSheet = {
             if (canDismissBarbeariaSheet(busyNow)) {
                 savingServiceId = null
+                savingServiceInFlight = false
+                togglingServiceId = null
                 serviceSheetOpen = false
                 serviceSheetError = null
                 serviceSheetNotice = null
@@ -1194,6 +1298,8 @@ internal fun BarbeariaScreen(
                             enabled = !host.busy,
                             onSelect = { suggestion ->
                                 savingServiceId = null
+                                savingServiceInFlight = false
+                                togglingServiceId = null
                                 selectedSuggestionName = suggestion.name
                                 serviceName = suggestion.name
                                 serviceDuration = suggestion.durationMinutes.toString()
@@ -1210,6 +1316,8 @@ internal fun BarbeariaScreen(
                     value = serviceName,
                     onValueChange = {
                         savingServiceId = null
+                        savingServiceInFlight = false
+                        togglingServiceId = null
                         serviceName = limitCatalogName(it)
                         selectedSuggestionName = null
                         if (serviceNameError != null) serviceNameError = null
@@ -1238,6 +1346,8 @@ internal fun BarbeariaScreen(
                     value = serviceDuration,
                     onValueChange = {
                         savingServiceId = null
+                        savingServiceInFlight = false
+                        togglingServiceId = null
                         serviceDuration = it
                         if (serviceDurationError && parseDurationMinutes(it) != null) serviceDurationError = false
                         serviceSheetError = null
@@ -1265,6 +1375,8 @@ internal fun BarbeariaScreen(
                     value = servicePrice,
                     onValueChange = {
                         savingServiceId = null
+                        savingServiceInFlight = false
+                        togglingServiceId = null
                         servicePrice = it
                         if (servicePriceError != null) {
                             servicePriceError = servicePriceErrorMessage(it)
@@ -1317,6 +1429,8 @@ internal fun BarbeariaScreen(
                                 enabled = !host.busy && linksReady,
                                 onCheckedChange = { isChecked ->
                                     savingServiceId = null
+                                    savingServiceInFlight = false
+                                    togglingServiceId = null
                                     val updated = if (isChecked) selectedServiceProIds + person.id else selectedServiceProIds - person.id
                                     serviceProfessionalIdsJson = encodeIdSet(updated)
                                     serviceProfessionalsDirty = true
@@ -1431,10 +1545,14 @@ internal fun BarbeariaScreen(
                             } else {
                                 savingServiceId = null
                             }
+                            togglingServiceId = null
+                            savingServiceFailureSeq = executionState?.failureSeq ?: 0
+                            savingServiceInFlight = true
                             host.execute {
                                 var priceChangeNotice: String? = null
                                 var linkGap: String? = null
                                 val result = runInsideOverlay(onError = {
+                                    savingServiceInFlight = false
                                     savingServiceId = null
                                     serviceSheetNotice = null
                                     serviceSheetError = it
@@ -1477,6 +1595,8 @@ internal fun BarbeariaScreen(
                                         priceChangeNotice = servicePriceChangedWithFutureAppointmentsMessage(futureCount)
                                     }
                                     updateScreenAfterSave {
+                                        savingServiceInFlight = false
+                                        togglingServiceId = null
                                         savingServiceId = null
                                         serviceSheetOpen = false
                                         editingServiceId = null
@@ -1693,6 +1813,7 @@ internal fun BarbeariaScreen(
                         if (error == null) {
                             val selectedServiceIds = decodeIdSet(newProServiceIdsJson)
                             val targetId = UUID.randomUUID().toString()
+                            savingNewProFailureSeq = executionState?.failureSeq ?: 0
                             savingNewProId = targetId
                             host.execute {
                                 runInsideOverlay(onError = {
@@ -1824,6 +1945,8 @@ internal fun BarbeariaScreen(
                     val shouldScroll = pendingSectionScrollOnDiscard
                     pendingSectionScrollOnDiscard = false
                     savingServiceId = null
+                    savingServiceInFlight = false
+                    togglingServiceId = null
                     confirmDiscardServiceSheet = false
                     serviceSheetOpen = false
                     serviceSheetError = null
@@ -2092,33 +2215,34 @@ private fun SectionHeader(
     modifier: Modifier = Modifier,
 ) {
     // 16.dp acima + 24.dp do texto + 8.dp abaixo = 48.dp de alvo de toque, deixando exatamente 8.dp até o cartão.
-    Row(
-        modifier = modifier
-            .fillMaxWidth()
-            .heightIn(min = 48.dp),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.Bottom,
-    ) {
-        Text(
-            text = title,
-            style = MaterialTheme.typography.titleLarge,
-            color = MaterialTheme.colorScheme.onSurface,
-            modifier = Modifier
-                .padding(top = 16.dp, bottom = 8.dp)
-                .semantics { heading() },
-        )
-        TextButton(
-            onClick = onAction,
-            modifier = Modifier.heightIn(min = 48.dp),
-            contentPadding = PaddingValues(start = 12.dp, top = 16.dp, end = 0.dp, bottom = 8.dp),
-        ) {
+    AoLadoOuEmbaixo(
+        principal = {
             Text(
-                text = actionLabel,
-                style = MaterialTheme.typography.labelLarge,
-                color = MaterialTheme.colorScheme.primary,
+                text = title,
+                style = MaterialTheme.typography.titleLarge,
+                color = MaterialTheme.colorScheme.onSurface,
+                modifier = Modifier
+                    .padding(top = 16.dp, bottom = 8.dp)
+                    .semantics { heading() },
             )
-        }
-    }
+        },
+        lateral = {
+            TextButton(
+                onClick = onAction,
+                modifier = Modifier.heightIn(min = 48.dp),
+                contentPadding = PaddingValues(start = 12.dp, top = 16.dp, end = 0.dp, bottom = 8.dp),
+            ) {
+                Text(
+                    text = actionLabel,
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+            }
+        },
+        modifier = modifier.fillMaxWidth(),
+        recuoEmbaixo = (-12).dp,
+        alinhamento = Alignment.Bottom,
+    )
 }
 
 @Composable
@@ -2301,8 +2425,6 @@ private fun ProfessionalRow(
                     text = scheduleSummary,
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
                 )
                 if (hasNoServices) {
                     Text(

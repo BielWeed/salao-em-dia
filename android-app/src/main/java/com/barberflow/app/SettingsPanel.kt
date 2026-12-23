@@ -61,6 +61,7 @@ import com.barberflow.app.mensagens.MensagensRadioCard
 import com.barberflow.app.mensagens.MensagensSecondaryButton
 import com.barberflow.app.mensagens.MensagensStatusBanner
 import com.barberflow.app.mensagens.describePixKey
+import com.barberflow.app.mensagens.isLandlinePixKey
 import com.barberflow.app.mensagens.normalizePixKey
 import com.barberflow.app.mensagens.presetSelectionFor
 import com.barberflow.app.mensagens.stylePresetOptions
@@ -96,6 +97,8 @@ fun SettingsPanel(
     var preferences by remember(db) { mutableStateOf(ConversationPreferencesEntity()) }
     var metrics by remember(db) { mutableStateOf(emptyList<ConversationMetricsEntity>()) }
     var loading by remember(db) { mutableStateOf(true) }
+    // Já mostrou os dados uma vez: ao girar, o conteúdo fica (com os botões travados até reler), senão a tela encolhe e volta ao topo.
+    var alreadyLoaded by rememberSaveable { mutableStateOf(false) }
     var readError by remember(db) { mutableStateOf(false) }
     var refresh by remember { mutableIntStateOf(0) }
     var busy by remember { mutableStateOf(false) }
@@ -202,6 +205,7 @@ fun SettingsPanel(
                     timeout = configuration.timeoutMinutes.toString()
                 }
                 loading = false
+                alreadyLoaded = true
             }
         } catch (cancelled: CancellationException) {
             throw cancelled
@@ -312,15 +316,17 @@ fun SettingsPanel(
 
     val timeoutValid = timeout.trim().toIntOrNull() in 1..120
     val canEdit = !loading && !readError && !busy
+    // Enquanto relê o banco depois do giro, o que foi digitado continua contando como não salvo (o Voltar tem de perguntar).
+    val showContent = (!loading || alreadyLoaded) && !readError
     val savedStylePresetId = presetSelectionFor(preferences.stylePresetId).stylePresetId
-    val hasUnsavedBusinessName = !loading && !readError && businessNameTouched &&
+    val hasUnsavedBusinessName = showContent && businessNameTouched &&
         normalizeBusinessName(businessName) != businessNameOf(preferences.frameTitle)
-    val hasUnsavedPreset = !loading && !readError && presetTouched && stylePresetId != savedStylePresetId
-    val hasUnsavedPayment = !loading && !readError && paymentTouched && (
+    val hasUnsavedPreset = showContent && presetTouched && stylePresetId != savedStylePresetId
+    val hasUnsavedPayment = showContent && paymentTouched && (
         paymentMode != preferences.paymentMode ||
             (paymentMode == "PIX" && pixKey.trim() != preferences.pixKey)
         )
-    val hasUnsavedTimeout = !loading && !readError && timeoutTouched &&
+    val hasUnsavedTimeout = showContent && timeoutTouched &&
         timeout.trim() != preferences.timeoutMinutes.toString()
     val hasUnsavedChanges = hasUnsavedBusinessName || hasUnsavedPreset || hasUnsavedPayment || hasUnsavedTimeout
 
@@ -345,7 +351,7 @@ fun SettingsPanel(
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
 
-        if (loading) {
+        if (loading && !alreadyLoaded) {
             InstalacaoCard {
                 Column(
                     modifier = Modifier
@@ -396,7 +402,7 @@ fun SettingsPanel(
             )
         }
 
-        if (!loading && !readError) {
+        if (showContent) {
             // 1) Cartão "Seu salão": nome opcional exibido no começo das boas-vindas
             InstalacaoCard {
                 Column(
@@ -627,7 +633,10 @@ fun SettingsPanel(
 
                     if (paymentMode == "PIX") {
                         // Antes de salvar também: um CPF só com números e um dígito trocado pode ser lido como celular.
-                        val readKey = if (paymentTouched) normalizePixKey(pixKey) else pixKey.takeIf { it.isNotBlank() }
+                        val untouchedKey = pixKey.trim().takeIf { it.isNotEmpty() && (!paymentTouched || it == preferences.pixKey) }
+                        // Versões antigas salvavam telefone fixo: avisa ao abrir, porque o cliente não consegue pagar para ele.
+                        val landlineRefused = isLandlinePixKey(pixKey) && (pixKeyError || untouchedKey != null)
+                        val readKey = if (landlineRefused) null else untouchedKey ?: normalizePixKey(pixKey)
                         OutlinedTextField(
                             value = pixKey,
                             onValueChange = {
@@ -639,21 +648,23 @@ fun SettingsPanel(
                             label = { Text("Sua chave Pix") },
                             supportingText = {
                                 Text(
-                                    text = if (pixKeyError) {
+                                    text = if (landlineRefused) {
+                                        "Telefone fixo não é chave Pix: o banco só aceita celular. Digite o celular com DDD, assim: (34) 99999-1234, ou use outra chave."
+                                    } else if (pixKeyError) {
                                         "Chave Pix inválida ou com dois jeitos de ler. Digite o CPF com pontos (000.000.000-00), o CNPJ com pontos e barra, ou o celular com DDD entre parênteses ((34) 99999-1234)."
                                     } else if (readKey != null) {
                                         "Vai como ${describePixKey(readKey)}: $readKey. Confira com cuidado: o dinheiro vai para esta chave."
                                     } else {
                                         "CPF, CNPJ, celular, e-mail ou chave aleatória. Confira com cuidado: o dinheiro vai para esta chave."
                                     },
-                                    modifier = if (pixKeyError) {
+                                    modifier = if (pixKeyError || landlineRefused) {
                                         Modifier.semantics { liveRegion = LiveRegionMode.Assertive }
                                     } else {
                                         Modifier
                                     },
                                 )
                             },
-                            isError = pixKeyError,
+                            isError = pixKeyError || landlineRefused,
                             enabled = canEdit,
                             singleLine = true,
                             modifier = Modifier.fillMaxWidth(),
@@ -670,7 +681,7 @@ fun SettingsPanel(
                         onClick = {
                             if (paymentMode == "PIX") {
                                 // A chave já salva aparece no campo sem máscara; salvar de novo não pode recusá-la.
-                                val normalized = pixKey.trim().takeIf { it.isNotEmpty() && it == preferences.pixKey }
+                                val normalized = pixKey.trim().takeIf { it.isNotEmpty() && it == preferences.pixKey && !isLandlinePixKey(it) }
                                     ?: normalizePixKey(pixKey)
                                 if (normalized == null) {
                                     pixKeyError = true

@@ -99,8 +99,6 @@ internal fun AgendaSectionLabel(text: String, modifier: Modifier = Modifier) {
         text = text.uppercase(AGENDA_LOCALE),
         style = MaterialTheme.typography.labelMedium,
         color = MaterialTheme.colorScheme.onSurfaceVariant,
-        maxLines = 1,
-        overflow = TextOverflow.Ellipsis,
         modifier = modifier,
     )
 }
@@ -622,8 +620,6 @@ internal fun EncaixeSlotControls(
                             fontWeight = FontWeight.Bold,
                         ),
                         color = MaterialTheme.colorScheme.onPrimary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
                     )
                 }
             }

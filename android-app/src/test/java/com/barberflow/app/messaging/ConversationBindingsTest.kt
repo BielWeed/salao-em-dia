@@ -1211,4 +1211,72 @@ class ConversationBindingsTest {
         assertNull("pedido HUMAN sem resposta pausado por limite fica intacto", bindings.pullBackFutureMarksIfNeeded(humanLimit, now))
         assertEquals(farAhead, bindings.get(id)!!.pausedAt)
     }
+
+    @Test fun `observe label block delivers cancelled pending confirmations outside the transaction only when committed`() = runBlocking {
+        val observedLeft = mutableListOf<String>()
+        val received = mutableListOf<Pair<String?, List<String>>>()
+        val callbackInTx = mutableListOf<Boolean>()
+        val withCallbacks = ConversationBindings(
+            db,
+            onLeftWaiting = { observedLeft += it },
+            onLabelBlockedConfirmations = { clientId, confirmations ->
+                received += clientId to confirmations.map { it.id }
+                callbackInTx += db.inTransaction()
+            },
+        )
+
+        bindings.observe(id, "Maria Antiga", 10)
+        assertTrue(bindings.link(id, "c1"))
+        assertTrue(bindings.resume(id, 20))
+        db.dao().enqueue(OutboxEntity("reply:c1-pending", id, "Horário confirmado", "confirm:c1-pending|a:apt-1"))
+        db.dao().enqueue(OutboxEntity("reply:c1-sent", id, "Horário anterior", "confirm:c1-sent|a:apt-2", state = "SENT", attempts = 1))
+        db.dao().enqueue(OutboxEntity("reply:c1-plain", id, "Escolha um horário", "reply:c1-plain"))
+
+        // Mudança de rótulo sem marcador não bloqueia nem dispara callback.
+        withCallbacks.observe(id, "Maria Nova", 25)
+        assertFalse(bindings.get(id)!!.blocked)
+        assertTrue(observedLeft.isEmpty())
+        assertTrue(received.isEmpty())
+        assertEquals("PENDING", db.dao().outboxMessage("reply:c1-pending")?.state)
+
+        // Bloqueio pelo nome entrega só confirmações PENDING fora da transação, depois do commit.
+        salvarMarcador("k-cb-bloq", "Bloqueado")
+        withCallbacks.observe(id, "Bloqueado", 30)
+        assertTrue(bindings.get(id)!!.blocked)
+        assertEquals(listOf(id), observedLeft)
+        assertEquals(listOf("c1" to listOf("reply:c1-pending")), received)
+        assertEquals("callback precisa rodar fora da transação", listOf(false), callbackInTx)
+        assertEquals("CANCELLED", db.dao().outboxMessage("reply:c1-pending")?.state)
+        assertEquals("CANCELLED", db.dao().outboxMessage("reply:c1-plain")?.state)
+        assertEquals("SENT", db.dao().outboxMessage("reply:c1-sent")?.state)
+
+        // Observar a mesma conversa de novo não repete os callbacks.
+        withCallbacks.observe(id, "Bloqueado", 35)
+        assertEquals(listOf(id), observedLeft)
+        assertEquals(1, received.size)
+
+        // Rollback na transação não dispara onLeftWaiting nem onLabelBlockedConfirmations.
+        bindings.observe(other, "Outra Antiga", 10)
+        assertTrue(bindings.link(other, "c2"))
+        assertTrue(bindings.resume(other, 20))
+        db.dao().enqueue(OutboxEntity("reply:c2-pending", other, "Horário confirmado", "confirm:c2-pending|a:apt-3"))
+        salvarMarcador("k-cb-bloq-rb", "Bloqueado Rollback")
+        db.openHelper.writableDatabase.execSQL(
+            "CREATE TRIGGER fail_cb_label_cancel BEFORE UPDATE ON outbox BEGIN SELECT RAISE(ABORT, 'falha'); END",
+        )
+        try {
+            assertTrue(runCatching { withCallbacks.observe(other, "Bloqueado Rollback", 40) }.isFailure)
+        } finally {
+            db.openHelper.writableDatabase.execSQL("DROP TRIGGER IF EXISTS fail_cb_label_cancel")
+        }
+        assertFalse(bindings.get(other)!!.blocked)
+        assertEquals("PENDING", db.dao().outboxMessage("reply:c2-pending")?.state)
+        assertEquals(listOf(id), observedLeft)
+        assertEquals(1, received.size)
+
+        // Chamador padrão (sem callback opcional) mantém o mesmo comportamento.
+        bindings.observe(other, "Bloqueado Rollback", 50)
+        assertTrue(bindings.get(other)!!.blocked)
+        assertEquals("CANCELLED", db.dao().outboxMessage("reply:c2-pending")?.state)
+    }
 }

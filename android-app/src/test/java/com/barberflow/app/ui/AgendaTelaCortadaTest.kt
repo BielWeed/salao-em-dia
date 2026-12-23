@@ -153,6 +153,37 @@ class AgendaTelaCortadaTest : ShellHarness() {
         return findUnmergedTextNode(label)
     }
 
+    private fun ShellTestActivity.scrollTopWindowUntilVisible(label: String): SemanticsNode {
+        val maxBottom = roots(this).last().boundsInRoot.bottom
+        for (i in 0 until 25) {
+            val found = unmergedRoots(this).last().walk().firstOrNull { node ->
+                node.config.getOrNull(SemanticsProperties.Text).orEmpty().singleOrNull()?.text == label
+            }
+            if (found != null) {
+                val bounds = found.boundsInRoot
+                if (bounds.height > 0f && bounds.top >= 0f && bounds.bottom <= maxBottom + 1f) {
+                    return found
+                }
+            }
+            val scrollable = roots(this).last().walk().firstOrNull { node ->
+                node.config.contains(SemanticsProperties.VerticalScrollAxisRange) &&
+                    node.config.contains(SemanticsActions.ScrollBy)
+            } ?: break
+            val axis = scrollable.config[SemanticsProperties.VerticalScrollAxisRange]
+            if (axis.maxValue() - axis.value() <= 0.01f) break
+            val ok = scrollable.config[SemanticsActions.ScrollBy].action!!.invoke(0f, 180f)
+            if (!ok) break
+            repeat(3) { settle() }
+        }
+        return findUnmergedTextNode(label)
+    }
+
+    private fun ShellTestActivity.findClickableInTopWindow(label: String): SemanticsNode =
+        roots(this).last().walk().firstOrNull { node ->
+            node.config.contains(SemanticsActions.OnClick) &&
+                node.walk().any { child -> child.config.getOrNull(SemanticsProperties.Text).orEmpty().any { it.text == label } }
+        } ?: error("nenhum botão '$label' na janela de cima; textos: ${texts(this)}")
+
     private fun layoutMedido(node: SemanticsNode): TextLayoutResult {
         val results = mutableListOf<TextLayoutResult>()
         val ok = node.config.getOrNull(SemanticsActions.GetTextLayoutResult)?.action?.invoke(results) == true
@@ -370,6 +401,185 @@ class AgendaTelaCortadaTest : ShellHarness() {
             val aviso = "Sem horários livres neste dia. Escolha outra data."
             activity.shows(aviso)
             confereInteiro(activity.findUnmergedTextNode(aviso), "remarcar sem horários em 360dp 2.0x")
+        } finally {
+            agendaNowEpochMs = System::currentTimeMillis
+        }
+    }
+
+    @Test
+    fun `remarcar sheet keeps Cancelar agendamento phone and reschedule subtitle whole at 2_0x on 320dp`() {
+        agendaNowEpochMs = { fakeNow }
+        try {
+            seedWeek()
+            ShellTestActivity.fontScale = 2.0f
+
+            val activity = launch(AppNavigationState().navigate(Destination.Tab(MainTab.AGENDA)))
+            activity.scrollUntilVisible("João Marcelo")
+            activity.click("João Marcelo")
+            activity.shows("Confirmado", "(34) 99333-0001", "Cancelar agendamento")
+
+            val density = activity.resources.displayMetrics.density
+            confereInteiro(activity.scrollTopWindowUntilVisible("(34) 99333-0001"), "telefone na folha 320dp 2.0x")
+            confereInteiro(activity.scrollTopWindowUntilVisible("Cancelar agendamento"), "botão Cancelar agendamento 320dp 2.0x")
+            val cancelarBtn = activity.findClickableInTopWindow("Cancelar agendamento")
+            assertTrue("Cancelar agendamento >= 48dp", cancelarBtn.size.height / density >= 47.5f)
+
+            activity.click("Remarcar horário")
+            val subtitulo = "João Marcelo · Corte completo · Lucas"
+            val marcado = "Marcado para Hoje, 24 de mar às 10:00"
+            activity.shows(subtitulo, marcado)
+            confereInteiro(activity.findUnmergedTextNode(subtitulo), "subtítulo Remarcar 320dp 2.0x")
+            confereInteiro(activity.findUnmergedTextNode(marcado), "horário original Remarcar 320dp 2.0x")
+        } finally {
+            agendaNowEpochMs = System::currentTimeMillis
+        }
+    }
+
+    @Config(sdk = [34], qualifiers = "w360dp-h800dp-xhdpi")
+    @Test
+    fun `remarcar sheet keeps Cancelar agendamento and reschedule subtitle whole at 1_5x and 2_0x on 360dp`() {
+        agendaNowEpochMs = { fakeNow }
+        try {
+            seedWeek()
+            val subtitulo = "João Marcelo · Corte completo · Lucas"
+            for (escala in listOf(1.5f, 2.0f)) {
+                ShellTestActivity.fontScale = escala
+                val activity = if (controller == null) {
+                    launch(AppNavigationState().navigate(Destination.Tab(MainTab.AGENDA)))
+                } else {
+                    relaunch(AppNavigationState().navigate(Destination.Tab(MainTab.AGENDA)))
+                }
+                activity.scrollUntilVisible("João Marcelo")
+                activity.click("João Marcelo")
+                activity.shows("Confirmado", "(34) 99333-0001", "Cancelar agendamento")
+
+                confereInteiro(activity.scrollTopWindowUntilVisible("(34) 99333-0001"), "telefone 360dp ${escala}x")
+                confereInteiro(activity.scrollTopWindowUntilVisible("Cancelar agendamento"), "Cancelar agendamento 360dp ${escala}x")
+
+                activity.click("Remarcar horário")
+                activity.shows(subtitulo)
+                confereInteiro(activity.findUnmergedTextNode(subtitulo), "subtítulo Remarcar 360dp ${escala}x")
+            }
+        } finally {
+            agendaNowEpochMs = System::currentTimeMillis
+        }
+    }
+
+    @Test
+    fun `back to today row and week range label stay whole at 2_0x on 320dp`() {
+        agendaNowEpochMs = { fakeNow }
+        try {
+            seedWeek()
+            ShellTestActivity.fontScale = 2.0f
+
+            val activity = launch(AppNavigationState().navigate(Destination.Tab(MainTab.AGENDA)))
+            activity.shows("Agenda", "Semana")
+            activity.click("Semana")
+            val faixaSemana = "Semana de 24 a 30 de mar"
+            activity.shows(faixaSemana)
+            confereInteiro(activity.scrollUntilVisible(faixaSemana), "faixa de semana em hoje 320dp 2.0x")
+
+            activity.scrollToTop()
+            val chip25 = activity.scrollDayStripToChip("Ter, dia 25")
+            check(chip25.config[SemanticsActions.OnClick].action!!.invoke()) { "chip dia 25 recusou o toque" }
+            settle()
+
+            activity.shows(faixaSemana, "Ir para hoje")
+            val density = activity.resources.displayMetrics.density
+            val irParaHojeSemana = activity.scrollUntilVisible("Ir para hoje")
+            val labelSemana = activity.findUnmergedTextNode(faixaSemana)
+            confereInteiro(labelSemana, "faixa de semana com Ir para hoje 320dp 2.0x")
+            confereInteiro(irParaHojeSemana, "botão Ir para hoje em Semana 320dp 2.0x")
+            val btnSemana = activity.findClickableInTopWindow("Ir para hoje")
+            assertTrue("Ir para hoje >= 48dp", btnSemana.size.height / density >= 47.5f)
+            assertTrue(
+                "em 320dp/2.0x Ir para hoje desce abaixo do rótulo de semana: label=${labelSemana.boundsInRoot}, btn=${btnSemana.boundsInRoot}",
+                btnSemana.boundsInRoot.top >= labelSemana.boundsInRoot.bottom - 1f,
+            )
+
+            activity.scrollToTop()
+            activity.click("Dia")
+            val amanha = "Amanhã, 25 de mar"
+            activity.shows(amanha, "Ir para hoje")
+            val irParaHojeDia = activity.scrollUntilVisible("Ir para hoje")
+            val labelDia = activity.findUnmergedTextNode(amanha)
+            confereInteiro(labelDia, "Amanhã com Ir para hoje 320dp 2.0x")
+            confereInteiro(irParaHojeDia, "botão Ir para hoje em Dia 320dp 2.0x")
+            activity.click("Ir para hoje")
+            activity.doesNotShow("Ir para hoje")
+        } finally {
+            agendaNowEpochMs = System::currentTimeMillis
+        }
+    }
+
+    @Config(sdk = [34], qualifiers = "w360dp-h800dp-xhdpi")
+    @Test
+    fun `back to today row stacks at 2_0x on 360dp and stays side by side at 1_0x`() {
+        agendaNowEpochMs = { fakeNow }
+        try {
+            seedWeek()
+            val faixaSemana = "Semana de 24 a 30 de mar"
+
+            ShellTestActivity.fontScale = 2.0f
+            val large = launch(AppNavigationState().navigate(Destination.Tab(MainTab.AGENDA)))
+            large.shows("Agenda", "Semana")
+            large.click("Semana")
+            val chip25Large = large.scrollDayStripToChip("Ter, dia 25")
+            check(chip25Large.config[SemanticsActions.OnClick].action!!.invoke()) { "chip dia 25 recusou o toque" }
+            settle()
+            large.shows(faixaSemana, "Ir para hoje")
+            val irLarge = large.scrollUntilVisible("Ir para hoje")
+            val labelLarge = large.findUnmergedTextNode(faixaSemana)
+            confereInteiro(labelLarge, "faixa de semana 360dp 2.0x")
+            confereInteiro(irLarge, "Ir para hoje 360dp 2.0x")
+            val btnLarge = large.findClickableInTopWindow("Ir para hoje")
+            assertTrue(
+                "em 360dp/2.0x Ir para hoje desce abaixo da faixa: label=${labelLarge.boundsInRoot}, btn=${btnLarge.boundsInRoot}",
+                btnLarge.boundsInRoot.top >= labelLarge.boundsInRoot.bottom - 1f,
+            )
+
+            ShellTestActivity.fontScale = 1.0f
+            val normal = relaunch(AppNavigationState().navigate(Destination.Tab(MainTab.AGENDA)))
+            normal.shows("Agenda", "Semana")
+            normal.click("Semana")
+            val chip25Normal = normal.findDayChip("Ter, dia 25")
+            check(chip25Normal.config[SemanticsActions.OnClick].action!!.invoke()) { "chip dia 25 recusou o toque" }
+            settle()
+            normal.shows(faixaSemana, "Ir para hoje")
+            val labelNormal = normal.findUnmergedTextNode(faixaSemana)
+            val btnNormal = normal.findClickableInTopWindow("Ir para hoje")
+            confereInteiro(labelNormal, "faixa de semana 360dp 1.0x")
+            confereInteiro(normal.findUnmergedTextNode("Ir para hoje"), "Ir para hoje 360dp 1.0x")
+            assertTrue(
+                "em 360dp/1.0x Ir para hoje continua ao lado da faixa: label=${labelNormal.boundsInRoot}, btn=${btnNormal.boundsInRoot}",
+                btnNormal.boundsInRoot.left >= labelNormal.boundsInRoot.right - 1f &&
+                    btnNormal.boundsInRoot.top < labelNormal.boundsInRoot.bottom,
+            )
+        } finally {
+            agendaNowEpochMs = System::currentTimeMillis
+        }
+    }
+
+    @Test
+    fun `week day section header stays whole at 2_0x on 320dp`() {
+        val tuesday = monday.plusDays(1)
+        agendaNowEpochMs = { fakeNow }
+        try {
+            runBlocking {
+                db.dao().saveProfessional(ProfessionalEntity("p1", "Lucas"))
+                db.dao().saveService(ServiceEntity("s1", "Barba", 30, 3_500L))
+                db.dao().saveClient(ClientEntity("c1", "Renato Silva", "34993330009"))
+                db.dao().insertAppointment(
+                    AppointmentEntity("a-tue", "c1", "p1", "s1", epoch(tuesday, 10), epoch(tuesday, 10, 30), "CONFIRMED"),
+                )
+            }
+            ShellTestActivity.fontScale = 2.0f
+            val activity = launch(AppNavigationState().navigate(Destination.Tab(MainTab.AGENDA)))
+            activity.shows("Agenda", "Semana")
+            activity.click("Semana")
+            val cabecalhoDia = "AMANHÃ, 25 DE MAR"
+            activity.shows("Semana de 24 a 30 de mar")
+            confereInteiro(activity.scrollUntilVisible(cabecalhoDia), "cabeçalho de dia na semana 320dp 2.0x")
         } finally {
             agendaNowEpochMs = System::currentTimeMillis
         }

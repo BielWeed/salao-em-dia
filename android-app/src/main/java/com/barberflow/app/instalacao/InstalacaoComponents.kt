@@ -66,6 +66,7 @@ import com.barberflow.app.diagnostics.DiagnosticReport
 import com.barberflow.app.diagnostics.DiagnosticSafetySnapshot
 import com.barberflow.app.messaging.MessagingSettings
 import com.barberflow.app.messaging.isAndroidSupportedForRobot
+import com.barberflow.app.ui.AoLadoOuEmbaixo
 import com.barberflow.app.ui.shell.Destination
 import com.barberflow.app.ui.theme.BarberColors
 import kotlinx.coroutines.CancellationException
@@ -436,102 +437,105 @@ internal fun RobotToggleRow(
     }
 
     Column(modifier = modifier.fillMaxWidth()) {
-        Row(
-            modifier = rowModifier.padding(horizontal = 16.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            val labelSectionModifier = if (!state.switchEnabled && fixDestination != null) {
-                Modifier
-                    .weight(1f)
-                    .heightIn(min = 48.dp)
-                    .clickable(enabled = !busy, role = Role.Button) { onFix(fixDestination) }
-            } else {
-                Modifier.weight(1f)
-            }
-            Row(
-                modifier = labelSectionModifier,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Box(
-                    modifier = Modifier.size(24.dp),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.PowerSettingsNew,
-                        contentDescription = null,
-                        modifier = Modifier.size(20.dp),
-                        tint = if (state.checked) BarberColors.Ok else MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
+        // Em tela estreita com letra 2x a chave desce em vez de partir "desconectado" no meio.
+        AoLadoOuEmbaixo(
+            principal = {
+                val labelSectionModifier = if (!state.switchEnabled && fixDestination != null) {
+                    Modifier
+                        .heightIn(min = 48.dp)
+                        .clickable(enabled = !busy, role = Role.Button) { onFix(fixDestination) }
+                } else {
+                    Modifier
                 }
-                Spacer(Modifier.width(12.dp))
-                Column(
-                    modifier = Modifier.weight(1f),
-                    verticalArrangement = Arrangement.spacedBy(2.dp, Alignment.CenterVertically),
+                Row(
+                    modifier = labelSectionModifier,
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text(
-                        text = "Robô ligado",
-                        style = MaterialTheme.typography.titleMedium.copy(fontSize = 15.sp),
-                        color = MaterialTheme.colorScheme.onSurface,
-                    )
-                    if (state.switchEnabled && fixDestination != null) {
-                        Box(
-                            modifier = Modifier
-                                .heightIn(min = 48.dp)
-                                .clickable(enabled = !busy, role = Role.Button) { onFix(fixDestination) },
-                            contentAlignment = Alignment.CenterStart,
-                        ) {
+                    Box(
+                        modifier = Modifier.size(24.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.PowerSettingsNew,
+                            contentDescription = null,
+                            modifier = Modifier.size(20.dp),
+                            tint = if (state.checked) BarberColors.Ok else MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Spacer(Modifier.width(12.dp))
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(2.dp, Alignment.CenterVertically),
+                    ) {
+                        Text(
+                            text = "Robô ligado",
+                            style = MaterialTheme.typography.titleMedium.copy(fontSize = 15.sp),
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
+                        if (state.switchEnabled && fixDestination != null) {
+                            Box(
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .clickable(enabled = !busy, role = Role.Button) { onFix(fixDestination) },
+                                contentAlignment = Alignment.CenterStart,
+                            ) {
+                                Text(
+                                    text = state.subtitle,
+                                    style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp, lineHeight = 16.sp),
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                )
+                            }
+                        } else {
                             Text(
                                 text = state.subtitle,
                                 style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp, lineHeight = 16.sp),
-                                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                color = if (fixDestination != null) {
+                                    MaterialTheme.colorScheme.onPrimaryContainer
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                },
                             )
                         }
-                    } else {
-                        Text(
-                            text = state.subtitle,
-                            style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp, lineHeight = 16.sp),
-                            color = if (fixDestination != null) {
-                                MaterialTheme.colorScheme.onPrimaryContainer
-                            } else {
-                                MaterialTheme.colorScheme.onSurfaceVariant
-                            },
-                        )
                     }
                 }
-            }
-            Spacer(Modifier.width(12.dp))
-            val switchBoxModifier = if (lockedWithFix) {
-                Modifier
-                    .heightIn(min = 48.dp)
-                    .toggleable(
-                        value = state.checked,
-                        enabled = false,
-                        role = Role.Switch,
-                        onValueChange = {},
+            },
+            lateral = {
+                val switchBoxModifier = if (lockedWithFix) {
+                    Modifier
+                        .heightIn(min = 48.dp)
+                        .toggleable(
+                            value = state.checked,
+                            enabled = false,
+                            role = Role.Switch,
+                            onValueChange = {},
+                        )
+                        .semantics { contentDescription = "Robô ligado" }
+                } else {
+                    Modifier
+                }
+                Box(
+                    modifier = switchBoxModifier,
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Switch(
+                        checked = state.checked,
+                        onCheckedChange = null,
+                        enabled = toggleEnabled,
+                        colors = SwitchDefaults.colors(
+                            checkedThumbColor = MaterialTheme.colorScheme.onPrimary,
+                            checkedTrackColor = MaterialTheme.colorScheme.primary,
+                            checkedBorderColor = MaterialTheme.colorScheme.primary,
+                            uncheckedThumbColor = MaterialTheme.colorScheme.surface,
+                            uncheckedTrackColor = MaterialTheme.colorScheme.surfaceVariant,
+                            uncheckedBorderColor = MaterialTheme.colorScheme.outline,
+                        ),
                     )
-                    .semantics { contentDescription = "Robô ligado" }
-            } else {
-                Modifier
-            }
-            Box(
-                modifier = switchBoxModifier,
-                contentAlignment = Alignment.Center,
-            ) {
-                Switch(
-                    checked = state.checked,
-                    onCheckedChange = null,
-                    enabled = toggleEnabled,
-                    colors = SwitchDefaults.colors(
-                        checkedThumbColor = MaterialTheme.colorScheme.onPrimary,
-                        checkedTrackColor = MaterialTheme.colorScheme.primary,
-                        checkedBorderColor = MaterialTheme.colorScheme.primary,
-                        uncheckedThumbColor = MaterialTheme.colorScheme.surface,
-                        uncheckedTrackColor = MaterialTheme.colorScheme.surfaceVariant,
-                        uncheckedBorderColor = MaterialTheme.colorScheme.outline,
-                    ),
-                )
-            }
-        }
+                }
+            },
+            modifier = rowModifier.padding(horizontal = 16.dp, vertical = 10.dp),
+            vao = 12.dp,
+            recuoEmbaixo = 36.dp,
+        )
         if (state.canForcePause) {
             TextButton(
                 onClick = onForcePause,
@@ -577,33 +581,37 @@ internal fun InstalacaoActionRow(
             )
         }
         Spacer(Modifier.width(12.dp))
-        Column(
+        // Com letra grande o rótulo ("Atenção") desce em vez de partir o título ("Funcionamento") no meio da palavra.
+        AoLadoOuEmbaixo(
+            principal = {
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        text = title,
+                        style = MaterialTheme.typography.titleMedium.copy(fontSize = 15.sp),
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                    if (!subtitle.isNullOrBlank()) {
+                        Text(
+                            text = subtitle,
+                            style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp, lineHeight = 16.sp),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            },
+            lateral = {
+                if (!trailingLabel.isNullOrBlank()) {
+                    Text(
+                        text = trailingLabel,
+                        style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+                        color = trailingColor,
+                    )
+                }
+            },
             modifier = Modifier.weight(1f),
-            verticalArrangement = Arrangement.spacedBy(2.dp),
-        ) {
-            Text(
-                text = title,
-                style = MaterialTheme.typography.titleMedium.copy(fontSize = 15.sp),
-                color = MaterialTheme.colorScheme.onSurface,
-            )
-            if (!subtitle.isNullOrBlank()) {
-                Text(
-                    text = subtitle,
-                    style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp, lineHeight = 16.sp),
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-        }
-        if (!trailingLabel.isNullOrBlank()) {
-            Spacer(Modifier.width(8.dp))
-            Text(
-                text = trailingLabel,
-                style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
-                color = trailingColor,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
+            vao = 8.dp,
+            vaoEmbaixo = 2.dp,
+        )
         Spacer(Modifier.width(4.dp))
         Icon(
             imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,

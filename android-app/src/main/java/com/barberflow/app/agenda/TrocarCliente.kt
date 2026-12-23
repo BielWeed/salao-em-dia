@@ -5,6 +5,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -47,6 +48,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -60,6 +62,8 @@ import androidx.compose.ui.unit.sp
 import com.barberflow.app.barbearia.formatPhone
 import com.barberflow.app.barbearia.sortClientsForDisplay
 import com.barberflow.app.data.ClientEntity
+import com.barberflow.app.ui.AoLadoOuEmbaixo
+import com.barberflow.app.ui.DicaDaBusca
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -165,8 +169,7 @@ internal fun TrocarClienteStep(
                     text = "Trocar cliente",
                     style = MaterialTheme.typography.titleLarge,
                     color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
                 )
             }
         }
@@ -176,8 +179,6 @@ internal fun TrocarClienteStep(
                 text = "$currentClientName · $serviceName · $professionalName",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.padding(start = 24.dp, end = 24.dp, top = 14.dp),
             )
         }
@@ -203,11 +204,7 @@ internal fun TrocarClienteStep(
                     onValueChange = onSearchChange,
                     enabled = enabled,
                     placeholder = {
-                        Text(
-                            text = "Buscar por nome",
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
+                        DicaDaBusca(texto = "Buscar por nome", curta = "Buscar")
                     },
                     leadingIcon = { Icon(Icons.Outlined.Search, contentDescription = null) },
                     trailingIcon = if (searchQuery.isNotEmpty()) {
@@ -316,44 +313,51 @@ internal fun TrocarClienteStep(
                             )
                         }
                         Spacer(Modifier.width(12.dp))
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = displayName,
-                                style = MaterialTheme.typography.titleMedium,
-                                color = if (isCurrent) {
-                                    MaterialTheme.colorScheme.onSurfaceVariant
-                                } else {
-                                    MaterialTheme.colorScheme.onSurface
-                                },
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            if (formattedPhone.isNotEmpty()) {
-                                Text(
-                                    text = formattedPhone,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
-                        }
-                        if (isCurrent) {
-                            Spacer(Modifier.width(8.dp))
-                            Surface(
-                                shape = CircleShape,
-                                color = MaterialTheme.colorScheme.surfaceVariant,
-                            ) {
-                                Text(
-                                    text = "atual",
-                                    style = MaterialTheme.typography.labelMedium.copy(letterSpacing = 0.sp),
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 1,
-                                    softWrap = false,
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-                                )
-                            }
-                        }
+                        AoLadoOuEmbaixo(
+                            principal = {
+                                Column {
+                                    Text(
+                                        text = displayName,
+                                        style = MaterialTheme.typography.titleMedium,
+                                        color = if (isCurrent) {
+                                            MaterialTheme.colorScheme.onSurfaceVariant
+                                        } else {
+                                            MaterialTheme.colorScheme.onSurface
+                                        },
+                                        maxLines = if (LocalDensity.current.fontScale > 1f) 2 else 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    if (formattedPhone.isNotEmpty()) {
+                                        Text(
+                                            text = formattedPhone,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.width(IntrinsicSize.Max),
+                                        )
+                                    }
+                                }
+                            },
+                            lateral = {
+                                if (isCurrent) {
+                                    Surface(
+                                        shape = CircleShape,
+                                        color = MaterialTheme.colorScheme.surfaceVariant,
+                                    ) {
+                                        Text(
+                                            text = "atual",
+                                            style = MaterialTheme.typography.labelMedium.copy(letterSpacing = 0.sp),
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            softWrap = false,
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                                        )
+                                    }
+                                }
+                            },
+                            modifier = Modifier.weight(1f),
+                            vao = 8.dp,
+                            vaoEmbaixo = 4.dp,
+                        )
                     }
                     if (!isLast) {
                         HorizontalDivider(

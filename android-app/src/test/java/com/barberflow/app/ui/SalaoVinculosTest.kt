@@ -594,6 +594,42 @@ class SalaoVinculosTest : ShellHarness() {
     }
 
     @Test
+    fun `rotating while a change of who does a service fails says so inside the sheet`() {
+        semear()
+        abrir(vinculos = { db.dao().professionalServices() })
+        clicar("Manicure")
+        espera("os vínculos precisam chegar") { !desligado("Bia") }
+        clicar("Bia")
+        db.openHelper.writableDatabase.execSQL(
+            "CREATE TRIGGER falha_vinculo BEFORE DELETE ON professional_services BEGIN SELECT RAISE(ABORT, 'disk full'); END",
+        )
+        girarGravando("Salvar serviço")
+        val erro = "Não foi possível salvar. Seus dados anteriores foram preservados."
+        ficaNaTela(erro)
+        mostra("Editar serviço")
+        val tras = janelas().first().semanticsOwner.rootSemanticsNode.walk()
+            .flatMap { it.config.getOrNull(SemanticsProperties.Text).orEmpty() }.map { it.text }.toList()
+        assertFalse("o erro não pode ficar atrás da folha: $tras", tras.any { it.contains(erro) })
+        assertEquals(listOf("p1"), quemFaz("s1"))
+    }
+
+    @Test
+    fun `rotating while saving a service whose chosen professional was just deleted closes the sheet`() {
+        semear()
+        abrir(vinculos = { db.dao().professionalServices() })
+        clicar("Manicure")
+        espera("os vínculos precisam chegar") { !desligado("Bia") }
+        clicar("Bia")
+        escrever("Nome do serviço", "Manicure completa")
+        girarGravando("Salvar serviço") {
+            db.openHelper.writableDatabase.execSQL("DELETE FROM professionals WHERE id = 'p2'")
+        }
+        naoMostra("Editar serviço", "Sair sem salvar?")
+        assertEquals("Manicure completa", runBlocking { db.dao().service("s1") }!!.name)
+        assertEquals(listOf("p1"), quemFaz("s1"))
+    }
+
+    @Test
     fun `rotating while removing the only hours of who does the services still warns the robot cannot book`() {
         semearComJornada()
         abrir(vinculos = { db.dao().professionalServices() })
@@ -691,10 +727,10 @@ class SalaoVinculosTest : ShellHarness() {
     }
 
     /** Toca em gravar com o banco ocupado e gira a tela antes de a gravação conseguir terminar. */
-    private fun girarGravando(rotulo: String) {
+    private fun girarGravando(rotulo: String, antesDeGravar: () -> Unit = {}) {
         val soltar = CountDownLatch(1)
         val ocupado = CountDownLatch(1)
-        val dono = thread { db.runInTransaction { ocupado.countDown(); soltar.segura() } }
+        val dono = thread { db.runInTransaction { ocupado.countDown(); soltar.segura(); antesDeGravar() } }
         try {
             assertTrue(ocupado.await(10, TimeUnit.SECONDS))
             clicar(rotulo)

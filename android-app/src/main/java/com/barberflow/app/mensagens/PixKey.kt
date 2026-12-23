@@ -18,12 +18,14 @@ private val EMAIL_REGEX = Regex(
         "([A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?\\.)+[A-Za-z]{2,}$",
 )
 private val PHONE_CHARS = Regex("^\\+?[\\d\\s()\\-]+$")
-// Só os jeitos em que se escreve telefone daqui: [55] DDD (com ou sem parênteses) e 9 + 4 + 4 ou 4 + 4 números. Contar os dígitos
+// Só os jeitos em que se escreve celular daqui: [55] DDD (com ou sem parênteses) e 9 + 4 + 4 números, ou
+// 3 + 3 + 3 separados. Contar os dígitos
 // não basta: com um a mais, "55 99234-56780" vira um telefone que existe, de outra pessoa.
-private val BRAZILIAN_PHONE = Regex(
-    "^(?:(\\+?55)([\\s-]*))?(?:\\(\\s*(\\d{2})\\s*\\)|(\\d{2}))([\\s-]*)" +
-        "(9[\\s-]*\\d{4}[\\s-]*\\d{4}|[2-5]\\d{3}[\\s-]*\\d{4})$",
-)
+private const val COUNTRY_AND_AREA = "^(?:\\+?55[\\s-]*)?(?:\\(\\s*(\\d{2})\\s*\\)|(\\d{2}))[\\s-]*"
+private val CELLPHONE = Regex("$COUNTRY_AND_AREA(9[\\s-]*\\d{4}[\\s-]*\\d{4}|9\\d{2}[\\s-]+\\d{3}[\\s-]+\\d{3})$")
+private val LANDLINE = Regex("$COUNTRY_AND_AREA([2-5]\\d{3}[\\s-]*\\d{4})$")
+// "+34 99999-1234" ou "+5 34 99999-1234": o 55 ficou faltando. Com o "+", 34 e 53 viram Espanha e Cuba.
+private val PLUS_WITHOUT_55 = Regex("^\\+5?(\\d{2})9\\d{8}$")
 private val AREA_CODES = (
     (11..19) + listOf(21, 22, 24, 27, 28) + (31..35) + listOf(37, 38) + (41..49) + listOf(51, 53, 54, 55) + (61..69) +
         listOf(71, 73, 74, 75, 77, 79) + (81..89) + (91..99)
@@ -55,8 +57,9 @@ internal fun normalizePixKey(raw: String): String? {
     val digits = trimmed.filter { it.isDigit() }
     // "+" ou parênteses só existem em telefone: uma leitura só.
     if (trimmed.startsWith('+') && !digits.startsWith("55")) {
-        // Nenhum código de país começa com 0 (E.164: +[1-9]...).
-        return if (digits.length in 10..15 && digits[0] != '0') "+$digits" else null
+        if (PLUS_WITHOUT_55.matchEntire("+$digits")?.groupValues?.get(1) in AREA_CODES) return null
+        // Nenhum código de país começa com 0 (E.164: +[1-9]...). 14 números é o +55 com um a mais: "+595 34 99999-1234".
+        return if (digits.length in 10..13 && digits[0] != '0') "+$digits" else null
     }
     if (trimmed.startsWith('+') || '(' in trimmed || ')' in trimmed) return brazilianPhone(trimmed)
 
@@ -74,20 +77,17 @@ internal fun normalizePixKey(raw: String): String? {
     }
 }
 
-/** Celular ou fixo brasileiro com DDD que existe, com ou sem o 55 na frente. */
+/** Celular brasileiro com DDD que existe, com ou sem o 55 na frente. */
 private fun brazilianPhone(raw: String): String? {
-    val match = BRAZILIAN_PHONE.matchEntire(raw) ?: return null
-    val (country, afterCountry, areaInParens, bareArea, afterArea, rest) = match.destructured
+    val (areaInParens, bareArea, number) = CELLPHONE.matchEntire(raw)?.destructured ?: return null
     val area = areaInParens + bareArea
-    if (area !in AREA_CODES) return null
-    val number = rest.filter { it.isDigit() }
-    // "55" sem "+" antes de um fixo também pode ser o DDD 55 de um celular com um número a mais: "55 9 9…" ou "55 19…".
-    // Só passa se não houver um 9 nesse lugar, ou se o DDD vier separado.
-    if (country == "55" && number.length == 8 && bareArea.isNotEmpty()) {
-        val areaAlone = afterCountry.isNotEmpty() && afterArea.isNotEmpty()
-        if (bareArea[0] == '9' || (bareArea[1] == '9' && !areaAlone)) return null
-    }
-    return "+55$area$number"
+    return if (area in AREA_CODES) "+55$area${number.filter { it.isDigit() }}" else null
+}
+
+/** Telefone fixo: o Pix só aceita chave de CELULAR, então o cliente nunca conseguiria pagar para ele. Só serve para explicar a recusa. */
+internal fun isLandlinePixKey(raw: String): Boolean {
+    val (areaInParens, bareArea) = LANDLINE.matchEntire(raw.trim())?.destructured ?: return false
+    return areaInParens + bareArea in AREA_CODES
 }
 
 private fun looksLikeCellphone(digits: String): Boolean =

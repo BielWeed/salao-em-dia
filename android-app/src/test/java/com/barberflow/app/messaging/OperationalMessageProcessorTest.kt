@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.room.Room
 import androidx.sqlite.db.SimpleSQLiteQuery
 import androidx.test.core.app.ApplicationProvider
+import com.barberflow.app.contatos.preBlockId
 import com.barberflow.app.data.*
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
@@ -4087,6 +4088,341 @@ class OperationalMessageProcessorTest {
             assertTrue(settings.isConfirmationWarningRecorded("reply:ev-own-stale-tx"))
             assertEquals("StaleBatchException não pode duplicar o aviso", 1, settings.dismissedConfirmationWarnings.size)
             assertTrue(settings.dismissedConfirmationWarnings.single().message.contains("Caio Rocha"))
+        } finally {
+            settings.setListenerConnected(false)
+            settings.clearLocalData()
+        }
+    }
+
+    // ---- Bloqueio pelo nome novo com confirmação pendente na fila ---------------------------------------------------
+
+    private suspend fun savePreBlockMarker(label: String, seed: String): String {
+        val markerId = preBlockId(seed)
+        db.dao().saveMessagingBinding(
+            MessagingBindingEntity(
+                conversationId = markerId,
+                displayLabel = label,
+                clientId = null,
+                paused = true,
+                lastSeenAt = 0L,
+                blocked = true,
+                pausedAt = 0L,
+            ),
+        )
+        return markerId
+    }
+
+    private fun batchWithLabel(chatId: String, label: String, vararg events: OperationalEvent) =
+        OperationalBatch(chatId, OperationalIdentitySource.SHORTCUT, label, events.toList())
+
+    @Test fun `label block with pending confirmation cancels it, warns once with client name, never replies and does not repeat`() = runBlocking {
+        var t = clock + 1_000L
+        val settings = MessagingSettings(context, now = { t }).apply {
+            clearLocalData()
+            operationalEnabled = true
+            paused = false
+            setListenerConnected(true)
+        }
+        try {
+            db.dao().saveClient(ClientEntity("client", "Henrique Bastos", ""))
+            advanceSteps("lbl-warn-", listOf("oi", "1", "1", "1", "1", "2"))
+            assertEquals("REVIEW", db.dao().conversation(chat)?.step)
+
+            val repliesBefore = fake.sent.size
+            var snapshotValid = true
+            val confirmAt = t
+            val confirmEvent = event("ev-lbl-confirm", "1", time = confirmAt)
+            assertNull(
+                OperationalMessageProcessor(
+                    db = db,
+                    adapter = fake,
+                    enabled = { true },
+                    now = { t },
+                    settings = settings,
+                    replyPacing = ReplyPacing { snapshotValid = false },
+                    snapshotCurrent = { snapshotValid },
+                ).process(batch(confirmEvent)),
+            )
+            assertEquals(1, db.dao().appointments().first().count { it.status == "CONFIRMED" })
+            assertEquals("PENDING", db.dao().outboxMessage("reply:ev-lbl-confirm")?.state)
+            assertEquals(repliesBefore, fake.sent.size)
+            assertTrue(settings.dismissedConfirmationWarnings.isEmpty())
+
+            val markerId = savePreBlockMarker("Rodrigo", "contato-rodrigo")
+            t += 2_000L
+            val warnedAt = t
+            val renamedBatch = batchWithLabel(chat, "Rodrigo", confirmEvent, event("ev-lbl-renamed", "Oi", time = t))
+            val proc = OperationalMessageProcessor(db, fake, { true }, now = { t }, settings = settings)
+
+            assertNull(proc.process(renamedBatch))
+
+            assertTrue(bindings.get(chat)!!.blocked)
+            assertEquals("Rodrigo", bindings.get(chat)!!.displayLabel)
+            assertNull("marcador sem cliente é consumido", bindings.get(markerId))
+            assertEquals("CANCELLED", db.dao().outboxMessage("reply:ev-lbl-confirm")?.state)
+            assertTrue(settings.isConfirmationWarningRecorded("reply:ev-lbl-confirm"))
+            assertEquals(1, settings.dismissedConfirmationWarnings.size)
+            val warning = settings.dismissedConfirmationWarnings.single()
+            assertTrue("aviso traz o cliente certo: ${warning.message}", warning.message.contains("Henrique Bastos"))
+            assertTrue(warning.message.contains("já foi gravada na agenda, mas não foi enviada"))
+            assertEquals(warnedAt, warning.recordedAt)
+            assertEquals("quem foi bloqueado não recebe mensagem", repliesBefore, fake.sent.size)
+
+            // Repetir o mesmo lote e observar de novo não repete o aviso nem envia nada.
+            t += 1_000L
+            assertNull(proc.process(renamedBatch))
+            assertEquals(1, settings.dismissedConfirmationWarnings.size)
+            assertEquals(warnedAt, settings.dismissedConfirmationWarnings.single().recordedAt)
+            assertEquals(repliesBefore, fake.sent.size)
+
+            assertEquals(1, settings.clearDismissedConfirmationWarnings())
+            t += 1_000L
+            assertNull(proc.process(renamedBatch))
+            assertTrue("repetir o lote bloqueado após limpar o aviso não o reabre", settings.dismissedConfirmationWarnings.isEmpty())
+            assertEquals(repliesBefore, fake.sent.size)
+        } finally {
+            settings.setListenerConnected(false)
+            settings.clearLocalData()
+        }
+    }
+
+    @Test fun `label block warns using session client fallback and skips already warned confirmation`() = runBlocking {
+        var t = clock + 1_000L
+        val settings = MessagingSettings(context, now = { t }).apply {
+            clearLocalData()
+            operationalEnabled = true
+            paused = false
+            setListenerConnected(true)
+        }
+        try {
+            val slotStart = t + 48 * 60 * 60_000L
+            fun proc() = OperationalMessageProcessor(db, fake, { true }, now = { t }, settings = settings)
+
+            // 1) Sem clientId no vínculo, mas com cliente na sessão: lê cliente e confirmação ANTES de apagar a sessão e avisa uma vez.
+            val chatSess = "wa:" + "5".repeat(64)
+            db.dao().saveClient(ClientEntity("client-sess", "Tiago Barros", ""))
+            db.dao().saveMessagingBinding(
+                MessagingBindingEntity(
+                    conversationId = chatSess,
+                    displayLabel = "Contato Sessão",
+                    clientId = null,
+                    paused = false,
+                    lastSeenAt = t - 5_000L,
+                    automationSince = t - 10_000L,
+                    lastProcessedAt = t - 5_000L,
+                ),
+            )
+            db.dao().saveConversation(
+                ConversationSessionEntity(chatSess, "client-sess", "COMPLETE", null, null, null, null, false, t - 5_000L, "bk-lbl-sess"),
+            )
+            db.dao().insertAppointment(
+                AppointmentEntity("apt-lbl-sess", "client-sess", "barber", "cut", slotStart, slotStart + 30 * 60_000L, "CONFIRMED"),
+            )
+            db.dao().enqueue(
+                OutboxEntity("reply:ev-lbl-sess", chatSess, "Horário confirmado", "confirm:ev-lbl-sess|a:apt-lbl-sess"),
+            )
+            savePreBlockMarker("Cláudio", "contato-claudio")
+
+            assertNull(proc().process(batchWithLabel(chatSess, "Cláudio", event("ev-lbl-sess-msg", "Oi", time = t))))
+
+            assertTrue(bindings.get(chatSess)!!.blocked)
+            assertNull("sessão apagada no bloqueio", db.dao().conversation(chatSess))
+            assertEquals("CANCELLED", db.dao().outboxMessage("reply:ev-lbl-sess")?.state)
+            assertTrue(settings.isConfirmationWarningRecorded("reply:ev-lbl-sess"))
+            assertEquals(1, settings.dismissedConfirmationWarnings.size)
+            assertTrue(settings.dismissedConfirmationWarnings.single().message.contains("Tiago Barros"))
+            assertTrue(fake.sent.isEmpty())
+
+            // 2) Confirmação PENDING já avisada antes (mesmo após "Já conferi") não avisa de novo ao bloquear pelo nome.
+            settings.clearDismissedConfirmationWarnings()
+            val chatWarned = "wa:" + "6".repeat(64)
+            db.dao().saveClient(ClientEntity("client-lbl-warned", "Renato Viana", ""))
+            bindings.observe(chatWarned, "Renato Antigo", t - 10_000L)
+            assertTrue(bindings.link(chatWarned, "client-lbl-warned"))
+            assertTrue(bindings.resume(chatWarned, 0))
+            db.dao().insertAppointment(
+                AppointmentEntity("apt-lbl-warned", "client-lbl-warned", "barber", "cut", slotStart + 3_600_000L, slotStart + 5_400_000L, "CONFIRMED"),
+            )
+            db.dao().enqueue(
+                OutboxEntity("reply:ev-lbl-warned", chatWarned, "Horário confirmado", "confirm:ev-lbl-warned|a:apt-lbl-warned"),
+            )
+            settings.recordDismissedConfirmationWarning("aviso anterior", t, listOf("reply:ev-lbl-warned"))
+            assertEquals(1, settings.clearDismissedConfirmationWarnings())
+            assertTrue(settings.isConfirmationWarningRecorded("reply:ev-lbl-warned"))
+
+            savePreBlockMarker("Sérgio", "contato-sergio")
+            t += 1_000L
+            assertNull(proc().process(batchWithLabel(chatWarned, "Sérgio", event("ev-lbl-warned-msg", "Oi", time = t))))
+
+            assertTrue(bindings.get(chatWarned)!!.blocked)
+            assertEquals("CANCELLED", db.dao().outboxMessage("reply:ev-lbl-warned")?.state)
+            assertTrue("confirmação já avisada não avisa de novo", settings.dismissedConfirmationWarnings.isEmpty())
+            assertTrue(fake.sent.isEmpty())
+        } finally {
+            settings.setListenerConnected(false)
+            settings.clearLocalData()
+        }
+    }
+
+    @Test fun `label block skips warning when no pending confirmation exists, when already sent, when booking was cancelled, when rename does not block, or when transaction rolls back`() = runBlocking {
+        var t = clock + 1_000L
+        val settings = MessagingSettings(context, now = { t }).apply {
+            clearLocalData()
+            operationalEnabled = true
+            paused = false
+            setListenerConnected(true)
+        }
+        try {
+            val slotStart = t + 48 * 60 * 60_000L
+            fun proc() = OperationalMessageProcessor(db, fake, { true }, now = { t }, settings = settings)
+
+            // Controle positivo (prova o defeito no código anterior).
+            db.dao().saveClient(ClientEntity("client", "Fábio Lemos", ""))
+            db.dao().insertAppointment(
+                AppointmentEntity("apt-lbl-pos", "client", "barber", "cut", slotStart, slotStart + 30 * 60_000L, "CONFIRMED"),
+            )
+            db.dao().enqueue(
+                OutboxEntity("reply:ev-lbl-pos", chat, "Horário confirmado", "confirm:ev-lbl-pos|a:apt-lbl-pos"),
+            )
+            savePreBlockMarker("Marcelo", "contato-marcelo")
+            assertNull(proc().process(batchWithLabel(chat, "Marcelo", event("ev-lbl-pos-msg", "Oi", time = t))))
+            assertTrue(bindings.get(chat)!!.blocked)
+            assertEquals("CANCELLED", db.dao().outboxMessage("reply:ev-lbl-pos")?.state)
+            assertTrue(settings.isConfirmationWarningRecorded("reply:ev-lbl-pos"))
+            assertEquals(1, settings.dismissedConfirmationWarnings.size)
+            assertTrue(settings.dismissedConfirmationWarnings.single().message.contains("Fábio Lemos"))
+            assertEquals(1, settings.clearDismissedConfirmationWarnings())
+
+            // 1) Confirmação já enviada (SENT): bloqueia sem avisar e preserva SENT.
+            val chatSent = "wa:" + "1".repeat(64)
+            db.dao().saveClient(ClientEntity("client-lbl-sent", "Otávio Nunes", ""))
+            bindings.observe(chatSent, "Otávio Antigo", t - 10_000L)
+            assertTrue(bindings.link(chatSent, "client-lbl-sent"))
+            assertTrue(bindings.resume(chatSent, 0))
+            db.dao().enqueue(
+                OutboxEntity("reply:ev-lbl-sent", chatSent, "Horário confirmado", "confirm:ev-lbl-sent|a:apt-lbl-sent", state = "SENT", attempts = 1),
+            )
+            savePreBlockMarker("Eduardo", "contato-eduardo")
+            t += 1_000L
+            assertNull(proc().process(batchWithLabel(chatSent, "Eduardo", event("ev-lbl-sent-msg", "Oi", time = t))))
+            assertTrue(bindings.get(chatSent)!!.blocked)
+            assertEquals("SENT", db.dao().outboxMessage("reply:ev-lbl-sent")?.state)
+            assertFalse(settings.isConfirmationWarningRecorded("reply:ev-lbl-sent"))
+            assertTrue("confirmação já enviada não gera aviso", settings.dismissedConfirmationWarnings.isEmpty())
+            assertTrue(fake.sent.isEmpty())
+
+            // 2) Sem confirmação pendente: resposta comum na fila e fila vazia bloqueiam sem avisar.
+            val chatPlain = "wa:" + "2".repeat(64)
+            db.dao().saveClient(ClientEntity("client-lbl-plain", "Igor Prado", ""))
+            bindings.observe(chatPlain, "Igor Antigo", t - 10_000L)
+            assertTrue(bindings.link(chatPlain, "client-lbl-plain"))
+            assertTrue(bindings.resume(chatPlain, 0))
+            db.dao().enqueue(OutboxEntity("reply:lbl-plain", chatPlain, "Escolha um serviço", "reply:lbl-plain"))
+            savePreBlockMarker("Gustavo", "contato-gustavo")
+            t += 1_000L
+            assertNull(proc().process(batchWithLabel(chatPlain, "Gustavo", event("ev-lbl-plain-msg", "Oi", time = t))))
+            assertTrue(bindings.get(chatPlain)!!.blocked)
+            assertEquals("CANCELLED", db.dao().outboxMessage("reply:lbl-plain")?.state)
+            assertTrue("resposta comum não gera aviso de confirmação", settings.dismissedConfirmationWarnings.isEmpty())
+
+            val chatEmpty = "wa:" + "3".repeat(64)
+            bindings.observe(chatEmpty, "Vazio Antigo", t - 10_000L)
+            savePreBlockMarker("Danilo", "contato-danilo")
+            t += 1_000L
+            assertNull(proc().process(batchWithLabel(chatEmpty, "Danilo", event("ev-lbl-empty-msg", "Oi", time = t))))
+            assertTrue(bindings.get(chatEmpty)!!.blocked)
+            assertTrue("fila vazia não gera aviso", settings.dismissedConfirmationWarnings.isEmpty())
+            assertTrue(fake.sent.isEmpty())
+
+            // 3) Horário cancelado antes via BookingStore: confirmação já foi cancelada e bloqueio pelo nome não avisa.
+            val chatCancelled = "wa:" + "4".repeat(64)
+            db.dao().saveClient(ClientEntity("client-lbl-canc", "Breno Costa", ""))
+            bindings.observe(chatCancelled, "Breno Antigo", t - 10_000L)
+            assertTrue(bindings.link(chatCancelled, "client-lbl-canc"))
+            assertTrue(bindings.resume(chatCancelled, 0))
+            db.dao().insertAppointment(
+                AppointmentEntity("apt-lbl-canc", "client-lbl-canc", "barber", "cut", slotStart + 7_200_000L, slotStart + 9_000_000L, "CONFIRMED"),
+            )
+            db.dao().enqueue(
+                OutboxEntity("reply:ev-lbl-canc", chatCancelled, "Horário confirmado", "confirm:ev-lbl-canc|a:apt-lbl-canc"),
+            )
+            assertTrue(BookingStore(db).cancel("apt-lbl-canc"))
+            assertEquals("CANCELLED", db.dao().outboxMessage("reply:ev-lbl-canc")?.state)
+            savePreBlockMarker("César", "contato-cesar")
+            t += 1_000L
+            assertNull(proc().process(batchWithLabel(chatCancelled, "César", event("ev-lbl-canc-msg", "Oi", time = t))))
+            assertTrue(bindings.get(chatCancelled)!!.blocked)
+            assertFalse(settings.isConfirmationWarningRecorded("reply:ev-lbl-canc"))
+            assertTrue("horário já cancelado não gera aviso", settings.dismissedConfirmationWarnings.isEmpty())
+
+            // 4) Mudança de rótulo SEM marcador de bloqueio: não bloqueia, envia a confirmação e não gera aviso.
+            val chatFree = "wa:" + "7".repeat(64)
+            db.dao().saveClient(ClientEntity("client-lbl-free", "Murilo Sales", ""))
+            bindings.observe(chatFree, "Murilo Antigo", clock - 10_000L)
+            assertTrue(bindings.link(chatFree, "client-lbl-free"))
+            assertTrue(bindings.resume(chatFree, 0))
+            advanceSteps("lbl-free-", listOf("oi", "1", "1", "1", "1", "2")) {
+                batchWithLabel(chatFree, "Murilo Antigo", it)
+            }
+            assertEquals("REVIEW", db.dao().conversation(chatFree)?.step)
+            fake.sent.clear()
+            var freeSnapshotValid = true
+            t += 1_000L
+            val freeConfirmAt = t
+            val freeConfirmEvent = event("ev-lbl-free-confirm", "1", time = freeConfirmAt)
+            assertNull(
+                OperationalMessageProcessor(
+                    db = db,
+                    adapter = fake,
+                    enabled = { true },
+                    now = { t },
+                    settings = settings,
+                    replyPacing = ReplyPacing { freeSnapshotValid = false },
+                    snapshotCurrent = { freeSnapshotValid },
+                ).process(batchWithLabel(chatFree, "Murilo Antigo", freeConfirmEvent)),
+            )
+            assertEquals("PENDING", db.dao().outboxMessage("reply:ev-lbl-free-confirm")?.state)
+            t += 2_000L
+            val freeResult = proc().process(
+                batchWithLabel(chatFree, "Nome Sem Bloqueio", freeConfirmEvent, event("ev-lbl-free-hi", "Oi", time = t)),
+            )
+            assertEquals(SendResult.Sent, freeResult)
+            assertFalse(bindings.get(chatFree)!!.blocked)
+            assertEquals("Nome Sem Bloqueio", bindings.get(chatFree)!!.displayLabel)
+            assertEquals("SENT", db.dao().outboxMessage("reply:ev-lbl-free-confirm")?.state)
+            assertFalse(settings.isConfirmationWarningRecorded("reply:ev-lbl-free-confirm"))
+            assertTrue(settings.dismissedConfirmationWarnings.isEmpty())
+
+            // 5) Rollback na transação de observe: nada bloqueia, confirmação segue PENDING e nenhum aviso é gravado.
+            val chatRollback = "wa:" + "8".repeat(64)
+            db.dao().saveClient(ClientEntity("client-lbl-rb", "Vinícius Maia", ""))
+            bindings.observe(chatRollback, "Vinícius Antigo", t - 10_000L)
+            assertTrue(bindings.link(chatRollback, "client-lbl-rb"))
+            assertTrue(bindings.resume(chatRollback, 0))
+            db.dao().insertAppointment(
+                AppointmentEntity("apt-lbl-rb", "client-lbl-rb", "barber", "cut", slotStart + 10_800_000L, slotStart + 12_600_000L, "CONFIRMED"),
+            )
+            db.dao().enqueue(
+                OutboxEntity("reply:ev-lbl-rb", chatRollback, "Horário confirmado", "confirm:ev-lbl-rb|a:apt-lbl-rb"),
+            )
+            val markerRollback = savePreBlockMarker("Leandro", "contato-leandro")
+            db.openHelper.writableDatabase.execSQL(
+                "CREATE TRIGGER fail_label_block_cancel BEFORE UPDATE ON outbox BEGIN SELECT RAISE(ABORT, 'test rollback'); END",
+            )
+            try {
+                t += 1_000L
+                val thrown = runCatching {
+                    proc().process(batchWithLabel(chatRollback, "Leandro", event("ev-lbl-rb-msg", "Oi", time = t)))
+                }.exceptionOrNull()
+                assertNotNull("a falha do banco interrompe a transação", thrown)
+                assertFalse("o bloqueio voltou atrás", bindings.get(chatRollback)!!.blocked)
+                assertNotNull("o marcador voltou atrás", bindings.get(markerRollback))
+                assertEquals("a confirmação segue pendente", "PENDING", db.dao().outboxMessage("reply:ev-lbl-rb")?.state)
+                assertFalse(settings.isConfirmationWarningRecorded("reply:ev-lbl-rb"))
+                assertTrue("transação desfeita não avisa", settings.dismissedConfirmationWarnings.isEmpty())
+            } finally {
+                db.openHelper.writableDatabase.execSQL("DROP TRIGGER IF EXISTS fail_label_block_cancel")
+            }
         } finally {
             settings.setListenerConnected(false)
             settings.clearLocalData()

@@ -123,6 +123,12 @@ class SettingsPanelDefectsTest : ShellHarness() {
         settle()
     }
 
+    /** Depois do giro o conteúdo aparece travado até o banco ser relido; campo travado não aceita leitura nem toque. */
+    private fun ShellTestActivity.awaitReloaded() =
+        awaitCondition("os botões voltam a valer depois de reler o banco") {
+            SemanticsProperties.Disabled !in findLastButton("Salvar").config
+        }
+
     private fun ShellTestActivity.findTextField(label: String): SemanticsNode =
         roots(this).asReversed().flatMap { it.walk().toList() }.firstOrNull { node ->
             node.config.contains(SemanticsActions.SetText) &&
@@ -368,6 +374,7 @@ class SettingsPanelDefectsTest : ShellHarness() {
 
         val rotatedDialog = recreateActivity()
         rotatedDialog.shows("Sair sem salvar?", "Continuar editando", "Sair sem salvar")
+        rotatedDialog.awaitReloaded()
 
         rotatedDialog.click("Continuar editando")
         rotatedDialog.doesNotShow("Sair sem salvar?")
@@ -412,6 +419,7 @@ class SettingsPanelDefectsTest : ShellHarness() {
 
         val rotatedTimeout = recreateActivity()
         rotatedTimeout.shows("Minutos sem resposta", "Alteração não salva")
+        rotatedTimeout.awaitReloaded()
         assertEquals("45", rotatedTimeout.editableText("Minutos sem resposta"))
 
         rotatedTimeout.onBackPressedDispatcher.onBackPressed()
@@ -460,6 +468,7 @@ class SettingsPanelDefectsTest : ShellHarness() {
         )
         assertEquals("a gravação do nome do salão tem de sobreviver ao giro", "Salão do Téo", savedName)
         rotatedAfterName.shows("Seu salão", "Nome do salão")
+        rotatedAfterName.awaitReloaded()
         awaitCondition("Alteração não salva precisa sumir após o nome salvo chegar do banco") {
             texts(rotatedAfterName).none { it == "Alteração não salva" }
         }
@@ -491,6 +500,7 @@ class SettingsPanelDefectsTest : ShellHarness() {
         assertEquals("PIX", savedPrefs?.paymentMode)
         assertEquals("+5534998765432", savedPrefs?.pixKey)
         rotatedAfterPix.shows("Pagamento", "Sua chave Pix")
+        rotatedAfterPix.awaitReloaded()
         awaitCondition("Alteração não salva do Pix precisa sumir e a chave normalizada precisa aparecer") {
             texts(rotatedAfterPix).none { it == "Alteração não salva" } &&
                 rotatedAfterPix.editableText("Sua chave Pix") == "+5534998765432"
@@ -500,6 +510,26 @@ class SettingsPanelDefectsTest : ShellHarness() {
         settle()
         rotatedAfterPix.shows("Para o robô funcionar", "Mensagens do robô")
         rotatedAfterPix.doesNotShow("Sair sem salvar?")
+    }
+
+    @Test
+    fun `rotating after the Pix key was saved keeps the key and the scroll position`() {
+        val activity = launch(AppNavigationState().navigate(Destination.InstalacaoItem(InstallItem.MENSAGENS)))
+        activity.click("Pix")
+        activity.setText("Sua chave Pix", "(34) 99876-5432")
+        activity.clickLast("Salvar")
+        awaitCondition("a chave precisa estar salva antes do giro") {
+            activity.editableText("Sua chave Pix") == "+5534998765432" && texts(activity).none { it == "Alteração não salva" }
+        }
+        activity.scrollVerticallyBy(700f)
+        activity.assertTopIntroScrolledOutOfView()
+
+        val rotated = recreateActivity()
+        rotated.assertTopIntroScrolledOutOfView()
+        rotated.awaitReloaded()
+        assertEquals("a chave salva continua no campo depois do giro", "+5534998765432", rotated.editableText("Sua chave Pix"))
+        rotated.assertTopIntroScrolledOutOfView()
+        assertEquals("+5534998765432", runBlocking { db.dao().conversationPreferences() }?.pixKey)
     }
 
     @Test

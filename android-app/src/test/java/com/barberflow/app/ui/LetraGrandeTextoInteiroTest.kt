@@ -1,5 +1,9 @@
 package com.barberflow.app.ui
 
+import android.content.Context
+import android.content.pm.ApplicationInfo
+import android.content.pm.PackageInfo
+import android.provider.Settings
 import androidx.compose.ui.InternalComposeUiApi
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.semantics.SemanticsActions
@@ -8,15 +12,24 @@ import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextLayoutResult
+import androidx.test.core.app.ApplicationProvider
+import com.barberflow.app.activation.ActivationController
+import com.barberflow.app.activation.ActivationRuntime
+import com.barberflow.app.activation.MemoryActivationStore
+import com.barberflow.app.activation.TestKeys
 import com.barberflow.app.agenda.agendaNowEpochMs
 import com.barberflow.app.data.AppointmentEntity
 import com.barberflow.app.data.ClientEntity
 import com.barberflow.app.data.ProfessionalEntity
 import com.barberflow.app.data.ServiceEntity
+import com.barberflow.app.instalacao.WHATSAPP_BUSINESS_PACKAGE
+import com.barberflow.app.messaging.MessagingSettings
 import com.barberflow.app.ui.shell.AppNavigationState
 import com.barberflow.app.ui.shell.Destination
 import com.barberflow.app.ui.shell.InstallItem
 import com.barberflow.app.ui.shell.MainTab
+import com.barberflow.licensing.DeviceCode
+import java.io.File
 import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.LocalTime
@@ -30,6 +43,7 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import org.robolectric.shadows.ShadowDialog
@@ -56,6 +70,39 @@ class LetraGrandeTextoInteiroTest : ShellHarness() {
         unmergedRoots(this).asReversed().flatMap { it.walk().toList() }.firstOrNull { node ->
             node.config.getOrNull(SemanticsProperties.Text).orEmpty().singleOrNull()?.text == expected
         } ?: error("nenhum nó de texto exato '$expected'; textos: ${texts(this)}")
+
+    private fun ShellTestActivity.findUnmergedTextInside(expected: String, container: SemanticsNode): SemanticsNode {
+        val box = container.boundsInRoot
+        return unmergedRoots(this).last().walk().firstOrNull { node ->
+            node.config.getOrNull(SemanticsProperties.Text).orEmpty().singleOrNull()?.text == expected &&
+                node.boundsInRoot.center.let { it.x in box.left..box.right && it.y in box.top..box.bottom }
+        } ?: error("texto '$expected' não encontrado dentro de $box; textos: ${texts(this)}")
+    }
+
+    private fun ShellTestActivity.scrollUntilVisible(label: String): SemanticsNode {
+        val maxBottom = roots(this).last().boundsInRoot.bottom
+        for (i in 0 until 40) {
+            val found = unmergedRoots(this).last().walk().firstOrNull { node ->
+                node.config.getOrNull(SemanticsProperties.Text).orEmpty().singleOrNull()?.text == label
+            }
+            if (found != null) {
+                val bounds = found.boundsInRoot
+                if (bounds.height > 0f && bounds.top >= 0f && bounds.bottom <= maxBottom + 1f) {
+                    return found
+                }
+            }
+            val scrollable = roots(this).last().walk().firstOrNull { node ->
+                node.config.contains(SemanticsProperties.VerticalScrollAxisRange) &&
+                    node.config.contains(SemanticsActions.ScrollBy)
+            } ?: break
+            val axis = scrollable.config[SemanticsProperties.VerticalScrollAxisRange]
+            if (axis.maxValue() - axis.value() <= 0.01f) break
+            val ok = scrollable.config[SemanticsActions.ScrollBy].action!!.invoke(0f, 220f)
+            if (!ok) break
+            repeat(3) { settle() }
+        }
+        return findUnmergedText(label)
+    }
 
     private fun layoutMedido(node: SemanticsNode): TextLayoutResult {
         val results = mutableListOf<TextLayoutResult>()
@@ -646,6 +693,337 @@ class LetraGrandeTextoInteiroTest : ShellHarness() {
                 onlyTopWindow = false,
                 onde = "erro detalhe pro 2.0x $vez",
             )
+        }
+    }
+
+    @Test
+    fun `instalacao funcionamento row stacks trailing label at 1_5x and 2_0x without breaking words and keeps it beside at 1_0x`() {
+        for (escala in listOf(1.5f, 2.0f)) {
+            ShellTestActivity.fontScale = escala
+            val activity = if (controller == null) {
+                launch(AppNavigationState().navigate(Destination.Instalacao))
+            } else {
+                relaunch(AppNavigationState().navigate(Destination.Instalacao))
+            }
+            activity.shows("Instalação", "Funcionamento", "Diagnóstico e fuso horário", "Atenção")
+            activity.scrollUntilVisible("Cópia de segurança")
+            val linha = findClickableInTopWindow(activity, "Funcionamento")
+            val titulo = activity.findUnmergedTextInside("Funcionamento", linha)
+            val subtitulo = activity.findUnmergedTextInside("Diagnóstico e fuso horário", linha)
+            val status = activity.findUnmergedTextInside("Atenção", linha)
+            confereInteiro(titulo, "Funcionamento ${escala}x")
+            confereInteiro(subtitulo, "subtítulo Funcionamento ${escala}x")
+            confereInteiro(status, "rótulo Atenção ${escala}x")
+            assertTrue(
+                "em ${escala}x o rótulo desce abaixo do subtítulo: subtitulo=${subtitulo.boundsInRoot}, status=${status.boundsInRoot}",
+                status.boundsInRoot.top >= subtitulo.boundsInRoot.bottom - 1f,
+            )
+        }
+
+        ShellTestActivity.fontScale = 1.0f
+        val normal = relaunch(AppNavigationState().navigate(Destination.Instalacao))
+        normal.shows("Funcionamento", "Diagnóstico e fuso horário", "Atenção")
+        normal.scrollUntilVisible("Cópia de segurança")
+        val linhaNormal = findClickableInTopWindow(normal, "Funcionamento")
+        val tituloNormal = normal.findUnmergedTextInside("Funcionamento", linhaNormal)
+        val subtituloNormal = normal.findUnmergedTextInside("Diagnóstico e fuso horário", linhaNormal)
+        val statusNormal = normal.findUnmergedTextInside("Atenção", linhaNormal)
+        confereInteiro(tituloNormal, "Funcionamento 1.0x")
+        confereInteiro(subtituloNormal, "subtítulo Funcionamento 1.0x")
+        confereInteiro(statusNormal, "rótulo Atenção 1.0x")
+        assertTrue(
+            "em 1.0x Atenção continua ao lado de Funcionamento: titulo=${tituloNormal.boundsInRoot}, status=${statusNormal.boundsInRoot}",
+            statusNormal.boundsInRoot.left >= tituloNormal.boundsInRoot.right - 1f &&
+                statusNormal.boundsInRoot.top < subtituloNormal.boundsInRoot.bottom,
+        )
+    }
+
+    @Config(sdk = [34], qualifiers = "w320dp-h640dp-xhdpi")
+    @Test
+    fun `instalacao funcionamento row keeps title subtitle and trailing label whole at 1_5x on 320dp`() {
+        ShellTestActivity.fontScale = 1.5f
+        val activity = launch(AppNavigationState().navigate(Destination.Instalacao))
+        activity.shows("Instalação", "Funcionamento", "Diagnóstico e fuso horário", "Atenção")
+        activity.scrollUntilVisible("Cópia de segurança")
+        val linha = findClickableInTopWindow(activity, "Funcionamento")
+        val titulo = activity.findUnmergedTextInside("Funcionamento", linha)
+        val subtitulo = activity.findUnmergedTextInside("Diagnóstico e fuso horário", linha)
+        val status = activity.findUnmergedTextInside("Atenção", linha)
+        confereInteiro(titulo, "Funcionamento 320dp 1.5x")
+        confereInteiro(subtitulo, "subtítulo Funcionamento 320dp 1.5x")
+        confereInteiro(status, "rótulo Atenção 320dp 1.5x")
+        assertTrue(
+            "em 320dp/1.5x o rótulo desce abaixo do subtítulo: subtitulo=${subtitulo.boundsInRoot}, status=${status.boundsInRoot}",
+            status.boundsInRoot.top >= subtitulo.boundsInRoot.bottom - 1f,
+        )
+    }
+
+    @Config(sdk = [34], qualifiers = "w320dp-h640dp-xhdpi")
+    @Test
+    fun `trocar cliente keeps title subtitle and search hint whole at 2_0x on 320dp`() {
+        val day = LocalDate.of(2031, 2, 12)
+        val fakeNow = LocalDateTime.of(day, LocalTime.of(9, 0)).atZone(zone).toInstant().toEpochMilli()
+        val start12 = LocalDateTime.of(day, LocalTime.of(12, 0)).atZone(zone).toInstant().toEpochMilli()
+        agendaNowEpochMs = { fakeNow }
+        try {
+            runBlocking {
+                db.dao().saveClient(ClientEntity("c1", "Gerson Almeida", "34993330001"))
+                for (index in 2..9) {
+                    db.dao().saveClient(ClientEntity("c$index", "Helena $index", ""))
+                }
+                db.dao().saveProfessional(ProfessionalEntity("p1", "Henrique"))
+                db.dao().saveService(ServiceEntity("s1", "Corte completo", 30, 5_000L))
+                db.dao().insertAppointment(AppointmentEntity("a1", "c1", "p1", "s1", start12, start12 + 1_800_000L, "CONFIRMED"))
+            }
+            ShellTestActivity.fontScale = 2.0f
+            val activity = launch(AppNavigationState().navigate(Destination.Tab(MainTab.AGENDA)))
+            activity.scrollUntilVisible("Gerson Almeida")
+            activity.click("Gerson Almeida")
+            activity.click("Trocar cliente")
+
+            val subtitulo = "Gerson Almeida · Corte completo · Henrique"
+            activity.shows("Trocar cliente", subtitulo, "Buscar")
+            activity.doesNotShow("Buscar por nome")
+            confereInteiro(activity.findUnmergedText("Trocar cliente"), "título Trocar cliente 320dp 2.0x")
+            confereInteiro(activity.findUnmergedText(subtitulo), "subtítulo Trocar cliente 320dp 2.0x")
+            confereInteiro(activity.findUnmergedText("Buscar"), "dica busca Trocar cliente 320dp 2.0x")
+        } finally {
+            agendaNowEpochMs = System::currentTimeMillis
+        }
+    }
+
+    @Test
+    fun `trocar cliente keeps single line title and full search hint at 1_0x on 360dp`() {
+        val day = LocalDate.of(2031, 2, 12)
+        val fakeNow = LocalDateTime.of(day, LocalTime.of(9, 0)).atZone(zone).toInstant().toEpochMilli()
+        val start12 = LocalDateTime.of(day, LocalTime.of(12, 0)).atZone(zone).toInstant().toEpochMilli()
+        agendaNowEpochMs = { fakeNow }
+        try {
+            runBlocking {
+                db.dao().saveClient(ClientEntity("c1", "Gerson Almeida", "34993330001"))
+                for (index in 2..9) {
+                    db.dao().saveClient(ClientEntity("c$index", "Helena $index", ""))
+                }
+                db.dao().saveProfessional(ProfessionalEntity("p1", "Henrique"))
+                db.dao().saveService(ServiceEntity("s1", "Corte completo", 30, 5_000L))
+                db.dao().insertAppointment(AppointmentEntity("a1", "c1", "p1", "s1", start12, start12 + 1_800_000L, "CONFIRMED"))
+            }
+            ShellTestActivity.fontScale = 1.0f
+            val activity = launch(AppNavigationState().navigate(Destination.Tab(MainTab.AGENDA)))
+            activity.shows("Gerson Almeida")
+            activity.click("Gerson Almeida")
+            activity.click("Trocar cliente")
+
+            activity.shows("Trocar cliente", "Buscar por nome")
+            val titulo = activity.findUnmergedText("Trocar cliente")
+            confereInteiro(titulo, "título Trocar cliente 360dp 1.0x")
+            assertEquals("título Trocar cliente em 1 linha em 1.0x", 1, layoutMedido(titulo).lineCount)
+            confereInteiro(activity.findUnmergedText("Buscar por nome"), "dica busca Trocar cliente 360dp 1.0x")
+        } finally {
+            agendaNowEpochMs = System::currentTimeMillis
+        }
+    }
+
+    @Test
+    fun `ver exemplo header stacks Mostrar tudo at 1_5x and 2_0x without cutting Seu cliente or online and keeps it beside at 1_0x`() {
+        for (escala in listOf(1.5f, 2.0f)) {
+            ShellTestActivity.fontScale = escala
+            val activity = if (controller == null) {
+                launch(AppNavigationState().navigate(Destination.InstalacaoItem(InstallItem.MENSAGENS)))
+            } else {
+                relaunch(AppNavigationState().navigate(Destination.InstalacaoItem(InstallItem.MENSAGENS)))
+            }
+            activity.shows("Ver exemplo")
+            activity.click("Ver exemplo")
+            activity.shows("Seu cliente", "online", "Mostrar tudo")
+
+            val density = activity.resources.displayMetrics.density
+            val seuCliente = activity.findUnmergedText("Seu cliente")
+            val online = activity.findUnmergedText("online")
+            val mostrarText = activity.findUnmergedText("Mostrar tudo")
+            confereInteiro(seuCliente, "Seu cliente ${escala}x")
+            confereInteiro(online, "online ${escala}x")
+            confereInteiro(mostrarText, "Mostrar tudo ${escala}x")
+
+            val mostrarBtn = findClickableInTopWindow(activity, "Mostrar tudo")
+            assertTrue("Mostrar tudo >= 48dp", mostrarBtn.size.height / density >= 47.5f)
+            assertTrue(
+                "em ${escala}x Mostrar tudo desce abaixo do cabeçalho: online=${online.boundsInRoot}, mostrar=${mostrarBtn.boundsInRoot}",
+                mostrarBtn.boundsInRoot.top >= online.boundsInRoot.bottom - 1f,
+            )
+            activity.click("Mostrar tudo")
+            activity.doesNotShow("Mostrar tudo")
+        }
+
+        ShellTestActivity.fontScale = 1.0f
+        val normal = relaunch(AppNavigationState().navigate(Destination.InstalacaoItem(InstallItem.MENSAGENS)))
+        normal.shows("Ver exemplo")
+        normal.click("Ver exemplo")
+        normal.shows("Seu cliente", "online", "Mostrar tudo")
+        val seuClienteNormal = normal.findUnmergedText("Seu cliente")
+        val onlineNormal = normal.findUnmergedText("online")
+        val mostrarNormal = normal.findUnmergedText("Mostrar tudo")
+        confereInteiro(seuClienteNormal, "Seu cliente 1.0x")
+        confereInteiro(onlineNormal, "online 1.0x")
+        confereInteiro(mostrarNormal, "Mostrar tudo 1.0x")
+        val mostrarBtnNormal = findClickableInTopWindow(normal, "Mostrar tudo")
+        assertTrue(
+            "em 1.0x Mostrar tudo continua ao lado de Seu cliente: cliente=${seuClienteNormal.boundsInRoot}, mostrar=${mostrarBtnNormal.boundsInRoot}",
+            mostrarBtnNormal.boundsInRoot.left >= seuClienteNormal.boundsInRoot.right - 1f &&
+                mostrarBtnNormal.boundsInRoot.top < onlineNormal.boundsInRoot.bottom,
+        )
+    }
+
+    @Config(sdk = [34], qualifiers = "w320dp-h640dp-xhdpi")
+    @Test
+    fun `ver exemplo header keeps Seu cliente online and Mostrar tudo whole at 2_0x on 320dp`() {
+        ShellTestActivity.fontScale = 2.0f
+        val activity = launch(AppNavigationState().navigate(Destination.InstalacaoItem(InstallItem.MENSAGENS)))
+        activity.shows("Ver exemplo")
+        activity.click("Ver exemplo")
+        activity.shows("Seu cliente", "online", "Mostrar tudo")
+
+        val seuCliente = activity.findUnmergedText("Seu cliente")
+        val online = activity.findUnmergedText("online")
+        val mostrarText = activity.findUnmergedText("Mostrar tudo")
+        confereInteiro(seuCliente, "Seu cliente 320dp 2.0x")
+        confereInteiro(online, "online 320dp 2.0x")
+        confereInteiro(mostrarText, "Mostrar tudo 320dp 2.0x")
+        val mostrarBtn = findClickableInTopWindow(activity, "Mostrar tudo")
+        assertTrue(
+            "em 320dp/2.0x Mostrar tudo desce abaixo do cabeçalho: online=${online.boundsInRoot}, mostrar=${mostrarBtn.boundsInRoot}",
+            mostrarBtn.boundsInRoot.top >= online.boundsInRoot.bottom - 1f,
+        )
+    }
+
+    @Config(sdk = [34], qualifiers = "w320dp-h640dp-xhdpi")
+    @Test
+    fun `trocar cliente keeps section label and current client row with atual badge whole at 2_0x on 320dp`() {
+        val day = LocalDate.of(2031, 2, 12)
+        val fakeNow = LocalDateTime.of(day, LocalTime.of(9, 0)).atZone(zone).toInstant().toEpochMilli()
+        val start12 = LocalDateTime.of(day, LocalTime.of(12, 0)).atZone(zone).toInstant().toEpochMilli()
+        agendaNowEpochMs = { fakeNow }
+        try {
+            runBlocking {
+                db.dao().saveClient(ClientEntity("c1", "Gerson Almeida", "34993330001"))
+                db.dao().saveClient(ClientEntity("c2", "Helena Dias", "34993330002"))
+                db.dao().saveProfessional(ProfessionalEntity("p1", "Henrique"))
+                db.dao().saveService(ServiceEntity("s1", "Corte", 30, 5_000L))
+                db.dao().insertAppointment(AppointmentEntity("a1", "c1", "p1", "s1", start12, start12 + 1_800_000L, "CONFIRMED"))
+            }
+            ShellTestActivity.fontScale = 2.0f
+            val activity = launch(AppNavigationState().navigate(Destination.Tab(MainTab.AGENDA)))
+            activity.scrollUntilVisible("Gerson Almeida")
+            activity.click("Gerson Almeida")
+            activity.click("Trocar cliente")
+
+            activity.shows("ESCOLHA O CLIENTE")
+            confereInteiro(activity.scrollUntilVisible("ESCOLHA O CLIENTE"), "rótulo ESCOLHA O CLIENTE 320dp 2.0x")
+
+            val atual = activity.scrollUntilVisible("atual")
+            val nome = activity.findUnmergedText("Gerson Almeida")
+            val phone = activity.findUnmergedText("(34) 99333-0001")
+            confereInteiro(nome, "nome cliente atual 320dp 2.0x")
+            confereInteiro(phone, "telefone cliente atual 320dp 2.0x")
+            confereInteiro(atual, "selo atual 320dp 2.0x")
+            assertTrue(
+                "em 320dp/2.0x o selo atual desce abaixo do telefone: phone=${phone.boundsInRoot}, atual=${atual.boundsInRoot}",
+                atual.boundsInRoot.top >= phone.boundsInRoot.bottom - 1f,
+            )
+        } finally {
+            agendaNowEpochMs = System::currentTimeMillis
+        }
+    }
+
+    @Test
+    fun `trocar cliente keeps atual badge beside current client at 1_0x on 360dp`() {
+        val day = LocalDate.of(2031, 2, 12)
+        val fakeNow = LocalDateTime.of(day, LocalTime.of(9, 0)).atZone(zone).toInstant().toEpochMilli()
+        val start12 = LocalDateTime.of(day, LocalTime.of(12, 0)).atZone(zone).toInstant().toEpochMilli()
+        agendaNowEpochMs = { fakeNow }
+        try {
+            runBlocking {
+                db.dao().saveClient(ClientEntity("c1", "Gerson Almeida", "34993330001"))
+                db.dao().saveClient(ClientEntity("c2", "Helena Dias", "34993330002"))
+                db.dao().saveProfessional(ProfessionalEntity("p1", "Henrique"))
+                db.dao().saveService(ServiceEntity("s1", "Corte", 30, 5_000L))
+                db.dao().insertAppointment(AppointmentEntity("a1", "c1", "p1", "s1", start12, start12 + 1_800_000L, "CONFIRMED"))
+            }
+            ShellTestActivity.fontScale = 1.0f
+            val activity = launch(AppNavigationState().navigate(Destination.Tab(MainTab.AGENDA)))
+            activity.shows("Gerson Almeida")
+            activity.click("Gerson Almeida")
+            activity.click("Trocar cliente")
+
+            activity.shows("ESCOLHA O CLIENTE", "Gerson Almeida", "(34) 99333-0001", "atual")
+            val nome = activity.findUnmergedText("Gerson Almeida")
+            val phone = activity.findUnmergedText("(34) 99333-0001")
+            val atual = activity.findUnmergedText("atual")
+            confereInteiro(nome, "nome cliente atual 360dp 1.0x")
+            confereInteiro(phone, "telefone cliente atual 360dp 1.0x")
+            confereInteiro(atual, "selo atual 360dp 1.0x")
+            assertTrue(
+                "em 1.0x o selo atual continua ao lado do cliente: nome=${nome.boundsInRoot}, atual=${atual.boundsInRoot}",
+                atual.boundsInRoot.left >= nome.boundsInRoot.right - 1f &&
+                    atual.boundsInRoot.top < phone.boundsInRoot.bottom,
+            )
+        } finally {
+            agendaNowEpochMs = System::currentTimeMillis
+        }
+    }
+
+    @Config(sdk = [34], qualifiers = "w320dp-h640dp-xhdpi")
+    @Test
+    fun `robot toggle row subtitle with desconectado does not split words at 2_0x on 320dp`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val settings = MessagingSettings(context)
+        var pastaDeChaves: File? = null
+        try {
+            Settings.Secure.putString(context.contentResolver, Settings.Secure.ANDROID_ID, "0123456789abcdef")
+            pastaDeChaves = File(context.cacheDir, "test-keys-letra-${System.nanoTime()}").apply { mkdirs() }
+            val chaves = TestKeys(pastaDeChaves)
+            val deviceId = DeviceCode.deviceIdFor("0123456789abcdef", context.packageName)
+            val token = chaves.issuer().issue(deviceId)
+            ActivationRuntime.setForTest(
+                ActivationController(
+                    store = MemoryActivationStore(token),
+                    verifier = chaves.verifier,
+                    deviceId = { deviceId },
+                ),
+            )
+            Settings.Secure.putString(
+                context.contentResolver,
+                "enabled_notification_listeners",
+                "${context.packageName}/com.barberflow.app.messaging.WhatsAppNotificationService",
+            )
+            val info = PackageInfo().apply {
+                packageName = WHATSAPP_BUSINESS_PACKAGE
+                applicationInfo = ApplicationInfo().apply { packageName = WHATSAPP_BUSINESS_PACKAGE }
+            }
+            shadowOf(context.packageManager).installPackage(info)
+            settings.operationalEnabled = true
+            settings.paused = false
+            settings.setListenerConnected(false)
+
+            val subtitulo = "Serviço desconectado · toque para ver o passo a passo"
+            ShellTestActivity.fontScale = 2.0f
+            val activity = launch(AppNavigationState().navigate(Destination.Instalacao))
+            activity.shows("Instalação", "Robô ligado", subtitulo, "Pausar robô agora")
+            activity.scrollUntilVisible("Pausar robô agora")
+
+            val titulo = activity.findUnmergedText("Robô ligado")
+            // A frase também aparece no checklist acima: pega especificamente a que está abaixo do título "Robô ligado".
+            val subtituloToggle = unmergedRoots(activity).last().walk().firstOrNull { node ->
+                node.config.getOrNull(SemanticsProperties.Text).orEmpty().singleOrNull()?.text == subtitulo &&
+                    node.boundsInRoot.top >= titulo.boundsInRoot.bottom - 1f
+            } ?: error("subtítulo '$subtitulo' de RobotToggleRow não encontrado abaixo de 'Robô ligado'")
+            confereInteiro(titulo, "Robô ligado 320dp 2.0x")
+            confereInteiro(subtituloToggle, "subtítulo RobotToggleRow 320dp 2.0x")
+        } finally {
+            ActivationRuntime.resetForTest()
+            settings.clearLocalData()
+            settings.setListenerConnected(false)
+            pastaDeChaves?.deleteRecursively()
         }
     }
 }

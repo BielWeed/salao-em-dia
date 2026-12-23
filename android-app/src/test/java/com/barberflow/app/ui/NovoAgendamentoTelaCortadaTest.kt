@@ -622,4 +622,188 @@ class NovoAgendamentoTelaCortadaTest : ShellHarness() {
             agendaNowEpochMs = System::currentTimeMillis
         }
     }
+
+    @Config(sdk = [34], qualifiers = "w320dp-h568dp-xhdpi")
+    @Test
+    fun `header title Novo agendamento and search hint stay whole at 1_5x and 2_0x on 320dp`() {
+        agendaNowEpochMs = { fakeNow }
+        try {
+            runBlocking {
+                db.dao().saveClient(ClientEntity("c1", "Gerson Almeida", "34993330001"))
+                db.dao().saveProfessional(ProfessionalEntity("p1", "Fábio"))
+                db.dao().saveService(ServiceEntity("s1", "Corte", 30, 4_500L))
+                db.dao().saveProfessionalService(ProfessionalServiceEntity("p1", "s1")) // Salão: profissional só atende o que está marcado.
+            }
+            for (escala in listOf(1.5f, 2.0f)) {
+                ShellTestActivity.fontScale = escala
+                val activity = if (controller == null) {
+                    launch(AppNavigationState().navigate(Destination.NovoAgendamento(date = monday.toString())))
+                } else {
+                    relaunch(AppNavigationState().navigate(Destination.NovoAgendamento(date = monday.toString())))
+                }
+                activity.shows("Novo agendamento", "Buscar")
+                activity.doesNotShow("Buscar por nome ou telefone")
+                confereInteiro(activity.findUnmergedTextNode("Novo agendamento"), "título Novo agendamento 320dp ${escala}x")
+                confereInteiro(activity.findUnmergedTextNode("Buscar"), "dica busca 320dp ${escala}x")
+                activity.findSearchField()
+            }
+        } finally {
+            agendaNowEpochMs = System::currentTimeMillis
+        }
+    }
+
+    @Test
+    fun `header title Novo agendamento and search hint stay whole at 1_5x and 2_0x on 360dp and unchanged at 1_0x`() {
+        agendaNowEpochMs = { fakeNow }
+        try {
+            runBlocking {
+                db.dao().saveClient(ClientEntity("c1", "Gerson Almeida", "34993330001"))
+                db.dao().saveProfessional(ProfessionalEntity("p1", "Fábio"))
+                db.dao().saveService(ServiceEntity("s1", "Corte", 30, 4_500L))
+                db.dao().saveProfessionalService(ProfessionalServiceEntity("p1", "s1")) // Salão: profissional só atende o que está marcado.
+            }
+            for (escala in listOf(1.5f, 2.0f)) {
+                ShellTestActivity.fontScale = escala
+                val activity = if (controller == null) {
+                    launch(AppNavigationState().navigate(Destination.NovoAgendamento(date = monday.toString())))
+                } else {
+                    relaunch(AppNavigationState().navigate(Destination.NovoAgendamento(date = monday.toString())))
+                }
+                activity.shows("Novo agendamento", "Buscar")
+                activity.doesNotShow("Buscar por nome ou telefone")
+                confereInteiro(activity.findUnmergedTextNode("Novo agendamento"), "título Novo agendamento 360dp ${escala}x")
+                confereInteiro(activity.findUnmergedTextNode("Buscar"), "dica busca 360dp ${escala}x")
+            }
+
+            ShellTestActivity.fontScale = 1.0f
+            val normal = relaunch(AppNavigationState().navigate(Destination.NovoAgendamento(date = monday.toString())))
+            normal.shows("Novo agendamento", "Buscar por nome ou telefone")
+            val tituloNormal = normal.findUnmergedTextNode("Novo agendamento")
+            confereInteiro(tituloNormal, "título Novo agendamento 360dp 1.0x")
+            val layoutTitulo = layoutMedido(tituloNormal)
+            assertEquals("em 1.0x o título continua em 1 linha", 1, layoutTitulo.lineCount)
+            assertEquals("em 1.0x o título continua com 20sp", 20f, layoutTitulo.layoutInput.style.fontSize.value, 0.01f)
+            confereInteiro(normal.findUnmergedTextNode("Buscar por nome ou telefone"), "dica busca 360dp 1.0x")
+        } finally {
+            agendaNowEpochMs = System::currentTimeMillis
+        }
+    }
+
+    @Config(sdk = [34], qualifiers = "w320dp-h568dp-xhdpi")
+    @Test
+    fun `selected client card stacks Trocar at 2_0x on 320dp so name and phone stay whole`() {
+        agendaNowEpochMs = { fakeNow }
+        try {
+            runBlocking {
+                db.dao().saveClient(ClientEntity("c1", "Gerson Almeida", "34993330001"))
+                db.dao().saveProfessional(ProfessionalEntity("p1", "Fábio"))
+                db.dao().saveService(ServiceEntity("s1", "Corte", 30, 4_500L))
+                db.dao().saveProfessionalService(ProfessionalServiceEntity("p1", "s1")) // Salão: profissional só atende o que está marcado.
+            }
+            ShellTestActivity.fontScale = 2.0f
+            val activity = launch(AppNavigationState().navigate(Destination.NovoAgendamento(date = monday.toString())))
+            activity.scrollUntilVisible("Gerson Almeida")
+            activity.click("Gerson Almeida")
+            activity.scrollToTop()
+            activity.shows("Gerson Almeida", "(34) 99333-0001", "Trocar")
+
+            val density = activity.resources.displayMetrics.density
+            val trocarText = activity.scrollUntilVisible("Trocar")
+            val nome = activity.findUnmergedTextNode("Gerson Almeida")
+            val phone = activity.findUnmergedTextNode("(34) 99333-0001")
+            confereInteiro(nome, "nome cliente selecionado 320dp 2.0x")
+            confereInteiro(phone, "telefone cliente selecionado 320dp 2.0x")
+            confereInteiro(trocarText, "botão Trocar 320dp 2.0x")
+            val trocarBtn = activity.findClickable("Trocar")
+            assertTrue("Trocar >= 48dp", trocarBtn.size.height / density >= 47.5f)
+            assertTrue(
+                "em 320dp/2.0x Trocar desce abaixo do telefone: phone=${phone.boundsInRoot}, trocar=${trocarBtn.boundsInRoot}",
+                trocarBtn.boundsInRoot.top >= phone.boundsInRoot.bottom - 1f,
+            )
+
+            activity.click("Trocar")
+            activity.shows("Cadastrar novo cliente")
+        } finally {
+            agendaNowEpochMs = System::currentTimeMillis
+        }
+    }
+
+    @Test
+    fun `selected client card stacks Trocar at 1_5x and 2_0x on 360dp and keeps it beside at 1_0x`() {
+        agendaNowEpochMs = { fakeNow }
+        try {
+            runBlocking {
+                db.dao().saveClient(ClientEntity("c1", "Gerson Almeida", "34993330001"))
+                db.dao().saveProfessional(ProfessionalEntity("p1", "Fábio"))
+                db.dao().saveService(ServiceEntity("s1", "Corte", 30, 4_500L))
+                db.dao().saveProfessionalService(ProfessionalServiceEntity("p1", "s1")) // Salão: profissional só atende o que está marcado.
+            }
+            for (escala in listOf(1.5f, 2.0f)) {
+                ShellTestActivity.fontScale = escala
+                val activity = if (controller == null) {
+                    launch(AppNavigationState().navigate(Destination.NovoAgendamento(date = monday.toString())))
+                } else {
+                    relaunch(AppNavigationState().navigate(Destination.NovoAgendamento(date = monday.toString())))
+                }
+                activity.scrollUntilVisible("Gerson Almeida")
+                activity.click("Gerson Almeida")
+                activity.scrollToTop()
+                activity.shows("Gerson Almeida", "(34) 99333-0001", "Trocar")
+
+                val trocarText = activity.scrollUntilVisible("Trocar")
+                val nome = activity.findUnmergedTextNode("Gerson Almeida")
+                val phone = activity.findUnmergedTextNode("(34) 99333-0001")
+                confereInteiro(nome, "nome selecionado 360dp ${escala}x")
+                confereInteiro(phone, "telefone selecionado 360dp ${escala}x")
+                confereInteiro(trocarText, "Trocar 360dp ${escala}x")
+                val trocarBtn = activity.findClickable("Trocar")
+                assertTrue(
+                    "em 360dp/${escala}x Trocar desce abaixo do telefone: phone=${phone.boundsInRoot}, trocar=${trocarBtn.boundsInRoot}",
+                    trocarBtn.boundsInRoot.top >= phone.boundsInRoot.bottom - 1f,
+                )
+            }
+
+            ShellTestActivity.fontScale = 1.0f
+            val normal = relaunch(AppNavigationState().navigate(Destination.NovoAgendamento(date = monday.toString())))
+            normal.shows("Gerson Almeida")
+            normal.click("Gerson Almeida")
+            normal.shows("Gerson Almeida", "(34) 99333-0001", "Trocar")
+            val nomeNormal = normal.findUnmergedTextNode("Gerson Almeida")
+            val phoneNormal = normal.findUnmergedTextNode("(34) 99333-0001")
+            val trocarNormal = normal.findClickable("Trocar")
+            confereInteiro(nomeNormal, "nome selecionado 360dp 1.0x")
+            confereInteiro(phoneNormal, "telefone selecionado 360dp 1.0x")
+            confereInteiro(normal.findUnmergedTextNode("Trocar"), "Trocar 360dp 1.0x")
+            assertTrue(
+                "em 360dp/1.0x Trocar continua ao lado: nome=${nomeNormal.boundsInRoot}, trocar=${trocarNormal.boundsInRoot}",
+                trocarNormal.boundsInRoot.left >= nomeNormal.boundsInRoot.right - 1f &&
+                    trocarNormal.boundsInRoot.top < phoneNormal.boundsInRoot.bottom,
+            )
+        } finally {
+            agendaNowEpochMs = System::currentTimeMillis
+        }
+    }
+
+    @Config(sdk = [34], qualifiers = "w320dp-h568dp-xhdpi")
+    @Test
+    fun `selected encaixe chip stays whole at 2_0x on 320dp`() {
+        agendaNowEpochMs = { fakeNow }
+        try {
+            runBlocking {
+                db.dao().saveClient(ClientEntity("c1", "Gerson Almeida", "34993330001"))
+                db.dao().saveProfessional(ProfessionalEntity("p1", "Fábio"))
+                db.dao().saveService(ServiceEntity("s1", "Corte", 30, 4_500L))
+                db.dao().saveProfessionalService(ProfessionalServiceEntity("p1", "s1")) // Salão: profissional só atende o que está marcado.
+                db.dao().saveWorkingHours(WorkingHoursEntity("w1", "p1", monday.dayOfWeek.value, 9 * 60, 18 * 60))
+            }
+            ShellTestActivity.fontScale = 2.0f
+            val activity = launch(
+                AppNavigationState().navigate(Destination.NovoAgendamento(date = monday.toString(), time = "14:45")),
+            )
+            activity.shows("14:45 · encaixe")
+            confereInteiro(activity.scrollUntilVisible("14:45 · encaixe"), "chip encaixe 320dp 2.0x")
+        } finally {
+            agendaNowEpochMs = System::currentTimeMillis
+        }
+    }
 }

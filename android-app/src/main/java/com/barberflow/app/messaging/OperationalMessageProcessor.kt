@@ -266,8 +266,19 @@ class OperationalMessageProcessor(
             }
             return@withLock null
         }
+        // O `observe` pode bloquear a conversa pelo nome novo (o dono bloqueou o contato): o aviso "pediu o barbeiro" dela sai,
+        // e confirmações de horário já gravado que estavam PENDING (canceladas na mesma transação) avisam o dono uma vez.
         val observedLeftWaiting = mutableListOf<String>()
-        val bindings = ConversationBindings(db, onLeftWaiting = { observedLeftWaiting += it })
+        var labelBlockedClientId: String? = null
+        var labelBlockedConfirmations: List<OutboxEntity> = emptyList()
+        val bindings = ConversationBindings(
+            db,
+            onLeftWaiting = { observedLeftWaiting += it },
+            onLabelBlockedConfirmations = { clientId, confirmations ->
+                labelBlockedClientId = clientId
+                labelBlockedConfirmations = confirmations
+            },
+        )
         val wasEnabled = enabled()
         // Ouvinte caiu entre a checagem do serviço e aqui: a bandeja não está legível, então "robô desligado" seria falso e
         // queimaria a mensagem em inbound_events. Nada é gravado; a releitura da bandeja na reconexão traz a mensagem de volta.
@@ -278,6 +289,15 @@ class OperationalMessageProcessor(
             bindings.observe(batch.identityHash, batch.displayLabel, currentTime)
             if (observedLeftWaiting.isNotEmpty()) {
                 deliverOwnerNotices(observedLeftWaiting.map { OwnerNotice.LeftWaiting(it, resetThrottle = true) })
+            }
+            if (labelBlockedConfirmations.isNotEmpty()) {
+                val unwarned = labelBlockedConfirmations
+                    .filter { settings?.isConfirmationWarningRecorded(it.id) != true }
+                    .map { it.id }
+                    .distinct()
+                if (unwarned.isNotEmpty()) {
+                    recordUnsentConfirmationWarning(labelBlockedClientId?.takeIf { it.isNotBlank() }, unwarned)
+                }
             }
         }
         // Avisos recolhidos DENTRO da transação e entregues só se ela gravar: lote desfeito (StaleBatchException) não avisa.
