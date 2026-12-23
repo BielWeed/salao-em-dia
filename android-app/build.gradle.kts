@@ -208,8 +208,8 @@ android {
         applicationId = "com.salaoemdia.app"
         minSdk = 26
         targetSdk = if (playBuild) 36 else 35
-        versionCode = 66
-        versionName = "0.5.60"
+        versionCode = 67
+        versionName = "0.5.61"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         buildConfigField("String", "LICENSE_KEYS_JSON", javaLiteral(publicLicenseKeys))
         // Modo "robô ligado" (serviço em primeiro plano, ADR-0011): reforço removível. A versão da Play Store
@@ -419,10 +419,10 @@ tasks.withType<Test>().configureEach {
         val grupo = grupoTexto.ifEmpty { "todos" }
         if (grupo == "nativo") {
             // Um JVM novo por classe e um so por vez: o que o desenho nativo pega fora do heap volta ao sistema a cada
-            // classe. Cada classe leva ~10 a 135 s e o grupo tem ~170 testes: teto proprio de 25 min (so protege de travar).
+            // classe. Cada classe leva ~10 a 135 s e o grupo tem ~170 testes: teto proprio de 35 min (so protege de travar; em maquina lenta do GitHub ja passou de 25).
             forkEvery = 1
             maxParallelForks = 1
-            timeout.set(Duration.ofMinutes(25))
+            timeout.set(Duration.ofMinutes(35))
         }
         // Sem isto a segunda fatia rodada na mesma maquina seria dada como UP-TO-DATE (o filtro por funcao nao e entrada).
         inputs.property("fatiaDeTestes", "$grupo/$fatia/$fatias")

@@ -136,6 +136,7 @@ internal data class MenuSnapshot(
     val page: Int = 0,
     val hasMore: Boolean = false,
     val hasPrevious: Boolean = false,
+    val hasBack: Boolean = false,
     val rebuiltOutboxId: String? = null,
     val outboxId: String? = null,
 ) {
@@ -157,6 +158,16 @@ internal data class MenuSnapshot(
     /** Next free option number for "Anteriores" (immediately after "Ver mais", if present). */
     fun previousOptionNumber(): Int? = if (hasPrevious) items.size + (if (hasMore) 2 else 1) else null
     fun isPreviousChoice(text: String): Boolean = previousOptionNumber()?.let { menuOptionNumber(text) == it } == true
+    /**
+     * Número de "Voltar", o último antes do 0 ("Menu principal"). No cartão do agendamento, que não tem itens, vem depois de
+     * "Reagendar" e "Cancelar". Só existe quando esta lista foi mostrada com ele ([hasBack]).
+     */
+    fun backOptionNumber(): Int? = when {
+        !hasBack -> null
+        kind == "ACTION" -> 3
+        else -> items.size + (if (hasMore) 1 else 0) + (if (hasPrevious) 1 else 0) + 1
+    }
+    fun isBackChoice(text: String): Boolean = backOptionNumber()?.let { menuOptionNumber(text) == it } == true
     /** Formats time slots grouped into Manhã (< 12:00), Tarde (12:00–17:59) and Noite (18:00+), omitting empty groups. */
     fun timeLines(withEmojis: Boolean = true): String {
         val morning = mutableListOf<String>()
@@ -192,6 +203,7 @@ internal data class MenuSnapshot(
         if (kind == "TIME" || page > 0) json.put("page", page)
         if (hasMore) json.put("hasMore", true)
         if (hasPrevious) json.put("hasPrevious", true)
+        if (hasBack) json.put("hasBack", true)
         rebuiltOutboxId?.let { json.put("rebuiltOutboxId", it) }
         outboxId?.let { json.put("outboxId", it) }
         return ConversationMenuEntity(id, kind, json.toString(), now)
@@ -211,6 +223,7 @@ internal data class MenuSnapshot(
                     json.optInt("page", 0).coerceAtLeast(0),
                     json.optBoolean("hasMore", false),
                     json.optBoolean("hasPrevious", false),
+                    json.optBoolean("hasBack", false),
                     if (json.isNull("rebuiltOutboxId")) null else json.optString("rebuiltOutboxId", "").ifEmpty { null },
                     if (json.isNull("outboxId")) null else json.optString("outboxId", "").ifEmpty { null },
                 )

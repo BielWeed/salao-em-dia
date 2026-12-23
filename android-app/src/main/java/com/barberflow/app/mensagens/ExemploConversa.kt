@@ -137,14 +137,16 @@ fun exemploConversa(
             MenuChoice(doisDias.toString(), shortDayOptionLabel(doisDias), doisDias.toString()),
             MenuChoice(tresDias.toString(), shortDayOptionLabel(tresDias), tresDias.toString()),
         ),
+        hasBack = true,
     )
-    val timePages = paginateTimeSlots(SAMPLE_TIME_SLOTS)
+    val timePages = paginateTimeSlots(SAMPLE_TIME_SLOTS, withBack = true)
     val timeMenu = MenuSnapshot(
         kind = "TIME",
         items = timePages.firstOrNull().orEmpty().map { slot -> MenuChoice(slot, slot, dateIso) },
         page = 0,
         hasMore = timePages.size > 1,
         hasPrevious = false,
+        hasBack = true,
     )
 
     val askNameReply = joinBlocks(
@@ -166,12 +168,12 @@ fun exemploConversa(
     val dateReply = joinBlocks(
         rendered("choose_date", professionalValues),
         dateMenu.lines(),
-        rendered("date_instruction_menus") + MenuCopy.menusFooter(true),
+        rendered("date_instruction_menus") + MenuCopy.menusFooter(true, dateMenu.backOptionNumber()),
     )
     val timeReply = joinBlocks(
         rendered("choose_time", dateValues),
         timeMenu.timeLines(withEmojis = withEmojis),
-        rendered("time_instruction_menus") + MenuCopy.menusFooter(true),
+        rendered("time_instruction_menus") + MenuCopy.menusFooter(true, timeMenu.backOptionNumber()),
     )
     val reviewSummary = listOf(
         "*Serviço:* $SAMPLE_SERVICE_NAME",

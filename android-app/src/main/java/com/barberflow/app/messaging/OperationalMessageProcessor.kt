@@ -475,7 +475,7 @@ class OperationalMessageProcessor(
             if (unseenOwn) {
                 if (!snapshotCurrent()) throw StaleBatchException()
                 cancelAllPending()
-                bindings.pause(batch.identityHash, now = ownPauseAt(unseenOwnAt, currentTime))
+                bindings.pause(batch.identityHash, now = ownPauseAt(unseenOwnAt, currentTime, afterResumeBinding?.pausedAt ?: 0L))
                 return@withTransaction TransactionOutcome.Silent(
                     "Você respondeu nesta conversa; o robô volta nela 1 hora depois da sua última mensagem",
                 )

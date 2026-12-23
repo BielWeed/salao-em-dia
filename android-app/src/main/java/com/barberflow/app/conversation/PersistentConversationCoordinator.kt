@@ -590,7 +590,7 @@ class PersistentConversationCoordinator(
         }
         if (menu?.kind == "ACTION") {
             if (!rebuiltMenuReachedClient(conversationId, menu)) return false
-            return optionNumber == 1 || optionNumber == 2 || input in setOf("reagendar", "cancelar")
+            return optionNumber == 1 || optionNumber == 2 || menu.isBackChoice(text) || input in setOf("reagendar", "cancelar")
         }
         return when (current.step) {
             Step.ASK_NAME, Step.COMPLETE, Step.CONFIRMING -> true
@@ -609,17 +609,19 @@ class PersistentConversationCoordinator(
                 rebuiltMenuReachedClient(conversationId, menu) && (
                 (menu.hasMore && menu.isMoreChoice(text)) ||
                     (menu.hasPrevious && menu.isPreviousChoice(text)) ||
+                    menu.isBackChoice(text) ||
                     menu.choice(text) != null
                 )
             Step.DATE -> businessZone() == null || (
                 menu?.kind == "DATE" &&
                     rebuiltMenuReachedClient(conversationId, menu) &&
-                    menu.choice(text.trim()) != null
+                    (menu.isBackChoice(text) || menu.choice(text.trim()) != null)
                 )
             Step.TIME -> menu?.kind == "TIME" &&
                 rebuiltMenuReachedClient(conversationId, menu) && (
                 (menu.hasMore && menu.isMoreChoice(text)) ||
                     (menu.hasPrevious && menu.isPreviousChoice(text)) ||
+                    menu.isBackChoice(text) ||
                     menu.choice(text.trim()) != null
                 )
             Step.REVIEW -> rebuiltMenuReachedClient(conversationId, menu) &&
@@ -646,11 +648,19 @@ class PersistentConversationCoordinator(
         if (input in setOf("menu", "reiniciar")) return mainMenu(conversationId, now, engine)
         attendantCommand(input)?.let { return engine.handle(current, it) }
         if (menusOnly && optionNumber == 0) return mainMenu(conversationId, now, engine)
-        if (input == "voltar") {
-            val back = engine.handle(current, text)
+        // O número de "Voltar" só vale na etapa da lista que o mostrou (a revisão guarda a lista de horários) e depois que ela chegou.
+        val choseBack = !menuUndelivered && menu != null && menu.kind == BACK_MENU_KINDS[current.step] && menu.isBackChoice(text)
+        if (input == "voltar" || choseBack) {
+            val back = engine.handle(current, "voltar")
             if (current.mode != ConversationMode.BOOK) {
                 return when {
                     current.mode == ConversationMode.CANCEL -> mainMenu(conversationId, now, engine)
+                    current.step == Step.DATE -> {
+                        // Antes dos dias de um reagendamento vem o cartão "Reagendar / Cancelar".
+                        val booking = current.targetAppointmentId?.let { db.dao().appointment(it) }
+                        if (booking == null || !validBooking(booking, clientId, now)) staleAppointment(conversationId, menusOnly)
+                        else actionCard(conversationId, now, bookingChoice(booking), menusOnly).copy(menuRebuilt = true)
+                    }
                     back.session.step == Step.DATE ->
                         invalidRescheduleTargetTransition(conversationId, clientId, now, current, menu, menusOnly)
                             ?: inactiveRescheduleRefusal(
@@ -676,7 +686,7 @@ class PersistentConversationCoordinator(
                 Step.SERVICE -> servicesMenu(conversationId, now, menusOnly)
                     .let { it.copy(menuRebuilt = it.session.step == Step.SERVICE) }
                 Step.PROFESSIONAL -> invalidSelectedServiceTransition(conversationId, clientId, now, back.session, menu, menusOnly)
-                    ?: professionalsMenu(conversationId, now, back.session, menu?.service, menusOnly)
+                    ?: professionalsMenu(conversationId, now, back.session, menu?.service, menusOnly, header = text("professional_question"))
                         .let { it.copy(menuRebuilt = it.session.step == Step.PROFESSIONAL) }
                 Step.DATE, Step.TIME -> invalidSelectedServiceTransition(conversationId, clientId, now, back.session, menu, menusOnly)
                     ?: inactiveSelectedProfessionalId(back.session)?.let { inactiveId ->
@@ -803,7 +813,7 @@ class PersistentConversationCoordinator(
                                 }
                             }
                         val expectedPages = if (displayedStillValid) {
-                            paginateMenuItems(professionals.map(::professionalChoice) + ANY_PROFESSIONAL_CHOICE)
+                            paginateMenuItems(professionals.map(::professionalChoice) + ANY_PROFESSIONAL_CHOICE, withBack = professionalSnapshot?.hasBack == true)
                         } else {
                             emptyList()
                         }
@@ -816,7 +826,7 @@ class PersistentConversationCoordinator(
                             professionalSnapshot
                         } else {
                             val page = professionalSnapshot?.page ?: 0
-                            val rebuilt = buildProfessionalsSnapshot(professionals, selectedService, page)
+                            val rebuilt = buildProfessionalsSnapshot(professionals, selectedService, page, withBack = menusOnly)
                                 ?: return professionalsMenu(conversationId, now, current, selectedService, menusOnly)
                             if (professionalSnapshot == null || !menuSnapshotsIdentical(professionalSnapshot, rebuilt)) {
                                 saveMenu(conversationId, now, rebuilt)
@@ -824,7 +834,7 @@ class PersistentConversationCoordinator(
                             }
                             rebuilt
                         }
-                        val shown = joinBlocks(effectiveMenu.lines(), if (menusOnly) "0️⃣ Menu principal" else "")
+                        val shown = joinBlocks(effectiveMenu.lines(), menusFooter(menusOnly, effectiveMenu).trimStart())
                         engine.invalid(
                             current,
                             if (menusOnly) joinBlocks("Escolha um profissional pelo *número*:", shown)
@@ -1135,10 +1145,7 @@ class PersistentConversationCoordinator(
                     if (booking == null || !validBooking(booking, clientId, now) || !bookingMatchesChoice(booking, choice)) {
                         return staleAppointment(conversationId, menusOnly)
                     }
-                    val freshChoice = bookingChoice(booking)
-                    saveMenu(conversationId, now, MenuSnapshot("ACTION", target = freshChoice))
-                    val cta = text(if (menusOnly) "action_cta_menus" else "action_cta_hybrid")
-                    return Transition(Session(step = Step.SERVICE), joinBlocks(whatsappBold(freshChoice.label), "1️⃣ *Reagendar*\n2️⃣ *Cancelar*", cta))
+                    return actionCard(conversationId, now, bookingChoice(booking), menusOnly)
                 }
             }
             if (menusOnly || (!input.startsWith("cancelar") && !input.startsWith("reagendar"))) {
@@ -1185,7 +1192,7 @@ class PersistentConversationCoordinator(
             }
         }
         if (snapshot?.kind == "ACTION") {
-            if (input == "voltar") return appointmentsMenu(conversationId, clientId, now, menusOnly)
+            if (input == "voltar" || (!menuUndelivered && snapshot.isBackChoice(text))) return appointmentsMenu(conversationId, clientId, now, menusOnly)
                 .let { it.copy(menuRebuilt = it.session.step == Step.SERVICE) }
             if (menusOnly && optionNumber == 0) return mainMenu(conversationId, now, engine)
             // Palavras exatas só valem depois que o cartão ACTION chega ao cliente, igual aos números.
@@ -1195,14 +1202,7 @@ class PersistentConversationCoordinator(
                 if (target == null || booking == null || !validBooking(booking, clientId, now) || !bookingMatchesChoice(booking, target)) {
                     return staleAppointment(conversationId, menusOnly)
                 }
-                val freshChoice = bookingChoice(booking)
-                saveMenu(conversationId, now, MenuSnapshot("ACTION", target = freshChoice))
-                val cta = text(if (menusOnly) "action_cta_menus" else "action_cta_hybrid")
-                return Transition(
-                    Session(step = Step.SERVICE),
-                    joinBlocks(whatsappBold(freshChoice.label), "1️⃣ *Reagendar*\n2️⃣ *Cancelar*", cta),
-                    menuRebuilt = true,
-                )
+                return actionCard(conversationId, now, bookingChoice(booking), menusOnly).copy(menuRebuilt = true)
             }
             // Exact words stay accepted (they are unambiguous); only extra text after them asks for the number.
             val action = when {
@@ -1217,11 +1217,12 @@ class PersistentConversationCoordinator(
                     return staleAppointment(conversationId, menusOnly)
                 }
                 val freshTarget = bookingChoice(booking)
-                saveMenu(conversationId, now, snapshot.copy(kind = "ACTIVE", target = freshTarget, rebuiltOutboxId = null, outboxId = null))
+                saveMenu(conversationId, now, snapshot.copy(kind = "ACTIVE", target = freshTarget, hasBack = false, rebuiltOutboxId = null, outboxId = null))
                 return beginAction(conversationId, action, booking, freshTarget, menusOnly)
             }
             if (menusOnly || (!input.startsWith("cancelar ") && !input.startsWith("reagendar "))) return Transition(current,
-                if (menusOnly) "Responda *1* para reagendar, *2* para cancelar ou *0* para o menu principal." else "Responda *1* para reagendar, *2* para cancelar ou *voltar* para consultar a lista.", unrecognizedInput = true)
+                if (menusOnly && snapshot.hasBack) "Responda *1* para reagendar, *2* para cancelar, *3* para voltar ou *0* para o menu principal."
+                else if (menusOnly) "Responda *1* para reagendar, *2* para cancelar ou *0* para o menu principal." else "Responda *1* para reagendar, *2* para cancelar ou *voltar* para consultar a lista.", unrecognizedInput = true)
         }
         if (menusOnly) return null
         val parts = text.trim().split(Regex("\\s+"), limit = 2)
@@ -1234,6 +1235,13 @@ class PersistentConversationCoordinator(
         val target = bookingChoice(booking!!)
         saveMenu(conversationId, now, MenuSnapshot("ACTIVE", target = target))
         return beginAction(conversationId, action, booking, target, menusOnly)
+    }
+
+    /** O cartão de um agendamento: reagendar ou cancelar. */
+    private suspend fun actionCard(conversationId: String, now: Long, target: MenuChoice, menusOnly: Boolean): Transition {
+        saveMenu(conversationId, now, MenuSnapshot("ACTION", target = target, hasBack = menusOnly))
+        val cta = text(if (menusOnly) "action_cta_menus" else "action_cta_hybrid")
+        return Transition(Session(step = Step.SERVICE), joinBlocks(whatsappBold(target.label), "1️⃣ *Reagendar*\n2️⃣ *Cancelar*", cta))
     }
 
     private suspend fun inactiveRescheduleRefusal(
@@ -1661,7 +1669,7 @@ class PersistentConversationCoordinator(
     private suspend fun confirmedClientName(clientId: String): String? =
         db.dao().client(clientId)?.takeIf { it.nameConfirmed }?.name
     private suspend fun saveMenu(id: String, now: Long, menu: MenuSnapshot) = db.menus().save(menu.entity(id, now))
-    private fun menusFooter(menusOnly: Boolean) = MenuCopy.menusFooter(menusOnly)
+    private fun menusFooter(menusOnly: Boolean, menu: MenuSnapshot? = null) = MenuCopy.menusFooter(menusOnly, menu?.backOptionNumber())
 
     /** Factory wording for structural prompts and summaries; saved edits in message_templates are ignored. */
     private fun text(key: String, values: Map<String, String> = emptyMap()): String =
@@ -1749,11 +1757,12 @@ class PersistentConversationCoordinator(
         professionals: List<ProfessionalEntity>,
         service: MenuChoice?,
         page: Int = 0,
+        withBack: Boolean = false,
     ): MenuSnapshot? {
         val choices = professionals.map(::professionalChoice)
         if (choices.isEmpty()) return null
         val allChoices = choices + listOf(ANY_PROFESSIONAL_CHOICE)
-        val pages = paginateMenuItems(allChoices)
+        val pages = paginateMenuItems(allChoices, withBack)
         val effectivePage = page.coerceIn(0, pages.lastIndex)
         return MenuSnapshot(
             kind = "PROFESSIONALS",
@@ -1762,6 +1771,7 @@ class PersistentConversationCoordinator(
             page = effectivePage,
             hasMore = effectivePage < pages.lastIndex,
             hasPrevious = effectivePage > 0,
+            hasBack = withBack,
         )
     }
 
@@ -1808,7 +1818,7 @@ class PersistentConversationCoordinator(
     ): Transition {
         // Salão: só entra quem faz o serviço escolhido.
         val serviceId = current.service ?: service?.id.orEmpty()
-        val menu = buildProfessionalsSnapshot(eligibleProfessionalsForService(serviceId), service, page)
+        val menu = buildProfessionalsSnapshot(eligibleProfessionalsForService(serviceId), service, page, withBack = menusOnly)
         if (menu == null) {
             db.menus().delete(id)
             return Transition(
@@ -1819,7 +1829,7 @@ class PersistentConversationCoordinator(
         saveMenu(id, now, menu)
         val lines = menu.lines()
         val instruction = if (menusOnly) {
-            "Responda com o *número* do profissional." + menusFooter(true)
+            "Responda com o *número* do profissional." + menusFooter(true, menu)
         } else {
             "Responda com o *número* ou digite *voltar*."
         }
@@ -1915,14 +1925,14 @@ class PersistentConversationCoordinator(
                 else -> day.dayOfWeek.getDisplayName(java.time.format.TextStyle.SHORT, Locale("pt", "BR")) + " "
             }
             MenuChoice(day.toString(), base + day.format(DateTimeFormatter.ofPattern("dd/MM")), day.toString())
-        }, expected?.service, expected?.professional, expected?.target)
+        }, expected?.service, expected?.professional, expected?.target, hasBack = menusOnly)
         saveMenu(id, now, menu)
         val hasNotice = !prefix.isNullOrBlank() || !nonEmptyNotice.isNullOrBlank()
         val body = joinBlocks(
             prefix.orEmpty(),
             nonEmptyNotice.orEmpty(),
             menu.lines(),
-            text(if (menusOnly) "date_instruction_menus" else "date_instruction_hybrid") + menusFooter(menusOnly),
+            text(if (menusOnly) "date_instruction_menus" else "date_instruction_hybrid") + menusFooter(menusOnly, menu),
         )
         // Com aviso no topo, omite o título da pergunta para não brigar com o motivo.
         return Transition(
@@ -1959,7 +1969,7 @@ class PersistentConversationCoordinator(
                 nonEmptyNotice = text("no_slots_warning"),
             ).let { it.copy(menuRebuilt = it.menuRebuilt || it.session.step == Step.DATE) }
         }
-        val pages = paginateTimeSlots(allSlots)
+        val pages = paginateTimeSlots(allSlots, withBack = menusOnly)
         var noFurtherSlots = false
         val effectivePage = when {
             afterSlot != null -> {
@@ -1995,12 +2005,13 @@ class PersistentConversationCoordinator(
             page = effectivePage,
             hasMore = hasMore,
             hasPrevious = hasPrevious,
+            hasBack = menusOnly,
         )
         saveMenu(id, now, menu)
         val body = joinBlocks(
             effectivePrefix.orEmpty(),
             menu.timeLines(withEmojis = withEmojis),
-            text(if (menusOnly) "time_instruction_menus" else "time_instruction_hybrid") + menusFooter(menusOnly),
+            text(if (menusOnly) "time_instruction_menus" else "time_instruction_hybrid") + menusFooter(menusOnly, menu),
         )
         return Transition(
             session.copy(step = Step.TIME, time = null),
@@ -2276,6 +2287,8 @@ class PersistentConversationCoordinator(
             "falar com um atendente",
         )
         private val APPOINTMENTS_COMMANDS = setOf("agendamentos", "meus agendamentos", "consultar")
+        /** Etapas cuja lista mostra o número de "Voltar". */
+        private val BACK_MENU_KINDS = mapOf(Step.PROFESSIONAL to "PROFESSIONALS", Step.DATE to "DATE", Step.TIME to "TIME")
         private val TRACKED_MENU_KINDS = setOf("MAIN", "SERVICES", "PROFESSIONALS", "DATE", "TIME", "APPOINTMENTS", "ACTION")
         private val ANY_PROFESSIONAL_CHOICE = MenuChoice("qualquer", "Qualquer disponível", "any")
         private const val UNAVAILABLE_TIME_REASON = "Esse horário não está mais disponível."

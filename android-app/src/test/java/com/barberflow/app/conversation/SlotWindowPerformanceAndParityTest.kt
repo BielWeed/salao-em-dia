@@ -256,16 +256,16 @@ class SlotWindowPerformanceAndParityTest {
             assertTrue("09:30 livre (cancelado de pro-1 não ocupa):\n${p1History.reply}", p1History.reply!!.contains("1️⃣ 09:30"))
             assertFalse("10:00 ocupado nos 6 não pode aparecer:\n${p1History.reply}", p1History.reply!!.contains("10:00"))
             assertTrue("10:30 livre em pro-6 deve aparecer:\n${p1History.reply}", p1History.reply!!.contains("2️⃣ 10:30"))
-            assertTrue(p1History.reply!!.contains("🔟 Ver mais horários"))
+            assertTrue(p1History.reply!!.contains("9️⃣ Ver mais horários"))
 
-            val p2Future = send(dbFutureOnly, "10", "any-main")
-            val p2History = send(dbHistory, "10", "any-main")
+            val p2Future = send(dbFutureOnly, "9", "any-main")
+            val p2History = send(dbHistory, "9", "any-main")
             assertEquals(p2Future.reply, p2History.reply)
-            assertTrue(p2History.reply!!.contains("1️⃣ 14:30"))
-            assertTrue(p2History.reply!!.contains("8️⃣ Horários anteriores"))
+            assertTrue(p2History.reply!!.contains("1️⃣ 14:00"))
+            assertTrue(p2History.reply!!.contains("9️⃣ Horários anteriores"))
 
-            val backFuture = send(dbFutureOnly, "8", "any-main")
-            val backHistory = send(dbHistory, "8", "any-main")
+            val backFuture = send(dbFutureOnly, "9", "any-main")
+            val backHistory = send(dbHistory, "9", "any-main")
             assertEquals(backFuture.reply, backHistory.reply)
             assertEquals(p1History.reply, backHistory.reply)
 

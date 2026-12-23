@@ -1,12 +1,18 @@
 package com.barberflow.app.messaging
 
+import android.Manifest
 import android.app.Notification
+import android.app.NotificationManager
 import android.app.Person
 import android.os.Process
 import android.service.notification.StatusBarNotification
 import androidx.room.Room
 import com.barberflow.app.activation.ActivationRuntime
 import com.barberflow.app.data.AppDatabase
+import com.barberflow.app.data.ConversationSessionEntity
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -14,6 +20,7 @@ import org.junit.runner.RunWith
 import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowLog
 import java.io.File
@@ -35,13 +42,13 @@ class OwnerSpeechRecordFailureTest {
         }
 
     /** Notificacao viva com uma fala do cliente e uma fala da dona ("Voce"), as duas recentes. */
-    private fun ownerSpokeSbn(at: Long): StatusBarNotification {
+    private fun ownerSpokeSbn(at: Long, ownText: String = "Pode vir"): StatusBarNotification {
         val self = Person.Builder().setName("Loja").setKey("self").build()
         val peer = Person.Builder().setName("Cliente").setKey("peer-h").build()
         val style = Notification.MessagingStyle(self)
             .setGroupConversation(false)
             .addMessage(Notification.MessagingStyle.Message("Quero 15h", at - 2_000L, peer))
-            .addMessage(Notification.MessagingStyle.Message("Pode vir", at, self))
+            .addMessage(Notification.MessagingStyle.Message(ownText, at, self))
         val value = Notification.Builder(context, "test")
             .setSmallIcon(android.R.drawable.ic_dialog_info)
             .setShortcutId("chat-record-failure")
@@ -203,6 +210,61 @@ class OwnerSpeechRecordFailureTest {
             Thread.sleep(1_500)
             assertFalse("a tentativa comecou com o ouvinte caido: a falha e so um aviso no log", service.operationalDispatcherFatalHandled)
             assertFalse(settings.paused)
+        } finally {
+            controller.destroy()
+            database.close()
+            settings.setListenerConnected(false)
+            settings.clearLocalData()
+            ActivationRuntime.resetForTest()
+        }
+    }
+
+    @Test(timeout = 30_000)
+    fun `the owner answers in WhatsApp and the notification is already gone - the not understood notice leaves the tray`() {
+        File(context.noBackupFilesDir, "activation.v1").delete()
+        ActivationRuntime.resetForTest()
+        shadowOf(context).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
+        val settings = MessagingSettings(context).apply {
+            setListenerConnected(false)
+            clearLocalData()
+            operationalEnabled = true
+            paused = false
+        }
+        val database = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java).build()
+        val manager = context.getSystemService(NotificationManager::class.java)
+        val controller = Robolectric.buildService(WhatsAppNotificationService::class.java).create()
+        try {
+            val service = controller.get()
+            service.databaseProvider = { database }
+            service.profileSerialProvider = { 7L }
+            service.activeNotificationsProvider = { emptyArray() }
+            service.rebindRequester = { }
+            service.listenerAccessReader = { true }
+            service.onListenerConnected()
+
+            // A primeira fala do dono cria a conversa e diz qual e o identificador dela.
+            val firstAt = System.currentTimeMillis() - 5_000L
+            service.onNotificationPosted(ownerSpokeSbn(firstAt))
+            waitUntil("a conversa ser criada") { runBlocking { database.dao().messagingBindings().first().isNotEmpty() } }
+            val binding = runBlocking { database.dao().messagingBindings().first().single() }
+            val id = binding.conversationId
+
+            // O robo parou na 3a mensagem nao entendida e avisou o dono.
+            val stoppedAt = System.currentTimeMillis() - 3_000L
+            runBlocking {
+                database.dao().saveMessagingBinding(
+                    binding.copy(paused = false, invalidStreak = OperationalMessageProcessor.LOOP_BREAKER_LIMIT, pausedAt = stoppedAt),
+                )
+                database.dao().saveConversation(
+                    ConversationSessionEntity(id, "", "HUMAN", null, null, null, null, paused = false, updatedAt = stoppedAt, bookingKey = "teste"),
+                )
+            }
+            BarberRequestAlerts(context).raise(id, "Cliente", notUnderstoodReturnsAt = "10:00")
+            assertNotNull(shadowOf(manager).getNotification(id, BarberRequestAlerts.NOTIFICATION_ID))
+
+            service.onNotificationPosted(ownerSpokeSbn(System.currentTimeMillis() - 500L, ownText = "Ja te atendo"))
+            waitUntil("a pausa do dono ser gravada") { runBlocking { database.dao().messagingBinding(id)!!.paused } }
+            waitUntil("o aviso sair da bandeja") { shadowOf(manager).getNotification(id, BarberRequestAlerts.NOTIFICATION_ID) == null }
         } finally {
             controller.destroy()
             database.close()

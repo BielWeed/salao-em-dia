@@ -59,7 +59,7 @@ object MessageTemplates {
         MessageTemplateDefinition("review_cta_hybrid", "Opções — Confirmar (modo híbrido)", "Digite *confirmar* para concluir ou *voltar* para corrigir.", emptySet()),
         MessageTemplateDefinition("cancel_review_cta_menus", "Opções — Cancelamento (somente menus)", "1️⃣ *Confirmar cancelamento*\n2️⃣ *Voltar ao menu*", emptySet()),
         MessageTemplateDefinition("cancel_review_cta_hybrid", "Opções — Cancelamento (modo híbrido)", "Digite *confirmar* para cancelar ou *menu* para sair.", emptySet()),
-        MessageTemplateDefinition("action_cta_menus", "Opções — Reagendar ou cancelar (somente menus)", "Responda com o *número*.\n0️⃣ Menu principal", emptySet()),
+        MessageTemplateDefinition("action_cta_menus", "Opções — Reagendar ou cancelar (somente menus)", "Responda com o *número*.\n3️⃣ Voltar\n0️⃣ Menu principal", emptySet()),
         MessageTemplateDefinition("action_cta_hybrid", "Opções — Reagendar ou cancelar (modo híbrido)", "Responda com o *número* ou digite *voltar*.", emptySet()),
         MessageTemplateDefinition("occupied_time_warning", "Aviso — Horário recém-ocupado", "Esse horário acabou de ser ocupado. Escolha outro:", emptySet()),
         MessageTemplateDefinition("occupied_time_confirm", "Aviso — Horário ocupado na confirmação", "Esse horário acabou de ser ocupado.", emptySet()),

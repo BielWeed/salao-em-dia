@@ -1088,6 +1088,19 @@ class BarberWaitingRepliesTest {
         assertTrue(sent().last(), sent().last().contains("1️⃣ *Agendar horário*"))
     }
 
+    @Test fun `an older owner message seen late does not bring the return time forward`() = runBlocking {
+        t = clock
+        triggerThreeInvalidInMenu(prefix = "late")
+        val stopped = requireNotNull(bindings.get(chat))
+        assertEquals(t, stopped.pausedAt)
+
+        t += 60_000L
+        proc().process(batch(event("late-barber", "Já te atendo", stopped.pausedAt - 500L, own = true)))
+        val paused = requireNotNull(bindings.get(chat))
+        assertTrue(paused.paused)
+        assertEquals("a volta continua contando da parada, que é mais nova", stopped.pausedAt, paused.pausedAt)
+    }
+
     @Test fun `owner speech of a stale batch after the not understood notice also clears it`() = runBlocking {
         BarberRequestThrottle(context).clear()
         t = clock

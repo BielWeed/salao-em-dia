@@ -482,35 +482,35 @@ class StyleJourneyTranscriptTest {
         requireNotNull(driver.send("2")) // Corte (30 min)
         requireNotNull(driver.send("1")) // Leo
 
-        // 2 = Amanhã 16/09 (quarta, 09:00..19:00 => 20 horários livres => 3 páginas: 9 + 8 + 3)
+        // 2 = Amanhã 16/09 (quarta, 09:00..19:00 => 20 horários livres => 3 páginas: 8 + 7 + 5)
         val page1 = requireNotNull(driver.send("2"))
-        assertTrue("[${spec.id} J3] Página 1 deve oferecer Ver mais horários", page1.contains("🔟 ${MenuCopy.MORE_TIMES_LABEL}"))
+        assertTrue("[${spec.id} J3] Página 1 deve oferecer Ver mais horários", page1.contains("9️⃣ ${MenuCopy.MORE_TIMES_LABEL}"))
         assertFalse("[${spec.id} J3] Página 1 não deve oferecer Horários anteriores", page1.contains(MenuCopy.PREVIOUS_TIMES_LABEL))
 
-        // 10 = Ver mais horários -> Página 2 (13:30..17:00 + 9 Ver mais + 10 Horários anteriores)
-        val page2 = requireNotNull(driver.send("10"))
-        assertTrue(page2.contains("1️⃣ 13:30"))
-        assertTrue(page2.contains("9️⃣ ${MenuCopy.MORE_TIMES_LABEL}"))
-        assertTrue(page2.contains("🔟 ${MenuCopy.PREVIOUS_TIMES_LABEL}"))
+        // 9 = Ver mais horários -> Página 2 (13:00..16:00 + 8 Ver mais + 9 Horários anteriores + 10 Voltar)
+        val page2 = requireNotNull(driver.send("9"))
+        assertTrue(page2.contains("1️⃣ 13:00"))
+        assertTrue(page2.contains("8️⃣ ${MenuCopy.MORE_TIMES_LABEL}"))
+        assertTrue(page2.contains("9️⃣ ${MenuCopy.PREVIOUS_TIMES_LABEL}"))
 
-        // 9 = Ver mais horários -> Página 3 (17:30, 18:00, 18:30 + 4 Horários anteriores)
-        val page3 = requireNotNull(driver.send("9"))
-        assertTrue(page3.contains("1️⃣ 17:30"))
-        assertTrue(page3.contains("4️⃣ ${MenuCopy.PREVIOUS_TIMES_LABEL}"))
+        // 8 = Ver mais horários -> Página 3 (16:30..18:30 + 6 Horários anteriores)
+        val page3 = requireNotNull(driver.send("8"))
+        assertTrue(page3.contains("1️⃣ 16:30"))
+        assertTrue(page3.contains("6️⃣ ${MenuCopy.PREVIOUS_TIMES_LABEL}"))
         assertFalse(page3.contains(MenuCopy.MORE_TIMES_LABEL))
 
-        // 4 = Horários anteriores -> volta para a Página 2
-        val backToPage2 = requireNotNull(driver.send("4"))
+        // 6 = Horários anteriores -> volta para a Página 2
+        val backToPage2 = requireNotNull(driver.send("6"))
         assertEquals("[${spec.id} J3] Horários anteriores deve restaurar exatamente a página 2", page2, backToPage2)
 
         val displayedOptions = extractNumberedOptions(backToPage2).associate { it.number to it.label }
-        val chosenOptionNumber = 3
+        val chosenOptionNumber = 4
         val displayedTime = requireNotNull(displayedOptions[chosenOptionNumber]) {
             "[${spec.id} J3] Opção $chosenOptionNumber não encontrada na tela após Horários anteriores:\n$backToPage2"
         }
         assertEquals("14:30", displayedTime)
 
-        // Escolhe a opção 3 da página exibida (14:30) e confirma.
+        // Escolhe a opção 4 da página exibida (14:30) e confirma.
         val review = requireNotNull(driver.send(chosenOptionNumber.toString()))
         assertTrue(
             "[${spec.id} J3] Revisão deve conter exatamente o horário '$displayedTime' exibido na tela:\n$review",
@@ -533,7 +533,7 @@ class StyleJourneyTranscriptTest {
         return JourneyTranscript(
             number = 3,
             title = "Muitos horários (paginação: Ver mais e Horários anteriores)",
-            contextNote = "Corte com Leo em Amanhã 16/09 (20 horários livres em 3 páginas): avança pág. 1 -> 2 -> 3, volta para pág. 2 com \"Horários anteriores\" e agenda a opção 3 (14:30).",
+            contextNote = "Corte com Leo em Amanhã 16/09 (20 horários livres em 3 páginas): avança pág. 1 -> 2 -> 3, volta para pág. 2 com \"Horários anteriores\" e agenda a opção 4 (14:30).",
             exchanges = driver.exchanges.toList(),
         )
     }

@@ -354,7 +354,7 @@ class ConversationBugFixesTest {
             assertTrue("Entrada '$typed' deve marcar unrecognizedInput", result.unrecognizedInput)
             assertTrue(
                 "Deve pedir número da ação para '$typed':\n${result.reply}",
-                result.reply!!.contains("Responda *1* para reagendar, *2* para cancelar ou *0* para o menu principal."),
+                result.reply!!.contains("Responda *1* para reagendar, *2* para cancelar, *3* para voltar ou *0* para o menu principal."),
             )
             assertFalse("Não pode vazar para a lista de serviços para '$typed':\n${result.reply}", result.reply!!.contains("Escolha um serviço"))
         }
@@ -365,9 +365,9 @@ class ConversationBugFixesTest {
         assertEquals(ConversationMode.CANCEL, review.session.mode)
     }
 
-    // Defeito 7: "voltar" em RESCHEDULE + DATE redesenha o menu numerado de dias.
+    // Defeito 7: "voltar" em RESCHEDULE + DATE nunca manda texto cru; volta ao cartão do agendamento e dali aos dias numerados.
     @Test
-    fun `defect 7 - voltar at reschedule date step re-renders numbered date menu`() = runBlocking {
+    fun `defect 7 - voltar at reschedule date step returns to the appointment card`() = runBlocking {
         assertTrue(
             BookingStore(db).reserve(
                 AppointmentEntity("mine", "client", "barber", "cut", now + 60 * minute, now + 90 * minute, "CONFIRMED"),
@@ -378,7 +378,12 @@ class ConversationBugFixesTest {
         send("1")
         assertEquals(Step.DATE, send("1").session.step)
 
-        val back = send("voltar")
+        val card = send("voltar")
+        assertTrue("Deve mostrar o cartão:\n${card.reply}", card.reply!!.contains("1️⃣ *Reagendar*\n2️⃣ *Cancelar*"))
+        assertFalse(card.reply!!.contains("Informe a nova data"))
+        assertEquals("ACTION", db.menus().get("chat")?.kind)
+
+        val back = send("1")
         assertEquals(Step.DATE, back.session.step)
         assertEquals(ConversationMode.RESCHEDULE, back.session.mode)
         assertEquals("mine", back.session.targetAppointmentId)

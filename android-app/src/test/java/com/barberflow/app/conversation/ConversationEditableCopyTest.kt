@@ -116,7 +116,7 @@ class ConversationEditableCopyTest {
 
         send("menu"); send("2")
         val actionReply = send("1").reply!!
-        assertTrue(actionReply.contains("Responda com o *número*.\n0️⃣ Menu principal"))
+        assertTrue(actionReply.contains("Responda com o *número*.\n3️⃣ Voltar\n0️⃣ Menu principal"))
         assertFalse(actionReply.contains("{{"))
     }
 }

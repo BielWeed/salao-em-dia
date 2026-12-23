@@ -588,19 +588,19 @@ class BotCommunicationPolishTest {
         assertEquals("svc-11", profResult.session.service)
         val profPage1 = requireNotNull(profResult.reply)
         assertTrue(profPage1.contains("1️⃣ Barbeiro 01"))
-        assertTrue(profPage1.contains("9️⃣ Barbeiro 09"))
-        assertTrue(profPage1.contains("🔟 Ver mais"))
+        assertTrue(profPage1.contains("8️⃣ Barbeiro 08"))
+        assertTrue(profPage1.contains("9️⃣ Ver mais"))
         assertFalse(profPage1.contains("*11.*"))
 
         // 2) PROFESSIONALS pagination (11 + Qualquer disponível = 12 options).
-        val profPage2 = send("10", chat = "chat-pag").reply!!
-        assertTrue(profPage2.contains("1️⃣ Barbeiro 10"))
-        assertTrue(profPage2.contains("2️⃣ Barbeiro 11"))
-        assertTrue(profPage2.contains("3️⃣ Qualquer disponível"))
-        assertTrue(profPage2.contains("4️⃣ Anteriores"))
+        val profPage2 = send("9", chat = "chat-pag").reply!!
+        assertTrue(profPage2.contains("1️⃣ Barbeiro 09"))
+        assertTrue(profPage2.contains("3️⃣ Barbeiro 11"))
+        assertTrue(profPage2.contains("4️⃣ Qualquer disponível"))
+        assertTrue(profPage2.contains("5️⃣ Anteriores"))
         assertFalse(profPage2.contains("*11.*"))
 
-        val dateResult = send("2", chat = "chat-pag")
+        val dateResult = send("3", chat = "chat-pag")
         assertEquals(Step.DATE, dateResult.session.step)
         assertEquals("prof-11", dateResult.session.professional)
 

@@ -341,30 +341,30 @@ class MenuRebuildRaceTest : BarberWaitingTestBase() {
         clientSays("pp3", "1", 2)
         assertEquals("PROFESSIONAL", db.dao().conversation(chat)?.step)
         assertTrue(sent().last(), sent().last().contains("1️⃣ Barbeiro 01"))
-        assertTrue(sent().last(), sent().last().contains("🔟 Ver mais"))
+        assertTrue(sent().last(), sent().last().contains("9️⃣ Ver mais"))
 
         val beforeMore = sent().size
         t = clock + 3 * 60_000L
-        proc().process(batch(event("pp4", "10", t - 1), event("pp5", "1", t)))
+        proc().process(batch(event("pp4", "9", t - 1), event("pp5", "1", t)))
         assertEquals("PROFESSIONAL", db.dao().conversation(chat)?.step)
-        assertNull("o 1 do burst nao escolhe prof-10", db.dao().conversation(chat)?.professional)
+        assertNull("o 1 do burst nao escolhe prof-09", db.dao().conversation(chat)?.professional)
         assertEquals(beforeMore + 1, sent().size)
-        assertTrue(sent().last(), sent().last().contains("1️⃣ Barbeiro 10"))
-        assertTrue(sent().last(), sent().last().contains("3️⃣ Anteriores"))
+        assertTrue(sent().last(), sent().last().contains("1️⃣ Barbeiro 09"))
+        assertTrue(sent().last(), sent().last().contains("4️⃣ Anteriores"))
 
         val beforePrev = sent().size
         t = clock + 4 * 60_000L
-        proc().process(batch(event("pp6", "3", t - 1), event("pp7", "1", t)))
+        proc().process(batch(event("pp6", "4", t - 1), event("pp7", "1", t)))
         assertEquals("PROFESSIONAL", db.dao().conversation(chat)?.step)
         assertNull("o 1 do burst nao escolhe prof-01", db.dao().conversation(chat)?.professional)
         assertEquals(beforePrev + 1, sent().size)
         assertTrue(sent().last(), sent().last().contains("1️⃣ Barbeiro 01"))
 
-        clientSays("pp8", "10", 5)
+        clientSays("pp8", "9", 5)
         clientSays("pp9", "1", 6)
         val picked = db.dao().conversation(chat)
         assertEquals("DATE", picked?.step)
-        assertEquals("prof-10", picked?.professional)
+        assertEquals("prof-09", picked?.professional)
     }
 
     @Test fun `appointments pagination and action voltar - burst then 1 does not select unseen page item until sent`() = runBlocking {

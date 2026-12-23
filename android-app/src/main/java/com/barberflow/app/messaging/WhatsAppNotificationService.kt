@@ -706,6 +706,8 @@ class WhatsAppNotificationService : NotificationListenerService() {
                 enabled = { authorized() },
                 now = { clock() },
                 settings = settings,
+                // Sem isto o aviso "o robô não entendeu" ficava na bandeja depois de o dono já ter respondido.
+                onOwnerNotice = { notice -> OwnerNoticeDelivery.deliver(applicationContext, db, notice) },
             ).recordOwnerSpeechOfStaleBatch(work.batch, work.carriedOwnEvents)
         } catch (cancelled: CancellationException) {
             throw cancelled

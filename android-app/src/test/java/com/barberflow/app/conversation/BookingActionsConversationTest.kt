@@ -144,7 +144,9 @@ class BookingActionsConversationTest {
         send("5")
         assertEquals(Step.TIME, send("voltar").session.step)
         assertEquals(Step.DATE, send("voltar").session.step)
-        assertEquals(Step.DATE, send("voltar").session.step)
+        // Antes dos dias vem o cartão do agendamento: 1 = Reagendar.
+        assertTrue(send("voltar").reply!!.contains("1️⃣ *Reagendar*"))
+        assertEquals(Step.DATE, send("1").session.step)
         // Sem 10:00 (mine): 1=09:30, 2=10:30, 3=11:00, 4=11:30, 5=12:00, 6=12:30, 7=13:00 (now + 240 min).
         listOf("1", "7").forEach { send(it) }
         assertEquals(Step.COMPLETE, send("1").session.step)
