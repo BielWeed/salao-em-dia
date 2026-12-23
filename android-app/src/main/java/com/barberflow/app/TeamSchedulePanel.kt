@@ -698,8 +698,7 @@ fun TeamSchedulePanel(
                                                     resetWorkingDraft()
                                                 }
                                             }
-                                            bookingGapWarning?.let { "$WORKING_HOURS_REMOVED_MESSAGE $it" }
-                                                ?: WORKING_HOURS_REMOVED_MESSAGE
+                                            savedOrWarn(WORKING_HOURS_REMOVED_MESSAGE, bookingGapWarning)
                                         }
                                     }
                                 }
@@ -732,8 +731,7 @@ fun TeamSchedulePanel(
                                             resetWorkingDraft()
                                         }
                                     }
-                                    bookingGapWarning?.let { "$WORKING_HOURS_REMOVED_MESSAGE $it" }
-                                        ?: WORKING_HOURS_REMOVED_MESSAGE
+                                    savedOrWarn(WORKING_HOURS_REMOVED_MESSAGE, bookingGapWarning)
                                 }
                             },
                         ) { Text("Confirmar") }

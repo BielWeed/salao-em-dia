@@ -85,6 +85,7 @@ import com.barberflow.app.OnboardingProgress
 import com.barberflow.app.TeamSchedulePanel
 import com.barberflow.app.currentRobotLinkGap
 import com.barberflow.app.newRobotLinkGap
+import com.barberflow.app.savedOrWarn
 import com.barberflow.app.agenda.rememberPermitirEncaixeControl
 import com.barberflow.app.barbearia.ServiceSuggestion
 import com.barberflow.app.barbearia.DUPLICATE_PROFESSIONAL_NAME_MESSAGE
@@ -227,6 +228,8 @@ private suspend fun setServiceActiveCheckingConflicts(
                 clients = emptyList(),
             )
             if (!progress.servicesReady) NO_ACTIVE_SERVICE_ROBOT_WARNING else newRobotLinkGap(db, linkGapBefore)
+        } else if (active && !latest.active) {
+            newRobotLinkGap(db, linkGapBefore)
         } else {
             null
         }
@@ -280,6 +283,8 @@ private suspend fun setProfessionalActiveCheckingConflicts(
                 hadHoursBefore && !afterProgress.hoursReady -> NO_WORKING_HOURS_ROBOT_WARNING
                 else -> newRobotLinkGap(db, linkGapBefore)
             }
+        } else if (active && !latest.active) {
+            newRobotLinkGap(db, linkGapBefore)
         } else {
             null
         }
@@ -671,9 +676,7 @@ internal fun BarbeariaScreen(
                     }
                     ""
                 }
-                is ActiveUpdateResult.Saved ->
-                    result.bookingGapWarning?.let { "$PROFESSIONAL_ACTIVE_UPDATED_MESSAGE $it" }
-                        ?: PROFESSIONAL_ACTIVE_UPDATED_MESSAGE
+                is ActiveUpdateResult.Saved -> savedOrWarn(PROFESSIONAL_ACTIVE_UPDATED_MESSAGE, result.bookingGapWarning)
             }
         }
     }
@@ -824,7 +827,7 @@ internal fun BarbeariaScreen(
                             editProServicesDirty = false
                         }
                     }
-                    listOfNotNull("Serviços do profissional salvos.", linkGap).joinToString(" ")
+                    savedOrWarn("Serviços do profissional salvos.", linkGap)
                 }
             },
             onUnsavedScheduleChange = { dirty ->
@@ -1401,7 +1404,7 @@ internal fun BarbeariaScreen(
                                     serviceSheetError = it
                                 }) {
                                     // Sobrevive ao giro enquanto grava; na tela recriada, savingServiceId fecha a folha quando o serviço chegar.
-                                    val futureCount = withContext(NonCancellable) {
+                                    val (futureCount, newLinkGap) = withContext(NonCancellable) {
                                         db.withTransaction {
                                             // Editar não pode reativar um serviço que o dono desativou nem recriar um já apagado.
                                             val previous = existingId?.let { dao.service(it) }
@@ -1430,10 +1433,10 @@ internal fun BarbeariaScreen(
                                                 service = ServiceEntity(targetId, trimmedName, parsedDuration, parsedCents, active),
                                                 professionalIds = selectedProIds,
                                             )
-                                            linkGap = newRobotLinkGap(db, linkGapBefore)
-                                            frozenCount
+                                            frozenCount to newRobotLinkGap(db, linkGapBefore)
                                         }
                                     }
+                                    linkGap = newLinkGap
                                     if (futureCount > 0) {
                                         priceChangeNotice = servicePriceChangedWithFutureAppointmentsMessage(futureCount)
                                     }
@@ -1455,10 +1458,10 @@ internal fun BarbeariaScreen(
                                         confirmDeactivateServiceId = null
                                         confirmDiscardServiceSheet = false
                                     }
-                                    listOfNotNull("Serviço salvo.", linkGap).joinToString(" ")
+                                    "Serviço salvo."
                                 }
                                 priceChangeNotice?.let { throw FeedbackNotice(listOfNotNull(it, linkGap).joinToString(" ")) }
-                                result
+                                savedOrWarn(result, linkGap)
                             }
                         }
                     },

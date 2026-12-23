@@ -440,7 +440,35 @@ class SalaoVinculosTest : ShellHarness() {
         clicar("Ana")
         mostra("Aceita novas reservas")
         clicar("Aceita novas reservas")
-        mostra("Profissional atualizado. Agendamentos existentes foram preservados. $SEM_NINGUEM")
+        ficaNaTela("Profissional atualizado. Agendamentos existentes foram preservados. $SEM_NINGUEM")
+    }
+
+    @Test
+    fun `reactivating a professional who does no service warns the robot cannot book`() {
+        semearComJornada()
+        runBlocking {
+            db.dao().saveProfessional(ProfessionalEntity("p1", "Ana", active = false))
+            db.dao().saveProfessional(ProfessionalEntity("p2", "Bia", active = false))
+        }
+        abrir(vinculos = { db.dao().professionalServices() })
+        clicar("Bia")
+        mostra("Aceita novas reservas")
+        clicar("Aceita novas reservas")
+        ficaNaTela("Profissional atualizado. Agendamentos existentes foram preservados. $SEM_NINGUEM")
+    }
+
+    @Test
+    fun `reactivating a service nobody active does warns the robot cannot book`() {
+        semearComJornada()
+        runBlocking {
+            db.dao().saveProfessional(ProfessionalEntity("p1", "Ana", active = false))
+            db.dao().saveService(ServiceEntity("s1", "Manicure", 45, 4_500L, active = false))
+        }
+        abrir(vinculos = { db.dao().professionalServices() })
+        clicar("Manicure")
+        mostra("Serviço ativo")
+        clicar("Serviço ativo")
+        mostra("Serviço atualizado. Agendamentos existentes foram preservados. $SEM_NINGUEM")
     }
 
     @Test
@@ -452,7 +480,7 @@ class SalaoVinculosTest : ShellHarness() {
         clicar("Remover")
         mostra("Confirmar remoção")
         clicar("Remover")
-        mostra("Horário removido. Sem jornada de quem faz os serviços, o robô não consegue marcar horário.")
+        ficaNaTela("Horário removido. Sem jornada de quem faz os serviços, o robô não consegue marcar horário.")
     }
 
     @Test
@@ -463,12 +491,14 @@ class SalaoVinculosTest : ShellHarness() {
         espera("os vínculos precisam chegar") { !desligado("Manicure") }
         clicar("Manicure")
         clicar("Salvar serviços")
-        mostra("Serviços do profissional salvos. $SEM_NINGUEM")
+        ficaNaTela("Serviços do profissional salvos. $SEM_NINGUEM")
 
         // Já estava assim: gravar de novo não repete o aviso.
         espera("a tela precisa liberar depois de salvar") { !desligado("Salvar serviços") }
         clicar("Salvar serviços")
         espera("a segunda gravação não repete o aviso") { textos().any { it == "Serviços do profissional salvos." } }
+        passaOTempoDoAviso()
+        naoMostra("Serviços do profissional salvos.")
 
         // Pela folha do serviço: Ana volta e sai de novo.
         voltar()
@@ -477,7 +507,7 @@ class SalaoVinculosTest : ShellHarness() {
         espera("a folha precisa mostrar o vínculo novo") { caixa("Ana") == ToggleableState.On }
         clicar("Ana")
         clicar("Salvar serviço")
-        mostra("Serviço salvo. $SEM_NINGUEM")
+        ficaNaTela("Serviço salvo. $SEM_NINGUEM")
     }
 
     @Test
@@ -607,6 +637,15 @@ class SalaoVinculosTest : ShellHarness() {
 
     private fun mostra(vararg esperados: String) =
         espera("esperava ${esperados.toList()}") { textos().let { on -> esperados.all { e -> on.any { it.contains(e) } } } }
+
+    /** Mais que os 4 segundos em que a faixa de "salvo" some sozinha. */
+    private fun passaOTempoDoAviso() = repeat(20) { assenta() }
+
+    private fun ficaNaTela(aviso: String) {
+        mostra(aviso)
+        passaOTempoDoAviso()
+        mostra(aviso)
+    }
 
     private fun naoMostra(vararg proibidos: String) =
         espera("não esperava ${proibidos.toList()}") { textos().none { it in proibidos } }

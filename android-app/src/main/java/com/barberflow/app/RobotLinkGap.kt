@@ -6,6 +6,7 @@ import com.barberflow.app.data.ServiceEntity
 import com.barberflow.app.data.WorkingHoursEntity
 import com.barberflow.app.data.offerableServices
 import com.barberflow.app.domain.ProfessionalServiceLink
+import com.barberflow.app.ui.FeedbackNotice
 
 internal const val NO_ONE_PERFORMS_ROBOT_WARNING =
     "Sem ninguém para fazer os serviços, o robô não consegue marcar horário."
@@ -46,3 +47,10 @@ internal suspend fun currentRobotLinkGap(db: AppDatabase): String? {
 /** A falta que esta mudança criou; nulo se já era assim antes ([before]), para não repetir o aviso a cada gravação. */
 internal suspend fun newRobotLinkGap(db: AppDatabase, before: String?): String? =
     currentRobotLinkGap(db)?.takeIf { it != before }
+
+/**
+ * A mensagem de "salvo" de um bloco de `execute`, já depois de gravar. Com [warning] ela sai como [FeedbackNotice], que fica na
+ * tela até o toque: a faixa de sucesso some em 4 segundos, pouco para ler que o robô não consegue marcar.
+ */
+internal fun savedOrWarn(saved: String, warning: String?): String =
+    if (warning == null) saved else throw FeedbackNotice("$saved $warning")
