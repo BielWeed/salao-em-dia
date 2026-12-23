@@ -638,8 +638,11 @@ class SalaoVinculosTest : ShellHarness() {
     private fun mostra(vararg esperados: String) =
         espera("esperava ${esperados.toList()}") { textos().let { on -> esperados.all { e -> on.any { it.contains(e) } } } }
 
-    /** Mais que os 4 segundos em que a faixa de "salvo" some sozinha. */
-    private fun passaOTempoDoAviso() = repeat(20) { assenta() }
+    /** A faixa de "salvo" some pelo relógio de verdade, não pelo simulado: adiantar o Looper não a fecharia. */
+    private fun passaOTempoDoAviso() {
+        Thread.sleep(FEEDBACK_SUCCESS_DURATION_MS + 500L)
+        assenta()
+    }
 
     private fun ficaNaTela(aviso: String) {
         mostra(aviso)
