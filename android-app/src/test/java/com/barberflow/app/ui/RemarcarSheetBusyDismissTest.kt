@@ -10,6 +10,7 @@ import androidx.activity.ComponentDialog
 import androidx.activity.compose.setContent
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshots.Snapshot
@@ -820,6 +821,187 @@ class RemarcarSheetBusyDismissTest {
             assertEquals("c1", runBlocking { db.dao().appointment("a1")?.clientId })
         } finally {
             db.openHelper.writableDatabase.execSQL("DROP TRIGGER IF EXISTS fail_appt_update_rotate")
+        }
+    }
+
+    @Test
+    fun `tapping a notification while reschedule fails with or without rotation navigates and shows the error once`() {
+        val start11 = LocalDateTime.of(day, LocalTime.of(11, 0)).atZone(zone).toInstant().toEpochMilli()
+        val start14 = LocalDateTime.of(day, LocalTime.of(14, 0)).atZone(zone).toInstant().toEpochMilli()
+        val duration = 1_800_000L
+        val expectedError = "Não foi possível salvar. Seus dados anteriores foram preservados."
+        val client = ClientEntity("c1", "Rui Bastos", "11944445555")
+        val pro = ProfessionalEntity("p1", "Breno")
+        val service = ServiceEntity("s1", "Corte tesoura", 30, 4_500L)
+        val wh = WorkingHoursEntity("w-wed", "p1", day.dayOfWeek.value, 9 * 60, 18 * 60)
+        val appt = AppointmentEntity("a1", "c1", "p1", "s1", start14, start14 + duration, "CONFIRMED")
+        runBlocking {
+            db.dao().saveClient(client)
+            db.dao().saveProfessional(pro)
+            db.dao().saveService(service)
+            db.dao().saveWorkingHours(wh)
+            db.dao().insertAppointment(appt)
+        }
+        fun flowsWithSnapshot(snapshot: List<AppointmentEntity>) = OperationalDataFlows(
+            services = { MutableStateFlow(listOf(service)) },
+            professionals = { MutableStateFlow(listOf(pro)) },
+            clients = { MutableStateFlow(listOf(client)) },
+            appointments = { db.dao().appointments().onStart { emit(snapshot) } },
+            workingHours = { MutableStateFlow(listOf(wh)) },
+            timeBlocks = { MutableStateFlow(emptyList()) },
+            messagingBindings = { MutableStateFlow(emptyList()) },
+            settings = { MutableStateFlow(null) },
+        )
+        val initialInAgenda = AppNavigationState().navigate(Destination.Tab(MainTab.AGENDA))
+        try {
+            // 1) Com giro: Remarcar -> Confirmar -> girar -> tocar no aviso antes de terminar -> gravação falha.
+            db.openHelper.writableDatabase.execSQL(
+                "CREATE TRIGGER fail_appt_update_notif BEFORE UPDATE ON appointments BEGIN SELECT RAISE(ABORT, 'forced'); END",
+            )
+            var openUpdatesRequest by mutableIntStateOf(0)
+            val rotatedFlows = flowsWithSnapshot(listOf(appt))
+            val activity = launch {
+                OperationalApp(
+                    db = db,
+                    initialState = initialInAgenda,
+                    dataFlows = rotatedFlows,
+                    openUpdatesRequest = openUpdatesRequest,
+                )
+            }
+            activity.shows("Rui Bastos")
+            activity.click("Rui Bastos")
+            activity.click("Remarcar horário")
+            activity.shows("Confirmar novo horário", "11:00")
+            activity.click("11:00")
+
+            val rotated: RemarcarSheetBusyTestActivity
+            val hold = CountDownLatch(1)
+            val holding = CountDownLatch(1)
+            val blocker = thread { db.runInTransaction { holding.countDown(); hold.segura() } }
+            try {
+                assertTrue(holding.await(10, TimeUnit.SECONDS))
+                activity.click("Confirmar novo horário")
+                Thread.sleep(100)
+                rotated = recreateActivity()
+                rotated.shows("Confirmar novo horário")
+                openUpdatesRequest += 1
+                Snapshot.sendApplyNotifications()
+                settle()
+                rotated.shows("Confirmar novo horário")
+                rotated.doesNotShow("Versão do app")
+            } finally {
+                hold.countDown()
+                blocker.join(10_000)
+            }
+
+            rotated.shows("Atualizações", "Versão do app", expectedError)
+            awaitCondition("a folha de remarcar precisa fechar ao navegar pelo aviso") {
+                roots(rotated).size == 1
+            }
+            val errorCountRotated = roots(rotated).single().walk().count { node ->
+                node.config.getOrNull(SemanticsProperties.Text).orEmpty().any { it.text == expectedError }
+            }
+            assertEquals("o erro precisa aparecer uma vez só após a navegação", 1, errorCountRotated)
+            rotated.doesNotShow("Confirmar novo horário")
+            assertEquals(start14, runBlocking { db.dao().appointment("a1")?.startsAtEpochMs })
+
+            // Dispensar o erro e girar de novo: não pode reaparecer.
+            rotated.click(expectedError)
+            rotated.doesNotShow(expectedError)
+            val rotatedAgain = recreateActivity()
+            rotatedAgain.shows("Atualizações", "Versão do app")
+            rotatedAgain.doesNotShow(expectedError)
+
+            // 2) Sem giro: Remarcar -> Confirmar -> tocar no aviso antes de terminar -> gravação falha.
+            var openTabRequest by mutableIntStateOf(0)
+            var openTab by mutableStateOf<MainTab?>(null)
+            val noRotateFlows = flowsWithSnapshot(listOf(appt))
+            val noRotateActivity = launch {
+                OperationalApp(
+                    db = db,
+                    initialState = initialInAgenda,
+                    dataFlows = noRotateFlows,
+                    openTabRequest = openTabRequest,
+                    openTab = openTab,
+                )
+            }
+            noRotateActivity.shows("Rui Bastos")
+            noRotateActivity.click("Rui Bastos")
+            noRotateActivity.click("Remarcar horário")
+            noRotateActivity.shows("Confirmar novo horário", "11:00")
+            noRotateActivity.click("11:00")
+
+            val holdNoRotate = CountDownLatch(1)
+            val holdingNoRotate = CountDownLatch(1)
+            val blockerNoRotate = thread { db.runInTransaction { holdingNoRotate.countDown(); holdNoRotate.segura() } }
+            try {
+                assertTrue(holdingNoRotate.await(10, TimeUnit.SECONDS))
+                noRotateActivity.click("Confirmar novo horário")
+                openTab = MainTab.CLIENTES
+                openTabRequest += 1
+                Snapshot.sendApplyNotifications()
+                settle()
+                noRotateActivity.shows("Confirmar novo horário")
+                noRotateActivity.doesNotShow("1 CADASTRADO")
+            } finally {
+                holdNoRotate.countDown()
+                blockerNoRotate.join(10_000)
+            }
+
+            noRotateActivity.shows("1 CADASTRADO", "Rui Bastos", expectedError)
+            awaitCondition("a folha de remarcar precisa fechar ao navegar sem giro") {
+                roots(noRotateActivity).size == 1
+            }
+            val errorCountNoRotate = roots(noRotateActivity).single().walk().count { node ->
+                node.config.getOrNull(SemanticsProperties.Text).orEmpty().any { it.text == expectedError }
+            }
+            assertEquals("sem giro o erro também precisa aparecer uma vez só", 1, errorCountNoRotate)
+            noRotateActivity.doesNotShow("Confirmar novo horário")
+
+            // 3) Controle de sucesso com giro + aviso: navega, grava e não vira aviso repetido.
+            db.openHelper.writableDatabase.execSQL("DROP TRIGGER fail_appt_update_notif")
+            var openUpdatesSuccess by mutableIntStateOf(0)
+            val successFlows = flowsWithSnapshot(listOf(appt))
+            val successActivity = launch {
+                OperationalApp(
+                    db = db,
+                    initialState = initialInAgenda,
+                    dataFlows = successFlows,
+                    openUpdatesRequest = openUpdatesSuccess,
+                )
+            }
+            successActivity.shows("Rui Bastos")
+            successActivity.click("Rui Bastos")
+            successActivity.click("Remarcar horário")
+            successActivity.shows("Confirmar novo horário", "11:00")
+            successActivity.click("11:00")
+
+            val rotatedSuccess: RemarcarSheetBusyTestActivity
+            val holdSuccess = CountDownLatch(1)
+            val holdingSuccess = CountDownLatch(1)
+            val blockerSuccess = thread { db.runInTransaction { holdingSuccess.countDown(); holdSuccess.segura() } }
+            try {
+                assertTrue(holdingSuccess.await(10, TimeUnit.SECONDS))
+                successActivity.click("Confirmar novo horário")
+                Thread.sleep(100)
+                rotatedSuccess = recreateActivity()
+                rotatedSuccess.shows("Confirmar novo horário")
+                openUpdatesSuccess += 1
+                Snapshot.sendApplyNotifications()
+                settle()
+            } finally {
+                holdSuccess.countDown()
+                blockerSuccess.join(10_000)
+            }
+
+            assertEquals(start11, awaitDb({ db.dao().appointment("a1")?.startsAtEpochMs }, { it == start11 }))
+            rotatedSuccess.shows("Atualizações", "Versão do app")
+            rotatedSuccess.doesNotShow("Confirmar novo horário", expectedError, "Agendamento atualizado.")
+            val rotatedSuccessAgain = recreateActivity()
+            rotatedSuccessAgain.shows("Atualizações", "Versão do app")
+            rotatedSuccessAgain.doesNotShow(expectedError, "Agendamento atualizado.")
+        } finally {
+            db.openHelper.writableDatabase.execSQL("DROP TRIGGER IF EXISTS fail_appt_update_notif")
         }
     }
 }

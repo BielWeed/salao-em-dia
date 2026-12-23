@@ -29,6 +29,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowLog
 
 /**
  * O modo "robô ligado" (spec B). O risco: um serviço em primeiro plano que não chama startForeground a tempo MATA O
@@ -371,5 +372,59 @@ class RoboLigadoServiceTest {
         robotLicenseProvider = { true }
         MessagingSettings(context).clearLocalData()
         assertFalse(robotShouldRun(context))
+    }
+
+    @Test fun `start returns whether Android accepted the foreground service and avoids repeating identical failure records`() {
+        ShadowLog.clear()
+        try {
+            KeepAlive.enabled = { false }
+            assertFalse(KeepAlive.start(context))
+            KeepAlive.enabled = { true }
+
+            MessagingSettings(context).operationalEnabled = false
+            assertFalse(KeepAlive.start(context))
+            MessagingSettings(context).operationalEnabled = true
+
+            KeepAlive.starter = { _, _ -> throw ForegroundServiceStartNotAllowedException("app em segundo plano") }
+            assertFalse(KeepAlive.start(context))
+            val state = RobotWatchState(context)
+            assertTrue(state.keepAliveFailure!!.contains("ForegroundServiceStartNotAllowedException"))
+            val firstAt = state.keepAliveFailureAt
+            assertTrue(firstAt > 0L)
+            assertEquals(1, ShadowLog.getLogsForTag("KeepAlive").size)
+
+            val prefs = context.getSharedPreferences("robot_watch", Context.MODE_PRIVATE)
+            val genAfterFirst = sharedPrefsMemoryGeneration(prefs)
+            repeat(2) {
+                assertFalse(KeepAlive.start(context))
+                assertEquals("recusa igual não reescreve preferências", genAfterFirst, sharedPrefsMemoryGeneration(prefs))
+                assertEquals(firstAt, state.keepAliveFailureAt)
+                assertEquals("recusa igual não repete Log.w", 1, ShadowLog.getLogsForTag("KeepAlive").size)
+            }
+
+            // Recusa diferente atualiza o motivo e registra uma vez no log.
+            KeepAlive.starter = { _, _ -> throw SecurityException("denied") }
+            assertFalse(KeepAlive.start(context))
+            assertTrue(state.keepAliveFailure!!.contains("SecurityException"))
+            assertEquals(2, ShadowLog.getLogsForTag("KeepAlive").size)
+
+            // Reconcile também só gasta keepAliveStoppedForLicense quando o pedido é aceito.
+            state.keepAliveStoppedForLicense = true
+            KeepAlive.reconcile(context)
+            assertTrue("reconcile com início recusado preserva a marca", state.keepAliveStoppedForLicense)
+
+            KeepAlive.starter = { _, _ -> }
+            assertTrue(KeepAlive.start(context))
+            assertNull(state.keepAliveFailure)
+            assertEquals(0L, state.keepAliveFailureAt)
+            val genAfterClear = sharedPrefsMemoryGeneration(prefs)
+            assertTrue(KeepAlive.start(context))
+            assertEquals("limpeza já vazia não toca no disco", genAfterClear, sharedPrefsMemoryGeneration(prefs))
+
+            KeepAlive.reconcile(context)
+            assertFalse("reconcile com início aceito gasta a marca", state.keepAliveStoppedForLicense)
+        } finally {
+            ShadowLog.clear()
+        }
     }
 }

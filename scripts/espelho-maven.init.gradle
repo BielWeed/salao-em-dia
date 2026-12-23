@@ -1,0 +1,15 @@
+// So a CI usa (plugins-ci.sh copia para ~/.gradle/init.d da maquina): procura primeiro na copia do Maven Central mantida pelo Google.
+// O Maven Central recusa (429) as maquinas do GitHub por varios minutos, e repetir o download nao resolvia (23/12/2026).
+// O que nao existir na copia continua vindo dos enderecos de settings.gradle.kts.
+beforeSettings { ajustes ->
+    ajustes.gradle.settingsEvaluated { prontos ->
+        [prontos.pluginManagement.repositories, prontos.dependencyResolutionManagement.repositories].each { lista ->
+            def copia = lista.maven {
+                name = 'copiaDoMavenCentral'
+                url = uri('https://maven-central.storage-download.googleapis.com/maven2')
+            }
+            lista.remove(copia)
+            lista.addFirst(copia)
+        }
+    }
+}

@@ -188,14 +188,17 @@ internal object RobotWatchdog {
             val licensed = licenseConfirmed(app)
             if (licensed) {
                 // Licença confirmada válida (não erro transitório de leitura): limpa eventual aviso de licença vencida
-                // mesmo com ouvinte caído ou na pausa da hora, e religa uma única vez o modo "robô ligado" se o dono não pausou.
+                // mesmo com ouvinte caído ou na pausa da hora, e religa o modo "robô ligado" se o dono não pausou.
                 val stoppedForLicense = watchState.keepAliveStoppedForLicense ||
                     RobotAlerts.isActivationKind(watchState.activeAlertKind)
                 RobotAlerts(app).clearActivationAlert()
                 if (stoppedForLicense) {
-                    watchState.keepAliveStoppedForLicense = false
-                    if (!settings.paused || settings.pausedOnlyForHourlyLimit()) {
-                        KeepAlive.start(app)
+                    val shouldStart = KeepAlive.enabled() && (!settings.paused || settings.pausedOnlyForHourlyLimit())
+                    if (!shouldStart || KeepAlive.start(app)) {
+                        if (watchState.keepAliveStoppedForLicense) watchState.keepAliveStoppedForLicense = false
+                    } else if (!watchState.keepAliveStoppedForLicense) {
+                        // A marca pode ter vindo só do aviso recém-limpo; preserva para a próxima rodada tentar de novo.
+                        watchState.keepAliveStoppedForLicense = true
                     }
                 }
             }
@@ -222,17 +225,14 @@ internal object RobotWatchdog {
     }
 
     /** Confirma que a ativação está válida de verdade (separa licença ativa de erro transitório de leitura). */
-    private fun licenseConfirmed(app: Context): Boolean {
-        if (robotLicenseProvider != ::readLicenseFromActivation) return true
-        return try {
-            runBlocking {
-                val activation = ActivationRuntime.get(app)
-                activation.initialize()
-                activation.view().automationAllowed
-            }
-        } catch (_: Exception) {
-            false
+    private fun licenseConfirmed(app: Context): Boolean = try {
+        runBlocking {
+            val activation = ActivationRuntime.get(app)
+            activation.initialize()
+            activation.view().automationAllowed
         }
+    } catch (_: Exception) {
+        false
     }
 
     /**

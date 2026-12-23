@@ -60,6 +60,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import com.barberflow.app.LocalOperationalExecutionState
+import com.barberflow.app.LocalPendingNotificationNavigation
 import com.barberflow.app.LocalStoreZoneLoaded
 import com.barberflow.app.barbearia.formatPhone
 import com.barberflow.app.clientesconversas.candidatosDeCliente
@@ -122,6 +123,7 @@ internal fun RemarcarSheet(
     val zone = data.zone
     val executionState = LocalOperationalExecutionState.current
     val storeZoneLoaded = LocalStoreZoneLoaded.current
+    val pendingNotificationNavigationNow by rememberUpdatedState(LocalPendingNotificationNavigation.current)
     val executionFailureSeq = executionState?.failureSeq ?: 0
     val lifecycleOwner = LocalLifecycleOwner.current
     var nowEpochMs by remember { mutableLongStateOf(agendaNowEpochMs()) }
@@ -327,9 +329,10 @@ internal fun RemarcarSheet(
         }
     }
 
-    // Falhou depois do giro: o erro aparece nesta folha, e não no aviso geral atrás dela. Já cancelado, a folha não mostra erro.
+    // Falhou depois do giro: o erro aparece nesta folha, e não no aviso geral atrás dela. Já cancelado ou
+    // com navegação de aviso pendente (que fecha a folha em seguida), a folha não assume o erro.
     fun claimFailureForSheet(): String? {
-        if (!isConfirmed) return null
+        if (!isConfirmed || pendingNotificationNavigationNow) return null
         val message = executionState?.claimFailure()
         if (message == APPOINTMENT_TIME_CHANGED_MESSAGE) acknowledgeTimeChangeNotice(appointment.startsAtEpochMs)
         return message
@@ -812,29 +815,39 @@ internal fun RemarcarSheet(
                             val currentNow = agendaNowEpochMs()
                             if (newStart == null) {
                                 val errorMessage = encaixeMensagemErro(EncaixeResultado.ForaDoExpediente).orEmpty()
-                                try {
+                                val showInHost = try {
                                     withContext(Dispatchers.Main) {
                                         if (savingRescheduleStartEpochMs == targetStart) savingRescheduleStartEpochMs = null
-                                        nowEpochMs = currentNow
-                                        selectedTimeText = ""
-                                        rescheduleError = errorMessage
+                                        if (pendingNotificationNavigationNow) {
+                                            true
+                                        } else {
+                                            nowEpochMs = currentNow
+                                            selectedTimeText = ""
+                                            rescheduleError = errorMessage
+                                            false
+                                        }
                                     }
-                                    ""
                                 } catch (_: CancellationException) {
-                                    throw FeedbackNotice(errorMessage)
+                                    true
                                 }
+                                if (showInHost) throw FeedbackNotice(errorMessage) else ""
                             } else if (newStart <= currentNow) {
-                                try {
+                                val showInHost = try {
                                     withContext(Dispatchers.Main) {
                                         if (savingRescheduleStartEpochMs == targetStart) savingRescheduleStartEpochMs = null
-                                        nowEpochMs = currentNow
-                                        selectedTimeText = ""
-                                        rescheduleError = PAST_SLOT_ERROR_MESSAGE
+                                        if (pendingNotificationNavigationNow) {
+                                            true
+                                        } else {
+                                            nowEpochMs = currentNow
+                                            selectedTimeText = ""
+                                            rescheduleError = PAST_SLOT_ERROR_MESSAGE
+                                            false
+                                        }
                                     }
-                                    ""
                                 } catch (_: CancellationException) {
-                                    throw FeedbackNotice(PAST_SLOT_ERROR_MESSAGE)
+                                    true
                                 }
+                                if (showInHost) throw FeedbackNotice(PAST_SLOT_ERROR_MESSAGE) else ""
                             } else {
                                 var rescheduleFailure: Exception? = null
                                 val outcome = try {
@@ -863,15 +876,20 @@ internal fun RemarcarSheet(
                                 val failure = rescheduleFailure
                                 if (failure != null) {
                                     val message = if (failure is FeedbackNotice) failure.message.orEmpty() else feedbackErrorMessage(failure)
-                                    try {
+                                    val showInHost = try {
                                         withContext(Dispatchers.Main) {
                                             if (savingRescheduleStartEpochMs == targetStart) savingRescheduleStartEpochMs = null
-                                            rescheduleError = message
+                                            if (pendingNotificationNavigationNow) {
+                                                true
+                                            } else {
+                                                rescheduleError = message
+                                                false
+                                            }
                                         }
-                                        ""
                                     } catch (_: CancellationException) {
-                                        throw failure
+                                        true
                                     }
+                                    if (showInHost) throw failure else ""
                                 } else {
                                     val (hadPendingReminder, updated, current) = outcome!!
                                     if (updated) {
@@ -890,27 +908,37 @@ internal fun RemarcarSheet(
                                         }
                                         formatRescheduleSuccessMessage(false)
                                     } else if (current != null && current.status == STATUS_CONFIRMED && current.startsAtEpochMs != expectedStart) {
-                                        try {
+                                        val showInHost = try {
                                             withContext(Dispatchers.Main) {
                                                 if (savingRescheduleStartEpochMs == targetStart) savingRescheduleStartEpochMs = null
-                                                acknowledgeTimeChangeNotice(current.startsAtEpochMs)
-                                                rescheduleError = APPOINTMENT_TIME_CHANGED_MESSAGE
+                                                if (pendingNotificationNavigationNow) {
+                                                    true
+                                                } else {
+                                                    acknowledgeTimeChangeNotice(current.startsAtEpochMs)
+                                                    rescheduleError = APPOINTMENT_TIME_CHANGED_MESSAGE
+                                                    false
+                                                }
                                             }
-                                            ""
                                         } catch (_: CancellationException) {
-                                            throw FeedbackNotice(APPOINTMENT_TIME_CHANGED_MESSAGE)
+                                            true
                                         }
+                                        if (showInHost) throw FeedbackNotice(APPOINTMENT_TIME_CHANGED_MESSAGE) else ""
                                     } else {
                                         val unavailableMessage = "Horário indisponível; agendamento original preservado."
-                                        try {
+                                        val showInHost = try {
                                             withContext(Dispatchers.Main) {
                                                 if (savingRescheduleStartEpochMs == targetStart) savingRescheduleStartEpochMs = null
-                                                rescheduleError = unavailableMessage
+                                                if (pendingNotificationNavigationNow) {
+                                                    true
+                                                } else {
+                                                    rescheduleError = unavailableMessage
+                                                    false
+                                                }
                                             }
-                                            ""
                                         } catch (_: CancellationException) {
-                                            throw FeedbackNotice(unavailableMessage)
+                                            true
                                         }
+                                        if (showInHost) throw FeedbackNotice(unavailableMessage) else ""
                                     }
                                 }
                             }
@@ -1080,15 +1108,20 @@ internal fun RemarcarSheet(
                             val failure = cancelFailure
                             if (failure != null) {
                                 val message = feedbackErrorMessage(failure)
-                                try {
+                                val showInHost = try {
                                     withContext(Dispatchers.Main) {
                                         savingCancel = false
-                                        cancelError = message
+                                        if (pendingNotificationNavigationNow) {
+                                            true
+                                        } else {
+                                            cancelError = message
+                                            false
+                                        }
                                     }
-                                    ""
                                 } catch (_: CancellationException) {
-                                    throw failure
+                                    true
                                 }
+                                if (showInHost) throw failure else ""
                             } else if (cancelled) {
                                 withContext(Dispatchers.Main) {
                                     savingCancel = false
@@ -1097,16 +1130,21 @@ internal fun RemarcarSheet(
                                 }
                                 "Agendamento cancelado."
                             } else if (changedToStart != null) {
-                                try {
+                                val showInHost = try {
                                     withContext(Dispatchers.Main) {
                                         savingCancel = false
-                                        acknowledgeTimeChangeNotice(changedToStart)
-                                        cancelError = APPOINTMENT_TIME_CHANGED_MESSAGE
+                                        if (pendingNotificationNavigationNow) {
+                                            true
+                                        } else {
+                                            acknowledgeTimeChangeNotice(changedToStart)
+                                            cancelError = APPOINTMENT_TIME_CHANGED_MESSAGE
+                                            false
+                                        }
                                     }
-                                    ""
                                 } catch (_: CancellationException) {
-                                    throw FeedbackNotice(APPOINTMENT_TIME_CHANGED_MESSAGE)
+                                    true
                                 }
+                                if (showInHost) throw FeedbackNotice(APPOINTMENT_TIME_CHANGED_MESSAGE) else ""
                             } else {
                                 try {
                                     withContext(Dispatchers.Main) {
@@ -1203,15 +1241,20 @@ internal fun RemarcarSheet(
                     val failure = changeFailure
                     if (failure != null) {
                         val message = feedbackErrorMessage(failure)
-                        try {
+                        val showInHost = try {
                             withContext(Dispatchers.Main) {
                                 if (savingChangeClientId == targetId) savingChangeClientId = null
-                                changeClientError = message
+                                if (pendingNotificationNavigationNow) {
+                                    true
+                                } else {
+                                    changeClientError = message
+                                    false
+                                }
                             }
-                            ""
                         } catch (_: CancellationException) {
-                            throw failure
+                            true
                         }
+                        if (showInHost) throw failure else ""
                     } else {
                         val (result, currentStart, stillConfirmed) = outcome!!
                         if (result.changed) {
@@ -1226,28 +1269,38 @@ internal fun RemarcarSheet(
                                 cancelledPendingReminder = result.cancelledPendingReminder,
                             )
                         } else if (result.appointmentTimeChanged) {
-                            try {
+                            val showInHost = try {
                                 withContext(Dispatchers.Main) {
                                     if (savingChangeClientId == targetId) savingChangeClientId = null
-                                    acknowledgeTimeChangeNotice(currentStart)
-                                    changeClientError = APPOINTMENT_TIME_CHANGED_MESSAGE
+                                    if (pendingNotificationNavigationNow) {
+                                        true
+                                    } else {
+                                        acknowledgeTimeChangeNotice(currentStart)
+                                        changeClientError = APPOINTMENT_TIME_CHANGED_MESSAGE
+                                        false
+                                    }
                                 }
-                                ""
                             } catch (_: CancellationException) {
-                                throw FeedbackNotice(APPOINTMENT_TIME_CHANGED_MESSAGE)
+                                true
                             }
+                            if (showInHost) throw FeedbackNotice(APPOINTMENT_TIME_CHANGED_MESSAGE) else ""
                         } else {
                             val failureMessage = formatChangeClientFailureMessage(currentName)
                             if (stillConfirmed) {
-                                try {
+                                val showInHost = try {
                                     withContext(Dispatchers.Main) {
                                         if (savingChangeClientId == targetId) savingChangeClientId = null
-                                        changeClientError = failureMessage
+                                        if (pendingNotificationNavigationNow) {
+                                            true
+                                        } else {
+                                            changeClientError = failureMessage
+                                            false
+                                        }
                                     }
-                                    ""
                                 } catch (_: CancellationException) {
-                                    throw FeedbackNotice(failureMessage)
+                                    true
                                 }
+                                if (showInHost) throw FeedbackNotice(failureMessage) else ""
                             } else {
                                 try {
                                     withContext(Dispatchers.Main) {

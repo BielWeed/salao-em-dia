@@ -1446,4 +1446,134 @@ class NovoAgendamentoBusyBackTest {
             db.openHelper.writableDatabase.execSQL("DROP TRIGGER IF EXISTS fail_client_rotate")
         }
     }
+
+    @Test
+    fun `reopening NovoAgendamento the next day after process death before save resets date and time even with savingAppointmentId`() {
+        val nextDay = day.plusDays(1)
+        val nextDayStartMs = nextDay.atStartOfDay(zone).toInstant().toEpochMilli()
+        val client = ClientEntity("c1", "Tiago Prado", "34997778899")
+        val pro = ProfessionalEntity("p1", "Davi", active = true)
+        val service = ServiceEntity("s1", "Corte máquina", 30, 3_500L, active = true)
+        val whToday = WorkingHoursEntity("w-day1", "p1", day.dayOfWeek.value, 9 * 60, 18 * 60)
+        val whNext = WorkingHoursEntity("w-day2", "p1", nextDay.dayOfWeek.value, 9 * 60, 18 * 60)
+        var currentNow = fakeNow
+        agendaNowEpochMs = { currentNow }
+        try {
+            runBlocking {
+                db.dao().saveSettings(BotSettingsEntity(timezone = zone.id))
+                db.dao().saveClient(client)
+                db.dao().saveProfessional(pro)
+                db.dao().saveService(service)
+                db.dao().saveWorkingHours(whToday)
+                db.dao().saveWorkingHours(whNext)
+                db.dao().saveProfessionalService(ProfessionalServiceEntity("p1", "s1"))
+            }
+            val flows = OperationalDataFlows(
+                services = { MutableStateFlow(listOf(service)) },
+                professionals = { MutableStateFlow(listOf(pro)) },
+                clients = { MutableStateFlow(listOf(client)) },
+                appointments = { db.dao().appointments() },
+                workingHours = { MutableStateFlow(listOf(whToday, whNext)) },
+                timeBlocks = { MutableStateFlow(emptyList()) },
+                messagingBindings = { MutableStateFlow(emptyList()) },
+                settings = { db.dao().settings() },
+                professionalServices = { MutableStateFlow(listOf(ProfessionalServiceEntity("p1", "s1"))) },
+            )
+            val initialInBooking = AppNavigationState()
+                .navigate(Destination.Tab(MainTab.AGENDA))
+                .navigate(Destination.NovoAgendamento(date = day.toString()))
+            val activity = launch { OperationalApp(db = db, initialState = initialInBooking, dataFlows = flows) }
+            activity.shows("Novo agendamento", "Tiago Prado", "10:00", "Confirmar agendamento")
+            activity.click("Tiago Prado")
+            activity.click("10:00")
+            activity.shows("Hoje, 12 de fev · 10:00 às 10:30 · R$ 35")
+
+            // Impede qualquer gravação no dia anterior para simular o processo morrendo antes de gravar no banco.
+            db.openHelper.writableDatabase.execSQL(
+                "CREATE TRIGGER block_yesterday_insert BEFORE INSERT ON appointments WHEN NEW.startsAtEpochMs < $nextDayStartMs BEGIN SELECT RAISE(ABORT, 'forced'); END",
+            )
+            val salvo = Bundle()
+            segurandoBanco {
+                activity.click("Confirmar agendamento")
+                Thread.sleep(100)
+                requireNotNull(controller).pause().stop().saveInstanceState(salvo).destroy()
+            }
+            assertTrue("nenhum agendamento de ontem pode ter sido gravado", runBlocking { db.dao().appointments().first() }.isEmpty())
+
+            // No dia seguinte o dono reabre o app com o estado salvo (inclusive o marcador de gravação).
+            currentNow = LocalDateTime.of(nextDay, LocalTime.of(8, 0)).atZone(zone).toInstant().toEpochMilli()
+            val novo = Robolectric.buildActivity(NovoAgendamentoBusyTestActivity::class.java).setup(salvo)
+            controller = novo
+            settle()
+            val renascida = novo.get()
+
+            renascida.shows("Novo agendamento", "Tiago Prado", "Falta escolher o horário", "10:00")
+            renascida.doesNotShow(
+                "Hoje, 13 de fev · 10:00 às 10:30 · R$ 35",
+                "Hoje, 12 de fev · 10:00 às 10:30 · R$ 35",
+            )
+            assertTrue(
+                "Confirmar agendamento precisa ficar desabilitado até escolher um horário do novo dia",
+                findClickableByText(renascida, "Confirmar agendamento").config.contains(SemanticsProperties.Disabled),
+            )
+
+            // Escolher um horário no novo dia libera a confirmação e grava na data certa.
+            renascida.click("11:00")
+            renascida.shows("Hoje, 13 de fev · 11:00 às 11:30 · R$ 35")
+            assertFalse(findClickableByText(renascida, "Confirmar agendamento").config.contains(SemanticsProperties.Disabled))
+            renascida.click("Confirmar agendamento")
+            val saved = awaitDb({ db.dao().appointments().first() }, { it.size == 1 })
+            val expectedNext11 = LocalDateTime.of(nextDay, LocalTime.of(11, 0)).atZone(zone).toInstant().toEpochMilli()
+            assertEquals("agendamento novo precisa ser salvo no dia seguinte às 11:00", expectedNext11, saved.single().startsAtEpochMs)
+            renascida.shows("Agendamento salvo.", "Dia", "Semana")
+        } finally {
+            db.openHelper.writableDatabase.execSQL("DROP TRIGGER IF EXISTS block_yesterday_insert")
+            agendaNowEpochMs = { fakeNow }
+        }
+    }
+
+    @Test
+    fun `screen that stays open with an error banner replaces it with success when retried and finished in background`() {
+        val pro = ProfessionalEntity("p1", "Sandro", active = true)
+        runBlocking {
+            db.dao().saveProfessional(pro)
+        }
+        val erro = "Não foi possível salvar. Seus dados anteriores foram preservados."
+        val initialInBarbearia = AppNavigationState().navigate(Destination.Tab(MainTab.BARBEARIA))
+        try {
+            val activity = launch { OperationalApp(db = db, initialState = initialInBarbearia) }
+            activity.shows("Sandro")
+            activity.click("Sandro")
+            activity.shows("Salvar nome")
+            activity.setText("Nome do profissional", "Sandro Lima")
+
+            db.openHelper.writableDatabase.execSQL(
+                "CREATE TRIGGER fail_pro_insert_stop BEFORE INSERT ON professionals BEGIN SELECT RAISE(ABORT, 'forced'); END",
+            )
+            db.openHelper.writableDatabase.execSQL(
+                "CREATE TRIGGER fail_pro_update_stop BEFORE UPDATE ON professionals BEGIN SELECT RAISE(ABORT, 'forced'); END",
+            )
+            activity.click("Salvar nome")
+            activity.shows(erro, "Salvar nome")
+
+            // Segunda tentativa com a mesma tela aberta: app sai da tela antes de terminar e volta com o sucesso trocando o erro.
+            db.openHelper.writableDatabase.execSQL("DROP TRIGGER fail_pro_insert_stop")
+            db.openHelper.writableDatabase.execSQL("DROP TRIGGER fail_pro_update_stop")
+            val ativo = requireNotNull(controller)
+            segurandoBanco {
+                activity.click("Salvar nome")
+                ativo.pause().stop()
+            }
+            assertEquals("Sandro Lima", awaitDb({ db.dao().professional("p1")?.name }, { it == "Sandro Lima" }))
+            Thread.sleep(50)
+            settle()
+            ativo.restart().resume()
+            settle()
+            activity.shows("Profissional salvo.", "Salvar nome", "Sandro Lima")
+            activity.doesNotShow(erro)
+        } finally {
+            db.openHelper.writableDatabase.execSQL("DROP TRIGGER IF EXISTS fail_pro_insert_stop")
+            db.openHelper.writableDatabase.execSQL("DROP TRIGGER IF EXISTS fail_pro_update_stop")
+        }
+    }
 }

@@ -339,9 +339,25 @@ internal fun OperationalApp(
             executionState.detach(compositionToken)
         }
     }
+    fun hasPendingOpenRequest(): Boolean =
+        openUpdatesRequest > handledOpenUpdatesRequest ||
+            openActivationRequest > handledOpenActivationRequest ||
+            openRoboGuiaRequest > handledOpenRoboGuiaRequest ||
+            openBateriaRequest > handledOpenBateriaRequest ||
+            openTabRequest > handledOpenTabRequest
+    fun hasPendingNotificationNavigation(): Boolean =
+        openUpdatesRequest > handledOpenUpdatesRequest ||
+            openActivationRequest > handledOpenActivationRequest ||
+            openRoboGuiaRequest > handledOpenRoboGuiaRequest ||
+            openBateriaRequest > handledOpenBateriaRequest ||
+            (openTabRequest > handledOpenTabRequest && openTab != null)
     LaunchedEffect(executionState, executionState.pendingFeedback, hostStarted) {
         if (!hostStarted) return@LaunchedEffect
         executionState.consumePendingFeedback()?.let { (message, kind) ->
+            // Se o erro pendente chega junto de um aviso aguardando navegação, marca antes de subir feedbackSeq.
+            if (hasPendingNotificationNavigation() && deferredNotificationFeedbackSeq < 0) {
+                deferredNotificationFeedbackSeq = feedbackSeq
+            }
             currentShowFeedback(message, kind)
         }
     }
@@ -415,12 +431,6 @@ internal fun OperationalApp(
     }
     // Trocar de lugar limpa o aviso da tela anterior (como a troca de aba sempre fez); a orientação inicial fecha dentro do estado.
     val go: (AppNavigationState) -> Unit = { nav = it; clearFeedback() }
-    fun hasPendingOpenRequest(): Boolean =
-        openUpdatesRequest > handledOpenUpdatesRequest ||
-            openActivationRequest > handledOpenActivationRequest ||
-            openRoboGuiaRequest > handledOpenRoboGuiaRequest ||
-            openBateriaRequest > handledOpenBateriaRequest ||
-            openTabRequest > handledOpenTabRequest
     fun applyNotificationNavigation(target: AppNavigationState) {
         appointmentActionsId = null
         val keepErrorFeedback = deferredNotificationFeedbackSeq >= 0 &&
@@ -644,9 +654,11 @@ internal fun OperationalApp(
     val backBlocked = isBackBlocked(busy, destination)
     // A tela aberta pode ocupar o pé (a faixa Desfazer de Clientes): o aviso geral sobe esse tanto em vez de cobri-la.
     val feedbackBottomReserve = remember { mutableStateOf(0.dp) }
+    val pendingNotificationNavigation = hasPendingNotificationNavigation()
     CompositionLocalProvider(
         LocalOperationalExecutionState provides executionState,
         LocalStoreZoneLoaded provides storeZoneLoaded,
+        LocalPendingNotificationNavigation provides pendingNotificationNavigation,
     ) {
         AppShell(state = nav, onStateChange = onShellStateChange, backBlocked = backBlocked) {
         if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
@@ -740,6 +752,9 @@ internal fun OperationalApp(
         }
     }
 }
+
+/** Avisa folhas e diálogos que uma notificação vai navegar (e fechá-los) assim que a gravação terminar. */
+internal val LocalPendingNotificationNavigation = compositionLocalOf { false }
 
 private data class LoadedBotSettings(
     val loaded: Boolean,

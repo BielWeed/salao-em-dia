@@ -11,6 +11,16 @@ import android.os.SystemClock
 import android.provider.Settings
 import com.barberflow.app.AppStartup
 import com.barberflow.app.MainActivity
+import com.barberflow.app.activation.ActivationController
+import com.barberflow.app.activation.ActivationResult
+import com.barberflow.app.activation.ActivationRuntime
+import com.barberflow.app.activation.MemoryActivationStore
+import com.barberflow.app.activation.MemoryClockStore
+import com.barberflow.app.activation.TestKeys
+import com.barberflow.licensing.DeviceCode
+import java.io.File
+import java.time.Instant
+import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -694,5 +704,44 @@ class RobotWatchdogTest {
         assertEquals("o vigia continua armado", 1, alarms().size)
         assertNull("não pode parar o KeepAlive quando a licença voltou", shadowOf(RuntimeEnvironment.getApplication()).nextStoppedService)
         assertEquals("deve seguir a rodada normal", 1, rebinds)
+    }
+
+    @Test fun `watchdog does not treat a custom license provider as confirmed license without real activation`() {
+        val keysDir = File(context.cacheDir, "wd-keys-${System.nanoTime()}").apply { mkdirs() }
+        try {
+            val fixedNow = Instant.parse("2026-03-18T15:00:00Z")
+            val keys = TestKeys(keysDir)
+            val device = DeviceCode.deviceIdFor("0123456789abcdef", context.packageName)
+            val controller = ActivationController(MemoryActivationStore(), keys.verifier, { device }, MemoryClockStore()) { fixedNow }
+            runBlocking { controller.initialize() }
+            ActivationRuntime.setForTest(controller)
+
+            MessagingSettings(context).setListenerConnected(true)
+            robotLicenseProvider = { true }
+            RobotAlerts(context).raise(RobotAlertKind.ATIVACAO)
+            RobotWatchState(context).keepAliveStoppedForLicense = true
+            starts.clear()
+
+            RobotWatchdog.run(context)
+
+            assertNotNull("sem ativação real válida o provedor customizado não limpa o aviso", alert())
+            assertEquals("ATIVACAO", RobotWatchState(context).activeAlertKind)
+            assertTrue("sem ativação real válida não gasta keepAliveStoppedForLicense", RobotWatchState(context).keepAliveStoppedForLicense)
+            assertTrue("sem ativação real válida não religa o modo robô ligado", starts.isEmpty())
+
+            // Com ativação real válida pelo caminho de produção, o aviso sai e o modo volta.
+            val issued = keys.issuer(issuedAt = fixedNow).issuePaid(device, 1, null)
+            assertEquals(ActivationResult.ACTIVATED, runBlocking { controller.activate(issued.token) })
+            robotLicenseProvider = ::readLicenseFromActivation
+
+            RobotWatchdog.run(context)
+
+            assertNull("ativação real válida limpa o aviso", alert())
+            assertFalse("ativação real válida gasta a marca ao religar", RobotWatchState(context).keepAliveStoppedForLicense)
+            assertEquals("ativação real válida religa o modo robô ligado", 1, starts.size)
+        } finally {
+            ActivationRuntime.resetForTest()
+            keysDir.deleteRecursively()
+        }
     }
 }

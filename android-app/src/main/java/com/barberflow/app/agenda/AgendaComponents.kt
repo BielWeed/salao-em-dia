@@ -3,6 +3,7 @@ package com.barberflow.app.agenda
 import android.content.res.Configuration
 import android.view.WindowManager
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -21,6 +22,8 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
@@ -50,10 +53,15 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
@@ -549,6 +557,7 @@ internal fun AgendaDatePickerDialog(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 internal fun EncaixeSlotControls(
     selectedEncaixe: LocalTime?,
@@ -557,13 +566,23 @@ internal fun EncaixeSlotControls(
     onOpenTimePicker: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    // O motivo da recusa nasce embaixo do botão, quase sempre atrás do rodapé: a tela rola até ele. [aberturas] faz
+    // valer também para a mesma recusa repetida, que não muda o texto.
+    val motivoNaTela = remember { BringIntoViewRequester() }
+    var aberturas by remember { mutableIntStateOf(0) }
+    // Motivo que já estava na tela antes de girar: a pessoa pode ter rolado para outra parte, e a tela não pula de volta.
+    val herdado = remember { errorMessage }
+    val abrirRelogio = {
+        aberturas++
+        onOpenTimePicker()
+    }
     Column(
         modifier = modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         if (selectedEncaixe != null) {
             Surface(
-                onClick = onOpenTimePicker,
+                onClick = abrirRelogio,
                 enabled = enabled,
                 modifier = Modifier
                     .heightIn(min = 48.dp)
@@ -596,7 +615,7 @@ internal fun EncaixeSlotControls(
             }
         }
         TextButton(
-            onClick = onOpenTimePicker,
+            onClick = abrirRelogio,
             enabled = enabled,
             modifier = Modifier.heightIn(min = 48.dp),
             contentPadding = PaddingValues(start = 0.dp, top = 8.dp, end = 12.dp, bottom = 8.dp),
@@ -616,13 +635,21 @@ internal fun EncaixeSlotControls(
             )
         }
         if (!errorMessage.isNullOrBlank()) {
+            // Pedir a rolagem antes de o texto ter lugar na tela não faz nada.
+            var temLugar by remember { mutableStateOf(false) }
+            LaunchedEffect(errorMessage, aberturas, temLugar) {
+                if (temLugar && (aberturas > 0 || errorMessage != herdado)) motivoNaTela.bringIntoView()
+            }
             Text(
                 text = errorMessage,
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.error,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.semantics { liveRegion = LiveRegionMode.Assertive },
+                modifier = Modifier
+                    .bringIntoViewRequester(motivoNaTela)
+                    .onPlaced { temLugar = true }
+                    .semantics { liveRegion = LiveRegionMode.Assertive },
             )
         }
     }

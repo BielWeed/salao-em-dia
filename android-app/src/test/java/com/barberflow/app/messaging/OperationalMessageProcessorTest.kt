@@ -3865,4 +3865,231 @@ class OperationalMessageProcessorTest {
             settings.clearLocalData()
         }
     }
+
+    @Test fun `normal owner speech cancels pending confirmation and records warning once`() = runBlocking {
+        var t = clock + 1_000L
+        val settings = MessagingSettings(context, now = { t }).apply {
+            clearLocalData()
+            operationalEnabled = true
+            paused = false
+            setListenerConnected(true)
+        }
+        try {
+            db.dao().saveClient(ClientEntity("client", "Rafael Costa", ""))
+            advanceSteps("own-warn-", listOf("oi", "1", "1", "1", "1", "2"))
+            assertEquals("REVIEW", db.dao().conversation(chat)?.step)
+
+            val repliesBefore = fake.sent.size
+            var snapshotValid = true
+            val confirmEvent = event("ev-own-confirm", "1", time = t)
+            assertNull(
+                OperationalMessageProcessor(
+                    db = db,
+                    adapter = fake,
+                    enabled = { true },
+                    now = { t },
+                    settings = settings,
+                    replyPacing = ReplyPacing { snapshotValid = false },
+                    snapshotCurrent = { snapshotValid },
+                ).process(batch(confirmEvent)),
+            )
+            assertEquals(1, db.dao().appointments().first().count { it.status == "CONFIRMED" })
+            assertEquals("PENDING", db.dao().outboxMessage("reply:ev-own-confirm")?.state)
+            assertEquals(repliesBefore, fake.sent.size)
+            assertTrue(settings.dismissedConfirmationWarnings.isEmpty())
+
+            // Caminho normal (lote válido com fala do dono): pausa, cancela a confirmação PENDING e avisa o dono uma vez só.
+            t += 1_000L
+            val ownSpeech = event("own-normal-confirm", "Pode deixar que eu falo com você", own = true, time = t)
+            val clientAfter = event("cli-normal-after", "valeu", time = t + 1L)
+            t += 1L
+            val proc = OperationalMessageProcessor(db, fake, { true }, now = { t }, settings = settings)
+            assertNull(proc.process(batch(ownSpeech, clientAfter)))
+
+            assertTrue(bindings.get(chat)!!.paused)
+            assertEquals("nenhuma mensagem ao cliente", repliesBefore, fake.sent.size)
+            assertEquals("CANCELLED", db.dao().outboxMessage("reply:ev-own-confirm")?.state)
+            assertTrue(settings.isConfirmationWarningRecorded("reply:ev-own-confirm"))
+            assertEquals(1, settings.dismissedConfirmationWarnings.size)
+            assertTrue(settings.dismissedConfirmationWarnings.single().message.contains("Rafael Costa"))
+
+            // Repetir o lote não duplica o aviso.
+            t += 1_000L
+            assertNull(proc.process(batch(ownSpeech, clientAfter)))
+            assertEquals(1, settings.dismissedConfirmationWarnings.size)
+
+            // Confirmação já avisada antes (mesmo depois de "Já conferi") não gera novo aviso.
+            val chatWarned = "wa:" + "8".repeat(64)
+            db.dao().saveClient(ClientEntity("client-warned", "Bruno Lima", ""))
+            bindings.observe(chatWarned, "Bruno Lima", t - 10_000L)
+            assertTrue(bindings.link(chatWarned, "client-warned"))
+            assertTrue(bindings.resume(chatWarned, 0))
+            val slotStart = t + 24 * 60 * 60_000L
+            db.dao().insertAppointment(
+                AppointmentEntity("apt-already-warned", "client-warned", "barber", "cut", slotStart, slotStart + 30 * 60_000L, "CONFIRMED"),
+            )
+            db.dao().enqueue(
+                OutboxEntity("reply:ev-already-warned", chatWarned, "Horário confirmado", "confirm:ev-already-warned|a:apt-already-warned"),
+            )
+            settings.recordDismissedConfirmationWarning("aviso anterior", t, listOf("reply:ev-already-warned"))
+            settings.clearDismissedConfirmationWarnings()
+
+            t += 1_000L
+            val warnedBatch = OperationalBatch(
+                chatWarned,
+                OperationalIdentitySource.SHORTCUT,
+                "Bruno Lima",
+                listOf(event("own-already-warned", "Já te respondi aqui", own = true, time = t)),
+            )
+            assertNull(OperationalMessageProcessor(db, fake, { true }, now = { t }, settings = settings).process(warnedBatch))
+            assertTrue(bindings.get(chatWarned)!!.paused)
+            assertEquals("CANCELLED", db.dao().outboxMessage("reply:ev-already-warned")?.state)
+            assertTrue("confirmação já avisada antes não repete o aviso", settings.dismissedConfirmationWarnings.isEmpty())
+        } finally {
+            settings.setListenerConnected(false)
+            settings.clearLocalData()
+        }
+    }
+
+    @Test fun `normal owner speech skips warning for cancelled booking, sent confirmation, blocked chat and does not duplicate on stale batch`() = runBlocking {
+        var t = clock + 1_000L
+        val settings = MessagingSettings(context, now = { t }).apply {
+            clearLocalData()
+            operationalEnabled = true
+            paused = false
+            setListenerConnected(true)
+        }
+        try {
+            val slotStart = t + 24 * 60 * 60_000L
+            fun proc(snapshotCurrent: suspend () -> Boolean = { true }) = OperationalMessageProcessor(
+                db = db,
+                adapter = fake,
+                enabled = { true },
+                now = { t },
+                settings = settings,
+                snapshotCurrent = snapshotCurrent,
+            )
+
+            // Controle positivo no caminho normal (prova o defeito).
+            db.dao().saveClient(ClientEntity("client", "Lucas Prado", ""))
+            db.dao().insertAppointment(
+                AppointmentEntity("apt-own-pending", "client", "barber", "cut", slotStart, slotStart + 30 * 60_000L, "CONFIRMED"),
+            )
+            db.dao().enqueue(
+                OutboxEntity("reply:ev-own-pending", chat, "Horário confirmado", "confirm:ev-own-pending|a:apt-own-pending"),
+            )
+            assertNull(proc().process(batch(event("own-pos", "Pode deixar comigo", own = true, time = t))))
+            assertEquals(1, settings.dismissedConfirmationWarnings.size)
+            assertTrue(settings.isConfirmationWarningRecorded("reply:ev-own-pending"))
+            settings.clearDismissedConfirmationWarnings()
+
+            // 1) Agendamento cancelado antes da fala do dono: não avisa.
+            val chatCancelled = "wa:" + "1".repeat(64)
+            db.dao().saveClient(ClientEntity("client-canc", "Tiago Nunes", ""))
+            bindings.observe(chatCancelled, "Tiago Nunes", t - 10_000L)
+            assertTrue(bindings.link(chatCancelled, "client-canc"))
+            assertTrue(bindings.resume(chatCancelled, 0))
+            db.dao().insertAppointment(
+                AppointmentEntity("apt-own-canc", "client-canc", "barber", "cut", slotStart, slotStart + 30 * 60_000L, "CONFIRMED"),
+            )
+            db.dao().enqueue(
+                OutboxEntity("reply:ev-own-canc", chatCancelled, "Horário confirmado", "confirm:ev-own-canc|a:apt-own-canc"),
+            )
+            assertTrue(BookingStore(db).cancel("apt-own-canc"))
+            assertEquals("CANCELLED", db.dao().outboxMessage("reply:ev-own-canc")?.state)
+            t += 1_000L
+            assertNull(
+                proc().process(
+                    OperationalBatch(
+                        chatCancelled,
+                        OperationalIdentitySource.SHORTCUT,
+                        "Tiago Nunes",
+                        listOf(event("own-canc", "Já cancelei aqui", own = true, time = t)),
+                    ),
+                ),
+            )
+            assertTrue(bindings.get(chatCancelled)!!.paused)
+            assertTrue("agendamento cancelado não gera aviso", settings.dismissedConfirmationWarnings.isEmpty())
+
+            // 2) Confirmação já enviada (SENT): não avisa.
+            val chatSent = "wa:" + "2".repeat(64)
+            db.dao().saveClient(ClientEntity("client-sent", "André Gomes", ""))
+            bindings.observe(chatSent, "André Gomes", t - 10_000L)
+            assertTrue(bindings.link(chatSent, "client-sent"))
+            assertTrue(bindings.resume(chatSent, 0))
+            db.dao().enqueue(
+                OutboxEntity("reply:ev-own-sent", chatSent, "Horário confirmado", "confirm:ev-own-sent|a:apt-own-sent", state = "SENT", attempts = 1),
+            )
+            t += 1_000L
+            assertNull(
+                proc().process(
+                    OperationalBatch(
+                        chatSent,
+                        OperationalIdentitySource.SHORTCUT,
+                        "André Gomes",
+                        listOf(event("own-sent", "Te espero lá", own = true, time = t)),
+                    ),
+                ),
+            )
+            assertTrue(bindings.get(chatSent)!!.paused)
+            assertTrue("confirmação já enviada não gera aviso", settings.dismissedConfirmationWarnings.isEmpty())
+
+            // 3) Conversa bloqueada: cancela fila pendente sem avisar.
+            val chatBlocked = "wa:" + "3".repeat(64)
+            db.dao().saveClient(ClientEntity("client-blk", "Vitor Melo", ""))
+            bindings.observe(chatBlocked, "Vitor Melo", t - 10_000L)
+            assertTrue(bindings.link(chatBlocked, "client-blk"))
+            assertTrue(bindings.block(chatBlocked))
+            db.dao().enqueue(
+                OutboxEntity("reply:ev-own-blk", chatBlocked, "Horário confirmado", "confirm:ev-own-blk|a:apt-own-blk"),
+            )
+            t += 1_000L
+            assertNull(
+                proc().process(
+                    OperationalBatch(
+                        chatBlocked,
+                        OperationalIdentitySource.SHORTCUT,
+                        "Vitor Melo",
+                        listOf(event("own-blk", "Ok", own = true, time = t)),
+                    ),
+                ),
+            )
+            assertEquals("CANCELLED", db.dao().outboxMessage("reply:ev-own-blk")?.state)
+            assertTrue("conversa bloqueada nunca avisa", settings.dismissedConfirmationWarnings.isEmpty())
+
+            // 4) StaleBatchException na checagem de unseenOwn: desfaz a transação e o caminho stale avisa uma única vez.
+            val chatStale = "wa:" + "4".repeat(64)
+            db.dao().saveClient(ClientEntity("client-stale", "Caio Rocha", ""))
+            bindings.observe(chatStale, "Caio Rocha", t - 10_000L)
+            assertTrue(bindings.link(chatStale, "client-stale"))
+            assertTrue(bindings.resume(chatStale, 0))
+            db.dao().insertAppointment(
+                AppointmentEntity("apt-own-stale-tx", "client-stale", "barber", "cut", slotStart, slotStart + 30 * 60_000L, "CONFIRMED"),
+            )
+            db.dao().enqueue(
+                OutboxEntity("reply:ev-own-stale-tx", chatStale, "Horário confirmado", "confirm:ev-own-stale-tx|a:apt-own-stale-tx"),
+            )
+            t += 1_000L
+            var snapshotChecks = 0
+            assertNull(
+                proc(snapshotCurrent = { ++snapshotChecks < 3 }).process(
+                    OperationalBatch(
+                        chatStale,
+                        OperationalIdentitySource.SHORTCUT,
+                        "Caio Rocha",
+                        listOf(event("own-stale-tx", "Já te respondo", own = true, time = t)),
+                    ),
+                ),
+            )
+            assertEquals("abortou exatamente na checagem dentro de unseenOwn", 3, snapshotChecks)
+            assertTrue(bindings.get(chatStale)!!.paused)
+            assertEquals("CANCELLED", db.dao().outboxMessage("reply:ev-own-stale-tx")?.state)
+            assertTrue(settings.isConfirmationWarningRecorded("reply:ev-own-stale-tx"))
+            assertEquals("StaleBatchException não pode duplicar o aviso", 1, settings.dismissedConfirmationWarnings.size)
+            assertTrue(settings.dismissedConfirmationWarnings.single().message.contains("Caio Rocha"))
+        } finally {
+            settings.setListenerConnected(false)
+            settings.clearLocalData()
+        }
+    }
 }

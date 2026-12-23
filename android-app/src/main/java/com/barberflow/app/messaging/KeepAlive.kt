@@ -61,14 +61,15 @@ object KeepAlive {
     }
 
     /**
-     * Pede o serviço. Nunca lança: o Android recusa o início em segundo plano (Android 12+) e isso é esperado.
-     * Barato de propósito (não lê a licença; quem confere é o próprio serviço, em segundo plano, depois de
-     * cumprir o prazo do `startForeground`). Em falha grava o motivo e a próxima abertura do app tenta de novo.
+     * Pede o serviço e devolve `true` se o pedido foi aceito. Nunca lança: o Android recusa o início em segundo plano
+     * (Android 12+) e isso é esperado. Barato de propósito (não lê a licença; quem confere é o próprio serviço, em
+     * segundo plano, depois de cumprir o prazo do `startForeground`). Em falha grava o motivo e evita repetir o mesmo
+     * registro a cada rodada.
      */
-    fun start(context: Context) {
-        if (!enabled()) return
+    fun start(context: Context): Boolean {
+        if (!enabled()) return false
         val app = context.applicationContext
-        if (!MessagingSettings(app).operationalEnabled) return
+        if (!MessagingSettings(app).operationalEnabled) return false
         val failure: Exception? = synchronized(startStopLock) {
             // Marca ANTES de pedir: um stop concorrente já enxerga o início a caminho.
             pendingStarts.incrementAndGet()
@@ -83,10 +84,15 @@ object KeepAlive {
         }
         if (failure == null) {
             RobotWatchState(app).clearKeepAliveFailure()
-        } else {
-            Log.w(TAG, "modo robô ligado recusado: ${failure.javaClass.simpleName}")
-            RobotWatchState(app).recordKeepAliveFailure("${failure.javaClass.simpleName}: ${failure.message.orEmpty()}")
+            return true
         }
+        val recorded = RobotWatchState(app).recordKeepAliveFailure(
+            "${failure.javaClass.simpleName}: ${failure.message.orEmpty()}",
+        )
+        if (recorded) {
+            Log.w(TAG, "modo robô ligado recusado: ${failure.javaClass.simpleName}")
+        }
+        return false
     }
 
     /**
@@ -117,8 +123,10 @@ object KeepAlive {
         if (!enabled()) return
         val app = context.applicationContext
         if (robotShouldRun(app)) {
-            start(app)
-            RobotWatchState(app).keepAliveStoppedForLicense = false
+            if (start(app)) {
+                val watchState = RobotWatchState(app)
+                if (watchState.keepAliveStoppedForLicense) watchState.keepAliveStoppedForLicense = false
+            }
         } else {
             if (MessagingSettings(app).operationalEnabled) {
                 RobotWatchState(app).keepAliveStoppedForLicense = true

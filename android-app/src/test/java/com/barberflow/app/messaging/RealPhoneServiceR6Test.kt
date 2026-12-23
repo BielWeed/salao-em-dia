@@ -2867,7 +2867,12 @@ class RealPhoneServiceR6Test {
             assertTrue("robô não pode responder por cima do dono", shadowOf(context).broadcastIntents.isEmpty())
             assertEquals("CANCELLED", dao.outboxMessage("reply:ev-owner-confirm")?.state)
             assertTrue(dao.pendingOutboxForConversation(chatId).isEmpty())
-            assertTrue(settings.dismissedConfirmationWarnings.isEmpty())
+            // O horário está marcado e o cliente não recebeu a confirmação: o dono fica sabendo (o aviso é gravado depois do banco).
+            withTimeout(15_000) {
+                while (settings.dismissedConfirmationWarnings.isEmpty()) delay(50)
+            }
+            assertEquals(1, settings.dismissedConfirmationWarnings.size)
+            assertTrue(settings.dismissedConfirmationWarnings.single().message.contains("Lucas Braga"))
         } finally {
             controller.destroy()
             memoryDb.close()

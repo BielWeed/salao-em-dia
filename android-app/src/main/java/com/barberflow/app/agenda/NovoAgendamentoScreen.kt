@@ -54,6 +54,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -80,6 +81,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import com.barberflow.app.LocalOperationalExecutionState
+import com.barberflow.app.LocalPendingNotificationNavigation
 import com.barberflow.app.LocalStoreZoneLoaded
 import com.barberflow.app.barbearia.clientPhoneErrorText
 import com.barberflow.app.barbearia.findDuplicateClientByPhone
@@ -145,6 +147,7 @@ internal fun NovoAgendamentoScreen(
     val zone = data.zone
     val executionState = LocalOperationalExecutionState.current
     val storeZoneLoaded = LocalStoreZoneLoaded.current
+    val pendingNotificationNavigationNow by rememberUpdatedState(LocalPendingNotificationNavigation.current)
     val executionFailureSeq = executionState?.failureSeq ?: 0
     val lifecycleOwner = LocalLifecycleOwner.current
     var nowEpochMs by remember { mutableLongStateOf(agendaNowEpochMs()) }
@@ -201,9 +204,12 @@ internal fun NovoAgendamentoScreen(
     var savingAppointmentFailureSeq by rememberSaveable { mutableIntStateOf(0) }
     LaunchedEffect(zone, today, initialDate, storeZoneLoaded, host.busy, savingAppointmentId) {
         // Sem fuso salvo ainda (ou durante gravação), o fallback de São Paulo não pode descartar o dia nem o marcador.
-        if (!storeZoneLoaded || host.busy || savingAppointmentId != null) return@LaunchedEffect
+        if (!storeZoneLoaded || host.busy) return@LaunchedEffect
         val currentSelected = parseIsoDateOrDefault(selectedDateText, initialDate)
         val fellBehindToday = currentSelected.isBefore(today)
+        // Se o dia escolhido já passou no fuso da barbearia (ex.: app morto antes de gravar e reaberto no dia seguinte),
+        // acerta a data e limpa a hora mesmo com marcador; mantém o marcador para fechar se o banco ainda trouxer o registro.
+        if (savingAppointmentId != null && !fellBehindToday) return@LaunchedEffect
         val expected = when {
             fellBehindToday -> {
                 userSelectedDate = false
@@ -220,7 +226,6 @@ internal fun NovoAgendamentoScreen(
                 selectedTimeText = ""
                 encaixeError = null
                 reserveError = null
-                savingAppointmentId = null
             }
         }
     }
@@ -404,8 +409,10 @@ internal fun NovoAgendamentoScreen(
             savingNewClientFailureSeq = executionFailureSeq
         } else if (executionFailureSeq != savingNewClientFailureSeq) {
             savingNewClientId = null
-            // O aviso geral ficaria atrás do diálogo aberto.
-            if (showNewClientDialog) executionState?.claimFailure()?.let { newClientSaveError = it }
+            // O aviso geral ficaria atrás do diálogo aberto, exceto quando uma notificação pendente vai sair da tela.
+            if (showNewClientDialog && !pendingNotificationNavigationNow) {
+                executionState?.claimFailure()?.let { newClientSaveError = it }
+            }
         }
     }
 
@@ -542,29 +549,39 @@ internal fun NovoAgendamentoScreen(
                                 val currentNow = agendaNowEpochMs()
                                 if (startEpochMs == null) {
                                     val errorMessage = encaixeMensagemErro(EncaixeResultado.ForaDoExpediente).orEmpty()
-                                    try {
+                                    val showInHost = try {
                                         withContext(Dispatchers.Main) {
                                             if (savingAppointmentId == apptId) savingAppointmentId = null
-                                            nowEpochMs = currentNow
-                                            selectedTimeText = ""
-                                            reserveError = errorMessage
+                                            if (pendingNotificationNavigationNow) {
+                                                true
+                                            } else {
+                                                nowEpochMs = currentNow
+                                                selectedTimeText = ""
+                                                reserveError = errorMessage
+                                                false
+                                            }
                                         }
-                                        ""
                                     } catch (_: CancellationException) {
-                                        throw FeedbackNotice(errorMessage)
+                                        true
                                     }
+                                    if (showInHost) throw FeedbackNotice(errorMessage) else ""
                                 } else if (startEpochMs <= currentNow) {
-                                    try {
+                                    val showInHost = try {
                                         withContext(Dispatchers.Main) {
                                             if (savingAppointmentId == apptId) savingAppointmentId = null
-                                            nowEpochMs = currentNow
-                                            selectedTimeText = ""
-                                            reserveError = PAST_SLOT_ERROR_MESSAGE
+                                            if (pendingNotificationNavigationNow) {
+                                                true
+                                            } else {
+                                                nowEpochMs = currentNow
+                                                selectedTimeText = ""
+                                                reserveError = PAST_SLOT_ERROR_MESSAGE
+                                                false
+                                            }
                                         }
-                                        ""
                                     } catch (_: CancellationException) {
-                                        throw FeedbackNotice(PAST_SLOT_ERROR_MESSAGE)
+                                        true
                                     }
+                                    if (showInHost) throw FeedbackNotice(PAST_SLOT_ERROR_MESSAGE) else ""
                                 } else {
                                     val saved = try {
                                         // Sobrevive ao giro enquanto grava; na tela recriada, savingAppointmentId fecha a tela quando chegar.
@@ -609,15 +626,20 @@ internal fun NovoAgendamentoScreen(
                                         val unavailableMessage = withContext(NonCancellable) {
                                             manualReserveFailureMessage(db, professional.id, service.id)
                                         }
-                                        try {
+                                        val showInHost = try {
                                             withContext(Dispatchers.Main) {
                                                 if (savingAppointmentId == apptId) savingAppointmentId = null
-                                                reserveError = unavailableMessage
+                                                if (pendingNotificationNavigationNow) {
+                                                    true
+                                                } else {
+                                                    reserveError = unavailableMessage
+                                                    false
+                                                }
                                             }
-                                            ""
                                         } catch (_: CancellationException) {
-                                            throw FeedbackNotice(unavailableMessage)
+                                            true
                                         }
+                                        if (showInHost) throw FeedbackNotice(unavailableMessage) else ""
                                     }
                                 }
                             }
@@ -1128,15 +1150,20 @@ internal fun NovoAgendamentoScreen(
                 }
                 if (saveFailure != null) {
                     val message = if (saveFailure is FeedbackNotice) saveFailure.message.orEmpty() else feedbackErrorMessage(saveFailure)
-                    try {
+                    val showInHost = try {
                         withContext(Dispatchers.Main) {
                             if (savingNewClientId == createdId) savingNewClientId = null
-                            newClientSaveError = message
+                            if (pendingNotificationNavigationNow) {
+                                true
+                            } else {
+                                newClientSaveError = message
+                                false
+                            }
                         }
-                        ""
                     } catch (_: CancellationException) {
-                        throw saveFailure
+                        true
                     }
+                    if (showInHost) throw saveFailure else ""
                 } else {
                     withContext(Dispatchers.Main) {
                         savingNewClientId = null
