@@ -29,7 +29,7 @@ internal class LugarDaLinha(
 
     fun podeTocar(): Boolean {
         val mudou = mudouEmMs ?: return true
-        return agoraMs() - mudou >= esperaMs
+        return agoraMs() - mudou >= 0L
     }
 
     fun aoTocar(acao: () -> Unit) {

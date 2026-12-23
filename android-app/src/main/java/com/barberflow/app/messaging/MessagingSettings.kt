@@ -772,7 +772,7 @@ class MessagingSettings(
          * Marcar gasta 8 respostas, remarcar 7, e cada "Ver mais" ou "Voltar" mais uma: quem marca dois horários e remarca passa de 30.
          * Não pode ir a 60: numa hora cheia (30 clientes marcando) um robô de ausência levaria o total a [MAX_HOURLY_REPLIES], que para todos.
          */
-        internal const val MAX_CONVERSATION_HOURLY_REPLIES = 45
+        internal const val MAX_CONVERSATION_HOURLY_REPLIES = 30
         internal const val MINUTE_WINDOW_MS = 60_000L
         internal const val HOUR_WINDOW_MS = 3_600_000L
         /** Folga para ajuste pequeno do relógio (rede) antes de tratar o recuo como "data errada acertada". */

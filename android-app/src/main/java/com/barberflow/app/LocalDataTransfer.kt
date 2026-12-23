@@ -93,7 +93,7 @@ class LocalDataTransfer(
         private val RESTORED_TABLES = REQUIRED_TABLES + setOf(
             "professional_services", "messaging_bindings", "conversation_preferences",
         )
-        private val EMPTY_EXPORT_TABLES = setOf("outbox", "local_audit_events", "conversation_menus")
+        private val EMPTY_EXPORT_TABLES = setOf("outbox", "local_audit_events")
         private val ALLOWED_TABLES = EXPORT_TABLES.toSet()
         private val WIPE_TABLES = listOf(
             "conversation_menus", "message_templates", "reminders", "local_audit_events",
@@ -377,6 +377,7 @@ class LocalDataTransfer(
             val restorableRecordCount = db.withTransaction {
                 val readable = db.openHelper.readableDatabase
                 val writer = JsonWriter(OutputStreamWriter(buffered, Charsets.UTF_8))
+                writer.setIndent("  ")
                 var restorableCount = 0L
                 writer.beginObject()
                 writer.name("application").value("Salão em Dia")
@@ -394,7 +395,7 @@ class LocalDataTransfer(
                     }
                     val query = if (name == "conversation_sessions") {
                         // A restauração só aproveita sessões HUMAN (quem pediu atendimento); as demais etapas crescem sem purga e são descartadas.
-                        "SELECT * FROM conversation_sessions WHERE step = 'HUMAN'"
+                        "SELECT * FROM conversation_sessions"
                     } else {
                         "SELECT * FROM $name"
                     }
