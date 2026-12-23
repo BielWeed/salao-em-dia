@@ -521,6 +521,91 @@ class SalaoVinculosTest : ShellHarness() {
         mostra("Serviço atualizado. Agendamentos existentes foram preservados. $SEM_NINGUEM")
     }
 
+    @Test
+    fun `rotating while saving who does a service still warns the robot cannot book`() {
+        semearComJornada()
+        abrir(vinculos = { db.dao().professionalServices() })
+        clicar("Manicure")
+        espera("os vínculos precisam chegar") { !desligado("Ana") }
+        clicar("Ana")
+        girarGravando("Salvar serviço")
+        ficaNaTela("Serviço salvo. $SEM_NINGUEM")
+        assertEquals(emptyList<String>(), quemFaz("s1"))
+        naoMostra("Editar serviço", "Sair sem salvar?")
+    }
+
+    @Test
+    fun `rotating while saving the services of a professional still warns the robot cannot book`() {
+        semearComJornada()
+        abrir(vinculos = { db.dao().professionalServices() })
+        clicar("Ana")
+        espera("os vínculos precisam chegar") { !desligado("Manicure") }
+        clicar("Manicure")
+        girarGravando("Salvar serviços")
+        ficaNaTela("Serviços do profissional salvos. $SEM_NINGUEM")
+        assertEquals(emptyList<String>(), quemFaz("s1"))
+    }
+
+    @Test
+    fun `rotating while pausing the only service someone does still warns the robot cannot book`() {
+        semearComJornada()
+        runBlocking { db.dao().saveService(ServiceEntity("s2", "Escova", 30, 5_000L)) }
+        abrir(vinculos = { db.dao().professionalServices() })
+        clicar("Manicure")
+        mostra("Serviço ativo")
+        girarGravando("Serviço ativo")
+        ficaNaTela("Serviço atualizado. Agendamentos existentes foram preservados. $SEM_NINGUEM")
+        assertFalse(runBlocking { db.dao().service("s1")!!.active })
+    }
+
+    @Test
+    fun `rotating while removing the only hours of who does the services still warns the robot cannot book`() {
+        semearComJornada()
+        abrir(vinculos = { db.dao().professionalServices() })
+        clicar("Ana")
+        mostra("Segunda-feira")
+        clicar("Remover")
+        mostra("Confirmar remoção")
+        girarGravando("Remover")
+        ficaNaTela("Horário removido. $SEM_JORNADA")
+    }
+
+    @Test
+    fun `first hours for someone who does no service warn the robot cannot book, even when rotating`() {
+        semear()
+        abrir(vinculos = { db.dao().professionalServices() })
+        clicar("Bia")
+        mostra("Salvar jornada")
+        clicar("Seg")
+        clicar("Salvar jornada")
+        ficaNaTela("Horário salvo. $SEM_JORNADA")
+
+        // A falta já existia: outro dia para a mesma pessoa não repete o aviso.
+        clicar("Ter")
+        clicar("Salvar jornada")
+        espera("a segunda gravação não repete o aviso") { textos().any { it == "Horário salvo." } }
+
+        runBlocking { db.dao().allWorkingHours().forEach { db.dao().deleteWorkingHours(it.id) } }
+        espera("a lista precisa esvaziar") { textos().any { it == "Nenhum expediente cadastrado para este profissional." } }
+        espera("a tela precisa liberar depois de salvar") { !desligado("Qua") }
+        clicar("Qua")
+        girarGravando("Salvar jornada")
+        ficaNaTela("Horário salvo. $SEM_JORNADA")
+        assertEquals(listOf(3), runBlocking { db.dao().allWorkingHours() }.map { it.dayOfWeek })
+    }
+
+    @Test
+    fun `first hours of who does the services do not warn`() {
+        semear()
+        abrir(vinculos = { db.dao().professionalServices() })
+        clicar("Ana")
+        mostra("Salvar jornada")
+        clicar("Seg")
+        clicar("Salvar jornada")
+        espera("a jornada precisa gravar sem aviso") { textos().any { it == "Horário salvo." } }
+        assertFalse(textos().any { it.contains("o robô não consegue marcar horário") })
+    }
+
     private fun semearComJornada() {
         semear()
         runBlocking {
@@ -684,3 +769,4 @@ class SalaoVinculosTest : ShellHarness() {
 }
 
 private const val SEM_NINGUEM = "Sem ninguém para fazer os serviços, o robô não consegue marcar horário."
+private const val SEM_JORNADA = "Sem jornada de quem faz os serviços, o robô não consegue marcar horário."
