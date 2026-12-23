@@ -280,15 +280,21 @@ internal fun FuncionamentoPanel(
                                 execute {
                                     // Sob a mesma trava do envio: não marca como falha uma resposta ainda em envio
                                     // nem limpa avisos durante restauração ou exclusão.
-                                    val updated = DataMaintenanceLock.withProcessingIfIdle {
-                                        db.dao().acknowledgeUncertainOutbox()
-                                    } ?: throw FeedbackNotice(
-                                        "Não foi possível marcar como conferido agora. Tente novamente.",
-                                    )
-                                    val cleared = settings.clearDismissedConfirmationWarnings()
-                                    val nextDismissed = settings.dismissedConfirmationWarnings
-                                    val (nextDiagnostic, nextDiagnosticAt) =
-                                        settings.lastDiagnostic to settings.lastDiagnosticAt
+                                    val (counts, nextPrefs) = finishDespiteRotation {
+                                        val ack = DataMaintenanceLock.withProcessingIfIdle {
+                                            db.dao().acknowledgeUncertainOutbox()
+                                        } ?: throw FeedbackNotice(
+                                            "Não foi possível marcar como conferido agora. Tente novamente.",
+                                        )
+                                        val clearedCount = settings.clearDismissedConfirmationWarnings()
+                                        (ack to clearedCount) to Triple(
+                                            settings.dismissedConfirmationWarnings,
+                                            settings.lastDiagnostic,
+                                            settings.lastDiagnosticAt,
+                                        )
+                                    }
+                                    val (updated, cleared) = counts
+                                    val (nextDismissed, nextDiagnostic, nextDiagnosticAt) = nextPrefs
                                     if (
                                         updateScreenAfterSave {
                                             dismissedWarnings = nextDismissed
@@ -519,6 +525,8 @@ internal fun FuncionamentoPanel(
                             dismissedWarnings = emptyList()
                             refreshTick++
                         },
+                        hostBusy = busy,
+                        hostExecute = execute,
                     )
                 }
             }

@@ -11,6 +11,8 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.barberflow.app.activation.ActivationRuntime
 import com.barberflow.app.data.AppDatabase
+import com.barberflow.app.data.BancoDanificado
+import com.barberflow.app.data.initializeStoreTimezoneIfEmpty
 import com.barberflow.app.messaging.reconcileRobotExtras
 import com.barberflow.app.ui.shell.AppNavigationState
 import com.barberflow.app.ui.shell.Destination
@@ -60,6 +62,20 @@ fun AppEntry(
             }
         } catch (cancelled: CancellationException) { throw cancelled }
         catch (_: Exception) { /* a Instalação mostra o estado da ativação; o app continua abrindo */ }
+    }
+    LaunchedEffect(db) {
+        try {
+            withContext(Dispatchers.IO) {
+                // Aparelho novo sem marca de dano: adota o fuso do celular se o banco ainda estiver vazio.
+                if (BancoDanificado.observar(context.applicationContext ?: context).value == null) {
+                    initializeStoreTimezoneIfEmpty(db)
+                }
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            // Melhor esforço na partida: nunca atrasa nem derruba a abertura do app.
+        }
     }
     DisposableEffect(lifecycleOwner, context) {
         var pausedSinceAttach = false

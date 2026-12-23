@@ -23,6 +23,7 @@ import com.barberflow.app.data.reminderClientIdFromRequestKey
 import com.barberflow.app.data.reminderClientKeyRange
 import com.barberflow.app.messaging.ConversationBindings
 import com.barberflow.app.messaging.nextGeneration
+import com.barberflow.app.messaging.sharedClientIds
 import com.barberflow.app.ui.finishDespiteRotation
 
 /**
@@ -403,5 +404,49 @@ class ClientesAcoes(
             !temLembreteDoCliente(cliente.id) &&
             clientes.bindingsOfClientAll(cliente.id).isEmpty() &&
             clientes.sessionCountOfClient(cliente.id) == 0
+    }
+
+    /**
+     * Confere no banco se uma ação iniciada na folha do cliente chegou a gravar (usado depois que o Android mata o app
+     * ou quando a tela ainda não recebeu o novo Flow após girar).
+     */
+    internal suspend fun acaoConfirmadaNoBanco(
+        acao: String,
+        alvos: List<String>,
+        clientId: String?,
+        now: Long,
+    ): Boolean = db.withTransaction {
+        when (acao) {
+            "devolver" -> alvos.singleOrNull()?.let { id ->
+                val atual = dao.messagingBinding(id) ?: return@let true
+                val sessao = dao.conversation(id)
+                val compartilhados = sharedClientIds(clientes.allMessagingBindings())
+                val estado = estadoDaConversa(atual, sessao, compartilhados, now, roboGeralLigado = true)
+                estado !is ConversaEstado.ComVoceRespondeu &&
+                    estado != ConversaEstado.ComVoceCorrigiu &&
+                    estado !is ConversaEstado.PediuBarbeiro &&
+                    estado !is ConversaEstado.NaoEntendeu
+            } == true
+            "bloquear" -> alvos.any { id -> dao.messagingBinding(id)?.blocked != false }
+            "desbloquear" -> alvos.any { id -> dao.messagingBinding(id)?.blocked != true }
+            "separar" -> alvos.singleOrNull()?.let { id ->
+                val atual = dao.messagingBinding(id)
+                atual == null || atual.clientId != clientId
+            } == true
+            "religar" -> alvos.singleOrNull()?.let { id ->
+                val atual = dao.messagingBinding(id)
+                if (atual == null) {
+                    true
+                } else if (clientId != null) {
+                    atual.clientId != clientId
+                } else if (atual.blocked || isContactPreBlock(atual)) {
+                    true
+                } else {
+                    val dono = atual.clientId?.let { dao.client(it) }
+                    dono != null && !dono.ehProvisorioDoRobo()
+                }
+            } == true
+            else -> false
+        }
     }
 }

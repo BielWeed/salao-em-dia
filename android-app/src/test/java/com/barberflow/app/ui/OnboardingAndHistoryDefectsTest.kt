@@ -642,4 +642,150 @@ class OnboardingAndHistoryDefectsTest : ShellHarness() {
             runBlocking { db.dao().reminders().first() }.any { it.appointmentId == "a-exit" && it.status == "PENDING" }
         }
     }
+
+    @Test
+    fun `rotating while creating or finishing a reminder keeps success notice on recreated screen`() {
+        val futureStart = System.currentTimeMillis() + 2L * 86_400_000L
+        runBlocking {
+            db.dao().saveService(ServiceEntity("s1", "Corte", 30, 3_500L))
+            db.dao().saveProfessional(ProfessionalEntity("p1", "Rafael"))
+            db.dao().saveClient(ClientEntity("c-rot-ok", "Heitor Braga", "34995556677"))
+            db.dao().insertAppointment(
+                AppointmentEntity("a-rot-ok", "c-rot-ok", "p1", "s1", futureStart, futureStart + 1_800_000L, "CONFIRMED"),
+            )
+        }
+
+        val activity = launch(AppNavigationState().navigate(Destination.InstalacaoItem(InstallItem.HISTORICO)))
+        activity.shows("Lembretes e histórico", "Escolher horário", "Criar lembrete")
+        activity.click("Escolher horário")
+        activity.shows("Heitor Braga")
+        activity.click("Heitor Braga")
+        activity.shows("Horário escolhido")
+
+        // 1) Criar lembrete: o aviso de sucesso aparece na tela recriada após girar durante a gravação.
+        val rotatedAfterCreate: ShellTestActivity
+        val holdCreate = CountDownLatch(1)
+        val holdingCreate = CountDownLatch(1)
+        val createBlocker = thread { db.runInTransaction { holdingCreate.countDown(); holdCreate.segura() } }
+        try {
+            assertTrue(holdingCreate.await(10, TimeUnit.SECONDS))
+            activity.click("Criar lembrete")
+            Thread.sleep(100)
+            rotatedAfterCreate = recreateActivity()
+        } finally {
+            holdCreate.countDown()
+            createBlocker.join(10_000)
+        }
+
+        awaitCondition("o lembrete precisa estar gravado após o giro") {
+            runBlocking { db.dao().reminders().first() }.any { it.appointmentId == "a-rot-ok" && it.status == "PENDING" }
+        }
+        rotatedAfterCreate.shows("Lembrete criado. Ele aparece nesta tela.", "Heitor Braga", "Feito")
+
+        // 2) Marcar como feito: o aviso de sucesso também aparece na tela recriada após o giro.
+        val createdId = runBlocking { db.dao().reminders().first().single().id }
+        val rotatedAfterDone: ShellTestActivity
+        val holdDone = CountDownLatch(1)
+        val holdingDone = CountDownLatch(1)
+        val doneBlocker = thread { db.runInTransaction { holdingDone.countDown(); holdDone.segura() } }
+        try {
+            assertTrue(holdingDone.await(10, TimeUnit.SECONDS))
+            rotatedAfterCreate.click("Feito")
+            Thread.sleep(100)
+            rotatedAfterDone = recreateActivity()
+        } finally {
+            holdDone.countDown()
+            doneBlocker.join(10_000)
+        }
+
+        awaitCondition("o lembrete precisa ficar marcado como feito") {
+            runBlocking { db.dao().reminder(createdId)?.status } == "DONE"
+        }
+        rotatedAfterDone.shows("Lembrete marcado como feito.")
+    }
+
+    @Test
+    fun `rotating while reminder action fails keeps error notice on recreated screen`() {
+        val futureStart = System.currentTimeMillis() + 2L * 86_400_000L
+        runBlocking {
+            db.dao().saveService(ServiceEntity("s1", "Corte", 30, 3_500L))
+            db.dao().saveProfessional(ProfessionalEntity("p1", "Rafael"))
+            db.dao().saveClient(ClientEntity("c-rot-err", "Otávio Melo", "34996667788"))
+            db.dao().insertAppointment(
+                AppointmentEntity("a-rot-err", "c-rot-err", "p1", "s1", futureStart, futureStart + 1_800_000L, "CONFIRMED"),
+            )
+            db.dao().insertReminder(
+                ReminderEntity(
+                    id = "r-rot-changed",
+                    appointmentId = "a-rot-err",
+                    dueAtEpochMs = futureStart - 30 * 60_000L,
+                    status = "PENDING",
+                    requestKey = "req-rot-changed",
+                ),
+            )
+        }
+
+        val activity = launch(AppNavigationState().navigate(Destination.InstalacaoItem(InstallItem.HISTORICO)))
+        activity.shows("Lembretes e histórico", "Otávio Melo", "Feito")
+
+        // 1) Lembrete mudou de estado no banco enquanto a ação aguardava + tela girou: aviso de erro sobrevive.
+        val rotatedAfterChanged: ShellTestActivity
+        val holdChanged = CountDownLatch(1)
+        val holdingChanged = CountDownLatch(1)
+        val changedBlocker = thread {
+            db.runInTransaction {
+                db.openHelper.writableDatabase.execSQL("UPDATE reminders SET status = 'CANCELLED' WHERE id = 'r-rot-changed'")
+                holdingChanged.countDown()
+                holdChanged.segura()
+            }
+        }
+        try {
+            assertTrue(holdingChanged.await(10, TimeUnit.SECONDS))
+            activity.click("Feito")
+            Thread.sleep(100)
+            rotatedAfterChanged = recreateActivity()
+        } finally {
+            holdChanged.countDown()
+            changedBlocker.join(10_000)
+        }
+
+        rotatedAfterChanged.shows("Esse lembrete já mudou de estado.")
+
+        // 2) Falha de escrita no SQLite ao marcar como feito durante o giro: aviso de erro sobrevive.
+        runBlocking {
+            db.dao().insertReminder(
+                ReminderEntity(
+                    id = "r-rot-sql",
+                    appointmentId = "a-rot-err",
+                    dueAtEpochMs = futureStart - 60 * 60_000L,
+                    status = "PENDING",
+                    requestKey = "req-rot-sql",
+                ),
+            )
+        }
+        rotatedAfterChanged.shows("Otávio Melo", "Feito")
+
+        val sqlDb = db.openHelper.writableDatabase
+        sqlDb.execSQL("CREATE TRIGGER fail_reminders_update BEFORE UPDATE ON reminders BEGIN SELECT RAISE(ABORT, 'falha simulada'); END")
+        try {
+            val rotatedAfterSqlErr: ShellTestActivity
+            val holdSql = CountDownLatch(1)
+            val holdingSql = CountDownLatch(1)
+            val sqlBlocker = thread { db.runInTransaction { holdingSql.countDown(); holdSql.segura() } }
+            try {
+                assertTrue(holdingSql.await(10, TimeUnit.SECONDS))
+                rotatedAfterChanged.click("Feito")
+                Thread.sleep(100)
+                rotatedAfterSqlErr = recreateActivity()
+            } finally {
+                holdSql.countDown()
+                sqlBlocker.join(10_000)
+            }
+
+            rotatedAfterSqlErr.shows("Não deu para concluir agora. Tente de novo em instantes.")
+            assertEquals("PENDING", runBlocking { db.dao().reminder("r-rot-sql")?.status })
+        } finally {
+            sqlDb.execSQL("DROP TRIGGER IF EXISTS fail_reminders_update")
+        }
+    }
 }

@@ -546,13 +546,15 @@ fun TeamSchedulePanel(
                                             val person = selected
                                             val rowId = row.id
                                             execute {
-                                                val affected = countAffectedAppointmentsForWorkingHoursRemoval(
-                                                    db = db,
-                                                    professional = person,
-                                                    workingHoursId = rowId,
-                                                    zone = zone,
-                                                    nowEpochMs = scheduleNowEpochMs(),
-                                                )
+                                                val affected = finishDespiteRotation {
+                                                    countAffectedAppointmentsForWorkingHoursRemoval(
+                                                        db = db,
+                                                        professional = person,
+                                                        workingHoursId = rowId,
+                                                        zone = zone,
+                                                        nowEpochMs = scheduleNowEpochMs(),
+                                                    )
+                                                }
                                                 askOnScreen {
                                                     pendingAction = PendingScheduleAction.RemoveWorkingHours(
                                                         professionalId = person,

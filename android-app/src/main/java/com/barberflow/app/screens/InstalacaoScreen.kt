@@ -35,6 +35,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
@@ -53,6 +54,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import com.barberflow.app.BuildConfig
+import com.barberflow.app.LocalStoreZoneLoaded
 import com.barberflow.app.OnboardingPanel
 import com.barberflow.app.OperationsHistoryPanel
 import com.barberflow.app.SettingsPanel
@@ -74,12 +76,15 @@ import com.barberflow.app.instalacao.RobotToggleRow
 import com.barberflow.app.instalacao.buildChecklistItems
 import com.barberflow.app.instalacao.etapasPendentes
 import com.barberflow.app.instalacao.evaluateRobotSwitch
-import com.barberflow.app.instalacao.funcionamentoStatusLabel
+import com.barberflow.app.instalacao.funcionamentoRowPresentation
+import com.barberflow.app.instalacao.hasBrazilianTimezoneMismatch
 import com.barberflow.app.instalacao.readInstallationHealth
 import com.barberflow.app.instalacao.rotuloBotao
 import com.barberflow.app.instalacao.shouldShowSummaryCard
 import com.barberflow.app.instalacao.startSettingsActivitySafely
 import com.barberflow.app.instalacao.summarizeInstallation
+import com.barberflow.app.mensagens.isUnpayableSavedPhone
+import com.barberflow.app.mensagens.mayBeMissing55
 import com.barberflow.app.messaging.RobotStatus
 import com.barberflow.app.messaging.desligarRobo
 import com.barberflow.app.messaging.ligarRobo
@@ -97,6 +102,10 @@ import com.barberflow.app.ui.theme.BarberColors
 import com.barberflow.app.update.UpdatePanel
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.map
+import java.time.Instant
+import java.time.ZoneId
 
 internal const val PRIVACY_POLICY_URL = "https://bielweed.github.io/privacidade/"
 private const val PRIVACY_POLICY_FALLBACK_MESSAGE = "Abra no navegador: bielweed.github.io/privacidade"
@@ -129,6 +138,7 @@ internal fun InstalacaoScreen(
 ) {
     val context = LocalContext.current
     val owner = LocalLifecycleOwner.current
+    val storeZoneLoaded = LocalStoreZoneLoaded.current
 
     val polledRobot by rememberRobotStatus(db)
     var toggledRobot by remember(db) { mutableStateOf<RobotStatus?>(null) }
@@ -139,10 +149,14 @@ internal fun InstalacaoScreen(
 
     var health by remember(db) { mutableStateOf(InstallationHealth()) }
     var healthRefresh by remember { mutableIntStateOf(0) }
+    var deviceZone by remember { mutableStateOf(ZoneId.systemDefault()) }
+    var timezoneCheckAt by remember { mutableStateOf(Instant.now()) }
 
     LaunchedEffect(db, owner, healthRefresh) {
         owner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
             while (true) {
+                deviceZone = ZoneId.systemDefault()
+                timezoneCheckAt = Instant.now()
                 health = try {
                     readInstallationHealth(context, db)
                 } catch (cancelled: CancellationException) {
@@ -154,6 +168,20 @@ internal fun InstalacaoScreen(
             }
         }
     }
+
+    // Chave salva por versão antiga ou trazida por uma cópia: o robô a envia, e o cliente não consegue pagar.
+    val pixKeyWarning by remember(db) {
+        db.dao().conversationPreferencesFlow()
+            .map {
+                when {
+                    it == null || it.paymentMode != "PIX" -> null
+                    isUnpayableSavedPhone(it.pixKey) -> "A chave Pix salva não recebe pagamento. Toque aqui para trocar."
+                    mayBeMissing55(it.pixKey) -> "Confira a chave Pix: pode estar faltando o 55. Toque aqui."
+                    else -> null
+                }
+            }
+            .catch { emit(null) }
+    }.collectAsState(null)
 
     val summary = remember(robot, health) {
         summarizeInstallation(
@@ -187,7 +215,14 @@ internal fun InstalacaoScreen(
         }
     }
     val switchState = remember(robot) { evaluateRobotSwitch(robot) }
-    val funcionamentoStatusColor = when (summary.status) {
+    // Só compara depois da primeira leitura de bot_settings para não piscar aviso contra o fallback inicial.
+    val timezoneMismatch = remember(storeZoneLoaded, data.zone, deviceZone, timezoneCheckAt) {
+        storeZoneLoaded && hasBrazilianTimezoneMismatch(data.zone, deviceZone, timezoneCheckAt)
+    }
+    val funcionamentoRow = remember(summary, timezoneMismatch) {
+        funcionamentoRowPresentation(summary, timezoneMismatch)
+    }
+    val funcionamentoStatusColor = when (funcionamentoRow.status) {
         InstallStatus.OK -> BarberColors.OkText
         InstallStatus.ATTENTION -> MaterialTheme.colorScheme.onPrimaryContainer
         InstallStatus.CHECKING -> MaterialTheme.colorScheme.onSurfaceVariant
@@ -305,7 +340,9 @@ internal fun InstalacaoScreen(
                 InstalacaoActionRow(
                     icon = Icons.Outlined.Edit,
                     title = InstallItem.MENSAGENS.label,
-                    subtitle = "Estilo, tempo de resposta e métricas",
+                    subtitle = pixKeyWarning ?: "Estilo, tempo de resposta e métricas",
+                    trailingLabel = pixKeyWarning?.let { "Atenção" },
+                    trailingColor = MaterialTheme.colorScheme.onPrimaryContainer,
                     onClick = { onOpen(InstallItem.MENSAGENS) },
                 )
                 InstalacaoDivider()
@@ -324,8 +361,8 @@ internal fun InstalacaoScreen(
                 InstalacaoActionRow(
                     icon = Icons.Outlined.HealthAndSafety,
                     title = InstallItem.FUNCIONAMENTO.label,
-                    subtitle = "Diagnóstico e fuso horário",
-                    trailingLabel = funcionamentoStatusLabel(summary),
+                    subtitle = funcionamentoRow.subtitle,
+                    trailingLabel = funcionamentoRow.trailingLabel,
                     trailingColor = funcionamentoStatusColor,
                     onClick = { onOpen(InstallItem.FUNCIONAMENTO) },
                 )
@@ -447,11 +484,11 @@ internal fun InstalacaoItemScreen(
                         onVoltar = safeOnBack,
                         zone = data.zone,
                     )
-                    InstallItem.MENSAGENS -> SettingsPanel(db, onBack = safeOnBack)
+                    InstallItem.MENSAGENS -> SettingsPanel(db, onBack = safeOnBack, hostBusy = host.busy, hostExecute = host.execute)
                     InstallItem.FUNCIONAMENTO -> FuncionamentoPanel(db, data.zone, host.busy, host.execute)
                     InstallItem.ATUALIZACOES -> UpdatePanel()
                     InstallItem.COPIA -> CopiaPanel(host.busy, copia)
-                    InstallItem.HISTORICO -> OperationsHistoryPanel(db)
+                    InstallItem.HISTORICO -> OperationsHistoryPanel(db, hostBusy = host.busy, hostExecute = host.execute)
                     InstallItem.AJUDA -> OnboardingPanel(
                         db,
                         onNavigate = onboardingNavigate,

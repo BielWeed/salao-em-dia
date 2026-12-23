@@ -28,15 +28,19 @@ class RoboLigadoService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        val entered = enterForeground()
+        val foregroundFailure = enterForeground()
         // O prazo do `startForeground` foi tratado (deu certo ou foi recusado): este início não está mais pendente, e
         // `KeepAlive.stop` volta a poder parar o serviço.
         KeepAlive.startHandled()
-        if (!entered) {
-            // O Android recusou (ex.: início em segundo plano no Android 12+). Anota para a próxima abertura do app
-            // tentar de novo e sai quieto: o robô segue funcionando sem este modo. Com o `startId`: um início mais
-            // novo já na fila não pode ser derrubado por este.
-            stopper(this, startId)
+        if (foregroundFailure != null) {
+            // O Android recusou (ex.: início em segundo plano no Android 12+). Com o `startId`: um início mais novo já
+            // na fila não pode ser derrubado nem ter `keepAliveStartRefused` religada por cima dele.
+            val wasLatest = stopper(this, startId)
+            KeepAlive.recordForegroundRefusal(
+                context = applicationContext,
+                reason = "${foregroundFailure.error.javaClass.simpleName}: ${foregroundFailure.error.message.orEmpty()}",
+                markRefused = wasLatest && foregroundFailure.canRetry,
+            )
             return START_NOT_STICKY
         }
         // Só DEPOIS do prazo cumprido: o robô ainda deve rodar? (lê a licença, então fora da thread principal).
@@ -62,30 +66,36 @@ class RoboLigadoService : Service() {
         return START_STICKY
     }
 
-    private fun enterForeground(): Boolean {
+    /**
+     * [canRetry]: o Android só dá o `startForeground` por cumprido depois de aceitar a notificação e o tipo. Falhar antes
+     * disso e parar encerra o processo ("did not then call startForeground"): repetir a cada rodada do vigia derrubaria o
+     * ouvinte junto. A recusa por segundo plano vem depois, e pode ser tentada de novo.
+     */
+    private class ForegroundFailure(val error: Exception, val canRetry: Boolean)
+
+    private fun enterForeground(): ForegroundFailure? {
         val notification = try {
             buildNotification()
         } catch (error: Exception) {
-            return failed(error)
+            return failed(error, canRetry = false)
         }
         try {
             foregroundStarter(this, NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
-            return true
+            return null
         } catch (first: Exception) {
             // Tipo recusado (aparelho 10 a 13 que não conhece "specialUse"): tenta uma vez com o tipo do manifesto.
             try {
                 foregroundStarter(this, NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_MANIFEST)
-                return true
-            } catch (_: Exception) {
-                return failed(first)
+                return null
+            } catch (second: Exception) {
+                return failed(first, canRetry = second !is IllegalArgumentException)
             }
         }
     }
 
-    private fun failed(error: Exception): Boolean {
+    private fun failed(error: Exception, canRetry: Boolean): ForegroundFailure {
         Log.w(TAG, "startForeground recusado: ${error.javaClass.simpleName}")
-        RobotWatchState(applicationContext).recordKeepAliveFailure("${error.javaClass.simpleName}: ${error.message.orEmpty()}")
-        return false
+        return ForegroundFailure(error, canRetry)
     }
 
     /** Fixa, silenciosa, sem nome de cliente e SEM depender da permissão POST_NOTIFICATIONS (serviço em primeiro plano não precisa dela). */

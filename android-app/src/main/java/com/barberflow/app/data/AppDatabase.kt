@@ -229,6 +229,18 @@ data class ConversationSessionEntity(
     @Query("SELECT * FROM bot_settings WHERE singleton=1") fun settings(): Flow<BotSettingsEntity?>
     @Insert(onConflict = OnConflictStrategy.REPLACE) suspend fun saveSettings(value: BotSettingsEntity)
     @Query("SELECT * FROM bot_settings WHERE singleton=1") suspend fun settingsValue(): BotSettingsEntity?
+    @Query(
+        "SELECT CASE WHEN " +
+            "EXISTS(SELECT 1 FROM services) OR " +
+            "EXISTS(SELECT 1 FROM professionals) OR " +
+            "EXISTS(SELECT 1 FROM appointments) OR " +
+            "EXISTS(SELECT 1 FROM time_blocks) OR " +
+            "EXISTS(SELECT 1 FROM clients) OR " +
+            "EXISTS(SELECT 1 FROM messaging_bindings) OR " +
+            "EXISTS(SELECT 1 FROM conversation_sessions) " +
+            "THEN 1 ELSE 0 END",
+    )
+    suspend fun hasAnyBusinessData(): Int
     @Query("SELECT * FROM appointments ORDER BY startsAtEpochMs") fun appointments(): Flow<List<AppointmentEntity>>
     @Query("SELECT * FROM appointments WHERE status='CONFIRMED' AND startsAtEpochMs < :end AND endsAtEpochMs > :start ORDER BY startsAtEpochMs")
     suspend fun confirmedAppointmentsOverlapping(start: Long, end: Long): List<AppointmentEntity>

@@ -3335,4 +3335,71 @@ class BarbeariaDefectsTest : ShellHarness() {
             dbLocal.close()
         }
     }
+
+    @Test
+    fun `rotating while checking working hours removal conflict warns nothing was saved and the next tap asks again`() {
+        val zone = ZoneId.of("America/Sao_Paulo")
+        val monday = LocalDate.of(2031, 5, 19)
+        val fakeNow = LocalDateTime.of(monday, LocalTime.of(8, 0)).atZone(zone).toInstant().toEpochMilli()
+        val apptStart = LocalDateTime.of(monday, LocalTime.of(10, 0)).atZone(zone).toInstant().toEpochMilli()
+        val expectedMsg =
+            "1 cliente já marcado nesse expediente. Os agendamentos continuam marcados; avise os clientes ou remarque."
+        val segurarContagem = AtomicBoolean(false)
+        val contando = CountDownLatch(1)
+        val soltar = CountDownLatch(1)
+        agendaNowEpochMs = {
+            if (Looper.myLooper() != Looper.getMainLooper() && segurarContagem.compareAndSet(true, false)) {
+                contando.countDown()
+                soltar.segura()
+            }
+            fakeNow
+        }
+        try {
+            runBlocking {
+                db.dao().saveProfessional(ProfessionalEntity("p-rem-exp", "Cláudio Rezende", active = true))
+                db.dao().saveService(ServiceEntity("s-rem-exp", "Corte navalhado", 30, 4_500L, active = true))
+                db.dao().saveClient(ClientEntity("c-rem-exp", "Fábio Nogueira", "34994445566"))
+                db.dao().saveWorkingHours(WorkingHoursEntity("w-rem-seg", "p-rem-exp", 1, 9 * 60, 18 * 60))
+                db.dao().saveWorkingHours(WorkingHoursEntity("w-rem-ter", "p-rem-exp", 2, 9 * 60, 18 * 60))
+                db.dao().insertAppointment(
+                    AppointmentEntity("a-rem-exp", "c-rem-exp", "p-rem-exp", "s-rem-exp", apptStart, apptStart + 1_800_000L, "CONFIRMED"),
+                )
+            }
+
+            val activity = launch(AppNavigationState().navigate(Destination.Tab(MainTab.BARBEARIA)))
+            activity.shows("Cláudio Rezende")
+            activity.click("Cláudio Rezende")
+            activity.shows("Segunda-feira", "09:00–18:00", "Remover")
+
+            val rotated: ShellTestActivity
+            try {
+                segurarContagem.set(true)
+                activity.click("Remover")
+                assertTrue("esperava a contagem da remoção entrar na transação", contando.await(10, TimeUnit.SECONDS))
+                rotated = recreateActivity()
+            } finally {
+                soltar.countDown()
+            }
+
+            rotated.shows(QUESTION_LOST_NOTICE)
+            rotated.doesNotShow("Remover horário?", "Confirmar remoção")
+            assertEquals(
+                "expediente não pode ter sido removido antes de confirmar",
+                listOf("w-rem-seg", "w-rem-ter"),
+                runBlocking { db.dao().allWorkingHours().filter { it.professionalId == "p-rem-exp" }.map { it.id }.sorted() },
+            )
+
+            rotated.click("Remover")
+            rotated.shows("Remover horário?", expectedMsg, "Confirmar", "Voltar")
+            rotated.click("Confirmar")
+            rotated.doesNotShow("Remover horário?")
+            val remaining = awaitDb({ db.dao().allWorkingHours().filter { it.professionalId == "p-rem-exp" } }, { it.size == 1 })
+            assertEquals(listOf("w-rem-ter"), remaining.map { it.id })
+            rotated.shows("Horário removido.")
+            assertNotNull(runBlocking { db.dao().appointment("a-rem-exp") })
+        } finally {
+            soltar.countDown()
+            agendaNowEpochMs = System::currentTimeMillis
+        }
+    }
 }

@@ -30,11 +30,17 @@ import com.barberflow.app.messaging.MessagingSettings
 import com.barberflow.app.messaging.RobotDiary
 import com.barberflow.app.messaging.RobotWatchState
 import com.barberflow.app.messaging.UNSUPPORTED_ANDROID_ROBOT_MESSAGE
+import com.barberflow.app.ui.FeedbackNotice
+import com.barberflow.app.ui.finishDespiteRotation
+import com.barberflow.app.ui.operationalExecute
+import com.barberflow.app.ui.runInsideOverlay
+import com.barberflow.app.ui.updateScreenAfterSave
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.time.ZoneId
+import java.util.concurrent.atomic.AtomicBoolean
 
 @Composable
 fun HealthPanel(
@@ -42,6 +48,8 @@ fun HealthPanel(
     zone: ZoneId = ZoneId.of("America/Sao_Paulo"),
     externalRefreshKey: Int = 0,
     onAcknowledged: () -> Unit = {},
+    hostBusy: Boolean = false,
+    hostExecute: ((suspend () -> String) -> Unit)? = null,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -54,6 +62,15 @@ fun HealthPanel(
     var refresh by remember { mutableIntStateOf(0) }
     var unrestrictedBattery by remember { mutableStateOf<Boolean?>(null) }
     var diaryLines by remember { mutableStateOf<List<String>>(emptyList()) }
+    val acknowledgeInFlight = remember { AtomicBoolean(false) }
+    val acknowledgeRunner = hostExecute ?: remember(scope) {
+        operationalExecute(
+            scope = scope,
+            onBusyChange = { loading = it },
+            onFeedback = { _, _ -> },
+            inFlight = acknowledgeInFlight,
+        )
+    }
     suspend fun capture(): DiagnosticSnapshot = withContext(Dispatchers.IO) {
         val settings = MessagingSettings(context)
         val activation = ActivationRuntime.get(context).also { it.initialize() }
@@ -166,48 +183,68 @@ fun HealthPanel(
                             }
                         }
                         OutlinedButton(
-                            enabled = !loading,
+                            enabled = !loading && !hostBusy,
                             modifier = Modifier.heightIn(min = 48.dp),
                             onClick = {
-                                scope.launch {
-                                    loading = true
-                                    try {
-                                        // Sob a mesma trava do envio: não marca como falha uma mensagem no meio
-                                        // do adapter.send nem limpa avisos durante restauração ou exclusão.
-                                        val acknowledged = withContext(Dispatchers.IO) {
-                                            val ackUncertain = DataMaintenanceLock.withProcessingIfIdle {
-                                                db.dao().acknowledgeUncertainOutbox()
-                                            } ?: return@withContext null
-                                            val cleared = MessagingSettings(context).clearDismissedConfirmationWarnings()
-                                            ackUncertain to cleared
-                                        }
-                                        if (acknowledged == null) {
-                                            feedback = "Não foi possível marcar como conferido agora. Tente novamente."
+                                if (loading || hostBusy) return@OutlinedButton
+                                acknowledgeRunner {
+                                    runInsideOverlay(
+                                        onError = { message ->
+                                            feedback = message
                                             feedbackIsError = true
-                                        } else {
-                                            val (updated, clearedDismissed) = acknowledged
-                                            dismissedWarnings = emptyList()
-                                            snapshot = capture()
-                                            onAcknowledged()
-                                            feedback = when {
-                                                updated > 0 && clearedDismissed > 0 ->
-                                                    "Respostas incertas e avisos de confirmação marcados como conferidos. Nada foi reenviado."
-                                                updated > 0 ->
-                                                    "Respostas incertas marcadas como conferidas. Nada foi reenviado."
-                                                clearedDismissed > 0 ->
-                                                    "Avisos de confirmação marcados como conferidos. Nada foi reenviado."
-                                                else ->
-                                                    "Nenhuma resposta incerta pendente."
+                                        },
+                                    ) {
+                                        val (updated, clearedDismissed) = try {
+                                            finishDespiteRotation {
+                                                // Sob a mesma trava do envio: não marca como falha uma mensagem no meio
+                                                // do adapter.send nem limpa avisos durante restauração ou exclusão.
+                                                val ackUncertain = DataMaintenanceLock.withProcessingIfIdle {
+                                                    db.dao().acknowledgeUncertainOutbox()
+                                                } ?: throw FeedbackNotice(
+                                                    "Não foi possível marcar como conferido agora. Tente novamente.",
+                                                )
+                                                val cleared = MessagingSettings(context).clearDismissedConfirmationWarnings()
+                                                ackUncertain to cleared
                                             }
-                                            feedbackIsError = false
+                                        } catch (cancelled: CancellationException) {
+                                            throw cancelled
+                                        } catch (notice: FeedbackNotice) {
+                                            throw notice
+                                        } catch (_: Exception) {
+                                            throw FeedbackNotice("Não foi possível atualizar o aviso agora. Tente novamente.")
                                         }
-                                    } catch (cancelled: CancellationException) {
-                                        throw cancelled
-                                    } catch (_: Exception) {
-                                        feedback = "Não foi possível atualizar o aviso agora. Tente novamente."
-                                        feedbackIsError = true
-                                    } finally {
-                                        loading = false
+                                        val successMessage = when {
+                                            updated > 0 && clearedDismissed > 0 ->
+                                                "Respostas incertas e avisos de confirmação marcados como conferidos. Nada foi reenviado."
+                                            updated > 0 ->
+                                                "Respostas incertas marcadas como conferidas. Nada foi reenviado."
+                                            clearedDismissed > 0 ->
+                                                "Avisos de confirmação marcados como conferidos. Nada foi reenviado."
+                                            else ->
+                                                "Nenhuma resposta incerta pendente."
+                                        }
+                                        if (
+                                            updateScreenAfterSave {
+                                                dismissedWarnings = emptyList()
+                                                onAcknowledged()
+                                                feedback = successMessage
+                                                feedbackIsError = false
+                                            }
+                                        ) {
+                                            val nextSnapshot = try {
+                                                capture()
+                                            } catch (_: CancellationException) {
+                                                null
+                                            } catch (_: Exception) {
+                                                null
+                                            }
+                                            if (nextSnapshot != null) {
+                                                updateScreenAfterSave { snapshot = nextSnapshot }
+                                            }
+                                            ""
+                                        } else {
+                                            successMessage
+                                        }
                                     }
                                 }
                             },

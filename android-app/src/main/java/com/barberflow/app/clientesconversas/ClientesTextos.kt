@@ -258,6 +258,8 @@ internal object ClientesTextos {
 
     // ---- Faixa depois de bloquear (03d)
     fun bloqueadoAviso(nome: String): String = "$nome bloqueado."
+    fun bloqueadoSemDesfazerAviso(nome: String): String =
+        "$nome bloqueado. Para desbloquear, toque nessa pessoa em Clientes › Bloqueados."
     const val DESFAZER = "Desfazer"
 
     // ---- Tela Clientes: busca, cartão "Esperando atendimento" e faixa Desfazer

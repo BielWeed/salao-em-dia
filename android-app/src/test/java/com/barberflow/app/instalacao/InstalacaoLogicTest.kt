@@ -728,4 +728,47 @@ class InstalacaoLogicTest {
         assertEquals(InstallItem.FUNCIONAMENTO, many.actionItem)
         assertTrue(many.detail.contains("3 confirmações gravadas na agenda que não foram enviadas"))
     }
+
+    @Test
+    fun `funcionamentoRowPresentation shows timezone mismatch warning and Atencao label regardless of summary status`() {
+        val okSummary = summarizeInstallation(
+            robot = activeRobot,
+            outbox = cleanOutbox,
+            batteryRestricted = false,
+        )
+        val checkingSummary = summarizeInstallation(
+            robot = null,
+            outbox = null,
+            batteryRestricted = null,
+        )
+        val attentionSummary = summarizeInstallation(
+            robot = activeRobot.copy(paused = true),
+            outbox = cleanOutbox,
+            batteryRestricted = false,
+        )
+
+        // Sem divergência de fuso, preserva o subtítulo padrão e o status do resumo.
+        assertEquals(
+            FuncionamentoRowPresentation("Diagnóstico e fuso horário", InstallStatus.OK, "Tudo certo"),
+            funcionamentoRowPresentation(okSummary, timezoneMismatch = false),
+        )
+        assertEquals(
+            FuncionamentoRowPresentation("Diagnóstico e fuso horário", InstallStatus.CHECKING, "Conferindo…"),
+            funcionamentoRowPresentation(checkingSummary, timezoneMismatch = false),
+        )
+        assertEquals(
+            FuncionamentoRowPresentation("Diagnóstico e fuso horário", InstallStatus.ATTENTION, "Atenção"),
+            funcionamentoRowPresentation(attentionSummary, timezoneMismatch = false),
+        )
+
+        // Com divergência de fuso, a linha exibe o aviso de conferência com rótulo "Atenção".
+        val expectedWarning = FuncionamentoRowPresentation(
+            subtitle = "O celular e a agenda estão em horários diferentes. Toque aqui para conferir.",
+            status = InstallStatus.ATTENTION,
+            trailingLabel = "Atenção",
+        )
+        assertEquals(expectedWarning, funcionamentoRowPresentation(okSummary, timezoneMismatch = true))
+        assertEquals(expectedWarning, funcionamentoRowPresentation(checkingSummary, timezoneMismatch = true))
+        assertEquals(expectedWarning, funcionamentoRowPresentation(attentionSummary, timezoneMismatch = true))
+    }
 }

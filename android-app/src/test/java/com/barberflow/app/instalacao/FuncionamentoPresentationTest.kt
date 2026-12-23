@@ -10,6 +10,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.time.Instant
 import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.LocalTime
@@ -492,5 +493,71 @@ class FuncionamentoPresentationTest {
             nowEpochMs = now,
         )
         assertEquals(TimezoneChangeImpact(affectedAppointments = 1, affectedPartialBlocks = 0), dstImpact)
+    }
+
+    @Test
+    fun `resolveBrazilTimezoneOptionId picks exact list option, falls back by UTC offset now, and returns null without match`() {
+        val winter = Instant.parse("2026-01-15T12:00:00Z")
+        val summer = Instant.parse("2026-07-15T12:00:00Z")
+
+        // Os 5 fusos oferecidos na tela mantêm a escolha exata (Manaus não cai em Cuiabá).
+        assertEquals("America/Sao_Paulo", resolveBrazilTimezoneOptionId(ZoneId.of("America/Sao_Paulo"), winter))
+        assertEquals("America/Cuiaba", resolveBrazilTimezoneOptionId(ZoneId.of("America/Cuiaba"), winter))
+        assertEquals("America/Manaus", resolveBrazilTimezoneOptionId(ZoneId.of("America/Manaus"), winter))
+        assertEquals("America/Rio_Branco", resolveBrazilTimezoneOptionId(ZoneId.of("America/Rio_Branco"), winter))
+        assertEquals("America/Noronha", resolveBrazilTimezoneOptionId(ZoneId.of("America/Noronha"), winter))
+
+        // Fusos brasileiros fora das 5 opções escolhem a opção da lista com a mesma diferença de UTC agora.
+        assertEquals("America/Cuiaba", resolveBrazilTimezoneOptionId(ZoneId.of("America/Campo_Grande"), winter))
+        assertEquals("America/Manaus", resolveBrazilTimezoneOptionId(ZoneId.of("America/Porto_Velho"), winter))
+        assertEquals("America/Manaus", resolveBrazilTimezoneOptionId(ZoneId.of("America/Boa_Vista"), winter))
+        assertEquals("America/Sao_Paulo", resolveBrazilTimezoneOptionId(ZoneId.of("America/Recife"), winter))
+        assertEquals("America/Sao_Paulo", resolveBrazilTimezoneOptionId(ZoneId.of("America/Fortaleza"), winter))
+        assertEquals("America/Rio_Branco", resolveBrazilTimezoneOptionId(ZoneId.of("America/Eirunepe"), winter))
+        assertEquals("America/Noronha", resolveBrazilTimezoneOptionId(ZoneId.of("Brazil/DeNoronha"), winter))
+
+        // Fuso de fora do Brasil não grava nada, mesmo com a mesma diferença de UTC de um fuso daqui.
+        assertNull(resolveBrazilTimezoneOptionId(ZoneId.of("America/New_York"), winter))
+        assertNull(resolveBrazilTimezoneOptionId(ZoneId.of("America/New_York"), summer))
+        assertNull(resolveBrazilTimezoneOptionId(ZoneId.of("America/Argentina/Buenos_Aires"), winter))
+        assertNull(resolveBrazilTimezoneOptionId(ZoneId.of("UTC"), winter))
+        assertNull(resolveBrazilTimezoneOptionId(ZoneId.of("Europe/Lisbon"), winter))
+        assertNull(resolveBrazilTimezoneOptionId(ZoneId.of("Asia/Tokyo"), winter))
+        assertNull(resolveBrazilTimezoneOptionId(ZoneId.of("America/Los_Angeles"), winter))
+    }
+
+    @Test
+    fun `hasBrazilianTimezoneMismatch flags offset difference only for Brazilian device timezones`() {
+        val winter = Instant.parse("2026-01-15T12:00:00Z")
+        val summer = Instant.parse("2026-07-15T12:00:00Z")
+        val saoPaulo = ZoneId.of("America/Sao_Paulo")
+        val manaus = ZoneId.of("America/Manaus")
+
+        // Divergências dentro do Brasil devem avisar.
+        assertTrue(hasBrazilianTimezoneMismatch(saoPaulo, manaus, winter))
+        assertTrue(hasBrazilianTimezoneMismatch(saoPaulo, ZoneId.of("America/Cuiaba"), winter))
+        assertTrue(hasBrazilianTimezoneMismatch(saoPaulo, ZoneId.of("America/Rio_Branco"), winter))
+        assertTrue(hasBrazilianTimezoneMismatch(saoPaulo, ZoneId.of("America/Noronha"), winter))
+        assertTrue(hasBrazilianTimezoneMismatch(saoPaulo, ZoneId.of("America/Porto_Velho"), winter))
+        assertTrue(hasBrazilianTimezoneMismatch(saoPaulo, ZoneId.of("America/Eirunepe"), winter))
+        assertTrue(hasBrazilianTimezoneMismatch(manaus, saoPaulo, winter))
+
+        // Mesmo offset de UTC agora (mesmo com IDs diferentes) não gera aviso.
+        assertFalse(hasBrazilianTimezoneMismatch(manaus, ZoneId.of("America/Cuiaba"), winter))
+        assertFalse(hasBrazilianTimezoneMismatch(manaus, ZoneId.of("America/Campo_Grande"), winter))
+        assertFalse(hasBrazilianTimezoneMismatch(manaus, ZoneId.of("America/Porto_Velho"), winter))
+        assertFalse(hasBrazilianTimezoneMismatch(saoPaulo, ZoneId.of("America/Recife"), winter))
+        assertFalse(hasBrazilianTimezoneMismatch(saoPaulo, ZoneId.of("America/Bahia"), winter))
+        assertFalse(hasBrazilianTimezoneMismatch(saoPaulo, ZoneId.of("Brazil/East"), winter))
+        assertFalse(hasBrazilianTimezoneMismatch(ZoneId.of("America/Rio_Branco"), ZoneId.of("America/Eirunepe"), winter))
+
+        // Viagem para fora do Brasil nunca mostra o aviso, mesmo com diferença de UTC igual a outro fuso do Brasil.
+        assertFalse(hasBrazilianTimezoneMismatch(saoPaulo, ZoneId.of("UTC"), winter))
+        assertFalse(hasBrazilianTimezoneMismatch(saoPaulo, ZoneId.of("Europe/Lisbon"), winter))
+        assertFalse(hasBrazilianTimezoneMismatch(saoPaulo, ZoneId.of("Asia/Tokyo"), winter))
+        assertFalse(hasBrazilianTimezoneMismatch(saoPaulo, ZoneId.of("America/New_York"), winter))
+        assertFalse(hasBrazilianTimezoneMismatch(saoPaulo, ZoneId.of("America/New_York"), summer))
+        assertFalse(hasBrazilianTimezoneMismatch(saoPaulo, ZoneId.of("America/Bogota"), winter))
+        assertFalse(hasBrazilianTimezoneMismatch(manaus, ZoneId.of("America/Argentina/Buenos_Aires"), winter))
     }
 }

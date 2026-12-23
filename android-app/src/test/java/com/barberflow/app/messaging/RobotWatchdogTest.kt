@@ -15,12 +15,16 @@ import com.barberflow.app.MainActivity
 import com.barberflow.app.activation.ActivationController
 import com.barberflow.app.activation.ActivationResult
 import com.barberflow.app.activation.ActivationRuntime
+import com.barberflow.app.activation.ActivationStorageException
+import com.barberflow.app.activation.ActivationStore
 import com.barberflow.app.activation.MemoryActivationStore
 import com.barberflow.app.activation.MemoryClockStore
 import com.barberflow.app.activation.TestKeys
 import com.barberflow.licensing.DeviceCode
+import com.barberflow.app.licensing.LicenseVerifier
 import java.io.File
 import java.time.Instant
+import java.util.UUID
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -936,5 +940,115 @@ class RobotWatchdogTest {
         RobotWatchdog.run(context)
         assertTrue(starts.isEmpty())
         assertFalse("rodada com robô desligado apaga keepAliveStartRefused", state.keepAliveStartRefused)
+    }
+
+    @Test fun `boot or update with transient license read failure keeps keepAliveStoppedForLicense so clock change still recovers`() {
+        val keysDir = File(context.cacheDir, "wd-boot-unreadable-${System.nanoTime()}").apply { mkdirs() }
+        val unreadableStore = object : ActivationStore {
+            override fun read(): String? = throw ActivationStorageException()
+            override fun write(value: String) = throw ActivationStorageException()
+            override fun clear() = throw ActivationStorageException()
+        }
+        val emptyStore = object : ActivationStore {
+            override fun read(): String? = null
+            override fun write(value: String) = Unit
+            override fun clear() = Unit
+        }
+        try {
+            val state = RobotWatchState(context)
+            MessagingSettings(context).setListenerConnected(true)
+
+            // 1) STORAGE e NO_DEVICE_ID pelo caminho real de produção: não apagam keepAliveStoppedForLicense nem ligam o serviço.
+            robotLicenseProvider = ::readLicenseFromActivation
+            for (controller in listOf(
+                ActivationController(unreadableStore, LicenseVerifier(emptyMap())) { UUID.randomUUID() },
+                ActivationController(emptyStore, LicenseVerifier(emptyMap())) { null },
+            )) {
+                ActivationRuntime.setForTest(controller)
+                state.keepAliveStoppedForLicense = true
+                state.keepAliveStartRefused = true
+                starts.clear()
+
+                RobotWatchdogReceiver().onReceive(context, Intent(Intent.ACTION_BOOT_COMPLETED))
+
+                assertTrue("boot com licença ilegível tem de manter keepAliveStoppedForLicense", state.keepAliveStoppedForLicense)
+                assertFalse("parado por licença não liga keepAliveStartRefused", state.keepAliveStartRefused)
+                assertTrue("boot com licença ilegível não pode religar serviço parado por licença", starts.isEmpty())
+            }
+
+            // 2) Exceção transitória no provedor customizado também preserva keepAliveStoppedForLicense.
+            robotLicenseProvider = { throw IllegalStateException("disco ocupado") }
+            state.keepAliveStoppedForLicense = true
+            state.keepAliveStartRefused = false
+            starts.clear()
+            RobotWatchdogReceiver().onReceive(context, Intent(Intent.ACTION_MY_PACKAGE_REPLACED))
+            assertTrue("atualização com exceção na leitura tem de manter keepAliveStoppedForLicense", state.keepAliveStoppedForLicense)
+            assertTrue("atualização com exceção não pode religar serviço parado por licença", starts.isEmpty())
+
+            // 3) Quando o armazenamento e a hora voltam a valer, ACTION_TIME_CHANGED ainda enxerga a marca e religa.
+            val fixedNow = Instant.parse("2026-03-18T15:00:00Z")
+            val keys = TestKeys(keysDir)
+            val device = DeviceCode.deviceIdFor("0123456789abcdef", context.packageName)
+            val validController = ActivationController(MemoryActivationStore(), keys.verifier, { device }, MemoryClockStore()) { fixedNow }
+            runBlocking {
+                validController.initialize()
+                val issued = keys.issuer(issuedAt = fixedNow).issuePaid(device, 1, null)
+                assertEquals(ActivationResult.ACTIVATED, validController.activate(issued.token))
+            }
+            ActivationRuntime.setForTest(validController)
+            robotLicenseProvider = ::readLicenseFromActivation
+            starts.clear()
+
+            RobotWatchdogReceiver().onReceive(context, Intent(Intent.ACTION_TIME_CHANGED))
+
+            assertEquals("mudança de hora tem de religar o modo robô ligado depois que a licença volta", 1, starts.size)
+            assertFalse("licença confirmada gasta keepAliveStoppedForLicense", state.keepAliveStoppedForLicense)
+            KeepAlive.startHandled()
+
+            // 4) Controle: se não estava parado por licença, erro passageiro no boot continua tentando ligar o serviço.
+            ActivationRuntime.setForTest(ActivationController(unreadableStore, LicenseVerifier(emptyMap())) { UUID.randomUUID() })
+            state.keepAliveStoppedForLicense = false
+            starts.clear()
+            RobotWatchdogReceiver().onReceive(context, Intent(Intent.ACTION_BOOT_COMPLETED))
+            assertEquals("sem parada por licença, erro passageiro no boot não abandona o serviço", 1, starts.size)
+            assertFalse(state.keepAliveStoppedForLicense)
+        } finally {
+            KeepAlive.resetPendingForTest()
+            ActivationRuntime.resetForTest()
+            keysDir.deleteRecursively()
+        }
+    }
+
+    @Test fun `fixing the clock after a license stop turns the robot on without counting a disconnected round`() {
+        val keysDir = File(context.cacheDir, "wd-clock-round-${System.nanoTime()}").apply { mkdirs() }
+        try {
+            val fixedNow = Instant.parse("2026-03-18T15:00:00Z")
+            val keys = TestKeys(keysDir)
+            val device = DeviceCode.deviceIdFor("0123456789abcdef", context.packageName)
+            val controller = ActivationController(MemoryActivationStore(), keys.verifier, { device }, MemoryClockStore()) { fixedNow }
+            runBlocking {
+                controller.initialize()
+                val issued = keys.issuer(issuedAt = fixedNow).issuePaid(device, 1, null)
+                assertEquals(ActivationResult.ACTIVATED, controller.activate(issued.token))
+            }
+            ActivationRuntime.setForTest(controller)
+            val state = RobotWatchState(context)
+            state.keepAliveStoppedForLicense = true
+            state.disconnectedStrikes = 1
+
+            RobotWatchdog.onClockChanged(context)
+
+            assertEquals("a volta da licença tem de religar o modo robô ligado", 1, starts.size)
+            assertEquals("continua tentando religar o ouvinte", 1, rebinds)
+            assertEquals("acertar a hora não prova dez minutos de queda", 1, state.disconnectedStrikes)
+            assertNull("acertar a hora não pode adiantar o aviso de desconectado", alert())
+
+            RobotWatchdog.run(context)
+            assertNotNull("a rodada seguinte do alarme continua avisando", alert())
+        } finally {
+            KeepAlive.resetPendingForTest()
+            ActivationRuntime.resetForTest()
+            keysDir.deleteRecursively()
+        }
     }
 }

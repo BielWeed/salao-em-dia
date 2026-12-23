@@ -693,6 +693,7 @@ internal fun ClientesTela(
             },
             // Esta tela não liga o "Bloquear antes de escrever" da folha: sem o gancho o botão não aparece.
             onBloquearAntes = null,
+            dadosCarregados = data.clientsLoaded && data.messagingBindingsLoaded && data.conversationsLoaded && !data.conversationsFailed,
         )
     }
 

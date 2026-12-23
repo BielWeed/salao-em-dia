@@ -16,6 +16,7 @@ import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.LocalTime
 import java.time.ZoneId
+import java.util.TimeZone
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [28])
@@ -301,5 +302,108 @@ class SchedulePersistenceTest {
             )
             assertFalse(dao.allWorkingHours().any { it.id == "w-tue" })
         } finally { db.close() }
+    }
+
+    @Test fun `initializeStoreTimezoneIfEmpty saves device timezone only on empty fresh database and respects offset matching`() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val previousTimeZone = TimeZone.getDefault()
+        try {
+            // 1) Banco novo vazio em Manaus grava America/Manaus com paused = true.
+            TimeZone.setDefault(TimeZone.getTimeZone("America/Manaus"))
+            val dbManaus = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java).build()
+            try {
+                assertEquals("America/Manaus", initializeStoreTimezoneIfEmpty(dbManaus))
+                assertEquals(BotSettingsEntity(paused = true, timezone = "America/Manaus"), dbManaus.dao().settingsValue())
+
+                // Segunda chamada com bot_settings já gravado não sobrescreve mesmo se o celular mudar de fuso.
+                TimeZone.setDefault(TimeZone.getTimeZone("America/Rio_Branco"))
+                assertNull(initializeStoreTimezoneIfEmpty(dbManaus))
+                assertEquals(BotSettingsEntity(paused = true, timezone = "America/Manaus"), dbManaus.dao().settingsValue())
+            } finally { dbManaus.close() }
+
+            // 2) Fuso fora das 5 opções (Campo Grande, UTC-4) grava a opção da lista com mesmo offset (America/Cuiaba).
+            TimeZone.setDefault(TimeZone.getTimeZone("America/Campo_Grande"))
+            val dbCampoGrande = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java).build()
+            try {
+                assertEquals("America/Cuiaba", initializeStoreTimezoneIfEmpty(dbCampoGrande))
+                assertEquals(BotSettingsEntity(paused = true, timezone = "America/Cuiaba"), dbCampoGrande.dao().settingsValue())
+            } finally { dbCampoGrande.close() }
+
+            // 3) Fuso sem correspondência de offset na lista (UTC) não grava nenhuma linha.
+            TimeZone.setDefault(TimeZone.getTimeZone("UTC"))
+            val dbUtc = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java).build()
+            try {
+                assertNull(initializeStoreTimezoneIfEmpty(dbUtc))
+                assertNull(dbUtc.dao().settingsValue())
+            } finally { dbUtc.close() }
+
+            // 4) Durante manutenção (restauração/limpeza) não grava nenhuma linha.
+            TimeZone.setDefault(TimeZone.getTimeZone("America/Manaus"))
+            val dbMaintenance = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java).build()
+            try {
+                DataMaintenanceLock.withMaintenance {
+                    assertNull(initializeStoreTimezoneIfEmpty(dbMaintenance))
+                }
+                assertNull(dbMaintenance.dao().settingsValue())
+            } finally { dbMaintenance.close() }
+        } finally {
+            TimeZone.setDefault(previousTimeZone)
+        }
+    }
+
+    @Test fun `initializeStoreTimezoneIfEmpty never writes when any business data already exists`() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val previousTimeZone = TimeZone.getDefault()
+        val seeders: List<Pair<String, suspend (BarberDao) -> Unit>> = listOf(
+            "service" to { dao -> dao.saveService(ServiceEntity("s1", "Corte social", 30, 4_500L)) },
+            "professional" to { dao -> dao.saveProfessional(ProfessionalEntity("p1", "Diego")) },
+            "appointment" to { dao ->
+                dao.insertAppointment(
+                    AppointmentEntity("a1", "c1", "p1", "s1", 1_760_000_000_000L, 1_760_001_800_000L, "CONFIRMED"),
+                )
+            },
+            "time_block" to { dao ->
+                dao.saveTimeBlock(
+                    TimeBlockEntity("b1", "p1", 1_760_000_000_000L, 1_760_003_600_000L, "Folga"),
+                )
+            },
+            "client" to { dao -> dao.saveClient(ClientEntity("c1", "Paulo Henrique", "")) },
+            "messaging_binding" to { dao ->
+                dao.saveMessagingBinding(
+                    MessagingBindingEntity("conv-1", "Paulo", null, paused = false, lastSeenAt = 1_760_000_000_000L),
+                )
+            },
+            "conversation_session" to { dao ->
+                dao.saveConversation(
+                    ConversationSessionEntity(
+                        conversationId = "conv-1",
+                        clientId = "c1",
+                        step = "MENU",
+                        service = null,
+                        professional = null,
+                        date = null,
+                        time = null,
+                        paused = false,
+                        updatedAt = 1_760_000_000_000L,
+                        bookingKey = "bk-1",
+                    ),
+                )
+            },
+        )
+        try {
+            TimeZone.setDefault(TimeZone.getTimeZone("America/Manaus"))
+            for ((label, seed) in seeders) {
+                val db = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java).build()
+                try {
+                    seed(db.dao())
+                    assertNull("com $label já salvo não deve gravar fuso", initializeStoreTimezoneIfEmpty(db))
+                    assertNull("bot_settings deve continuar vazio quando já existe $label", db.dao().settingsValue())
+                } finally {
+                    db.close()
+                }
+            }
+        } finally {
+            TimeZone.setDefault(previousTimeZone)
+        }
     }
 }

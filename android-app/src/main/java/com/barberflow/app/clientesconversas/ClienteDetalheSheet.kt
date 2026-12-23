@@ -90,6 +90,9 @@ import com.barberflow.app.ui.runInsideOverlay
 import com.barberflow.app.ui.finishDespiteRotation
 import com.barberflow.app.ui.updateScreenAfterSave
 import com.barberflow.app.ui.theme.BarberColors
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import java.time.Instant
 import java.time.ZoneId
 
@@ -406,6 +409,7 @@ internal fun ClienteDetalheSheet(
     onEditar: () -> Unit,
     onBloqueou: (aviso: String, fotos: List<FotoBloqueio>) -> Unit,
     onBloquearAntes: ((clientId: String, nomeNoWhatsApp: String) -> Unit)? = null,
+    dadosCarregados: Boolean = true,
 ) {
     val ocupadoAgora by rememberUpdatedState(host.busy)
     val executionState = LocalOperationalExecutionState.current
@@ -432,22 +436,18 @@ internal fun ClienteDetalheSheet(
         else -> Etapa.DETALHE
     }
 
-    LaunchedEffect(host.busy, acaoEmCurso, falhaSeqAoIniciar, executionFailureSeq) {
-        if (acaoEmCurso == null || host.busy) return@LaunchedEffect
-        if (executionFailureSeq < falhaSeqAoIniciar) {
-            // O Android matou o app e o contador recomeçou: ainda não se sabe se gravou, quem responde é o banco.
-            falhaSeqAoIniciar = executionFailureSeq
-        } else if (executionFailureSeq != falhaSeqAoIniciar) {
+    LaunchedEffect(dadosCarregados, host.busy, acaoEmCurso, acaoAlvos, detalhe, falhaSeqAoIniciar, executionFailureSeq) {
+        val acao = acaoEmCurso ?: return@LaunchedEffect
+        if (host.busy) return@LaunchedEffect
+        if (executionFailureSeq > falhaSeqAoIniciar) {
             acaoEmCurso = null
             acaoAlvos = null
             if (!pendingNotificationNavigationNow) {
                 executionState?.claimFailure()?.let { erro = it }
             }
+            return@LaunchedEffect
         }
-    }
-    LaunchedEffect(host.busy, acaoEmCurso, acaoAlvos, detalhe, falhaSeqAoIniciar, executionFailureSeq) {
-        val acao = acaoEmCurso ?: return@LaunchedEffect
-        if (host.busy || executionFailureSeq != falhaSeqAoIniciar) return@LaunchedEffect
+        if (!dadosCarregados) return@LaunchedEffect
         val alvos = acaoAlvos.orEmpty().split("\u0000").filter { it.isNotEmpty() }
         val concluida = when (acao) {
             "devolver" -> alvos.singleOrNull()?.let { id -> detalhe.devolverConversaId != id } == true
@@ -459,10 +459,29 @@ internal fun ClienteDetalheSheet(
             } == true
             else -> false
         }
+        val contadorRecomecou = executionFailureSeq < falhaSeqAoIniciar
         if (concluida) {
+            if (contadorRecomecou) falhaSeqAoIniciar = executionFailureSeq
             acaoEmCurso = null
             acaoAlvos = null
             onFechar()
+            return@LaunchedEffect
+        }
+        if (contadorRecomecou || executionState != null) {
+            // O Android matou o app antes de gravar ou o Flow ainda não trouxe a gravação após giro: o banco responde.
+            val confirmadaNoBanco = try {
+                withContext(Dispatchers.IO) {
+                    acoes.acaoConfirmadaNoBanco(acao, alvos, detalhe.clientId, clientesNowEpochMs())
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                false
+            }
+            if (contadorRecomecou) falhaSeqAoIniciar = executionFailureSeq
+            acaoEmCurso = null
+            acaoAlvos = null
+            if (confirmadaNoBanco) onFechar()
         }
     }
 
@@ -638,6 +657,7 @@ internal fun ClienteDetalheSheet(
                 pedindoBloquear = false
                 val ids = detalhe.bloquearConversaIds
                 val avisoTexto = ClientesTextos.bloqueadoAviso(detalhe.nome)
+                val avisoSemDesfazer = ClientesTextos.bloqueadoSemDesfazerAviso(detalhe.nome)
                 rodar("bloquear", ids) {
                     // Foto e bloqueio numa transação só: uma mensagem entre os dois não pode sumir no Desfazer.
                     val fotos = finishDespiteRotation { acoes.bloquearComFotos(ids) }
@@ -649,7 +669,7 @@ internal fun ClienteDetalheSheet(
                         onFechar()
                     }
                     // Sem giro, a faixa Desfazer é o aviso (03d) e o topo não repete; após giro a foto não existe mais.
-                    if (mostrouFaixa) "" else avisoTexto
+                    if (mostrouFaixa) "" else avisoSemDesfazer
                 }
             },
             onCancelar = { pedindoBloquear = false },

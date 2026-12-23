@@ -114,8 +114,11 @@ internal object RobotWatchdog {
         }
     }
 
-    /** Uma rodada do vigia. Roda FORA da thread principal. Nunca lança. */
-    fun run(context: Context, expectedTickAt: Long? = null) {
+    /**
+     * Uma rodada do vigia. Roda FORA da thread principal. Nunca lança.
+     * [countsAsRound] = false: chamada fora do alarme, que não prova 10 minutos de queda e por isso não conta nem avisa.
+     */
+    fun run(context: Context, expectedTickAt: Long? = null, countsAsRound: Boolean = true) {
         val app = context.applicationContext
         var robotActive = false
         try {
@@ -201,10 +204,8 @@ internal object RobotWatchdog {
                     watchState.keepAliveStoppedForLicense = false
                     if (shouldStartKeepAlive) {
                         triedKeepAlive = true
-                        if (!KeepAlive.start(app) && settings.operationalEnabled && shouldStartKeepAlive(settings)) {
-                            // Recusado pelo Android: transfere para a marca própria (também migra marca antiga).
-                            watchState.keepAliveStartRefused = true
-                        }
+                        // Recusado pelo Android: KeepAlive.start já transfere para keepAliveStartRefused.
+                        KeepAlive.start(app)
                     } else {
                         watchState.keepAliveStartRefused = false
                     }
@@ -219,7 +220,7 @@ internal object RobotWatchdog {
                 KeepAlive.start(app)
             }
             robotActive = true
-            runRobotChecks(app, licensed)
+            runRobotChecks(app, licensed, countsAsRound)
         } catch (error: Exception) {
             Log.w(TAG, "rodada do vigia falhou: ${error.javaClass.simpleName}")
         }
@@ -280,7 +281,7 @@ internal object RobotWatchdog {
         DEFAULT_STORE_ZONE
     }
 
-    private fun runRobotChecks(app: Context, licensed: Boolean) {
+    private fun runRobotChecks(app: Context, licensed: Boolean, countsAsRound: Boolean) {
         val settings = MessagingSettings(app)
         val state = RobotWatchState(app)
         val batteryFree = RobotDiary.readBatteryFree(app)
@@ -316,7 +317,7 @@ internal object RobotWatchdog {
             true -> Unit
         }
         val strikes = state.disconnectedStrikes
-        state.disconnectedStrikes = strikes + 1
+        if (countsAsRound) state.disconnectedStrikes = strikes + 1
         // Tenta religar ANTES de levantar aviso: uma falha ao pedir o religar nunca impede o aviso abaixo.
         try {
             AppStartup.recover(app)
@@ -330,7 +331,7 @@ internal object RobotWatchdog {
         }
         // Pausada pela dona ou por segurança: ela já sabe, e não é queda. Só religa, em silêncio. A pausa da hora volta
         // sozinha: o ouvinte caído a deixaria voltar calada, então avisa.
-        if (strikes >= 1 && (!settings.paused || settings.pausedOnlyForHourlyLimit())) {
+        if (countsAsRound && strikes >= 1 && (!settings.paused || settings.pausedOnlyForHourlyLimit())) {
             RobotAlerts(app).raise(RobotAlertKind.DESCONECTADO) { settings.alertStillApplies(RobotAlertKind.DESCONECTADO) }
         }
     }
@@ -346,7 +347,7 @@ internal object RobotWatchdog {
         try {
             val state = RobotWatchState(app)
             if (state.keepAliveStoppedForLicense || RobotAlerts.isActivationKind(state.activeAlertKind)) {
-                run(app)
+                run(app, countsAsRound = false)
             } else if (state.keepAliveStartRefused) {
                 val settings = MessagingSettings(app)
                 if (!settings.operationalEnabled || !shouldStartKeepAlive(settings)) {
@@ -405,21 +406,27 @@ internal object RobotWatchdog {
             state.disconnectedStrikes = if (disconnectedWithAccess) 1 else 0
             arm(app)
             // No reinício com data errada o serviço morreria logo em seguida; marcar aqui garante que onClockChanged o religue.
-            val licensed = try {
-                robotLicenseProvider(app)
-            } catch (_: Exception) {
-                true
-            }
-            if (licensed) {
-                // Limpa ANTES de start(): se o serviço subir já sem licença e religar a marca, não a apaga.
-                state.keepAliveStoppedForLicense = false
-                // Tenta mesmo na pausa da dona, que não desliga este modo. Recusado pelo Android: a marca própria faz o vigia e
-                // a mudança de hora tentarem de novo.
-                val refused = !KeepAlive.start(app) && settings.operationalEnabled && shouldStartKeepAlive(settings)
-                state.keepAliveStartRefused = refused
-            } else {
-                state.keepAliveStoppedForLicense = true
-                state.keepAliveStartRefused = false
+            when (readRobotLicenseStatus(app)) {
+                RobotLicenseRead.VALID -> {
+                    // Limpa ANTES de start(): se o serviço subir já sem licença e religar a marca, não a apaga.
+                    state.keepAliveStoppedForLicense = false
+                    // Tenta mesmo na pausa da dona, que não desliga este modo. Se recusado pelo Android, KeepAlive.start
+                    // liga keepAliveStartRefused para o vigia e a mudança de hora tentarem de novo.
+                    KeepAlive.start(app)
+                }
+                RobotLicenseRead.UNREADABLE -> {
+                    // Erro passageiro de leitura no boot: nunca apaga keepAliveStoppedForLicense nem religa um serviço
+                    // parado por licença, para que a mudança de hora e a próxima rodada ainda saibam recuperá-lo.
+                    if (state.keepAliveStoppedForLicense) {
+                        state.keepAliveStartRefused = false
+                    } else {
+                        KeepAlive.start(app)
+                    }
+                }
+                RobotLicenseRead.INVALID -> {
+                    state.keepAliveStoppedForLicense = true
+                    state.keepAliveStartRefused = false
+                }
             }
             if (disconnectedWithAccess) {
                 AppStartup.recover(app)

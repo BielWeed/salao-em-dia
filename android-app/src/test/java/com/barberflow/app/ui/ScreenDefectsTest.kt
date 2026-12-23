@@ -17,12 +17,14 @@ import com.barberflow.app.data.BotSettingsEntity
 import com.barberflow.app.data.ClientEntity
 import com.barberflow.app.data.ConversationPreferencesEntity
 import com.barberflow.app.data.MessagingBindingEntity
+import com.barberflow.app.data.OutboxEntity
 import com.barberflow.app.data.ProfessionalEntity
 import com.barberflow.app.data.ProfessionalServiceEntity
 import com.barberflow.app.data.ReminderEntity
 import com.barberflow.app.data.ServiceEntity
 import com.barberflow.app.data.TimeBlockEntity
 import com.barberflow.app.data.WorkingHoursEntity
+import com.barberflow.app.messaging.MessagingSettings
 import com.barberflow.app.scheduleBlockRange
 import com.barberflow.app.screens.clientesNowEpochMs
 import com.barberflow.app.ui.shell.AppNavigationState
@@ -43,6 +45,9 @@ import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.LocalTime
 import java.time.ZoneId
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import kotlin.concurrent.thread
 
 /**
  * Testes de regressão em Robolectric/Compose para rotação, validação de telefone e acessibilidade.
@@ -1111,5 +1116,117 @@ class ScreenDefectsTest : ShellHarness() {
         val reanchored = runBlocking { db.dao().allTimeBlocks().first { it.id == "b-all-day" } }
         assertEquals(Instant.parse("2031-09-20T03:00:00Z").toEpochMilli(), reanchored.startsAtEpochMs)
         assertEquals(Instant.parse("2031-09-21T03:00:00Z").toEpochMilli(), reanchored.endsAtEpochMs)
+    }
+
+    @Test
+    fun `rotating while acknowledging uncertain outbox in Funcionamento finishes clearing warnings and keeps notice`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        preparaTrava(context, semAnimacao = true)
+        val settings = MessagingSettings(context)
+        try {
+            runBlocking {
+                db.dao().enqueue(
+                    OutboxEntity(
+                        id = "out-func-rot",
+                        conversationId = "chat-func-rot",
+                        body = "Horário confirmado para terça.",
+                        deduplicationKey = "dedup-func-rot",
+                        state = "UNCERTAIN",
+                    ),
+                )
+            }
+            settings.recordDismissedConfirmationWarning("Confirmação pode não ter chegado ao cliente.")
+
+            val activity = launch(AppNavigationState().navigate(Destination.InstalacaoItem(InstallItem.FUNCIONAMENTO)))
+            activity.shows("Último aviso do robô", "Já conferi")
+
+            val rotated: ShellTestActivity
+            val hold = CountDownLatch(1)
+            val holding = CountDownLatch(1)
+            val blocker = thread { db.runInTransaction { holding.countDown(); hold.segura() } }
+            try {
+                assertTrue(holding.await(10, TimeUnit.SECONDS))
+                activity.click("Já conferi")
+                Thread.sleep(100)
+                rotated = recreateActivity()
+            } finally {
+                hold.countDown()
+                blocker.join(10_000)
+            }
+
+            assertEquals(
+                "resposta incerta precisa ficar marcada como conferida apesar do giro",
+                "FAILED",
+                awaitDb({ db.dao().outboxMessage("out-func-rot")?.state }, { it == "FAILED" }),
+            )
+            assertTrue(
+                "avisos de confirmação descartados precisam ser limpos apesar do giro",
+                settings.dismissedConfirmationWarnings.isEmpty(),
+            )
+            rotated.shows("Respostas incertas e avisos de confirmação marcados como conferidos. Nada foi reenviado.")
+        } finally {
+            settings.clearDismissedConfirmationWarnings()
+        }
+    }
+
+    @Test
+    fun `rotating while acknowledging uncertain outbox in HealthPanel finishes clearing warnings and keeps notice`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        preparaTrava(context, semAnimacao = true)
+        val settings = MessagingSettings(context)
+        try {
+            runBlocking {
+                db.dao().enqueue(
+                    OutboxEntity(
+                        id = "out-health-rot",
+                        conversationId = "chat-health-rot",
+                        body = "Horário confirmado para quarta.",
+                        deduplicationKey = "dedup-health-rot",
+                        state = "UNCERTAIN",
+                    ),
+                )
+            }
+            settings.recordDismissedConfirmationWarning("Confirmação pendente no suporte.")
+
+            val activity = launch(AppNavigationState().navigate(Destination.InstalacaoItem(InstallItem.FUNCIONAMENTO)))
+            activity.shows("Ferramentas de suporte")
+            activity.click("Ferramentas de suporte")
+            activity.shows("Saúde do sistema", "Estado atualizado localmente.", "Confira as conversas com resultado incerto.")
+
+            val ackButtons = roots(activity).asReversed().flatMap { it.walk().toList() }.filter { node ->
+                node.config.contains(SemanticsActions.OnClick) &&
+                    node.walk().any { child -> child.config.getOrNull(SemanticsProperties.Text).orEmpty().any { it.text == "Já conferi" } }
+            }
+            assertEquals("esperava o botão Já conferi em Funcionamento e em Saúde do sistema", 2, ackButtons.size)
+            val healthAckNode = ackButtons.last()
+
+            val rotated: ShellTestActivity
+            val hold = CountDownLatch(1)
+            val holding = CountDownLatch(1)
+            val blocker = thread { db.runInTransaction { holding.countDown(); hold.segura() } }
+            try {
+                assertTrue(holding.await(10, TimeUnit.SECONDS))
+                check(healthAckNode.config[SemanticsActions.OnClick].action!!.invoke()) { "botão 'Já conferi' recusou o toque" }
+                settle()
+                Thread.sleep(100)
+                rotated = recreateActivity()
+            } finally {
+                hold.countDown()
+                blocker.join(10_000)
+            }
+
+            assertEquals(
+                "resposta incerta precisa ficar marcada como conferida apesar do giro",
+                "FAILED",
+                awaitDb({ db.dao().outboxMessage("out-health-rot")?.state }, { it == "FAILED" }),
+            )
+            assertTrue(
+                "avisos de confirmação descartados precisam ser limpos apesar do giro",
+                settings.dismissedConfirmationWarnings.isEmpty(),
+            )
+            rotated.shows("Respostas incertas e avisos de confirmação marcados como conferidos. Nada foi reenviado.")
+        } finally {
+            settings.clearDismissedConfirmationWarnings()
+        }
     }
 }

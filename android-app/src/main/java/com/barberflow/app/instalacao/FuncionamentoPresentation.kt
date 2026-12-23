@@ -59,6 +59,66 @@ fun timezoneOptionsFor(savedZoneId: String): List<TimezoneOption> {
     return BRAZIL_TIMEZONE_OPTIONS + TimezoneOption(id = clean, label = "Outro: $clean")
 }
 
+/** Identificadores IANA do Brasil (canônicos e aliases legados): viagens fora do país não geram aviso de fuso. */
+private val BRAZIL_TIMEZONE_IDS: Set<String> = setOf(
+    "America/Araguaina",
+    "America/Bahia",
+    "America/Belem",
+    "America/Boa_Vista",
+    "America/Campo_Grande",
+    "America/Cuiaba",
+    "America/Eirunepe",
+    "America/Fortaleza",
+    "America/Maceio",
+    "America/Manaus",
+    "America/Noronha",
+    "America/Porto_Acre",
+    "America/Porto_Velho",
+    "America/Recife",
+    "America/Rio_Branco",
+    "America/Santarem",
+    "America/Sao_Paulo",
+    "Brazil/Acre",
+    "Brazil/DeNoronha",
+    "Brazil/East",
+    "Brazil/West",
+)
+
+/**
+ * Escolhe qual opção de [BRAZIL_TIMEZONE_OPTIONS] corresponde a [deviceZone] em [now]:
+ * primeiro pelo identificador exato (mantém Manaus distinto de Cuiabá), depois pela primeira
+ * opção com a mesma diferença de UTC agora. Fuso de fora do Brasil devolve `null`: Nova York viraria "Acre".
+ */
+internal fun resolveBrazilTimezoneOptionId(
+    deviceZone: ZoneId,
+    now: Instant = Instant.now(),
+): String? {
+    val cleanId = deviceZone.id.trim()
+    BRAZIL_TIMEZONE_OPTIONS.firstOrNull { it.id == cleanId }?.let { return it.id }
+    if (!isBrazilTimezone(deviceZone)) return null
+    // A tela chama America/Manaus de "Amazonas, Rondônia e Roraima": quem é de lá não pode ver "Mato Grosso".
+    if (cleanId in setOf("America/Porto_Velho", "America/Boa_Vista", "Brazil/West")) return "America/Manaus"
+    val deviceOffset = deviceZone.rules.getOffset(now)
+    return BRAZIL_TIMEZONE_OPTIONS.firstOrNull { option ->
+        ZoneId.of(option.id).rules.getOffset(now) == deviceOffset
+    }?.id
+}
+
+internal fun isBrazilTimezone(zone: ZoneId): Boolean = zone.id.trim() in BRAZIL_TIMEZONE_IDS
+
+/**
+ * Verdadeiro quando o celular está num fuso do Brasil cuja diferença de UTC em [now]
+ * diverge do fuso salvo na agenda.
+ */
+internal fun hasBrazilianTimezoneMismatch(
+    savedZone: ZoneId,
+    deviceZone: ZoneId,
+    now: Instant = Instant.now(),
+): Boolean {
+    if (!isBrazilTimezone(deviceZone)) return false
+    return savedZone.rules.getOffset(now) != deviceZone.rules.getOffset(now)
+}
+
 /**
  * Monta as linhas do cartão "Como está o robô" usando apenas dados reais vindos do
  * [RobotStatus] e do diagnóstico local ([DiagnosticOutboxCounts] + restrição de bateria).

@@ -528,10 +528,38 @@ fun formatConversationCounts(counts: ConversationCounts): String {
     return parts.joinToString(" · ")
 }
 
+const val FUNCIONAMENTO_DEFAULT_SUBTITLE = "Diagnóstico e fuso horário"
+const val FUNCIONAMENTO_TIMEZONE_MISMATCH_SUBTITLE =
+    "O celular e a agenda estão em horários diferentes. Toque aqui para conferir."
+
+data class FuncionamentoRowPresentation(
+    val subtitle: String,
+    val status: InstallStatus,
+    val trailingLabel: String,
+)
+
 fun funcionamentoStatusLabel(summary: InstallSummary): String = when (summary.status) {
     InstallStatus.OK -> "Tudo certo"
     InstallStatus.CHECKING -> "Conferindo…"
     InstallStatus.ATTENTION -> "Atenção"
+}
+
+/** Quando o fuso do celular no Brasil difere do salvo, a linha Funcionamento chama atenção para conferência. */
+fun funcionamentoRowPresentation(
+    summary: InstallSummary,
+    timezoneMismatch: Boolean,
+): FuncionamentoRowPresentation = if (timezoneMismatch) {
+    FuncionamentoRowPresentation(
+        subtitle = FUNCIONAMENTO_TIMEZONE_MISMATCH_SUBTITLE,
+        status = InstallStatus.ATTENTION,
+        trailingLabel = "Atenção",
+    )
+} else {
+    FuncionamentoRowPresentation(
+        subtitle = FUNCIONAMENTO_DEFAULT_SUBTITLE,
+        status = summary.status,
+        trailingLabel = funcionamentoStatusLabel(summary),
+    )
 }
 
 fun activationStatusSubtitle(robot: RobotStatus?): String = when {

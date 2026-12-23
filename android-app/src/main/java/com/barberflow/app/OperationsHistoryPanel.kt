@@ -97,17 +97,16 @@ import com.barberflow.app.instalacao.GuiaCardDoneBackground
 import com.barberflow.app.instalacao.GuiaCardFutureBackground
 import com.barberflow.app.instalacao.GuiaCardShape
 import com.barberflow.app.instalacao.GuiaPrimaryStepButton
+import com.barberflow.app.ui.FeedbackNotice
+import com.barberflow.app.ui.finishDespiteRotation
+import com.barberflow.app.ui.operationalExecute
+import com.barberflow.app.ui.runInsideOverlay
 import com.barberflow.app.ui.theme.BarberColors
+import com.barberflow.app.ui.updateScreenAfterSave
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.CoroutineStart
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
-import kotlinx.coroutines.isActive
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import java.time.ZoneId
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -135,15 +134,26 @@ internal class HistoryDataFlows(
 
 /** Lista de lembretes e histórico na própria tela; sem alarme em segundo plano nem envio no WhatsApp. */
 @Composable
-fun OperationsHistoryPanel(db: AppDatabase) {
+fun OperationsHistoryPanel(
+    db: AppDatabase,
+    hostBusy: Boolean = false,
+    hostExecute: ((suspend () -> String) -> Unit)? = null,
+) {
     val defaultFlows = remember(db) { HistoryDataFlows.from(db) }
-    OperationsHistoryPanel(db = db, dataFlows = defaultFlows)
+    OperationsHistoryPanel(
+        db = db,
+        dataFlows = defaultFlows,
+        hostBusy = hostBusy,
+        hostExecute = hostExecute,
+    )
 }
 
 @Composable
 internal fun OperationsHistoryPanel(
     db: AppDatabase,
     dataFlows: HistoryDataFlows,
+    hostBusy: Boolean = false,
+    hostExecute: ((suspend () -> String) -> Unit)? = null,
 ) {
     val scope = rememberCoroutineScope()
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -157,7 +167,8 @@ internal fun OperationsHistoryPanel(
 
     var loading by remember { mutableStateOf(true) }
     var failed by remember { mutableStateOf(false) }
-    var busy by remember { mutableStateOf(false) }
+    var localBusy by remember { mutableStateOf(false) }
+    val busy = hostBusy || localBusy
     var retryTrigger by remember { mutableIntStateOf(0) }
     var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
 
@@ -213,6 +224,14 @@ internal fun OperationsHistoryPanel(
     }
 
     val executeInFlight = remember { AtomicBoolean(false) }
+    val runner = hostExecute ?: remember(scope) {
+        operationalExecute(
+            scope = scope,
+            onBusyChange = { localBusy = it },
+            onFeedback = { _, _ -> },
+            inFlight = executeInFlight,
+        )
+    }
     fun execute(
         onResult: (String, Boolean) -> Unit = { message, isError ->
             feedback = message
@@ -220,34 +239,34 @@ internal fun OperationsHistoryPanel(
         },
         action: suspend () -> Pair<String, Boolean>,
     ) {
-        if (!scope.isActive || !executeInFlight.compareAndSet(false, true)) return
-        busy = true
-        val job = try {
-            scope.launch(start = CoroutineStart.UNDISPATCHED) {
-                try {
-                    // Sobrevive ao giro e à saída da tela enquanto grava no banco.
-                    val (message, isError) = withContext(Dispatchers.IO + NonCancellable) { action() }
-                    onResult(message, isError)
+        if (busy) return
+        feedback = ""
+        createFeedback = ""
+        runner {
+            runInsideOverlay(
+                onError = { message ->
+                    onResult(message, true)
                     now = System.currentTimeMillis()
+                },
+            ) {
+                val (message, isError) = try {
+                    finishDespiteRotation { action() }
                 } catch (cancelled: CancellationException) {
                     throw cancelled
                 } catch (_: Exception) {
-                    onResult("Não deu para concluir agora. Tente de novo em instantes.", true)
-                } finally {
-                    if (executeInFlight.compareAndSet(true, false)) {
-                        busy = false
-                    }
+                    throw FeedbackNotice("Não deu para concluir agora. Tente de novo em instantes.")
                 }
-            }
-        } catch (failure: Throwable) {
-            if (executeInFlight.compareAndSet(true, false)) {
-                busy = false
-            }
-            throw failure
-        }
-        job.invokeOnCompletion {
-            if (executeInFlight.compareAndSet(true, false)) {
-                busy = false
+                if (isError) throw FeedbackNotice(message)
+                if (
+                    updateScreenAfterSave {
+                        onResult(message, false)
+                        now = System.currentTimeMillis()
+                    }
+                ) {
+                    ""
+                } else {
+                    message
+                }
             }
         }
     }

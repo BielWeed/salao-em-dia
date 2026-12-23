@@ -1,11 +1,19 @@
 package com.barberflow.app.ui
 
 import android.content.Context
+import android.content.pm.ApplicationInfo
+import android.content.pm.PackageInfo
+import android.os.PowerManager
+import android.provider.Settings
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.test.core.app.ApplicationProvider
+import com.barberflow.app.activation.ActivationController
+import com.barberflow.app.activation.ActivationRuntime
+import com.barberflow.app.activation.ActivationStore
+import com.barberflow.app.activation.TestKeys
 import com.barberflow.app.agenda.agendaNowEpochMs
 import com.barberflow.app.data.AppointmentEntity
 import com.barberflow.app.data.BotSettingsEntity
@@ -14,18 +22,22 @@ import com.barberflow.app.data.ProfessionalEntity
 import com.barberflow.app.data.ProfessionalServiceEntity
 import com.barberflow.app.data.ServiceEntity
 import com.barberflow.app.data.WorkingHoursEntity
+import com.barberflow.app.instalacao.WHATSAPP_BUSINESS_PACKAGE
 import com.barberflow.app.messaging.MessagingSettings
 import com.barberflow.app.ui.shell.AppNavigationState
 import com.barberflow.app.ui.shell.Destination
 import com.barberflow.app.ui.shell.InstallItem
 import com.barberflow.app.ui.shell.MainTab
+import com.barberflow.licensing.DeviceCode
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import java.io.File
 import java.time.Instant
 import java.time.LocalDate
 import java.time.LocalDateTime
@@ -555,6 +567,140 @@ class DateTimeEdgeDefectsTest : ShellHarness() {
             }
         } finally {
             agendaNowEpochMs = System::currentTimeMillis
+        }
+    }
+
+    private fun prepareHealthyRobotForInstalacao(context: Context): Pair<MessagingSettings, File> {
+        val settings = MessagingSettings(context)
+        settings.clearLocalData()
+        Settings.Secure.putString(context.contentResolver, Settings.Secure.ANDROID_ID, "0123456789abcdef")
+        val keysDir = File(context.cacheDir, "tz-keys-${System.nanoTime()}").apply { mkdirs() }
+        val keys = TestKeys(keysDir)
+        val deviceId = DeviceCode.deviceIdFor("0123456789abcdef", context.packageName)
+        val token = keys.issuer().issue(deviceId)
+        ActivationRuntime.setForTest(
+            ActivationController(
+                store = object : ActivationStore {
+                    override fun read(): String? = token
+                    override fun write(value: String) = Unit
+                    override fun clear() = Unit
+                },
+                verifier = keys.verifier,
+                deviceId = { deviceId },
+            ),
+        )
+        Settings.Secure.putString(
+            context.contentResolver,
+            "enabled_notification_listeners",
+            "${context.packageName}/com.barberflow.app.messaging.WhatsAppNotificationService",
+        )
+        val info = PackageInfo().apply {
+            packageName = WHATSAPP_BUSINESS_PACKAGE
+            applicationInfo = ApplicationInfo().apply {
+                packageName = WHATSAPP_BUSINESS_PACKAGE
+                enabled = true
+            }
+        }
+        shadowOf(context.packageManager).installPackage(info)
+        val powerManager = context.getSystemService(PowerManager::class.java)
+        shadowOf(powerManager).setIgnoringBatteryOptimizations(context.packageName, true)
+        settings.operationalEnabled = true
+        settings.paused = false
+        settings.setListenerConnected(true)
+        return settings to keysDir
+    }
+
+    @Test
+    fun `InstalacaoScreen warns on Brazilian timezone mismatch without changing saved zone and clears once matched`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val previousTimeZone = TimeZone.getDefault()
+        val (settings, keysDir) = prepareHealthyRobotForInstalacao(context)
+        val warningText = "O celular e a agenda estão em horários diferentes. Toque aqui para conferir."
+        try {
+            TimeZone.setDefault(TimeZone.getTimeZone("America/Manaus"))
+            runBlocking {
+                db.dao().saveSettings(BotSettingsEntity(paused = false, timezone = "America/Sao_Paulo"))
+                db.dao().saveClient(ClientEntity("c1", "Henrique", ""))
+            }
+
+            val activity = launch(AppNavigationState().navigate(Destination.Instalacao))
+            activity.shows("Funcionamento", warningText, "Atenção")
+            activity.doesNotShow("Diagnóstico e fuso horário", "Tudo certo")
+            assertEquals("America/Sao_Paulo", runBlocking { db.dao().settingsValue()?.timezone })
+
+            // Corrige o fuso na tela Funcionamento e volta para Instalação: o aviso deve sumir.
+            activity.click("Funcionamento")
+            activity.shows("Atual: Horário de Brasília")
+            activity.click("Amazonas, Rondônia e Roraima")
+            activity.click("Salvar horário")
+            activity.shows("Atual: Amazonas, Rondônia e Roraima")
+            assertEquals("America/Manaus", awaitDb({ db.dao().settingsValue()?.timezone }, { it == "America/Manaus" }))
+
+            activity.onBackPressedDispatcher.onBackPressed()
+            settle()
+            activity.shows("Funcionamento", "Diagnóstico e fuso horário", "Tudo certo")
+            activity.doesNotShow(warningText, "Atenção")
+
+            // Outro fuso brasileiro com a mesma diferença de UTC (-04:00) continua sem aviso.
+            controller!!.pause(); settle()
+            TimeZone.setDefault(TimeZone.getTimeZone("America/Campo_Grande"))
+            controller!!.resume(); settle()
+            activity.shows("Diagnóstico e fuso horário", "Tudo certo")
+            activity.doesNotShow(warningText, "Atenção")
+
+            // Voltar o celular para um fuso brasileiro diferente (-03:00) reacende o aviso no ON_RESUME.
+            controller!!.pause(); settle()
+            TimeZone.setDefault(TimeZone.getTimeZone("America/Sao_Paulo"))
+            controller!!.resume(); settle()
+            activity.shows(warningText, "Atenção")
+            activity.doesNotShow("Diagnóstico e fuso horário", "Tudo certo")
+        } finally {
+            ActivationRuntime.resetForTest()
+            Settings.Secure.putString(context.contentResolver, "enabled_notification_listeners", "")
+            settings.clearLocalData()
+            settings.setListenerConnected(false)
+            keysDir.deleteRecursively()
+            TimeZone.setDefault(previousTimeZone)
+        }
+    }
+
+    @Test
+    fun `InstalacaoScreen hides timezone mismatch warning when device travels outside Brazil`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val previousTimeZone = TimeZone.getDefault()
+        val (settings, keysDir) = prepareHealthyRobotForInstalacao(context)
+        val warningText = "O celular e a agenda estão em horários diferentes. Toque aqui para conferir."
+        try {
+            // Primeiro confirma o aviso quando o celular está num fuso divergente dentro do Brasil.
+            TimeZone.setDefault(TimeZone.getTimeZone("America/Sao_Paulo"))
+            runBlocking {
+                db.dao().saveSettings(BotSettingsEntity(paused = false, timezone = "America/Manaus"))
+            }
+
+            val activity = launch(AppNavigationState().navigate(Destination.Instalacao))
+            activity.shows("Funcionamento", warningText, "Atenção")
+            activity.doesNotShow("Diagnóstico e fuso horário", "Tudo certo")
+
+            // Viagem para fuso fora do Brasil com offset diferente (-03:00 vs -04:00): não mostra aviso.
+            controller!!.pause(); settle()
+            TimeZone.setDefault(TimeZone.getTimeZone("America/Argentina/Buenos_Aires"))
+            controller!!.resume(); settle()
+            activity.shows("Diagnóstico e fuso horário", "Tudo certo")
+            activity.doesNotShow(warningText, "Atenção")
+
+            // Viagem para a Europa também não mostra aviso.
+            controller!!.pause(); settle()
+            TimeZone.setDefault(TimeZone.getTimeZone("Europe/Lisbon"))
+            controller!!.resume(); settle()
+            activity.shows("Diagnóstico e fuso horário", "Tudo certo")
+            activity.doesNotShow(warningText, "Atenção")
+        } finally {
+            ActivationRuntime.resetForTest()
+            Settings.Secure.putString(context.contentResolver, "enabled_notification_listeners", "")
+            settings.clearLocalData()
+            settings.setListenerConnected(false)
+            keysDir.deleteRecursively()
+            TimeZone.setDefault(previousTimeZone)
         }
     }
 }

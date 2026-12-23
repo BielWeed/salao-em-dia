@@ -270,6 +270,29 @@ class RobotToggleTest {
         assertFalse(settings.paused)
     }
 
+    @Test fun `refused foreground service while turning on marks keepAliveStartRefused so clock change retries`() {
+        tudoPronto()
+        KeepAlive.enabled = { true }
+        KeepAlive.starter = { _, _ -> throw IllegalStateException("Android 12 recusa o início em segundo plano") }
+        try {
+            val resultado = ligar()
+            assertEquals(ResultadoRobo("Robô ligado.", aviso = false), resultado)
+            assertTrue(
+                "recusa ao ligar pela chave precisa gravar keepAliveStartRefused para novas tentativas",
+                RobotWatchState(context).keepAliveStartRefused,
+            )
+
+            pedidosDeServico.clear()
+            KeepAlive.starter = { _, intent -> pedidosDeServico += intent }
+            RobotWatchdog.onClockChanged(context)
+            assertEquals("mudança de hora precisa tentar religar o serviço recusado ao ligar o robô", 1, pedidosDeServico.size)
+            assertFalse(RobotWatchState(context).keepAliveStartRefused)
+        } finally {
+            KeepAlive.resetPendingForTest()
+            RobotWatchdog.cancel(context)
+        }
+    }
+
     @Test fun `turning off by the switch removes the battery reminder and keeps its 24h interval`() {
         tudoPronto()
         settings.paused = false

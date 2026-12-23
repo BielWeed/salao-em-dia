@@ -564,4 +564,68 @@ class SettingsPanelDefectsTest : ShellHarness() {
         )
         assertEquals("sair da tela durante a gravação não pode cancelar o salvamento", true, savedConsent)
     }
+
+    @Test
+    fun `rotating while saving message settings keeps success notice on recreated screen`() {
+        val activity = launch(AppNavigationState().navigate(Destination.InstalacaoItem(InstallItem.MENSAGENS)))
+        activity.shows("Seu salão", "Nome do salão", "Salvar nome")
+        activity.setText("Nome do salão", "Salão do Álvaro")
+        activity.shows("Alteração não salva")
+
+        val rotated: ShellTestActivity
+        val hold = CountDownLatch(1)
+        val holding = CountDownLatch(1)
+        val blocker = thread { db.runInTransaction { holding.countDown(); hold.segura() } }
+        try {
+            assertTrue(holding.await(10, TimeUnit.SECONDS))
+            activity.click("Salvar nome")
+            Thread.sleep(100)
+            rotated = recreateActivity()
+        } finally {
+            hold.countDown()
+            blocker.join(10_000)
+        }
+
+        val savedName = awaitDb(
+            { businessNameOf(db.dao().conversationPreferences()?.frameTitle.orEmpty()) },
+            { it == "Salão do Álvaro" },
+        )
+        assertEquals("Salão do Álvaro", savedName)
+        rotated.shows("Nome do salão salvo. Já vale para as próximas mensagens.")
+    }
+
+    @Test
+    fun `rotating while saving message settings keeps error notice on recreated screen when database fails`() {
+        val activity = launch(AppNavigationState().navigate(Destination.InstalacaoItem(InstallItem.MENSAGENS)))
+        activity.shows("Seu salão", "Nome do salão", "Salvar nome")
+        activity.setText("Nome do salão", "Salão do Caetano")
+        activity.shows("Alteração não salva")
+
+        val rotated: ShellTestActivity
+        val hold = CountDownLatch(1)
+        val holding = CountDownLatch(1)
+        blockTableWrites("conversation_preferences")
+        try {
+            val blocker = thread { db.runInTransaction { holding.countDown(); hold.segura() } }
+            try {
+                assertTrue(holding.await(10, TimeUnit.SECONDS))
+                activity.click("Salvar nome")
+                Thread.sleep(100)
+                rotated = recreateActivity()
+            } finally {
+                hold.countDown()
+                blocker.join(10_000)
+            }
+
+            rotated.shows(saveErrorMessage)
+            assertEquals(
+                "com falha no banco o nome não pode ter sido salvo",
+                "",
+                businessNameOf(runBlocking { db.dao().conversationPreferences()?.frameTitle.orEmpty() }),
+            )
+            rotated.shows("Alteração não salva")
+        } finally {
+            unblockTableWrites("conversation_preferences")
+        }
+    }
 }

@@ -90,6 +90,23 @@ internal fun isLandlinePixKey(raw: String): Boolean {
     return areaInParens + bareArea in AREA_CODES
 }
 
+/**
+ * Chave de telefone daqui salva por versão antiga que hoje seria recusada: fixo, 8 números sem o 9, DDD que não existe.
+ * Só olha o +55: um CPF antigo salvo com pontos continua valendo.
+ */
+internal fun isUnpayableSavedPhone(key: String): Boolean =
+    isLandlinePixKey(key) || (key.trim().startsWith("+55") && normalizePixKey(key) == null)
+
+/**
+ * "+34 99999-1234" salvo por versão antiga: quase sempre faltou o 55, e o dinheiro iria para um telefone da Espanha.
+ * Pode ser mesmo de fora (Peru e Paraguai têm celular com a mesma cara), então só pede para conferir.
+ */
+internal fun mayBeMissing55(key: String): Boolean =
+    key.trim().let { it.startsWith("+") && !it.startsWith("+55") && normalizePixKey(it) == null }
+
+/** Pode ser certo (dono de fora), mas quase sempre é erro de digitação: a tela precisa dizer isso ANTES de salvar. */
+internal fun isForeignPhoneKey(key: String): Boolean = key.startsWith("+") && !key.startsWith("+55")
+
 private fun looksLikeCellphone(digits: String): Boolean =
     digits.length == 11 && digits[0] != '0' && digits[1] != '0' && digits[2] == '9'
 
@@ -97,6 +114,7 @@ private fun looksLikeCellphone(digits: String): Boolean =
 /** Como a chave salva vai ser lida pelo banco, para o dono conferir antes de valer. */
 internal fun describePixKey(key: String): String = when {
     '@' in key -> "E-mail"
+    isForeignPhoneKey(key) -> "telefone de outro país"
     key.startsWith("+") -> "Celular"
     key.length == 11 && key.all { it.isDigit() } -> "CPF"
     key.length == 14 -> "CNPJ"

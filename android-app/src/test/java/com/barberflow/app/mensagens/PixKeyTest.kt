@@ -81,6 +81,7 @@ class PixKeyTest {
     fun `describes the saved key so the owner can check it`() {
         assertEquals("E-mail", describePixKey("a@b.com"))
         assertEquals("Celular", describePixKey("+5534999991234"))
+        assertEquals("telefone de outro país", describePixKey("+5434999991234"))
         assertEquals("CPF", describePixKey("52998224725"))
         assertEquals("CNPJ", describePixKey("11222333000181"))
         assertEquals("CNPJ", describePixKey("12ABC34501DE35"))
@@ -196,5 +197,19 @@ class PixKeyTest {
         assertEquals("12ABC34501DE35", normalizePixKey(" 12abc34501de35 "))
         assertNull(normalizePixKey("12ABC34501DE36"))
         assertNull(normalizePixKey("ABCDEFGHIJKLMN"))
+    }
+
+    @Test
+    fun `saved phone that can never receive a Pix is told apart from every key that still works`() {
+        // Fixo, 8 números sem o 9 e DDD que não existe.
+        listOf("+553432101234", "+553478121234", "+5520999991234", "+553499991234")
+            .forEach { assertTrue(it, isUnpayableSavedPhone(it)) }
+        listOf("+5534999991234", "52998224725", "529.982.247-25", "loja@barbearia.com", "+351912345678", "")
+            .forEach { assertFalse(it, isUnpayableSavedPhone(it)) }
+
+        // Sem o 55, um celular daqui vira telefone de outro país: pede para conferir, sem dizer que não vale.
+        listOf("+34999991234", "+534999991234", "+595349999912345").forEach { assertTrue(it, mayBeMissing55(it)) }
+        listOf("+5534999991234", "+553432101234", "+351912345678", "+12025550123", "52998224725", "loja@barbearia.com", "")
+            .forEach { assertFalse(it, mayBeMissing55(it)) }
     }
 }

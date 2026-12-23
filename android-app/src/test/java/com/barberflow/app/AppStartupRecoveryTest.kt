@@ -4,20 +4,27 @@ import android.content.Context
 import android.os.Looper
 import android.provider.Settings
 import androidx.test.core.app.ApplicationProvider
+import com.barberflow.app.data.AppDatabase
+import com.barberflow.app.data.BotSettingsEntity
+import com.barberflow.app.data.ClientEntity
 import com.barberflow.app.messaging.KeepAlive
 import com.barberflow.app.messaging.MessagingSettings
 import com.barberflow.app.messaging.RobotWatchdog
 import com.barberflow.app.messaging.robotLicenseProvider
 import com.barberflow.app.ui.FreshSandboxRunner
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.Robolectric
 import org.robolectric.Shadows.shadowOf
+import org.robolectric.android.controller.ActivityController
 import org.robolectric.annotation.Config
 import java.time.Duration
+import java.util.TimeZone
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
@@ -252,6 +259,94 @@ class AppStartupRecoveryTest {
             AppStartup.listenerRebinder = previousRebinder
             Settings.Secure.putString(context.contentResolver, "enabled_notification_listeners", "")
             settings.setListenerConnected(false)
+        }
+    }
+
+    @Test
+    fun `first launch on empty database saves device Brazilian timezone automatically`() {
+        val previousTimeZone = TimeZone.getDefault()
+        val previousRebinder = AppStartup.listenerRebinder
+        val controller = Robolectric.buildActivity(MainActivity::class.java)
+        try {
+            AppStartup.listenerRebinder = { }
+            TimeZone.setDefault(TimeZone.getTimeZone("America/Manaus"))
+
+            controller.setup()
+            idleMain()
+
+            val db = controller.get().database
+            var saved = runBlocking { db.dao().settingsValue() }
+            val deadline = System.currentTimeMillis() + 5_000L
+            while (saved == null && System.currentTimeMillis() < deadline) {
+                Thread.sleep(25)
+                idleMain()
+                saved = runBlocking { db.dao().settingsValue() }
+            }
+            assertEquals(BotSettingsEntity(paused = true, timezone = "America/Manaus"), saved)
+        } finally {
+            runCatching { controller.pause().stop().destroy() }
+            AppStartup.listenerRebinder = previousRebinder
+            TimeZone.setDefault(previousTimeZone)
+        }
+    }
+
+    @Test
+    fun `launch preserves existing barbershop data, survives write failure, and saves once empty db succeeds`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val previousTimeZone = TimeZone.getDefault()
+        val previousRebinder = AppStartup.listenerRebinder
+        val db = AppDatabase.open(context)
+        var existingController: ActivityController<MainActivity>? = null
+        var failingController: ActivityController<MainActivity>? = null
+        var emptyController: ActivityController<MainActivity>? = null
+        try {
+            AppStartup.listenerRebinder = { }
+            TimeZone.setDefault(TimeZone.getTimeZone("America/Rio_Branco"))
+
+            // 1) Banco já com cliente (sem linha em bot_settings): não grava fuso automaticamente.
+            runBlocking { db.dao().saveClient(ClientEntity("c1", "Dona Vera", "")) }
+            existingController = Robolectric.buildActivity(MainActivity::class.java).setup()
+            idleMain()
+            Thread.sleep(250)
+            idleMain()
+            assertFalse(existingController.get().isFinishing)
+            assertNull("barbearia já em uso não pode receber fuso automático", runBlocking { db.dao().settingsValue() })
+            runCatching { existingController.pause().stop().destroy() }
+            existingController = null
+
+            // 2) Banco vazio com falha de gravação em bot_settings: a abertura não cai.
+            db.openHelper.writableDatabase.execSQL("DELETE FROM clients")
+            db.openHelper.writableDatabase.execSQL(
+                "CREATE TRIGGER reject_bot_settings_insert BEFORE INSERT ON bot_settings BEGIN SELECT RAISE(ABORT, 'disk full'); END",
+            )
+            failingController = Robolectric.buildActivity(MainActivity::class.java).setup()
+            idleMain()
+            Thread.sleep(250)
+            idleMain()
+            assertFalse("falha ao gravar o fuso inicial não pode derrubar a abertura", failingController.get().isFinishing)
+            assertNull(runBlocking { db.dao().settingsValue() })
+            runCatching { failingController.pause().stop().destroy() }
+            failingController = null
+
+            // 3) Sem o erro, a abertura em banco vazio grava o fuso do celular normalmente.
+            db.openHelper.writableDatabase.execSQL("DROP TRIGGER reject_bot_settings_insert")
+            emptyController = Robolectric.buildActivity(MainActivity::class.java).setup()
+            idleMain()
+            var saved = runBlocking { db.dao().settingsValue() }
+            val deadline = System.currentTimeMillis() + 5_000L
+            while (saved == null && System.currentTimeMillis() < deadline) {
+                Thread.sleep(25)
+                idleMain()
+                saved = runBlocking { db.dao().settingsValue() }
+            }
+            assertEquals(BotSettingsEntity(paused = true, timezone = "America/Rio_Branco"), saved)
+        } finally {
+            runCatching { emptyController?.pause()?.stop()?.destroy() }
+            runCatching { failingController?.pause()?.stop()?.destroy() }
+            runCatching { existingController?.pause()?.stop()?.destroy() }
+            runCatching { db.openHelper.writableDatabase.execSQL("DROP TRIGGER IF EXISTS reject_bot_settings_insert") }
+            AppStartup.listenerRebinder = previousRebinder
+            TimeZone.setDefault(previousTimeZone)
         }
     }
 }

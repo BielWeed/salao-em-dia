@@ -10,6 +10,7 @@ import com.barberflow.app.activation.ActivationProblem
 import com.barberflow.app.activation.ActivationRuntime
 import com.barberflow.app.data.DataMaintenanceLock
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.runBlocking
 
 /**
@@ -36,6 +37,8 @@ object KeepAlive {
 
     /** Pedir e parar sob a MESMA trava: conferir "há início pendente?" e chamar `stopService` viram um passo só. */
     private val startStopLock = Any()
+    private val startSequence = AtomicLong(0L)
+    @Volatile private var lastForegroundRefusedSequence = 0L
     @Volatile private var lastStartAt = 0L
 
     /**
@@ -61,6 +64,27 @@ object KeepAlive {
     }
 
     /**
+     * Chamado por [RoboLigadoService] quando `startForeground` falha depois que `startForegroundService` foi aceito.
+     * Sob [startStopLock] para não correr contra a limpeza feita no retorno de [start].
+     */
+    internal fun recordForegroundRefusal(context: Context, reason: String, markRefused: Boolean) {
+        val app = context.applicationContext
+        synchronized(startStopLock) {
+            if (markRefused) {
+                lastForegroundRefusedSequence = startSequence.get()
+            }
+            val watchState = RobotWatchState(app)
+            watchState.recordKeepAliveFailure(reason)
+            if (markRefused) {
+                val settings = MessagingSettings(app)
+                watchState.keepAliveStartRefused =
+                    enabled() && settings.operationalEnabled &&
+                    (!settings.paused || settings.pausedOnlyForHourlyLimit())
+            }
+        }
+    }
+
+    /**
      * Pede o serviço e devolve `true` se o pedido foi aceito. Nunca lança: o Android recusa o início em segundo plano
      * (Android 12+) e isso é esperado. Barato de propósito (não lê a licença; quem confere é o próprio serviço, em
      * segundo plano, depois de cumprir o prazo do `startForeground`). Em falha grava o motivo e evita repetir o mesmo
@@ -72,7 +96,9 @@ object KeepAlive {
             RobotWatchState(app).keepAliveStartRefused = false
             return false
         }
+        val attempt: Long
         val failure: Exception? = synchronized(startStopLock) {
+            attempt = startSequence.incrementAndGet()
             // Marca ANTES de pedir: um stop concorrente já enxerga o início a caminho.
             pendingStarts.incrementAndGet()
             lastStartAt = clock()
@@ -85,15 +111,24 @@ object KeepAlive {
             }
         }
         if (failure == null) {
-            val watchState = RobotWatchState(app)
-            watchState.clearKeepAliveFailure()
-            // Apaga só a recusa: nunca mexe em keepAliveStoppedForLicense (o serviço pode tê-la ligado ao conferir a licença).
-            watchState.keepAliveStartRefused = false
+            synchronized(startStopLock) {
+                // Se o serviço já recusou `startForeground` durante este mesmo pedido, não apaga a falha nem a marca.
+                if (lastForegroundRefusedSequence < attempt) {
+                    val watchState = RobotWatchState(app)
+                    watchState.clearKeepAliveFailure()
+                    // Apaga só a recusa: nunca mexe em keepAliveStoppedForLicense (o serviço pode tê-la ligado ao conferir a licença).
+                    watchState.keepAliveStartRefused = false
+                }
+            }
             return true
         }
-        val recorded = RobotWatchState(app).recordKeepAliveFailure(
+        val settings = MessagingSettings(app)
+        val watchState = RobotWatchState(app)
+        val recorded = watchState.recordKeepAliveFailure(
             "${failure.javaClass.simpleName}: ${failure.message.orEmpty()}",
         )
+        watchState.keepAliveStartRefused =
+            settings.operationalEnabled && (!settings.paused || settings.pausedOnlyForHourlyLimit())
         if (recorded) {
             Log.w(TAG, "modo robô ligado recusado: ${failure.javaClass.simpleName}")
         }
@@ -131,24 +166,58 @@ object KeepAlive {
             return
         }
         val watchState = RobotWatchState(app)
-        if (robotShouldRun(app)) {
-            // Limpa ANTES de start(): se o serviço subir já sem licença e religar a marca (RoboLigadoService), não a apaga.
-            watchState.keepAliveStoppedForLicense = false
-            if (!start(app)) {
-                val settings = MessagingSettings(app)
-                watchState.keepAliveStartRefused =
-                    settings.operationalEnabled && (!settings.paused || settings.pausedOnlyForHourlyLimit())
-            }
-        } else {
+        if (!MessagingSettings(app).operationalEnabled) {
             watchState.keepAliveStartRefused = false
-            watchState.keepAliveStoppedForLicense = MessagingSettings(app).operationalEnabled
+            watchState.keepAliveStoppedForLicense = false
             stop(app)
+            return
+        }
+        when (readRobotLicenseStatus(app)) {
+            RobotLicenseRead.VALID -> {
+                // Limpa ANTES de start(): se o serviço subir já sem licença e religar a marca (RoboLigadoService), não a apaga.
+                watchState.keepAliveStoppedForLicense = false
+                start(app)
+            }
+            RobotLicenseRead.UNREADABLE -> {
+                // Erro passageiro de leitura: não limpa keepAliveStoppedForLicense nem religa um serviço parado por licença.
+                if (watchState.keepAliveStoppedForLicense) {
+                    watchState.keepAliveStartRefused = false
+                } else {
+                    start(app)
+                }
+            }
+            RobotLicenseRead.INVALID -> {
+                watchState.keepAliveStartRefused = false
+                watchState.keepAliveStoppedForLicense = true
+                stop(app)
+            }
         }
     }
 
     private const val TAG = "KeepAlive"
     private const val PENDING_TTL_MS = 10_000L
 }
+
+internal enum class RobotLicenseRead { VALID, INVALID, UNREADABLE }
+
+private fun readActivationLicenseStatus(context: Context): RobotLicenseRead =
+    try {
+        runBlocking {
+            val activation = ActivationRuntime.get(context)
+            activation.initialize()
+            val view = activation.view()
+            when (view.problem) {
+                ActivationProblem.STORAGE, ActivationProblem.NO_DEVICE_ID -> {
+                    Log.w("KeepAlive", "licença ilegível (${view.problem}), mantendo o vigia")
+                    RobotLicenseRead.UNREADABLE
+                }
+                else -> if (view.automationAllowed) RobotLicenseRead.VALID else RobotLicenseRead.INVALID
+            }
+        }
+    } catch (error: Exception) {
+        Log.w("KeepAlive", "licença ilegível, mantendo o vigia: ${error.javaClass.simpleName}")
+        RobotLicenseRead.UNREADABLE
+    }
 
 /**
  * Lê a licença do robô na ativação local (arquivo; sem rede). Separada da costura para o teste chamar o padrão.
@@ -161,27 +230,25 @@ object KeepAlive {
  * real do robô (`automationAllowed` no processador de respostas) segue fechada se a licença de fato não vale.
  */
 internal fun readLicenseFromActivation(context: Context): Boolean =
-    try {
-        runBlocking {
-            val activation = ActivationRuntime.get(context)
-            activation.initialize()
-            val view = activation.view()
-            when (view.problem) {
-                ActivationProblem.STORAGE, ActivationProblem.NO_DEVICE_ID -> {
-                    Log.w("KeepAlive", "licença ilegível (${view.problem}), mantendo o vigia")
-                    true
-                }
-                else -> view.automationAllowed
-            }
-        }
-    } catch (error: Exception) {
-        Log.w("KeepAlive", "licença ilegível, mantendo o vigia: ${error.javaClass.simpleName}")
-        true
-    }
+    readActivationLicenseStatus(context) != RobotLicenseRead.INVALID
 
 /** Costura de teste: a licença do robô. */
 @Volatile
 internal var robotLicenseProvider: (Context) -> Boolean = ::readLicenseFromActivation
+
+/** Separa licença válida, licença inválida e falha passageira de leitura sem ignorar [robotLicenseProvider]. */
+internal fun readRobotLicenseStatus(context: Context): RobotLicenseRead {
+    val provider = robotLicenseProvider
+    if (provider == ::readLicenseFromActivation) {
+        return readActivationLicenseStatus(context)
+    }
+    return try {
+        if (provider(context)) RobotLicenseRead.VALID else RobotLicenseRead.INVALID
+    } catch (error: Exception) {
+        Log.w("KeepAlive", "licença ilegível, mantendo o vigia: ${error.javaClass.simpleName}")
+        RobotLicenseRead.UNREADABLE
+    }
+}
 
 /**
  * Apagar os dados locais ou restaurar uma cópia desliga o robô: o aviso de parada, o modo "robô ligado" e o vigia

@@ -73,4 +73,45 @@ class PaymentScreenTest : ShellHarness() {
         activity.shows(landlineMessage)
         assertEquals("+553432101234", runBlocking { db.dao().conversationPreferences() }?.pixKey)
     }
+
+    @Test
+    fun `installation warns about a saved landline key until it is replaced`() {
+        val warning = "A chave Pix salva não recebe pagamento. Toque aqui para trocar."
+        fun save(mode: String, key: String) = runBlocking {
+            db.dao().saveConversationPreferences(ConversationPreferencesEntity(paymentMode = mode, pixKey = key))
+        }
+        save("PIX", "+553432101234")
+        val activity = launch(AppNavigationState().navigate(Destination.Instalacao))
+        activity.shows("Mensagens do robô", warning)
+
+        save("BARBEARIA", "+553432101234")
+        activity.shows("Estilo, tempo de resposta e métricas")
+        activity.doesNotShow(warning)
+
+        save("PIX", "+553478121234")
+        activity.shows("Mensagens do robô", warning)
+
+        save("PIX", "+34999991234")
+        activity.shows("Confira a chave Pix: pode estar faltando o 55. Toque aqui.")
+        activity.doesNotShow(warning)
+        activity.click("Mensagens do robô")
+        activity.shows(
+            "Confira a chave Pix: pode estar faltando o 55. Hoje ela é +34999991234, um telefone de outro país. Se o seu celular é do Brasil, digite de novo assim: (34) 99999-1234.",
+        )
+        activity.onBackPressedDispatcher.onBackPressed()
+        settle()
+
+        // "+54" no lugar de "+55" não dá para adivinhar: a leitura diz que é telefone de outro país.
+        save("PIX", "+5434999991234")
+        activity.click("Mensagens do robô")
+        activity.shows(
+            "Vai como telefone de outro país: +5434999991234. Se o seu celular é do Brasil, digite de novo assim: (34) 99999-1234.",
+        )
+        activity.onBackPressedDispatcher.onBackPressed()
+        settle()
+
+        save("PIX", "+5534999991234")
+        activity.shows("Estilo, tempo de resposta e métricas")
+        activity.doesNotShow(warning)
+    }
 }

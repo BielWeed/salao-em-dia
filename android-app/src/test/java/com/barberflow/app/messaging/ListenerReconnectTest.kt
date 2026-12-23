@@ -330,4 +330,45 @@ class ListenerReconnectTest {
             settings.clearLocalData()
         }
     }
+
+    @Test(timeout = 30_000)
+    fun `onListenerConnected refusing KeepAlive start marks keepAliveStartRefused for watchdog retry`() {
+        val originalEnabled = KeepAlive.enabled
+        val originalStarter = KeepAlive.starter
+        val settings = MessagingSettings(context).apply {
+            setListenerConnected(false)
+            clearLocalData()
+            operationalEnabled = true
+            paused = false
+        }
+        val state = RobotWatchState(context)
+        state.keepAliveStartRefused = false
+        state.clearKeepAliveFailure()
+        val controller = Robolectric.buildService(WhatsAppNotificationService::class.java).create()
+        try {
+            val service = controller.get()
+            service.profileSerialProvider = { 7L }
+            service.activeNotificationsProvider = { emptyArray() }
+            KeepAlive.enabled = { true }
+            KeepAlive.starter = { _, _ -> throw IllegalStateException("início em segundo plano recusado") }
+
+            service.onListenerConnected()
+
+            assertTrue(
+                "recusa ao pedir KeepAlive na reconexão do ouvinte precisa ligar keepAliveStartRefused",
+                state.keepAliveStartRefused,
+            )
+            assertTrue(state.keepAliveFailure!!.contains("IllegalStateException"))
+        } finally {
+            KeepAlive.enabled = originalEnabled
+            KeepAlive.starter = originalStarter
+            KeepAlive.resetPendingForTest()
+            RobotWatchdog.cancel(context)
+            state.keepAliveStartRefused = false
+            state.clearKeepAliveFailure()
+            controller.destroy()
+            settings.setListenerConnected(false)
+            settings.clearLocalData()
+        }
+    }
 }
