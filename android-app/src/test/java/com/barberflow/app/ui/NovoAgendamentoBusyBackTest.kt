@@ -24,6 +24,8 @@ import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.text.AnnotatedString
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
+import com.barberflow.app.AppStartup
+import com.barberflow.app.MainActivity
 import com.barberflow.app.OperationalApp
 import com.barberflow.app.OperationalDataFlows
 import com.barberflow.app.agenda.NovoAgendamentoScreen
@@ -45,12 +47,14 @@ import com.barberflow.app.ui.shell.AppShell
 import com.barberflow.app.ui.shell.Destination
 import com.barberflow.app.ui.shell.MainTab
 import com.barberflow.app.ui.theme.BarberTheme
+import com.barberflow.app.update.UpdateRuntime
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -95,7 +99,7 @@ class NovoAgendamentoBusyBackTest {
     private val fakeNow = LocalDateTime.of(day, LocalTime.of(9, 0)).atZone(zone).toInstant().toEpochMilli()
 
     private lateinit var db: AppDatabase
-    private var controller: ActivityController<NovoAgendamentoBusyTestActivity>? = null
+    private var controller: ActivityController<out ComponentActivity>? = null
 
     @Before
     fun setUp() {
@@ -167,7 +171,7 @@ class NovoAgendamentoBusyBackTest {
     }
 
     @OptIn(InternalComposeUiApi::class)
-    private fun roots(activity: NovoAgendamentoBusyTestActivity): List<SemanticsNode> {
+    private fun roots(activity: ComponentActivity): List<SemanticsNode> {
         val windows = listOf(activity.window.decorView) +
             ShadowDialog.getShownDialogs().filter { it.isShowing }.mapNotNull { it.window?.decorView }
         return windows.mapNotNull { findRoot(it)?.semanticsOwner?.rootSemanticsNode }
@@ -179,11 +183,11 @@ class NovoAgendamentoBusyBackTest {
         children.forEach { yieldAll(it.walk()) }
     }
 
-    private fun texts(activity: NovoAgendamentoBusyTestActivity): List<String> =
+    private fun texts(activity: ComponentActivity): List<String> =
         roots(activity).flatMap { it.walk().toList() }
             .flatMap { it.config.getOrNull(SemanticsProperties.Text).orEmpty().map { text -> text.text } }
 
-    private fun NovoAgendamentoBusyTestActivity.shows(vararg expected: String) {
+    private fun ComponentActivity.shows(vararg expected: String) {
         var on = texts(this)
         var tries = 0
         while (expected.any { text -> on.none { it.contains(text) } } && tries++ < 40) {
@@ -196,14 +200,14 @@ class NovoAgendamentoBusyBackTest {
         }
     }
 
-    private fun NovoAgendamentoBusyTestActivity.doesNotShow(vararg unexpected: String) {
+    private fun ComponentActivity.doesNotShow(vararg unexpected: String) {
         val on = texts(this)
         for (text in unexpected) {
             assertFalse("não esperava '$text' na tela; tem: $on", on.any { it == text })
         }
     }
 
-    private fun NovoAgendamentoBusyTestActivity.click(label: String) {
+    private fun ComponentActivity.click(label: String) {
         val node = roots(this).asReversed().flatMap { it.walk().toList() }.firstOrNull { node ->
             node.config.contains(SemanticsActions.OnClick) &&
                 node.walk().any { child -> child.config.getOrNull(SemanticsProperties.Text).orEmpty().any { it.text == label } }
@@ -213,7 +217,7 @@ class NovoAgendamentoBusyBackTest {
         settle()
     }
 
-    private fun findCloseButton(activity: NovoAgendamentoBusyTestActivity): SemanticsNode =
+    private fun findCloseButton(activity: ComponentActivity): SemanticsNode =
         roots(activity).asReversed().flatMap { it.walk().toList() }.firstOrNull { node ->
             node.config.contains(SemanticsActions.OnClick) &&
                 node.walk().any { child ->
@@ -236,7 +240,7 @@ class NovoAgendamentoBusyBackTest {
         val active = requireNotNull(controller)
         active.recreate()
         settle()
-        return active.get()
+        return active.get() as NovoAgendamentoBusyTestActivity
     }
 
     private fun awaitCondition(condition: () -> Boolean): Boolean {
@@ -729,6 +733,132 @@ class NovoAgendamentoBusyBackTest {
         }
         assertEquals("CANCELLED", awaitDb({ db.dao().appointment("a1")?.status }, { it == "CANCELLED" }))
         sheetActivity.shows("1 CADASTRADO", "Maria")
+    }
+
+    @Test
+    fun `MainActivity notification while busy survives rotation and navigates only once`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val originalRebinder = AppStartup.listenerRebinder
+        AppStartup.listenerRebinder = { }
+        UpdateRuntime.resetForTest()
+        val realDb = AppDatabase.open(context)
+        try {
+            runBlocking {
+                realDb.dao().saveClient(ClientEntity("c1", "Maria", "34991234567"))
+                realDb.dao().saveProfessional(ProfessionalEntity("p1", "Rafael", active = true))
+                realDb.dao().saveService(ServiceEntity("s1", "Corte", 30, 3_500L, active = true))
+                realDb.dao().saveProfessionalService(ProfessionalServiceEntity("p1", "s1")) // Salão: profissional só atende o que está marcado.
+                realDb.dao().saveWorkingHours(WorkingHoursEntity("w1", "p1", day.dayOfWeek.value, 9 * 60, 18 * 60))
+            }
+
+            val mainController = Robolectric.buildActivity(MainActivity::class.java).setup()
+            controller = mainController
+            settle()
+            val activity = mainController.get()
+            activity.shows("PREVISTO NO DIA", "Novo agendamento")
+
+            // 1) Aviso de Atualizações chega enquanto uma gravação segura o banco; gira antes de terminar.
+            activity.click("Novo agendamento")
+            activity.shows("Confirmar agendamento", "Maria", "10:00")
+            activity.click("Maria")
+            activity.click("10:00")
+
+            val rotatedUpdates: MainActivity
+            val holdUpdates = CountDownLatch(1)
+            val holdingUpdates = CountDownLatch(1)
+            val updatesBlocker = thread { realDb.runInTransaction { holdingUpdates.countDown(); holdUpdates.segura() } }
+            try {
+                assertTrue(holdingUpdates.await(10, TimeUnit.SECONDS))
+                activity.click("Confirmar agendamento")
+                assertTrue(
+                    "precisa estar ocupado enquanto o banco segura a gravação",
+                    findCloseButton(activity).config.contains(SemanticsProperties.Disabled),
+                )
+
+                mainController.newIntent(MainActivity.openUpdatesIntent(context))
+                settle()
+                assertFalse("extra já saiu do intent", MainActivity.wantsOpenUpdates(activity.intent))
+                activity.shows("Confirmar agendamento")
+                activity.doesNotShow("Versão do app")
+
+                mainController.recreate()
+                settle()
+                rotatedUpdates = mainController.get()
+            } finally {
+                holdUpdates.countDown()
+                updatesBlocker.join(10_000)
+            }
+            assertEquals(1, awaitDb({ realDb.dao().appointments().first().size }, { it == 1 }))
+            rotatedUpdates.shows("Atualizações", "Versão do app")
+            rotatedUpdates.doesNotShow("Confirmar agendamento")
+
+            // Voltando para Instalação e girando de novo, o pedido já atendido não pode reabrir Atualizações.
+            rotatedUpdates.onBackPressedDispatcher.onBackPressed()
+            settle()
+            rotatedUpdates.shows("Para o robô funcionar")
+            rotatedUpdates.doesNotShow("Versão do app")
+            mainController.recreate()
+            settle()
+            val rotatedUpdatesAgain = mainController.get()
+            rotatedUpdatesAgain.shows("Para o robô funcionar")
+            rotatedUpdatesAgain.doesNotShow("Versão do app")
+
+            // 2) Mesmo fluxo para aviso de aba (Clientes) durante gravação + giro antes de terminar.
+            rotatedUpdatesAgain.onBackPressedDispatcher.onBackPressed()
+            settle()
+            rotatedUpdatesAgain.shows("PREVISTO NO DIA", "Novo agendamento")
+            rotatedUpdatesAgain.click("Novo agendamento")
+            rotatedUpdatesAgain.shows("Confirmar agendamento", "Maria", "11:00")
+            rotatedUpdatesAgain.click("Maria")
+            rotatedUpdatesAgain.click("11:00")
+
+            val rotatedTab: MainActivity
+            val holdTab = CountDownLatch(1)
+            val holdingTab = CountDownLatch(1)
+            val tabBlocker = thread { realDb.runInTransaction { holdingTab.countDown(); holdTab.segura() } }
+            try {
+                assertTrue(holdingTab.await(10, TimeUnit.SECONDS))
+                rotatedUpdatesAgain.click("Confirmar agendamento")
+                assertTrue(
+                    "precisa estar ocupado enquanto o banco segura a gravação",
+                    findCloseButton(rotatedUpdatesAgain).config.contains(SemanticsProperties.Disabled),
+                )
+
+                mainController.newIntent(MainActivity.openTabIntent(context, MainTab.CLIENTES))
+                settle()
+                assertNull("extra de aba já saiu do intent", MainActivity.requestedTab(rotatedUpdatesAgain.intent))
+                rotatedUpdatesAgain.shows("Confirmar agendamento")
+                rotatedUpdatesAgain.doesNotShow("1 CADASTRADO")
+
+                mainController.recreate()
+                settle()
+                rotatedTab = mainController.get()
+            } finally {
+                holdTab.countDown()
+                tabBlocker.join(10_000)
+            }
+            assertEquals(2, awaitDb({ realDb.dao().appointments().first().size }, { it == 2 }))
+            rotatedTab.shows("1 CADASTRADO", "Maria")
+
+            // Trocando para Hoje e girando de novo, o pedido de Clientes não pode disparar uma segunda vez.
+            rotatedTab.click("Hoje")
+            rotatedTab.shows("PREVISTO NO DIA")
+            mainController.recreate()
+            settle()
+            val rotatedTabAgain = mainController.get()
+            rotatedTabAgain.shows("PREVISTO NO DIA")
+            rotatedTabAgain.doesNotShow("1 CADASTRADO")
+
+            // Controle: um novo aviso depois do giro volta a abrir Clientes normalmente.
+            mainController.newIntent(MainActivity.openTabIntent(context, MainTab.CLIENTES))
+            settle()
+            rotatedTabAgain.shows("1 CADASTRADO", "Maria")
+        } finally {
+            controller?.let { runCatching { it.pause().stop().destroy() } }
+            controller = null
+            UpdateRuntime.resetForTest()
+            AppStartup.listenerRebinder = originalRebinder
+        }
     }
 
     @Test

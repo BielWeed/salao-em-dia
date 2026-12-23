@@ -163,7 +163,7 @@ internal fun EscolherClienteConteudo(
             color = cores.onSurfaceVariant,
             modifier = Modifier.padding(top = 8.dp, bottom = 8.dp),
         )
-        LazyColumn(modifier = Modifier.fillMaxWidth().heightIn(max = 320.dp)) {
+        LazyColumn(modifier = Modifier.fillMaxWidth().weight(1f, fill = false).heightIn(max = 320.dp)) {
             items(candidatos, key = { it.id }) { cliente ->
                 Row(
                     modifier = Modifier

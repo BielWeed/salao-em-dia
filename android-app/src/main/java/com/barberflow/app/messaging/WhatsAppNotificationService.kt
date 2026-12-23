@@ -792,7 +792,8 @@ class WhatsAppNotificationService : NotificationListenerService() {
             val cameBack = waitsReturn && !notificationMissing && currentMatches()
             if (!cameBack) {
                 if ((trayUnreadableSeen.get() || notificationMissing) && settings.listenerConnected) {
-                    cancelPendingConfirmationsOfStaleWork(work, allInConversation = notificationMissing)
+                    // Chega aqui só com sumiço confirmado ou bandeja ilegível: `waitsReturn` encerra também confirmações de lotes anteriores.
+                    cancelPendingConfirmationsOfStaleWork(work, allInConversation = waitsReturn)
                 }
                 return null
             }

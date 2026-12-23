@@ -1,0 +1,594 @@
+package com.barberflow.app.ui
+
+import androidx.compose.ui.InternalComposeUiApi
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsNode
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.getOrNull
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.TextLayoutResult
+import com.barberflow.app.agenda.agendaNowEpochMs
+import com.barberflow.app.data.ClientEntity
+import com.barberflow.app.data.ProfessionalEntity
+import com.barberflow.app.data.ServiceEntity
+import com.barberflow.app.data.WorkingHoursEntity
+import com.barberflow.app.ui.shell.AppNavigationState
+import com.barberflow.app.ui.shell.Destination
+import com.barberflow.app.ui.shell.MainTab
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
+import org.robolectric.shadows.ShadowDialog
+import java.time.LocalDate
+import java.time.LocalDateTime
+import java.time.LocalTime
+import java.time.ZoneId
+import kotlin.math.abs
+
+/**
+ * Item 9 em TeamSchedulePanel e AgendaTimePickerDialog/AgendaDatePickerDialog:
+ * - Botões Abertura/Fechamento e intervalos nunca partem palavras nem horários em 320 dp ou fonte 1.3x/2.0x.
+ * - Seletor de horário usa entrada numérica que cabe inteira no diálogo em 320 dp e letra 1.3x/2.0x.
+ * - Seletor de data rola verticalmente em paisagem (640x360) até a última semana (dia 31) em TeamSchedulePanel e NovoAgendamentoScreen.
+ * - Em 360 dp e 1.0x, Abertura/Fechamento continuam lado a lado e o seletor mantém o mostrador circular.
+ */
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+@RunWith(FreshSandboxRunner::class)
+@Config(sdk = [34], qualifiers = "w320dp-h568dp-xhdpi")
+class TeamScheduleTelaCortadaTest : ShellHarness() {
+    private val zone = ZoneId.of("America/Sao_Paulo")
+    // 2031-03-03 é segunda-feira; 31/03/2031 cai na 6ª (última) linha do calendário.
+    private val marchMonday = LocalDate.of(2031, 3, 3)
+    private val fakeNow = LocalDateTime.of(marchMonday, LocalTime.of(8, 0)).atZone(zone).toInstant().toEpochMilli()
+
+    @OptIn(InternalComposeUiApi::class)
+    private fun unmergedRoots(activity: ShellTestActivity): List<SemanticsNode> {
+        val windows = listOf(activity.window.decorView) +
+            ShadowDialog.getShownDialogs().filter { it.isShowing }.mapNotNull { it.window?.decorView }
+        return windows.mapNotNull { findRoot(it)?.semanticsOwner?.unmergedRootSemanticsNode }
+            .also { check(it.isNotEmpty()) { "Compose não montou" } }
+    }
+
+    private fun ShellTestActivity.findUnmergedTextNode(expected: String, onlyTopWindow: Boolean = false): SemanticsNode {
+        val searchRoots = if (onlyTopWindow) listOf(unmergedRoots(this).last()) else unmergedRoots(this).asReversed()
+        return searchRoots.flatMap { it.walk().toList() }.firstOrNull { node ->
+            node.config.getOrNull(SemanticsProperties.Text).orEmpty().singleOrNull()?.text == expected
+        } ?: error("nenhum nó de texto exato '$expected'; textos: ${texts(this)}")
+    }
+
+    private fun ShellTestActivity.findClickableOrNull(label: String, root: SemanticsNode): SemanticsNode? =
+        root.walk().firstOrNull { node ->
+            node.config.contains(SemanticsActions.OnClick) &&
+                node.walk().any { child -> child.config.getOrNull(SemanticsProperties.Text).orEmpty().any { it.text == label } }
+        }
+
+    private fun ShellTestActivity.findClickable(label: String, onlyTopWindow: Boolean = false): SemanticsNode {
+        val searchRoots = if (onlyTopWindow) listOf(roots(this).last()) else roots(this).asReversed()
+        return searchRoots.firstNotNullOfOrNull { findClickableOrNull(label, it) }
+            ?: error("nenhum botão '$label' na tela; textos: ${texts(this)}")
+    }
+
+    private fun ShellTestActivity.buttonTexts(label: String): List<String> =
+        findClickable(label).walk()
+            .flatMap { it.config.getOrNull(SemanticsProperties.Text).orEmpty().map { text -> text.text } }
+            .toList()
+
+    private fun findVerticalScrollableOrNull(root: SemanticsNode): SemanticsNode? =
+        root.walk().firstOrNull { node ->
+            node.config.contains(SemanticsProperties.VerticalScrollAxisRange) &&
+                node.config.contains(SemanticsActions.ScrollBy)
+        }
+
+    private fun ShellTestActivity.scrollVerticallyBy(deltaY: Float, root: SemanticsNode) {
+        val scrollable = findVerticalScrollableOrNull(root)
+            ?: error("nenhum contêiner rolável vertical na janela; textos: ${texts(this)}")
+        val ok = scrollable.config[SemanticsActions.ScrollBy].action!!.invoke(0f, deltaY)
+        check(ok) { "rolagem vertical recusada ($deltaY)" }
+        repeat(4) { settle() }
+    }
+
+    private fun ShellTestActivity.scrollToTop(useTopWindow: Boolean = false) {
+        val root = if (useTopWindow) roots(this).last() else roots(this).first()
+        val axis = findVerticalScrollableOrNull(root)?.config?.getOrNull(SemanticsProperties.VerticalScrollAxisRange) ?: return
+        if (axis.value() > 1f) {
+            scrollVerticallyBy(-axis.value(), root)
+        }
+    }
+
+    private fun ShellTestActivity.scrollUntilVisible(label: String, useTopWindow: Boolean = false): SemanticsNode {
+        for (i in 0 until 25) {
+            val root = if (useTopWindow) roots(this).last() else roots(this).first()
+            val unmerged = if (useTopWindow) unmergedRoots(this).last() else unmergedRoots(this).first()
+            val maxBottom = root.boundsInRoot.bottom
+            val found = unmerged.walk().firstOrNull { node ->
+                node.config.getOrNull(SemanticsProperties.Text).orEmpty().singleOrNull()?.text == label
+            }
+            if (found != null) {
+                val bounds = found.boundsInRoot
+                if (bounds.height > 0f && bounds.top >= 0f && bounds.bottom <= maxBottom + 1f) {
+                    return found
+                }
+            }
+            val scrollable = findVerticalScrollableOrNull(root) ?: break
+            val axis = scrollable.config[SemanticsProperties.VerticalScrollAxisRange]
+            val remaining = axis.maxValue() - axis.value()
+            if (remaining <= 1f) break
+            scrollVerticallyBy(minOf(160f, remaining), root)
+        }
+        return findUnmergedTextNode(label, onlyTopWindow = useTopWindow)
+    }
+
+    private fun ShellTestActivity.scrollUntilClickableVisible(label: String, useTopWindow: Boolean = false): SemanticsNode {
+        for (i in 0 until 25) {
+            val root = if (useTopWindow) roots(this).last() else roots(this).first()
+            val maxBottom = root.boundsInRoot.bottom
+            val found = findClickableOrNull(label, root)
+            if (found != null) {
+                val bounds = found.boundsInRoot
+                if (bounds.height > 0f && bounds.top >= 0f && bounds.bottom <= maxBottom + 1f) {
+                    return found
+                }
+            }
+            val scrollable = findVerticalScrollableOrNull(root) ?: break
+            val axis = scrollable.config[SemanticsProperties.VerticalScrollAxisRange]
+            val remaining = axis.maxValue() - axis.value()
+            if (remaining <= 1f) break
+            scrollVerticallyBy(minOf(160f, remaining), root)
+        }
+        return findClickable(label, onlyTopWindow = useTopWindow)
+    }
+
+    private fun layoutMedido(node: SemanticsNode): TextLayoutResult {
+        val target = if (node.config.contains(SemanticsActions.GetTextLayoutResult)) {
+            node
+        } else {
+            node.walk().firstOrNull { it.config.contains(SemanticsActions.GetTextLayoutResult) } ?: node
+        }
+        val results = mutableListOf<TextLayoutResult>()
+        val ok = target.config.getOrNull(SemanticsActions.GetTextLayoutResult)?.action?.invoke(results) == true
+        assertTrue("esperava obter TextLayoutResult", ok && results.isNotEmpty())
+        return results.first()
+    }
+
+    private fun confereInteiro(node: SemanticsNode, onde: String) {
+        val layout = layoutMedido(node)
+        val texto = layout.layoutInput.text.text
+        val linhas = 0 until layout.lineCount
+        val maiorLinha = linhas.maxOf { layout.getLineRight(it) - layout.getLineLeft(it) }
+        assertTrue(
+            "$onde: '$texto' cortado (caixa=${layout.size}, maiorLinha=$maiorLinha, linhas=${layout.lineCount})",
+            !layout.didOverflowHeight &&
+                maiorLinha <= layout.size.width + 1f &&
+                linhas.none { layout.isLineEllipsized(it) } &&
+                layout.getLineEnd(layout.lineCount - 1) == texto.length,
+        )
+        for (linha in 0 until layout.lineCount - 1) {
+            val fim = layout.getLineEnd(linha)
+            assertFalse(
+                "$onde: palavra partida em '$texto' na posição $fim",
+                fim in 1 until texto.length && texto[fim - 1].isLetterOrDigit() && texto[fim].isLetterOrDigit(),
+            )
+        }
+    }
+
+    private fun assertDentroDaJanela(bounds: Rect, janela: Rect, onde: String) {
+        assertTrue(
+            "$onde: fora da janela ($bounds em $janela)",
+            bounds.width > 0f &&
+                bounds.height > 0f &&
+                bounds.left >= janela.left - 1f &&
+                bounds.right <= janela.right + 1f &&
+                bounds.top >= janela.top - 1f &&
+                bounds.bottom <= janela.bottom + 1f,
+        )
+    }
+
+    private fun ShellTestActivity.dialogTimeInputFields(): List<SemanticsNode> =
+        roots(this).last().walk()
+            .filter { it.config.contains(SemanticsActions.SetText) }
+            .sortedBy { it.boundsInRoot.left }
+            .toList()
+
+    private fun confereCampoHorario(field: SemanticsNode, dialogBounds: Rect, onde: String) {
+        assertDentroDaJanela(field.boundsInRoot, dialogBounds, "$onde (caixa do campo)")
+        val layout = layoutMedido(field)
+        val linhas = 0 until layout.lineCount
+        val maiorLinha = linhas.maxOf { layout.getLineRight(it) - layout.getLineLeft(it) }
+        assertTrue(
+            "$onde: dígitos cortados na caixa ${field.boundsInRoot.size} (layout=${layout.size}, maiorLinha=$maiorLinha)",
+            !layout.didOverflowHeight &&
+                maiorLinha <= field.boundsInRoot.width + 1f &&
+                layout.size.height <= field.boundsInRoot.height + 1f,
+        )
+    }
+
+    private fun ShellTestActivity.awaitDatePickerDay(dayOfMonth: Int, year: Int): SemanticsNode {
+        val dayRegex = Regex("(?<!\\d)$dayOfMonth(?!\\d)")
+        val yearText = year.toString()
+        fun find(): SemanticsNode? {
+            val dialogRoot = roots(this).lastOrNull() ?: return null
+            return dialogRoot.walk().firstOrNull { node ->
+                if (!node.config.contains(SemanticsProperties.Selected) || !node.config.contains(SemanticsActions.OnClick)) {
+                    return@firstOrNull false
+                }
+                val labels = node.config.getOrNull(SemanticsProperties.Text).orEmpty().map { it.text } +
+                    node.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty()
+                labels.any { label -> yearText in label && dayRegex.containsMatchIn(label) }
+            }
+        }
+        var found = find()
+        var tries = 0
+        while (found == null && tries++ < 40) {
+            Thread.sleep(25)
+            settle()
+            found = find()
+        }
+        return found ?: error("dia $dayOfMonth/$year não encontrado no DatePicker; textos: ${texts(this)}")
+    }
+
+    private fun ShellTestActivity.scrollDatePickerToDay(dayOfMonth: Int, year: Int, onde: String): SemanticsNode {
+        val dialogRoot = roots(this).last()
+        assertNotNull("$onde: DatePicker precisa ter rolagem vertical em paisagem", findVerticalScrollableOrNull(dialogRoot))
+        awaitDatePickerDay(dayOfMonth, year)
+        for (i in 0 until 25) {
+            val currentRoot = roots(this).last()
+            val scrollable = findVerticalScrollableOrNull(currentRoot)
+                ?: error("$onde: contêiner rolável do DatePicker sumiu")
+            val areaRolavel = scrollable.boundsInRoot
+            val selecionar = findClickable("Selecionar", onlyTopWindow = true).boundsInRoot
+            val day = awaitDatePickerDay(dayOfMonth, year)
+            val bounds = day.boundsInRoot
+            if (bounds.height > 0f &&
+                bounds.top >= areaRolavel.top - 1f &&
+                bounds.bottom <= areaRolavel.bottom + 1f &&
+                bounds.bottom <= selecionar.top + 1f
+            ) {
+                return day
+            }
+            val axis = scrollable.config[SemanticsProperties.VerticalScrollAxisRange]
+            val remaining = axis.maxValue() - axis.value()
+            if (remaining <= 1f) break
+            scrollVerticallyBy(minOf(140f, remaining), currentRoot)
+        }
+        val currentRoot = roots(this).last()
+        val areaRolavel = findVerticalScrollableOrNull(currentRoot)!!.boundsInRoot
+        val selecionar = findClickable("Selecionar", onlyTopWindow = true).boundsInRoot
+        val day = awaitDatePickerDay(dayOfMonth, year)
+        val bounds = day.boundsInRoot
+        assertTrue(
+            "$onde: dia $dayOfMonth/$year não ficou visível acima de Selecionar (dia=$bounds, rolavel=$areaRolavel, selecionar=$selecionar)",
+            bounds.height > 0f &&
+                bounds.top >= areaRolavel.top - 1f &&
+                bounds.bottom <= areaRolavel.bottom + 1f &&
+                bounds.bottom <= selecionar.top + 1f,
+        )
+        return day
+    }
+
+    @Test
+    fun `typed closing time left empty shows it becomes 24_00 and the open picker survives rotation from narrow to wide`() {
+        runBlocking {
+            db.dao().saveProfessional(ProfessionalEntity("p1", "Ricardo Gomes"))
+        }
+        var activity = launch(AppNavigationState().navigate(Destination.Tab(MainTab.BARBEARIA)))
+        activity.shows("Equipe")
+        activity.scrollUntilClickableVisible("Ricardo Gomes")
+        activity.click("Ricardo Gomes")
+        activity.shows("Jornada semanal", "Fechamento")
+        activity.scrollUntilClickableVisible("Fechamento")
+        activity.click("Fechamento")
+        activity.shows("Selecionar", "Vai ficar 18:00")
+
+        val hora = activity.dialogTimeInputFields()[0]
+        check(hora.config[SemanticsActions.SetText].action!!.invoke(AnnotatedString(""))) { "campo hora recusou ficar vazio" }
+        settle()
+        activity.shows("Vai ficar 24:00")
+        check(activity.dialogTimeInputFields()[0].config[SemanticsActions.SetText].action!!.invoke(AnnotatedString("20")))
+        settle()
+        activity.shows("Vai ficar 20:00")
+
+        // Deitado passa de 360 dp de largura: os botões trocam de empilhados para lado a lado com o seletor aberto.
+        ShellTestActivity.initial = null
+        RuntimeEnvironment.setQualifiers("w568dp-h320dp-land-xhdpi")
+        val ativa = requireNotNull(controller)
+        ativa.recreate()
+        settle()
+        activity = ativa.get()
+        activity.shows("Vai ficar 20:00")
+        activity.scrollUntilClickableVisible("Selecionar", useTopWindow = true)
+        activity.click("Selecionar")
+        activity.doesNotShow("Selecionar")
+        assertTrue(
+            "botão Fechamento deveria mostrar 20:00; veio ${activity.buttonTexts("Fechamento")}",
+            activity.buttonTexts("Fechamento").contains("20:00"),
+        )
+    }
+
+    @Test
+    fun `item 9 at fontScale 1_0x on 320dp keeps schedule time buttons whole and TimeInput fits dialog and selects hour`() {
+        runBlocking {
+            db.dao().saveProfessional(ProfessionalEntity("p1", "Ricardo Gomes"))
+        }
+
+        val activity = launch(AppNavigationState().navigate(Destination.Tab(MainTab.BARBEARIA)))
+        activity.shows("Equipe")
+        activity.scrollUntilClickableVisible("Ricardo Gomes")
+        activity.click("Ricardo Gomes")
+        activity.shows("Jornada semanal", "Abertura", "Fechamento")
+
+        val density = activity.resources.displayMetrics.density
+        confereInteiro(activity.scrollUntilVisible("Abertura"), "Abertura 320dp 1.0x")
+        confereInteiro(activity.scrollUntilVisible("09:00"), "09:00 320dp 1.0x")
+        confereInteiro(activity.scrollUntilVisible("Fechamento"), "Fechamento 320dp 1.0x")
+        confereInteiro(activity.scrollUntilVisible("18:00"), "18:00 320dp 1.0x")
+
+        val abertura = activity.findClickable("Abertura")
+        val fechamento = activity.findClickable("Fechamento")
+        assertTrue("em 320dp Abertura e Fechamento ficam empilhados", fechamento.boundsInRoot.top >= abertura.boundsInRoot.bottom - 1f)
+        assertTrue("Abertura >= 48dp", abertura.size.height / density >= 47.5f)
+        assertTrue("Fechamento >= 48dp", fechamento.size.height / density >= 47.5f)
+
+        activity.scrollToTop()
+        activity.scrollUntilClickableVisible("Abertura")
+        activity.click("Abertura")
+        activity.shows("Selecionar", "Cancelar")
+
+        val dialogBounds = roots(activity).last().boundsInRoot
+        val campos = activity.dialogTimeInputFields()
+        assertEquals("em 320dp o seletor deve abrir TimeInput com 2 campos (hora e minuto)", 2, campos.size)
+        confereCampoHorario(campos[0], dialogBounds, "campo hora 320dp 1.0x")
+        confereCampoHorario(campos[1], dialogBounds, "campo minuto 320dp 1.0x")
+
+        val cancelar = activity.scrollUntilClickableVisible("Cancelar", useTopWindow = true)
+        val selecionar = activity.scrollUntilClickableVisible("Selecionar", useTopWindow = true)
+        assertDentroDaJanela(cancelar.boundsInRoot, dialogBounds, "botão Cancelar 320dp 1.0x")
+        assertDentroDaJanela(selecionar.boundsInRoot, dialogBounds, "botão Selecionar 320dp 1.0x")
+        confereInteiro(activity.findUnmergedTextNode("Cancelar", onlyTopWindow = true), "texto Cancelar 320dp 1.0x")
+        confereInteiro(activity.findUnmergedTextNode("Selecionar", onlyTopWindow = true), "texto Selecionar 320dp 1.0x")
+
+        activity.scrollToTop(useTopWindow = true)
+        val horaAtual = activity.dialogTimeInputFields()[0]
+        check(horaAtual.config[SemanticsActions.SetText].action!!.invoke(AnnotatedString("08"))) { "campo hora recusou '08'" }
+        settle()
+        activity.scrollUntilClickableVisible("Selecionar", useTopWindow = true)
+        activity.click("Selecionar")
+        activity.doesNotShow("Selecionar")
+        assertTrue(
+            "botão Abertura deveria atualizar para 08:00; veio ${activity.buttonTexts("Abertura")}",
+            activity.buttonTexts("Abertura").contains("08:00"),
+        )
+    }
+
+    @Test
+    fun `item 9 at fontScale 1_3x on 320dp keeps schedule and break buttons whole and updates Fechamento`() {
+        runBlocking {
+            db.dao().saveProfessional(ProfessionalEntity("p1", "Ricardo Gomes"))
+        }
+        ShellTestActivity.fontScale = 1.3f
+
+        val activity = launch(AppNavigationState().navigate(Destination.Tab(MainTab.BARBEARIA)))
+        activity.shows("Equipe")
+        activity.scrollUntilClickableVisible("Ricardo Gomes")
+        activity.click("Ricardo Gomes")
+        activity.shows("Jornada semanal")
+
+        confereInteiro(activity.scrollUntilVisible("Abertura"), "Abertura 320dp 1.3x")
+        confereInteiro(activity.scrollUntilVisible("09:00"), "09:00 320dp 1.3x")
+        confereInteiro(activity.scrollUntilVisible("Fechamento"), "Fechamento 320dp 1.3x")
+        confereInteiro(activity.scrollUntilVisible("18:00"), "18:00 320dp 1.3x")
+
+        activity.scrollUntilClickableVisible("Tem intervalo?")
+        activity.click("Tem intervalo?")
+        confereInteiro(activity.scrollUntilVisible("Início do intervalo"), "Início do intervalo 320dp 1.3x")
+        confereInteiro(activity.scrollUntilVisible("12:00"), "12:00 320dp 1.3x")
+        confereInteiro(activity.scrollUntilVisible("Fim do intervalo"), "Fim do intervalo 320dp 1.3x")
+        confereInteiro(activity.scrollUntilVisible("13:00"), "13:00 320dp 1.3x")
+
+        activity.scrollToTop()
+        activity.scrollUntilClickableVisible("Fechamento")
+        activity.click("Fechamento")
+        activity.shows("Selecionar", "Cancelar")
+
+        val dialogBounds = roots(activity).last().boundsInRoot
+        val campos = activity.dialogTimeInputFields()
+        assertEquals("em 1.3x o seletor deve abrir TimeInput com 2 campos", 2, campos.size)
+        confereCampoHorario(campos[0], dialogBounds, "campo hora 320dp 1.3x")
+        confereCampoHorario(campos[1], dialogBounds, "campo minuto 320dp 1.3x")
+
+        check(campos[0].config[SemanticsActions.SetText].action!!.invoke(AnnotatedString("19"))) { "campo hora recusou '19'" }
+        settle()
+        activity.scrollUntilClickableVisible("Selecionar", useTopWindow = true)
+        activity.click("Selecionar")
+        activity.doesNotShow("Selecionar")
+        assertTrue(
+            "botão Fechamento deveria atualizar para 19:00; veio ${activity.buttonTexts("Fechamento")}",
+            activity.buttonTexts("Fechamento").contains("19:00"),
+        )
+    }
+
+    @Test
+    fun `item 9 at fontScale 2_0x on 320dp stacks schedule buttons and keeps TimeInput digits and actions inside dialog`() {
+        runBlocking {
+            db.dao().saveProfessional(ProfessionalEntity("p1", "Ricardo Gomes"))
+        }
+        ShellTestActivity.fontScale = 2.0f
+
+        val activity = launch(AppNavigationState().navigate(Destination.Tab(MainTab.BARBEARIA)))
+        activity.shows("Equipe")
+        activity.scrollUntilClickableVisible("Ricardo Gomes")
+        activity.click("Ricardo Gomes")
+        activity.shows("Jornada semanal")
+
+        val density = activity.resources.displayMetrics.density
+        confereInteiro(activity.scrollUntilVisible("Abertura"), "Abertura 320dp 2.0x")
+        confereInteiro(activity.scrollUntilVisible("09:00"), "09:00 320dp 2.0x")
+        confereInteiro(activity.scrollUntilVisible("Fechamento"), "Fechamento 320dp 2.0x")
+        confereInteiro(activity.scrollUntilVisible("18:00"), "18:00 320dp 2.0x")
+
+        val abertura = activity.findClickable("Abertura")
+        val fechamento = activity.findClickable("Fechamento")
+        assertTrue("em 2.0x Abertura e Fechamento ficam empilhados", fechamento.boundsInRoot.top >= abertura.boundsInRoot.bottom - 1f)
+        assertTrue("Abertura >= 48dp", abertura.size.height / density >= 47.5f)
+        assertTrue("Fechamento >= 48dp", fechamento.size.height / density >= 47.5f)
+
+        activity.scrollToTop()
+        activity.scrollUntilClickableVisible("Abertura")
+        activity.click("Abertura")
+        activity.shows("Selecionar", "Cancelar")
+
+        val dialogBounds = roots(activity).last().boundsInRoot
+        val campos = activity.dialogTimeInputFields()
+        assertEquals("em 2.0x o seletor deve abrir TimeInput com 2 campos", 2, campos.size)
+        confereCampoHorario(campos[0], dialogBounds, "campo hora 320dp 2.0x")
+        confereCampoHorario(campos[1], dialogBounds, "campo minuto 320dp 2.0x")
+
+        val cancelar = activity.scrollUntilClickableVisible("Cancelar", useTopWindow = true)
+        val selecionar = activity.scrollUntilClickableVisible("Selecionar", useTopWindow = true)
+        assertDentroDaJanela(cancelar.boundsInRoot, dialogBounds, "botão Cancelar 320dp 2.0x")
+        assertDentroDaJanela(selecionar.boundsInRoot, dialogBounds, "botão Selecionar 320dp 2.0x")
+        assertTrue("Cancelar >= 48dp", cancelar.size.height / density >= 47.5f)
+        assertTrue("Selecionar >= 48dp", selecionar.size.height / density >= 47.5f)
+        confereInteiro(activity.findUnmergedTextNode("Cancelar", onlyTopWindow = true), "texto Cancelar 320dp 2.0x")
+        confereInteiro(activity.findUnmergedTextNode("Selecionar", onlyTopWindow = true), "texto Selecionar 320dp 2.0x")
+
+        activity.scrollToTop(useTopWindow = true)
+        val horaAtual = activity.dialogTimeInputFields()[0]
+        check(horaAtual.config[SemanticsActions.SetText].action!!.invoke(AnnotatedString("10"))) { "campo hora recusou '10'" }
+        settle()
+        activity.scrollUntilClickableVisible("Selecionar", useTopWindow = true)
+        activity.click("Selecionar")
+        activity.doesNotShow("Selecionar")
+        assertTrue(
+            "botão Abertura deveria atualizar para 10:00; veio ${activity.buttonTexts("Abertura")}",
+            activity.buttonTexts("Abertura").contains("10:00"),
+        )
+    }
+
+    @Config(sdk = [34], qualifiers = "w640dp-h360dp-land-xhdpi")
+    @Test
+    fun `item 9 in landscape 640x360 scrolls DatePicker to last week in TeamSchedulePanel and NovoAgendamentoScreen`() {
+        agendaNowEpochMs = { fakeNow }
+        try {
+            runBlocking {
+                db.dao().saveClient(ClientEntity("c1", "André Lima", "34994440001"))
+                db.dao().saveProfessional(ProfessionalEntity("p1", "Ricardo Gomes"))
+                db.dao().saveService(ServiceEntity("s1", "Corte", 30, 4_500L))
+                db.dao().saveWorkingHours(WorkingHoursEntity("w1", "p1", marchMonday.dayOfWeek.value, 9 * 60, 18 * 60))
+            }
+
+            // 1) ScheduleDate em TeamSchedulePanel
+            val activity = launch(AppNavigationState().navigate(Destination.Tab(MainTab.BARBEARIA)))
+            activity.shows("Equipe")
+            activity.scrollUntilClickableVisible("Ricardo Gomes")
+            activity.click("Ricardo Gomes")
+            activity.shows("Jornada semanal")
+
+            activity.scrollUntilClickableVisible("Folgas e bloqueios")
+            activity.click("Folgas e bloqueios")
+            activity.scrollUntilClickableVisible("Data: 03/03/2031")
+            activity.click("Data: 03/03/2031")
+            activity.shows("Selecione a data", "Selecionar", "Cancelar")
+
+            val diaTeam = activity.scrollDatePickerToDay(31, 2031, "ScheduleDate paisagem")
+            check(diaTeam.config[SemanticsActions.OnClick].action!!.invoke()) { "dia 31 recusou toque em ScheduleDate" }
+            settle()
+            val dialogTeamBounds = roots(activity).last().boundsInRoot
+            val selecionarTeam = activity.findClickable("Selecionar", onlyTopWindow = true)
+            assertDentroDaJanela(selecionarTeam.boundsInRoot, dialogTeamBounds, "Selecionar ScheduleDate paisagem")
+            activity.click("Selecionar")
+            activity.doesNotShow("Selecione a data")
+            activity.shows("Data: 31/03/2031")
+
+            // 2) AgendaDatePickerDialog em NovoAgendamentoScreen
+            val booking = relaunch(AppNavigationState().navigate(Destination.NovoAgendamento(date = marchMonday.toString())))
+            booking.shows("Novo agendamento")
+
+            // Rola verticalmente até a faixa de dias (LazyRow) ficar visível e depois horizontalmente até "Outra data".
+            val mainBounds = roots(booking).first().boundsInRoot
+            for (i in 0 until 25) {
+                val row = roots(booking).first().walk().firstOrNull { node ->
+                    node.config.contains(SemanticsProperties.HorizontalScrollAxisRange) &&
+                        node.config.contains(SemanticsActions.ScrollBy)
+                }
+                if (row != null && row.boundsInRoot.top >= 0f && row.boundsInRoot.bottom <= mainBounds.bottom + 1f) {
+                    break
+                }
+                val root = roots(booking).first()
+                val scrollable = findVerticalScrollableOrNull(root) ?: break
+                val axis = scrollable.config[SemanticsProperties.VerticalScrollAxisRange]
+                val remaining = axis.maxValue() - axis.value()
+                if (remaining <= 1f) break
+                booking.scrollVerticallyBy(minOf(140f, remaining), root)
+            }
+            for (i in 0 until 20) {
+                val outraData = booking.findClickableOrNull("Outra data", roots(booking).first())
+                if (outraData != null) {
+                    val b = outraData.boundsInRoot
+                    if (b.width > 0f && b.left >= 0f && b.right <= mainBounds.right + 1f) {
+                        break
+                    }
+                }
+                val row = roots(booking).first().walk().firstOrNull { node ->
+                    node.config.contains(SemanticsProperties.HorizontalScrollAxisRange) &&
+                        node.config.contains(SemanticsActions.ScrollBy)
+                } ?: break
+                val axis = row.config[SemanticsProperties.HorizontalScrollAxisRange]
+                if (axis.maxValue() - axis.value() <= 0.01f) break
+                val ok = row.config[SemanticsActions.ScrollBy].action!!.invoke(360f, 0f)
+                if (!ok) break
+                repeat(3) { settle() }
+            }
+            booking.click("Outra data")
+            booking.shows("Selecione a data", "Selecionar", "Cancelar")
+
+            val diaAgenda = booking.scrollDatePickerToDay(31, 2031, "AgendaDatePickerDialog paisagem")
+            check(diaAgenda.config[SemanticsActions.OnClick].action!!.invoke()) { "dia 31 recusou toque em AgendaDatePickerDialog" }
+            settle()
+            val dialogAgendaBounds = roots(booking).last().boundsInRoot
+            val selecionarAgenda = booking.findClickable("Selecionar", onlyTopWindow = true)
+            assertDentroDaJanela(selecionarAgenda.boundsInRoot, dialogAgendaBounds, "Selecionar AgendaDatePickerDialog paisagem")
+            booking.click("Selecionar")
+            booking.doesNotShow("Selecione a data")
+            booking.shows("Seg, 31")
+        } finally {
+            agendaNowEpochMs = System::currentTimeMillis
+        }
+    }
+
+    @Config(sdk = [34], qualifiers = "w360dp-h800dp-xhdpi")
+    @Test
+    fun `item 9 at fontScale 1_0x on 360dp keeps schedule buttons side by side and circular TimePicker`() {
+        runBlocking {
+            db.dao().saveProfessional(ProfessionalEntity("p1", "Ricardo Gomes"))
+        }
+
+        val activity = launch(AppNavigationState().navigate(Destination.Tab(MainTab.BARBEARIA)))
+        activity.shows("Equipe")
+        activity.scrollUntilClickableVisible("Ricardo Gomes")
+        activity.click("Ricardo Gomes")
+        activity.shows("Jornada semanal", "Abertura", "Fechamento")
+
+        activity.scrollUntilClickableVisible("Abertura")
+        val abertura = activity.findClickable("Abertura").boundsInRoot
+        val fechamento = activity.findClickable("Fechamento").boundsInRoot
+        assertTrue(
+            "em 360dp/1.0x Abertura e Fechamento continuam lado a lado: abertura=$abertura, fechamento=$fechamento",
+            abs(abertura.top - fechamento.top) < 4f && fechamento.left >= abertura.right - 1f,
+        )
+
+        activity.click("Abertura")
+        activity.shows("Selecionar", "Cancelar")
+        assertTrue(
+            "em 360dp/1.0x o seletor mantém o mostrador circular (sem campos de digitação)",
+            activity.dialogTimeInputFields().isEmpty(),
+        )
+    }
+}

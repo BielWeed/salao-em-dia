@@ -6,6 +6,8 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -15,6 +17,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
@@ -49,6 +52,8 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
@@ -657,6 +662,7 @@ private fun HistoryFeedbackCard(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ReminderItemCard(
     reminder: ReminderCardModel,
@@ -664,6 +670,7 @@ private fun ReminderItemCard(
     onMarkDone: () -> Unit,
     onRequestCancel: () -> Unit,
 ) {
+    val compact = LocalDensity.current.fontScale >= 1.3f || LocalConfiguration.current.screenWidthDp < 360
     val containerColor = when (reminder.statusKind) {
         ReminderStatusKind.OVERDUE, ReminderStatusKind.PENDING -> MaterialTheme.colorScheme.surface
         ReminderStatusKind.DONE -> GuiaCardDoneBackground
@@ -706,16 +713,13 @@ private fun ReminderItemCard(
                 .padding(14.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.Top,
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                Column(
+            if (compact) {
+                FlowRow(
                     modifier = Modifier
-                        .width(64.dp)
+                        .fillMaxWidth()
                         .semantics(mergeDescendants = true) {},
-                    horizontalAlignment = Alignment.Start,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
                 ) {
                     Text(
                         text = reminder.timeLabel,
@@ -725,19 +729,19 @@ private fun ReminderItemCard(
                         color = timeColor,
                         maxLines = 1,
                         softWrap = false,
+                        modifier = Modifier.align(Alignment.CenterVertically),
                     )
                     Text(
                         text = reminder.dayLabel,
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.align(Alignment.CenterVertically),
                     )
                 }
 
                 Column(
                     modifier = Modifier
-                        .weight(1f)
+                        .fillMaxWidth()
                         .semantics(mergeDescendants = true) {},
                     verticalArrangement = Arrangement.spacedBy(3.dp),
                 ) {
@@ -745,7 +749,7 @@ private fun ReminderItemCard(
                         text = reminder.clientName,
                         style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
                         color = if (reminder.canAct) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
+                        maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
                     )
                     reminder.appointmentLabel?.let { label ->
@@ -753,8 +757,6 @@ private fun ReminderItemCard(
                             text = label,
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
                         )
                     }
                     Spacer(Modifier.height(2.dp))
@@ -772,19 +774,82 @@ private fun ReminderItemCard(
                         )
                     }
                 }
+            } else {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.Top,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .widthIn(min = 64.dp)
+                            .semantics(mergeDescendants = true) {},
+                        horizontalAlignment = Alignment.Start,
+                    ) {
+                        Text(
+                            text = reminder.timeLabel,
+                            fontSize = 20.sp,
+                            lineHeight = 24.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = timeColor,
+                            maxLines = 1,
+                            softWrap = false,
+                        )
+                        Text(
+                            text = reminder.dayLabel,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            softWrap = false,
+                        )
+                    }
+
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .semantics(mergeDescendants = true) {},
+                        verticalArrangement = Arrangement.spacedBy(3.dp),
+                    ) {
+                        Text(
+                            text = reminder.clientName,
+                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                            color = if (reminder.canAct) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        reminder.appointmentLabel?.let { label ->
+                            Text(
+                                text = label,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        Spacer(Modifier.height(2.dp))
+                        Surface(
+                            shape = BadgeShape,
+                            color = badgeBg,
+                        ) {
+                            Text(
+                                text = reminder.statusLabel,
+                                style = MaterialTheme.typography.bodySmall.copy(
+                                    fontWeight = if (reminder.statusKind == ReminderStatusKind.OVERDUE) FontWeight.Bold else FontWeight.Medium,
+                                ),
+                                color = badgeTextColor,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                            )
+                        }
+                    }
+                }
             }
 
             if (reminder.canAct) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
+                val doneButton: @Composable (Modifier) -> Unit = { buttonModifier ->
                     Button(
                         onClick = onMarkDone,
                         enabled = enabled,
-                        modifier = Modifier
-                            .weight(1f)
-                            .heightIn(min = 48.dp),
+                        modifier = buttonModifier.heightIn(min = 48.dp),
                         shape = ActionButtonShape,
                         colors = ButtonDefaults.buttonColors(
                             containerColor = BarberColors.Ok,
@@ -800,12 +865,12 @@ private fun ReminderItemCard(
                         Spacer(Modifier.width(6.dp))
                         Text("Feito", style = MaterialTheme.typography.labelLarge)
                     }
+                }
+                val cancelButton: @Composable (Modifier) -> Unit = { buttonModifier ->
                     OutlinedButton(
                         onClick = onRequestCancel,
                         enabled = enabled,
-                        modifier = Modifier
-                            .weight(1f)
-                            .heightIn(min = 48.dp),
+                        modifier = buttonModifier.heightIn(min = 48.dp),
                         shape = ActionButtonShape,
                         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                         colors = ButtonDefaults.outlinedButtonColors(
@@ -814,6 +879,23 @@ private fun ReminderItemCard(
                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
                     ) {
                         Text("Cancelar", style = MaterialTheme.typography.labelLarge)
+                    }
+                }
+                if (compact) {
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        doneButton(Modifier.fillMaxWidth())
+                        cancelButton(Modifier.fillMaxWidth())
+                    }
+                } else {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        doneButton(Modifier.weight(1f))
+                        cancelButton(Modifier.weight(1f))
                     }
                 }
             }
@@ -890,6 +972,7 @@ private fun BookingPickerButton(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun LeadTimeChipGrid(
     selectedMinutes: Int,
@@ -898,33 +981,59 @@ private fun LeadTimeChipGrid(
     onSelectPreset: (Int) -> Unit,
     onSelectCustom: () -> Unit,
 ) {
-    Column(
-        modifier = Modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        ReminderLeadOption.entries.chunked(2).forEach { rowOptions ->
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                rowOptions.forEach { option ->
-                    LeadTimeChip(
-                        label = option.label,
-                        isSelected = !customSelected && option.minutes == selectedMinutes,
-                        enabled = enabled,
-                        onClick = { onSelectPreset(option.minutes) },
-                        modifier = Modifier.weight(1f),
-                    )
+    val compact = LocalDensity.current.fontScale >= 1.3f || LocalConfiguration.current.screenWidthDp < 360
+    if (compact) {
+        FlowRow(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            ReminderLeadOption.entries.forEach { option ->
+                LeadTimeChip(
+                    label = option.label,
+                    isSelected = !customSelected && option.minutes == selectedMinutes,
+                    enabled = enabled,
+                    onClick = { onSelectPreset(option.minutes) },
+                    allowWrap = true,
+                )
+            }
+            LeadTimeChip(
+                label = "Outro",
+                isSelected = customSelected,
+                enabled = enabled,
+                onClick = onSelectCustom,
+                allowWrap = true,
+            )
+        }
+    } else {
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            ReminderLeadOption.entries.chunked(2).forEach { rowOptions ->
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    rowOptions.forEach { option ->
+                        LeadTimeChip(
+                            label = option.label,
+                            isSelected = !customSelected && option.minutes == selectedMinutes,
+                            enabled = enabled,
+                            onClick = { onSelectPreset(option.minutes) },
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
                 }
             }
+            LeadTimeChip(
+                label = "Outro",
+                isSelected = customSelected,
+                enabled = enabled,
+                onClick = onSelectCustom,
+                modifier = Modifier.fillMaxWidth(),
+            )
         }
-        LeadTimeChip(
-            label = "Outro",
-            isSelected = customSelected,
-            enabled = enabled,
-            onClick = onSelectCustom,
-            modifier = Modifier.fillMaxWidth(),
-        )
     }
 }
 
@@ -935,6 +1044,7 @@ private fun LeadTimeChip(
     enabled: Boolean,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    allowWrap: Boolean = false,
 ) {
     Surface(
         onClick = onClick,
@@ -967,8 +1077,8 @@ private fun LeadTimeChip(
                 text = label,
                 style = MaterialTheme.typography.labelLarge,
                 color = if (isSelected) MaterialTheme.colorScheme.onSecondary else MaterialTheme.colorScheme.onSurface,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
+                maxLines = if (allowWrap) Int.MAX_VALUE else 1,
+                overflow = if (allowWrap) TextOverflow.Clip else TextOverflow.Ellipsis,
             )
         }
     }

@@ -1,0 +1,428 @@
+package com.barberflow.app.ui
+
+import androidx.compose.ui.InternalComposeUiApi
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsNode
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.getOrNull
+import androidx.compose.ui.text.TextLayoutResult
+import androidx.core.graphics.Insets
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import com.barberflow.app.agenda.agendaNowEpochMs
+import com.barberflow.app.data.ClientEntity
+import com.barberflow.app.data.ProfessionalEntity
+import com.barberflow.app.data.ProfessionalServiceEntity
+import com.barberflow.app.data.ServiceEntity
+import com.barberflow.app.data.WorkingHoursEntity
+import com.barberflow.app.ui.shell.AppNavigationState
+import com.barberflow.app.ui.shell.Destination
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
+import org.robolectric.shadows.ShadowDialog
+import java.time.LocalDate
+import java.time.LocalDateTime
+import java.time.LocalTime
+import java.time.ZoneId
+
+/**
+ * Itens 2 e 10 em NovoAgendamentoScreen:
+ * - Teclado aberto ou altura < 480 dp move o rodapé para dentro do scroll, mantendo busca e confirmação alcançáveis.
+ * - Em pé (altura >= 480 dp, 360 dp, 1.0x) sem teclado, o rodapé continua fixo fora do scroll.
+ * - Resumo do rodapé não trunca o preço em tela estreita/letra grande; chip de serviço mostra duração e preço inteiros.
+ */
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+@RunWith(FreshSandboxRunner::class)
+@Config(sdk = [34], qualifiers = "w360dp-h800dp-xhdpi")
+class NovoAgendamentoTelaCortadaTest : ShellHarness() {
+    private val zone = ZoneId.of("America/Sao_Paulo")
+    private val monday = LocalDate.of(2031, 2, 3)
+    private val fakeNow = LocalDateTime.of(monday, LocalTime.of(8, 0)).atZone(zone).toInstant().toEpochMilli()
+
+    @OptIn(InternalComposeUiApi::class)
+    private fun unmergedRoots(activity: ShellTestActivity): List<SemanticsNode> {
+        val windows = listOf(activity.window.decorView) +
+            ShadowDialog.getShownDialogs().filter { it.isShowing }.mapNotNull { it.window?.decorView }
+        return windows.mapNotNull { findRoot(it)?.semanticsOwner?.unmergedRootSemanticsNode }
+            .also { check(it.isNotEmpty()) { "Compose não montou" } }
+    }
+
+    private fun ShellTestActivity.findUnmergedTextNode(expected: String): SemanticsNode =
+        unmergedRoots(this).asReversed().flatMap { it.walk().toList() }.firstOrNull { node ->
+            node.config.getOrNull(SemanticsProperties.Text).orEmpty().singleOrNull()?.text == expected
+        } ?: error("nenhum nó de texto exato '$expected'; textos: ${texts(this)}")
+
+    private fun ShellTestActivity.findClickable(label: String): SemanticsNode =
+        roots(this).asReversed().flatMap { it.walk().toList() }.firstOrNull { node ->
+            node.config.contains(SemanticsActions.OnClick) &&
+                node.walk().any { child -> child.config.getOrNull(SemanticsProperties.Text).orEmpty().any { it.text == label } }
+        } ?: error("nenhum botão '$label' na tela; textos: ${texts(this)}")
+
+    private fun ShellTestActivity.findSearchField(): SemanticsNode =
+        roots(this).first().walk().firstOrNull { node ->
+            node.config.contains(SemanticsActions.SetText) &&
+                node.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty()
+                    .contains("Buscar cliente por nome ou telefone")
+        } ?: error("nenhum campo de busca na tela; textos: ${texts(this)}")
+
+    private fun ShellTestActivity.findVerticalScrollable(): SemanticsNode =
+        roots(this).first().walk().firstOrNull { node ->
+            node.config.contains(SemanticsProperties.VerticalScrollAxisRange) &&
+                node.config.contains(SemanticsActions.ScrollBy)
+        } ?: error("nenhum contêiner rolável vertical na tela; textos: ${texts(this)}")
+
+    private fun ShellTestActivity.scrollVerticallyBy(deltaY: Float) {
+        val scrollable = findVerticalScrollable()
+        val ok = scrollable.config[SemanticsActions.ScrollBy].action!!.invoke(0f, deltaY)
+        check(ok) { "rolagem vertical recusada ($deltaY)" }
+        repeat(4) { settle() }
+    }
+
+    private fun ShellTestActivity.scrollToTop() {
+        val axis = findVerticalScrollable().config[SemanticsProperties.VerticalScrollAxisRange]
+        if (axis.value() > 1f) {
+            scrollVerticallyBy(-axis.value())
+        }
+    }
+
+    private fun ShellTestActivity.scrollToBottom() {
+        repeat(25) {
+            val axis = findVerticalScrollable().config[SemanticsProperties.VerticalScrollAxisRange]
+            val remaining = axis.maxValue() - axis.value()
+            if (remaining <= 1f) return
+            scrollVerticallyBy(minOf(240f, remaining))
+        }
+    }
+
+    private fun ShellTestActivity.scrollUntilVisible(label: String, maxBottom: Float = roots(this).first().boundsInRoot.bottom): SemanticsNode {
+        for (i in 0 until 25) {
+            val found = unmergedRoots(this).first().walk().firstOrNull { node ->
+                node.config.getOrNull(SemanticsProperties.Text).orEmpty().singleOrNull()?.text == label
+            }
+            if (found != null) {
+                val bounds = found.boundsInRoot
+                if (bounds.height > 0f && bounds.top >= 0f && bounds.bottom <= maxBottom + 1f) {
+                    return found
+                }
+            }
+            val axis = findVerticalScrollable().config[SemanticsProperties.VerticalScrollAxisRange]
+            val remaining = axis.maxValue() - axis.value()
+            if (remaining <= 1f) break
+            scrollVerticallyBy(minOf(160f, remaining))
+        }
+        return findUnmergedTextNode(label)
+    }
+
+    private fun ShellTestActivity.aplicarTeclado(alturaDp: Int) {
+        WindowCompat.setDecorFitsSystemWindows(window, false)
+        // A linha acima pede os insets de verdade (sem teclado); deixa chegarem antes, senão eles apagam os daqui.
+        settle()
+        val density = resources.displayMetrics.density
+        val insets = WindowInsetsCompat.Builder()
+            .setInsets(WindowInsetsCompat.Type.ime(), Insets.of(0, 0, 0, (alturaDp * density).toInt()))
+            .build()
+        window.decorView.dispatchApplyWindowInsets(insets.toWindowInsets()!!)
+        settle()
+        val formulario = findVerticalScrollable().boundsInRoot
+        val topoDoTeclado = roots(this).first().boundsInRoot.bottom - alturaDp * density
+        assertTrue("o teclado simulado não chegou à tela: formulário=$formulario, teclado=$topoDoTeclado", formulario.bottom <= topoDoTeclado + 1f)
+    }
+
+    private fun layoutMedido(node: SemanticsNode): TextLayoutResult {
+        val results = mutableListOf<TextLayoutResult>()
+        val ok = node.config.getOrNull(SemanticsActions.GetTextLayoutResult)?.action?.invoke(results) == true
+        assertTrue("esperava obter TextLayoutResult", ok && results.isNotEmpty())
+        return results.first()
+    }
+
+    private fun confereInteiro(node: SemanticsNode, onde: String) {
+        val layout = layoutMedido(node)
+        val texto = layout.layoutInput.text.text
+        val linhas = 0 until layout.lineCount
+        val maiorLinha = linhas.maxOf { layout.getLineRight(it) - layout.getLineLeft(it) }
+        assertTrue(
+            "$onde: '$texto' cortado (caixa=${layout.size}, maiorLinha=$maiorLinha, linhas=${layout.lineCount})",
+            !layout.didOverflowHeight &&
+                maiorLinha <= layout.size.width + 1f &&
+                linhas.none { layout.isLineEllipsized(it) } &&
+                layout.getLineEnd(layout.lineCount - 1) == texto.length,
+        )
+        for (linha in 0 until layout.lineCount - 1) {
+            val fim = layout.getLineEnd(linha)
+            assertFalse(
+                "$onde: palavra partida em '$texto' na posição $fim",
+                fim in 1 until texto.length && texto[fim - 1].isLetterOrDigit() && texto[fim].isLetterOrDigit(),
+            )
+        }
+    }
+
+    private fun assertDentroDaArea(bounds: Rect, janela: Rect, limiteInferior: Float, onde: String) {
+        assertTrue(
+            "$onde: fora da área visível (bounds=$bounds, janela=$janela, limiteInferior=$limiteInferior)",
+            bounds.width > 0f &&
+                bounds.height > 0f &&
+                bounds.left >= janela.left - 1f &&
+                bounds.right <= janela.right + 1f &&
+                bounds.top >= janela.top - 1f &&
+                bounds.bottom <= limiteInferior + 1f,
+        )
+    }
+
+    private fun <T> awaitDb(read: suspend () -> T, ok: (T) -> Boolean): T {
+        var value = runBlocking { read() }
+        var tries = 0
+        while (!ok(value) && tries++ < 40) {
+            Thread.sleep(25)
+            settle()
+            value = runBlocking { read() }
+        }
+        return value
+    }
+
+    @Config(sdk = [34], qualifiers = "w640dp-h360dp-land-xhdpi")
+    @Test
+    fun `item 2 landscape with 180dp keyboard keeps search visible and scrolls to Confirmar agendamento`() {
+        agendaNowEpochMs = { fakeNow }
+        try {
+            runBlocking {
+                db.dao().saveClient(ClientEntity("c1", "Renato Duarte", "34991110001"))
+                db.dao().saveProfessional(ProfessionalEntity("p1", "Fábio"))
+                db.dao().saveService(ServiceEntity("s1", "Corte", 30, 4_500L))
+                db.dao().saveProfessionalService(ProfessionalServiceEntity("p1", "s1")) // Salão: profissional só atende o que está marcado.
+                db.dao().saveWorkingHours(WorkingHoursEntity("w1", "p1", monday.dayOfWeek.value, 9 * 60, 18 * 60))
+            }
+
+            val activity = launch(AppNavigationState().navigate(Destination.NovoAgendamento(date = monday.toString())))
+            activity.shows("Novo agendamento", "Renato Duarte")
+            activity.aplicarTeclado(180)
+
+            val density = activity.resources.displayMetrics.density
+            val janela = roots(activity).first().boundsInRoot
+            val topoDoTeclado = janela.bottom - 180f * density
+
+            val busca = activity.findSearchField().boundsInRoot
+            assertTrue(
+                "campo de busca precisa ficar inteiro acima do teclado em paisagem: busca=$busca, teclado=$topoDoTeclado",
+                busca.height >= 48f * density - 1f && busca.bottom <= topoDoTeclado + 1f,
+            )
+
+            activity.scrollUntilVisible("Renato Duarte", maxBottom = topoDoTeclado)
+            activity.click("Renato Duarte")
+            activity.scrollUntilVisible("10:00", maxBottom = topoDoTeclado)
+            activity.click("10:00")
+
+            activity.scrollToBottom()
+            val confirmar = activity.findClickable("Confirmar agendamento")
+            assertDentroDaArea(confirmar.boundsInRoot, janela, topoDoTeclado, "Confirmar agendamento paisagem com teclado")
+            assertTrue("botão precisa manter altura >= 56dp", confirmar.boundsInRoot.height >= 55f * density)
+
+            activity.click("Confirmar agendamento")
+            val saved = awaitDb({ db.dao().appointments().first() }, { it.size == 1 })
+            assertEquals("c1", saved.single().clientId)
+        } finally {
+            agendaNowEpochMs = System::currentTimeMillis
+        }
+    }
+
+    @Config(sdk = [34], qualifiers = "w360dp-h640dp-xhdpi")
+    @Test
+    fun `item 2 portrait with keyboard at fontScale 2_0x keeps search focused and scrolls to Confirmar agendamento`() {
+        agendaNowEpochMs = { fakeNow }
+        try {
+            runBlocking {
+                db.dao().saveClient(ClientEntity("c1", "Helena Vasconcelos", "34991110002"))
+                db.dao().saveProfessional(ProfessionalEntity("p1", "Fábio"))
+                db.dao().saveService(ServiceEntity("s1", "Corte", 30, 4_500L))
+                db.dao().saveProfessionalService(ProfessionalServiceEntity("p1", "s1")) // Salão: profissional só atende o que está marcado.
+                db.dao().saveWorkingHours(WorkingHoursEntity("w1", "p1", monday.dayOfWeek.value, 9 * 60, 18 * 60))
+            }
+
+            ShellTestActivity.fontScale = 2.0f
+            val activity = launch(AppNavigationState().navigate(Destination.NovoAgendamento(date = monday.toString())))
+            activity.shows("Novo agendamento", "Helena Vasconcelos")
+
+            val buscaAntes = activity.findSearchField()
+            val focoAcao = buscaAntes.config.getOrNull(SemanticsActions.RequestFocus)?.action
+                ?: buscaAntes.config.getOrNull(SemanticsActions.OnClick)?.action
+            check(focoAcao != null && focoAcao.invoke()) { "campo de busca recusou foco" }
+            settle()
+            val idAntes = buscaAntes.id
+
+            activity.aplicarTeclado(300)
+
+            val density = activity.resources.displayMetrics.density
+            val janela = roots(activity).first().boundsInRoot
+            val topoDoTeclado = janela.bottom - 300f * density
+
+            val buscaDepois = activity.findSearchField()
+            assertEquals("campo de busca não pode ser recriado ao mover o rodapé para o scroll", idAntes, buscaDepois.id)
+            assertEquals("campo de busca precisa manter o foco com teclado aberto", true, buscaDepois.config.getOrNull(SemanticsProperties.Focused))
+            assertTrue(
+                "campo de busca precisa ficar inteiro acima do teclado em 2.0x: ${buscaDepois.boundsInRoot}, teclado=$topoDoTeclado",
+                buscaDepois.boundsInRoot.height >= 48f * density - 1f && buscaDepois.boundsInRoot.bottom <= topoDoTeclado + 1f,
+            )
+
+            activity.scrollUntilVisible("Helena Vasconcelos", maxBottom = topoDoTeclado)
+            activity.click("Helena Vasconcelos")
+            activity.scrollUntilVisible("10:00", maxBottom = topoDoTeclado)
+            activity.click("10:00")
+
+            activity.scrollToBottom()
+            val confirmar = activity.findClickable("Confirmar agendamento")
+            assertDentroDaArea(confirmar.boundsInRoot, janela, topoDoTeclado, "Confirmar agendamento em pé 2.0x com teclado")
+
+            activity.click("Confirmar agendamento")
+            val saved = awaitDb({ db.dao().appointments().first() }, { it.size == 1 })
+            assertEquals("c1", saved.single().clientId)
+        } finally {
+            agendaNowEpochMs = System::currentTimeMillis
+        }
+    }
+
+    @Config(sdk = [34], qualifiers = "w320dp-h568dp-xhdpi")
+    @Test
+    fun `item 10 narrow 320dp at 1_0x shows full long service name duration and price before and after selection`() {
+        agendaNowEpochMs = { fakeNow }
+        try {
+            val longLabel = "Corte degradê navalhado + barba completa · 45 min · R$ 75"
+            runBlocking {
+                db.dao().saveClient(ClientEntity("c1", "César Nogueira", "34991110003"))
+                db.dao().saveProfessional(ProfessionalEntity("p1", "Fábio"))
+                db.dao().saveService(ServiceEntity("s1", "Barba", 20, 3_000L))
+                db.dao().saveProfessionalService(ProfessionalServiceEntity("p1", "s1")) // Salão: profissional só atende o que está marcado.
+                db.dao().saveService(ServiceEntity("s2", "Corte degradê navalhado + barba completa", 45, 7_500L))
+                db.dao().saveProfessionalService(ProfessionalServiceEntity("p1", "s2")) // Salão: profissional só atende o que está marcado.
+                db.dao().saveWorkingHours(WorkingHoursEntity("w1", "p1", monday.dayOfWeek.value, 9 * 60, 18 * 60))
+            }
+
+            val activity = launch(AppNavigationState().navigate(Destination.NovoAgendamento(date = monday.toString())))
+            activity.shows("Novo agendamento", longLabel)
+
+            val chipAntes = activity.scrollUntilVisible(longLabel)
+            confereInteiro(chipAntes, "chip serviço longo 320dp 1.0x (não selecionado)")
+
+            activity.click(longLabel)
+            val chipDepois = activity.findUnmergedTextNode(longLabel)
+            confereInteiro(chipDepois, "chip serviço longo 320dp 1.0x (selecionado)")
+            assertEquals(true, activity.findClickable(longLabel).config.getOrNull(SemanticsProperties.Selected))
+        } finally {
+            agendaNowEpochMs = System::currentTimeMillis
+        }
+    }
+
+    @Config(sdk = [34], qualifiers = "w320dp-h568dp-xhdpi")
+    @Test
+    fun `item 10 narrow 320dp at fontScale 1_3x shows full service chip duration and price`() {
+        agendaNowEpochMs = { fakeNow }
+        try {
+            val serviceLabel = "Corte + barba + sobrancelha · 45 min · R$ 75"
+            runBlocking {
+                db.dao().saveClient(ClientEntity("c1", "César Nogueira", "34991110003"))
+                db.dao().saveProfessional(ProfessionalEntity("p1", "Fábio"))
+                db.dao().saveService(ServiceEntity("s1", "Corte + barba + sobrancelha", 45, 7_500L))
+                db.dao().saveProfessionalService(ProfessionalServiceEntity("p1", "s1")) // Salão: profissional só atende o que está marcado.
+                db.dao().saveWorkingHours(WorkingHoursEntity("w1", "p1", monday.dayOfWeek.value, 9 * 60, 18 * 60))
+            }
+
+            ShellTestActivity.fontScale = 1.3f
+            val activity = launch(AppNavigationState().navigate(Destination.NovoAgendamento(date = monday.toString())))
+            activity.shows("Novo agendamento", serviceLabel)
+
+            val chipNode = activity.scrollUntilVisible(serviceLabel)
+            confereInteiro(chipNode, "chip serviço 320dp 1.3x")
+            assertEquals(true, activity.findClickable(serviceLabel).config.getOrNull(SemanticsProperties.Selected))
+        } finally {
+            agendaNowEpochMs = System::currentTimeMillis
+        }
+    }
+
+    @Config(sdk = [34], qualifiers = "w320dp-h568dp-xhdpi")
+    @Test
+    fun `item 2 and 10 narrow 320dp at fontScale 2_0x show full service chip, summary price and Confirmar agendamento`() {
+        agendaNowEpochMs = { fakeNow }
+        try {
+            val serviceLabel = "Corte + barba + sobrancelha · 45 min · R$ 99.999,99"
+            val expectedSummary = "Hoje, 3 de fev · 14:15 às 15:00 · R$ 99.999,99"
+            runBlocking {
+                db.dao().saveClient(ClientEntity("c1", "César Nogueira", "34991110003"))
+                db.dao().saveProfessional(ProfessionalEntity("p1", "Fábio"))
+                db.dao().saveService(ServiceEntity("s1", "Corte + barba + sobrancelha", 45, 9_999_999L))
+                db.dao().saveProfessionalService(ProfessionalServiceEntity("p1", "s1")) // Salão: profissional só atende o que está marcado.
+                db.dao().saveWorkingHours(WorkingHoursEntity("w1", "p1", monday.dayOfWeek.value, 9 * 60, 18 * 60))
+            }
+
+            ShellTestActivity.fontScale = 2.0f
+            val activity = launch(
+                AppNavigationState().navigate(
+                    Destination.NovoAgendamento(date = monday.toString(), time = "14:15"),
+                ),
+            )
+            activity.shows("Novo agendamento", serviceLabel, expectedSummary)
+
+            val chipNode = activity.scrollUntilVisible(serviceLabel)
+            confereInteiro(chipNode, "chip serviço 320dp 2.0x")
+
+            val summaryNode = activity.findUnmergedTextNode(expectedSummary)
+            confereInteiro(summaryNode, "resumo com preço no rodapé 320dp 2.0x")
+
+            activity.scrollToTop()
+            activity.scrollUntilVisible("César Nogueira")
+            activity.click("César Nogueira")
+
+            val janela = roots(activity).first().boundsInRoot
+            val confirmar = activity.findClickable("Confirmar agendamento")
+            assertDentroDaArea(confirmar.boundsInRoot, janela, janela.bottom, "Confirmar agendamento 320dp 2.0x")
+
+            activity.click("Confirmar agendamento")
+            val saved = awaitDb({ db.dao().appointments().first() }, { it.size == 1 })
+            assertEquals("c1", saved.single().clientId)
+        } finally {
+            agendaNowEpochMs = System::currentTimeMillis
+        }
+    }
+
+    @Test
+    fun `item 2 and 10 portrait 360dp at 1_0x keeps footer fixed outside scroll and shows full long service chip`() {
+        agendaNowEpochMs = { fakeNow }
+        try {
+            val longLabel = "Corte degradê navalhado + barba completa · 45 min · R$ 75"
+            runBlocking {
+                for (i in 1..8) {
+                    db.dao().saveClient(ClientEntity("c$i", "Cliente Teste $i", "3499000000$i"))
+                }
+                db.dao().saveProfessional(ProfessionalEntity("p1", "Fábio"))
+                db.dao().saveService(ServiceEntity("s1", "Corte degradê navalhado + barba completa", 45, 7_500L))
+                db.dao().saveProfessionalService(ProfessionalServiceEntity("p1", "s1")) // Salão: profissional só atende o que está marcado.
+                db.dao().saveWorkingHours(WorkingHoursEntity("w1", "p1", monday.dayOfWeek.value, 9 * 60, 18 * 60))
+            }
+
+            val activity = launch(AppNavigationState().navigate(Destination.NovoAgendamento(date = monday.toString())))
+            activity.shows("Novo agendamento", "Confirmar agendamento", longLabel)
+
+            val janela = roots(activity).first().boundsInRoot
+            val antes = activity.findClickable("Confirmar agendamento").boundsInRoot
+            assertDentroDaArea(antes, janela, janela.bottom, "rodapé fixo antes de rolar")
+
+            activity.scrollVerticallyBy(300f * activity.resources.displayMetrics.density)
+            val scrollAtual = activity.findVerticalScrollable().config[SemanticsProperties.VerticalScrollAxisRange].value()
+            assertTrue("formulário precisa ter rolado; scroll=$scrollAtual", scrollAtual > 0f)
+
+            val depois = activity.findClickable("Confirmar agendamento").boundsInRoot
+            assertEquals("em pé sem teclado o rodapé continua fixo no mesmo lugar", antes, depois)
+
+            activity.scrollToTop()
+            val chipNode = activity.scrollUntilVisible(longLabel, maxBottom = depois.top)
+            confereInteiro(chipNode, "chip serviço longo 360dp 1.0x")
+        } finally {
+            agendaNowEpochMs = System::currentTimeMillis
+        }
+    }
+}

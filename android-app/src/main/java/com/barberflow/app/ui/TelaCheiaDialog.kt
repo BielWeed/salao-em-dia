@@ -64,11 +64,22 @@ fun TelaCheiaDialog(
 
 /**
  * Pede à janela do Dialog a tela inteira, sem se encaixar entre as barras do sistema, e acerta a cor dos ícones das barras.
- * Só do Android 15 em diante: antes disso o Dialog já ficava certo e não se mexe no que funciona. Pode rodar várias vezes
- * (a janela só é atualizada se faltar algo).
+ * A tela inteira é só do Android 15 em diante: antes disso o Dialog já ficava certo. Do Android 11 ao 14 acerta só o teclado.
+ * Pode rodar várias vezes (a janela só é atualizada se faltar algo).
  */
 internal fun Window.prepararTelaCheia(iconesEscurosNaBarraDeStatus: Boolean) {
-    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.VANILLA_ICE_CREAM) return
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.VANILLA_ICE_CREAM) {
+        // Android 11 a 14: sem isto o sistema sobe a janela E o `imePadding` sobe o conteúdo, e a tela sobe duas vezes. O tipo
+        // fica explícito porque, com ADJUST_RESIZE e nada definido, o sistema junta o teclado a ele: a janela encolhe, o Compose
+        // continua medindo a tela toda e o teclado cobre o campo. Medido no Android 14 (22/12/2026). Do 10 para trás esse tipo
+        // não existe e o próprio Compose já pede ADJUST_RESIZE: fica como estava, sem medição com teclado de verdade.
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            @Suppress("DEPRECATION")
+            setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
+            attributes = attributes.apply { fitInsetsTypes = android.view.WindowInsets.Type.systemBars() }
+        }
+        return
+    }
     @Suppress("DEPRECATION")
     val pedido = WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or WindowManager.LayoutParams.FLAG_LAYOUT_INSET_DECOR
     val antes = attributes

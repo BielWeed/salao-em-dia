@@ -7,7 +7,9 @@ import android.app.NotificationManager
 import android.content.Context
 import android.database.sqlite.SQLiteException
 import androidx.room.Room
+import androidx.sqlite.db.SupportSQLiteDatabase
 import androidx.sqlite.db.SupportSQLiteOpenHelper
+import androidx.sqlite.db.framework.FrameworkSQLiteOpenHelperFactory
 import androidx.test.core.app.ApplicationProvider
 import com.barberflow.app.LocalDataTransfer
 import com.barberflow.app.messaging.BrokenDisk
@@ -128,6 +130,48 @@ class DanoNoBancoBordasTest {
 
         assertEquals(primeiro, nomesGuardados())
         assertTrue(principal.exists())
+    }
+
+    @Test fun `aviso atrasado da conexao velha em outro involucro nao leva o arquivo novo`() {
+        semear()
+        lateinit var guarda: SupportSQLiteOpenHelper.Callback
+        val db = Room.databaseBuilder(context, AppDatabase::class.java, "barber-flow.db")
+            .openHelperFactory { c ->
+                guarda = BancoDanificado.Guarda(c.context, c.name, c.callback)
+                FrameworkSQLiteOpenHelperFactory().create(
+                    SupportSQLiteOpenHelper.Configuration.builder(c.context).name(c.name).callback(guarda).build(),
+                )
+            }
+            .build().also { aberto = it }
+        val velha = db.openHelper.writableDatabase
+        guarda.onCorruption(velha)
+        val primeiro = nomesGuardados()
+        assertTrue(consultar(db).getOrThrow().isEmpty())
+        runBlocking { db.dao().saveClient(ClientEntity("cli-2", "Cliente Novo", "(11) 90000-1002")) }
+
+        val outro = object : SupportSQLiteDatabase by velha {}
+        assertFalse("a conexão velha já fechou", outro.isOpen)
+        guarda.onCorruption(outro)
+
+        assertEquals(primeiro, nomesGuardados())
+        assertEquals(listOf("Cliente Novo"), consultar(db).getOrThrow().map { it.name })
+    }
+
+    @Test fun `escolha que nao grava no disco pode ser repetida`() {
+        semear()
+        estragarCabecalho()
+        assertTrue(consultar(abrir()).getOrThrow().isEmpty())
+        val vista = requireNotNull(BancoDanificado.observar(context).value)
+        val disco = BrokenDisk(marca)
+        disco.breakIt()
+
+        BancoDanificado.tirar(context, vista)
+        assertEquals("sem gravar, a tela continua", vista, BancoDanificado.observar(context).value)
+
+        disco.heal()
+        BancoDanificado.tirar(context, vista)
+        assertNull("a segunda tentativa tem de valer", BancoDanificado.observar(context).value)
+        assertNull(marca.getString("arquivo", null))
     }
 
     @Test fun `terceira corrupcao mantem so os dois conjuntos mais novos`() {

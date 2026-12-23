@@ -788,8 +788,9 @@ class ClientesAcoesTest {
         val marcadorId = preBlockId("k-caio")
         dao.saveMessagingBinding(conversa(brunoId, "Caio", null, paused = true, blocked = true))
         dao.saveMessagingBinding(conversa(marcadorId, "Caio", null, paused = true, blocked = true, lastSeenAt = 0L))
-        // Contato com vários números: junto: prova que o marcador e a conversa são da mesma pessoa.
+        // Contato com vários números: junto: + marcado: provam que o marcador e a conversa são da mesma pessoa.
         dao.insertEvent(InboundEventEntity(variosEventKey(marcadorId), now))
+        dao.insertEvent(InboundEventEntity(marcadoEventKey(marcadorId), now))
         dao.insertEvent(InboundEventEntity(juntoEventKey(marcadorId, brunoId), now))
         db.openHelper.writableDatabase.execSQL(
             "CREATE TRIGGER nao_apaga_marcador BEFORE DELETE ON messaging_bindings BEGIN SELECT RAISE(ABORT, 'falha de teste'); END",
@@ -907,6 +908,7 @@ class ClientesAcoesTest {
         dao.saveMessagingBinding(conversa(gustavoId, "Caio", null, paused = true, blocked = true))
         dao.saveMessagingBinding(conversa(mCaio, "Caio", null, paused = true, blocked = true, lastSeenAt = 0L))
         dao.insertEvent(InboundEventEntity(variosEventKey(mCaio), now))
+        dao.insertEvent(InboundEventEntity(marcadoEventKey(mCaio), now))
         dao.insertEvent(InboundEventEntity(juntoEventKey(mCaio, felipeId), now))
         dao.insertEvent(InboundEventEntity(juntoEventKey(mCaio, gustavoId), now))
 
@@ -962,6 +964,35 @@ class ClientesAcoesTest {
         assertEquals(0, dao.inboundEventCount(marcadoEventKey(marcadorAnaA)))
         assertEquals(0, dao.inboundEventCount(juntoEventKey(marcadorAnaA, anaA1)))
         assertFalse(acoes.marcadorQueFicou(listOf(anaA1, marcadorAnaA)))
+    }
+
+    @Test
+    fun `old marker for several numbers without marcado does not trust junto`() = runBlocking {
+        // 1. Marcador antigo sem marcado: com varios: + junto: (ex.: gravado só por nome até a 0.5.48): fica protegido.
+        val chatLucas = "wa:" + "a".repeat(64)
+        val mLucas = preBlockId("k-lucas-legado")
+        dao.saveMessagingBinding(conversa(chatLucas, "Lucas", null, paused = true, blocked = true))
+        dao.saveMessagingBinding(conversa(mLucas, "Lucas", null, paused = true, blocked = true, lastSeenAt = 0L))
+        dao.insertEvent(InboundEventEntity(variosEventKey(mLucas), at("08:00")))
+        dao.insertEvent(InboundEventEntity(juntoEventKey(mLucas, chatLucas), at("08:05")))
+
+        assertEquals(1, acoes.desbloquear(listOf(chatLucas, mLucas), at("09:12")))
+        assertFalse(requireNotNull(dao.messagingBinding(chatLucas)).blocked)
+        assertNotNull("marcador antigo com varios: sem marcado: não pode ser apagado", dao.messagingBinding(mLucas))
+        assertTrue(acoes.marcadorQueFicou(listOf(chatLucas, mLucas)))
+
+        // 2. Controle: marcador antigo sem marcado: e sem varios:, única conversa sem cliente na barbearia + junto: solta os dois.
+        val chatNando = "wa:" + "e".repeat(64)
+        val mNando = preBlockId("k-nando-legado")
+        dao.saveMessagingBinding(conversa(chatNando, "Nando", null, paused = true, blocked = true))
+        dao.saveMessagingBinding(conversa(mNando, "Nando", null, paused = true, blocked = true, lastSeenAt = 0L))
+        dao.insertEvent(InboundEventEntity(juntoEventKey(mNando, chatNando), at("08:20")))
+
+        assertEquals(2, acoes.desbloquear(listOf(chatNando, mNando), at("09:15")))
+        assertFalse(requireNotNull(dao.messagingBinding(chatNando)).blocked)
+        assertNull(dao.messagingBinding(mNando))
+        assertEquals(0, dao.inboundEventCount(juntoEventKey(mNando, chatNando)))
+        assertFalse(acoes.marcadorQueFicou(listOf(chatNando, mNando)))
     }
 
     @Test

@@ -5,6 +5,7 @@ import android.app.AlarmManager
 import android.app.Notification
 import android.app.NotificationManager
 import android.content.Context
+import android.content.Intent
 import android.provider.Settings
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
@@ -191,6 +192,8 @@ class PaidRobotTest {
 
     @Test fun `wrong phone date past the expiry keeps the watchdog, which recovers by itself or confirms the expiry`() {
         var uptimeMs = 0L
+        var starts = 0
+        KeepAlive.starter = { _, _ -> starts++ }
         controller = ActivationController(store, keys.verifier, { device }, clockStore, uptime = { uptimeMs }) { now }
         runBlocking { controller.initialize() }
         ActivationRuntime.setForTest(controller)
@@ -200,12 +203,21 @@ class PaidRobotTest {
         RobotWatchdog.run(context)
         assertEquals(RobotAlerts.TEXT_PLANO_VENCIDO, requireNotNull(alert()).text())
         assertEquals("a data pode estar errada: o vigia continua", 1, alarms().size)
+        assertEquals("sem licença o modo robô ligado não sobe", 0, starts)
+        assertNotNull("sem licença o vigia para o modo robô ligado", shadowOf(RuntimeEnvironment.getApplication()).nextStoppedService)
 
         now = t0.plus(Duration.ofHours(1))
         RobotWatchdog.run(context)
         assertNull("data corrigida: o aviso sai sem ninguém abrir o app", alert())
         assertTrue(readLicenseFromActivation(context))
         assertEquals(1, alarms().size)
+        assertEquals("data corrigida: o vigia religa o modo robô ligado", 1, starts)
+        KeepAlive.startHandled()
+
+        // Rodada comum seguinte não chama KeepAlive.start de novo.
+        now = t0.plus(Duration.ofHours(1)).plus(Duration.ofMinutes(10))
+        RobotWatchdog.run(context)
+        assertEquals("rodada comum não religa o modo robô ligado", 1, starts)
 
         // Celular guardado por dias: o plano venceu de verdade, e o vigia só se desliga depois de confirmar.
         now = expires.plus(Duration.ofDays(3))
@@ -217,8 +229,36 @@ class PaidRobotTest {
             RobotWatchdog.run(context)
         }
         assertTrue("vencimento confirmado: o vigia se desliga", alarms().isEmpty())
+        assertEquals(1, starts)
         now = t0.plus(Duration.ofHours(2))
         assertFalse("atrasar o relógio não devolve dias", readLicenseFromActivation(context))
+    }
+
+    @Test fun `fixing a wrong phone date brings the robot back at once and any other clock change does nothing`() {
+        var starts = 0
+        KeepAlive.starter = { _, _ -> starts++ }
+        controller = ActivationController(store, keys.verifier, { device }, clockStore, uptime = { 0L }) { now }
+        runBlocking { controller.initialize() }
+        ActivationRuntime.setForTest(controller)
+        val expires = activatePaid(1)
+        fun horaMudou() = RobotWatchdogReceiver().onReceive(context, Intent(Intent.ACTION_TIME_CHANGED))
+
+        horaMudou()
+        assertEquals("robô normal: a hora mudar não mexe em nada", 0, starts)
+        assertTrue(alarms().isEmpty())
+
+        now = expires.plus(Duration.ofDays(3))
+        RobotWatchdog.run(context)
+        assertNotNull(alert())
+        horaMudou()
+        assertNotNull("ainda com a data errada: o aviso fica", alert())
+        assertEquals(0, starts)
+
+        now = t0.plus(Duration.ofHours(1))
+        horaMudou()
+        assertNull("data corrigida: o aviso sai na hora", alert())
+        assertEquals("e o modo robô ligado volta", 1, starts)
+        assertEquals(1, alarms().size)
     }
 
     @Test fun `the paid-ended alert survives clearIfRunning without license and clears on activation`() {

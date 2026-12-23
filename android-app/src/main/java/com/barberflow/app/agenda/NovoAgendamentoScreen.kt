@@ -11,10 +11,12 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -45,6 +47,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableLongStateOf
@@ -55,6 +58,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
@@ -404,6 +409,157 @@ internal fun NovoAgendamentoScreen(
     }
     val filteredClients = remember(selectableClients, clientSearch) { filterClients(selectableClients, clientSearch) }
 
+    val density = LocalDensity.current
+    val imeInsets = WindowInsets.ime
+    // Com teclado aberto ou tela baixa o rodapé entra no scroll; derivedStateOf evita recompor a cada quadro da animação.
+    val imeOpen by remember(imeInsets, density) { derivedStateOf { imeInsets.getBottom(density) > 0 } }
+    val scrollFooter = LocalConfiguration.current.screenHeightDp < 480 || imeOpen
+    val confirmFooter: @Composable () -> Unit = {
+        Surface(color = MaterialTheme.colorScheme.surface) {
+            Column(modifier = Modifier.fillMaxWidth()) {
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .then(if (imeOpen) Modifier else Modifier.navigationBarsPadding())
+                        .padding(horizontal = 24.dp, vertical = 16.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    val summaryText = if (selectedService != null && readySlot != null) {
+                        formatBookingSummaryLine(
+                            date = selectedDate,
+                            today = today,
+                            startTime = readySlot,
+                            durationMinutes = selectedService.durationMinutes,
+                            priceCents = selectedService.priceCents,
+                        )
+                    } else {
+                        "Escolha cliente, serviço, profissional e horário"
+                    }
+                    Text(
+                        text = summaryText,
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = if (readySlot != null && selectedService != null) FontWeight.Medium else FontWeight.Normal,
+                        color = if (readySlot != null && selectedService != null) {
+                            MaterialTheme.colorScheme.onSurface
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        },
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    reserveError?.takeIf { it.isNotBlank() }?.let { message ->
+                        Text(
+                            text = message,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error,
+                            textAlign = TextAlign.Center,
+                            // Lido em voz alta pelo TalkBack, como a faixa fazia antes.
+                            modifier = Modifier.fillMaxWidth().semantics { liveRegion = LiveRegionMode.Assertive },
+                        )
+                    }
+                    val canSave = !host.busy &&
+                        selectedClient != null &&
+                        selectedProfessional != null &&
+                        selectedService != null &&
+                        performs(selectedProfessional.id, selectedService.id, data.professionalServices) &&
+                        readySlot != null
+                    Button(
+                        onClick = {
+                            if (host.busy) return@Button
+                            val client = selectedClient ?: return@Button
+                            val professional = selectedProfessional ?: return@Button
+                            val service = selectedService ?: return@Button
+                            val slot = readySlot ?: return@Button
+                            val date = selectedDate
+                            val apptId = pendingAppointmentId
+                            reserveError = null
+                            savingAppointmentId = apptId
+                            host.execute {
+                                val startEpochMs = unambiguousEpochMs(date, slot, zone)
+                                val currentNow = agendaNowEpochMs()
+                                if (startEpochMs == null) {
+                                    withContext(Dispatchers.Main) {
+                                        if (savingAppointmentId == apptId) savingAppointmentId = null
+                                        nowEpochMs = currentNow
+                                        selectedTimeText = ""
+                                        reserveError = encaixeMensagemErro(EncaixeResultado.ForaDoExpediente)
+                                    }
+                                    ""
+                                } else if (startEpochMs <= currentNow) {
+                                    withContext(Dispatchers.Main) {
+                                        if (savingAppointmentId == apptId) savingAppointmentId = null
+                                        nowEpochMs = currentNow
+                                        selectedTimeText = ""
+                                        reserveError = PAST_SLOT_ERROR_MESSAGE
+                                    }
+                                    ""
+                                } else {
+                                    val saved = try {
+                                        // Sobrevive ao giro enquanto grava; na tela recriada, savingAppointmentId fecha a tela quando chegar.
+                                        withContext(NonCancellable) {
+                                            BookingStore(db).reserve(
+                                                AppointmentEntity(
+                                                    id = apptId,
+                                                    clientId = client.id,
+                                                    professionalId = professional.id,
+                                                    serviceId = service.id,
+                                                    startsAtEpochMs = startEpochMs,
+                                                    endsAtEpochMs = startEpochMs + service.durationMinutes * 60_000L,
+                                                    status = STATUS_CONFIRMED,
+                                                    priceCents = service.priceCents,
+                                                ),
+                                            )
+                                        }
+                                    } catch (error: Exception) {
+                                        if (error !is CancellationException) {
+                                            withContext(Dispatchers.Main) {
+                                                if (savingAppointmentId == apptId) savingAppointmentId = null
+                                            }
+                                        }
+                                        throw error
+                                    }
+                                    if (saved) {
+                                        withContext(Dispatchers.Main) {
+                                            savingAppointmentId = null
+                                            pendingAppointmentId = UUID.randomUUID().toString()
+                                            reserveError = null
+                                            onBack()
+                                        }
+                                        "Agendamento salvo."
+                                    } else {
+                                        val message = manualReserveFailureMessage(db, professional.id, service.id)
+                                        withContext(Dispatchers.Main) {
+                                            if (savingAppointmentId == apptId) savingAppointmentId = null
+                                            reserveError = message
+                                        }
+                                        ""
+                                    }
+                                }
+                            }
+                        },
+                        enabled = canSave,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 56.dp),
+                        shape = MaterialTheme.shapes.medium,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = MaterialTheme.colorScheme.primary,
+                            contentColor = MaterialTheme.colorScheme.onPrimary,
+                        ),
+                    ) {
+                        Text(
+                            text = "Confirmar agendamento",
+                            style = MaterialTheme.typography.titleMedium,
+                            textAlign = TextAlign.Center,
+                        )
+                    }
+                }
+            }
+        }
+    }
+
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -442,7 +598,7 @@ internal fun NovoAgendamentoScreen(
                 .weight(1f)
                 .fillMaxWidth()
                 .verticalScroll(rememberScrollState())
-                .padding(vertical = 8.dp),
+                .padding(top = 8.dp, bottom = if (scrollFooter) 0.dp else 8.dp),
             verticalArrangement = Arrangement.spacedBy(20.dp),
         ) {
             // --- Cliente ---
@@ -523,6 +679,7 @@ internal fun NovoAgendamentoScreen(
                                 label = "${service.name} · ${service.durationMinutes} min · ${formatPriceBrl(service.priceCents)}",
                                 selected = service.id == serviceId,
                                 enabled = !host.busy,
+                                maxLines = Int.MAX_VALUE,
                                 onClick = {
                                     serviceId = service.id
                                     encaixeError = null
@@ -744,154 +901,15 @@ internal fun NovoAgendamentoScreen(
                 }
             }
 
-            Spacer(Modifier.height(8.dp))
+            if (scrollFooter) {
+                confirmFooter()
+            } else {
+                Spacer(Modifier.height(8.dp))
+            }
         }
 
-        // --- Rodapé fixo de confirmação ---
-        Surface(color = MaterialTheme.colorScheme.surface) {
-            Column(modifier = Modifier.fillMaxWidth()) {
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .navigationBarsPadding()
-                        .padding(horizontal = 24.dp, vertical = 16.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    val summaryText = if (selectedService != null && readySlot != null) {
-                        formatBookingSummaryLine(
-                            date = selectedDate,
-                            today = today,
-                            startTime = readySlot,
-                            durationMinutes = selectedService.durationMinutes,
-                            priceCents = selectedService.priceCents,
-                        )
-                    } else {
-                        "Escolha cliente, serviço, profissional e horário"
-                    }
-                    Text(
-                        text = summaryText,
-                        style = MaterialTheme.typography.bodyMedium,
-                        fontWeight = if (readySlot != null && selectedService != null) FontWeight.Medium else FontWeight.Normal,
-                        color = if (readySlot != null && selectedService != null) {
-                            MaterialTheme.colorScheme.onSurface
-                        } else {
-                            MaterialTheme.colorScheme.onSurfaceVariant
-                        },
-                        textAlign = TextAlign.Center,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                    reserveError?.takeIf { it.isNotBlank() }?.let { message ->
-                        Text(
-                            text = message,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.error,
-                            textAlign = TextAlign.Center,
-                            // Lido em voz alta pelo TalkBack, como a faixa fazia antes.
-                            modifier = Modifier.fillMaxWidth().semantics { liveRegion = LiveRegionMode.Assertive },
-                        )
-                    }
-                    val canSave = !host.busy &&
-                        selectedClient != null &&
-                        selectedProfessional != null &&
-                        selectedService != null &&
-                        performs(selectedProfessional.id, selectedService.id, data.professionalServices) &&
-                        readySlot != null
-                    Button(
-                        onClick = {
-                            if (host.busy) return@Button
-                            val client = selectedClient ?: return@Button
-                            val professional = selectedProfessional ?: return@Button
-                            val service = selectedService ?: return@Button
-                            val slot = readySlot ?: return@Button
-                            val date = selectedDate
-                            val apptId = pendingAppointmentId
-                            reserveError = null
-                            savingAppointmentId = apptId
-                            host.execute {
-                                val startEpochMs = unambiguousEpochMs(date, slot, zone)
-                                val currentNow = agendaNowEpochMs()
-                                if (startEpochMs == null) {
-                                    withContext(Dispatchers.Main) {
-                                        if (savingAppointmentId == apptId) savingAppointmentId = null
-                                        nowEpochMs = currentNow
-                                        selectedTimeText = ""
-                                        reserveError = encaixeMensagemErro(EncaixeResultado.ForaDoExpediente)
-                                    }
-                                    ""
-                                } else if (startEpochMs <= currentNow) {
-                                    withContext(Dispatchers.Main) {
-                                        if (savingAppointmentId == apptId) savingAppointmentId = null
-                                        nowEpochMs = currentNow
-                                        selectedTimeText = ""
-                                        reserveError = PAST_SLOT_ERROR_MESSAGE
-                                    }
-                                    ""
-                                } else {
-                                    val saved = try {
-                                        // Sobrevive ao giro enquanto grava; na tela recriada, savingAppointmentId fecha a tela quando chegar.
-                                        withContext(NonCancellable) {
-                                            BookingStore(db).reserve(
-                                                AppointmentEntity(
-                                                    id = apptId,
-                                                    clientId = client.id,
-                                                    professionalId = professional.id,
-                                                    serviceId = service.id,
-                                                    startsAtEpochMs = startEpochMs,
-                                                    endsAtEpochMs = startEpochMs + service.durationMinutes * 60_000L,
-                                                    status = STATUS_CONFIRMED,
-                                                    priceCents = service.priceCents,
-                                                ),
-                                            )
-                                        }
-                                    } catch (error: Exception) {
-                                        if (error !is CancellationException) {
-                                            withContext(Dispatchers.Main) {
-                                                if (savingAppointmentId == apptId) savingAppointmentId = null
-                                            }
-                                        }
-                                        throw error
-                                    }
-                                    if (saved) {
-                                        withContext(Dispatchers.Main) {
-                                            savingAppointmentId = null
-                                            pendingAppointmentId = UUID.randomUUID().toString()
-                                            reserveError = null
-                                            onBack()
-                                        }
-                                        "Agendamento salvo."
-                                    } else {
-                                        val message = manualReserveFailureMessage(db, professional.id, service.id)
-                                        withContext(Dispatchers.Main) {
-                                            if (savingAppointmentId == apptId) savingAppointmentId = null
-                                            reserveError = message
-                                        }
-                                        ""
-                                    }
-                                }
-                            }
-                        },
-                        enabled = canSave,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(min = 56.dp),
-                        shape = MaterialTheme.shapes.medium,
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = MaterialTheme.colorScheme.primary,
-                            contentColor = MaterialTheme.colorScheme.onPrimary,
-                        ),
-                    ) {
-                        Text(
-                            text = "Confirmar agendamento",
-                            style = MaterialTheme.typography.titleMedium,
-                            textAlign = TextAlign.Center,
-                        )
-                    }
-                }
-            }
+        if (!scrollFooter) {
+            confirmFooter()
         }
     }
 

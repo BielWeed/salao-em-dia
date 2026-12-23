@@ -1,8 +1,10 @@
 package com.barberflow.app
 
 import android.app.AlarmManager
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.view.WindowManager
 import androidx.test.core.app.ApplicationProvider
 import com.barberflow.app.data.AppDatabase
 import com.barberflow.app.update.UpdateBackgroundCheck
@@ -26,6 +28,22 @@ class MainActivityTest {
     @Test fun `operational activity starts without external credentials`() {
         Robolectric.buildActivity(MainActivity::class.java).setup().use { activity ->
             assertFalse(activity.get().isFinishing)
+        }
+    }
+
+    @Test fun `MainActivity requests adjustResize on Android 9 so imePadding receives keyboard insets`() {
+        val app = ApplicationProvider.getApplicationContext<Context>()
+        @Suppress("DEPRECATION")
+        val ajuste = WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
+        val info = app.packageManager.getActivityInfo(ComponentName(app, MainActivity::class.java), 0)
+        assertEquals(
+            "ActivityInfo precisa declarar adjustResize para Android 8-10",
+            ajuste,
+            info.softInputMode and WindowManager.LayoutParams.SOFT_INPUT_MASK_ADJUST,
+        )
+        Robolectric.buildActivity(MainActivity::class.java).create().use { controller ->
+            val mode = controller.get().window.attributes.softInputMode and WindowManager.LayoutParams.SOFT_INPUT_MASK_ADJUST
+            assertEquals("a janela da MainActivity precisa iniciar em adjustResize", ajuste, mode)
         }
     }
     @Config(sdk = [34])

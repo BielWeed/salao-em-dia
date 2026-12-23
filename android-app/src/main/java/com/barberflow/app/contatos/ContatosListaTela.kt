@@ -23,7 +23,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.imePadding
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.sizeIn
@@ -109,6 +108,7 @@ import com.barberflow.app.ui.AoLadoOuEmbaixo
 import com.barberflow.app.ui.DicaDaBusca
 import com.barberflow.app.ui.TelaCheiaDialog
 import com.barberflow.app.ui.ladosLivres
+import com.barberflow.app.ui.safeBottomBarPadding
 import com.barberflow.app.ui.theme.BarberColors
 
 /**
@@ -1157,7 +1157,7 @@ private fun Rodape(resumo: String, vazio: Boolean, ligado: Boolean, onSalvar: ()
         HorizontalDivider(color = cores.outlineVariant)
         if (compacto) {
             Row(
-                modifier = Modifier.fillMaxWidth().ladosLivres().navigationBarsPadding()
+                modifier = Modifier.fillMaxWidth().ladosLivres().safeBottomBarPadding()
                     .padding(horizontal = 24.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(16.dp),
@@ -1177,7 +1177,7 @@ private fun Rodape(resumo: String, vazio: Boolean, ligado: Boolean, onSalvar: ()
                 )
             }
         } else {
-            Column(Modifier.fillMaxWidth().ladosLivres().navigationBarsPadding().padding(start = 24.dp, end = 24.dp, top = 16.dp, bottom = 16.dp)) {
+            Column(Modifier.fillMaxWidth().ladosLivres().safeBottomBarPadding().padding(start = 24.dp, end = 24.dp, top = 16.dp, bottom = 16.dp)) {
                 Text(
                     text = resumo,
                     style = MaterialTheme.typography.bodyMedium.copy(fontSize = 14.sp, lineHeight = 20.sp, fontWeight = FontWeight.Medium),

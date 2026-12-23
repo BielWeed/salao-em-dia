@@ -318,6 +318,9 @@ class PersistentConversationCoordinator(
                 enqueuedId = id
                 id
             }
+            if (outboxId != null && next.step == Step.SERVICE) {
+                saveMenu(conversationId, now, MenuSnapshot("MAIN", outboxId = outboxId))
+            }
             return@withTransaction ProcessResult(
                 next,
                 reply,
@@ -579,7 +582,8 @@ class PersistentConversationCoordinator(
             Step.ASK_NAME, Step.COMPLETE, Step.CONFIRMING -> true
             Step.SERVICE -> when (menu?.kind) {
                 null -> input in setOf("oi", "ola", "inicio")
-                "MAIN" -> optionNumber == 1 || optionNumber == 2 || optionNumber == 3 || input == "agendar"
+                "MAIN" -> rebuiltMenuReachedClient(conversationId, menu) &&
+                    (optionNumber == 1 || optionNumber == 2 || optionNumber == 3 || input == "agendar")
                 "SERVICES" -> rebuiltMenuReachedClient(conversationId, menu) && (
                     (menu.hasMore && menu.isMoreChoice(text)) ||
                         (menu.hasPrevious && menu.isPreviousChoice(text)) ||
@@ -672,6 +676,10 @@ class PersistentConversationCoordinator(
             Step.SERVICE -> {
                 if (menu == null && input in setOf("oi", "ola", "inicio")) return mainMenu(conversationId, now, engine)
                 if (menu?.kind == "MAIN") {
+                    // Menu principal não chegou ao cliente: reenvia sem escolher opção nem contar inválida.
+                    if (menuUndelivered && input != "agendar") {
+                        return mainMenu(conversationId, now, engine).copy(menuRebuilt = true)
+                    }
                     return when {
                         optionNumber == 1 || input == "agendar" -> if (bookingLimitReached(clientId, now)) {
                             bookingLimitRefusal(conversationId)
@@ -680,10 +688,7 @@ class PersistentConversationCoordinator(
                         }
                         optionNumber == 2 -> appointmentsMenu(conversationId, clientId, now, menusOnly)
                         optionNumber == 3 -> engine.handle(current, "atendente")
-                        else -> {
-                            saveMenu(conversationId, now, MenuSnapshot("MAIN"))
-                            engine.invalid(current, joinBlocks(MenuCopy.MAIN_LINES, MenuCopy.MAIN_FOOTER))
-                        }
+                        else -> engine.invalid(current, joinBlocks(MenuCopy.MAIN_LINES, MenuCopy.MAIN_FOOTER))
                     }
                 }
                 val serviceSnapshot = menu?.takeIf { it.kind == "SERVICES" }
@@ -2257,7 +2262,7 @@ class PersistentConversationCoordinator(
             "falar com um atendente",
         )
         private val APPOINTMENTS_COMMANDS = setOf("agendamentos", "meus agendamentos", "consultar")
-        private val TRACKED_MENU_KINDS = setOf("SERVICES", "PROFESSIONALS", "DATE", "TIME", "APPOINTMENTS", "ACTION")
+        private val TRACKED_MENU_KINDS = setOf("MAIN", "SERVICES", "PROFESSIONALS", "DATE", "TIME", "APPOINTMENTS", "ACTION")
         private val ANY_PROFESSIONAL_CHOICE = MenuChoice("qualquer", "Qualquer disponível", "any")
         private const val UNAVAILABLE_TIME_REASON = "Esse horário não está mais disponível."
         private const val UNAVAILABLE_TIME_WARNING = "Esse horário não está mais disponível. Escolha outro:"

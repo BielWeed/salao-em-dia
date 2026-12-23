@@ -6,6 +6,8 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -26,6 +28,7 @@ import androidx.compose.material.icons.outlined.CalendarMonth
 import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.BasicAlertDialog
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DatePicker
 import androidx.compose.material3.DatePickerDialog
@@ -38,6 +41,7 @@ import androidx.compose.material3.SelectableDates
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.TimeInput
 import androidx.compose.material3.TimePicker
 import androidx.compose.material3.rememberDatePickerState
 import androidx.compose.material3.rememberTimePickerState
@@ -60,6 +64,7 @@ import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.DialogProperties
 import com.barberflow.app.ui.theme.BarberColors
 import java.time.Instant
 import java.time.LocalDate
@@ -93,6 +98,7 @@ internal fun SelectableChip(
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
     showCheckWhenSelected: Boolean = true,
+    maxLines: Int = 1,
 ) {
     FilterChip(
         selected = selected,
@@ -109,8 +115,9 @@ internal fun SelectableChip(
             Text(
                 text = label,
                 style = MaterialTheme.typography.labelLarge,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
+                maxLines = maxLines,
+                overflow = if (maxLines == Int.MAX_VALUE) TextOverflow.Clip else TextOverflow.Ellipsis,
+                modifier = if (maxLines > 1) Modifier.padding(vertical = 8.dp) else Modifier,
             )
         },
         colors = FilterChipDefaults.filterChipColors(
@@ -327,40 +334,10 @@ internal fun AppointmentCard(
         }
     }
 
-    val cardContent: @Composable () -> Unit = {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .heightIn(min = 60.dp)
-                .padding(horizontal = 16.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Column(
-                modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(2.dp),
-            ) {
-                Text(
-                    text = item.clientName,
-                    style = MaterialTheme.typography.titleMedium.copy(fontSize = 15.sp),
-                    textDecoration = if (item.isCancelled) TextDecoration.LineThrough else TextDecoration.None,
-                    color = when {
-                        item.isCancelled -> AgendaMutedTextColor
-                        item.isPast -> MaterialTheme.colorScheme.onSurfaceVariant
-                        else -> MaterialTheme.colorScheme.onSurface
-                    },
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Text(
-                    text = subtitle,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-            if (item.isCancelled) {
-                Spacer(Modifier.width(8.dp))
+    val stackTrailing = LocalDensity.current.fontScale >= 1.3f || LocalConfiguration.current.screenWidthDp < 360
+    val trailingBadge: (@Composable () -> Unit)? = when {
+        item.isCancelled -> {
+            {
                 Surface(
                     shape = CircleShape,
                     color = MaterialTheme.colorScheme.surface,
@@ -374,8 +351,10 @@ internal fun AppointmentCard(
                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
                     )
                 }
-            } else if (!item.isPast) {
-                Spacer(Modifier.width(8.dp))
+            }
+        }
+        !item.isPast -> {
+            {
                 Text(
                     text = "${item.durationMinutes} min",
                     style = MaterialTheme.typography.labelMedium.copy(
@@ -386,6 +365,77 @@ internal fun AppointmentCard(
                     maxLines = 1,
                     softWrap = false,
                 )
+            }
+        }
+        else -> null
+    }
+
+    val cardContent: @Composable () -> Unit = {
+        if (stackTrailing) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 60.dp)
+                    .padding(horizontal = 16.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Text(
+                    text = item.clientName,
+                    style = MaterialTheme.typography.titleMedium.copy(fontSize = 15.sp),
+                    textDecoration = if (item.isCancelled) TextDecoration.LineThrough else TextDecoration.None,
+                    color = when {
+                        item.isCancelled -> AgendaMutedTextColor
+                        item.isPast -> MaterialTheme.colorScheme.onSurfaceVariant
+                        else -> MaterialTheme.colorScheme.onSurface
+                    },
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 3,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                trailingBadge?.invoke()
+            }
+        } else {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 60.dp)
+                    .padding(horizontal = 16.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    Text(
+                        text = item.clientName,
+                        style = MaterialTheme.typography.titleMedium.copy(fontSize = 15.sp),
+                        textDecoration = if (item.isCancelled) TextDecoration.LineThrough else TextDecoration.None,
+                        color = when {
+                            item.isCancelled -> AgendaMutedTextColor
+                            item.isPast -> MaterialTheme.colorScheme.onSurfaceVariant
+                            else -> MaterialTheme.colorScheme.onSurface
+                        },
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        text = subtitle,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                if (trailingBadge != null) {
+                    Spacer(Modifier.width(8.dp))
+                    trailingBadge()
+                }
             }
         }
     }
@@ -478,17 +528,19 @@ internal fun AgendaDatePickerDialog(
             },
             dismissButton = { TextButton(onClick = onDismiss) { Text("Cancelar") } },
         ) {
-            DatePicker(
-                state = state,
-                title = { Text("Selecione a data", Modifier.padding(16.dp)) },
-                headline = {
-                    Text(
-                        text = selectedDate?.format(DATE_BR_FORMATTER) ?: "Escolha uma data",
-                        modifier = Modifier.padding(16.dp),
-                    )
-                },
-                showModeToggle = false,
-            )
+            Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
+                DatePicker(
+                    state = state,
+                    title = { Text("Selecione a data", Modifier.padding(16.dp)) },
+                    headline = {
+                        Text(
+                            text = selectedDate?.format(DATE_BR_FORMATTER) ?: "Escolha uma data",
+                            modifier = Modifier.padding(16.dp),
+                        )
+                    },
+                    showModeToggle = false,
+                )
+            }
         }
     }
 }
@@ -572,38 +624,122 @@ internal fun EncaixeSlotControls(
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 internal fun AgendaTimePickerDialog(
     initialTime: LocalTime,
     onDismiss: () -> Unit,
     onSelect: (LocalTime) -> Unit,
+    title: String = "Outro horário",
+    resultLabel: (LocalTime) -> String = { "%02d:%02d".format(it.hour, it.minute) },
 ) {
     val state = rememberTimePickerState(
         initialHour = initialTime.hour,
         initialMinute = initialTime.minute,
         is24Hour = true,
     )
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("Outro horário") },
-        text = {
-            Column(
+    val config = LocalConfiguration.current
+    val fontScale = LocalDensity.current.fontScale
+    // Mostrador de 256 dp corta em 320 dp e caixas fixas de 96×80 dp cortam displayLarge em letra grande.
+    val useCompactInput = config.screenWidthDp < 360 || config.screenHeightDp < 480 || fontScale >= 1.3f
+    if (useCompactInput) {
+        val baseTypography = MaterialTheme.typography
+        val safeScale = fontScale.coerceAtLeast(1f)
+        val fittedTypography = if (safeScale > 1f) {
+            val largeSp = (36f / safeScale).coerceAtMost(baseTypography.displayLarge.fontSize.value)
+            val mediumSp = (32f / safeScale).coerceAtMost(baseTypography.displayMedium.fontSize.value)
+            baseTypography.copy(
+                displayLarge = baseTypography.displayLarge.copy(
+                    fontSize = largeSp.sp,
+                    lineHeight = (largeSp * 1.15f).sp,
+                ),
+                displayMedium = baseTypography.displayMedium.copy(
+                    fontSize = mediumSp.sp,
+                    lineHeight = (mediumSp * 1.18f).sp,
+                ),
+            )
+        } else {
+            baseTypography
+        }
+        // A digitação aceita "-" na frente e aí a hora sai negativa; o campo vazio conta como zero.
+        val typed = LocalTime.of(state.hour.coerceIn(0, 23), state.minute.coerceIn(0, 59))
+        BasicAlertDialog(
+            onDismissRequest = onDismiss,
+            properties = DialogProperties(usePlatformDefaultWidth = false),
+        ) {
+            Surface(
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .verticalScroll(rememberScrollState()),
-                horizontalAlignment = Alignment.CenterHorizontally,
+                    .padding(16.dp)
+                    .widthIn(max = 360.dp)
+                    .fillMaxWidth(),
+                shape = MaterialTheme.shapes.extraLarge,
+                color = MaterialTheme.colorScheme.surface,
             ) {
-                TimePicker(state = state)
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .verticalScroll(rememberScrollState())
+                        .padding(20.dp),
+                    verticalArrangement = Arrangement.spacedBy(16.dp),
+                ) {
+                    Text(
+                        text = title,
+                        style = MaterialTheme.typography.titleLarge,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                    Box(
+                        modifier = Modifier.fillMaxWidth(),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        MaterialTheme(typography = fittedTypography) {
+                            TimeInput(state = state)
+                        }
+                    }
+                    // Sem isto, apagar a hora e tocar em Selecionar viraria meia-noite sem ninguém ver.
+                    Text(
+                        text = "Vai ficar ${resultLabel(typed)}",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        TextButton(
+                            onClick = onDismiss,
+                            modifier = Modifier.heightIn(min = 48.dp),
+                        ) { Text("Cancelar") }
+                        TextButton(
+                            onClick = { onSelect(typed) },
+                            modifier = Modifier.heightIn(min = 48.dp),
+                        ) { Text("Selecionar") }
+                    }
+                }
             }
-        },
-        confirmButton = {
-            TextButton(
-                onClick = { onSelect(LocalTime.of(state.hour, state.minute)) },
-            ) { Text("Selecionar") }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) { Text("Cancelar") }
-        },
-    )
+        }
+    } else {
+        AlertDialog(
+            onDismissRequest = onDismiss,
+            title = { Text(title) },
+            text = {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .verticalScroll(rememberScrollState()),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    TimePicker(state = state)
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = { onSelect(LocalTime.of(state.hour, state.minute)) },
+                ) { Text("Selecionar") }
+            },
+            dismissButton = {
+                TextButton(onClick = onDismiss) { Text("Cancelar") }
+            },
+        )
+    }
 }

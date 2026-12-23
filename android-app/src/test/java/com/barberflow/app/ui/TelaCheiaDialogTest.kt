@@ -16,6 +16,7 @@ import org.junit.runner.RunWith
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import org.robolectric.shadows.ShadowDialog
+import org.robolectric.util.ReflectionHelpers
 
 /**
  * A tela cheia feita com Dialog no Android 15 em diante (relato do dono, Xiaomi, 21/12/2026): com o Compose 1.7.6 a janela do
@@ -105,8 +106,33 @@ class TelaCheiaDialogTest : ClientesHarness() {
 
     @Test
     @Config(sdk = [34])
-    fun `no Android 14 e antes a janela fica exatamente como o Compose a deixa`() {
-        // As duas janelas lado a lado: a do Dialog como antes (controle) e a da tela cheia.
+    fun `no Android 14 a janela continua entre as barras e so o teclado muda`() {
+        val (controle, tela) = mostrarControleETelaCheia()
+        assertEquals("o Android 14 já funcionava: nada muda", controle.attributes.fitInsetsTypes, tela.attributes.fitInsetsTypes)
+        assertEquals(controle.attributes.flags, tela.attributes.flags)
+        assertEquals(
+            WindowCompat.getInsetsController(controle, controle.decorView).isAppearanceLightStatusBars,
+            WindowCompat.getInsetsController(tela, tela.decorView).isAppearanceLightStatusBars,
+        )
+        @Suppress("DEPRECATION")
+        val ajuste = WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
+        assertNotEquals("controle: como antes", ajuste, controle.attributes.softInputMode and WindowManager.LayoutParams.SOFT_INPUT_MASK_ADJUST)
+        assertEquals("o teclado chega como inset", ajuste, tela.attributes.softInputMode and WindowManager.LayoutParams.SOFT_INPUT_MASK_ADJUST)
+        assertEquals(
+            "o teclado nao pode entrar aqui: a janela encolheria e ele cobriria o campo",
+            android.view.WindowInsets.Type.systemBars(), tela.attributes.fitInsetsTypes,
+        )
+        // O valor acima já é o padrão. O que impede o sistema de juntar o teclado é a marca de "foi definido de propósito".
+        assertEquals("controle: ninguém definiu", 0, tipoDefinidoDeProposito(controle))
+        assertNotEquals("definido de propósito", 0, tipoDefinidoDeProposito(tela))
+    }
+
+    private fun tipoDefinidoDeProposito(janela: Window): Int =
+        ReflectionHelpers.getField<Int>(janela.attributes, "privateFlags") and
+            ReflectionHelpers.getStaticField<Int>(WindowManager.LayoutParams::class.java, "PRIVATE_FLAG_FIT_INSETS_CONTROLLED")
+
+    /** As duas janelas lado a lado: a do Dialog como antes (controle) e a da tela cheia. */
+    private fun mostrarControleETelaCheia(): List<Window> {
         mostrar {
             androidx.compose.ui.window.Dialog(
                 onDismissRequest = {},
@@ -117,13 +143,15 @@ class TelaCheiaDialogTest : ClientesHarness() {
         settle()
         val janelas = ShadowDialog.getShownDialogs().filter { it.isShowing }.map { it.window!! }
         assertEquals("duas janelas abertas", 2, janelas.size)
-        val (controle, tela) = janelas
-        assertEquals("o Android 14 já funcionava: nada muda", controle.attributes.fitInsetsTypes, tela.attributes.fitInsetsTypes)
+        return janelas
+    }
+
+    @Test
+    @Config(sdk = [28])
+    fun `no Android 9 a janela fica como o Compose a deixa`() {
+        val (controle, tela) = mostrarControleETelaCheia()
+        assertEquals(controle.attributes.softInputMode, tela.attributes.softInputMode)
         assertEquals(controle.attributes.flags, tela.attributes.flags)
-        assertEquals(
-            WindowCompat.getInsetsController(controle, controle.decorView).isAppearanceLightStatusBars,
-            WindowCompat.getInsetsController(tela, tela.decorView).isAppearanceLightStatusBars,
-        )
     }
 
     // ---- recorte da câmera e teclado -------------------------------------------------------------------------------------

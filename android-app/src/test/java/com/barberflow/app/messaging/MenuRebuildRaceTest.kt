@@ -1741,4 +1741,95 @@ class MenuRebuildRaceTest : BarberWaitingTestBase() {
         assertEquals("CANCEL", db.dao().conversation(chat)?.mode)
         assertEquals("bk-ap1", db.dao().conversation(chat)?.targetAppointmentId)
     }
+
+    @Test fun `undelivered main menu - 3 resends main menu without calling attendant and works after delivered`() = runBlocking {
+        // Caso A: envio do menu principal falha -> "3" reenvia o menu sem chamar atendente; depois de entregue, "3" chama.
+        t = clock
+        assertTrue(proc(adapter = FakeMessagingAdapter(fail = true)).process(batch(event("mm1", "oi", t))) is SendResult.Failed)
+        val failedMain = requireNotNull(MenuSnapshot.read(db.menus().get(chat)))
+        assertEquals("MAIN", failedMain.kind)
+        assertEquals("reply:mm1", failedMain.outboxId)
+        assertEquals("FAILED", db.dao().outboxMessage("reply:mm1")?.state)
+        assertTrue(sent().isEmpty())
+
+        clientSays("mm2", "3", 1)
+        assertEquals("SERVICE", db.dao().conversation(chat)?.step)
+        assertNull("menu principal não entregue + 3 não chama atendente", posted())
+        assertEquals(0, bindings.get(chat)?.invalidStreak)
+        assertEquals("SENT", db.dao().outboxMessage("reply:mm2")?.state)
+        assertEquals(1, sent().size)
+        assertTrue(sent().last(), sent().last().contains("1️⃣ *Agendar horário*"))
+        assertTrue(sent().last(), sent().last().contains("3️⃣ *Falar com atendente*"))
+        assertFalse(sent().last(), sent().last().contains("Já avisei a equipe do salão"))
+
+        clientSays("mm3", "3", 2)
+        assertEquals("HUMAN", db.dao().conversation(chat)?.step)
+        assertNotNull(posted())
+        assertEquals(confirmation, sent().last())
+
+        // Caso B: menu principal pendente de lote anterior (adiado no pacing) + "3" em lote novo -> reenvia sem chamar atendente.
+        val chatB = "wa:" + "b".repeat(64)
+        linkedChat(chatB, "client-mm-b", "Carlos Neto")
+        val beforeB = sent().size
+        var snapshotValid = true
+        t = clock + 3 * 60_000L
+        assertNull(
+            proc(
+                pacing = ReplyPacing { snapshotValid = false },
+                snapshotCurrent = { snapshotValid },
+            ).process(batch(event("mmb1", "oi", t), chatId = chatB)),
+        )
+        assertEquals("MAIN", MenuSnapshot.read(db.menus().get(chatB))?.kind)
+        assertEquals("PENDING", db.dao().outboxMessage("reply:mmb1")?.state)
+        assertEquals(beforeB, sent().size)
+
+        clientSays("mmb2", "3", 4, chatId = chatB)
+        assertEquals("SERVICE", db.dao().conversation(chatB)?.step)
+        assertNull("menu principal pendente de lote anterior + 3 não chama atendente", posted(chatB))
+        assertEquals(0, bindings.get(chatB)?.invalidStreak)
+        assertEquals("CANCELLED", db.dao().outboxMessage("reply:mmb1")?.state)
+        assertEquals("SENT", db.dao().outboxMessage("reply:mmb2")?.state)
+        assertEquals(beforeB + 1, sent().size)
+        assertTrue(sent().last(), sent().last().contains("1️⃣ *Agendar horário*"))
+
+        clientSays("mmb3", "3", 5, chatId = chatB)
+        assertEquals("HUMAN", db.dao().conversation(chatB)?.step)
+        assertNotNull(posted(chatB))
+
+        // Caso C: menu principal após cadastro do nome (ASK_NAME -> name_registered) falha -> "3" reenvia sem chamar atendente.
+        val chatC = "wa:" + "c".repeat(64)
+        bindings.observe(chatC, "Visitante", clock)
+        clientSays("mmc0", "Oi", 6, chatId = chatC)
+        assertEquals("ASK_NAME", db.dao().conversation(chatC)?.step)
+        val beforeC = sent().size
+        t = clock + 7 * 60_000L
+        assertTrue(proc(adapter = FakeMessagingAdapter(fail = true)).process(batch(event("mmc1", "Pedro", t), chatId = chatC)) is SendResult.Failed)
+        assertEquals("MAIN", MenuSnapshot.read(db.menus().get(chatC))?.kind)
+        assertEquals("reply:mmc1", MenuSnapshot.read(db.menus().get(chatC))?.outboxId)
+        assertEquals("FAILED", db.dao().outboxMessage("reply:mmc1")?.state)
+
+        clientSays("mmc2", "3", 8, chatId = chatC)
+        assertEquals("SERVICE", db.dao().conversation(chatC)?.step)
+        assertNull("name_registered não entregue + 3 não chama atendente", posted(chatC))
+        assertEquals(0, bindings.get(chatC)?.invalidStreak)
+        assertEquals(beforeC + 1, sent().size)
+        assertTrue(sent().last(), sent().last().contains("1️⃣ *Agendar horário*"))
+
+        clientSays("mmc3", "3", 9, chatId = chatC)
+        assertEquals("HUMAN", db.dao().conversation(chatC)?.step)
+        assertNotNull(posted(chatC))
+
+        // Caso D: menu principal JÁ entregue + resposta inválida que falha não desfaz a entrega -> "3" continua chamando atendente.
+        val chatD = "wa:" + "d".repeat(64)
+        linkedChat(chatD, "client-mm-d", "Bruno Alves")
+        clientSays("mmd0", "oi", 10, chatId = chatD)
+        assertEquals("reply:mmd0", MenuSnapshot.read(db.menus().get(chatD))?.outboxId)
+        t = clock + 11 * 60_000L
+        assertTrue(proc(adapter = FakeMessagingAdapter(fail = true)).process(batch(event("mmd1", "abc", t), chatId = chatD)) is SendResult.Failed)
+        assertEquals("reply:mmd0", MenuSnapshot.read(db.menus().get(chatD))?.outboxId)
+
+        clientSays("mmd2", "3", 12, chatId = chatD)
+        assertEquals("HUMAN", db.dao().conversation(chatD)?.step)
+        assertNotNull(posted(chatD))
+    }
 }

@@ -204,6 +204,16 @@ private class GrupoDeNomes(
 /** Provisório achado pelo número em outro contato da agenda, com o nome como ele aparece no WhatsApp. */
 private class ProvisorioDeOutro(val cliente: ClientEntity, val nomeContato: String)
 
+/** Conversas alcançadas pelo bloqueio de um contato, separadas pelo jeito como casaram (nome ou telefone). */
+private class ConversasAlcancadas(
+    val peloNome: List<MessagingBindingEntity>,
+    val peloTelefone: List<MessagingBindingEntity>,
+) {
+    val todas: List<MessagingBindingEntity> =
+        if (peloTelefone.isEmpty()) peloNome
+        else (peloNome + peloTelefone).distinctBy { it.conversationId }.sortedBy { it.conversationId }
+}
+
 /**
  * Salva o que a lista "Contatos do celular" escolheu ([ContatosEscolhas]) e desfaz a importação (T13). Nenhuma tabela nem coluna
  * nova: só `clients`, `messaging_bindings` e o codec de `clients.source` ([origemTrazidaDoContato]).
@@ -678,7 +688,8 @@ internal class ContatosImportacao(
             if (atual.nomeRepetido) return pular(nome, MotivoPulo.NOME_REPETIDO)
             val rotulo = rotuloGravado(nome)
             if (!isMatchableLabel(rotulo)) return pular(nome, MotivoPulo.NOME_NAO_SERVE)
-            val reais = conversasParaBloquear(contato)
+            val alcancadas = alcancadasParaBloquear(contato)
+            val reais = alcancadas.todas
             if (reais.isEmpty()) {
                 val id = preBlockId(contato.chave)
                 if (atual.marcadorId != null || dao.messagingBinding(id) != null || marcadorDoNome(nome)) {
@@ -715,7 +726,9 @@ internal class ContatosImportacao(
                 }
                 // O marcador deste contato e as conversas dele são a mesma pessoa: desbloquear à mão solta os dois.
                 if (dao.messagingBinding(id)?.let { isContactPreBlock(it) } == true) {
-                    for (conversa in reais) dao.insertEvent(InboundEventEntity(juntoEventKey(id, conversa.conversationId), agoraMs))
+                    for (conversa in conversasParaJunto(contato, id, alcancadas)) {
+                        dao.insertEvent(InboundEventEntity(juntoEventKey(id, conversa.conversationId), agoraMs))
+                    }
                 }
                 val mudou = fotosDoContato.isNotEmpty() || faltaOutroNumero
                 if (mudou) {
@@ -809,21 +822,44 @@ internal class ContatosImportacao(
          * cara de telefone igual a um número dele com DDD dos dois lados ([mesmoTelefoneSemDuvidaDeDdd]), sem conflito entre
          * contatos marcados que não sejam a mesma pessoa.
          */
-        private fun conversasParaBloquear(contato: ContatoCelular): List<MessagingBindingEntity> {
+        private fun alcancadasParaBloquear(contato: ContatoCelular): ConversasAlcancadas {
             val peloNome = conversasDoNome(contato.nome)
             // Antes de olhar os marcados: sem conversa com rótulo de telefone não há o que comparar (a conta seria ao quadrado).
-            if (conversasPorTelefone.isEmpty()) return peloNome
+            if (conversasPorTelefone.isEmpty()) return ConversasAlcancadas(peloNome, emptyList())
             val casadas = conversasPorTelefone.mapNotNull { (conversa, numeroDoRotulo) ->
                 val numeros = contato.numeros.filter { mesmoTelefoneSemDuvidaDeDdd(it, numeroDoRotulo) }
                 if (numeros.isEmpty()) null else conversa to numeros
             }
-            if (casadas.isEmpty()) return peloNome
+            if (casadas.isEmpty()) return ConversasAlcancadas(peloNome, emptyList())
             val semConflito = HashMap<NumeroContato, Boolean>()
             val peloTelefone = casadas.mapNotNull { (conversa, numeros) ->
                 conversa.takeIf { numeros.any { n -> semConflito.getOrPut(n) { telefoneSemConflitoNosMarcados(n) } } }
             }
-            if (peloTelefone.isEmpty()) return peloNome
-            return (peloNome + peloTelefone).distinctBy { it.conversationId }.sortedBy { it.conversationId }
+            return ConversasAlcancadas(peloNome, peloTelefone)
+        }
+
+        private fun conversasParaBloquear(contato: ContatoCelular): List<MessagingBindingEntity> =
+            alcancadasParaBloquear(contato).todas
+
+        /**
+         * Quais conversas ganham `junto:` com [marcadorId]: as casadas pelo telefone; só pelo nome, a única com esse nome na
+         * barbearia, sem outro marcador igual e sem cliente cujo telefone não seja deste contato. Homônimo sem cadastro e fora da
+         * agenda ainda passaria: o WhatsApp mostra o número de quem não está salvo, e o contrário prenderia o 2º número da mesma pessoa.
+         */
+        private suspend fun conversasParaJunto(
+            contato: ContatoCelular,
+            marcadorId: String,
+            alcancadas: ConversasAlcancadas,
+        ): List<MessagingBindingEntity> {
+            if (alcancadas.peloTelefone.isNotEmpty()) return alcancadas.peloTelefone
+            val unica = alcancadas.peloNome.singleOrNull() ?: return emptyList()
+            val chaves = chavesDoMarcador(contato.nome)
+            if (clientes.contactPreBlocks().any { it.conversationId != marcadorId && contactNameKey(it.displayLabel) in chaves }) {
+                return emptyList()
+            }
+            val telefone = unica.clientId?.let { dao.client(it) }?.phone.orEmpty()
+            val deOutro = telefone.isNotBlank() && contato.numeros.none { mesmoTelefone(it, NumeroContato(telefone, null, 0, null)) }
+            return if (deOutro) emptyList() else listOf(unica)
         }
 
         /**

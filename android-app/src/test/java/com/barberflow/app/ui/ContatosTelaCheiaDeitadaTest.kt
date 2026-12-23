@@ -46,6 +46,9 @@ class ContatosTelaCheiaDeitadaTest : ClientesHarness() {
 
     private fun permissao() {
         mostrar { ContatosPermissaoDialogo(ContatosCaminho.TRAZER, onLiberada = {}, onFechar = {}) }
+        settle()
+        // Em tela baixa o rodapé rola junto do conteúdo; rola até o fim para conferir Voltar, Continuar e Agora não juntos.
+        rolarLista(2000f)
     }
 
     private fun resultado() {

@@ -4,6 +4,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -25,6 +26,7 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -54,6 +56,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -61,6 +64,7 @@ import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
@@ -307,19 +311,50 @@ internal fun AgendaScreen(db: AppDatabase, data: AppData, host: ScreenHost) {
                                 professionalFilterId = effectiveFilterId,
                             )
                         }
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(2.dp),
-                        ) {
-                            weekChips.forEach { chip ->
-                                AgendaDayChipCard(
-                                    chip = chip,
-                                    onClick = {
-                                        userSelectedDate = chip.date != today
-                                        selectedDateText = chip.date.toString()
-                                    },
-                                    modifier = Modifier.weight(1f),
-                                )
+                        val scrollableStrip = LocalDensity.current.fontScale >= 1.3f ||
+                            LocalConfiguration.current.screenWidthDp < 360
+                        if (scrollableStrip) {
+                            val dayScrollState = rememberScrollState()
+                            val selectedChipIndex = weekChips.indexOfFirst { it.isSelected }
+                            // Posição proporcional: o dia escolhido fica inteiro à vista e só a faixa se move, não a tela.
+                            LaunchedEffect(selectedChipIndex, dayScrollState.maxValue) {
+                                if (selectedChipIndex >= 0 && dayScrollState.maxValue != Int.MAX_VALUE) {
+                                    dayScrollState.scrollTo(dayScrollState.maxValue * selectedChipIndex / weekChips.lastIndex.coerceAtLeast(1))
+                                }
+                            }
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(dayScrollState),
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                weekChips.forEach { chip ->
+                                    AgendaDayChipCard(
+                                        chip = chip,
+                                        onClick = {
+                                            userSelectedDate = chip.date != today
+                                            selectedDateText = chip.date.toString()
+                                        },
+                                        modifier = Modifier.widthIn(min = 48.dp),
+                                        horizontalPadding = 4.dp,
+                                    )
+                                }
+                            }
+                        } else {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(2.dp),
+                            ) {
+                                weekChips.forEach { chip ->
+                                    AgendaDayChipCard(
+                                        chip = chip,
+                                        onClick = {
+                                            userSelectedDate = chip.date != today
+                                            selectedDateText = chip.date.toString()
+                                        },
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                }
                             }
                         }
                     }
@@ -553,6 +588,7 @@ private fun AgendaDayChipCard(
     chip: AgendaDayChip,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    horizontalPadding: Dp = 0.dp,
 ) {
     val containerColor = when {
         chip.isSelected -> MaterialTheme.colorScheme.primary
@@ -605,7 +641,7 @@ private fun AgendaDayChipCard(
                 selected = chip.isSelected
                 contentDescription = dayDescription
             }
-            .padding(vertical = 8.dp),
+            .padding(horizontal = horizontalPadding, vertical = 8.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.SpaceBetween,
     ) {

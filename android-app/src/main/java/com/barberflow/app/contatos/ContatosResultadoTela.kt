@@ -11,7 +11,6 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -55,6 +54,7 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.viewModelScope
 import com.barberflow.app.ui.TelaCheiaDialog
 import com.barberflow.app.ui.ladosLivres
+import com.barberflow.app.ui.safeBottomBarPadding
 import com.barberflow.app.ui.theme.BarberColors
 import java.util.concurrent.CancellationException
 import kotlinx.coroutines.launch
@@ -175,7 +175,7 @@ internal fun ContatosResultadoTela(
         }
         HorizontalDivider(color = cores.outlineVariant)
         Column(
-            Modifier.fillMaxWidth().background(cores.surface).ladosLivres().navigationBarsPadding().padding(start = 24.dp, end = 24.dp, top = 8.dp, bottom = 8.dp),
+            Modifier.fillMaxWidth().background(cores.surface).ladosLivres().safeBottomBarPadding().padding(start = 24.dp, end = 24.dp, top = 8.dp, bottom = 8.dp),
             verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             ListaBotaoPrincipal(texto = ContatosTextos.VER_CLIENTES, onClick = { if (!estaOcupado()) onVerClientes() }, habilitado = !ocupado)

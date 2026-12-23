@@ -303,7 +303,7 @@ internal class RobotAlerts(
         private const val TAG = "RobotAlerts"
 
         /** Os avisos que dizem "falta licença": só a ativação de verdade os desfaz, nunca a volta do ouvinte. */
-        private fun isActivationKind(kindName: String?): Boolean =
+        internal fun isActivationKind(kindName: String?): Boolean =
             kindName == RobotAlertKind.ATIVACAO.name ||
                 kindName == RobotAlertKind.TESTE_VENCIDO.name ||
                 kindName == RobotAlertKind.PLANO_VENCIDO.name

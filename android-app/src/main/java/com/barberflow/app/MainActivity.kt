@@ -32,6 +32,15 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // Pedidos de aviso recebidos com o app aberto sobrevivem à recriação (ex.: giro durante gravação).
+        if (savedInstanceState != null) {
+            openUpdatesRequest = savedInstanceState.getInt(STATE_OPEN_UPDATES_REQUEST, 0)
+            openActivationRequest = savedInstanceState.getInt(STATE_OPEN_ACTIVATION_REQUEST, 0)
+            openRoboGuiaRequest = savedInstanceState.getInt(STATE_OPEN_ROBO_GUIA_REQUEST, 0)
+            openBateriaRequest = savedInstanceState.getInt(STATE_OPEN_BATERIA_REQUEST, 0)
+            openTabRequest = savedInstanceState.getInt(STATE_OPEN_TAB_REQUEST, 0)
+            openTabName = savedInstanceState.getString(STATE_OPEN_TAB_NAME)
+        }
         val initialOpenUpdates = savedInstanceState == null && wantsOpenUpdates(intent)
         if (initialOpenUpdates) {
             intent?.removeExtra(EXTRA_OPEN_UPDATES)
@@ -103,7 +112,24 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putInt(STATE_OPEN_UPDATES_REQUEST, openUpdatesRequest)
+        outState.putInt(STATE_OPEN_ACTIVATION_REQUEST, openActivationRequest)
+        outState.putInt(STATE_OPEN_ROBO_GUIA_REQUEST, openRoboGuiaRequest)
+        outState.putInt(STATE_OPEN_BATERIA_REQUEST, openBateriaRequest)
+        outState.putInt(STATE_OPEN_TAB_REQUEST, openTabRequest)
+        outState.putString(STATE_OPEN_TAB_NAME, openTabName)
+    }
+
     companion object {
+        private const val STATE_OPEN_UPDATES_REQUEST = "open_updates_request"
+        private const val STATE_OPEN_ACTIVATION_REQUEST = "open_activation_request"
+        private const val STATE_OPEN_ROBO_GUIA_REQUEST = "open_robo_guia_request"
+        private const val STATE_OPEN_BATERIA_REQUEST = "open_bateria_request"
+        private const val STATE_OPEN_TAB_REQUEST = "open_tab_request"
+        private const val STATE_OPEN_TAB_NAME = "open_tab_name"
+
         const val EXTRA_OPEN_UPDATES: String = "com.salaoemdia.app.EXTRA_OPEN_UPDATES"
         const val EXTRA_OPEN_ACTIVATION: String = "com.salaoemdia.app.EXTRA_OPEN_ACTIVATION"
         const val EXTRA_OPEN_ROBO_GUIA: String = "com.salaoemdia.app.EXTRA_OPEN_ROBO_GUIA"

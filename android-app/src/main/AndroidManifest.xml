@@ -24,7 +24,7 @@
         <package android:name="com.whatsapp.w4b"/>
     </queries>
     <application android:name=".BarberFlowApplication" android:allowBackup="false" android:icon="@drawable/ic_salao_em_dia" android:label="Salão em Dia" android:theme="@style/Theme.BarberFlow" android:supportsRtl="true">
-        <activity android:name=".MainActivity" android:exported="true" android:launchMode="singleTop">
+        <activity android:name=".MainActivity" android:exported="true" android:launchMode="singleTop" android:windowSoftInputMode="adjustResize">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/>
             </intent-filter>
@@ -43,6 +43,7 @@
             <intent-filter>
                 <action android:name="android.intent.action.BOOT_COMPLETED"/>
                 <action android:name="android.intent.action.MY_PACKAGE_REPLACED"/>
+                <action android:name="android.intent.action.TIME_SET"/>
             </intent-filter>
         </receiver>
         <!-- Atualizações: alarme inexato próprio (explícito) + rearmar depois de reiniciar ou atualizar o app, independente do robô. -->

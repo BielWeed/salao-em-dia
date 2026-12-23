@@ -57,18 +57,24 @@ internal object BancoDanificado {
         )
     }
 
-    private class Guarda(
+    internal class Guarda(
         private val context: Context,
         private val nome: String?,
         private val dono: SupportSQLiteOpenHelper.Callback,
     ) : SupportSQLiteOpenHelper.Callback(dono.version) {
-        override fun onConfigure(db: SupportSQLiteDatabase) = dono.onConfigure(db)
+        // Um aviso atrasado da conexão velha chega num invólucro novo, já fechado, e não pode levar embora o arquivo novo em uso.
+        private var ultimaAberta: SupportSQLiteDatabase? = null
+
+        override fun onConfigure(db: SupportSQLiteDatabase) {
+            synchronized(trava) { ultimaAberta = db }
+            dono.onConfigure(db)
+        }
         override fun onCreate(db: SupportSQLiteDatabase) = dono.onCreate(db)
         override fun onUpgrade(db: SupportSQLiteDatabase, oldVersion: Int, newVersion: Int) = dono.onUpgrade(db, oldVersion, newVersion)
         override fun onDowngrade(db: SupportSQLiteDatabase, oldVersion: Int, newVersion: Int) = dono.onDowngrade(db, oldVersion, newVersion)
         override fun onOpen(db: SupportSQLiteDatabase) = dono.onOpen(db)
         override fun onCorruption(db: SupportSQLiteDatabase) {
-            if (nome == null || nome == ":memory:") dono.onCorruption(db) else guardar(context, db)
+            if (nome == null || nome == ":memory:") dono.onCorruption(db) else guardar(context, db) { ultimaAberta }
         }
     }
 
@@ -101,13 +107,23 @@ internal object BancoDanificado {
     }
 
     private fun gravar(context: Context, dano: DanoNoBanco?): Boolean {
-        val e = preferencias(context).edit().clear()
-        if (dano != null) e.putLong("hora", dano.hora).putString("arquivo", dano.arquivo)
-        return e.commit()
+        val anterior = ler(context)
+        fun montar(valor: DanoNoBanco?) = preferencias(context).edit().clear().apply {
+            if (valor != null) putLong("hora", valor.hora).putString("arquivo", valor.arquivo)
+        }
+        if (montar(dano).commit()) return true
+        // O commit que falha muda a memória e não desfaz: sem repor, a segunda tentativa da dona não faria nada.
+        montar(anterior).apply()
+        return false
     }
 
-    internal fun guardar(context: Context, db: SupportSQLiteDatabase): Unit = synchronized(trava) {
+    internal fun guardar(
+        context: Context,
+        db: SupportSQLiteDatabase,
+        ultimaAberta: () -> SupportSQLiteDatabase? = { null },
+    ): Unit = synchronized(trava) {
         if (db in tratadas) return
+        if (!db.isOpen && ultimaAberta()?.isOpen == true) return
         val principal = File(requireNotNull(db.path))
         var hora = System.currentTimeMillis()
         while (File(principal.path + SUFIXO + hora).exists()) hora++

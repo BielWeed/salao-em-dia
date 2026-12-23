@@ -16,9 +16,11 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.PowerSettingsNew
 import androidx.compose.material3.BasicAlertDialog
@@ -383,7 +385,7 @@ private fun ConfirmarDesligarDialogo(onConfirmar: () -> Unit, onCancelar: () -> 
             shape = RoundedCornerShape(24.dp),
             color = cores.surface,
         ) {
-            Column(Modifier.padding(horizontal = 20.dp, vertical = 24.dp)) {
+            Column(Modifier.verticalScroll(rememberScrollState()).padding(horizontal = 20.dp, vertical = 24.dp)) {
                 Text(
                     text = ClientesTextos.DESLIGAR_TITULO,
                     style = MaterialTheme.typography.titleLarge.copy(fontSize = 20.sp, lineHeight = 26.sp),

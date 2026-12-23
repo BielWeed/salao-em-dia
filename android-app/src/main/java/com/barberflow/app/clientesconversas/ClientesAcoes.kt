@@ -12,6 +12,7 @@ import com.barberflow.app.contatos.marcadoEventKey
 import com.barberflow.app.contatos.preBlockId
 import com.barberflow.app.contatos.soltaEventKey
 import com.barberflow.app.contatos.juntoEventKey
+import com.barberflow.app.contatos.variosEventKey
 import com.barberflow.app.conversation.ConversationMenuEntity
 import com.barberflow.app.data.AppDatabase
 import com.barberflow.app.data.AppointmentEntity
@@ -261,8 +262,10 @@ class ClientesAcoes(
             val dono = marcador.clientId?.let { dao.client(it) }
             if (dono != null && !dono.ehProvisorioDoRobo()) continue
             // Até a 0.5.48 a marca também nascia quando só o nome casava, com a hora da mensagem: mais nova que o pedido dos contatos.
-            // Essa não prova nada; a da importação nunca passa da hora do pedido.
-            val pedidoEm = dao.inboundEventAt(marcadoEventKey(marcador.conversationId)) ?: Long.MAX_VALUE
+            // Essa não prova nada; a da importação nunca passa da hora do pedido. Marcador antigo de vários números não guardou essa
+            // hora, então nele a marca não vale.
+            val pedidoEm = dao.inboundEventAt(marcadoEventKey(marcador.conversationId))
+                ?: if (dao.inboundEventCount(variosEventKey(marcador.conversationId)) > 0) Long.MIN_VALUE else Long.MAX_VALUE
             val daMesmaPessoa = linhas.any {
                 val juntoEm = if (isContactPreBlock(it)) null else dao.inboundEventAt(juntoEventKey(marcador.conversationId, it.conversationId))
                 juntoEm != null && juntoEm <= pedidoEm

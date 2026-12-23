@@ -14,8 +14,10 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalDensity
 import android.content.res.Configuration
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.semantics
@@ -26,6 +28,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import androidx.room.withTransaction
+import com.barberflow.app.agenda.AgendaTimePickerDialog
 import com.barberflow.app.agenda.agendaNowEpochMs
 import com.barberflow.app.data.*
 import com.barberflow.app.ui.FeedbackNotice
@@ -411,10 +414,10 @@ fun TeamSchedulePanel(
                     onClick = { savingDraftSignature = null; dayMask = dayMask xor (1 shl index) }, label = { Text(day.substringBefore('-').take(3)) })
             }
         }
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            ScheduleTime("Abertura", start, !busy, Modifier.weight(1f)) { savingDraftSignature = null; start = it }
-            ScheduleTime("Fechamento", end, !busy, Modifier.weight(1f), allowEndOfDay = true) { savingDraftSignature = null; end = it }
-        }
+        ScheduleTimePair(
+            first = { ScheduleTime("Abertura", start, !busy, it) { savingDraftSignature = null; start = it } },
+            second = { ScheduleTime("Fechamento", end, !busy, it, allowEndOfDay = true) { savingDraftSignature = null; end = it } },
+        )
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -431,10 +434,10 @@ fun TeamSchedulePanel(
             Checkbox(checked = lunch, enabled = !busy, onCheckedChange = null)
             Text("Tem intervalo?")
         }
-        if (lunch) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            ScheduleTime("Início do intervalo", lunchStart, !busy, Modifier.weight(1f)) { savingDraftSignature = null; lunchStart = it }
-            ScheduleTime("Fim do intervalo", lunchEnd, !busy, Modifier.weight(1f)) { savingDraftSignature = null; lunchEnd = it }
-        }
+        if (lunch) ScheduleTimePair(
+            first = { ScheduleTime("Início do intervalo", lunchStart, !busy, it) { savingDraftSignature = null; lunchStart = it } },
+            second = { ScheduleTime("Fim do intervalo", lunchEnd, !busy, it) { savingDraftSignature = null; lunchEnd = it } },
+        )
         Button(enabled = !busy && selected.isNotEmpty() && dayMask != 0, onClick = {
             val person = selected
             val replace = editing
@@ -569,10 +572,10 @@ fun TeamSchedulePanel(
             Checkbox(checked = allDay, enabled = !busy, onCheckedChange = null)
             Text("Dia inteiro")
         }
-        if (!allDay) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            ScheduleTime("Início", blockStart, !busy, Modifier.weight(1f)) { savingBlockSignature = null; blockStart = it }
-            ScheduleTime("Fim", blockEnd, !busy, Modifier.weight(1f), allowEndOfDay = true) { savingBlockSignature = null; blockEnd = it }
-        }
+        if (!allDay) ScheduleTimePair(
+            first = { ScheduleTime("Início", blockStart, !busy, it) { savingBlockSignature = null; blockStart = it } },
+            second = { ScheduleTime("Fim", blockEnd, !busy, it, allowEndOfDay = true) { savingBlockSignature = null; blockEnd = it } },
+        )
         Text("Agendamentos já marcados não são cancelados. Confira a agenda ao criar uma folga.")
         Button(enabled = !busy && selected.isNotEmpty(), onClick = {
             val person = selected
@@ -847,18 +850,58 @@ fun TeamSchedulePanel(
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun ScheduleTimePair(
+    first: @Composable (Modifier) -> Unit,
+    second: @Composable (Modifier) -> Unit,
+) {
+    val stack = LocalDensity.current.fontScale >= 1.3f || LocalConfiguration.current.screenWidthDp < 360
+    // Um só contêiner para os dois formatos: com dois ramos, girar o celular fechava o seletor de hora aberto.
+    FlowRow(
+        maxItemsInEachRow = if (stack) 1 else 2,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        first(Modifier.weight(1f))
+        second(Modifier.weight(1f))
+    }
+}
+
 @Composable private fun ScheduleTime(label: String, value: Int, enabled: Boolean, modifier: Modifier = Modifier, allowEndOfDay: Boolean = false, change: (Int) -> Unit) {
     var open by rememberSaveable { mutableStateOf(false) }
-    OutlinedButton(enabled = enabled, onClick = { open = true }, modifier = modifier) {
-        Column { Text(label, style = MaterialTheme.typography.labelMedium); Text(clockLabel(value)) }
+    val compact = LocalDensity.current.fontScale >= 1.3f || LocalConfiguration.current.screenWidthDp < 360
+    OutlinedButton(
+        enabled = enabled,
+        onClick = { open = true },
+        modifier = if (compact) modifier.heightIn(min = 48.dp) else modifier,
+        contentPadding = if (compact) PaddingValues(horizontal = 16.dp, vertical = 10.dp) else ButtonDefaults.ContentPadding,
+    ) {
+        Column {
+            Text(
+                text = label,
+                style = if (compact) MaterialTheme.typography.labelMedium.copy(letterSpacing = 0.sp) else MaterialTheme.typography.labelMedium,
+            )
+            Text(
+                text = clockLabel(value),
+                maxLines = 1,
+                softWrap = false,
+            )
+        }
     }
     if (open) {
-        val state = rememberTimePickerState(initialHour = (value / 60) % 24, initialMinute = value % 60, is24Hour = true)
-        AlertDialog(onDismissRequest = { open = false }, title = { Text(label) },
-            text = { Column(Modifier.verticalScroll(rememberScrollState())) { TimePicker(state = state) } },
-            confirmButton = { TextButton(onClick = { val minutes = state.hour*60+state.minute; change(if (allowEndOfDay && minutes == 0) 1440 else minutes); open = false }) { Text("Selecionar") } },
-            dismissButton = { TextButton(onClick = { open = false }) { Text("Cancelar") } })
+        fun minutesOf(picked: LocalTime): Int =
+            (picked.hour * 60 + picked.minute).let { if (allowEndOfDay && it == 0) 1440 else it }
+        AgendaTimePickerDialog(
+            initialTime = LocalTime.of((value / 60) % 24, value % 60),
+            title = label,
+            onDismiss = { open = false },
+            onSelect = { picked ->
+                change(minutesOf(picked))
+                open = false
+            },
+            resultLabel = { clockLabel(minutesOf(it)) },
+        )
     }
 }
 
@@ -870,8 +913,10 @@ fun TeamSchedulePanel(
     DatePickerDialog(onDismissRequest = dismiss,
         confirmButton = { TextButton(enabled = state.selectedDateMillis != null, onClick = { state.selectedDateMillis?.let { select(Instant.ofEpochMilli(it).atZone(ZoneOffset.UTC).toLocalDate()) } }) { Text("Selecionar") } },
         dismissButton = { TextButton(onClick = dismiss) { Text("Cancelar") } }) {
-        DatePicker(state = state, title = { Text("Selecione a data", Modifier.padding(16.dp)) },
-            headline = { Text(state.selectedDateMillis?.let { Instant.ofEpochMilli(it).atZone(ZoneOffset.UTC).toLocalDate().format(brazilDate) } ?: "Escolha uma data", Modifier.padding(16.dp)) }, showModeToggle = false)
+        Column(Modifier.verticalScroll(rememberScrollState())) {
+            DatePicker(state = state, title = { Text("Selecione a data", Modifier.padding(16.dp)) },
+                headline = { Text(state.selectedDateMillis?.let { Instant.ofEpochMilli(it).atZone(ZoneOffset.UTC).toLocalDate().format(brazilDate) } ?: "Escolha uma data", Modifier.padding(16.dp)) }, showModeToggle = false)
+        }
     }
     }
 }

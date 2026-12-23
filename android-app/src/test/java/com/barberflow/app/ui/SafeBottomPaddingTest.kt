@@ -20,4 +20,9 @@ class SafeBottomPaddingTest {
     fun `bar above the safe area never produces negative padding`() {
         assertEquals(0, bottomOverlapPx(barBottomOnScreen = 1500, hostBottomOnScreen = 2220, hostNavigationInset = 126))
     }
+
+    @Test
+    fun `overlap never exceeds the host navigation bar height`() {
+        assertEquals(63, bottomOverlapPx(barBottomOnScreen = 2600, hostBottomOnScreen = 2400, hostNavigationInset = 63))
+    }
 }

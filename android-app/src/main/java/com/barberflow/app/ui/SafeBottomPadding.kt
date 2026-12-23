@@ -4,10 +4,13 @@ import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.exclude
 import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.onConsumedWindowInsetsChanged
 import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
@@ -33,10 +36,13 @@ import kotlin.math.roundToInt
  */
 fun Modifier.safeBottomBarPadding(): Modifier = composed {
     val density = LocalDensity.current
-    val ownInset = WindowInsets.navigationBars.getBottom(density)
+    // Desconta o que o pai já consumiu (ex.: imePadding ou Scaffold) para não somar respiro dobrado acima do teclado.
+    var consumedInsets by remember { mutableStateOf(WindowInsets(0, 0, 0, 0)) }
+    val ownInset = WindowInsets.navigationBars.exclude(consumedInsets).getBottom(density)
     val activity = LocalContext.current.hostActivity()
     var overlap by remember { mutableIntStateOf(0) }
     this
+        .onConsumedWindowInsetsChanged { consumedInsets = it }
         .onGloballyPositioned { coordinates ->
             val decor = activity?.window?.decorView ?: return@onGloballyPositioned
             val insets = ViewCompat.getRootWindowInsets(decor) ?: return@onGloballyPositioned
@@ -54,7 +60,7 @@ fun Modifier.safeBottomBarPadding(): Modifier = composed {
 
 /** How many pixels of the bar's bottom edge fall inside the host's navigation bar area (never negative). */
 internal fun bottomOverlapPx(barBottomOnScreen: Int, hostBottomOnScreen: Int, hostNavigationInset: Int): Int =
-    (barBottomOnScreen - (hostBottomOnScreen - hostNavigationInset)).coerceAtLeast(0)
+    (barBottomOnScreen - (hostBottomOnScreen - hostNavigationInset)).coerceIn(0, hostNavigationInset.coerceAtLeast(0))
 
 private tailrec fun Context.hostActivity(): Activity? = when (this) {
     is Activity -> this

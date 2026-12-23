@@ -4274,4 +4274,86 @@ class ContatosImportacaoTest {
         assertEquals(0, runBlocking { dao.inboundEventCount(variosEventKey(mBeto)) })
         assertEquals(0, runBlocking { dao.inboundEventCount(juntoEventKey(mBeto, chatBeto1)) })
     }
+    @Test
+    fun `blocking records junto only for the conversation that has no sign of being someone else`() {
+        var relogio = Instant.parse("2026-09-16T12:00:00Z").toEpochMilli()
+        val imp = ContatosImportacao(db, fonte, agora = { relogio }, novoId = { "junto-seg-${++sequencia}" })
+        val acoes = ClientesAcoes(db)
+
+        // 1. Homônimo que já tinha conversa e cadastro com outro telefone + contato de 2 números: bloqueia ambos, mas NÃO grava junto:.
+        // Desbloquear o homônimo solta só ele, mantém o marcador do contato bloqueado e avisa.
+        val chatOtavioHom = "wa:" + "c1".repeat(32)
+        val otavioDois = contato("k-otavio-2", "Otávio", "(34) 99140-1001", "(34) 99140-2002")
+        val mOtavio = preBlockId(otavioDois.chave)
+        runBlocking {
+            dao.saveClient(cliente("cli-otavio-outro", "Otávio", "(34) 99140-9999"))
+            dao.saveMessagingBinding(conversa(chatOtavioHom, "Otávio", clientId = "cli-otavio-outro"))
+        }
+        fonte.leitura = lidos(listOf(otavioDois))
+        recibo(runBlocking { imp.gravar(daTela(listOf(otavioDois), cliqueBloquear(otavioDois))) })
+        assertTrue("quem é bloqueado não muda", runBlocking { dao.messagingBinding(chatOtavioHom) }!!.blocked)
+        assertNotNull("marcador do 2º número foi criado", runBlocking { dao.messagingBinding(mOtavio) })
+        assertEquals("o telefone do cadastro é de outra pessoa: sem junto:", 0, runBlocking { dao.inboundEventCount(juntoEventKey(mOtavio, chatOtavioHom)) })
+
+        relogio += 5_000L
+        assertEquals(1, runBlocking { acoes.desbloquear(listOf(chatOtavioHom, mOtavio), relogio) })
+        assertFalse(runBlocking { dao.messagingBinding(chatOtavioHom) }!!.blocked)
+        assertNotNull("o contato bloqueado que ainda não escreveu continua bloqueado", runBlocking { dao.messagingBinding(mOtavio) })
+        assertTrue(runBlocking { acoes.marcadorQueFicou(listOf(chatOtavioHom, mOtavio)) })
+
+        // 2. Conversa casada pelo telefone + homônimo casado só pelo nome: grava junto: só para a do telefone.
+        relogio += 5_000L
+        val chatDaniloTel = "wa:" + "c2".repeat(32)
+        val chatDaniloHom = "wa:" + "c3".repeat(32)
+        val daniloTres = contato("k-danilo-3", "Danilo", "(34) 99150-1001", "(34) 99150-2002", "(34) 99150-3003")
+        val mDanilo = preBlockId(daniloTres.chave)
+        runBlocking {
+            dao.saveMessagingBinding(conversa(chatDaniloTel, "+55 34 99150-1001"))
+            dao.saveMessagingBinding(conversa(chatDaniloHom, "Danilo"))
+        }
+        fonte.leitura = lidos(listOf(daniloTres))
+        recibo(runBlocking { imp.gravar(daTela(listOf(daniloTres), cliqueBloquear(daniloTres))) })
+        assertTrue(runBlocking { dao.messagingBinding(chatDaniloTel) }!!.blocked)
+        assertTrue(runBlocking { dao.messagingBinding(chatDaniloHom) }!!.blocked)
+        assertNotNull(runBlocking { dao.messagingBinding(mDanilo) })
+        assertEquals("conversa casada pelo telefone recebe junto:", 1, runBlocking { dao.inboundEventCount(juntoEventKey(mDanilo, chatDaniloTel)) })
+        assertEquals("homônimo casado só pelo nome não recebe junto:", 0, runBlocking { dao.inboundEventCount(juntoEventKey(mDanilo, chatDaniloHom)) })
+
+        // 3. Caso que tem de continuar igual: 1 número só, marcador antigo e a única conversa com aquele nome na barbearia.
+        // A escolha é feita antes de o marcador existir: a tela não oferece Bloquear a quem já tem um.
+        relogio += 5_000L
+        val chatSergio = "wa:" + "c4".repeat(32)
+        val sergioUm = contato("k-sergio-1", "Sérgio", "(34) 99160-1001")
+        val mSergio = preBlockId(sergioUm.chave)
+        val escolhaSergio = daTela(listOf(sergioUm), cliqueBloquear(sergioUm))
+        runBlocking {
+            dao.saveMessagingBinding(marcador(mSergio, "Sérgio"))
+            dao.saveMessagingBinding(conversa(chatSergio, "Sérgio"))
+        }
+        fonte.leitura = lidos(listOf(sergioUm))
+        recibo(runBlocking { imp.gravar(escolhaSergio) })
+        assertEquals("1 número só sem dúvida continua gravando junto:", 1, runBlocking { dao.inboundEventCount(juntoEventKey(mSergio, chatSergio)) })
+        relogio += 5_000L
+        assertEquals(2, runBlocking { acoes.desbloquear(listOf(chatSergio, mSergio), relogio) })
+        assertFalse(runBlocking { dao.messagingBinding(chatSergio) }!!.blocked)
+        assertNull(runBlocking { dao.messagingBinding(mSergio) })
+
+        // 4. Duas conversas com o mesmo nome: não dá para saber qual é a dele, não grava junto:.
+        relogio += 5_000L
+        val chatRenan1 = "wa:" + "c5".repeat(32)
+        val chatRenan2 = "wa:" + "c6".repeat(32)
+        val renanUm = contato("k-renan-1", "Renan", "(34) 99170-1001")
+        val mRenan = preBlockId(renanUm.chave)
+        val escolhaRenan = daTela(listOf(renanUm), cliqueBloquear(renanUm))
+        runBlocking {
+            dao.saveMessagingBinding(marcador(mRenan, "Renan"))
+            dao.saveMessagingBinding(conversa(chatRenan1, "Renan", bloqueada = true))
+            dao.saveMessagingBinding(conversa(chatRenan2, "Renan"))
+        }
+        fonte.leitura = lidos(listOf(renanUm))
+        recibo(runBlocking { imp.gravar(escolhaRenan) })
+        assertTrue(runBlocking { dao.messagingBinding(chatRenan2) }!!.blocked)
+        assertEquals(0, runBlocking { dao.inboundEventCount(juntoEventKey(mRenan, chatRenan1)) })
+        assertEquals(0, runBlocking { dao.inboundEventCount(juntoEventKey(mRenan, chatRenan2)) })
+    }
 }

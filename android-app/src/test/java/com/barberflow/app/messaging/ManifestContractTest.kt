@@ -52,12 +52,13 @@ class ManifestContractTest {
         )
     }
 
-    @Test fun `watchdog receiver is private and listens only to boot and package replaced`() {
+    @Test fun `watchdog receiver is private and listens only to boot, package replaced and clock change`() {
         val receiver = Regex("""<receiver android:name="\.messaging\.RobotWatchdogReceiver"[^>]*>.*?</receiver>""", RegexOption.DOT_MATCHES_ALL)
             .find(manifest)?.value ?: error("RobotWatchdogReceiver não está no manifesto")
         assertTrue(receiver.contains("""android:exported="false""""))
         assertTrue(receiver.contains("android.intent.action.BOOT_COMPLETED"))
         assertTrue(receiver.contains("android.intent.action.MY_PACKAGE_REPLACED"))
+        assertTrue(receiver.contains("android.intent.action.TIME_SET"))
         assertFalse("o alarme é explícito, sem filtro", receiver.contains(RobotWatchdog.ACTION_TICK))
     }
 
@@ -234,6 +235,21 @@ class ManifestContractTest {
         // A Play pede a permissão de contatos declarada: o overlay da Play não pode removê-la.
         val play = File(moduleDir, "src/play/AndroidManifest.xml").readText()
         assertFalse("a variante play NÃO remove READ_CONTACTS", play.contains("CONTACTS"))
+    }
+
+    @Test fun `MainActivity declares adjustResize so imePadding works on Android 8 to 10`() {
+        val factory = DocumentBuilderFactory.newInstance().apply { isNamespaceAware = true }
+        val doc = factory.newDocumentBuilder().parse(File(moduleDir, "src/main/AndroidManifest.xml"))
+        val activities = doc.getElementsByTagName("activity")
+        val main = (0 until activities.length)
+            .map { activities.item(it) as Element }
+            .firstOrNull { it.getAttributeNS(ANDROID_NS, "name") == ".MainActivity" }
+            ?: error("MainActivity não está no manifesto")
+        assertEquals(
+            "sem adjustResize no manifesto o Android 8-10 entrega WindowInsets.ime = 0 ao Compose",
+            "adjustResize",
+            main.getAttributeNS(ANDROID_NS, "windowSoftInputMode"),
+        )
     }
 
     companion object {
