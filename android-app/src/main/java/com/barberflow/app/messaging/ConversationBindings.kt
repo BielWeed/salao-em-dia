@@ -327,7 +327,9 @@ class ConversationBindings(
         // mensagem às 11:00:00.800 com horário 11:00:00.000).
         val expiry = current.pausedAt + PAUSE_AUTO_RESUME_MS
         val generation = ((expiry / 1000L) * 1000L - 1L).coerceAtLeast(0L)
-        resumeRowInTransaction(current, generation).resumed
+        // Desfazer um bloqueio devolve a hora ORIGINAL da pausa com uma geração nova: a volta não recua para antes dela.
+        val floor = if (current.automationSince - now > FUTURE_GENERATION_TOLERANCE_MS) 0L else current.automationSince
+        resumeRowInTransaction(current, maxOf(generation, floor)).resumed
     }
 
     /**

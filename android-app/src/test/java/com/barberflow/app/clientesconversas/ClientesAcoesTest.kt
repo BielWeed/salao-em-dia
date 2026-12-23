@@ -283,7 +283,12 @@ class ClientesAcoesTest {
         assertEquals(ConversationDisplayState.ROBOT_ACTIVE, conversationDisplayState(bruno, null, emptySet(), depois))
         assertEquals(ConversaEstado.RoboResponde, estadoDaConversa(bruno, null, emptySet(), depois, roboGeralLigado = true))
         // E na próxima mensagem o robô de verdade retoma a conversa sozinho.
+        val desfeitoEm = bruno.automationSince
+        dao.saveMessagingBinding(bruno.copy(lastProcessedAt = at("10:20")))
         assertTrue(bindings.autoResumeIfExpired(brunoId, at("10:31")))
+        // A hora da pausa é mais velha que o desfazer: usá-la como marca reabriria mensagens de antes do desbloqueio.
+        assertTrue("a volta sozinha não pode recuar a conversa", dao.messagingBinding(brunoId)!!.automationSince > desfeitoEm)
+        assertEquals(at("10:20"), dao.messagingBinding(brunoId)!!.lastProcessedAt)
         assertFalse(requireNotNull(dao.messagingBinding(brunoId)).paused)
     }
 
