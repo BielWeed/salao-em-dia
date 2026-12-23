@@ -43,6 +43,8 @@ import kotlin.concurrent.thread
 @RunWith(FreshSandboxRunner::class)
 @Config(sdk = [34], qualifiers = "w360dp-h900dp")
 class SalaoVinculosTest : ShellHarness() {
+    override val semAnimacao = true
+
     private var tela: ActivityController<BarbeariaDefectsFlowActivity>? = null
 
     @After

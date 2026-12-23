@@ -75,6 +75,8 @@ class BarbeariaDefectsFlowActivity : ComponentActivity() {
 @RunWith(FreshSandboxRunner::class)
 @Config(sdk = [34], qualifiers = "w360dp-h900dp")
 class BarbeariaDefectsTest : ShellHarness() {
+    override val semAnimacao = true
+
 
     private var flowController: ActivityController<BarbeariaDefectsFlowActivity>? = null
 

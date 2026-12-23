@@ -96,6 +96,13 @@ abstract class ShellHarness {
     protected lateinit var db: AppDatabase
     protected var controller: ActivityController<ShellTestActivity>? = null
 
+    /**
+     * Ligar em quem usa [esperaSoltar]: com a rodinha de "gravando" na tela, o relógio do teste nunca assenta e o toque só
+     * volta quando a gravação termina. Fica desligado nas outras classes: sem animação a tela anda antes de os dados do banco
+     * chegarem, e testes que contam com essa folga falham de vez em quando.
+     */
+    protected open val semAnimacao: Boolean = false
+
     @Volatile private var travaVenceu = false
 
     /** Segura o banco até o teste soltar. Se vencer o prazo, a gravação terminou ANTES do giro e o teste não provou nada. */
@@ -105,9 +112,7 @@ abstract class ShellHarness {
 
     @Before fun setUp() {
         val context = ApplicationProvider.getApplicationContext<Context>()
-        // Sem animação: com a rodinha de "gravando" na tela, o relógio do teste nunca assenta e o toque só volta quando a
-        // gravação termina.
-        Settings.Global.putFloat(context.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 0f)
+        if (semAnimacao) Settings.Global.putFloat(context.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 0f)
         db = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java).build()
         // Abre o banco já, na thread do teste: o Room abre sob demanda na primeira consulta, e um teste que termina
         // antes disso (só lê a primeira composição) fechava o banco enquanto outra thread ainda o abria. Resultado:
