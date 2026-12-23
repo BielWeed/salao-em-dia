@@ -561,6 +561,39 @@ class SalaoVinculosTest : ShellHarness() {
     }
 
     @Test
+    fun `rotating while switching a service off still says it was updated inside the sheet`() {
+        semearComJornada()
+        runBlocking {
+            db.dao().saveService(ServiceEntity("s2", "Escova", 30, 5_000L))
+            db.dao().saveProfessionalService(ProfessionalServiceEntity("p1", "s2"))
+        }
+        abrir(vinculos = { db.dao().professionalServices() })
+        clicar("Manicure")
+        mostra("Serviço ativo")
+        girarGravando("Serviço ativo")
+        ficaNaTela("Serviço atualizado. Agendamentos existentes foram preservados.")
+        mostra("Editar serviço")
+        assertFalse(runBlocking { db.dao().service("s1")!!.active })
+    }
+
+    @Test
+    fun `rotating while switching a service off still says the other changes are unsaved`() {
+        semearComJornada()
+        runBlocking {
+            db.dao().saveService(ServiceEntity("s2", "Escova", 30, 5_000L))
+            db.dao().saveProfessionalService(ProfessionalServiceEntity("p1", "s2"))
+        }
+        abrir(vinculos = { db.dao().professionalServices() })
+        clicar("Manicure")
+        espera("os vínculos precisam chegar") { !desligado("Bia") }
+        clicar("Bia")
+        girarGravando("Serviço ativo")
+        ficaNaTela("Serviço desativado. Falta salvar as outras mudanças.")
+        assertEquals(listOf("p1"), quemFaz("s1"))
+        assertFalse(runBlocking { db.dao().service("s1")!!.active })
+    }
+
+    @Test
     fun `rotating while removing the only hours of who does the services still warns the robot cannot book`() {
         semearComJornada()
         abrir(vinculos = { db.dao().professionalServices() })

@@ -340,6 +340,9 @@ internal fun BarbeariaScreen(
     var savingServiceDuration by rememberSaveable { mutableIntStateOf(0) }
     var savingServicePrice by rememberSaveable { mutableLongStateOf(-1L) }
     var savingServiceProfessionalIdsJson by rememberSaveable { mutableStateOf("[]") }
+    // Serviço que ESTA tela mandou ativar ou desativar: se girar no meio, a folha recriada confirma quando a mudança chegar do banco.
+    var switchingServiceId by rememberSaveable { mutableStateOf<String?>(null) }
+    var switchingServiceTo by rememberSaveable { mutableStateOf(false) }
 
     var newProSheetOpen by rememberSaveable { mutableStateOf(false) }
     var newProName by rememberSaveable { mutableStateOf("") }
@@ -615,12 +618,42 @@ internal fun BarbeariaScreen(
         }
     }
 
+    fun serviceActiveNotice(saved: ServiceEntity?, active: Boolean): String {
+        val hasPendingEdits = saved != null &&
+            editingServiceId == saved.id &&
+            (hasUnsavedServiceEdits(saved, serviceName, serviceDuration, servicePrice) || hasUnsavedServiceProfessionals)
+        return when {
+            !hasPendingEdits -> SERVICE_ACTIVE_UPDATED_MESSAGE
+            active -> SERVICE_ACTIVATED_PENDING_MESSAGE
+            else -> SERVICE_DEACTIVATED_PENDING_MESSAGE
+        }
+    }
+
+    LaunchedEffect(
+        data.servicesLoaded, data.professionalServicesLoaded, serviceSheetOpen, editingServiceId, host.busy, switchingServiceId, services,
+    ) {
+        val pendingId = switchingServiceId ?: return@LaunchedEffect
+        if (!serviceSheetOpen || editingServiceId != pendingId) {
+            switchingServiceId = null
+            return@LaunchedEffect
+        }
+        if (!data.servicesLoaded || !data.professionalServicesLoaded || host.busy) return@LaunchedEffect
+        val arrived = services.find { it.id == pendingId } ?: return@LaunchedEffect
+        if (arrived.active == switchingServiceTo) {
+            switchingServiceId = null
+            serviceSheetNotice = serviceActiveNotice(arrived, arrived.active)
+        }
+    }
+
     fun saveServiceActive(targetId: String, active: Boolean, force: Boolean) {
         serviceSheetError = null
         serviceSheetNotice = null
+        switchingServiceId = targetId
+        switchingServiceTo = active
         host.execute {
             var undeliveredWarning: String? = null
             val message = runInsideOverlay(onError = {
+                switchingServiceId = null
                 serviceSheetNotice = null
                 serviceSheetError = it
             }) {
@@ -635,6 +668,7 @@ internal fun BarbeariaScreen(
                 ) {
                     is ActiveUpdateResult.NeedsConfirmation -> {
                         askOnScreen {
+                            switchingServiceId = null
                             confirmDeactivateServiceId = targetId
                             confirmDeactivateServiceCount = result.futureCount
                         }
@@ -642,16 +676,9 @@ internal fun BarbeariaScreen(
                     }
                     is ActiveUpdateResult.Saved -> {
                         val shownInSheet = updateScreenAfterSave {
+                            switchingServiceId = null
                             serviceSheetError = null
-                            val saved = result.service
-                            val hasPendingEdits = saved != null &&
-                                editingServiceId == targetId &&
-                                (hasUnsavedServiceEdits(saved, serviceName, serviceDuration, servicePrice) || hasUnsavedServiceProfessionals)
-                            val baseNotice = when {
-                                !hasPendingEdits -> SERVICE_ACTIVE_UPDATED_MESSAGE
-                                active -> SERVICE_ACTIVATED_PENDING_MESSAGE
-                                else -> SERVICE_DEACTIVATED_PENDING_MESSAGE
-                            }
+                            val baseNotice = serviceActiveNotice(result.service, active)
                             serviceSheetNotice = result.bookingGapWarning?.let { "$baseNotice $it" } ?: baseNotice
                         }
                         if (!shownInSheet) undeliveredWarning = result.bookingGapWarning
@@ -659,7 +686,7 @@ internal fun BarbeariaScreen(
                     }
                 }
             }
-            // Girou no meio: a folha que pediu foi descartada e a recriada não recebe o aviso; ele sai no pé da tela, atrás dela.
+            // Girou no meio: a folha recriada confirma a mudança sozinha, mas não recebe este aviso; ele sai no pé da tela, atrás dela.
             undeliveredWarning?.let { throw FeedbackNotice("$SERVICE_ACTIVE_UPDATED_MESSAGE $it") }
             message
         }
