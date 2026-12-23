@@ -118,6 +118,7 @@ import com.barberflow.app.ui.FolhaSemVoltarProprio
 import com.barberflow.app.ui.VoltarDaFolha
 import com.barberflow.app.ui.rememberFechamentoDaFolha
 import com.barberflow.app.ui.runInsideOverlay
+import com.barberflow.app.ui.updateScreenAfterSave
 import com.barberflow.app.ui.shell.BarbeariaSection
 import com.barberflow.app.ui.shell.ScreenColumn
 import com.barberflow.app.ui.shell.SubHeader
@@ -617,7 +618,8 @@ internal fun BarbeariaScreen(
         serviceSheetError = null
         serviceSheetNotice = null
         host.execute {
-            runInsideOverlay(onError = {
+            var undeliveredWarning: String? = null
+            val message = runInsideOverlay(onError = {
                 serviceSheetNotice = null
                 serviceSheetError = it
             }) {
@@ -638,7 +640,7 @@ internal fun BarbeariaScreen(
                         ""
                     }
                     is ActiveUpdateResult.Saved -> {
-                        withContext(Dispatchers.Main) {
+                        val shownInSheet = updateScreenAfterSave {
                             serviceSheetError = null
                             val saved = result.service
                             val hasPendingEdits = saved != null &&
@@ -651,10 +653,14 @@ internal fun BarbeariaScreen(
                             }
                             serviceSheetNotice = result.bookingGapWarning?.let { "$baseNotice $it" } ?: baseNotice
                         }
+                        if (!shownInSheet) undeliveredWarning = result.bookingGapWarning
                         ""
                     }
                 }
             }
+            // Girou no meio: a folha que mostraria o aviso não existe mais, então ele sai no pé da tela.
+            undeliveredWarning?.let { throw FeedbackNotice("$SERVICE_ACTIVE_UPDATED_MESSAGE $it") }
+            message
         }
     }
 
@@ -820,7 +826,7 @@ internal fun BarbeariaScreen(
                             dao.professionalServicesForProfessional(targetId).map { it.serviceId } to newRobotLinkGap(db, linkGapBefore)
                         }
                     }
-                    withContext(Dispatchers.Main) {
+                    updateScreenAfterSave {
                         if (selectedProfessionalId == targetId) {
                             proServicesJustSavedJson = encodeIdSet(savedIds)
                             editProServiceIdsJson = encodeIdSet(savedIds)
@@ -1440,7 +1446,7 @@ internal fun BarbeariaScreen(
                                     if (futureCount > 0) {
                                         priceChangeNotice = servicePriceChangedWithFutureAppointmentsMessage(futureCount)
                                     }
-                                    withContext(Dispatchers.Main) {
+                                    updateScreenAfterSave {
                                         savingServiceId = null
                                         serviceSheetOpen = false
                                         editingServiceId = null

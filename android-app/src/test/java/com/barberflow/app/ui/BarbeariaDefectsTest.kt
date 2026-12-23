@@ -2162,7 +2162,7 @@ class BarbeariaDefectsTest : ShellHarness() {
 
             val savedBlocks = awaitDb({ db.dao().allTimeBlocks().filter { it.professionalId == "p-jornada" } }, { it.size == 1 })
             assertEquals("a gravação do bloqueio tem de sobreviver ao giro", 1, savedBlocks.size)
-            rotatedBlock.shows("09:00 até 03/02/2031 18:00")
+            rotatedBlock.shows("09:00 até 03/02/2031 18:00", "Bloqueio salvo. Confira os agendamentos já marcados.")
             assertTrue("os campos de período devem voltar para Dia inteiro após salvar", awaitCondition { texts(rotatedBlock).none { it == "Início" } })
             rotatedBlock.onBackPressedDispatcher.onBackPressed()
             settle()

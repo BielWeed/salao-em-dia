@@ -32,6 +32,7 @@ import com.barberflow.app.agenda.AgendaTimePickerDialog
 import com.barberflow.app.agenda.agendaNowEpochMs
 import com.barberflow.app.data.*
 import com.barberflow.app.ui.FeedbackNotice
+import com.barberflow.app.ui.updateScreenAfterSave
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
@@ -457,10 +458,10 @@ fun TeamSchedulePanel(
             }
             savingDraftSignature = expectedDraftSignature
             execute {
-                val result = try {
+                val (result, bookingGapWarning) = try {
                     // Sobrevive ao giro enquanto grava; na tela recriada, o rascunho limpa quando a jornada chegar do banco.
                     withContext(NonCancellable) {
-                        saveScheduleDraftCheckingConflicts(
+                        saveScheduleDraftCheckingBookingGap(
                             db = db,
                             professional = person,
                             draft = draft,
@@ -498,10 +499,10 @@ fun TeamSchedulePanel(
                         ""
                     }
                     ScheduleSaveResult.Saved -> {
-                        withContext(Dispatchers.Main) {
+                        updateScreenAfterSave {
                             workingDraftSaved()
                         }
-                        SCHEDULE_SAVED_MESSAGE
+                        savedOrWarn(SCHEDULE_SAVED_MESSAGE, bookingGapWarning)
                     }
                 }
             }
@@ -632,7 +633,7 @@ fun TeamSchedulePanel(
                         ""
                     }
                     ScheduleSaveResult.Saved -> {
-                        withContext(Dispatchers.Main) {
+                        updateScreenAfterSave {
                             resetBlockDraft()
                         }
                         throw FeedbackNotice(BLOCK_SAVED_NOTICE)
@@ -693,7 +694,7 @@ fun TeamSchedulePanel(
                                             ""
                                         }
                                         ScheduleSaveResult.Saved -> {
-                                            withContext(Dispatchers.Main) {
+                                            updateScreenAfterSave {
                                                 if (editing == activePending.workingHoursId) {
                                                     resetWorkingDraft()
                                                 }
@@ -726,7 +727,7 @@ fun TeamSchedulePanel(
                                         nowEpochMs = scheduleNowEpochMs(),
                                         force = true,
                                     )
-                                    withContext(Dispatchers.Main) {
+                                    updateScreenAfterSave {
                                         if (editing == activePending.workingHoursId) {
                                             resetWorkingDraft()
                                         }
@@ -757,8 +758,8 @@ fun TeamSchedulePanel(
                                 breakEnd = activePending.breakEnd,
                             )
                             execute {
-                                withContext(NonCancellable) {
-                                    saveScheduleDraftCheckingConflicts(
+                                val (_, bookingGapWarning) = withContext(NonCancellable) {
+                                    saveScheduleDraftCheckingBookingGap(
                                         db = db,
                                         professional = activePending.professionalId,
                                         draft = draft,
@@ -768,10 +769,10 @@ fun TeamSchedulePanel(
                                         force = true,
                                     )
                                 }
-                                withContext(Dispatchers.Main) {
+                                updateScreenAfterSave {
                                     workingDraftSaved()
                                 }
-                                SCHEDULE_SAVED_MESSAGE
+                                savedOrWarn(SCHEDULE_SAVED_MESSAGE, bookingGapWarning)
                             }
                         },
                     ) { Text("Confirmar") }
@@ -817,7 +818,7 @@ fun TeamSchedulePanel(
                                     }
                                     throw error
                                 }
-                                withContext(Dispatchers.Main) {
+                                updateScreenAfterSave {
                                     resetBlockDraft()
                                 }
                                 throw FeedbackNotice(BLOCK_SAVED_NOTICE)
@@ -928,6 +929,29 @@ private fun ScheduleTimePair(
 }
 
 private fun scheduleNowEpochMs(): Long = com.barberflow.app.agenda.agendaNowEpochMs()
+
+/** Grava a jornada e diz se ela deixou o robô sem conseguir marcar: horário só para quem não faz nenhum serviço. */
+private suspend fun saveScheduleDraftCheckingBookingGap(
+    db: AppDatabase,
+    professional: String,
+    draft: ScheduleDraft,
+    replacing: String?,
+    zone: ZoneId,
+    nowEpochMs: Long,
+    force: Boolean,
+): Pair<ScheduleSaveResult, String?> = db.withTransaction {
+    val linkGapBefore = currentRobotLinkGap(db)
+    val result = saveScheduleDraftCheckingConflicts(
+        db = db,
+        professional = professional,
+        draft = draft,
+        replacing = replacing,
+        zone = zone,
+        nowEpochMs = nowEpochMs,
+        force = force,
+    )
+    result to if (result is ScheduleSaveResult.Saved) newRobotLinkGap(db, linkGapBefore) else null
+}
 
 /** Remove o horário e verifica na mesma transação se o salão ficou sem nenhuma jornada ativa. */
 private suspend fun deleteWorkingHoursCheckingBookingGap(

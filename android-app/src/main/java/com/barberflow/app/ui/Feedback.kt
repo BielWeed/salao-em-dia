@@ -93,6 +93,20 @@ internal suspend fun runInsideOverlay(
     ""
 }
 
+/**
+ * Atualiza a tela que pediu uma gravação já concluída. Girar no meio cancela a ida à thread principal: a tela recriada se
+ * acerta pelo banco, e aqui o cancelamento não pode levar junto o aviso que sai logo depois. Falso se não deu para atualizar.
+ */
+internal suspend fun updateScreenAfterSave(
+    mainDispatcher: CoroutineDispatcher = Dispatchers.Main,
+    update: () -> Unit,
+): Boolean = try {
+    withContext(mainDispatcher) { update() }
+    true
+} catch (_: CancellationException) {
+    false
+}
+
 internal fun operationalExecute(
     scope: CoroutineScope,
     dispatcher: CoroutineDispatcher = Dispatchers.IO,
