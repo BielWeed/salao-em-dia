@@ -1,5 +1,6 @@
 package com.barberflow.app.ui
 
+import android.content.Context
 import android.os.Looper
 import android.os.SystemClock
 import androidx.compose.ui.ExperimentalComposeUiApi
@@ -8,6 +9,7 @@ import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
+import androidx.test.core.app.ApplicationProvider
 import com.barberflow.app.data.AppointmentEntity
 import com.barberflow.app.data.ClientEntity
 import com.barberflow.app.data.ConversationSessionEntity
@@ -16,6 +18,7 @@ import com.barberflow.app.data.ProfessionalEntity
 import com.barberflow.app.data.ProfessionalServiceEntity
 import com.barberflow.app.data.ReminderEntity
 import com.barberflow.app.data.ServiceEntity
+import com.barberflow.app.messaging.MessagingSettings
 import com.barberflow.app.screens.WAITING_RETURN_LABEL
 import com.barberflow.app.ui.shell.AppNavigationState
 import com.barberflow.app.ui.shell.Destination
@@ -95,17 +98,11 @@ class LugarDaLinhaTelaTest : ShellHarness() {
     private fun botaoDevolver(activity: ShellTestActivity, nome: String): SemanticsNode =
         botaoDevolverOrNull(activity, nome) ?: error("nenhum botão '$WAITING_RETURN_LABEL: $nome'; textos: ${texts(activity)}")
 
-    private fun botoesFeito(activity: ShellTestActivity): List<SemanticsNode> =
-        roots(activity).asReversed().flatMap { it.walk().toList() }.filter { node ->
-            node.config.contains(SemanticsActions.OnClick) &&
-                node.walk().any { child -> child.config.getOrNull(SemanticsProperties.Text).orEmpty().any { it.text == "Feito" } }
-        }.sortedBy { it.boundsInRoot.top }
+    private val chatAna = "wa:" + "a".repeat(64)
+    private val chatBruno = "wa:" + "b".repeat(64)
 
-    @Test
-    fun `waiting for barber ignores immediate tap on the row that moved up and accepts after 500 ms`() {
+    private fun semearEspera() {
         val now = System.currentTimeMillis()
-        val chatAna = "wa:" + "a".repeat(64)
-        val chatBruno = "wa:" + "b".repeat(64)
         runBlocking {
             db.dao().saveClient(ClientEntity("c1", "Ana Silva", "34991110001"))
             db.dao().saveClient(ClientEntity("c2", "Bruno Costa", "34991110002"))
@@ -114,6 +111,49 @@ class LugarDaLinhaTelaTest : ShellHarness() {
             db.dao().saveConversation(ConversationSessionEntity(chatAna, "c1", "HUMAN", null, null, null, null, false, now - 10 * 60_000L, "k-ana"))
             db.dao().saveConversation(ConversationSessionEntity(chatBruno, "c2", "HUMAN", null, null, null, null, false, now - 5 * 60_000L, "k-bruno"))
         }
+    }
+
+    private fun semearLembretes() {
+        val now = System.currentTimeMillis()
+        val start1 = now + 2 * 3_600_000L
+        val start2 = now + 3 * 3_600_000L
+        runBlocking {
+            db.dao().saveService(ServiceEntity("s1", "Corte", 30, 4_500L))
+            db.dao().saveProfessional(ProfessionalEntity("p1", "Marcos"))
+            db.dao().saveProfessionalService(ProfessionalServiceEntity("p1", "s1"))
+            db.dao().saveClient(ClientEntity("c1", "Carla Dias", "34992220001"))
+            db.dao().saveClient(ClientEntity("c2", "Diego Neves", "34992220002"))
+            db.dao().insertAppointment(AppointmentEntity("a1", "c1", "p1", "s1", start1, start1 + 1_800_000L, "CONFIRMED"))
+            db.dao().insertAppointment(AppointmentEntity("a2", "c2", "p1", "s1", start2, start2 + 1_800_000L, "CONFIRMED"))
+            db.dao().insertReminder(ReminderEntity("r1", "a1", start1 - 1_800_000L, "PENDING", "req-lugar-1"))
+            db.dao().insertReminder(ReminderEntity("r2", "a2", start2 - 1_800_000L, "PENDING", "req-lugar-2"))
+        }
+    }
+
+    private fun botoes(activity: ShellTestActivity, texto: String): List<SemanticsNode> =
+        roots(activity).asReversed().flatMap { it.walk().toList() }.filter { node ->
+            node.config.contains(SemanticsActions.OnClick) &&
+                node.walk().any { child -> child.config.getOrNull(SemanticsProperties.Text).orEmpty().any { it.text == texto } }
+        }.sortedBy { it.boundsInRoot.top }
+
+    /** O segundo toque de um toque duplo: uns 40 ms depois de a janela sumir, e a gravação que ele causaria teria tempo de terminar. */
+    private fun tocarLogoDepoisDaJanela(primeiroToqueMs: Long, nome: String, botao: () -> SemanticsNode) {
+        repeat(2) { avancarUmQuadro() }
+        confereToqueImediato(primeiroToqueMs)
+        val no = botao()
+        assertFalse("'$nome' precisa estar habilitado: quem barra é a espera", no.config.contains(SemanticsProperties.Disabled))
+        tocarSemAvancar(no, nome)
+        repeat(8) {
+            Thread.sleep(25)
+            avancarUmQuadro()
+        }
+    }
+
+    private fun botoesFeito(activity: ShellTestActivity): List<SemanticsNode> = botoes(activity, "Feito")
+
+    @Test
+    fun `waiting for barber ignores immediate tap on the row that moved up and accepts after 500 ms`() {
+        semearEspera()
 
         val activity = launch(AppNavigationState().navigate(Destination.Tab(MainTab.CLIENTES)))
         activity.shows("Esperando atendimento (2)", "Ana Silva", "Bruno Costa")
@@ -157,20 +197,7 @@ class LugarDaLinhaTelaTest : ShellHarness() {
 
     @Test
     fun `reminders Feito ignores immediate tap on the row that moved up and accepts after 500 ms`() {
-        val now = System.currentTimeMillis()
-        val start1 = now + 2 * 3_600_000L
-        val start2 = now + 3 * 3_600_000L
-        runBlocking {
-            db.dao().saveService(ServiceEntity("s1", "Corte", 30, 4_500L))
-            db.dao().saveProfessional(ProfessionalEntity("p1", "Marcos"))
-            db.dao().saveProfessionalService(ProfessionalServiceEntity("p1", "s1"))
-            db.dao().saveClient(ClientEntity("c1", "Carla Dias", "34992220001"))
-            db.dao().saveClient(ClientEntity("c2", "Diego Neves", "34992220002"))
-            db.dao().insertAppointment(AppointmentEntity("a1", "c1", "p1", "s1", start1, start1 + 1_800_000L, "CONFIRMED"))
-            db.dao().insertAppointment(AppointmentEntity("a2", "c2", "p1", "s1", start2, start2 + 1_800_000L, "CONFIRMED"))
-            db.dao().insertReminder(ReminderEntity("r1", "a1", start1 - 1_800_000L, "PENDING", "req-lugar-1"))
-            db.dao().insertReminder(ReminderEntity("r2", "a2", start2 - 1_800_000L, "PENDING", "req-lugar-2"))
-        }
+        semearLembretes()
 
         val activity = launch(AppNavigationState().navigate(Destination.InstalacaoItem(InstallItem.HISTORICO)))
         activity.shows("Lembretes de hoje e próximos", "Carla Dias", "Diego Neves")
@@ -208,5 +235,66 @@ class LugarDaLinhaTelaTest : ShellHarness() {
             runBlocking { db.dao().reminder("r2")?.status } == "DONE" &&
                 botoesFeito(activity).isEmpty()
         }
+    }
+
+    @Test
+    fun `double tap on Cancelar lembrete never marks the reminder above as done`() {
+        semearLembretes()
+        val activity = launch(AppNavigationState().navigate(Destination.InstalacaoItem(InstallItem.HISTORICO)))
+        activity.shows("Lembretes de hoje e próximos", "Carla Dias", "Diego Neves")
+        val cancelar = botoes(activity, "Cancelar")
+        assertEquals("esperava 2 botões Cancelar", 2, cancelar.size)
+        tocarSemAvancar(cancelar.last(), "Cancelar 2º lembrete")
+        activity.shows("Cancelar este lembrete?")
+
+        umQuadroPorVez()
+        val primeiroToqueMs = SystemClock.uptimeMillis()
+        tocarSemAvancar(botoes(activity, "Cancelar lembrete").single(), "Cancelar lembrete")
+        esperarQuadro("o 2º lembrete foi cancelado, a janela sumiu e o Feito do 1º está livre") {
+            runBlocking { db.dao().reminder("r2")?.status } == "CANCELLED" &&
+                texts(activity).none { it == "Cancelar este lembrete?" } &&
+                botoesFeito(activity).singleOrNull()?.config?.contains(SemanticsProperties.Disabled) == false
+        }
+        tocarLogoDepoisDaJanela(primeiroToqueMs, "Feito 1º lembrete") { botoesFeito(activity).single() }
+        assertEquals(
+            "o 1º lembrete não pode ser dado por feito pelo segundo toque da janela",
+            "PENDING",
+            runBlocking { db.dao().reminder("r1")?.status },
+        )
+
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(ESPERA_MUDANCA_LUGAR_MS))
+        avancarUmQuadro()
+        tocarSemAvancar(botoesFeito(activity).single(), "Feito 1º lembrete depois de 500 ms")
+        esperarQuadro("depois de 500 ms o 1º lembrete é marcado como feito") {
+            runBlocking { db.dao().reminder("r1")?.status } == "DONE"
+        }
+    }
+
+    @Test
+    fun `double tap that closes the turn off question never returns the waiting client below`() {
+        semearEspera()
+        val settings = MessagingSettings(ApplicationProvider.getApplicationContext<Context>())
+        settings.operationalEnabled = true
+        settings.paused = false
+        val activity = launch(AppNavigationState().navigate(Destination.Tab(MainTab.CLIENTES)))
+        activity.shows("Esperando atendimento (2)", "Ana Silva", "Desligar o robô")
+        activity.click("Desligar o robô")
+        activity.shows("Desligar o robô para todos?")
+
+        umQuadroPorVez()
+        val primeiroToqueMs = SystemClock.uptimeMillis()
+        tocarSemAvancar(botoes(activity, "Cancelar").single(), "Cancelar")
+        esperarQuadro("a pergunta sumiu") { texts(activity).none { it == "Desligar o robô para todos?" } }
+        tocarLogoDepoisDaJanela(primeiroToqueMs, "Devolver Ana") { botaoDevolver(activity, "Ana Silva") }
+        assertEquals(
+            "a cliente embaixo da janela não pode ser devolvida pelo segundo toque",
+            "HUMAN",
+            runBlocking { db.dao().conversation(chatAna)?.step },
+        )
+
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(ESPERA_MUDANCA_LUGAR_MS))
+        avancarUmQuadro()
+        tocarSemAvancar(botaoDevolver(activity, "Ana Silva"), "Devolver Ana depois de 500 ms")
+        esperarQuadro("depois de 500 ms a cliente é devolvida") { runBlocking { db.dao().conversation(chatAna) == null } }
     }
 }

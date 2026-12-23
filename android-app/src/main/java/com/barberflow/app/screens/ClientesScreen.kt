@@ -117,6 +117,7 @@ import com.barberflow.app.contatos.ContatosCaminho
 import com.barberflow.app.contatos.ContatosFluxoTela
 import com.barberflow.app.contatos.ContatosFonte
 import com.barberflow.app.contatos.ContatosImportacao
+import com.barberflow.app.contatos.EtapaContatos
 import com.barberflow.app.contatos.SincronizarNomesAoEntrar
 import com.barberflow.app.contatos.activityEstaGirando
 import com.barberflow.app.contatos.importacaoDosContatos
@@ -439,6 +440,12 @@ internal fun ClientesTela(
     SideEffect { reservaDoPe?.value = reservaAgora }
     DisposableEffect(reservaDoPe) { onDispose { reservaDoPe?.value = 0.dp } }
 
+    // Folha ou pergunta que fecha no primeiro toque: o segundo não pode devolver ao robô a pessoa que ficou embaixo.
+    var confirmandoDesligar by remember { mutableStateOf(false) }
+    val janela = rememberLugarDaLinha(
+        if (detalheChave != null || editarAberto || confirmandoDesligar || fluxoContatos.etapa != EtapaContatos.FECHADO) 1 else 0,
+    )
+
     val fontScale = LocalDensity.current.fontScale
     val cardBackgroundColor = MaterialTheme.colorScheme.surface
     val cardBorderColor = MaterialTheme.colorScheme.outlineVariant
@@ -471,6 +478,7 @@ internal fun ClientesTela(
                     onDesligar = { alternarRobo(false) },
                     onResolver = host.navigate,
                     busy = host.busy,
+                    onConfirmando = { confirmandoDesligar = it },
                     modifier = lateral.padding(top = 4.dp),
                 )
             }
@@ -483,13 +491,15 @@ internal fun ClientesTela(
                         busy = host.busy,
                         stackButton = stackWaitingButton,
                         onReturn = { request ->
-                            host.execute {
-                                when (finishDespiteRotation { returnBindings.returnToRobot(request.conversationId, requireWaitingForBarber = true) }) {
-                                    ReturnToRobotResult.RETURNED -> ClientesTextos.DEVOLVIDA
-                                    ReturnToRobotResult.CLIENT_LINKED_ELSEWHERE -> throw FeedbackNotice(CLIENT_LINKED_ELSEWHERE_MESSAGE)
-                                    ReturnToRobotResult.NOT_WAITING -> throw FeedbackNotice(ClientesTextos.ESPERANDO_JA_NAO)
-                                    ReturnToRobotResult.MAINTENANCE -> throw FeedbackNotice(ClientesTextos.AGUARDE_COPIA)
-                                    ReturnToRobotResult.FAILED -> throw FeedbackNotice(ClientesTextos.DEVOLVER_FALHOU)
+                            janela.aoTocar {
+                                host.execute {
+                                    when (finishDespiteRotation { returnBindings.returnToRobot(request.conversationId, requireWaitingForBarber = true) }) {
+                                        ReturnToRobotResult.RETURNED -> ClientesTextos.DEVOLVIDA
+                                        ReturnToRobotResult.CLIENT_LINKED_ELSEWHERE -> throw FeedbackNotice(CLIENT_LINKED_ELSEWHERE_MESSAGE)
+                                        ReturnToRobotResult.NOT_WAITING -> throw FeedbackNotice(ClientesTextos.ESPERANDO_JA_NAO)
+                                        ReturnToRobotResult.MAINTENANCE -> throw FeedbackNotice(ClientesTextos.AGUARDE_COPIA)
+                                        ReturnToRobotResult.FAILED -> throw FeedbackNotice(ClientesTextos.DEVOLVER_FALHOU)
+                                    }
                                 }
                             }
                         },

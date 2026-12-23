@@ -289,6 +289,8 @@ internal fun OperationsHistoryPanel(
         )
     }
     val editable = !loading && !busy && !failed
+    // A janela some no primeiro toque; o segundo não pode dar por feito o lembrete de outro cliente, que ficou embaixo.
+    val janela = rememberLugarDaLinha(if (cancelId != null || chooseBooking) 1 else 0)
     val selectedBooking = remember(model.futureBookings, selectedBookingId) {
         model.futureBookings.find { it.appointmentId == selectedBookingId }
     }
@@ -369,7 +371,7 @@ internal fun OperationsHistoryPanel(
                                     reminder = reminder,
                                     enabled = editable,
                                     onMarkDone = {
-                                        lugar.aoTocar {
+                                        if (janela.podeTocar() && lugar.podeTocar()) {
                                             execute {
                                                 if (store.markDone(reminder.id)) {
                                                     "Lembrete marcado como feito." to false

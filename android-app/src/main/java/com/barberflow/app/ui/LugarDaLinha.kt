@@ -11,6 +11,8 @@ internal const val ESPERA_MUDANCA_LUGAR_MS = 500L
  * Evita que o segundo toque de um toque duplo acerte a linha que acabou de subir para o lugar da anterior.
  * A primeira composição não bloqueia (abrir a tela e tocar na hora segue valendo); quando o índice da mesma
  * linha muda depois disso, toques ficam ignorados por [esperaMs] ms.
+ *
+ * Serve também para a janela que some e deixa a lista sob o dedo: 1 com a janela aberta, 0 sem ela.
  */
 internal class LugarDaLinha(
     indiceInicial: Int,
