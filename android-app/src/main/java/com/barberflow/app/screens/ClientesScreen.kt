@@ -1065,8 +1065,9 @@ private fun WaitingForBarberCard(
             }
             waiting.forEachIndexed { index, request ->
                 key(request.conversationId) {
-                    if (index > 0) HorizontalDivider(thickness = 1.dp, color = BarberColors.WaitingBorder.copy(alpha = 0.4f))
+                    // ANTES do divisor: quando a 2ª linha vira a 1ª ele some, e o Compose recria o que foi lembrado logo depois dele.
                     val lugar = rememberLugarDaLinha(index)
+                    if (index > 0) HorizontalDivider(thickness = 1.dp, color = BarberColors.WaitingBorder.copy(alpha = 0.4f))
                     val subtitle = request.resumesAt?.let { ClientesTextos.esperandoRespondido(horaCurta(it, zone)) }
                         ?: formatAskedAgo(request.requestedAt, nowEpochMs)
                     WaitingForBarberRow(
