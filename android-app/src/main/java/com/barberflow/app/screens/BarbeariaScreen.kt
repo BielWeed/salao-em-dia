@@ -8,6 +8,8 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -2270,6 +2272,7 @@ private fun ProfessionalRow(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun CheckableOptionRow(
     label: String,
@@ -2297,16 +2300,23 @@ private fun CheckableOptionRow(
             onCheckedChange = null,
             enabled = enabled,
         )
-        Text(
-            text = label,
-            style = MaterialTheme.typography.bodyLarge,
-            color = MaterialTheme.colorScheme.onSurface,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f, fill = false),
-        )
-        if (badge != null) {
-            StatusBadge(badge)
+        // O nome sai inteiro: dois serviços que começam igual não podem ficar iguais na hora de marcar. A etiqueta desce se não couber ao lado.
+        FlowRow(
+            modifier = Modifier.weight(1f),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.bodyLarge,
+                color = MaterialTheme.colorScheme.onSurface,
+                modifier = Modifier.align(Alignment.CenterVertically),
+            )
+            if (badge != null) {
+                Box(modifier = Modifier.align(Alignment.CenterVertically)) {
+                    StatusBadge(badge)
+                }
+            }
         }
     }
 }

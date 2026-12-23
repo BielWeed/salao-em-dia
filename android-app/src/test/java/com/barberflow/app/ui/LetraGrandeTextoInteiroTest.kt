@@ -1,6 +1,7 @@
 package com.barberflow.app.ui
 
 import androidx.compose.ui.InternalComposeUiApi
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
@@ -136,6 +137,49 @@ class LetraGrandeTextoInteiroTest : ShellHarness() {
             "em 1.0x Pausado continua ao lado do nome: nome=${nomeNormal.boundsInRoot}, pausado=${pausadoNormal.boundsInRoot}",
             pausadoNormal.boundsInRoot.left >= nomeNormal.boundsInRoot.right - 1f &&
                 abs(pausadoNormal.boundsInRoot.center.y - nomeNormal.boundsInRoot.center.y) < 16f,
+        )
+    }
+
+    private fun ShellTestActivity.etiquetasInativo(): List<Rect> = unmergedRoots(this).last().walk().filter { node ->
+        node.config.getOrNull(SemanticsProperties.Text).orEmpty().any { it.text == "Inativo" }
+    }.map { it.boundsInRoot }.toList()
+
+    /** Só do Salão: a marcação de quem faz cada serviço. */
+    @Test
+    fun `service names that start alike stay whole when choosing what a professional does at fontScale 2_0x`() {
+        val curto = "Progressiva sem formol cabelo curto"
+        val longo = "Progressiva sem formol cabelo longo"
+        runBlocking {
+            db.dao().saveProfessional(ProfessionalEntity("p1", "Bia"))
+            db.dao().saveService(ServiceEntity("s1", curto, 60, 15_000L))
+            db.dao().saveService(ServiceEntity("s2", longo, 90, 20_000L, active = false))
+            db.dao().saveService(ServiceEntity("s3", "Escova", 30, 5_000L, active = false))
+        }
+
+        ShellTestActivity.fontScale = 2.0f
+        val large = launch(AppNavigationState().navigate(Destination.Tab(MainTab.BARBEARIA)))
+        large.shows("Bia", "Não faz nenhum serviço ainda")
+        confereInteiro(large.findUnmergedText("Não faz nenhum serviço ainda"), "aviso na lista em 2.0x")
+        large.click("Bia")
+        large.shows("Serviços que faz", curto, longo)
+        confereInteiro(large.findUnmergedText(curto), "serviço ativo em 2.0x")
+        val nome = large.findUnmergedText(longo)
+        confereInteiro(nome, "serviço inativo em 2.0x")
+        assertTrue(
+            "em 2.0x Inativo desce abaixo do nome comprido: nome=${nome.boundsInRoot}, etiquetas=${large.etiquetasInativo()}",
+            large.etiquetasInativo().any { it.top >= nome.boundsInRoot.bottom - 1f },
+        )
+
+        ShellTestActivity.fontScale = 1.0f
+        val normal = relaunch(AppNavigationState().navigate(Destination.Tab(MainTab.BARBEARIA)))
+        normal.click("Bia")
+        normal.shows("Serviços que faz", "Escova")
+        val escova = normal.findUnmergedText("Escova")
+        assertTrue(
+            "em 1.0x Inativo continua ao lado do nome curto: nome=${escova.boundsInRoot}, etiquetas=${normal.etiquetasInativo()}",
+            normal.etiquetasInativo().any {
+                it.left >= escova.boundsInRoot.right - 1f && abs(it.center.y - escova.boundsInRoot.center.y) < 16f
+            },
         )
     }
 
