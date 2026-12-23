@@ -552,4 +552,74 @@ class NovoAgendamentoTelaCortadaTest : ShellHarness() {
             agendaNowEpochMs = System::currentTimeMillis
         }
     }
+
+    @Test
+    fun `empty time slot box shows the whole message at fontScale 1_5x and 2_0x on 360dp`() {
+        agendaNowEpochMs = { fakeNow }
+        try {
+            runBlocking {
+                db.dao().saveProfessional(ProfessionalEntity("p1", "Henrique"))
+                db.dao().saveService(ServiceEntity("s1", "Corte máquina", 30, 3_500L))
+                db.dao().saveProfessionalService(ProfessionalServiceEntity("p1", "s1")) // Salão: profissional só atende o que está marcado.
+            }
+            val aviso = "Sem horários livres neste dia. Escolha outra data ou outro profissional."
+
+            for (escala in listOf(1.5f, 2.0f)) {
+                ShellTestActivity.fontScale = escala
+                val activity = if (controller == null) {
+                    launch(AppNavigationState().navigate(Destination.NovoAgendamento(date = monday.toString())))
+                } else {
+                    relaunch(AppNavigationState().navigate(Destination.NovoAgendamento(date = monday.toString())))
+                }
+                activity.shows(aviso)
+                confereInteiro(activity.scrollUntilVisible(aviso), "caixa sem horários em 360dp ${escala}x")
+            }
+        } finally {
+            agendaNowEpochMs = System::currentTimeMillis
+        }
+    }
+
+    @Test
+    fun `empty selection hints stay whole at fontScale 2_0x on 360dp`() {
+        agendaNowEpochMs = { fakeNow }
+        try {
+            ShellTestActivity.fontScale = 2.0f
+            val activity = launch(AppNavigationState().navigate(Destination.NovoAgendamento(date = monday.toString())))
+            for (dica in listOf(
+                "Nenhum serviço ativo cadastrado. Cadastre em Salão.",
+                "Nenhum profissional ativo cadastrado. Cadastre em Salão.",
+                "Escolha o serviço e o profissional para ver os horários livres.",
+            )) {
+                activity.shows(dica)
+                confereInteiro(activity.scrollUntilVisible(dica), "dica em 360dp 2.0x")
+            }
+        } finally {
+            agendaNowEpochMs = System::currentTimeMillis
+        }
+    }
+
+    @Config(sdk = [34], qualifiers = "w320dp-h568dp-xhdpi")
+    @Test
+    fun `manual time error stays whole at fontScale 2_0x on 320dp`() {
+        agendaNowEpochMs = { fakeNow }
+        try {
+            runBlocking {
+                db.dao().saveClient(ClientEntity("c1", "Otávio Nunes", "34995550001"))
+                db.dao().saveProfessional(ProfessionalEntity("p1", "Mateus"))
+                db.dao().saveService(ServiceEntity("s1", "Corte social", 30, 3_500L))
+                db.dao().saveProfessionalService(ProfessionalServiceEntity("p1", "s1")) // Salão: profissional só atende o que está marcado.
+            }
+            val erro = "Horário fora do expediente deste profissional."
+            ShellTestActivity.fontScale = 2.0f
+            val activity = launch(AppNavigationState().navigate(Destination.NovoAgendamento(date = monday.toString())))
+            activity.shows("Outro horário")
+            activity.click("Outro horário")
+            activity.shows("Selecionar")
+            activity.click("Selecionar")
+            activity.shows(erro)
+            confereInteiro(activity.scrollUntilVisible(erro), "erro do horário manual em 320dp 2.0x")
+        } finally {
+            agendaNowEpochMs = System::currentTimeMillis
+        }
+    }
 }

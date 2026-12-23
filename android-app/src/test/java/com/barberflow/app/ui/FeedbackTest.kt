@@ -8,6 +8,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
@@ -20,6 +21,8 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
 /** Regras puras da faixa de aviso: tempo de permanência, liveRegion e classificação do `execute`. */
@@ -123,6 +126,43 @@ class FeedbackTest {
             )
             execute { throw CancellationException("cancelled") }
         }
+        assertTrue(shown.isEmpty())
+        assertEquals(listOf(true, false), busyLog)
+    }
+
+    /** Cancela quem pediu (o giro) com o bloco já rodando; ele termina depois, sem nenhuma suspensão que perceba o cancelamento. */
+    private fun giraAntesDeTerminar(resultado: String): Pair<List<Pair<String, FeedbackKind>>, List<Boolean>> = runBlocking {
+        val shown = mutableListOf<Pair<String, FeedbackKind>>()
+        val busyLog = mutableListOf<Boolean>()
+        val comecou = CompletableDeferred<Unit>()
+        val podeTerminar = CountDownLatch(1)
+        val tela = Job()
+        val execute = operationalExecute(
+            scope = CoroutineScope(coroutineContext + tela),
+            dispatcher = Dispatchers.IO,
+            onBusyChange = { busyLog += it },
+            onFeedback = { text, kind -> shown += text to kind },
+        )
+        execute {
+            comecou.complete(Unit)
+            check(podeTerminar.await(10, TimeUnit.SECONDS)) { "a tela não foi cancelada" }
+            resultado
+        }
+        comecou.await()
+        tela.cancel()
+        podeTerminar.countDown()
+        tela.join()
+        shown to busyLog
+    }
+
+    @Test fun `execute still shows the result when rotation cancels the screen before the finished action returns`() {
+        val (shown, busyLog) = giraAntesDeTerminar("Salvo.")
+        assertEquals(listOf("Salvo." to FeedbackKind.SUCCESS), shown)
+        assertEquals(listOf(true, false), busyLog)
+    }
+
+    @Test fun `execute stays silent on rotation when the action finished without a message`() {
+        val (shown, busyLog) = giraAntesDeTerminar("")
         assertTrue(shown.isEmpty())
         assertEquals(listOf(true, false), busyLog)
     }

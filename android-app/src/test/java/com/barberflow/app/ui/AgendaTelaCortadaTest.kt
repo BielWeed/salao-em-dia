@@ -330,4 +330,48 @@ class AgendaTelaCortadaTest : ShellHarness() {
             agendaNowEpochMs = System::currentTimeMillis
         }
     }
+
+    @Test
+    fun `empty week message stays whole at fontScale 2_0x`() {
+        agendaNowEpochMs = { fakeNow }
+        try {
+            ShellTestActivity.fontScale = 2.0f
+            val activity = launch(AppNavigationState().navigate(Destination.Tab(MainTab.AGENDA)))
+            activity.shows("Semana")
+            activity.click("Semana")
+            val aviso = "Nenhum agendamento nesta semana."
+            confereInteiro(activity.scrollUntilVisible(aviso), "semana vazia 2.0x")
+        } finally {
+            agendaNowEpochMs = System::currentTimeMillis
+        }
+    }
+
+    @Config(sdk = [34], qualifiers = "w360dp-h800dp-xhdpi")
+    @Test
+    fun `reschedule empty time slot box stays whole at fontScale 2_0x on 360dp`() {
+        agendaNowEpochMs = { fakeNow }
+        try {
+            runBlocking {
+                db.dao().saveClient(ClientEntity("c1", "Camila Duarte", "34991110001"))
+                db.dao().saveProfessional(ProfessionalEntity("p1", "Henrique"))
+                db.dao().saveService(ServiceEntity("s1", "Corte", 30, 4_000L))
+                db.dao().saveProfessionalService(ProfessionalServiceEntity("p1", "s1")) // Salão: profissional só atende o que está marcado.
+                db.dao().insertAppointment(
+                    AppointmentEntity("a1", "c1", "p1", "s1", epoch(monday, 10), epoch(monday, 10, 30), "CONFIRMED"),
+                )
+            }
+            ShellTestActivity.fontScale = 2.0f
+            val activity = launch(AppNavigationState().navigate(Destination.Tab(MainTab.AGENDA)))
+            activity.shows("Camila Duarte")
+            activity.scrollUntilVisible("Camila Duarte")
+            activity.click("Camila Duarte")
+            activity.shows("Remarcar horário")
+            activity.click("Remarcar horário")
+            val aviso = "Sem horários livres neste dia. Escolha outra data."
+            activity.shows(aviso)
+            confereInteiro(activity.findUnmergedTextNode(aviso), "remarcar sem horários em 360dp 2.0x")
+        } finally {
+            agendaNowEpochMs = System::currentTimeMillis
+        }
+    }
 }

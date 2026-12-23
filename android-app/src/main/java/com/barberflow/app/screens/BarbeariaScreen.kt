@@ -1058,15 +1058,11 @@ internal fun BarbeariaScreen(
                             text = "Permitir encaixe",
                             style = MaterialTheme.typography.titleMedium,
                             color = MaterialTheme.colorScheme.onSurface,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
                         )
                         Text(
                             text = "Deixa marcar em qualquer horário livre, fora da grade do robô.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis,
                         )
                     }
                     Switch(
@@ -2189,6 +2185,8 @@ private fun ProfessionalRow(
     hasNoServices: Boolean,
     onClick: () -> Unit,
 ) {
+    val fontScale = LocalDensity.current.fontScale
+    val nameColor = if (professional.active) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -2213,39 +2211,54 @@ private fun ProfessionalRow(
             }
         }
 
-        Column(
-            modifier = Modifier.weight(1f),
-            verticalArrangement = Arrangement.spacedBy(2.dp),
-        ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+        BoxWithConstraints(modifier = Modifier.weight(1f)) {
+            // Em letra grande a etiqueta "Pausado" desce para não esmagar o nome na coluna estreita.
+            val stackBadge = !professional.active && (maxWidth.value / fontScale.coerceAtLeast(1f) < 130f)
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(if (stackBadge) 4.dp else 2.dp),
             ) {
-                Text(
-                    text = professional.name,
-                    style = MaterialTheme.typography.titleMedium,
-                    color = if (professional.active) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f, fill = false),
-                )
-                if (!professional.active) {
+                if (stackBadge) {
+                    Text(
+                        text = professional.name,
+                        style = MaterialTheme.typography.titleMedium,
+                        color = nameColor,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
                     StatusBadge("Pausado")
+                } else {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(
+                            text = professional.name,
+                            style = MaterialTheme.typography.titleMedium,
+                            color = nameColor,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false),
+                        )
+                        if (!professional.active) {
+                            StatusBadge("Pausado")
+                        }
+                    }
                 }
-            }
-            Text(
-                text = scheduleSummary,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-            )
-            if (hasNoServices) {
                 Text(
-                    text = "Não faz nenhum serviço ainda",
+                    text = scheduleSummary,
                     style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.error,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
                 )
+                if (hasNoServices) {
+                    Text(
+                        text = "Não faz nenhum serviço ainda",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                }
             }
         }
 
@@ -2321,6 +2334,8 @@ private fun StatusBadge(label: String) {
             text = label,
             style = MaterialTheme.typography.labelSmall.copy(letterSpacing = 0.sp),
             color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+            softWrap = false,
             modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
         )
     }

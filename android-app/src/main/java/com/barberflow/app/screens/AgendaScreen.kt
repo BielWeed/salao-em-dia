@@ -782,8 +782,6 @@ private fun EmptyAgendaCard(message: String, modifier: Modifier = Modifier) {
             text = message,
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis,
             modifier = Modifier.padding(16.dp),
         )
     }

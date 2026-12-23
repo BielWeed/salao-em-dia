@@ -248,8 +248,6 @@ internal fun TimeSlotGrid(
                 text = emptyMessage,
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.padding(16.dp),
             )
         }
@@ -660,8 +658,6 @@ internal fun EncaixeSlotControls(
                 text = errorMessage,
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.error,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
                 modifier = Modifier
                     .bringIntoViewRequester(motivoNaTela)
                     .onPlaced { temLugar = true }

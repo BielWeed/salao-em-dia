@@ -7,6 +7,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -49,9 +50,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -342,51 +345,75 @@ internal fun ExemploConversaDialog(
                                 }
                             }
 
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            ) {
-                                OutlinedButton(
-                                    onClick = onDismiss,
-                                    modifier = Modifier
-                                        .weight(0.36f)
-                                        .heightIn(min = 52.dp),
-                                    shape = GuiaButtonShape,
-                                    border = BorderStroke(1.5.dp, MaterialTheme.colorScheme.outline),
-                                    colors = ButtonDefaults.outlinedButtonColors(
-                                        containerColor = MaterialTheme.colorScheme.surface,
-                                        contentColor = MaterialTheme.colorScheme.onSurface,
-                                    ),
-                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 12.dp),
-                                ) {
-                                    Text(
-                                        text = "Fechar",
-                                        style = MaterialTheme.typography.titleMedium.copy(fontSize = 15.sp),
-                                        textAlign = TextAlign.Center,
-                                        maxLines = 1,
-                                        softWrap = false,
-                                    )
+                            val textMeasurer = rememberTextMeasurer()
+                            val density = LocalDensity.current
+                            val buttonTextStyle = MaterialTheme.typography.titleMedium.copy(fontSize = 15.sp)
+                            BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+                                // 24.dp de contentPadding + 3.dp de borda + 5.dp de folga evitam corte lado a lado.
+                                val availableForButtons = (maxWidth - 10.dp).coerceAtLeast(0.dp)
+                                val closeTextMax = (availableForButtons * 0.36f - 32.dp).coerceAtLeast(0.dp)
+                                val useTextMax = (availableForButtons * 0.64f - 32.dp).coerceAtLeast(0.dp)
+                                val closeTextWidth = with(density) {
+                                    textMeasurer.measure("Fechar", style = buttonTextStyle, maxLines = 1, softWrap = false).size.width.toDp()
                                 }
-                                Button(
-                                    enabled = !busy,
-                                    onClick = { onUseStyle(presetSelectionFor(selectedPresetId)) },
-                                    modifier = Modifier
-                                        .weight(0.64f)
-                                        .heightIn(min = 52.dp),
-                                    shape = GuiaButtonShape,
-                                    colors = ButtonDefaults.buttonColors(
-                                        containerColor = MaterialTheme.colorScheme.primary,
-                                        contentColor = MaterialTheme.colorScheme.onPrimary,
-                                    ),
-                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 12.dp),
-                                ) {
-                                    Text(
-                                        text = "Usar este estilo",
-                                        style = MaterialTheme.typography.titleMedium.copy(fontSize = 15.sp),
-                                        textAlign = TextAlign.Center,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
+                                val useTextWidth = with(density) {
+                                    textMeasurer.measure("Usar este estilo", style = buttonTextStyle, maxLines = 1, softWrap = false).size.width.toDp()
+                                }
+                                val stackActions = closeTextWidth > closeTextMax || useTextWidth > useTextMax
+                                val closeButton: @Composable (Modifier) -> Unit = { buttonModifier ->
+                                    OutlinedButton(
+                                        onClick = onDismiss,
+                                        modifier = buttonModifier.heightIn(min = 52.dp),
+                                        shape = GuiaButtonShape,
+                                        border = BorderStroke(1.5.dp, MaterialTheme.colorScheme.outline),
+                                        colors = ButtonDefaults.outlinedButtonColors(
+                                            containerColor = MaterialTheme.colorScheme.surface,
+                                            contentColor = MaterialTheme.colorScheme.onSurface,
+                                        ),
+                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 12.dp),
+                                    ) {
+                                        Text(
+                                            text = "Fechar",
+                                            style = buttonTextStyle,
+                                            textAlign = TextAlign.Center,
+                                        )
+                                    }
+                                }
+                                val useButton: @Composable (Modifier) -> Unit = { buttonModifier ->
+                                    Button(
+                                        enabled = !busy,
+                                        onClick = { onUseStyle(presetSelectionFor(selectedPresetId)) },
+                                        modifier = buttonModifier.heightIn(min = 52.dp),
+                                        shape = GuiaButtonShape,
+                                        colors = ButtonDefaults.buttonColors(
+                                            containerColor = MaterialTheme.colorScheme.primary,
+                                            contentColor = MaterialTheme.colorScheme.onPrimary,
+                                        ),
+                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 12.dp),
+                                    ) {
+                                        Text(
+                                            text = "Usar este estilo",
+                                            style = buttonTextStyle,
+                                            textAlign = TextAlign.Center,
+                                        )
+                                    }
+                                }
+                                if (stackActions) {
+                                    Column(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        useButton(Modifier.fillMaxWidth())
+                                        closeButton(Modifier.fillMaxWidth())
+                                    }
+                                } else {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    ) {
+                                        closeButton(Modifier.weight(0.36f))
+                                        useButton(Modifier.weight(0.64f))
+                                    }
                                 }
                             }
                         }

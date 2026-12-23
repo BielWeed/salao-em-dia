@@ -315,7 +315,7 @@ internal fun InstalacaoDivider(modifier: Modifier = Modifier) {
     )
 }
 
-/** Linha do checklist "Para o robô funcionar": ícone circular de status + título + detalhe em até 2 linhas + seta opcional. */
+/** Linha do checklist "Para o robô funcionar": ícone circular de status + título + detalhe + seta opcional. */
 @Composable
 internal fun ChecklistItemRow(
     item: ChecklistItem,
@@ -384,15 +384,11 @@ internal fun ChecklistItemRow(
                     fontWeight = titleWeight,
                 ),
                 color = MaterialTheme.colorScheme.onSurface,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
             )
             Text(
                 text = item.subtitle,
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
             )
         }
         if (onClick != null) {
