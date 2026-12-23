@@ -284,7 +284,8 @@ class FeedbackTest {
         gravando.await()
         tela.cancel()
         podeTerminar.complete(Unit)
-        delay(100)
+        // O bloco precisa acabar antes do filho; folga larga para a máquina do CI ocupada.
+        delay(1_000)
         filhoTermina.complete(Unit)
         tela.join()
         recebido

@@ -658,7 +658,7 @@ internal fun BarbeariaScreen(
                     }
                 }
             }
-            // Girou no meio: a folha que mostraria o aviso não existe mais, então ele sai no pé da tela.
+            // Girou no meio: a folha que pediu foi descartada e a recriada não recebe o aviso; ele sai no pé da tela, atrás dela.
             undeliveredWarning?.let { throw FeedbackNotice("$SERVICE_ACTIVE_UPDATED_MESSAGE $it") }
             message
         }
