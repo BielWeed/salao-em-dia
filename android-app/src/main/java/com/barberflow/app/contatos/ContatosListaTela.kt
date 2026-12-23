@@ -108,6 +108,7 @@ import com.barberflow.app.ui.AoLadoOuEmbaixo
 import com.barberflow.app.ui.DicaDaBusca
 import com.barberflow.app.ui.TelaCheiaDialog
 import com.barberflow.app.ui.ladosLivres
+import com.barberflow.app.ui.rememberLugarDaLinha
 import com.barberflow.app.ui.safeBottomBarPadding
 import com.barberflow.app.ui.theme.BarberColors
 
@@ -455,6 +456,7 @@ internal fun ContatosListaTela(
                                 val clienteDoWhatsApp = (item.reconhecimento as? Reconhecimento.JaEClientePeloWhatsApp)
                                     ?.let { clientesPorId[it.clientId]?.name?.trim() }
                                     ?.takeIf { it.isNotEmpty() && contactNameKey(it) != chaveDoNome }
+                                val lugar = if (filtro == FiltroContatos.ESCOLHIDOS) rememberLugarDaLinha(i, busca) else null
                                 ContatoLinha(
                                     item = item,
                                     marca = marcas[item.chave],
@@ -463,7 +465,7 @@ internal fun ContatosListaTela(
                                     clienteDoWhatsApp = clienteDoWhatsApp,
                                     primeiro = i == 0,
                                     ultimo = i == visiveis.lastIndex,
-                                    onTocar = { tipo -> aoTocar(item, tipo) },
+                                    onTocar = { tipo -> if (lugar == null || lugar.podeTocar()) aoTocar(item, tipo) },
                                 )
                             }
                             if (grupoDoCartao != null) {

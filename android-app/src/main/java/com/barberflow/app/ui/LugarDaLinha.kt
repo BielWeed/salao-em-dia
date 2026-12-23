@@ -1,0 +1,49 @@
+package com.barberflow.app.ui
+
+import android.os.SystemClock
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.remember
+
+internal const val ESPERA_MUDANCA_LUGAR_MS = 500L
+
+/**
+ * Evita que o segundo toque de um toque duplo acerte a linha que acabou de subir para o lugar da anterior.
+ * A primeira composição não bloqueia (abrir a tela e tocar na hora segue valendo); quando o índice da mesma
+ * linha muda depois disso, toques ficam ignorados por [esperaMs] ms.
+ */
+internal class LugarDaLinha(
+    indiceInicial: Int,
+    private val agoraMs: () -> Long = SystemClock::uptimeMillis,
+    private val esperaMs: Long = ESPERA_MUDANCA_LUGAR_MS,
+) {
+    private var indiceAtual: Int = indiceInicial
+    private var mudouEmMs: Long? = null
+
+    fun atualizar(indice: Int) {
+        if (indice != indiceAtual) {
+            indiceAtual = indice
+            mudouEmMs = agoraMs()
+        }
+    }
+
+    fun podeTocar(): Boolean {
+        val mudou = mudouEmMs ?: return true
+        return agoraMs() - mudou >= esperaMs
+    }
+
+    fun aoTocar(acao: () -> Unit) {
+        if (podeTocar()) acao()
+    }
+}
+
+@Composable
+internal fun rememberLugarDaLinha(
+    indice: Int,
+    chave: Any? = Unit,
+    agoraMs: () -> Long = SystemClock::uptimeMillis,
+): LugarDaLinha {
+    val lugar = remember(chave) { LugarDaLinha(indice, agoraMs) }
+    SideEffect { lugar.atualizar(indice) }
+    return lugar
+}

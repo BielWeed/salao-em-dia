@@ -142,6 +142,7 @@ import com.barberflow.app.ui.DicaDaBusca
 import com.barberflow.app.ui.FeedbackNotice
 import com.barberflow.app.ui.LocalFeedbackBottomReserve
 import com.barberflow.app.ui.finishDespiteRotation
+import com.barberflow.app.ui.rememberLugarDaLinha
 import com.barberflow.app.ui.updateScreenAfterSave
 import com.barberflow.app.ui.shell.TabHeader
 import com.barberflow.app.ui.theme.BarberColors
@@ -1053,16 +1054,19 @@ private fun WaitingForBarberCard(
                 )
             }
             waiting.forEachIndexed { index, request ->
-                if (index > 0) HorizontalDivider(thickness = 1.dp, color = BarberColors.WaitingBorder.copy(alpha = 0.4f))
-                val subtitle = request.resumesAt?.let { ClientesTextos.esperandoRespondido(horaCurta(it, zone)) }
-                    ?: formatAskedAgo(request.requestedAt, nowEpochMs)
-                WaitingForBarberRow(
-                    request = request,
-                    askedAgo = subtitle,
-                    busy = busy,
-                    stackButton = stackButton,
-                    onReturn = { onReturn(request) },
-                )
+                key(request.conversationId) {
+                    if (index > 0) HorizontalDivider(thickness = 1.dp, color = BarberColors.WaitingBorder.copy(alpha = 0.4f))
+                    val lugar = rememberLugarDaLinha(index)
+                    val subtitle = request.resumesAt?.let { ClientesTextos.esperandoRespondido(horaCurta(it, zone)) }
+                        ?: formatAskedAgo(request.requestedAt, nowEpochMs)
+                    WaitingForBarberRow(
+                        request = request,
+                        askedAgo = subtitle,
+                        busy = busy,
+                        stackButton = stackButton,
+                        onReturn = { lugar.aoTocar { onReturn(request) } },
+                    )
+                }
             }
         }
     }
