@@ -34,7 +34,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 internal const val LISTENER_DISCONNECTED_DIAGNOSTIC =
     "Android desligou a leitura de notificações; tentando religar"
 internal const val TRAY_UNREADABLE_EXHAUSTED_DIAGNOSTIC =
-    "Não foi possível ler as notificações do WhatsApp após novas tentativas. Confira as conversas no WhatsApp."
+    "Não foi possível ler a notificação no momento."
 
 internal data class QueuedOperationalWork(
     val batch: OperationalBatch,
@@ -789,7 +789,7 @@ class WhatsAppNotificationService : NotificationListenerService() {
             throw cancelled
         } catch (_: RuntimeException) {
             trayUnreadableSeen.set(true)
-            settings.diagnostic("Não foi possível ler a notificação no momento.")
+            settings.diagnostic(TRAY_UNREADABLE_EXHAUSTED_DIAGNOSTIC)
             false
         }
         fun currentMatches(): Boolean = matchesBatch(currentNotification())
