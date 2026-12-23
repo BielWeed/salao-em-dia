@@ -99,17 +99,16 @@ class MessagingSafetyTest {
             paused = false
         }
         val base = 10_000L
-        // 30 replies in 3 minutes (10 per minute: below 12/min, hits 30/h per conversation).
-        for (minute in 0 until 3) {
-            for (i in 0 until 10) {
-                val at = base + minute * 60_000L + i
-                assertEquals(
-                    OperationalQuotaResult.ALLOWED,
-                    settings.claimOperationalReplyOutcome("busy", at, generation = 1L),
-                )
-            }
+        // 45 replies in 5 minutes (at most 10 per minute: below 12/min, hits 45/h per conversation).
+        assertEquals(45, MessagingSettings.MAX_CONVERSATION_HOURLY_REPLIES)
+        for (n in 0 until MessagingSettings.MAX_CONVERSATION_HOURLY_REPLIES) {
+            val at = base + (n / 10) * 60_000L + n % 10
+            assertEquals(
+                OperationalQuotaResult.ALLOWED,
+                settings.claimOperationalReplyOutcome("busy", at, generation = 1L),
+            )
         }
-        val afterLimit = base + 180_000L
+        val afterLimit = base + 300_000L
         assertEquals(
             OperationalQuotaResult.CONVERSATION_HOURLY_LIMIT,
             settings.checkOperationalQuota("busy", afterLimit, generation = 1L),
@@ -137,11 +136,9 @@ class MessagingSafetyTest {
         assertNull(settings.conversationPauseReason("busy"))
 
         // Without generation bump, per-conversation hourly cap naturally resets after 1 hour.
-        for (minute in 0 until 3) {
-            for (i in 0 until 10) {
-                val at = base + minute * 60_000L + i
-                assertEquals(OperationalQuotaResult.ALLOWED, settings.claimOperationalReplyOutcome("slow", at))
-            }
+        for (n in 0 until MessagingSettings.MAX_CONVERSATION_HOURLY_REPLIES) {
+            val at = base + (n / 10) * 60_000L + n % 10
+            assertEquals(OperationalQuotaResult.ALLOWED, settings.claimOperationalReplyOutcome("slow", at))
         }
         assertEquals(OperationalQuotaResult.CONVERSATION_HOURLY_LIMIT, settings.checkOperationalQuota("slow", afterLimit))
         assertEquals(

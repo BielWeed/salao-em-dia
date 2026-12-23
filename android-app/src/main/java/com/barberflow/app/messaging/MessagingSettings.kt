@@ -768,7 +768,11 @@ class MessagingSettings(
         private const val KEY_CHAT_PAUSE_REASON_PREFIX = "op_chat_pause_reason_"
         internal const val MAX_HOURLY_REPLIES = 300
         internal const val MAX_CONVERSATION_MINUTE_REPLIES = 12
-        internal const val MAX_CONVERSATION_HOURLY_REPLIES = 30
+        /**
+         * Marcar gasta 8 respostas, remarcar 7, e cada "Ver mais" ou "Voltar" mais uma: quem marca dois horários e remarca passa de 30.
+         * Não pode ir a 60: numa hora cheia (30 clientes marcando) um robô de ausência levaria o total a [MAX_HOURLY_REPLIES], que para todos.
+         */
+        internal const val MAX_CONVERSATION_HOURLY_REPLIES = 45
         internal const val MINUTE_WINDOW_MS = 60_000L
         internal const val HOUR_WINDOW_MS = 3_600_000L
         /** Folga para ajuste pequeno do relógio (rede) antes de tratar o recuo como "data errada acertada". */

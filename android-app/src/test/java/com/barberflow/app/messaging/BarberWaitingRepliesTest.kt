@@ -964,10 +964,10 @@ class BarberWaitingRepliesTest {
         val minuteState = estadoDaConversa(pausedMinute, db.dao().conversation(chat), emptySet(), now = t, roboGeralLigado = true)
         assertTrue("estado segue NaoEntendeu com hora: $minuteState", minuteState is ConversaEstado.NaoEntendeu && minuteState.voltaEm != null)
 
-        // Parte 2: cota por hora (30/h) em `otherChat`, sem estourar 12/min.
+        // Parte 2: cota por hora (45/h) em `otherChat`, sem estourar 12/min, tudo dentro da mesma hora.
         t = clock
         triggerThreeInvalidInMenu(chatId = otherChat, prefix = "qh")
-        for (i in 1..20) {
+        for (i in 1..27) {
             t += 120_000L
             proc().process(batch(event("qh-z-$i", "0", t), chatId = otherChat))
             t += 10_000L
@@ -975,6 +975,7 @@ class BarberWaitingRepliesTest {
         }
         val hourlySent = fake.sent.count { it.first == otherChat }
         assertTrue("cota por hora respeitada: $hourlySent", hourlySent <= MessagingSettings.MAX_CONVERSATION_HOURLY_REPLIES)
+        assertTrue("a cota por hora foi mesmo alcançada: $hourlySent", hourlySent > 30)
         val hourState = estadoDaConversa(
             bindings.get(otherChat), db.dao().conversation(otherChat), emptySet(), now = t, roboGeralLigado = true,
         )

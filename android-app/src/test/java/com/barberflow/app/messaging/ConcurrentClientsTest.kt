@@ -858,7 +858,7 @@ class ConcurrentClientsTest {
                     )
                 }
 
-                // Two external auto-reply bots: one floods within 1 minute (12/min), the other replies steadily (30/h).
+                // Two external auto-reply bots: one floods within 1 minute (12/min), the other replies steadily (45/h).
                 val fastBotChat = chatId(6, 100)
                 val slowBotChat = chatId(6, 101)
                 registerLinkedClient(fastBotChat, "c6-fast-bot", "Robô Ausência Rápido")
@@ -939,21 +939,18 @@ class ConcurrentClientsTest {
                         assertEquals(0, prefs.getInt("op_failures", 0))
                     }
 
-                    // Later in the rush: slower out-of-office bot sends 10/min across 3 minutes (30/h) and pauses ONLY itself.
+                    // Later in the rush: slower out-of-office bot sends 10/min until the 45/h limit and pauses ONLY itself.
                     if (wave == 5) {
-                        for (minute in 0 until 3) {
-                            if (minute > 0) clockCounter.addAndGet(60_000L)
-                            for (i in 0 until 10) {
-                                val seq = minute * 10 + i
-                                val res = sendThroughOperationalPipeline(
-                                    settings = settings,
-                                    chat = slowBotChat,
-                                    label = "Robô Ausência Lento",
-                                    eventKey = "c6-slow-bot-$seq",
-                                    body = botScript[seq % botScript.size],
-                                )
-                                assertEquals("Slow bot reply $seq should succeed before 30/h limit", SendResult.Sent, res)
-                            }
+                        for (seq in 0 until MessagingSettings.MAX_CONVERSATION_HOURLY_REPLIES) {
+                            if (seq > 0 && seq % 10 == 0) clockCounter.addAndGet(60_000L)
+                            val res = sendThroughOperationalPipeline(
+                                settings = settings,
+                                chat = slowBotChat,
+                                label = "Robô Ausência Lento",
+                                eventKey = "c6-slow-bot-$seq",
+                                body = botScript[seq % botScript.size],
+                            )
+                            assertEquals("Slow bot reply $seq should succeed before 45/h limit", SendResult.Sent, res)
                         }
                         val overHourly = sendThroughOperationalPipeline(
                             settings = settings,
@@ -962,7 +959,7 @@ class ConcurrentClientsTest {
                             eventKey = "c6-slow-bot-over",
                             body = "menu",
                         )
-                        assertNull("Slow bot over 30/h must be paused without dispatching", overHourly)
+                        assertNull("Slow bot over 45/h must be paused without dispatching", overHourly)
                         val slowBinding = requireNotNull(bindings.get(slowBotChat))
                         assertTrue("Slow auto-reply bot conversation must be paused", slowBinding.paused)
                         assertEquals(
@@ -1054,7 +1051,7 @@ class ConcurrentClientsTest {
                 assertEquals("REVIEW", db.dao().conversation(globalVictimChat)?.step)
                 assertNull(db.dao().outboxMessage("reply:t44-item2-global-confirm"))
 
-                // Part B: per-conversation 30/h cap reached right before client sends "1" to confirm at REVIEW.
+                // Part B: per-conversation 45/h cap reached right before client sends "1" to confirm at REVIEW.
                 settings.clearLocalData()
                 settings.operationalEnabled = true
                 settings.paused = false
@@ -1070,8 +1067,8 @@ class ConcurrentClientsTest {
                 }
                 assertEquals("REVIEW", db.dao().conversation(convVictimChat)?.step)
                 val gen = requireNotNull(bindings.get(convVictimChat)).automationSince
-                // Add 24 more claims across minutes (6 + 10 + 10 + 4 = 30/h, under 12/min).
-                for (countInMin in listOf(10, 10, 4)) {
+                // Add 39 more claims across minutes (6 + 10 + 10 + 10 + 9 = 45/h, under 12/min).
+                for (countInMin in listOf(10, 10, 10, 9)) {
                     clockCounter.addAndGet(60_000L)
                     repeat(countInMin) {
                         assertEquals(
@@ -1090,7 +1087,7 @@ class ConcurrentClientsTest {
                     eventKey = "t44-item2-conv-confirm",
                     body = "1",
                 )
-                assertNull("31st reply in same conversation must be blocked before processing", blockedConv)
+                assertNull("46th reply in same conversation must be blocked before processing", blockedConv)
                 assertTrue("No silent booking may be created when per-conversation cap hits", db.dao().appointments().first().isEmpty())
                 assertEquals("REVIEW", db.dao().conversation(convVictimChat)?.step)
                 assertNull(db.dao().outboxMessage("reply:t44-item2-conv-confirm"))
