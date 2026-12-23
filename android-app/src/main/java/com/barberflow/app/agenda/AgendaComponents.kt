@@ -1,6 +1,7 @@
 package com.barberflow.app.agenda
 
 import android.content.res.Configuration
+import android.view.WindowManager
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -48,12 +49,14 @@ import androidx.compose.material3.rememberTimePickerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
@@ -65,6 +68,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.DialogWindowProvider
 import com.barberflow.app.ui.theme.BarberColors
 import java.time.Instant
 import java.time.LocalDate
@@ -663,57 +667,96 @@ internal fun AgendaTimePickerDialog(
         }
         // A digitação aceita "-" na frente e aí a hora sai negativa; o campo vazio conta como zero.
         val typed = LocalTime.of(state.hour.coerceIn(0, 23), state.minute.coerceIn(0, 59))
+        // Deitado, o teclado toma metade da altura: lado a lado, os campos e os botões cabem na metade que sobra.
+        val ladoALado = config.screenHeightDp < 480 && config.screenWidthDp >= 480
+        val campos: @Composable () -> Unit = {
+            MaterialTheme(typography = fittedTypography) {
+                TimeInput(state = state)
+            }
+        }
+        val tituloDaHora: @Composable () -> Unit = {
+            Text(
+                text = title,
+                style = if (ladoALado) MaterialTheme.typography.titleMedium else MaterialTheme.typography.titleLarge,
+                color = MaterialTheme.colorScheme.onSurface,
+            )
+        }
+        val resultadoEBotoes: @Composable () -> Unit = {
+            // Sem isto, apagar a hora e tocar em Selecionar viraria meia-noite sem ninguém ver.
+            Text(
+                text = "Vai ficar ${resultLabel(typed)}",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurface,
+            )
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                TextButton(
+                    onClick = onDismiss,
+                    modifier = Modifier.heightIn(min = 48.dp),
+                ) { Text("Cancelar") }
+                TextButton(
+                    onClick = { onSelect(typed) },
+                    modifier = Modifier.heightIn(min = 48.dp),
+                ) { Text("Selecionar") }
+            }
+        }
         BasicAlertDialog(
             onDismissRequest = onDismiss,
             properties = DialogProperties(usePlatformDefaultWidth = false),
         ) {
+            if (ladoALado) {
+                // A janela tem o tamanho do conteúdo: com isto o Android a põe inteira acima do teclado.
+                val janela = (LocalView.current.parent as? DialogWindowProvider)?.window
+                SideEffect {
+                    @Suppress("DEPRECATION")
+                    janela?.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
+                }
+            }
             Surface(
                 modifier = Modifier
-                    .padding(16.dp)
-                    .widthIn(max = 360.dp)
+                    .padding(horizontal = 16.dp, vertical = if (ladoALado) 4.dp else 16.dp)
+                    .widthIn(max = if (ladoALado) 560.dp else 360.dp)
                     .fillMaxWidth(),
                 shape = MaterialTheme.shapes.extraLarge,
                 color = MaterialTheme.colorScheme.surface,
             ) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .verticalScroll(rememberScrollState())
-                        .padding(20.dp),
-                    verticalArrangement = Arrangement.spacedBy(16.dp),
-                ) {
-                    Text(
-                        text = title,
-                        style = MaterialTheme.typography.titleLarge,
-                        color = MaterialTheme.colorScheme.onSurface,
-                    )
-                    Box(
-                        modifier = Modifier.fillMaxWidth(),
-                        contentAlignment = Alignment.Center,
+                if (ladoALado) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .verticalScroll(rememberScrollState())
+                            .padding(horizontal = 20.dp, vertical = 10.dp),
+                        horizontalArrangement = Arrangement.spacedBy(16.dp),
+                        verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        MaterialTheme(typography = fittedTypography) {
-                            TimeInput(state = state)
+                        campos()
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            tituloDaHora()
+                            resultadoEBotoes()
                         }
                     }
-                    // Sem isto, apagar a hora e tocar em Selecionar viraria meia-noite sem ninguém ver.
-                    Text(
-                        text = "Vai ficar ${resultLabel(typed)}",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurface,
-                    )
-                    FlowRow(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
-                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                } else {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .verticalScroll(rememberScrollState())
+                            .padding(20.dp),
+                        verticalArrangement = Arrangement.spacedBy(16.dp),
                     ) {
-                        TextButton(
-                            onClick = onDismiss,
-                            modifier = Modifier.heightIn(min = 48.dp),
-                        ) { Text("Cancelar") }
-                        TextButton(
-                            onClick = { onSelect(typed) },
-                            modifier = Modifier.heightIn(min = 48.dp),
-                        ) { Text("Selecionar") }
+                        tituloDaHora()
+                        Box(
+                            modifier = Modifier.fillMaxWidth(),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            campos()
+                        }
+                        resultadoEBotoes()
                     }
                 }
             }

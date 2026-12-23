@@ -115,7 +115,16 @@ object KeepAlive {
     /** Liga se o robô deve rodar, para se não deve. Lê a licença: chamar só fora da thread principal. */
     fun reconcile(context: Context) {
         if (!enabled()) return
-        if (robotShouldRun(context)) start(context) else stop(context)
+        val app = context.applicationContext
+        if (robotShouldRun(app)) {
+            start(app)
+            RobotWatchState(app).keepAliveStoppedForLicense = false
+        } else {
+            if (MessagingSettings(app).operationalEnabled) {
+                RobotWatchState(app).keepAliveStoppedForLicense = true
+            }
+            stop(app)
+        }
     }
 
     private const val TAG = "KeepAlive"
@@ -164,6 +173,7 @@ internal fun stopRobotExtras(context: Context) {
     val app = context.applicationContext
     try {
         RobotAlerts(app).clear()
+        RobotWatchState(app).keepAliveStoppedForLicense = false
     } catch (error: RuntimeException) {
         Log.w("KeepAlive", "não consegui limpar o aviso: ${error.javaClass.simpleName}")
     }

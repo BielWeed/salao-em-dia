@@ -425,4 +425,85 @@ class NovoAgendamentoTelaCortadaTest : ShellHarness() {
             agendaNowEpochMs = System::currentTimeMillis
         }
     }
+
+    @Test
+    fun `footer says exactly which choice is missing and keeps the time summary`() {
+        agendaNowEpochMs = { fakeNow }
+        try {
+            runBlocking {
+                db.dao().saveClient(ClientEntity("c1", "Otávio Ramos", "34992220001"))
+                db.dao().saveClient(ClientEntity("c2", "Bia Cordeiro", "34992220002"))
+                db.dao().saveProfessional(ProfessionalEntity("p1", "Diego"))
+                db.dao().saveProfessional(ProfessionalEntity("p2", "Caio"))
+                db.dao().saveService(ServiceEntity("s1", "Corte clássico", 30, 4_000L))
+                db.dao().saveService(ServiceEntity("s2", "Barba", 20, 2_500L))
+                // Salão: profissional só atende o que está marcado; os dois fazem tudo, para nenhuma escolha ser automática.
+                for (quem in listOf("p1", "p2")) for (oQue in listOf("s1", "s2")) {
+                    db.dao().saveProfessionalService(ProfessionalServiceEntity(quem, oQue))
+                }
+                db.dao().saveWorkingHours(WorkingHoursEntity("w1", "p1", monday.dayOfWeek.value, 9 * 60, 18 * 60))
+            }
+            val activity = launch(AppNavigationState().navigate(Destination.NovoAgendamento(date = monday.toString())))
+            fun confereFalta(motivo: String) {
+                activity.shows(motivo)
+                confereInteiro(activity.findUnmergedTextNode(motivo), motivo)
+                val botao = activity.findClickable("Confirmar agendamento")
+                assertTrue("com algo faltando o botão fica desligado", botao.config.contains(SemanticsProperties.Disabled))
+                assertEquals("o leitor de tela lê o motivo no botão", motivo, botao.config.getOrNull(SemanticsProperties.StateDescription))
+            }
+            confereFalta("Escolha cliente, serviço, profissional e horário")
+
+            activity.click("Corte clássico · 30 min · R$ 40")
+            confereFalta("Falta escolher o cliente, o profissional e o horário")
+            activity.click("Diego")
+            confereFalta("Falta escolher o cliente e o horário")
+
+            activity.click("13:00")
+            val resumo = "Hoje, 3 de fev · 13:00 às 13:30 · R$ 40"
+            activity.shows(resumo)
+            confereFalta("Falta escolher o cliente")
+
+            activity.click("Otávio Ramos")
+            activity.shows(resumo)
+            activity.doesNotShow("Falta escolher o cliente")
+            val pronto = activity.findClickable("Confirmar agendamento")
+            assertFalse(pronto.config.contains(SemanticsProperties.Disabled))
+            assertEquals(null, pronto.config.getOrNull(SemanticsProperties.StateDescription))
+        } finally {
+            agendaNowEpochMs = System::currentTimeMillis
+        }
+    }
+
+    @Config(sdk = [34], qualifiers = "w320dp-h568dp-xhdpi")
+    @Test
+    fun `missing client line at 320dp and fontScale 2_0x does not squeeze the form`() {
+        agendaNowEpochMs = { fakeNow }
+        try {
+            runBlocking {
+                db.dao().saveClient(ClientEntity("c1", "Sérgio Pinto", "34993330001"))
+                db.dao().saveProfessional(ProfessionalEntity("p1", "Vítor"))
+                db.dao().saveService(ServiceEntity("s1", "Corte social", 30, 3_500L))
+                db.dao().saveProfessionalService(ProfessionalServiceEntity("p1", "s1")) // Salão: profissional só atende o que está marcado.
+                db.dao().saveWorkingHours(WorkingHoursEntity("w1", "p1", monday.dayOfWeek.value, 9 * 60, 18 * 60))
+            }
+            ShellTestActivity.fontScale = 2.0f
+            val activity = launch(
+                AppNavigationState().navigate(Destination.NovoAgendamento(date = monday.toString(), time = "13:00")),
+            )
+            activity.shows("Hoje, 3 de fev · 13:00 às 13:30 · R$ 35", "Falta escolher o cliente")
+            confereInteiro(activity.findUnmergedTextNode("Falta escolher o cliente"), "motivo em 320dp 2.0x")
+            val density = activity.resources.displayMetrics.density
+            val janela = roots(activity).first().boundsInRoot
+            assertDentroDaArea(
+                activity.findClickable("Confirmar agendamento").boundsInRoot,
+                janela,
+                janela.bottom,
+                "Confirmar agendamento 320dp 2.0x com o motivo",
+            )
+            val formulario = activity.findVerticalScrollable().boundsInRoot
+            assertTrue("sobraram ${formulario.height / density} dp para o formulário", formulario.height / density >= 160f)
+        } finally {
+            agendaNowEpochMs = System::currentTimeMillis
+        }
+    }
 }

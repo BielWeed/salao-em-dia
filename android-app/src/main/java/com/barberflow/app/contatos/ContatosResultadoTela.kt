@@ -292,7 +292,12 @@ private fun LinhaDoResultado(linha: LinhaImportacao, primeiro: Boolean, ultimo: 
                     }
                 }
                 is LinhaImportacao.TelefoneCompletado ->
-                    DetalheComIcone(Icons.Outlined.Check, BarberColors.Ok, ContatosTextos.TELEFONE_COMPLETADO, BarberColors.OkText)
+                    DetalheComIcone(
+                        Icons.Outlined.Check,
+                        BarberColors.Ok,
+                        ContatosTextos.telefoneCompletado(linha.nomeCliente),
+                        BarberColors.OkText,
+                    )
                 is LinhaImportacao.Bloqueado -> {
                     val temAviso = !linha.jaEstava && linha.outrosQueEscreveram.isNotEmpty()
                     DetalheComIcone(
@@ -303,7 +308,12 @@ private fun LinhaDoResultado(linha: LinhaImportacao, primeiro: Boolean, ultimo: 
                     )
                 }
                 is LinhaImportacao.Pulado ->
-                    DetalheComIcone(Icons.Outlined.WarningAmber, BarberColors.WaitingDot, ContatosTextos.motivoDoPulo(linha.motivo), BarberColors.WaitingText)
+                    DetalheComIcone(
+                        Icons.Outlined.WarningAmber,
+                        BarberColors.WaitingDot,
+                        ContatosTextos.motivoDoPulo(linha.motivo, linha.nomeCliente),
+                        BarberColors.WaitingText,
+                    )
             }
         }
         val statusADireita = when {

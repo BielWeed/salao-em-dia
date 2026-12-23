@@ -48,6 +48,9 @@ class RoboLigadoService : Service() {
                         // chegou enquanto a licença era lida (a dona ativou e ligou o robô), devolve `false` e o
                         // serviço segue, com o primeiro plano do início novo intacto: `stopSelf()` cego o derrubava.
                         if (stopper(this, startId)) {
+                            if (MessagingSettings(applicationContext).operationalEnabled) {
+                                RobotWatchState(applicationContext).keepAliveStoppedForLicense = true
+                            }
                             ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
                         }
                     }

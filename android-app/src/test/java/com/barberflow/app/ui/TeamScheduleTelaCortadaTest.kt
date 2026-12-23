@@ -1,5 +1,6 @@
 package com.barberflow.app.ui
 
+import android.view.WindowManager
 import androidx.compose.ui.InternalComposeUiApi
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.semantics.SemanticsActions
@@ -590,5 +591,46 @@ class TeamScheduleTelaCortadaTest : ShellHarness() {
             "em 360dp/1.0x o seletor mantém o mostrador circular (sem campos de digitação)",
             activity.dialogTimeInputFields().isEmpty(),
         )
+    }
+
+    @Config(sdk = [34], qualifiers = "w640dp-h360dp-land-xhdpi")
+    @Test
+    fun `landscape typed hour dialog fits whole above the keyboard`() {
+        runBlocking { db.dao().saveProfessional(ProfessionalEntity("p1", "Bruno Tavares")) }
+        val activity = launch(AppNavigationState().navigate(Destination.Tab(MainTab.BARBEARIA)))
+        activity.scrollUntilClickableVisible("Bruno Tavares")
+        activity.click("Bruno Tavares")
+        activity.scrollUntilClickableVisible("Abertura")
+        activity.click("Abertura")
+        activity.shows("Vai ficar 09:00", "Cancelar", "Selecionar")
+
+        // É este pedido que faz o Android pôr a janela inteira acima do teclado; o Robolectric não simula esse passo.
+        val janela = ShadowDialog.getShownDialogs().last { it.isShowing }.window!!
+        @Suppress("DEPRECATION")
+        assertEquals(
+            WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE,
+            janela.attributes.softInputMode and WindowManager.LayoutParams.SOFT_INPUT_MASK_ADJUST,
+        )
+
+        // Sobra medida no celular simulado: 360 dp menos o teclado (193) e a barra de status (24).
+        val density = activity.resources.displayMetrics.density
+        val dialogo = roots(activity).last().boundsInRoot
+        assertTrue("o diálogo tem ${dialogo.height / density} dp e só cabem 143", dialogo.height / density <= 143f)
+        val campos = activity.dialogTimeInputFields()
+        assertEquals(2, campos.size)
+        campos.forEach { confereCampoHorario(it, dialogo, "campo deitado") }
+        confereInteiro(activity.findUnmergedTextNode("Vai ficar 09:00", onlyTopWindow = true), "Vai ficar deitado")
+        for (texto in listOf("Cancelar", "Selecionar")) {
+            val botao = activity.findClickable(texto, onlyTopWindow = true)
+            assertDentroDaJanela(botao.boundsInRoot, dialogo, texto)
+            assertEquals("$texto inteiro, sem corte pela rolagem", botao.size.height.toFloat(), botao.boundsInRoot.height, 1f)
+            assertTrue("$texto com pelo menos 48 dp", botao.size.height / density >= 47.5f)
+        }
+
+        campos[0].config[SemanticsActions.SetText].action!!.invoke(AnnotatedString("10"))
+        settle()
+        activity.shows("Vai ficar 10:00")
+        activity.click("Selecionar")
+        assertTrue(activity.buttonTexts("Abertura").contains("10:00"))
     }
 }

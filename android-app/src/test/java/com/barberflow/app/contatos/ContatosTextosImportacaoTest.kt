@@ -254,4 +254,42 @@ class ContatosTextosImportacaoTest {
             ContatosTextos.desfazerTexto(clienteEParcial),
         )
     }
+
+    @Test
+    fun `texts name the client only when a different client name is given`() {
+        assertEquals("Já é cliente (pelo WhatsApp)", ContatosTextos.jaEClientePeloWhatsApp())
+        assertEquals("Já é cliente (pelo WhatsApp)", ContatosTextos.jaEClientePeloWhatsApp("   "))
+        assertEquals("Já é cliente: Ana Souza", ContatosTextos.jaEClientePeloWhatsApp("Ana Souza"))
+
+        assertEquals("Telefone completado no cliente", ContatosTextos.telefoneCompletado())
+        assertEquals("Telefone completado no cliente", ContatosTextos.telefoneCompletado(""))
+        assertEquals("Telefone completado no cliente Ana Souza", ContatosTextos.telefoneCompletado("Ana Souza"))
+
+        assertEquals(
+            "Tem dois números. Complete o telefone à mão.",
+            ContatosTextos.motivoDoPulo(MotivoPulo.DOIS_NUMEROS),
+        )
+        assertEquals(
+            "Tem dois números. Complete o telefone do cliente Ana Souza à mão.",
+            ContatosTextos.motivoDoPulo(MotivoPulo.DOIS_NUMEROS, "Ana Souza"),
+        )
+        assertEquals(
+            "Outro contato já completou o telefone deste cliente.",
+            ContatosTextos.motivoDoPulo(MotivoPulo.MESMO_CLIENTE),
+        )
+        assertEquals(
+            "Outro contato já completou o telefone do cliente Ana Souza.",
+            ContatosTextos.motivoDoPulo(MotivoPulo.MESMO_CLIENTE, "Ana Souza"),
+        )
+        assertEquals(
+            "O telefone não é aceito no cadastro de cliente.",
+            ContatosTextos.motivoDoPulo(MotivoPulo.TELEFONE_INVALIDO),
+        )
+        assertEquals(
+            "O telefone não é aceito no cadastro do cliente Ana Souza.",
+            ContatosTextos.motivoDoPulo(MotivoPulo.TELEFONE_INVALIDO, "Ana Souza"),
+        )
+        assertEquals("Já é cliente.", ContatosTextos.motivoDoPulo(MotivoPulo.JA_E_CLIENTE))
+        assertEquals("Já é cliente: Ana Souza.", ContatosTextos.motivoDoPulo(MotivoPulo.JA_E_CLIENTE, "Ana Souza"))
+    }
 }

@@ -216,7 +216,11 @@ suspend fun readRobotStatus(
     // Esta leitura roda a cada 1,5 s com a tela aberta: entrega aqui o aviso que a trava deixou gravado (fora dela) e,
     // se o robô voltou, apaga o aviso. Nunca derruba a leitura.
     try {
-        RobotAlerts(context).also { it.drain(settings); it.clearIfRunning(settings, licensed = licensed) }
+        RobotAlerts(context).also {
+            it.drain(settings)
+            if (licensed) it.clearActivationAlert()
+            it.clearIfRunning(settings, licensed = licensed)
+        }
     } catch (_: RuntimeException) {
         // O aviso é um extra: nunca derruba a leitura do estado.
     }

@@ -16,6 +16,7 @@ import com.barberflow.app.activation.ActivationController
 import com.barberflow.app.activation.ActivationResult
 import com.barberflow.app.activation.ActivationRuntime
 import com.barberflow.app.activation.ActivationStorageException
+import com.barberflow.app.activation.ActivationStore
 import com.barberflow.app.activation.MemoryActivationStore
 import com.barberflow.app.activation.MemoryClockStore
 import com.barberflow.app.activation.TestKeys
@@ -103,6 +104,7 @@ class PaidRobotTest {
         KeepAlive.starter = originalStarter
         RobotWatchdog.background = originalBackground
         MessagingSettings(context).setListenerConnected(false)
+        Settings.Secure.putString(context.contentResolver, "enabled_notification_listeners", "")
     }
 
     private fun activatePaid(months: Int = 1): Instant {
@@ -259,6 +261,191 @@ class PaidRobotTest {
         assertNull("data corrigida: o aviso sai na hora", alert())
         assertEquals("e o modo robô ligado volta", 1, starts)
         assertEquals(1, alarms().size)
+    }
+
+    @Test fun `fixing a wrong phone date restarts keep-alive even without notification permission or after a reboot`() {
+        var starts = 0
+        KeepAlive.starter = { _, _ -> starts++ }
+        controller = ActivationController(store, keys.verifier, { device }, clockStore, uptime = { 0L }) { now }
+        runBlocking { controller.initialize() }
+        ActivationRuntime.setForTest(controller)
+        val expires = activatePaid(1)
+        fun horaMudou() = RobotWatchdogReceiver().onReceive(context, Intent(Intent.ACTION_TIME_CHANGED))
+
+        // 1) Avisos desligados no Android: nenhum aviso de licença fica gravado, mas corrigir a data religa o modo.
+        shadowOf(RuntimeEnvironment.getApplication()).denyPermissions(Manifest.permission.POST_NOTIFICATIONS)
+        now = expires.plus(Duration.ofDays(3))
+        RobotWatchdog.run(context)
+        assertNull("sem permissão não há aviso na bandeja", alert())
+        assertNull(RobotWatchState(context).activeAlertKind)
+        assertEquals("o vigia continua armado enquanto a data está em dúvida", 1, alarms().size)
+        assertEquals(0, starts)
+
+        now = t0.plus(Duration.ofHours(1))
+        horaMudou()
+        assertEquals("data corrigida religa o modo robô ligado mesmo sem aviso ativo", 1, starts)
+        KeepAlive.startHandled()
+
+        now = now.plus(Duration.ofMinutes(10))
+        RobotWatchdog.run(context)
+        assertEquals("rodada comum seguinte não repete KeepAlive.start", 1, starts)
+
+        // 2) Celular reiniciado com a data errada: a bandeja e o aviso nascem vazios, mas corrigir a data religa o modo.
+        shadowOf(RuntimeEnvironment.getApplication()).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
+        now = expires.plus(Duration.ofDays(3))
+        RobotWatchdogReceiver().onReceive(context, Intent(Intent.ACTION_BOOT_COMPLETED))
+        assertEquals("no boot com data errada não sobe o modo robô ligado", 1, starts)
+        assertNull(RobotWatchState(context).activeAlertKind)
+
+        now = t0.plus(Duration.ofHours(2))
+        horaMudou()
+        assertEquals("data corrigida após reinício religa o modo robô ligado na hora", 2, starts)
+        KeepAlive.startHandled()
+
+        now = now.plus(Duration.ofMinutes(10))
+        RobotWatchdog.run(context)
+        assertEquals("rodada seguinte após reinício não repete KeepAlive.start", 2, starts)
+    }
+
+    @Test fun `fixing a wrong phone date keeps a paused robot paused and never repeats keep-alive starts`() {
+        var starts = 0
+        KeepAlive.starter = { _, _ -> starts++ }
+        controller = ActivationController(store, keys.verifier, { device }, clockStore, uptime = { 0L }) { now }
+        runBlocking { controller.initialize() }
+        ActivationRuntime.setForTest(controller)
+        val expires = activatePaid(1)
+        fun horaMudou() = RobotWatchdogReceiver().onReceive(context, Intent(Intent.ACTION_TIME_CHANGED))
+
+        // Aviso de plano vencido subiu, depois o robô ficou pausado: ao corrigir a data, o aviso some e KeepAlive não repete.
+        now = expires.plus(Duration.ofDays(3))
+        RobotWatchdog.run(context)
+        assertEquals(RobotAlerts.TEXT_PLANO_VENCIDO, requireNotNull(alert()).text())
+        MessagingSettings(context).paused = true
+
+        now = t0.plus(Duration.ofHours(1))
+        horaMudou()
+        assertTrue("robô pausado continua pausado", MessagingSettings(context).paused)
+        assertNull("aviso de plano vencido sai quando a licença volta a valer", alert())
+        assertEquals("robô pausado não religa KeepAlive", 0, starts)
+
+        repeat(3) {
+            now = now.plus(Duration.ofMinutes(10))
+            RobotWatchdog.run(context)
+        }
+        assertTrue(MessagingSettings(context).paused)
+        assertEquals("rodadas seguintes com robô pausado nunca repetem KeepAlive.start", 0, starts)
+
+        // Robô já pausado pelo dono antes da data errada: continua pausado ao corrigir a data.
+        now = expires.plus(Duration.ofDays(3))
+        RobotWatchdog.run(context)
+        now = t0.plus(Duration.ofHours(2))
+        horaMudou()
+        repeat(2) {
+            now = now.plus(Duration.ofMinutes(10))
+            RobotWatchdog.run(context)
+        }
+        assertTrue(MessagingSettings(context).paused)
+        assertEquals(0, starts)
+    }
+
+    @Test fun `fixing a wrong phone date clears PLANO_VENCIDO even while disconnected or in hourly pause, while a real expiry stays`() {
+        var starts = 0
+        KeepAlive.starter = { _, _ -> starts++ }
+        controller = ActivationController(store, keys.verifier, { device }, clockStore, uptime = { 0L }) { now }
+        runBlocking { controller.initialize() }
+        ActivationRuntime.setForTest(controller)
+        val expires = activatePaid(1)
+        val listener = "${context.packageName}/com.barberflow.app.messaging.WhatsAppNotificationService"
+        Settings.Secure.putString(context.contentResolver, "enabled_notification_listeners", listener)
+        fun horaMudou() = RobotWatchdogReceiver().onReceive(context, Intent(Intent.ACTION_TIME_CHANGED))
+
+        // 1) Ouvinte desconectado: aviso PLANO_VENCIDO sai assim que a licença volta a valer.
+        MessagingSettings(context).setListenerConnected(false)
+        now = expires.plus(Duration.ofDays(3))
+        RobotWatchdog.run(context)
+        assertEquals(RobotAlerts.TEXT_PLANO_VENCIDO, requireNotNull(alert()).text())
+
+        now = t0.plus(Duration.ofHours(1))
+        horaMudou()
+        assertNull("licença voltou a valer: aviso PLANO_VENCIDO sai mesmo com ouvinte desconectado", alert())
+        assertEquals("KeepAlive religa uma vez com robô ligado", 1, starts)
+        KeepAlive.startHandled()
+
+        // 2) Pausa por limite da hora: aviso PLANO_VENCIDO sai ao corrigir a data e KeepAlive religa uma só vez.
+        val settings = MessagingSettings(context)
+        settings.setListenerConnected(true)
+        settings.pauseForGlobalHourlyLimit()
+        RobotAlerts(context).drain(settings)
+        assertTrue(settings.pausedOnlyForHourlyLimit())
+
+        now = expires.plus(Duration.ofDays(3))
+        RobotWatchdog.run(context)
+        assertEquals(RobotAlerts.TEXT_PLANO_VENCIDO, requireNotNull(alert()).text())
+
+        now = t0.plus(Duration.ofHours(2))
+        horaMudou()
+        assertNull("licença voltou a valer: aviso PLANO_VENCIDO sai mesmo na pausa por limite da hora", alert())
+        assertEquals("na pausa da hora (que volta sozinha) KeepAlive religa uma vez", 2, starts)
+        KeepAlive.startHandled()
+
+        now = now.plus(Duration.ofMinutes(10))
+        RobotWatchdog.run(context)
+        assertEquals("rodada seguinte na pausa da hora não repete KeepAlive.start", 2, starts)
+
+        // 3) Vencimento de verdade nunca some, nem diante de erro transitório de leitura (STORAGE).
+        settings.setPausedByOwner(context, false)
+        val realController = ActivationController(store, keys.verifier, { device }, clockStore) { now }
+        runBlocking { realController.initialize() }
+        ActivationRuntime.setForTest(realController)
+        now = expires.plusSeconds(1)
+        RobotWatchdog.run(context)
+        assertEquals(RobotAlerts.TEXT_PLANO_VENCIDO, requireNotNull(alert()).text())
+
+        val unreadable = object : ActivationStore {
+            override fun read(): String? = throw ActivationStorageException()
+            override fun write(value: String) = throw ActivationStorageException()
+            override fun clear() = throw ActivationStorageException()
+        }
+        val storageErrorController = ActivationController(unreadable, keys.verifier, { device }, clockStore) { now }
+        runBlocking { storageErrorController.initialize() }
+        ActivationRuntime.setForTest(storageErrorController)
+        RobotWatchdog.run(context)
+        assertEquals(
+            "erro transitório de leitura nunca pode apagar aviso de vencimento de verdade",
+            RobotAlerts.TEXT_PLANO_VENCIDO,
+            requireNotNull(alert()).text(),
+        )
+
+        ActivationRuntime.setForTest(realController)
+        RobotWatchdog.run(context)
+        assertEquals(
+            "aviso de vencimento de verdade permanece na bandeja",
+            RobotAlerts.TEXT_PLANO_VENCIDO,
+            requireNotNull(alert()).text(),
+        )
+    }
+
+    @Test fun `readRobotStatus clears PLANO_VENCIDO once the license is valid again even while disconnected`(): Unit = runBlocking {
+        val db = Room.inMemoryDatabaseBuilder(ApplicationProvider.getApplicationContext<Context>(), AppDatabase::class.java)
+            .allowMainThreadQueries().build()
+        try {
+            controller = ActivationController(store, keys.verifier, { device }, clockStore, uptime = { 0L }) { now }
+            controller.initialize()
+            ActivationRuntime.setForTest(controller)
+            val expires = activatePaid(1)
+            MessagingSettings(context).setListenerConnected(false)
+
+            now = expires.plus(Duration.ofDays(3))
+            RobotWatchdog.run(context)
+            assertEquals(RobotAlerts.TEXT_PLANO_VENCIDO, requireNotNull(alert()).text())
+
+            now = t0.plus(Duration.ofHours(1))
+            val status = readRobotStatus(context, db)
+            assertTrue(status.licensed)
+            assertNull("abrir o app com a licença válida tira PLANO_VENCIDO mesmo com ouvinte desconectado", alert())
+        } finally {
+            db.close()
+        }
     }
 
     @Test fun `the paid-ended alert survives clearIfRunning without license and clears on activation`() {

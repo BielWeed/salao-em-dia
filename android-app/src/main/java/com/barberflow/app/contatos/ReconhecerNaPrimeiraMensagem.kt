@@ -379,7 +379,7 @@ internal suspend fun bloquearAoMudarRotulo(
 }
 
 /** Telefones conhecidos desta conversa com DDD: o rótulo antigo (quando é telefone) e o telefone do cliente, se houver. */
-private fun telefonesComDddDaConversa(rotuloAntigo: String, clienteDaConversa: ClientEntity?): List<NumeroContato> {
+internal fun telefonesComDddDaConversa(rotuloAntigo: String, clienteDaConversa: ClientEntity? = null): List<NumeroContato> {
     val telefones = ArrayList<NumeroContato>(2)
     val rotuloLimpo = contactDisplayName(rotuloAntigo)
     if (pareceRotuloDeTelefone(rotuloLimpo)) {

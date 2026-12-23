@@ -1253,7 +1253,11 @@ class OperationalMessageProcessor(
         // caído o caminho normal NÃO grava, mas aqui sim: esperar a releitura da bandeja perderia a fala de uma notificação
         // já dispensada.
         if (ownEvents.isEmpty() || !isAndroidSupportedForRobot(sdkInt)) return
+        val unsentConfirmationIds = mutableListOf<String>()
+        var unsentConfirmationClientId: String? = null
         db.withTransaction {
+            unsentConfirmationIds.clear()
+            unsentConfirmationClientId = null
             val dao = db.dao()
             val binding = dao.messagingBinding(conversationId) ?: return@withTransaction
             if (binding.blocked) return@withTransaction
@@ -1279,8 +1283,22 @@ class OperationalMessageProcessor(
                 }
             }
             if (ownerSpoke) {
+                // `pause()` cancela toda a fila PENDING da conversa: recolhe antes as confirmações de horário
+                // ainda não avisadas para o dono saber, uma vez só, que a confirmação não foi enviada.
+                val unwarned = dao.pendingConfirmations(conversationId)
+                    .filter { settings?.isConfirmationWarningRecorded(it.id) != true }
+                if (unwarned.isNotEmpty()) {
+                    unsentConfirmationIds += unwarned.map { it.id }
+                    unsentConfirmationClientId = binding.clientId ?: dao.conversation(conversationId)?.clientId
+                }
                 ConversationBindings(db).pause(conversationId, now = ownPauseAt(ownerSpokeAt, currentTime, binding.pausedAt))
             }
+        }
+        if (unsentConfirmationIds.isNotEmpty()) {
+            recordUnsentConfirmationWarning(
+                unsentConfirmationClientId?.takeIf { it.isNotBlank() },
+                unsentConfirmationIds.distinct(),
+            )
         }
     }
 

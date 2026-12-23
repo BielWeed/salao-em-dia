@@ -513,4 +513,85 @@ class ContatosResultadoTelaTest : ClientesHarness() {
             assertTrue("'$rotulo' cabe na largura", botao.boundsInRoot.right <= tela.right + 0.5f && botao.boundsInRoot.left >= -0.5f)
         }
     }
+
+    @Test
+    fun `completed phone and skip rows show the client name only when it differs and screen reader reads the same`() {
+        val recibo = ReciboImportacao(
+            listOf(
+                LinhaImportacao.TelefoneCompletado("Bruno", "c-ana", "(34) 99610-3344", nomeCliente = "Ana Souza"),
+                LinhaImportacao.TelefoneCompletado("Gustavo Reis", "c-gustavo", "(34) 99402-1177"),
+                LinhaImportacao.Pulado("Oficina Sul", MotivoPulo.DOIS_NUMEROS, nomeCliente = "Carla Dias"),
+                LinhaImportacao.Pulado("Duda Trabalho", MotivoPulo.MESMO_CLIENTE, nomeCliente = "Duda Rocha"),
+                LinhaImportacao.Pulado("Salão Eva", MotivoPulo.TELEFONE_INVALIDO, nomeCliente = "Eva Melo"),
+                LinhaImportacao.Pulado("Paulo Freitas", MotivoPulo.DOIS_NUMEROS),
+            ),
+        )
+        abrir(recibo)
+
+        mostra(
+            "Bruno", "Telefone completado no cliente Ana Souza",
+            "Gustavo Reis", "Telefone completado no cliente",
+            "Oficina Sul", "Tem dois números. Complete o telefone do cliente Carla Dias à mão.",
+        )
+        assertEquals(
+            listOf("Bruno", "Telefone completado no cliente Ana Souza"),
+            nodeWithText("Telefone completado no cliente Ana Souza").config.getOrNull(SemanticsProperties.Text)?.map { it.text },
+        )
+        assertEquals(
+            listOf("Gustavo Reis", "Telefone completado no cliente"),
+            nodeWithText("Telefone completado no cliente").config.getOrNull(SemanticsProperties.Text)?.map { it.text },
+        )
+        assertEquals(
+            listOf("Oficina Sul", "Tem dois números. Complete o telefone do cliente Carla Dias à mão."),
+            nodeWithText("Tem dois números. Complete o telefone do cliente Carla Dias à mão.").config.getOrNull(SemanticsProperties.Text)?.map { it.text },
+        )
+
+        rolarLista(400f * density)
+        mostra(
+            "Duda Trabalho", "Outro contato já completou o telefone do cliente Duda Rocha.",
+            "Salão Eva", "O telefone não é aceito no cadastro do cliente Eva Melo.",
+            "Paulo Freitas", "Tem dois números. Complete o telefone à mão.",
+        )
+    }
+
+    @Config(sdk = [34], qualifiers = "w320dp-h900dp-xhdpi")
+    @Test
+    fun `long client name in result rows wraps without cutting words at 2x on a narrow screen`() {
+        val nomeComprido = "Ana Carolina Mendonça de Vasconcelos"
+        val textoCompletado = "Telefone completado no cliente $nomeComprido"
+        val textoPulo = "Tem dois números. Complete o telefone do cliente $nomeComprido à mão."
+        val recibo = ReciboImportacao(
+            listOf(
+                LinhaImportacao.TelefoneCompletado("Bruno", "c-ana", "(34) 99610-3344", nomeCliente = nomeComprido),
+                LinhaImportacao.Pulado("Oficina Sul", MotivoPulo.DOIS_NUMEROS, nomeCliente = nomeComprido),
+            ),
+        )
+        abrir(recibo, escala = 2f)
+
+        val tela = roots().first().boundsInRoot
+        mostra("Bruno", textoCompletado)
+        val noCompletado = textoSolto(textoCompletado)
+        confereInteiro(noCompletado, "telefone completado nome comprido em 2x")
+        assertTrue(
+            "'$textoCompletado' dentro da tela: ${noCompletado.boundsInRoot} em $tela",
+            noCompletado.boundsInRoot.left >= tela.left - 0.5f && noCompletado.boundsInRoot.right <= tela.right + 0.5f,
+        )
+        assertEquals(
+            listOf("Bruno", textoCompletado),
+            nodeWithText(textoCompletado).config.getOrNull(SemanticsProperties.Text)?.map { it.text },
+        )
+
+        rolarLista(400f * density)
+        mostra("Oficina Sul", textoPulo)
+        val noPulo = textoSolto(textoPulo)
+        confereInteiro(noPulo, "pulo nome comprido em 2x")
+        assertTrue(
+            "'$textoPulo' dentro da tela: ${noPulo.boundsInRoot} em $tela",
+            noPulo.boundsInRoot.left >= tela.left - 0.5f && noPulo.boundsInRoot.right <= tela.right + 0.5f,
+        )
+        assertEquals(
+            listOf("Oficina Sul", textoPulo),
+            nodeWithText(textoPulo).config.getOrNull(SemanticsProperties.Text)?.map { it.text },
+        )
+    }
 }

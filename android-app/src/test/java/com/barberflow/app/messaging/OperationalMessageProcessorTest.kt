@@ -3829,4 +3829,40 @@ class OperationalMessageProcessorTest {
         assertFalse("fala anterior ao resume normal não pausa no caminho ativo", bindings.get(chat)!!.paused)
         assertEquals(1, fake.sent.size)
     }
+
+    @Test fun `stale owner speech cancels pending confirmation and records warning once`() = runBlocking {
+        val settings = MessagingSettings(context, now = { clock }).apply {
+            clearLocalData()
+            operationalEnabled = true
+            paused = false
+            setListenerConnected(true)
+        }
+        try {
+            db.dao().saveClient(ClientEntity("client", "Diego Alves", ""))
+            val slotStart = clock + 24 * 60 * 60_000L
+            db.dao().insertAppointment(
+                AppointmentEntity("apt-stale-own", "client", "barber", "cut", slotStart, slotStart + 30 * 60_000L, "CONFIRMED"),
+            )
+            db.dao().enqueue(
+                OutboxEntity("reply:ev-stale-confirm", chat, "Horário confirmado", "confirm:ev-stale-confirm|a:apt-stale-own"),
+            )
+            val ownSpeech = event("own-stale-confirm", "Pode deixar que eu falo com ele", own = true, time = clock - 1_000L)
+            val staleProcessor = OperationalMessageProcessor(db, fake, { true }, now = { clock }, settings = settings)
+
+            staleProcessor.recordOwnerSpeechOfStaleBatch(batch(ownSpeech))
+
+            assertTrue(bindings.get(chat)!!.paused)
+            assertEquals("CANCELLED", db.dao().outboxMessage("reply:ev-stale-confirm")?.state)
+            assertTrue(settings.isConfirmationWarningRecorded("reply:ev-stale-confirm"))
+            assertEquals(1, settings.dismissedConfirmationWarnings.size)
+            assertTrue(settings.dismissedConfirmationWarnings.single().message.contains("Diego Alves"))
+
+            // Repetir o mesmo lote antigo não duplica o aviso.
+            staleProcessor.recordOwnerSpeechOfStaleBatch(batch(ownSpeech))
+            assertEquals(1, settings.dismissedConfirmationWarnings.size)
+        } finally {
+            settings.setListenerConnected(false)
+            settings.clearLocalData()
+        }
+    }
 }

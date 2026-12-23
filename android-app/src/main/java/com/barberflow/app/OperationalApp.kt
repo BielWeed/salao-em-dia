@@ -26,6 +26,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import com.barberflow.app.data.*
@@ -70,6 +71,7 @@ import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -79,7 +81,6 @@ import java.io.FileOutputStream
 import java.io.InputStream
 import java.io.OutputStream
 import java.time.*
-import java.util.concurrent.atomic.AtomicBoolean
 
 internal const val EXPORT_LIMIT_WARNING_MESSAGE =
     "Todos os dados foram exportados. Este arquivo excede 25 MB ou 60 mil registros e não pode ser restaurado nesta versão. Guarde-o para consulta ou migração assistida."
@@ -191,9 +192,11 @@ internal fun OperationalApp(
     openBateriaRequest: Int = 0,
 ) {
     val context = LocalContext.current
+    val executionState = rememberOperationalExecutionState()
     // Arquivo danificado: a tela própria toma o lugar de tudo, antes de qualquer leitura.
     val dano by remember { BancoDanificado.observar(context.applicationContext) }.collectAsState()
     dano?.let {
+        LaunchedEffect(it, executionState.pendingFeedback) { executionState.clearPendingFeedback() }
         DadosDanificadosTela(db, it)
         return
     }
@@ -233,7 +236,14 @@ internal fun OperationalApp(
             onFailure = { conversationsFailed = true; retryAnswered = seq },
         )
     }.collectAsState(initial = null)
-    val botSettings: BotSettingsEntity? by remember(dataFlows, dbRetry) { safeDatabaseFlow(dataFlows.settings, onDbFailure) }.collectAsState(initial = null)
+    val botSettingsState: LoadedBotSettings by remember(dataFlows, dbRetry) {
+        safeDatabaseFlow(
+            create = { dataFlows.settings().map { LoadedBotSettings(loaded = true, settings = it) } },
+            onFailure = onDbFailure,
+        )
+    }.collectAsState(initial = LoadedBotSettings(loaded = false, settings = null))
+    val botSettings: BotSettingsEntity? = botSettingsState.settings
+    val storeZoneLoaded = botSettingsState.loaded
     val onboardingPreferences = remember { context.getSharedPreferences("onboarding", android.content.Context.MODE_PRIVATE) }
     var nav by rememberSaveable(stateSaver = AppNavigationState.Saver) {
         mutableStateOf(initialState ?: AppNavigationState(showOnboarding = !onboardingPreferences.getBoolean("completed", false)))
@@ -288,11 +298,57 @@ internal fun OperationalApp(
             }
         }
     }
-    var busy by remember { mutableStateOf(false) }
+    val busy = executionState.busy
     // Em texto (e não Uri) para sobreviver à rotação enquanto o diálogo de restaurar está aberto.
     var restoreUriText by rememberSaveable { mutableStateOf<String?>(null) }
     var appointmentActionsId by rememberSaveable { mutableStateOf<String?>(null) }
-    val executeInFlight = remember { AtomicBoolean(false) }
+    val executeInFlight = executionState.inFlight
+    val compositionToken = remember { Any() }
+    val currentShowFeedback by rememberUpdatedState(showFeedback)
+    val hostLifecycleOwner = LocalLifecycleOwner.current
+    var hostStarted by remember(hostLifecycleOwner) {
+        mutableStateOf(hostLifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED))
+    }
+    DisposableEffect(executionState, compositionToken, hostLifecycleOwner) {
+        val attach = {
+            executionState.attach(compositionToken) { message, kind ->
+                currentShowFeedback(message, kind)
+            }
+        }
+        if (hostLifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {
+            hostStarted = true
+            attach()
+        }
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_START -> {
+                    hostStarted = true
+                    attach()
+                }
+                Lifecycle.Event.ON_STOP, Lifecycle.Event.ON_DESTROY -> {
+                    hostStarted = false
+                    executionState.detach(compositionToken)
+                }
+                else -> Unit
+            }
+        }
+        hostLifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            hostStarted = false
+            hostLifecycleOwner.lifecycle.removeObserver(observer)
+            executionState.detach(compositionToken)
+        }
+    }
+    LaunchedEffect(executionState, executionState.pendingFeedback, hostStarted) {
+        if (!hostStarted) return@LaunchedEffect
+        executionState.consumePendingFeedback()?.let { (message, kind) ->
+            currentShowFeedback(message, kind)
+        }
+    }
+    // A folha recriada pode assumir o erro depois de ele já ter saído aqui, atrás dela.
+    LaunchedEffect(executionState.claimedFailure) {
+        if (feedback.isNotEmpty() && feedback == executionState.claimedFailure) clearFeedback()
+    }
     val pickBackup = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> restoreUriText = uri?.toString() }
     val export = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
         if (uri != null) {
@@ -300,12 +356,13 @@ internal fun OperationalApp(
             if (!executeInFlight.compareAndSet(false, true)) {
                 showFeedback(EXPORT_ERROR_MESSAGE, FeedbackKind.ERROR)
             } else {
-                busy = true
+                executionState.onBusyChange(true)
                 val job = try {
                     scope.launch(start = CoroutineStart.UNDISPATCHED) {
                         try {
                             val supportsRestore = exportBackupToUri(appContext, db, uri)
-                            showFeedback(
+                            executionState.deliverFeedback(
+                                compositionToken,
                                 if (supportsRestore) "Dados exportados no arquivo escolhido."
                                 else EXPORT_LIMIT_WARNING_MESSAGE,
                                 if (supportsRestore) FeedbackKind.SUCCESS else FeedbackKind.WARNING,
@@ -313,24 +370,24 @@ internal fun OperationalApp(
                         } catch (cancelled: kotlinx.coroutines.CancellationException) {
                             throw cancelled
                         } catch (oom: OutOfMemoryError) {
-                            showFeedback(exportBackupFailureMessage(oom), FeedbackKind.ERROR)
+                            executionState.deliverFeedback(compositionToken, exportBackupFailureMessage(oom), FeedbackKind.ERROR)
                         } catch (error: Exception) {
-                            showFeedback(exportBackupFailureMessage(error), FeedbackKind.ERROR)
+                            executionState.deliverFeedback(compositionToken, exportBackupFailureMessage(error), FeedbackKind.ERROR)
                         } finally {
                             if (executeInFlight.compareAndSet(true, false)) {
-                                busy = false
+                                executionState.onBusyChange(false)
                             }
                         }
                     }
                 } catch (failure: Throwable) {
                     if (executeInFlight.compareAndSet(true, false)) {
-                        busy = false
+                        executionState.onBusyChange(false)
                     }
                     throw failure
                 }
                 job.invokeOnCompletion {
                     if (executeInFlight.compareAndSet(true, false)) {
-                        busy = false
+                        executionState.onBusyChange(false)
                     }
                 }
             }
@@ -338,8 +395,8 @@ internal fun OperationalApp(
     }
     val execute = operationalExecute(
         scope = scope,
-        onBusyChange = { busy = it },
-        onFeedback = showFeedback,
+        onBusyChange = executionState::onBusyChange,
+        onFeedback = { message, kind -> executionState.deliverFeedback(compositionToken, message, kind) },
         inFlight = executeInFlight,
     )
     var barbeariaSectionRequest by rememberSaveable { mutableIntStateOf(0) }
@@ -379,9 +436,10 @@ internal fun OperationalApp(
             go(target)
         }
     }
-    LaunchedEffect(openUpdatesRequest, busy) {
+    val waitingForNotification = busy || executionState.pendingFeedback != null
+    LaunchedEffect(openUpdatesRequest, waitingForNotification) {
         if (openUpdatesRequest > handledOpenUpdatesRequest) {
-            if (busy) {
+            if (waitingForNotification) {
                 if (deferredNotificationFeedbackSeq < 0) deferredNotificationFeedbackSeq = feedbackSeq
             } else {
                 handledOpenUpdatesRequest = openUpdatesRequest
@@ -389,9 +447,9 @@ internal fun OperationalApp(
             }
         }
     }
-    LaunchedEffect(openActivationRequest, busy) {
+    LaunchedEffect(openActivationRequest, waitingForNotification) {
         if (openActivationRequest > handledOpenActivationRequest) {
-            if (busy) {
+            if (waitingForNotification) {
                 if (deferredNotificationFeedbackSeq < 0) deferredNotificationFeedbackSeq = feedbackSeq
             } else {
                 handledOpenActivationRequest = openActivationRequest
@@ -399,9 +457,9 @@ internal fun OperationalApp(
             }
         }
     }
-    LaunchedEffect(openRoboGuiaRequest, busy) {
+    LaunchedEffect(openRoboGuiaRequest, waitingForNotification) {
         if (openRoboGuiaRequest > handledOpenRoboGuiaRequest) {
-            if (busy) {
+            if (waitingForNotification) {
                 if (deferredNotificationFeedbackSeq < 0) deferredNotificationFeedbackSeq = feedbackSeq
             } else {
                 handledOpenRoboGuiaRequest = openRoboGuiaRequest
@@ -409,9 +467,9 @@ internal fun OperationalApp(
             }
         }
     }
-    LaunchedEffect(openBateriaRequest, busy) {
+    LaunchedEffect(openBateriaRequest, waitingForNotification) {
         if (openBateriaRequest > handledOpenBateriaRequest) {
-            if (busy) {
+            if (waitingForNotification) {
                 if (deferredNotificationFeedbackSeq < 0) deferredNotificationFeedbackSeq = feedbackSeq
             } else {
                 handledOpenBateriaRequest = openBateriaRequest
@@ -419,9 +477,9 @@ internal fun OperationalApp(
             }
         }
     }
-    LaunchedEffect(openTabRequest, openTab, busy) {
+    LaunchedEffect(openTabRequest, openTab, waitingForNotification) {
         if (openTabRequest > handledOpenTabRequest) {
-            if (busy) {
+            if (waitingForNotification) {
                 if (deferredNotificationFeedbackSeq < 0) deferredNotificationFeedbackSeq = feedbackSeq
             } else {
                 handledOpenTabRequest = openTabRequest
@@ -586,7 +644,11 @@ internal fun OperationalApp(
     val backBlocked = isBackBlocked(busy, destination)
     // A tela aberta pode ocupar o pé (a faixa Desfazer de Clientes): o aviso geral sobe esse tanto em vez de cobri-la.
     val feedbackBottomReserve = remember { mutableStateOf(0.dp) }
-    AppShell(state = nav, onStateChange = onShellStateChange, backBlocked = backBlocked) {
+    CompositionLocalProvider(
+        LocalOperationalExecutionState provides executionState,
+        LocalStoreZoneLoaded provides storeZoneLoaded,
+    ) {
+        AppShell(state = nav, onStateChange = onShellStateChange, backBlocked = backBlocked) {
         if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
         Box(Modifier.weight(1f).fillMaxWidth()) {
             if (nav.showOnboarding) ScreenColumn {
@@ -666,17 +728,23 @@ internal fun OperationalApp(
             }
         }
     }
-    appointmentActionsId?.let { id ->
-        RemarcarSheet(
-            db = db,
-            data = data,
-            host = host,
-            appointmentId = id,
-            onDismiss = { appointmentActionsId = null },
-            appointmentsLoaded = appointmentsLoaded,
-        )
+        appointmentActionsId?.let { id ->
+            RemarcarSheet(
+                db = db,
+                data = data,
+                host = host,
+                appointmentId = id,
+                onDismiss = { appointmentActionsId = null },
+                appointmentsLoaded = appointmentsLoaded,
+            )
+        }
     }
 }
+
+private data class LoadedBotSettings(
+    val loaded: Boolean,
+    val settings: BotSettingsEntity?,
+)
 
 internal fun isBackBlocked(busy: Boolean, destination: Destination): Boolean =
     busy && (

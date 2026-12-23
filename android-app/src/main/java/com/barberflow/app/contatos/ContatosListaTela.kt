@@ -253,6 +253,7 @@ internal fun ContatosListaTela(
     val lista = remember(leitura, clientes, conversas) {
         if (lidos != null) reconhecerContatos(lidos.contatos, clientes, conversas) else emptyList()
     }
+    val clientesPorId = remember(clientes) { clientes.associateBy { it.id } }
     val tamanhoDosGrupos = remember(lista) { lista.groupingBy { contactNameKey(it.contato.nome) }.eachCount() }
     val chavesUnicas = remember(lista) { lista.mapTo(HashSet()) { it.chave }.size == lista.size }
     val marcas = estado.marcas
@@ -451,11 +452,15 @@ internal fun ContatosListaTela(
                             }
                             itemsIndexed(visiveis, key = if (chavesUnicas) ({ _: Int, item: ContatoReconhecido -> item.chave }) else null) { i, item ->
                                 val chaveDoNome = contactNameKey(item.contato.nome)
+                                val clienteDoWhatsApp = (item.reconhecimento as? Reconhecimento.JaEClientePeloWhatsApp)
+                                    ?.let { clientesPorId[it.clientId]?.name?.trim() }
+                                    ?.takeIf { it.isNotEmpty() && contactNameKey(it) != chaveDoNome }
                                 ContatoLinha(
                                     item = item,
                                     marca = marcas[item.chave],
                                     tamanhoDoGrupo = tamanhoDosGrupos[chaveDoNome] ?: 1,
                                     explicadoPeloCartao = grupoDoCartao != null && chaveDoNome == grupoDoCartao,
+                                    clienteDoWhatsApp = clienteDoWhatsApp,
                                     primeiro = i == 0,
                                     ultimo = i == visiveis.lastIndex,
                                     onTocar = { tipo -> aoTocar(item, tipo) },
@@ -809,6 +814,7 @@ private fun ContatoLinha(
     marca: MarcaContato?,
     tamanhoDoGrupo: Int,
     explicadoPeloCartao: Boolean,
+    clienteDoWhatsApp: String?,
     primeiro: Boolean,
     ultimo: Boolean,
     onTocar: (TipoEscolha) -> Unit,
@@ -823,7 +829,7 @@ private fun ContatoLinha(
     val ehSelo: Boolean
     when {
         item.reconhecimento is Reconhecimento.JaEClientePeloWhatsApp -> {
-            textoSecundario = ContatosTextos.JA_E_CLIENTE_WHATSAPP
+            textoSecundario = ContatosTextos.jaEClientePeloWhatsApp(clienteDoWhatsApp)
             ehSelo = true
         }
         item.reconhecimento is Reconhecimento.JaECliente -> {

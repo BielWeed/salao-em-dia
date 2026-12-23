@@ -23,17 +23,27 @@ import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.text.AnnotatedString
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
+import com.barberflow.app.OperationalApp
+import com.barberflow.app.OperationalDataFlows
 import com.barberflow.app.agenda.RemarcarSheet
 import com.barberflow.app.agenda.agendaNowEpochMs
 import com.barberflow.app.data.AppDatabase
 import com.barberflow.app.data.AppointmentEntity
+import com.barberflow.app.data.BookingStore
 import com.barberflow.app.data.ClientEntity
 import com.barberflow.app.data.ProfessionalEntity
 import com.barberflow.app.data.ServiceEntity
 import com.barberflow.app.data.WorkingHoursEntity
 import com.barberflow.app.screens.AppData
 import com.barberflow.app.screens.ScreenHost
+import com.barberflow.app.ui.shell.AppNavigationState
+import com.barberflow.app.ui.shell.Destination
+import com.barberflow.app.ui.shell.MainTab
 import com.barberflow.app.ui.theme.BarberTheme
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.onStart
+import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -52,6 +62,9 @@ import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.LocalTime
 import java.time.ZoneId
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import kotlin.concurrent.thread
 
 class RemarcarSheetBusyTestActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -86,6 +99,8 @@ class RemarcarSheetBusyDismissTest {
         preparaTrava(context)
         db = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java).build()
         db.openHelper.writableDatabase
+        context.getSharedPreferences("onboarding", Context.MODE_PRIVATE)
+            .edit().putBoolean("completed", true).commit()
         agendaNowEpochMs = { fakeNow }
     }
 
@@ -121,11 +136,30 @@ class RemarcarSheetBusyDismissTest {
     }
 
     private fun launch(content: @Composable () -> Unit): RemarcarSheetBusyTestActivity {
+        controller?.let { runCatching { it.pause().stop().destroy() } }
         RemarcarSheetBusyTestActivity.contentProvider = content
         val started = Robolectric.buildActivity(RemarcarSheetBusyTestActivity::class.java).setup()
         controller = started
         settle()
         return started.get()
+    }
+
+    private fun recreateActivity(): RemarcarSheetBusyTestActivity {
+        val active = requireNotNull(controller)
+        active.recreate()
+        settle()
+        return active.get()
+    }
+
+    private fun <T> awaitDb(read: suspend () -> T, ok: (T) -> Boolean): T {
+        var value = runBlocking { read() }
+        var tries = 0
+        while (!ok(value) && tries++ < 40) {
+            Thread.sleep(25)
+            settle()
+            value = runBlocking { read() }
+        }
+        return value
     }
 
     private fun settle() {
@@ -182,6 +216,18 @@ class RemarcarSheetBusyDismissTest {
         for (text in expected) {
             assertTrue("esperava '$text' na tela; tem: $on", on.any { it.contains(text) })
         }
+    }
+
+    /** O texto aparece uma vez só, e dentro da janela da frente (a folha): atrás dela ninguém o vê. */
+    private fun RemarcarSheetBusyTestActivity.mostraSoNaFolha(texto: String) {
+        shows(texto)
+        settle()
+        val porJanela = roots(this).map { raiz ->
+            raiz.walk().count { no -> no.config.getOrNull(SemanticsProperties.Text).orEmpty().any { it.text == texto } }
+        }
+        assertTrue("a folha precisa estar aberta", porJanela.size > 1)
+        assertEquals("'$texto' só na folha, uma vez; por janela, de trás para a frente: $porJanela", 1, porJanela.last())
+        assertEquals("'$texto' não pode estar atrás da folha; por janela: $porJanela", 1, porJanela.sum())
     }
 
     private fun RemarcarSheetBusyTestActivity.doesNotShow(vararg unexpected: String) {
@@ -535,5 +581,245 @@ class RemarcarSheetBusyDismissTest {
         check(enabledClear.config[SemanticsActions.OnClick].action!!.invoke())
         settle()
         assertEquals("", activity.findSearchField().config.getOrNull(SemanticsProperties.EditableText)?.text)
+    }
+
+    @Test
+    fun `rotating while rescheduling keeps Confirmar novo horario disabled and finishes without time changed error`() {
+        val start10 = LocalDateTime.of(day, LocalTime.of(10, 0)).atZone(zone).toInstant().toEpochMilli()
+        val start14 = LocalDateTime.of(day, LocalTime.of(14, 0)).atZone(zone).toInstant().toEpochMilli()
+        val duration = 1_800_000L
+        val client = ClientEntity("c1", "Sérgio Lemos", "11900001111")
+        val pro = ProfessionalEntity("p1", "Caio")
+        val service = ServiceEntity("s1", "Degradê", 30, 5_000L)
+        val wh = WorkingHoursEntity("w-wed", "p1", day.dayOfWeek.value, 9 * 60, 18 * 60)
+        val initialAppt = AppointmentEntity("a1", "c1", "p1", "s1", start14, start14 + duration, "CONFIRMED")
+        runBlocking {
+            db.dao().saveClient(client)
+            db.dao().saveProfessional(pro)
+            db.dao().saveService(service)
+            db.dao().saveWorkingHours(wh)
+            db.dao().insertAppointment(initialAppt)
+        }
+        // onStart entrega o retrato atual durante o lock em memória e depois segue recebendo o Flow real do Room.
+        val flows = OperationalDataFlows(
+            services = { MutableStateFlow(listOf(service)) },
+            professionals = { MutableStateFlow(listOf(pro)) },
+            clients = { MutableStateFlow(listOf(client)) },
+            appointments = { db.dao().appointments().onStart { emit(listOf(initialAppt)) } },
+            workingHours = { MutableStateFlow(listOf(wh)) },
+            timeBlocks = { MutableStateFlow(emptyList()) },
+            messagingBindings = { MutableStateFlow(emptyList()) },
+            settings = { MutableStateFlow(null) },
+        )
+        val initialInAgenda = AppNavigationState().navigate(Destination.Tab(MainTab.AGENDA))
+        val activity = launch { OperationalApp(db = db, initialState = initialInAgenda, dataFlows = flows) }
+        activity.shows("Sérgio Lemos")
+        activity.click("Sérgio Lemos")
+        activity.click("Remarcar horário")
+        activity.shows("Confirmar novo horário", "10:00", "11:00")
+        activity.click("10:00")
+
+        val rotated: RemarcarSheetBusyTestActivity
+        val hold = CountDownLatch(1)
+        val holding = CountDownLatch(1)
+        val blocker = thread { db.runInTransaction { holding.countDown(); hold.segura() } }
+        try {
+            assertTrue(holding.await(10, TimeUnit.SECONDS))
+            activity.click("Confirmar novo horário")
+            Thread.sleep(100)
+            rotated = recreateActivity()
+            rotated.shows("Confirmar novo horário", "11:00")
+            assertTrue(
+                "Confirmar novo horário precisa continuar desabilitado após giro enquanto grava",
+                rotated.isDisabled("Confirmar novo horário"),
+            )
+            assertTrue(
+                "outro horário precisa ficar desabilitado após giro enquanto grava",
+                rotated.isDisabled("11:00"),
+            )
+            // Mesmo tentando escolher outro horário, confirmar de novo ou voltar, a folha ignora enquanto grava.
+            rotated.click("11:00")
+            rotated.click("Confirmar novo horário")
+            val sheetDialog = ShadowDialog.getShownDialogs().lastOrNull { it.isShowing } as? ComponentDialog
+            assertNotNull("esperava ModalBottomSheet aberto após giro", sheetDialog)
+            sheetDialog!!.onBackPressedDispatcher.onBackPressed()
+            settle()
+            rotated.shows("Confirmar novo horário")
+        } finally {
+            hold.countDown()
+            blocker.join(10_000)
+        }
+
+        assertEquals(
+            "o horário original da remarcação (10:00) deve prevalecer",
+            start10,
+            awaitDb({ db.dao().appointment("a1")?.startsAtEpochMs }, { it == start10 }),
+        )
+        awaitCondition("folha de remarcar precisa fechar quando a gravação conclui") {
+            texts(rotated).none { it == "Confirmar novo horário" || it == "Remarcar horário" }
+        }
+        rotated.doesNotShow("O cliente mudou este horário agora há pouco. Confira antes de alterar.")
+        rotated.shows("10:00", "Sérgio Lemos")
+    }
+
+    @Test
+    fun `rotating while reschedule or cancel fails shows error and disarms saving markers`() {
+        val start11 = LocalDateTime.of(day, LocalTime.of(11, 0)).atZone(zone).toInstant().toEpochMilli()
+        val start14 = LocalDateTime.of(day, LocalTime.of(14, 0)).atZone(zone).toInstant().toEpochMilli()
+        val start15 = LocalDateTime.of(day, LocalTime.of(15, 0)).atZone(zone).toInstant().toEpochMilli()
+        val duration = 1_800_000L
+        val expectedError = "Não foi possível salvar. Seus dados anteriores foram preservados."
+        val client1 = ClientEntity("c1", "Vagner Couto", "11911112222")
+        val client2 = ClientEntity("c2", "Osvaldo Melo", "11933334444")
+        val pro = ProfessionalEntity("p1", "Natan")
+        val service = ServiceEntity("s1", "Navalhado", 30, 5_000L)
+        val wh = WorkingHoursEntity("w-wed", "p1", day.dayOfWeek.value, 9 * 60, 18 * 60)
+        val appt1 = AppointmentEntity("a1", "c1", "p1", "s1", start14, start14 + duration, "CONFIRMED")
+        val appt2 = AppointmentEntity("a2", "c2", "p1", "s1", start15, start15 + duration, "CONFIRMED")
+        runBlocking {
+            db.dao().saveClient(client1)
+            db.dao().saveClient(client2)
+            db.dao().saveProfessional(pro)
+            db.dao().saveService(service)
+            db.dao().saveWorkingHours(wh)
+            db.dao().insertAppointment(appt1)
+            db.dao().insertAppointment(appt2)
+        }
+        fun flowsWithSnapshot(snapshot: List<AppointmentEntity>) = OperationalDataFlows(
+            services = { MutableStateFlow(listOf(service)) },
+            professionals = { MutableStateFlow(listOf(pro)) },
+            clients = { MutableStateFlow(listOf(client1, client2)) },
+            appointments = { db.dao().appointments().onStart { emit(snapshot) } },
+            workingHours = { MutableStateFlow(listOf(wh)) },
+            timeBlocks = { MutableStateFlow(emptyList()) },
+            messagingBindings = { MutableStateFlow(emptyList()) },
+            settings = { MutableStateFlow(null) },
+        )
+        val initialInAgenda = AppNavigationState().navigate(Destination.Tab(MainTab.AGENDA))
+        try {
+            // 1) Remarcar falha durante o giro: mostra erro na tela nova e solta savingRescheduleStartEpochMs.
+            db.openHelper.writableDatabase.execSQL(
+                "CREATE TRIGGER fail_appt_update_rotate BEFORE UPDATE ON appointments BEGIN SELECT RAISE(ABORT, 'forced'); END",
+            )
+            val rescheduleFlows = flowsWithSnapshot(listOf(appt1, appt2))
+            val rescheduleActivity = launch { OperationalApp(db = db, initialState = initialInAgenda, dataFlows = rescheduleFlows) }
+            rescheduleActivity.shows("Vagner Couto")
+            rescheduleActivity.click("Vagner Couto")
+            rescheduleActivity.click("Remarcar horário")
+            rescheduleActivity.shows("Confirmar novo horário", "11:00")
+            rescheduleActivity.click("11:00")
+
+            val rotatedReschedule: RemarcarSheetBusyTestActivity
+            val holdReschedule = CountDownLatch(1)
+            val holdingReschedule = CountDownLatch(1)
+            val rescheduleBlocker = thread { db.runInTransaction { holdingReschedule.countDown(); holdReschedule.segura() } }
+            try {
+                assertTrue(holdingReschedule.await(10, TimeUnit.SECONDS))
+                rescheduleActivity.click("Confirmar novo horário")
+                Thread.sleep(100)
+                rotatedReschedule = recreateActivity()
+                rotatedReschedule.shows("Confirmar novo horário")
+                assertTrue(
+                    "Confirmar novo horário precisa continuar desabilitado após giro enquanto grava",
+                    rotatedReschedule.isDisabled("Confirmar novo horário"),
+                )
+            } finally {
+                holdReschedule.countDown()
+                rescheduleBlocker.join(10_000)
+            }
+
+            rotatedReschedule.shows("Confirmar novo horário")
+            rotatedReschedule.mostraSoNaFolha(expectedError)
+            awaitCondition("Confirmar novo horário precisa voltar a habilitar após falha durante giro") {
+                !rotatedReschedule.isDisabled("Confirmar novo horário")
+            }
+            assertEquals(start14, runBlocking { db.dao().appointment("a1")?.startsAtEpochMs })
+
+            // Mais tarde o robô move a1 para 11:00: com o marcador solto, a folha não pode fechar sozinha.
+            db.openHelper.writableDatabase.execSQL("DROP TRIGGER fail_appt_update_rotate")
+            runBlocking { assertTrue(BookingStore(db).reschedule("a1", start11, start11 + duration, "robot-later-move")) }
+            repeat(5) {
+                Thread.sleep(30)
+                settle()
+            }
+            rotatedReschedule.shows("Confirmar novo horário", "Marcado para Hoje, 12 de fev às 11:00")
+
+            // 2) Cancelar falha durante o giro: mostra erro na tela nova e solta savingCancel.
+            db.openHelper.writableDatabase.execSQL(
+                "CREATE TRIGGER fail_appt_update_rotate BEFORE UPDATE ON appointments BEGIN SELECT RAISE(ABORT, 'forced'); END",
+            )
+            val cancelSnapshot = runBlocking { db.dao().appointments().first() }
+            val cancelFlows = flowsWithSnapshot(cancelSnapshot)
+            val cancelActivity = launch { OperationalApp(db = db, initialState = initialInAgenda, dataFlows = cancelFlows) }
+            cancelActivity.shows("Osvaldo Melo")
+            cancelActivity.click("Osvaldo Melo")
+            cancelActivity.shows("Confirmado", "Cancelar agendamento")
+            cancelActivity.click("Cancelar agendamento")
+            cancelActivity.shows("Confirmar cancelamento")
+
+            val rotatedCancel: RemarcarSheetBusyTestActivity
+            val holdCancel = CountDownLatch(1)
+            val holdingCancel = CountDownLatch(1)
+            val cancelBlocker = thread { db.runInTransaction { holdingCancel.countDown(); holdCancel.segura() } }
+            try {
+                assertTrue(holdingCancel.await(10, TimeUnit.SECONDS))
+                cancelActivity.click("Confirmar cancelamento")
+                Thread.sleep(100)
+                rotatedCancel = recreateActivity()
+                rotatedCancel.shows("Confirmado", "Cancelar agendamento")
+                assertTrue(
+                    "Cancelar agendamento precisa continuar desabilitado após giro enquanto grava",
+                    rotatedCancel.isDisabled("Cancelar agendamento"),
+                )
+            } finally {
+                holdCancel.countDown()
+                cancelBlocker.join(10_000)
+            }
+
+            rotatedCancel.shows("Cancelar agendamento")
+            rotatedCancel.mostraSoNaFolha(expectedError)
+            awaitCondition("Cancelar agendamento precisa voltar a habilitar após falha durante giro") {
+                !rotatedCancel.isDisabled("Cancelar agendamento")
+            }
+            assertEquals("CONFIRMED", runBlocking { db.dao().appointment("a2")?.status })
+
+            // Mais tarde o cliente cancela a2 pelo WhatsApp: com savingCancel solto, a folha não pode fechar sozinha.
+            db.openHelper.writableDatabase.execSQL("DROP TRIGGER fail_appt_update_rotate")
+            runBlocking { assertTrue(BookingStore(db).cancel("a2")) }
+            repeat(5) {
+                Thread.sleep(30)
+                settle()
+            }
+            rotatedCancel.shows("Cancelado", "Fechar")
+
+            // 3) Trocar o cliente falha durante o giro: o erro também aparece dentro da folha.
+            db.openHelper.writableDatabase.execSQL(
+                "CREATE TRIGGER fail_appt_update_rotate BEFORE UPDATE ON appointments BEGIN SELECT RAISE(ABORT, 'forced'); END",
+            )
+            val changeFlows = flowsWithSnapshot(runBlocking { db.dao().appointments().first() })
+            val changeActivity = launch { OperationalApp(db = db, initialState = initialInAgenda, dataFlows = changeFlows) }
+            changeActivity.shows("Vagner Couto")
+            changeActivity.click("Vagner Couto")
+            changeActivity.click("Trocar cliente")
+            changeActivity.click("Osvaldo Melo")
+            changeActivity.shows("Passar horário")
+            val rotatedChange: RemarcarSheetBusyTestActivity
+            val holdChange = CountDownLatch(1)
+            val holdingChange = CountDownLatch(1)
+            val changeBlocker = thread { db.runInTransaction { holdingChange.countDown(); holdChange.segura() } }
+            try {
+                assertTrue(holdingChange.await(10, TimeUnit.SECONDS))
+                changeActivity.click("Passar horário")
+                Thread.sleep(100)
+                rotatedChange = recreateActivity()
+            } finally {
+                holdChange.countDown()
+                changeBlocker.join(10_000)
+            }
+            rotatedChange.mostraSoNaFolha(expectedError)
+            assertEquals("c1", runBlocking { db.dao().appointment("a1")?.clientId })
+        } finally {
+            db.openHelper.writableDatabase.execSQL("DROP TRIGGER IF EXISTS fail_appt_update_rotate")
+        }
     }
 }

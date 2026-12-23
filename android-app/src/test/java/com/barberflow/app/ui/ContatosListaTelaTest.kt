@@ -594,4 +594,118 @@ internal class ContatosListaTelaTest : ContatosListaHarness() {
         }
         capturar("t12-09-1_3x")
     }
+
+    @Test
+    fun `whatsapp client with different name shows the client name and screen reader reads it`() {
+        val bruno = contato("k-bruno", "Bruno", num("(34) 99610-3344"))
+        val biaIgual = contato("k-bia", "bia  lima", num("(34) 99610-4455"))
+        abrir(
+            leitura = lidos(listOf(bruno, biaIgual)),
+            clientes = listOf(
+                cliente("c-ana", "Ana Souza", "", source = "whatsapp"),
+                cliente("c-bia", "Bia Lima", "", source = "whatsapp"),
+            ),
+            conversas = listOf(
+                conversa("wa:ana", "+55 34 99610-3344", "c-ana"),
+                conversa("wa:bia", "+55 34 99610-4455", "c-bia"),
+            ),
+        )
+
+        mostra("Bruno", "Já é cliente: Ana Souza", "bia  lima", "Já é cliente (pelo WhatsApp)")
+        naoMostra("Já é cliente: Bia Lima")
+        assertNull(
+            "quem já é cliente pelo WhatsApp não tem seletor",
+            allNodes().firstOrNull { it.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty().any { d -> d.contains("Bruno") } },
+        )
+        assertEquals(
+            listOf("Bruno", "Já é cliente: Ana Souza"),
+            nodeWithText("Já é cliente: Ana Souza").config.getOrNull(SemanticsProperties.Text)?.map { it.text },
+        )
+        assertEquals(
+            listOf("bia  lima", "Já é cliente (pelo WhatsApp)"),
+            nodeWithText("Já é cliente (pelo WhatsApp)").config.getOrNull(SemanticsProperties.Text)?.map { it.text },
+        )
+    }
+
+    @Config(sdk = [34], qualifiers = "w320dp-h900dp-xhdpi")
+    @Test
+    fun `long whatsapp client name wraps without cutting words or pushing controls at 2x on a narrow screen`() {
+        val nomeComprido = "Ana Carolina Mendonça de Vasconcelos"
+        val selo = "Já é cliente: $nomeComprido"
+        val bruno = contato("k-bruno", "Bruno", num("(34) 99610-3344"))
+        abrir(
+            leitura = lidos(listOf(bruno, carlos)),
+            clientes = listOf(cliente("c-ana", nomeComprido, "", source = "whatsapp")),
+            conversas = listOf(conversa("wa:ana", "+55 34 99610-3344", "c-ana")),
+            escala = 2f,
+        )
+
+        mostra("Bruno", selo, "Carlos Mendes")
+        val tela = roots().first().boundsInRoot
+        val noSelo = textoSolto(selo)
+        confereInteiro(noSelo, "selo nome comprido em 2x")
+        assertTrue(
+            "selo dentro da largura da tela: ${noSelo.boundsInRoot} em $tela",
+            noSelo.boundsInRoot.left >= tela.left - 0.5f && noSelo.boundsInRoot.right <= tela.right + 0.5f,
+        )
+        assertEquals(
+            listOf("Bruno", selo),
+            nodeWithText(selo).config.getOrNull(SemanticsProperties.Text)?.map { it.text },
+        )
+        for (rotulo in listOf("Cliente", "Bloquear")) {
+            val controle = seletor(rotulo, "Carlos Mendes")
+            assertTrue("$rotulo tem ${controle.heightDp()} dp", controle.heightDp() >= 48f)
+            assertTrue(
+                "$rotulo continua dentro da tela: ${controle.boundsInRoot} em $tela",
+                controle.boundsInRoot.left >= tela.left - 0.5f && controle.boundsInRoot.right <= tela.right + 0.5f,
+            )
+        }
+    }
+
+    @Test
+    fun `provisional client by phone-label chat appears in ja conversaram with selector and hides selector when marked`() {
+        val heitor = contato("k-heitor", "Heitor Vizinho", num("(34) 99610-3344"))
+        val prov = cliente("c-heitor", "Cliente WhatsApp", "", source = "whatsapp").copy(nameConfirmed = false)
+        val chatHeitor = conversa("wa:heitor", "+55 34 99610-3344", "c-heitor")
+        abrir(
+            leitura = lidos(listOf(carlos, heitor)),
+            clientes = listOf(prov),
+            conversas = listOf(chatHeitor),
+        )
+
+        assertTrue("Já conversaram, 1" in descriptions())
+        naoMostra("Já é cliente (pelo WhatsApp)")
+        assertTrue(seletor("Cliente", "Heitor Vizinho").isEnabled())
+        assertTrue(seletor("Bloquear", "Heitor Vizinho").isEnabled())
+
+        clicar("Já conversaram")
+        mostra("Heitor Vizinho", "1 já conversou com você no WhatsApp.")
+        naoMostra("Carlos Mendes")
+
+        marcar("Cliente", "Heitor Vizinho")
+        salvar()
+        assertEquals(listOf("Heitor Vizinho"), salvos.single().escolhas.map { it.contato.contato.nome })
+        assertTrue(salvos.single().completarTelefone.isEmpty())
+        fechaHarness()
+
+        // Quando a conversa do provisório também tem marcador no cliente, fica sem seletor e mostra "Já está bloqueado".
+        val marcadorCliente = MessagingBindingEntity(
+            conversationId = preBlockId("cliente:c-heitor"),
+            displayLabel = "Cliente WhatsApp",
+            clientId = "c-heitor",
+            paused = true,
+            lastSeenAt = 0L,
+            blocked = true,
+        )
+        abrir(
+            leitura = lidos(listOf(carlos, heitor)),
+            clientes = listOf(prov),
+            conversas = listOf(chatHeitor, marcadorCliente),
+        )
+        mostra("Heitor Vizinho", "Já está bloqueado")
+        assertTrue("Já conversaram, 1" in descriptions())
+        assertNull(
+            allNodes().firstOrNull { it.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty().any { d -> d.endsWith("Heitor Vizinho") } },
+        )
+    }
 }

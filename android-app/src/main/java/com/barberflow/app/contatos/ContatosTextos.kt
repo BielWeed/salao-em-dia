@@ -76,6 +76,8 @@ internal object ContatosTextos {
     const val SELETOR_BLOQUEAR = "Bloquear"
     const val JA_E_CLIENTE = "Já é cliente"
     const val JA_E_CLIENTE_WHATSAPP = "Já é cliente (pelo WhatsApp)"
+    fun jaEClientePeloWhatsApp(nomeCliente: String? = null): String =
+        if (nomeCliente.isNullOrBlank()) JA_E_CLIENTE_WHATSAPP else "$JA_E_CLIENTE: $nomeCliente"
     const val JA_BLOQUEADO = "Já está bloqueado"
     const val DOIS_NUMEROS = "2 números"
     fun comEsteNome(quantos: Int): String = "$quantos com este nome"
@@ -171,6 +173,8 @@ internal object ContatosTextos {
     fun conversaLigadaDeOutro(nomeNoWhatsApp: String): String = "$CONVERSA_LIGADA. No WhatsApp aparece como $nomeNoWhatsApp."
     const val CONVERSA_NAO_LIGADA = "Conversa não ligada. Abra a conversa em Clientes para ligar."
     const val TELEFONE_COMPLETADO = "Telefone completado no cliente"
+    fun telefoneCompletado(nomeCliente: String? = null): String =
+        if (nomeCliente.isNullOrBlank()) TELEFONE_COMPLETADO else "$TELEFONE_COMPLETADO $nomeCliente"
     const val BLOQUEADO = "Bloqueado"
     const val JA_ESTAVA_BLOQUEADO = "Já estava bloqueado"
 
@@ -185,16 +189,25 @@ internal object ContatosTextos {
     }
 
     /** Por que o contato ficou de fora: uma frase que diz o que fazer. */
-    fun motivoDoPulo(motivo: MotivoPulo): String = when (motivo) {
-        MotivoPulo.JA_E_CLIENTE -> "Já é cliente."
-        MotivoPulo.TEM_MARCADOR -> "Já está bloqueado antes de escrever."
-        MotivoPulo.CONVERSA_BLOQUEADA -> "Conversa bloqueada. Desbloqueie em Clientes antes de marcar como cliente."
-        MotivoPulo.NOME_REPETIDO -> "Nome repetido: bloquear pegaria as duas pessoas."
-        MotivoPulo.NOME_NAO_SERVE -> "O nome é só um número: o bloqueio não pegaria."
-        MotivoPulo.TELEFONE_INVALIDO -> "O telefone não é aceito no cadastro de cliente."
-        MotivoPulo.DOIS_NUMEROS -> "Tem dois números. Complete o telefone à mão."
-        MotivoPulo.MESMO_CLIENTE -> "Outro contato já completou o telefone deste cliente."
-        MotivoPulo.MUDOU -> "Mudou nos contatos. Abra a lista e escolha de novo."
+    fun motivoDoPulo(motivo: MotivoPulo, nomeCliente: String? = null): String {
+        val cliente = nomeCliente?.takeIf { it.isNotBlank() }
+        return when (motivo) {
+            MotivoPulo.JA_E_CLIENTE -> if (cliente == null) "Já é cliente." else "Já é cliente: $cliente."
+            MotivoPulo.TEM_MARCADOR -> "Já está bloqueado antes de escrever."
+            MotivoPulo.CONVERSA_BLOQUEADA -> "Conversa bloqueada. Desbloqueie em Clientes antes de marcar como cliente."
+            MotivoPulo.NOME_REPETIDO -> "Nome repetido: bloquear pegaria as duas pessoas."
+            MotivoPulo.NOME_NAO_SERVE -> "O nome é só um número: o bloqueio não pegaria."
+            MotivoPulo.TELEFONE_INVALIDO ->
+                if (cliente == null) "O telefone não é aceito no cadastro de cliente."
+                else "O telefone não é aceito no cadastro do cliente $cliente."
+            MotivoPulo.DOIS_NUMEROS ->
+                if (cliente == null) "Tem dois números. Complete o telefone à mão."
+                else "Tem dois números. Complete o telefone do cliente $cliente à mão."
+            MotivoPulo.MESMO_CLIENTE ->
+                if (cliente == null) "Outro contato já completou o telefone deste cliente."
+                else "Outro contato já completou o telefone do cliente $cliente."
+            MotivoPulo.MUDOU -> "Mudou nos contatos. Abra a lista e escolha de novo."
+        }
     }
 
     /** "2 clientes novos, 1 telefone completado e 2 bloqueados." (singular e plural certos; zero some). */

@@ -35,6 +35,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -2714,6 +2715,8 @@ class RealPhoneServiceR6Test {
             service.onNotificationPosted(makeSbn(97, "chat-stuck-sentinel", sentinelPeer, "oi", now))
             withTimeout(15_000) { sentinelReached.await() }
 
+            // A sentinela é outra conversa: pode chegar antes de o cancelamento desta terminar de gravar.
+            withTimeoutOrNull(15_000) { while (dao.outboxMessage("reply:ev-stuck-confirm")?.state == "PENDING") delay(20) }
             assertEquals("CANCELLED", dao.outboxMessage("reply:ev-stuck-confirm")?.state)
             assertTrue(dao.pendingOutboxForConversation(chatId).isEmpty())
             // O aviso é gravado logo depois da transação que cancela a confirmação; a sentinela pode chegar entre os dois.
@@ -2865,6 +2868,149 @@ class RealPhoneServiceR6Test {
             assertEquals("CANCELLED", dao.outboxMessage("reply:ev-owner-confirm")?.state)
             assertTrue(dao.pendingOutboxForConversation(chatId).isEmpty())
             assertTrue(settings.dismissedConfirmationWarnings.isEmpty())
+        } finally {
+            controller.destroy()
+            memoryDb.close()
+            settings.setListenerConnected(false)
+            settings.clearLocalData()
+            ActivationRuntime.resetForTest()
+            File(context.noBackupFilesDir, "activation.v1").delete()
+            keysDir.deleteRecursively()
+        }
+    }
+
+    @Test(timeout = 60_000)
+    fun `stale batch with owner speech cancels pending confirmation and warns owner once`() = runBlocking {
+        File(context.noBackupFilesDir, "activation.v1").delete()
+        ActivationRuntime.resetForTest()
+        val keysDir = File(context.cacheDir, "stale-own-confirm-keys-${System.nanoTime()}").apply { mkdirs() }
+        Settings.Secure.putString(context.contentResolver, Settings.Secure.ANDROID_ID, "0123456789abcdef")
+        val keys = TestKeys(keysDir)
+        val deviceId = DeviceCode.deviceIdFor("0123456789abcdef", context.packageName)
+        val activation = ActivationRuntime.newController(context, keys.verifier)
+        activation.initialize()
+        assertEquals(ActivationResult.ACTIVATED, activation.activate(keys.issuer().issue(deviceId)))
+        ActivationRuntime.setForTest(activation)
+
+        val settings = MessagingSettings(context).apply {
+            setListenerConnected(false)
+            clearLocalData()
+            operationalEnabled = true
+            paused = false
+        }
+        val memoryDb = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java).build().also {
+            it.openHelper.writableDatabase
+        }
+        val controller = Robolectric.buildService(WhatsAppNotificationService::class.java).create()
+        try {
+            val dao = memoryDb.dao()
+            dao.saveSettings(BotSettingsEntity(paused = true))
+            dao.saveClient(ClientEntity("client-stale-own", "Tiago Nunes", ""))
+            dao.saveClient(ClientEntity("client-stale-own-2", "Helena Costa", ""))
+            dao.saveService(ServiceEntity("cut", "Corte", 30, 1990))
+            dao.saveProfessional(ProfessionalEntity("barber", "João"))
+            for (day in 1..7) {
+                dao.saveWorkingHours(WorkingHoursEntity("day-$day", "barber", day, 0, 24 * 60))
+            }
+
+            val now = System.currentTimeMillis()
+            val self = Person.Builder().setName("Loja").setKey("self").build()
+            val peerA = Person.Builder().setName("Tiago Nunes").setKey("peer-stale-own-a").build()
+            val peerB = Person.Builder().setName("Helena Costa").setKey("peer-stale-own-b").build()
+            val sentinelPeer = Person.Builder().setName("Sentinela").setKey("peer-stale-own-sentinel").build()
+            fun makeSbn(id: Int, shortcut: String, messages: List<Triple<String, Long, Person>>): StatusBarNotification {
+                val style = Notification.MessagingStyle(self).setGroupConversation(false)
+                for ((body, at, sender) in messages) {
+                    style.addMessage(Notification.MessagingStyle.Message(body, at, sender))
+                }
+                return StatusBarNotification(
+                    "com.whatsapp.w4b", "com.whatsapp.w4b", id, null, 0, 0, 0,
+                    Notification.Builder(context, "test")
+                        .setSmallIcon(android.R.drawable.ic_dialog_info)
+                        .setShortcutId(shortcut)
+                        .setStyle(style)
+                        .build(),
+                    Process.myUserHandle(),
+                    messages.last().second,
+                )
+            }
+
+            val staleOwnerSbn = makeSbn(
+                51,
+                "chat-stale-own-a",
+                listOf(
+                    Triple("obrigado", now - 1_500L, peerA),
+                    Triple("Te aguardo no horário", now - 500L, self),
+                ),
+            )
+            val chatIdA = requireNotNull(OperationalNotificationParser.parse("com.whatsapp.w4b", 7L, staleOwnerSbn.notification)).identityHash
+            val bindings = ConversationBindings(memoryDb)
+            bindings.observe(chatIdA, "Tiago Nunes", now - 30_000L)
+            assertTrue(bindings.link(chatIdA, "client-stale-own"))
+            assertTrue(bindings.resume(chatIdA, 0))
+            val slotStart = now + 4 * 24 * 60 * 60_000L
+            dao.insertAppointment(AppointmentEntity("apt-stale-own-a", "client-stale-own", "barber", "cut", slotStart, slotStart + 30 * 60_000L, "CONFIRMED"))
+            dao.insertEvent(InboundEventEntity("ev-stale-own-confirm-a", now - 2_000L))
+            dao.enqueue(OutboxEntity("reply:ev-stale-own-confirm-a", chatIdA, "Horário confirmado", "confirm:ev-stale-own-confirm-a|a:apt-stale-own-a"))
+
+            // Segunda conversa cuja confirmação já foi avisada antes: pausar não pode duplicar o aviso.
+            val staleOwnerSbnB = makeSbn(
+                52,
+                "chat-stale-own-b",
+                listOf(
+                    Triple("valeu", now - 1_500L, peerB),
+                    Triple("Combinado por aqui", now - 500L, self),
+                ),
+            )
+            val chatIdB = requireNotNull(OperationalNotificationParser.parse("com.whatsapp.w4b", 7L, staleOwnerSbnB.notification)).identityHash
+            bindings.observe(chatIdB, "Helena Costa", now - 30_000L)
+            assertTrue(bindings.link(chatIdB, "client-stale-own-2"))
+            assertTrue(bindings.resume(chatIdB, 0))
+            dao.insertAppointment(AppointmentEntity("apt-stale-own-b", "client-stale-own-2", "barber", "cut", slotStart + 3_600_000L, slotStart + 5_400_000L, "CONFIRMED"))
+            dao.insertEvent(InboundEventEntity("ev-stale-own-confirm-b", now - 2_000L))
+            dao.enqueue(OutboxEntity("reply:ev-stale-own-confirm-b", chatIdB, "Horário confirmado", "confirm:ev-stale-own-confirm-b|a:apt-stale-own-b"))
+            settings.recordDismissedConfirmationWarning(
+                "A resposta para Helena Costa já foi gravada na agenda, mas não foi enviada. Confira a conversa no WhatsApp.",
+                now - 1_000L,
+                listOf("reply:ev-stale-own-confirm-b"),
+            )
+
+            val service = controller.get()
+            service.databaseProvider = { memoryDb }
+            service.profileSerialProvider = { 7L }
+            service.replyPacing = ReplyPacing.None
+            service.activeNotificationsProvider = { emptyArray() }
+            service.onListenerConnected()
+
+            val sentinelPosted = AtomicBoolean(false)
+            val sentinelReached = CompletableDeferred<Unit>()
+            service.activeNotificationsProvider = {
+                if (sentinelPosted.get()) sentinelReached.complete(Unit)
+                emptyArray()
+            }
+
+            service.onNotificationPosted(staleOwnerSbn)
+            service.onNotificationPosted(staleOwnerSbnB)
+            withTimeout(15_000) {
+                while (bindings.get(chatIdA)?.paused != true || bindings.get(chatIdB)?.paused != true) {
+                    delay(50)
+                }
+            }
+            sentinelPosted.set(true)
+            service.onNotificationPosted(makeSbn(99, "chat-stale-own-sentinel", listOf(Triple("oi", now, sentinelPeer))))
+            withTimeout(15_000) { sentinelReached.await() }
+
+            assertEquals("CANCELLED", dao.outboxMessage("reply:ev-stale-own-confirm-a")?.state)
+            assertEquals("CANCELLED", dao.outboxMessage("reply:ev-stale-own-confirm-b")?.state)
+            assertTrue(dao.pendingOutboxForConversation(chatIdA).isEmpty())
+            assertTrue(dao.pendingOutboxForConversation(chatIdB).isEmpty())
+            assertTrue(
+                "dono precisa ser avisado da confirmação cancelada pelo lote antigo com fala do dono",
+                settings.isConfirmationWarningRecorded("reply:ev-stale-own-confirm-a"),
+            )
+            assertEquals(1, settings.dismissedConfirmationWarnings.count { it.message.contains("Tiago Nunes") })
+            assertEquals(1, settings.dismissedConfirmationWarnings.count { it.message.contains("Helena Costa") })
+            assertEquals(2, settings.dismissedConfirmationWarnings.size)
         } finally {
             controller.destroy()
             memoryDb.close()
