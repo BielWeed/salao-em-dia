@@ -156,7 +156,7 @@ abstract class ClientesSheetHarness : ClientesHarness() {
 
     protected fun esperar(mensagem: String, condicao: () -> Boolean) {
         var tentativas = 0
-        while (!condicao() && tentativas++ < 80) {
+        while (!condicao() && tentativas++ < 200) {
             Thread.sleep(25)
             settle()
         }

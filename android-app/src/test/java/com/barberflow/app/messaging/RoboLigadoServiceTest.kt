@@ -2,6 +2,7 @@ package com.barberflow.app.messaging
 
 import android.Manifest
 import android.app.ForegroundServiceStartNotAllowedException
+import android.app.MissingForegroundServiceTypeException
 import android.app.Notification
 import android.app.NotificationManager
 import android.app.Service
@@ -538,10 +539,18 @@ class RoboLigadoServiceTest {
 
         // Tipo inválido: o Android ainda não deu o startForeground por cumprido e encerra o processo; repetir seria um laço.
         RoboLigadoService.stopper = { svc, id -> svc.stopSelfResult(id) }
-        RoboLigadoService.foregroundStarter = { _, _, _, _ -> throw IllegalArgumentException("tipo inválido") }
-        assertEquals(Service.START_NOT_STICKY, service().onStartCommand(Intent(), 0, 3))
-        assertFalse("falha que encerra o processo não pode ser repetida pelo vigia", state.keepAliveStartRefused)
-        assertTrue(state.keepAliveFailure!!.contains("IllegalArgumentException"))
+        val permanent = listOf(
+            IllegalArgumentException("tipo inválido"),
+            SecurityException("permissão negada"),
+            MissingForegroundServiceTypeException("tipo ausente"),
+        )
+        for (error in permanent) {
+            val name = error.javaClass.simpleName
+            RoboLigadoService.foregroundStarter = { _, _, _, _ -> throw error }
+            assertEquals(Service.START_NOT_STICKY, service().onStartCommand(Intent(), 0, 3))
+            assertFalse("$name encerra o processo e não pode ser repetida pelo vigia", state.keepAliveStartRefused)
+            assertTrue(state.keepAliveFailure!!.contains(name))
+        }
         RoboLigadoService.foregroundStarter = { _, _, _, _ -> throw IllegalStateException("segundo plano") }
 
         // 4) Com robô pausado pelo dono não religa; na pausa da hora (que volta sozinha) religa.

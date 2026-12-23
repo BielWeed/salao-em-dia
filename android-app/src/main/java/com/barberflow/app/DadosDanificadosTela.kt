@@ -22,6 +22,7 @@ import androidx.compose.ui.unit.dp
 import com.barberflow.app.data.AppDatabase
 import com.barberflow.app.data.BancoDanificado
 import com.barberflow.app.data.DanoNoBanco
+import com.barberflow.app.data.initializeStoreTimezoneIfEmpty
 import com.barberflow.app.instalacao.GuiaPrimaryStepButton
 import com.barberflow.app.messaging.MessagingSettings
 import com.barberflow.app.messaging.clearLocalDataAndStopRobotExtras
@@ -151,5 +152,6 @@ private suspend fun comecarDoZero(context: Context, db: AppDatabase): RestoreCom
         undoPauseOnFailure = pausa::undo,
         erase = { LocalDataTransfer(db).erase(context, manterGuardados = true) },
         clearPreferences = { clearLocalDataAndStopRobotExtras(context) { robo.clearLocalData() } },
+        afterErase = { initializeStoreTimezoneIfEmpty(db) },
     )
 }

@@ -3402,4 +3402,255 @@ class BarbeariaDefectsTest : ShellHarness() {
             agendaNowEpochMs = System::currentTimeMillis
         }
     }
+
+    // Procura por EditableText (e não SetText) porque campos readOnly podem omitir a ação SetText.
+    private fun BarbeariaDefectsFlowActivity.flowFindEditableField(label: String): SemanticsNode =
+        flowRoots(this).asReversed().flatMap { it.walk().toList() }.firstOrNull { node ->
+            node.config.contains(SemanticsProperties.EditableText) &&
+                node.walk().any { child -> child.config.getOrNull(SemanticsProperties.Text).orEmpty().any { it.text == label } }
+        } ?: error("nenhum campo '$label' na tela; textos: ${flowTexts(this)}")
+
+    private fun BarbeariaDefectsFlowActivity.flowEditableText(label: String): String =
+        flowFindEditableField(label).config.getOrNull(SemanticsProperties.EditableText)?.text.orEmpty()
+
+    private fun BarbeariaDefectsFlowActivity.flowIsDisabled(label: String): Boolean {
+        val node = flowRoots(this).asReversed().flatMap { it.walk().toList() }.firstOrNull { candidate ->
+            candidate.config.contains(SemanticsActions.OnClick) &&
+                candidate.walk().any { child -> child.config.getOrNull(SemanticsProperties.Text).orEmpty().any { it.text == label } }
+        } ?: error("nenhum botão '$label' na tela; textos: ${flowTexts(this)}")
+        return node.config.contains(SemanticsProperties.Disabled)
+    }
+
+    private fun awaitFlowCondition(message: String, check: () -> Boolean) {
+        var tries = 0
+        while (!check() && tries++ < 200) {
+            Thread.sleep(25)
+            flowSettle()
+        }
+        assertTrue(message, check())
+    }
+
+    @Test
+    fun `new service sheet fields stay read-only while saving and accept edits again after error`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val segurar = AtomicBoolean(false)
+        val gravando = CountDownLatch(1)
+        val soltar = CountDownLatch(1)
+        val dbLocal = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java)
+            .setQueryCallback(
+                RoomDatabase.QueryCallback { sql, _ ->
+                    if (Looper.myLooper() != Looper.getMainLooper() &&
+                        sql.startsWith("SELECT", ignoreCase = true) &&
+                        sql.contains("services", ignoreCase = true) &&
+                        segurar.compareAndSet(true, false)
+                    ) {
+                        gravando.countDown()
+                        soltar.segura()
+                    }
+                },
+                Executor { it.run() },
+            )
+            .build()
+        dbLocal.openHelper.writableDatabase
+        try {
+            runBlocking {
+                dbLocal.dao().saveService(ServiceEntity("s-trava-base", "Corte social", 30, 4_000L, active = true))
+            }
+            val activity = launchWithFlows(
+                state = AppNavigationState().navigate(Destination.Tab(MainTab.BARBEARIA)),
+                flows = OperationalDataFlows.from(dbLocal),
+                database = dbLocal,
+            )
+            activity.flowShows("Serviços", "Corte social", "+ Adicionar")
+            activity.flowClick("+ Adicionar")
+            activity.flowShows("Novo serviço", "Nome do serviço", "Duração em minutos", "Preço em reais", "Adicionar serviço")
+
+            // Antes da gravação os campos aceitam texto normalmente.
+            activity.flowSetText("Nome do serviço", "Corte Degradê")
+            activity.flowSetText("Duração em minutos", "45")
+            activity.flowSetText("Preço em reais", "55,00")
+            assertEquals("Corte Degradê", activity.flowEditableText("Nome do serviço"))
+            assertEquals("45", activity.flowEditableText("Duração em minutos"))
+            assertEquals("55,00", activity.flowEditableText("Preço em reais"))
+
+            // A falha simulada mantém a mesma folha aberta ao acabar a gravação, para provar que os campos voltam a aceitar texto.
+            dbLocal.openHelper.writableDatabase.execSQL(
+                "CREATE TRIGGER fail_services_ins_busy BEFORE INSERT ON services BEGIN SELECT RAISE(ABORT, 'disk full'); END",
+            )
+            dbLocal.openHelper.writableDatabase.execSQL(
+                "CREATE TRIGGER fail_services_upd_busy BEFORE UPDATE ON services BEGIN SELECT RAISE(ABORT, 'disk full'); END",
+            )
+
+            try {
+                segurar.set(true)
+                activity.flowClick("Adicionar serviço")
+                assertTrue("esperava a gravação do novo serviço entrar na transação", gravando.await(10, TimeUnit.SECONDS))
+                flowSettle()
+                assertTrue("Adicionar serviço precisa ficar desabilitado enquanto grava", activity.flowIsDisabled("Adicionar serviço"))
+
+                val aceitouNome = activity.flowFindEditableField("Nome do serviço").config
+                    .getOrNull(SemanticsActions.SetText)?.action
+                    ?.invoke(AnnotatedString("Corte Degradê Extra")) == true
+                flowSettle()
+                assertFalse("campo Nome do serviço não pode aceitar texto novo enquanto grava", aceitouNome)
+                assertEquals("Corte Degradê", activity.flowEditableText("Nome do serviço"))
+
+                val aceitouDuracao = activity.flowFindEditableField("Duração em minutos").config
+                    .getOrNull(SemanticsActions.SetText)?.action
+                    ?.invoke(AnnotatedString("90")) == true
+                flowSettle()
+                assertFalse("campo Duração em minutos não pode aceitar texto novo enquanto grava", aceitouDuracao)
+                assertEquals("45", activity.flowEditableText("Duração em minutos"))
+
+                val aceitouPreco = activity.flowFindEditableField("Preço em reais").config
+                    .getOrNull(SemanticsActions.SetText)?.action
+                    ?.invoke(AnnotatedString("99,00")) == true
+                flowSettle()
+                assertFalse("campo Preço em reais não pode aceitar texto novo enquanto grava", aceitouPreco)
+                assertEquals("55,00", activity.flowEditableText("Preço em reais"))
+            } finally {
+                soltar.countDown()
+            }
+
+            activity.flowAssertShownOnlyInsideOverlay("Não foi possível salvar. Seus dados anteriores foram preservados.")
+            awaitFlowCondition("Adicionar serviço precisa voltar a habilitar depois do erro") {
+                !activity.flowIsDisabled("Adicionar serviço")
+            }
+            assertTrue(
+                "serviço com falha no banco não pode ter sido gravado",
+                runBlocking { dbLocal.dao().services().first() }.none { it.name == "Corte Degradê" },
+            )
+
+            // Depois do erro os campos voltam a aceitar texto e permitem concluir o cadastro.
+            activity.flowSetText("Nome do serviço", "Barba Terapia")
+            activity.flowSetText("Duração em minutos", "50")
+            activity.flowSetText("Preço em reais", "65,00")
+            assertEquals("Barba Terapia", activity.flowEditableText("Nome do serviço"))
+            assertEquals("50", activity.flowEditableText("Duração em minutos"))
+            assertEquals("65,00", activity.flowEditableText("Preço em reais"))
+
+            dbLocal.openHelper.writableDatabase.execSQL("DROP TRIGGER IF EXISTS fail_services_ins_busy")
+            dbLocal.openHelper.writableDatabase.execSQL("DROP TRIGGER IF EXISTS fail_services_upd_busy")
+            activity.flowClick("Adicionar serviço")
+            val saved = awaitFlowDb(
+                { dbLocal.dao().services().first() },
+                { list -> list.any { it.name == "Barba Terapia" } },
+            )
+            val created = saved.single { it.name == "Barba Terapia" }
+            assertEquals(50, created.durationMinutes)
+            assertEquals(6_500L, created.priceCents)
+            activity.flowShows("Serviço salvo.", "Barba Terapia")
+            awaitFlowCondition("folha Novo serviço precisa fechar após salvar") {
+                flowRoots(activity).size == 1 && flowTexts(activity).none { it == "Novo serviço" }
+            }
+            activity.flowDoesNotShow("Novo serviço", "Adicionar serviço")
+        } finally {
+            soltar.countDown()
+            flowController?.let { runCatching { it.pause().stop().destroy() } }
+            shadowOf(Looper.getMainLooper()).idle()
+            flowController = null
+            BarbeariaDefectsFlowActivity.contentProvider = null
+            dbLocal.close()
+        }
+    }
+
+    @Test
+    fun `new professional sheet field stays read-only while saving and accepts edits again after error`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val segurar = AtomicBoolean(false)
+        val gravando = CountDownLatch(1)
+        val soltar = CountDownLatch(1)
+        val dbLocal = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java)
+            .setQueryCallback(
+                RoomDatabase.QueryCallback { sql, _ ->
+                    if (Looper.myLooper() != Looper.getMainLooper() &&
+                        sql.startsWith("SELECT", ignoreCase = true) &&
+                        sql.contains("professionals", ignoreCase = true) &&
+                        segurar.compareAndSet(true, false)
+                    ) {
+                        gravando.countDown()
+                        soltar.segura()
+                    }
+                },
+                Executor { it.run() },
+            )
+            .build()
+        dbLocal.openHelper.writableDatabase
+        try {
+            runBlocking {
+                dbLocal.dao().saveProfessional(ProfessionalEntity("p-trava-base", "Diego Ramos", active = true))
+            }
+            val activity = launchWithFlows(
+                state = AppNavigationState().navigate(Destination.Tab(MainTab.BARBEARIA)),
+                flows = OperationalDataFlows.from(dbLocal),
+                database = dbLocal,
+            )
+            activity.flowShows("Serviços", "Equipe", "Diego Ramos")
+            activity.flowClickLast("+ Adicionar")
+            activity.flowShows("Novo profissional", "Nome do profissional", "Adicionar profissional")
+
+            // Antes da gravação o campo aceita texto normalmente.
+            activity.flowSetText("Nome do profissional", "Caio Nogueira")
+            assertEquals("Caio Nogueira", activity.flowEditableText("Nome do profissional"))
+
+            // A falha simulada mantém a mesma folha aberta ao acabar a gravação, para provar que o campo volta a aceitar texto.
+            dbLocal.openHelper.writableDatabase.execSQL(
+                "CREATE TRIGGER fail_professionals_ins_busy BEFORE INSERT ON professionals BEGIN SELECT RAISE(ABORT, 'disk full'); END",
+            )
+            dbLocal.openHelper.writableDatabase.execSQL(
+                "CREATE TRIGGER fail_professionals_upd_busy BEFORE UPDATE ON professionals BEGIN SELECT RAISE(ABORT, 'disk full'); END",
+            )
+
+            try {
+                segurar.set(true)
+                activity.flowClick("Adicionar profissional")
+                assertTrue("esperava a gravação do novo profissional entrar na transação", gravando.await(10, TimeUnit.SECONDS))
+                flowSettle()
+                assertTrue("Adicionar profissional precisa ficar desabilitado enquanto grava", activity.flowIsDisabled("Adicionar profissional"))
+
+                val aceitouNome = activity.flowFindEditableField("Nome do profissional").config
+                    .getOrNull(SemanticsActions.SetText)?.action
+                    ?.invoke(AnnotatedString("Caio Nogueira Extra")) == true
+                flowSettle()
+                assertFalse("campo Nome do profissional não pode aceitar texto novo enquanto grava", aceitouNome)
+                assertEquals("Caio Nogueira", activity.flowEditableText("Nome do profissional"))
+            } finally {
+                soltar.countDown()
+            }
+
+            activity.flowAssertShownOnlyInsideOverlay("Não foi possível salvar. Seus dados anteriores foram preservados.")
+            awaitFlowCondition("Adicionar profissional precisa voltar a habilitar depois do erro") {
+                !activity.flowIsDisabled("Adicionar profissional")
+            }
+            assertTrue(
+                "profissional com falha no banco não pode ter sido gravado",
+                runBlocking { dbLocal.dao().professionals().first() }.none { it.name == "Caio Nogueira" },
+            )
+
+            // Depois do erro o campo volta a aceitar texto e permite concluir o cadastro.
+            activity.flowSetText("Nome do profissional", "Caio Teixeira")
+            assertEquals("Caio Teixeira", activity.flowEditableText("Nome do profissional"))
+
+            dbLocal.openHelper.writableDatabase.execSQL("DROP TRIGGER IF EXISTS fail_professionals_ins_busy")
+            dbLocal.openHelper.writableDatabase.execSQL("DROP TRIGGER IF EXISTS fail_professionals_upd_busy")
+            activity.flowClick("Adicionar profissional")
+            val saved = awaitFlowDb(
+                { dbLocal.dao().professionals().first() },
+                { list -> list.any { it.name == "Caio Teixeira" } },
+            )
+            assertTrue("profissional deve ser salvo após liberar o erro", saved.any { it.name == "Caio Teixeira" })
+            activity.flowShows("Cadastro salvo. Toque no nome para configurar o expediente.", "Caio Teixeira")
+            awaitFlowCondition("folha Novo profissional precisa fechar após salvar") {
+                flowRoots(activity).size == 1 && flowTexts(activity).none { it == "Novo profissional" }
+            }
+            activity.flowDoesNotShow("Novo profissional", "Adicionar profissional")
+        } finally {
+            soltar.countDown()
+            flowController?.let { runCatching { it.pause().stop().destroy() } }
+            shadowOf(Looper.getMainLooper()).idle()
+            flowController = null
+            BarbeariaDefectsFlowActivity.contentProvider = null
+            dbLocal.close()
+        }
+    }
 }

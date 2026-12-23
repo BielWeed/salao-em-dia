@@ -123,4 +123,45 @@ class BackupEraseCleanupTest {
             assertFalse(messaging.operationalEnabled)
         } finally { messaging.clearLocalData() }
     }
+
+    @Test fun `erase runs afterErase outside maintenance lock, ignores its failure, and skips it when erase fails`() = withDatabase { db ->
+        seed(db)
+        val messaging = freshMessaging()
+        try {
+            var afterEraseCalls = 0
+            val failedErase = runCatching {
+                eraseAllLocalData(
+                    pauseBeforeWrite = { messaging.paused = true },
+                    erase = { throw IllegalStateException("banco ocupado") },
+                    clearPreferences = { messaging.clearLocalData() },
+                    afterErase = { afterEraseCalls++ },
+                )
+            }
+            assertTrue(failedErase.exceptionOrNull() is IllegalStateException)
+            assertEquals("falha antes de apagar não pode rodar afterErase", 0, afterEraseCalls)
+
+            var activeInsideAfterErase: Boolean? = null
+            val completedWithAfterFailure = eraseAllLocalData(
+                pauseBeforeWrite = { messaging.paused = true },
+                erase = { LocalDataTransfer(db).erase(context) },
+                clearPreferences = { messaging.clearLocalData() },
+                afterErase = {
+                    activeInsideAfterErase = DataMaintenanceLock.isMaintenanceActive
+                    throw IllegalStateException("falha na adoção do fuso")
+                },
+            )
+            assertEquals(RestoreCompletion.COMPLETE, completedWithAfterFailure)
+            assertEquals("afterErase precisa rodar fora da trava de manutenção", false, activeInsideAfterErase)
+            assertNull(db.dao().client("client"))
+
+            seed(db)
+            val pendingWithAfterFailure = eraseAllLocalData(
+                pauseBeforeWrite = { messaging.paused = true },
+                erase = { LocalDataTransfer(db).erase(context) },
+                clearPreferences = { throw IllegalStateException("preferências presas") },
+                afterErase = { throw IllegalStateException("falha na adoção do fuso") },
+            )
+            assertEquals(RestoreCompletion.PREFERENCES_CLEANUP_PENDING, pendingWithAfterFailure)
+        } finally { messaging.clearLocalData() }
+    }
 }

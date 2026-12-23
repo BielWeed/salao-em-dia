@@ -10,6 +10,7 @@ import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.test.core.app.ApplicationProvider
+import com.barberflow.app.ERASE_COMPLETE_MESSAGE
 import com.barberflow.app.activation.ActivationController
 import com.barberflow.app.activation.ActivationRuntime
 import com.barberflow.app.activation.ActivationStore
@@ -18,20 +19,25 @@ import com.barberflow.app.agenda.agendaNowEpochMs
 import com.barberflow.app.data.AppointmentEntity
 import com.barberflow.app.data.BotSettingsEntity
 import com.barberflow.app.data.ClientEntity
+import com.barberflow.app.data.DataMaintenanceLock
 import com.barberflow.app.data.ProfessionalEntity
 import com.barberflow.app.data.ProfessionalServiceEntity
 import com.barberflow.app.data.ServiceEntity
 import com.barberflow.app.data.WorkingHoursEntity
+import com.barberflow.app.data.initializeStoreTimezoneIfEmpty
 import com.barberflow.app.instalacao.WHATSAPP_BUSINESS_PACKAGE
 import com.barberflow.app.messaging.MessagingSettings
+import com.barberflow.app.saveBusinessTimezone
 import com.barberflow.app.ui.shell.AppNavigationState
 import com.barberflow.app.ui.shell.Destination
 import com.barberflow.app.ui.shell.InstallItem
 import com.barberflow.app.ui.shell.MainTab
 import com.barberflow.licensing.DeviceCode
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -44,6 +50,9 @@ import java.time.LocalDateTime
 import java.time.LocalTime
 import java.time.ZoneId
 import java.util.TimeZone
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import kotlin.concurrent.thread
 
 /**
  * Testes de regressão em Robolectric/Compose para datas e horas nas bordas (caça 23: H3, H4 e H5):
@@ -700,6 +709,137 @@ class DateTimeEdgeDefectsTest : ShellHarness() {
             settings.clearLocalData()
             settings.setListenerConnected(false)
             keysDir.deleteRecursively()
+            TimeZone.setDefault(previousTimeZone)
+        }
+    }
+
+    private fun recreateActivity(): ShellTestActivity {
+        ShellTestActivity.initial = null
+        val active = requireNotNull(controller)
+        active.recreate()
+        settle()
+        return active.get()
+    }
+
+    @Test
+    fun `erasing all data in Copia adopts device Brazilian timezone before new client and preserves owner timezone chosen afterwards`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val previousTimeZone = TimeZone.getDefault()
+        val settings = MessagingSettings(context)
+        try {
+            TimeZone.setDefault(TimeZone.getTimeZone("America/Manaus"))
+            runBlocking {
+                db.dao().saveSettings(BotSettingsEntity(paused = true, timezone = "America/Sao_Paulo"))
+                db.dao().saveClient(ClientEntity("c-old", "Marcos Vieira", ""))
+            }
+
+            val activity = launch(AppNavigationState().navigate(Destination.InstalacaoItem(InstallItem.COPIA)))
+            activity.shows("Apagar todos os dados")
+            activity.click("Apagar todos os dados")
+            activity.shows("Apagar todos os dados?", "Apagar tudo")
+            activity.click("Apagar tudo")
+            activity.shows(ERASE_COMPLETE_MESSAGE)
+
+            // Sem reabrir o app, cadastra um cliente: o fuso salvo precisa já ser o do celular.
+            runBlocking {
+                db.dao().saveClient(ClientEntity("c-new", "Renata Moura", "(92) 99123-4567"))
+            }
+            assertEquals("America/Manaus", runBlocking { db.dao().settingsValue()?.timezone })
+
+            // Apagar de novo e escolher outro fuso com a agenda vazia: o fuso escolhido pelo dono não muda.
+            activity.click(ERASE_COMPLETE_MESSAGE)
+            activity.doesNotShow(ERASE_COMPLETE_MESSAGE)
+            activity.click("Apagar todos os dados")
+            activity.shows("Apagar todos os dados?", "Apagar tudo")
+            activity.click("Apagar tudo")
+            activity.shows(ERASE_COMPLETE_MESSAGE)
+            assertTrue(awaitDb({ db.dao().clients().first() }, { it.isEmpty() }).isEmpty())
+            assertEquals("America/Manaus", awaitDb({ db.dao().settingsValue()?.timezone }, { it == "America/Manaus" }))
+
+            runBlocking { saveBusinessTimezone(db, ZoneId.of("America/Rio_Branco")) }
+            assertNull(runBlocking { initializeStoreTimezoneIfEmpty(db) })
+            assertEquals("America/Rio_Branco", runBlocking { db.dao().settingsValue()?.timezone })
+        } finally {
+            settings.clearLocalData()
+            TimeZone.setDefault(previousTimeZone)
+        }
+    }
+
+    @Test
+    fun `failing timezone adoption after erasing all data still shows erase success notice`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val previousTimeZone = TimeZone.getDefault()
+        val settings = MessagingSettings(context)
+        try {
+            TimeZone.setDefault(TimeZone.getTimeZone("America/Manaus"))
+            runBlocking {
+                db.dao().saveSettings(BotSettingsEntity(paused = true, timezone = "America/Sao_Paulo"))
+                db.dao().saveClient(ClientEntity("c-fail", "Cláudio Pinto", ""))
+            }
+            db.openHelper.writableDatabase.execSQL(
+                "CREATE TRIGGER reject_bot_settings_insert BEFORE INSERT ON bot_settings BEGIN SELECT RAISE(ABORT, 'disk full'); END",
+            )
+
+            val activity = launch(AppNavigationState().navigate(Destination.InstalacaoItem(InstallItem.COPIA)))
+            activity.click("Apagar todos os dados")
+            activity.shows("Apagar todos os dados?", "Apagar tudo")
+            activity.click("Apagar tudo")
+
+            activity.shows(ERASE_COMPLETE_MESSAGE)
+            activity.doesNotShow("Não foi possível salvar. Seus dados anteriores foram preservados.")
+            assertTrue(runBlocking { db.dao().clients().first() }.isEmpty())
+            assertNull("o gatilho precisou barrar a gravação do fuso", runBlocking { db.dao().settingsValue() })
+        } finally {
+            runCatching { db.openHelper.writableDatabase.execSQL("DROP TRIGGER IF EXISTS reject_bot_settings_insert") }
+            settings.clearLocalData()
+            TimeZone.setDefault(previousTimeZone)
+        }
+    }
+
+    @Test
+    fun `rotating while erasing all data still adopts device timezone and keeps erase success notice`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        preparaTrava(context, semAnimacao = true)
+        val previousTimeZone = TimeZone.getDefault()
+        val settings = MessagingSettings(context)
+        try {
+            TimeZone.setDefault(TimeZone.getTimeZone("America/Manaus"))
+            runBlocking {
+                db.dao().saveSettings(BotSettingsEntity(paused = true, timezone = "America/Sao_Paulo"))
+                db.dao().saveClient(ClientEntity("c-rot", "Fábio Teixeira", ""))
+            }
+
+            val activity = launch(AppNavigationState().navigate(Destination.InstalacaoItem(InstallItem.COPIA)))
+            activity.click("Apagar todos os dados")
+            activity.shows("Apagar todos os dados?", "Apagar tudo")
+
+            val rotated: ShellTestActivity
+            val hold = CountDownLatch(1)
+            val holding = CountDownLatch(1)
+            val blocker = thread { db.runInTransaction { holding.countDown(); hold.segura() } }
+            try {
+                assertTrue(holding.await(10, TimeUnit.SECONDS))
+                activity.click("Apagar tudo")
+                var tries = 0
+                while (!DataMaintenanceLock.isMaintenanceActive && tries++ < 80) {
+                    Thread.sleep(25)
+                }
+                assertTrue("apagar precisava estar em andamento antes do giro", DataMaintenanceLock.isMaintenanceActive)
+                rotated = recreateActivity()
+            } finally {
+                hold.countDown()
+                blocker.join(10_000)
+            }
+
+            rotated.shows(ERASE_COMPLETE_MESSAGE)
+            assertEquals(
+                "o fuso do celular precisa ser adotado mesmo quando a tela gira durante o apagar",
+                "America/Manaus",
+                runBlocking { db.dao().settingsValue()?.timezone },
+            )
+            assertTrue(runBlocking { db.dao().clients().first() }.isEmpty())
+        } finally {
+            settings.clearLocalData()
             TimeZone.setDefault(previousTimeZone)
         }
     }

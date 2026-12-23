@@ -1,5 +1,6 @@
 package com.barberflow.app.messaging
 
+import android.app.ForegroundServiceTypeException
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -7,6 +8,7 @@ import android.app.PendingIntent
 import android.app.Service
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.os.Build
 import android.os.IBinder
 import android.util.Log
 import androidx.core.app.NotificationCompat
@@ -88,10 +90,15 @@ class RoboLigadoService : Service() {
                 foregroundStarter(this, NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_MANIFEST)
                 return null
             } catch (second: Exception) {
-                return failed(first, canRetry = second !is IllegalArgumentException)
+                return failed(first, canRetry = !isPermanent(second))
             }
         }
     }
+
+    // Tipo inválido ou permissão negada não muda sozinho. Na dúvida, é passageira: continua tentando.
+    private fun isPermanent(error: Exception): Boolean =
+        error is IllegalArgumentException || error is SecurityException ||
+            (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE && error is ForegroundServiceTypeException)
 
     private fun failed(error: Exception, canRetry: Boolean): ForegroundFailure {
         Log.w(TAG, "startForeground recusado: ${error.javaClass.simpleName}")

@@ -67,6 +67,7 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.catch
@@ -82,6 +83,7 @@ import java.io.FileOutputStream
 import java.io.InputStream
 import java.io.OutputStream
 import java.time.*
+import kotlin.coroutines.coroutineContext
 
 internal const val EXPORT_LIMIT_WARNING_MESSAGE =
     "Todos os dados foram exportados. Este arquivo excede 25 MB ou 60 mil registros e não pode ser restaurado nesta versão. Guarde-o para consulta ou migração assistida."
@@ -632,15 +634,17 @@ internal fun OperationalApp(
         },
         onEraseConfirmed = {
             execute {
-                val messaging = com.barberflow.app.messaging.MessagingSettings(context)
+                val appContext = context.applicationContext ?: context
+                val messaging = com.barberflow.app.messaging.MessagingSettings(appContext)
                 val maintenancePause = MaintenancePause(messaging)
                 when (eraseAllLocalData(
                     pauseBeforeWrite = maintenancePause::pause,
                     undoPauseOnFailure = maintenancePause::undo,
-                    erase = { LocalDataTransfer(db).erase(context) },
+                    erase = { LocalDataTransfer(db).erase(appContext) },
                     clearPreferences = {
-                        com.barberflow.app.messaging.clearLocalDataAndStopRobotExtras(context) { messaging.clearLocalData() }
+                        com.barberflow.app.messaging.clearLocalDataAndStopRobotExtras(appContext) { messaging.clearLocalData() }
                     },
+                    afterErase = { initializeStoreTimezoneIfEmpty(db) },
                 )) {
                     RestoreCompletion.COMPLETE -> ERASE_COMPLETE_MESSAGE
                     RestoreCompletion.PREFERENCES_CLEANUP_PENDING -> throw FeedbackNotice(ERASE_PREFERENCES_CLEANUP_NOTICE)
@@ -995,24 +999,38 @@ internal suspend fun eraseAllLocalData(
     erase: suspend () -> RestoreCompletion,
     clearPreferences: () -> Unit,
     undoPauseOnFailure: () -> Unit = {},
-): RestoreCompletion = DataMaintenanceLock.withMaintenance {
-    // A pausa roda DENTRO do desfazer: se ela falhar, o banco continua intocado e a memória do robô não pode ser zerada.
-    val eraseCompletion = undoPauseIfItFailed(undoPauseOnFailure) { pauseBeforeWrite(); erase() }
-    val cleanupCompletion = try {
-        clearPreferences()
-        RestoreCompletion.COMPLETE
-    } catch (cancelled: kotlinx.coroutines.CancellationException) {
-        throw cancelled
-    } catch (_: Throwable) {
-        // The database deletion has already committed. Never claim rollback here: any failure (an Error that is not
-        // out of memory, like NoClassDefFoundError, included) is cleanup pending, never a crash.
-        RestoreCompletion.PREFERENCES_CLEANUP_PENDING
-    }
-    if (eraseCompletion == RestoreCompletion.PREFERENCES_CLEANUP_PENDING ||
-        cleanupCompletion == RestoreCompletion.PREFERENCES_CLEANUP_PENDING
-    ) {
-        RestoreCompletion.PREFERENCES_CLEANUP_PENDING
-    } else {
-        RestoreCompletion.COMPLETE
+    afterErase: suspend () -> Unit = {},
+): RestoreCompletion {
+    coroutineContext.ensureActive()
+    return finishDespiteRotation {
+        val completion = DataMaintenanceLock.withMaintenance {
+            // A pausa roda DENTRO do desfazer: se ela falhar, o banco continua intocado e a memória do robô não pode ser zerada.
+            val eraseCompletion = undoPauseIfItFailed(undoPauseOnFailure) { pauseBeforeWrite(); erase() }
+            val cleanupCompletion = try {
+                clearPreferences()
+                RestoreCompletion.COMPLETE
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (_: Throwable) {
+                // The database deletion has already committed. Never claim rollback here: any failure (an Error that is not
+                // out of memory, like NoClassDefFoundError, included) is cleanup pending, never a crash.
+                RestoreCompletion.PREFERENCES_CLEANUP_PENDING
+            }
+            if (eraseCompletion == RestoreCompletion.PREFERENCES_CLEANUP_PENDING ||
+                cleanupCompletion == RestoreCompletion.PREFERENCES_CLEANUP_PENDING
+            ) {
+                RestoreCompletion.PREFERENCES_CLEANUP_PENDING
+            } else {
+                RestoreCompletion.COMPLETE
+            }
+        }
+        // Fora da trava de manutenção (a adoção exige estar livre), mas ainda sob finishDespiteRotation para o giro não cancelar a volta nem esconder o sucesso.
+        try {
+            afterErase()
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Throwable) {
+        }
+        completion
     }
 }

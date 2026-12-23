@@ -188,10 +188,15 @@ abstract class ShellHarness {
     }
 
     protected fun ShellTestActivity.click(label: String) {
-        val node = roots(this).asReversed().flatMap { it.walk().toList() }.firstOrNull { node ->
+        fun button() = roots(this).asReversed().flatMap { it.walk().toList() }.firstOrNull { node ->
             node.config.contains(SemanticsActions.OnClick) &&
                 node.walk().any { child -> child.config.getOrNull(SemanticsProperties.Text).orEmpty().any { it.text == label } }
-        } ?: error("nenhum botão '$label' na tela; tem: ${texts(this)}")
+        }
+        // O botão pode depender do que ainda vem do banco: espera como o `shows`.
+        var found = button()
+        var tries = 0
+        while (found == null && tries++ < 200) { Thread.sleep(25); settle(); found = button() }
+        val node = found ?: error("nenhum botão '$label' na tela; tem: ${texts(this)}")
         val ret = node.config[SemanticsActions.OnClick].action!!.invoke()
         check(ret) { "o botão '$label' recusou o toque" }
         settle()

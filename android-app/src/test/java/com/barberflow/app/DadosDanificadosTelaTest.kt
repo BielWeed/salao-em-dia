@@ -28,6 +28,7 @@ import com.barberflow.app.data.AppDatabase
 import com.barberflow.app.data.BancoDanificado
 import com.barberflow.app.data.BotSettingsEntity
 import com.barberflow.app.data.ClientEntity
+import com.barberflow.app.data.initializeStoreTimezoneIfEmpty
 import com.barberflow.app.messaging.MessagingSettings
 import com.barberflow.app.ui.FreshSandboxRunner
 import com.barberflow.app.ui.theme.BarberTheme
@@ -40,6 +41,7 @@ import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -53,6 +55,8 @@ import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.time.Duration
+import java.time.ZoneId
+import java.util.TimeZone
 import java.util.concurrent.atomic.AtomicReference
 
 class DadosDanificadosTestActivity : ComponentActivity() {
@@ -401,5 +405,69 @@ class DadosDanificadosTelaTest {
         runBlocking { db.dao().saveClient(ClientEntity("depois", "Gravado Depois", "(11) 90000-4004")) }
         esperar({ "o fluxo não viu a gravação nova; tem ${vistos.get()}" }) { vistos.get() == listOf("Gravado Depois") }
         coleta.cancel()
+    }
+
+    @Test fun `comecar do zero adota fuso do celular, preserva ao cadastrar cliente sem reabrir e nao muda fuso escolhido depois`() {
+        val fusoAnterior = TimeZone.getDefault()
+        try {
+            TimeZone.setDefault(TimeZone.getTimeZone("America/Manaus"))
+            val tela = appInteiroComDano()
+            val db = requireNotNull(aberto)
+
+            tela.tocar("Começar do zero")
+            tela.tocar("Sim, começar do zero")
+            tela.mostra("Hoje")
+
+            runBlocking { db.dao().saveClient(ClientEntity("pos-zero", "Rafael Nunes", "(92) 99111-2233")) }
+            assertEquals("America/Manaus", runBlocking { db.dao().settingsValue()?.timezone })
+
+            // Depois de o dono escolher outro fuso, a adoção não pode sobrescrevê-lo.
+            runBlocking { saveBusinessTimezone(db, ZoneId.of("America/Rio_Branco")) }
+            assertNull(runBlocking { initializeStoreTimezoneIfEmpty(db) })
+            assertEquals("America/Rio_Branco", runBlocking { db.dao().settingsValue()?.timezone })
+        } finally {
+            TimeZone.setDefault(fusoAnterior)
+        }
+    }
+
+    @Test fun `falha ao adotar fuso no comecar do zero nao impede sair da tela nem esconde sucesso`() {
+        val fusoAnterior = TimeZone.getDefault()
+        var dbRef: AppDatabase? = null
+        try {
+            TimeZone.setDefault(TimeZone.getTimeZone("America/Manaus"))
+            val tela = appInteiroComDano()
+            val db = requireNotNull(aberto).also { dbRef = it }
+            db.openHelper.writableDatabase.execSQL(
+                "CREATE TRIGGER reject_bot_settings_insert BEFORE INSERT ON bot_settings BEGIN SELECT RAISE(ABORT, 'disk full'); END",
+            )
+
+            tela.tocar("Começar do zero")
+            tela.tocar("Sim, começar do zero")
+            tela.mostra("Hoje")
+
+            assertTrue(marca.all.isEmpty())
+            assertTrue(clientes(db).isEmpty())
+            assertNull("o gatilho precisou barrar a gravação do fuso", runBlocking { db.dao().settingsValue() })
+            assertFalse(textos().toString(), textos().any { it.contains("Não deu para começar do zero") })
+        } finally {
+            runCatching { dbRef?.openHelper?.writableDatabase?.execSQL("DROP TRIGGER IF EXISTS reject_bot_settings_insert") }
+            TimeZone.setDefault(fusoAnterior)
+        }
+    }
+
+    @Test fun `restaurar uma copia na tela de dano preserva o fuso da copia`() {
+        val fusoAnterior = TimeZone.getDefault()
+        try {
+            TimeZone.setDefault(TimeZone.getTimeZone("America/Manaus"))
+            val bytes = copiaBoa()
+            val tela = appInteiroComDano()
+
+            tela.escolherArquivo(bytes)
+            tela.mostra("Hoje")
+
+            assertEquals("America/Sao_Paulo", runBlocking { requireNotNull(aberto).dao().settingsValue()?.timezone })
+        } finally {
+            TimeZone.setDefault(fusoAnterior)
+        }
     }
 }
