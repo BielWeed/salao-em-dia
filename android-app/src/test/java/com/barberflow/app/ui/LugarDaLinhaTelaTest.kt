@@ -41,19 +41,23 @@ import java.time.Duration
 class LugarDaLinhaTelaTest : ShellHarness() {
 
     @OptIn(InternalComposeUiApi::class, ExperimentalComposeUiApi::class)
-    private fun avancarUmQuadro() {
-        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(20))
+    private fun avancarUmQuadro(ms: Long = 20L) {
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(ms))
         val activity = controller?.get() ?: return
         val windows = listOf(activity.window.decorView) +
             ShadowDialog.getShownDialogs().filter { it.isShowing }.mapNotNull { it.window?.decorView }
         windows.filter { it.isAttachedToWindow }.mapNotNull { findRoot(it) }.forEach { it.measureAndLayoutForTest() }
     }
 
+    /**
+     * Espera a gravação, que corre em outra thread, andando só 1 ms no relógio da tela por volta: no total menos que
+     * [ESPERA_MUDANCA_LUGAR_MS]. Num computador lento o bloqueio não vence antes de o teste dar o segundo toque.
+     */
     private fun esperarQuadro(mensagem: String, condicao: () -> Boolean) {
-        var tentativas = 0
-        while (!condicao() && tentativas++ < 200) {
-            Thread.sleep(10)
-            avancarUmQuadro()
+        var tentativas = 0L
+        while (!condicao() && tentativas++ < ESPERA_MUDANCA_LUGAR_MS - 100L) {
+            Thread.sleep(20)
+            avancarUmQuadro(ms = 1L)
         }
         assertTrue(mensagem, condicao())
     }
