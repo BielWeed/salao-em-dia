@@ -1,6 +1,9 @@
 package com.barberflow.app.messaging
 
 import android.content.Context
+import com.barberflow.app.data.AppDatabase
+import com.barberflow.app.data.OutboxEntity
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import org.json.JSONArray
@@ -190,6 +193,23 @@ class MessagingSettings(
     internal fun isConfirmationWarningRecorded(outboxId: String): Boolean = synchronized(operationalLock) {
         val clean = outboxId.trim()
         clean.isNotEmpty() && clean in readWarnedConfirmationOutboxIds()
+    }
+
+    /** Registra o aviso de confirmação não enviada se ao menos um `outboxId` ainda não foi avisado (checagem e gravação sob a mesma trava). */
+    internal fun recordUnsentConfirmationWarningIfNew(
+        clientName: String?,
+        warnedOutboxIds: Collection<String>,
+        atEpochMs: Long = now(),
+    ): Boolean = synchronized(operationalLock) {
+        val cleanIds = warnedOutboxIds.asSequence().map { it.trim() }.filter { it.isNotEmpty() }.distinct().toList()
+        if (cleanIds.isEmpty()) return@synchronized false
+        val recorded = readWarnedConfirmationOutboxIds().toHashSet()
+        val unwarned = cleanIds.filter { it !in recorded }
+        if (unwarned.isEmpty()) return@synchronized false
+        val message = unsentConfirmationWarningMessage(clientName)
+        recordDismissedConfirmationWarning(message, atEpochMs, unwarned)
+        diagnostic(message)
+        true
     }
 
     fun clearDismissedConfirmationWarnings(): Int = synchronized(operationalLock) {
@@ -819,5 +839,29 @@ class TestReplyProcessor(
         internal fun isTestCommand(value: CharSequence?): Boolean =
             value?.toString()?.trim()?.lowercase(Locale.ROOT) in TEST_COMMANDS
         const val REPLY = "Salão em Dia: resposta de teste recebida. Nenhum agendamento foi criado."
+    }
+}
+
+internal fun unsentConfirmationWarningMessage(clientName: String?): String {
+    val resolved = clientName?.trim()?.takeIf { it.isNotBlank() } ?: "cliente"
+    return "A resposta para $resolved já foi gravada na agenda, mas não foi enviada. Confira a conversa no WhatsApp."
+}
+
+internal suspend fun recordUnsentConfirmationWarning(
+    db: AppDatabase,
+    settings: MessagingSettings,
+    clientId: String?,
+    confirmations: List<OutboxEntity>,
+) {
+    if (confirmations.isEmpty()) return
+    try {
+        val ids = confirmations.map { it.id }.distinct()
+        if (ids.all { settings.isConfirmationWarningRecorded(it) }) return
+        val clientName = clientId?.takeIf { it.isNotBlank() }?.let { db.dao().client(it)?.name }
+        settings.recordUnsentConfirmationWarningIfNew(clientName, ids)
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (_: Exception) {
+        // A gravação no banco já valeu; falha ao registrar o aviso não pode fazer a ação parecer falhada.
     }
 }

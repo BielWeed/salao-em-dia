@@ -17,6 +17,8 @@ import com.barberflow.app.contatos.soltaEventKey
 import com.barberflow.app.contatos.variosEventKey
 import com.barberflow.app.conversation.ConversationMenuEntity
 import com.barberflow.app.data.*
+import com.barberflow.app.instalacao.FuncionamentoStatusTone
+import com.barberflow.app.instalacao.buildFuncionamentoStatusLines
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.*
@@ -1278,5 +1280,231 @@ class ConversationBindingsTest {
         bindings.observe(other, "Bloqueado Rollback", 50)
         assertTrue(bindings.get(other)!!.blocked)
         assertEquals("CANCELLED", db.dao().outboxMessage("reply:c2-pending")?.state)
+    }
+
+    @Test fun `observe still blocks active conversation on pre-blocked label during small clock skew without moving lastSeenAt back`() = runBlocking {
+        val now = 1_700_000_000_000L
+        val smallAhead = now + 5 * 60_000L
+        val leftWaiting = mutableListOf<String>()
+        val withCallback = ConversationBindings(db, onLeftWaiting = { leftWaiting += it })
+
+        db.dao().saveMessagingBinding(
+            MessagingBindingEntity(
+                conversationId = id,
+                displayLabel = "Renato Antigo",
+                clientId = "c1",
+                paused = false,
+                lastSeenAt = smallAhead,
+                automationSince = now - 10_000L,
+                lastProcessedAt = now - 10_000L,
+            ),
+        )
+        db.dao().saveConversation(
+            ConversationSessionEntity(id, "c1", "HUMAN", null, null, null, null, false, now - 10_000L, "bk-skew"),
+        )
+        db.dao().enqueue(OutboxEntity("pending-skew", id, "Resposta", "pending-skew"))
+        val marcadorId = salvarMarcador("k-skew-bloq", "Renato Bloqueado")
+
+        withCallback.observe(id, "Renato Bloqueado", now)
+
+        val after = requireNotNull(bindings.get(id))
+        assertTrue("bloqueio pelo nome precisa valer mesmo com pequeno recuo do relógio", after.blocked)
+        assertTrue(after.paused)
+        assertEquals(0L, after.pausedAt)
+        assertEquals("c1", after.clientId)
+        assertEquals("Renato Bloqueado", after.displayLabel)
+        assertEquals("lastSeenAt não pode recuar", smallAhead, after.lastSeenAt)
+        assertNull("marcador sem cliente é consumido", bindings.get(marcadorId))
+        assertNull(db.dao().conversation(id))
+        assertEquals("CANCELLED", db.dao().outboxMessage("pending-skew")?.state)
+        assertEquals(listOf(id), leftWaiting)
+    }
+
+    private fun bindingsWithWarning(): Triple<ConversationBindings, MessagingSettings, MutableList<Boolean>> {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        context.getSharedPreferences("messaging_safety", Context.MODE_PRIVATE).edit().clear().commit()
+        val settings = MessagingSettings(context)
+        val callbackInTx = mutableListOf<Boolean>()
+        val withWarning = ConversationBindings(
+            db,
+            onLabelBlockedConfirmations = { clientId, confirmations ->
+                callbackInTx += db.inTransaction()
+                recordUnsentConfirmationWarning(db, settings, clientId, confirmations)
+            },
+        )
+        return Triple(withWarning, settings, callbackInTx)
+    }
+
+    @Test fun `returnToRobot and resume record unsent confirmation warning in Funcionamento`() = runBlocking {
+        val (withWarning, settings, callbackInTx) = bindingsWithWarning()
+        db.dao().saveClient(ClientEntity("c-dev-1", "Renato Alves", ""))
+        db.dao().saveClient(ClientEntity("c-dev-2", "Paula Souza", ""))
+
+        bindings.observe(id, "Renato Alves", 10)
+        assertTrue(bindings.link(id, "c-dev-1"))
+        assertTrue(bindings.resume(id, 20))
+        db.dao().saveConversation(ConversationSessionEntity(id, "c-dev-1", "HUMAN", null, null, null, null, false, 20, "bk-dev"))
+        db.dao().enqueue(OutboxEntity("reply:ev-dev-1", id, "Horário confirmado", "confirm:ev-dev-1|a:apt-dev-1"))
+
+        assertEquals(ReturnToRobotResult.RETURNED, withWarning.returnToRobot(id, requireWaitingForBarber = true, now = 30))
+        assertEquals("CANCELLED", db.dao().outboxMessage("reply:ev-dev-1")?.state)
+        assertEquals(listOf(false), callbackInTx)
+        assertTrue(settings.isConfirmationWarningRecorded("reply:ev-dev-1"))
+        val expectedRenato = "A resposta para Renato Alves já foi gravada na agenda, mas não foi enviada. Confira a conversa no WhatsApp."
+        assertEquals(listOf(expectedRenato), settings.dismissedConfirmationWarnings.map { it.message })
+        assertEquals(expectedRenato, settings.lastDiagnostic)
+        val statusLine = buildFuncionamentoStatusLines(
+            robot = null,
+            outbox = null,
+            batteryRestricted = null,
+            dismissedConfirmations = settings.dismissedConfirmationWarnings.size,
+        ).single { it.id == "dismissed_confirmations" }
+        assertEquals("1 confirmação gravada na agenda não foi enviada — confira no WhatsApp", statusLine.text)
+        assertEquals(FuncionamentoStatusTone.ERROR, statusLine.tone)
+
+        bindings.observe(other, "Paula Souza", 10)
+        assertTrue(bindings.link(other, "c-dev-2"))
+        db.dao().enqueue(OutboxEntity("reply:ev-res-1", other, "Horário confirmado", "confirm:ev-res-1|a:apt-res-1"))
+
+        assertTrue(withWarning.resume(other, 40))
+        assertEquals("CANCELLED", db.dao().outboxMessage("reply:ev-res-1")?.state)
+        assertEquals(listOf(false, false), callbackInTx)
+        assertTrue(settings.isConfirmationWarningRecorded("reply:ev-res-1"))
+        val expectedPaula = "A resposta para Paula Souza já foi gravada na agenda, mas não foi enviada. Confira a conversa no WhatsApp."
+        assertEquals(listOf(expectedPaula, expectedRenato), settings.dismissedConfirmationWarnings.map { it.message })
+    }
+
+    @Test fun `relink records unsent confirmation warning with the previous clientId`() = runBlocking {
+        val (withWarning, settings, callbackInTx) = bindingsWithWarning()
+        db.dao().saveClient(ClientEntity("c-rel-old", "Henrique Prado", ""))
+        db.dao().saveClient(ClientEntity("c-rel-new", "Sérgio Mota", ""))
+
+        bindings.observe(id, "Henrique Prado", 10)
+        assertTrue(bindings.link(id, "c-rel-old"))
+        assertTrue(bindings.resume(id, 20))
+        db.dao().enqueue(OutboxEntity("reply:ev-rel-1", id, "Horário confirmado", "confirm:ev-rel-1|a:apt-rel-1"))
+
+        assertTrue(withWarning.relink(id, "c-rel-new", 30))
+        assertEquals("c-rel-new", bindings.get(id)?.clientId)
+        assertEquals("CANCELLED", db.dao().outboxMessage("reply:ev-rel-1")?.state)
+        assertEquals(listOf(false), callbackInTx)
+        assertTrue(settings.isConfirmationWarningRecorded("reply:ev-rel-1"))
+        val expected = "A resposta para Henrique Prado já foi gravada na agenda, mas não foi enviada. Confira a conversa no WhatsApp."
+        assertEquals(listOf(expected), settings.dismissedConfirmationWarnings.map { it.message })
+    }
+
+    @Test fun `separate records unsent confirmation warning with the clientId the conversation had`() = runBlocking {
+        val (withWarning, settings, callbackInTx) = bindingsWithWarning()
+        db.dao().saveClient(ClientEntity("c-sep-1", "Fábio Nogueira", ""))
+
+        bindings.observe(id, "Fábio Nogueira", 10)
+        assertTrue(bindings.link(id, "c-sep-1"))
+        assertTrue(bindings.resume(id, 20))
+        db.dao().enqueue(OutboxEntity("reply:ev-sep-1", id, "Horário confirmado", "confirm:ev-sep-1|a:apt-sep-1"))
+
+        assertTrue(withWarning.separate(id, 30))
+        assertNull(bindings.get(id)?.clientId)
+        assertEquals("CANCELLED", db.dao().outboxMessage("reply:ev-sep-1")?.state)
+        assertEquals(listOf(false), callbackInTx)
+        assertTrue(settings.isConfirmationWarningRecorded("reply:ev-sep-1"))
+        val expected = "A resposta para Fábio Nogueira já foi gravada na agenda, mas não foi enviada. Confira a conversa no WhatsApp."
+        assertEquals(listOf(expected), settings.dismissedConfirmationWarnings.map { it.message })
+    }
+
+    @Test fun `block records unsent confirmation warning outside the transaction`() = runBlocking {
+        val (withWarning, settings, callbackInTx) = bindingsWithWarning()
+        db.dao().saveClient(ClientEntity("c-bloq-1", "Vitor Mendes", ""))
+
+        bindings.observe(id, "Vitor Mendes", 10)
+        assertTrue(bindings.link(id, "c-bloq-1"))
+        assertTrue(bindings.resume(id, 20))
+        db.dao().enqueue(OutboxEntity("reply:ev-bloq-1", id, "Horário confirmado", "confirm:ev-bloq-1|a:apt-bloq-1"))
+
+        assertTrue(withWarning.block(id))
+        assertTrue(bindings.get(id)!!.blocked)
+        assertEquals("CANCELLED", db.dao().outboxMessage("reply:ev-bloq-1")?.state)
+        assertEquals(listOf(false), callbackInTx)
+        assertTrue(settings.isConfirmationWarningRecorded("reply:ev-bloq-1"))
+        val expected = "A resposta para Vitor Mendes já foi gravada na agenda, mas não foi enviada. Confira a conversa no WhatsApp."
+        assertEquals(listOf(expected), settings.dismissedConfirmationWarnings.map { it.message })
+    }
+
+    @Test fun `owner actions cancel plain replies, handoff and wait notices without recording warnings`() = runBlocking {
+        val (withWarning, settings, callbackInTx) = bindingsWithWarning()
+        val chats = listOf(
+            "wa:" + "1".repeat(64) to "c-ctrl-1",
+            "wa:" + "2".repeat(64) to "c-ctrl-2",
+            "wa:" + "3".repeat(64) to "c-ctrl-3",
+            "wa:" + "4".repeat(64) to "c-ctrl-4",
+        )
+        db.dao().saveClient(ClientEntity("c-ctrl-dest", "Cliente Destino", ""))
+        for ((index, pair) in chats.withIndex()) {
+            val (chatId, clientId) = pair
+            db.dao().saveClient(ClientEntity(clientId, "Cliente $index", ""))
+            bindings.observe(chatId, "Cliente $index", 10)
+            assertTrue(bindings.link(chatId, clientId))
+            assertTrue(bindings.resume(chatId, 20))
+            db.dao().enqueue(OutboxEntity("reply:plain-$index", chatId, "Escolha o serviço", "reply:plain-$index"))
+            db.dao().enqueue(OutboxEntity("reply:handoff-$index", chatId, "Chamei o barbeiro", "handoff:$chatId:100$index"))
+            db.dao().enqueue(OutboxEntity("reply:wait-$index", chatId, "Ainda aguardando", "wait:$chatId:200$index"))
+        }
+        db.dao().saveConversation(ConversationSessionEntity(chats[0].first, chats[0].second, "HUMAN", null, null, null, null, false, 20, "bk-ctrl"))
+
+        assertEquals(ReturnToRobotResult.RETURNED, withWarning.returnToRobot(chats[0].first, requireWaitingForBarber = true, now = 30))
+        assertTrue(withWarning.relink(chats[1].first, "c-ctrl-dest", 30))
+        assertTrue(withWarning.separate(chats[2].first, 30))
+        assertTrue(withWarning.block(chats[3].first))
+
+        for (index in chats.indices) {
+            assertEquals("CANCELLED", db.dao().outboxMessage("reply:plain-$index")?.state)
+            assertEquals("CANCELLED", db.dao().outboxMessage("reply:handoff-$index")?.state)
+            assertEquals("CANCELLED", db.dao().outboxMessage("reply:wait-$index")?.state)
+        }
+        assertTrue(callbackInTx.isEmpty())
+        assertTrue(settings.dismissedConfirmationWarnings.isEmpty())
+        assertTrue(
+            buildFuncionamentoStatusLines(null, null, null, dismissedConfirmations = settings.dismissedConfirmationWarnings.size)
+                .none { it.id == "dismissed_confirmations" },
+        )
+    }
+
+    @Test fun `failed owner action transaction rolls back without recording warning and keeps confirmation pending`() = runBlocking {
+        val (withWarning, settings, callbackInTx) = bindingsWithWarning()
+        db.dao().saveClient(ClientEntity("c-rb-1", "Danilo Rocha", ""))
+        bindings.observe(id, "Danilo Rocha", 10)
+        assertTrue(bindings.link(id, "c-rb-1"))
+        assertTrue(bindings.resume(id, 20))
+        // Garante que existe linha solta: para o DELETE de block disparar o trigger depois do cancelPendingOutbox.
+        db.dao().insertEvent(InboundEventEntity(soltaEventKey(id), 15))
+        db.dao().enqueue(OutboxEntity("reply:ev-rb-1", id, "Horário confirmado", "confirm:ev-rb-1|a:apt-rb-1"))
+
+        db.openHelper.writableDatabase.execSQL(
+            "CREATE TRIGGER fail_block_after_cancel BEFORE DELETE ON inbound_events BEGIN SELECT RAISE(ABORT, 'falha'); END",
+        )
+        try {
+            assertTrue(runCatching { withWarning.block(id) }.isFailure)
+        } finally {
+            db.openHelper.writableDatabase.execSQL("DROP TRIGGER IF EXISTS fail_block_after_cancel")
+        }
+        assertFalse(bindings.get(id)!!.blocked)
+        assertEquals("PENDING", db.dao().outboxMessage("reply:ev-rb-1")?.state)
+        assertTrue(callbackInTx.isEmpty())
+        assertTrue(settings.dismissedConfirmationWarnings.isEmpty())
+        assertFalse(settings.isConfirmationWarningRecorded("reply:ev-rb-1"))
+
+        // Falha após cancelPendingOutbox em separate (ao gravar separada:) também desfaz tudo sem avisar.
+        db.openHelper.writableDatabase.execSQL(
+            "CREATE TRIGGER fail_separate_after_cancel BEFORE INSERT ON inbound_events BEGIN SELECT RAISE(ABORT, 'falha'); END",
+        )
+        try {
+            assertTrue(runCatching { withWarning.separate(id, 30) }.isFailure)
+        } finally {
+            db.openHelper.writableDatabase.execSQL("DROP TRIGGER IF EXISTS fail_separate_after_cancel")
+        }
+        assertEquals("c-rb-1", bindings.get(id)?.clientId)
+        assertEquals("PENDING", db.dao().outboxMessage("reply:ev-rb-1")?.state)
+        assertTrue(callbackInTx.isEmpty())
+        assertTrue(settings.dismissedConfirmationWarnings.isEmpty())
+        assertFalse(settings.isConfirmationWarningRecorded("reply:ev-rb-1"))
     }
 }

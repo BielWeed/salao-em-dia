@@ -12,7 +12,9 @@ import com.barberflow.app.contatos.separadaEventKey
 import com.barberflow.app.contatos.soltaEventKey
 import com.barberflow.app.conversation.HumanWaiting
 import com.barberflow.app.conversation.OutboxSend
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.withContext
 import com.barberflow.app.data.AppDatabase
 import com.barberflow.app.data.ConversationSessionEntity
 import com.barberflow.app.data.DataMaintenanceLock
@@ -69,20 +71,33 @@ enum class ReturnToRobotResult {
  * [onLeftWaiting] é chamado (fora da transação) quando uma conversa deixa de esperar o barbeiro por uma ação do dono
  * (devolver, bloquear, separar, trocar ou desligar o cliente, ou o bloqueio pelo nome novo em [observe]): quem monta a tela usa isso para tirar o aviso do celular.
  *
- * [onLabelBlockedConfirmations] é chamado (fora da transação, só depois de gravar) quando [observe] bloqueia a conversa
- * pelo nome novo e cancela confirmações de horário que estavam `PENDING` na fila: recebe o `clientId` que a conversa tinha
- * e as linhas lidas antes do cancelamento.
+ * [onLabelBlockedConfirmations] é chamado (fora da transação, só depois de gravar) quando o bloqueio pelo nome novo
+ * ([observe]) ou uma ação do dono ([returnToRobot]/[resume], [relink], [separate], [block]) cancela confirmações de horário
+ * que estavam `PENDING` na fila: recebe o `clientId` que a conversa tinha e as linhas lidas antes do cancelamento.
  */
 class ConversationBindings(
     private val db: AppDatabase,
     private val onLeftWaiting: (String) -> Unit = {},
-    private val onLabelBlockedConfirmations: (clientId: String?, confirmations: List<OutboxEntity>) -> Unit = { _, _ -> },
+    private val onLabelBlockedConfirmations: suspend (clientId: String?, confirmations: List<OutboxEntity>) -> Unit = { _, _ -> },
 ) {
+    private data class CancelledConfirmations(
+        val clientId: String? = null,
+        val confirmations: List<OutboxEntity> = emptyList(),
+    )
+
     private data class ObserveOutcome(
         val blockedByLabel: Boolean = false,
         val clientId: String? = null,
         val cancelledConfirmations: List<OutboxEntity> = emptyList(),
     )
+
+    private suspend fun notifyCancelledConfirmations(clientId: String?, confirmations: List<OutboxEntity>) {
+        if (confirmations.isEmpty()) return
+        // O cancelamento já foi gravado no banco: o aviso precisa sair mesmo se a tela girar ou fechar logo em seguida.
+        withContext(NonCancellable) {
+            onLabelBlockedConfirmations(clientId, confirmations)
+        }
+    }
 
     suspend fun observe(id: String, label: String, now: Long) {
         // A agenda do celular (se o reconhecimento ou a mudança de rótulo precisar dela) é lida ANTES e FORA da transação:
@@ -91,9 +106,7 @@ class ConversationBindings(
         val outcome = observeEmTransacao(id, label, now, agenda)
         if (outcome.blockedByLabel) {
             onLeftWaiting(id)
-            if (outcome.cancelledConfirmations.isNotEmpty()) {
-                onLabelBlockedConfirmations(outcome.clientId, outcome.cancelledConfirmations)
-            }
+            notifyCancelledConfirmations(outcome.clientId, outcome.cancelledConfirmations)
         }
     }
     /** Resultado da observação; [ObserveOutcome.blockedByLabel] só é verdadeiro quando o nome novo bloqueou agora ([bloquearAoMudarRotulo]). */
@@ -101,14 +114,13 @@ class ConversationBindings(
         require(id.matches(Regex("wa:[0-9a-f]{64}")) && now >= 0)
         val dao = db.dao()
         val current = dao.messagingBinding(id)
-        if (current != null && current.lastSeenAt > now && current.lastSeenAt - now <= FUTURE_GENERATION_TOLERANCE_MS) {
-            return@withTransaction ObserveOutcome()
-        }
+        val relogioAtras = current != null && current.lastSeenAt > now && current.lastSeenAt - now <= FUTURE_GENERATION_TOLERANCE_MS
+        val vistoEm = if (relogioAtras) current.lastSeenAt else now
         dao.pruneUnknownBindings(now - 7 * 86_400_000L)
         // Conversa que o app ainda não conhece (ou a que só a fala do dono criou, mesmo após Devolver ao robô): reconhece quem o dono já
         // trouxe ou bloqueou pelo nome. Antes da cota, porque quem nasce ligado ou bloqueado não é um desconhecido e não ocupa vaga.
         if ((current == null || ehConversaReconhecivel(db, current)) &&
-            reconhecerNaPrimeiraMensagem(db, id, label.take(120), now, current, agenda)
+            reconhecerNaPrimeiraMensagem(db, id, label.take(120), vistoEm, current, agenda)
         ) return@withTransaction ObserveOutcome()
         if (current == null && dao.unknownBindingCount() >= 100) return@withTransaction ObserveOutcome()
         val incomingLabel = label.take(120)
@@ -125,7 +137,7 @@ class ConversationBindings(
         if (current != null && !current.blocked) {
             var blockedClientId: String? = null
             var cancelledConfirmations: List<OutboxEntity> = emptyList()
-            val blocked = bloquearAoMudarRotulo(db, current, preservedLabel, now, agenda) { clientId, confirmations ->
+            val blocked = bloquearAoMudarRotulo(db, current, preservedLabel, vistoEm, agenda) { clientId, confirmations ->
                 blockedClientId = clientId
                 cancelledConfirmations = confirmations
             }
@@ -137,6 +149,8 @@ class ConversationBindings(
                 )
             }
         }
+        // Com pequeno recuo do relógio, só reconhecimento e bloqueio pelo nome agem; fora disso a linha não muda.
+        if (relogioAtras) return@withTransaction ObserveOutcome()
         val updated = current?.copy(displayLabel = preservedLabel, lastSeenAt = now)
             ?: ConversationBinding(
                 conversationId = id,
@@ -166,28 +180,43 @@ class ConversationBindings(
     }
     /** Atomically switches which registered customer owns this conversation, discarding in-flight session state. */
     suspend fun relink(id: String, clientId: String, now: Long = System.currentTimeMillis()): Boolean =
-        when (relinkInTransaction(id, clientId, now)) {
-            RelinkOutcome.REJECTED -> false
+        when (val outcome = relinkInTransaction(id, clientId, now)) {
+            RelinkOutcome.Rejected -> false
             // Confirmou o cliente que já era: nada mudou, a conversa segue esperando o barbeiro e o aviso fica.
-            RelinkOutcome.UNCHANGED -> true
-            RelinkOutcome.CHANGED -> { onLeftWaiting(id); true }
+            RelinkOutcome.Unchanged -> true
+            is RelinkOutcome.Changed -> {
+                onLeftWaiting(id)
+                notifyCancelledConfirmations(outcome.previousClientId, outcome.cancelledConfirmations)
+                true
+            }
         }
-    private enum class RelinkOutcome { REJECTED, UNCHANGED, CHANGED }
+    private sealed interface RelinkOutcome {
+        data object Rejected : RelinkOutcome
+        data object Unchanged : RelinkOutcome
+        data class Changed(
+            val previousClientId: String?,
+            val cancelledConfirmations: List<OutboxEntity>,
+        ) : RelinkOutcome
+    }
     private suspend fun relinkInTransaction(id: String, clientId: String, now: Long): RelinkOutcome = db.withTransaction {
         require(now >= 0)
-        val current = get(id) ?: return@withTransaction RelinkOutcome.REJECTED
-        if (db.dao().client(clientId) == null) return@withTransaction RelinkOutcome.REJECTED
-        if (clientLinkedElsewhere(id, clientId)) return@withTransaction RelinkOutcome.REJECTED
-        if (current.clientId == clientId) return@withTransaction RelinkOutcome.UNCHANGED
-        val session = db.dao().conversation(id)
+        val current = get(id) ?: return@withTransaction RelinkOutcome.Rejected
+        val dao = db.dao()
+        if (dao.client(clientId) == null) return@withTransaction RelinkOutcome.Rejected
+        if (clientLinkedElsewhere(id, clientId)) return@withTransaction RelinkOutcome.Rejected
+        if (current.clientId == clientId) return@withTransaction RelinkOutcome.Unchanged
+        val session = dao.conversation(id)
         val unansweredHumanLimit = isUnansweredHumanLimitPause(current, session)
         val expiredPause = pauseExpired(current, now, session)
         val activePause = current.paused && !expiredPause
         val keepPaused = activePause || (!expiredPause && (session?.paused == true || session?.step == "HUMAN"))
-        db.dao().cancelPendingOutbox(id)
-        db.dao().deleteConversation(id)
+        // Lê confirmações PENDING e o cliente anterior na mesma transação, antes de cancelar a fila e trocar o vínculo.
+        val pendingConfirmations = dao.pendingConfirmations(id)
+        val previousClientId = current.clientId ?: session?.clientId
+        dao.cancelPendingOutbox(id)
+        dao.deleteConversation(id)
         db.menus().delete(id)
-        db.dao().saveMessagingBinding(
+        dao.saveMessagingBinding(
             current.copy(
                 clientId = clientId,
                 paused = keepPaused,
@@ -197,8 +226,8 @@ class ConversationBindings(
                 lastProcessedAt = current.lastProcessedAt.coerceAtMost(now),
             ),
         )
-        db.dao().deleteInboundEvent(separadaEventKey(id))
-        RelinkOutcome.CHANGED
+        dao.deleteInboundEvent(separadaEventKey(id))
+        RelinkOutcome.Changed(previousClientId, pendingConfirmations)
     }
     /**
      * Pauses automation for a single conversation. When [needsAttention] is true (e.g., per-conversation rate limit),
@@ -226,7 +255,20 @@ class ConversationBindings(
         db.dao().cancelPendingOutbox(id)
         true
     }
-    suspend fun resume(id: String, now: Long = System.currentTimeMillis()): Boolean = resumeInTransaction(id, now).also { if (it) onLeftWaiting(id) }
+    private data class ResumeOutcome(
+        val resumed: Boolean = false,
+        val clientId: String? = null,
+        val cancelledConfirmations: List<OutboxEntity> = emptyList(),
+    )
+
+    suspend fun resume(id: String, now: Long = System.currentTimeMillis()): Boolean {
+        val outcome = resumeInTransaction(id, now)
+        if (outcome.resumed) {
+            onLeftWaiting(id)
+            notifyCancelledConfirmations(outcome.clientId, outcome.cancelledConfirmations)
+        }
+        return outcome.resumed
+    }
 
     /**
      * "Devolver ao robô": o ÚNICO caminho do botão da tela Conversas, do cartão da tela Clientes e do botão da notificação.
@@ -243,20 +285,30 @@ class ConversationBindings(
         now: Long = System.currentTimeMillis(),
     ): ReturnToRobotResult {
         if (requireWaitingForBarber && DataMaintenanceLock.isMaintenanceActive) return ReturnToRobotResult.MAINTENANCE
-        val result = db.withTransaction {
+        val (result, cancelled) = db.withTransaction {
             val current = get(id)
             if (requireWaitingForBarber) {
                 val waiting = current != null && !current.blocked && db.dao().conversation(id)?.step == "HUMAN"
-                if (!waiting) return@withTransaction ReturnToRobotResult.NOT_WAITING
+                if (!waiting) return@withTransaction ReturnToRobotResult.NOT_WAITING to CancelledConfirmations()
             }
             val clientId = current?.clientId
             when {
-                clientId != null && clientLinkedElsewhere(id, clientId) -> ReturnToRobotResult.CLIENT_LINKED_ELSEWHERE
-                resumeInTransaction(id, now) -> ReturnToRobotResult.RETURNED
-                else -> ReturnToRobotResult.FAILED
+                clientId != null && clientLinkedElsewhere(id, clientId) ->
+                    ReturnToRobotResult.CLIENT_LINKED_ELSEWHERE to CancelledConfirmations()
+                else -> {
+                    val outcome = resumeInTransaction(id, now)
+                    if (outcome.resumed) {
+                        ReturnToRobotResult.RETURNED to CancelledConfirmations(outcome.clientId, outcome.cancelledConfirmations)
+                    } else {
+                        ReturnToRobotResult.FAILED to CancelledConfirmations()
+                    }
+                }
             }
         }
-        if (result == ReturnToRobotResult.RETURNED) onLeftWaiting(id)
+        if (result == ReturnToRobotResult.RETURNED) {
+            onLeftWaiting(id)
+            notifyCancelledConfirmations(cancelled.clientId, cancelled.confirmations)
+        }
         return result
     }
 
@@ -275,7 +327,7 @@ class ConversationBindings(
         // mensagem às 11:00:00.800 com horário 11:00:00.000).
         val expiry = current.pausedAt + PAUSE_AUTO_RESUME_MS
         val generation = ((expiry / 1000L) * 1000L - 1L).coerceAtLeast(0L)
-        resumeRowInTransaction(current, generation)
+        resumeRowInTransaction(current, generation).resumed
     }
 
     /**
@@ -313,25 +365,28 @@ class ConversationBindings(
         }
     }
 
-    private suspend fun resumeInTransaction(id: String, now: Long): Boolean = db.withTransaction {
+    private suspend fun resumeInTransaction(id: String, now: Long): ResumeOutcome = db.withTransaction {
         require(now >= 0)
-        val current = get(id) ?: return@withTransaction false
+        val current = get(id) ?: return@withTransaction ResumeOutcome()
         resumeRowInTransaction(current, now)
     }
 
-    private suspend fun resumeRowInTransaction(current: ConversationBinding, generationNow: Long): Boolean {
-        if (current.blocked) return false
+    private suspend fun resumeRowInTransaction(current: ConversationBinding, generationNow: Long): ResumeOutcome {
+        if (current.blocked) return ResumeOutcome()
         val id = current.conversationId
-        if (current.clientId != null && db.dao().client(current.clientId) == null) return false
+        val dao = db.dao()
+        if (current.clientId != null && dao.client(current.clientId) == null) return ResumeOutcome()
         // Never hand a shared customer record back to the robot: the other conversation would see this one's bookings.
-        if (current.clientId != null && clientLinkedElsewhere(id, current.clientId)) return false
+        if (current.clientId != null && clientLinkedElsewhere(id, current.clientId)) return ResumeOutcome()
         val preserveRecognition = ehConversaReconhecivel(db, current)
         val nextGen = nextGeneration(current.automationSince, generationNow)
-        db.dao().cancelPendingOutbox(id)
+        val pendingConfirmations = dao.pendingConfirmations(id)
+        val clientId = current.clientId ?: dao.conversation(id)?.clientId
+        dao.cancelPendingOutbox(id)
         // A deliberate operator restart cannot resurrect a previous customer's selections.
-        db.dao().deleteConversation(id)
+        dao.deleteConversation(id)
         db.menus().delete(id)
-        db.dao().saveMessagingBinding(
+        dao.saveMessagingBinding(
             current.copy(
                 paused = false,
                 invalidStreak = 0,
@@ -341,20 +396,28 @@ class ConversationBindings(
             ),
         )
         if (preserveRecognition && nextGen > 0L) {
-            db.dao().insertEvent(InboundEventEntity(devolvidaEventKey(id, nextGen), generationNow))
+            dao.insertEvent(InboundEventEntity(devolvidaEventKey(id, nextGen), generationNow))
         }
-        return true
+        return ResumeOutcome(resumed = true, clientId = clientId, cancelledConfirmations = pendingConfirmations)
     }
     /** Blocks this conversation without deleting the customer record or existing appointments. */
-    suspend fun block(id: String): Boolean = blockInTransaction(id).also { if (it) onLeftWaiting(id) }
-    private suspend fun blockInTransaction(id: String): Boolean = db.withTransaction {
-        val current = get(id) ?: return@withTransaction false
-        db.dao().saveMessagingBinding(current.copy(blocked = true, paused = true, invalidStreak = 0, pausedAt = 0L))
-        db.dao().cancelPendingOutbox(id)
-        db.dao().deleteConversation(id)
+    suspend fun block(id: String): Boolean {
+        val cancelled = blockInTransaction(id) ?: return false
+        onLeftWaiting(id)
+        notifyCancelledConfirmations(cancelled.clientId, cancelled.confirmations)
+        return true
+    }
+    private suspend fun blockInTransaction(id: String): CancelledConfirmations? = db.withTransaction {
+        val current = get(id) ?: return@withTransaction null
+        val dao = db.dao()
+        val pendingConfirmations = dao.pendingConfirmations(id)
+        val clientId = current.clientId ?: dao.conversation(id)?.clientId
+        dao.saveMessagingBinding(current.copy(blocked = true, paused = true, invalidStreak = 0, pausedAt = 0L))
+        dao.cancelPendingOutbox(id)
+        dao.deleteConversation(id)
         db.menus().delete(id)
-        db.dao().deleteInboundEvent(soltaEventKey(id))
-        true
+        dao.deleteInboundEvent(soltaEventKey(id))
+        CancelledConfirmations(clientId, pendingConfirmations)
     }
     /** Unblocks this conversation so the next incoming message is handled again. */
     suspend fun unblock(id: String, now: Long = System.currentTimeMillis()): Boolean =
@@ -422,16 +485,23 @@ class ConversationBindings(
         true
     }
     /** Unlinks this conversation and leaves it active so the next message creates a fresh customer record. */
-    suspend fun separate(id: String, now: Long = System.currentTimeMillis()): Boolean =
-        separateInTransaction(id, now).also { if (it) onLeftWaiting(id) }
-    private suspend fun separateInTransaction(id: String, now: Long): Boolean = db.withTransaction {
+    suspend fun separate(id: String, now: Long = System.currentTimeMillis()): Boolean {
+        val cancelled = separateInTransaction(id, now) ?: return false
+        onLeftWaiting(id)
+        notifyCancelledConfirmations(cancelled.clientId, cancelled.confirmations)
+        return true
+    }
+    private suspend fun separateInTransaction(id: String, now: Long): CancelledConfirmations? = db.withTransaction {
         require(now >= 0)
-        val current = get(id) ?: return@withTransaction false
-        if (current.blocked) return@withTransaction false
-        db.dao().cancelPendingOutbox(id)
-        db.dao().deleteConversation(id)
+        val current = get(id) ?: return@withTransaction null
+        if (current.blocked) return@withTransaction null
+        val dao = db.dao()
+        val pendingConfirmations = dao.pendingConfirmations(id)
+        val clientId = current.clientId ?: dao.conversation(id)?.clientId
+        dao.cancelPendingOutbox(id)
+        dao.deleteConversation(id)
         db.menus().delete(id)
-        db.dao().saveMessagingBinding(
+        dao.saveMessagingBinding(
             current.copy(
                 clientId = null,
                 paused = false,
@@ -441,8 +511,8 @@ class ConversationBindings(
                 lastProcessedAt = current.lastProcessedAt.coerceAtMost(now),
             ),
         )
-        db.dao().insertEvent(InboundEventEntity(separadaEventKey(id), now))
-        true
+        dao.insertEvent(InboundEventEntity(separadaEventKey(id), now))
+        CancelledConfirmations(clientId, pendingConfirmations)
     }
 }
 

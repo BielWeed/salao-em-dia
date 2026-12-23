@@ -35,6 +35,7 @@ import com.barberflow.app.activation.MemoryClockStore
 import com.barberflow.app.activation.TestKeys
 import com.barberflow.app.data.AppDatabase
 import com.barberflow.app.data.AuditEventEntity
+import com.barberflow.app.data.BotSettingsEntity
 import com.barberflow.app.data.ClientEntity
 import com.barberflow.app.data.ConversationSessionEntity
 import com.barberflow.app.data.MessagingBindingEntity
@@ -47,6 +48,7 @@ import com.barberflow.app.messaging.WHATSAPP_BUSINESS_PACKAGE
 import com.barberflow.app.safeDatabaseFlow
 import com.barberflow.app.ui.shell.AppNavigationState
 import com.barberflow.app.ui.shell.Destination
+import com.barberflow.app.ui.shell.InstallItem
 import com.barberflow.app.ui.shell.MainTab
 import com.barberflow.app.ui.shell.ScreenColumn
 import com.barberflow.app.ui.theme.BarberTheme
@@ -683,6 +685,46 @@ class DatabaseReadFailureDefectsTest {
             context.getSharedPreferences("messaging_safety", Context.MODE_PRIVATE).edit().clear().commit()
             context.getSharedPreferences("robot_watch", Context.MODE_PRIVATE).edit().clear().commit()
             keysDir?.deleteRecursively()
+        }
+    }
+
+    /** O dono abria Funcionamento antes de o fuso ser lido e "Salvar horário" gravava o padrão por cima do fuso da agenda. */
+    @Test
+    fun `Salvar horario waits for bot_settings so the default zone cannot replace the saved one`() {
+        val gate = CompletableDeferred<BotSettingsEntity?>()
+        try {
+            val flows = OperationalDataFlows(
+                services = { db.dao().services() },
+                professionals = { db.dao().professionals() },
+                clients = { db.dao().clients() },
+                appointments = { db.dao().appointments() },
+                workingHours = { db.dao().workingHours() },
+                timeBlocks = { db.dao().timeBlocks() },
+                messagingBindings = { db.dao().messagingBindings() },
+                settings = { flow { emit(gate.await()) } },
+                conversations = { db.dao().conversations() },
+            )
+            val activity = launch {
+                OperationalApp(
+                    db = db,
+                    initialState = AppNavigationState().navigate(Destination.InstalacaoItem(InstallItem.FUNCIONAMENTO)),
+                    dataFlows = flows,
+                )
+            }
+            fun salvarDesligado(): Boolean = roots(activity).flatMap { it.walk().toList() }.first { node ->
+                node.config.contains(SemanticsActions.OnClick) && node.walk().any { child ->
+                    child.config.getOrNull(SemanticsProperties.Text).orEmpty().any { it.text == "Salvar horário" }
+                }
+            }.config.contains(SemanticsProperties.Disabled)
+
+            activity.shows("Salvar horário")
+            assertTrue("antes de ler o fuso salvo, o botão não pode gravar o padrão", salvarDesligado())
+
+            gate.complete(BotSettingsEntity(paused = true, timezone = "America/Manaus"))
+            activity.shows("Atual: Amazonas, Rondônia e Roraima")
+            assertFalse("com o fuso lido, o botão volta a valer", salvarDesligado())
+        } finally {
+            gate.complete(null)
         }
     }
 }

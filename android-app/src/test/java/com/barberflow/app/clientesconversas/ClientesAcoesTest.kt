@@ -32,8 +32,10 @@ import com.barberflow.app.data.scopedReminderRequestKey
 import com.barberflow.app.history.reminderRequestKey
 import com.barberflow.app.messaging.ConversationBindings
 import com.barberflow.app.messaging.ConversationDisplayState
+import com.barberflow.app.messaging.MessagingSettings
 import com.barberflow.app.messaging.conversationDisplayState
 import com.barberflow.app.messaging.pauseExpired
+import com.barberflow.app.messaging.recordUnsentConfirmationWarning
 import com.barberflow.app.messaging.sharedClientIds
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -1065,5 +1067,110 @@ class ClientesAcoesTest {
         dao.saveMessagingBinding(conversa(gustavoId, "Contato Lembrete", "prov-rem"))
         assertTrue(acoes.religarELimpar(gustavoId, "c-dono", now))
         assertNotNull("provisório com lembrete continua no banco", dao.client("prov-rem"))
+    }
+
+    @Test
+    fun `bloquear so conta como gravado quando todos os numeros da pessoa ficaram bloqueados`() = runBlocking {
+        dao.saveClient(cliente("c-dois", "Osvaldo Reis"))
+        dao.saveMessagingBinding(conversa(brunoId, "Osvaldo Reis", "c-dois"))
+        dao.saveMessagingBinding(conversa(felipeId, "Osvaldo Reis", "c-dois"))
+        val alvos = listOf(brunoId, felipeId)
+        assertFalse(acoes.acaoConfirmadaNoBanco("bloquear", alvos, "c-dois", now))
+
+        // O app morreu antes de gravar e o robô bloqueou sozinho só um dos números.
+        dao.saveMessagingBinding(requireNotNull(dao.messagingBinding(brunoId)).copy(blocked = true))
+        assertFalse("um número só não é a pessoa bloqueada", acoes.acaoConfirmadaNoBanco("bloquear", alvos, "c-dois", now))
+
+        dao.saveMessagingBinding(requireNotNull(dao.messagingBinding(felipeId)).copy(blocked = true))
+        assertTrue(acoes.acaoConfirmadaNoBanco("bloquear", alvos, "c-dois", now))
+        assertFalse("sem alvo não há o que confirmar", acoes.acaoConfirmadaNoBanco("bloquear", emptyList(), "c-dois", now))
+    }
+
+    private fun acoesComRegistro(): Pair<ClientesAcoes, MessagingSettings> {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        context.getSharedPreferences("messaging_safety", Context.MODE_PRIVATE).edit().clear().commit()
+        val settings = MessagingSettings(context)
+        val comRegistro = ClientesAcoes(
+            db,
+            onLeftWaiting = { saiuDaEspera += it },
+            onCancelledConfirmations = { clientId, confirmations ->
+                recordUnsentConfirmationWarning(db, settings, clientId, confirmations)
+            },
+        )
+        return comRegistro to settings
+    }
+
+    @Test
+    fun `bloquearComFotos records unsent confirmation warning after commit, keeps it after undo, and skips on rollback`() = runBlocking {
+        val (acoesComAviso, settings) = acoesComRegistro()
+        dao.saveClient(cliente("c-paulo", "Paulo Cesar", "34997021111"))
+        dao.insertAppointment(horario("apt-paulo", "c-paulo", at("11:00", "2026-12-21")))
+        dao.saveMessagingBinding(conversa(brunoId, "Paulo Cesar", "c-paulo"))
+        dao.enqueue(OutboxEntity("reply:ev-bloq-foto", brunoId, "Horário confirmado", "confirm:ev-bloq-foto|a:apt-paulo"))
+
+        val fotos = acoesComAviso.bloquearComFotos(listOf(brunoId))
+        assertEquals(1, fotos.size)
+        assertEquals("CANCELLED", dao.outboxMessage("reply:ev-bloq-foto")?.state)
+        assertTrue(settings.isConfirmationWarningRecorded("reply:ev-bloq-foto"))
+        val expectedPaulo = "A resposta para Paulo Cesar já foi gravada na agenda, mas não foi enviada. Confira a conversa no WhatsApp."
+        assertEquals(listOf(expectedPaulo), settings.dismissedConfirmationWarnings.map { it.message })
+
+        // Desfazer o bloqueio não reenvia a confirmação cancelada: o aviso continua válido.
+        assertTrue(acoesComAviso.desfazerBloqueios(fotos, at("09:12")))
+        assertEquals("CANCELLED", dao.outboxMessage("reply:ev-bloq-foto")?.state)
+        assertEquals(listOf(expectedPaulo), settings.dismissedConfirmationWarnings.map { it.message })
+
+        // Falha na 2ª conversa reverte o bloqueio da 1ª, mantém confirmação PENDING e não grava aviso novo.
+        dao.saveClient(cliente("c-celso", "Celso Moura", "34997022222"))
+        dao.saveMessagingBinding(conversa(felipeId, "Celso", "c-celso"))
+        dao.saveMessagingBinding(conversa(gustavoId, "Celso Trabalho", "c-celso"))
+        dao.enqueue(OutboxEntity("reply:ev-rb-bloq", felipeId, "Horário confirmado", "confirm:ev-rb-bloq|a:apt-celso"))
+        db.openHelper.writableDatabase.execSQL(
+            "CREATE TRIGGER nao_bloqueia_segunda BEFORE UPDATE ON messaging_bindings WHEN NEW.conversationId = '$gustavoId' AND NEW.blocked = 1 " +
+                "BEGIN SELECT RAISE(ABORT, 'falha de teste'); END",
+        )
+        try {
+            assertTrue(runCatching { acoesComAviso.bloquearComFotos(listOf(felipeId, gustavoId)) }.isFailure)
+        } finally {
+            db.openHelper.writableDatabase.execSQL("DROP TRIGGER IF EXISTS nao_bloqueia_segunda")
+        }
+        assertEquals("PENDING", dao.outboxMessage("reply:ev-rb-bloq")?.state)
+        assertFalse(settings.isConfirmationWarningRecorded("reply:ev-rb-bloq"))
+        assertEquals(listOf(expectedPaulo), settings.dismissedConfirmationWarnings.map { it.message })
+    }
+
+    @Test
+    fun `religarELimpar records unsent confirmation warning with previous client and skips when transaction fails`() = runBlocking {
+        val (acoesComAviso, settings) = acoesComRegistro()
+        dao.saveClient(cliente("prov-rel", "Rogério Dias", source = "whatsapp", confirmado = false))
+        dao.saveClient(cliente("c-roberto", "Roberto Leal", "34998113333"))
+        dao.insertAppointment(horario("apt-rog", "prov-rel", at("14:00", "2026-12-21")))
+        dao.saveMessagingBinding(conversa(gustavoId, "Rogério", "prov-rel"))
+        dao.enqueue(OutboxEntity("reply:ev-rel-limpar", gustavoId, "Horário confirmado", "confirm:ev-rel-limpar|a:apt-rog"))
+
+        assertTrue(acoesComAviso.religarELimpar(gustavoId, "c-roberto", now))
+        assertEquals("c-roberto", dao.messagingBinding(gustavoId)?.clientId)
+        assertEquals("CANCELLED", dao.outboxMessage("reply:ev-rel-limpar")?.state)
+        assertTrue(settings.isConfirmationWarningRecorded("reply:ev-rel-limpar"))
+        val expectedRogerio = "A resposta para Rogério Dias já foi gravada na agenda, mas não foi enviada. Confira a conversa no WhatsApp."
+        assertEquals(listOf(expectedRogerio), settings.dismissedConfirmationWarnings.map { it.message })
+
+        // Falha ao apagar o cliente provisório órfão (depois do relink interno) desfaz tudo e não gera aviso.
+        dao.saveClient(cliente("prov-rb", "Tiago Costa", source = "whatsapp", confirmado = false))
+        dao.saveClient(cliente("c-dest-rb", "Davi Alves", "34998114444"))
+        dao.saveMessagingBinding(conversa(outraId, "Tiago", "prov-rb"))
+        dao.enqueue(OutboxEntity("reply:ev-rel-rb", outraId, "Horário confirmado", "confirm:ev-rel-rb|a:apt-rb"))
+        db.openHelper.writableDatabase.execSQL(
+            "CREATE TRIGGER nao_apaga_prov_religar BEFORE DELETE ON clients BEGIN SELECT RAISE(ABORT, 'falha de teste'); END",
+        )
+        try {
+            assertTrue(runCatching { acoesComAviso.religarELimpar(outraId, "c-dest-rb", now) }.isFailure)
+        } finally {
+            db.openHelper.writableDatabase.execSQL("DROP TRIGGER IF EXISTS nao_apaga_prov_religar")
+        }
+        assertEquals("prov-rb", dao.messagingBinding(outraId)?.clientId)
+        assertEquals("PENDING", dao.outboxMessage("reply:ev-rel-rb")?.state)
+        assertFalse(settings.isConfirmationWarningRecorded("reply:ev-rel-rb"))
+        assertEquals(listOf(expectedRogerio), settings.dismissedConfirmationWarnings.map { it.message })
     }
 }

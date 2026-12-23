@@ -1619,12 +1619,12 @@ class ClientesAndBookingDefectsTest : ShellHarness() {
             repeat(3) { Thread.sleep(25); flowSettle() }
             assertTrue("folha não pode fechar antes das conversas carregarem", flowRoots(reopened).size >= 2)
 
+            esperarConferencia.set(true)
             liberarConversas.complete(Unit)
             awaitFlowCondition("folha precisa mostrar Bloquear quando as conversas carregam") {
                 flowRoots(reopened).size >= 2 && overlayTexts(reopened).any { it == "Bloquear" }
             }
 
-            esperarConferencia.set(true)
             liberarSessoes.complete(Unit)
             flowSettle()
             conferiuBanco.await(5, TimeUnit.SECONDS)
@@ -1840,12 +1840,12 @@ class ClientesAndBookingDefectsTest : ShellHarness() {
             repeat(3) { Thread.sleep(25); flowSettle() }
             assertTrue("folha não pode fechar antes das conversas carregarem", flowRoots(reopened).size >= 2)
 
+            esperarConferencia.set(true)
             liberarConversas.complete(Unit)
             awaitFlowCondition("folha precisa mostrar Desbloquear quando as conversas carregam") {
                 flowRoots(reopened).size >= 2 && overlayTexts(reopened).any { it == "Desbloquear" }
             }
 
-            esperarConferencia.set(true)
             liberarSessoes.complete(Unit)
             flowSettle()
             conferiuBanco.await(5, TimeUnit.SECONDS)
@@ -1953,12 +1953,12 @@ class ClientesAndBookingDefectsTest : ShellHarness() {
             repeat(3) { Thread.sleep(25); flowSettle() }
             assertTrue("folha não pode fechar antes das conversas carregarem", flowRoots(reopened).size >= 2)
 
+            esperarConferencia.set(true)
             liberarConversas.complete(Unit)
             awaitFlowCondition("folha precisa voltar para Corrigir conversa quando as conversas carregam") {
                 flowRoots(reopened).size >= 2 && overlayTexts(reopened).any { it == ClientesTextos.CORRIGIR_TITULO }
             }
 
-            esperarConferencia.set(true)
             liberarSessoes.complete(Unit)
             flowSettle()
             conferiuBanco.await(5, TimeUnit.SECONDS)
@@ -2060,12 +2060,12 @@ class ClientesAndBookingDefectsTest : ShellHarness() {
             repeat(3) { Thread.sleep(25); flowSettle() }
             assertTrue("folha não pode fechar antes das conversas carregarem", flowRoots(reopened).size >= 2)
 
+            esperarConferencia.set(true)
             liberarConversas.complete(Unit)
             awaitFlowCondition("folha precisa voltar para a escolha de cliente quando as conversas carregam") {
                 flowRoots(reopened).size >= 2 && overlayTexts(reopened).any { it == "Confirmar" }
             }
 
-            esperarConferencia.set(true)
             liberarSessoes.complete(Unit)
             flowSettle()
             conferiuBanco.await(5, TimeUnit.SECONDS)
@@ -2160,10 +2160,10 @@ class ClientesAndBookingDefectsTest : ShellHarness() {
             )
             reopened.flowShows("Flávio Cunha")
             repeat(3) { Thread.sleep(25); flowSettle() }
-            assertTrue("folha precisa esperar conversas e sessões carregarem", flowRoots(reopened).size >= 2)
+            assertTrue("folha precisa esperar as conversas carregarem", flowRoots(reopened).size >= 2)
 
+            // As sessões não carregam (cartão de erro da tela): bloquear não depende delas.
             liberarConversas.complete(Unit)
-            liberarSessoes.complete(Unit)
             awaitFlowCondition("folha não pode ficar presa aberta quando o bloqueio já gravou") {
                 flowRoots(reopened).size == 1
             }
@@ -2289,6 +2289,203 @@ class ClientesAndBookingDefectsTest : ShellHarness() {
             rotated.flowShows("Cliente da conversa atualizado.")
             awaitFlowCondition("folha de detalhe precisa fechar após trocar cliente com giro") { flowRoots(rotated).size == 1 }
             assertEquals("o aviso de troca precisa aparecer uma vez só", 1, flowCountText(rotated, "Cliente da conversa atualizado."))
+        } finally {
+            soltar.countDown()
+            encerrarFlowLocal(dbLocal)
+        }
+    }
+
+    @Test
+    fun `rotating while linking a stranger to a client does not close the next client sheet`() {
+        val context = iniciarTravaDeAnimacao()
+        val fakeNow = Instant.parse("2031-06-10T12:00:00Z").toEpochMilli()
+        clientesNowEpochMs = { fakeNow }
+        val segurar = AtomicBoolean(false)
+        val gravando = CountDownLatch(1)
+        val soltar = CountDownLatch(1)
+        val portaoDasConversas = AtomicReference<CompletableDeferred<Unit>?>(null)
+        val dbLocal = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java)
+            .setQueryCallback(
+                RoomDatabase.QueryCallback { sql, _ ->
+                    if (Looper.myLooper() != Looper.getMainLooper() &&
+                        (sql.startsWith("INSERT", ignoreCase = true) || sql.startsWith("UPDATE", ignoreCase = true)) &&
+                        sql.contains("messaging_bindings", ignoreCase = true) &&
+                        segurar.compareAndSet(true, false)
+                    ) {
+                        gravando.countDown()
+                        soltar.segura()
+                    }
+                },
+                Executor { it.run() },
+            )
+            .build()
+        dbLocal.openHelper.writableDatabase
+        val estranho = "+55 34 99877-1203"
+        val flows = OperationalDataFlows(
+            services = { dbLocal.dao().services() },
+            professionals = { dbLocal.dao().professionals() },
+            clients = { dbLocal.dao().clients() },
+            appointments = { dbLocal.dao().appointments() },
+            workingHours = { dbLocal.dao().workingHours() },
+            timeBlocks = { dbLocal.dao().timeBlocks() },
+            messagingBindings = {
+                flow {
+                    portaoDasConversas.get()?.await()
+                    emitAll(dbLocal.dao().messagingBindings())
+                }
+            },
+            settings = { dbLocal.dao().settings() },
+            conversations = { dbLocal.dao().conversations() },
+        )
+        val portao = CompletableDeferred<Unit>()
+        try {
+            runBlocking {
+                dbLocal.dao().saveClient(ClientEntity("c-lig", "Otávio Lima", "(34) 99710-1002"))
+                dbLocal.dao().saveClient(ClientEntity("c-outra", "Renata Moura", "(34) 99710-1003"))
+                dbLocal.dao().saveMessagingBinding(
+                    MessagingBindingEntity("conv-lig", estranho, null, paused = false, lastSeenAt = fakeNow - 120_000L, blocked = false),
+                )
+            }
+            val activity = launchClientesFlow(dbLocal, flows)
+            activity.flowShows(estranho, "Otávio Lima")
+            activity.flowClick(estranho)
+            activity.flowShows("É um cliente que já tenho")
+            activity.flowClick("É um cliente que já tenho")
+            activity.flowShows("Confirmar")
+            // A lista de trás também mostra o nome: escolhe o de dentro da folha.
+            activity.flowClick("Otávio Lima")
+
+            val rotated: ClientesRotationFlowActivity
+            try {
+                segurar.set(true)
+                activity.flowClick("Confirmar")
+                assertTrue("esperava o vínculo entrar no banco", gravando.await(10, TimeUnit.SECONDS))
+                portaoDasConversas.set(portao)
+                rotated = recreateFlowActivity()
+            } finally {
+                soltar.countDown()
+            }
+            assertEquals("c-lig", awaitFlowDb({ dbLocal.dao().messagingBinding("conv-lig")?.clientId }, { it == "c-lig" }))
+            repeat(3) { Thread.sleep(25); flowSettle() }
+            // Só agora a tela nova lê as conversas, e quem a folha mostrava já não existe: o estado guardado dela sobra.
+            portao.complete(Unit)
+            rotated.flowShows("Otávio Lima", "Cliente da conversa atualizado.")
+            awaitFlowCondition("a folha de quem sumiu não pode ficar aberta") { flowRoots(rotated).size == 1 }
+
+            // Outra pessoa, de propósito: a conversa ligada não é dela, e o estado herdado concluiria "já saiu daqui".
+            rotated.flowClick("Renata Moura")
+            awaitFlowCondition("a ficha do cliente precisa abrir") { flowRoots(rotated).size == 2 }
+            repeat(6) { Thread.sleep(25); flowSettle() }
+            assertEquals("a ficha do cliente não pode fechar sozinha", 2, flowRoots(rotated).size)
+        } finally {
+            soltar.countDown()
+            portao.complete(Unit)
+            encerrarFlowLocal(dbLocal)
+        }
+    }
+
+    // Procura por EditableText (e não SetText) porque campos readOnly podem omitir a ação SetText.
+    private fun ClientesRotationFlowActivity.flowFindEditableField(label: String): SemanticsNode =
+        flowRoots(this).asReversed().flatMap { it.walk().toList() }.firstOrNull { node ->
+            node.config.contains(SemanticsProperties.EditableText) &&
+                node.walk().any { child -> child.config.getOrNull(SemanticsProperties.Text).orEmpty().any { it.text == label } }
+        } ?: error("nenhum campo '$label' na tela; textos: ${flowTexts(this)}")
+
+    private fun ClientesRotationFlowActivity.flowEditableText(label: String): String =
+        flowFindEditableField(label).config.getOrNull(SemanticsProperties.EditableText)?.text.orEmpty()
+
+    private fun ClientesRotationFlowActivity.flowIsDisabled(label: String): Boolean {
+        val node = flowRoots(this).asReversed().flatMap { it.walk().toList() }.firstOrNull { candidate ->
+            candidate.config.contains(SemanticsActions.OnClick) &&
+                candidate.walk().any { child -> child.config.getOrNull(SemanticsProperties.Text).orEmpty().any { it.text == label } }
+        } ?: error("nenhum botão '$label' na tela; textos: ${flowTexts(this)}")
+        return node.config.contains(SemanticsProperties.Disabled)
+    }
+
+    @Test
+    fun `client edit sheet fields stay read-only while saving and accept edits again once finished`() {
+        val context = iniciarTravaDeAnimacao()
+        val segurar = AtomicBoolean(false)
+        val gravando = CountDownLatch(1)
+        val soltar = CountDownLatch(1)
+        val dbLocal = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java)
+            .setQueryCallback(
+                RoomDatabase.QueryCallback { sql, _ ->
+                    if (Looper.myLooper() != Looper.getMainLooper() &&
+                        sql.startsWith("SELECT", ignoreCase = true) &&
+                        sql.contains("clients", ignoreCase = true) &&
+                        segurar.compareAndSet(true, false)
+                    ) {
+                        gravando.countDown()
+                        soltar.segura()
+                    }
+                },
+                Executor { it.run() },
+            )
+            .build()
+        dbLocal.openHelper.writableDatabase
+        try {
+            runBlocking { dbLocal.dao().saveClient(ClientEntity("c-trava-edit", "Vinícius Gomes", "(34) 99210-3040")) }
+            val activity = launchClientesFlow(dbLocal)
+            activity.flowShows("Vinícius Gomes")
+            activity.flowClick("Vinícius Gomes")
+            activity.flowClick("Editar")
+            activity.flowShows("Editar cliente", "Salvar cliente")
+            activity.flowSetText("Nome", "Vinícius Prado")
+            activity.flowSetText("Telefone", "(34) 99210-5060")
+
+            // A falha simulada mantém a mesma folha aberta ao acabar a gravação, para provar que os campos voltam a aceitar texto.
+            dbLocal.openHelper.writableDatabase.execSQL(
+                "CREATE TRIGGER fail_clients_ins_busy BEFORE INSERT ON clients BEGIN SELECT RAISE(ABORT, 'disk full'); END",
+            )
+            dbLocal.openHelper.writableDatabase.execSQL(
+                "CREATE TRIGGER fail_clients_upd_busy BEFORE UPDATE ON clients BEGIN SELECT RAISE(ABORT, 'disk full'); END",
+            )
+
+            try {
+                segurar.set(true)
+                activity.flowClick("Salvar cliente")
+                assertTrue("esperava a edição do cliente entrar na transação", gravando.await(10, TimeUnit.SECONDS))
+                flowSettle()
+                assertTrue("Salvar cliente precisa ficar desabilitado enquanto grava", activity.flowIsDisabled("Salvar cliente"))
+
+                val aceitouNome = activity.flowFindEditableField("Nome").config
+                    .getOrNull(SemanticsActions.SetText)?.action
+                    ?.invoke(AnnotatedString("Vinícius Prado Extra")) == true
+                flowSettle()
+                assertFalse("campo Nome não pode aceitar texto novo enquanto grava", aceitouNome)
+                assertEquals("Vinícius Prado", activity.flowEditableText("Nome"))
+
+                val aceitouTelefone = activity.flowFindEditableField("Telefone").config
+                    .getOrNull(SemanticsActions.SetText)?.action
+                    ?.invoke(AnnotatedString("(34) 99999-0000")) == true
+                flowSettle()
+                assertFalse("campo Telefone não pode aceitar texto novo enquanto grava", aceitouTelefone)
+                assertEquals("(34) 99210-5060", activity.flowEditableText("Telefone"))
+            } finally {
+                soltar.countDown()
+            }
+
+            activity.flowAssertShownOnlyInsideOverlay("Não foi possível salvar. Seus dados anteriores foram preservados.")
+            awaitFlowCondition("Salvar cliente precisa voltar a habilitar depois de terminar") {
+                !activity.flowIsDisabled("Salvar cliente")
+            }
+
+            activity.flowSetText("Nome", "Vinícius Rocha")
+            activity.flowSetText("Telefone", "(34) 99210-7080")
+            assertEquals("Vinícius Rocha", activity.flowEditableText("Nome"))
+            assertEquals("(34) 99210-7080", activity.flowEditableText("Telefone"))
+
+            dbLocal.openHelper.writableDatabase.execSQL("DROP TRIGGER IF EXISTS fail_clients_ins_busy")
+            dbLocal.openHelper.writableDatabase.execSQL("DROP TRIGGER IF EXISTS fail_clients_upd_busy")
+            activity.flowClick("Salvar cliente")
+            val saved = awaitFlowDb(
+                { dbLocal.dao().client("c-trava-edit") },
+                { it?.name == "Vinícius Rocha" && it.phone == "(34) 99210-7080" },
+            )
+            assertEquals("Vinícius Rocha", saved?.name)
+            assertEquals("(34) 99210-7080", saved?.phone)
+            activity.flowShows("Cliente salvo.", "Vinícius Rocha")
         } finally {
             soltar.countDown()
             encerrarFlowLocal(dbLocal)

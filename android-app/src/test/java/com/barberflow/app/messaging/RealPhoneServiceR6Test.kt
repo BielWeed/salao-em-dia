@@ -3026,4 +3026,829 @@ class RealPhoneServiceR6Test {
             keysDir.deleteRecursively()
         }
     }
+
+    // ---------- Releitura tardia da bandeja e exceção em matchesBatch ----------
+
+    @Test(timeout = 60_000)
+    fun `tray unreadable on all three attempts recovers on late sweep and delivers one reply`() = runBlocking {
+        File(context.noBackupFilesDir, "activation.v1").delete()
+        ActivationRuntime.resetForTest()
+        val keysDir = File(context.cacheDir, "late1-keys-${System.nanoTime()}").apply { mkdirs() }
+        Settings.Secure.putString(context.contentResolver, Settings.Secure.ANDROID_ID, "0123456789abcdef")
+        val keys = TestKeys(keysDir)
+        val deviceId = DeviceCode.deviceIdFor("0123456789abcdef", context.packageName)
+        val activation = ActivationRuntime.newController(context, keys.verifier)
+        activation.initialize()
+        assertEquals(ActivationResult.ACTIVATED, activation.activate(keys.issuer().issue(deviceId)))
+        ActivationRuntime.setForTest(activation)
+
+        val settings = MessagingSettings(context).apply {
+            setListenerConnected(false)
+            clearLocalData()
+            operationalEnabled = true
+            paused = false
+        }
+        val memoryDb = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java).build().also {
+            it.openHelper.writableDatabase
+        }
+        val controller = Robolectric.buildService(WhatsAppNotificationService::class.java).create()
+        try {
+            val dao = memoryDb.dao()
+            dao.saveSettings(BotSettingsEntity(paused = true))
+            dao.saveClient(ClientEntity("client-late1", "Caio Ferraz", ""))
+            dao.saveService(ServiceEntity("cut", "Corte", 30, 1990))
+            dao.saveProfessional(ProfessionalEntity("barber", "João"))
+            dao.saveProfessionalService(ProfessionalServiceEntity("barber", "cut")) // Salão: profissional só atende o serviço vinculado
+            for (day in 1..7) {
+                dao.saveWorkingHours(WorkingHoursEntity("day-$day", "barber", day, 0, 24 * 60))
+            }
+
+            val now = System.currentTimeMillis()
+            val self = Person.Builder().setName("Loja").setKey("self").build()
+            val peer = Person.Builder().setName("Caio Ferraz").setKey("peer-late1").build()
+            val actionName = "local.test.reply.late1"
+            val pending = PendingIntent.getBroadcast(context, 61, Intent(actionName), PendingIntent.FLAG_UPDATE_CURRENT)
+            shadowOf(pending).setCreatorPackage("com.whatsapp.w4b")
+            val replyAction = Notification.Action.Builder(null, "Responder", pending)
+                .setSemanticAction(Notification.Action.SEMANTIC_ACTION_REPLY)
+                .addRemoteInput(RemoteInput.Builder("reply").build())
+                .build()
+            val sbn = StatusBarNotification(
+                "com.whatsapp.w4b", "com.whatsapp.w4b", 61, null, 0, 0, 0,
+                Notification.Builder(context, "test")
+                    .setSmallIcon(android.R.drawable.ic_dialog_info)
+                    .setShortcutId("chat-late1")
+                    .addAction(replyAction)
+                    .setStyle(
+                        Notification.MessagingStyle(self)
+                            .setGroupConversation(false)
+                            .addMessage(Notification.MessagingStyle.Message("oi", now - 1_000L, peer)),
+                    )
+                    .build(),
+                Process.myUserHandle(),
+                now - 1_000L,
+            )
+            val parsed = requireNotNull(OperationalNotificationParser.parse("com.whatsapp.w4b", 7L, sbn.notification))
+            val chatId = parsed.identityHash
+            val eventKey = parsed.events.single().eventKey
+
+            val bindings = ConversationBindings(memoryDb)
+            bindings.observe(chatId, "Caio Ferraz", now - 30_000L)
+            assertTrue(bindings.link(chatId, "client-late1"))
+            assertTrue(bindings.resume(chatId, 0))
+
+            val service = controller.get()
+            service.databaseProvider = { memoryDb }
+            service.profileSerialProvider = { 7L }
+            service.replyPacing = ReplyPacing.None
+            service.reconnectSweepRetryDelaysMs = listOf(80L, 160L)
+            service.activeNotificationsProvider = { emptyArray() }
+            service.onListenerConnected()
+
+            // As 3 leituras das tentativas normais falham; a partir da 4ª (releitura tardia), a bandeja volta.
+            val reads = AtomicInteger(0)
+            service.activeNotificationsProvider = {
+                if (reads.incrementAndGet() <= 3) null else arrayOf(sbn)
+            }
+
+            service.onNotificationPosted(sbn)
+            withTimeout(15_000) {
+                while (shadowOf(context).broadcastIntents.none { it.action == actionName } ||
+                    dao.outboxMessage("reply:$eventKey")?.state != "SENT"
+                ) {
+                    delay(50)
+                }
+            }
+            delay(400)
+
+            val sent = shadowOf(context).broadcastIntents.filter { it.action == actionName }
+            assertTrue("as 3 leituras iniciais falharam antes da releitura tardia: ${reads.get()}", reads.get() >= 4)
+            assertEquals("o cliente deve receber exatamente uma resposta", 1, sent.size)
+            assertEquals("SENT", dao.outboxMessage("reply:$eventKey")?.state)
+            assertFalse(settings.paused)
+        } finally {
+            controller.destroy()
+            memoryDb.close()
+            settings.setListenerConnected(false)
+            settings.clearLocalData()
+            ActivationRuntime.resetForTest()
+            File(context.noBackupFilesDir, "activation.v1").delete()
+            keysDir.deleteRecursively()
+        }
+    }
+
+    @Test(timeout = 60_000)
+    fun `runtime exception in matchesBatch on first read retries and delivers reply on second read`() = runBlocking {
+        File(context.noBackupFilesDir, "activation.v1").delete()
+        ActivationRuntime.resetForTest()
+        val keysDir = File(context.cacheDir, "matches2-keys-${System.nanoTime()}").apply { mkdirs() }
+        Settings.Secure.putString(context.contentResolver, Settings.Secure.ANDROID_ID, "0123456789abcdef")
+        val keys = TestKeys(keysDir)
+        val deviceId = DeviceCode.deviceIdFor("0123456789abcdef", context.packageName)
+        val activation = ActivationRuntime.newController(context, keys.verifier)
+        activation.initialize()
+        assertEquals(ActivationResult.ACTIVATED, activation.activate(keys.issuer().issue(deviceId)))
+        ActivationRuntime.setForTest(activation)
+
+        val settings = MessagingSettings(context).apply {
+            setListenerConnected(false)
+            clearLocalData()
+            operationalEnabled = true
+            paused = false
+        }
+        val memoryDb = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java).build().also {
+            it.openHelper.writableDatabase
+        }
+        val controller = Robolectric.buildService(WhatsAppNotificationService::class.java).create()
+        try {
+            val dao = memoryDb.dao()
+            dao.saveSettings(BotSettingsEntity(paused = true))
+            dao.saveClient(ClientEntity("client-matches2", "Daniel Moura", ""))
+            dao.saveService(ServiceEntity("cut", "Corte", 30, 1990))
+            dao.saveProfessional(ProfessionalEntity("barber", "João"))
+            dao.saveProfessionalService(ProfessionalServiceEntity("barber", "cut")) // Salão: profissional só atende o serviço vinculado
+            for (day in 1..7) {
+                dao.saveWorkingHours(WorkingHoursEntity("day-$day", "barber", day, 0, 24 * 60))
+            }
+
+            val now = System.currentTimeMillis()
+            val self = Person.Builder().setName("Loja").setKey("self").build()
+            val peer = Person.Builder().setName("Daniel Moura").setKey("peer-matches2").build()
+            val actionName = "local.test.reply.matches2"
+            val pending = PendingIntent.getBroadcast(context, 62, Intent(actionName), PendingIntent.FLAG_UPDATE_CURRENT)
+            shadowOf(pending).setCreatorPackage("com.whatsapp.w4b")
+            val replyAction = Notification.Action.Builder(null, "Responder", pending)
+                .setSemanticAction(Notification.Action.SEMANTIC_ACTION_REPLY)
+                .addRemoteInput(RemoteInput.Builder("reply").build())
+                .build()
+            val sbn = StatusBarNotification(
+                "com.whatsapp.w4b", "com.whatsapp.w4b", 62, null, 0, 0, 0,
+                Notification.Builder(context, "test")
+                    .setSmallIcon(android.R.drawable.ic_dialog_info)
+                    .setShortcutId("chat-matches2")
+                    .addAction(replyAction)
+                    .setStyle(
+                        Notification.MessagingStyle(self)
+                            .setGroupConversation(false)
+                            .addMessage(Notification.MessagingStyle.Message("oi", now - 1_000L, peer)),
+                    )
+                    .build(),
+                Process.myUserHandle(),
+                now - 1_000L,
+            )
+            val parsed = requireNotNull(OperationalNotificationParser.parse("com.whatsapp.w4b", 7L, sbn.notification))
+            val chatId = parsed.identityHash
+            val eventKey = parsed.events.single().eventKey
+
+            val bindings = ConversationBindings(memoryDb)
+            bindings.observe(chatId, "Daniel Moura", now - 30_000L)
+            assertTrue(bindings.link(chatId, "client-matches2"))
+            assertTrue(bindings.resume(chatId, 0))
+
+            val service = controller.get()
+            service.databaseProvider = { memoryDb }
+            service.profileSerialProvider = { 7L }
+            service.replyPacing = ReplyPacing.None
+            // Espera longa na releitura tardia garante que a resposta veio da 2ª tentativa normal (1 s), não do sweep.
+            service.reconnectSweepRetryDelaysMs = listOf(60_000L)
+            service.activeNotificationsProvider = { emptyArray() }
+            service.onListenerConnected()
+
+            // 1ª chamada: handlePosted (enfileira); 2ª chamada: 1ª leitura em matchesBatch (lança); 3ª+: funciona.
+            val serialCalls = AtomicInteger(0)
+            service.profileSerialProvider = {
+                if (serialCalls.incrementAndGet() == 2) throw RuntimeException("falha transitória ao ler perfil")
+                7L
+            }
+            service.activeNotificationsProvider = { arrayOf(sbn) }
+
+            service.onNotificationPosted(sbn)
+            withTimeout(10_000) {
+                while (shadowOf(context).broadcastIntents.none { it.action == actionName } ||
+                    dao.outboxMessage("reply:$eventKey")?.state != "SENT"
+                ) {
+                    delay(50)
+                }
+            }
+            delay(300)
+
+            val sent = shadowOf(context).broadcastIntents.filter { it.action == actionName }
+            assertTrue("matchesBatch deve ter tentado novamente após a exceção: ${serialCalls.get()}", serialCalls.get() >= 3)
+            assertEquals("cliente deve receber uma resposta na segunda leitura", 1, sent.size)
+            assertEquals("SENT", dao.outboxMessage("reply:$eventKey")?.state)
+            assertFalse(settings.paused)
+        } finally {
+            controller.destroy()
+            memoryDb.close()
+            settings.setListenerConnected(false)
+            settings.clearLocalData()
+            ActivationRuntime.resetForTest()
+            File(context.noBackupFilesDir, "activation.v1").delete()
+            keysDir.deleteRecursively()
+        }
+    }
+
+    @Test(timeout = 60_000)
+    fun `owner reply before late sweep prevents robot from answering when tray recovers`() = runBlocking {
+        File(context.noBackupFilesDir, "activation.v1").delete()
+        ActivationRuntime.resetForTest()
+        val keysDir = File(context.cacheDir, "late4-keys-${System.nanoTime()}").apply { mkdirs() }
+        Settings.Secure.putString(context.contentResolver, Settings.Secure.ANDROID_ID, "0123456789abcdef")
+        val keys = TestKeys(keysDir)
+        val deviceId = DeviceCode.deviceIdFor("0123456789abcdef", context.packageName)
+        val activation = ActivationRuntime.newController(context, keys.verifier)
+        activation.initialize()
+        assertEquals(ActivationResult.ACTIVATED, activation.activate(keys.issuer().issue(deviceId)))
+        ActivationRuntime.setForTest(activation)
+
+        val settings = MessagingSettings(context).apply {
+            setListenerConnected(false)
+            clearLocalData()
+            operationalEnabled = true
+            paused = false
+        }
+        val memoryDb = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java).build().also {
+            it.openHelper.writableDatabase
+        }
+        val controller = Robolectric.buildService(WhatsAppNotificationService::class.java).create()
+        try {
+            val dao = memoryDb.dao()
+            dao.saveSettings(BotSettingsEntity(paused = true))
+            dao.saveClient(ClientEntity("client-late4", "Eduardo Ramos", ""))
+            dao.saveService(ServiceEntity("cut", "Corte", 30, 1990))
+            dao.saveProfessional(ProfessionalEntity("barber", "João"))
+            dao.saveProfessionalService(ProfessionalServiceEntity("barber", "cut")) // Salão: profissional só atende o serviço vinculado
+            for (day in 1..7) {
+                dao.saveWorkingHours(WorkingHoursEntity("day-$day", "barber", day, 0, 24 * 60))
+            }
+
+            val now = System.currentTimeMillis()
+            val self = Person.Builder().setName("Loja").setKey("self").build()
+            val peer = Person.Builder().setName("Eduardo Ramos").setKey("peer-late4").build()
+            val actionName = "local.test.reply.late4"
+            val pending = PendingIntent.getBroadcast(context, 64, Intent(actionName), PendingIntent.FLAG_UPDATE_CURRENT)
+            shadowOf(pending).setCreatorPackage("com.whatsapp.w4b")
+            val replyAction = Notification.Action.Builder(null, "Responder", pending)
+                .setSemanticAction(Notification.Action.SEMANTIC_ACTION_REPLY)
+                .addRemoteInput(RemoteInput.Builder("reply").build())
+                .build()
+            fun makeSbn(vararg messages: Notification.MessagingStyle.Message): StatusBarNotification {
+                val style = Notification.MessagingStyle(self).setGroupConversation(false)
+                messages.forEach { style.addMessage(it) }
+                return StatusBarNotification(
+                    "com.whatsapp.w4b", "com.whatsapp.w4b", 64, null, 0, 0, 0,
+                    Notification.Builder(context, "test")
+                        .setSmallIcon(android.R.drawable.ic_dialog_info)
+                        .setShortcutId("chat-late4")
+                        .addAction(replyAction)
+                        .setStyle(style)
+                        .build(),
+                    Process.myUserHandle(),
+                    messages.last().timestamp,
+                )
+            }
+            val clientSbn = makeSbn(Notification.MessagingStyle.Message("oi", now - 2_000L, peer))
+            val ownerRepliedSbn = makeSbn(
+                Notification.MessagingStyle.Message("oi", now - 2_000L, peer),
+                Notification.MessagingStyle.Message("Pode deixar que eu já te atendo", now - 1_000L, self),
+            )
+            val chatId = requireNotNull(OperationalNotificationParser.parse("com.whatsapp.w4b", 7L, clientSbn.notification)).identityHash
+
+            val bindings = ConversationBindings(memoryDb)
+            bindings.observe(chatId, "Eduardo Ramos", now - 30_000L)
+            assertTrue(bindings.link(chatId, "client-late4"))
+            assertTrue(bindings.resume(chatId, 0))
+
+            val service = controller.get()
+            service.databaseProvider = { memoryDb }
+            service.profileSerialProvider = { 7L }
+            service.replyPacing = ReplyPacing.None
+            service.reconnectSweepRetryDelaysMs = listOf(80L, 160L)
+            service.activeNotificationsProvider = { emptyArray() }
+            service.onListenerConnected()
+
+            // Bandeja falha nas 3 leituras; quando a releitura tardia lê, o dono já respondeu na conversa.
+            val reads = AtomicInteger(0)
+            service.activeNotificationsProvider = {
+                if (reads.incrementAndGet() <= 3) null else arrayOf(ownerRepliedSbn)
+            }
+
+            service.onNotificationPosted(clientSbn)
+            withTimeout(15_000) {
+                while (bindings.get(chatId)?.paused != true) delay(50)
+            }
+            delay(400)
+
+            val sent = shadowOf(context).broadcastIntents.filter { it.action == actionName }
+            assertTrue("a releitura tardia leu a bandeja após as 3 falhas: ${reads.get()}", reads.get() >= 4)
+            assertTrue("fala do dono precisa pausar a conversa", bindings.get(chatId)?.paused == true)
+            assertTrue("robô não pode responder por cima do dono", sent.isEmpty())
+            assertTrue(dao.pendingOutboxForConversation(chatId).isEmpty())
+        } finally {
+            controller.destroy()
+            memoryDb.close()
+            settings.setListenerConnected(false)
+            settings.clearLocalData()
+            ActivationRuntime.resetForTest()
+            File(context.noBackupFilesDir, "activation.v1").delete()
+            keysDir.deleteRecursively()
+        }
+    }
+
+    @Test(timeout = 60_000)
+    fun `two jobs discarded for unreadable tray at the same time run only one late sweep`() = runBlocking {
+        File(context.noBackupFilesDir, "activation.v1").delete()
+        ActivationRuntime.resetForTest()
+        val keysDir = File(context.cacheDir, "late5-keys-${System.nanoTime()}").apply { mkdirs() }
+        Settings.Secure.putString(context.contentResolver, Settings.Secure.ANDROID_ID, "0123456789abcdef")
+        val keys = TestKeys(keysDir)
+        val deviceId = DeviceCode.deviceIdFor("0123456789abcdef", context.packageName)
+        val activation = ActivationRuntime.newController(context, keys.verifier)
+        activation.initialize()
+        assertEquals(ActivationResult.ACTIVATED, activation.activate(keys.issuer().issue(deviceId)))
+        ActivationRuntime.setForTest(activation)
+
+        val settings = MessagingSettings(context).apply {
+            setListenerConnected(false)
+            clearLocalData()
+            operationalEnabled = true
+            paused = false
+        }
+        val memoryDb = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java).build().also {
+            it.openHelper.writableDatabase
+        }
+        val controller = Robolectric.buildService(WhatsAppNotificationService::class.java).create()
+        try {
+            val dao = memoryDb.dao()
+            dao.saveSettings(BotSettingsEntity(paused = true))
+            dao.saveClient(ClientEntity("client-late5a", "Gabriel Rocha", ""))
+            dao.saveClient(ClientEntity("client-late5b", "Henrique Alves", ""))
+
+            val now = System.currentTimeMillis()
+            val self = Person.Builder().setName("Loja").setKey("self").build()
+            fun makeSbn(id: Int, shortcut: String, name: String): StatusBarNotification {
+                val peer = Person.Builder().setName(name).setKey("peer-$shortcut").build()
+                return StatusBarNotification(
+                    "com.whatsapp.w4b", "com.whatsapp.w4b", id, null, 0, 0, 0,
+                    Notification.Builder(context, "test")
+                        .setSmallIcon(android.R.drawable.ic_dialog_info)
+                        .setShortcutId(shortcut)
+                        .setStyle(
+                            Notification.MessagingStyle(self)
+                                .setGroupConversation(false)
+                                .addMessage(Notification.MessagingStyle.Message("oi", now - 1_000L, peer)),
+                        )
+                        .build(),
+                    Process.myUserHandle(),
+                    now - 1_000L,
+                )
+            }
+            val sbnA = makeSbn(65, "chat-late5a", "Gabriel Rocha")
+            val sbnB = makeSbn(66, "chat-late5b", "Henrique Alves")
+            val chatA = requireNotNull(OperationalNotificationParser.parse("com.whatsapp.w4b", 7L, sbnA.notification)).identityHash
+            val chatB = requireNotNull(OperationalNotificationParser.parse("com.whatsapp.w4b", 7L, sbnB.notification)).identityHash
+            val bindings = ConversationBindings(memoryDb)
+            bindings.observe(chatA, "Gabriel Rocha", now - 30_000L)
+            assertTrue(bindings.link(chatA, "client-late5a"))
+            assertTrue(bindings.resume(chatA, 0))
+            bindings.observe(chatB, "Henrique Alves", now - 30_000L)
+            assertTrue(bindings.link(chatB, "client-late5b"))
+            assertTrue(bindings.resume(chatB, 0))
+
+            val service = controller.get()
+            service.databaseProvider = { memoryDb }
+            service.profileSerialProvider = { 7L }
+            service.replyPacing = ReplyPacing.None
+            service.reconnectSweepRetryDelaysMs = listOf(800L, 800L)
+            service.activeNotificationsProvider = { emptyArray() }
+            service.onListenerConnected()
+
+            // 6 primeiras leituras = 3 tentativas de cada um dos 2 trabalhos; a 7ª é a releitura tardia única (encerra ao ler).
+            val reads = AtomicInteger(0)
+            val lateSweepHappened = CompletableDeferred<Unit>()
+            service.activeNotificationsProvider = {
+                if (reads.incrementAndGet() <= 6) {
+                    null
+                } else {
+                    lateSweepHappened.complete(Unit)
+                    emptyArray()
+                }
+            }
+
+            service.onNotificationPosted(sbnA)
+            service.onNotificationPosted(sbnB)
+            withTimeout(15_000) { lateSweepHappened.await() }
+            delay(1_500)
+
+            assertEquals(
+                "dois trabalhos descartados juntos devem disparar apenas uma releitura tardia",
+                7,
+                reads.get(),
+            )
+            assertFalse(settings.paused)
+        } finally {
+            controller.destroy()
+            memoryDb.close()
+            settings.setListenerConnected(false)
+            settings.clearLocalData()
+            ActivationRuntime.resetForTest()
+            File(context.noBackupFilesDir, "activation.v1").delete()
+            keysDir.deleteRecursively()
+        }
+    }
+
+    @Test(timeout = 60_000)
+    fun `tray unreadable between recording and send on last attempt recovers on late sweep and delivers one reply`() = runBlocking {
+        File(context.noBackupFilesDir, "activation.v1").delete()
+        ActivationRuntime.resetForTest()
+        val keysDir = File(context.cacheDir, "late-post-keys-${System.nanoTime()}").apply { mkdirs() }
+        Settings.Secure.putString(context.contentResolver, Settings.Secure.ANDROID_ID, "0123456789abcdef")
+        val keys = TestKeys(keysDir)
+        val deviceId = DeviceCode.deviceIdFor("0123456789abcdef", context.packageName)
+        val activation = ActivationRuntime.newController(context, keys.verifier)
+        activation.initialize()
+        assertEquals(ActivationResult.ACTIVATED, activation.activate(keys.issuer().issue(deviceId)))
+        ActivationRuntime.setForTest(activation)
+
+        val settings = MessagingSettings(context).apply {
+            setListenerConnected(false)
+            clearLocalData()
+            operationalEnabled = true
+            paused = false
+        }
+        val memoryDb = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java).build().also {
+            it.openHelper.writableDatabase
+        }
+        val controller = Robolectric.buildService(WhatsAppNotificationService::class.java).create()
+        try {
+            val dao = memoryDb.dao()
+            dao.saveSettings(BotSettingsEntity(paused = true))
+            dao.saveClient(ClientEntity("client-late-post", "Felipe Duarte", ""))
+            dao.saveService(ServiceEntity("cut", "Corte", 30, 1990))
+            dao.saveProfessional(ProfessionalEntity("barber", "João"))
+            dao.saveProfessionalService(ProfessionalServiceEntity("barber", "cut")) // Salão: profissional só atende o serviço vinculado
+            for (day in 1..7) {
+                dao.saveWorkingHours(WorkingHoursEntity("day-$day", "barber", day, 0, 24 * 60))
+            }
+
+            val now = System.currentTimeMillis()
+            val self = Person.Builder().setName("Loja").setKey("self").build()
+            val peer = Person.Builder().setName("Felipe Duarte").setKey("peer-late-post").build()
+            val actionName = "local.test.reply.late.post"
+            val pending = PendingIntent.getBroadcast(context, 67, Intent(actionName), PendingIntent.FLAG_UPDATE_CURRENT)
+            shadowOf(pending).setCreatorPackage("com.whatsapp.w4b")
+            val replyAction = Notification.Action.Builder(null, "Responder", pending)
+                .setSemanticAction(Notification.Action.SEMANTIC_ACTION_REPLY)
+                .addRemoteInput(RemoteInput.Builder("reply").build())
+                .build()
+            val sbn = StatusBarNotification(
+                "com.whatsapp.w4b", "com.whatsapp.w4b", 67, null, 0, 0, 0,
+                Notification.Builder(context, "test")
+                    .setSmallIcon(android.R.drawable.ic_dialog_info)
+                    .setShortcutId("chat-late-post")
+                    .addAction(replyAction)
+                    .setStyle(
+                        Notification.MessagingStyle(self)
+                            .setGroupConversation(false)
+                            .addMessage(Notification.MessagingStyle.Message("oi", now - 1_000L, peer)),
+                    )
+                    .build(),
+                Process.myUserHandle(),
+                now - 1_000L,
+            )
+            val parsed = requireNotNull(OperationalNotificationParser.parse("com.whatsapp.w4b", 7L, sbn.notification))
+            val chatId = parsed.identityHash
+            val eventKey = parsed.events.single().eventKey
+
+            val bindings = ConversationBindings(memoryDb)
+            bindings.observe(chatId, "Felipe Duarte", now - 30_000L)
+            assertTrue(bindings.link(chatId, "client-late-post"))
+            assertTrue(bindings.resume(chatId, 0))
+
+            val service = controller.get()
+            service.databaseProvider = { memoryDb }
+            service.profileSerialProvider = { 7L }
+            service.replyPacing = ReplyPacing.None
+            service.reconnectSweepRetryDelaysMs = listOf(80L, 160L)
+            service.activeNotificationsProvider = { emptyArray() }
+            service.onListenerConnected()
+
+            // As duas primeiras leituras falham e gastam as tentativas rápidas; depois falha só a que acontece dentro do envio
+            // (reconhecida pela pilha, não pela contagem), quando a mensagem já está gravada. A seguinte é a releitura tardia.
+            val reads = AtomicInteger(0)
+            val sendReadFailed = AtomicBoolean(false)
+            val stateCaptured = AtomicBoolean(false)
+            val inboundBeforeSweep = AtomicBoolean(false)
+            val outboxStateBeforeSweep = AtomicReference<String?>(null)
+            val outboxAttemptsBeforeSweep = AtomicInteger(-1)
+            service.activeNotificationsProvider = {
+                val n = reads.incrementAndGet()
+                if (sendReadFailed.get() && stateCaptured.compareAndSet(false, true)) {
+                    val sqlite = memoryDb.openHelper.writableDatabase
+                    inboundBeforeSweep.set(
+                        sqlite.query(
+                            androidx.sqlite.db.SimpleSQLiteQuery(
+                                "SELECT 1 FROM inbound_events WHERE eventKey = ? LIMIT 1",
+                                arrayOf<Any>(eventKey),
+                            ),
+                        ).use { cursor -> cursor.moveToFirst() },
+                    )
+                    sqlite.query(
+                        androidx.sqlite.db.SimpleSQLiteQuery(
+                            "SELECT state, attempts FROM outbox WHERE id = ? LIMIT 1",
+                            arrayOf<Any>("reply:$eventKey"),
+                        ),
+                    ).use { cursor ->
+                        if (cursor.moveToFirst()) {
+                            outboxStateBeforeSweep.set(cursor.getString(0))
+                            outboxAttemptsBeforeSweep.set(cursor.getInt(1))
+                        }
+                    }
+                }
+                val insideSend = Throwable().stackTrace.any { it.className.contains("OperationalAndroidAdapter") }
+                when {
+                    n <= 2 -> null
+                    insideSend && sendReadFailed.compareAndSet(false, true) -> null
+                    else -> arrayOf(sbn)
+                }
+            }
+
+            service.onNotificationPosted(sbn)
+            withTimeout(15_000) {
+                while (shadowOf(context).broadcastIntents.none { it.action == actionName } ||
+                    dao.outboxMessage("reply:$eventKey")?.state != "SENT"
+                ) {
+                    delay(50)
+                }
+            }
+            delay(400)
+
+            val sent = shadowOf(context).broadcastIntents.filter { it.action == actionName }
+            assertTrue("a mensagem já devia estar em inbound_events antes da releitura tardia", inboundBeforeSweep.get())
+            assertEquals("a resposta devia estar PENDING no outbox antes da releitura tardia", "PENDING", outboxStateBeforeSweep.get())
+            assertEquals("a leitura que falhou no envio deixa attempts=1 antes da releitura tardia", 1, outboxAttemptsBeforeSweep.get())
+            assertTrue("a leitura dentro do envio precisa ter falhado", sendReadFailed.get())
+            assertEquals("o cliente deve receber exatamente uma resposta", 1, sent.size)
+            assertEquals("SENT", dao.outboxMessage("reply:$eventKey")?.state)
+            assertFalse(settings.paused)
+        } finally {
+            controller.destroy()
+            memoryDb.close()
+            settings.setListenerConnected(false)
+            settings.clearLocalData()
+            ActivationRuntime.resetForTest()
+            File(context.noBackupFilesDir, "activation.v1").delete()
+            keysDir.deleteRecursively()
+        }
+    }
+
+    @Test(timeout = 60_000)
+    fun `flapping tray advances second late sweep to next delay instead of restarting from first`() = runBlocking {
+        File(context.noBackupFilesDir, "activation.v1").delete()
+        ActivationRuntime.resetForTest()
+        val keysDir = File(context.cacheDir, "flap1-keys-${System.nanoTime()}").apply { mkdirs() }
+        Settings.Secure.putString(context.contentResolver, Settings.Secure.ANDROID_ID, "0123456789abcdef")
+        val keys = TestKeys(keysDir)
+        val deviceId = DeviceCode.deviceIdFor("0123456789abcdef", context.packageName)
+        val activation = ActivationRuntime.newController(context, keys.verifier)
+        activation.initialize()
+        assertEquals(ActivationResult.ACTIVATED, activation.activate(keys.issuer().issue(deviceId)))
+        ActivationRuntime.setForTest(activation)
+
+        val settings = MessagingSettings(context).apply {
+            setListenerConnected(false)
+            clearLocalData()
+            operationalEnabled = true
+            paused = false
+        }
+        val memoryDb = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java).build().also {
+            it.openHelper.writableDatabase
+        }
+        val controller = Robolectric.buildService(WhatsAppNotificationService::class.java).create()
+        try {
+            val dao = memoryDb.dao()
+            dao.saveSettings(BotSettingsEntity(paused = true))
+            dao.saveClient(ClientEntity("client-flap1", "Gustavo Neves", ""))
+            dao.saveService(ServiceEntity("cut", "Corte", 30, 1990))
+            dao.saveProfessional(ProfessionalEntity("barber", "João"))
+            dao.saveProfessionalService(ProfessionalServiceEntity("barber", "cut")) // Salão: profissional só atende o serviço vinculado
+            for (day in 1..7) {
+                dao.saveWorkingHours(WorkingHoursEntity("day-$day", "barber", day, 0, 24 * 60))
+            }
+
+            val now = System.currentTimeMillis()
+            val self = Person.Builder().setName("Loja").setKey("self").build()
+            val peer = Person.Builder().setName("Gustavo Neves").setKey("peer-flap1").build()
+            val actionName = "local.test.reply.flap1"
+            val pending = PendingIntent.getBroadcast(context, 68, Intent(actionName), PendingIntent.FLAG_UPDATE_CURRENT)
+            shadowOf(pending).setCreatorPackage("com.whatsapp.w4b")
+            val replyAction = Notification.Action.Builder(null, "Responder", pending)
+                .setSemanticAction(Notification.Action.SEMANTIC_ACTION_REPLY)
+                .addRemoteInput(RemoteInput.Builder("reply").build())
+                .build()
+            val sbn = StatusBarNotification(
+                "com.whatsapp.w4b", "com.whatsapp.w4b", 68, null, 0, 0, 0,
+                Notification.Builder(context, "test")
+                    .setSmallIcon(android.R.drawable.ic_dialog_info)
+                    .setShortcutId("chat-flap1")
+                    .addAction(replyAction)
+                    .setStyle(
+                        Notification.MessagingStyle(self)
+                            .setGroupConversation(false)
+                            .addMessage(Notification.MessagingStyle.Message("oi", now - 1_000L, peer)),
+                    )
+                    .build(),
+                Process.myUserHandle(),
+                now - 1_000L,
+            )
+            val chatId = requireNotNull(OperationalNotificationParser.parse("com.whatsapp.w4b", 7L, sbn.notification)).identityHash
+            val bindings = ConversationBindings(memoryDb)
+            bindings.observe(chatId, "Gustavo Neves", now - 30_000L)
+            assertTrue(bindings.link(chatId, "client-flap1"))
+            assertTrue(bindings.resume(chatId, 0))
+
+            val service = controller.get()
+            service.databaseProvider = { memoryDb }
+            service.profileSerialProvider = { 7L }
+            service.replyPacing = ReplyPacing.None
+            service.reconnectSweepRetryDelaysMs = listOf(50L, 60_000L, 60_000L)
+            service.activeNotificationsProvider = { emptyArray() }
+            service.onListenerConnected()
+
+            // 1..3: 1º esgotamento -> releitura boa na 4ª (50 ms); 5..7: 2º esgotamento -> próxima releitura parte de 60 s.
+            val reads = AtomicInteger(0)
+            val firstGoodSweep = CompletableDeferred<Unit>()
+            val secondExhaustion = CompletableDeferred<Unit>()
+            service.activeNotificationsProvider = {
+                when (reads.incrementAndGet()) {
+                    4 -> {
+                        firstGoodSweep.complete(Unit)
+                        arrayOf(sbn)
+                    }
+                    7 -> {
+                        secondExhaustion.complete(Unit)
+                        null
+                    }
+                    else -> null
+                }
+            }
+
+            service.onNotificationPosted(sbn)
+            withTimeout(15_000) { firstGoodSweep.await() }
+            withTimeout(15_000) { secondExhaustion.await() }
+            delay(400)
+
+            assertEquals(
+                "segunda releitura deve partir da espera de 60 s, sem nova leitura em pouco tempo",
+                7,
+                reads.get(),
+            )
+            assertTrue(
+                "nenhuma resposta deve sair enquanto a bandeja segue oscilando",
+                shadowOf(context).broadcastIntents.none { it.action == actionName },
+            )
+            assertFalse(settings.paused)
+        } finally {
+            controller.destroy()
+            memoryDb.close()
+            settings.setListenerConnected(false)
+            settings.clearLocalData()
+            ActivationRuntime.resetForTest()
+            File(context.noBackupFilesDir, "activation.v1").delete()
+            keysDir.deleteRecursively()
+        }
+    }
+
+    @Test(timeout = 60_000)
+    fun `flapping tray resets late sweep to first delay after more than ten minutes on service clock`() = runBlocking {
+        File(context.noBackupFilesDir, "activation.v1").delete()
+        ActivationRuntime.resetForTest()
+        val keysDir = File(context.cacheDir, "flap2-keys-${System.nanoTime()}").apply { mkdirs() }
+        Settings.Secure.putString(context.contentResolver, Settings.Secure.ANDROID_ID, "0123456789abcdef")
+        val keys = TestKeys(keysDir)
+        val deviceId = DeviceCode.deviceIdFor("0123456789abcdef", context.packageName)
+        val activation = ActivationRuntime.newController(context, keys.verifier)
+        activation.initialize()
+        assertEquals(ActivationResult.ACTIVATED, activation.activate(keys.issuer().issue(deviceId)))
+        ActivationRuntime.setForTest(activation)
+
+        val settings = MessagingSettings(context).apply {
+            setListenerConnected(false)
+            clearLocalData()
+            operationalEnabled = true
+            paused = false
+        }
+        val memoryDb = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java).build().also {
+            it.openHelper.writableDatabase
+        }
+        val controller = Robolectric.buildService(WhatsAppNotificationService::class.java).create()
+        try {
+            val dao = memoryDb.dao()
+            dao.saveSettings(BotSettingsEntity(paused = true))
+            dao.saveClient(ClientEntity("client-flap2", "Rafael Mendes", ""))
+            dao.saveService(ServiceEntity("cut", "Corte", 30, 1990))
+            dao.saveProfessional(ProfessionalEntity("barber", "João"))
+            dao.saveProfessionalService(ProfessionalServiceEntity("barber", "cut")) // Salão: profissional só atende o serviço vinculado
+            for (day in 1..7) {
+                dao.saveWorkingHours(WorkingHoursEntity("day-$day", "barber", day, 0, 24 * 60))
+            }
+
+            val fakeClock = AtomicLong(System.currentTimeMillis())
+            val baseNow = fakeClock.get()
+            val self = Person.Builder().setName("Loja").setKey("self").build()
+            val peer = Person.Builder().setName("Rafael Mendes").setKey("peer-flap2").build()
+            val actionName = "local.test.reply.flap2"
+            val pending = PendingIntent.getBroadcast(context, 69, Intent(actionName), PendingIntent.FLAG_UPDATE_CURRENT)
+            shadowOf(pending).setCreatorPackage("com.whatsapp.w4b")
+            val replyAction = Notification.Action.Builder(null, "Responder", pending)
+                .setSemanticAction(Notification.Action.SEMANTIC_ACTION_REPLY)
+                .addRemoteInput(RemoteInput.Builder("reply").build())
+                .build()
+            val sbn = StatusBarNotification(
+                "com.whatsapp.w4b", "com.whatsapp.w4b", 69, null, 0, 0, 0,
+                Notification.Builder(context, "test")
+                    .setSmallIcon(android.R.drawable.ic_dialog_info)
+                    .setShortcutId("chat-flap2")
+                    .addAction(replyAction)
+                    .setStyle(
+                        Notification.MessagingStyle(self)
+                            .setGroupConversation(false)
+                            .addMessage(Notification.MessagingStyle.Message("oi", baseNow - 1_000L, peer)),
+                    )
+                    .build(),
+                Process.myUserHandle(),
+                baseNow - 1_000L,
+            )
+            val parsed = requireNotNull(OperationalNotificationParser.parse("com.whatsapp.w4b", 7L, sbn.notification))
+            val chatId = parsed.identityHash
+            val eventKey = parsed.events.single().eventKey
+
+            val bindings = ConversationBindings(memoryDb)
+            bindings.observe(chatId, "Rafael Mendes", baseNow - 30_000L)
+            assertTrue(bindings.link(chatId, "client-flap2"))
+            assertTrue(bindings.resume(chatId, 0))
+
+            val service = controller.get()
+            service.clock = { fakeClock.get() }
+            service.databaseProvider = { memoryDb }
+            service.profileSerialProvider = { 7L }
+            service.replyPacing = ReplyPacing.None
+            service.reconnectSweepRetryDelaysMs = listOf(50L, 60_000L, 60_000L)
+            service.activeNotificationsProvider = { emptyArray() }
+            service.onListenerConnected()
+
+            // 1..3: 1º esgotamento -> 4: 1ª releitura boa (grava lastGoodSweepAt = baseNow e reenfileira);
+            // 5: já depois de lastGoodSweepAt gravado, adianta o relógio em 11 min (> 10 min de memória, <= 30 min de validade);
+            // 5..7: 2º esgotamento -> volta para a 1ª espera (50 ms) e recupera na 8ª leitura.
+            val reads = AtomicInteger(0)
+            val secondExhaustion = CompletableDeferred<Unit>()
+            val secondSweepRead = CompletableDeferred<Unit>()
+            service.activeNotificationsProvider = {
+                when (reads.incrementAndGet()) {
+                    1, 2, 3 -> null
+                    4 -> arrayOf(sbn)
+                    5 -> {
+                        fakeClock.addAndGet(11 * 60_000L)
+                        null
+                    }
+                    6 -> null
+                    7 -> {
+                        secondExhaustion.complete(Unit)
+                        null
+                    }
+                    8 -> {
+                        secondSweepRead.complete(Unit)
+                        arrayOf(sbn)
+                    }
+                    else -> arrayOf(sbn)
+                }
+            }
+
+            service.onNotificationPosted(sbn)
+            withTimeout(15_000) { secondExhaustion.await() }
+            withTimeout(5_000) { secondSweepRead.await() }
+            withTimeout(5_000) {
+                while (shadowOf(context).broadcastIntents.none { it.action == actionName } ||
+                    dao.outboxMessage("reply:$eventKey")?.state != "SENT"
+                ) {
+                    delay(50)
+                }
+            }
+            delay(300)
+
+            val sent = shadowOf(context).broadcastIntents.filter { it.action == actionName }
+            assertTrue("a segunda releitura deve voltar para a primeira espera (50 ms): ${reads.get()}", reads.get() >= 8)
+            assertEquals("o cliente deve receber exatamente uma resposta após a segunda releitura", 1, sent.size)
+            assertEquals("SENT", dao.outboxMessage("reply:$eventKey")?.state)
+            assertFalse(settings.paused)
+        } finally {
+            controller.destroy()
+            memoryDb.close()
+            settings.setListenerConnected(false)
+            settings.clearLocalData()
+            ActivationRuntime.resetForTest()
+            File(context.noBackupFilesDir, "activation.v1").delete()
+            keysDir.deleteRecursively()
+        }
+    }
 }

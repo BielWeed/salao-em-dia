@@ -327,6 +327,44 @@ class MessagingSafetyTest {
         assertEquals("Nenhum evento", settings.lastDiagnostic)
         assertEquals(0L, settings.lastDiagnosticAt)
     }
+
+    @Test fun `recordUnsentConfirmationWarningIfNew records once per outbox id and never repeats already warned ids`() {
+        var clock = 1_700_000_001_000L
+        val settings = MessagingSettings(context, now = { clock }).apply {
+            operationalEnabled = true
+            paused = false
+        }
+        val expectedMateus =
+            "A resposta para Mateus Silva já foi gravada na agenda, mas não foi enviada. Confira a conversa no WhatsApp."
+
+        assertTrue(settings.recordUnsentConfirmationWarningIfNew("Mateus Silva", listOf("reply:c1")))
+        assertTrue(settings.isConfirmationWarningRecorded("reply:c1"))
+        assertEquals(listOf(DismissedConfirmationWarning(expectedMateus, 1_700_000_001_000L)), settings.dismissedConfirmationWarnings)
+        assertEquals(expectedMateus, settings.lastDiagnostic)
+
+        // Repetir o mesmo outboxId não atualiza o aviso nem sobrescreve o diagnóstico.
+        clock = 1_700_000_002_000L
+        settings.diagnostic("Outro evento")
+        assertFalse(settings.recordUnsentConfirmationWarningIfNew("Mateus Silva", listOf("reply:c1")))
+        assertEquals(listOf(DismissedConfirmationWarning(expectedMateus, 1_700_000_001_000L)), settings.dismissedConfirmationWarnings)
+        assertEquals("Outro evento", settings.lastDiagnostic)
+
+        // Mesmo depois de "Já conferi", o mesmo outboxId continua marcado e não gera aviso repetido.
+        assertEquals(1, settings.clearDismissedConfirmationWarnings())
+        assertFalse(settings.recordUnsentConfirmationWarningIfNew("Mateus Silva", listOf("reply:c1")))
+        assertTrue(settings.dismissedConfirmationWarnings.isEmpty())
+
+        // Novo outboxId no mesmo cliente grava normalmente; cliente vazio usa "cliente".
+        assertTrue(settings.recordUnsentConfirmationWarningIfNew("Mateus Silva", listOf("reply:c1", "reply:c2")))
+        assertTrue(settings.isConfirmationWarningRecorded("reply:c2"))
+        assertEquals(listOf(DismissedConfirmationWarning(expectedMateus, 1_700_000_002_000L)), settings.dismissedConfirmationWarnings)
+
+        clock = 1_700_000_003_000L
+        assertTrue(settings.recordUnsentConfirmationWarningIfNew(null, listOf("reply:c3")))
+        val expectedGenerico =
+            "A resposta para cliente já foi gravada na agenda, mas não foi enviada. Confira a conversa no WhatsApp."
+        assertEquals(expectedGenerico, settings.dismissedConfirmationWarnings.first().message)
+    }
     @Test fun `operational repeated failures pause and successful send resets failures`() {
         val settings = enabled()
         repeat(2) { settings.recordOperationalResult(SendResult.Failed("internal detail")) }

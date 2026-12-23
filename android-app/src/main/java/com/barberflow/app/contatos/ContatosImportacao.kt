@@ -14,6 +14,7 @@ import com.barberflow.app.data.ClientEntity
 import com.barberflow.app.data.DataMaintenanceLock
 import com.barberflow.app.data.InboundEventEntity
 import com.barberflow.app.data.MessagingBindingEntity
+import com.barberflow.app.data.OutboxEntity
 import java.util.UUID
 import java.util.concurrent.CancellationException
 import java.util.concurrent.atomic.AtomicInteger
@@ -262,6 +263,7 @@ internal class ContatosImportacao(
     private val novoId: () -> String = { UUID.randomUUID().toString() },
     private val onLeftWaiting: (String) -> Unit = {},
     private val io: CoroutineDispatcher = Dispatchers.IO,
+    private val onCancelledConfirmations: suspend (clientId: String?, confirmations: List<OutboxEntity>) -> Unit = { _, _ -> },
 ) {
     private val trava = Mutex()
     private val dao get() = db.dao()
@@ -301,7 +303,11 @@ internal class ContatosImportacao(
             if (recibo == null) {
                 ResultadoGravacao.Falhou
             } else {
-                avisarOCelular(gravacao.avisos)
+                // O commit já valeu: os avisos externos precisam concluir mesmo se a tela fechar logo em seguida.
+                withContext(NonCancellable) {
+                    avisarOCelular(gravacao.avisos)
+                    avisarConfirmacoesCanceladas(gravacao.confirmacoesCanceladas)
+                }
                 ResultadoGravacao.Gravado(recibo)
             }
         } catch (cancelado: CancellationException) {
@@ -328,6 +334,18 @@ internal class ContatosImportacao(
         }
     }
 
+    private suspend fun avisarConfirmacoesCanceladas(itens: List<Pair<String?, List<OutboxEntity>>>) {
+        for ((clientId, confirmations) in itens) {
+            try {
+                onCancelledConfirmations(clientId, confirmations)
+            } catch (cancelado: CancellationException) {
+                throw cancelado
+            } catch (_: RuntimeException) {
+                // Melhor esforço: o que já foi gravado no banco não volta atrás por falha no aviso.
+            }
+        }
+    }
+
     /** A chave de um nome como ele fica GUARDADO em `clients.source` (cortado em 120), para comparar com o que está gravado. */
     private fun chaveGravada(nome: String): String = contactNameKey(nomeParaOrigem(nome) ?: nome)
 
@@ -348,6 +366,14 @@ internal class ContatosImportacao(
         private val agoraMs: Long,
     ) {
         val avisos = ArrayList<String>()
+        val confirmacoesCanceladas = ArrayList<Pair<String?, List<OutboxEntity>>>()
+        /** Ações desta gravação: só coletam na memória; os avisos externos saem depois de a transação valer. */
+        private val acoesGravacao = ClientesAcoes(
+            db,
+            onCancelledConfirmations = { clientId, confirmations ->
+                confirmacoesCanceladas += clientId to confirmations
+            },
+        )
         private val linhasClientes = ArrayList<LinhaImportacao>()
         private val linhasTelefones = ArrayList<LinhaImportacao>()
         private val linhasBloqueios = ArrayList<LinhaImportacao.Bloqueado>()
@@ -409,6 +435,7 @@ internal class ContatosImportacao(
         private val nomesQueViraramCliente = HashSet<String>()
 
         suspend fun executar(): ReciboImportacao {
+            confirmacoesCanceladas.clear()
             todosClientes = clientes.allClients()
             conversas = clientes.allMessagingBindings()
             jaBloqueadasNoInicio = conversas.filter { !isContactPreBlock(it) && it.blocked }.mapTo(HashSet()) { it.conversationId }
@@ -674,7 +701,7 @@ internal class ContatosImportacao(
                 // Confirmado no próprio cadastro: a conversa já é dele. Se ele pediu o barbeiro, o pedido e o aviso continuam.
                 antes != null -> ConversaDoNovo.LIGADA
                 doNome.isEmpty() -> ConversaDoNovo.NAO_ESCREVEU
-                conversaParaLigar != null && acoes.religarELimpar(conversaParaLigar.conversationId, id, agoraMs) -> {
+                conversaParaLigar != null && acoesGravacao.religarELimpar(conversaParaLigar.conversationId, id, agoraMs) -> {
                     conversasLigadas += conversaParaLigar.conversationId
                     avisos += conversaParaLigar.conversationId
                     ConversaDoNovo.LIGADA
@@ -732,7 +759,7 @@ internal class ContatosImportacao(
             } else {
                 val idsParaBloquear = reais.map { it.conversationId }.filter { it !in fotosPorConversa }
                 // Foto e bloqueio numa transação só (esta): uma mensagem entre os dois não some no desfazer.
-                val novasFotos = if (idsParaBloquear.isEmpty()) emptyList() else acoes.bloquearComFotos(idsParaBloquear)
+                val novasFotos = if (idsParaBloquear.isEmpty()) emptyList() else acoesGravacao.bloquearComFotos(idsParaBloquear)
                 for (foto in novasFotos) {
                     fotosPorConversa[foto.binding.conversationId] = foto
                     avisos += foto.binding.conversationId
@@ -1255,5 +1282,12 @@ internal fun importacaoDosContatos(
     db: AppDatabase,
     onLeftWaiting: (String) -> Unit = {},
     io: CoroutineDispatcher = Dispatchers.IO,
+    onCancelledConfirmations: suspend (clientId: String?, confirmations: List<OutboxEntity>) -> Unit = { _, _ -> },
 ): ContatosImportacao =
-    ContatosImportacao(db, AndroidContatosFonte(context.applicationContext.contentResolver, io), onLeftWaiting = onLeftWaiting, io = io)
+    ContatosImportacao(
+        db,
+        AndroidContatosFonte(context.applicationContext.contentResolver, io),
+        onLeftWaiting = onLeftWaiting,
+        io = io,
+        onCancelledConfirmations = onCancelledConfirmations,
+    )

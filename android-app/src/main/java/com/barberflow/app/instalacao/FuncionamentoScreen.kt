@@ -54,6 +54,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import androidx.room.withTransaction
 import com.barberflow.app.HealthPanel
+import com.barberflow.app.LocalStoreZoneLoaded
 import com.barberflow.app.data.AppDatabase
 import com.barberflow.app.data.BotSettingsEntity
 import com.barberflow.app.data.DataMaintenanceLock
@@ -355,6 +356,7 @@ internal fun FuncionamentoPanel(
         }
     }
 
+    val storeZoneLoaded = LocalStoreZoneLoaded.current
     var timezoneTouched by rememberSaveable { mutableStateOf(false) }
     var selectedZoneId by rememberSaveable { mutableStateOf(zone.id) }
     var pendingTimezoneId by rememberSaveable { mutableStateOf<String?>(null) }
@@ -417,7 +419,8 @@ internal fun FuncionamentoPanel(
 
             GuiaPrimaryStepButton(
                 label = "Salvar horário",
-                enabled = !busy,
+                // Antes de o banco responder, o fuso na tela é o padrão, não o da agenda.
+                enabled = !busy && storeZoneLoaded,
                 onClick = {
                     val chosenZoneId = selectedZoneId.trim()
                     execute {

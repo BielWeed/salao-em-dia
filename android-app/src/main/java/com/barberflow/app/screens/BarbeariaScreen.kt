@@ -1312,6 +1312,7 @@ internal fun BarbeariaScreen(
                     }
                 }
 
+                // readOnly (e não enabled = false) trava edição durante a gravação sem tirar o foco nem piscar cor.
                 OutlinedTextField(
                     value = serviceName,
                     onValueChange = {
@@ -1324,6 +1325,7 @@ internal fun BarbeariaScreen(
                         serviceSheetError = null
                         serviceSheetNotice = null
                     },
+                    readOnly = host.busy,
                     label = { Text("Nome do serviço") },
                     singleLine = true,
                     isError = serviceNameError != null,
@@ -1353,6 +1355,7 @@ internal fun BarbeariaScreen(
                         serviceSheetError = null
                         serviceSheetNotice = null
                     },
+                    readOnly = host.busy,
                     label = { Text("Duração em minutos") },
                     singleLine = true,
                     isError = serviceDurationError,
@@ -1384,6 +1387,7 @@ internal fun BarbeariaScreen(
                         serviceSheetError = null
                         serviceSheetNotice = null
                     },
+                    readOnly = host.busy,
                     label = { Text("Preço em reais") },
                     prefix = { Text("R$ ") },
                     singleLine = true,
@@ -1732,6 +1736,7 @@ internal fun BarbeariaScreen(
                         if (newProNameError != null) newProNameError = null
                         newProSaveError = null
                     },
+                    readOnly = host.busy,
                     label = { Text("Nome do profissional") },
                     singleLine = true,
                     isError = newProNameError != null,

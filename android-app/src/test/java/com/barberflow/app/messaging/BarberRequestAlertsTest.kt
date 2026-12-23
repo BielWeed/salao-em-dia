@@ -16,6 +16,7 @@ import com.barberflow.app.data.AppDatabase
 import com.barberflow.app.data.BotSettingsEntity
 import com.barberflow.app.data.ClientEntity
 import com.barberflow.app.data.DataMaintenanceLock
+import com.barberflow.app.data.OutboxEntity
 import com.barberflow.app.data.ProfessionalEntity
 import com.barberflow.app.data.ServiceEntity
 import com.barberflow.app.data.WorkingHoursEntity
@@ -380,6 +381,23 @@ class BarberRequestAlertsTest {
         val later = OperationalMessageProcessor(db, fake, { true }, now = { real + 2_000L })
         assertEquals(SendResult.Sent, later.process(batch(chat, event("again", "oi", real + 1_000L))))
         assertEquals(2, fake.sent.size)
+    }
+
+    @Test fun `the receiver records an unsent confirmation warning when returning a chat with a pending confirmation`() = runBlocking {
+        processor().process(batch(chat, event("ask", "atendente", clock - 10)))
+        db.dao().enqueue(OutboxEntity("reply:ev-notif-1", chat, "Horário confirmado", "confirm:ev-notif-1|a:apt-notif-1"))
+
+        receive()
+
+        assertNull(posted())
+        assertNull(db.dao().conversation(chat))
+        assertEquals("CANCELLED", db.dao().outboxMessage("reply:ev-notif-1")?.state)
+        val settings = MessagingSettings(context)
+        assertTrue(settings.isConfirmationWarningRecorded("reply:ev-notif-1"))
+        assertEquals(
+            listOf("A resposta para João Silva já foi gravada na agenda, mas não foi enviada. Confira a conversa no WhatsApp."),
+            settings.dismissedConfirmationWarnings.map { it.message },
+        )
     }
 
     @Test fun `the receiver never lifts the owner global pause`() = runBlocking {

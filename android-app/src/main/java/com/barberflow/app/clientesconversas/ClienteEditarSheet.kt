@@ -301,6 +301,7 @@ internal fun ClienteEditarSheet(
                 color = cores.onSurface,
                 modifier = Modifier.semantics { heading() },
             )
+            // readOnly (e não enabled = false) trava edição durante a gravação sem tirar o foco nem piscar cor.
             OutlinedTextField(
                 value = nome,
                 onValueChange = {
@@ -310,6 +311,7 @@ internal fun ClienteEditarSheet(
                     if (erroNome && it.isNotBlank()) erroNome = false
                     erro = null
                 },
+                readOnly = host.busy,
                 label = { Text(ClientesTextos.CAMPO_NOME) },
                 singleLine = true,
                 isError = erroNome,
@@ -331,6 +333,7 @@ internal fun ClienteEditarSheet(
                     if (erroTelefone && isValidClientPhone(it)) erroTelefone = false
                     erro = null
                 },
+                readOnly = host.busy,
                 label = { Text(ClientesTextos.CAMPO_TELEFONE) },
                 // Na edição, telefone vazio mostra "Sem telefone" já no campo (04g). O texto vem de uma transformação visual, e
                 // não de um placeholder, porque o placeholder só aparece com o campo em foco e com a etiqueta levantada.

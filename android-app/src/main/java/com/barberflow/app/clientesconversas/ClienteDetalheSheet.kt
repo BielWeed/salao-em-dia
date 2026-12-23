@@ -410,6 +410,7 @@ internal fun ClienteDetalheSheet(
     onBloqueou: (aviso: String, fotos: List<FotoBloqueio>) -> Unit,
     onBloquearAntes: ((clientId: String, nomeNoWhatsApp: String) -> Unit)? = null,
     dadosCarregados: Boolean = true,
+    sessoesCarregadas: Boolean = true,
 ) {
     val ocupadoAgora by rememberUpdatedState(host.busy)
     val executionState = LocalOperationalExecutionState.current
@@ -436,7 +437,7 @@ internal fun ClienteDetalheSheet(
         else -> Etapa.DETALHE
     }
 
-    LaunchedEffect(dadosCarregados, host.busy, acaoEmCurso, acaoAlvos, detalhe, falhaSeqAoIniciar, executionFailureSeq) {
+    LaunchedEffect(dadosCarregados, sessoesCarregadas, host.busy, acaoEmCurso, acaoAlvos, detalhe, falhaSeqAoIniciar, executionFailureSeq) {
         val acao = acaoEmCurso ?: return@LaunchedEffect
         if (host.busy) return@LaunchedEffect
         if (executionFailureSeq > falhaSeqAoIniciar) {
@@ -447,11 +448,13 @@ internal fun ClienteDetalheSheet(
             }
             return@LaunchedEffect
         }
-        if (!dadosCarregados) return@LaunchedEffect
+        // Só "devolver" depende das sessões: com a leitura delas falhando, as outras ações ainda fecham a folha.
+        if (!dadosCarregados || (acao == "devolver" && !sessoesCarregadas)) return@LaunchedEffect
         val alvos = acaoAlvos.orEmpty().split("\u0000").filter { it.isNotEmpty() }
         val concluida = when (acao) {
             "devolver" -> alvos.singleOrNull()?.let { id -> detalhe.devolverConversaId != id } == true
-            "bloquear" -> alvos.any { it !in detalhe.bloquearConversaIds }
+            // Todos: o robô pode ter bloqueado sozinho só um dos números enquanto o app estava morto.
+            "bloquear" -> alvos.isNotEmpty() && alvos.none { it in detalhe.bloquearConversaIds }
             "desbloquear" -> alvos.any { it !in detalhe.desbloquearConversaIds }
             "separar" -> alvos.singleOrNull()?.let { id -> itens.none { it.id == id } } == true
             "religar" -> alvos.singleOrNull()?.let { id ->

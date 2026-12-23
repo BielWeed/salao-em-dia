@@ -33,6 +33,8 @@ import java.util.concurrent.atomic.AtomicBoolean
 
 internal const val LISTENER_DISCONNECTED_DIAGNOSTIC =
     "Android desligou a leitura de notificações; tentando religar"
+internal const val TRAY_UNREADABLE_EXHAUSTED_DIAGNOSTIC =
+    "Não foi possível ler as notificações do WhatsApp após novas tentativas. Confira as conversas no WhatsApp."
 
 internal data class QueuedOperationalWork(
     val batch: OperationalBatch,
@@ -555,10 +557,63 @@ class WhatsAppNotificationService : NotificationListenerService() {
         } catch (_: RuntimeException) { }
     }
 
-    /** Costura de teste: atrasos das releituras quando activeNotifications falha ou vem nulo na reconexão. */
+    /** Costura de teste: atrasos das releituras quando activeNotifications falha ou vem nulo na reconexão ou ao esgotar tentativas. */
     @Volatile
     internal var reconnectSweepRetryDelaysMs: List<Long> = RECONNECT_SWEEP_RETRY_DELAYS_MS
+    private val sweepLock = Any()
     @Volatile private var reconnectSweepJob: Job? = null
+    // Bandeja que oscila: a releitura seguinte parte da próxima espera, senão o robô releria tudo a cada poucos segundos.
+    private var nextSweepStep = 0
+    private var lastGoodSweepAt = 0L
+
+    private fun cancelTraySweep() {
+        val job = synchronized(sweepLock) {
+            nextSweepStep = 0
+            reconnectSweepJob.also { reconnectSweepJob = null }
+        }
+        job?.cancel()
+    }
+
+    // Releitura tardia única: não acumula corrotinas, encerra na primeira leitura boa e avisa no diagnóstico se esgotar.
+    private fun scheduleTraySweep() {
+        val delays = reconnectSweepRetryDelaysMs
+        val jobToStart = synchronized(sweepLock) {
+            if (serviceDestroyed || !isCurrentConnectedInstance()) return
+            if (reconnectSweepJob?.isCompleted == false) return
+            val sinceGoodSweep = clock() - lastGoodSweepAt
+            // Para no penúltimo passo: sobram sempre duas tentativas.
+            val lastStart = (delays.lastIndex - 1).coerceAtLeast(0)
+            val firstStep = if (sinceGoodSweep in 0..SWEEP_BACKOFF_MEMORY_MS) nextSweepStep.coerceIn(0, lastStart) else 0
+            scope.launch(start = CoroutineStart.LAZY) {
+                val self = coroutineContext[Job]
+                try {
+                    for (step in firstStep..delays.lastIndex) {
+                        val delayMs = delays[step]
+                        // Com a tela apagada o celular dormiria no meio da espera curta e a mensagem venceria sem resposta.
+                        if (delayMs <= SWEEP_AWAKE_LIMIT_MS) withCpuAwake(delayMs + 5_000L) { delay(delayMs) } else delay(delayMs)
+                        if (serviceDestroyed || !isCurrentConnectedInstance()) return@launch
+                        val retry = readActiveNotificationsOrNull() ?: continue
+                        synchronized(sweepLock) {
+                            if (reconnectSweepJob === self) {
+                                nextSweepStep = step + 1
+                                lastGoodSweepAt = clock()
+                            }
+                        }
+                        retry.sortedBy { it.postTime }.forEach { handlePosted(it) }
+                        return@launch
+                    }
+                    if (!serviceDestroyed && isCurrentConnectedInstance()) {
+                        settings.diagnostic(TRAY_UNREADABLE_EXHAUSTED_DIAGNOSTIC)
+                    }
+                } finally {
+                    synchronized(sweepLock) {
+                        if (reconnectSweepJob === self) reconnectSweepJob = null
+                    }
+                }
+            }.also { reconnectSweepJob = it }
+        }
+        jobToStart.start()
+    }
 
     /** Costura de teste: simula fila operacional indisponível com o serviço ainda vivo. */
     internal fun closeOperationalDispatcherForTest() {
@@ -733,6 +788,7 @@ class WhatsAppNotificationService : NotificationListenerService() {
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: RuntimeException) {
+            trayUnreadableSeen.set(true)
             settings.diagnostic("Não foi possível ler a notificação no momento.")
             false
         }
@@ -794,6 +850,9 @@ class WhatsAppNotificationService : NotificationListenerService() {
                 if ((trayUnreadableSeen.get() || notificationMissing) && settings.listenerConnected) {
                     // Chega aqui só com sumiço confirmado ou bandeja ilegível: `waitsReturn` encerra também confirmações de lotes anteriores.
                     cancelPendingConfirmationsOfStaleWork(work, allInConversation = waitsReturn)
+                }
+                if (trayUnreadableSeen.get() && authorized()) {
+                    scheduleTraySweep()
                 }
                 return null
             }
@@ -874,6 +933,14 @@ class WhatsAppNotificationService : NotificationListenerService() {
             }
             if (!canScheduleRetry && settings.listenerConnected) {
                 processor.cancelPendingConfirmationsOfStaleBatch(batch)
+                val stillNeedsLateSweep = result == null || (
+                    result is SendResult.Unavailable &&
+                        !MessagingSettings.isQuotaUnavailable(result) &&
+                        findOperationalPendingRetryAt(db, batch, processor.lastCarriedOutboxId) != null
+                    )
+                if (stillNeedsLateSweep && authorized()) {
+                    scheduleTraySweep()
+                }
             }
         }
         return directive
@@ -964,7 +1031,7 @@ class WhatsAppNotificationService : NotificationListenerService() {
     }
 
     override fun onListenerConnected() {
-        reconnectSweepJob?.cancel()
+        cancelTraySweep()
         markListenerConnected()
         try {
             val state = watchState()
@@ -984,21 +1051,13 @@ class WhatsAppNotificationService : NotificationListenerService() {
             return
         }
         // A bandeja falhou ou veio nula logo na reconexão: o que chegou com o robô fora ainda está lá. Relê após atrasos
-        // curtos (uma notificação repetida é normal: a fila e o processador já descartam o que foi visto).
-        val delays = reconnectSweepRetryDelaysMs
-        reconnectSweepJob = scope.launch {
-            for (delayMs in delays) {
-                delay(delayMs)
-                if (serviceDestroyed || !isCurrentConnectedInstance()) return@launch
-                val retry = readActiveNotificationsOrNull() ?: continue
-                retry.sortedBy { it.postTime }.forEach { handlePosted(it) }
-                return@launch
-            }
-        }
+        // crescentes (uma notificação repetida é normal: a fila e o processador já descartam o que foi visto).
+        scheduleTraySweep()
     }
     override fun onListenerDisconnected() {
-        reconnectSweepJob?.cancel()
-        if (!clearListenerConnectedIfCurrent()) return
+        val cleared = clearListenerConnectedIfCurrent()
+        cancelTraySweep()
+        if (!cleared) return
         recordAliveSignal(force = true)
         RobotDiary(applicationContext, now = { clock() }).recordDisconnected()
         settings.diagnostic(LISTENER_DISCONNECTED_DIAGNOSTIC)
@@ -1144,7 +1203,7 @@ class WhatsAppNotificationService : NotificationListenerService() {
             serviceDestroyed = true
             operationalDispatcher
         }
-        reconnectSweepJob?.cancel()
+        cancelTraySweep()
         events.close()
         dispatcher?.close()
         scope.cancel()
@@ -1156,8 +1215,10 @@ class WhatsAppNotificationService : NotificationListenerService() {
         private const val WAKE_LOCK_TAG = "SalaoEmDia:resposta"
         private const val WAKE_LOCK_TIMEOUT_MS = 30_000L
         private const val TRAY_UNREADABLE_RETRY_MS = 1_000L
-        /** Atrasos curtos (1 s e 3 s) para reler activeNotifications quando falha ou vem nulo na reconexão. */
-        internal val RECONNECT_SWEEP_RETRY_DELAYS_MS = listOf(1_000L, 3_000L)
+        private const val SWEEP_AWAKE_LIMIT_MS = 30_000L
+        private const val SWEEP_BACKOFF_MEMORY_MS = 10 * 60_000L
+        /** Atrasos crescentes (1 s, 3 s, 10 s, 30 s e 2 min) para reler activeNotifications na reconexão ou após esgotar tentativas. */
+        internal val RECONNECT_SWEEP_RETRY_DELAYS_MS = listOf(1_000L, 3_000L, 10_000L, 30_000L, 120_000L)
         private val activeInstanceLock = Any()
         @Volatile internal var activeInstance: WhatsAppNotificationService? = null
 

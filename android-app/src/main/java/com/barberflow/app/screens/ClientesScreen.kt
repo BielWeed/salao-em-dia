@@ -127,13 +127,16 @@ import com.barberflow.app.conversas.formatAskedAgo
 import com.barberflow.app.conversas.waitingForBarber
 import com.barberflow.app.data.AppDatabase
 import com.barberflow.app.data.ClientEntity
+import com.barberflow.app.data.OutboxEntity
 import com.barberflow.app.messaging.BarberRequestAlerts
 import com.barberflow.app.messaging.CLIENT_LINKED_ELSEWHERE_MESSAGE
 import com.barberflow.app.messaging.ConversationBindings
+import com.barberflow.app.messaging.MessagingSettings
 import com.barberflow.app.messaging.ReturnToRobotResult
 import com.barberflow.app.messaging.RobotStatus
 import com.barberflow.app.messaging.desligarRobo
 import com.barberflow.app.messaging.ligarRobo
+import com.barberflow.app.messaging.recordUnsentConfirmationWarning
 import com.barberflow.app.messaging.rememberRobotStatus
 import com.barberflow.app.ui.DicaDaBusca
 import com.barberflow.app.ui.FeedbackNotice
@@ -319,8 +322,24 @@ internal fun ClientesTela(
     }
     // O MESMO caminho seguro do botão da notificação; devolver também tira o aviso desta conversa do celular.
     val alerts = remember(appContext) { BarberRequestAlerts(appContext) }
-    val returnBindings = remember(db, alerts) { ConversationBindings(db, onLeftWaiting = { alerts.ownerReturned(it) }) }
-    val acoes = remember(db, alerts) { ClientesAcoes(db, onLeftWaiting = { alerts.ownerReturned(it) }) }
+    val settings = remember(appContext) { MessagingSettings(appContext) }
+    val onCancelledConfirmations: suspend (String?, List<OutboxEntity>) -> Unit = remember(db, settings) {
+        { clientId, confirmations -> recordUnsentConfirmationWarning(db, settings, clientId, confirmations) }
+    }
+    val returnBindings = remember(db, alerts, onCancelledConfirmations) {
+        ConversationBindings(
+            db,
+            onLeftWaiting = { alerts.ownerReturned(it) },
+            onLabelBlockedConfirmations = onCancelledConfirmations,
+        )
+    }
+    val acoes = remember(db, alerts, onCancelledConfirmations) {
+        ClientesAcoes(
+            db,
+            onLeftWaiting = { alerts.ownerReturned(it) },
+            onCancelledConfirmations = onCancelledConfirmations,
+        )
+    }
 
     // O caminho "Trazer dos contatos" / "Bloquear dos contatos" (07 a 10b). O recibo da importação fica FORA da composição (num
     // ViewModel da Activity): girar a tela não o perde. Sair da tela de verdade (trocar de aba) encerra o caminho e o Desfazer.
@@ -674,27 +693,31 @@ internal fun ClientesTela(
             )
         }
         val candidatos = remember(data.clients, data.messagingBindings) { candidatosDeCliente(data.clients, data.messagingBindings) }
-        ClienteDetalheSheet(
-            detalhe = detalhe,
-            candidatos = candidatos,
-            acoes = acoes,
-            bindings = returnBindings,
-            host = host,
-            onFechar = { detalheChave = null },
-            onEditar = {
-                editarClienteId = detalhe.clientId
-                editarAberto = true
-                detalheChave = null
-            },
-            onBloqueou = { texto, bloqueadas ->
-                aviso = texto
-                fotos = bloqueadas
-                avisoId++
-            },
-            // Esta tela não liga o "Bloquear antes de escrever" da folha: sem o gancho o botão não aparece.
-            onBloquearAntes = null,
-            dadosCarregados = data.clientsLoaded && data.messagingBindingsLoaded && data.conversationsLoaded && !data.conversationsFailed,
-        )
+        // Cada pessoa tem o seu estado guardado: sem isto, a ficha seguinte herda a ação da anterior após o giro e se fecha.
+        key(detalheChave) {
+            ClienteDetalheSheet(
+                detalhe = detalhe,
+                candidatos = candidatos,
+                acoes = acoes,
+                bindings = returnBindings,
+                host = host,
+                onFechar = { detalheChave = null },
+                onEditar = {
+                    editarClienteId = detalhe.clientId
+                    editarAberto = true
+                    detalheChave = null
+                },
+                onBloqueou = { texto, bloqueadas ->
+                    aviso = texto
+                    fotos = bloqueadas
+                    avisoId++
+                },
+                // Esta tela não liga o "Bloquear antes de escrever" da folha: sem o gancho o botão não aparece.
+                onBloquearAntes = null,
+                dadosCarregados = data.clientsLoaded && data.messagingBindingsLoaded,
+                sessoesCarregadas = data.conversationsLoaded && !data.conversationsFailed,
+            )
+        }
     }
 
     if (editarAberto && (editarClienteId == null || clienteEmEdicao != null)) {
@@ -735,9 +758,9 @@ internal fun ClientesTela(
         criarImportacao = {
             val aviso: (String) -> Unit = { alerts.ownerReturned(it) }
             if (fonteDeContatos == null) {
-                importacaoDosContatos(appContext, db, onLeftWaiting = aviso)
+                importacaoDosContatos(appContext, db, onLeftWaiting = aviso, onCancelledConfirmations = onCancelledConfirmations)
             } else {
-                ContatosImportacao(db, fonteDeContatos, onLeftWaiting = aviso)
+                ContatosImportacao(db, fonteDeContatos, onLeftWaiting = aviso, onCancelledConfirmations = onCancelledConfirmations)
             }
         },
         bancoCarregado = data.clientsLoaded && data.messagingBindingsLoaded,

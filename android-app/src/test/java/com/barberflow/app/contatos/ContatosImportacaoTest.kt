@@ -19,17 +19,20 @@ import com.barberflow.app.data.ConversationSessionEntity
 import com.barberflow.app.data.DataMaintenanceLock
 import com.barberflow.app.data.InboundEventEntity
 import com.barberflow.app.data.MessagingBindingEntity
+import com.barberflow.app.data.OutboxEntity
 import com.barberflow.app.data.ProfessionalEntity
 import com.barberflow.app.data.ProfessionalServiceEntity
 import com.barberflow.app.data.ServiceEntity
 import com.barberflow.app.data.WorkingHoursEntity
 import com.barberflow.app.messaging.ConversationBindings
 import com.barberflow.app.messaging.FakeMessagingAdapter
+import com.barberflow.app.messaging.MessagingSettings
 import com.barberflow.app.messaging.OperationalBatch
 import com.barberflow.app.messaging.OperationalEvent
 import com.barberflow.app.messaging.OperationalIdentitySource
 import com.barberflow.app.messaging.OperationalMessageProcessor
 import com.barberflow.app.messaging.SendResult
+import com.barberflow.app.messaging.recordUnsentConfirmationWarning
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineStart
@@ -5018,5 +5021,63 @@ class ContatosImportacaoTest {
         val reciboOutroDdd = recibo(gravar(daTela(listOf(fabioSp), cliqueCliente(fabioSp)), listOf(fabioSp)))
         assertEquals(1, reciboOutroDdd.clientesNovos)
         assertTrue(pulados(reciboOutroDdd).isEmpty())
+    }
+
+    @Test
+    fun `blocking a contact with a pending confirmation records the warning only after the import commits`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        context.getSharedPreferences("messaging_safety", Context.MODE_PRIVATE).edit().clear().commit()
+        val settings = MessagingSettings(context)
+        val callbackInTx = mutableListOf<Boolean>()
+        val imp = ContatosImportacao(
+            db,
+            fonte,
+            agora = { agora },
+            novoId = { "novo-${++sequencia}" },
+            onLeftWaiting = { avisos += it },
+            onCancelledConfirmations = { clientId, confirmations ->
+                callbackInTx += db.inTransaction()
+                recordUnsentConfirmationWarning(db, settings, clientId, confirmations)
+            },
+        )
+        val chat = "wa:" + "e5".repeat(32)
+        val provId = "prov-imp-bloq"
+        val otavio = contato("k-otavio-bloq", "Otávio Neves", "(34) 99622-5566")
+        val sergio = contato("k-sergio-bloq", "Sérgio Braga", "(34) 99622-7788")
+        val marcadorSergio = preBlockId(sergio.chave)
+        runBlocking {
+            dao.saveClient(cliente(provId, "Otávio Neves", "", source = "whatsapp", confirmado = false))
+            dao.saveMessagingBinding(conversa(chat, "Otávio Neves", clientId = provId))
+            dao.enqueue(OutboxEntity("reply:ev-imp-bloq", chat, "Horário confirmado", "confirm:ev-imp-bloq|a:apt-imp-1"))
+        }
+        val agenda = listOf(otavio, sergio)
+        fonte.leitura = lidos(agenda)
+        val escolhas = daTela(agenda, cliqueBloquear(otavio), cliqueBloquear(sergio))
+
+        // Falha no 2º contato (depois de bloquear Otávio na mesma transação): rollback mantém confirmação PENDING e sem aviso.
+        db.openHelper.writableDatabase.execSQL(
+            "CREATE TRIGGER fail_imp_second BEFORE INSERT ON messaging_bindings WHEN NEW.conversationId = '$marcadorSergio' " +
+                "BEGIN SELECT RAISE(ABORT, 'falha'); END",
+        )
+        val falhou = try {
+            runBlocking { imp.gravar(escolhas) }
+        } finally {
+            db.openHelper.writableDatabase.execSQL("DROP TRIGGER IF EXISTS fail_imp_second")
+        }
+        assertEquals(ResultadoGravacao.Falhou, falhou)
+        assertEquals("PENDING", runBlocking { dao.outboxMessage("reply:ev-imp-bloq")?.state })
+        assertTrue(callbackInTx.isEmpty())
+        assertTrue(settings.dismissedConfirmationWarnings.isEmpty())
+
+        // Sem falha: grava, cancela confirmação e registra aviso fora da transação.
+        val gravado = recibo(runBlocking { imp.gravar(escolhas) })
+        assertEquals(2, gravado.bloqueados)
+        assertEquals("CANCELLED", runBlocking { dao.outboxMessage("reply:ev-imp-bloq")?.state })
+        assertEquals(listOf(false), callbackInTx)
+        assertTrue(settings.isConfirmationWarningRecorded("reply:ev-imp-bloq"))
+        assertEquals(
+            listOf("A resposta para Otávio Neves já foi gravada na agenda, mas não foi enviada. Confira a conversa no WhatsApp."),
+            settings.dismissedConfirmationWarnings.map { it.message },
+        )
     }
 }

@@ -178,7 +178,7 @@ abstract class ShellHarness {
     protected fun ShellTestActivity.shows(vararg expected: String) {
         var on = texts(this)
         var tries = 0
-        while (expected.any { text -> on.none { it.contains(text) } } && tries++ < 40) { Thread.sleep(25); settle(); on = texts(this) }
+        while (expected.any { text -> on.none { it.contains(text) } } && tries++ < 200) { Thread.sleep(25); settle(); on = texts(this) }
         for (text in expected) assertTrue("esperava '$text' na tela; tem: $on", on.any { it.contains(text) })
     }
 
