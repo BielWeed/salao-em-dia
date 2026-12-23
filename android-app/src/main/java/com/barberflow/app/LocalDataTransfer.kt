@@ -93,7 +93,7 @@ class LocalDataTransfer(
         private val RESTORED_TABLES = REQUIRED_TABLES + setOf(
             "professional_services", "messaging_bindings", "conversation_preferences",
         )
-        private val EMPTY_EXPORT_TABLES = setOf("outbox", "local_audit_events")
+        private val EMPTY_EXPORT_TABLES = setOf("outbox", "local_audit_events", "conversation_menus")
         private val ALLOWED_TABLES = EXPORT_TABLES.toSet()
         private val WIPE_TABLES = listOf(
             "conversation_menus", "message_templates", "reminders", "local_audit_events",
@@ -377,7 +377,6 @@ class LocalDataTransfer(
             val restorableRecordCount = db.withTransaction {
                 val readable = db.openHelper.readableDatabase
                 val writer = JsonWriter(OutputStreamWriter(buffered, Charsets.UTF_8))
-                writer.setIndent("  ")
                 var restorableCount = 0L
                 writer.beginObject()
                 writer.name("application").value("Salão em Dia")
@@ -388,12 +387,18 @@ class LocalDataTransfer(
                     val countsForRestore = name in RESTORED_TABLES
                     writer.name(name).beginArray()
                     if (name in EMPTY_EXPORT_TABLES) {
-                        // A fila de respostas do robô e os eventos de auditoria crescem sem purga e nunca são restaurados;
+                        // A fila de respostas do robô, os eventos de auditoria e os menus efêmeros crescem sem purga e nunca são restaurados;
                         // manter as chaves vazias preserva compatibilidade sem estourar o limite de 25 MB.
                         writer.endArray()
                         continue
                     }
-                    readable.query("SELECT * FROM $name").use { cursor ->
+                    val query = if (name == "conversation_sessions") {
+                        // A restauração só aproveita sessões HUMAN (quem pediu atendimento); as demais etapas crescem sem purga e são descartadas.
+                        "SELECT * FROM conversation_sessions WHERE step = 'HUMAN'"
+                    } else {
+                        "SELECT * FROM $name"
+                    }
+                    readable.query(query).use { cursor ->
                         val columns = cursor.columnNames
                         val columnCount = columns.size
                         while (cursor.moveToNext()) {

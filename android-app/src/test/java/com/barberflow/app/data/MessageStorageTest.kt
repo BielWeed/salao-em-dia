@@ -25,7 +25,8 @@ class MessageStorageTest {
             val export = LocalDataTransfer(db).exportJson()
             val tables = JSONObject(export).getJSONObject("tables")
             assertEquals(1, tables.getJSONArray("message_templates").length())
-            assertEquals(1, tables.getJSONArray("conversation_menus").length())
+            assertTrue(tables.has("conversation_menus"))
+            assertEquals(0, tables.getJSONArray("conversation_menus").length())
             LocalDataTransfer(db).restoreJson(export)
             assertNotNull(db.dao().client("customer"))
             for (table in listOf("message_templates", "conversation_menus")) {
