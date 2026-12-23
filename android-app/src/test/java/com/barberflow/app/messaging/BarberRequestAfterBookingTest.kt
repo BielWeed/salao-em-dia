@@ -1,5 +1,6 @@
 package com.barberflow.app.messaging
 
+import android.app.Notification
 import com.barberflow.app.conversation.HumanWaiting
 import com.barberflow.app.conversation.MenuSnapshot
 import com.barberflow.app.conversation.OutboxDispatcher
@@ -461,5 +462,35 @@ class BarberRequestAfterBookingTest : BarberWaitingTestBase() {
         assertEquals(3, sent().size)
         assertTrue(sent().last(), sent().last().contains("1️⃣ *Reagendar*"))
         assertTrue(sent().last(), sent().last().contains("2️⃣ *Cancelar*"))
+    }
+
+    @Test fun `third unrecognized message in the same batch as a pending booking confirmation delivers ONE message with both`() = runBlocking {
+        BarberRequestThrottle(context).clear()
+        goToReview()
+        t += 2000
+        var valid = true
+        proc(pacing = ReplyPacing { valid = false }, snapshotCurrent = { valid }).process(batch(event("c1", "1", t)))
+        assertTrue(sent().isEmpty())
+        assertEquals("CONFIRMED", booked().status)
+        assertEquals("PENDING", db.dao().outboxMessage("reply:c1")?.state)
+
+        // Estado com menu e 2 inválidas acumuladas enquanto a confirmação de c1 ainda está pendente no lote.
+        db.dao().saveConversation(ConversationSessionEntity(chat, "client", "SERVICE", null, null, null, null, false, t, "bk-g"))
+        db.menus().save(MenuSnapshot("MAIN").entity(chat, t))
+        db.dao().saveMessagingBinding(bindings.get(chat)!!.copy(invalidStreak = OperationalMessageProcessor.LOOP_BREAKER_LIMIT - 1))
+
+        t += 2000
+        val thirdAt = t
+        deliver(event("c1", "1", t - 2000), event("c2", "texto sem sentido 3", t))
+
+        assertOneMessageWithBoth()
+        assertEquals("HUMAN", db.dao().conversation(chat)?.step)
+        val b = requireNotNull(bindings.get(chat))
+        assertFalse(b.paused)
+        assertEquals(OperationalMessageProcessor.LOOP_BREAKER_LIMIT, b.invalidStreak)
+        assertEquals(thirdAt, b.pausedAt)
+        val notice = requireNotNull(posted())
+        assertTrue(notice.extras.getCharSequence(Notification.EXTRA_BIG_TEXT).toString().startsWith("O robô não entendeu as últimas mensagens e parou."))
+        assertTrue(db.dao().pendingOutboxForConversation(chat).isEmpty())
     }
 }

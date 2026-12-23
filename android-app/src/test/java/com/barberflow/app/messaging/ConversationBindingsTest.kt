@@ -1507,4 +1507,68 @@ class ConversationBindingsTest {
         assertTrue(settings.dismissedConfirmationWarnings.isEmpty())
         assertFalse(settings.isConfirmationWarningRecorded("reply:ev-rb-1"))
     }
+
+    @Test fun `loop breaker HUMAN wait expires after 1 hour, pulls back future pausedAt and quota pause keeps 1 hour expiry`() = runBlocking {
+        val t0 = 1_700_000_000_000L
+        bindings.observe(id, "Maria", t0)
+        assertTrue(bindings.link(id, "c1"))
+        assertTrue(bindings.resume(id, t0))
+        val session = ConversationSessionEntity(id, "c1", "HUMAN", null, null, null, null, false, t0, "bk-lb")
+        db.dao().saveConversation(session)
+        db.dao().saveMessagingBinding(
+            bindings.get(id)!!.copy(
+                paused = false,
+                invalidStreak = OperationalMessageProcessor.LOOP_BREAKER_LIMIT,
+                pausedAt = t0 + 2 * PAUSE_AUTO_RESUME_MS,
+            ),
+        )
+        val futureBinding = requireNotNull(bindings.get(id))
+        assertTrue(isLoopBreakerHumanWait(futureBinding, session))
+        assertFalse(isUnansweredHumanLimitPause(futureBinding, session))
+
+        // Relógio corrigido para trás: pullBackFutureMarksIfNeeded puxa pausedAt para `now`.
+        val pulled = requireNotNull(bindings.pullBackFutureMarksIfNeeded(futureBinding, t0))
+        assertEquals(t0, pulled.pausedAt)
+        assertFalse(pauseExpired(pulled, t0 + PAUSE_AUTO_RESUME_MS - 1L, session))
+        assertTrue(pauseExpired(pulled, t0 + PAUSE_AUTO_RESUME_MS, session))
+
+        // Limite de mensagens durante a parada: nada muda, já está calada e a hora escrita no aviso continua valendo.
+        assertTrue(bindings.pause(id, needsAttention = true, now = t0 + 10_000L))
+        assertEquals(pulled, bindings.get(id))
+        assertEquals("HUMAN", db.dao().conversation(id)?.step)
+
+        // O dono respondeu: pausa comum dele, contada da fala, sem sobrar sessão de pedido.
+        assertTrue(bindings.pause(id, now = t0 + 20_000L))
+        val afterOwner = requireNotNull(bindings.get(id))
+        assertTrue(afterOwner.paused)
+        assertEquals(0, afterOwner.invalidStreak)
+        assertEquals(t0 + 20_000L, afterOwner.pausedAt)
+        assertNull(db.dao().conversation(id))
+    }
+
+    @Test fun `relink during the loop breaker wait keeps the return hour while an explicit request stays without one`() = runBlocking {
+        val t0 = 1_700_000_000_000L
+        db.dao().saveClient(ClientEntity("c3", "Carlos", ""))
+        bindings.observe(id, "Maria", t0)
+        assertTrue(bindings.link(id, "c1"))
+        assertTrue(bindings.resume(id, t0))
+        val limite = OperationalMessageProcessor.LOOP_BREAKER_LIMIT
+        db.dao().saveConversation(ConversationSessionEntity(id, "c1", "HUMAN", null, null, null, null, false, t0, "bk-r1"))
+        db.dao().saveMessagingBinding(bindings.get(id)!!.copy(paused = false, invalidStreak = limite, pausedAt = t0))
+
+        assertTrue(bindings.relink(id, "c2", t0 + 60_000L))
+        val trocado = requireNotNull(bindings.get(id))
+        assertTrue(trocado.paused)
+        assertEquals(t0, trocado.pausedAt)
+        assertEquals("o motivo continua sendo o robô não ter entendido", limite, trocado.invalidStreak)
+        assertFalse(pauseExpired(trocado, t0 + PAUSE_AUTO_RESUME_MS - 1L, null))
+        assertTrue("sem a hora a conversa nunca voltaria ao robô", pauseExpired(trocado, t0 + PAUSE_AUTO_RESUME_MS, null))
+
+        // Quem PEDIU o barbeiro continua sem prazo depois da troca.
+        assertTrue(bindings.resume(id, t0 + 120_000L))
+        db.dao().saveConversation(ConversationSessionEntity(id, "c2", "HUMAN", null, null, null, null, false, t0, "bk-r2"))
+        assertTrue(bindings.relink(id, "c3", t0 + 180_000L))
+        assertEquals(0L, bindings.get(id)!!.pausedAt)
+        assertTrue(bindings.get(id)!!.paused)
+    }
 }

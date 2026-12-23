@@ -1065,6 +1065,12 @@ class LocalDataTransfer(
             } else {
                 null
             }
+            val loopBreakerHumanWait = !raw.blocked &&
+                !raw.wasPaused &&
+                matchingHumanSession != null &&
+                raw.invalidStreak >= OperationalMessageProcessor.LOOP_BREAKER_LIMIT &&
+                raw.pausedAt != null &&
+                raw.pausedAt > 0L
             // Pedido de barbeiro ainda sem resposta pausado por limite nunca expira sozinho (mesma regra de isUnansweredHumanLimitPause).
             val unansweredHumanLimitPause = !raw.blocked &&
                 raw.wasPaused &&
@@ -1074,12 +1080,13 @@ class LocalDataTransfer(
             // (a volta no banco só acontece quando o cliente escreve). Restaurar não pode pausar de novo por mais 1 hora.
             // Bloqueada, pausa sem prazo (pausedAt = 0), pedido de barbeiro pausado por limite e cópia antiga sem o campo (null) seguem como estavam.
             val pauseAlreadyExpired = !raw.blocked &&
-                raw.wasPaused &&
+                (raw.wasPaused || loopBreakerHumanWait) &&
                 !unansweredHumanLimitPause &&
                 raw.pausedAt != null &&
                 raw.pausedAt > 0L &&
                 exportedAtMs - raw.pausedAt >= PAUSE_AUTO_RESUME_MS
             val wasPaused = raw.wasPaused && !pauseAlreadyExpired
+            val activeLoopBreakerWait = loopBreakerHumanWait && !pauseAlreadyExpired
             val manuallyPausedUnlinked = databaseVersion >= 11L && raw.clientId == null && wasPaused
             if (!raw.blocked && resolvedClientId == null && !manuallyPausedUnlinked) return@mapNotNull null
             val restored = MessagingBindingEntity(
@@ -1092,8 +1099,8 @@ class LocalDataTransfer(
                 automationSince = nowMs,
                 lastProcessedAt = 0L,
                 blocked = raw.blocked,
-                // Preserva o motivo "O robô não entendeu" só quando o vínculo restaurado continua pausado.
-                invalidStreak = if (!raw.blocked && wasPaused && raw.invalidStreak >= OperationalMessageProcessor.LOOP_BREAKER_LIMIT) {
+                // Preserva o motivo "O robô não entendeu" só quando o vínculo restaurado continua pausado ou em espera da 3ª não entendida.
+                invalidStreak = if (!raw.blocked && (wasPaused || activeLoopBreakerWait) && raw.invalidStreak >= OperationalMessageProcessor.LOOP_BREAKER_LIMIT) {
                     OperationalMessageProcessor.LOOP_BREAKER_LIMIT
                 } else {
                     0
@@ -1101,7 +1108,10 @@ class LocalDataTransfer(
                 // Pausa de 1 hora restaurada recomeça o prazo a partir da restauração; pausa que só sai com "Devolver"
                 // (pausedAt = 0 na cópia ou pedido de barbeiro pausado por limite) continua assim; cópia antiga sem o campo
                 // trata a pausa comum como de 1 hora; bloqueada nunca expira.
-                pausedAt = if (!raw.blocked && wasPaused && !unansweredHumanLimitPause && (raw.pausedAt == null || raw.pausedAt > 0L)) {
+                pausedAt = if (
+                    !raw.blocked &&
+                    ((wasPaused && !unansweredHumanLimitPause && (raw.pausedAt == null || raw.pausedAt > 0L)) || activeLoopBreakerWait)
+                ) {
                     nowMs
                 } else {
                     0L

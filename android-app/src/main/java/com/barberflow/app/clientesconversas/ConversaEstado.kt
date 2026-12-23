@@ -7,6 +7,7 @@ import com.barberflow.app.messaging.ConversationDisplayState
 import com.barberflow.app.messaging.OperationalMessageProcessor
 import com.barberflow.app.messaging.PAUSE_AUTO_RESUME_MS
 import com.barberflow.app.messaging.conversationDisplayState
+import com.barberflow.app.messaging.isLoopBreakerHumanWait
 import com.barberflow.app.messaging.isUnansweredHumanLimitPause
 import com.barberflow.app.messaging.pauseExpired
 import java.time.Instant
@@ -121,7 +122,7 @@ internal fun estadoDaConversa(
 
 /** A hora em que a pausa vence, no mesmo critério do [pauseExpired]; nulo quando a pausa não vence sozinha. */
 internal fun voltaEmDaPausa(binding: MessagingBindingEntity, session: ConversationSessionEntity?): Long? =
-    if (binding.paused && binding.pausedAt > 0 && !isUnansweredHumanLimitPause(binding, session)) {
+    if (binding.pausedAt > 0 && ((binding.paused && !isUnansweredHumanLimitPause(binding, session)) || isLoopBreakerHumanWait(binding, session))) {
         binding.pausedAt + PAUSE_AUTO_RESUME_MS
     } else {
         null
@@ -141,6 +142,8 @@ private fun estadoComRoboLigado(
         ConversationDisplayState.ROBOT_ACTIVE -> ConversaEstado.RoboResponde
         ConversationDisplayState.NEEDS_YOU, ConversationDisplayState.OWNER_TOOK_OVER -> when {
             clientId != null && clientId in shared -> ConversaEstado.DuasConversas
+            isLoopBreakerHumanWait(binding, session) ->
+                ConversaEstado.NaoEntendeu(voltaEmDaPausa(binding, session))
             session?.step == "HUMAN" -> {
                 val pelaPausa = voltaEmDaPausa(binding, session)
                 val semResposta = pedidoVoltaSozinho && !binding.paused &&

@@ -12,6 +12,7 @@ import android.util.Log
 import androidx.core.app.NotificationCompat
 import com.barberflow.app.MainActivity
 import com.barberflow.app.R
+import com.barberflow.app.clientesconversas.ClientesTextos
 import com.barberflow.app.conversation.extractFirstName
 import com.barberflow.app.data.AppDatabase
 import com.barberflow.app.ui.shell.MainTab
@@ -40,8 +41,14 @@ internal class BarberRequestAlerts(
     /**
      * Devolve `true` só se a notificação saiu de verdade. Nunca lança.
      * [silent]: fica na bandeja (o dono sempre vê quem espera) mas sem som nem vibração, para o celular não tocar de novo.
+     * [notUnderstoodReturnsAt]: o robô parou porque não entendeu (o cliente NÃO pediu ninguém) e volta sozinho nessa hora ("11:12").
      */
-    fun raise(conversationId: String, displayName: String, silent: Boolean = false): Boolean = try {
+    fun raise(
+        conversationId: String,
+        displayName: String,
+        silent: Boolean = false,
+        notUnderstoodReturnsAt: String? = null,
+    ): Boolean = try {
         if (!RobotAlerts.canPost(context)) {
             false
         } else {
@@ -51,7 +58,7 @@ internal class BarberRequestAlerts(
             if (RobotAlerts.isChannelBlocked(context, CHANNEL_ID)) {
                 false
             } else {
-                deliver(conversationId, build(conversationId, displayName, silent))
+                deliver(conversationId, build(conversationId, displayName, silent, notUnderstoodReturnsAt))
                 true
             }
         }
@@ -93,11 +100,25 @@ internal class BarberRequestAlerts(
         }
     }
 
-    private fun build(conversationId: String, displayName: String, silent: Boolean = false): Notification {
+    private fun build(
+        conversationId: String,
+        displayName: String,
+        silent: Boolean = false,
+        notUnderstoodReturnsAt: String? = null,
+    ): Notification {
         // Sem nome de verdade (rótulo que o próprio app inventa, ou vazio): título genérico e "essa pessoa" no corpo.
         val named = !isPlaceholderName(displayName)
-        val title = if (named) title(displayName) else PUBLIC_TITLE
-        val text = text(if (named) extractFirstName(displayName) else null)
+        val publicTitle = if (notUnderstoodReturnsAt != null) ClientesTextos.ROBO_NAO_ENTENDEU else PUBLIC_TITLE
+        val title = when {
+            !named -> publicTitle
+            notUnderstoodReturnsAt != null -> displayName
+            else -> title(displayName)
+        }
+        val text = if (notUnderstoodReturnsAt != null) {
+            ClientesTextos.statusNaoEntendeuTexto(notUnderstoodReturnsAt)
+        } else {
+            text(if (named) extractFirstName(displayName) else null)
+        }
         val data = dataFor(conversationId)
         val open = PendingIntent.getActivity(
             context,
@@ -113,7 +134,7 @@ internal class BarberRequestAlerts(
         )
         val generic = NotificationCompat.Builder(context, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_stat_robo)
-            .setContentTitle(PUBLIC_TITLE)
+            .setContentTitle(publicTitle)
             .build()
         return NotificationCompat.Builder(context, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_stat_robo)

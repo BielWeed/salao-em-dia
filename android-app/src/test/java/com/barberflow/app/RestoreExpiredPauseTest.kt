@@ -85,4 +85,41 @@ class RestoreExpiredPauseTest {
         assertTrue(requireNotNull(db.dao().messagingBinding(blockedChat)).blocked)
         assertTrue(requireNotNull(db.dao().messagingBinding(permanentChat)).paused)
     }
+
+    @Test fun `restore expires old loop-breaker HUMAN wait and preserves active one without turning it into permanent barber request`() = withDatabase { db ->
+        seed(db)
+        db.dao().saveClient(ClientEntity("c2", "Carlos", ""))
+        val hour = 3_600_000L
+        val t0 = 1_700_000_000_000L
+        val exportNow = t0 + 2 * hour
+        val restoreNow = exportNow + 60_000L
+        val expiredLoop = "wa:" + "6".repeat(64)
+        val activeLoop = "wa:" + "7".repeat(64)
+
+        db.dao().saveMessagingBinding(
+            MessagingBindingEntity(expiredLoop, "Vencida", "client", paused = false, lastSeenAt = t0, invalidStreak = 3, pausedAt = t0),
+        )
+        db.dao().saveConversation(ConversationSessionEntity(expiredLoop, "client", "HUMAN", null, null, null, null, false, t0, "bk-exp"))
+
+        val recentAt = exportNow - 10 * 60_000L
+        db.dao().saveMessagingBinding(
+            MessagingBindingEntity(activeLoop, "Recente", "c2", paused = false, lastSeenAt = recentAt, invalidStreak = 3, pausedAt = recentAt),
+        )
+        db.dao().saveConversation(ConversationSessionEntity(activeLoop, "c2", "HUMAN", null, null, null, null, false, recentAt, "bk-act"))
+
+        val exported = LocalDataTransfer(db, now = { exportNow }).exportJson()
+        LocalDataTransfer(db, now = { restoreNow }).restoreJson(exported)
+
+        val restoredExpired = requireNotNull(db.dao().messagingBinding(expiredLoop))
+        assertFalse(restoredExpired.paused)
+        assertEquals(0, restoredExpired.invalidStreak)
+        assertEquals(0L, restoredExpired.pausedAt)
+        assertNull("espera vencida não volta em HUMAN", db.dao().conversation(expiredLoop))
+
+        val restoredActive = requireNotNull(db.dao().messagingBinding(activeLoop))
+        assertFalse(restoredActive.paused)
+        assertEquals(3, restoredActive.invalidStreak)
+        assertEquals(restoreNow, restoredActive.pausedAt)
+        assertEquals("HUMAN", db.dao().conversation(activeLoop)?.step)
+    }
 }

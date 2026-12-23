@@ -331,4 +331,34 @@ class ConversaEstadoTest {
         }
         assertTrue("a grade precisa exercitar os dois lados", comHora > 0 && semHora > 0)
     }
+
+    @Test
+    fun `loop breaker in HUMAN with paused false shows NaoEntendeu with return hour and expires after 1 hour`() {
+        val pausedAt = at("08:51")
+        val b = binding("lb-h", "Lucas Andrade", "c-lucas", paused = false, pausedAt = pausedAt, invalidStreak = 3)
+        val s = humanSession(b, pausedAt)
+
+        val active = estado(b, s, at = at("09:10"))
+        assertEquals(ConversaEstado.NaoEntendeu(at("09:51")), active)
+        assertEquals("O robô não entendeu", active.seloComVoce())
+        assertEquals("O robô não entendeu", active.seloTodos(zone))
+        assertEquals("Volta sozinho às 09:51", active.linhaDeVolta(zone))
+        assertEquals(ConversaIcone.INTERROGACAO, active.icone)
+        assertTrue(active.estaComVoce)
+
+        // Aos 59 minutos ainda não voltou; aos 60/61 minutos volta ao robô.
+        val at59 = pausedAt + 59 * 60_000L
+        assertFalse(pauseExpired(b, at59, s))
+        assertEquals(ConversaEstado.NaoEntendeu(at("09:51")), estado(b, s, at = at59))
+
+        val at61 = pausedAt + 61 * 60_000L
+        assertTrue(pauseExpired(b, at61, s))
+        assertEquals(ConversaEstado.RoboResponde, estado(b, s, at = at61))
+
+        // Controle: quem pediu o barbeiro (sem pausedAt) segue sem prazo aos 61 minutos.
+        val asked = binding("ask-h", "Felipe Ramos", "c-felipe", paused = false, pausedAt = 0L, invalidStreak = 0)
+        val askedSession = humanSession(asked, pausedAt)
+        assertFalse(pauseExpired(asked, at61, askedSession))
+        assertEquals(ConversaEstado.PediuBarbeiro(null), estado(asked, askedSession, at = at61))
+    }
 }

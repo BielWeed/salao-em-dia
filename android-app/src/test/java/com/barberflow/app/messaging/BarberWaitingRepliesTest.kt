@@ -5,6 +5,9 @@ import android.app.NotificationManager
 import android.content.Context
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
+import com.barberflow.app.clientesconversas.ClientesAcoes
+import com.barberflow.app.clientesconversas.ConversaEstado
+import com.barberflow.app.clientesconversas.estadoDaConversa
 import com.barberflow.app.conversation.HumanWaiting
 import com.barberflow.app.conversation.PersistentConversationCoordinator
 import com.barberflow.app.data.AppDatabase
@@ -725,5 +728,441 @@ class BarberWaitingRepliesTest {
         clientSays("ask-2", "atendente", 67)
         assertEquals("HUMAN", db.dao().conversation(chat)?.step)
         assertTrue(rings(posted()))
+    }
+
+    // ---------- 3ª mensagem não entendida (aviso + notificação "O robô não entendeu" + 1h + "0") ----------
+
+    private fun Notification.titleText(): String = extras.getCharSequence(Notification.EXTRA_TITLE).toString()
+    private fun Notification.bigText(): String = extras.getCharSequence(Notification.EXTRA_BIG_TEXT).toString()
+
+    private suspend fun triggerThreeInvalidInMenu(chatId: String = chat, prefix: String = "m") {
+        t += 1_000L; proc().process(batch(event("$prefix-hi", "oi", t), chatId = chatId))
+        t += 1_000L; proc().process(batch(event("$prefix-1", "invalido 1", t), chatId = chatId))
+        t += 1_000L; proc().process(batch(event("$prefix-2", "invalido 2", t), chatId = chatId))
+        t += 1_000L; proc().process(batch(event("$prefix-3", "invalido 3", t), chatId = chatId))
+    }
+
+    @Test fun `third unrecognized message in menu sends confirmation once and posts robot did not understand notice`() = runBlocking {
+        BarberRequestThrottle(context).clear()
+        t = clock
+        proc().process(batch(event("m-hi", "oi", t)))
+        t += 1_000L; proc().process(batch(event("m-1", "texto 1", t)))
+        t += 1_000L; proc().process(batch(event("m-2", "texto 2", t)))
+        assertNull("antes da 3ª não há notificação", posted())
+        val beforeThird = sent().size
+
+        t += 1_000L
+        val thirdAt = t
+        proc().process(batch(event("m-3", "texto 3", t)))
+
+        assertEquals(beforeThird + 1, sent().size)
+        assertEquals(confirmation, sent().last())
+        assertFalse("não enfileira 'não entendi' na 3ª", sent().last().contains("Não entendi"))
+        assertEquals("HUMAN", db.dao().conversation(chat)?.step)
+        val b = requireNotNull(bindings.get(chat))
+        assertFalse(b.paused)
+        assertEquals(OperationalMessageProcessor.LOOP_BREAKER_LIMIT, b.invalidStreak)
+        assertEquals(thirdAt, b.pausedAt)
+
+        val notice = requireNotNull(posted())
+        assertEquals("João Silva", notice.titleText())
+        assertEquals(
+            "O robô não entendeu as últimas mensagens e parou. Ele volta sozinho às 10:00.",
+            notice.bigText(),
+        )
+        assertEquals(BarberRequestAlerts.CHANNEL_ID, notice.channelId)
+        val publicTitle = requireNotNull(notice.publicVersion).extras.getCharSequence(Notification.EXTRA_TITLE).toString()
+        assertEquals("O robô não entendeu", publicTitle)
+        assertNull(notice.publicVersion.extras.getCharSequence(Notification.EXTRA_BIG_TEXT))
+    }
+
+    @Test fun `third unrecognized message in time slots list sends confirmation once and posts robot did not understand notice`() = runBlocking {
+        BarberRequestThrottle(context).clear()
+        t = clock
+        for ((i, body) in listOf("oi", "1", "1", "1", "1").withIndex()) {
+            t += 1_000L
+            proc().process(batch(event("ts-pre-$i", body, t)))
+        }
+        assertEquals("TIME", db.dao().conversation(chat)?.step)
+
+        t += 1_000L; proc().process(batch(event("ts-inv-1", "horario qualquer", t)))
+        t += 1_000L; proc().process(batch(event("ts-inv-2", "outro horario", t)))
+        assertNull(posted())
+        val beforeThird = sent().size
+
+        t += 1_000L
+        val thirdAt = t
+        proc().process(batch(event("ts-inv-3", "nao sei escolher", t)))
+
+        assertEquals(beforeThird + 1, sent().size)
+        assertEquals(confirmation, sent().last())
+        assertEquals("HUMAN", db.dao().conversation(chat)?.step)
+        assertNull("menu é limpo ao entrar em HUMAN", db.menus().get(chat))
+        val b = requireNotNull(bindings.get(chat))
+        assertFalse(b.paused)
+        assertEquals(OperationalMessageProcessor.LOOP_BREAKER_LIMIT, b.invalidStreak)
+        assertEquals(thirdAt, b.pausedAt)
+        val notice = requireNotNull(posted())
+        assertEquals("João Silva", notice.titleText())
+    }
+
+    @Test fun `third unrecognized message in name question sends confirmation once and posts robot did not understand notice`() = runBlocking {
+        BarberRequestThrottle(context).clear()
+        val fresh = "wa:" + "d".repeat(64)
+        fun freshBatch(id: String, body: String) =
+            OperationalBatch(fresh, OperationalIdentitySource.SHORTCUT, "Marcos Alves", listOf(event(id, body, t)))
+        bindings.observe(fresh, "Marcos Alves", clock)
+        t = clock
+        proc().process(freshBatch("nm-hi", "oi"))
+        assertEquals("ASK_NAME", db.dao().conversation(fresh)?.step)
+
+        t += 1_000L; proc().process(freshBatch("nm-1", "12345"))
+        t += 1_000L; proc().process(freshBatch("nm-2", "???"))
+        assertNull(posted(fresh))
+        val beforeThird = sent().size
+
+        t += 1_000L
+        val thirdAt = t
+        proc().process(freshBatch("nm-3", "99999"))
+
+        assertEquals(beforeThird + 1, sent().size)
+        assertEquals(confirmation, sent().last())
+        assertEquals("HUMAN", db.dao().conversation(fresh)?.step)
+        val b = requireNotNull(bindings.get(fresh))
+        assertFalse(b.paused)
+        assertEquals(OperationalMessageProcessor.LOOP_BREAKER_LIMIT, b.invalidStreak)
+        assertEquals(thirdAt, b.pausedAt)
+        val notice = requireNotNull(posted(fresh))
+        assertEquals("Marcos Alves", notice.titleText())
+        assertEquals("O robô não entendeu as últimas mensagens e parou. Ele volta sozinho às 10:00.", notice.bigText())
+        assertEquals("O robô não entendeu", requireNotNull(notice.publicVersion).extras.getCharSequence(Notification.EXTRA_TITLE).toString())
+    }
+
+    @Test fun `after third unrecognized state is NaoEntendeu with return hour, at 59 min still waiting, at 61 min returns and clears notice`() = runBlocking {
+        BarberRequestThrottle(context).clear()
+        t = clock
+        triggerThreeInvalidInMenu(prefix = "exp")
+        val loopAt = t
+        val expectedReturn = loopAt + PAUSE_AUTO_RESUME_MS
+
+        assertEquals(
+            ConversaEstado.NaoEntendeu(expectedReturn),
+            estadoDaConversa(bindings.get(chat), db.dao().conversation(chat), emptySet(), now = loopAt, roboGeralLigado = true),
+        )
+        assertNotNull(posted())
+
+        // Aos 59 min ainda não voltou ao robô (continua NaoEntendeu e em HUMAN, com aviso na bandeja).
+        t = loopAt + 59 * 60_000L
+        assertEquals(
+            ConversaEstado.NaoEntendeu(expectedReturn),
+            estadoDaConversa(bindings.get(chat), db.dao().conversation(chat), emptySet(), now = t, roboGeralLigado = true),
+        )
+        proc().process(batch(event("exp-59", "oi", t)))
+        assertEquals("HUMAN", db.dao().conversation(chat)?.step)
+        assertEquals(OperationalMessageProcessor.LOOP_BREAKER_LIMIT, bindings.get(chat)!!.invalidStreak)
+        assertEquals(loopAt, bindings.get(chat)!!.pausedAt)
+        assertEquals("aos 59 min não volta ao menu (no máx. lembrete de espera)", reminder, sent().last())
+        assertNotNull("aviso continua na bandeja antes de 1 hora", posted())
+
+        // Aos 61 min volta sozinho ao robô, envia o menu e tira o aviso da bandeja.
+        t = loopAt + 61 * 60_000L
+        proc().process(batch(event("exp-61", "oi", t)))
+        val resumed = requireNotNull(bindings.get(chat))
+        assertFalse(resumed.paused)
+        assertEquals(0, resumed.invalidStreak)
+        assertEquals(0L, resumed.pausedAt)
+        assertEquals("SERVICE", db.dao().conversation(chat)?.step)
+        assertTrue("menu enviado após 1 hora", sent().last().contains("1️⃣ *Agendar horário*"))
+        assertNull("aviso saiu da bandeja ao vencer", posted())
+        assertEquals(
+            ConversaEstado.RoboResponde,
+            estadoDaConversa(resumed, db.dao().conversation(chat), emptySet(), now = t, roboGeralLigado = true),
+        )
+    }
+
+    @Test fun `zero after third unrecognized returns menu, clears notice and state Respondendo, next invalid stops again quietly within 30 min`() = runBlocking {
+        BarberRequestThrottle(context).clear()
+        t = clock
+        triggerThreeInvalidInMenu(prefix = "z")
+        assertTrue("primeiro aviso toca", rings(posted()))
+        assertEquals("João Silva", posted()!!.titleText())
+
+        // "0" devolve o menu, tira o aviso da bandeja, baixa streak para 2, zera pausedAt e volta a Respondendo.
+        t += 2 * 60_000L
+        proc().process(batch(event("z-zero", "0", t)))
+        val afterZero = requireNotNull(bindings.get(chat))
+        assertFalse(afterZero.paused)
+        assertEquals(OperationalMessageProcessor.LOOP_BREAKER_LIMIT - 1, afterZero.invalidStreak)
+        assertEquals(0L, afterZero.pausedAt)
+        assertEquals("SERVICE", db.dao().conversation(chat)?.step)
+        assertTrue(sent().last().contains("1️⃣ *Agendar horário*"))
+        assertNull("aviso saiu da bandeja no 0", posted())
+        assertEquals(
+            ConversaEstado.RoboResponde,
+            estadoDaConversa(afterZero, db.dao().conversation(chat), emptySet(), now = t, roboGeralLigado = true),
+        )
+
+        // Uma nova não entendida para de novo, mas dentro dos 30 min a notificação não toca de novo.
+        t += 3 * 60_000L
+        val secondStopAt = t
+        val sentBefore = sent().size
+        proc().process(batch(event("z-inv-again", "nao entendi de novo", t)))
+        assertEquals(sentBefore + 1, sent().size)
+        assertEquals(confirmation, sent().last())
+        val afterSecondStop = requireNotNull(bindings.get(chat))
+        assertFalse(afterSecondStop.paused)
+        assertEquals(OperationalMessageProcessor.LOOP_BREAKER_LIMIT, afterSecondStop.invalidStreak)
+        assertEquals(secondStopAt, afterSecondStop.pausedAt)
+        assertEquals("HUMAN", db.dao().conversation(chat)?.step)
+        assertQuietButShown("dentro de 30 min não toca de novo", posted())
+        assertEquals("João Silva", posted()!!.titleText())
+    }
+
+    @Test fun `robot talking to robot after third unrecognized stays silent within 10 min and sends at most 3 reminders`() = runBlocking {
+        BarberRequestThrottle(context).clear()
+        t = clock
+        triggerThreeInvalidInMenu(prefix = "bot")
+        val loopAt = t
+        val repliesFromHandoff = sent().size - 1
+        assertEquals(listOf(confirmation), sent().drop(repliesFromHandoff))
+
+        // Dentro dos 10 min: silêncio total.
+        t = loopAt + 2 * 60_000L
+        proc().process(batch(event("bot-2m", "mensagem automática 1", t)))
+        t = loopAt + 9 * 60_000L
+        proc().process(batch(event("bot-9m", "mensagem automática 2", t)))
+        assertEquals(listOf(confirmation), sent().drop(repliesFromHandoff))
+
+        // 5 mensagens espaçadas de 11 min (todas dentro de 1h): no máximo 3 lembretes e depois silêncio.
+        for (i in 1..5) {
+            t = loopAt + i * 11 * 60_000L
+            proc().process(batch(event("bot-r$i", "mensagem automática r$i", t)))
+        }
+        assertEquals(
+            listOf(confirmation, reminder, reminder, reminder),
+            sent().drop(repliesFromHandoff),
+        )
+        assertEquals("HUMAN", db.dao().conversation(chat)?.step)
+    }
+
+    @Test fun `alternating zero and invalid text after loop breaker respects minute and hourly conversation quotas`() = runBlocking {
+        BarberRequestThrottle(context).clear()
+        // Parte 1: cota por minuto (12/min) em `chat`.
+        t = clock
+        triggerThreeInvalidInMenu(chatId = chat, prefix = "qm")
+        for (i in 1..10) {
+            t += 10L
+            proc().process(batch(event("qm-z-$i", "0", t), chatId = chat))
+            t += 10L
+            proc().process(batch(event("qm-i-$i", "texto invalido $i", t), chatId = chat))
+        }
+        val minuteSent = fake.sent.count { it.first == chat }
+        assertTrue("cota por minuto respeitada: $minuteSent", minuteSent <= MessagingSettings.MAX_CONVERSATION_MINUTE_REPLIES)
+        assertTrue("o robô respondeu enquanto podia: $minuteSent", minuteSent > 5)
+        val pausedMinute = requireNotNull(bindings.get(chat))
+        assertTrue("parada pela cota mantém prazo de 1h (não vira pedido sem prazo)", pausedMinute.pausedAt > 0L)
+        val minuteState = estadoDaConversa(pausedMinute, db.dao().conversation(chat), emptySet(), now = t, roboGeralLigado = true)
+        assertTrue("estado segue NaoEntendeu com hora: $minuteState", minuteState is ConversaEstado.NaoEntendeu && minuteState.voltaEm != null)
+
+        // Parte 2: cota por hora (30/h) em `otherChat`, sem estourar 12/min.
+        t = clock
+        triggerThreeInvalidInMenu(chatId = otherChat, prefix = "qh")
+        for (i in 1..20) {
+            t += 120_000L
+            proc().process(batch(event("qh-z-$i", "0", t), chatId = otherChat))
+            t += 10_000L
+            proc().process(batch(event("qh-i-$i", "invalido hora $i", t), chatId = otherChat))
+        }
+        val hourlySent = fake.sent.count { it.first == otherChat }
+        assertTrue("cota por hora respeitada: $hourlySent", hourlySent <= MessagingSettings.MAX_CONVERSATION_HOURLY_REPLIES)
+        val hourState = estadoDaConversa(
+            bindings.get(otherChat), db.dao().conversation(otherChat), emptySet(), now = t, roboGeralLigado = true,
+        )
+        assertTrue("cota horária parou a conversa com hora de volta: $hourState", hourState is ConversaEstado.NaoEntendeu && hourState.voltaEm != null)
+    }
+
+    @Test fun `replayed or rolled back third unrecognized batch never sends confirmation or posts owner notice again`() = runBlocking {
+        BarberRequestThrottle(context).clear()
+        var delivered = 0
+        val countingSink: suspend (OwnerNotice) -> Unit = { notice ->
+            delivered++
+            OwnerNoticeDelivery.deliver(context, db, notice)
+        }
+        t = clock
+        proc(sink = countingSink).process(batch(event("rb-hi", "oi", t)))
+        t += 1_000L; proc(sink = countingSink).process(batch(event("rb-1", "invalido 1", t)))
+        t += 1_000L; proc(sink = countingSink).process(batch(event("rb-2", "invalido 2", t)))
+        val beforeThird = sent().size
+        assertEquals(0, delivered)
+
+        // 1) Lote desfeito (snapshot ficou velho após entrar em HUMAN): rollback total, sem mensagem e sem aviso.
+        t += 1_000L
+        val thirdBatch = batch(event("rb-3", "invalido 3", t))
+        proc(snapshotCurrent = { db.dao().conversation(chat)?.step != "HUMAN" }, sink = countingSink).process(thirdBatch)
+        assertEquals(beforeThird, sent().size)
+        assertEquals(0, delivered)
+        assertNull(posted())
+        assertEquals(2, bindings.get(chat)!!.invalidStreak)
+        assertEquals(0L, bindings.get(chat)!!.pausedAt)
+        assertFalse(db.dao().conversation(chat)?.step == "HUMAN")
+
+        // 2) Lote válido, depois repetido: confirmação e notificação saem UMA única vez.
+        proc(sink = countingSink).process(thirdBatch)
+        proc(sink = countingSink).process(thirdBatch)
+        assertEquals(beforeThird + 1, sent().size)
+        assertEquals(confirmation, sent().last())
+        assertEquals(1, delivered)
+        assertEquals(1, shadowOf(manager).allNotifications.size)
+        assertEquals("João Silva", posted()!!.titleText())
+    }
+
+    @Test fun `owner answering before the third unrecognized confirmation is sent cancels the phrase`() = runBlocking {
+        BarberRequestThrottle(context).clear()
+        // 1) Dono pausa/responde durante o pacing antes do envio: frase cancelada, nada sai.
+        t = clock
+        proc().process(batch(event("ow-hi", "oi", t)))
+        t += 1_000L; proc().process(batch(event("ow-1", "invalido 1", t)))
+        t += 1_000L; proc().process(batch(event("ow-2", "invalido 2", t)))
+        val beforePacing = sent().size
+
+        t += 1_000L
+        proc(pacing = ReplyPacing { bindings.pause(chat, now = t) }).process(batch(event("ow-3", "invalido 3", t)))
+        assertEquals("pausa do dono antes do envio cancela a frase", beforePacing, sent().size)
+        assertEquals("CANCELLED", db.dao().outboxMessage("reply:ow-3")?.state)
+        assertTrue(bindings.get(chat)!!.paused)
+
+        // 2) Fala do dono chega no mesmo lote da 3ª inválida (em otherChat): frase não sai e notificação não é postada.
+        t = clock
+        proc().process(batch(event("ow2-hi", "oi", t), chatId = otherChat))
+        t += 1_000L; proc().process(batch(event("ow2-1", "invalido 1", t), chatId = otherChat))
+        t += 1_000L; proc().process(batch(event("ow2-2", "invalido 2", t), chatId = otherChat))
+        val beforeOwn = fake.sent.count { it.first == otherChat }
+
+        t += 1_000L
+        proc().process(
+            batch(
+                event("ow2-3", "invalido 3", t - 1),
+                event("ow2-barber", "Oi, já te atendo", t, own = true),
+                chatId = otherChat,
+            ),
+        )
+        assertEquals(beforeOwn, fake.sent.count { it.first == otherChat })
+        assertTrue(bindings.get(otherChat)!!.paused)
+        assertNull(posted(otherChat))
+    }
+
+    @Test fun `notice for not understood uses the shop timezone and never shows a provisional name`() = runBlocking {
+        BarberRequestThrottle(context).clear()
+        db.dao().saveSettings(db.dao().settingsValue()!!.copy(timezone = "America/Manaus"))
+        db.dao().saveClient(ClientEntity("client", "Cliente WhatsApp", "", nameConfirmed = true))
+        t = clock
+        triggerThreeInvalidInMenu(prefix = "tz")
+
+        val notice = requireNotNull(posted())
+        assertEquals("O robô não entendeu", notice.titleText())
+        assertEquals("O robô não entendeu as últimas mensagens e parou. Ele volta sozinho às 09:00.", notice.bigText())
+    }
+
+    @Test fun `owner answering after the not understood notice becomes a plain owner pause and clears the notice`() = runBlocking {
+        BarberRequestThrottle(context).clear()
+        t = clock
+        triggerThreeInvalidInMenu(prefix = "own")
+        assertNotNull(posted())
+
+        t += 5 * 60_000L
+        val ownerAt = t
+        proc().process(batch(event("own-barber", "Oi, posso ajudar?", ownerAt, own = true)))
+
+        val b = requireNotNull(bindings.get(chat))
+        val session = db.dao().conversation(chat)
+        assertEquals(
+            "o cliente não pediu o barbeiro: a tela diz só que você respondeu",
+            ConversaEstado.ComVoceRespondeu(ownerAt + PAUSE_AUTO_RESUME_MS),
+            estadoDaConversa(b, session, emptySet(), now = t, roboGeralLigado = true),
+        )
+        assertNull(session)
+        assertNull("o aviso sai: o dono já está atendendo", posted())
+
+        t = ownerAt + 61 * 60_000L
+        proc().process(batch(event("own-back", "oi", t)))
+        assertTrue(sent().last(), sent().last().contains("1️⃣ *Agendar horário*"))
+    }
+
+    @Test fun `owner speech of a stale batch after the not understood notice also clears it`() = runBlocking {
+        BarberRequestThrottle(context).clear()
+        t = clock
+        triggerThreeInvalidInMenu(prefix = "stale")
+        assertNotNull(posted())
+
+        t += 60_000L
+        proc(snapshotCurrent = { false }).process(batch(event("stale-barber", "Já te atendo", t, own = true)))
+        assertTrue(bindings.get(chat)!!.paused)
+        assertEquals(t, bindings.get(chat)!!.pausedAt)
+        assertNull(db.dao().conversation(chat))
+        assertNull(posted())
+    }
+
+    @Test fun `the give back button still works after the message limit is hit while waiting`() = runBlocking {
+        BarberRequestThrottle(context).clear()
+        t = clock
+        triggerThreeInvalidInMenu(prefix = "lim")
+        val stopped = requireNotNull(bindings.get(chat))
+        assertTrue(bindings.pause(chat, needsAttention = true, now = t + 1_000L))
+        assertEquals("a hora escrita no aviso continua certa", stopped.pausedAt, bindings.get(chat)!!.pausedAt)
+        assertEquals(ReturnToRobotResult.RETURNED, bindings.returnToRobot(chat, now = t + 2_000L, requireWaitingForBarber = true))
+        assertNull(posted())
+        t += 3_000L
+        proc().process(batch(event("lim-oi", "oi", t)))
+        assertTrue(sent().last(), sent().last().contains("1️⃣ *Agendar horário*"))
+    }
+
+    @Test fun `zero in the same batch as the third unrecognized message answers with the menu and warns nobody`() = runBlocking {
+        BarberRequestThrottle(context).clear()
+        t = clock
+        proc().process(batch(event("sb-hi", "oi", t)))
+        t += 1_000L; proc().process(batch(event("sb-1", "invalido 1", t)))
+        t += 1_000L; proc().process(batch(event("sb-2", "invalido 2", t)))
+        t += 1_000L
+        proc().process(batch(event("sb-3", "invalido 3", t - 1), event("sb-0", "0", t)))
+
+        assertTrue(sent().last(), sent().last().contains("1️⃣ *Agendar horário*"))
+        assertFalse(sent().contains(confirmation))
+        assertNull(posted())
+        assertEquals(0L, bindings.get(chat)!!.pausedAt)
+        assertEquals(
+            ConversaEstado.RoboResponde,
+            estadoDaConversa(bindings.get(chat), db.dao().conversation(chat), emptySet(), now = t, roboGeralLigado = true),
+        )
+    }
+
+    @Test fun `undoing a block during the not understood wait gives the same return hour back`() = runBlocking {
+        BarberRequestThrottle(context).clear()
+        t = clock
+        triggerThreeInvalidInMenu(prefix = "undo")
+        val stopped = requireNotNull(bindings.get(chat))
+        val acoes = ClientesAcoes(db)
+        val fotos = acoes.bloquearComFotos(listOf(chat))
+        assertTrue(bindings.get(chat)!!.blocked)
+        assertTrue(acoes.desfazerBloqueios(fotos, t + 1_000L))
+        assertEquals(
+            ConversaEstado.NaoEntendeu(stopped.pausedAt + PAUSE_AUTO_RESUME_MS),
+            estadoDaConversa(bindings.get(chat), db.dao().conversation(chat), emptySet(), now = t + 2_000L, roboGeralLigado = true),
+        )
+    }
+
+    @Test fun `a booking confirmation still pending when the not understood wait expires warns the owner`() = runBlocking {
+        BarberRequestThrottle(context).clear()
+        t = clock
+        triggerThreeInvalidInMenu(prefix = "pend")
+        val key = PersistentConversationCoordinator.CONFIRMATION_DEDUP_PREFIX + "pend-ok"
+        db.dao().enqueue(OutboxEntity("reply:pend-ok", chat, "Horário confirmado", key))
+        assertEquals(listOf("reply:pend-ok"), db.dao().pendingConfirmations(chat).map { it.id })
+
+        t += 61 * 60_000L
+        proc().process(batch(event("pend-back", "oi", t)))
+
+        assertEquals("CANCELLED", db.dao().outboxMessage("reply:pend-ok")?.state)
+        assertTrue("o dono fica sabendo que a confirmação não saiu", settings.isConfirmationWarningRecorded("reply:pend-ok"))
+        assertTrue(sent().last(), sent().last().contains("1️⃣ *Agendar horário*"))
     }
 }

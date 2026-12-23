@@ -535,6 +535,93 @@ class BarberRequestAlertsTest {
         OwnerNoticeDelivery.deliver(context, db, OwnerNotice.BarberRequested(chat, at = clock + 10 * 60_000L))
         assertNotNull("dentro da janela de espera o aviso deve sair", posted(chat))
     }
+
+    @Test fun `quer falar com alguem do salao title is only for explicit requests while loop breaker uses O robo nao entendeu including on lock screen`() = runBlocking {
+        BarberRequestThrottle(context).clear()
+
+        // 1) 3ª não entendida em `chat`: título é o nome, corpo diz que o robô não entendeu e a hora da volta, tela bloqueada sem nome.
+        processor().process(batch(chat, event("hi", "oi", clock - 4)))
+        processor().process(batch(chat, event("inv1", "zzz 1", clock - 3)))
+        processor().process(batch(chat, event("inv2", "zzz 2", clock - 2)))
+        assertNull("antes da 3ª não há aviso", posted(chat))
+        processor().process(batch(chat, event("inv3", "zzz 3", clock - 1)))
+
+        val loopNotice = requireNotNull(posted(chat))
+        assertEquals("João Silva", loopNotice.title())
+        assertFalse("título de 3ª não entendida nunca diz quer falar com alguém do salão", loopNotice.title().contains("quer falar com alguém do salão"))
+        assertEquals(
+            "O robô não entendeu as últimas mensagens e parou. Ele volta sozinho às 10:00.",
+            loopNotice.bigText(),
+        )
+        assertEquals(BarberRequestAlerts.CHANNEL_ID, loopNotice.channelId)
+        assertEquals(Notification.VISIBILITY_PRIVATE, loopNotice.visibility)
+        val loopPublic = requireNotNull(loopNotice.publicVersion)
+        assertEquals("O robô não entendeu", loopPublic.extras.getCharSequence(Notification.EXTRA_TITLE).toString())
+        assertNull("tela bloqueada não expõe nome", loopPublic.extras.getCharSequence(Notification.EXTRA_BIG_TEXT))
+        assertEquals(listOf("Ver cliente", "Já atendi, devolver ao robô"), loopNotice.actions.map { it.title.toString() })
+
+        // 2) Pedido explícito em `otherChat`: mantém o título "Pedro Lima quer falar com alguém do salão" e a versão pública original.
+        processor().process(batch(otherChat, event("ask-other", "atendente", clock)))
+        val askNotice = requireNotNull(posted(otherChat))
+        assertEquals("Pedro Lima quer falar com alguém do salão", askNotice.title())
+        val askPublic = requireNotNull(askNotice.publicVersion)
+        assertEquals("Uma cliente quer falar com alguém do salão", askPublic.extras.getCharSequence(Notification.EXTRA_TITLE).toString())
+
+        // 3) Botão "Já atendi, devolver ao robô" funciona também no aviso de "O robô não entendeu".
+        receive(chat)
+        assertNull(posted(chat))
+        assertNull(db.dao().conversation(chat))
+        assertEquals(0, bindings.get(chat)!!.invalidStreak)
+        assertEquals(0L, bindings.get(chat)!!.pausedAt)
+        assertNotNull("o aviso da outra conversa permanece", posted(otherChat))
+    }
+
+    @Test fun `coordinator distinguishes robotGaveUp from humanRequested and simulator never sets either`() = runBlocking {
+        val real = PersistentConversationCoordinator(db, operational = true, pauseGate = { false })
+        val c1 = "wa:" + "d".repeat(64)
+        real.process("e-hi", c1, "client", "oi", clock)
+        val gaveUp = real.process("e-inv", c1, "client", "texto sem sentido", clock + 1, handoffOnUnrecognized = true)
+        assertEquals("HUMAN", gaveUp.session.step.name)
+        assertTrue(gaveUp.robotGaveUp)
+        assertFalse(gaveUp.humanRequested)
+        assertEquals(com.barberflow.app.conversation.HumanWaiting.CONFIRMATION, gaveUp.reply)
+
+        val c2 = "wa:" + "e".repeat(64)
+        val asked = real.process("e-ask", c2, "client2", "atendente", clock, handoffOnUnrecognized = true)
+        assertEquals("HUMAN", asked.session.step.name)
+        assertTrue(asked.humanRequested)
+        assertFalse(asked.robotGaveUp)
+
+        val simulator = PersistentConversationCoordinator(db, operational = false, pauseGate = { false })
+        val c3 = "wa:" + "f".repeat(64)
+        simulator.process("sim-hi", c3, "client3", "oi", clock)
+        val simInv = simulator.process("sim-inv", c3, "client3", "texto sem sentido", clock + 1, handoffOnUnrecognized = true)
+        assertFalse(simInv.robotGaveUp)
+        assertFalse(simInv.humanRequested)
+        assertFalse(simInv.session.step.name == "HUMAN")
+    }
+
+    @Test fun `delayed robot did not understand notice is dropped after return, zero or 1 hour expiry`() = runBlocking {
+        BarberRequestThrottle(context).clear()
+        val captured = mutableListOf<OwnerNotice>()
+        val deferred = processor(sink = { captured += it })
+
+        deferred.process(batch(chat, event("d-hi", "oi", clock - 4)))
+        deferred.process(batch(chat, event("d-1", "x1", clock - 3)))
+        deferred.process(batch(chat, event("d-2", "x2", clock - 2)))
+        deferred.process(batch(chat, event("d-3", "x3", clock - 1)))
+        val notice = captured.single { it is OwnerNotice.BarberRequested } as OwnerNotice.BarberRequested
+        assertTrue(notice.robotDidNotUnderstand)
+
+        // Depois de 1 hora já venceu: entrega atrasada não posta nada.
+        OwnerNoticeDelivery.deliver(context, db, notice.copy(at = clock + PAUSE_AUTO_RESUME_MS))
+        assertNull(posted(chat))
+
+        // Depois do cliente mandar "0": não posta nada.
+        deferred.process(batch(chat, event("d-zero", "0", clock)))
+        OwnerNoticeDelivery.deliver(context, db, notice)
+        assertNull(posted(chat))
+    }
 }
 
 /** Atalho: chama o receptor com uma intenção qualquer. */

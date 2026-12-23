@@ -5,6 +5,7 @@ import androidx.room.Room
 import androidx.sqlite.db.SimpleSQLiteQuery
 import androidx.test.core.app.ApplicationProvider
 import com.barberflow.app.contatos.preBlockId
+import com.barberflow.app.conversation.HumanWaiting
 import com.barberflow.app.data.*
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
@@ -403,13 +404,17 @@ class OperationalMessageProcessorTest {
         assertEquals(2, bindings.get(chat)!!.invalidStreak)
         val repliesBeforeThird = fake.sent.size
 
-        t += 1_000L; assertNull(proc().process(send("loop3", "inexistente 3")))
-        assertEquals(3, bindings.get(chat)!!.invalidStreak)
-        assertTrue(bindings.get(chat)!!.paused)
-        assertEquals(repliesBeforeThird, fake.sent.size)
+        t += 1_000L; assertEquals(SendResult.Sent, proc().process(send("loop3", "inexistente 3")))
+        val afterThird = requireNotNull(bindings.get(chat))
+        assertEquals(3, afterThird.invalidStreak)
+        assertFalse(afterThird.paused)
+        assertEquals(t, afterThird.pausedAt)
+        assertEquals("HUMAN", db.dao().conversation(chat)?.step)
+        assertEquals(repliesBeforeThird + 1, fake.sent.size)
+        assertEquals(HumanWaiting.CONFIRMATION, fake.sent.last().second)
 
         t += 1_000L; assertNull(proc().process(send("loop4", "menu")))
-        assertEquals(repliesBeforeThird, fake.sent.size)
+        assertEquals(repliesBeforeThird + 1, fake.sent.size)
     }
 
     @Test fun `whatsapp client is limited to two future bookings while manual client has no limit`() = runBlocking {
@@ -1197,8 +1202,13 @@ class OperationalMessageProcessorTest {
             assertEquals(SendResult.Sent, proc().process(send("lb0", "oi")))
             t += 1_000L; assertEquals(SendResult.Sent, proc().process(send("lb1", "invalido 1")))
             t += 1_000L; assertEquals(SendResult.Sent, proc().process(send("lb2", "invalido 2")))
-            t += 1_000L; assertNull(proc().process(send("lb3", "invalido 3")))
-            assertTrue(bindings.get(chat)!!.paused)
+            t += 1_000L; assertEquals(SendResult.Sent, proc().process(send("lb3", "invalido 3")))
+            val loopBinding = requireNotNull(bindings.get(chat))
+            assertFalse(loopBinding.paused)
+            assertEquals(OperationalMessageProcessor.LOOP_BREAKER_LIMIT, loopBinding.invalidStreak)
+            assertEquals(t, loopBinding.pausedAt)
+            assertEquals("HUMAN", db.dao().conversation(chat)?.step)
+            assertEquals(HumanWaiting.CONFIRMATION, fake.sent.last().second)
             assertEquals(
                 "O cliente mandou mensagens que o robô não entendeu; a conversa precisa de você (Cliente)",
                 settings.lastDiagnostic,
@@ -1519,11 +1529,14 @@ class OperationalMessageProcessorTest {
         assertFalse(bindings.get(newChat)!!.paused)
 
         val sentBeforeLimit = fake.sent.size
-        t += 1_000L; assertNull(proc().process(send("ctrl-inv-3", "99999")))
-        val pausedBinding = requireNotNull(bindings.get(newChat))
-        assertEquals(OperationalMessageProcessor.LOOP_BREAKER_LIMIT, pausedBinding.invalidStreak)
-        assertTrue("Após o envio da pergunta, inválidas repetidas precisam continuar acionando o loop breaker", pausedBinding.paused)
-        assertEquals(sentBeforeLimit, fake.sent.size)
+        t += 1_000L; assertEquals(SendResult.Sent, proc().process(send("ctrl-inv-3", "99999")))
+        val waitBinding = requireNotNull(bindings.get(newChat))
+        assertEquals(OperationalMessageProcessor.LOOP_BREAKER_LIMIT, waitBinding.invalidStreak)
+        assertFalse("Na 3ª não entendida a trava é o passo HUMAN, não paused=true", waitBinding.paused)
+        assertEquals(t, waitBinding.pausedAt)
+        assertEquals("HUMAN", db.dao().conversation(newChat)?.step)
+        assertEquals(sentBeforeLimit + 1, fake.sent.size)
+        assertEquals(HumanWaiting.CONFIRMATION, fake.sent.last().second)
         assertTrue(db.dao().pendingOutboxForConversation(newChat).isEmpty())
     }
 
@@ -2886,18 +2899,20 @@ class OperationalMessageProcessorTest {
             assertEquals(OperationalMessageProcessor.LOOP_BREAKER_LIMIT, svcPaused.invalidStreak)
             assertEquals(deliverAt, svcPaused.pausedAt)
 
-            // Parte C: anti-loop (3 mensagens inválidas seguidas) também grava pausedAt e expira em 1 hora.
+            // Parte C: anti-loop (3 mensagens inválidas seguidas) entra em HUMAN com paused=false, envia o aviso, grava pausedAt e expira em 1 hora.
             t += 1_000L
             assertEquals(SendResult.Sent, proc().process(batch(event("lp-1", "invalido 1", time = t))))
             t += 1_000L
             assertEquals(SendResult.Sent, proc().process(batch(event("lp-2", "invalido 2", time = t))))
             t += 1_000L
             val loopAt = t
-            assertNull(proc().process(batch(event("lp-3", "invalido 3", time = t))))
-            val loopPaused = requireNotNull(bindings.get(chat))
-            assertTrue(loopPaused.paused)
-            assertEquals(OperationalMessageProcessor.LOOP_BREAKER_LIMIT, loopPaused.invalidStreak)
-            assertEquals(loopAt, loopPaused.pausedAt)
+            assertEquals(SendResult.Sent, proc().process(batch(event("lp-3", "invalido 3", time = t))))
+            val loopWaiting = requireNotNull(bindings.get(chat))
+            assertFalse(loopWaiting.paused)
+            assertEquals(OperationalMessageProcessor.LOOP_BREAKER_LIMIT, loopWaiting.invalidStreak)
+            assertEquals(loopAt, loopWaiting.pausedAt)
+            assertEquals("HUMAN", db.dao().conversation(chat)?.step)
+            assertEquals(HumanWaiting.CONFIRMATION, fake.sent.last().second)
 
             t = loopAt + 61 * minute
             val repliesBeforeLoopResume = fake.sent.size
@@ -2906,6 +2921,7 @@ class OperationalMessageProcessorTest {
             assertFalse(afterLoop.paused)
             assertEquals(0L, afterLoop.pausedAt)
             assertEquals(0, afterLoop.invalidStreak)
+            assertEquals("SERVICE", db.dao().conversation(chat)?.step)
             assertEquals(repliesBeforeLoopResume + 1, fake.sent.size)
         } finally {
             settings.setListenerConnected(false)

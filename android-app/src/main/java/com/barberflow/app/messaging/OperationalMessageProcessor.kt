@@ -289,6 +289,7 @@ class OperationalMessageProcessor(
             bindings.observe(batch.identityHash, batch.displayLabel, currentTime)
             if (observedLeftWaiting.isNotEmpty()) {
                 deliverOwnerNotices(observedLeftWaiting.map { OwnerNotice.LeftWaiting(it, resetThrottle = true) })
+                observedLeftWaiting.clear()
             }
             if (labelBlockedConfirmations.isNotEmpty()) {
                 val unwarned = labelBlockedConfirmations
@@ -322,6 +323,7 @@ class OperationalMessageProcessor(
         val outboxOwnCutoff = activeOwnSpeechCutoff(currentTime)
         val outcome = try { db.withTransaction {
             ownerNotices.clear()
+            observedLeftWaiting.clear()
             expiredConfirmationClientId = null
             droppedConfirmationClientId = null
             unsentConfirmationIds.clear()
@@ -360,7 +362,6 @@ class OperationalMessageProcessor(
             // Pausa de 1 hora por conversa (fala do dono ou limite/anti-loop): retoma de forma preguiçosa na próxima mensagem,
             // a menos que o próprio lote traga uma fala NOVA do dono posterior a pausedAt e à geração atual (nesse caso, renova a hora).
             val expiredPause = loadedBinding != null &&
-                loadedBinding.paused &&
                 pauseExpired(loadedBinding, currentTime, dao.conversation(batch.identityHash))
             val canAutoResume = expiredPause && wasEnabled && enabled()
             val afterResumeBinding = if (canAutoResume) {
@@ -375,6 +376,8 @@ class OperationalMessageProcessor(
                         !isEventSeen(event.eventKey) &&
                         isHumanOwnSpeech(batch.identityHash, event)
                 }
+                // A volta cancela a fila: confirmação de horário que sobrou nela avisa o dono antes de sumir.
+                if (!hasNewOwnerSpeech) cancelAllPending()
                 if (!hasNewOwnerSpeech && bindings.autoResumeIfExpired(batch.identityHash, currentTime)) {
                     ownerNotices += OwnerNotice.LeftWaiting(batch.identityHash, resetThrottle = true)
                     bindings.get(batch.identityHash)
@@ -713,8 +716,7 @@ class OperationalMessageProcessor(
                     OperationalQuotaResult.CONVERSATION_MINUTE_LIMIT,
                     OperationalQuotaResult.CONVERSATION_HOURLY_LIMIT -> {
                         recordIgnoredInbound(ignoredInbound, currentTime)
-                        val nextStreak = maxOf(effectiveBinding.invalidStreak, LOOP_BREAKER_LIMIT)
-                        dao.saveMessagingBinding(effectiveBinding.copy(paused = true, invalidStreak = nextStreak, pausedAt = quotaPausedAt(batch.identityHash, currentTime)))
+                        pauseForConversationQuota(effectiveBinding, currentTime)
                         cancelAllPending()
                         TransactionOutcome.ConversationQuotaPaused(quota, effectiveBinding.automationSince)
                     }
@@ -746,9 +748,12 @@ class OperationalMessageProcessor(
                 dao.saveMessagingBinding(
                     initialBinding.copy(lastProcessedAt = maxOf(initialBinding.lastProcessedAt, maxInboundTimestamp)),
                 )
-                return@withTransaction TransactionOutcome.Silent(
-                    "Conversa com o dono; o robô volta 1 hora depois da sua última mensagem, ou quando você devolver",
-                )
+                val silenceReason = if (isLoopBreakerHumanWait(initialBinding, initialSession)) {
+                    NOT_UNDERSTOOD_REASON
+                } else {
+                    "Conversa com o dono; o robô volta 1 hora depois da sua última mensagem, ou quando você devolver"
+                }
+                return@withTransaction TransactionOutcome.Silent(silenceReason)
             }
             // Check quota BEFORE creating a provisional client or committing any conversation/booking transition.
             val quota = settings?.checkOperationalQuota(batch.identityHash, currentTime, initialBinding.automationSince)
@@ -758,8 +763,7 @@ class OperationalMessageProcessor(
                 OperationalQuotaResult.CONVERSATION_MINUTE_LIMIT,
                 OperationalQuotaResult.CONVERSATION_HOURLY_LIMIT -> {
                     if (!snapshotCurrent()) throw StaleBatchException()
-                    val nextStreak = maxOf(initialBinding.invalidStreak, LOOP_BREAKER_LIMIT)
-                    dao.saveMessagingBinding(initialBinding.copy(paused = true, invalidStreak = nextStreak, pausedAt = quotaPausedAt(batch.identityHash, currentTime)))
+                    pauseForConversationQuota(initialBinding, currentTime)
                     cancelAllPending()
                     for (event in events) dao.insertEvent(InboundEventEntity(event.eventKey, currentTime))
                     return@withTransaction TransactionOutcome.ConversationQuotaPaused(quota, initialBinding.automationSince)
@@ -800,14 +804,15 @@ class OperationalMessageProcessor(
             }
             var lastReply: String? = null
             var streak = activeBinding.invalidStreak
-            var loopPaused = false
-            // Aviso/lembrete do pedido de barbeiro deste lote (único): é a única linha que pode sair com a conversa em HUMAN.
+            var nextPausedAt = activeBinding.pausedAt
+            var robotGaveUpInBatch = false
+            // Aviso/lembrete do pedido de barbeiro ou da 3ª não entendida deste lote (único): é a única linha que pode sair com a conversa em HUMAN.
             var humanNoticeId: String? = null
             var reminderPending = waitingPlan?.reminderDue == true && !returnInBatch
             for (event in eligibleInbound) {
                 if (externallyBlocked(batch.identityHash, clientId, generation)) throw StaleBatchException()
                 val session = dao.conversation(batch.identityHash)
-                val waiting = session?.step == "HUMAN" && session.paused != true && !loopPaused
+                val waiting = session?.step == "HUMAN" && session.paused != true
                 var leftWaiting = false
                 if (waiting && HumanWaiting.isReturnCommand(event.body)) {
                     // O próprio cliente devolveu ao robô. Caminho próprio, NÃO é o "devolver" do dono: não anda a geração
@@ -816,13 +821,16 @@ class OperationalMessageProcessor(
                     dao.cancelSupersededOutbox(batch.identityHash)
                     dao.deleteConversation(batch.identityHash)
                     db.menus().delete(batch.identityHash)
-                    // Pediu e voltou no mesmo lote: o dono não é avisado de nada. O aviso antigo, se houver, sai da bandeja.
+                    // Pediu (ou o robô desistiu) e voltou no mesmo lote: o dono não é avisado de nada. O aviso antigo, se houver, sai da bandeja.
                     ownerNotices.removeAll { it is OwnerNotice.BarberRequested && it.conversationId == batch.identityHash }
                     ownerNotices += OwnerNotice.LeftWaiting(batch.identityHash)
+                    if (streak >= LOOP_BREAKER_LIMIT) streak = LOOP_BREAKER_LIMIT - 1
+                    nextPausedAt = 0L
+                    robotGaveUpInBatch = false
                     humanNoticeId = null
                     lastReply = null
                     leftWaiting = true
-                } else if (loopPaused || session?.paused == true || session?.step == "HUMAN") {
+                } else if (session?.paused == true || session?.step == "HUMAN") {
                     // Handoff or loop breaker is an intentional transition, not a stale external snapshot. Preserve it and consume history.
                     dao.insertEvent(InboundEventEntity(event.eventKey, currentTime))
                     // O aviso do pedido deste lote (ou um adiado) e as confirmações de horário não se cancelam aqui: o resto da fila
@@ -844,16 +852,15 @@ class OperationalMessageProcessor(
                     event.body,
                     currentTime,
                     preservePendingPrompt = true,
+                    handoffOnUnrecognized = streak + 1 >= LOOP_BREAKER_LIMIT,
                 )
                 if (!result.duplicate && result.reply != null) {
-                    if (result.unrecognizedInput) {
+                    if (result.robotGaveUp) {
+                        streak = LOOP_BREAKER_LIMIT
+                        nextPausedAt = currentTime
+                        robotGaveUpInBatch = true
+                    } else if (result.unrecognizedInput) {
                         streak += 1
-                        if (streak >= LOOP_BREAKER_LIMIT) {
-                            loopPaused = true
-                            cancelAllPending()
-                            lastReply = null
-                            continue
-                        }
                     } else if (!result.humanRequested && !leftWaiting) {
                         // Pedir o barbeiro e mandar "0" não zeram o contador anti-laço: alternar os dois não o contorna.
                         streak = 0
@@ -861,9 +868,13 @@ class OperationalMessageProcessor(
                 }
                 if (!result.duplicate) {
                     lastReply = result.outboxId
-                    if (result.humanRequested) {
+                    if (result.humanRequested || result.robotGaveUp) {
                         humanNoticeId = result.outboxId
-                        ownerNotices += OwnerNotice.BarberRequested(batch.identityHash, currentTime)
+                        ownerNotices += OwnerNotice.BarberRequested(
+                            conversationId = batch.identityHash,
+                            at = currentTime,
+                            robotDidNotUnderstand = result.robotGaveUp,
+                        )
                     }
                     result.bookingChange?.let { ownerNotices += OwnerNotice.BookingChanged(it, currentTime) }
                 }
@@ -882,8 +893,7 @@ class OperationalMessageProcessor(
             val savedBinding = currentBinding.copy(
                 lastProcessedAt = maxOf(currentBinding.lastProcessedAt, maxInboundTimestamp),
                 invalidStreak = streak,
-                paused = currentBinding.paused || loopPaused,
-                pausedAt = if (!currentBinding.paused && loopPaused) currentTime else currentBinding.pausedAt,
+                pausedAt = nextPausedAt,
             )
             dao.saveMessagingBinding(savedBinding)
             val finalSession = dao.conversation(batch.identityHash)
@@ -941,12 +951,19 @@ class OperationalMessageProcessor(
                         noticeItems,
                         carriedOutboxId = notice.id.takeIf { it !in batchOutboxIds },
                         bookedSlots = snapshotBookedSlots(noticeItems),
+                        diagnosticReason = if (robotGaveUpInBatch) {
+                            NOT_UNDERSTOOD_REASON
+                        } else {
+                            null
+                        },
                     )
                 }
                 cancelAllPending()
                 val reason = when {
-                    loopPaused -> "O cliente mandou mensagens que o robô não entendeu; a conversa precisa de você"
-                    finalSession?.step == "HUMAN" -> "O cliente pediu para falar com você; o robô não responde até você devolver"
+                    robotGaveUpInBatch || isLoopBreakerHumanWait(savedBinding, finalSession) ->
+                        NOT_UNDERSTOOD_REASON
+                    finalSession?.step == "HUMAN" ->
+                        "O cliente pediu para falar com você; o robô não responde até você devolver"
                     else -> "Conversa com o dono; o robô volta 1 hora depois da sua última mensagem, ou quando você devolver"
                 }
                 return@withTransaction TransactionOutcome.Silent(reason)
@@ -984,6 +1001,7 @@ class OperationalMessageProcessor(
             }
         } } catch (_: StaleBatchException) {
             ownerNotices.clear()
+            observedLeftWaiting.clear()
             expiredConfirmationClientId = null
             droppedConfirmationClientId = null
             unsentConfirmationIds.clear()
@@ -996,7 +1014,8 @@ class OperationalMessageProcessor(
         }
 
         // A transação gravou (qualquer desfecho que chega aqui): agora o dono pode ser avisado, antes de qualquer envio.
-        deliverOwnerNotices(ownerNotices)
+        // Quem deixou de esperar vem primeiro: um pedido novo do mesmo lote não pode perder o aviso dele.
+        deliverOwnerNotices((observedLeftWaiting.map { OwnerNotice.LeftWaiting(it, resetThrottle = true) } + ownerNotices).distinct())
         (expiredConfirmationClientId ?: droppedConfirmationClientId)?.let {
             recordUnsentConfirmationWarning(it.takeIf { id -> id.isNotBlank() })
         }
@@ -1031,6 +1050,7 @@ class OperationalMessageProcessor(
                 null
             }
             is TransactionOutcome.Dispatch -> {
+                outcome.diagnosticReason?.let { recordSilence(batch, it) }
                 lastCarriedOutboxId = outcome.carriedOutboxId
                 onDispatch(outcome.binding)
                 val expectedClient = requireNotNull(outcome.binding.clientId)
@@ -1306,7 +1326,9 @@ class OperationalMessageProcessor(
         val outboxOwnCutoff = activeOwnSpeechCutoff(currentTime)
         val unsentConfirmationIds = mutableListOf<String>()
         var unsentConfirmationClientId: String? = null
+        var leftWaiting = false
         db.withTransaction {
+            leftWaiting = false
             unsentConfirmationIds.clear()
             unsentConfirmationClientId = null
             val dao = db.dao()
@@ -1350,10 +1372,12 @@ class OperationalMessageProcessor(
                     dao.saveMessagingBinding(ownerPausedBinding(conversationId, displayLabel, ownerSpokeAt, currentTime))
                     dao.cancelPendingOutbox(conversationId)
                 } else {
-                    ConversationBindings(db).pause(conversationId, now = ownPauseAt(ownerSpokeAt, currentTime, binding.pausedAt))
+                    ConversationBindings(db, onLeftWaiting = { leftWaiting = true })
+                        .pause(conversationId, now = ownPauseAt(ownerSpokeAt, currentTime, binding.pausedAt))
                 }
             }
         }
+        if (leftWaiting) deliverOwnerNotices(listOf(OwnerNotice.LeftWaiting(conversationId, resetThrottle = true)))
         if (unsentConfirmationIds.isNotEmpty()) {
             recordUnsentConfirmationWarning(
                 unsentConfirmationClientId?.takeIf { it.isNotBlank() },
@@ -1912,6 +1936,7 @@ class OperationalMessageProcessor(
             val carriedOutboxId: String? = null,
             /** O horário de cada confirmação, tirado na MESMA transação que a gravou (a dona não remarca entre o commit e o retrato). */
             val bookedSlots: Map<String, BookedSlot> = emptyMap(),
+            val diagnosticReason: String? = null,
         ) : TransactionOutcome
     }
     private class StaleBatchException : RuntimeException()
@@ -1919,14 +1944,23 @@ class OperationalMessageProcessor(
     /**
      * Pausa por limite: conta 1 hora da pausa, MENOS quando o cliente pediu o barbeiro e ainda espera (sessão HUMAN):
      * o vínculo não estava pausado, então ninguém respondeu o pedido; pausedAt = 0 nunca volta sozinho. Quando o barbeiro
-     * responder, a fala dele grava a hora (ver [ConversationBindings.pause]).
+     * responder, a fala dele grava a hora (ver [ConversationBindings.pause]). Parada pela 3ª mensagem não entendida
+     * ([isLoopBreakerHumanWait]) não muda: já está calada e já tem a hora da volta.
      */
-    private suspend fun quotaPausedAt(conversationId: String, currentTime: Long): Long =
-        if (db.dao().conversation(conversationId)?.step == "HUMAN") 0L else currentTime
+    private suspend fun pauseForConversationQuota(binding: ConversationBinding, currentTime: Long) {
+        val dao = db.dao()
+        val session = dao.conversation(binding.conversationId)
+        if (isLoopBreakerHumanWait(binding, session)) return
+        val nextStreak = maxOf(binding.invalidStreak, LOOP_BREAKER_LIMIT)
+        val pausedAt = if (session?.step == "HUMAN") 0L else currentTime
+        dao.saveMessagingBinding(binding.copy(paused = true, invalidStreak = nextStreak, pausedAt = pausedAt))
+    }
 
     companion object {
         // The service may be recreated while a callback is finishing. Serialize all instances in this process.
         internal const val LOOP_BREAKER_LIMIT = 3
+        private const val NOT_UNDERSTOOD_REASON =
+            "O cliente mandou mensagens que o robô não entendeu; a conversa precisa de você"
         internal const val FUTURE_SKEW_BUFFER_MS = 50L
         internal const val FUTURE_TIMESTAMP_SILENCE_REASON =
             "Mensagem com horário adiantado em relação ao relógio; o robô não respondeu"

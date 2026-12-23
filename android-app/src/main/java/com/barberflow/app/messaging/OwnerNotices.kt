@@ -12,11 +12,13 @@ import com.barberflow.app.MainActivity
 import com.barberflow.app.R
 import com.barberflow.app.agenda.AGENDA_LOCALE
 import com.barberflow.app.agenda.TIME_FORMATTER
+import com.barberflow.app.clientesconversas.horaCurta
 import com.barberflow.app.conversas.safeConversationName
 import com.barberflow.app.conversas.waitingForBarber
 import com.barberflow.app.conversation.BookingChange
 import com.barberflow.app.conversation.BookingChangeKind
 import com.barberflow.app.data.AppDatabase
+import com.barberflow.app.data.BarberDao
 import com.barberflow.app.ui.shell.MainTab
 import kotlinx.coroutines.CancellationException
 import java.time.Instant
@@ -29,8 +31,15 @@ import java.time.format.TextStyle
  * depois que ela gravou ([OperationalMessageProcessor]): lote desfeito não avisa, evento repetido não avisa.
  */
 sealed interface OwnerNotice {
-    /** O cliente desta conversa pediu um atendente (a conversa foi para HUMAN). [at] é a hora do lote, para o limite de 1 aviso por 30 min. */
-    data class BarberRequested(val conversationId: String, val at: Long = System.currentTimeMillis()) : OwnerNotice
+    /**
+     * O cliente desta conversa pediu um atendente ou o robô desistiu na 3ª mensagem não entendida (a conversa foi para HUMAN).
+     * [at] é a hora do lote, para o limite de 1 aviso por 30 min.
+     */
+    data class BarberRequested(
+        val conversationId: String,
+        val at: Long = System.currentTimeMillis(),
+        val robotDidNotUnderstand: Boolean = false,
+    ) : OwnerNotice
 
     /**
      * A conversa deixou de esperar o barbeiro (cliente mandou "0" ou a pausa de 1 hora expirou sozinha):
@@ -112,7 +121,7 @@ internal object OwnerNoticeDelivery {
     suspend fun deliver(context: Context, db: AppDatabase, notice: OwnerNotice) {
         try {
             when (notice) {
-                is OwnerNotice.BarberRequested -> deliverBarberRequest(context, db, notice.conversationId, notice.at)
+                is OwnerNotice.BarberRequested -> deliverBarberRequest(context, db, notice.conversationId, notice.at, notice.robotDidNotUnderstand)
                 is OwnerNotice.LeftWaiting -> if (notice.resetThrottle) {
                     BarberRequestAlerts(context).ownerReturned(notice.conversationId)
                 } else {
@@ -127,21 +136,50 @@ internal object OwnerNoticeDelivery {
         }
     }
 
-    private suspend fun deliverBarberRequest(context: Context, db: AppDatabase, conversationId: String, at: Long) {
+    private suspend fun deliverBarberRequest(
+        context: Context,
+        db: AppDatabase,
+        conversationId: String,
+        at: Long,
+        robotDidNotUnderstand: Boolean = false,
+    ) {
         val dao = db.dao()
         val binding = dao.messagingBinding(conversationId) ?: return
         val session = dao.conversation(conversationId) ?: return
         val client = binding.clientId?.let { dao.client(it) }
         // A conversa pode ter sido bloqueada, devolvida ou deixado de esperar entre a gravação e agora: usa a mesma regra da tela Clientes.
-        val waiting = waitingForBarber(listOf(binding), listOf(session), listOfNotNull(client), now = at).firstOrNull()
-            ?: return
-        // Cliente que alterna "atendente" e "0" não faz o celular do dono tocar sem parar: o aviso TOCA no máximo 1 vez por
-        // conversa a cada 30 min. Dentro da janela ele continua aparecendo na bandeja, só que sem som nem vibração.
+        val displayName = if (robotDidNotUnderstand) {
+            if (!isLoopBreakerHumanWait(binding, session)) return
+            if (conversationDisplayState(binding, session, now = at) != ConversationDisplayState.NEEDS_YOU) return
+            safeConversationName(binding, client)
+        } else {
+            val waiting = waitingForBarber(listOf(binding), listOf(session), listOfNotNull(client), now = at).firstOrNull()
+                ?: return
+            waiting.name
+        }
+        // Cliente que alterna "atendente"/"0" ou "0"/texto inválido não faz o celular do dono tocar sem parar: o aviso TOCA no
+        // máximo 1 vez por conversa a cada 30 min. Dentro da janela ele continua aparecendo na bandeja, só que sem som nem vibração.
         val throttle = BarberRequestThrottle(context)
         val rings = throttle.allows(conversationId, at)
         // A mesma regra de nome da tela Conversas: nome confirmado do cadastro, senão o rótulo do contato (nunca o nome provisório).
-        val posted = BarberRequestAlerts(context).raise(conversationId, waiting.name, silent = !rings)
+        val posted = BarberRequestAlerts(context).raise(
+            conversationId = conversationId,
+            displayName = displayName,
+            silent = !rings,
+            // A mesma hora que a tela Clientes mostra.
+            notUnderstoodReturnsAt = if (robotDidNotUnderstand) {
+                horaCurta(binding.pausedAt + PAUSE_AUTO_RESUME_MS, businessZone(dao))
+            } else {
+                null
+            },
+        )
         if (posted && rings) throttle.record(conversationId, at)
+    }
+
+    private suspend fun businessZone(dao: BarberDao): ZoneId = try {
+        ZoneId.of(dao.settingsValue()?.timezone ?: "America/Sao_Paulo")
+    } catch (_: java.time.DateTimeException) {
+        ZoneId.of("America/Sao_Paulo")
     }
 
     private suspend fun deliverBooking(context: Context, db: AppDatabase, change: BookingChange, at: Long) {
@@ -159,11 +197,7 @@ internal object OwnerNoticeDelivery {
             client != null && client.nameConfirmed && client.name.isNotBlank() -> client.name.trim()
             else -> "Cliente"
         }
-        val zone = try {
-            ZoneId.of(dao.settingsValue()?.timezone ?: "America/Sao_Paulo")
-        } catch (_: java.time.DateTimeException) {
-            ZoneId.of("America/Sao_Paulo")
-        }
+        val zone = businessZone(dao)
         BookingAlerts(context).raise(
             BookingNotice(
                 kind = change.kind,

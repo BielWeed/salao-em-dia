@@ -129,4 +129,18 @@ class WaitingForBarberTest {
         val list = waitingForBarber(bindings, sessions, clients, now = now)
         assertEquals(listOf("sem-antiga", "sem-recente", "resp-antiga", "resp-recente"), list.map { it.conversationId })
     }
+
+    @Test fun `loop breaker wait in HUMAN is not listed as waiting for barber while explicit requests stay`() {
+        val pausedAt = now - 10 * 60_000L
+        val bindings = listOf(
+            MessagingBindingEntity(
+                "loop-human", "Lucas", "c1", paused = false, lastSeenAt = pausedAt,
+                invalidStreak = OperationalMessageProcessor.LOOP_BREAKER_LIMIT, pausedAt = pausedAt,
+            ),
+            MessagingBindingEntity("explicit-ask", "Maria", "c2", paused = false, lastSeenAt = pausedAt, pausedAt = 0L),
+        )
+        val sessions = listOf(session("loop-human", at = pausedAt), session("explicit-ask", at = pausedAt))
+        val list = waitingForBarber(bindings, sessions, clients, now = now)
+        assertEquals(listOf("explicit-ask"), list.map { it.conversationId })
+    }
 }

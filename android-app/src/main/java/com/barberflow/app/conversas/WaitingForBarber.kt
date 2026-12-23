@@ -6,6 +6,7 @@ import com.barberflow.app.data.ConversationSessionEntity
 import com.barberflow.app.data.MessagingBindingEntity
 import com.barberflow.app.messaging.ConversationDisplayState
 import com.barberflow.app.messaging.conversationDisplayState
+import com.barberflow.app.messaging.isLoopBreakerHumanWait
 import com.barberflow.app.messaging.sharedClientIds
 
 private const val MIN_PLAUSIBLE_EPOCH_MS = 1_577_836_800_000L // 2020-01-01T00:00:00Z
@@ -43,7 +44,8 @@ internal fun waitingForBarber(
     return bindings.asSequence()
         .filter { binding ->
             val session = humanByConversation[binding.conversationId] ?: return@filter false
-            conversationDisplayState(binding, session, shared, now) == ConversationDisplayState.NEEDS_YOU
+            !isLoopBreakerHumanWait(binding, session) &&
+                conversationDisplayState(binding, session, shared, now) == ConversationDisplayState.NEEDS_YOU
         }
         .map { binding ->
             val session = humanByConversation.getValue(binding.conversationId)
