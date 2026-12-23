@@ -1567,9 +1567,12 @@ class ReconhecerNaPrimeiraMensagemTest {
 
         assertFalse(bindings.get(chat)!!.blocked)
         assertNotNull("marcador de outra pessoa intacto", bindings.get(mOutra))
-        val soltaDepois = requireNotNull(db.dao().inboundEventAt(soltaEventKey(chat)))
-        assertTrue("a prova fica gravada", soltaDepois > horaDaSolta)
-        assertEquals("com a hora do pedido provado, para não derrubar um mais novo", db.dao().inboundEventAt(marcadoEventKey(mOutra)), soltaDepois)
+        assertEquals("prova da agenda não altera solta: do desbloqueio à mão", horaDaSolta, db.dao().inboundEventAt(soltaEventKey(chat)))
+        assertEquals(
+            "a prova fica gravada por par com a hora do pedido provado",
+            db.dao().inboundEventAt(marcadoEventKey(mOutra)),
+            db.dao().inboundEventAt(outraEventKey(mOutra, chat)),
+        )
         bindings.observe(chat, "Maria", clock + 1L)
         assertFalse("a mensagem seguinte não bloqueia", bindings.get(chat)!!.blocked)
 
@@ -1808,7 +1811,8 @@ class ReconhecerNaPrimeiraMensagemTest {
         assertFalse("marcador provado de outra pessoa não bloqueia", aposMudanca.blocked)
         assertEquals("Maria", aposMudanca.displayLabel)
         assertNotNull("marcador da outra Maria segue intacto", bindings.get(mOutra))
-        assertEquals("prova da agenda precisa gravar solta: antes do telefone sumir do rótulo", 1, db.dao().inboundEventCount(soltaEventKey(chat)))
+        assertEquals("prova da agenda precisa gravar a marca do par antes do telefone sumir do rótulo", 1, db.dao().inboundEventCount(outraEventKey(mOutra, chat)))
+        assertEquals("prova da agenda não grava solta:", 0, db.dao().inboundEventCount(soltaEventKey(chat)))
         assertEquals(1, fonte.chamadas)
         assertFalse(fonte.lidaDentroDeTransacao)
 
@@ -1935,5 +1939,317 @@ class ReconhecerNaPrimeiraMensagemTest {
         assertFalse(bindings.get(c5)!!.blocked)
         assertNotNull(bindings.get(m5))
         assertEquals(0, db.dao().inboundEventCount(soltaEventKey(c5)))
+    }
+
+    // ---- Prova da agenda por par (marcador, conversa) sem derrubar bloqueios mais antigos ---------------------------
+
+    @Test fun `older pre-block under another name of the same person still blocks after agenda proves newer homonym is another person`() = runBlocking {
+        // Caso 1 (conversa conhecida): às 10h bloqueia "Beto Obra" (número A); às 11h bloqueia "Beto" (número B, outra pessoa).
+        val betoObra = ContatoCelular(1L, "k-beto-obra", "Beto Obra", listOf(NumeroContato("(34) 99877-1111", null, 2, null)))
+        val betoA = ContatoCelular(2L, "k-beto-a", "Beto", listOf(NumeroContato("(34) 99877-1111", null, 2, null)))
+        val betoB = ContatoCelular(3L, "k-beto-b", "Beto", listOf(NumeroContato("(34) 99111-9999", null, 2, null)))
+        val mObra = marcador(betoObra.chave, "Beto Obra")
+        gravarEscolhaDoDono(db.dao(), marcadoEventKey(mObra), clock - 20_000L)
+        val mBeto = marcador(betoB.chave, "Beto")
+        gravarEscolhaDoDono(db.dao(), marcadoEventKey(mBeto), clock - 10_000L)
+        val horaMBeto = requireNotNull(db.dao().inboundEventAt(marcadoEventKey(mBeto)))
+
+        db.dao().saveMessagingBinding(
+            MessagingBindingEntity(
+                conversationId = chat,
+                displayLabel = "+55 34 99877-1111",
+                clientId = null,
+                paused = false,
+                lastSeenAt = clock - 5_000L,
+                automationSince = clock - 10_000L,
+                lastProcessedAt = clock - 5_000L,
+            ),
+        )
+        agenda(betoObra, betoA, betoB)
+
+        // A aparece como "Beto": a agenda prova que o pedido das 11h é de outra pessoa e grava só o par (mBeto, chat).
+        assertEquals(SendResult.Sent, processor(clock).process(batch(chat, "Beto", "e-beto-1", "Oi", time = clock)))
+        assertFalse("o bloqueio do outro Beto não pega A", bindings.get(chat)!!.blocked)
+        assertEquals("Beto", bindings.get(chat)!!.displayLabel)
+        assertNotNull(bindings.get(mBeto))
+        assertNotNull(bindings.get(mObra))
+        assertEquals(horaMBeto, db.dao().inboundEventAt(outraEventKey(mBeto, chat)))
+        assertEquals("prova da agenda não pode gravar solta: na conversa", 0, db.dao().inboundEventCount(soltaEventKey(chat)))
+        assertEquals(1, fake.sent.size)
+
+        // Depois A passa a aparecer como "Beto Obra": o bloqueio das 10h continua valendo e o robô se cala.
+        assertNull(processor(clock + 1_000L).process(batch(chat, "Beto Obra", "e-beto-2", "Beto Souza", time = clock + 1_000L)))
+        assertTrue("bloqueio mais antigo da própria pessoa tem de valer", bindings.get(chat)!!.blocked)
+        assertNull("marcador Beto Obra foi consumido", bindings.get(mObra))
+        assertNotNull("marcador do outro Beto segue guardado para B", bindings.get(mBeto))
+        assertEquals("robô não responde quem o dono bloqueou", 1, fake.sent.size)
+
+        // Caso 2 (conversa reconhecível: dona escreveu primeiro): mesma ordem de horários.
+        val leoOficina = ContatoCelular(4L, "k-leo-oficina", "Léo Oficina", listOf(NumeroContato("(34) 99877-3333", null, 2, null)))
+        val leoC = ContatoCelular(5L, "k-leo-c", "Léo", listOf(NumeroContato("(34) 99877-3333", null, 2, null)))
+        val leoD = ContatoCelular(6L, "k-leo-d", "Léo", listOf(NumeroContato("(34) 99222-8888", null, 2, null)))
+        val mLeoOficina = marcador(leoOficina.chave, "Léo Oficina")
+        gravarEscolhaDoDono(db.dao(), marcadoEventKey(mLeoOficina), clock - 8_000L)
+        val mLeoD = marcador(leoD.chave, "Léo")
+        gravarEscolhaDoDono(db.dao(), marcadoEventKey(mLeoD), clock - 4_000L)
+        donaEscrevePrimeiro(chat2, "+55 34 99877-3333", "dono-leo-par")
+        agenda(leoOficina, leoC, leoD)
+
+        bindings.observe(chat2, "Léo", clock + 2_000L)
+        assertFalse(bindings.get(chat2)!!.blocked)
+        assertEquals(1, db.dao().inboundEventCount(outraEventKey(mLeoD, chat2)))
+        assertEquals(0, db.dao().inboundEventCount(soltaEventKey(chat2)))
+
+        bindings.observe(chat2, "Léo Oficina", clock + 3_000L)
+        assertTrue("conversa reconhecível também respeita o bloqueio mais antigo do outro nome", bindings.get(chat2)!!.blocked)
+        assertNull(bindings.get(mLeoOficina))
+        assertNotNull(bindings.get(mLeoD))
+    }
+
+    @Test fun `innocent homonym proved by agenda stays free on every following message and label change while blocked homonym still blocks`() = runBlocking {
+        val betoBloq = ContatoCelular(1L, "k-beto-hom-bloq", "Beto", listOf(NumeroContato("(34) 99111-9999", null, 2, null)))
+        val betoLivre = ContatoCelular(2L, "k-beto-hom-livre", "Beto", listOf(NumeroContato("(34) 99877-2222", null, 2, null)))
+        val betoLivre2 = ContatoCelular(3L, "k-beto-hom-livre2", "Beto", listOf(NumeroContato("(34) 99877-4444", null, 2, null)))
+        val mBeto = marcador(betoBloq.chave, "Beto")
+        gravarEscolhaDoDono(db.dao(), marcadoEventKey(mBeto), clock - 10_000L)
+        val horaPedido = requireNotNull(db.dao().inboundEventAt(marcadoEventKey(mBeto)))
+
+        db.dao().saveMessagingBinding(
+            MessagingBindingEntity(
+                conversationId = chat,
+                displayLabel = "+55 34 99877-2222",
+                clientId = null,
+                paused = false,
+                lastSeenAt = clock - 5_000L,
+                automationSince = clock - 10_000L,
+                lastProcessedAt = clock - 5_000L,
+            ),
+        )
+        agenda(betoBloq, betoLivre, betoLivre2)
+
+        // 1ª mensagem: muda de telefone para "Beto", agenda prova outra pessoa, robô responde.
+        assertEquals(SendResult.Sent, processor(clock).process(batch(chat, "Beto", "e-hom-liv-1", "Oi", time = clock)))
+        assertFalse(bindings.get(chat)!!.blocked)
+        assertEquals(horaPedido, db.dao().inboundEventAt(outraEventKey(mBeto, chat)))
+        assertEquals(0, db.dao().inboundEventCount(soltaEventKey(chat)))
+        assertNotNull(bindings.get(mBeto))
+
+        // 2ª mensagem com o mesmo rótulo "Beto": continua livre e respondida.
+        assertEquals(SendResult.Sent, processor(clock + 1_000L).process(batch(chat, "Beto", "e-hom-liv-2", "Beto Souza", time = clock + 1_000L)))
+        assertFalse(bindings.get(chat)!!.blocked)
+        assertNotNull(bindings.get(mBeto))
+
+        // 3ª e 4ª mensagens: muda para outro nome e volta para "Beto" (sem telefone no rótulo nem no cadastro): segue livre.
+        assertEquals(SendResult.Sent, processor(clock + 2_000L).process(batch(chat, "Beto Centro", "e-hom-liv-3", "menu", time = clock + 2_000L)))
+        assertEquals(SendResult.Sent, processor(clock + 3_000L).process(batch(chat, "Beto", "e-hom-liv-4", "menu", time = clock + 3_000L)))
+        assertFalse("homônimo inocente segue livre ao voltar para o mesmo nome sem telefone no rótulo", bindings.get(chat)!!.blocked)
+        assertEquals(4, fake.sent.size)
+        assertNotNull(bindings.get(mBeto))
+
+        // Outro homônimo sem cliente passa por limpeza de 7 dias e volta como "Beto": nasce livre e o robô responde.
+        val chatPodada = "wa:" + "c".repeat(64)
+        db.dao().saveMessagingBinding(
+            MessagingBindingEntity(
+                conversationId = chatPodada,
+                displayLabel = "+55 34 99877-4444",
+                clientId = null,
+                paused = false,
+                lastSeenAt = clock - 5_000L,
+                automationSince = clock - 10_000L,
+                lastProcessedAt = clock - 5_000L,
+            ),
+        )
+        bindings.observe(chatPodada, "Beto", clock + 4_000L)
+        assertFalse(bindings.get(chatPodada)!!.blocked)
+        assertEquals(horaPedido, db.dao().inboundEventAt(outraEventKey(mBeto, chatPodada)))
+
+        val depois8Dias = clock + 8L * 86_400_000L
+        bindings.observe("wa:" + "d".repeat(64), "Outro Contato", depois8Dias)
+        assertNull("conversa sem cliente foi podada após 7 dias", bindings.get(chatPodada))
+        assertEquals(
+            SendResult.Sent,
+            processor(depois8Dias + 1_000L).process(batch(chatPodada, "Beto", "e-hom-liv-5", "Oi", time = depois8Dias + 1_000L)),
+        )
+        assertFalse("após poda de 7 dias, homônimo inocente continua livre", bindings.get(chatPodada)!!.blocked)
+        assertEquals(5, fake.sent.size)
+        assertNotNull(bindings.get(mBeto))
+
+        // O Beto que o dono realmente bloqueou escreve: nasce bloqueado, consome o marcador e limpa as marcas outra: dele.
+        assertNull(processor(depois8Dias + 2_000L).process(batch(chat2, "Beto", "e-hom-bloq", "Oi", time = depois8Dias + 2_000L)))
+        assertTrue(bindings.get(chat2)!!.blocked)
+        assertNull(bindings.get(mBeto))
+        assertEquals("ao consumir o marcador, suas marcas outra: saem junto", 0, db.dao().inboundEventCount(outraEventKey(mBeto, chat)))
+        assertEquals(0, db.dao().inboundEventCount(outraEventKey(mBeto, chatPodada)))
+        assertEquals(5, fake.sent.size)
+    }
+
+    @Test fun `manual unblock suppresses all earlier blocks, re-blocking marker overrides agenda proof, deleting marker cleans pair marks, and legacy solta still works`() = runBlocking {
+        // 1. Desbloqueio à mão (solta:) continua valendo para TODOS os pedidos anteriores, de qualquer nome.
+        val mLeoObra = marcador("k-leo-manual-obra", "Léo Obra")
+        gravarEscolhaDoDono(db.dao(), marcadoEventKey(mLeoObra), clock - 20_000L)
+        val mLeo = marcador("k-leo-manual", "Léo")
+        gravarEscolhaDoDono(db.dao(), marcadoEventKey(mLeo), clock - 15_000L)
+        db.dao().saveMessagingBinding(
+            MessagingBindingEntity(
+                conversationId = chat,
+                displayLabel = "+55 34 99877-1111",
+                clientId = null,
+                paused = true,
+                lastSeenAt = clock - 12_000L,
+                blocked = true,
+                pausedAt = 0L,
+            ),
+        )
+        assertTrue(bindings.unblock(chat, clock - 10_000L))
+        assertEquals(SendResult.Sent, processor(clock).process(batch(chat, "Léo", "e-man-1", "Oi", time = clock)))
+        assertFalse(bindings.get(chat)!!.blocked)
+        assertEquals(SendResult.Sent, processor(clock + 1_000L).process(batch(chat, "Léo Obra", "e-man-2", "Léo Silva", time = clock + 1_000L)))
+        assertFalse("desbloqueio à mão vale para todos os pedidos anteriores", bindings.get(chat)!!.blocked)
+        assertNotNull(bindings.get(mLeo))
+        assertNotNull(bindings.get(mLeoObra))
+
+        // 2. Desbloqueio à mão antigo + prova da agenda depois NÃO avança solta: nem derruba bloqueio intermediário.
+        val nandoObra = ContatoCelular(10L, "k-nando-obra", "Nando Obra", listOf(NumeroContato("(34) 99877-5555", null, 2, null)))
+        val nandoA = ContatoCelular(11L, "k-nando-a", "Nando", listOf(NumeroContato("(34) 99877-5555", null, 2, null)))
+        val nandoB = ContatoCelular(12L, "k-nando-b", "Nando", listOf(NumeroContato("(34) 99111-5555", null, 2, null)))
+        db.dao().saveMessagingBinding(
+            MessagingBindingEntity(
+                conversationId = chat2,
+                displayLabel = "+55 34 99877-5555",
+                clientId = null,
+                paused = true,
+                lastSeenAt = clock - 9_000L,
+                blocked = true,
+                pausedAt = 0L,
+            ),
+        )
+        assertTrue(bindings.unblock(chat2, clock - 8_000L))
+        val soltaAntiga = requireNotNull(db.dao().inboundEventAt(soltaEventKey(chat2)))
+        val mNandoObra = marcador(nandoObra.chave, "Nando Obra")
+        gravarEscolhaDoDono(db.dao(), marcadoEventKey(mNandoObra), clock - 6_000L)
+        val mNandoB = marcador(nandoB.chave, "Nando")
+        gravarEscolhaDoDono(db.dao(), marcadoEventKey(mNandoB), clock - 4_000L)
+        agenda(nandoObra, nandoA, nandoB)
+
+        bindings.observe(chat2, "Nando", clock + 2_000L)
+        assertFalse(bindings.get(chat2)!!.blocked)
+        assertEquals("prova da agenda não altera solta: antiga", soltaAntiga, db.dao().inboundEventAt(soltaEventKey(chat2)))
+        assertEquals(1, db.dao().inboundEventCount(outraEventKey(mNandoB, chat2)))
+
+        bindings.observe(chat2, "Nando Obra", clock + 3_000L)
+        assertTrue("bloqueio intermediário pedido após o desbloqueio à mão tem de valer", bindings.get(chat2)!!.blocked)
+        assertNull(bindings.get(mNandoObra))
+        assertNotNull(bindings.get(mNandoB))
+
+        // 3. Novo bloqueio do mesmo marcador depois faz a marca outra: deixar de valer (inclusive em marcador legado sem marcado:).
+        val chat3 = "wa:" + "c".repeat(64)
+        val vitorB = ContatoCelular(13L, "k-vitor-b", "Vitor", listOf(NumeroContato("(34) 99111-6666", null, 2, null)))
+        val vitorA = ContatoCelular(14L, "k-vitor-a", "Vitor", listOf(NumeroContato("(34) 99877-6666", null, 2, null)))
+        val mVitor = marcador(vitorB.chave, "Vitor")
+        gravarEscolhaDoDono(db.dao(), marcadoEventKey(mVitor), clock - 2_000L)
+        db.dao().saveMessagingBinding(
+            MessagingBindingEntity(
+                conversationId = chat3,
+                displayLabel = "+55 34 99877-6666",
+                clientId = null,
+                paused = false,
+                lastSeenAt = clock - 5_000L,
+                automationSince = clock - 10_000L,
+                lastProcessedAt = clock - 5_000L,
+            ),
+        )
+        agenda(vitorB, vitorA)
+
+        bindings.observe(chat3, "Vitor", clock + 4_000L)
+        assertFalse(bindings.get(chat3)!!.blocked)
+        assertEquals(1, db.dao().inboundEventCount(outraEventKey(mVitor, chat3)))
+        bindings.observe(chat3, "Vitor Novo", clock + 5_000L)
+        bindings.observe(chat3, "Vitor", clock + 6_000L)
+        assertFalse("antes de renovar o bloqueio, continua livre", bindings.get(chat3)!!.blocked)
+
+        gravarEscolhaDoDono(db.dao(), marcadoEventKey(mVitor), clock + 7_000L)
+        bindings.observe(chat3, "Vitor Novo", clock + 8_000L)
+        bindings.observe(chat3, "Vitor", clock + 9_000L)
+        assertTrue("novo bloqueio do mesmo marcador vence a marca outra: anterior", bindings.get(chat3)!!.blocked)
+        assertNull(bindings.get(mVitor))
+        assertEquals(0, db.dao().inboundEventCount(outraEventKey(mVitor, chat3)))
+
+        // Marcador legado (sem marcado:): prova grava 0L e bloquear de novo depois volta a bloquear mesmo com relógio atrasado.
+        val chat3b = "wa:" + "9".repeat(64)
+        val igorB = ContatoCelular(17L, "k-igor-b", "Igor", listOf(NumeroContato("(34) 99111-8888", null, 2, null)))
+        val igorA = ContatoCelular(18L, "k-igor-a", "Igor", listOf(NumeroContato("(34) 99877-8888", null, 2, null)))
+        val mIgor = marcador(igorB.chave, "Igor")
+        db.dao().saveMessagingBinding(
+            MessagingBindingEntity(
+                conversationId = chat3b,
+                displayLabel = "+55 34 99877-8888",
+                clientId = null,
+                paused = false,
+                lastSeenAt = clock - 5_000L,
+                automationSince = clock - 10_000L,
+                lastProcessedAt = clock - 5_000L,
+            ),
+        )
+        agenda(igorB, igorA)
+        bindings.observe(chat3b, "Igor", clock + 9_100L)
+        assertFalse(bindings.get(chat3b)!!.blocked)
+        assertEquals(0L, db.dao().inboundEventAt(outraEventKey(mIgor, chat3b)))
+        bindings.observe(chat3b, "Igor Novo", clock + 9_200L)
+        bindings.observe(chat3b, "Igor", clock + 9_300L)
+        assertFalse(bindings.get(chat3b)!!.blocked)
+        gravarEscolhaDoDono(db.dao(), marcadoEventKey(mIgor), 0L)
+        bindings.observe(chat3b, "Igor Novo", clock + 9_400L)
+        bindings.observe(chat3b, "Igor", clock + 9_500L)
+        assertTrue("novo bloqueio em marcador legado vence outra: de 0L", bindings.get(chat3b)!!.blocked)
+        assertNull(bindings.get(mIgor))
+
+        // 4. Apagar o marcador à mão (desbloquearMarcador e desbloquear) remove todas as marcas outra: dele.
+        val chat4 = "wa:" + "d".repeat(64)
+        val caioB = ContatoCelular(15L, "k-caio-b", "Caio", listOf(NumeroContato("(34) 99111-7777", null, 2, null)))
+        val caioA = ContatoCelular(16L, "k-caio-a", "Caio", listOf(NumeroContato("(34) 99877-7777", null, 2, null)))
+        val mCaio = marcador(caioB.chave, "Caio")
+        db.dao().saveMessagingBinding(
+            MessagingBindingEntity(
+                conversationId = chat4,
+                displayLabel = "+55 34 99877-7777",
+                clientId = null,
+                paused = false,
+                lastSeenAt = clock - 5_000L,
+                automationSince = clock - 10_000L,
+                lastProcessedAt = clock - 5_000L,
+            ),
+        )
+        agenda(caioB, caioA)
+        bindings.observe(chat4, "Caio", clock + 10_000L)
+        assertEquals(1, db.dao().inboundEventCount(outraEventKey(mCaio, chat4)))
+        assertTrue(ClientesAcoes(db).desbloquearMarcador(mCaio))
+        assertNull(bindings.get(mCaio))
+        assertEquals("desbloquearMarcador remove outra:", 0, db.dao().inboundEventCount(outraEventKey(mCaio, chat4)))
+
+        val mCaio2 = marcador("k-caio-2", "Caio")
+        db.dao().insertEvent(InboundEventEntity(outraEventKey(mCaio2, chat4), clock))
+        assertEquals(1, ClientesAcoes(db).desbloquear(listOf(mCaio2), clock + 11_000L))
+        assertNull(bindings.get(mCaio2))
+        assertEquals("ClientesAcoes.desbloquear remove outra: junto do marcador", 0, db.dao().inboundEventCount(outraEventKey(mCaio2, chat4)))
+
+        // 5. Marca solta: gravada por versão antiga continua valendo como antes.
+        val chat5 = "wa:" + "e".repeat(64)
+        val mRui = marcador("k-rui-legado", "Rui")
+        gravarMarcaComHora(db.dao(), marcadoEventKey(mRui), clock - 20_000L)
+        gravarMarcaComHora(db.dao(), soltaEventKey(chat5), clock - 10_000L)
+        db.dao().saveMessagingBinding(
+            MessagingBindingEntity(
+                conversationId = chat5,
+                displayLabel = "Rui Antigo",
+                clientId = null,
+                paused = false,
+                lastSeenAt = clock - 5_000L,
+                automationSince = clock - 10_000L,
+                lastProcessedAt = clock - 5_000L,
+            ),
+        )
+        bindings.observe(chat5, "Rui", clock + 12_000L)
+        assertFalse("solta: antiga continua valendo contra pedidos anteriores", bindings.get(chat5)!!.blocked)
+        assertNotNull(bindings.get(mRui))
     }
 }

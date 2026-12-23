@@ -47,6 +47,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TimeInput
 import androidx.compose.material3.TimePicker
+import androidx.compose.material3.TimePickerState
 import androidx.compose.material3.rememberDatePickerState
 import androidx.compose.material3.rememberTimePickerState
 import androidx.compose.runtime.Composable
@@ -54,9 +55,11 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -516,14 +519,25 @@ internal fun AgendaDatePickerDialog(
 ) {
     val configuration = Configuration(LocalConfiguration.current).apply { setLocale(AGENDA_LOCALE) }
     CompositionLocalProvider(LocalConfiguration provides configuration) {
+        // Guarda a data escolhida fora do state para preservá-la (ou avançá-la para hoje) se minDate virar na meia-noite.
+        var currentDateIso by rememberSaveable { mutableStateOf<String?>(initialDate.toString()) }
+        val seedDate = parseIsoDateOrNull(currentDateIso)?.let { picked ->
+            if (minDate != null && picked.isBefore(minDate)) minDate else picked
+        }
         val selectableDates = remember(minDate) { minDateSelectableDates(minDate) }
-        val effectiveInitialDate = if (minDate != null && initialDate.isBefore(minDate)) minDate else initialDate
-        val state = rememberDatePickerState(
-            initialSelectedDateMillis = effectiveInitialDate.atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli(),
-            selectableDates = selectableDates,
-        )
+        // key(minDate) renova o estado e as células do DatePicker na virada do dia (Material3 guarda enabled por dia em cache).
+        val state = key(minDate) {
+            rememberDatePickerState(
+                initialSelectedDateMillis = seedDate?.atStartOfDay(ZoneOffset.UTC)?.toInstant()?.toEpochMilli(),
+                selectableDates = selectableDates,
+            )
+        }
         val selectedDate = state.selectedDateMillis?.let { millis ->
             Instant.ofEpochMilli(millis).atZone(ZoneOffset.UTC).toLocalDate()
+        }
+        SideEffect {
+            val next = selectedDate?.toString()
+            if (currentDateIso != next) currentDateIso = next
         }
         val canConfirm = selectedDate != null && (minDate == null || !selectedDate.isBefore(minDate))
         DatePickerDialog(
@@ -541,17 +555,19 @@ internal fun AgendaDatePickerDialog(
             dismissButton = { TextButton(onClick = onDismiss) { Text("Cancelar") } },
         ) {
             Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
-                DatePicker(
-                    state = state,
-                    title = { Text("Selecione a data", Modifier.padding(16.dp)) },
-                    headline = {
-                        Text(
-                            text = selectedDate?.format(DATE_BR_FORMATTER) ?: "Escolha uma data",
-                            modifier = Modifier.padding(16.dp),
-                        )
-                    },
-                    showModeToggle = false,
-                )
+                key(minDate) {
+                    DatePicker(
+                        state = state,
+                        title = { Text("Selecione a data", Modifier.padding(16.dp)) },
+                        headline = {
+                            Text(
+                                text = selectedDate?.format(DATE_BR_FORMATTER) ?: "Escolha uma data",
+                                modifier = Modifier.padding(16.dp),
+                            )
+                        },
+                        showModeToggle = false,
+                    )
+                }
             }
         }
     }
@@ -655,6 +671,26 @@ internal fun EncaixeSlotControls(
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
+private class BoundedTimeInputState(
+    private val delegate: TimePickerState,
+) : TimePickerState by delegate {
+    override var hour: Int
+        get() = delegate.hour.coerceIn(0, 23)
+        set(value) {
+            // O TimeInput do Material3 1.3.1 só confere <= max e aceita "-9"; rejeitar aqui faz ele ignorar a entrada.
+            require(value in 0..23)
+            delegate.hour = value
+        }
+
+    override var minute: Int
+        get() = delegate.minute.coerceIn(0, 59)
+        set(value) {
+            require(value in 0..59)
+            delegate.minute = value
+        }
+}
+
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 internal fun AgendaTimePickerDialog(
@@ -669,6 +705,7 @@ internal fun AgendaTimePickerDialog(
         initialMinute = initialTime.minute,
         is24Hour = true,
     )
+    val inputState = remember(state) { BoundedTimeInputState(state) }
     val config = LocalConfiguration.current
     val fontScale = LocalDensity.current.fontScale
     // Mostrador de 256 dp corta em 320 dp e caixas fixas de 96×80 dp cortam displayLarge em letra grande.
@@ -692,13 +729,13 @@ internal fun AgendaTimePickerDialog(
         } else {
             baseTypography
         }
-        // A digitação aceita "-" na frente e aí a hora sai negativa; o campo vazio conta como zero.
+        // O campo vazio conta como zero.
         val typed = LocalTime.of(state.hour.coerceIn(0, 23), state.minute.coerceIn(0, 59))
         // Deitado, o teclado toma metade da altura: lado a lado, os campos e os botões cabem na metade que sobra.
         val ladoALado = config.screenHeightDp < 480 && config.screenWidthDp >= 480
         val campos: @Composable () -> Unit = {
             MaterialTheme(typography = fittedTypography) {
-                TimeInput(state = state)
+                TimeInput(state = inputState)
             }
         }
         val tituloDaHora: @Composable () -> Unit = {
@@ -804,7 +841,7 @@ internal fun AgendaTimePickerDialog(
             },
             confirmButton = {
                 TextButton(
-                    onClick = { onSelect(LocalTime.of(state.hour, state.minute)) },
+                    onClick = { onSelect(LocalTime.of(state.hour.coerceIn(0, 23), state.minute.coerceIn(0, 59))) },
                 ) { Text("Selecionar") }
             },
             dismissButton = {

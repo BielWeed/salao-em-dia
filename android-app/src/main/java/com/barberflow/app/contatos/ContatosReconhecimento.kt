@@ -321,7 +321,7 @@ internal fun saoMesmaPessoa(contatos: List<ContatoCelular>): Boolean {
  * - Senão, nome igual ao de uma conversa: [Reconhecimento.JaConversou]. Vale também para quem só tem o cadastro PROVISÓRIO do robô
  *   (primeira mensagem, nome não confirmado): em Clientes ele "não é cliente" (D3), então aqui é a dona quem escolhe. Tratá-lo como
  *   cliente gravava o telefone nele sem ninguém marcar a linha.
- * - Senão, sem conversa com o nome do contato, telefone do contato igual ao rótulo de telefone com DDD de conversa real de um
+ * - Senão, sem conversa com o nome do contato e com a agenda inteira ([truncado] falso), telefone do contato igual ao rótulo de telefone com DDD de conversa real de um
  *   único cliente ([mesmoTelefoneSemDuvidaDeDdd]), sem dúvida (nome do contato não repetido, todas as conversas reais casadas
  *   são desse cliente e nenhum outro contato da agenda com nome diferente tem o mesmo número):
  *   - se confirmado e sem telefone: [Reconhecimento.JaEClientePeloWhatsApp];
@@ -337,13 +337,15 @@ internal fun reconhecerContatos(
     contatos: List<ContatoCelular>,
     clientes: List<ClientEntity>,
     conversas: List<MessagingBindingEntity>,
+    truncado: Boolean,
 ): List<ContatoReconhecido> {
     // Cada nome é normalizado uma vez só.
     val chavesPorNome = HashMap<String, String>()
     fun chaveDe(nome: String): String = chavesPorNome.getOrPut(nome) { contactNameKey(nome) }
     val clientesPorId = clientes.associateBy { it.id }
     val porTelefone = ProcuraPorTelefone(clientes)
-    val porRotuloDeTelefone = ProcuraPorRotuloDeTelefone.seElegivel(contatos, clientesPorId, conversas) { chaveDe(it) }
+    // Agenda cortada pode deixar de fora outro contato com o mesmo número: a prova pelo rótulo de telefone deixa de valer.
+    val porRotuloDeTelefone = if (truncado) null else ProcuraPorRotuloDeTelefone.seElegivel(contatos, clientesPorId, conversas) { chaveDe(it) }
     val conversasPorNome: Map<String, List<MessagingBindingEntity>> = conversas
         .filter { !isContactPreBlock(it) && isMatchableLabel(it.displayLabel) }
         .groupBy { chaveDe(it.displayLabel) }

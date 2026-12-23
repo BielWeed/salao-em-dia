@@ -5,6 +5,8 @@ import com.barberflow.app.data.ClientEntity
 import com.barberflow.app.data.ConversationSessionEntity
 import com.barberflow.app.data.MessagingBindingEntity
 import com.barberflow.app.activation.TRIAL_EXPIRED_MESSAGE
+import com.barberflow.app.instalacao.ALERTS_OFF_TEXT
+import com.barberflow.app.instalacao.blockedAlertsText
 import com.barberflow.app.screens.CONVERSATIONS_UNCHECKED_TEXT
 import com.barberflow.app.screens.ConversationsAttentionModel
 import com.barberflow.app.screens.RobotBannerKind
@@ -394,15 +396,45 @@ class RobotStatusTest {
         assertEquals("Não deu para conferir as conversas agora", CONVERSATIONS_UNCHECKED_TEXT)
     }
 
-    @Test fun `Hoje banner switches to attention when robot is active with a booking gap and leaves other states unchanged`() {
+    @Test fun `Hoje banner switches to attention when robot is active with a booking gap, keeps alerts notice, and leaves other states unchanged`() {
         val gap = "Sem nenhum serviço ativo, o robô não consegue marcar horário."
         val withGap = buildRobotBannerModel(ok.copy(alertsState = RobotAlertsState.StopAlertsOff), bookingGapMessage = gap)
         assertTrue("falta de cadastro não altera RobotStatus.isActive", ok.isActive)
         assertEquals(RobotBannerKind.MISSING_BOOKING_SETUP, withGap.kind)
         assertEquals(gap, withGap.text)
         assertEquals("Arrumar", withGap.actionLabel)
-        assertNull(withGap.alertsOffText)
-        assertNull(withGap.alertsActionLabel)
+        assertEquals(ALERTS_OFF_TEXT, withGap.alertsOffText)
+        assertEquals("Ligar avisos", withGap.alertsActionLabel)
+
+        val withGapAndBarberRequestOff = buildRobotBannerModel(
+            ok.copy(
+                alertsState = RobotAlertsState.ChannelsOff(
+                    channelNames = listOf(BarberRequestAlerts.CHANNEL_NAME),
+                    includesBarberRequest = true,
+                ),
+            ),
+            bookingGapMessage = gap,
+        )
+        assertEquals(RobotBannerKind.MISSING_BOOKING_SETUP, withGapAndBarberRequestOff.kind)
+        assertEquals(blockedAlertsText(listOf(BarberRequestAlerts.CHANNEL_NAME)), withGapAndBarberRequestOff.alertsOffText)
+        assertEquals("Ligar avisos", withGapAndBarberRequestOff.alertsActionLabel)
+
+        val withGapAndAlertsOn = buildRobotBannerModel(ok, bookingGapMessage = gap)
+        assertEquals(RobotBannerKind.MISSING_BOOKING_SETUP, withGapAndAlertsOn.kind)
+        assertNull(withGapAndAlertsOn.alertsOffText)
+        assertNull(withGapAndAlertsOn.alertsActionLabel)
+
+        val withGapAndOtherChannelOff = buildRobotBannerModel(
+            ok.copy(
+                alertsState = RobotAlertsState.ChannelsOff(
+                    channelNames = listOf(BookingAlerts.CHANNEL_NAME),
+                    includesBarberRequest = false,
+                ),
+            ),
+            bookingGapMessage = gap,
+        )
+        assertNull(withGapAndOtherChannelOff.alertsOffText)
+        assertNull(withGapAndOtherChannelOff.alertsActionLabel)
 
         val ready = buildRobotBannerModel(ok, bookingGapMessage = null)
         assertEquals(RobotBannerKind.ACTIVE, ready.kind)

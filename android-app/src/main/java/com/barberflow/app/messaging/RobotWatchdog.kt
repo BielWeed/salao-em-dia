@@ -377,8 +377,9 @@ internal object RobotWatchdog {
                 true
             }
             if (licensed) {
-                state.keepAliveStoppedForLicense = false
-                KeepAlive.start(app)
+                // Recusado pelo Android: a marca faz a próxima rodada do vigia tentar de novo, mesmo que não estivesse ligada.
+                val recusado = KeepAlive.enabled() && !KeepAlive.start(app)
+                if (state.keepAliveStoppedForLicense != recusado) state.keepAliveStoppedForLicense = recusado
             } else {
                 state.keepAliveStoppedForLicense = true
             }

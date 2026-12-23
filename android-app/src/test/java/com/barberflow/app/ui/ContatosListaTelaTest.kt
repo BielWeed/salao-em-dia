@@ -486,7 +486,7 @@ internal class ContatosListaTelaTest : ContatosListaHarness() {
 
     @Test
     fun `marks that stopped being valid are dropped before saving`() {
-        val lista = reconhecerContatos(listOf(carlos, rafael1, rafael2), clientes, conversas)
+        val lista = reconhecerContatos(listOf(carlos, rafael1, rafael2), clientes, conversas, truncado = false)
         val marcas = mapOf(
             carlos.chave to MarcaContato(TipoEscolha.CLIENTE),
             rafael1.chave to MarcaContato(TipoEscolha.BLOQUEAR), // o nome está repetido: Bloquear não vale
@@ -496,7 +496,7 @@ internal class ContatosListaTelaTest : ContatosListaHarness() {
         val validas = escolhasValidas(lista, marcas)
         assertEquals(listOf("Carlos Mendes"), validas.map { it.contato.contato.nome })
 
-        val gustavoLista = reconhecerContatos(listOf(gustavo, andre), clientes, conversas)
+        val gustavoLista = reconhecerContatos(listOf(gustavo, andre), clientes, conversas, truncado = false)
         assertTrue("quem já é cliente nunca entra, mesmo com marca antiga", escolhasValidas(gustavoLista, mapOf(gustavo.chave to MarcaContato(TipoEscolha.CLIENTE), andre.chave to MarcaContato(TipoEscolha.BLOQUEAR))).isEmpty())
     }
 
@@ -707,5 +707,33 @@ internal class ContatosListaTelaTest : ContatosListaHarness() {
         assertNull(
             allNodes().firstOrNull { it.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty().any { d -> d.endsWith("Heitor Vizinho") } },
         )
+    }
+
+    @Test
+    fun `truncated agenda ignores phone-label recognition on screen while keeping name recognition`() {
+        val heitor = contato("k-heitor", "Heitor Vizinho", num("(34) 99610-3344"))
+        val otavio = contato("k-otavio", "Otávio Lima", num("(34) 99710-4455"))
+        val provHeitor = cliente("c-heitor", "Cliente WhatsApp", "", source = "whatsapp").copy(nameConfirmed = false)
+        val cliOtavio = cliente("c-otavio", "Otávio", "", source = "whatsapp")
+        val cliGustavo = cliente("c-gustavo", "Gustavo Reis", "", source = "whatsapp")
+        abrir(
+            leitura = lidos(listOf(gustavo, heitor, otavio), truncado = true),
+            clientes = listOf(cliGustavo, provHeitor, cliOtavio),
+            conversas = listOf(
+                conversa("wa:gustavo", "Gustavo Reis", "c-gustavo"),
+                conversa("wa:heitor", "+55 34 99610-3344", "c-heitor"),
+                conversa("wa:otavio", "+55 34 99710-4455", "c-otavio"),
+            ),
+        )
+
+        // Só o reconhecimento pelo NOME (Gustavo) vale; os de rótulo de telefone (Heitor e Otávio) ficam livres.
+        assertTrue("Já conversaram, 1" in descriptions())
+        mostra("Gustavo Reis", "Já é cliente (pelo WhatsApp)")
+        assertTrue(seletor("Cliente", "Heitor Vizinho").isEnabled())
+        assertTrue(seletor("Cliente", "Otávio Lima").isEnabled())
+
+        clicar("Já conversaram")
+        mostra("Gustavo Reis", "1 já conversou com você no WhatsApp.")
+        naoMostra("Heitor Vizinho", "Otávio Lima")
     }
 }

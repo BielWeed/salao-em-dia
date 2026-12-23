@@ -591,4 +591,46 @@ class AvisosDoRoboScreenTest : ShellHarness() {
         activity.flowShows("Robô respondendo no WhatsApp")
         activity.flowDoesNotShow(semNinguem)
     }
+
+    @Test fun `Hoje shows both booking gap and Ligar avisos when robot is active with missing setup and alerts off`() {
+        readyRobot(paused = false, seedCatalog = false)
+        alertsOff(askable = true)
+        runBlocking {
+            db.dao().saveService(ServiceEntity("s-inativo", "Degradê", 40, 4_500L, active = false))
+            db.dao().saveProfessional(ProfessionalEntity("p-ativo", "Danilo", active = true))
+            db.dao().saveWorkingHours(WorkingHoursEntity("w-ativo", "p-ativo", 2, 9 * 60, 18 * 60))
+        }
+
+        val activity = launch(AppNavigationState().navigate(Destination.Tab(MainTab.HOJE)))
+        activity.shows(
+            "Sem nenhum serviço ativo, o robô não consegue marcar horário.",
+            "Arrumar",
+            "Avisos desligados: se o robô parar, você não fica sabendo.",
+            "Ligar avisos",
+        )
+
+        // Tocar em "Ligar avisos" pede a permissão sem navegar para Barbearia.
+        activity.click("Ligar avisos")
+        val request = shadowOf(activity).lastRequestedPermission
+        assertNotNull("Ligar avisos deve abrir o pedido de permissão do Android", request)
+        assertEquals(listOf(Manifest.permission.POST_NOTIFICATIONS), request.requestedPermissions.toList())
+        assertEquals(1, RobotWatchState(context).permissionRequests)
+        activity.shows("Sem nenhum serviço ativo, o robô não consegue marcar horário.")
+
+        // Tocar no aviso de cadastro abre Salão normalmente.
+        activity.click("Sem nenhum serviço ativo, o robô não consegue marcar horário.")
+        activity.shows("SERVIÇOS E EQUIPE", "Salão", "Degradê")
+
+        // Com apenas o canal "Cliente pediu atendimento" bloqueado, também mostra os dois avisos.
+        shadowOf(context.getSystemService(NotificationManager::class.java)).setNotificationsEnabled(true)
+        shadowOf(context as android.app.Application).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
+        blockChannel(BarberRequestAlerts.CHANNEL_ID)
+        val canalBloqueado = relaunch(AppNavigationState().navigate(Destination.Tab(MainTab.HOJE)))
+        canalBloqueado.shows(
+            "Sem nenhum serviço ativo, o robô não consegue marcar horário.",
+            "Arrumar",
+            "Um aviso está desligado no celular: Cliente pediu atendimento",
+            "Ligar avisos",
+        )
+    }
 }

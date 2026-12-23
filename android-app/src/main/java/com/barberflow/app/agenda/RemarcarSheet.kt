@@ -143,6 +143,8 @@ internal fun RemarcarSheet(
     var rescheduleAnchorEpochMs by rememberSaveable(appointment.id) { mutableLongStateOf(appointment.startsAtEpochMs) }
     // Se o aviso chegar antes de o Flow atualizar a tela, só considera o dono ciente quando esse horário aparecer.
     var pendingAcknowledgedStartEpochMs by rememberSaveable(appointment.id) { mutableStateOf<Long?>(null) }
+    // Após giro, consulta o horário atual no banco antes de dar o aviso por visto (a memória pode estar atrasada).
+    var pendingDbAcknowledge by rememberSaveable(appointment.id) { mutableStateOf(false) }
     val currentStartsAtEpochMs by rememberUpdatedState(appointment.startsAtEpochMs)
     val originalStartZoned = Instant.ofEpochMilli(appointment.startsAtEpochMs).atZone(zone)
     val originalEndZoned = Instant.ofEpochMilli(appointment.endsAtEpochMs).atZone(zone)
@@ -194,14 +196,36 @@ internal fun RemarcarSheet(
     val hasTimeChangedNotice = rescheduleError == APPOINTMENT_TIME_CHANGED_MESSAGE ||
         changeClientError == APPOINTMENT_TIME_CHANGED_MESSAGE ||
         cancelError == APPOINTMENT_TIME_CHANGED_MESSAGE
+    val hasTimeChangedNoticeNow by rememberUpdatedState(hasTimeChangedNotice)
     fun acknowledgeTimeChangeNotice(observedDbStart: Long?) {
         if (observedDbStart == null) return
+        pendingDbAcknowledge = false
         if (currentStartsAtEpochMs == observedDbStart) {
             seenStartsAtEpochMs = observedDbStart
             pendingAcknowledgedStartEpochMs = null
         } else {
             pendingAcknowledgedStartEpochMs = observedDbStart
         }
+    }
+    LaunchedEffect(appointment.id, pendingDbAcknowledge, hasTimeChangedNotice) {
+        if (!pendingDbAcknowledge) return@LaunchedEffect
+        if (!hasTimeChangedNotice) {
+            pendingDbAcknowledge = false
+            return@LaunchedEffect
+        }
+        val observedDbStart = try {
+            withContext(Dispatchers.IO) {
+                db.dao().appointment(appointment.id)
+                    ?.takeIf { it.status == STATUS_CONFIRMED }
+                    ?.startsAtEpochMs
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            null
+        }
+        pendingDbAcknowledge = false
+        if (hasTimeChangedNoticeNow) acknowledgeTimeChangeNotice(observedDbStart)
     }
     LaunchedEffect(appointment.startsAtEpochMs, pendingAcknowledgedStartEpochMs, hasTimeChangedNotice) {
         val pending = pendingAcknowledgedStartEpochMs ?: return@LaunchedEffect
@@ -319,6 +343,7 @@ internal fun RemarcarSheet(
             confirmCancel = false
             showDatePicker = false
             pendingAcknowledgedStartEpochMs = null
+            pendingDbAcknowledge = false
             savingRescheduleStartEpochMs = null
             savingChangeClientId = null
         } else if (!canReschedule && sheetStep == RemarcarSheetStep.RESCHEDULE) {
@@ -334,7 +359,10 @@ internal fun RemarcarSheet(
     fun claimFailureForSheet(): String? {
         if (!isConfirmed || pendingNotificationNavigationNow) return null
         val message = executionState?.claimFailure()
-        if (message == APPOINTMENT_TIME_CHANGED_MESSAGE) acknowledgeTimeChangeNotice(appointment.startsAtEpochMs)
+        if (message == APPOINTMENT_TIME_CHANGED_MESSAGE) {
+            pendingAcknowledgedStartEpochMs = null
+            pendingDbAcknowledge = true
+        }
         return message
     }
     LaunchedEffect(host.busy, savingRescheduleStartEpochMs, savingRescheduleFailureSeq, executionFailureSeq) {
@@ -421,6 +449,7 @@ internal fun RemarcarSheet(
             seenStartsAtEpochMs = appointment.startsAtEpochMs
             rescheduleAnchorEpochMs = appointment.startsAtEpochMs
             pendingAcknowledgedStartEpochMs = null
+            pendingDbAcknowledge = false
             sheetStepName = RemarcarSheetStep.SUMMARY.name
             encaixeError = null
             rescheduleError = null
@@ -432,6 +461,7 @@ internal fun RemarcarSheet(
             seenStartsAtEpochMs = appointment.startsAtEpochMs
             rescheduleAnchorEpochMs = appointment.startsAtEpochMs
             pendingAcknowledgedStartEpochMs = null
+            pendingDbAcknowledge = false
             sheetStepName = RemarcarSheetStep.SUMMARY.name
             clientSearch = ""
             changeClientError = null
@@ -576,6 +606,7 @@ internal fun RemarcarSheet(
                             seenStartsAtEpochMs = appointment.startsAtEpochMs
                             rescheduleAnchorEpochMs = appointment.startsAtEpochMs
                             pendingAcknowledgedStartEpochMs = null
+                            pendingDbAcknowledge = false
                             cancelError = null
                             savingCancel = false
                             savingRescheduleStartEpochMs = null
@@ -603,6 +634,7 @@ internal fun RemarcarSheet(
                             if (host.busy) return@OutlinedButton
                             seenStartsAtEpochMs = appointment.startsAtEpochMs
                             pendingAcknowledgedStartEpochMs = null
+                            pendingDbAcknowledge = false
                             cancelError = null
                             savingCancel = false
                             savingChangeClientId = null

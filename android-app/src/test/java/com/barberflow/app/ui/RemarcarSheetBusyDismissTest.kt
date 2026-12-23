@@ -26,6 +26,7 @@ import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import com.barberflow.app.OperationalApp
 import com.barberflow.app.OperationalDataFlows
+import com.barberflow.app.agenda.APPOINTMENT_TIME_CHANGED_MESSAGE
 import com.barberflow.app.agenda.RemarcarSheet
 import com.barberflow.app.agenda.agendaNowEpochMs
 import com.barberflow.app.data.AppDatabase
@@ -1003,5 +1004,101 @@ class RemarcarSheetBusyDismissTest {
         } finally {
             db.openHelper.writableDatabase.execSQL("DROP TRIGGER IF EXISTS fail_appt_update_notif")
         }
+    }
+
+    @Test
+    fun `rotated reschedule with stale flow succeeds on second confirmation once updated time arrives and never overwrites unseen change`() {
+        val start10 = LocalDateTime.of(day, LocalTime.of(10, 0)).atZone(zone).toInstant().toEpochMilli()
+        val start14 = LocalDateTime.of(day, LocalTime.of(14, 0)).atZone(zone).toInstant().toEpochMilli()
+        val start16 = LocalDateTime.of(day, LocalTime.of(16, 0)).atZone(zone).toInstant().toEpochMilli()
+        val duration = 1_800_000L
+        val client = ClientEntity("c1", "Davi Moura", "34995550101")
+        val pro = ProfessionalEntity("p1", "Sérgio")
+        val service = ServiceEntity("s1", "Corte social", 30, 5_000L)
+        val wh = WorkingHoursEntity("w-wed", "p1", day.dayOfWeek.value, 9 * 60, 18 * 60)
+        val appt14 = AppointmentEntity("a1", "c1", "p1", "s1", start14, start14 + duration, "CONFIRMED")
+        val appt16 = appt14.copy(startsAtEpochMs = start16, endsAtEpochMs = start16 + duration)
+        runBlocking {
+            db.dao().saveClient(client)
+            db.dao().saveProfessional(pro)
+            db.dao().saveService(service)
+            db.dao().saveWorkingHours(wh)
+            db.dao().insertAppointment(appt14)
+        }
+        val appointmentsFlow = MutableStateFlow(listOf(appt14))
+        val flows = OperationalDataFlows(
+            services = { MutableStateFlow(listOf(service)) },
+            professionals = { MutableStateFlow(listOf(pro)) },
+            clients = { MutableStateFlow(listOf(client)) },
+            appointments = { appointmentsFlow },
+            workingHours = { MutableStateFlow(listOf(wh)) },
+            timeBlocks = { MutableStateFlow(emptyList()) },
+            messagingBindings = { MutableStateFlow(emptyList()) },
+            settings = { MutableStateFlow(null) },
+        )
+        val initialInAgenda = AppNavigationState().navigate(Destination.Tab(MainTab.AGENDA))
+
+        fun abrirEGirarComClienteMudandoPara16(): RemarcarSheetBusyTestActivity {
+            val activity = launch { OperationalApp(db = db, initialState = initialInAgenda, dataFlows = flows) }
+            activity.shows("Davi Moura")
+            activity.click("Davi Moura")
+            activity.click("Remarcar horário")
+            activity.shows("Confirmar novo horário", "às 14:00", "10:00")
+            activity.click("10:00")
+
+            // Cliente muda o horário no banco para 16:00, mas o Flow da tela ainda entrega 14:00.
+            runBlocking { db.dao().updateAppointment(appt16) }
+
+            val rotated: RemarcarSheetBusyTestActivity
+            val hold = CountDownLatch(1)
+            val holding = CountDownLatch(1)
+            val blocker = thread { db.runInTransaction { holding.countDown(); hold.segura() } }
+            try {
+                assertTrue(holding.await(10, TimeUnit.SECONDS))
+                activity.click("Confirmar novo horário")
+                Thread.sleep(100)
+                rotated = recreateActivity()
+            } finally {
+                hold.countDown()
+                blocker.join(10_000)
+            }
+            rotated.mostraSoNaFolha(APPOINTMENT_TIME_CHANGED_MESSAGE)
+            // Deixa a consulta ao banco concluir enquanto o Flow ainda mostra 14:00.
+            Thread.sleep(150)
+            settle()
+            rotated.shows("às 14:00")
+            assertTrue("a tela ainda não mostrou 16:00", texts(rotated).none { it.contains("às 16:00") })
+            return rotated
+        }
+
+        // 1) Quando o Flow finalmente traz 16:00, a segunda confirmação passa direto sem exigir uma terceira.
+        val rotated = abrirEGirarComClienteMudandoPara16()
+        appointmentsFlow.value = listOf(appt16)
+        settle()
+        rotated.shows("às 16:00", APPOINTMENT_TIME_CHANGED_MESSAGE)
+
+        rotated.click("Confirmar novo horário")
+        assertEquals(
+            "segunda confirmação tem de gravar o novo horário",
+            start10,
+            awaitDb({ db.dao().appointment("a1")?.startsAtEpochMs }, { it == start10 }),
+        )
+        awaitCondition("a folha fecha após a segunda confirmação") { roots(rotated).size == 1 }
+        rotated.doesNotShow(APPOINTMENT_TIME_CHANGED_MESSAGE)
+
+        // 2) Antes de o Flow trazer 16:00, confirmar de novo continua recusando e preserva 16:00 no banco.
+        runBlocking { db.dao().updateAppointment(appt14) }
+        appointmentsFlow.value = listOf(appt14)
+        val rotatedStale = abrirEGirarComClienteMudandoPara16()
+        rotatedStale.click("Confirmar novo horário")
+        awaitCondition("a folha volta a ficar livre após recusar a confirmação sem ver 16:00") {
+            !rotatedStale.isDisabled("Confirmar novo horário")
+        }
+        rotatedStale.mostraSoNaFolha(APPOINTMENT_TIME_CHANGED_MESSAGE)
+        assertEquals(
+            "não pode gravar por cima de mudança que a pessoa ainda não viu",
+            start16,
+            runBlocking { db.dao().appointment("a1")?.startsAtEpochMs },
+        )
     }
 }

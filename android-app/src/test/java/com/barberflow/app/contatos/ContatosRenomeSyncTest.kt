@@ -136,6 +136,7 @@ class ContatosRenomeSyncTest {
             listOf(contato("k-diego", "Diego Costa Jr", "(34) 99811-2020")),
             listOf(requireNotNull(dao.client("c-diego"))),
             listOf(marcador),
+            truncado = false,
         ).single()
         assertEquals(idDoMarcador, reconhecido.marcadorId)
         // O cliente também aprendeu o nome novo e guardou o antigo como apelido.
@@ -850,5 +851,55 @@ class ContatosRenomeSyncTest {
         assertEquals(0, dao.inboundEventCount(variosEventKey(velhoDiego)))
         assertEquals("varios: acompanha a fusão para o marcador sobrevivente", 1, dao.inboundEventCount(variosEventKey(novoDiego)))
         assertEquals("na fusão fica a hora mais nova", 300L, dao.inboundEventAt(marcadoEventKey(novoDiego)))
+    }
+
+    @Test
+    fun `renaming a marker that changes its id migrates outra atomically and keeps the newer timestamp on merge`() = runBlocking {
+        // Parte 1: troca de id para um destino novo leva outra: na mesma transação (e rollback preserva a antiga).
+        dao.saveClient(ClientEntity("c-carlos", "Carlos", "(34) 99877-1203"))
+        val velhoId = preBlockId("k-carlos-outra-velho")
+        val novoId = preBlockId("k-carlos-outra-novo")
+        val chatHomonimo = "wa:" + "8".repeat(64)
+        dao.saveMessagingBinding(marcador(velhoId, "Carlos", "c-carlos"))
+        dao.insertEvent(InboundEventEntity(marcadoEventKey(velhoId), 150L))
+        dao.insertEvent(InboundEventEntity(outraEventKey(velhoId, chatHomonimo), 150L))
+        val leituraCarlos = lidos(contato("k-carlos-outra-novo", "Carlos Silva", "(34) 99877-1203"))
+
+        db.openHelper.writableDatabase.execSQL(
+            "CREATE TRIGGER bloqueia_insert_outra BEFORE INSERT ON inbound_events WHEN NEW.eventKey LIKE 'outra:%' BEGIN SELECT RAISE(ABORT, 'falha'); END",
+        )
+        val falhou = sincronizar(leituraCarlos)
+        db.openHelper.writableDatabase.execSQL("DROP TRIGGER bloqueia_insert_outra")
+        assertEquals(ResultadoRenomeSync.Falhou, falhou)
+        assertNotNull("rollback mantém o marcador antigo", dao.messagingBinding(velhoId))
+        assertNull(dao.messagingBinding(novoId))
+        assertEquals("rollback mantém outra: no id antigo", 150L, dao.inboundEventAt(outraEventKey(velhoId, chatHomonimo)))
+        assertNull(dao.inboundEventAt(outraEventKey(novoId, chatHomonimo)))
+
+        val r1 = concluido(sincronizar(leituraCarlos))
+        assertEquals(1, r1.marcadoresAtualizados)
+        assertNull(dao.messagingBinding(velhoId))
+        assertEquals("Carlos Silva", dao.messagingBinding(novoId)!!.displayLabel)
+        assertNull("outra: antiga é removida", dao.inboundEventAt(outraEventKey(velhoId, chatHomonimo)))
+        assertEquals("outra: acompanha o novo id do marcador", 150L, dao.inboundEventAt(outraEventKey(novoId, chatHomonimo)))
+
+        // Parte 2: fusão com marcador já existente preserva a hora mais nova de outra:, acompanhando o marcado: sobrevivente.
+        dao.saveClient(ClientEntity("c-diego", "Diego", "(34) 99811-2020"))
+        val velhoDiego = preBlockId("k-diego-outra-velho")
+        val novoDiego = preBlockId("k-diego-outra-novo")
+        val chatHomonimoDiego = "wa:" + "7".repeat(64)
+        dao.saveMessagingBinding(marcador(velhoDiego, "Diego", "c-diego"))
+        dao.saveMessagingBinding(marcador(novoDiego, "Diego", null))
+        dao.insertEvent(InboundEventEntity(marcadoEventKey(velhoDiego), 300L))
+        dao.insertEvent(InboundEventEntity(outraEventKey(velhoDiego, chatHomonimoDiego), 300L))
+        dao.insertEvent(InboundEventEntity(marcadoEventKey(novoDiego), 250L))
+        dao.insertEvent(InboundEventEntity(outraEventKey(novoDiego, chatHomonimoDiego), 250L))
+
+        val r2 = concluido(sincronizar(lidos(contato("k-diego-outra-novo", "Diego", "(34) 99811-2020"))))
+        assertEquals(1, r2.marcadoresAtualizados)
+        assertNull(dao.messagingBinding(velhoDiego))
+        assertNull(dao.inboundEventAt(outraEventKey(velhoDiego, chatHomonimoDiego)))
+        assertEquals(300L, dao.inboundEventAt(marcadoEventKey(novoDiego)))
+        assertEquals("na fusão fica a hora mais nova de outra:", 300L, dao.inboundEventAt(outraEventKey(novoDiego, chatHomonimoDiego)))
     }
 }

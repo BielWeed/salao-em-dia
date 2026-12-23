@@ -462,4 +462,99 @@ class DateTimeEdgeDefectsTest : ShellHarness() {
             agendaNowEpochMs = System::currentTimeMillis
         }
     }
+
+    private fun ShellTestActivity.scrollDayStripToOutraData() {
+        val mainBounds = roots(this).first().boundsInRoot
+        for (i in 0 until 20) {
+            val outraData = roots(this).first().walk().firstOrNull { node ->
+                node.config.contains(SemanticsActions.OnClick) &&
+                    node.walk().any { child ->
+                        child.config.getOrNull(SemanticsProperties.Text).orEmpty().any { it.text == "Outra data" }
+                    }
+            }
+            if (outraData != null) {
+                val b = outraData.boundsInRoot
+                if (b.width > 0f && b.left >= 0f && b.right <= mainBounds.right + 1f) break
+            }
+            val row = roots(this).first().walk().firstOrNull { node ->
+                node.config.contains(SemanticsProperties.HorizontalScrollAxisRange) &&
+                    node.config.contains(SemanticsActions.ScrollBy)
+            } ?: break
+            val axis = row.config[SemanticsProperties.HorizontalScrollAxisRange]
+            if (axis.maxValue() - axis.value() <= 0.01f) break
+            val ok = row.config[SemanticsActions.ScrollBy].action!!.invoke(360f, 0f)
+            if (!ok) break
+            repeat(3) { settle() }
+        }
+    }
+
+    @Test
+    fun `AgendaDatePickerDialog advances past selection to new minDate across midnight and preserves future selection`() {
+        val zone = ZoneId.of("America/Sao_Paulo")
+        val monday = LocalDate.of(2031, 2, 3)
+        val tuesday = LocalDate.of(2031, 2, 4)
+        val wednesday = LocalDate.of(2031, 2, 5)
+        var fakeNow = LocalDateTime.of(monday, LocalTime.of(23, 55, 0)).atZone(zone).toInstant().toEpochMilli()
+        agendaNowEpochMs = { fakeNow }
+        try {
+            runBlocking {
+                db.dao().saveProfessional(ProfessionalEntity("p1", "Caio"))
+                db.dao().saveService(ServiceEntity("s1", "Barba", 30, 3_500L))
+                db.dao().saveProfessionalService(ProfessionalServiceEntity("p1", "s1"))
+                for (dow in 1..4) {
+                    db.dao().saveWorkingHours(WorkingHoursEntity("w-$dow", "p1", dow, 9 * 60, 12 * 60))
+                }
+            }
+
+            val activity = launch(AppNavigationState().navigate(Destination.NovoAgendamento()))
+            activity.shows("Horários livres de Caio", "Hoje", "Amanhã")
+
+            activity.scrollDayStripToOutraData()
+            activity.click("Outra data")
+            activity.shows("Selecione a data", "03/02/2031", "Selecionar")
+            assertFalse("antes da meia-noite Selecionar deve estar habilitado", activity.isDisabled("Selecionar"))
+
+            // Passa da meia-noite com o calendário aberto: 03/02 vira passado, avança para 04/02 e desabilita 03/02.
+            controller!!.pause(); settle()
+            fakeNow = LocalDateTime.of(tuesday, LocalTime.of(8, 0, 0)).atZone(zone).toInstant().toEpochMilli()
+            controller!!.resume(); settle()
+
+            awaitCondition("após a meia-noite a seleção deve avançar para 04/02/2031 com Selecionar habilitado") {
+                "04/02/2031" in activity.topWindowTexts() && !activity.isDisabled("Selecionar")
+            }
+            assertTrue(
+                "dia passado 03/02 deve ficar desabilitado no calendário após a virada",
+                activity.awaitDatePickerDay(3, 2031).config.contains(SemanticsProperties.Disabled),
+            )
+            activity.click("Selecionar")
+            activity.doesNotShow("Selecione a data")
+            activity.shows("09:00")
+
+            // Controle: uma data futura (10/02) escolhida antes da meia-noite continua selecionada após virar para 05/02.
+            activity.scrollDayStripToOutraData()
+            activity.click("Outra data")
+            activity.shows("Selecione a data", "04/02/2031", "Selecionar")
+            val day10 = activity.awaitDatePickerDay(10, 2031)
+            check(day10.config[SemanticsActions.OnClick].action!!.invoke()) { "dia 10 recusou o toque" }
+            settle()
+            activity.shows("10/02/2031")
+
+            controller!!.pause(); settle()
+            fakeNow = LocalDateTime.of(wednesday, LocalTime.of(8, 0, 0)).atZone(zone).toInstant().toEpochMilli()
+            controller!!.resume(); settle()
+
+            awaitCondition("dia passado 04/02 deve ficar desabilitado mantendo 10/02/2031 selecionada") {
+                activity.awaitDatePickerDay(4, 2031).config.contains(SemanticsProperties.Disabled) &&
+                    "10/02/2031" in activity.topWindowTexts() &&
+                    !activity.isDisabled("Selecionar")
+            }
+            activity.click("Selecionar")
+            activity.doesNotShow("Selecione a data")
+            awaitCondition("chip Seg, 10 deve estar selecionado após confirmar 10/02") {
+                activity.isSelectedInTopWindow("Seg, 10")
+            }
+        } finally {
+            agendaNowEpochMs = System::currentTimeMillis
+        }
+    }
 }

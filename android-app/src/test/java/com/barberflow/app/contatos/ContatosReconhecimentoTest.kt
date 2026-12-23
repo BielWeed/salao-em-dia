@@ -45,8 +45,12 @@ class ContatosReconhecimentoTest {
         conversa("wa:marcador", "Carlos Mendes", visto = 0, bloqueada = true),
     )
 
-    private fun reconhecer(vararg contatos: ContatoCelular, clientes: List<ClientEntity> = this.clientes, conversas: List<MessagingBindingEntity> = this.conversas) =
-        reconhecerContatos(contatos.toList(), clientes, conversas)
+    private fun reconhecer(
+        vararg contatos: ContatoCelular,
+        clientes: List<ClientEntity> = this.clientes,
+        conversas: List<MessagingBindingEntity> = this.conversas,
+        truncado: Boolean = false,
+    ) = reconhecerContatos(contatos.toList(), clientes, conversas, truncado)
 
     @Test
     fun `andre is ja e cliente by phone`() {
@@ -299,8 +303,8 @@ class ContatosReconhecimentoTest {
 
     @Test
     fun `empty inputs give empty or free results`() {
-        assertTrue(reconhecerContatos(emptyList(), clientes, conversas).isEmpty())
-        val semNada = reconhecerContatos(listOf(contato("k-1", "Fulano", "(34) 99000-0001")), emptyList(), emptyList())
+        assertTrue(reconhecerContatos(emptyList(), clientes, conversas, truncado = false).isEmpty())
+        val semNada = reconhecerContatos(listOf(contato("k-1", "Fulano", "(34) 99000-0001")), emptyList(), emptyList(), truncado = false)
         assertEquals(Reconhecimento.Livre, semNada.single().reconhecimento)
         assertEquals(ContatosContagens(0, 0, 0), contagensContatos(emptyList(), "", emptySet()))
     }
@@ -313,7 +317,7 @@ class ContatosReconhecimentoTest {
             contato("k-m", "Marcos Silva", "(34) 99000-0003"),
         )
 
-        assertEquals(entrada, reconhecerContatos(entrada, clientes, conversas).map { it.contato })
+        assertEquals(entrada, reconhecerContatos(entrada, clientes, conversas, truncado = false).map { it.contato })
     }
 
     @Test
@@ -339,7 +343,7 @@ class ContatosReconhecimentoTest {
             contato("k-$i", "Contato $i", *Array(1 + random.nextInt(3)) { qualquer() })
         }
 
-        val resultado = reconhecerContatos(todosContatos, todosClientes, emptyList())
+        val resultado = reconhecerContatos(todosContatos, todosClientes, emptyList(), truncado = false)
 
         var achados = 0
         for ((i, contato) in todosContatos.withIndex()) {
@@ -604,7 +608,7 @@ class ContatosReconhecimentoTest {
             ContatoCelular(i.toLong(), "k-$i", "Contato $i", List(1 + random.nextInt(2)) { numeroContato() })
         }
 
-        val resultado = reconhecerContatos(todosContatos, todosClientes, emptyList())
+        val resultado = reconhecerContatos(todosContatos, todosClientes, emptyList(), truncado = false)
 
         var achados = 0
         var conflitosDdd = 0
@@ -908,7 +912,7 @@ class ContatosReconhecimentoTest {
             todosContatos += ContatoCelular((100 + i).toLong(), "k-misto-$i", nome, List(1 + random.nextInt(2)) { numeroMisto() })
         }
 
-        val resultado = reconhecerContatos(todosContatos, clientesBase, conversasBase)
+        val resultado = reconhecerContatos(todosContatos, clientesBase, conversasBase, truncado = false)
 
         val clientesPorId = clientesBase.associateBy { it.id }
         val conversasReaisPorCliente = conversasBase
@@ -1152,5 +1156,54 @@ class ContatosReconhecimentoTest {
         ).single()
         assertEquals(Reconhecimento.JaEClientePeloWhatsApp("c-gustavo"), peloNome.reconhecimento)
         assertNull(peloNome.numeroDoRotulo)
+    }
+
+    @Test
+    fun `truncated agenda drops phone-label match while keeping name and registered-phone matches`() {
+        val clientePorRotulo = cliente("c-silvio", "Sílvio", "", source = "whatsapp")
+        val provisorioPorRotulo = cliente("c-davi", "Cliente WhatsApp", "", source = "whatsapp", confirmado = false)
+        val clientePorNome = cliente("c-gustavo", "Gustavo Reis", "", source = "whatsapp")
+        val provisorioPorNome = cliente("c-igor", "Cliente WhatsApp", "", source = "whatsapp", confirmado = false)
+        val clientePorTelefone = cliente("c-andre", "André Souza", "(34) 99811-2020")
+
+        val contatosEntrada = listOf(
+            contato("k-silvio", "Sílvio Vizinho", "(34) 99610-3344"),
+            contato("k-davi", "Davi Oficina", "(34) 99720-5566"),
+            contato("k-gustavo", "Gustavo Reis", "(34) 99402-1177"),
+            contato("k-igor", "Igor Padaria", "(34) 99515-7788"),
+            contato("k-andre", "Dedé", "(34) 99811-2020"),
+        )
+        val clientesEntrada = listOf(clientePorRotulo, provisorioPorRotulo, clientePorNome, provisorioPorNome, clientePorTelefone)
+        val conversasEntrada = listOf(
+            conversa("wa:silvio", "+55 34 99610-3344", "c-silvio"),
+            conversa("wa:davi", "+55 34 99720-5566", "c-davi"),
+            conversa("wa:gustavo", "Gustavo Reis", "c-gustavo"),
+            conversa("wa:igor", "Igor Padaria", "c-igor"),
+        )
+
+        // Controle com agenda inteira: ambos os rótulos de telefone são reconhecidos.
+        val inteira = reconhecerContatos(contatosEntrada, clientesEntrada, conversasEntrada, truncado = false).associateBy { it.chave }
+        assertEquals(Reconhecimento.JaEClientePeloWhatsApp("c-silvio"), inteira.getValue("k-silvio").reconhecimento)
+        assertEquals("wa:silvio", inteira.getValue("k-silvio").conversaId)
+        assertEquals("(34) 99610-3344", inteira.getValue("k-silvio").numeroDoRotulo?.numero)
+        assertEquals(Reconhecimento.JaConversou("wa:davi"), inteira.getValue("k-davi").reconhecimento)
+        assertEquals("wa:davi", inteira.getValue("k-davi").conversaId)
+        assertEquals("c-davi", inteira.getValue("k-davi").provisorioId)
+
+        // Com agenda cortada: só a prova pelo rótulo de telefone deixa de valer; nome e telefone cadastrado continuam iguais.
+        val cortada = reconhecerContatos(contatosEntrada, clientesEntrada, conversasEntrada, truncado = true).associateBy { it.chave }
+        assertEquals(Reconhecimento.Livre, cortada.getValue("k-silvio").reconhecimento)
+        assertNull(cortada.getValue("k-silvio").conversaId)
+        assertNull(cortada.getValue("k-silvio").numeroDoRotulo)
+        assertEquals(Reconhecimento.Livre, cortada.getValue("k-davi").reconhecimento)
+        assertNull(cortada.getValue("k-davi").conversaId)
+        assertNull(cortada.getValue("k-davi").provisorioId)
+
+        assertEquals(Reconhecimento.JaEClientePeloWhatsApp("c-gustavo"), cortada.getValue("k-gustavo").reconhecimento)
+        assertEquals("wa:gustavo", cortada.getValue("k-gustavo").conversaId)
+        assertEquals(Reconhecimento.JaConversou("wa:igor"), cortada.getValue("k-igor").reconhecimento)
+        assertEquals("wa:igor", cortada.getValue("k-igor").conversaId)
+        assertEquals("c-igor", cortada.getValue("k-igor").provisorioId)
+        assertEquals(Reconhecimento.JaECliente("c-andre"), cortada.getValue("k-andre").reconhecimento)
     }
 }

@@ -633,4 +633,51 @@ class TeamScheduleTelaCortadaTest : ShellHarness() {
         activity.click("Selecionar")
         assertTrue(activity.buttonTexts("Abertura").contains("10:00"))
     }
+
+    @Config(sdk = [34], qualifiers = "w640dp-h360dp-land-xhdpi")
+    @Test
+    fun `negative hour or minute typed in landscape is ignored and rotating to portrait keeps the clock working`() {
+        runBlocking { db.dao().saveProfessional(ProfessionalEntity("p1", "Henrique Dias")) }
+        var activity = launch(AppNavigationState().navigate(Destination.Tab(MainTab.BARBEARIA)))
+        activity.scrollUntilClickableVisible("Henrique Dias")
+        activity.click("Henrique Dias")
+        activity.scrollUntilClickableVisible("Abertura")
+        activity.click("Abertura")
+        activity.shows("Vai ficar 09:00", "Cancelar", "Selecionar")
+
+        check(activity.dialogTimeInputFields()[0].config[SemanticsActions.SetText].action!!.invoke(AnnotatedString("14")))
+        settle()
+        check(activity.dialogTimeInputFields()[1].config[SemanticsActions.SetText].action!!.invoke(AnnotatedString("30")))
+        settle()
+        activity.shows("Vai ficar 14:30")
+
+        activity.dialogTimeInputFields()[0].config[SemanticsActions.SetText].action!!.invoke(AnnotatedString("-9"))
+        settle()
+        activity.dialogTimeInputFields()[1].config[SemanticsActions.SetText].action!!.invoke(AnnotatedString("-5"))
+        settle()
+
+        activity.shows("Vai ficar 14:30")
+        val camposDepois = activity.dialogTimeInputFields()
+        assertEquals("14", camposDepois[0].config.getOrNull(SemanticsProperties.EditableText)?.text)
+        assertEquals("30", camposDepois[1].config.getOrNull(SemanticsProperties.EditableText)?.text)
+
+        ShellTestActivity.initial = null
+        RuntimeEnvironment.setQualifiers("w360dp-h800dp-port-xhdpi")
+        val ativa = requireNotNull(controller)
+        ativa.recreate()
+        settle()
+        activity = ativa.get()
+        activity.shows("Abertura", "Selecionar", "Cancelar")
+        assertTrue(
+            "em pé 360x800 o seletor deve trocar para o relógio circular",
+            activity.dialogTimeInputFields().isEmpty(),
+        )
+
+        activity.click("Selecionar")
+        activity.doesNotShow("Selecionar")
+        assertTrue(
+            "botão Abertura deveria manter 14:30 após girar; veio ${activity.buttonTexts("Abertura")}",
+            activity.buttonTexts("Abertura").contains("14:30"),
+        )
+    }
 }

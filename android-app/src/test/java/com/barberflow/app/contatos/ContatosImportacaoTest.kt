@@ -17,6 +17,7 @@ import com.barberflow.app.data.BotSettingsEntity
 import com.barberflow.app.data.ClientEntity
 import com.barberflow.app.data.ConversationSessionEntity
 import com.barberflow.app.data.DataMaintenanceLock
+import com.barberflow.app.data.InboundEventEntity
 import com.barberflow.app.data.MessagingBindingEntity
 import com.barberflow.app.data.ProfessionalEntity
 import com.barberflow.app.data.ProfessionalServiceEntity
@@ -135,8 +136,8 @@ class ContatosImportacaoTest {
     private fun cliqueBloquear(c: ContatoCelular) = c to MarcaContato(TipoEscolha.BLOQUEAR)
 
     /** O que a tela entrega ao salvar: as escolhas válidas de agora e todos os "pelo WhatsApp" da leitura. */
-    private fun daTela(contatos: List<ContatoCelular>, vararg marcas: Pair<ContatoCelular, MarcaContato>): ContatosEscolhas = runBlocking {
-        val lista = reconhecerContatos(contatos, clientes.allClients(), clientes.allMessagingBindings())
+    private fun daTela(contatos: List<ContatoCelular>, vararg marcas: Pair<ContatoCelular, MarcaContato>, truncado: Boolean = false): ContatosEscolhas = runBlocking {
+        val lista = reconhecerContatos(contatos, clientes.allClients(), clientes.allMessagingBindings(), truncado)
         ContatosEscolhas(
             escolhas = escolhasValidas(lista, marcas.associate { it.first.chave to it.second }),
             completarTelefone = lista.filter { it.reconhecimento is Reconhecimento.JaEClientePeloWhatsApp },
@@ -462,7 +463,7 @@ class ContatosImportacaoTest {
                 val fonteLocal = FonteFalsa(lidos(agenda))
                 val imp = ContatosImportacao(outroBanco, fonteLocal, agora = { agora }, novoId = { "a1-${++sequencia}" }, onLeftWaiting = { avisosLocais += it })
                 val lista = runBlocking {
-                    reconhecerContatos(agenda, outroBanco.clientesDao().allClients(), outroBanco.clientesDao().allMessagingBindings())
+                    reconhecerContatos(agenda, outroBanco.clientesDao().allClients(), outroBanco.clientesDao().allMessagingBindings(), truncado = false)
                 }
                 val escolhas = ContatosEscolhas(
                     escolhas = escolhasValidas(
@@ -719,7 +720,7 @@ class ContatosImportacaoTest {
         fonte.leitura = lidos(listOf(andre, outro))
         // A lista foi montada ANTES de o cliente existir (o contato era "livre"): monta as escolhas sem ele e cadastra depois.
         val semCliente = runBlocking {
-            val sem = reconhecerContatos(listOf(andre, outro), emptyList(), emptyList())
+            val sem = reconhecerContatos(listOf(andre, outro), emptyList(), emptyList(), truncado = false)
             ContatosEscolhas(escolhasValidas(sem, mapOf("k-andre" to MarcaContato(TipoEscolha.CLIENTE), "k-outro" to MarcaContato(TipoEscolha.CLIENTE))), emptyList())
         }
         assertEquals(2, semCliente.escolhas.size)
@@ -1084,7 +1085,7 @@ class ContatosImportacaoTest {
         val r2 = contato("k-r2", "Rafael", "(34) 99602-3318")
         val numerico = contato("k-num", "(34) 99900-1234", "(34) 99900-1234")
         fonte.leitura = lidos(listOf(r1, r2, numerico))
-        val lista = runBlocking { reconhecerContatos(listOf(r1, r2, numerico), emptyList(), emptyList()) }
+        val lista = runBlocking { reconhecerContatos(listOf(r1, r2, numerico), emptyList(), emptyList(), truncado = false) }
         // A tela já barra o repetido; aqui as escolhas chegam à força, como se o banco ou a agenda tivessem mudado.
         val escolhas = ContatosEscolhas(
             listOf(
@@ -1766,7 +1767,7 @@ class ContatosImportacaoTest {
                 val fonteLocal = FonteFalsa(lidos(agenda))
                 val outraImportacao = ContatosImportacao(outroBanco, fonteLocal, agora = { agora }, novoId = { "ord-${++sequencia}" })
                 val lista = runBlocking {
-                    reconhecerContatos(agenda, outroBanco.clientesDao().allClients(), outroBanco.clientesDao().allMessagingBindings())
+                    reconhecerContatos(agenda, outroBanco.clientesDao().allClients(), outroBanco.clientesDao().allMessagingBindings(), truncado = false)
                 }
                 val escolhas = ContatosEscolhas(
                     escolhas = escolhasValidas(
@@ -1940,7 +1941,7 @@ class ContatosImportacaoTest {
         // Números diferentes: continua homônimo (não confirma provisório, sem nome pendente, Bloquear recusado).
         semearJoaoProvisorio()
         val diferentes = listOf(contato("k-j1", "João", "(34) 99000-1111"), contato("k-j2", "João", "(34) 99000-2222"))
-        val recDif = runBlocking { reconhecerContatos(diferentes, clientes.allClients(), clientes.allMessagingBindings()) }
+        val recDif = runBlocking { reconhecerContatos(diferentes, clientes.allClients(), clientes.allMessagingBindings(), truncado = false) }
         assertTrue(recDif.all { it.nomeRepetido && !it.bloquearLiberado && it.provisorioId == null })
         val bloqueioDif = recibo(gravar(ContatosEscolhas(listOf(EscolhaContato(recDif[0], TipoEscolha.BLOQUEAR, null)), emptyList()), diferentes))
         assertEquals(listOf(MotivoPulo.NOME_REPETIDO), pulados(bloqueioDif).map { it.motivo })
@@ -1951,7 +1952,7 @@ class ContatosImportacaoTest {
             contato("k-p1", "Pedro", "(34) 99111-0001"),
             contato("k-p2", "Pedro", "(34) 99111-0001", "(34) 3232-5000"),
         )
-        val recDois = runBlocking { reconhecerContatos(comDoisNumeros, clientes.allClients(), clientes.allMessagingBindings()) }
+        val recDois = runBlocking { reconhecerContatos(comDoisNumeros, clientes.allClients(), clientes.allMessagingBindings(), truncado = false) }
         assertTrue(recDois.all { it.nomeRepetido && !it.bloquearLiberado })
         val bloqueioDois = recibo(gravar(ContatosEscolhas(listOf(EscolhaContato(recDois[0], TipoEscolha.BLOQUEAR, null)), emptyList()), comDoisNumeros))
         assertEquals(listOf(MotivoPulo.NOME_REPETIDO), pulados(bloqueioDois).map { it.motivo })
@@ -1968,7 +1969,7 @@ class ContatosImportacaoTest {
             contato("k-j1", "João", "(34) 99000-1111"),
             contato("k-j2", "João", "(11) 99000-1111"),
         )
-        val recTres = runBlocking { reconhecerContatos(tresDdds, clientes.allClients(), clientes.allMessagingBindings()) }
+        val recTres = runBlocking { reconhecerContatos(tresDdds, clientes.allClients(), clientes.allMessagingBindings(), truncado = false) }
         assertTrue(recTres.all { it.nomeRepetido && !it.bloquearLiberado && it.provisorioId == null })
         val bloqTres = recibo(gravar(ContatosEscolhas(listOf(EscolhaContato(recTres[0], TipoEscolha.BLOQUEAR, null)), emptyList()), tresDdds))
         assertEquals(listOf(MotivoPulo.NOME_REPETIDO), pulados(bloqTres).map { it.motivo })
@@ -1982,7 +1983,7 @@ class ContatosImportacaoTest {
             contato("k-p1", "Pedro", "(34) 99222-3333"),
             contato("k-p2", "Pedro", "(11) 99222-3333"),
         )
-        val recPedro = runBlocking { reconhecerContatos(doisDdds, clientes.allClients(), clientes.allMessagingBindings()) }
+        val recPedro = runBlocking { reconhecerContatos(doisDdds, clientes.allClients(), clientes.allMessagingBindings(), truncado = false) }
         assertTrue(recPedro.all { it.nomeRepetido && !it.bloquearLiberado && it.provisorioId == null })
     }
 
@@ -2009,7 +2010,7 @@ class ContatosImportacaoTest {
                 val fonteLocal = FonteFalsa(lidos(agenda))
                 val imp = ContatosImportacao(outroBanco, fonteLocal, agora = { agora }, novoId = { "ddd-${++sequencia}" })
                 val lista = runBlocking {
-                    reconhecerContatos(agenda, outroBanco.clientesDao().allClients(), outroBanco.clientesDao().allMessagingBindings())
+                    reconhecerContatos(agenda, outroBanco.clientesDao().allClients(), outroBanco.clientesDao().allMessagingBindings(), truncado = false)
                 }
                 val escolhas = ContatosEscolhas(
                     escolhas = escolhasValidas(lista, mapOf(escolhido.chave to MarcaContato(TipoEscolha.CLIENTE))),
@@ -2065,7 +2066,7 @@ class ContatosImportacaoTest {
                 val fonteLocal = FonteFalsa(lidos(agenda))
                 val imp = ContatosImportacao(outroBanco, fonteLocal, agora = { agora }, novoId = { "a3-${++sequencia}" })
                 val lista = runBlocking {
-                    reconhecerContatos(agenda, outroBanco.clientesDao().allClients(), outroBanco.clientesDao().allMessagingBindings())
+                    reconhecerContatos(agenda, outroBanco.clientesDao().allClients(), outroBanco.clientesDao().allMessagingBindings(), truncado = false)
                 }
                 val escolhas = ContatosEscolhas(
                     escolhas = escolhasValidas(lista, mapOf(amigoJoao.chave to MarcaContato(TipoEscolha.CLIENTE))),
@@ -2172,7 +2173,7 @@ class ContatosImportacaoTest {
                 val fonteLocal = FonteFalsa(lidos(agenda))
                 val imp = ContatosImportacao(outroBanco, fonteLocal, agora = { agora }, novoId = { "vez-${++sequencia}" })
                 val lista = runBlocking {
-                    reconhecerContatos(agenda, outroBanco.clientesDao().allClients(), outroBanco.clientesDao().allMessagingBindings())
+                    reconhecerContatos(agenda, outroBanco.clientesDao().allClients(), outroBanco.clientesDao().allMessagingBindings(), truncado = false)
                 }
                 val escolhas = ContatosEscolhas(
                     escolhas = escolhasValidas(
@@ -2393,7 +2394,7 @@ class ContatosImportacaoTest {
                 val fonteLocal = FonteFalsa(lidos(agenda))
                 val imp = ContatosImportacao(outroBanco, fonteLocal, agora = { agora }, novoId = { "conv-${++sequencia}" }, onLeftWaiting = { avisosLocais += it })
                 val lista = runBlocking {
-                    reconhecerContatos(agenda, outroBanco.clientesDao().allClients(), outroBanco.clientesDao().allMessagingBindings())
+                    reconhecerContatos(agenda, outroBanco.clientesDao().allClients(), outroBanco.clientesDao().allMessagingBindings(), truncado = false)
                 }
                 val escolhas = ContatosEscolhas(
                     escolhas = escolhasValidas(
@@ -2460,7 +2461,7 @@ class ContatosImportacaoTest {
                 val fonteLocal = FonteFalsa(lidos(agenda))
                 val imp = ContatosImportacao(outroBanco, fonteLocal, agora = { agora }, novoId = { "lig-${++sequencia}" })
                 val lista = runBlocking {
-                    reconhecerContatos(agenda, outroBanco.clientesDao().allClients(), outroBanco.clientesDao().allMessagingBindings())
+                    reconhecerContatos(agenda, outroBanco.clientesDao().allClients(), outroBanco.clientesDao().allMessagingBindings(), truncado = false)
                 }
                 val escolhas = ContatosEscolhas(
                     escolhas = escolhasValidas(
@@ -2585,7 +2586,7 @@ class ContatosImportacaoTest {
                 val fonteLocal = FonteFalsa(lidos(agenda))
                 val imp = ContatosImportacao(outroBanco, fonteLocal, agora = { agora }, novoId = { "ddd-imp-${++sequencia}" })
                 val lista = runBlocking {
-                    reconhecerContatos(agenda, outroBanco.clientesDao().allClients(), outroBanco.clientesDao().allMessagingBindings())
+                    reconhecerContatos(agenda, outroBanco.clientesDao().allClients(), outroBanco.clientesDao().allMessagingBindings(), truncado = false)
                 }
                 val escolhas = ContatosEscolhas(
                     escolhas = escolhasValidas(
@@ -2717,7 +2718,7 @@ class ContatosImportacaoTest {
                 val fonteLocal = FonteFalsa(lidos(caso.agenda))
                 val imp = ContatosImportacao(outroBanco, fonteLocal, agora = { agora }, novoId = { "neg-${++sequencia}" })
                 val lista = runBlocking {
-                    reconhecerContatos(caso.agenda, outroBanco.clientesDao().allClients(), outroBanco.clientesDao().allMessagingBindings())
+                    reconhecerContatos(caso.agenda, outroBanco.clientesDao().allClients(), outroBanco.clientesDao().allMessagingBindings(), truncado = false)
                 }
                 val escolhas = ContatosEscolhas(
                     escolhas = escolhasValidas(lista, caso.keysParaBloquear.associateWith { MarcaContato(TipoEscolha.BLOQUEAR) }),
@@ -2838,7 +2839,7 @@ class ContatosImportacaoTest {
                 runBlocking { banco.dao().saveMessagingBinding(conversa(chat, "+55 34 99877-1203", bloqueada = jaBloqueada)) }
                 val imp = ContatosImportacao(banco, FonteFalsa(lidos(listOf(doisNumeros))), agora = { agora }, novoId = { "dois-${++sequencia}" })
                 val lista = runBlocking {
-                    reconhecerContatos(listOf(doisNumeros), banco.clientesDao().allClients(), banco.clientesDao().allMessagingBindings())
+                    reconhecerContatos(listOf(doisNumeros), banco.clientesDao().allClients(), banco.clientesDao().allMessagingBindings(), truncado = false)
                 }
                 val escolhas = ContatosEscolhas(escolhasValidas(lista, mapOf(doisNumeros.chave to MarcaContato(TipoEscolha.BLOQUEAR))), emptyList())
 
@@ -2911,7 +2912,7 @@ class ContatosImportacaoTest {
                 val avisosLocais = mutableListOf<String>()
                 val imp = ContatosImportacao(outroBanco, FonteFalsa(lidos(listOf(alvo))), agora = { agora }, novoId = { "ddd-${++sequencia}" }, onLeftWaiting = { avisosLocais += it })
                 val lista = runBlocking {
-                    reconhecerContatos(listOf(alvo), outroBanco.clientesDao().allClients(), outroBanco.clientesDao().allMessagingBindings())
+                    reconhecerContatos(listOf(alvo), outroBanco.clientesDao().allClients(), outroBanco.clientesDao().allMessagingBindings(), truncado = false)
                 }
                 val escolhas = ContatosEscolhas(escolhasValidas(lista, mapOf(alvo.chave to MarcaContato(TipoEscolha.BLOQUEAR))), emptyList())
 
@@ -2959,7 +2960,7 @@ class ContatosImportacaoTest {
                 onLeftWaiting = { avisosLocais += it },
             )
             val lista = runBlocking {
-                reconhecerContatos(agendaDiferentes, bancoDoisBloquear.clientesDao().allClients(), bancoDoisBloquear.clientesDao().allMessagingBindings())
+                reconhecerContatos(agendaDiferentes, bancoDoisBloquear.clientesDao().allClients(), bancoDoisBloquear.clientesDao().allMessagingBindings(), truncado = false)
             }
             val escolhas = ContatosEscolhas(
                 escolhasValidas(lista, mapOf(amigoJoao.chave to MarcaContato(TipoEscolha.BLOQUEAR), joao.chave to MarcaContato(TipoEscolha.BLOQUEAR))),
@@ -2997,7 +2998,7 @@ class ContatosImportacaoTest {
             runBlocking { bancoMesmaPessoa.dao().saveMessagingBinding(conversa(chat, "+55 34 99000-1111")) }
             val imp = ContatosImportacao(bancoMesmaPessoa, FonteFalsa(lidos(agendaMesma)), agora = { agora }, novoId = { "same-${++sequencia}" })
             val lista = runBlocking {
-                reconhecerContatos(agendaMesma, bancoMesmaPessoa.clientesDao().allClients(), bancoMesmaPessoa.clientesDao().allMessagingBindings())
+                reconhecerContatos(agendaMesma, bancoMesmaPessoa.clientesDao().allClients(), bancoMesmaPessoa.clientesDao().allMessagingBindings(), truncado = false)
             }
             val escolhas = ContatosEscolhas(
                 escolhasValidas(lista, mapOf(joaoChip.chave to MarcaContato(TipoEscolha.BLOQUEAR), joaoGoogle.chave to MarcaContato(TipoEscolha.BLOQUEAR))),
@@ -3047,7 +3048,7 @@ class ContatosImportacaoTest {
             }
             val imp = ContatosImportacao(outroBanco, FonteFalsa(lidos(agenda)), agora = { agora }, novoId = { "prop-${++sequencia}" })
             val lista = runBlocking {
-                reconhecerContatos(agenda, outroBanco.clientesDao().allClients(), outroBanco.clientesDao().allMessagingBindings())
+                reconhecerContatos(agenda, outroBanco.clientesDao().allClients(), outroBanco.clientesDao().allMessagingBindings(), truncado = false)
             }
             val escolhas = ContatosEscolhas(
                 escolhas = escolhasValidas(lista, mapOf(joao.chave to MarcaContato(TipoEscolha.BLOQUEAR))),
@@ -3186,7 +3187,7 @@ class ContatosImportacaoTest {
             runBlocking { outroBanco.dao().saveMessagingBinding(conversa(chatTel, "+55 34 99877-1203")) }
             val imp = ContatosImportacao(outroBanco, FonteFalsa(lidos(agendaConflito)), agora = { agora }, novoId = { "custo-${++sequencia}" })
             val lista = runBlocking {
-                reconhecerContatos(agendaConflito, outroBanco.clientesDao().allClients(), outroBanco.clientesDao().allMessagingBindings())
+                reconhecerContatos(agendaConflito, outroBanco.clientesDao().allClients(), outroBanco.clientesDao().allMessagingBindings(), truncado = false)
             }
             val marcasConflito = agenda.associate { it.chave to MarcaContato(TipoEscolha.BLOQUEAR) } +
                 (conflitante.chave to MarcaContato(TipoEscolha.CLIENTE))
@@ -3245,7 +3246,7 @@ class ContatosImportacaoTest {
             runBlocking { outroBanco.dao().saveMessagingBinding(conversa(chatX, "+55 34 99412-3301", bloqueada = true)) }
             val imp = ContatosImportacao(outroBanco, FonteFalsa(lidos(listOf(brunoSemDdd))), agora = { agora }, novoId = { "sddd-${++sequencia}" })
             val lista = runBlocking {
-                reconhecerContatos(listOf(brunoSemDdd), outroBanco.clientesDao().allClients(), outroBanco.clientesDao().allMessagingBindings())
+                reconhecerContatos(listOf(brunoSemDdd), outroBanco.clientesDao().allClients(), outroBanco.clientesDao().allMessagingBindings(), truncado = false)
             }
             val escolhas = ContatosEscolhas(escolhasValidas(lista, mapOf(brunoSemDdd.chave to MarcaContato(TipoEscolha.BLOQUEAR))), emptyList())
             val recibo2 = (runBlocking { imp.gravar(escolhas) } as ResultadoGravacao.Gravado).recibo
@@ -3368,7 +3369,7 @@ class ContatosImportacaoTest {
             runBlocking { outroBanco.dao().saveMessagingBinding(conversa(chat, "+55 34 99333-1122")) }
             val imp = ContatosImportacao(outroBanco, FonteFalsa(lidos(agenda2)), agora = { agora }, novoId = { "comp-${++sequencia}" })
             val lista = runBlocking {
-                reconhecerContatos(agenda2, outroBanco.clientesDao().allClients(), outroBanco.clientesDao().allMessagingBindings())
+                reconhecerContatos(agenda2, outroBanco.clientesDao().allClients(), outroBanco.clientesDao().allMessagingBindings(), truncado = false)
             }
             val escolhas = ContatosEscolhas(
                 escolhasValidas(lista, mapOf(amigoLucasDois.chave to MarcaContato(TipoEscolha.BLOQUEAR), lucas.chave to MarcaContato(TipoEscolha.BLOQUEAR))),
@@ -3489,7 +3490,7 @@ class ContatosImportacaoTest {
                 runBlocking { caso.conversasIniciais.forEach { banco.dao().saveMessagingBinding(it) } }
                 val imp = ContatosImportacao(banco, FonteFalsa(lidos(listOf(caso.contato))), agora = { agora }, novoId = { "cob-${++sequencia}" })
                 val lista = runBlocking {
-                    reconhecerContatos(listOf(caso.contato), banco.clientesDao().allClients(), banco.clientesDao().allMessagingBindings())
+                    reconhecerContatos(listOf(caso.contato), banco.clientesDao().allClients(), banco.clientesDao().allMessagingBindings(), truncado = false)
                 }
                 val escolhas = ContatosEscolhas(escolhasValidas(lista, mapOf(caso.contato.chave to MarcaContato(TipoEscolha.BLOQUEAR))), emptyList())
 
@@ -3522,7 +3523,7 @@ class ContatosImportacaoTest {
         assertEquals(listOf(preBlockId(henrique.chave)), runBlocking { clientes.contactPreBlocks() }.map { it.conversationId })
 
         // Na lista de contatos já aparece como bloqueado (marcadorId preenchido).
-        val reconhecido = runBlocking { reconhecerContatos(listOf(henrique), clientes.allClients(), clientes.allMessagingBindings()) }.single()
+        val reconhecido = runBlocking { reconhecerContatos(listOf(henrique), clientes.allClients(), clientes.allMessagingBindings(), truncado = false) }.single()
         assertEquals(preBlockId(henrique.chave), reconhecido.marcadorId)
 
         // Segunda importação com as mesmas escolhas: diz "já estava bloqueado" sem erro nem pulo.
@@ -3553,7 +3554,7 @@ class ContatosImportacaoTest {
             runBlocking { outroBanco.dao().saveMessagingBinding(conversa(chat1, "Henrique", bloqueada = true)) }
             val imp = ContatosImportacao(outroBanco, FonteFalsa(lidos(listOf(henrique))), agora = { agora }, novoId = { "par-${++sequencia}" })
             val lista = runBlocking {
-                reconhecerContatos(listOf(henrique), outroBanco.clientesDao().allClients(), outroBanco.clientesDao().allMessagingBindings())
+                reconhecerContatos(listOf(henrique), outroBanco.clientesDao().allClients(), outroBanco.clientesDao().allMessagingBindings(), truncado = false)
             }
             val esc = ContatosEscolhas(escolhasValidas(lista, mapOf(henrique.chave to MarcaContato(TipoEscolha.BLOQUEAR))), emptyList())
             val r2 = (runBlocking { imp.gravar(esc) } as ResultadoGravacao.Gravado).recibo
@@ -4457,7 +4458,7 @@ class ContatosImportacaoTest {
         assertEquals(1, runBlocking { clientes.appointmentRowCount("c-lucas") })
 
         // Mesmo com escolha vinda de lista velha (antes da conversa existir), gravar reconhece de novo e não cria duplicata.
-        val listaVelha = reconhecerContatos(listOf(lucasAgenda), emptyList(), emptyList())
+        val listaVelha = reconhecerContatos(listOf(lucasAgenda), emptyList(), emptyList(), truncado = false)
         val escolhaVelha = ContatosEscolhas(
             escolhas = escolhasValidas(listaVelha, mapOf(lucasAgenda.chave to MarcaContato(TipoEscolha.CLIENTE))),
             completarTelefone = emptyList(),
@@ -4538,7 +4539,7 @@ class ContatosImportacaoTest {
         )
 
         // Escolha de lista velha (Cliente e Bloquear) sobre quem já é cliente com outro nome também diz o nome do cadastro.
-        val listaVelha = reconhecerContatos(listOf(bruno, biaIgual), emptyList(), emptyList())
+        val listaVelha = reconhecerContatos(listOf(bruno, biaIgual), emptyList(), emptyList(), truncado = false)
         val escolhaVelha = ContatosEscolhas(
             escolhas = escolhasValidas(
                 listaVelha,
@@ -4701,7 +4702,7 @@ class ContatosImportacaoTest {
             dao.saveMessagingBinding(marcador(preBlockId("cliente:c-tomas"), "Cliente WhatsApp").copy(clientId = "c-tomas"))
         }
         assertTrue(daTela(listOf(tomas), cliqueCliente(tomas)).escolhas.isEmpty())
-        val listaVelha = reconhecerContatos(listOf(tomas), emptyList(), emptyList())
+        val listaVelha = reconhecerContatos(listOf(tomas), emptyList(), emptyList(), truncado = false)
         val escolhaVelha = ContatosEscolhas(
             escolhas = escolhasValidas(listaVelha, mapOf(tomas.chave to MarcaContato(TipoEscolha.CLIENTE))),
             completarTelefone = emptyList(),
@@ -4831,5 +4832,191 @@ class ContatosImportacaoTest {
         )
         assertEquals("", runBlocking { dao.client(anaId) }!!.phone)
         assertEquals("", runBlocking { dao.client("c-gustavo") }!!.phone)
+    }
+
+    @Test
+    fun `truncated agenda ignores phone-label provisional and completion during import while keeping name recognition`() {
+        val provTel = cliente("c-prov-tel", "Cliente WhatsApp", "", source = "whatsapp", confirmado = false)
+        val confTel = cliente("c-conf-tel", "Lúcia", "", source = "whatsapp")
+        val provNome = cliente("c-prov-nome", "Cliente WhatsApp", "", source = "whatsapp", confirmado = false)
+        val confNome = cliente("c-conf-nome", "Clara Lima", "", source = "whatsapp")
+        runBlocking {
+            dao.saveClient(provTel)
+            dao.saveClient(confTel)
+            dao.saveClient(provNome)
+            dao.saveClient(confNome)
+            dao.saveMessagingBinding(conversa("wa:tel-prov", "+55 34 99610-3344", "c-prov-tel"))
+            dao.saveMessagingBinding(conversa("wa:tel-conf", "+55 34 99710-4455", "c-conf-tel"))
+            dao.saveMessagingBinding(conversa("wa:nome-prov", "Mateus Oficina", "c-prov-nome"))
+            dao.saveMessagingBinding(conversa("wa:nome-conf", "Clara Lima", "c-conf-nome"))
+        }
+        val heitor = contato("k-heitor", "Heitor Vizinho", "(34) 99610-3344")
+        val lucia = contato("k-lucia", "Lúcia Trabalho", "(34) 99710-4455")
+        val mateus = contato("k-mateus", "Mateus Oficina", "(34) 99820-5566")
+        val clara = contato("k-clara", "Clara Lima", "(34) 99930-6677")
+        val agenda = listOf(heitor, lucia, mateus, clara)
+
+        // Mesmo que as escolhas tenham vindo de uma tela antes do corte, gravar com agenda cortada recusa a prova pelo rótulo de telefone.
+        val escolhas = daTela(agenda, cliqueCliente(heitor), cliqueCliente(mateus))
+        fonte.leitura = lidos(agenda, truncado = true)
+
+        val recibo = recibo(gravar(escolhas))
+
+        // Pelo rótulo de telefone: não aproveita provisório nem completa telefone.
+        assertEquals("provisório do rótulo de telefone fica intocado com agenda cortada", provTel, runBlocking { dao.client("c-prov-tel") })
+        val heitorNovo = requireNotNull(clientePorNome("Heitor Vizinho"))
+        assertTrue(heitorNovo.id != "c-prov-tel")
+        assertEquals("telefone de cliente confirmado não é completado só pelo rótulo de telefone", "", runBlocking { dao.client("c-conf-tel") }!!.phone)
+
+        // Pelo NOME: continua aproveitando provisório e completando telefone normalmente.
+        val mateusConfirmado = requireNotNull(runBlocking { dao.client("c-prov-nome") })
+        assertTrue(mateusConfirmado.nameConfirmed)
+        assertEquals("(34) 99820-5566", mateusConfirmado.phone)
+        assertEquals("(34) 99930-6677", runBlocking { dao.client("c-conf-nome") }!!.phone)
+        assertEquals(2, recibo.clientesNovos)
+        assertEquals(1, recibo.telefonesCompletados)
+    }
+
+    @Test
+    fun `undo removes only junto marks created by this import and preserves pre-existing ones with their timestamp`() {
+        configurarRobo()
+        val mensagensLocais = FakeMessagingAdapter()
+        var relogio = Instant.parse("2026-09-16T12:00:00Z").toEpochMilli()
+        val zona = ZoneId.of("America/Sao_Paulo")
+        val proc = OperationalMessageProcessor(db, mensagensLocais, { true }, now = { relogio })
+        val imp = ContatosImportacao(db, fonte, agora = { relogio }, novoId = { "junto-desf-${++sequencia}" })
+
+        // Caso 1: marcador pré-existente (legado sem marcado: e sem junto:) + conversa aberta com o mesmo nome.
+        val chatCelso1 = "wa:" + "a1".repeat(32)
+        val chatCelso2 = "wa:" + "a2".repeat(32)
+        val celso = contato("k-celso-junto", "Celso", "(34) 99511-2233", "(34) 99511-4455")
+        val mCelso = preBlockId(celso.chave)
+        runBlocking { dao.saveMessagingBinding(conversa(chatCelso1, "Celso").copy(lastSeenAt = relogio - 10_000L)) }
+        fonte.leitura = lidos(listOf(celso))
+        val escolhasCelso = daTela(listOf(celso), cliqueBloquear(celso))
+        runBlocking { dao.saveMessagingBinding(marcador(mCelso, "Celso")) }
+        assertNull(runBlocking { dao.inboundEventAt(juntoEventKey(mCelso, chatCelso1)) })
+
+        relogio += 5_000L
+        val horaImportacaoCelso = relogio
+        val reciboCelso = recibo(runBlocking { imp.gravar(escolhasCelso) })
+        assertEquals(horaImportacaoCelso, runBlocking { dao.inboundEventAt(juntoEventKey(mCelso, chatCelso1)) })
+
+        // Prévia não pode apagar junto:.
+        runBlocking { imp.preverDesfazer(reciboCelso) }
+        assertEquals(horaImportacaoCelso, runBlocking { dao.inboundEventAt(juntoEventKey(mCelso, chatCelso1)) })
+
+        // Desfazer remove o junto: que esta importação criou e mantém o marcador pré-existente.
+        relogio += 5_000L
+        runBlocking { imp.desfazer(reciboCelso) } as ResultadoDesfazer.Desfeito
+        assertFalse(runBlocking { dao.messagingBinding(chatCelso1) }!!.blocked)
+        assertNotNull("marcador pré-existente continua no banco", runBlocking { dao.messagingBinding(mCelso) })
+        assertNull("Desfazer apaga o junto: criado nesta importação", runBlocking { dao.inboundEventAt(juntoEventKey(mCelso, chatCelso1)) })
+
+        // Bloquear e depois desbloquear à mão essa conversa em Clientes NÃO apaga o marcador do contato: o robô segue calado para o outro número.
+        runBlocking { assertTrue(ConversationBindings(db).block(chatCelso1)) }
+        val modeloCelso = runBlocking {
+            montarClientes(
+                clients = clientes.allClients(),
+                bindings = clientes.allMessagingBindings(),
+                sessions = emptyList(),
+                appointments = emptyList(),
+                now = relogio,
+                zone = zona,
+                filtro = FiltroClientes.BLOQUEADOS,
+            )
+        }
+        val detalheCelso = runBlocking {
+            montarDetalhe(modeloCelso.linhas.single(), clientes.allClients(), clientes.allMessagingBindings(), emptyList(), emptyList(), relogio, zona, RoboAgora.RESPONDE)
+        }
+        relogio += 5_000L
+        assertEquals(1, runBlocking { ClientesAcoes(db).desbloquear(detalheCelso.desbloquearConversaIds, relogio) })
+        assertFalse(runBlocking { dao.messagingBinding(chatCelso1) }!!.blocked)
+        assertNotNull("marcador do contato sobrevive ao desbloqueio à mão da conversa", runBlocking { dao.messagingBinding(mCelso) })
+        relogio += 5_000L
+        assertNull(
+            runBlocking {
+                proc.process(OperationalBatch(chatCelso2, OperationalIdentitySource.SHORTCUT, "Celso", listOf(OperationalEvent("ev-celso-2", "Oi", relogio, false))))
+            },
+        )
+        assertTrue("o outro número do contato bloqueado continua bloqueado", runBlocking { dao.messagingBinding(chatCelso2) }!!.blocked)
+        assertTrue("robô não responde a quem o dono bloqueou", mensagensLocais.sent.isEmpty())
+
+        // Caso 2: junto: pré-existente (com hora antiga) fica intacto com a hora dele; só o novo é removido no Desfazer.
+        val chatRenan1 = "wa:" + "b1".repeat(32)
+        val chatRenan2 = "wa:" + "b2".repeat(32)
+        val renan = contato("k-renan-junto", "Renan", "(34) 99622-1100", "(34) 99622-2200")
+        val mRenan = preBlockId(renan.chave)
+        val horaAntiga = relogio - 60_000L
+        runBlocking {
+            dao.saveMessagingBinding(conversa(chatRenan1, "+55 34 99622-1100", bloqueada = true))
+            dao.saveMessagingBinding(conversa(chatRenan2, "+55 34 99622-2200", bloqueada = false))
+        }
+        fonte.leitura = lidos(listOf(renan))
+        val escolhasRenan = daTela(listOf(renan), cliqueBloquear(renan))
+        runBlocking {
+            dao.saveMessagingBinding(marcador(mRenan, "Renan"))
+            gravarMarcaComHora(dao, marcadoEventKey(mRenan), horaAntiga)
+            dao.insertEvent(InboundEventEntity(juntoEventKey(mRenan, chatRenan1), horaAntiga))
+        }
+
+        relogio += 5_000L
+        val horaImportacaoRenan = relogio
+        val reciboRenan = recibo(runBlocking { imp.gravar(escolhasRenan) })
+        assertEquals("junto: pré-existente manteve a hora antiga", horaAntiga, runBlocking { dao.inboundEventAt(juntoEventKey(mRenan, chatRenan1)) })
+        assertEquals("junto: novo recebeu a hora desta importação", horaImportacaoRenan, runBlocking { dao.inboundEventAt(juntoEventKey(mRenan, chatRenan2)) })
+
+        relogio += 5_000L
+        runBlocking { imp.desfazer(reciboRenan) } as ResultadoDesfazer.Desfeito
+        assertEquals("junto: pré-existente sobrevive ao Desfazer com a mesma hora", horaAntiga, runBlocking { dao.inboundEventAt(juntoEventKey(mRenan, chatRenan1)) })
+        assertNull("junto: criado nesta importação foi apagado no Desfazer", runBlocking { dao.inboundEventAt(juntoEventKey(mRenan, chatRenan2)) })
+        assertEquals(horaAntiga, runBlocking { dao.inboundEventAt(marcadoEventKey(mRenan)) })
+
+        // Caso 3: junto: criado nesta importação, mas substituído por outra hora depois, não é apagado pelo Desfazer antigo.
+        val chatSandro = "wa:" + "c1".repeat(32)
+        val sandro = contato("k-sandro-junto", "Sandro", "(34) 99633-1100", "(34) 99633-2200")
+        val mSandro = preBlockId(sandro.chave)
+        runBlocking { dao.saveMessagingBinding(conversa(chatSandro, "+55 34 99633-1100")) }
+        fonte.leitura = lidos(listOf(sandro))
+        val escolhasSandro = daTela(listOf(sandro), cliqueBloquear(sandro))
+        runBlocking { dao.saveMessagingBinding(marcador(mSandro, "Sandro")) }
+
+        relogio += 5_000L
+        val reciboSandro = recibo(runBlocking { imp.gravar(escolhasSandro) })
+        val horaMaisNova = relogio + 30_000L
+        runBlocking { gravarMarcaComHora(dao, juntoEventKey(mSandro, chatSandro), horaMaisNova) }
+
+        relogio += 40_000L
+        runBlocking { imp.desfazer(reciboSandro) } as ResultadoDesfazer.Desfeito
+        assertEquals("junto: recriado com hora mais nova não é apagado por Desfazer antigo", horaMaisNova, runBlocking { dao.inboundEventAt(juntoEventKey(mSandro, chatSandro)) })
+    }
+
+    @Test
+    fun `turning into client skips with conversa bloqueada when an unlinked blocked conversation has the contact phone label`() {
+        val chatBloq = "wa:" + "d9".repeat(32)
+        val fabio = contato("k-fabio-bloq", "Fábio Ferreira", "(34) 99610-3344")
+        runBlocking { dao.saveMessagingBinding(conversa(chatBloq, "+55 34 99610-3344", clientId = null, bloqueada = true)) }
+
+        val recibo = recibo(gravar(daTela(listOf(fabio), cliqueCliente(fabio)), listOf(fabio)))
+
+        assertEquals(0, recibo.clientesNovos)
+        assertEquals(listOf(LinhaImportacao.Pulado("Fábio Ferreira", MotivoPulo.CONVERSA_BLOQUEADA)), pulados(recibo))
+        assertTrue("não cria cadastro para telefone de conversa bloqueada sem cliente", runBlocking { clientes.allClients() }.isEmpty())
+        val conversaDepois = requireNotNull(runBlocking { dao.messagingBinding(chatBloq) })
+        assertTrue("conversa continua bloqueada", conversaDepois.blocked)
+        assertNull("conversa continua sem cliente", conversaDepois.clientId)
+
+        // Contato com 2 números: escolher o outro número (livre) continua virando cliente e não desbloqueia a conversa do 1º.
+        val fabioDois = contato("k-fabio-dois", "Fábio Casa", "(34) 99610-3344", "(34) 3232-8899")
+        val reciboOutroNumero = recibo(gravar(daTela(listOf(fabioDois), cliqueCliente(fabioDois, indice = 1)), listOf(fabioDois)))
+        assertEquals(1, reciboOutroNumero.clientesNovos)
+        assertTrue(pulados(reciboOutroNumero).isEmpty())
+        assertTrue("conversa bloqueada do 1º número segue intacta", runBlocking { dao.messagingBinding(chatBloq) }!!.blocked)
+
+        // DDD diferente não barra o cadastro.
+        val fabioSp = contato("k-fabio-sp", "Fábio SP", "(11) 99610-3344")
+        val reciboOutroDdd = recibo(gravar(daTela(listOf(fabioSp), cliqueCliente(fabioSp)), listOf(fabioSp)))
+        assertEquals(1, reciboOutroDdd.clientesNovos)
+        assertTrue(pulados(reciboOutroDdd).isEmpty())
     }
 }

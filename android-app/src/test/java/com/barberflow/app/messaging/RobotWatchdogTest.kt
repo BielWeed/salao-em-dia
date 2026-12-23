@@ -2,6 +2,7 @@ package com.barberflow.app.messaging
 
 import android.Manifest
 import android.app.AlarmManager
+import android.app.ForegroundServiceStartNotAllowedException
 import android.app.Notification
 import android.app.NotificationManager
 import android.app.PendingIntent
@@ -743,5 +744,34 @@ class RobotWatchdogTest {
             ActivationRuntime.resetForTest()
             keysDir.deleteRecursively()
         }
+    }
+
+    @Test fun `boot and update keep keepAliveStoppedForLicense on start refusal, clear it on accept and clear it when Play disables keep-alive`() {
+        for (action in listOf(Intent.ACTION_BOOT_COMPLETED, Intent.ACTION_MY_PACKAGE_REPLACED)) {
+            for (marcaAntes in listOf(true, false)) {
+                RobotWatchState(context).keepAliveStoppedForLicense = marcaAntes
+                KeepAlive.starter = { _, _ -> throw ForegroundServiceStartNotAllowedException("segundo plano") }
+
+                RobotWatchdogReceiver().onReceive(context, Intent(action))
+
+                assertTrue(
+                    "$action recusado pelo Android tem de ficar marcado para tentar de novo (marca antes: $marcaAntes)",
+                    RobotWatchState(context).keepAliveStoppedForLicense,
+                )
+            }
+        }
+
+        starts.clear()
+        KeepAlive.starter = { _, intent -> starts += intent }
+        RobotWatchdogReceiver().onReceive(context, Intent(Intent.ACTION_BOOT_COMPLETED))
+        assertEquals(1, starts.size)
+        assertFalse("aceite no boot gasta keepAliveStoppedForLicense", RobotWatchState(context).keepAliveStoppedForLicense)
+
+        starts.clear()
+        KeepAlive.enabled = { false }
+        RobotWatchState(context).keepAliveStoppedForLicense = true
+        RobotWatchdogReceiver().onReceive(context, Intent(Intent.ACTION_BOOT_COMPLETED))
+        assertTrue("versão Play não chama starter", starts.isEmpty())
+        assertFalse("versão Play limpa keepAliveStoppedForLicense no boot", RobotWatchState(context).keepAliveStoppedForLicense)
     }
 }

@@ -34,6 +34,7 @@ import com.barberflow.app.contatos.gravarMarcaComHora
 import com.barberflow.app.contatos.isContactPreBlock
 import com.barberflow.app.contatos.juntoEventKey
 import com.barberflow.app.contatos.marcadoEventKey
+import com.barberflow.app.contatos.outraEventKey
 import com.barberflow.app.contatos.preBlockId
 import com.barberflow.app.contatos.reconhecerContatos
 import com.barberflow.app.contatos.separadaEventKey
@@ -2845,7 +2846,7 @@ class LocalDataTransferTest {
         val fonte = object : ContatosFonte {
             override suspend fun ler(): LeituraContatos = LeituraContatos.Lidos(listOf(contato), truncado = false)
         }
-        val reconhecido = reconhecerContatos(listOf(contato), emptyList(), emptyList()).single()
+        val reconhecido = reconhecerContatos(listOf(contato), emptyList(), emptyList(), truncado = false).single()
         val gravacao = ContatosImportacao(db, fonte, agora = { t0 }).gravar(
             ContatosEscolhas(
                 escolhas = listOf(EscolhaContato(reconhecido, TipoEscolha.BLOQUEAR, numero = null)),
@@ -3543,6 +3544,140 @@ class LocalDataTransferTest {
             ),
         )
         assertFalse(db.dao().messagingBinding(chat2)!!.blocked)
+    }
+
+    @Test(timeout = 30_000)
+    fun `agenda proof mark outra survives backup restore keeping innocent homonym free and older own block active`() = withDatabase { db ->
+        val t0 = Instant.parse("2026-09-16T12:00:00Z").toEpochMilli()
+        val tObra = t0 + 10_000L
+        val tBeto = t0 + 20_000L
+        val exportNow = t0 + 30_000L
+        // Relógio local atrás das horas originais das marcas: a hora original precisa ser mantida.
+        val restoreNow = t0 + 5_000L
+        val chatA = "wa:" + "c1".repeat(32)
+        val chatBloqueadaReal = "wa:" + "c2".repeat(32)
+        val betoObra = ContatoCelular(61L, "k-bkp-beto-obra", "Beto Obra", listOf(NumeroContato("(34) 99877-1111", null, 2, null)))
+        val betoA = ContatoCelular(62L, "k-bkp-beto-a", "Beto", listOf(NumeroContato("(34) 99877-1111", null, 2, null)))
+        val betoB = ContatoCelular(63L, "k-bkp-beto-b", "Beto", listOf(NumeroContato("(34) 99111-9999", null, 2, null)))
+        val mObra = preBlockId(betoObra.chave)
+        val mBeto = preBlockId(betoB.chave)
+        val mLegado = preBlockId("k-bkp-legado")
+        val mOrfao = preBlockId("k-bkp-orfao")
+
+        val previousContactsSource = FonteDeContatos.atual
+        try {
+            FonteDeContatos.atual = object : ContatosFonte {
+                override suspend fun ler(): LeituraContatos = LeituraContatos.Lidos(listOf(betoObra, betoA, betoB), truncado = false)
+            }
+            val dao = db.dao()
+            dao.saveSettings(BotSettingsEntity(paused = false))
+            dao.saveService(ServiceEntity("cut", "Corte", 30, 3500, active = true))
+            dao.saveProfessional(ProfessionalEntity("barber", "Barbeiro", active = true))
+            dao.saveWorkingHours(WorkingHoursEntity("wed", "barber", 3, 9 * 60, 18 * 60))
+            dao.saveMessagingBinding(
+                MessagingBindingEntity(mObra, "Beto Obra", null, paused = true, lastSeenAt = 0L, blocked = true, pausedAt = 0L),
+            )
+            dao.saveMessagingBinding(
+                MessagingBindingEntity(mBeto, "Beto", null, paused = true, lastSeenAt = 0L, blocked = true, pausedAt = 0L),
+            )
+            dao.saveMessagingBinding(
+                MessagingBindingEntity(mLegado, "Legado", null, paused = true, lastSeenAt = 0L, blocked = true, pausedAt = 0L),
+            )
+            dao.saveMessagingBinding(
+                MessagingBindingEntity(chatBloqueadaReal, "Real Bloqueada", null, paused = true, lastSeenAt = t0, blocked = true, pausedAt = 0L),
+            )
+            dao.saveMessagingBinding(
+                MessagingBindingEntity(
+                    conversationId = chatA,
+                    displayLabel = "+55 34 99877-1111",
+                    clientId = null,
+                    paused = false,
+                    lastSeenAt = t0,
+                    automationSince = t0,
+                    lastProcessedAt = t0,
+                ),
+            )
+            gravarMarcaComHora(dao, marcadoEventKey(mObra), tObra)
+            gravarMarcaComHora(dao, marcadoEventKey(mBeto), tBeto)
+
+            // Agenda prova que mBeto (11h) é de outra pessoa: grava outra:(mBeto, chatA), sem gravar solta:.
+            ConversationBindings(db).observe(chatA, "Beto", tBeto + 1_000L)
+            assertFalse(requireNotNull(dao.messagingBinding(chatA)).blocked)
+            assertEquals(tBeto, dao.inboundEventAt(outraEventKey(mBeto, chatA)))
+            assertNull(dao.inboundEventAt(soltaEventKey(chatA)))
+
+            // Também testa at = 0L (marcador legado) e chaves parecidas que nunca podem vazar.
+            dao.insertEvent(InboundEventEntity(outraEventKey(mLegado, chatA), 0L))
+            dao.insertEvent(InboundEventEntity("outra", t0))
+            dao.insertEvent(InboundEventEntity("outra;falso", t0))
+
+            val exported = LocalDataTransfer(db, now = { exportNow }).exportJson()
+            val root = JSONObject(exported)
+            val exportedMarks = root.getJSONArray("ownerMarks")
+            val exportedMap = (0 until exportedMarks.length()).associate { i ->
+                val obj = exportedMarks.getJSONObject(i)
+                obj.getString("key") to obj.getLong("at")
+            }
+            assertEquals(tBeto, exportedMap[outraEventKey(mBeto, chatA)])
+            assertEquals(0L, exportedMap[outraEventKey(mLegado, chatA)])
+            assertFalse(exportedMap.containsKey(soltaEventKey(chatA)))
+            assertFalse("chave 'outra' nunca vaza", exported.contains("\"outra\""))
+            assertFalse("chave 'outra;falso' nunca vaza", exported.contains("\"outra;falso\""))
+
+            val restoreTransfer = LocalDataTransfer(db, now = { restoreNow })
+            restoreTransfer.erase()
+            restoreTransfer.restoreJson(exported)
+
+            assertEquals("hora original de outra: sobrevive mesmo com relógio atrasado", tBeto, dao.inboundEventAt(outraEventKey(mBeto, chatA)))
+            assertEquals("marca outra: de marcador legado (0L) também sobrevive", 0L, dao.inboundEventAt(outraEventKey(mLegado, chatA)))
+            assertNull("conversa ativa sem cliente não restaura vínculo, mas outra: sobrevive", dao.messagingBinding(chatA))
+
+            val fake = FakeMessagingAdapter()
+            val tMsg1 = t0 + 40_000L
+            assertEquals(
+                SendResult.Sent,
+                OperationalMessageProcessor(db, fake, { true }, now = { tMsg1 }).process(
+                    OperationalBatch(chatA, OperationalIdentitySource.SHORTCUT, "Beto", listOf(OperationalEvent("ev-outra-1", "Oi", tMsg1, own = false))),
+                ),
+            )
+            assertFalse("após restaurar, homônimo inocente segue livre do marcador Beto", requireNotNull(dao.messagingBinding(chatA)).blocked)
+            assertNotNull("marcador Beto segue intacto", dao.messagingBinding(mBeto))
+
+            val tMsg2 = t0 + 41_000L
+            assertNull(
+                OperationalMessageProcessor(db, fake, { true }, now = { tMsg2 }).process(
+                    OperationalBatch(chatA, OperationalIdentitySource.SHORTCUT, "Beto Obra", listOf(OperationalEvent("ev-outra-2", "Beto Souza", tMsg2, own = false))),
+                ),
+            )
+            assertTrue("após restaurar, o bloqueio mais antigo Beto Obra continua bloqueando A", requireNotNull(dao.messagingBinding(chatA)).blocked)
+            assertNull("marcador Beto Obra consumido", dao.messagingBinding(mObra))
+            assertEquals("só a mensagem como Beto recebeu resposta", 1, fake.sent.size)
+
+            // Bordas: órfão, não-marcador, formato inválido e hora > 2100 são descartados sem recusar a restauração.
+            val chatExtra = "wa:" + "c9".repeat(32)
+            val marksWithExtras = JSONArray()
+            for (i in 0 until exportedMarks.length()) {
+                marksWithExtras.put(JSONObject(exportedMarks.getJSONObject(i).toString()))
+            }
+            marksWithExtras.put(JSONObject().put("key", outraEventKey(mOrfao, chatA)).put("at", 100L))
+            marksWithExtras.put(JSONObject().put("key", outraEventKey(chatBloqueadaReal, chatA)).put("at", 100L))
+            marksWithExtras.put(JSONObject().put("key", "outra:$mBeto:fora-do-padrao").put("at", 100L))
+            marksWithExtras.put(JSONObject().put("key", outraEventKey(mBeto, chatExtra)).put("at", 4_102_444_800_001L))
+            val withExtrasJson = JSONObject(exported).put("ownerMarks", marksWithExtras).toString()
+
+            restoreTransfer.erase()
+            restoreTransfer.restoreStream(ByteArrayInputStream(withExtrasJson.toByteArray(Charsets.UTF_8)))
+            assertEquals(tBeto, dao.inboundEventAt(outraEventKey(mBeto, chatA)))
+            assertEquals(0L, dao.inboundEventAt(outraEventKey(mLegado, chatA)))
+            assertNull(dao.inboundEventAt(outraEventKey(mOrfao, chatA)))
+            assertNull(dao.inboundEventAt(outraEventKey(chatBloqueadaReal, chatA)))
+            assertNull(dao.inboundEventAt(outraEventKey(mBeto, chatExtra)))
+
+            restoreTransfer.erase()
+            assertEquals(0, countTableRows(db, "inbound_events"))
+        } finally {
+            FonteDeContatos.atual = previousContactsSource
+        }
     }
 
     private fun withDatabase(block: suspend (AppDatabase) -> Unit) = runBlocking {

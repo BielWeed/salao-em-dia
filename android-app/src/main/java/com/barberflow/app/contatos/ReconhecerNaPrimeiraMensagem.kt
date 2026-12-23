@@ -15,6 +15,7 @@ internal const val SOLTA_EVENT_PREFIX = "solta:"
 internal const val VARIOS_EVENT_PREFIX = "varios:"
 internal const val MARCADO_EVENT_PREFIX = "marcado:"
 internal const val JUNTO_EVENT_PREFIX = "junto:"
+internal const val OUTRA_EVENT_PREFIX = "outra:"
 
 /** Onde o reconhecimento lê a agenda do celular. Quem monta o app põe aqui; sem fonte, nunca se liga a cliente. */
 internal object FonteDeContatos {
@@ -89,6 +90,20 @@ private fun juntoPrefixo(marcadorId: String): String = "$JUNTO_EVENT_PREFIX$marc
 private suspend fun chavesJunto(dao: BarberDao, marcadorId: String): List<String> =
     juntoPrefixo(marcadorId).let { dao.chavesDeEventos(it, it.dropLast(1) + ";") }
 
+/**
+ * A agenda provou que o marcador é de outra pessoa com o mesmo nome, não desta conversa. Guarda a hora do pedido
+ * ([marcadoEventKey]) provado: a conversa segue livre desse marcador em toda mensagem seguinte (sem derrubar bloqueios de
+ * outros nomes da própria pessoa) e o bloqueio volta a valer se o dono pedir de novo depois. É apagada com o marcador,
+ * acompanha a troca de id em `ContatosRenomeSync` e vai na cópia de segurança junto do marcador.
+ */
+internal fun outraEventKey(marcadorId: String, conversationId: String): String =
+    "${outraPrefixo(marcadorId)}$conversationId"
+
+private fun outraPrefixo(marcadorId: String): String = "$OUTRA_EVENT_PREFIX$marcadorId:"
+
+private suspend fun chavesOutra(dao: BarberDao, marcadorId: String): List<String> =
+    outraPrefixo(marcadorId).let { dao.chavesDeEventos(it, it.dropLast(1) + ";") }
+
 /** Grava a marca com esta hora mesmo se ela já existir (`insertEvent` sozinho manteria a hora velha). */
 internal suspend fun gravarMarcaComHora(dao: BarberDao, eventKey: String, hora: Long) {
     dao.deleteInboundEvent(eventKey)
@@ -101,20 +116,23 @@ internal suspend fun gravarMarcaComHora(dao: BarberDao, eventKey: String, hora: 
  */
 internal suspend fun gravarEscolhaDoDono(dao: BarberDao, eventKey: String, agora: Long) {
     // ';' vem logo depois de ':' na tabela de caracteres: o intervalo pega todas as chaves com o prefixo.
-    val ultima = listOf(SOLTA_EVENT_PREFIX, MARCADO_EVENT_PREFIX)
+    val ultima = listOf(SOLTA_EVENT_PREFIX, MARCADO_EVENT_PREFIX, OUTRA_EVENT_PREFIX)
         .mapNotNull { dao.ultimaHoraDeEventos(it, it.dropLast(1) + ";") }
         .maxOrNull()
     gravarMarcaComHora(dao, eventKey, if (ultima == null) agora else maxOf(agora, ultima + 1))
 }
 
 /**
- * A agenda provou que os pedidos [deOutraPessoa] não são desta conversa: guarda a resposta com a hora do mais novo DELES, e não a de
- * agora, para que um bloqueio mais novo pedido com outro nome da mesma pessoa continue valendo. Nunca volta uma escolha posterior.
+ * A agenda provou que cada marcador em [deOutraPessoa] não é desta conversa: guarda a resposta por par (marcador, conversa)
+ * com a hora do pedido dele, sem tocar em `solta:` (que vale só para o desbloqueio à mão) nem derrubar bloqueios de outros
+ * nomes da própria pessoa. Nunca volta uma prova posterior do mesmo par.
  */
 private suspend fun soltarDosPedidos(dao: BarberDao, conversationId: String, deOutraPessoa: List<MessagingBindingEntity>) {
-    val pedidos = deOutraPessoa.maxOf { dao.inboundEventAt(marcadoEventKey(it.conversationId)) ?: 0L }
-    val chave = soltaEventKey(conversationId)
-    gravarMarcaComHora(dao, chave, maxOf(pedidos, dao.inboundEventAt(chave) ?: 0L))
+    for (marcador in deOutraPessoa) {
+        val pedido = dao.inboundEventAt(marcadoEventKey(marcador.conversationId)) ?: 0L
+        val chave = outraEventKey(marcador.conversationId, conversationId)
+        gravarMarcaComHora(dao, chave, maxOf(pedido, dao.inboundEventAt(chave) ?: 0L))
+    }
 }
 
 /** O marcador foi apagado: as marcas dele saem junto. */
@@ -122,28 +140,44 @@ internal suspend fun apagarMarcasDoMarcador(dao: BarberDao, marcadorId: String) 
     dao.deleteInboundEvent(variosEventKey(marcadorId))
     dao.deleteInboundEvent(marcadoEventKey(marcadorId))
     chavesJunto(dao, marcadorId).forEach { dao.deleteInboundEvent(it) }
+    chavesOutra(dao, marcadorId).forEach { dao.deleteInboundEvent(it) }
 }
 
-/** O marcador trocou de id: as conversas da mesma pessoa continuam ligadas a ele. */
+/** O marcador trocou de id: as marcas por conversa dele (`junto:` e `outra:`) acompanham. */
 internal suspend fun levarJunto(dao: BarberDao, de: String, para: String) {
+    if (de == para) return
     for (chave in chavesJunto(dao, de)) {
         val nova = juntoEventKey(para, chave.removePrefix(juntoPrefixo(de)))
         dao.inboundEventAt(chave)?.let { dao.insertEvent(InboundEventEntity(nova, it)) }
         dao.deleteInboundEvent(chave)
     }
+    for (chave in chavesOutra(dao, de)) {
+        val nova = outraEventKey(para, chave.removePrefix(outraPrefixo(de)))
+        dao.inboundEventAt(chave)?.let { hora ->
+            // Na fusão de dois marcadores, preserva a hora mais nova para acompanhar o `marcado:` sobrevivente.
+            gravarMarcaComHora(dao, nova, maxOf(hora, dao.inboundEventAt(nova) ?: hora))
+        }
+        dao.deleteInboundEvent(chave)
+    }
 }
 
 /**
- * Os [marcadores] que valem para esta conversa. Se o dono a desbloqueou à mão, só os pedidos DEPOIS disso: o mais antigo continua
- * guardado para o outro número (ou para o homônimo) e não pode ser gasto aqui.
+ * Os [marcadores] que valem para esta conversa. Ficam de fora os anteriores a um desbloqueio à mão ([soltaEventKey]) e os
+ * que a agenda já provou serem de outra pessoa para esta conversa ([outraEventKey]), salvo se o dono pediu esse bloqueio de
+ * novo depois. O marcador descartado continua guardado para o outro número (ou para o homônimo) e não pode ser gasto aqui.
  */
 private suspend fun marcadoresQueValem(
     dao: BarberDao,
     conversationId: String,
     marcadores: List<MessagingBindingEntity>,
 ): List<MessagingBindingEntity> {
-    val solta = dao.inboundEventAt(soltaEventKey(conversationId)) ?: return marcadores
-    return marcadores.filter { (dao.inboundEventAt(marcadoEventKey(it.conversationId)) ?: 0L) > solta }
+    val solta = dao.inboundEventAt(soltaEventKey(conversationId))
+    return marcadores.filter { marcador ->
+        val outra = dao.inboundEventAt(outraEventKey(marcador.conversationId, conversationId))
+        if (solta == null && outra == null) return@filter true
+        val pedido = dao.inboundEventAt(marcadoEventKey(marcador.conversationId)) ?: 0L
+        (solta == null || pedido > solta) && (outra == null || pedido > outra)
+    }
 }
 
 /**
@@ -177,7 +211,7 @@ internal suspend fun ehConversaReconhecivel(db: AppDatabase, b: MessagingBinding
  *  1. Há marcador de "bloquear antes de escrever" com a mesma chave de nome: a conversa NASCE bloqueada (mantém o cliente do
  *     marcador) e o marcador é apagado. Bloqueio vem primeiro e vale também para homônimo: é o lado seguro. Quando [atual] já
  *     existe (conversa reconhecível), marcador sem cliente que a [agenda] prova ser de OUTRA pessoa ([marcadoresSemOutraPessoa])
- *     é descartado sem ser gasto; se todos saírem, isso fica gravado em [soltaEventKey] e segue para o passo 2; na dúvida, bloqueia.
+ *     é descartado sem ser gasto e fica gravado em [outraEventKey]; se todos saírem, segue para o passo 2; na dúvida, bloqueia.
  *     A conversa que o dono separou ([separadaEventKey]) nasce bloqueada sem cliente, e o marcador que é de um cliente fica.
  *  2. Há UM cliente trazido dos contatos cujo nome no WhatsApp ou apelido tem a mesma chave, sem conversa nenhuma, a conversa
  *     não foi separada pelo dono ([separadaEventKey]), E a agenda do celular ([agenda], lida ANTES, fora da transação)
@@ -218,6 +252,12 @@ internal suspend fun reconhecerNaPrimeiraMensagem(
             marcadoresSemOutraPessoa(validos, agenda, chave, atual.displayLabel, clienteDaConversa)
         } else {
             validos
+        }
+        // A agenda provou que esses pedidos são de outra pessoa. O telefone que provou isso some do rótulo agora, então a
+        // resposta fica gravada por par: sem ela, a próxima mensagem bloquearia. Bloqueio mais novo desse marcador volta a valer.
+        if (marcadores.size < validos.size) {
+            val idsValidos = marcadores.mapTo(HashSet()) { it.conversationId }
+            soltarDosPedidos(dao, id, validos.filter { it.conversationId !in idsValidos })
         }
         if (marcadores.isNotEmpty()) {
             dao.deleteInboundEvent(soltaEventKey(id))
@@ -271,9 +311,6 @@ internal suspend fun reconhecerNaPrimeiraMensagem(
             dao.saveMessagingBinding(bloqueada)
             return true
         }
-        // A agenda provou que os pedidos guardados são de outra pessoa. O telefone que provou isso some do rótulo agora, então a
-        // resposta fica gravada: sem ela, a próxima mensagem bloquearia. Bloqueio mais novo que esses pedidos continua valendo.
-        soltarDosPedidos(dao, id, validos)
     }
 
     val (cliente, origem) = candidatoDosContatos(db, chave) ?: return false
@@ -337,13 +374,12 @@ internal suspend fun bloquearAoMudarRotulo(
     if (marcadores.isEmpty()) return false
     val clienteDaConversa = atual.clientId?.let { dao.client(it) }
     val validos = marcadoresSemOutraPessoa(marcadores, agenda, keyNova, atual.displayLabel, clienteDaConversa)
-    if (validos.isEmpty()) {
-        // A agenda provou que os pedidos guardados são de outra pessoa e o telefone vai sumir do rótulo; guarda a resposta.
-        if (agenda is LeituraContatos.Lidos) {
-            soltarDosPedidos(dao, atual.conversationId, marcadores)
-        }
-        return false
+    // A agenda provou que esses pedidos são de outra pessoa e o telefone vai sumir do rótulo; guarda a resposta por par.
+    if (validos.size < marcadores.size && agenda is LeituraContatos.Lidos) {
+        val idsValidos = validos.mapTo(HashSet()) { it.conversationId }
+        soltarDosPedidos(dao, atual.conversationId, marcadores.filter { it.conversationId !in idsValidos })
     }
+    if (validos.isEmpty()) return false
     val consumido = validos.firstOrNull { atual.clientId != null && it.clientId == atual.clientId }
         ?: validos.firstOrNull { it.clientId == null }
     if (consumido != null) {

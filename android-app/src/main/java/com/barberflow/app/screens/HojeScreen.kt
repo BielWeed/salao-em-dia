@@ -27,6 +27,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -273,7 +274,7 @@ internal data class RobotBannerModel(
     val kind: RobotBannerKind,
     val text: String,
     val actionLabel: String? = null,
-    /** Só no banner ATIVO: o robô responde, mas se parar a dona não fica sabendo (avisos desligados). */
+    /** Nos banners com robô ativo: o robô responde, mas se parar a dona não fica sabendo (avisos desligados). */
     val alertsOffText: String? = null,
     val alertsActionLabel: String? = null,
     /** Teste vencido: o toque abre o "Enviar pelo WhatsApp" do código do aparelho em vez de só abrir a Ativação. */
@@ -324,13 +325,6 @@ internal fun buildRobotBannerModel(
         )
     }
     if (status.isActive) {
-        if (!bookingGapMessage.isNullOrBlank()) {
-            return RobotBannerModel(
-                kind = RobotBannerKind.MISSING_BOOKING_SETUP,
-                text = bookingGapMessage,
-                actionLabel = "Arrumar",
-            )
-        }
         // Os dois canais novos ficam só em Funcionamento, para quem os desligou de propósito não ganhar alerta em Hoje.
         val alertsOffText = when (val alerts = status.effectiveAlertsState) {
             RobotAlertsState.Enabled -> null
@@ -338,11 +332,21 @@ internal fun buildRobotBannerModel(
             is RobotAlertsState.ChannelsOff ->
                 if (alerts.includesBarberRequest) blockedAlertsText(listOf(BarberRequestAlerts.CHANNEL_NAME)) else null
         }
+        val alertsActionLabel = if (alertsOffText != null) "Ligar avisos" else null
+        if (!bookingGapMessage.isNullOrBlank()) {
+            return RobotBannerModel(
+                kind = RobotBannerKind.MISSING_BOOKING_SETUP,
+                text = bookingGapMessage,
+                actionLabel = "Arrumar",
+                alertsOffText = alertsOffText,
+                alertsActionLabel = alertsActionLabel,
+            )
+        }
         return RobotBannerModel(
             kind = RobotBannerKind.ACTIVE,
             text = "Robô respondendo no WhatsApp",
             alertsOffText = alertsOffText,
-            alertsActionLabel = if (alertsOffText != null) "Ligar avisos" else null,
+            alertsActionLabel = alertsActionLabel,
         )
     }
     if (!status.licensed) {
@@ -506,38 +510,66 @@ private fun RobotStatusBanner(
 
         RobotBannerKind.MISSING_BOOKING_SETUP -> {
             Surface(
-                onClick = onOpenBarbearia,
                 shape = RoundedCornerShape(24.dp),
                 color = MaterialTheme.colorScheme.primaryContainer,
                 modifier = Modifier
                     .fillMaxWidth()
                     .heightIn(min = 48.dp),
             ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Box(
-                        Modifier
-                            .size(8.dp)
-                            .clip(CircleShape)
-                            .background(MaterialTheme.colorScheme.primary),
-                    )
-                    Spacer(Modifier.width(10.dp))
-                    Text(
-                        text = model.text,
-                        style = MaterialTheme.typography.labelLarge,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        modifier = Modifier.weight(1f),
-                    )
-                    Spacer(Modifier.width(12.dp))
-                    Text(
-                        text = model.actionLabel.orEmpty(),
-                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
-                        color = MaterialTheme.colorScheme.onPrimaryContainer,
-                    )
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    // Ação separada do "Ligar avisos" abaixo para não aninhar botões clicáveis.
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .clickable(role = Role.Button, onClick = onOpenBarbearia)
+                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Box(
+                            Modifier
+                                .size(8.dp)
+                                .clip(CircleShape)
+                                .background(MaterialTheme.colorScheme.primary),
+                        )
+                        Spacer(Modifier.width(10.dp))
+                        Text(
+                            text = model.text,
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Spacer(Modifier.width(12.dp))
+                        Text(
+                            text = model.actionLabel.orEmpty(),
+                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                        )
+                    }
+                    val alertsOffText = model.alertsOffText
+                    val alertsActionLabel = model.alertsActionLabel
+                    if (alertsOffText != null && alertsActionLabel != null) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(start = 16.dp, end = 16.dp, bottom = 8.dp),
+                        ) {
+                            Text(
+                                text = alertsOffText,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                            )
+                            TextButton(
+                                onClick = onEnableAlerts,
+                                colors = ButtonDefaults.textButtonColors(
+                                    contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                                ),
+                                modifier = Modifier.heightIn(min = 48.dp),
+                            ) {
+                                Text(text = alertsActionLabel, style = MaterialTheme.typography.labelLarge)
+                            }
+                        }
+                    }
                 }
             }
         }
