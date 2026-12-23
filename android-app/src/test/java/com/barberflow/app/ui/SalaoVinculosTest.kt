@@ -578,19 +578,19 @@ class SalaoVinculosTest : ShellHarness() {
         mostra("Salvar jornada")
         clicar("Seg")
         clicar("Salvar jornada")
-        ficaNaTela("Horário salvo. $SEM_JORNADA")
+        ficaNaTela("$JORNADA_SALVA $SEM_JORNADA")
 
         // A falta já existia: outro dia para a mesma pessoa não repete o aviso.
         clicar("Ter")
         clicar("Salvar jornada")
-        espera("a segunda gravação não repete o aviso") { textos().any { it == "Horário salvo." } }
+        espera("a segunda gravação não repete o aviso") { textos().any { it == JORNADA_SALVA } }
 
         runBlocking { db.dao().allWorkingHours().forEach { db.dao().deleteWorkingHours(it.id) } }
         espera("a lista precisa esvaziar") { textos().any { it == "Nenhum expediente cadastrado para este profissional." } }
         espera("a tela precisa liberar depois de salvar") { !desligado("Qua") }
         clicar("Qua")
         girarGravando("Salvar jornada")
-        ficaNaTela("Horário salvo. $SEM_JORNADA")
+        ficaNaTela("$JORNADA_SALVA $SEM_JORNADA")
         assertEquals(listOf(3), runBlocking { db.dao().allWorkingHours() }.map { it.dayOfWeek })
     }
 
@@ -602,7 +602,7 @@ class SalaoVinculosTest : ShellHarness() {
         mostra("Salvar jornada")
         clicar("Seg")
         clicar("Salvar jornada")
-        espera("a jornada precisa gravar sem aviso") { textos().any { it == "Horário salvo." } }
+        espera("a jornada precisa gravar sem aviso") { textos().any { it == JORNADA_SALVA } }
         assertFalse(textos().any { it.contains("o robô não consegue marcar horário") })
     }
 
@@ -769,4 +769,5 @@ class SalaoVinculosTest : ShellHarness() {
 }
 
 private const val SEM_NINGUEM = "Sem ninguém para fazer os serviços, o robô não consegue marcar horário."
+private const val JORNADA_SALVA = "Jornada salva. Agendamentos existentes foram preservados."
 private const val SEM_JORNADA = "Sem jornada de quem faz os serviços, o robô não consegue marcar horário."
