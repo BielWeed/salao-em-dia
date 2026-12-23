@@ -65,10 +65,10 @@ import com.barberflow.app.messaging.rememberRobotStatus
 import com.barberflow.app.saveBusinessTimezone
 import com.barberflow.app.screens.Execute
 import com.barberflow.app.ui.FeedbackNotice
+import com.barberflow.app.ui.finishDespiteRotation
 import com.barberflow.app.ui.theme.BarberColors
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import java.time.Instant
@@ -412,7 +412,7 @@ internal fun FuncionamentoPanel(
                         val validZone = ZoneId.of(chosenZoneId)
                         val nowEpochMs = System.currentTimeMillis()
                         // Checa e, sem impacto, grava na mesma transação para não salvar sem perguntar se chegar agendamento no meio.
-                        val (impact, adjustedBlocks) = withContext(NonCancellable) {
+                        val (impact, adjustedBlocks) = finishDespiteRotation {
                             db.withTransaction {
                                 val dao = db.dao()
                                 val current = dao.settingsValue() ?: BotSettingsEntity()
@@ -538,7 +538,7 @@ internal fun FuncionamentoPanel(
                         pendingTimezoneId = null
                         execute {
                             val validZone = ZoneId.of(targetZoneId)
-                            val adjustedBlocks = withContext(NonCancellable) {
+                            val adjustedBlocks = finishDespiteRotation {
                                 saveBusinessTimezone(db, validZone)
                             }
                             withContext(Dispatchers.Main) {

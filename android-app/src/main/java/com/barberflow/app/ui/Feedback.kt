@@ -29,6 +29,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.concurrent.atomic.AtomicBoolean
@@ -91,6 +92,21 @@ internal suspend fun runInsideOverlay(
     val message = feedbackErrorMessage(error)
     withContext(mainDispatcher) { onError(message) }
     ""
+}
+
+/**
+ * Grava até o fim mesmo se a tela girar, e devolve o resultado. `withContext(NonCancellable)` sozinho não garante a segunda
+ * parte: o `withTransaction` do Room deixa um filho encerrando por um instante e, nesse caso, a volta para a tela já descartada
+ * troca o resultado pelo cancelamento. O dado ficava salvo e o aviso sumia, só às vezes. Por isso o resultado fica guardado aqui.
+ */
+internal suspend fun <T> finishDespiteRotation(block: suspend () -> T): T {
+    var outcome: Result<T>? = null
+    try {
+        withContext(NonCancellable) { outcome = runCatching { block() } }
+    } catch (cancelled: CancellationException) {
+        if (outcome == null) throw cancelled
+    }
+    return outcome!!.getOrThrow()
 }
 
 /**

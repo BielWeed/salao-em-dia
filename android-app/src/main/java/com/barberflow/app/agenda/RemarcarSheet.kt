@@ -73,10 +73,10 @@ import com.barberflow.app.ui.FeedbackNotice
 import com.barberflow.app.ui.FolhaSemVoltarProprio
 import com.barberflow.app.ui.VoltarDaFolha
 import com.barberflow.app.ui.feedbackErrorMessage
+import com.barberflow.app.ui.finishDespiteRotation
 import com.barberflow.app.ui.rememberFechamentoDaFolha
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import java.time.Instant
@@ -852,7 +852,7 @@ internal fun RemarcarSheet(
                                 var rescheduleFailure: Exception? = null
                                 val outcome = try {
                                     // Sobrevive ao giro enquanto grava; na folha recriada, savingRescheduleStartEpochMs fecha quando chegar.
-                                    withContext(NonCancellable) {
+                                    finishDespiteRotation {
                                         val hadReminder = db.dao().pendingReminderCount(apptId) > 0
                                         val ok = BookingStore(db).reschedule(
                                             id = apptId,
@@ -1077,7 +1077,7 @@ internal fun RemarcarSheet(
                             var cancelFailure: Exception? = null
                             val outcome = try {
                                 // Sobrevive ao giro enquanto cancela; na folha recriada, savingCancel fecha quando chegar.
-                                withContext(NonCancellable) {
+                                finishDespiteRotation {
                                     val ok = BookingStore(db).cancel(
                                         id = apptId,
                                         expectedStartsAtEpochMs = expectedStart,
@@ -1199,7 +1199,7 @@ internal fun RemarcarSheet(
                     var changeFailure: Exception? = null
                     val outcome = try {
                         // Sobrevive ao giro enquanto grava; na folha recriada, savingChangeClientId fecha quando chegar.
-                        withContext(NonCancellable) {
+                        finishDespiteRotation {
                             val res = BookingStore(db).changeClient(
                                 appointmentId = apptId,
                                 newClientId = targetId,

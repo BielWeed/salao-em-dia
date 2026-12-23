@@ -5,9 +5,16 @@ import com.barberflow.app.RESTORE_PREFERENCES_CLEANUP_NOTICE
 import com.barberflow.app.ScheduleInputException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -254,6 +261,50 @@ class FeedbackTest {
         }
         assertTrue("CancellationException deve ser relançada", cancelled)
         assertEquals(3, overlayErrors.size)
+    }
+
+    /** Gira (cancela quem chamou) durante a gravação, com um filho ainda encerrando, como o `withTransaction` do Room deixa. */
+    private fun resultadoAposGirar(gravar: suspend (suspend () -> String) -> String): String? = runBlocking {
+        val gravando = CompletableDeferred<Unit>()
+        val podeTerminar = CompletableDeferred<Unit>()
+        val filhoTermina = CompletableDeferred<Unit>()
+        var recebido: String? = null
+        val tela = launch(Dispatchers.Default) {
+            recebido = try {
+                gravar {
+                    CoroutineScope(currentCoroutineContext()).launch(start = CoroutineStart.UNDISPATCHED) { filhoTermina.await() }
+                    gravando.complete(Unit)
+                    podeTerminar.await()
+                    "salvo com aviso"
+                }
+            } catch (notice: FeedbackNotice) {
+                "recusa: ${notice.message}"
+            }
+        }
+        gravando.await()
+        tela.cancel()
+        podeTerminar.complete(Unit)
+        delay(100)
+        filhoTermina.complete(Unit)
+        tela.join()
+        recebido
+    }
+
+    @Test fun `finishDespiteRotation still returns the result when the screen rotates while saving`() {
+        assertNull(
+            "controle: sem a ajuda o resultado se perde; se isto mudar, finishDespiteRotation pode sair",
+            resultadoAposGirar { gravacao -> withContext(NonCancellable) { gravacao() } },
+        )
+        assertEquals("salvo com aviso", resultadoAposGirar { gravacao -> finishDespiteRotation { gravacao() } })
+        assertEquals(
+            "recusa: não deu",
+            resultadoAposGirar { gravacao ->
+                finishDespiteRotation {
+                    gravacao()
+                    throw FeedbackNotice("não deu")
+                }
+            },
+        )
     }
 
     @Test fun `restore preferences cleanup notice points to Conversas and Ligar o robo without obsolete copy`() {

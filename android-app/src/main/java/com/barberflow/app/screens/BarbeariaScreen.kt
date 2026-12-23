@@ -116,6 +116,7 @@ import com.barberflow.app.barbearia.servicePriceErrorMessage
 import com.barberflow.app.ui.FeedbackNotice
 import com.barberflow.app.ui.FolhaSemVoltarProprio
 import com.barberflow.app.ui.VoltarDaFolha
+import com.barberflow.app.ui.finishDespiteRotation
 import com.barberflow.app.ui.rememberFechamentoDaFolha
 import com.barberflow.app.ui.runInsideOverlay
 import com.barberflow.app.ui.updateScreenAfterSave
@@ -126,7 +127,6 @@ import com.barberflow.app.ui.shell.TabHeader
 import com.barberflow.app.ui.theme.BarberColors
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
@@ -204,7 +204,7 @@ private suspend fun setServiceActiveCheckingConflicts(
     active: Boolean,
     nowEpochMs: Long,
     force: Boolean = false,
-): ActiveUpdateResult = withContext(NonCancellable) {
+): ActiveUpdateResult = finishDespiteRotation {
     db.withTransaction {
         val dao = db.dao()
         val latest = dao.service(serviceId) ?: throw FeedbackNotice(SERVICE_DELETED_ERROR_MESSAGE)
@@ -244,7 +244,7 @@ private suspend fun setProfessionalActiveCheckingConflicts(
     active: Boolean,
     nowEpochMs: Long,
     force: Boolean = false,
-): ActiveUpdateResult = withContext(NonCancellable) {
+): ActiveUpdateResult = finishDespiteRotation {
     db.withTransaction {
         val dao = db.dao()
         val latest = dao.professional(professionalId) ?: throw FeedbackNotice(PROFESSIONAL_DELETED_ERROR_MESSAGE)
@@ -768,7 +768,7 @@ internal fun BarbeariaScreen(
                     host.execute {
                         try {
                             // Sobrevive ao giro enquanto grava; na tela recriada, proNameBeingSaved preserva o que foi digitado depois.
-                            withContext(NonCancellable) {
+                            finishDespiteRotation {
                                 db.withTransaction {
                                     val latest = dao.professional(targetId)
                                         ?: throw FeedbackNotice(PROFESSIONAL_DELETED_ERROR_MESSAGE)
@@ -818,7 +818,7 @@ internal fun BarbeariaScreen(
                 host.execute {
                     // Sobrevive ao giro enquanto grava. Lê de volta na mesma transação: serviço apagado no meio não é gravado e
                     // não pode ficar sendo esperado.
-                    val (savedIds, linkGap) = withContext(NonCancellable) {
+                    val (savedIds, linkGap) = finishDespiteRotation {
                         db.withTransaction {
                             if (dao.professional(targetId) == null) throw FeedbackNotice(PROFESSIONAL_DELETED_ERROR_MESSAGE)
                             val linkGapBefore = currentRobotLinkGap(db)
@@ -1410,7 +1410,7 @@ internal fun BarbeariaScreen(
                                     serviceSheetError = it
                                 }) {
                                     // Sobrevive ao giro enquanto grava; na tela recriada, savingServiceId fecha a folha quando o serviço chegar.
-                                    val (futureCount, newLinkGap) = withContext(NonCancellable) {
+                                    val (futureCount, newLinkGap) = finishDespiteRotation {
                                         db.withTransaction {
                                             // Editar não pode reativar um serviço que o dono desativou nem recriar um já apagado.
                                             val previous = existingId?.let { dao.service(it) }
@@ -1660,7 +1660,7 @@ internal fun BarbeariaScreen(
                                     newProSaveError = it
                                 }) {
                                     // Sobrevive ao giro enquanto grava; na tela recriada, savingNewProId fecha a folha quando o profissional chegar.
-                                    withContext(NonCancellable) {
+                                    finishDespiteRotation {
                                         db.withTransaction {
                                             if (hasDuplicateProfessionalName(trimmed, dao.professionals().first())) {
                                                 throw FeedbackNotice(DUPLICATE_PROFESSIONAL_NAME_MESSAGE)
