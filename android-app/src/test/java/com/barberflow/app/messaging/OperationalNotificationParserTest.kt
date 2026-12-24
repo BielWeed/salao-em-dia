@@ -442,6 +442,15 @@ class OperationalNotificationParserTest {
             "Reacted 😂 to \"See you there\"",
             "Reaccionó con 👍 a: \"Confirmado\"",
             "Reaccionó con ❤️ a \"Hola\"",
+            "Reagiu com 👍 a uma foto",
+            "Reagiu com ❤️ à sua foto",
+            "Reagiu com 😂 ao vídeo",
+            "Reagiu com ‼️ a uma foto",
+            "Reagiu com 🤷🏻‍♂️ ao áudio",
+            "Reagiu com 🙏🏽 a uma mensagem de voz",
+            "Reacted 👍 to a photo",
+            "Reaccionó con 👍 a una foto",
+            "Reaccionó con 😂 al video",
         )
         reactions.forEachIndexed { idx, body ->
             val event = requireBatch(notification(listOf(message(body, 4000L + idx)))).events.single()
@@ -456,6 +465,13 @@ class OperationalNotificationParserTest {
             "Reagiu com calma a situação",
             "Reacted well to the haircut",
             "Reaccionó con calma a la noticia",
+            "Reagiu com alergia ao produto",
+            "Reagiu com ... a pomada, o que faço?",
+            "reagiu com - a pele",
+            "Reagiu com … ao creme",
+            "Reagiu com 2 a 3 dias",
+            "Reagiu com 👍",
+            "👍 a uma foto",
             "Oi\nReagiu com 👍 a: \"oi\"",
         )
         normalTexts.forEachIndexed { idx, body ->
