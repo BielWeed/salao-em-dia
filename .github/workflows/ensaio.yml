@@ -1,0 +1,57 @@
+name: Ensaio de atualizacao
+on:
+  push:
+    branches: ['ensaio-*']
+# So le: os dois aplicativos ja estao publicados. Nada aqui publica nem altera o repositorio.
+permissions:
+  contents: read
+concurrency:
+  group: ensaio-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  ensaio:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      GH_TOKEN: ${{ github.token }}
+      ANDROID_AVD_HOME: /home/runner/avd
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Baixar e conferir os dois aplicativos
+        run: |
+          mkdir -p apk/velho apk/novo saida
+          . ./versoes.sh
+          gh release download "$VELHA_TAG" -R "$GITHUB_REPOSITORY" --dir apk/velho -p '*.apk'
+          gh release download "$NOVA_TAG" -R "$GITHUB_REPOSITORY" --dir apk/novo -p '*.apk'
+          echo "$VELHA_SUM  apk/velho/SalaoEmDia-$VELHA.apk" | sha256sum -c
+          echo "$NOVA_SUM  apk/novo/SalaoEmDia-$NOVA.apk" | sha256sum -c
+      - name: Ligar a aceleracao
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          ls -l /dev/kvm
+      - name: Celular simulado
+        run: |
+          mkdir -p "$ANDROID_AVD_HOME"
+          SM="$ANDROID_HOME/cmdline-tools/latest/bin"
+          yes | "$SM/sdkmanager" --licenses > /dev/null || true
+          "$SM/sdkmanager" emulator platform-tools 'system-images;android-34;google_apis;x86_64' > /dev/null
+          echo no | "$SM/avdmanager" create avd -n bf -d pixel_3a -k 'system-images;android-34;google_apis;x86_64' --force
+          C="$ANDROID_AVD_HOME/bf.avd/config.ini"
+          sed -i -E '/^(hw\.keyboard|hw\.lcd\.width|hw\.lcd\.height|hw\.lcd\.density|hw\.ramSize|hw\.mainKeys) *=/d' "$C"
+          printf 'hw.keyboard = yes\nhw.lcd.width = 1080\nhw.lcd.height = 2220\nhw.lcd.density = 440\nhw.ramSize = 3072\nhw.mainKeys = no\n' >> "$C"
+          nohup "$ANDROID_HOME/emulator/emulator" -avd bf -port 5580 -no-window -no-audio -no-snapshot -no-boot-anim -gpu swiftshader_indirect > saida/emulador.log 2>&1 &
+          sleep 20
+          pgrep -f 'qemu-system|emulator.*-avd bf' > /dev/null || { echo "o celular simulado nao ligou"; cat saida/emulador.log; exit 1; }
+      - name: Ensaio
+        run: timeout 1200 bash ensaio.sh 2>&1 | tee saida/ensaio.log
+        shell: bash -eo pipefail {0}
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: saida
+          path: saida
+          retention-days: 3
