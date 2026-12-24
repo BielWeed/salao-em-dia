@@ -502,6 +502,17 @@ class TimeSlotsPaginationTest {
         assertNull(menuOptionNumber("10:00"))
         assertNull(menuOptionNumber("🔟 horas"))
 
+        listOf("1.", "1)", "1!", "1,", " 1. ", "1 .", "1️⃣.", "opção 1", "Opcao 1", "OPÇÃO 1.", "número 1", "Numero 1", "01.").forEach {
+            assertEquals(it, 1, menuOptionNumber(it))
+        }
+        assertEquals(10, menuOptionNumber("🔟."))
+        assertEquals(12, menuOptionNumber("opção 12"))
+        assertEquals(0, menuOptionNumber("0."))
+        assertEquals(0, menuOptionNumber("opção 0"))
+        listOf("1?", "1.5", "1,50", "1 2", "1. 2.", "1.2.", "opção", "opção um", "opção1x", "a opção 1", "não 1", "R$ 1", "00.", "-1.", ".", ")", "1h.", "10:00.").forEach {
+            assertNull(it, menuOptionNumber(it))
+        }
+
         val page1 = reachTimeMenu("chat-emoji-time")
         assertEquals(Step.TIME, page1.session.step)
         assertTrue(requireNotNull(page1.reply).contains("9️⃣ Ver mais horários"))

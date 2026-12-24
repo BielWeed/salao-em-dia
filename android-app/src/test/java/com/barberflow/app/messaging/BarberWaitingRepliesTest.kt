@@ -332,6 +332,35 @@ class BarberWaitingRepliesTest {
         assertNull(posted(otherChat))
     }
 
+    @Test fun `zero with punctuation or with the word opcao returns the conversation while other texts stay refused`() = runBlocking {
+        listOf("0.", "0)", "0!", " 0. ", "0️⃣.", "opção 0", "Opcao 0", "número 0.").forEach {
+            assertTrue(it, HumanWaiting.isReturnCommand(it))
+        }
+        listOf("0?", "0.5", "00.", "-0.", "opção", "opção 00", "0 por favor", "10.", "1.", ".").forEach {
+            assertFalse(it, HumanWaiting.isReturnCommand(it))
+        }
+
+        clientSays("first", "oi", 0)
+        val normalMenu = sent().single()
+        clientSays("ask", "atendente", 1)
+        assertEquals("HUMAN", db.dao().conversation(chat)?.step)
+        clientSays("half", "0.5", 2)
+        assertEquals("HUMAN", db.dao().conversation(chat)?.step)
+        clientSays("zero-dot", "0.", 3)
+        assertFalse("0. deve devolver ao atendimento automático", db.dao().conversation(chat)?.step == "HUMAN")
+        assertEquals(normalMenu, sent().last())
+        assertNull("o aviso 7105 sai da bandeja", posted())
+
+        clientSays("o-first", "oi", 4, otherChat)
+        val otherMenu = sent().last()
+        clientSays("o-ask", "atendente", 5, otherChat)
+        assertEquals("HUMAN", db.dao().conversation(otherChat)?.step)
+        clientSays("o-zero", "opção 0", 6, otherChat)
+        assertFalse("opção 0 deve devolver ao atendimento automático", db.dao().conversation(otherChat)?.step == "HUMAN")
+        assertEquals(otherMenu, sent().last())
+        assertNull(posted(otherChat))
+    }
+
     @Test fun `zero is accepted even when the 10 minute window is still open, and it is not a reminder`() = runBlocking {
         clientSays("ask", "atendente", 0)
         clientSays("zero", "0", 1)

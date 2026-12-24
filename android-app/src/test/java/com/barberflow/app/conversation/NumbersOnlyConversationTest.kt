@@ -124,6 +124,14 @@ class NumbersOnlyConversationTest {
         assertTrue(confirmed, confirmed.endsWith("Se precisar mudar, volte ao menu principal e escolha *2* para remarcar ou cancelar.\n$zero"))
     }
 
+    @Test fun `numbers with punctuation or with the word opcao book like the plain number`() = runBlocking {
+        listOf("oi", "opção 1", "1.", "1)", "Opcao 1", "número 1", "1!").forEach { text ->
+            assertFalse("'$text' precisa ser entendido", send(text).unrecognizedInput)
+        }
+        assertTrue(seen.last(), seen.last().startsWith("✅ *Horário confirmado*, *Maria*!"))
+        assertTrue(send("0.").reply!!.contains("1️⃣ *Agendar horário*"))
+    }
+
     @Test fun `zero after a confirmed booking opens the main menu`() = runBlocking {
         sendAll("oi", "1", "1", "1", "1", "1", "1")
         val back = send("0")

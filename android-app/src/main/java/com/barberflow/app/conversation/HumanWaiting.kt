@@ -44,9 +44,8 @@ object HumanWaiting {
     fun isBookingConfirmation(deduplicationKey: String?): Boolean =
         deduplicationKey != null && deduplicationKey.startsWith(PersistentConversationCoordinator.CONFIRMATION_DEDUP_PREFIX)
 
-    /** Só o "0" (ou "0️⃣"/"0⃣") sozinho devolve ao robô. */
-    fun isReturnCommand(body: String): Boolean =
-        body.trim().replace("\uFE0F", "").replace("\u20E3", "") == "0"
+    /** Só o "0" sozinho (como em [menuOptionNumber]: "0️⃣", "0.") devolve ao robô. */
+    fun isReturnCommand(body: String): Boolean = menuOptionNumber(body) == 0
 
     private fun noticeTime(conversationId: String, key: String): Long? {
         val rest = when {
