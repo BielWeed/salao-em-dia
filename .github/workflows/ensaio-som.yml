@@ -1,0 +1,85 @@
+name: Ensaio do som no Android 16
+on:
+  push:
+    branches: ['ensaio-som-*']
+permissions:
+  contents: read
+concurrency:
+  group: ensaio-som-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  android16:
+    name: android16 (${{ matrix.alvo }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - alvo: controle
+            ref: a01aced576a05277a661c98b5b3b7e2fab112de0
+          - alvo: conserto
+            ref: ca3c5c9fb42e32ae61a7b5a1bf4fc624ccecfa7e
+    env:
+      ANDROID_AVD_HOME: /home/runner/avd
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: ensaio-src
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ matrix.ref }}
+          path: app
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: 'platform-tools'
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Montar o app e o teste
+        working-directory: app
+        run: |
+          chmod +x gradlew scripts/*.sh
+          git rev-parse HEAD
+          mkdir -p android-app/src/androidTest/java/com/barberflow/app/messaging
+          cp ../ensaio-src/ensaio/SomAndroid16EnsaioTest.kt android-app/src/androidTest/java/com/barberflow/app/messaging/
+          bash scripts/plugins-ci.sh
+          ./gradlew --console=plain :android-app:assembleDebug :android-app:assembleDebugAndroidTest
+          mkdir -p ../ensaio-src/ensaio/apk
+          cp android-app/build/outputs/apk/debug/android-app-debug.apk ../ensaio-src/ensaio/apk/app.apk
+          cp android-app/build/outputs/apk/androidTest/debug/android-app-debug-androidTest.apk ../ensaio-src/ensaio/apk/teste.apk
+      - name: Ligar a aceleracao
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          ls -l /dev/kvm
+      - name: Celular simulado com Android 16
+        run: |
+          mkdir -p "$ANDROID_AVD_HOME"
+          SM="$ANDROID_HOME/cmdline-tools/latest/bin"
+          IMG='system-images;android-36;google_apis;x86_64'
+          yes | "$SM/sdkmanager" --licenses > /dev/null || true
+          "$SM/sdkmanager" emulator platform-tools "$IMG" > /dev/null
+          echo no | "$SM/avdmanager" create avd -n bf -d pixel_3a -k "$IMG" --force
+          C="$ANDROID_AVD_HOME/bf.avd/config.ini"
+          sed -i -E '/^(hw\.keyboard|hw\.lcd\.width|hw\.lcd\.height|hw\.lcd\.density|hw\.ramSize|hw\.mainKeys) *=/d' "$C"
+          printf 'hw.keyboard = yes\nhw.lcd.width = 1080\nhw.lcd.height = 2220\nhw.lcd.density = 440\nhw.ramSize = 3072\nhw.mainKeys = no\n' >> "$C"
+          mkdir -p ensaio-src/ensaio/saida
+          nohup "$ANDROID_HOME/emulator/emulator" -avd bf -port 5580 -no-window -no-audio -no-snapshot -no-boot-anim -gpu swiftshader_indirect > ensaio-src/ensaio/saida/emulador.log 2>&1 &
+          sleep 20
+          pgrep -f 'qemu-system|emulator.*-avd bf' > /dev/null || { echo "o celular simulado nao ligou"; cat ensaio-src/ensaio/saida/emulador.log; exit 1; }
+      - name: Os cinco casos
+        working-directory: ensaio-src/ensaio
+        shell: bash -eo pipefail {0}
+        run: timeout 1800 bash roda.sh ${{ matrix.alvo }} 2>&1 | tee saida/ensaio.log
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: saida-${{ matrix.alvo }}
+          path: ensaio-src/ensaio/saida
+          retention-days: 7
