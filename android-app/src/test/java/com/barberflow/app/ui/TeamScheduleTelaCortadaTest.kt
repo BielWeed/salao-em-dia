@@ -608,6 +608,55 @@ class TeamScheduleTelaCortadaTest : ShellHarness() {
         )
     }
 
+    /** O horário de cada botão aparece inteiro DENTRO do botão: não basta o texto caber na própria caixa, o botão pode cortá-lo. */
+    private fun confereBotoesDeHorario(fontScale: Float, ladoALado: Boolean = false) {
+        runBlocking {
+            db.dao().saveProfessional(ProfessionalEntity("p1", "Ricardo Gomes"))
+        }
+        RuntimeEnvironment.setQualifiers("w360dp-h740dp-xhdpi")
+        ShellTestActivity.fontScale = fontScale
+        val activity = launch(AppNavigationState().navigate(Destination.Tab(MainTab.BARBEARIA)))
+        activity.shows("Equipe")
+        activity.scrollUntilClickableVisible("Ricardo Gomes")
+        activity.click("Ricardo Gomes")
+        activity.shows("Jornada semanal")
+        activity.scrollUntilClickableVisible("Tem intervalo?")
+        activity.click("Tem intervalo?")
+        activity.scrollToTop()
+        val botoes = listOf(
+            "Abertura" to "09:00",
+            "Fechamento" to "18:00",
+            "Início do intervalo" to "12:00",
+            "Fim do intervalo" to "13:00",
+        )
+        for ((rotulo, hora) in botoes) {
+            val onde = "$rotulo 360dp ${fontScale}x"
+            confereInteiro(activity.scrollUntilVisible(rotulo), onde)
+            val texto = activity.scrollUntilVisible(hora)
+            confereInteiro(texto, "$hora em $onde")
+            assertTrue(
+                "$onde: o botão esconde $hora (visível ${texto.boundsInRoot.height} de ${texto.size.height})",
+                texto.boundsInRoot.height >= texto.size.height - 1f && texto.boundsInRoot.width >= texto.size.width - 1f,
+            )
+        }
+        if (ladoALado) {
+            for ((esquerda, direita) in listOf("Abertura" to "Fechamento", "Início do intervalo" to "Fim do intervalo")) {
+                val a = activity.scrollUntilClickableVisible(esquerda).boundsInRoot
+                val b = activity.findClickable(direita).boundsInRoot
+                assertTrue("com letra normal $esquerda e $direita seguem lado a lado ($a, $b)", b.left >= a.right && abs(a.top - b.top) <= 1f)
+            }
+        }
+    }
+
+    @Test
+    fun `at normal letter on 360dp every schedule button shows its whole time`() = confereBotoesDeHorario(1.0f, ladoALado = true)
+
+    @Test
+    fun `at letter 1_15x on 360dp every schedule button shows its whole time`() = confereBotoesDeHorario(1.15f)
+
+    @Test
+    fun `at letter 1_29x on 360dp every schedule button shows its whole time`() = confereBotoesDeHorario(1.29f)
+
     @Config(sdk = [34], qualifiers = "w640dp-h360dp-land-xhdpi")
     @Test
     fun `landscape typed hour dialog fits whole above the keyboard`() {
