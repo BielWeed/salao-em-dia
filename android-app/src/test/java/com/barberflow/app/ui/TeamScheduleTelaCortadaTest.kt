@@ -634,9 +634,17 @@ class TeamScheduleTelaCortadaTest : ShellHarness() {
             confereInteiro(activity.scrollUntilVisible(rotulo), onde)
             val texto = activity.scrollUntilVisible(hora)
             confereInteiro(texto, "$hora em $onde")
+            // Contra o botão, e não contra o visível: o que a rolagem ainda deixa fora da tela não é corte do botão.
+            val botao = unmergedRoots(activity).first().walk().first { node ->
+                node.config.contains(SemanticsActions.OnClick) &&
+                    node.walk().any { it.config.getOrNull(SemanticsProperties.Text).orEmpty().any { t -> t.text == rotulo } }
+            }
+            val dentroX = texto.positionInRoot.x - botao.positionInRoot.x
+            val dentroY = texto.positionInRoot.y - botao.positionInRoot.y
             assertTrue(
-                "$onde: o botão esconde $hora (visível ${texto.boundsInRoot.height} de ${texto.size.height})",
-                texto.boundsInRoot.height >= texto.size.height - 1f && texto.boundsInRoot.width >= texto.size.width - 1f,
+                "$onde: o botão esconde $hora (hora ${texto.size} em $dentroX,$dentroY, botão ${botao.size})",
+                texto.size.height > 0 && dentroX >= -1f && dentroY >= -1f &&
+                    dentroX + texto.size.width <= botao.size.width + 1f && dentroY + texto.size.height <= botao.size.height + 1f,
             )
         }
         if (ladoALado) {
