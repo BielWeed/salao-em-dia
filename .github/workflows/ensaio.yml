@@ -2,9 +2,9 @@ name: Ensaio de atualizacao
 on:
   push:
     branches: ['ensaio-*']
-# So le: os dois aplicativos ja estao publicados. Nada aqui publica nem altera o repositorio.
+# "write" so para enxergar a versao em rascunho; nada aqui publica nem altera o repositorio.
 permissions:
-  contents: read
+  contents: write
 concurrency:
   group: ensaio-${{ github.ref }}
   cancel-in-progress: true
