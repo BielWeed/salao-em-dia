@@ -3150,6 +3150,35 @@ class OperationalMessageProcessorTest {
         assertNull(db.dao().outboxMessage("reply:rep-c2"))
     }
 
+    @Test fun `same choice written as 1 and then with punctuation or opcao counts as a repeat`() = runBlocking {
+        // Menu principal: a segunda bolha não pode escolher um serviço de uma lista que o cliente ainda não viu.
+        assertEquals(SendResult.Sent, processor().process(batch(event("form-hi", "oi", time = clock - 40))))
+        val beforeServices = fake.sent.size
+        assertEquals(
+            SendResult.Sent,
+            processor().process(batch(event("form-m1", "1", time = clock - 39), event("form-m2", "opção 1", time = clock - 38))),
+        )
+        assertEquals("SERVICES", db.menus().get(chat)?.kind)
+        assertEquals("SERVICE", db.dao().conversation(chat)?.step)
+        assertEquals(1, fake.sent.size - beforeServices)
+        assertTrue(hasInboundEvent("form-m2"))
+        assertNull(db.dao().outboxMessage("reply:form-m2"))
+
+        // Revisão: confirma uma vez só, sem "já foi concluída".
+        advanceSteps("form-rev-", listOf("1", "1", "1", "2"))
+        assertEquals("REVIEW", db.dao().conversation(chat)?.step)
+        val beforeConfirm = fake.sent.size
+        assertEquals(
+            SendResult.Sent,
+            processor().process(batch(event("form-c1", "1.", time = clock - 1), event("form-c2", "1", time = clock))),
+        )
+        assertEquals("COMPLETE", db.dao().conversation(chat)?.step)
+        assertEquals(1, db.dao().appointments().first().size)
+        val confirmReplies = fake.sent.drop(beforeConfirm).map { it.second }
+        assertEquals("Deve enviar só a confirmação: $confirmReplies", 1, confirmReplies.size)
+        assertTrue(confirmReplies.single().contains("Horário confirmado"))
+    }
+
     @Test fun `repeated 1 with robot echo between them processes both messages`() = runBlocking {
         assertEquals(SendResult.Sent, processor().process(batch(event("echo-rep-hi", "oi", time = clock - 10))))
         val mainMenuReply = fake.sent.last().second
