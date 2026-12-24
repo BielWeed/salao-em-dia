@@ -13,11 +13,9 @@ import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import android.content.res.Configuration
-import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -417,8 +415,8 @@ fun TeamSchedulePanel(
             }
         }
         ScheduleTimePair(
-            first = { ScheduleTime("Abertura", start, !busy) { savingDraftSignature = null; start = it } },
-            second = { ScheduleTime("Fechamento", end, !busy, allowEndOfDay = true) { savingDraftSignature = null; end = it } },
+            first = { ScheduleTime("Abertura", start, !busy, it) { savingDraftSignature = null; start = it } },
+            second = { ScheduleTime("Fechamento", end, !busy, it, allowEndOfDay = true) { savingDraftSignature = null; end = it } },
         )
         Row(
             modifier = Modifier
@@ -437,8 +435,8 @@ fun TeamSchedulePanel(
             Text("Tem intervalo?")
         }
         if (lunch) ScheduleTimePair(
-            first = { ScheduleTime("Início do intervalo", lunchStart, !busy) { savingDraftSignature = null; lunchStart = it } },
-            second = { ScheduleTime("Fim do intervalo", lunchEnd, !busy) { savingDraftSignature = null; lunchEnd = it } },
+            first = { ScheduleTime("Início do intervalo", lunchStart, !busy, it) { savingDraftSignature = null; lunchStart = it } },
+            second = { ScheduleTime("Fim do intervalo", lunchEnd, !busy, it) { savingDraftSignature = null; lunchEnd = it } },
         )
         val jornadaFalta = when {
             selected.isEmpty() -> if (professionals.isEmpty()) {
@@ -596,8 +594,8 @@ fun TeamSchedulePanel(
             Text("Dia inteiro")
         }
         if (!allDay) ScheduleTimePair(
-            first = { ScheduleTime("Início", blockStart, !busy) { savingBlockSignature = null; blockStart = it } },
-            second = { ScheduleTime("Fim", blockEnd, !busy, allowEndOfDay = true) { savingBlockSignature = null; blockEnd = it } },
+            first = { ScheduleTime("Início", blockStart, !busy, it) { savingBlockSignature = null; blockStart = it } },
+            second = { ScheduleTime("Fim", blockEnd, !busy, it, allowEndOfDay = true) { savingBlockSignature = null; blockEnd = it } },
         )
         Text("Agendamentos já marcados não são cancelados. Confira a agenda ao criar uma folga.")
         val bloqueioFalta = when {
@@ -886,43 +884,31 @@ fun TeamSchedulePanel(
     }
 }
 
-/**
- * Dois botões de horário lado a lado; um embaixo do outro em tela estreita, letra grande ou quando alguma palavra do rótulo
- * partiria ao meio. Só com o limite fixo de letra, "Fechamento" quebrava em 360 dp e 1,15x e o botão escondia a hora.
- */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ScheduleTimePair(
-    first: @Composable () -> Unit,
-    second: @Composable () -> Unit,
+    first: @Composable (Modifier) -> Unit,
+    second: @Composable (Modifier) -> Unit,
 ) {
-    val estreito = LocalDensity.current.fontScale >= 1.3f || LocalConfiguration.current.screenWidthDp < 360
+    val stack = LocalDensity.current.fontScale >= 1.3f || LocalConfiguration.current.screenWidthDp < 360
     // Um só contêiner para os dois formatos: com dois ramos, girar o celular fechava o seletor de hora aberto.
-    Layout(content = { first(); second() }) { botoes, limites ->
-        val vao = 8.dp.roundToPx()
-        val metade = (limites.maxWidth - vao) / 2
-        // A largura mínima de um texto é a da maior palavra: o rótulo pode ir para a segunda linha, mas nunca partir palavra.
-        val ladoALado = !estreito && botoes.all { it.minIntrinsicWidth(Constraints.Infinity) < metade }
-        val largura = if (ladoALado) metade else limites.maxWidth
-        val medidos = botoes.map { it.measure(Constraints(minWidth = largura, maxWidth = largura)) }
-        val altura = if (ladoALado) medidos.maxOf { it.height } else medidos.sumOf { it.height } + vao * (medidos.size - 1)
-        layout(limites.maxWidth, altura) {
-            var x = 0
-            var y = 0
-            medidos.forEach {
-                it.placeRelative(x, y)
-                if (ladoALado) x += largura + vao else y += it.height + vao
-            }
-        }
+    FlowRow(
+        maxItemsInEachRow = if (stack) 1 else 2,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        first(Modifier.weight(1f))
+        second(Modifier.weight(1f))
     }
 }
 
-@Composable private fun ScheduleTime(label: String, value: Int, enabled: Boolean, allowEndOfDay: Boolean = false, change: (Int) -> Unit) {
+@Composable private fun ScheduleTime(label: String, value: Int, enabled: Boolean, modifier: Modifier = Modifier, allowEndOfDay: Boolean = false, change: (Int) -> Unit) {
     var open by rememberSaveable { mutableStateOf(false) }
     val compact = LocalDensity.current.fontScale >= 1.3f || LocalConfiguration.current.screenWidthDp < 360
     OutlinedButton(
         enabled = enabled,
         onClick = { open = true },
-        modifier = if (compact) Modifier.heightIn(min = 48.dp) else Modifier,
+        modifier = if (compact) modifier.heightIn(min = 48.dp) else modifier,
         contentPadding = if (compact) PaddingValues(horizontal = 16.dp, vertical = 10.dp) else ButtonDefaults.ContentPadding,
     ) {
         Column {
