@@ -221,6 +221,7 @@ internal class BlindWindowNotice(
             .setPublicVersion(generic)
             .setCategory(NotificationCompat.CATEGORY_MESSAGE)
             .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .keepSoundOnAndroid16()
             .build()
     }
 

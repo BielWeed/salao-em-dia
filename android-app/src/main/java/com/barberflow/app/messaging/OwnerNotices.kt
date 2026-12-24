@@ -297,6 +297,7 @@ internal class BookingAlerts(
             .setPublicVersion(generic)
             .setCategory(NotificationCompat.CATEGORY_EVENT)
             .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+            .keepSoundOnAndroid16()
             .build()
     }
 

@@ -14,6 +14,7 @@ import androidx.core.content.ContextCompat
 import com.barberflow.app.MainActivity
 import com.barberflow.app.R
 import com.barberflow.app.messaging.RobotAlerts
+import com.barberflow.app.messaging.keepSoundOnAndroid16
 
 /**
  * Notificação no celular quando sai uma nova versão verificada do app.
@@ -195,6 +196,7 @@ internal class UpdateNotification(
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .setCategory(NotificationCompat.CATEGORY_STATUS)
             .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+            .keepSoundOnAndroid16()
             .build()
     }
 

@@ -241,6 +241,7 @@ internal class RobotAlerts(
             .setCategory(NotificationCompat.CATEGORY_STATUS)
             .setPriority(if (channel == CHANNEL_PARADO) NotificationCompat.PRIORITY_HIGH else NotificationCompat.PRIORITY_LOW)
         if (kind == RobotAlertKind.PAUSA_HORA) builder.setTimeoutAfter((resumeAt!! - current).coerceAtLeast(1L))
+        if (channel == CHANNEL_PARADO) builder.keepSoundOnAndroid16()
         return builder.build()
     }
 
@@ -269,6 +270,7 @@ internal class RobotAlerts(
                 .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
                 .setCategory(NotificationCompat.CATEGORY_STATUS)
                 .setPriority(NotificationCompat.PRIORITY_HIGH)
+                .keepSoundOnAndroid16()
                 .build()
             context.getSystemService(NotificationManager::class.java)?.notify(DATA_DAMAGED_ID, notification)
         } catch (error: Exception) {

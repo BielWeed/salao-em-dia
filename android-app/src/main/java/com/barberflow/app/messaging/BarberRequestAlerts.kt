@@ -152,6 +152,7 @@ internal class BarberRequestAlerts(
             .setCategory(NotificationCompat.CATEGORY_MESSAGE)
             .setPriority(if (silent) NotificationCompat.PRIORITY_LOW else NotificationCompat.PRIORITY_HIGH)
             .setSilent(silent)
+            .keepSoundOnAndroid16()
             .build()
     }
 

@@ -97,6 +97,7 @@ internal class TrialReminder(
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .setCategory(NotificationCompat.CATEGORY_STATUS)
             .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .keepSoundOnAndroid16()
             .build()
     }
 
