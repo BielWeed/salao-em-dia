@@ -8,7 +8,6 @@ import com.barberflow.app.conversas.safeConversationName
 import com.barberflow.app.conversation.HumanWaiting
 import com.barberflow.app.conversation.OutboxDispatcher
 import com.barberflow.app.conversation.PersistentConversationCoordinator
-import com.barberflow.app.conversation.menuOptionNumber
 import com.barberflow.app.data.AppDatabase
 import com.barberflow.app.data.ClientEntity
 import com.barberflow.app.data.InboundEventEntity
@@ -1797,9 +1796,8 @@ class OperationalMessageProcessor(
             .replace(REPEATED_BLANK_LINES, "\n\n")
             .trim()
 
-    /** "1", "1." e "opção 1" são a mesma escolha: contam como repetição. */
     private fun normalizeRepeatBody(body: String): String =
-        menuOptionNumber(body)?.toString() ?: body.trim().lowercase(Locale.ROOT)
+        body.trim().lowercase(Locale.ROOT)
 
     private data class PendingConfirmationsResult(
         val eligible: List<OutboxEntity>,
