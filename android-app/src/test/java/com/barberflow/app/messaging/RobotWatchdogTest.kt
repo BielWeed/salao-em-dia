@@ -130,6 +130,68 @@ class RobotWatchdogTest {
         assertEquals(1, alarms().size)
     }
 
+    /**
+     * "Forçar parada" até o Android 14: o sistema apaga o alarme e deixa vivo o PendingIntent (medido no simulador, 15 de 15).
+     * Tira o alarme pelo AlarmManager: `scheduledAlarms.clear()` mexe só numa cópia da lista.
+     */
+    private fun forceStopKeepingPendingIntent() {
+        fun pending() = PendingIntent.getBroadcast(
+            context,
+            7103,
+            Intent(context, RobotWatchdogReceiver::class.java).setAction(RobotWatchdog.ACTION_TICK),
+            PendingIntent.FLAG_NO_CREATE or PendingIntent.FLAG_IMMUTABLE,
+        )
+        alarmManager.cancel(requireNotNull(pending()))
+        assertTrue("o alarme sumiu", alarms().isEmpty())
+        assertNotNull("o PendingIntent continua existindo", pending())
+    }
+
+    @Test fun `ensureArmed brings back the alarm a force stop erased, at the time it already had`() {
+        RobotWatchdog.arm(context)
+        val planned = alarms().single().triggerAtTime
+        val stamp = RobotWatchState(context).nextTickAt
+        shadowOf(android.os.Looper.getMainLooper()).idleFor(java.time.Duration.ofMinutes(2))
+        forceStopKeepingPendingIntent()
+
+        RobotWatchdog.ensureArmed(context)
+
+        assertEquals("o vigia voltou", 1, alarms().size)
+        assertEquals("na hora que já estava marcada, sem empurrar", planned, alarms().single().triggerAtTime)
+        assertEquals("o carimbo não muda", stamp, RobotWatchState(context).nextTickAt)
+    }
+
+    @Test fun `ensureArmed brings back an alarm erased after its time, one minute from now`() {
+        RobotWatchdog.arm(context)
+        forceStopKeepingPendingIntent()
+        shadowOf(android.os.Looper.getMainLooper()).idleFor(java.time.Duration.ofMinutes(13))
+
+        RobotWatchdog.ensureArmed(context)
+
+        assertEquals(1, alarms().size)
+        // Não na hora: o ouvinte pode estar se religando neste instante, e a rodada contaria uma queda que não houve.
+        assertEquals(60_000L, alarms().single().triggerAtTime - SystemClock.elapsedRealtime())
+    }
+
+    @Test fun `a wall clock corrected forward does not bring the round earlier`() {
+        RobotWatchdog.arm(context)
+        val planned = alarms().single().triggerAtTime
+        // O celular acertou o relógio 9 min para a frente: pela hora de parede faltaria 1 min, mas só passou um instante.
+        RobotWatchState(context).nextTickAt = System.currentTimeMillis() + 60_000L
+
+        RobotWatchdog.ensureArmed(context)
+
+        assertEquals(planned, alarms().single().triggerAtTime)
+    }
+
+    @Test fun `opening the app after a force stop brings the alarm back`() {
+        RobotWatchdog.arm(context)
+        forceStopKeepingPendingIntent()
+
+        reconcileRobotExtras(context)
+
+        assertEquals(1, alarms().size)
+    }
+
     @Test fun `ensureArmed does nothing for a robot that is not configured`() {
         MessagingSettings(context).clearLocalData()
         RobotWatchdog.ensureArmed(context)

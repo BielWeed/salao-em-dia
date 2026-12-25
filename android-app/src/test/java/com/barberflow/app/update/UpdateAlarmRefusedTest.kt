@@ -3,6 +3,7 @@ package com.barberflow.app.update
 import android.app.AlarmManager
 import android.app.PendingIntent
 import android.content.Context
+import android.content.Intent
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -86,6 +87,23 @@ class UpdateAlarmRefusedTest {
             1,
             shadowOf(alarmManager).scheduledAlarms.size,
         )
+    }
+
+    @Test fun `alarm erased by a force stop is armed again when the app is opened in the new process`() {
+        UpdateBackgroundCheck.armAlarm(context)
+        // "Forçar parada" até o Android 14: o alarme some e o PendingIntent continua vivo. O app aberto depois é outro processo.
+        val pending = PendingIntent.getBroadcast(
+            context,
+            7107,
+            Intent(context, UpdateCheckReceiver::class.java).setAction(UpdateBackgroundCheck.ACTION_CHECK),
+            PendingIntent.FLAG_NO_CREATE or PendingIntent.FLAG_IMMUTABLE,
+        )
+        alarmManager.cancel(requireNotNull(pending))
+        assertTrue("o alarme sumiu", shadowOf(alarmManager).scheduledAlarms.isEmpty())
+        UpdateBackgroundCheck.resetForTest()
+
+        UpdateBackgroundCheck.ensureAlarmArmed(context)
+        assertEquals("a checagem de versão nova volta", 1, shadowOf(alarmManager).scheduledAlarms.size)
     }
 
     @Test fun `ensureAlarmArmed still does not duplicate an alarm that is really armed`() {

@@ -29,6 +29,16 @@ internal class RobotWatchState(context: Context, private val now: () -> Long = S
         get() = preferences.getLong(KEY_NEXT_TICK, 0L)
         set(value) = preferences.edit().putLong(KEY_NEXT_TICK, value).apply()
 
+    /**
+     * O mesmo instante de [nextTickAt] contado desde que o celular ligou, como o próprio alarme: serve para marcá-lo de novo na
+     * mesma hora, sem que um acerto do relógio adiante ou atrase a rodada. Só vale enquanto [nextTickAt] não é zero.
+     */
+    val nextTickElapsed: Long get() = preferences.getLong(KEY_NEXT_TICK_ELAPSED, 0L)
+
+    /** Grava a próxima execução nas duas contagens de uma vez. */
+    fun recordNextTick(at: Long, elapsed: Long) =
+        preferences.edit().putLong(KEY_NEXT_TICK, at).putLong(KEY_NEXT_TICK_ELAPSED, elapsed).apply()
+
     /** Quantas vezes o app já pediu a permissão de notificação (o Android para de perguntar depois de dois "não"). */
     var permissionRequests: Int
         get() = preferences.getInt(KEY_PERMISSION_REQUESTS, 0)
@@ -348,6 +358,7 @@ internal class RobotWatchState(context: Context, private val now: () -> Long = S
         const val KEY_LAST_CONNECTED = "listener_last_known_connected"
         const val KEY_STRIKES = "watchdog_disconnected_strikes"
         const val KEY_NEXT_TICK = "watchdog_next_tick_at"
+        const val KEY_NEXT_TICK_ELAPSED = "watchdog_next_tick_elapsed"
         const val KEY_PERMISSION_REQUESTS = "alerts_permission_requests"
         const val KEY_ACTIVE_KIND = "alert_active_kind"
         const val KEY_ACTIVE_RESUME_AT = "alert_active_resume_at"
