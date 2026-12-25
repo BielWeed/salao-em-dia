@@ -1,0 +1,86 @@
+name: Alarmes depois de fechar a forca
+on:
+  push:
+    branches: ['ensaio-alarme-*']
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: alarme-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  monta:
+    name: monta-${{ matrix.alvo.nome }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        alvo:
+          - {nome: antes, ref: ca3c5c9fb42e32ae61a7b5a1bf4fc624ccecfa7e}
+          - {nome: conserto, ref: 5c5ff2bc01601cf9debcc142e46c6030b9c6a438}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ matrix.alvo.ref }}
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with: {distribution: temurin, java-version: '17'}
+      - name: Aplicativo de teste com o conserto
+        run: |
+          # chave inventada na hora: so liga a checagem de versao no aplicativo de teste
+          export SALAO_EM_DIA_UPDATE_PUBLIC_KEY="$(openssl ecparam -name prime256v1 -genkey -noout | openssl ec -pubout -outform DER 2>/dev/null | base64 -w0)"
+          git rev-parse HEAD
+          chmod +x gradlew scripts/*.sh; bash scripts/plugins-ci.sh
+          ./gradlew --no-daemon :android-app:assembleDebug -q --console=plain
+          mkdir -p sai; cp android-app/build/outputs/apk/debug/*.apk sai/; ls -l sai; test "$(ls sai/*.apk | wc -l)" = 1; mv sai/*.apk sai/app.apk
+      - uses: actions/upload-artifact@v4
+        with: {name: 'apk-${{ matrix.alvo.nome }}', path: sai, retention-days: 3}
+  telas:
+    needs: monta
+    name: ${{ matrix.cel.nome }}-${{ matrix.alvo }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        cel:
+          - {nome: a30, api: 30, tag: google_apis, w: 1080, h: 2220, dpi: 440}
+          - {nome: a34, api: 34, tag: google_apis, w: 1080, h: 2220, dpi: 440}
+          - {nome: a35, api: 35, tag: google_apis, w: 1080, h: 2220, dpi: 440}
+        alvo: [antes, conserto]
+    env:
+      GH_TOKEN: ${{ github.token }}
+      ANDROID_AVD_HOME: /home/runner/avd
+      IMG: system-images;android-${{ matrix.cel.api }};${{ matrix.cel.tag }};x86_64
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Aplicativo no ar e regra em dex
+        run: |
+          mkdir -p saida apk
+          gh run download "$GITHUB_RUN_ID" -R "$GITHUB_REPOSITORY" -n 'apk-${{ matrix.alvo }}' -D apk
+      - name: Celular simulado
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules > /dev/null
+          sudo udevadm control --reload-rules; sudo udevadm trigger --name-match=kvm
+          mkdir -p "$ANDROID_AVD_HOME"; SM="$ANDROID_HOME/cmdline-tools/latest/bin"
+          yes 2>/dev/null | "$SM/sdkmanager" --licenses > /dev/null || true
+          "$SM/sdkmanager" emulator platform-tools "$IMG" > /dev/null
+          echo no | "$SM/avdmanager" create avd -n bf -d pixel_3a -k "$IMG" --force > /dev/null
+          C="$ANDROID_AVD_HOME/bf.avd/config.ini"
+          sed -i -E '/^(hw\.keyboard|hw\.lcd\.width|hw\.lcd\.height|hw\.lcd\.density|hw\.ramSize|hw\.mainKeys) *=/d' "$C"
+          printf 'hw.keyboard = yes\nhw.lcd.width = ${{ matrix.cel.w }}\nhw.lcd.height = ${{ matrix.cel.h }}\nhw.lcd.density = ${{ matrix.cel.dpi }}\nhw.ramSize = 3072\nhw.mainKeys = no\n' >> "$C"
+          nohup "$ANDROID_HOME/emulator/emulator" -avd bf -port 5580 -no-window -no-audio -no-snapshot -no-boot-anim -gpu swiftshader_indirect > saida/emulador.log 2>&1 &
+          sleep 20
+          pgrep -f 'qemu-system|emulator.*-avd bf' > /dev/null || { cat saida/emulador.log; exit 1; }
+      - name: Alarmes antes e depois de fechar a forca
+        run: timeout 1800 python3 alarme.py apk/app.apk 7 2>&1 | tee saida/passeio.log
+        shell: bash -eo pipefail {0}
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.cel.nome }}-${{ matrix.alvo }}
+          path: saida
+          retention-days: 3
