@@ -49,13 +49,6 @@ internal object UpdateBackgroundCheck {
 
     private val inFlight = AtomicBoolean(false)
 
-    /**
-     * Este processo já marcou o alarme. O PendingIntent sozinho não prova que ele existe: até o Android 14, "forçar parada"
-     * apaga o alarme e deixa o PendingIntent vivo. Processo novo marca uma vez; daí em diante, reabrir a tela não empurra.
-     */
-    @Volatile
-    private var armedByThisProcess = false
-
     private val alarmWorker = Executors.newSingleThreadExecutor { task ->
         Thread(task, "atualizacao-alarme").apply { isDaemon = true }
     }
@@ -123,7 +116,6 @@ internal object UpdateBackgroundCheck {
                 ALARM_INTERVAL_MS,
                 pending,
             )
-            armedByThisProcess = true
         } catch (error: Exception) {
             // O PendingIntent já existe no sistema e é ele que `ensureAlarmArmed` procura: se o sistema recusou o alarme e o
             // PendingIntent fica, o app acha que está armado e nunca mais tenta. Cancelar devolve a verdade ("não armado").
@@ -138,7 +130,7 @@ internal object UpdateBackgroundCheck {
         val app = context.applicationContext ?: context
         if (UpdateRuntime.configProvider() == null) return
         try {
-            if (!armedByThisProcess || alarmPendingIntent(app, PendingIntent.FLAG_NO_CREATE) == null) {
+            if (alarmPendingIntent(app, PendingIntent.FLAG_NO_CREATE) == null) {
                 armAlarm(app)
             }
         } catch (error: Exception) {
@@ -147,7 +139,6 @@ internal object UpdateBackgroundCheck {
     }
 
     fun cancelAlarm(context: Context) {
-        armedByThisProcess = false
         val app = context.applicationContext ?: context
         try {
             val pending = alarmPendingIntent(app, PendingIntent.FLAG_NO_CREATE)
@@ -302,7 +293,6 @@ internal object UpdateBackgroundCheck {
     }
 
     internal fun resetForTest() {
-        armedByThisProcess = false
         connectionOpener = { it.openConnection() as HttpsURLConnection }
         manifestFetcher = null
         manifestReader = null
