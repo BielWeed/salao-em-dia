@@ -47,6 +47,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.barberflow.app.ui.AoLadoOuEmbaixo
 import com.barberflow.app.ui.theme.BarberColors
 
 internal val GuiaProgressFutureColor = Color(0xFFDDD0D5)
@@ -96,29 +97,35 @@ internal fun GuiaProgressHeader(
     val total = states.size
     val allDone = states.isNotEmpty() && states.all { it == EstadoPasso.FEITO }
     val resolvedLabel = label ?: if (currentStep == null) "$total de $total feitos" else "Passo $currentStep de $total"
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            states.forEach { state ->
-                val dashColor = when (state) {
-                    EstadoPasso.FEITO -> BarberColors.Ok
-                    EstadoPasso.ATUAL -> MaterialTheme.colorScheme.primary
-                    EstadoPasso.FUTURO -> GuiaProgressFutureColor
+    AoLadoOuEmbaixo(
+        principal = {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                states.forEach { state ->
+                    val dashColor = when (state) {
+                        EstadoPasso.FEITO -> BarberColors.Ok
+                        EstadoPasso.ATUAL -> MaterialTheme.colorScheme.primary
+                        EstadoPasso.FUTURO -> GuiaProgressFutureColor
+                    }
+                    Box(
+                        modifier = Modifier
+                            .size(width = 28.dp, height = 4.dp)
+                            .clip(RoundedCornerShape(2.dp))
+                            .background(dashColor),
+                    )
                 }
-                Box(
-                    modifier = Modifier
-                        .size(width = 28.dp, height = 4.dp)
-                        .clip(RoundedCornerShape(2.dp))
-                        .background(dashColor),
-                )
             }
-        }
-        Spacer(Modifier.width(12.dp))
-        Text(
-            text = resolvedLabel,
-            style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
-            color = if (allDone) BarberColors.OkText else MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-    }
+        },
+        lateral = {
+            Text(
+                text = resolvedLabel,
+                style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+                color = if (allDone) BarberColors.OkText else MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        },
+        modifier = Modifier.fillMaxWidth(),
+        vao = 12.dp,
+        vaoEmbaixo = 6.dp,
+    )
 }
 
 @Composable

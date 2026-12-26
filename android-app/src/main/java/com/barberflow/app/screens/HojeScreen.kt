@@ -1209,8 +1209,8 @@ private fun UpcomingAppointmentCard(item: UpcomingAppointmentCardModel, onClick:
                                 letterSpacing = 0.sp,
                             ),
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = if (stackTrailing) 2 else 1,
-                            overflow = TextOverflow.Ellipsis,
+                            maxLines = if (stackTrailing) Int.MAX_VALUE else 1,
+                            overflow = if (stackTrailing) TextOverflow.Clip else TextOverflow.Ellipsis,
                         )
                     }
                 }
@@ -1227,16 +1227,12 @@ private fun UpcomingAppointmentCard(item: UpcomingAppointmentCardModel, onClick:
                         text = item.clientName,
                         style = MaterialTheme.typography.titleMedium,
                         color = MaterialTheme.colorScheme.onSurface,
-                        maxLines = if (stackTrailing) 2 else 1,
-                        overflow = TextOverflow.Ellipsis,
                     )
                     Spacer(Modifier.height(2.dp))
                     Text(
                         text = item.subtitle,
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = if (stackTrailing) 2 else 1,
-                        overflow = TextOverflow.Ellipsis,
                     )
                     if (stackTrailing) {
                         if (item.isNext && item.countdownLabel != null) {
@@ -1248,7 +1244,6 @@ private fun UpcomingAppointmentCard(item: UpcomingAppointmentCardModel, onClick:
                                 text = item.priceLabel,
                                 style = MaterialTheme.typography.labelLarge,
                                 color = MaterialTheme.colorScheme.onSurface,
-                                maxLines = 2,
                             )
                         }
                     }
@@ -1266,9 +1261,7 @@ private fun UpcomingAppointmentCard(item: UpcomingAppointmentCardModel, onClick:
                             text = item.priceLabel,
                             style = MaterialTheme.typography.labelLarge,
                             color = MaterialTheme.colorScheme.onSurface,
-                            maxLines = 2,
                             textAlign = TextAlign.End,
-                            overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.widthIn(max = trailingMaxWidth),
                         )
                     }
@@ -1293,8 +1286,6 @@ private fun UpcomingCountdownBadge(
             style = MaterialTheme.typography.labelMedium.copy(letterSpacing = 0.sp),
             color = MaterialTheme.colorScheme.onPrimaryContainer,
             modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis,
         )
     }
 }

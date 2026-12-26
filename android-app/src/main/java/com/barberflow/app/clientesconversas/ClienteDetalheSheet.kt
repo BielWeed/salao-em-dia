@@ -5,6 +5,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -39,6 +40,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -47,12 +49,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -82,9 +86,11 @@ import com.barberflow.app.messaging.sharedClientIds
 import com.barberflow.app.screens.ScreenHost
 import com.barberflow.app.screens.canDismissClientesSheet
 import com.barberflow.app.screens.clientesNowEpochMs
+import com.barberflow.app.ui.AoLadoOuEmbaixo
 import com.barberflow.app.ui.FeedbackNotice
 import com.barberflow.app.ui.FolhaSemVoltarProprio
 import com.barberflow.app.ui.VoltarDaFolha
+import com.barberflow.app.ui.estiloSemPartirPalavra
 import com.barberflow.app.ui.rememberFechamentoDaFolha
 import com.barberflow.app.ui.runInsideOverlay
 import com.barberflow.app.ui.finishDespiteRotation
@@ -735,18 +741,32 @@ private fun DetalheConteudo(
     onCorrigir: (String) -> Unit,
 ) {
     val cores = MaterialTheme.colorScheme
-    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 8.dp)) {
-        Text(
-            text = detalhe.nome,
-            style = MaterialTheme.typography.headlineSmall,
-            color = cores.onSurface,
-            maxLines = 3,
-            modifier = Modifier.weight(1f).semantics { heading() },
-        )
-        if (detalhe.podeEditar) {
-            Spacer(Modifier.width(12.dp))
-            BotaoEditar(enabled = !ocupado, onClick = onEditar)
+    BoxWithConstraints(Modifier.fillMaxWidth().padding(top = 8.dp)) {
+        val densidade = LocalDensity.current
+        val medidor = rememberTextMeasurer()
+        val estiloBase = MaterialTheme.typography.headlineSmall
+        val larguraPx = constraints.maxWidth
+        val estilo = remember(detalhe.nome, estiloBase, larguraPx, densidade, medidor) {
+            estiloSemPartirPalavra(detalhe.nome, estiloBase, larguraPx, medidor)
         }
+        AoLadoOuEmbaixo(
+            principal = {
+                Text(
+                    text = detalhe.nome,
+                    style = estilo,
+                    color = cores.onSurface,
+                    modifier = Modifier.semantics { heading() },
+                )
+            },
+            lateral = {
+                if (detalhe.podeEditar) {
+                    BotaoEditar(enabled = !ocupado, onClick = onEditar)
+                }
+            },
+            modifier = Modifier.fillMaxWidth(),
+            vao = 12.dp,
+            vaoEmbaixo = 6.dp,
+        )
     }
     Column(Modifier.padding(top = 4.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
         detalhe.subtitulos.forEach {

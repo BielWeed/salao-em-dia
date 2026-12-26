@@ -3,6 +3,7 @@ package com.barberflow.app.ui.shell
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
@@ -23,12 +24,16 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.dp
 import com.barberflow.app.ui.AoLadoOuEmbaixo
+import com.barberflow.app.ui.estiloSemPartirPalavra
 
 /** Margem lateral das telas do desenho. */
 private val ScreenMargin = 24.dp
@@ -89,14 +94,27 @@ fun SubHeader(
         IconButton(onClick = { if (backEnabled) onBack() }, enabled = backEnabled) {
             Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Voltar")
         }
-        AoLadoOuEmbaixo(
-            principal = {
-                Text(title, style = MaterialTheme.typography.headlineSmall, modifier = Modifier.semantics { heading() })
-            },
-            lateral = trailing,
-            modifier = Modifier.weight(1f),
-            vao = 8.dp,
-        )
+        BoxWithConstraints(Modifier.weight(1f)) {
+            val density = LocalDensity.current
+            val measurer = rememberTextMeasurer()
+            val baseStyle = MaterialTheme.typography.headlineSmall
+            val availablePx = constraints.maxWidth
+            val style = remember(title, baseStyle, availablePx, density, measurer) {
+                estiloSemPartirPalavra(title, baseStyle, availablePx, measurer)
+            }
+            AoLadoOuEmbaixo(
+                principal = {
+                    Text(
+                        title,
+                        style = style,
+                        modifier = Modifier.semantics { heading() },
+                    )
+                },
+                lateral = trailing,
+                modifier = Modifier.fillMaxWidth(),
+                vao = 8.dp,
+            )
+        }
     }
 }
 

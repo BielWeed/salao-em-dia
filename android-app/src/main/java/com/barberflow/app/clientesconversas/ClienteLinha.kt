@@ -29,6 +29,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -44,6 +45,7 @@ import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.barberflow.app.ui.estiloSemPartirPalavra
 import com.barberflow.app.ui.theme.BarberColors
 
 /** O desenho de cada ícone de estado (significado fixo, ver `ConversaIcone`). */
@@ -93,12 +95,9 @@ internal fun ClienteLinha(
         val coluna = with(densidade) { (maxWidth - FORA_DA_COLUNA).roundToPx() }
         val dataEmbaixo = linha.data != null && (
             densidade.fontScale >= ESCALA_DATA_EMBAIXO ||
-                (
-                    (densidade.fontScale > 1f || ehTelefone) &&
-                        medidor.measure(linha.nome, estiloDoNome).size.width +
-                        medidor.measure(linha.data, estiloDaData).size.width +
-                        with(densidade) { 12.dp.roundToPx() } > coluna
-                    )
+                medidor.measure(linha.nome, estiloDoNome).size.width +
+                medidor.measure(linha.data, estiloDaData).size.width +
+                with(densidade) { 12.dp.roundToPx() } > coluna
             )
         // Embaixo de "Volta sozinho às 10:06" uma hora solta confunde: ali ela diz o que é.
         val data = if (dataEmbaixo && linha.terceiraLinha != null) linha.data?.let(ClientesTextos::ultimaMensagem) else linha.data
@@ -120,12 +119,8 @@ internal fun ClienteLinha(
                         text = linha.nome,
                         style = estiloDoNome,
                         color = cores.onSurface,
-                        maxLines = when {
-                            !dataEmbaixo -> 1
-                            ehTelefone -> Int.MAX_VALUE
-                            else -> 2
-                        },
-                        overflow = TextOverflow.Ellipsis,
+                        maxLines = if (!dataEmbaixo && linha.data != null) 1 else Int.MAX_VALUE,
+                        overflow = if (!dataEmbaixo && linha.data != null) TextOverflow.Ellipsis else TextOverflow.Clip,
                         modifier = Modifier.weight(1f),
                     )
                     if (!dataEmbaixo && data != null) {
@@ -140,8 +135,6 @@ internal fun ClienteLinha(
                         style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp, lineHeight = LINHA_PEQUENA, letterSpacing = 0.sp),
                         // "Só volta quando você devolver" é o único estado sem prazo: ganha o tom forte.
                         color = if (terceira == ClientesTextos.SO_VOLTA_QUANDO_DEVOLVER) cores.onSurface else cores.onSurfaceVariant,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
                     )
                 }
                 if (dataEmbaixo && data != null) Data(linha, data, Modifier.padding(top = 3.dp))
@@ -203,13 +196,27 @@ private fun Selo(texto: String, icone: ConversaIcone?) {
             )
             Spacer(Modifier.width(4.dp))
         }
-        Text(
-            text = texto,
-            style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp, lineHeight = LINHA_PEQUENA, letterSpacing = 0.sp, fontWeight = peso),
-            color = corTexto,
-            maxLines = 3,
-            overflow = TextOverflow.Ellipsis,
-        )
+        BoxWithConstraints(Modifier.weight(1f)) {
+            val densidade = LocalDensity.current
+            val medidor = rememberTextMeasurer()
+            val estiloBase = MaterialTheme.typography.bodySmall.copy(
+                fontSize = 13.sp,
+                lineHeight = LINHA_PEQUENA,
+                letterSpacing = 0.sp,
+                fontWeight = peso,
+            )
+            val larguraPx = constraints.maxWidth
+            val estilo = remember(texto, estiloBase, larguraPx, densidade, medidor) {
+                estiloSemPartirPalavra(texto, estiloBase, larguraPx, medidor)
+            }
+            Text(
+                text = texto,
+                style = estilo,
+                color = corTexto,
+                maxLines = 3,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
     }
 }
 

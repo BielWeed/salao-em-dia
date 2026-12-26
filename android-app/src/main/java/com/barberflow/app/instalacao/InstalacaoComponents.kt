@@ -8,6 +8,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
@@ -45,12 +46,14 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -67,6 +70,7 @@ import com.barberflow.app.diagnostics.DiagnosticSafetySnapshot
 import com.barberflow.app.messaging.MessagingSettings
 import com.barberflow.app.messaging.isAndroidSupportedForRobot
 import com.barberflow.app.ui.AoLadoOuEmbaixo
+import com.barberflow.app.ui.estiloSemPartirPalavra
 import com.barberflow.app.ui.shell.Destination
 import com.barberflow.app.ui.theme.BarberColors
 import kotlinx.coroutines.CancellationException
@@ -581,37 +585,47 @@ internal fun InstalacaoActionRow(
             )
         }
         Spacer(Modifier.width(12.dp))
-        // Com letra grande o rótulo ("Atenção") desce em vez de partir o título ("Funcionamento") no meio da palavra.
-        AoLadoOuEmbaixo(
-            principal = {
-                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text(
-                        text = title,
-                        style = MaterialTheme.typography.titleMedium.copy(fontSize = 15.sp),
-                        color = MaterialTheme.colorScheme.onSurface,
-                    )
-                    if (!subtitle.isNullOrBlank()) {
+        // Se o rótulo lateral não deixar espaço para a maior palavra do título, ele desce; se a palavra ainda não couber
+        // na largura toda (ex.: "Funcionamento" em 320 dp com letra 2x), reduz só o necessário para não partir.
+        BoxWithConstraints(Modifier.weight(1f)) {
+            val density = LocalDensity.current
+            val measurer = rememberTextMeasurer()
+            val baseStyle = MaterialTheme.typography.titleMedium.copy(fontSize = 15.sp)
+            val availablePx = constraints.maxWidth
+            val titleStyle = remember(title, baseStyle, availablePx, density, measurer) {
+                estiloSemPartirPalavra(title, baseStyle, availablePx, measurer)
+            }
+            AoLadoOuEmbaixo(
+                principal = {
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         Text(
-                            text = subtitle,
-                            style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp, lineHeight = 16.sp),
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            text = title,
+                            style = titleStyle,
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
+                        if (!subtitle.isNullOrBlank()) {
+                            Text(
+                                text = subtitle,
+                                style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp, lineHeight = 16.sp),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                },
+                lateral = {
+                    if (!trailingLabel.isNullOrBlank()) {
+                        Text(
+                            text = trailingLabel,
+                            style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+                            color = trailingColor,
                         )
                     }
-                }
-            },
-            lateral = {
-                if (!trailingLabel.isNullOrBlank()) {
-                    Text(
-                        text = trailingLabel,
-                        style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
-                        color = trailingColor,
-                    )
-                }
-            },
-            modifier = Modifier.weight(1f),
-            vao = 8.dp,
-            vaoEmbaixo = 2.dp,
-        )
+                },
+                modifier = Modifier.fillMaxWidth(),
+                vao = 8.dp,
+                vaoEmbaixo = 2.dp,
+            )
+        }
         Spacer(Modifier.width(4.dp))
         Icon(
             imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,

@@ -76,6 +76,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -123,6 +124,7 @@ import com.barberflow.app.ui.FeedbackNotice
 import com.barberflow.app.ui.FolhaSemVoltarProprio
 import com.barberflow.app.ui.VoltarDaFolha
 import com.barberflow.app.ui.askOnScreen
+import com.barberflow.app.ui.estiloSemPartirPalavra
 import com.barberflow.app.ui.finishDespiteRotation
 import com.barberflow.app.ui.rememberFechamentoDaFolha
 import com.barberflow.app.ui.runInsideOverlay
@@ -2105,7 +2107,12 @@ private fun ProfessionalDetailView(
 
                     HorizontalDivider(color = MaterialTheme.colorScheme.surfaceVariant)
 
-                    Row(
+                    val statusProfissionalTexto = if (professional.active) {
+                        "Disponível para novos agendamentos."
+                    } else {
+                        "Pausado para novos agendamentos. Os já marcados continuam valendo."
+                    }
+                    BoxWithConstraints(
                         modifier = Modifier
                             .fillMaxWidth()
                             .heightIn(min = 56.dp)
@@ -2115,29 +2122,43 @@ private fun ProfessionalDetailView(
                                 role = Role.Switch,
                                 onValueChange = onToggleActive,
                             ),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
-                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                            Text(
-                                text = "Aceita novas reservas",
-                                style = MaterialTheme.typography.titleMedium,
-                                color = MaterialTheme.colorScheme.onSurface,
-                            )
-                            Text(
-                                text = if (professional.active) {
-                                    "Disponível para novos agendamentos."
-                                } else {
-                                    "Pausado para novos agendamentos. Os já marcados continuam valendo."
-                                },
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
+                        val density = LocalDensity.current
+                        val measurer = rememberTextMeasurer()
+                        val titleBase = MaterialTheme.typography.titleMedium
+                        val bodyBase = MaterialTheme.typography.bodySmall
+                        val availablePx = constraints.maxWidth
+                        val titleStyle = remember(titleBase, availablePx, density, measurer) {
+                            estiloSemPartirPalavra("Aceita novas reservas", titleBase, availablePx, measurer)
                         }
-                        Switch(
-                            checked = professional.active,
-                            enabled = !host.busy,
-                            onCheckedChange = null,
+                        val bodyStyle = remember(statusProfissionalTexto, bodyBase, availablePx, density, measurer) {
+                            estiloSemPartirPalavra(statusProfissionalTexto, bodyBase, availablePx, measurer)
+                        }
+                        AoLadoOuEmbaixo(
+                            principal = {
+                                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    Text(
+                                        text = "Aceita novas reservas",
+                                        style = titleStyle,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                    )
+                                    Text(
+                                        text = statusProfissionalTexto,
+                                        style = bodyStyle,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                            },
+                            lateral = {
+                                Switch(
+                                    checked = professional.active,
+                                    enabled = !host.busy,
+                                    onCheckedChange = null,
+                                )
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                            vao = 12.dp,
+                            vaoEmbaixo = 8.dp,
                         )
                     }
                 }
