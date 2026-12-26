@@ -41,7 +41,7 @@ Não. O MVP responde a conversas recebidas e não oferece disparo em massa.
 
 ## Funciona sem internet?
 
-Agenda, motor e ativação são locais. A ativação é um código vitalício conferido no próprio aparelho, sem internet, sem conta e sem verificação periódica. No APK direto com canal configurado, o app faz uma checagem automática silenciosa de atualização no máximo 1 vez por hora (ao abrir e, com o robô ligado, em segundo plano), além da consulta manual. A variante Google Play sai sem a permissão `INTERNET` e sem autoatualizador; nela, só o próprio WhatsApp usa a rede.
+Agenda, motor e ativação são locais. A ativação é um código vitalício conferido no próprio aparelho, sem internet, sem conta e sem verificação periódica. No APK direto com canal configurado, o app faz checagem automática silenciosa de atualização (ao abrir, no máximo 1 vez por hora após sucesso ou nova tentativa em 15 min após falha; e em segundo plano, a cada ~4 h, mesmo com o robô desligado), além da consulta manual. A variante Google Play sai sem a permissão `INTERNET` e sem autoatualizador; nela, só o próprio WhatsApp usa a rede.
 
 ## Por que não respondeu?
 
@@ -59,4 +59,4 @@ O código do aparelho muda depois de restaurar o celular de fábrica e também q
 
 ## Onde ficam meus dados?
 
-Agenda, catálogo e conversas ficam no aparelho. Não existe servidor, conta nem login: a tela Instalação › Ativação só guarda o código de ativação no armazenamento privado do app. No APK direto com canal de atualização configurado, o app acessa a rede na consulta manual e na checagem automática silenciosa (no máximo 1 vez por hora), sem enviar dados de clientes. Na variante Google Play, a permissão `INTERNET` é removida. Veja `docs/superpowers/specs/2026-12-15-ativacao-offline-design.md` para o desenho da ativação.
+Agenda, catálogo e conversas ficam no aparelho. Não existe servidor, conta nem login: a tela Instalação › Ativação só guarda o código de ativação no armazenamento privado do app. No APK direto com canal de atualização configurado, o app acessa a rede na consulta manual e na checagem automática silenciosa (no máximo 1 vez por hora após sucesso; nova tentativa em 15 min após falha; e a cada ~4 h em segundo plano mesmo com o robô desligado), sem enviar dados de clientes. Na variante Google Play, a permissão `INTERNET` é removida. Veja `docs/superpowers/specs/2026-12-15-ativacao-offline-design.md` para o desenho da ativação.

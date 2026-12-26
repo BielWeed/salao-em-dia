@@ -149,12 +149,15 @@ class TelasAcessibilidade0574Test : ClientesHarness() {
         }
 
     private fun rolarAteFim() {
-        repeat(30) {
+        val passo = 240f * context.resources.displayMetrics.density
+        repeat(60) {
             val eixo = rolavelVertical().config[SemanticsProperties.VerticalScrollAxisRange]
             val falta = eixo.maxValue() - eixo.value()
             if (falta <= 1f) return
-            rolarLista(minOf(240f, falta))
+            rolarLista(minOf(passo, falta))
         }
+        val eixoFinal = rolavelVertical().config[SemanticsProperties.VerticalScrollAxisRange]
+        assertTrue("rolarAteFim não alcançou o fim (falta=${eixoFinal.maxValue() - eixoFinal.value()})", eixoFinal.maxValue() - eixoFinal.value() <= 1f)
     }
 
     private fun campoPorRotulo(rotulo: String): SemanticsNode =
