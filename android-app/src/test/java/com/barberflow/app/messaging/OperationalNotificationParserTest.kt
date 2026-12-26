@@ -402,6 +402,32 @@ class OperationalNotificationParserTest {
         }
     }
 
+    @Test fun `client text starting with the forbidden sign is text while deleted markers and own messages stay non text`() {
+        val typed = listOf("🚫 hoje não consigo ir", "🚫\uFE0F hoje não consigo ir", "🚫cancela o meu horário", "🚫 1",
+            "🚫 a moça apagou meu horário, preciso remarcar", "🚫 meu horário foi apagado")
+        typed.forEachIndexed { idx, text ->
+            val event = requireBatch(notification(listOf(message(text, 6200L + idx)))).events.single()
+            assertFalse("'$text' é recado do cliente", event.media)
+            assertFalse(event.mediaFromBodyOnly)
+            assertEquals(text, event.body)
+        }
+
+        val deleted = listOf(
+            "🚫", "🚫 ", "🚫 Mensagem apagada", "🚫 Esta mensagem foi apagada.", "🚫 Esta mensagem foi apagada pelo admin Bia",
+            "🚫 Você apagou esta mensagem para todos", "🚫 Bia apagou esta mensagem", "🚫 This message was deleted by admin Bia",
+            "🚫 Se eliminó este mensaje", "🚫 Eliminaste este mensaje", "🚫 Esta mensagem foi eliminada pelo admin Bia",
+        )
+        deleted.forEachIndexed { idx, text ->
+            assertTrue("'$text' continua sendo mensagem apagada", requireBatch(notification(listOf(message(text, 6300L + idx)))).events.single().media)
+        }
+
+        val you = person("Você")
+        val own = Notification.MessagingStyle.Message("🚫 hoje não abrimos", 6400L, you)
+        val event = requireBatch(notification(listOf(own), user = you)).events.single()
+        assertTrue(event.own)
+        assertTrue("a mensagem da própria barbearia fica como estava", event.mediaFromBodyOnly)
+    }
+
     @Test fun `a marker echoed as You with no attachment is media from body only, and a real attachment of the owner is not`() {
         val you = person("Você")
         val onlyText = Notification.MessagingStyle.Message("📍 Endereço: Rua das Flores, 123", 2000, you)
@@ -451,6 +477,10 @@ class OperationalNotificationParserTest {
             "Reacted 👍 to a photo",
             "Reaccionó con 👍 a una foto",
             "Reaccionó con 😂 al video",
+            "Reagiu com 👍 à sua mensagem",
+            "Reagiu com ❤️ à sua localização em tempo real",
+            "Reacted 👍 to your message",
+            "Reaccionó con 👍 a tu mensaje",
         )
         reactions.forEachIndexed { idx, body ->
             val event = requireBatch(notification(listOf(message(body, 4000L + idx)))).events.single()

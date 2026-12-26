@@ -8,8 +8,8 @@ import android.content.Context
  * trava de segurança do robô, e apagar os dados locais do robô não apaga o histórico de quedas.
  *
  * Tudo é gravado com apply(): são marcas informativas, algumas gravadas na thread principal, e um commit() bloqueante
- * aqui já travou a suíte inteira uma vez (16/12/2026). Leitura no mesmo processo enxerga o valor na hora. Única exceção:
- * [markPauseReleasedAndAlive], que precisa saber se chegou ao disco antes de a pausa ser liberada (uma gravação pequena e rara).
+ * aqui já travou a suíte inteira uma vez (16/12/2026). Leitura no mesmo processo enxerga o valor na hora. Exceções:
+ * [markPauseReleasedAndAlive] e [markOwnerResumed], que precisam saber se chegaram ao disco antes de o robô voltar (gravações pequenas e raras).
  */
 internal class RobotWatchState(context: Context, private val now: () -> Long = System::currentTimeMillis) {
     private val preferences = (context.applicationContext ?: context).getSharedPreferences(FILE, Context.MODE_PRIVATE)
@@ -309,6 +309,17 @@ internal class RobotWatchState(context: Context, private val now: () -> Long = S
         if (at > mergeBarrierAt) editor.putLong(KEY_BLIND_MERGE_BARRIER_AT, at)
         val alive = lastAliveAt
         if (alive > 0L && at > alive) editor.putLong(KEY_LAST_ALIVE_AT, at)
+        editor.commit()
+    }
+
+    /**
+     * A dona religa o robô: esquece a janela de cegueira ([clearBlindWindow]) e traz o sinal de vida para [at] (só se já havia um), em UMA
+     * gravação. `commit()` pela mesma razão de [markPauseReleasedAndAlive]: quem chama só grava `paused = false` se esta chegou ao disco.
+     */
+    fun markOwnerResumed(at: Long): Boolean = synchronized(BLIND_LOCK) {
+        val editor = preferences.edit().putLong(KEY_BLIND_FROM, 0L).putLong(KEY_BLIND_UNTIL, 0L).putLong(KEY_BLIND_RESUME_AT, 0L)
+            .putLong(KEY_BLIND_MERGE_BARRIER_AT, 0L)
+        if (at > 0L && lastAliveAt > 0L) editor.putLong(KEY_LAST_ALIVE_AT, at)
         editor.commit()
     }
 

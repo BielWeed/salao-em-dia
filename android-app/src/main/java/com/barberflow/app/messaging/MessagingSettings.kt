@@ -58,21 +58,17 @@ class MessagingSettings(
                 .remove(KEY_MAINTENANCE_PAUSE)
             // Religar e um recomeco: sem zerar, a 1a falha depois de religar ja pausava de novo (3 + 1 -> 3).
             if (!value) editor.remove(KEY_FAILURE_PAUSED).putInt("op_failures", 0)
-            check(editor.commit())
             // Transição pausado -> ligado: grava sinal de vida (se já houve algum) para que uma reconexão posterior
             // nunca abra janela de cegueira cobrindo o período em que o robô estava pausado. A janela de uma queda
             // ANTERIOR à pausa também some: se ficasse, a próxima reconexão (dentro de 60 min dela) a juntaria com a nova e
             // o início voltaria por cima da pausa, respondendo o que chegou enquanto a dona tinha o robô parado.
             // (O desfazer da pausa de manutenção NÃO entra aqui: ver restoreAfterFailedMaintenance.)
+            // Vai ANTES de `paused = false`, como na liberação do limite por hora: o processo que morre entre as duas deixa o robô
+            // pausado. Sem gravar isto não se liga o robô: falha como falha a gravação de `paused`.
             if (wasPaused && !value && preferences.getBoolean("operational", false)) {
-                try {
-                    val watch = RobotWatchState(appContext, now = now)
-                    watch.clearBlindWindow()
-                    if (watch.lastAliveAt > 0L) {
-                        watch.recordAlive(now(), force = true)
-                    }
-                } catch (_: RuntimeException) { }
+                check(RobotWatchState(appContext, now = now).markOwnerResumed(now()))
             }
+            check(editor.commit())
         }
     }
 
