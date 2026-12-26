@@ -85,6 +85,7 @@ import com.barberflow.app.today.UpcomingAppointmentCardModel
 import com.barberflow.app.today.buildTodayPresentation
 import com.barberflow.app.today.formatConversationAttention
 import com.barberflow.app.ui.AoLadoOuEmbaixo
+import com.barberflow.app.ui.estiloSemPartirPalavra
 import com.barberflow.app.ui.shell.Destination
 import com.barberflow.app.ui.shell.InstallItem
 import com.barberflow.app.ui.shell.MainTab
@@ -1189,52 +1190,66 @@ private fun UpcomingAppointmentCard(item: UpcomingAppointmentCardModel, onClick:
             val timeMaxWidth = (cardWidth * if (stackTrailing) 0.45f else 0.35f).coerceAtLeast(52.dp)
             val trailingMaxWidth = (cardWidth * 0.35f).coerceAtLeast(64.dp)
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Column(Modifier.widthIn(min = 52.dp, max = timeMaxWidth)) {
-                    Text(
-                        text = item.timeLabel,
-                        style = MaterialTheme.typography.titleLarge,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        maxLines = 1,
-                        softWrap = false,
-                    )
-                    if (item.durationLabel.isNotEmpty()) {
-                        Text(
-                            text = item.durationLabel,
-                            style = MaterialTheme.typography.labelMedium.copy(
-                                fontWeight = FontWeight.Normal,
-                                letterSpacing = 0.sp,
-                            ),
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = if (stackTrailing) Int.MAX_VALUE else 1,
-                            overflow = if (stackTrailing) TextOverflow.Clip else TextOverflow.Ellipsis,
-                        )
-                    }
+            if (stackTrailing) {
+                val density = LocalDensity.current
+                val textMeasurer = rememberTextMeasurer()
+                val availablePx = constraints.maxWidth
+                val clientStyleBase = MaterialTheme.typography.titleMedium
+                val subtitleStyleBase = MaterialTheme.typography.bodySmall
+                val clientStyle = remember(item.clientName, clientStyleBase, availablePx, density, textMeasurer) {
+                    estiloSemPartirPalavra(item.clientName, clientStyleBase, availablePx, textMeasurer)
                 }
-                Spacer(Modifier.width(12.dp))
-                Box(
-                    Modifier
-                        .width(1.dp)
-                        .height(36.dp)
-                        .background(MaterialTheme.colorScheme.outlineVariant),
-                )
-                Spacer(Modifier.width(14.dp))
-                Column(Modifier.weight(1f)) {
-                    Text(
-                        text = item.clientName,
-                        style = MaterialTheme.typography.titleMedium,
-                        color = MaterialTheme.colorScheme.onSurface,
+                val subtitleStyle = remember(item.subtitle, subtitleStyleBase, availablePx, density, textMeasurer) {
+                    estiloSemPartirPalavra(item.subtitle, subtitleStyleBase, availablePx, textMeasurer)
+                }
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    AoLadoOuEmbaixo(
+                        principal = {
+                            Text(
+                                text = item.timeLabel,
+                                style = MaterialTheme.typography.titleLarge,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                softWrap = false,
+                            )
+                        },
+                        lateral = {
+                            if (item.durationLabel.isNotEmpty()) {
+                                Text(
+                                    text = item.durationLabel,
+                                    style = MaterialTheme.typography.labelMedium.copy(
+                                        fontWeight = FontWeight.Normal,
+                                        letterSpacing = 0.sp,
+                                    ),
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                        vao = 8.dp,
+                        vaoEmbaixo = 2.dp,
                     )
-                    Spacer(Modifier.height(2.dp))
-                    Text(
-                        text = item.subtitle,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    Box(
+                        Modifier
+                            .fillMaxWidth()
+                            .height(1.dp)
+                            .background(MaterialTheme.colorScheme.outlineVariant),
                     )
-                    if (stackTrailing) {
+                    Column(Modifier.fillMaxWidth()) {
+                        Text(
+                            text = item.clientName,
+                            style = clientStyle,
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
+                        Spacer(Modifier.height(2.dp))
+                        Text(
+                            text = item.subtitle,
+                            style = subtitleStyle,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
                         if (item.isNext && item.countdownLabel != null) {
                             Spacer(Modifier.height(6.dp))
                             UpcomingCountdownBadge(label = item.countdownLabel)
@@ -1248,7 +1263,53 @@ private fun UpcomingAppointmentCard(item: UpcomingAppointmentCardModel, onClick:
                         }
                     }
                 }
-                if (!stackTrailing) {
+            } else {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(Modifier.widthIn(min = 52.dp, max = timeMaxWidth)) {
+                        Text(
+                            text = item.timeLabel,
+                            style = MaterialTheme.typography.titleLarge,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            softWrap = false,
+                        )
+                        if (item.durationLabel.isNotEmpty()) {
+                            Text(
+                                text = item.durationLabel,
+                                style = MaterialTheme.typography.labelMedium.copy(
+                                    fontWeight = FontWeight.Normal,
+                                    letterSpacing = 0.sp,
+                                ),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                    Spacer(Modifier.width(12.dp))
+                    Box(
+                        Modifier
+                            .width(1.dp)
+                            .height(36.dp)
+                            .background(MaterialTheme.colorScheme.outlineVariant),
+                    )
+                    Spacer(Modifier.width(14.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            text = item.clientName,
+                            style = MaterialTheme.typography.titleMedium,
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
+                        Spacer(Modifier.height(2.dp))
+                        Text(
+                            text = item.subtitle,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
                     if (item.isNext && item.countdownLabel != null) {
                         Spacer(Modifier.width(8.dp))
                         UpcomingCountdownBadge(
