@@ -82,6 +82,18 @@ internal fun AoLadoOuEmbaixo(
 }
 
 /**
+ * Largura em pixels da maior palavra (sem quebrar em espaço, quebra de linha ou tabulação) de [texto] no [estilo].
+ * Útil como [AoLadoOuEmbaixo] `larguraMinima` quando um número com hífen (ex.: telefone) não pode partir ao lado de um botão.
+ */
+internal fun maiorPalavraPx(
+    texto: String,
+    estilo: TextStyle,
+    medidor: TextMeasurer,
+): Int = texto.split(' ', '\n', '\r', '\t')
+    .filter { it.isNotEmpty() }
+    .maxOfOrNull { medidor.measure(it, estilo, softWrap = false, maxLines = 1).size.width } ?: 0
+
+/**
  * Reduz o tamanho da fonte de [estilo] só quando alguma palavra de [texto] não cabe inteira em [larguraPx],
  * conferindo a medição real com [medidor] após cada passo para compensar arredondamento de fonte.
  */

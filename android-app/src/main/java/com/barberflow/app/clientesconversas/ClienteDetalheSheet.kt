@@ -91,6 +91,7 @@ import com.barberflow.app.ui.FeedbackNotice
 import com.barberflow.app.ui.FolhaSemVoltarProprio
 import com.barberflow.app.ui.VoltarDaFolha
 import com.barberflow.app.ui.estiloSemPartirPalavra
+import com.barberflow.app.ui.maiorPalavraPx
 import com.barberflow.app.ui.rememberFechamentoDaFolha
 import com.barberflow.app.ui.runInsideOverlay
 import com.barberflow.app.ui.finishDespiteRotation
@@ -749,6 +750,9 @@ private fun DetalheConteudo(
         val estilo = remember(detalhe.nome, estiloBase, larguraPx, densidade, medidor) {
             estiloSemPartirPalavra(detalhe.nome, estiloBase, larguraPx, medidor)
         }
+        val larguraMinima = remember(detalhe.nome, estilo, densidade, medidor) {
+            maiorPalavraPx(detalhe.nome, estilo, medidor)
+        }
         AoLadoOuEmbaixo(
             principal = {
                 Text(
@@ -764,6 +768,7 @@ private fun DetalheConteudo(
                 }
             },
             modifier = Modifier.fillMaxWidth(),
+            larguraMinima = larguraMinima,
             vao = 12.dp,
             vaoEmbaixo = 6.dp,
         )

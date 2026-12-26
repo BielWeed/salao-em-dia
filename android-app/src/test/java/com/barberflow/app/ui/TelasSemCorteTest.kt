@@ -8,6 +8,9 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material3.Text
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.unit.dp
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
@@ -186,6 +189,21 @@ class TelasSemCorteTest : ClientesHarness() {
         )
     }
 
+    private fun rolarAteTexto(esperado: String) {
+        for (passo in 0 until 20) {
+            if (allUnmergedNodes().any { it.config.getOrNull(SemanticsProperties.Text)?.singleOrNull()?.text == esperado }) {
+                return
+            }
+            val rolavel = allNodes().filter {
+                it.config.contains(SemanticsActions.ScrollBy) && it.config.contains(SemanticsProperties.VerticalScrollAxisRange)
+            }.maxByOrNull { it.size.height } ?: break
+            val eixo = rolavel.config[SemanticsProperties.VerticalScrollAxisRange]
+            if (eixo.maxValue() - eixo.value() <= 0.5f) break
+            rolavel.config[SemanticsActions.ScrollBy].action?.invoke(0f, maxOf(64f * density, rolavel.size.height * 0.6f))
+            settle()
+        }
+    }
+
     private fun medeHoje(escala: Float, onde: String) {
         hojeNowEpochMs = { agoraFixo }
         val aberto = abreBanco()
@@ -193,15 +211,17 @@ class TelasSemCorteTest : ClientesHarness() {
         mostrar(fontScale = escala) {
             HojeScreen(db = aberto, data = dados, host = hostAgora())
         }
-        esperar("cartões da Hoje") {
-            texts().any { it == "R$ 1.400" } &&
-                texts().any { it == "Escova e hidratação completa · Juliana Oliveira" }
-        }
+        esperar("total do dia na Hoje") { texts().any { it == "R$ 1.400" } }
         confereSemCorteNemPartida("R$ 1.400", onde)
-        confereSemCorteNemPartida("Fernanda Costa", onde)
-        confereSemCorteNemPartida("Escova e hidratação completa · Juliana Oliveira", onde)
-        confereSemCorteNemPartida("+55 34 99877-1203", onde)
-        confereSemCorteNemPartida("Dia da noiva completo · Mariana Ferreira", onde)
+        for (alvo in listOf(
+            "Fernanda Costa",
+            "Escova e hidratação completa · Juliana Oliveira",
+            "+55 34 99877-1203",
+            "Dia da noiva completo · Mariana Ferreira",
+        )) {
+            rolarAteTexto(alvo)
+            confereSemCorteNemPartida(alvo, onde)
+        }
     }
 
     @Test fun `ao lado ou embaixo com recuo positivo nao passa da largura do pai`() {
