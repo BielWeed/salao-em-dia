@@ -174,4 +174,47 @@ class UpdateVerifierTest {
             verifier.verify(signedRaw(decimalVersion), "com.barberflow.app", 1, 1500)
         }
     }
+    @Test(timeout = 30_000) fun invalidUnicodeEscapeTrailingCommaMaxDepthAndStrictUtf8Rejected() {
+        val verifier = UpdateVerifier(config)
+        val valid = signed(payload())
+        val outer = JSONObject(valid)
+        val p = outer.getString("payload")
+        val s = outer.getString("signature")
+
+        // Escapes \u com sinal (+ ou -) são aceitos por toIntOrNull(16), mas inválidos em RFC 8259.
+        rejectsSecurity { verifier.verify("""{"\u+070ayload":"$p","signature":"$s"}""", "com.barberflow.app", 1, 1500) }
+        rejectsSecurity { verifier.verify("""{"\u-001":"$p","signature":"$s"}""", "com.barberflow.app", 1, 1500) }
+        val validPayload = payload().toString()
+        val signedPlusEscape = validPayload.replaceFirst("\"packageName\"", "\"\\u+070ackageName\"")
+        assertNotEquals(validPayload, signedPlusEscape)
+        rejectsSecurity { verifier.verify(signedRaw(signedPlusEscape), "com.barberflow.app", 1, 1500) }
+        val signedMinusEscape = validPayload.replaceFirst("\"versionName\":\"0.2.0\"", "\"versionName\":\"\\u-001\"")
+        assertNotEquals(validPayload, signedMinusEscape)
+        rejectsSecurity { verifier.verify(signedRaw(signedMinusEscape), "com.barberflow.app", 1, 1500) }
+
+        // Trailing comma no envelope e no payload.
+        rejectsSecurity { verifier.verify("""{"payload":"$p","signature":"$s",}""", "com.barberflow.app", 1, 1500) }
+        val trailingCommaPayload = validPayload.dropLast(1) + ",}"
+        rejectsSecurity { verifier.verify(signedRaw(trailingCommaPayload), "com.barberflow.app", 1, 1500) }
+
+        // Profundidade acima de MAX_DEPTH (32).
+        val deepArray = "[".repeat(33) + "]".repeat(33)
+        val deepPayload = validPayload.dropLast(1) + ",\"extra\":$deepArray}"
+        rejectsSecurity { verifier.verify(signedRaw(deepPayload), "com.barberflow.app", 1, 1500) }
+
+        // Isola CodingErrorAction.REPORT: U+FFFD válido passa em downloadUrl, byte 0xFF cru na mesma posição falha.
+        val controlUrl = "https://updates.example.test/app\uFFFD"
+        val controlPayload = payload().put("downloadUrl", controlUrl).toString()
+        assertEquals(controlUrl, verifier.verify(signedRaw(controlPayload), "com.barberflow.app", 1, 1500)?.downloadUrl)
+
+        val marker = "__BAD_UTF8__"
+        val markerBytes = payload().put("downloadUrl", "https://updates.example.test/app$marker").toString().toByteArray(Charsets.UTF_8)
+        val markerPattern = marker.toByteArray(Charsets.UTF_8)
+        val idx = (0..(markerBytes.size - markerPattern.size)).firstOrNull { start ->
+            markerPattern.indices.all { offset -> markerBytes[start + offset] == markerPattern[offset] }
+        } ?: error("marker missing")
+        val badUtf8Bytes = markerBytes.copyOfRange(0, idx) + byteArrayOf(0xFF.toByte()) +
+            markerBytes.copyOfRange(idx + markerPattern.size, markerBytes.size)
+        rejectsSecurity { verifier.verify(signedRawBytes(badUtf8Bytes), "com.barberflow.app", 1, 1500) }
+    }
 }

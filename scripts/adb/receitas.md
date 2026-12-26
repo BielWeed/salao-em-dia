@@ -76,7 +76,7 @@ Formato de cada receita: Objetivo / Pré-requisitos / Comandos / Verificação d
 ## R13 — Painel de decisão (comunicação com o Gabriel)
 - Objetivo: pedir aprovação/escolha ao Gabriel por uma página HTML com botões (em vez de perguntas de chat).
 - Comandos: `bash scripts/painel/abrir-painel.sh "Pergunta?" "Opção A" "Opção B" [--timeout N]`
-- Abre AUTOMATICAMENTE no CELULAR do Gabriel via intent VIEW do ADB (se o celular estiver no ADB); fallback: navegador do PC. Servidor TcpListener 0.0.0.0:8777, DETACHED fora da sandbox (via Start-Process), URL = IP local do PC (ipconfig). Servir via HttpListener/loopback NÃO funciona (navegador do hospedeiro/celular recebe conexão recusada).
+- Abre automaticamente no navegador do PC. Servidor TcpListener em `127.0.0.1:8777` (loopback), DETACHED fora da sandbox (via `Start-Process`), com token aleatório por sessão (`-TokenFile`, apagado logo após leitura) exigido via `?token=` ou header `X-Painel-Token`. (Não expõe mais em `0.0.0.0` na rede local.)
 - Verificação: saída JSON `{"decisao": "...", "hora": "..."}` (também em `.adb/painel/decisao.json`).
 - Quando usar: ANTES de qualquer ação no celular físico que o Gabriel não tenha pedido explicitamente; decisões de produto (estilo, mensagens); aviso de teste final.
 - Fallback: TIMEOUT → NÃO agir no celular; relatar no chat e seguir o trabalho no emulador.

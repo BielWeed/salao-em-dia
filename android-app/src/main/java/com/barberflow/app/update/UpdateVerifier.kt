@@ -264,8 +264,10 @@ private object StrictManifestJson {
                             'u' -> {
                                 require(pos + 4 <= input.length) { "Incomplete JSON unicode escape" }
                                 val hex = input.substring(pos, pos + 4)
-                                val codePoint = hex.toIntOrNull(16)
-                                    ?: throw IllegalArgumentException("Invalid JSON unicode escape")
+                                require(hex.all { it in '0'..'9' || it in 'a'..'f' || it in 'A'..'F' }) {
+                                    "Invalid JSON unicode escape"
+                                }
+                                val codePoint = hex.toInt(16)
                                 pos += 4
                                 sb.append(codePoint.toChar())
                             }

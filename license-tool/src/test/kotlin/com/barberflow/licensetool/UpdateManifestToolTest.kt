@@ -1465,6 +1465,33 @@ class UpdateManifestToolTest {
         )
         assertTrue(errOtherCanal.toString(Charsets.UTF_8).contains("Assinatura ECDSA"))
         assertArrayEquals(originalOutBytes, outFile.readBytes())
+
+        // Arquivo acima de MAX_ENVELOPE_BYTES em --anterior ou --canal: recusado antes de ler tudo.
+        val oversizedRef = File(tempFolder.root, "ref-gigante.json").apply {
+            writeBytes(ByteArray(UpdateManifestValidator.MAX_ENVELOPE_BYTES + 1) { 'x'.code.toByte() })
+        }
+        for (flag in listOf("--anterior", "--canal")) {
+            val errSize = ByteArrayOutputStream()
+            assertEquals(
+                1,
+                runCli(
+                    args = arrayOf(
+                        "atualizacao-manifesto",
+                        "--apk", apk.absolutePath,
+                        "--metadata", meta7.absolutePath,
+                        "--url", releaseUrl,
+                        flag, oversizedRef.absolutePath,
+                        "--saida", outFile.absolutePath,
+                        "--pasta", dir.absolutePath,
+                    ),
+                    out = PrintStream(ByteArrayOutputStream(), true, Charsets.UTF_8),
+                    err = PrintStream(errSize, true, Charsets.UTF_8),
+                    clock = { fixedNow },
+                ),
+            )
+            assertTrue(errSize.toString(Charsets.UTF_8).contains("tamanho máximo"))
+            assertArrayEquals(originalOutBytes, outFile.readBytes())
+        }
     }
 
     private fun writeRawManifest(file: File, payloadJson: String): File {

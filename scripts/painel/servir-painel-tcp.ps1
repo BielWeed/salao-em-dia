@@ -2,6 +2,7 @@
   [Parameter(Mandatory=$true)][string]$HtmlPath,
   [Parameter(Mandatory=$true)][string]$JsonPath,
   [Parameter(Mandatory=$true)][string]$EnvPath,
+  [string]$TokenFile = "",
   [int]$TimeoutMin = 15,
   [int]$Port = 8777
 )
@@ -99,6 +100,15 @@ $sw = [System.Diagnostics.Stopwatch]::StartNew()
 $done = $false
 try {
   $listener.Start()
+  if (-not [string]::IsNullOrWhiteSpace($TokenFile)) {
+    $tokenDir = [System.IO.Path]::GetDirectoryName([System.IO.Path]::GetFullPath($TokenFile))
+    if (-not [string]::IsNullOrEmpty($tokenDir) -and -not [System.IO.Directory]::Exists($tokenDir)) {
+      [System.IO.Directory]::CreateDirectory($tokenDir) | Out-Null
+    }
+    $tokenTmp = "$TokenFile.tmp"
+    [System.IO.File]::WriteAllText($tokenTmp, $sessionToken, $utf8)
+    Move-Item -Path $tokenTmp -Destination $TokenFile -Force
+  }
   while (-not $done -and $sw.Elapsed.TotalMinutes -lt $TimeoutMin) {
     $client = $listener.AcceptTcpClient()
     $mem = $null

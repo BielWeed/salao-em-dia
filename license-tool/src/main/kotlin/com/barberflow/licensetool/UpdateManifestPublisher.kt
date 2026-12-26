@@ -410,6 +410,9 @@ class UpdateManifestPublisher(
             require(previousFile.isFile) {
                 "Manifesto anterior não encontrado: ${previousFile.path}"
             }
+            require(Files.size(previousFile.toPath()) <= UpdateManifestValidator.MAX_ENVELOPE_BYTES.toLong()) {
+                "Manifesto anterior excede o tamanho máximo permitido."
+            }
             val loadedPrevious = Files.readString(previousFile.toPath(), Charsets.UTF_8)
             val (previousVersionCode, previousIssuedAt) = UpdateManifestValidator.readPreviousManifest(
                 envelope = loadedPrevious,
@@ -426,6 +429,9 @@ class UpdateManifestPublisher(
         if (channelFile != null) {
             require(channelFile.isFile) {
                 "Manifesto do canal não encontrado: ${channelFile.path}"
+            }
+            require(Files.size(channelFile.toPath()) <= UpdateManifestValidator.MAX_ENVELOPE_BYTES.toLong()) {
+                "Manifesto do canal excede o tamanho máximo permitido."
             }
             val loadedChannel = Files.readString(channelFile.toPath(), Charsets.UTF_8)
             val channelIssuedAt = UpdateManifestValidator.readIssuedAtFromManifest(

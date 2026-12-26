@@ -158,8 +158,10 @@ internal object SimpleJson {
                                     throw IllegalArgumentException("Escape unicode JSON incompleto.")
                                 }
                                 val hex = input.substring(pos, pos + 4)
-                                val codePoint = hex.toIntOrNull(16)
-                                    ?: throw IllegalArgumentException("Escape unicode JSON inválido: \\u$hex.")
+                                if (!hex.all { it in '0'..'9' || it in 'a'..'f' || it in 'A'..'F' }) {
+                                    throw IllegalArgumentException("Escape unicode JSON inválido: \\u$hex.")
+                                }
+                                val codePoint = hex.toInt(16)
                                 pos += 4
                                 sb.append(codePoint.toChar())
                             }

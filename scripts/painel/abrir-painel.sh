@@ -16,6 +16,10 @@ done
 [[ ${#OPS[@]} -ge 1 ]] || { echo "ERRO: informe ao menos uma opção." >&2; exit 1; }
 PS="C:/Windows/System32/WindowsPowerShell/v1.0/powershell.exe"
 DIR="$_ROOT/.adb/painel"; mkdir -p "$DIR"; rm -f "$DIR/decisao.json"
+TOKEN_FILE="$DIR/session.token"
+rm -f "$TOKEN_FILE" "${TOKEN_FILE}.tmp"
+cleanup() { rm -f "$TOKEN_FILE" "${TOKEN_FILE}.tmp"; }
+trap cleanup EXIT
 esc() { sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g' -e 's/"/\&quot;/g'; }
 {
   echo '<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><title>Salão em Dia — Decisão</title>'
@@ -25,27 +29,31 @@ esc() { sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g' -e 's/"/\&quot;/
   for op in "${OPS[@]}"; do
     printf '<button onclick="decidir(this.textContent)">%s</button>' "$(printf '%s' "$op" | esc)"
   done
-  echo '</div><div id="st"></div><hr style="border:0;border-top:1px solid #2b3357;margin:24px 0"><div class="ops"><input id="k" type="password" inputmode="text" autocomplete="off" placeholder="Ou cole aqui a service_role key" style="font-size:16px;padding:14px;border-radius:12px;border:1px solid #2b3357;background:#111527;color:#eee;width:100%;box-sizing:border-box"><button onclick="enviarChave()">Enviar chave ao agente</button></div><div id="st2" style="margin-top:18px;color:#7dd487;min-height:24px;font-size:16px"></div></div><script>function decidir(t){fetch("/decidir?op="+encodeURIComponent(t)).then(function(){document.getElementById("st").textContent="Decisão registrada: "+t+" — pode fechar esta aba."})}function enviarChave(){var v=document.getElementById("k").value.trim();if(!v){return}fetch("/chave",{method:"POST",body:v}).then(function(r){return r.text()}).then(function(t){document.getElementById("st2").textContent=t.replace(/<[^>]*>/g," ").indexOf("recebida")>=0?"Chave enviada ao agente — pode fechar esta aba.":"Chave inválida — confira e envie de novo."})}</script></body></html>'
+  echo '</div><div id="st"></div><hr style="border:0;border-top:1px solid #2b3357;margin:24px 0"><div class="ops"><input id="k" type="password" inputmode="text" autocomplete="off" placeholder="Ou cole aqui a service_role key" style="font-size:16px;padding:14px;border-radius:12px;border:1px solid #2b3357;background:#111527;color:#eee;width:100%;box-sizing:border-box"><button onclick="enviarChave()">Enviar chave ao agente</button></div><div id="st2" style="margin-top:18px;color:#7dd487;min-height:24px;font-size:16px"></div></div><script>var token=new URLSearchParams(location.search).get("token")||"";function decidir(t){fetch("/decidir?op="+encodeURIComponent(t),{headers:{"X-Painel-Token":token}}).then(function(r){if(!r.ok){throw new Error("HTTP "+r.status);}document.getElementById("st").textContent="Decisão registrada: "+t+" — pode fechar esta aba."}).catch(function(){document.getElementById("st").textContent="Falha ao registrar decisão — confira o link com token e tente de novo."})}function enviarChave(){var v=document.getElementById("k").value.trim();if(!v){return}fetch("/chave",{method:"POST",headers:{"X-Painel-Token":token},body:v}).then(function(r){return r.text().then(function(t){if(r.ok&&t.replace(/<[^>]*>/g," ").indexOf("recebida")>=0){document.getElementById("st2").textContent="Chave enviada ao agente — pode fechar esta aba."}else{document.getElementById("st2").textContent="Chave inválida ou não autorizada — confira e envie de novo."}})}).catch(function(){document.getElementById("st2").textContent="Falha ao enviar chave — confira o link com token e tente de novo."})}</script></body></html>'
 } > "$DIR/painel.html"
-# Servidor DETACHED fora da sandbox e aberto na LAN (TcpListener 0.0.0.0) — acessível pelo celular.
+# Servidor DETACHED apenas em loopback (127.0.0.1) com token aleatório por sessão gravado em -TokenFile.
 PS1W="$(cygpath -w "$_ROOT/scripts/painel/servir-painel-tcp.ps1")"
 HTMLW="$(cygpath -w "$DIR/painel.html")"
 JSONW="$(cygpath -w "$DIR/decisao.json")"
 ENVW="$(cygpath -w "$_ROOT/.env")"
-"$PS" -NoProfile -Command "Start-Process -FilePath 'C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe' -ArgumentList '-NoProfile','-ExecutionPolicy','Bypass','-File','$PS1W','-HtmlPath','$HTMLW','-JsonPath','$JSONW','-EnvPath','$ENVW','-TimeoutMin','$TIMEOUT_MIN'" >/dev/null 2>&1
-sleep 2
-# Abrir no CELULAR do Gabriel (padrão desde 20/09/2026): intent VIEW via ADB; fallback: navegador do PC.
-ADB="C:/Users/Gabriel/Documents/android_RN14/android/platform-tools/adb.exe"
-[[ -f "$ADB" ]] || ADB="$(command -v adb || echo adb)"
-PC_IP="$(ipconfig 2>/dev/null | grep -oE '192\.168\.[0-9]+\.[0-9]+' | head -1)"
-URL_PAINEL="http://${PC_IP:-127.0.0.1}:8777/"
-CELULAR="$("$ADB" devices | awk 'NR>1 && $2=="device" && $1 !~ /^emulator/ {print $1; exit}')"
-if [[ -n "$CELULAR" ]]; then
-  "$ADB" -s "$CELULAR" shell am start -a android.intent.action.VIEW -d "$URL_PAINEL" >/dev/null 2>&1 || \
-    "$PS" -NoProfile -Command "Start-Process '$URL_PAINEL'" >/dev/null 2>&1
-else
-  "$PS" -NoProfile -Command "Start-Process '$URL_PAINEL'" >/dev/null 2>&1
+TOKENW="$(cygpath -w "$TOKEN_FILE")"
+"$PS" -NoProfile -Command "Start-Process -FilePath 'C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe' -ArgumentList '-NoProfile','-ExecutionPolicy','Bypass','-File','$PS1W','-HtmlPath','$HTMLW','-JsonPath','$JSONW','-EnvPath','$ENVW','-TokenFile','$TOKENW','-TimeoutMin','$TIMEOUT_MIN'" >/dev/null 2>&1
+for _ in $(seq 1 50); do
+  [[ -s "$TOKEN_FILE" ]] && break
+  sleep 0.2
+done
+if [[ ! -s "$TOKEN_FILE" ]]; then
+  echo "ERRO: servidor do painel não gravou o token de sessão." >&2
+  exit 1
 fi
+TOKEN="$(tr -d '\r\n' < "$TOKEN_FILE")"
+rm -f "$TOKEN_FILE"
+if [[ ! "$TOKEN" =~ ^[0-9a-f]{64}$ ]]; then
+  echo "ERRO: token de sessão inválido." >&2
+  exit 1
+fi
+URL_PAINEL="http://127.0.0.1:8777/?token=${TOKEN}"
+"$PS" -NoProfile -Command "Start-Process '$URL_PAINEL'" >/dev/null 2>&1
 for _ in $(seq 1 $((TIMEOUT_MIN*120))); do
   [[ -f "$DIR/decisao.json" ]] && break
   sleep 0.5
