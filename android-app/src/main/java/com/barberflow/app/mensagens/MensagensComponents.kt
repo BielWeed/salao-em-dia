@@ -202,7 +202,6 @@ internal fun MensagensStatusBanner(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .then(if (onDismiss != null) Modifier.heightIn(min = 48.dp) else Modifier)
                 .padding(horizontal = 14.dp, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp),

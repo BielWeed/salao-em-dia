@@ -35,6 +35,7 @@ import com.barberflow.app.messaging.UNSUPPORTED_ANDROID_ROBOT_MESSAGE
 import com.barberflow.app.ui.FeedbackNotice
 import com.barberflow.app.ui.finishDespiteRotation
 import com.barberflow.app.ui.operationalExecute
+import com.barberflow.app.ui.rememberFilePickerGuard
 import com.barberflow.app.ui.runInsideOverlay
 import com.barberflow.app.ui.updateScreenAfterSave
 import kotlinx.coroutines.CancellationException
@@ -141,42 +142,47 @@ fun HealthPanel(
         }
         finally { loading = false }
     }
+    val filePickerGuard = rememberFilePickerGuard()
     val export = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
-        if (uri != null && !hostBusy) {
-            acknowledgeRunner {
-                runInsideOverlay(
-                    onError = { message ->
-                        feedback = message
-                        feedbackIsError = true
-                    },
-                ) {
-                    val report = try {
-                        writeDiagnosticJsonToUri(
-                            captureReport = { capture(appContext) },
-                            openOutput = { appContext.contentResolver.openOutputStream(uri, "wt") },
-                        )
-                    } catch (cancelled: CancellationException) {
-                        throw cancelled
-                    } catch (_: Exception) {
-                        throw FeedbackNotice("Arquivo não concluído. Escolha outro destino e tente novamente.")
-                    }
-                    val savedMessage = "Diagnóstico salvo no destino escolhido. Nenhum arquivo foi enviado ao suporte."
-                    if (
-                        updateScreenAfterSave {
-                            snapshot = report
-                            feedback = savedMessage
-                            feedbackIsError = false
-                        }
+        try {
+            if (uri != null && !hostBusy) {
+                acknowledgeRunner {
+                    runInsideOverlay(
+                        onError = { message ->
+                            feedback = message
+                            feedbackIsError = true
+                        },
                     ) {
-                        ""
-                    } else {
-                        savedMessage
+                        val report = try {
+                            writeDiagnosticJsonToUri(
+                                captureReport = { capture(appContext) },
+                                openOutput = { appContext.contentResolver.openOutputStream(uri, "wt") },
+                            )
+                        } catch (cancelled: CancellationException) {
+                            throw cancelled
+                        } catch (_: Exception) {
+                            throw FeedbackNotice("Arquivo não concluído. Escolha outro destino e tente novamente.")
+                        }
+                        val savedMessage = "Diagnóstico salvo no destino escolhido. Nenhum arquivo foi enviado ao suporte."
+                        if (
+                            updateScreenAfterSave {
+                                snapshot = report
+                                feedback = savedMessage
+                                feedbackIsError = false
+                            }
+                        ) {
+                            ""
+                        } else {
+                            savedMessage
+                        }
                     }
                 }
+            } else if (uri != null) {
+                feedback = "Aguarde a ação atual terminar e salve o diagnóstico novamente."
+                feedbackIsError = true
             }
-        } else if (uri != null) {
-            feedback = "Aguarde a ação atual terminar e salve o diagnóstico novamente."
-            feedbackIsError = true
+        } finally {
+            filePickerGuard.release()
         }
     }
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -332,7 +338,18 @@ fun HealthPanel(
         Text("O arquivo de suporte contém versões, permissões e contagens. Não contém nomes, telefones, mensagens, identificadores ou tokens. Ele é diferente da exportação completa de dados, em Instalação › Cópia de segurança.")
         Button(
             enabled = !loading && !hostBusy,
-            onClick = { if (!loading && !hostBusy) export.launch("salao-em-dia-diagnostico.json") },
+            onClick = {
+                if (!loading && !hostBusy) {
+                    filePickerGuard.launch(
+                        onFailure = {
+                            feedback = "Não foi possível abrir os arquivos deste celular. Tente novamente."
+                            feedbackIsError = true
+                        },
+                    ) {
+                        export.launch("salao-em-dia-diagnostico.json")
+                    }
+                }
+            },
         ) { Text("Salvar diagnóstico sem dados pessoais") }
     }
 }

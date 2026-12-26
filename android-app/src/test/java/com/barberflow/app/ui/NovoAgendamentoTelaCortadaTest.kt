@@ -848,18 +848,23 @@ class NovoAgendamentoTelaCortadaTest : ShellHarness() {
 
             fun scrollDialogUntilVisible(expected: String): SemanticsNode {
                 for (i in 0 until 25) {
-                    val janela = dialogUnmergedRoot().boundsInRoot
                     val found = dialogUnmergedRoot().walk().firstOrNull { node ->
                         node.config.getOrNull(SemanticsProperties.Text).orEmpty().singleOrNull()?.text == expected
                     }
                     val scroll = dialogScrollNodes().single()
+                    val viewport = scroll.boundsInRoot
                     val axis = scroll.config[SemanticsProperties.VerticalScrollAxisRange]
                     if (found != null) {
                         val b = found.boundsInRoot
-                        if (b.height > 0f && b.top >= janela.top - 1f && b.bottom <= janela.bottom + 1f) {
+                        val alturaInteira = found.size.height > 0 && b.height >= found.size.height - 1f
+                        if (alturaInteira && b.top >= viewport.top - 1f && b.bottom <= viewport.bottom + 1f) {
                             return found
                         }
-                        if (b.top < janela.top - 1f && axis.value() > 1f) {
+                        val cortadoNoTopo = b.height > 0f && (
+                            b.top < viewport.top - 1f ||
+                                (!alturaInteira && b.top <= viewport.top + 1f && b.bottom < viewport.bottom - 1f)
+                            )
+                        if (cortadoNoTopo && axis.value() > 1f) {
                             check(scroll.config[SemanticsActions.ScrollBy].action!!.invoke(0f, -minOf(160f, axis.value())))
                             repeat(3) { settle() }
                             continue
@@ -899,14 +904,23 @@ class NovoAgendamentoTelaCortadaTest : ShellHarness() {
                 .toList()
             assertTrue("erro de telefone deve estar dentro do verticalScroll único", afterErrorTexts.contains(phoneError))
 
-            val janela = dialogUnmergedRoot().boundsInRoot
             val cancelar = scrollDialogUntilVisible("Cancelar")
+            val viewportCancelar = dialogScrollNodes().single().boundsInRoot
             confereInteiro(cancelar, "botão Cancelar em 320dp 2.0x")
-            assertDentroDaArea(cancelar.boundsInRoot, janela, janela.bottom, "Cancelar no diálogo Novo cliente 320dp 2.0x")
+            assertDentroDaArea(cancelar.boundsInRoot, viewportCancelar, viewportCancelar.bottom, "Cancelar no diálogo Novo cliente 320dp 2.0x")
+            assertTrue(
+                "Cancelar cortado verticalmente no viewport (bounds=${cancelar.boundsInRoot}, size=${cancelar.size}, viewport=$viewportCancelar)",
+                cancelar.size.height > 0 && cancelar.boundsInRoot.height >= cancelar.size.height - 1f,
+            )
 
             val salvar = scrollDialogUntilVisible("Salvar cliente")
+            val viewportSalvar = dialogScrollNodes().single().boundsInRoot
             confereInteiro(salvar, "botão Salvar cliente em 320dp 2.0x")
-            assertDentroDaArea(salvar.boundsInRoot, janela, janela.bottom, "Salvar cliente no diálogo Novo cliente 320dp 2.0x")
+            assertDentroDaArea(salvar.boundsInRoot, viewportSalvar, viewportSalvar.bottom, "Salvar cliente no diálogo Novo cliente 320dp 2.0x")
+            assertTrue(
+                "Salvar cliente cortado verticalmente no viewport (bounds=${salvar.boundsInRoot}, size=${salvar.size}, viewport=$viewportSalvar)",
+                salvar.size.height > 0 && salvar.boundsInRoot.height >= salvar.size.height - 1f,
+            )
         } finally {
             agendaNowEpochMs = System::currentTimeMillis
         }
