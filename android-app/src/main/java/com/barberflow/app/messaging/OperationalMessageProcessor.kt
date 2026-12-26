@@ -73,7 +73,7 @@ class OperationalMessageProcessor(
         if (!batch.identityHash.matches(IDENTITY_HASH_REGEX)) return@withLock null
         if (currentTime < 0) {
             if (batch.events.any { !it.own && !it.media }) {
-                recordSilence(batch, "Horário do aparelho inválido; o robô não respondeu")
+                recordSilence("Horário do aparelho inválido; o robô não respondeu")
             }
             return@withLock null
         }
@@ -112,7 +112,7 @@ class OperationalMessageProcessor(
                 } else {
                     "Mensagem com horário inválido; o robô não respondeu"
                 }
-                recordSilence(batch, reason)
+                recordSilence(reason)
             }
             return@withLock null
         }
@@ -261,7 +261,7 @@ class OperationalMessageProcessor(
                     expiredOutcome.ids,
                 )
             } else if (!collectedBlindOverdue && settings != null && batch.events.any { !it.own && !it.media && !isEventSeen(it.eventKey) }) {
-                recordSilence(batch, "Mensagem com mais de 5 minutos; o robô não responde mensagens antigas")
+                recordSilence("Mensagem com mais de 5 minutos; o robô não responde mensagens antigas")
             }
             return@withLock null
         }
@@ -272,7 +272,7 @@ class OperationalMessageProcessor(
         }
         if (!isAndroidSupportedForRobot(sdkInt)) {
             if (settings != null && events.any { !it.own && !it.media && !isEventSeen(it.eventKey) }) {
-                recordSilence(batch, UNSUPPORTED_ANDROID_ROBOT_MESSAGE)
+                recordSilence(UNSUPPORTED_ANDROID_ROBOT_MESSAGE)
             }
             return@withLock null
         }
@@ -1110,7 +1110,7 @@ class OperationalMessageProcessor(
                 null
             }
             is TransactionOutcome.Silent -> {
-                recordSilence(batch, outcome.reason)
+                recordSilence(outcome.reason)
                 null
             }
             TransactionOutcome.GlobalQuotaPaused -> {
@@ -1122,7 +1122,7 @@ class OperationalMessageProcessor(
                 null
             }
             is TransactionOutcome.Dispatch -> {
-                outcome.diagnosticReason?.let { recordSilence(batch, it) }
+                outcome.diagnosticReason?.let { recordSilence(it) }
                 lastCarriedOutboxId = outcome.carriedOutboxId
                 onDispatch(outcome.binding)
                 val expectedClient = requireNotNull(outcome.binding.clientId)
@@ -1160,7 +1160,7 @@ class OperationalMessageProcessor(
                         DispatchGate.Ready -> Unit
                         is DispatchGate.Cancel -> {
                             cancelRemainingItems(outcome.items, index, expectedClient)
-                            if (!anySent) recordSilence(batch, gate.reason)
+                            if (!anySent) recordSilence(gate.reason)
                             return@withLock finalResult
                         }
                         is DispatchGate.Defer -> {
@@ -1191,7 +1191,7 @@ class OperationalMessageProcessor(
                             DispatchGate.Ready -> Unit
                             is DispatchGate.Cancel -> {
                                 cancelRemainingItems(outcome.items, index, expectedClient)
-                                if (!anySent) recordSilence(batch, gate.reason)
+                                if (!anySent) recordSilence(gate.reason)
                                 return@withLock finalResult
                             }
                             is DispatchGate.Defer -> {
@@ -1779,14 +1779,13 @@ class OperationalMessageProcessor(
         }
     }
 
-    private fun recordSilence(batch: OperationalBatch, reason: String) {
-        val label = batch.displayLabel.trim().ifBlank { "Conversa" }
-        settings?.diagnostic("$reason ($label)")
+    private fun recordSilence(reason: String) {
+        settings?.diagnostic(reason)
     }
 
     internal fun recordFutureSkewSilence(batch: OperationalBatch) {
         if (settings != null && batch.events.any { !it.own && !it.media && !isEventSeen(it.eventKey) }) {
-            recordSilence(batch, FUTURE_TIMESTAMP_SILENCE_REASON)
+            recordSilence(FUTURE_TIMESTAMP_SILENCE_REASON)
         }
     }
 
@@ -1826,7 +1825,7 @@ class OperationalMessageProcessor(
         } else {
             val message = unsentConfirmationWarningMessage(clientName)
             settings?.recordDismissedConfirmationWarning(message, now(), warnedOutboxIds)
-            settings?.diagnostic(message)
+            settings?.diagnostic(unsentConfirmationWarningMessage(null))
         }
     }
 

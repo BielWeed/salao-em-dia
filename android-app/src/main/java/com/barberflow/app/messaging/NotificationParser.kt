@@ -6,7 +6,9 @@ import android.app.RemoteInput
 import android.content.Intent
 import android.content.Context
 import kotlinx.coroutines.CancellationException
+import android.os.Build
 import android.os.Bundle
+import android.os.Process
 import androidx.core.app.NotificationCompat
 import java.security.MessageDigest
 
@@ -75,10 +77,24 @@ object NotificationParser {
         "Metadados de notificação incompatíveis; conteúdo omitido."
     }
 
-    fun replyAction(notification: Notification): Pair<Notification.Action, RemoteInput>? = notification.actions.orEmpty()
-        .asSequence().filter { it.actionIntent != null }
-        .flatMap { action -> action.remoteInputs.orEmpty().asSequence().map { action to it } }
-        .firstOrNull { (_, input) -> input.allowFreeFormInput }
+    private const val WHATSAPP_BUSINESS_PACKAGE = "com.whatsapp.w4b"
+
+    fun replyAction(notification: Notification): Pair<Notification.Action, RemoteInput>? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) return null
+        val currentUser = Process.myUserHandle()
+        for (action in notification.actions.orEmpty()) {
+            if (action.semanticAction != Notification.Action.SEMANTIC_ACTION_REPLY) continue
+            val pending = action.actionIntent ?: continue
+            if (pending.creatorPackage != WHATSAPP_BUSINESS_PACKAGE) continue
+            val creator = pending.creatorUserHandle ?: continue
+            if (creator != currentUser) continue
+            val input = action.remoteInputs.orEmpty()
+                .firstOrNull { it.allowFreeFormInput && !it.resultKey.isNullOrBlank() }
+                ?: continue
+            return action to input
+        }
+        return null
+    }
 
     fun reply(context: Context, action: Notification.Action, input: RemoteInput, body: String): SendResult = try {
         val safeBody = truncateOutboundBody(body)

@@ -4432,6 +4432,227 @@ class LocalDataTransferTest {
         }
     }
 
+    @Test fun `duplicate json keys inside backup rows and nested objects are rejected including trailing null`() = withDatabase { db ->
+        seedBackup(db)
+        val chatId = "wa:" + "a".repeat(64)
+        val nowMs = 1_700_000_000_000L
+        val markKey = soltaEventKey(chatId)
+        db.dao().saveMessagingBinding(
+            MessagingBindingEntity(
+                conversationId = chatId,
+                displayLabel = "Cliente Teste",
+                clientId = "client",
+                paused = false,
+                lastSeenAt = nowMs - 1_000L,
+                automationSince = 100L,
+                lastProcessedAt = 200L,
+                invalidStreak = 1,
+            ),
+        )
+        db.dao().saveConversationPreferences(ConversationPreferencesEntity())
+        db.dao().saveConversationMetrics(ConversationMetricsEntity("operational", started = 1L))
+        db.dao().saveConversation(
+            ConversationSessionEntity(chatId, "client", "HUMAN", null, null, null, null, false, nowMs - 500L, "bk-dup"),
+        )
+        db.dao().insertEvent(InboundEventEntity(markKey, 500L))
+        val transfer = LocalDataTransfer(db, now = { nowMs })
+        val valid = transfer.exportJson()
+        val beforeTables = JSONObject(valid).getJSONObject("tables").toString()
+
+        suspend fun assertCorruptedBothPaths(json: String, reason: String) {
+            val fromJson = runCatching { transfer.restoreJson(json) }.exceptionOrNull() as? BackupValidationException
+            assertNotNull("restoreJson deveria rejeitar ($reason)", fromJson)
+            assertEquals("restoreJson deveria devolver CORRUPTED_DATA ($reason)", BackupValidationError.CORRUPTED_DATA, fromJson!!.error)
+            val fromStream = runCatching {
+                transfer.validateBackupStream(ByteArrayInputStream(json.toByteArray(Charsets.UTF_8)))
+            }.exceptionOrNull() as? BackupValidationException
+            assertNotNull("validateBackupStream deveria rejeitar ($reason)", fromStream)
+            assertEquals("validateBackupStream deveria devolver CORRUPTED_DATA ($reason)", BackupValidationError.CORRUPTED_DATA, fromStream!!.error)
+        }
+
+        fun replaceInSection(json: String, section: String, target: String, replacement: String): String {
+            val sectionStart = json.indexOf(""""$section":[""")
+            require(sectionStart >= 0) { "Section not found: $section" }
+            val hit = json.indexOf(target, sectionStart)
+            require(hit >= 0) { "Target $target not found in section $section" }
+            return json.substring(0, hit) + replacement + json.substring(hit + target.length)
+        }
+
+        val cases = listOf(
+            "service duplicate name" to replaceInSection(valid, "services", """"name":"Corte"""", """"name":"Corte","name":"Outro""""),
+            "professional duplicate active" to replaceInSection(valid, "professionals", """"active":false""", """"active":false,"active":true"""),
+            "client duplicate name with trailing null" to replaceInSection(valid, "clients", """"name":"Pessoa fictícia"""", """"name":"Pessoa fictícia","name":null"""),
+            "client duplicate unknown field" to replaceInSection(valid, "clients", """"phone":"+5511999999999"""", """"phone":"+5511999999999","extra":1,"extra":null"""),
+            "working_hours duplicate dayOfWeek" to replaceInSection(valid, "working_hours", """"dayOfWeek":1""", """"dayOfWeek":1,"dayOfWeek":2"""),
+            "time_blocks duplicate reason" to replaceInSection(valid, "time_blocks", """"reason":"Folga"""", """"reason":"Folga","reason":"Outra""""),
+            "appointment duplicate status" to replaceInSection(valid, "appointments", """"status":"CONFIRMED"""", """"status":"CONFIRMED","status":"CANCELLED""""),
+            "appointment duplicate priceCents with trailing null" to replaceInSection(valid, "appointments", """"priceCents":0""", """"priceCents":0,"priceCents":null"""),
+            "bot_settings duplicate timezone" to replaceInSection(valid, "bot_settings", """"timezone":"America/Sao_Paulo"""", """"timezone":"America/Sao_Paulo","timezone":"UTC""""),
+            "messaging_bindings duplicate clientId with trailing null" to replaceInSection(valid, "messaging_bindings", """"clientId":"client"""", """"clientId":"client","clientId":null"""),
+            "conversation_sessions duplicate step" to replaceInSection(valid, "conversation_sessions", """"step":"HUMAN"""", """"step":"HUMAN","step":"MAIN""""),
+            "conversation_preferences duplicate timeoutMinutes with trailing null" to replaceInSection(valid, "conversation_preferences", """"timeoutMinutes":30""", """"timeoutMinutes":30,"timeoutMinutes":null"""),
+            "conversation_metrics duplicate started" to replaceInSection(valid, "conversation_metrics", """"started":1""", """"started":1,"started":2"""),
+            "ownerMarks duplicate at" to replaceInSection(valid, "ownerMarks", """"at":500""", """"at":500,"at":600"""),
+        )
+        for ((reason, mutated) in cases) {
+            assertNotEquals("mutação ($reason) deve alterar o JSON exportado", valid, mutated)
+            assertCorruptedBothPaths(mutated, reason)
+        }
+
+        val withSettings = valid.replaceFirst(
+            """"ownerMarks":[""",
+            """"settings":{"permitirEncaixe":true,"permitirEncaixe":null},"ownerMarks":[""",
+        )
+        assertNotEquals("mutação (settings) deve alterar o JSON exportado", valid, withSettings)
+        assertCorruptedBothPaths(withSettings, "settings duplicate permitirEncaixe with trailing null")
+
+        val duplicateProfLink = valid.replaceFirst(
+            """"professional_services":[]""",
+            """"professional_services":[{"professionalId":"barber","serviceId":"cut","serviceId":"other"}]""",
+        )
+        assertNotEquals("mutação (professional_services) deve alterar o JSON exportado", valid, duplicateProfLink)
+        assertCorruptedBothPaths(duplicateProfLink, "professional_services duplicate serviceId")
+
+        assertEquals(beforeTables, JSONObject(transfer.exportJson()).getJSONObject("tables").toString())
+    }
+
+    @Test fun `invalid utf8 bytes fail closed as corrupted data without replacement characters`() = withDatabase { db ->
+        seedBackup(db)
+        val transfer = LocalDataTransfer(db)
+        val valid = transfer.exportJson()
+        val beforeTables = JSONObject(valid).getJSONObject("tables").toString()
+        val validBytes = valid.toByteArray(Charsets.UTF_8)
+
+        // Controle positivo: UTF-8 válido com acento e emoji de 4 bytes continua passando.
+        val withEmoji = JSONObject(valid)
+        withEmoji.getJSONObject("tables").getJSONArray("clients").getJSONObject(0).put("name", "José 💈")
+        val emojiBytes = withEmoji.toString().toByteArray(Charsets.UTF_8)
+        assertEquals(withEmoji.toString(), LocalDataTransfer.readBackupStream(ByteArrayInputStream(emojiBytes)))
+        transfer.validateBackupStream(ByteArrayInputStream(emojiBytes))
+
+        val salaoUtf8 = "Salão em Dia".toByteArray(Charsets.UTF_8)
+        val salaoLatin1 = byteArrayOf(
+            'S'.code.toByte(), 'a'.code.toByte(), 'l'.code.toByte(), 0xE3.toByte(), 'o'.code.toByte(),
+            ' '.code.toByte(), 'e'.code.toByte(), 'm'.code.toByte(), ' '.code.toByte(),
+            'D'.code.toByte(), 'i'.code.toByte(), 'a'.code.toByte(),
+        )
+        val salaoIndex = (0..(validBytes.size - salaoUtf8.size)).first { idx ->
+            salaoUtf8.indices.all { offset -> validBytes[idx + offset] == salaoUtf8[offset] }
+        }
+        val latin1Bytes = validBytes.copyOfRange(0, salaoIndex) +
+            salaoLatin1 +
+            validBytes.copyOfRange(salaoIndex + salaoUtf8.size, validBytes.size)
+        val invalidMidBytes = validBytes.copyOf().apply { this[salaoIndex + 3] = 0xFF.toByte() }
+        val truncatedBytes = validBytes + byteArrayOf(0xC3.toByte())
+
+        for ((reason, badBytes) in listOf(
+            "latin1 Salão" to latin1Bytes,
+            "byte 0xFF isolado" to invalidMidBytes,
+            "sequência truncada no fim" to truncatedBytes,
+        )) {
+            val readError = runCatching {
+                LocalDataTransfer.readBackupStream(ByteArrayInputStream(badBytes))
+            }.exceptionOrNull() as? BackupValidationException
+            assertNotNull("readBackupStream deveria rejeitar ($reason)", readError)
+            assertEquals("readBackupStream deveria devolver CORRUPTED_DATA ($reason)", BackupValidationError.CORRUPTED_DATA, readError!!.error)
+
+            val streamError = runCatching {
+                transfer.validateBackupStream(ByteArrayInputStream(badBytes))
+            }.exceptionOrNull() as? BackupValidationException
+            assertNotNull("validateBackupStream deveria rejeitar ($reason)", streamError)
+            assertEquals("validateBackupStream deveria devolver CORRUPTED_DATA ($reason)", BackupValidationError.CORRUPTED_DATA, streamError!!.error)
+        }
+
+        assertEquals(beforeTables, JSONObject(transfer.exportJson()).getJSONObject("tables").toString())
+    }
+
+    @Test fun `negative automationSince lastProcessedAt and invalidStreak in messaging_bindings are rejected`() = withDatabase { db ->
+        seedBackup(db)
+        val chatId = "wa:" + "b".repeat(64)
+        val nowMs = 1_700_000_000_000L
+        db.dao().saveMessagingBinding(
+            MessagingBindingEntity(
+                conversationId = chatId,
+                displayLabel = "Contato",
+                clientId = "client",
+                paused = false,
+                lastSeenAt = nowMs - 1_000L,
+                automationSince = 100L,
+                lastProcessedAt = 200L,
+                invalidStreak = 1,
+            ),
+        )
+        val transfer = LocalDataTransfer(db, now = { nowMs })
+        val exported = transfer.exportJson()
+        val beforeTables = JSONObject(exported).getJSONObject("tables").toString()
+
+        for (field in listOf("automationSince", "lastProcessedAt", "invalidStreak")) {
+            val mutated = JSONObject(exported)
+            mutated.getJSONObject("tables").getJSONArray("messaging_bindings").getJSONObject(0).put(field, -1)
+            val json = mutated.toString()
+
+            val fromJson = runCatching { transfer.restoreJson(json) }.exceptionOrNull() as? BackupValidationException
+            assertNotNull("restoreJson deveria rejeitar $field negativo", fromJson)
+            assertEquals(BackupValidationError.CORRUPTED_DATA, fromJson!!.error)
+
+            val fromStream = runCatching {
+                transfer.validateBackupStream(ByteArrayInputStream(json.toByteArray(Charsets.UTF_8)))
+            }.exceptionOrNull() as? BackupValidationException
+            assertNotNull("validateBackupStream deveria rejeitar $field negativo", fromStream)
+            assertEquals(BackupValidationError.CORRUPTED_DATA, fromStream!!.error)
+        }
+
+        assertEquals(beforeTables, JSONObject(transfer.exportJson()).getJSONObject("tables").toString())
+
+        val nullsAndZeros = JSONObject(exported)
+        nullsAndZeros.getJSONObject("tables").getJSONArray("messaging_bindings").getJSONObject(0)
+            .put("automationSince", JSONObject.NULL)
+            .put("lastProcessedAt", 0L)
+            .put("invalidStreak", 0)
+        transfer.restoreJson(nullsAndZeros.toString())
+        val restored = requireNotNull(db.dao().messagingBinding(chatId))
+        assertEquals(0L, restored.lastProcessedAt)
+        assertEquals(0, restored.invalidStreak)
+    }
+
+    @Test fun `restored text fields enforce length limits without truncating silently`() = withDatabase { db ->
+        seedBackup(db)
+        val transfer = LocalDataTransfer(db)
+        val base = transfer.exportJson()
+        val beforeTables = JSONObject(base).getJSONObject("tables").toString()
+
+        val tooLongCases = listOf(
+            Triple("clients", "name", "a".repeat(241)),
+            Triple("clients", "phone", "9".repeat(65)),
+            Triple("services", "name", "s".repeat(241)),
+            Triple("professionals", "name", "p".repeat(241)),
+            Triple("time_blocks", "reason", "r".repeat(301)),
+        )
+        for ((table, field, value) in tooLongCases) {
+            val mutated = JSONObject(base)
+            mutated.getJSONObject("tables").getJSONArray(table).getJSONObject(0).put(field, value)
+            val err = runCatching { transfer.restoreJson(mutated.toString()) }.exceptionOrNull() as? BackupValidationException
+            assertNotNull("deveria rejeitar $table.$field com tamanho ${value.length}", err)
+            assertEquals(BackupValidationError.CORRUPTED_DATA, err!!.error)
+        }
+        assertEquals(beforeTables, JSONObject(transfer.exportJson()).getJSONObject("tables").toString())
+
+        // Valores exatamente no limite são restaurados intactos.
+        val atLimit = JSONObject(base)
+        atLimit.getJSONObject("tables").getJSONArray("clients").getJSONObject(0)
+            .put("name", "a".repeat(240))
+            .put("phone", "9".repeat(64))
+        atLimit.getJSONObject("tables").getJSONArray("services").getJSONObject(0).put("name", "s".repeat(240))
+        atLimit.getJSONObject("tables").getJSONArray("professionals").getJSONObject(0).put("name", "p".repeat(240))
+        atLimit.getJSONObject("tables").getJSONArray("time_blocks").getJSONObject(0).put("reason", "r".repeat(300))
+        transfer.restoreJson(atLimit.toString())
+        assertEquals(240, db.dao().client("client")?.name?.length)
+        assertEquals(64, db.dao().client("client")?.phone?.length)
+        assertEquals(240, db.dao().service("cut")?.name?.length)
+        assertEquals(240, db.dao().professional("barber")?.name?.length)
+        assertEquals(300, db.dao().timeBlocks().first().single().reason.length)
+    }
+
     private fun withDatabase(block: suspend (AppDatabase) -> Unit) = runBlocking {
         val db = Room.inMemoryDatabaseBuilder(ApplicationProvider.getApplicationContext<Context>(), AppDatabase::class.java).build()
         try { block(db) } finally { db.close() }

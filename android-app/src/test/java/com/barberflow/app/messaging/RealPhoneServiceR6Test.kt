@@ -975,9 +975,10 @@ class RealPhoneServiceR6Test {
                 assertEquals(listOf("Nenhum evento", "Nenhum evento"), diagnosticsBeforeExhausted.toList())
                 assertEquals("diagnostico deve ser registrado exatamente uma vez ao esgotar", 1, exhaustedCalls.get())
                 assertEquals(
-                    "${OperationalMessageProcessor.FUTURE_TIMESTAMP_SILENCE_REASON} (Cliente)",
+                    OperationalMessageProcessor.FUTURE_TIMESTAMP_SILENCE_REASON,
                     settings.lastDiagnostic,
                 )
+                assertFalse(settings.lastDiagnostic.contains("Cliente"))
                 assertTrue(fake.sent.isEmpty())
                 assertEquals(0, prefs.getInt("op_failures", 0))
                 assertFalse(settings.paused)

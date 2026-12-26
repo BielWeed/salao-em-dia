@@ -919,9 +919,36 @@ class OperationalMessageProcessorTest {
             )
             assertTrue(bindings.get(chat)!!.paused)
             assertEquals(
-                "Você respondeu nesta conversa; o robô volta nela 1 hora depois da sua última mensagem (Cliente)",
+                "Você respondeu nesta conversa; o robô volta nela 1 hora depois da sua última mensagem",
                 settings.lastDiagnostic,
             )
+            assertFalse(settings.lastDiagnostic.contains("Cliente"))
+        } finally {
+            settings.setListenerConnected(false)
+            settings.clearLocalData()
+        }
+    }
+
+    @Test fun `silence diagnostic omits customer name and phone from display label`() = runBlocking {
+        val settings = MessagingSettings(context).apply {
+            setListenerConnected(false)
+            clearLocalData()
+            operationalEnabled = true
+            paused = false
+            setListenerConnected(true)
+        }
+        try {
+            val proc = OperationalMessageProcessor(db, fake, { false }, now = { clock }, settings = settings)
+            val batchWithPii = OperationalBatch(
+                identityHash = chat,
+                identitySource = OperationalIdentitySource.SHORTCUT,
+                displayLabel = "Maria Silva +55 11 98765-4321",
+                events = listOf(event("lgpd-off-1", "oi", time = clock - 10)),
+            )
+            assertNull(proc.process(batchWithPii))
+            assertEquals("Robô desligado; não respondeu", settings.lastDiagnostic)
+            assertFalse(settings.lastDiagnostic.contains("Maria"))
+            assertFalse(settings.lastDiagnostic.contains("98765"))
         } finally {
             settings.setListenerConnected(false)
             settings.clearLocalData()
@@ -943,24 +970,24 @@ class OperationalMessageProcessorTest {
             // Relógio adiantado (acima de MAX_RETRY_DELAY_MS: sem nova tentativa, grava diagnóstico)
             assertNull(proc().process(batch(event("ahead", "oi", time = clock + 60_000L))))
             assertTrue(settings.lastDiagnostic.contains("adiantado", ignoreCase = true))
-            assertTrue(settings.lastDiagnostic.endsWith("(Cliente)"))
+            assertFalse(settings.lastDiagnostic.contains("Cliente"))
 
             // Fora da janela de 5 minutos
             assertNull(proc().process(batch(event("old", "oi", time = clock - 300_001L))))
             assertTrue(settings.lastDiagnostic.contains("5 minutos"))
-            assertTrue(settings.lastDiagnostic.endsWith("(Cliente)"))
+            assertFalse(settings.lastDiagnostic.contains("Cliente"))
 
             // Robô desligado
             assertNull(proc { false }.process(batch(event("off-1", "oi", time = clock - 10))))
             assertTrue(settings.lastDiagnostic.contains("Robô desligado"))
-            assertTrue(settings.lastDiagnostic.endsWith("(Cliente)"))
+            assertFalse(settings.lastDiagnostic.contains("Cliente"))
 
             // Conversa pausada
             assertTrue(bindings.pause(chat, now = clock))
             val pausedEvent = event("paused-1", "oi", time = clock - 5)
             assertNull(proc().process(batch(pausedEvent)))
             assertEquals(
-                "Conversa com o dono; o robô volta 1 hora depois da sua última mensagem, ou quando você devolver (Cliente)",
+                "Conversa com o dono; o robô volta 1 hora depois da sua última mensagem, ou quando você devolver",
                 settings.lastDiagnostic,
             )
 
@@ -1060,7 +1087,7 @@ class OperationalMessageProcessorTest {
             assertNull(proc60s.process(batch(event("skew-60s", "oi", time = clock + 60_000L))))
             assertNull(proc60s.futureSkewRetryAt)
             assertTrue(settings.lastDiagnostic.contains("adiantado", ignoreCase = true))
-            assertTrue(settings.lastDiagnostic.endsWith("(Cliente)"))
+            assertFalse(settings.lastDiagnostic.contains("Cliente"))
 
             // Fronteira exata (MAX_RETRY_DELAY_MS = 5000 ms) vs 1 ms acima.
             settings.diagnostic("Nenhum evento")
@@ -1163,7 +1190,7 @@ class OperationalMessageProcessorTest {
             assertEquals(0, prefs.getInt("op_failures", 0))
             assertFalse(settings.paused)
             assertTrue(settings.lastDiagnostic.contains("adiantado", ignoreCase = true))
-            assertTrue(settings.lastDiagnostic.endsWith("(Cliente)"))
+            assertFalse(settings.lastDiagnostic.contains("Cliente"))
 
             // Também funciona sem callback explícito quando finalizeOperationalAttempt é chamado diretamente.
             settings.diagnostic("Nenhum evento")
@@ -1210,9 +1237,10 @@ class OperationalMessageProcessorTest {
             assertEquals("HUMAN", db.dao().conversation(chat)?.step)
             assertEquals(HumanWaiting.CONFIRMATION, fake.sent.last().second)
             assertEquals(
-                "O cliente mandou mensagens que o robô não entendeu; a conversa precisa de você (Cliente)",
+                "O cliente mandou mensagens que o robô não entendeu; a conversa precisa de você",
                 settings.lastDiagnostic,
             )
+            assertFalse(settings.lastDiagnostic.contains("Cliente"))
 
             val dupA = "wa:" + "3".repeat(64)
             val dupB = "wa:" + "4".repeat(64)
@@ -1232,9 +1260,10 @@ class OperationalMessageProcessorTest {
             )
             assertTrue(bindings.get(dupA)!!.paused)
             assertEquals(
-                "Cliente ligado a mais de uma conversa; o robô pausou por segurança (Marcos 1)",
+                "Cliente ligado a mais de uma conversa; o robô pausou por segurança",
                 settings.lastDiagnostic,
             )
+            assertFalse(settings.lastDiagnostic.contains("Marcos"))
         } finally {
             settings.setListenerConnected(false)
             settings.clearLocalData()
@@ -1773,7 +1802,7 @@ class OperationalMessageProcessorTest {
             assertTrue("Mensagem própria antiga continua registrada em inbound_events", hasInboundEvent("own-1000"))
             assertTrue(hasInboundEvent("client-1002"))
             assertTrue(fake.sent.isEmpty())
-            assertEquals("Robô desligado; não respondeu (Cliente)", settings.lastDiagnostic)
+            assertEquals("Robô desligado; não respondeu", settings.lastDiagnostic)
 
             // Ao religar o robô global, a conversa segue ativa e responde à próxima mensagem do cliente.
             val clientAt1003 = clientAt1002 + 60_000L
@@ -2068,7 +2097,7 @@ class OperationalMessageProcessorTest {
             assertNull(db.dao().conversation(newChat))
             assertTrue(db.dao().outboxMessages().isEmpty())
             assertTrue(fake.sent.isEmpty())
-            assertEquals("$UNSUPPORTED_ANDROID_ROBOT_MESSAGE (Visitante)", settings.lastDiagnostic)
+            assertEquals(UNSUPPORTED_ANDROID_ROBOT_MESSAGE, settings.lastDiagnostic)
 
             // API 27 (Android 8.1) também recusa sem criar dados.
             settings.diagnostic("Nenhum evento")
@@ -2079,7 +2108,7 @@ class OperationalMessageProcessorTest {
             assertNull(bindings.get(newChat))
             assertEquals(clientsBefore, db.dao().clients().first().size)
             assertTrue(db.dao().outboxMessages().isEmpty())
-            assertEquals("$UNSUPPORTED_ANDROID_ROBOT_MESSAGE (Visitante)", settings.lastDiagnostic)
+            assertEquals(UNSUPPORTED_ANDROID_ROBOT_MESSAGE, settings.lastDiagnostic)
         } finally {
             settings.setListenerConnected(false)
             settings.clearLocalData()
@@ -2256,7 +2285,7 @@ class OperationalMessageProcessorTest {
             assertTrue("Mensagem diferente do barbeiro deve continuar pausando a conversa", bindings.get(chat)!!.paused)
             assertEquals(repliesBeforeBarber, fake.sent.size)
             assertEquals(
-                "Você respondeu nesta conversa; o robô volta nela 1 hora depois da sua última mensagem (Cliente)",
+                "Você respondeu nesta conversa; o robô volta nela 1 hora depois da sua última mensagem",
                 settings.lastDiagnostic,
             )
         } finally {
@@ -2686,7 +2715,7 @@ class OperationalMessageProcessorTest {
             assertNull(proc().process(batch(event("owner-takeover", "Eu te atendo por aqui", own = true, time = t))))
             assertEquals(pausedAt, bindings.get(chat)!!.pausedAt)
             assertEquals(
-                "Você respondeu nesta conversa; o robô volta nela 1 hora depois da sua última mensagem (Cliente)",
+                "Você respondeu nesta conversa; o robô volta nela 1 hora depois da sua última mensagem",
                 settings.lastDiagnostic,
             )
 
@@ -2696,7 +2725,7 @@ class OperationalMessageProcessorTest {
             assertEquals(repliesBefore, fake.sent.size)
             assertTrue(bindings.get(chat)!!.paused)
             assertEquals(
-                "Conversa com o dono; o robô volta 1 hora depois da sua última mensagem, ou quando você devolver (Cliente)",
+                "Conversa com o dono; o robô volta 1 hora depois da sua última mensagem, ou quando você devolver",
                 settings.lastDiagnostic,
             )
 
@@ -3369,7 +3398,7 @@ class OperationalMessageProcessorTest {
             assertEquals("PENDING", pendingAfterReject.state)
             assertEquals(clock + 998L, pendingAfterReject.nextAttemptAt)
             assertNull(db.dao().outboxMessage("reply:rep-rej-c2"))
-            assertEquals("Limite temporário de envio; o robô não respondeu (Cliente)", settings.lastDiagnostic)
+            assertEquals("Limite temporário de envio; o robô não respondeu", settings.lastDiagnostic)
 
             // Quando a cota libera, a repetição ainda não vista reaciona o reset de backoff e despacha a confirmação uma única vez.
             assertEquals(
@@ -3441,7 +3470,7 @@ class OperationalMessageProcessorTest {
             assertEquals(lastProcessedBefore, bindings.get(chat)?.lastProcessedAt)
             assertNull(db.dao().outboxMessage("reply:rep-rej-norm-1"))
             assertNull(db.dao().outboxMessage("reply:rep-rej-norm-2"))
-            assertEquals("Limite temporário de envio; o robô não respondeu (Cliente)", settings.lastDiagnostic)
+            assertEquals("Limite temporário de envio; o robô não respondeu", settings.lastDiagnostic)
 
             assertEquals(
                 OperationalQuotaResult.ALLOWED,

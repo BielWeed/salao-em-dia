@@ -40,9 +40,16 @@ class ReplyContextShadow : ShadowPendingIntent() {
 class ReplyContextTest {
     private val context: Context get() = RuntimeEnvironment.getApplication()
     private val pending get() = PendingIntent.getBroadcast(context, 41, Intent("local.context.reply"), PendingIntent.FLAG_UPDATE_CURRENT)
-    private fun notification(pending: PendingIntent): Notification = Notification.Builder(context, "test")
-        .addAction(Notification.Action.Builder(null, "Responder", pending)
-            .addRemoteInput(RemoteInput.Builder("answer").build()).build()).build()
+    private fun notification(pending: PendingIntent): Notification {
+        shadowOf(pending).setCreatorPackage("com.whatsapp.w4b")
+        return Notification.Builder(context, "test")
+            .addAction(
+                Notification.Action.Builder(null, "Responder", pending)
+                    .setSemanticAction(Notification.Action.SEMANTIC_ACTION_REPLY)
+                    .addRemoteInput(RemoteInput.Builder("answer").build())
+                    .build(),
+            ).build()
+    }
 
     @Test fun `reply provides context and preserves RemoteInput payload`() = runBlocking {
         val pending = pending

@@ -11,6 +11,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 
 @RunWith(RobolectricTestRunner::class)
@@ -66,10 +67,47 @@ class MessagingNotificationTest {
 
     @Test fun `choice only input is not accepted for text reply`() {
         val pending = PendingIntent.getBroadcast(context, 2, Intent("local.test"), PendingIntent.FLAG_UPDATE_CURRENT)
+        shadowOf(pending).setCreatorPackage("com.whatsapp.w4b")
         val input = RemoteInput.Builder("answer").setAllowFreeFormInput(false).setChoices(arrayOf("Sim")).build()
-        val action = Notification.Action.Builder(null, "Responder", pending).addRemoteInput(input).build()
+        val action = Notification.Action.Builder(null, "Responder", pending)
+            .setSemanticAction(Notification.Action.SEMANTIC_ACTION_REPLY)
+            .addRemoteInput(input).build()
         val value = Notification.Builder(context, "test").addAction(action).build()
         assertNull(NotificationParser.replyAction(value))
+    }
+
+    @Test fun `replyAction requires semantic reply whatsapp package current user and non blank result key`() {
+        fun buildReplyNotification(
+            requestCode: Int,
+            creatorPackage: String = "com.whatsapp.w4b",
+            semanticAction: Int = Notification.Action.SEMANTIC_ACTION_REPLY,
+            creatorUid: Int? = null,
+            resultKey: String = "answer",
+            allowFreeForm: Boolean = true,
+        ): Notification {
+            val pending = PendingIntent.getBroadcast(
+                context,
+                requestCode,
+                Intent("local.test.reply.$requestCode"),
+                PendingIntent.FLAG_UPDATE_CURRENT,
+            )
+            val shadow = shadowOf(pending)
+            shadow.setCreatorPackage(creatorPackage)
+            if (creatorUid != null) shadow.setCreatorUid(creatorUid)
+            val input = RemoteInput.Builder(resultKey).setAllowFreeFormInput(allowFreeForm).build()
+            val action = Notification.Action.Builder(null, "Responder", pending)
+                .setSemanticAction(semanticAction)
+                .addRemoteInput(input)
+                .build()
+            return Notification.Builder(context, "test").addAction(action).build()
+        }
+
+        assertNotNull(NotificationParser.replyAction(buildReplyNotification(10)))
+        assertNull(NotificationParser.replyAction(buildReplyNotification(11, creatorPackage = "com.evil.app")))
+        assertNull(NotificationParser.replyAction(buildReplyNotification(12, semanticAction = Notification.Action.SEMANTIC_ACTION_NONE)))
+        assertNull(NotificationParser.replyAction(buildReplyNotification(13, creatorUid = 1_000_000)))
+        assertNull(NotificationParser.replyAction(buildReplyNotification(14, resultKey = "   ")))
+        assertNull(NotificationParser.replyAction(buildReplyNotification(15, allowFreeForm = false)))
     }
 
     @Test fun `real adapter reports unavailable notification and missing action`() = runTest {

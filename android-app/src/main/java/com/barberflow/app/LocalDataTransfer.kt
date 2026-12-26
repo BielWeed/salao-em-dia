@@ -42,6 +42,10 @@ import java.io.OutputStream
 import java.io.OutputStreamWriter
 import java.io.Reader
 import java.io.StringReader
+import java.nio.ByteBuffer
+import java.nio.charset.CharacterCodingException
+import java.nio.charset.CharsetDecoder
+import java.nio.charset.CodingErrorAction
 import java.time.Instant
 import java.time.ZoneId
 import kotlin.coroutines.coroutineContext
@@ -76,6 +80,9 @@ class LocalDataTransfer(
         private const val MIN_SUPPORTED_SCHEMA_VERSION = 2L
         private const val MAX_SUPPORTED_SCHEMA_VERSION = 16L
         private const val STREAM_BUFFER_BYTES = 16 * 1024
+        private const val MAX_RESTORED_NAME_LENGTH = 240
+        private const val MAX_RESTORED_PHONE_LENGTH = 64
+        private const val MAX_RESTORED_TIME_BLOCK_REASON_LENGTH = 300
         // 2100-01-01T00:00:00Z: hora além disso é absurda e faria `ultima + 1` estourar em gravarEscolhaDoDono.
         private const val MAX_OWNER_MARK_AT_MS = 4_102_444_800_000L
         private val WA_CONVERSATION_ID = Regex("wa:[0-9a-f]{64}")
@@ -116,6 +123,10 @@ class LocalDataTransfer(
             prefix to (prefix.dropLast(1) + ';')
         }
 
+        private fun strictUtf8Decoder(): CharsetDecoder = Charsets.UTF_8.newDecoder()
+            .onMalformedInput(CodingErrorAction.REPORT)
+            .onUnmappableCharacter(CodingErrorAction.REPORT)
+
         /** Lê o arquivo de cópia respeitando o teto de 25 MB antes de qualquer alteração local. */
         fun readBackupStream(input: InputStream): String = try {
             input.use { stream ->
@@ -129,10 +140,12 @@ class LocalDataTransfer(
                     }
                     bytes.write(buffer, 0, count)
                 }
-                bytes.toString("UTF-8")
+                strictUtf8Decoder().decode(ByteBuffer.wrap(bytes.toByteArray())).toString()
             }
         } catch (e: BackupValidationException) {
             throw e
+        } catch (e: CharacterCodingException) {
+            throw BackupValidationException(BackupValidationError.CORRUPTED_DATA, cause = e)
         } catch (e: java.io.IOException) {
             throw BackupValidationException(BackupValidationError.READ_FAILED, cause = e)
         } catch (e: SecurityException) {
@@ -475,8 +488,10 @@ class LocalDataTransfer(
      */
     internal fun validateBackupStream(input: InputStream): ValidatedBackup = try {
         val bounded = BoundedInputStream(input, MAX_RESTORE_BYTES)
-        val reader = BufferedReader(InputStreamReader(bounded, Charsets.UTF_8), STREAM_BUFFER_BYTES)
+        val reader = BufferedReader(InputStreamReader(bounded, strictUtf8Decoder()), STREAM_BUFFER_BYTES)
         parseAndValidateReader(reader)
+    } catch (e: CharacterCodingException) {
+        throw BackupValidationException(BackupValidationError.CORRUPTED_DATA, cause = e)
     } catch (oom: OutOfMemoryError) {
         throw BackupValidationException(BackupValidationError.OUT_OF_MEMORY, cause = oom)
     }
@@ -580,6 +595,8 @@ class LocalDataTransfer(
             val stream = JsonStream(JsonReader(inputReader))
             val firstToken = try {
                 stream.peek()
+            } catch (e: CharacterCodingException) {
+                throw BackupValidationException(BackupValidationError.CORRUPTED_DATA, cause = e)
             } catch (e: MalformedJsonException) {
                 throw BackupValidationException(BackupValidationError.NOT_BARBER_FLOW, cause = e)
             } catch (e: EOFException) {
@@ -770,6 +787,8 @@ class LocalDataTransfer(
                 stream.peek()
             } catch (e: BackupValidationException) {
                 throw e
+            } catch (e: CharacterCodingException) {
+                throw BackupValidationException(BackupValidationError.CORRUPTED_DATA, cause = e)
             } catch (e: MalformedJsonException) {
                 throw BackupValidationException(trailingError, cause = e)
             } catch (e: java.io.IOException) {
@@ -815,6 +834,8 @@ class LocalDataTransfer(
             return buildValidatedBackup(parsedTables, ownerMarks, if (seenSettings) permitirEncaixe else null, nowMs, resolvedVersion, exportedAtMs, restorableCount)
         } catch (e: BackupValidationException) {
             throw e
+        } catch (e: CharacterCodingException) {
+            throw BackupValidationException(BackupValidationError.CORRUPTED_DATA, cause = e)
         } catch (oom: OutOfMemoryError) {
             throw BackupValidationException(BackupValidationError.OUT_OF_MEMORY, cause = oom)
         } catch (e: MalformedJsonException) {
@@ -1225,15 +1246,18 @@ class LocalDataTransfer(
     private fun readServiceRow(stream: JsonStream): ServiceEntity {
         require(stream.peek() == JsonToken.BEGIN_OBJECT) { "Invalid backup row" }
         stream.beginObject()
+        val seenKeys = HashSet<String>()
         var id: String? = null
         var name: String? = null
         var durationMinutes: Int? = null
         var priceCents: Long? = null
         var active: Boolean? = null
         while (stream.hasNext()) {
-            when (stream.nextName()) {
+            val fieldName = stream.nextName()
+            require(seenKeys.add(fieldName)) { "Duplicate backup field" }
+            when (fieldName) {
                 "id" -> id = readStrictString(stream, "id")
-                "name" -> name = readStrictString(stream, "name")
+                "name" -> name = readStrictString(stream, "name", maxLength = MAX_RESTORED_NAME_LENGTH)
                 "durationMinutes" -> durationMinutes = readStrictInt(stream, "durationMinutes")
                 "priceCents" -> priceCents = readStrictLong(stream, "priceCents")
                 "active" -> active = readStrictFlag(stream, "active")
@@ -1253,13 +1277,16 @@ class LocalDataTransfer(
     private fun readProfessionalRow(stream: JsonStream): ProfessionalEntity {
         require(stream.peek() == JsonToken.BEGIN_OBJECT) { "Invalid backup row" }
         stream.beginObject()
+        val seenKeys = HashSet<String>()
         var id: String? = null
         var name: String? = null
         var active: Boolean? = null
         while (stream.hasNext()) {
-            when (stream.nextName()) {
+            val fieldName = stream.nextName()
+            require(seenKeys.add(fieldName)) { "Duplicate backup field" }
+            when (fieldName) {
                 "id" -> id = readStrictString(stream, "id")
-                "name" -> name = readStrictString(stream, "name")
+                "name" -> name = readStrictString(stream, "name", maxLength = MAX_RESTORED_NAME_LENGTH)
                 "active" -> active = readStrictFlag(stream, "active")
                 else -> stream.skipValue()
             }
@@ -1275,10 +1302,13 @@ class LocalDataTransfer(
     private fun readProfessionalServiceRow(stream: JsonStream): ProfessionalServiceEntity {
         require(stream.peek() == JsonToken.BEGIN_OBJECT) { "Invalid backup row" }
         stream.beginObject()
+        val seenKeys = HashSet<String>()
         var professionalId: String? = null
         var serviceId: String? = null
         while (stream.hasNext()) {
-            when (stream.nextName()) {
+            val fieldName = stream.nextName()
+            require(seenKeys.add(fieldName)) { "Duplicate backup field" }
+            when (fieldName) {
                 "professionalId" -> professionalId = readStrictString(stream, "professionalId")
                 "serviceId" -> serviceId = readStrictString(stream, "serviceId")
                 else -> stream.skipValue()
@@ -1294,16 +1324,19 @@ class LocalDataTransfer(
     private fun readClientRow(stream: JsonStream): ClientEntity {
         require(stream.peek() == JsonToken.BEGIN_OBJECT) { "Invalid backup row" }
         stream.beginObject()
+        val seenKeys = HashSet<String>()
         var id: String? = null
         var name: String? = null
         var phone: String? = null
         var source: String? = null
         var nameConfirmed = true
         while (stream.hasNext()) {
-            when (stream.nextName()) {
+            val fieldName = stream.nextName()
+            require(seenKeys.add(fieldName)) { "Duplicate backup field" }
+            when (fieldName) {
                 "id" -> id = readStrictString(stream, "id")
-                "name" -> name = readStrictString(stream, "name")
-                "phone" -> phone = readStrictString(stream, "phone", allowBlank = true)
+                "name" -> name = readStrictString(stream, "name", maxLength = MAX_RESTORED_NAME_LENGTH)
+                "phone" -> phone = readStrictString(stream, "phone", allowBlank = true, maxLength = MAX_RESTORED_PHONE_LENGTH)
                 "source" -> {
                     source = if (skipIfNull(stream)) {
                         null
@@ -1330,13 +1363,16 @@ class LocalDataTransfer(
     private fun readWorkingHoursRow(stream: JsonStream): WorkingHoursEntity {
         require(stream.peek() == JsonToken.BEGIN_OBJECT) { "Invalid backup row" }
         stream.beginObject()
+        val seenKeys = HashSet<String>()
         var id: String? = null
         var professionalId: String? = null
         var dayOfWeek: Int? = null
         var startMinute: Int? = null
         var endMinute: Int? = null
         while (stream.hasNext()) {
-            when (stream.nextName()) {
+            val fieldName = stream.nextName()
+            require(seenKeys.add(fieldName)) { "Duplicate backup field" }
+            when (fieldName) {
                 "id" -> id = readStrictString(stream, "id")
                 "professionalId" -> professionalId = readStrictString(stream, "professionalId")
                 "dayOfWeek" -> dayOfWeek = readStrictInt(stream, "dayOfWeek")
@@ -1358,18 +1394,21 @@ class LocalDataTransfer(
     private fun readTimeBlockRow(stream: JsonStream): TimeBlockEntity {
         require(stream.peek() == JsonToken.BEGIN_OBJECT) { "Invalid backup row" }
         stream.beginObject()
+        val seenKeys = HashSet<String>()
         var id: String? = null
         var professionalId: String? = null
         var startsAtEpochMs: Long? = null
         var endsAtEpochMs: Long? = null
         var reason: String? = null
         while (stream.hasNext()) {
-            when (stream.nextName()) {
+            val fieldName = stream.nextName()
+            require(seenKeys.add(fieldName)) { "Duplicate backup field" }
+            when (fieldName) {
                 "id" -> id = readStrictString(stream, "id")
                 "professionalId" -> professionalId = readStrictString(stream, "professionalId")
                 "startsAtEpochMs" -> startsAtEpochMs = readStrictLong(stream, "startsAtEpochMs")
                 "endsAtEpochMs" -> endsAtEpochMs = readStrictLong(stream, "endsAtEpochMs")
-                "reason" -> reason = readStrictString(stream, "reason", allowBlank = true)
+                "reason" -> reason = readStrictString(stream, "reason", allowBlank = true, maxLength = MAX_RESTORED_TIME_BLOCK_REASON_LENGTH)
                 else -> stream.skipValue()
             }
         }
@@ -1386,6 +1425,7 @@ class LocalDataTransfer(
     private fun readAppointmentRow(stream: JsonStream): RawAppointment {
         require(stream.peek() == JsonToken.BEGIN_OBJECT) { "Invalid backup row" }
         stream.beginObject()
+        val seenKeys = HashSet<String>()
         var id: String? = null
         var clientId: String? = null
         var professionalId: String? = null
@@ -1396,7 +1436,9 @@ class LocalDataTransfer(
         var priceCents: Long? = null
         var priceFrozen: Boolean? = null
         while (stream.hasNext()) {
-            when (stream.nextName()) {
+            val fieldName = stream.nextName()
+            require(seenKeys.add(fieldName)) { "Duplicate backup field" }
+            when (fieldName) {
                 "id" -> id = readStrictString(stream, "id")
                 "clientId" -> clientId = readStrictString(stream, "clientId")
                 "professionalId" -> professionalId = readStrictString(stream, "professionalId")
@@ -1441,11 +1483,14 @@ class LocalDataTransfer(
     private fun readBotSettingsRow(stream: JsonStream): BotSettingsEntity {
         require(stream.peek() == JsonToken.BEGIN_OBJECT) { "Invalid backup row" }
         stream.beginObject()
+        val seenKeys = HashSet<String>()
         var singleton: Long? = null
         var pausedPresent = false
         var timezone: String? = null
         while (stream.hasNext()) {
-            when (stream.nextName()) {
+            val fieldName = stream.nextName()
+            require(seenKeys.add(fieldName)) { "Duplicate backup field" }
+            when (fieldName) {
                 "singleton" -> singleton = readStrictLong(stream, "singleton")
                 "paused" -> {
                     readStrictFlag(stream, "paused") // Validate the stored value even though restored automation always stays paused.
@@ -1474,6 +1519,7 @@ class LocalDataTransfer(
     ): RawBinding? {
         require(stream.peek() == JsonToken.BEGIN_OBJECT) { "Invalid backup row" }
         stream.beginObject()
+        val seenKeys = HashSet<String>()
         var conversationId: String? = null
         var displayLabel: String? = null
         var clientId: String? = null
@@ -1485,7 +1531,9 @@ class LocalDataTransfer(
         var invalidStreak = 0
         var pausedAt: Long? = null
         while (stream.hasNext()) {
-            when (stream.nextName()) {
+            val fieldName = stream.nextName()
+            require(seenKeys.add(fieldName)) { "Duplicate backup field" }
+            when (fieldName) {
                 "conversationId" -> conversationId = readStrictString(stream, "conversationId")
                 "displayLabel" -> displayLabel = readStrictString(stream, "displayLabel", allowBlank = true).take(120)
                 "clientId" -> {
@@ -1506,9 +1554,33 @@ class LocalDataTransfer(
                         lastSeenAt = parsedLastSeenAt.coerceAtMost(nowMs)
                     }
                 }
-                "automationSince" -> automationSince = if (skipIfNull(stream)) 0L else readStrictLong(stream, "automationSince")
-                "lastProcessedAt" -> lastProcessedAt = if (skipIfNull(stream)) 0L else readStrictLong(stream, "lastProcessedAt")
-                "invalidStreak" -> invalidStreak = if (skipIfNull(stream)) 0 else readStrictInt(stream, "invalidStreak")
+                "automationSince" -> {
+                    if (skipIfNull(stream)) {
+                        automationSince = 0L
+                    } else {
+                        val parsedAutomationSince = readStrictLong(stream, "automationSince")
+                        require(parsedAutomationSince >= 0L) { "Invalid automationSince" }
+                        automationSince = parsedAutomationSince
+                    }
+                }
+                "lastProcessedAt" -> {
+                    if (skipIfNull(stream)) {
+                        lastProcessedAt = 0L
+                    } else {
+                        val parsedLastProcessedAt = readStrictLong(stream, "lastProcessedAt")
+                        require(parsedLastProcessedAt >= 0L) { "Invalid lastProcessedAt" }
+                        lastProcessedAt = parsedLastProcessedAt
+                    }
+                }
+                "invalidStreak" -> {
+                    if (skipIfNull(stream)) {
+                        invalidStreak = 0
+                    } else {
+                        val parsedInvalidStreak = readStrictInt(stream, "invalidStreak")
+                        require(parsedInvalidStreak >= 0) { "Invalid invalidStreak" }
+                        invalidStreak = parsedInvalidStreak
+                    }
+                }
                 "pausedAt" -> {
                     if (skipIfNull(stream)) {
                         pausedAt = null
@@ -1551,12 +1623,15 @@ class LocalDataTransfer(
                 continue
             }
             stream.beginObject()
+            val seenKeys = HashSet<String>()
             var conversationId: String? = null
             var clientId: String? = null
             var step: String? = null
             var updatedAt: Long? = null
             while (stream.hasNext()) {
-                when (stream.nextName()) {
+                val fieldName = stream.nextName()
+                require(seenKeys.add(fieldName)) { "Duplicate backup field" }
+                when (fieldName) {
                     "conversationId" -> {
                         conversationId = if (stream.peek() == JsonToken.STRING) {
                             stream.nextString()
@@ -1613,6 +1688,7 @@ class LocalDataTransfer(
     private fun readConversationPreferencesRow(stream: JsonStream): ConversationPreferencesEntity {
         require(stream.peek() == JsonToken.BEGIN_OBJECT) { "Invalid backup row" }
         stream.beginObject()
+        val seenKeys = HashSet<String>()
         val defaults = ConversationPreferencesEntity()
         var singleton: Long? = null
         var timeoutMinutes = defaults.timeoutMinutes
@@ -1629,7 +1705,9 @@ class LocalDataTransfer(
         var paymentMode = defaults.paymentMode
         var pixKey = defaults.pixKey
         while (stream.hasNext()) {
-            when (stream.nextName()) {
+            val fieldName = stream.nextName()
+            require(seenKeys.add(fieldName)) { "Duplicate backup field" }
+            when (fieldName) {
                 "singleton" -> singleton = readStrictLong(stream, "singleton")
                 "timeoutMinutes" -> if (!skipIfNull(stream)) timeoutMinutes = readStrictInt(stream, "timeoutMinutes")
                 "greeting" -> if (!skipIfNull(stream)) greeting = readStrictString(stream, "greeting")
@@ -1675,13 +1753,16 @@ class LocalDataTransfer(
     private fun validateConversationMetricsRow(stream: JsonStream, seenSources: MutableSet<String>) {
         require(stream.peek() == JsonToken.BEGIN_OBJECT) { "Invalid backup row" }
         stream.beginObject()
+        val seenKeys = HashSet<String>()
         var source: String? = null
         var started: Long? = null
         var completed: Long? = null
         var failed: Long? = null
         var human: Long? = null
         while (stream.hasNext()) {
-            when (stream.nextName()) {
+            val fieldName = stream.nextName()
+            require(seenKeys.add(fieldName)) { "Duplicate backup field" }
+            when (fieldName) {
                 "source" -> source = readStrictString(stream, "source")
                 "started" -> started = readStrictLong(stream, "started")
                 "completed" -> completed = readStrictLong(stream, "completed")
@@ -1709,9 +1790,12 @@ class LocalDataTransfer(
         if (skipIfNull(stream)) return null
         require(stream.peek() == JsonToken.BEGIN_OBJECT) { "Invalid backup settings" }
         stream.beginObject()
+        val seenKeys = HashSet<String>()
         var permitirEncaixe: Boolean? = null
         while (stream.hasNext()) {
-            when (stream.nextName()) {
+            val fieldName = stream.nextName()
+            require(seenKeys.add(fieldName)) { "Duplicate backup field" }
+            when (fieldName) {
                 "permitirEncaixe" -> {
                     permitirEncaixe = if (skipIfNull(stream)) {
                         null
@@ -1742,10 +1826,13 @@ class LocalDataTransfer(
             countRestorableRow()
             require(stream.peek() == JsonToken.BEGIN_OBJECT) { "Invalid backup ownerMark row" }
             stream.beginObject()
+            val seenFields = HashSet<String>()
             var key: String? = null
             var at: Long? = null
             while (stream.hasNext()) {
-                when (stream.nextName()) {
+                val fieldName = stream.nextName()
+                require(seenFields.add(fieldName)) { "Duplicate backup field" }
+                when (fieldName) {
                     "key" -> key = readStrictString(stream, "key")
                     "at" -> {
                         val parsedAt = readStrictLong(stream, "at")
@@ -1812,12 +1899,18 @@ class LocalDataTransfer(
     private fun <T> requireField(value: T?, fieldName: String): T =
         value ?: throw IllegalArgumentException("Missing field: $fieldName")
 
-    private fun readStrictString(stream: JsonStream, fieldName: String, allowBlank: Boolean = false): String {
+    private fun readStrictString(
+        stream: JsonStream,
+        fieldName: String,
+        allowBlank: Boolean = false,
+        maxLength: Int = Int.MAX_VALUE,
+    ): String {
         if (stream.peek() != JsonToken.STRING) {
             throw IllegalArgumentException("Invalid text field: $fieldName")
         }
         val value = stream.nextString()
         require(allowBlank || value.isNotBlank()) { "Invalid text field: $fieldName" }
+        require(value.length <= maxLength) { "Invalid text field: $fieldName" }
         return value
     }
 
