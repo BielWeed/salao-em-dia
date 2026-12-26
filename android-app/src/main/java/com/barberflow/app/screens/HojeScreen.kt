@@ -239,6 +239,8 @@ internal fun HojeScreen(db: AppDatabase, data: AppData, host: ScreenHost) {
                     totalAppointments = view.totalAppointments,
                     expectedRevenueLabel = view.expectedRevenueLabel,
                     progress = view.progress,
+                    appointmentsLoaded = data.appointmentsLoaded,
+                    servicesLoaded = data.servicesLoaded,
                 )
             }
 
@@ -249,16 +251,18 @@ internal fun HojeScreen(db: AppDatabase, data: AppData, host: ScreenHost) {
                 )
             }
 
-            if (view.upcoming.isEmpty()) {
-                item(key = "empty") {
-                    EmptyUpcomingCard(hasAppointmentsToday = view.totalAppointments > 0)
-                }
-            } else {
-                items(items = view.upcoming, key = { it.appointmentId }) { appointment ->
-                    UpcomingAppointmentCard(
-                        item = appointment,
-                        onClick = { host.onOpenAppointment(appointment.appointmentId) },
-                    )
+            if (data.appointmentsLoaded) {
+                if (view.upcoming.isEmpty()) {
+                    item(key = "empty") {
+                        EmptyUpcomingCard(hasAppointmentsToday = view.totalAppointments > 0)
+                    }
+                } else {
+                    items(items = view.upcoming, key = { it.appointmentId }) { appointment ->
+                        UpcomingAppointmentCard(
+                            item = appointment,
+                            onClick = { host.onOpenAppointment(appointment.appointmentId) },
+                        )
+                    }
                 }
             }
         }
@@ -882,8 +886,14 @@ private fun SummaryDarkCard(
     totalAppointments: Int,
     expectedRevenueLabel: String,
     progress: DayProgress,
+    appointmentsLoaded: Boolean = true,
+    servicesLoaded: Boolean = true,
 ) {
-    val revenueStyle = if (expectedRevenueLabel.length >= 10) {
+    val appointmentsText = if (appointmentsLoaded) totalAppointments.toString() else "—"
+    val revenueText = if (appointmentsLoaded && servicesLoaded) expectedRevenueLabel else "—"
+    val progressLabel = if (appointmentsLoaded) progress.label else "Carregando…"
+    val progressFraction = if (appointmentsLoaded) progress.fraction else 0f
+    val revenueStyle = if (revenueText.length >= 10) {
         MaterialTheme.typography.headlineSmall
     } else {
         MaterialTheme.typography.displayMedium
@@ -892,7 +902,6 @@ private fun SummaryDarkCard(
     val revenueLabel = "PREVISTO NO DIA"
     val labelStyle = MaterialTheme.typography.labelSmall
     val appointmentsStyle = MaterialTheme.typography.displayLarge
-    val appointmentsText = totalAppointments.toString()
     val textMeasurer = rememberTextMeasurer()
     val density = LocalDensity.current
 
@@ -908,14 +917,14 @@ private fun SummaryDarkCard(
                 val columnsWidthPx = (fullWidthPx - dividerWidthPx).coerceAtLeast(0)
                 val leftColumnWidthPx = (columnsWidthPx * 0.95f / 2.10f).toInt().coerceAtLeast(0)
                 val rightColumnWidthPx = (columnsWidthPx * 1.15f / 2.10f).toInt().coerceAtLeast(0)
-                val revenueNumberToken = expectedRevenueLabel.substringAfterLast(' ')
+                val revenueNumberToken = revenueText.substringAfterLast(' ')
 
                 val fitsSideBySide = remember(
                     textMeasurer,
                     appointmentsLabel,
                     revenueLabel,
                     appointmentsText,
-                    expectedRevenueLabel,
+                    revenueText,
                     labelStyle,
                     appointmentsStyle,
                     revenueStyle,
@@ -954,7 +963,7 @@ private fun SummaryDarkCard(
                             density = density,
                         ).hasVisualOverflow
                         val revenueFits = !textMeasurer.measure(
-                            text = expectedRevenueLabel,
+                            text = revenueText,
                             style = revenueStyle,
                             maxLines = 2,
                             constraints = Constraints(maxWidth = rightColumnWidthPx),
@@ -1017,7 +1026,7 @@ private fun SummaryDarkCard(
                                 color = BarberColors.DarkCardLabel,
                             )
                             Text(
-                                text = expectedRevenueLabel,
+                                text = revenueText,
                                 style = revenueStyle,
                                 color = Color.White,
                                 modifier = Modifier.padding(bottom = 4.dp),
@@ -1043,13 +1052,13 @@ private fun SummaryDarkCard(
                     }
                     val fittedRevenueStyle = remember(
                         textMeasurer,
-                        expectedRevenueLabel,
+                        revenueText,
                         revenueStyle,
                         fullWidthPx,
                         density,
                     ) {
                         fitTextStyleToWidth(
-                            text = expectedRevenueLabel,
+                            text = revenueText,
                             baseStyle = revenueStyle,
                             maxWidthPx = fullWidthPx,
                             textMeasurer = textMeasurer,
@@ -1094,7 +1103,7 @@ private fun SummaryDarkCard(
                             )
                             Spacer(Modifier.height(4.dp))
                             Text(
-                                text = expectedRevenueLabel,
+                                text = revenueText,
                                 style = fittedRevenueStyle,
                                 color = Color.White,
                                 modifier = Modifier.padding(bottom = 4.dp),
@@ -1111,11 +1120,11 @@ private fun SummaryDarkCard(
                     .clip(CircleShape)
                     .background(DarkCardTrack),
             ) {
-                if (progress.fraction > 0f) {
+                if (progressFraction > 0f) {
                     Box(
                         Modifier
                             .fillMaxHeight()
-                            .fillMaxWidth(progress.fraction)
+                            .fillMaxWidth(progressFraction)
                             .clip(CircleShape)
                             .background(BarberColors.DarkCardBar),
                     )
@@ -1123,7 +1132,7 @@ private fun SummaryDarkCard(
             }
             Spacer(Modifier.height(10.dp))
             Text(
-                text = progress.label,
+                text = progressLabel,
                 style = MaterialTheme.typography.bodySmall,
                 color = BarberColors.DarkCardLabel,
             )

@@ -52,7 +52,8 @@ import java.time.Duration
  * ([FreshSandboxRunner]): o Compose guarda o Looper do primeiro teste num estado estático e, nos testes
  * seguintes, a tela deixaria de recompor depois do primeiro toque.
  */
-// Testes de tela próprios do Salão em Dia, separados do ShellInteractionTest: o Robolectric guarda no
+// Testes de tela próprios do Salão em Dia, separados de ShellAgendaEInstalacaoInteractionTest e
+// ShellFluxosERotacaoInteractionTest: o Robolectric guarda no
 // máximo (SDKs suportados × 3) sandboxes e o FreshSandboxRunner cria um por teste; acima disso o
 // sandbox da classe é descartado antes do fim e o fechamento da classe falha (RejectedExecutionException).
 @RunWith(FreshSandboxRunner::class)

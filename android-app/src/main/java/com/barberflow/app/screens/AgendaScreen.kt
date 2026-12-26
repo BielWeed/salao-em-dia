@@ -236,18 +236,22 @@ internal fun AgendaScreen(db: AppDatabase, data: AppData, host: ScreenHost) {
         data.workingHours,
         data.timeBlocks,
         data.appointments,
+        data.appointmentsLoaded,
+        data.workingHoursLoaded,
+        data.timeBlocksLoaded,
         permitirEncaixe,
     ) {
-        if (viewMode == AgendaViewMode.DAY) {
+        if (viewMode == AgendaViewMode.DAY && data.appointmentsLoaded) {
+            val canShowFreeSlots = data.workingHoursLoaded && data.timeBlocksLoaded
             buildDayTimeline(
                 dayAppointments = periodAppointments,
                 date = selectedDate,
-                focusedProfessionalId = focusedProfessionalId,
+                focusedProfessionalId = if (canShowFreeSlots) focusedProfessionalId else null,
                 activeServiceDurationsMs = activeDurationsMs,
                 nowEpochMs = nowEpochMs,
                 zone = zone,
-                workingHours = data.workingHours,
-                blocks = data.timeBlocks,
+                workingHours = if (canShowFreeSlots) data.workingHours else emptyList(),
+                blocks = if (canShowFreeSlots) data.timeBlocks else emptyList(),
                 allAppointments = data.appointments,
                 permitirEncaixe = permitirEncaixe,
             )
@@ -452,7 +456,7 @@ internal fun AgendaScreen(db: AppDatabase, data: AppData, host: ScreenHost) {
             }
 
             if (viewMode == AgendaViewMode.DAY) {
-                if (dayTimeline.isEmpty()) {
+                if (data.appointmentsLoaded && dayTimeline.isEmpty()) {
                     item(key = "empty-day") {
                         EmptyAgendaCard("Nenhum agendamento neste dia.")
                     }
@@ -490,11 +494,11 @@ internal fun AgendaScreen(db: AppDatabase, data: AppData, host: ScreenHost) {
                     }
                 }
             } else {
-                if (weekGroups.isEmpty()) {
+                if (data.appointmentsLoaded && weekGroups.isEmpty()) {
                     item(key = "empty-week") {
                         EmptyAgendaCard("Nenhum agendamento nesta semana.")
                     }
-                } else {
+                } else if (data.appointmentsLoaded) {
                     weekGroups.forEach { (date, dayItems) ->
                         item(key = "week-day-$date") {
                             AgendaSectionLabel(

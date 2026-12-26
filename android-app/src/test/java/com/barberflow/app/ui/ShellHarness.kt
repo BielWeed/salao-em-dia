@@ -38,6 +38,7 @@ import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
+import org.junit.Assume
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -48,6 +49,8 @@ import org.robolectric.android.controller.ActivityController
 import org.robolectric.shadows.ShadowDialog
 import org.robolectric.annotation.Config
 import java.time.Duration
+import java.time.ZoneId
+import java.time.ZonedDateTime
 
 /** Activity de teste: sobe o app inteiro no estado pedido, como a MainActivity faz com o banco real. */
 class ShellTestActivity : ComponentActivity() {
@@ -207,6 +210,13 @@ abstract class ShellHarness {
     protected fun relaunch(state: AppNavigationState?): ShellTestActivity {
         controller?.let { runCatching { it.pause().stop().destroy() } }
         return launch(state)
+    }
+
+    /** Perto da meia-noite o 'hoje' do teste e o do app podem divergir: pula o teste nessa janela. */
+    protected fun assumeNotNearMidnight(zone: ZoneId) {
+        val now = ZonedDateTime.now(zone)
+        val minutesToMidnight = Duration.between(now, now.toLocalDate().plusDays(1).atStartOfDay(zone)).toMinutes()
+        Assume.assumeTrue("perto da meia-noite o 'hoje' do teste e o do app podem divergir", minutesToMidnight > 20)
     }
 }
 

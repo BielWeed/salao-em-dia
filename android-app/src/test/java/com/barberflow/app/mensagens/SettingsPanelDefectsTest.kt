@@ -760,6 +760,8 @@ class SettingsPanelDefectsTest : ShellHarness() {
         val systemZone = ZoneId.systemDefault()
         val otherZone = listOf(ZoneId.of("Pacific/Kiritimati"), ZoneId.of("Etc/GMT+12"))
             .first { LocalDate.now(it) != LocalDate.now(systemZone) }
+        assumeNotNearMidnight(systemZone)
+        assumeNotNearMidnight(otherZone)
         val formatter = DateTimeFormatter.ofPattern("dd/MM")
         val expectedTomorrow = LocalDate.now(otherZone).plusDays(1).format(formatter)
         val systemTomorrow = LocalDate.now(systemZone).plusDays(1).format(formatter)

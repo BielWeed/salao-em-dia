@@ -23,7 +23,8 @@ import org.robolectric.annotation.Config
 
 /**
  * Sobe o app de verdade (Robolectric) em cada destino e confere o que aparece: abrir sem quebrar e mostrar a tela
- * certa. Sem interação (a primeira composição basta); toque, voltar e rotação estão em [ShellInteractionTest].
+ * certa. Sem interação (a primeira composição basta); toque, voltar e rotação estão em
+ * [ShellAgendaEInstalacaoInteractionTest] e [ShellFluxosERotacaoInteractionTest].
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])

@@ -162,7 +162,7 @@ internal fun EscolherClienteConteudo(
 ) {
     val cores = MaterialTheme.colorScheme
     val scrollState = rememberScrollState()
-    val confirmarHabilitado = !ocupado && escolhido != null
+    val confirmarHabilitado = !ocupado && escolhido != null && candidatos.any { it.id == escolhido }
     BoxWithConstraints(Modifier.fillMaxWidth().ladosLivres().navigationBarsPadding()) {
         val alturaDisponivel = maxHeight
         val escala = LocalDensity.current.fontScale

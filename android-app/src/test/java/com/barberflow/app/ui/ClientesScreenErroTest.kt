@@ -17,8 +17,9 @@ import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * A tela Clientes quando só a leitura das conversas falha (02d): o cartão no alto e a lista continua, sem afirmar nada que
- * venha das conversas. Fica fora de [ClientesScreenTest] porque o [FreshSandboxRunner] não aguenta classe grande: passando do
- * cache de sandboxes do Robolectric (3 por SDK), o encerramento da classe falha.
+ * venha das conversas. Fica fora de [ClientesScreenListaEFiltrosTest] e [ClientesScreenComVoceERebindTest] porque o
+ * [FreshSandboxRunner] não aguenta classe grande: passando do cache de sandboxes do Robolectric (3 por SDK), o encerramento
+ * da classe falha.
  */
 @RunWith(FreshSandboxRunner::class)
 @Config(sdk = [34], qualifiers = "w360dp-h800dp-xhdpi")

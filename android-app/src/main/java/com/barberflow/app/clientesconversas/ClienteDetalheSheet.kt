@@ -437,6 +437,9 @@ internal fun ClienteDetalheSheet(
     var falhaSeqAoIniciar by rememberSaveable { mutableIntStateOf(0) }
 
     val itens = (detalhe.whatsapp as? BlocoWhatsApp.Conversas)?.itens.orEmpty()
+    val candidatosEscolha = remember(candidatos, detalhe.clientId) {
+        candidatos.filter { it.id != detalhe.clientId }
+    }
     val conversaEmFoco = (escolhendo ?: corrigindo)?.let { id -> itens.firstOrNull { it.id == id } }
     // A conversa em foco sumiu (outra tela mexeu nela): a folha volta ao detalhe em vez de mostrar uma conversa que não existe.
     val etapa = when {
@@ -452,6 +455,26 @@ internal fun ClienteDetalheSheet(
             escolhido = null
             corrigindo = null
             separando = null
+        }
+    }
+    LaunchedEffect(dadosCarregados, pedindoBloquear, detalhe.bloquearConversaIds) {
+        if (dadosCarregados && pedindoBloquear && detalhe.bloquearConversaIds.isEmpty()) {
+            pedindoBloquear = false
+        }
+    }
+    LaunchedEffect(dadosCarregados, pedindoDesbloquear, detalhe.desbloquearConversaIds, detalhe.desbloquearPedeConfirmacao) {
+        if (dadosCarregados && pedindoDesbloquear && (detalhe.desbloquearConversaIds.isEmpty() || !detalhe.desbloquearPedeConfirmacao)) {
+            pedindoDesbloquear = false
+        }
+    }
+    LaunchedEffect(dadosCarregados, separando, itens) {
+        if (dadosCarregados && separando != null && itens.none { it.id == separando }) {
+            separando = null
+        }
+    }
+    LaunchedEffect(dadosCarregados, etapa, escolhido, candidatosEscolha) {
+        if (dadosCarregados && etapa == Etapa.ESCOLHER && escolhido != null && candidatosEscolha.none { it.id == escolhido }) {
+            escolhido = null
         }
     }
 
@@ -559,7 +582,7 @@ internal fun ClienteDetalheSheet(
             passoAnterior = when (etapa) {
                 Etapa.DETALHE -> null
                 Etapa.CORRIGIR -> ({ erro = null; corrigindo = null })
-                Etapa.ESCOLHER -> ({ erro = null; escolhendo = null })
+                Etapa.ESCOLHER -> ({ erro = null; escolhido = null; escolhendo = null })
             },
         )
         when (etapa) {
@@ -647,13 +670,14 @@ internal fun ClienteDetalheSheet(
                 val id = requireNotNull(escolhendo)
                 EscolherClienteConteudo(
                     titulo = if (corrigindo != null) ClientesTextos.OUTRO_CLIENTE else ClientesTextos.BOTAO_JA_TENHO,
-                    candidatos = candidatos.filter { it.id != detalhe.clientId },
+                    candidatos = candidatosEscolha,
                     escolhido = escolhido,
                     ocupado = host.busy,
                     erro = erro,
                     onEscolher = { escolhido = it },
                     onVoltar = {
                         erro = null
+                        escolhido = null
                         escolhendo = null
                     },
                     onConfirmar = confirmar@{

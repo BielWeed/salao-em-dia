@@ -150,6 +150,11 @@ internal fun ClienteEditarSheet(
     // A recusa de agora (dentro da transação) vale mais que a que a folha calculou ao abrir.
     var recusaAgora by rememberSaveable { mutableStateOf<String?>(null) }
     val recusa = recusaAgora ?: textoRemocaoRecusada(remocao, zone, nowEpochMs)
+    LaunchedEffect(cliente?.id, recusa) {
+        if (confirmandoRemocao && (cliente == null || recusa != null)) {
+            confirmandoRemocao = false
+        }
+    }
     // Ação iniciada por esta folha: após giro, fecha quando o banco refletir a gravação ou traz a falha/recusa para dentro dela.
     var salvandoAcao by rememberSaveable { mutableStateOf<String?>(null) }
     var salvandoAlvoId by rememberSaveable { mutableStateOf<String?>(null) }

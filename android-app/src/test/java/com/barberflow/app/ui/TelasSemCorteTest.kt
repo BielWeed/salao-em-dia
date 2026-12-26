@@ -48,6 +48,7 @@ import com.barberflow.app.screens.ScreenHost
 import com.barberflow.app.screens.hojeNowEpochMs
 import com.barberflow.app.ui.shell.BarbeariaSection
 import com.barberflow.app.ui.shell.SubHeader
+import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
 import kotlinx.coroutines.CoroutineScope
@@ -454,7 +455,8 @@ class TelasSemCorteTest : ClientesHarness() {
     private fun medeHistoricoExpandido(onde: String) {
         val aberto = abreBanco()
         val agoraReal = System.currentTimeMillis()
-        val eventoAnoAnterior = ms(LocalDate.of(2025, 12, 26), 11, 0)
+        val anoAnterior = Instant.ofEpochMilli(agoraReal).atZone(fuso).year - 1
+        val eventoAnoAnterior = ms(LocalDate.of(anoAnterior, 12, 26), 11, 0)
         val rotuloAnoAnterior = formatHistoryDateTime(eventoAnoAnterior, fuso, agoraReal)
         runBlocking {
             val dao = aberto.dao()

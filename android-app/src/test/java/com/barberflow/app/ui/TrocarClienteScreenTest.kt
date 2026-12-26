@@ -122,6 +122,7 @@ class TrocarClienteScreenTest : ShellHarness() {
     }
 
     @Test fun `tapping Trocar cliente, picking another client and confirming moves the appointment in the database`() {
+        assumeNotNearMidnight(zone)
         val today = LocalDate.now(zone)
         val start = today.atTime(12, 0).atZone(zone).toInstant().toEpochMilli()
         val end = start + 1_800_000L
@@ -167,6 +168,7 @@ class TrocarClienteScreenTest : ShellHarness() {
     }
 
     @Test fun `tapping Cancelar in the confirmation dialog keeps the original client unchanged`() {
+        assumeNotNearMidnight(zone)
         val today = LocalDate.now(zone)
         val start = today.atTime(12, 0).atZone(zone).toInstant().toEpochMilli()
         val end = start + 1_800_000L
@@ -201,6 +203,7 @@ class TrocarClienteScreenTest : ShellHarness() {
     }
 
     @Test fun `search box appears when there are more than 8 registered clients`() {
+        assumeNotNearMidnight(zone)
         val today = LocalDate.now(zone)
         val start = today.atTime(12, 0).atZone(zone).toInstant().toEpochMilli()
         runBlocking {
@@ -221,6 +224,7 @@ class TrocarClienteScreenTest : ShellHarness() {
     }
 
     @Test fun `Remarcar rejects confirming a slot that became past and preserves original appointment`() {
+        assumeNotNearMidnight(zone)
         val today = LocalDate.now(zone)
         val originalStart = today.atTime(17, 0).atZone(zone).toInstant().toEpochMilli()
         val originalEnd = originalStart + 1_800_000L
@@ -259,6 +263,7 @@ class TrocarClienteScreenTest : ShellHarness() {
     }
 
     @Test fun `Remarcar refreshes clock on resume and removes elapsed slots`() {
+        assumeNotNearMidnight(zone)
         val today = LocalDate.now(zone)
         val originalStart = today.atTime(17, 0).atZone(zone).toInstant().toEpochMilli()
         var fakeNow = today.atTime(9, 0, 0).atZone(zone).toInstant().toEpochMilli()
