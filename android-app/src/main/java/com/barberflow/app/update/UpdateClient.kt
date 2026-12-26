@@ -2,6 +2,9 @@ package com.barberflow.app.update
 
 import java.io.IOException
 import java.net.URL
+import java.nio.ByteBuffer
+import java.nio.charset.CharacterCodingException
+import java.nio.charset.CodingErrorAction
 import javax.net.ssl.HttpsURLConnection
 
 /** One explicit GET, bounded bytes/time, TLS platform trust, no redirects or credentials. */
@@ -62,7 +65,16 @@ class UpdateClient(
         } catch (error: AssertionError) {
             throw IOException("HTTPS stack assertion failed", error)
         }
-        return UpdateVerifier(configuration).verifyReading(bytes.toString(Charsets.UTF_8), packageName, currentVersion, now())
+        val envelope = try {
+            Charsets.UTF_8.newDecoder()
+                .onMalformedInput(CodingErrorAction.REPORT)
+                .onUnmappableCharacter(CodingErrorAction.REPORT)
+                .decode(ByteBuffer.wrap(bytes))
+                .toString()
+        } catch (error: CharacterCodingException) {
+            throw IOException("Update manifest is not valid UTF-8", error)
+        }
+        return UpdateVerifier(configuration).verifyReading(envelope, packageName, currentVersion, now())
     }
 
     companion object {

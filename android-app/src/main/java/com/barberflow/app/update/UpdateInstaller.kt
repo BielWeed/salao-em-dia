@@ -18,6 +18,7 @@ import java.io.FileInputStream
 import java.io.IOException
 import java.util.Collections
 import java.util.IdentityHashMap
+import java.util.concurrent.Executors
 
 /** Resultado assíncrono entregue pelo Android ao [UpdateInstallReceiver] após o commit da sessão. */
 sealed interface InstallCallbackEvent {
@@ -35,13 +36,32 @@ sealed interface InstallCallbackEvent {
 
 /**
  * Receiver NÃO exportado (`android:exported="false"` no manifesto) que recebe o resultado do `PackageInstaller`:
- * - `STATUS_PENDING_USER_ACTION`: abre o diálogo oficial do Android ("Deseja atualizar este app?") com NEW_TASK;
- * - sucesso ou falha: entrega o estado para a UI via [UpdateInstaller].
+ * - `STATUS_PENDING_USER_ACTION`: só tenta abrir o diálogo oficial do Android quando o painel está em primeiro
+ *   plano com tela ligada (evita bloqueio BAL silencioso no Android 10–16); caso contrário guarda para o `ON_RESUME`;
+ * - sucesso ou falha: entrega o estado para a UI via [UpdateInstaller];
+ * - executa fora da main thread via `goAsync()` + [UpdateInstaller.receiverBackground].
  */
 class UpdateInstallReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent?) {
         if (!UpdateRuntime.selfUpdateEnabled()) return
         if (intent == null || intent.action != UpdateInstaller.ACTION_INSTALL_RESULT) return
+        val appContext = context.applicationContext ?: context
+        val pending = goAsync()
+        try {
+            UpdateInstaller.receiverBackground {
+                try {
+                    handleReceive(appContext, intent)
+                } finally {
+                    pending?.finish()
+                }
+            }
+        } catch (error: Throwable) {
+            pending?.finish()
+            throw error
+        }
+    }
+
+    private fun handleReceive(context: Context, intent: Intent) {
         val status = intent.getIntExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE)
         val sessionId = intent.getIntExtra(PackageInstaller.EXTRA_SESSION_ID, -1)
 
@@ -55,6 +75,18 @@ class UpdateInstallReceiver : BroadcastReceiver() {
                     return
                 }
                 val storedIntent = Intent(confirmIntent)
+                if (!UpdateRuntime.canLaunchConfirmationFromReceiver(context)) {
+                    // Em segundo plano ou com tela apagada, Android 10–16 bloqueia BAL em silêncio (sem SecurityException);
+                    // guardamos o confirmIntent no UpdateRuntime para abrir via Activity no ON_RESUME do painel.
+                    UpdateInstaller.dispatchInstallEvent(
+                        InstallCallbackEvent.PendingUserAction(
+                            sessionId = sessionId,
+                            confirmIntent = storedIntent,
+                            launchedFromReceiver = false,
+                        ),
+                    )
+                    return
+                }
                 val launchIntent = Intent(confirmIntent).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 try {
                     context.startActivity(launchIntent)
@@ -70,8 +102,6 @@ class UpdateInstallReceiver : BroadcastReceiver() {
                         InstallCallbackEvent.Failed(sessionId, UpdateFailureReason.INSTALL_FAILED),
                     )
                 } catch (_: SecurityException) {
-                    // Em Android 10+ com o app em segundo plano, startActivity de BroadcastReceiver pode ser
-                    // bloqueado; guardamos o confirmIntent no UpdateRuntime para abrir no ON_RESUME do painel.
                     UpdateInstaller.dispatchInstallEvent(
                         InstallCallbackEvent.PendingUserAction(
                             sessionId = sessionId,
@@ -103,13 +133,15 @@ class UpdateInstallReceiver : BroadcastReceiver() {
         }
 }
 
-internal fun mapPackageInstallerStatusToFailure(status: Int): UpdateFailureReason = when (status) {
-    PackageInstaller.STATUS_FAILURE_ABORTED -> UpdateFailureReason.INSTALL_CANCELLED
-    PackageInstaller.STATUS_FAILURE_STORAGE -> UpdateFailureReason.STORAGE_FULL
-    PackageInstaller.STATUS_FAILURE_CONFLICT -> UpdateFailureReason.INVALID_PACKAGE
-    PackageInstaller.STATUS_FAILURE_INCOMPATIBLE -> UpdateFailureReason.INSTALL_INCOMPATIBLE
-    PackageInstaller.STATUS_FAILURE_INVALID -> UpdateFailureReason.INTEGRITY_FAILED
-    PackageInstaller.STATUS_FAILURE_BLOCKED -> UpdateFailureReason.INSTALL_BLOCKED
+internal fun mapPackageInstallerStatusToFailure(status: Int): UpdateFailureReason = when {
+    status == PackageInstaller.STATUS_FAILURE_ABORTED -> UpdateFailureReason.INSTALL_CANCELLED
+    Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE &&
+        status == PackageInstaller.STATUS_FAILURE_TIMEOUT -> UpdateFailureReason.INSTALL_CANCELLED
+    status == PackageInstaller.STATUS_FAILURE_STORAGE -> UpdateFailureReason.STORAGE_FULL
+    status == PackageInstaller.STATUS_FAILURE_CONFLICT -> UpdateFailureReason.INVALID_PACKAGE
+    status == PackageInstaller.STATUS_FAILURE_INCOMPATIBLE -> UpdateFailureReason.INSTALL_INCOMPATIBLE
+    status == PackageInstaller.STATUS_FAILURE_INVALID -> UpdateFailureReason.INTEGRITY_FAILED
+    status == PackageInstaller.STATUS_FAILURE_BLOCKED -> UpdateFailureReason.INSTALL_BLOCKED
     else -> UpdateFailureReason.INSTALL_FAILED
 }
 
@@ -148,11 +180,23 @@ object UpdateInstaller {
 
     private const val STREAM_BUFFER_SIZE: Int = 16 * 1024
 
+    private val receiverWorker = Executors.newSingleThreadExecutor { task ->
+        Thread(task, "atualizacao-instalador").apply { isDaemon = true }
+    }
+
+    /** Costura de teste: roda na hora. Por padrão, thread daemon própria fora da thread principal. */
+    @Volatile
+    internal var receiverBackground: (() -> Unit) -> Unit = { task -> receiverWorker.execute(task) }
+
     @Volatile
     private var eventListener: ((InstallCallbackEvent) -> Unit)? = null
 
     internal fun setEventListener(listener: ((InstallCallbackEvent) -> Unit)?) {
         eventListener = listener
+    }
+
+    internal fun resetForTest() {
+        receiverBackground = { task -> receiverWorker.execute(task) }
     }
 
     internal fun dispatchInstallEvent(event: InstallCallbackEvent) {

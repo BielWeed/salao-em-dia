@@ -2,6 +2,7 @@ package com.barberflow.app.update
 
 import android.content.Context
 import android.content.Intent
+import android.os.PowerManager
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
@@ -15,6 +16,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -22,6 +24,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.coroutines.coroutineContext
@@ -58,6 +61,7 @@ object UpdateRuntime {
     private var activeInstallUpdate: VerifiedUpdate? = null
 
     private var isPanelResumed: Boolean = false
+    private var panelLifecycleEpoch: Long = 0L
     private var pendingConfirmIntent: Intent? = null
     private var pendingConfirmForResume: Boolean = false
     private var awaitingPermissionSettingsReturn: Boolean = false
@@ -209,7 +213,10 @@ object UpdateRuntime {
      * sempre em [workScope] (independente da aba atual) e sem propagar erro de rede.
      */
     suspend fun runStartupTasks(context: Context) {
-        ensureStartupTasksStarted(context).join()
+        val job = withContext(Dispatchers.IO) {
+            ensureStartupTasksStarted(context)
+        }
+        job.join()
     }
 
     internal fun ensureStartupTasksStarted(context: Context): Job {
@@ -941,34 +948,89 @@ object UpdateRuntime {
         if (!selfUpdateEnabled()) return
         val appContext = context.applicationContext ?: context
         lastAppContext = appContext
-        val current = synchronized(scopeLock) {
-            val state = _state.value as? UpdateCheckState.NeedsPermission ?: return
-            awaitingPermissionSettingsReturn = true
-            savePendingPermissionReturn(appContext, state.update.versionCode, clockMillis())
-            state
-        }
+        val current = preparePermissionSettings(appContext) ?: return
         val opened = try {
             permissionSettingsOpener(context)
         } catch (error: Throwable) {
-            synchronized(scopeLock) {
-                awaitingPermissionSettingsReturn = false
-                clearPendingPermissionReturn(appContext)
+            rollbackPermissionSettings(appContext)
+            throw error
+        }
+        if (!opened) {
+            failPermissionSettingsUnavailable(appContext, current.update)
+        }
+    }
+
+    internal suspend fun openPermissionSettingsFromUi(context: Context) {
+        if (!selfUpdateEnabled()) return
+        val appContext = context.applicationContext ?: context
+        val current = withContext(Dispatchers.IO) {
+            lastAppContext = appContext
+            preparePermissionSettings(appContext)
+        } ?: return
+        val opened = try {
+            withContext(Dispatchers.Main.immediate) {
+                permissionSettingsOpener(context)
+            }
+        } catch (error: Throwable) {
+            withContext(NonCancellable + Dispatchers.IO) {
+                rollbackPermissionSettings(appContext)
             }
             throw error
         }
         if (!opened) {
-            synchronized(scopeLock) {
-                awaitingPermissionSettingsReturn = false
-                clearPendingPermissionReturn(appContext)
-                // K4q: só vira falha se a tela ainda espera a permissão DESSA versão; uma retirada no meio fica "atualizado".
-                if ((_state.value as? UpdateCheckState.NeedsPermission)?.update == current.update) {
-                    enterInstallFailed(
-                        context = appContext,
-                        reason = UpdateFailureReason.PERMISSION_SETTINGS_UNAVAILABLE,
-                        update = current.update,
-                    )
-                }
+            withContext(NonCancellable + Dispatchers.IO) {
+                failPermissionSettingsUnavailable(appContext, current.update)
             }
+        }
+    }
+
+    private fun preparePermissionSettings(appContext: Context): UpdateCheckState.NeedsPermission? =
+        synchronized(scopeLock) {
+            val state = _state.value as? UpdateCheckState.NeedsPermission ?: return@synchronized null
+            awaitingPermissionSettingsReturn = true
+            savePendingPermissionReturn(appContext, state.update.versionCode, clockMillis())
+            state
+        }
+
+    private fun rollbackPermissionSettings(appContext: Context) {
+        synchronized(scopeLock) {
+            awaitingPermissionSettingsReturn = false
+            clearPendingPermissionReturn(appContext)
+        }
+    }
+
+    private fun failPermissionSettingsUnavailable(appContext: Context, expectedUpdate: VerifiedUpdate) {
+        synchronized(scopeLock) {
+            awaitingPermissionSettingsReturn = false
+            clearPendingPermissionReturn(appContext)
+            // K4q: só vira falha se a tela ainda espera a permissão DESSA versão; uma retirada no meio fica "atualizado".
+            if ((_state.value as? UpdateCheckState.NeedsPermission)?.update == expectedUpdate) {
+                enterInstallFailed(
+                    context = appContext,
+                    reason = UpdateFailureReason.PERMISSION_SETTINGS_UNAVAILABLE,
+                    update = expectedUpdate,
+                )
+            }
+        }
+    }
+
+    /** Marca sincronamente `ON_RESUME` sob [confirmLock] (sem I/O) e devolve o epoch desta retomada. */
+    internal fun markPanelResumed(): Long = synchronized(confirmLock) {
+        isPanelResumed = true
+        ++panelLifecycleEpoch
+    }
+
+    /**
+     * Diz ao [UpdateInstallReceiver] se é seguro tentar `startActivity` agora:
+     * exige painel resumido e tela interativa (fora disso, Android 10–16 bloqueia BAL em silêncio).
+     */
+    internal fun canLaunchConfirmationFromReceiver(context: Context): Boolean {
+        val resumed = synchronized(confirmLock) { isPanelResumed }
+        if (!resumed) return false
+        return try {
+            context.getSystemService(PowerManager::class.java)?.isInteractive != false
+        } catch (_: Exception) {
+            true
         }
     }
 
@@ -978,7 +1040,22 @@ object UpdateRuntime {
      * - confere de novo a permissão ao voltar dos Ajustes (inclusive após o Android 11+ recriar o processo).
      */
     fun onResumeInUpdatePanel(context: Context) {
-        if (!selfUpdateEnabled()) return
+        val pendingConfirm = onResumeInUpdatePanelInternal(context, expectedEpoch = null) ?: return
+        launchStoredConfirmation(context, pendingConfirm.first, pendingConfirm.second)
+    }
+
+    internal suspend fun onResumeInUpdatePanelFromUi(context: Context, resumeEpoch: Long) {
+        val pendingConfirm = withContext(Dispatchers.IO) {
+            onResumeInUpdatePanelInternal(context, expectedEpoch = resumeEpoch)
+        } ?: return
+        launchConfirmationFromUi(context, pendingConfirm.first, pendingConfirm.second, expectedEpoch = resumeEpoch)
+    }
+
+    private fun onResumeInUpdatePanelInternal(
+        context: Context,
+        expectedEpoch: Long?,
+    ): Pair<Intent, Int>? {
+        if (!selfUpdateEnabled()) return null
         val appContext = context.applicationContext ?: context
         lastAppContext = appContext
         var confirmToLaunch: Intent? = null
@@ -989,8 +1066,12 @@ object UpdateRuntime {
             val awaiting = _state.value as? UpdateCheckState.AwaitingConfirmation
             val awaitingExpired = awaiting != null && isUpdateExpired(awaiting.update, clockMillis())
             synchronized(confirmLock) {
-                isPanelResumed = true
-                if (awaiting != null && !awaitingExpired && pendingConfirmForResume && pendingConfirmIntent != null) {
+                val epochMatches = expectedEpoch == null || (isPanelResumed && panelLifecycleEpoch == expectedEpoch)
+                if (expectedEpoch == null) {
+                    isPanelResumed = true
+                    panelLifecycleEpoch++
+                }
+                if (epochMatches && awaiting != null && !awaitingExpired && pendingConfirmForResume && pendingConfirmIntent != null) {
                     if (activeSessionId != -1) {
                         confirmToLaunch = pendingConfirmIntent
                         confirmSessionId = activeSessionId
@@ -1004,10 +1085,12 @@ object UpdateRuntime {
                 expireUpdateLocked(appContext, awaiting.update)
             }
         }
-        if (expiredAwaiting) return
+        if (expiredAwaiting) return null
         if (confirmToLaunch != null) {
-            launchStoredConfirmation(context, confirmToLaunch!!, confirmSessionId)
-            return
+            return confirmToLaunch!! to confirmSessionId
+        }
+        if (expectedEpoch != null && synchronized(confirmLock) { !isPanelResumed || panelLifecycleEpoch != expectedEpoch }) {
+            return null
         }
         // Processo recriado após mudar a permissão: o ON_RESUME pode chegar antes do startup hidratar o cache.
         val hasPendingPermission = runCatching {
@@ -1019,7 +1102,7 @@ object UpdateRuntime {
             hydrateCachedUpdate(appContext)
         }
         synchronized(scopeLock) {
-            if (isOperationRunningLocked()) return
+            if (isOperationRunningLocked()) return null
             val latest = _state.value as? UpdateCheckState.NeedsPermission
             if (latest != null) {
                 val returnedFromSettings = awaitingPermissionSettingsReturn
@@ -1033,10 +1116,10 @@ object UpdateRuntime {
                     clearPendingPermissionReturn(appContext)
                     _state.value = latest.copy(permissionStillDenied = true)
                 }
-                return
+                return null
             }
-            val store = storeFor(appContext) ?: return
-            val pending = runCatching { store.readPendingPermissionReturn() }.getOrNull() ?: return
+            val store = storeFor(appContext) ?: return null
+            val pending = runCatching { store.readPendingPermissionReturn() }.getOrNull() ?: return null
             val nowMs = clockMillis()
             val available = (_state.value as? UpdateCheckState.Available)?.update
             val withinWindow = nowMs >= pending.requestedAtMs &&
@@ -1044,25 +1127,27 @@ object UpdateRuntime {
             // Consome a marca uma única vez: usada, velha, permissão negada ou oferta trocada, nunca fica pendente.
             runCatching { store.clearPendingPermissionReturn() }
             if (!withinWindow || available == null || available.versionCode != pending.versionCode) {
-                return
+                return null
             }
             if (available.versionCode <= installedVersionCodeProvider()) {
-                return
+                return null
             }
             if (isUpdateExpired(available, nowMs)) {
                 expireUpdateLocked(appContext, available)
-                return
+                return null
             }
             if (canInstallChecker(appContext)) {
                 beginDownloadVerifyAndInstallLocked(appContext, available)
             }
         }
+        return null
     }
 
     /** Chamado no `ON_PAUSE` / `onDispose` do `UpdatePanel` para saber quando o painel saiu de foco. */
     fun onPauseInUpdatePanel() {
         synchronized(confirmLock) {
             isPanelResumed = false
+            panelLifecycleEpoch++
         }
     }
 
@@ -1070,25 +1155,36 @@ object UpdateRuntime {
      * A decisão (ler o estado da tela) e a ação (consultar, baixar, instalar) rodam sob [scopeLock], a mesma trava da retirada de uma
      * oferta (K3c). Antes o estado era lido solto e só depois `startUpdate` pegava a trava: um toque velho em "Tentar de novo" que já
      * tinha lido `InstallFailed` baixava e instalava a versão que o canal retirou no meio. A trava é reentrante: `startUpdate` e
-     * `checkForUpdates` seguem pegando a deles.
+     * `checkForUpdates` seguem pegando a deles. A abertura da Activity de confirmação acontece fora de [scopeLock].
      */
     fun onSecondaryAction(context: Context) {
         if (!selfUpdateEnabled()) return
-        synchronized(scopeLock) { onSecondaryActionLocked(context) }
+        val pendingConfirm = synchronized(scopeLock) { onSecondaryActionLocked(context) }
+        if (pendingConfirm != null) {
+            launchStoredConfirmation(context, pendingConfirm.first, pendingConfirm.second)
+        }
     }
 
-    private fun onSecondaryActionLocked(context: Context) {
+    internal suspend fun onSecondaryActionFromUi(context: Context) {
+        if (!selfUpdateEnabled()) return
+        val pendingConfirm = withContext(Dispatchers.IO) {
+            synchronized(scopeLock) { onSecondaryActionLocked(context) }
+        } ?: return
+        launchConfirmationFromUi(context, pendingConfirm.first, pendingConfirm.second, expectedEpoch = null)
+    }
+
+    private fun onSecondaryActionLocked(context: Context): Pair<Intent, Int>? {
         val appContext = context.applicationContext ?: context
         lastAppContext = appContext
         when (val current = _state.value) {
             is UpdateCheckState.Checking,
             is UpdateCheckState.Preparing,
             is UpdateCheckState.Downloading,
-            is UpdateCheckState.Verifying -> return
+            is UpdateCheckState.Verifying -> return null
             is UpdateCheckState.AwaitingConfirmation -> {
                 if (isUpdateExpired(current.update, clockMillis())) {
                     expireUpdateLocked(appContext, current.update)
-                    return
+                    return null
                 }
                 val confirmSessionId = activeSessionId
                 val confirmToLaunch = synchronized(confirmLock) {
@@ -1098,7 +1194,7 @@ object UpdateRuntime {
                     intent
                 }
                 if (confirmToLaunch != null && confirmSessionId != -1) {
-                    launchStoredConfirmation(context, confirmToLaunch, confirmSessionId)
+                    return confirmToLaunch to confirmSessionId
                 } else {
                     startUpdate(context, current.update)
                 }
@@ -1117,6 +1213,7 @@ object UpdateRuntime {
             }
             else -> checkForUpdates(appContext)
         }
+        return null
     }
 
     private fun launchStoredConfirmation(
@@ -1131,14 +1228,74 @@ object UpdateRuntime {
         if (!stillCurrentBeforeLaunch) return
         val failure = UpdateInstaller.launchConfirmationIntent(context, confirmIntent)
         if (failure != null) {
-            synchronized(scopeLock) {
-                if (activeSessionId != expectedSessionId) return
-                val update = activeInstallUpdate
-                    ?: (_state.value as? UpdateCheckState.AwaitingConfirmation)?.update
-                abandonActiveSession(context)
-                if (update != null) {
-                    enterInstallFailed(context, failure, update)
+            handleLaunchConfirmationFailure(context, expectedSessionId, failure)
+        }
+    }
+
+    private suspend fun launchConfirmationFromUi(
+        context: Context,
+        confirmIntent: Intent,
+        confirmSessionId: Int,
+        expectedEpoch: Long?,
+    ) {
+        var attempted = false
+        val failure = try {
+            withContext(Dispatchers.Main.immediate) {
+                val stillResumed = expectedEpoch == null || synchronized(confirmLock) {
+                    isPanelResumed && panelLifecycleEpoch == expectedEpoch
                 }
+                if (!stillResumed || activeSessionId != confirmSessionId) {
+                    null
+                } else {
+                    attempted = true
+                    UpdateInstaller.launchConfirmationIntent(context, confirmIntent)
+                }
+            }
+        } catch (cancelled: CancellationException) {
+            if (!attempted && expectedEpoch != null) {
+                withContext(NonCancellable + Dispatchers.IO) {
+                    restorePendingConfirmationForResume(confirmIntent, confirmSessionId)
+                }
+            }
+            throw cancelled
+        }
+        if (!attempted && expectedEpoch != null) {
+            withContext(NonCancellable + Dispatchers.IO) {
+                restorePendingConfirmationForResume(confirmIntent, confirmSessionId)
+            }
+            return
+        }
+        if (failure != null) {
+            withContext(NonCancellable + Dispatchers.IO) {
+                handleLaunchConfirmationFailure(context, confirmSessionId, failure)
+            }
+        }
+    }
+
+    private fun restorePendingConfirmationForResume(confirmIntent: Intent, expectedSessionId: Int) {
+        synchronized(scopeLock) {
+            if (activeSessionId != expectedSessionId || _state.value !is UpdateCheckState.AwaitingConfirmation) return
+            synchronized(confirmLock) {
+                if (pendingConfirmIntent == null) {
+                    pendingConfirmIntent = Intent(confirmIntent)
+                    pendingConfirmForResume = true
+                }
+            }
+        }
+    }
+
+    private fun handleLaunchConfirmationFailure(
+        context: Context,
+        expectedSessionId: Int,
+        failure: UpdateFailureReason,
+    ) {
+        synchronized(scopeLock) {
+            if (activeSessionId != expectedSessionId) return
+            val update = activeInstallUpdate
+                ?: (_state.value as? UpdateCheckState.AwaitingConfirmation)?.update
+            abandonActiveSession(context)
+            if (update != null) {
+                enterInstallFailed(context, failure, update)
             }
         }
     }
@@ -1253,17 +1410,27 @@ object UpdateRuntime {
                 }
 
                 coroutineContext.ensureActive()
-                activeInstallUpdate = update
+                val self = coroutineContext[Job]
+                synchronized(scopeLock) {
+                    if (activeJob !== self) return@launch
+                    activeInstallUpdate = update
+                }
                 apkInstaller(
                     appContext,
                     apkFile,
                     update.versionCode,
                     previousSessionId,
                 ) { sessionId ->
-                    activeSessionId = sessionId
+                    synchronized(scopeLock) {
+                        if (activeJob === self) {
+                            activeSessionId = sessionId
+                        }
+                    }
                 }
-                if (_state.value is UpdateCheckState.Verifying) {
-                    _state.value = UpdateCheckState.AwaitingConfirmation(update)
+                synchronized(scopeLock) {
+                    if (activeJob === self && activeSessionId != -1 && _state.value is UpdateCheckState.Verifying) {
+                        _state.value = UpdateCheckState.AwaitingConfirmation(update)
+                    }
                 }
             } catch (cancelled: CancellationException) {
                 if (synchronized(scopeLock) { activeJob === coroutineContext[Job] }) {
@@ -1378,6 +1545,7 @@ object UpdateRuntime {
         }
         synchronized(confirmLock) {
             isPanelResumed = false
+            panelLifecycleEpoch = 0L
             pendingConfirmIntent = null
             pendingConfirmForResume = false
         }
@@ -1401,6 +1569,7 @@ object UpdateRuntime {
         _availableBannerUpdate.value = null
         _state.value = initialStateFromBuildConfig()
         UpdateBackgroundCheck.resetForTest()
+        UpdateInstaller.resetForTest()
         UpdateInstaller.setEventListener(::handleInstallEvent)
     }
 

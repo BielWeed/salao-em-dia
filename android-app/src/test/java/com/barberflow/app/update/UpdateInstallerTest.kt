@@ -9,6 +9,7 @@ import android.content.pm.PackageInstaller
 import android.content.pm.PackageManager
 import android.content.pm.Signature
 import android.net.Uri
+import android.os.PowerManager
 import android.provider.Settings
 import androidx.test.core.app.ApplicationProvider
 import java.io.File
@@ -20,6 +21,7 @@ import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -31,6 +33,12 @@ import org.robolectric.annotation.Config
 class UpdateInstallerTest {
     private val app: Application
         get() = ApplicationProvider.getApplicationContext()
+
+    @Before
+    fun setUp() {
+        UpdateRuntime.resetForTest()
+        UpdateInstaller.receiverBackground = { it() }
+    }
 
     @After
     fun tearDown() {
@@ -82,6 +90,7 @@ class UpdateInstallerTest {
     fun `receiver launches Android confirmation intent with NEW_TASK on STATUS_PENDING_USER_ACTION`() {
         val events = mutableListOf<InstallCallbackEvent>()
         UpdateInstaller.setEventListener { events.add(it) }
+        UpdateRuntime.onResumeInUpdatePanel(app)
 
         val confirmIntent = Intent("android.content.pm.action.CONFIRM_INSTALL")
         val broadcast = Intent(UpdateInstaller.ACTION_INSTALL_RESULT).apply {
@@ -125,10 +134,10 @@ class UpdateInstallerTest {
             putExtra(Intent.EXTRA_INTENT, confirmIntent)
         }
 
-        // App em segundo plano (UpdatePanel não está em ON_RESUME): descarta o startActivity do receiver
-        // simulando o bloqueio silencioso do Android 10+.
+        // App em segundo plano (UpdatePanel não está em ON_RESUME): receiver não tenta startActivity
+        // para evitar bloqueio BAL silencioso no Android 10–16.
         UpdateInstallReceiver().onReceive(app, broadcast)
-        assertNotNull(shadowOf(app).nextStartedActivity)
+        assertNull("receiver em segundo plano não deve chamar startActivity", shadowOf(app).nextStartedActivity)
 
         // Ao voltar para o UpdatePanel (ON_RESUME), abre a tela de confirmação do Android uma única vez.
         UpdateRuntime.onResumeInUpdatePanel(app)
@@ -139,6 +148,94 @@ class UpdateInstallerTest {
         // Novo ON_RESUME não pode reabrir em loop.
         UpdateRuntime.onResumeInUpdatePanel(app)
         assertNull("confirmIntent só deve ser aberto uma vez", shadowOf(app).nextStartedActivity)
+    }
+
+    @Test(timeout = 30_000)
+    fun `receiver skips startActivity when screen is non-interactive even if panel is resumed and opens once on resume`() {
+        val sampleUpdate = VerifiedUpdate(
+            versionCode = 6,
+            versionName = "0.5.0",
+            downloadUrl = "https://github.com/BielWeed/bgod/releases/download/v0.5.0/app.apk",
+            sha256 = "a".repeat(64),
+            expiresAt = System.currentTimeMillis() + 86_400_000L,
+        )
+        val powerManager = app.getSystemService(PowerManager::class.java)
+        shadowOf(powerManager).turnScreenOn(false)
+        UpdateRuntime.onResumeInUpdatePanel(app)
+        UpdateRuntime.setAwaitingInstallForTest(sampleUpdate, sessionId = 90)
+
+        val broadcast = Intent(UpdateInstaller.ACTION_INSTALL_RESULT).apply {
+            putExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_PENDING_USER_ACTION)
+            putExtra(PackageInstaller.EXTRA_SESSION_ID, 90)
+            putExtra(Intent.EXTRA_INTENT, Intent("android.content.pm.action.CONFIRM_INSTALL"))
+        }
+        UpdateInstallReceiver().onReceive(app, broadcast)
+        assertNull("tela apagada não deve tentar startActivity no receiver", shadowOf(app).nextStartedActivity)
+
+        shadowOf(powerManager).turnScreenOn(true)
+        UpdateRuntime.onResumeInUpdatePanel(app)
+        val resumed = shadowOf(app).nextStartedActivity
+        assertNotNull("ON_RESUME com tela ligada deve abrir o confirmIntent guardado", resumed)
+        assertEquals("android.content.pm.action.CONFIRM_INSTALL", resumed.action)
+
+        UpdateRuntime.onResumeInUpdatePanel(app)
+        assertNull(shadowOf(app).nextStartedActivity)
+    }
+
+    @Test(timeout = 30_000)
+    fun `receiver runs work on receiverBackground and skips dispatch when selfUpdateEnabled is false`() {
+        val queued = mutableListOf<() -> Unit>()
+        UpdateInstaller.receiverBackground = { task -> queued.add(task) }
+        val events = mutableListOf<InstallCallbackEvent>()
+        UpdateInstaller.setEventListener { events.add(it) }
+
+        val broadcast = Intent(UpdateInstaller.ACTION_INSTALL_RESULT).apply {
+            putExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_SUCCESS)
+            putExtra(PackageInstaller.EXTRA_SESSION_ID, 15)
+        }
+
+        UpdateRuntime.selfUpdateEnabled = { false }
+        UpdateInstallReceiver().onReceive(app, broadcast)
+        assertTrue("selfUpdateEnabled=false não deve agendar trabalho", queued.isEmpty())
+        assertTrue(events.isEmpty())
+
+        UpdateRuntime.selfUpdateEnabled = { true }
+        UpdateInstallReceiver().onReceive(app, broadcast)
+        assertEquals(1, queued.size)
+        assertTrue("trabalho deve rodar no executor em segundo plano", events.isEmpty())
+
+        queued.single().invoke()
+        assertEquals(listOf(InstallCallbackEvent.Succeeded(15)), events)
+    }
+
+    @Test(timeout = 30_000)
+    fun `receiver maps STATUS_FAILURE_TIMEOUT to INSTALL_CANCELLED on API 34 plus`() {
+        assertEquals(
+            UpdateFailureReason.INSTALL_CANCELLED,
+            mapPackageInstallerStatusToFailure(PackageInstaller.STATUS_FAILURE_TIMEOUT),
+        )
+        val events = mutableListOf<InstallCallbackEvent>()
+        UpdateInstaller.setEventListener { events.add(it) }
+        UpdateInstallReceiver().onReceive(
+            app,
+            Intent(UpdateInstaller.ACTION_INSTALL_RESULT).apply {
+                putExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE_TIMEOUT)
+                putExtra(PackageInstaller.EXTRA_SESSION_ID, 13)
+            },
+        )
+        assertEquals(
+            listOf(InstallCallbackEvent.Failed(13, UpdateFailureReason.INSTALL_CANCELLED)),
+            events,
+        )
+    }
+
+    @Test(timeout = 30_000)
+    @Config(sdk = [33])
+    fun `mapPackageInstallerStatusToFailure keeps status 8 as INSTALL_FAILED below API 34`() {
+        assertEquals(
+            UpdateFailureReason.INSTALL_FAILED,
+            mapPackageInstallerStatusToFailure(PackageInstaller.STATUS_FAILURE_TIMEOUT),
+        )
     }
 
     @Test(timeout = 30_000)

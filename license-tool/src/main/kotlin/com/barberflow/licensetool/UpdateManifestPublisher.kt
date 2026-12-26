@@ -3,6 +3,9 @@ package com.barberflow.licensetool
 import java.io.File
 import java.io.FileInputStream
 import java.net.URI
+import java.nio.ByteBuffer
+import java.nio.charset.CharacterCodingException
+import java.nio.charset.CodingErrorAction
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 import java.security.KeyFactory
@@ -139,7 +142,7 @@ object UpdateManifestValidator {
             "Assinatura ECDSA do manifesto não confere com a chave pública."
         }
 
-        val data = SimpleJson.parseObject(payloadBytes.toString(Charsets.UTF_8))
+        val data = SimpleJson.parseObject(decodeStrictUtf8(payloadBytes, "manifesto"))
         require(data.keys == EXPECTED_PAYLOAD_KEYS) {
             "Campos do payload do manifesto não correspondem ao contrato esperado."
         }
@@ -258,7 +261,7 @@ object UpdateManifestValidator {
         require(payloadBytes.size in 1..MAX_PAYLOAD_BYTES) {
             "Payload do $lowerLabel inválido."
         }
-        val data = SimpleJson.parseObject(payloadBytes.toString(Charsets.UTF_8))
+        val data = SimpleJson.parseObject(decodeStrictUtf8(payloadBytes, lowerLabel))
         if (expectedPackageName != null) {
             val manifestPackage = data.strictString("packageName")
             require(manifestPackage == expectedPackageName) {
@@ -304,7 +307,11 @@ class UpdateManifestPublisher(
             "O arquivo output-metadata.json (${metadataFile.path}) precisa estar na mesma pasta do APK (${apkFile.path})."
         }
 
-        val raw = Files.readString(metadataFile.toPath(), Charsets.UTF_8).trimStart('\uFEFF')
+        val metadataPath = metadataFile.toPath()
+        require(Files.size(metadataPath) <= MAX_METADATA_BYTES) {
+            "Arquivo output-metadata.json excede o tamanho máximo permitido (256 KB)."
+        }
+        val raw = Files.readString(metadataPath, Charsets.UTF_8).trimStart('\uFEFF')
         val root = try {
             SimpleJson.parseObject(raw)
         } catch (e: Exception) {
@@ -586,9 +593,20 @@ class UpdateManifestPublisher(
     companion object {
         const val DEFAULT_VALIDITY_DAYS = 120
         const val MIN_VALIDITY_DAYS = 2
+        const val MAX_METADATA_BYTES = 256L * 1024L
         const val MAX_APK_BYTES = 150L * 1024L * 1024L
         private val BR_DATE_TIME: DateTimeFormatter = DateTimeFormatter.ofPattern("dd/MM/yyyy HH:mm:ss", Locale.ROOT)
     }
+}
+
+private fun decodeStrictUtf8(bytes: ByteArray, label: String): String = try {
+    Charsets.UTF_8.newDecoder()
+        .onMalformedInput(CodingErrorAction.REPORT)
+        .onUnmappableCharacter(CodingErrorAction.REPORT)
+        .decode(ByteBuffer.wrap(bytes))
+        .toString()
+} catch (error: CharacterCodingException) {
+    throw IllegalArgumentException("Payload do $label não é UTF-8 válido.", error)
 }
 
 private fun Map<String, Any?>.strictString(key: String): String =

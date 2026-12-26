@@ -1494,6 +1494,82 @@ class UpdateManifestToolTest {
         }
     }
 
+    @Test
+    fun publisher_readOutputMetadataAcceptsExactLimitAndRejectsOversizedFile() {
+        val dir = File(tempFolder.root, "cofre-metadata-size")
+        UpdateKeyVault(dir).create()
+        val releaseDir = File(tempFolder.root, "release-metadata-size").apply { mkdirs() }
+        val apk = writeFakeApk(File(releaseDir, "android-app-release.apk"))
+        val metadata = writeAgpMetadata(File(releaseDir, "output-metadata.json"))
+        val baseBytes = metadata.readBytes()
+        val publisher = UpdateManifestPublisher(UpdateKeyVault(dir), clock = { fixedNow })
+
+        val exactBytes = baseBytes + ByteArray(UpdateManifestPublisher.MAX_METADATA_BYTES.toInt() - baseBytes.size) { ' '.code.toByte() }
+        metadata.writeBytes(exactBytes)
+        val parsed = publisher.readOutputMetadata(metadata, apk)
+        assertEquals("com.barberflow.app", parsed.applicationId)
+        assertEquals(6, parsed.versionCode)
+
+        metadata.writeBytes(exactBytes + byteArrayOf(' '.code.toByte()))
+        val err = assertThrows(IllegalArgumentException::class.java) {
+            publisher.readOutputMetadata(metadata, apk)
+        }
+        assertTrue("erro deve citar tamanho máximo: ${err.message}", err.message!!.contains("tamanho máximo"))
+    }
+
+    @Test
+    fun validator_rejectsInvalidUtf8InSignedAndReferencePayloads() {
+        val dir = File(tempFolder.root, "cofre-utf8-estrito")
+        val vault = UpdateKeyVault(dir)
+        val publicBase64 = vault.create()
+        val privateKey = vault.loadPrivateKey()
+
+        val replacementChar = "\uFFFD"
+        val expectedUrl = "https://updates.example.test/app$replacementChar"
+        val validControlJson = """{"packageName":"com.barberflow.app","versionCode":2,"versionName":"0.2.0","issuedAt":1000,"expiresAt":2000,"downloadUrl":"$expectedUrl","sha256":"${"a".repeat(64)}"}"""
+        val controlBytes = validControlJson.toByteArray(Charsets.UTF_8)
+        val controlSig = Signature.getInstance("SHA256withECDSA").run {
+            initSign(privateKey)
+            update(controlBytes)
+            sign()
+        }
+        val controlEnvelope = """{"payload":"${Base64.getEncoder().encodeToString(controlBytes)}","signature":"${Base64.getEncoder().encodeToString(controlSig)}"}"""
+        assertEquals(
+            expectedUrl,
+            UpdateManifestValidator.verifyEnvelope(controlEnvelope, "com.barberflow.app", publicBase64, 1500L).downloadUrl,
+        )
+
+        val marker = "__BAD_UTF8__"
+        val templateBytes = validControlJson.replace(replacementChar, marker).toByteArray(Charsets.UTF_8)
+        val markerBytes = marker.toByteArray(Charsets.UTF_8)
+        val idx = (0..(templateBytes.size - markerBytes.size)).firstOrNull { start ->
+            markerBytes.indices.all { offset -> templateBytes[start + offset] == markerBytes[offset] }
+        } ?: error("marker missing")
+        val badBytes = templateBytes.copyOfRange(0, idx) + byteArrayOf(0xFF.toByte()) +
+            templateBytes.copyOfRange(idx + markerBytes.size, templateBytes.size)
+        val badSig = Signature.getInstance("SHA256withECDSA").run {
+            initSign(privateKey)
+            update(badBytes)
+            sign()
+        }
+        val badEnvelope = """{"payload":"${Base64.getEncoder().encodeToString(badBytes)}","signature":"${Base64.getEncoder().encodeToString(badSig)}"}"""
+
+        val verifyErr = assertThrows(IllegalArgumentException::class.java) {
+            UpdateManifestValidator.verifyEnvelope(badEnvelope, "com.barberflow.app", publicBase64, 1500L)
+        }
+        assertTrue("erro esperado de UTF-8 inválido, veio: ${verifyErr.message}", verifyErr.message!!.contains("UTF-8"))
+
+        val prevErr = assertThrows(IllegalArgumentException::class.java) {
+            UpdateManifestValidator.readVersionCodeFromManifest(badEnvelope, "com.barberflow.app")
+        }
+        assertTrue("erro esperado de UTF-8 inválido em --anterior, veio: ${prevErr.message}", prevErr.message!!.contains("UTF-8"))
+
+        val canalErr = assertThrows(IllegalArgumentException::class.java) {
+            UpdateManifestValidator.readIssuedAtFromManifest(badEnvelope, "com.barberflow.app")
+        }
+        assertTrue("erro esperado de UTF-8 inválido em --canal, veio: ${canalErr.message}", canalErr.message!!.contains("UTF-8"))
+    }
+
     private fun writeRawManifest(file: File, payloadJson: String): File {
         val payloadB64 = Base64.getEncoder().encodeToString(payloadJson.toByteArray(Charsets.UTF_8))
         val sigB64 = Base64.getEncoder().encodeToString(ByteArray(64) { 1 })

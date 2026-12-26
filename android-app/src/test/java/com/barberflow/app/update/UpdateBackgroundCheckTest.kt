@@ -37,6 +37,7 @@ import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import java.io.ByteArrayInputStream
+import java.io.File
 import java.io.IOException
 import java.net.URL
 import java.security.KeyPair
@@ -1125,6 +1126,23 @@ class UpdateBackgroundCheckTest {
         assertEquals(v7.versionCode, store.readLastNotifiedVersionCode())
         assertEquals(6_000L, store.readLastNotifiedManifestIssuedAt())
         assertNotNull(updateNotification())
+    }
+
+    @Test(timeout = 30_000)
+    fun `ACTION_MY_PACKAGE_REPLACED cleans old apks and part files while preserving newer apk`() {
+        val dir = UpdateCleanup.updatesDir(context).apply { mkdirs() }
+        val olderApk = File(dir, "${installedVersion - 1}.apk").apply { writeBytes(byteArrayOf(1)) }
+        val currentApk = File(dir, "${installedVersion}.apk").apply { writeBytes(byteArrayOf(2)) }
+        val partFile = File(dir, "${installedVersion + 1}.apk.part").apply { writeBytes(byteArrayOf(3)) }
+        val newerApk = File(dir, "${installedVersion + 1}.apk").apply { writeBytes(byteArrayOf(4)) }
+
+        UpdateCheckReceiver().onReceive(context, Intent(Intent.ACTION_MY_PACKAGE_REPLACED))
+
+        assertFalse("APK mais antigo deve ser removido", olderApk.exists())
+        assertFalse("APK da versão instalada deve ser removido", currentApk.exists())
+        assertFalse("arquivo .part deve ser removido", partFile.exists())
+        assertTrue("APK de versão mais nova deve ser preservado", newerApk.exists())
+        assertEquals(1, alarms().size)
     }
 
     private class FakeConnection(

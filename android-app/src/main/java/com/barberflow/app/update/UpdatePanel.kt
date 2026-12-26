@@ -29,6 +29,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -54,17 +55,30 @@ import com.barberflow.app.instalacao.InstalacaoCard
 import com.barberflow.app.messaging.rememberEnableAlerts
 import com.barberflow.app.ui.theme.BarberColors
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 @Composable
 fun UpdatePanel() {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
+    val scope = rememberCoroutineScope()
     val state by UpdateRuntime.state.collectAsState()
     var updateAlertsEnabled by remember(context) {
-        mutableStateOf(UpdateNotification.areAlertsEnabled(context))
+        mutableStateOf(true)
+    }
+    LaunchedEffect(context) {
+        updateAlertsEnabled = withContext(Dispatchers.IO) {
+            UpdateNotification.areAlertsEnabled(context)
+        }
     }
     val enableAlerts = rememberEnableAlerts {
-        updateAlertsEnabled = UpdateNotification.areAlertsEnabled(context)
+        scope.launch {
+            updateAlertsEnabled = withContext(Dispatchers.IO) {
+                UpdateNotification.areAlertsEnabled(context)
+            }
+        }
     }
 
     LaunchedEffect(Unit) {
@@ -81,8 +95,15 @@ fun UpdatePanel() {
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
                 Lifecycle.Event.ON_RESUME -> {
-                    updateAlertsEnabled = UpdateNotification.areAlertsEnabled(context)
-                    UpdateRuntime.onResumeInUpdatePanel(context)
+                    val resumeEpoch = UpdateRuntime.markPanelResumed()
+                    scope.launch {
+                        updateAlertsEnabled = withContext(Dispatchers.IO) {
+                            UpdateNotification.areAlertsEnabled(context)
+                        }
+                    }
+                    scope.launch {
+                        UpdateRuntime.onResumeInUpdatePanelFromUi(context, resumeEpoch)
+                    }
                 }
                 Lifecycle.Event.ON_PAUSE -> UpdateRuntime.onPauseInUpdatePanel()
                 else -> Unit
@@ -118,10 +139,14 @@ fun UpdatePanel() {
                     when (installAction.kind) {
                         UpdateActionKind.START_UPDATE -> {
                             val available = state as? UpdateCheckState.Available ?: return@UpdateInstallCard
-                            UpdateRuntime.startUpdateIfShown(context, available.update)
+                            scope.launch(Dispatchers.IO) {
+                                UpdateRuntime.startUpdateIfShown(context, available.update)
+                            }
                         }
                         UpdateActionKind.OPEN_PERMISSION -> {
-                            UpdateRuntime.openPermissionSettings(context)
+                            scope.launch {
+                                UpdateRuntime.openPermissionSettingsFromUi(context)
+                            }
                         }
                     }
                 },
@@ -130,7 +155,11 @@ fun UpdatePanel() {
 
         if (presentation.showCheckButton) {
             OutlinedButton(
-                onClick = { UpdateRuntime.onSecondaryAction(context) },
+                onClick = {
+                    scope.launch {
+                        UpdateRuntime.onSecondaryActionFromUi(context)
+                    }
+                },
                 enabled = presentation.checkButtonEnabled,
                 modifier = Modifier
                     .fillMaxWidth()

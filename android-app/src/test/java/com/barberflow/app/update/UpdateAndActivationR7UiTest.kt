@@ -279,7 +279,7 @@ class UpdateAndActivationR7UiTest {
             permissionRequest.requestedPermissions,
             intArrayOf(PackageManager.PERMISSION_GRANTED),
         )
-        settle(firstActivity)
+        awaitCondition(firstActivity) { texts(firstActivity).none { it.contains(UPDATE_ALERTS_OFF_TEXT) } }
         doesNotShow(firstActivity, UPDATE_ALERTS_OFF_TEXT, UPDATE_ALERTS_ACTION_LABEL)
 
         first.pause().stop().destroy()
@@ -312,7 +312,7 @@ class UpdateAndActivationR7UiTest {
         // Recriar um canal apagado devolve o antigo (importância só baixa); apagar já deixa de contar como bloqueado.
         notifications.deleteNotificationChannel(UpdateNotification.CHANNEL_ID)
         second.resume()
-        settle(secondActivity)
+        awaitCondition(secondActivity) { texts(secondActivity).none { it.contains(UPDATE_ALERTS_OFF_TEXT) } }
         doesNotShow(secondActivity, UPDATE_ALERTS_OFF_TEXT, UPDATE_ALERTS_ACTION_LABEL)
     }
 

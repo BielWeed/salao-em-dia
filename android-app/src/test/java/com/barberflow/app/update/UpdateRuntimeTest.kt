@@ -8,9 +8,11 @@ import android.content.Context
 import android.content.ContextWrapper
 import android.content.Intent
 import android.content.pm.PackageInstaller
+import android.os.Looper
 import androidx.core.app.NotificationCompat
 import androidx.test.core.app.ApplicationProvider
 import com.barberflow.app.BuildConfig
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
@@ -48,6 +50,7 @@ class UpdateRuntimeTest {
     @Before
     fun setUp() {
         UpdateRuntime.resetForTest()
+        UpdateInstaller.receiverBackground = { it() }
         UpdateCleanup.updatesDir(app).deleteRecursively()
         app.getSharedPreferences(SharedPrefsUpdateCheckStore.PREFS_NAME, Context.MODE_PRIVATE)
             .edit()
@@ -1020,5 +1023,124 @@ class UpdateRuntimeTest {
         }
         UpdateRuntime.onResumeInUpdatePanel(countingContext)
         assertEquals(0, launchCalls.get())
+    }
+
+    @Test(timeout = 30_000)
+    fun `verifying does not overwrite terminal Failed installer event delivered before apkInstaller returns`() {
+        val (cachedApk, sha) = writeCachedApk(versionCode = 6)
+        val update = sampleUpdate(versionCode = 6, sha256 = sha)
+        assertTrue(cachedApk.exists())
+        UpdateRuntime.apkValidator = { _, _, _ -> ApkValidationResult.Valid }
+
+        UpdateRuntime.apkInstaller = { _, _, _, _, onCreated ->
+            onCreated(77)
+            UpdateInstaller.dispatchInstallEvent(
+                InstallCallbackEvent.Failed(77, UpdateFailureReason.INSTALL_CANCELLED),
+            )
+            77
+        }
+        UpdateRuntime.startUpdate(app, update)
+        val failed = awaitState { it is UpdateCheckState.InstallFailed || it is UpdateCheckState.AwaitingConfirmation }
+        assertEquals(UpdateCheckState.InstallFailed(UpdateFailureReason.INSTALL_CANCELLED, update), failed)
+        assertTrue("APK conferido permanece no cache em cancelamento/timeout", cachedApk.exists())
+    }
+
+    @Test(timeout = 30_000)
+    fun `verifying does not overwrite terminal Succeeded installer event delivered before apkInstaller returns`() {
+        val (_, sha) = writeCachedApk(versionCode = 6)
+        val update = sampleUpdate(versionCode = 6, sha256 = sha)
+        UpdateRuntime.apkValidator = { _, _, _ -> ApkValidationResult.Valid }
+
+        UpdateRuntime.apkInstaller = { _, _, _, _, onCreated ->
+            onCreated(78)
+            UpdateInstaller.dispatchInstallEvent(InstallCallbackEvent.Succeeded(78))
+            78
+        }
+        UpdateRuntime.startUpdate(app, update)
+        val installed = awaitState { it is UpdateCheckState.Installed || it is UpdateCheckState.AwaitingConfirmation }
+        assertEquals(UpdateCheckState.Installed(update), installed)
+    }
+
+    @Test(timeout = 30_000)
+    fun `verifying does not transition to AwaitingConfirmation when activeSessionId is missing`() {
+        val (_, sha) = writeCachedApk(versionCode = 6)
+        val update = sampleUpdate(versionCode = 6, sha256 = sha)
+        UpdateRuntime.apkValidator = { _, _, _ -> ApkValidationResult.Valid }
+        UpdateRuntime.apkInstaller = { _, _, _, _, _ -> 79 }
+
+        UpdateRuntime.startUpdate(app, update)
+        val settled = awaitState { it is UpdateCheckState.Available || it is UpdateCheckState.AwaitingConfirmation }
+        assertEquals(UpdateCheckState.Available(update), settled)
+    }
+
+    @Test(timeout = 30_000)
+    fun `onSecondaryAction launches stored confirmation outside scopeLock`() {
+        val update = sampleUpdate(versionCode = 6)
+        UpdateRuntime.onResumeInUpdatePanel(app)
+        UpdateRuntime.setAwaitingInstallForTest(update, sessionId = 95)
+        UpdateInstaller.dispatchInstallEvent(
+            InstallCallbackEvent.PendingUserAction(95, Intent("test.confirm.95"), launchedFromReceiver = true),
+        )
+
+        var lockAcquiredDuringStartActivity = false
+        val probeContext = object : ContextWrapper(app) {
+            override fun startActivity(intent: Intent) {
+                val worker = Thread {
+                    UpdateRuntime.withScopeLockForTest {
+                        lockAcquiredDuringStartActivity = true
+                    }
+                }
+                worker.start()
+                worker.join(5_000L)
+                assertFalse("startActivity não pode segurar scopeLock", worker.isAlive)
+            }
+        }
+
+        UpdateRuntime.onSecondaryAction(probeContext)
+        assertTrue("thread auxiliar deve conseguir adquirir scopeLock durante startActivity", lockAcquiredDuringStartActivity)
+    }
+
+    @Test(timeout = 30_000)
+    fun `stale onResumeInUpdatePanelFromUi epoch after pause does not reopen or mark panel resumed`() {
+        val update = sampleUpdate(versionCode = BuildConfig.VERSION_CODE + 1)
+        UpdateRuntime.setAwaitingInstallForTest(update, sessionId = 96)
+        UpdateInstaller.dispatchInstallEvent(
+            InstallCallbackEvent.PendingUserAction(96, Intent("test.confirm.96"), launchedFromReceiver = false),
+        )
+
+        fun runAndDrainMain(block: suspend () -> Unit) {
+            var error: Throwable? = null
+            val job = CoroutineScope(Dispatchers.Default).launch {
+                try {
+                    block()
+                } catch (t: Throwable) {
+                    error = t
+                }
+            }
+            val deadline = System.currentTimeMillis() + 5_000L
+            while (job.isActive && System.currentTimeMillis() < deadline) {
+                shadowOf(Looper.getMainLooper()).idle()
+                Thread.sleep(10)
+            }
+            job.cancel()
+            assertFalse("corrotina UI deve concluir dentro do prazo", job.isActive)
+            error?.let { throw it }
+        }
+
+        val staleEpoch = UpdateRuntime.markPanelResumed()
+        UpdateRuntime.onPauseInUpdatePanel()
+        runAndDrainMain { UpdateRuntime.onResumeInUpdatePanelFromUi(app, staleEpoch) }
+
+        assertFalse("epoch antigo não pode remarcar painel como resumido", UpdateRuntime.canLaunchConfirmationFromReceiver(app))
+        assertNull("epoch antigo não pode abrir confirmação com tela pausada", shadowOf(app).nextStartedActivity)
+
+        val freshEpoch = UpdateRuntime.markPanelResumed()
+        runAndDrainMain { UpdateRuntime.onResumeInUpdatePanelFromUi(app, freshEpoch) }
+        val launched = shadowOf(app).nextStartedActivity
+        assertNotNull("novo epoch válido deve abrir confirmação pendente uma vez", launched)
+        assertEquals("test.confirm.96", launched.action)
+
+        runAndDrainMain { UpdateRuntime.onResumeInUpdatePanelFromUi(app, freshEpoch) }
+        assertNull(shadowOf(app).nextStartedActivity)
     }
 }

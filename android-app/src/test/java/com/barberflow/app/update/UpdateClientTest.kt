@@ -4,6 +4,7 @@ import java.io.ByteArrayInputStream
 import java.io.IOException
 import java.io.InputStream
 import java.net.URL
+import java.nio.charset.CharacterCodingException
 import java.security.KeyPairGenerator
 import java.security.Signature
 import java.security.cert.Certificate
@@ -80,6 +81,34 @@ class UpdateClientTest {
             assertEquals(UpdateErrorKind.NETWORK, classifyUpdateError(error))
         }
         assertTrue(brokenConnection.disconnected)
+    }
+
+    @Test fun invalidUtf8ManifestThrowsIOExceptionWhileValidReplacementCharIsDecoded() {
+        val invalidBytes = byteArrayOf('{'.code.toByte(), '"'.code.toByte(), 0xFF.toByte(), '"'.code.toByte(), '}'.code.toByte())
+        val invalidConnection = FakeBytesConnection(200, invalidBytes, invalidBytes.size.toLong())
+        try {
+            UpdateClient(config) { invalidConnection }.read("com.barberflow.app", 1) { 1500 }
+            fail("Esperava IOException para UTF-8 inválido")
+        } catch (error: IOException) {
+            assertTrue("causa deve ser CharacterCodingException", error.cause is CharacterCodingException)
+            assertEquals(UpdateErrorKind.NETWORK, classifyUpdateError(error))
+        }
+        assertTrue(invalidConnection.disconnected)
+
+        val replacementPayload = JSONObject().put("packageName", "com.barberflow.app").put("versionCode", 2)
+            .put("versionName", "0.2.0").put("issuedAt", 1000).put("expiresAt", 2000)
+            .put("downloadUrl", "https://updates.example.test/v2\uFFFD").put("sha256", "a".repeat(64))
+            .toString().toByteArray(Charsets.UTF_8)
+        val signature = Signature.getInstance("SHA256withECDSA").apply { initSign(keys.private); update(replacementPayload) }.sign()
+        val validBytes = JSONObject().put("payload", Base64.getEncoder().encodeToString(replacementPayload))
+            .put("signature", Base64.getEncoder().encodeToString(signature)).toString().toByteArray(Charsets.UTF_8)
+        val validConnection = FakeBytesConnection(200, validBytes, validBytes.size.toLong())
+        assertEquals(2, UpdateClient(config) { validConnection }.check("com.barberflow.app", 1) { 1500 }?.versionCode)
+        assertTrue(validConnection.disconnected)
+    }
+
+    private class FakeBytesConnection(code: Int, private val rawBody: ByteArray, length: Long) : FakeConnection(code, "", length) {
+        override fun getInputStream(): InputStream = ByteArrayInputStream(rawBody).also { bodyRead = true }
     }
 
     private open class FakeConnection(private val code: Int, private val body: String, private val length: Long) : HttpsURLConnection(URL("https://updates.example.test/manifest.json")) {
