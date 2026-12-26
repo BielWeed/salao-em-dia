@@ -338,6 +338,7 @@ internal fun ExemploConversaDialog(
                         ) {
                             Text(
                                 text = "S",
+                                modifier = Modifier.clearAndSetSemantics {},
                                 color = Color.White,
                                 fontSize = 17.sp,
                                 fontWeight = FontWeight.Bold,
