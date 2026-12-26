@@ -16,7 +16,7 @@ import java.util.Locale
 
 private val PHONE_DIGIT_RUN = Regex("\\d{4,}")
 private val INVISIBLE_MARKS = Regex("[\\u200B\\u200C\\u200E\\u200F\\u202A-\\u202E\\u2066-\\u2069\\uFEFF]+")
-private val SPACE_RUN = Regex("[\\s\\u00A0\\u202F]+")
+private val SPACE_RUN = Regex("[\\s\\u00A0\\u2007\\u202F]+")
 private val CURLY_APOSTROPHES = Regex("[\u2018\u2019\u00B4`]")
 private val PT_BR_LOCALE: Locale = Locale.forLanguageTag("pt-BR")
 
@@ -26,9 +26,8 @@ private val PT_BR_LOCALE: Locale = Locale.forLanguageTag("pt-BR")
  */
 internal fun extractFirstName(raw: String): String? {
     if (raw.any { it == '\n' || it == '\r' || it.code < 32 }) return null
-    val cleaned = Normalizer.normalize(raw, Normalizer.Form.NFC)
+    val cleaned = Normalizer.normalize(raw.replace(INVISIBLE_MARKS, ""), Normalizer.Form.NFC)
         .replace(CURLY_APOSTROPHES, "'")
-        .replace(INVISIBLE_MARKS, "")
         .replace(SPACE_RUN, " ")
         .trim()
     if (cleaned.isEmpty()) return null

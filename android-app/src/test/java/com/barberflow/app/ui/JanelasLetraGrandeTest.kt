@@ -460,7 +460,7 @@ class JanelasLetraGrandeTest : ClientesHarness() {
         esperar("diálogo Desativar e apagar contagens abriu") { texts().any { it == "Desativar e apagar contagens?" } }
         confereJanelaCabeInteira(
             titulo = "Desativar e apagar contagens?",
-            textoCorpo = "Apaga as contagens de atendimentos e do simulador neste aparelho. Sua agenda, clientes e conversas continuam intactos.",
+            textoCorpo = "Apaga as contagens de atendimentos neste aparelho. Sua agenda, clientes e conversas continuam intactos.",
             botaoVoltar = "Manter contagens",
             botaoConfirmar = "Desativar e apagar",
         )

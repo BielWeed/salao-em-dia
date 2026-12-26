@@ -80,7 +80,7 @@ private val NOT_A_NAME_START = Regex(
 
 private val CURLY_APOSTROPHES = Regex("[\u2018\u2019\u00B4`]")
 private val INVISIBLE_FORMAT_MARKS = Regex("[\\u200B\\u200C\\u200E\\u200F\\u202A-\\u202E\\u2066-\\u2069\\uFEFF]+")
-private val SPACE_RUN = Regex("[\\s\\u00A0\\u202F]+")
+private val SPACE_RUN = Regex("[\\s\\u00A0\\u2007\\u202F]+")
 
 private val INTRO_NAME_PHRASES: List<List<String>> = listOf(
     listOf("pode", "me", "chamar", "de"),
@@ -172,9 +172,8 @@ private fun stripIntroPhrase(text: String): String {
 internal fun parseClientName(raw: String): String? {
     if (raw.any { it == '\n' || it == '\r' || it.code < 32 }) return null
     // O teclado do iPhone troca o apóstrofo reto pelo curvo ("D’Ávila"); outros mandam o acento solto ("D´Ávila").
-    val nfc = Normalizer.normalize(raw, Normalizer.Form.NFC)
+    val nfc = Normalizer.normalize(raw.replace(INVISIBLE_FORMAT_MARKS, ""), Normalizer.Form.NFC)
         .replace(CURLY_APOSTROPHES, "'")
-        .replace(INVISIBLE_FORMAT_MARKS, "")
     val trimmed = trimEdgeNoise(nfc)
     if ('?' in trimmed) return null
     val collapsed = trimmed.replace(SPACE_RUN, " ")

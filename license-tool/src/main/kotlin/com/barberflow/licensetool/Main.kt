@@ -48,9 +48,9 @@ private val BR_DATE: DateTimeFormatter = DateTimeFormatter.ofPattern("dd/MM/yyyy
 // Lookahead de largura zero: devolve TODAS as janelas candidatas, inclusive sobrepostas ("aqui 1111 ... 7777"
 // gera "aqui ... 6666" e "1111 ... 7777"); só vale a que passar na conferência de DeviceCode.parse.
 private val EMBEDDED_DEVICE_CODE_REGEX = Regex(
-    "(?<![A-Za-z0-9])(?<![A-Za-z0-9]-)(?=([A-Za-z0-9]{4}(?:(?:[\\s\\u00A0\\u200B\\uFEFF]*-[\\s\\u00A0\\u200B\\uFEFF]*|[\\s\\u00A0\\u200B\\uFEFF]+)[A-Za-z0-9]{4}){6})(?![A-Za-z0-9])(?![-][A-Za-z0-9]))",
+    "(?<![A-Za-z0-9])(?<![A-Za-z0-9]-)(?=([A-Za-z0-9]{4}(?:(?:[\\s\\u00A0\\u2007\\u202F\\u200B\\uFEFF]*-[\\s\\u00A0\\u2007\\u202F\\u200B\\uFEFF]*|[\\s\\u00A0\\u2007\\u202F\\u200B\\uFEFF]+)[A-Za-z0-9]{4}){6})(?![A-Za-z0-9])(?![-][A-Za-z0-9]))",
 )
-private val DEVICE_CODE_SEPARATORS_REGEX = Regex("[-\\s\\u00A0\\u200B\\uFEFF]+")
+private val DEVICE_CODE_SEPARATORS_REGEX = Regex("[-\\s\\u00A0\\u2007\\u202F\\u200B\\uFEFF]+")
 
 fun main(args: Array<String>) {
     val exitCode = runCli(args)

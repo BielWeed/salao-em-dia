@@ -132,6 +132,8 @@ class BotCommunicationPolishTest {
     @Test
     fun `extractFirstName and parseClientName normalize NFD accents and trim edge hyphens and apostrophes`() {
         assertEquals("João", extractFirstName("Joa\u0303o Silva"))
+        assertEquals("João", extractFirstName("Joa\u200B\u0303o Silva"))
+        assertEquals("Maria", extractFirstName("Maria\u2007Silva"))
         assertEquals("Élder", extractFirstName("E\u0301lder Silva"))
         assertEquals("Carlos", extractFirstName("-Carlos Silva"))
         assertEquals("Carlos", extractFirstName("Carlos-"))
@@ -142,6 +144,8 @@ class BotCommunicationPolishTest {
         assertNull(extractFirstName("---"))
 
         assertEquals("João", parseClientName("Joa\u0303o"))
+        assertEquals("João", parseClientName("Joa\u200B\u0303o"))
+        assertEquals("Maria Silva", parseClientName("Maria\u2007Silva"))
         assertEquals("Carlos", parseClientName("-Carlos"))
         assertEquals("Carlos", parseClientName("Carlos-"))
         assertEquals("Ana", parseClientName("'Ana'"))

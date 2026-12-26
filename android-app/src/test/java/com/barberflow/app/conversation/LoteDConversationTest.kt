@@ -153,15 +153,19 @@ class LoteDConversationTest {
         }
     }
 
-    @Test fun `parseClientName accepts NBSP narrow NBSP and bidi invisible marks`() {
+    @Test fun `parseClientName accepts NBSP figure space narrow NBSP and bidi invisible marks`() {
         assertEquals("João Silva", parseClientName("João\u00A0Silva"))
+        assertEquals("Maria Silva", parseClientName("Maria\u2007Silva"))
+        assertEquals("João", parseClientName("Joa\u200B\u0303o"))
         assertEquals("João Silva", parseClientName("\u202AJoão\u200E\u202F\u200BSilva\u202C"))
         assertEquals("Maria Clara", parseClientName("\uFEFFMeu nome é\u00A0Maria\u00A0Clara\u200F"))
         assertEquals("Ana", parseClientName("\u2066Ana\u2069"))
     }
 
-    @Test fun `extractFirstName strips NBSP and bidi marks and keeps rejecting leading emojis`() {
+    @Test fun `extractFirstName strips NBSP figure space and bidi marks and keeps rejecting leading emojis`() {
         assertEquals("João", extractFirstName("\u200EJoão\u00A0\u202FSilva\u200B"))
+        assertEquals("João", extractFirstName("Joa\u200B\u0303o Silva"))
+        assertEquals("Maria", extractFirstName("Maria\u2007Silva"))
         assertEquals("Maria", extractFirstName("\u2066Maria\u2069 Silva"))
         assertNull(extractFirstName("😎 João"))
         assertNull(extractFirstName("\u200E🔥\u00A0\u202FMaria\u200B Silva"))
@@ -172,13 +176,18 @@ class LoteDConversationTest {
 
     @Test fun `menuOptionNumber accepts NBSP narrow NBSP and bidi marks around option words and keycaps`() {
         assertEquals(2, menuOptionNumber("opção\u00A02"))
+        assertEquals(1, menuOptionNumber("opção\u20071"))
         assertEquals(3, menuOptionNumber("número\u202F3."))
         assertEquals(1, menuOptionNumber("\u200E1️⃣\u200F"))
         assertEquals(1, menuOptionNumber("\u200B\u00A01\u202F"))
         assertNull(menuOptionNumber("1\u00A0hora"))
     }
 
-    @Test fun `menuOptionNumber accepts NFD option and number prefixes`() {
+    @Test fun `menuOptionNumber accepts NFD uppercase and invisible marks in option and number prefixes`() {
+        assertEquals(1, menuOptionNumber("OPÇÃO 1"))
+        assertEquals(2, menuOptionNumber("NÚMERO 2"))
+        assertEquals(1, menuOptionNumber("OPC\u0327A\u0303O 1"))
+        assertEquals(1, menuOptionNumber("opc\u200B\u0327a\u0303o 1"))
         assertEquals(1, menuOptionNumber("opc\u0327a\u0303o 1"))
         assertEquals(2, menuOptionNumber("nu\u0301mero 2"))
         assertEquals(1, menuOptionNumber("opc\u0327a\u0303o\u00A01."))

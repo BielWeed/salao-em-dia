@@ -1016,7 +1016,7 @@ fun SettingsPanel(
         AlertDialog(
             onDismissRequest = { confirmRevoke = false },
             title = { Text("Desativar e apagar contagens?") },
-            text = { Text("Apaga as contagens de atendimentos e do simulador neste aparelho. Sua agenda, clientes e conversas continuam intactos.") },
+            text = { Text("Apaga as contagens de atendimentos neste aparelho. Sua agenda, clientes e conversas continuam intactos.") },
             confirmButton = {
                 TextButton(
                     enabled = !busy,

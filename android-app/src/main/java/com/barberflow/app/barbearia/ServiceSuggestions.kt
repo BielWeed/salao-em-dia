@@ -6,7 +6,7 @@ data class ServiceSuggestion(
     val durationMinutes: Int,
 )
 
-private val COLLAPSE_WHITESPACE = Regex("[\\s\\u00A0]+")
+private val COLLAPSE_WHITESPACE = Regex("[\\s\\u00A0\\u2007\\u202F]+")
 
 private val SALON_SERVICE_SUGGESTIONS: List<ServiceSuggestion> = listOf(
     ServiceSuggestion("Corte feminino", 60),

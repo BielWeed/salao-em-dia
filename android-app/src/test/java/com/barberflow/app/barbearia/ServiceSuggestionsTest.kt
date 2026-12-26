@@ -108,6 +108,8 @@ class ServiceSuggestionsTest {
             "Mão\u00A0e\u00A0pé",
             "\u00A0Coloração\u00A0",
             "Corte\u00A0\u00A0masculino",
+            "Escova\u2007curto",
+            "Hidratação\u202F",
         )
 
         val remainingNames = salonServiceSuggestions(existing).map { it.name }
@@ -115,5 +117,7 @@ class ServiceSuggestionsTest {
         assertTrue("Mão e pé" !in remainingNames)
         assertTrue("Coloração" !in remainingNames)
         assertTrue("Corte masculino" !in remainingNames)
+        assertTrue("Escova curto" !in remainingNames)
+        assertTrue("Hidratação" !in remainingNames)
     }
 }

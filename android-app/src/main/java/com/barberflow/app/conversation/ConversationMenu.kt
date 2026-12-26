@@ -16,8 +16,8 @@ import org.json.JSONObject
 internal const val MAX_MENU_LINE_LENGTH = 80
 private val MENU_LINE_BREAKS = Regex("[\r\n]+")
 private val MENU_INVISIBLE_MARKS = Regex("[\\u200B\\u200C\\u200E\\u200F\\u202A-\\u202E\\u2066-\\u2069\\uFEFF]+")
-private val MENU_SPACES = Regex("[\\s\\u00A0\\u202F]+")
-private val MENU_OPTION_WORD = Regex("^(?:op[çc][ãa]o|n[úu]mero)[\\s\\u00A0\\u202F]+(?=\\S)", RegexOption.IGNORE_CASE)
+private val MENU_SPACES = Regex("[\\s\\u00A0\\u2007\\u202F]+")
+private val MENU_OPTION_WORD = Regex("(?iu)^(?:op[çc][ãa]o|n[úu]mero)[\\s\\u00A0\\u2007\\u202F]+(?=\\S)")
 
 /**
  * Lê o número de opção de menu digitado pelo cliente, aceitando os keycaps exibidos pelo robô
