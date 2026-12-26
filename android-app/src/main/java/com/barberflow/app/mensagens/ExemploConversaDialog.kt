@@ -123,12 +123,13 @@ internal fun ExemploConversaDialog(
     var selectedPresetId by rememberSaveable { mutableStateOf(normalizedInitial) }
 
     val hoje = remember(zone) { LocalDate.now(zone) }
-    val baloes = remember(selectedPresetId, hoje, businessName, pixKey) {
+    val baloes = remember(selectedPresetId, hoje, businessName, pixKey, zone) {
         exemploConversa(
             estilo = selectedPresetId,
             hoje = hoje,
             nomeBarbearia = businessName,
             chavePix = pixKey,
+            zone = zone,
         )
     }
 

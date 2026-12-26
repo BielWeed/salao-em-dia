@@ -179,7 +179,7 @@ object OperationalNotificationParser {
             // é o dono escrevendo. Ela segue cortada, para o robô reconhecer a fala do dono e se calar.
             if (fullBody != null && fullBody.length > MAX_BODY && !own) continue
             val rawBody = fullBody?.let { if (it.length > MAX_BODY) truncateWithEllipsis(it, MAX_BODY) else it }
-            val body = rawBody?.takeIf { it.isNotBlank() }
+            val body = rawBody?.takeIf(::hasVisibleBody)
                 ?: if (hasMediaData) {
                     (message.dataMimeType ?: rawMime)?.trim()?.takeIf { it.isNotEmpty() && it.length <= MAX_BODY } ?: "media"
                 } else if (!own) {
@@ -221,6 +221,14 @@ object OperationalNotificationParser {
     private fun isInvisibleMark(c: Char): Boolean =
         c == '\u200B' || c == '\u200C' || c == '\u200E' || c == '\u200F' ||
             c in '\u202A'..'\u202E' || c in '\u2066'..'\u2069' || c == '\uFEFF'
+
+    /**
+     * Indica se [body] contém conteúdo visível após ignorar marcas invisíveis/bidi (preservando ZWJ U+200D e emojis)
+     * e espaços (incluindo NBSP, figure space e narrow NBSP), mantendo o `rawBody` original quando há conteúdo.
+     */
+    private fun hasVisibleBody(body: String): Boolean =
+        body.filterNot(::isInvisibleMark)
+            .any { !it.isWhitespace() && it != '\u00A0' && it != '\u2007' && it != '\u202F' }
 
     private fun isNonTextBody(body: String, own: Boolean): Boolean {
         val trimmed = body.filterNot(::isInvisibleMark).trim {

@@ -1600,6 +1600,11 @@ class PersistentConversationCoordinator(
         val service = db.dao().service(target.serviceId)
         val serviceName = truncateWithEllipsis(service?.name ?: "Serviço", MAX_CATALOG_NAME_DISPLAY_LENGTH)
         val profName = truncateWithEllipsis(db.dao().professional(target.professionalId)?.name ?: "Profissional", MAX_CATALOG_NAME_DISPLAY_LENGTH)
+        val durationZone = businessZone()
+        val durationDate = durationZone?.let { Instant.ofEpochMilli(startsAt).atZone(it).toLocalDate() }
+        val durationMinutes = ((target.endsAtEpochMs - target.startsAtEpochMs) / 60_000L)
+            .coerceIn(0L, Int.MAX_VALUE.toLong())
+            .toInt()
         val detailsValues = buildMap {
             confirmedClientName(clientId)?.let { fullName ->
                 put("client", fullName)
@@ -1611,7 +1616,7 @@ class PersistentConversationCoordinator(
             put("date", displayDate(session.date))
             put("time", session.time.orEmpty())
             // Remarcar mantém a janela reservada do agendamento original; a duração mostrada é a dessa janela.
-            formatServiceDuration(((target.endsAtEpochMs - target.startsAtEpochMs) / 60_000L).toInt(), session.time)?.let { put("duration", it) }
+            formatServiceDuration(durationMinutes, session.time, durationZone, durationDate)?.let { put("duration", it) }
         }
         return Transition(
             session.copy(step = Step.COMPLETE),
@@ -1708,18 +1713,18 @@ class PersistentConversationCoordinator(
             return Transition(session.copy(step = Step.TIME, time = null), "", menuPrefix = prefix, menuRebuilt = true)
         }
         val durationMs = service.durationMinutes * 60_000L
+        val confirmZone = businessZone()
         // Em "qualquer", tenta primeiro quem oferece esse início na própria grade (mantendo ordem alfabética como desempate);
         // ordena sem filtrar para preservar o fallback se a reserva do preferido falhar.
         val candidates = if (expectedProfessional.id == "qualquer" && professionals.size >= 2) {
-            val zone = businessZone()
-            if (zone != null && durationMs > 0L) {
-                val chosen = Instant.ofEpochMilli(startsAt).atZone(zone)
+            if (confirmZone != null && durationMs > 0L) {
+                val chosen = Instant.ofEpochMilli(startsAt).atZone(confirmZone)
                 val date = chosen.toLocalDate()
                 val time = chosen.toLocalTime()
                 // Salão: a lista de "qualquer" já é só de quem faz o serviço; a grade olha o mesmo grupo.
-                val snapshot = slotSnapshot(session, date, date, zone, enforceServiceLink = true)
+                val snapshot = slotSnapshot(session, date, date, confirmZone, enforceServiceLink = true)
                 val (preferred, others) = professionals.partition {
-                    snapshot.offers(it.id, date, time, durationMs, now, zone)
+                    snapshot.offers(it.id, date, time, durationMs, now, confirmZone)
                 }
                 preferred + others
             } else {
@@ -1728,6 +1733,7 @@ class PersistentConversationCoordinator(
         } else {
             professionals
         }
+        val confirmDate = confirmZone?.let { Instant.ofEpochMilli(startsAt).atZone(it).toLocalDate() }
         for (professional in candidates) {
             val booking = AppointmentEntity(
                 bookingKey,
@@ -1750,7 +1756,7 @@ class PersistentConversationCoordinator(
                     put("professional", truncateWithEllipsis(professional.name, MAX_CATALOG_NAME_DISPLAY_LENGTH))
                     put("date", displayDate(session.date))
                     put("time", session.time.orEmpty())
-                    formatServiceDuration(service.durationMinutes, session.time)?.let { put("duration", it) }
+                    formatServiceDuration(service.durationMinutes, session.time, confirmZone, confirmDate)?.let { put("duration", it) }
                     if (preferences.paymentMode == "PIX" && preferences.pixKey.isNotBlank()) {
                         put("pix", preferences.pixKey.trim())
                     }

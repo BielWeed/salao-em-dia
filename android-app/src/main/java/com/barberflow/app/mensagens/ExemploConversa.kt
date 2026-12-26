@@ -11,7 +11,9 @@ import com.barberflow.app.conversation.formatServicePrice
 import com.barberflow.app.conversation.joinBlocks
 import com.barberflow.app.conversation.paginateTimeSlots
 import com.barberflow.app.conversation.prependBusinessName
+import com.barberflow.app.data.DEFAULT_STORE_ZONE
 import java.time.LocalDate
+import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.time.format.TextStyle
 import java.util.Locale
@@ -81,6 +83,7 @@ fun exemploConversa(
     hoje: LocalDate = DEFAULT_EXEMPLO_TODAY,
     nomeBarbearia: String = "",
     chavePix: String = "",
+    zone: ZoneId = DEFAULT_STORE_ZONE,
 ): List<BalaoExemplo> {
     val selection = presetSelectionFor(estilo)
 
@@ -126,7 +129,7 @@ fun exemploConversa(
     val dateValues = professionalValues + mapOf("date" to dateDisplay)
     val fullValues = dateValues + buildMap {
         put("time", SAMPLE_SELECTED_TIME)
-        formatServiceDuration(SAMPLE_SERVICE_DURATION_MINUTES, SAMPLE_SELECTED_TIME)?.let { put("duration", it) }
+        formatServiceDuration(SAMPLE_SERVICE_DURATION_MINUTES, SAMPLE_SELECTED_TIME, zone = zone, date = amanha)?.let { put("duration", it) }
     }
 
     val servicesMenu = MenuSnapshot(kind = "SERVICES", items = SAMPLE_SERVICES)

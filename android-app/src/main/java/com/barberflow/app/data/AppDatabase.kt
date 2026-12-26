@@ -935,23 +935,6 @@ suspend fun replaceServicesForProfessional(
     if (links.isNotEmpty()) dao.saveProfessionalServices(links)
 }
 
-suspend fun replaceProfessionalsForService(
-    db: AppDatabase,
-    serviceId: String,
-    professionalIds: Collection<String>,
-) = db.withTransaction {
-    val dao = db.dao()
-    if (dao.service(serviceId) == null) return@withTransaction
-    val validProfessionalIds = dao.allProfessionals().asSequence().map { it.id }.toHashSet()
-    dao.deleteProfessionalsForService(serviceId)
-    val links = professionalIds.asSequence()
-        .distinct()
-        .filter { it in validProfessionalIds }
-        .map { ProfessionalServiceEntity(professionalId = it, serviceId = serviceId) }
-        .toList()
-    if (links.isNotEmpty()) dao.saveProfessionalServices(links)
-}
-
 suspend fun saveServiceWithProfessionals(
     db: AppDatabase,
     service: ServiceEntity,

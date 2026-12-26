@@ -662,8 +662,65 @@ class OperationalNotificationParserTest {
             assertFalse(event.mediaFromBodyOnly)
         }
 
-        val invisibleOnly = requireBatch(notification(listOf(message("\u200B\u200C\u202A\u202E\u2066\u2069", 5490L)))).events.single()
-        assertFalse("Só marcas invisíveis cai em trimmed.isEmpty() -> false sem crash", invisibleOnly.media)
+        assertNull(
+            "Só marcas invisíveis sem anexo não pode gerar evento de texto",
+            parse(notification(listOf(message("\u200B\u200C\u202A\u202E\u2066\u2069", 5490L)))),
+        )
+    }
+
+    @Test fun `invisible bidi ZWSP and NBSP-only messages are ignored while visible text ZWJ emojis and raw body stay intact`() {
+        val invisibleOnly = listOf(
+            "\u200B",
+            "\u200C",
+            "\u200E\u200F",
+            "\u202A\u202B\u202C\u202D\u202E",
+            "\u2066\u2067\u2068\u2069",
+            "\uFEFF",
+            "\u00A0\u2007\u202F",
+            "\u200B\u00A0\u202E\u2066 \t\n\u2069\u202F\uFEFF",
+        )
+        invisibleOnly.forEachIndexed { idx, body ->
+            assertNull("Mensagem do cliente só com invisíveis '$body' deve ser ignorada", parse(notification(listOf(message(body, 7000L + idx, peer)))))
+            assertNull("Fala própria só com invisíveis '$body' deve falhar fechado", parse(notification(listOf(message(body, 7050L + idx, self)))))
+        }
+
+        // No meio do lote, mensagens do cliente só com invisíveis são ignoradas sem descartar as válidas.
+        val mixed = requireBatch(
+            notification(
+                listOf(
+                    message("oi", 7100L, peer),
+                    message("\u200B\u202E\u00A0\u202F", 7101L, peer),
+                    message("\u2066\u200C\u2007\uFEFF\u2069", 7102L, peer),
+                    message("1", 7103L, peer),
+                ),
+            ),
+        )
+        assertEquals(listOf("oi", "1"), mixed.events.map { it.body })
+        assertEquals(listOf(false, false), mixed.events.map { it.own })
+
+        // Fala própria só com invisíveis junto de fala válida do cliente falha fechado (não responde por cima do dono).
+        assertNull(parse(notification(listOf(message("\u200B\u202E\u00A0", 7150L, self), message("oi", 7151L, peer)))))
+
+        // Anexo real com legenda só de invisíveis cai no mime type.
+        val mediaWithInvisibleCaption = Notification.MessagingStyle.Message("\u200B\u00A0\u202F", 7200L, peer)
+            .setData("image/jpeg", Uri.parse("content://com.whatsapp.w4b/media/99"))
+        val mediaEvent = requireBatch(notification(listOf(mediaWithInvisibleCaption))).events.single()
+        assertEquals("image/jpeg", mediaEvent.body)
+        assertTrue(mediaEvent.media)
+        assertFalse(mediaEvent.mediaFromBodyOnly)
+
+        // Quando há conteúdo visível, o rawBody original é preservado intacto (inclusive ZWJ e emojis).
+        val visibleBodies = listOf(
+            "\u200B Oi\u202F",
+            "\uD83D\uDC68\u200D\uD83D\uDC69\u200D\uD83D\uDC67",
+            "\u200B\uD83D\uDC69\u200D\uD83D\uDCBB\u200F",
+            "\u200D",
+        )
+        visibleBodies.forEachIndexed { idx, body ->
+            val event = requireBatch(notification(listOf(message(body, 7300L + idx, peer)))).events.single()
+            assertEquals("rawBody original deve ser mantido", body, event.body)
+            assertFalse(event.media)
+        }
     }
 
     @Test fun `replyAction skips RemoteInput with null or blank resultKey without crashing`() {

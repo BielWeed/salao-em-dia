@@ -83,4 +83,13 @@ class ServiceDurationTest {
         assertEquals("cerca de 48 h (termina por volta de 14:00 (+2 dias))", formatServiceDuration(2880, "14:00"))
         assertEquals("cerca de 1 h (termina por volta de 00:30)", formatServiceDuration(60, "23:30"))
     }
+
+    @Test fun `clamped extreme and negative durations behave safely with zone and date`() {
+        val spZone = ZoneId.of("America/Sao_Paulo")
+        val refDate = LocalDate.of(2026, 12, 16)
+        assertNull(formatServiceDuration(-5, "14:00", spZone, refDate))
+        val maxFormatted = requireNotNull(formatServiceDuration(Int.MAX_VALUE, "14:00", spZone, refDate))
+        assertTrue(maxFormatted, maxFormatted.startsWith("cerca de 35791394 h 7 min (termina por volta de "))
+        assertTrue(maxFormatted, maxFormatted.endsWith(" dias))"))
+    }
 }

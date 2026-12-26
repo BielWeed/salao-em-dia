@@ -69,10 +69,11 @@ class ConversationReplyFormatter(private val db: AppDatabase) {
         val zone = if (rawZone.isEmpty()) DEFAULT_STORE_ZONE
         else try { ZoneId.of(rawZone) } catch (_: java.time.DateTimeException) { null }
         val targetTime = if (target != null && zone != null) Instant.ofEpochMilli(target.startsAtEpochMs).atZone(zone) else null
-        val date = session.date?.let {
-            try { LocalDate.parse(it).format(DateTimeFormatter.ofPattern("dd/MM/yyyy")) }
+        val localDate = session.date?.let {
+            try { LocalDate.parse(it) }
             catch (_: java.time.DateTimeException) { null }
-        } ?: targetTime?.format(DateTimeFormatter.ofPattern("dd/MM/yyyy"))
+        } ?: targetTime?.toLocalDate()
+        val date = localDate?.format(DateTimeFormatter.ofPattern("dd/MM/yyyy"))
         val confirmedClient = db.dao().client(clientId)?.takeIf { it.nameConfirmed }?.name
         val firstName = confirmedClient?.let(::extractFirstName)
         val values = buildMap {
@@ -89,7 +90,7 @@ class ConversationReplyFormatter(private val db: AppDatabase) {
             date?.let { put("date", it) }
             val time = session.time ?: targetTime?.format(DateTimeFormatter.ofPattern("HH:mm"))
             time?.let { put("time", it) }
-            service?.let { formatServiceDuration(it.durationMinutes, time) }?.let { put("duration", it) }
+            service?.let { formatServiceDuration(it.durationMinutes, time, zone = zone, date = localDate) }?.let { put("duration", it) }
         }
         val defaults = ConversationPreferencesEntity()
         val styleBody = ConversationStyles.body(

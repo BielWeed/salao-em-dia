@@ -238,4 +238,47 @@ class ServicePriceFlowTest {
         assertEquals(Step.COMPLETE, rescheduled.session.step)
         assertTrue(rescheduled.reply!!, rescheduled.reply!!.contains("💰 *Valor total:* R$ 50"))
     }
+
+    @Test
+    fun `reply formatter passes real zone and date to formatServiceDuration across DST and rollover`() = runBlocking {
+        db.dao().saveService(ServiceEntity("hour", "Corte longo", 60, 3500L))
+        db.dao().saveService(ServiceEntity("ninety", "Escova longa", 90, 5000L))
+        val formatter = ConversationReplyFormatter(db)
+        val prefs = ConversationPreferencesEntity()
+
+        db.dao().saveSettings(BotSettingsEntity(paused = false, timezone = "America/New_York"))
+        val springForward = formatter.format(
+            Transition(
+                Session(step = Step.COMPLETE, service = "hour", date = "2026-03-08", time = "01:30"),
+                "",
+                messageKey = "confirmed_details",
+            ),
+            clientId = "client",
+            preferences = prefs,
+        )
+        assertTrue(springForward, springForward.contains("⏱️ *Duração:* cerca de 1 h (termina por volta de 03:30)"))
+
+        val fallBack = formatter.format(
+            Transition(
+                Session(step = Step.COMPLETE, service = "ninety", date = "2026-11-01", time = "00:30"),
+                "",
+                messageKey = "confirmed_details",
+            ),
+            clientId = "client",
+            preferences = prefs,
+        )
+        assertTrue(fallBack, fallBack.contains("⏱️ *Duração:* cerca de 1 h 30 min (termina por volta de 01:00)"))
+
+        db.dao().saveSettings(BotSettingsEntity(paused = false, timezone = "America/Sao_Paulo"))
+        val rollover = formatter.format(
+            Transition(
+                Session(step = Step.COMPLETE, service = "hour", date = "2026-12-16", time = "23:30"),
+                "",
+                messageKey = "confirmed_details",
+            ),
+            clientId = "client",
+            preferences = prefs,
+        )
+        assertTrue(rollover, rollover.contains("⏱️ *Duração:* cerca de 1 h (termina por volta de 00:30 do dia seguinte)"))
+    }
 }

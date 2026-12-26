@@ -1,11 +1,13 @@
 package com.barberflow.app.mensagens
 
 import com.barberflow.app.conversation.ConversationStyles
+import com.barberflow.app.data.DEFAULT_STORE_ZONE
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.time.LocalDate
+import java.time.ZoneId
 
 class ExemploConversaTest {
 
@@ -166,5 +168,30 @@ class ExemploConversaTest {
                 }
             }
         }
+    }
+
+    @Test
+    fun `zone parameter accepts explicit timezone and preserves duration line without leaking placeholders`() {
+        val dstDate = LocalDate.of(2026, 3, 7)
+        val defaultZonePreview = exemploConversa(
+            estilo = ConversationStyles.PADRAO,
+            hoje = dstDate,
+        )
+        val explicitDefaultPreview = exemploConversa(
+            estilo = ConversationStyles.PADRAO,
+            hoje = dstDate,
+            zone = DEFAULT_STORE_ZONE,
+        )
+        assertEquals(defaultZonePreview, explicitDefaultPreview)
+
+        val nyPreview = exemploConversa(
+            estilo = ConversationStyles.PADRAO,
+            hoje = dstDate,
+            zone = ZoneId.of("America/New_York"),
+        )
+        assertEquals(14, nyPreview.size)
+        val confirmacao = nyPreview.last().texto
+        assertTrue(confirmacao, confirmacao.contains("⏱️ *Duração:* cerca de 45 min (termina por volta de 11:15)"))
+        assertFalse(confirmacao, confirmacao.contains("{{"))
     }
 }
