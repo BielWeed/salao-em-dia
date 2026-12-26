@@ -299,6 +299,7 @@ internal class BlindWindowNotice(
         manager.createNotificationChannel(
             NotificationChannel(CHANNEL_ID, CHANNEL_NAME, NotificationManager.IMPORTANCE_HIGH).apply {
                 lockscreenVisibility = Notification.VISIBILITY_PRIVATE
+                enableVibration(true)
                 description = "Avisa quais clientes escreveram enquanto o robô ficou parado e passaram do prazo de resposta."
             },
         )

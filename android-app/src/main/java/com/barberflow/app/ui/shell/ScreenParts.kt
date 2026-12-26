@@ -13,7 +13,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -44,11 +44,11 @@ fun InstalacaoPill(onClick: () -> Unit, modifier: Modifier = Modifier, label: St
     Surface(
         onClick = onClick,
         modifier = modifier.heightIn(min = 48.dp),
-        shape = CircleShape,
+        shape = RoundedCornerShape(24.dp),
         color = MaterialTheme.colorScheme.surface,
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
     ) {
-        Row(Modifier.padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.padding(horizontal = 16.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
             if (icon) {
                 Icon(Icons.Outlined.Settings, contentDescription = null, Modifier.padding(end = 8.dp))
             }
@@ -113,6 +113,7 @@ fun SubHeader(
                 lateral = trailing,
                 modifier = Modifier.fillMaxWidth(),
                 vao = 8.dp,
+                vaoEmbaixo = 8.dp,
             )
         }
     }

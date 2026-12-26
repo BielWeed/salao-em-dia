@@ -99,6 +99,7 @@ class RoboLigadoServiceTest {
         assertEquals(RoboLigadoService.TEXT, notification.extras.getCharSequence(Notification.EXTRA_TEXT).toString())
         val channel = requireNotNull(manager.getNotificationChannel("robo_ligado"))
         assertEquals(NotificationManager.IMPORTANCE_MIN, channel.importance)
+        assertFalse("robo_ligado deve continuar sem vibrar", channel.shouldVibrate())
         assertNotEquals("o aviso do dono é outra notificação", RobotAlerts.NOTIFICATION_ID, RoboLigadoService.NOTIFICATION_ID)
     }
 

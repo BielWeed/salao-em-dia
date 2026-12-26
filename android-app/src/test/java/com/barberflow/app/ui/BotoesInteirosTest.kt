@@ -11,6 +11,7 @@ import android.view.ViewGroup
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.width
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.getValue
@@ -67,6 +68,7 @@ import com.barberflow.app.ui.shell.AppNavigationState
 import com.barberflow.app.ui.shell.AppShell
 import com.barberflow.app.ui.shell.BarbeariaSection
 import com.barberflow.app.ui.shell.Destination
+import com.barberflow.app.ui.shell.InstalacaoPill
 import com.barberflow.app.ui.shell.MainTab
 import com.barberflow.app.ui.shell.ScreenColumn
 import com.barberflow.app.ui.shell.SubHeader
@@ -937,6 +939,49 @@ class BotoesInteirosTest : ClientesHarness() {
     @Test
     fun `titulo Instalacao em 360dp com letra 2_0x nao parte a palavra`() =
         medeTituloInstalacao(2.0f, "SubHeader 360dp 2,0x")
+
+    @Test
+    @Config(sdk = [34], qualifiers = "w320dp-h640dp-xhdpi")
+    fun `SubHeader com acao que desce em 320dp com letra 2_0x deixa vao de 8dp abaixo do titulo`() {
+        mostrar(fontScale = 2.0f) {
+            SubHeader("Instalação", onBack = {}) {
+                OutlinedButton(onClick = {}, contentPadding = PaddingValues(horizontal = 16.dp)) { Text("Ver orientações") }
+            }
+        }
+        val janela = janelaPrincipal()
+        val titulo = textoDaJanela(janela, "Instalação")
+        val botao = botaoDaJanela(janela, "Ver orientações")
+        val densidade = activity.resources.displayMetrics.density
+        assertTrue(
+            "quando a ação desce no SubHeader, deve manter vão de 8dp: titulo=${titulo.boundsInRoot} botao=${botao.boundsInRoot}",
+            botao.boundsInRoot.top >= titulo.boundsInRoot.bottom + 8f * densidade - 1f,
+        )
+    }
+
+    @Test
+    fun `InstalacaoPill com varias linhas em largura estreita mantem respiro vertical de 4dp`() {
+        mostrar(fontScale = 2.0f) {
+            Box(Modifier.width(160.dp)) {
+                InstalacaoPill(onClick = {}, label = "Abrir ajustes agora")
+            }
+        }
+        val janela = janelaPrincipal()
+        val pilula = botaoDaJanela(janela, "Abrir ajustes agora")
+        val texto = textoDaJanela(janela, "Abrir ajustes agora")
+        val densidade = activity.resources.displayMetrics.density
+        assertTrue(
+            "a pílula deveria quebrar linha e passar de 48dp: ${pilula.boundsInRoot}",
+            pilula.boundsInRoot.height > 48f * densidade,
+        )
+        assertTrue(
+            "respiro superior da pílula menor que 4dp: pilula=${pilula.boundsInRoot} texto=${texto.boundsInRoot}",
+            texto.boundsInRoot.top >= pilula.boundsInRoot.top + 4f * densidade - 1f,
+        )
+        assertTrue(
+            "respiro inferior da pílula menor que 4dp: pilula=${pilula.boundsInRoot} texto=${texto.boundsInRoot}",
+            pilula.boundsInRoot.bottom >= texto.boundsInRoot.bottom + 4f * densidade - 1f,
+        )
+    }
 
     @Test
     fun `exemplo de mensagem em 360dp com letra 2_0x aparece inteiro`() {

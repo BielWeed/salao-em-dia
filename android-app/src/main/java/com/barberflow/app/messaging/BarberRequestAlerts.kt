@@ -183,6 +183,7 @@ internal class BarberRequestAlerts(
         manager.createNotificationChannel(
             NotificationChannel(CHANNEL_ID, CHANNEL_NAME, NotificationManager.IMPORTANCE_HIGH).apply {
                 lockscreenVisibility = Notification.VISIBILITY_PRIVATE
+                enableVibration(true)
                 description = "Avisa quando uma cliente pede para falar com alguém do salão e o robô para de responder."
             },
         )

@@ -335,6 +335,7 @@ internal class BookingAlerts(
         manager.createNotificationChannel(
             NotificationChannel(CHANNEL_ID, CHANNEL_NAME, NotificationManager.IMPORTANCE_DEFAULT).apply {
                 lockscreenVisibility = Notification.VISIBILITY_PRIVATE
+                enableVibration(true)
                 description = "Avisa quando o robô marca, cancela ou remarca um horário."
             },
         )

@@ -205,6 +205,7 @@ internal class UpdateNotification(
         manager.createNotificationChannel(
             NotificationChannel(CHANNEL_ID, CHANNEL_NAME, NotificationManager.IMPORTANCE_DEFAULT).apply {
                 lockscreenVisibility = Notification.VISIBILITY_PUBLIC
+                enableVibration(true)
                 description = "Avisa quando sair uma nova versão do $APP_NAME."
             },
         )

@@ -366,6 +366,7 @@ internal class RobotAlerts(
         manager.createNotificationChannel(
             NotificationChannel(CHANNEL_PARADO, CHANNEL_PARADO_NAME, NotificationManager.IMPORTANCE_HIGH).apply {
                 lockscreenVisibility = Notification.VISIBILITY_PUBLIC
+                enableVibration(true)
                 description = "Avisa quando o robô para de responder no WhatsApp."
             },
         )

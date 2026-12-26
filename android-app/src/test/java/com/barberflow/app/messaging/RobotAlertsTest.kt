@@ -203,9 +203,11 @@ class RobotAlertsTest {
         assertEquals("Robô parou", loud.name.toString())
         assertEquals(NotificationManager.IMPORTANCE_HIGH, loud.importance)
         assertEquals(Notification.VISIBILITY_PUBLIC, loud.lockscreenVisibility)
+        assertTrue("robo_parado deve vibrar", loud.shouldVibrate())
         val quiet = channelOf("robo_pausa")
         assertEquals("Pausas do robô", quiet.name.toString())
         assertEquals(NotificationManager.IMPORTANCE_LOW, quiet.importance)
+        assertFalse("robo_pausa não deve vibrar", quiet.shouldVibrate())
     }
 
     @Test fun `the hourly pause alert is silent, titled with the local resume time and times out by itself`() {

@@ -119,6 +119,7 @@ class BarberRequestAlertsTest {
         val channel = requireNotNull(manager.getNotificationChannel("pedido_barbeiro"))
         assertEquals("Cliente pediu atendimento", channel.name.toString())
         assertEquals(NotificationManager.IMPORTANCE_HIGH, channel.importance)
+        assertTrue("pedido_barbeiro deve vibrar", channel.shouldVibrate())
 
         val open = shadowOf(requireNotNull(notification.contentIntent))
         assertTrue(open.isActivityIntent)

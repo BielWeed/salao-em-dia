@@ -163,6 +163,7 @@ class BookingAlertsTest {
         val channel = requireNotNull(manager.getNotificationChannel("agenda_robo"))
         assertEquals("Horários marcados pelo robô", channel.name.toString())
         assertEquals(NotificationManager.IMPORTANCE_DEFAULT, channel.importance)
+        assertTrue("agenda_robo deve vibrar", channel.shouldVibrate())
         val open = shadowOf(requireNotNull(notification.contentIntent))
         assertTrue(open.isActivityIntent)
         assertEquals(MainActivity::class.java.name, open.savedIntent.component!!.className)

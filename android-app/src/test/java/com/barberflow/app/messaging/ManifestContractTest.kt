@@ -295,6 +295,29 @@ class ManifestContractTest {
         assertEquals("apenas CAs do sistema", setOf("system"), certSources)
     }
 
+    @Test fun `styles xml sets window background and disables force dark with targetApi 29`() {
+        val stylesFile = File(moduleDir, "src/main/res/values/styles.xml")
+        assertTrue("falta android-app/src/main/res/values/styles.xml", stylesFile.isFile)
+        val factory = DocumentBuilderFactory.newInstance().apply { isNamespaceAware = true }
+        val doc = factory.newDocumentBuilder().parse(stylesFile)
+        val styles = doc.getElementsByTagName("style")
+        val theme = (0 until styles.length)
+            .map { styles.item(it) as Element }
+            .firstOrNull { it.getAttribute("name") == "Theme.BarberFlow" }
+            ?: error("Theme.BarberFlow não está em styles.xml")
+        assertEquals("android:style/Theme.Material.Light.NoActionBar", theme.getAttribute("parent"))
+        val itemNodes = theme.getElementsByTagName("item")
+        val items = (0 until itemNodes.length)
+            .map { itemNodes.item(it) as Element }
+            .associateBy { it.getAttribute("name") }
+        assertEquals("sans", items.getValue("android:fontFamily").textContent.trim())
+        assertEquals("#A23B5F", items.getValue("android:colorAccent").textContent.trim())
+        assertEquals("#FAF6F4", items.getValue("android:windowBackground").textContent.trim())
+        val forceDark = items["android:forceDarkAllowed"] ?: error("falta android:forceDarkAllowed em styles.xml")
+        assertEquals("false", forceDark.textContent.trim())
+        assertEquals("29", forceDark.getAttributeNS(TOOLS_NS, "targetApi"))
+    }
+
     companion object {
         private const val ANDROID_NS = "http://schemas.android.com/apk/res/android"
         private const val TOOLS_NS = "http://schemas.android.com/tools"

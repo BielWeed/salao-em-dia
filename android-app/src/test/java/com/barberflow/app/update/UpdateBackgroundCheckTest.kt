@@ -233,6 +233,7 @@ class UpdateBackgroundCheckTest {
         assertEquals("Atualizações do app", channel.name.toString())
         assertEquals(NotificationManager.IMPORTANCE_DEFAULT, channel.importance)
         assertEquals(Notification.VISIBILITY_PUBLIC, channel.lockscreenVisibility)
+        assertTrue("versao_nova deve vibrar", channel.shouldVibrate())
 
         // Também grava o update no cache para o painel já abrir com "Atualizar agora", sem baixar nem instalar sozinho.
         assertEquals(v1, store.readCachedUpdate()?.versionCode)
