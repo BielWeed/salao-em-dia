@@ -887,12 +887,20 @@ class DateTimeEdgeDefectsTest : ShellHarness() {
             }
             assertTrue("dia passado 09/02/2031 precisa aparecer no seletor", day9 != null)
             assertTrue("dia passado 09/02/2031 precisa estar desabilitado", day9!!.config.contains(SemanticsProperties.Disabled))
+            // Mesmo forçando a ação semântica (contornando enabled=false), Selecionar precisa continuar desabilitado e bloquear a gravação.
             day9.config.getOrNull(SemanticsActions.OnClick)?.action?.invoke()
             settle()
-            val topTexts = activity.topWindowTexts()
-            assertTrue("headline precisa seguir em 10/02/2031; tem: $topTexts", topTexts.contains("10/02/2031"))
-            assertFalse("data passada 09/02/2031 não pode ser selecionada; tem: $topTexts", topTexts.contains("09/02/2031"))
-            activity.click("Selecionar")
+            val confirmar = roots(activity).last().walk().first {
+                it.config.getOrNull(SemanticsProperties.Text).orEmpty().any { text -> text.text == "Selecionar" }
+            }
+            assertTrue(
+                "botão Selecionar precisa ficar desabilitado para data passada 09/02/2031",
+                confirmar.config.contains(SemanticsProperties.Disabled),
+            )
+            confirmar.config.getOrNull(SemanticsActions.OnClick)?.action?.invoke()
+            settle()
+            assertTrue("diálogo precisa continuar aberto após tentar confirmar data passada", activity.topWindowTexts().contains("Selecione a data"))
+            activity.click("Cancelar")
             activity.shows("Data: 10/02/2031")
         } finally {
             agendaNowEpochMs = System::currentTimeMillis

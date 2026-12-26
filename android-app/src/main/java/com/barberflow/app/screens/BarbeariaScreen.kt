@@ -379,6 +379,10 @@ internal fun BarbeariaScreen(
     var proServicesJustSavedJson by rememberSaveable { mutableStateOf<String?>(null) }
     var confirmDeactivateProId by rememberSaveable { mutableStateOf<String?>(null) }
     var confirmDeactivateProCount by rememberSaveable { mutableIntStateOf(0) }
+    var proActiveSaveInFlight by rememberSaveable { mutableStateOf(false) }
+    LaunchedEffect(host.busy) {
+        if (!host.busy) proActiveSaveInFlight = false
+    }
     var hasUnsavedProSchedule by rememberSaveable { mutableStateOf(false) }
     var confirmDiscardProDetail by rememberSaveable { mutableStateOf(false) }
 
@@ -798,6 +802,7 @@ internal fun BarbeariaScreen(
     }
 
     fun saveProfessionalActive(targetId: String, active: Boolean, force: Boolean) {
+        proActiveSaveInFlight = true
         host.execute {
             when (
                 val result = setProfessionalActiveCheckingConflicts(
@@ -828,13 +833,14 @@ internal fun BarbeariaScreen(
         proNameBeingSaved = null
         editProNameError = null
         confirmDeactivateProId = null
+        proActiveSaveInFlight = false
         hasUnsavedProSchedule = false
         confirmDiscardProDetail = false
         pendingSectionScrollOnDiscard = false
     }
 
     fun requestCloseProfessionalDetail() {
-        if (host.busy) return
+        if (host.busy && proActiveSaveInFlight) return
         if (hasUnsavedProDetail) {
             confirmDiscardProDetail = true
         } else {
@@ -883,6 +889,7 @@ internal fun BarbeariaScreen(
             professional = selectedProfessional,
             editName = editProName,
             nameError = editProNameError,
+            activeToggleBusy = host.busy && proActiveSaveInFlight,
             selectedServiceIds = selectedProServiceIds,
             onNameChange = {
                 editProName = limitCatalogName(it)
@@ -2063,6 +2070,7 @@ private fun ProfessionalDetailView(
     editName: String,
     nameError: String?,
     selectedServiceIds: Set<String>,
+    activeToggleBusy: Boolean,
     onNameChange: (String) -> Unit,
     onSaveName: () -> Boolean,
     onToggleActive: (Boolean) -> Unit,
@@ -2074,7 +2082,7 @@ private fun ProfessionalDetailView(
     val detailScroll = rememberScrollState()
     val detailErrorScroll = rememberRolagemDeErro(detailScroll)
     Column(Modifier.fillMaxSize()) {
-        SubHeader(title = professional.name, onBack = onBack, backEnabled = !host.busy)
+        SubHeader(title = professional.name, onBack = onBack, backEnabled = !activeToggleBusy)
         ScreenColumn(Modifier.areaDeErro(detailErrorScroll), detailScroll) {
             Surface(
                 modifier = Modifier.fillMaxWidth(),

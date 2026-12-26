@@ -668,6 +668,7 @@ class FeedbackTest {
             onWriteCommitted(false)
             throw CancellationException("retomada cancelada pela rotação")
         }
+        warnJob.complete()
         warnJob.join()
         assertFalse(warnState.busy)
         assertTrue(warnShown.isEmpty())
