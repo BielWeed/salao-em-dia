@@ -148,6 +148,7 @@ val releaseMissingSigningKeys: List<String> = releaseSigningProps?.let { props -
         .filter { props.getProperty(it).isNullOrBlank() }
 }.orEmpty()
 val hasReleaseSigning = releaseStoreFile?.isFile == true
+val canConfigureReleaseSigning = hasReleaseSigning && releaseMissingSigningKeys.isEmpty()
 
 val envUpdateManifestUrl = publicBuildValue("SALAO_EM_DIA_UPDATE_MANIFEST_URL")
 val envUpdatePublicKey = publicBuildValue("SALAO_EM_DIA_UPDATE_PUBLIC_KEY")
@@ -246,7 +247,7 @@ android {
         }
     }
     buildFeatures { compose = true; buildConfig = true }
-    if (hasReleaseSigning && releaseMissingSigningKeys.isEmpty()) {
+    if (canConfigureReleaseSigning) {
         val props = releaseSigningProps!!
         signingConfigs {
             create("release") {
@@ -265,7 +266,7 @@ android {
         release {
             isMinifyEnabled = false
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
-            if (hasReleaseSigning) signingConfig = signingConfigs.getByName("release")
+            if (canConfigureReleaseSigning) signingConfig = signingConfigs.getByName("release")
             buildConfigField("String", "UPDATE_MANIFEST_URL", javaLiteral(releaseUpdateManifestUrl))
             buildConfigField("String", "UPDATE_PUBLIC_KEY", javaLiteral(releaseUpdatePublicKey))
         }
