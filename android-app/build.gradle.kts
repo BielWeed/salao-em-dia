@@ -142,13 +142,6 @@ val releaseStoreFile: java.io.File? = releaseProps?.let { props ->
     store
 }
 val hasReleaseSigning = releaseStoreFile?.isFile == true
-val wantsReleaseBuild = gradle.startParameter.taskNames.any { task ->
-    val name = task.substringAfterLast(':').lowercase()
-    (name.startsWith("assemble") || name.startsWith("bundle") || name.startsWith("package")) && name.contains("release")
-}
-if (wantsReleaseBuild && !hasReleaseSigning) {
-    throw GradleException("Para gerar o APK de venda, defina SALAO_EM_DIA_RELEASE_DIR com a pasta que tem release.keystore e keystore.properties.")
-}
 
 val envUpdateManifestUrl = publicBuildValue("SALAO_EM_DIA_UPDATE_MANIFEST_URL")
 val envUpdatePublicKey = publicBuildValue("SALAO_EM_DIA_UPDATE_PUBLIC_KEY")
@@ -197,8 +190,23 @@ val releaseUpdatePublicKey: String = if (releaseUpdatePublicKeyRaw.isNotEmpty())
 } else {
     ""
 }
-if (!playBuild && wantsReleaseBuild && releaseUpdatePublicKey.isEmpty()) {
-    throw GradleException("Para gerar o APK de venda, crie a chave de atualização (atualizacao-chaves) na pasta SALAO_EM_DIA_RELEASE_DIR.")
+val androidProjectPath = project.path
+val releaseVariantTaskPattern = Regex("(?:^release|Release)(?:[A-Z0-9_].*)?$")
+gradle.taskGraph.whenReady {
+    val hasReleaseTask = allTasks.any { task ->
+        task.project.path == androidProjectPath &&
+            task.name != "uninstallRelease" &&
+            !task.name.startsWith("clean") &&
+            releaseVariantTaskPattern.containsMatchIn(task.name)
+    }
+    if (hasReleaseTask) {
+        if (!hasReleaseSigning) {
+            throw GradleException("Para gerar o APK de venda, defina SALAO_EM_DIA_RELEASE_DIR com a pasta que tem release.keystore e keystore.properties.")
+        }
+        if (!playBuild && releaseUpdatePublicKey.isEmpty()) {
+            throw GradleException("Para gerar o APK de venda, crie a chave de atualização (atualizacao-chaves) na pasta SALAO_EM_DIA_RELEASE_DIR.")
+        }
+    }
 }
 
 android {

@@ -23,9 +23,15 @@ POWERSHELL="C:/Windows/System32/WindowsPowerShell/v1.0/powershell.exe"
 # Pré-voo: exatamente 1 dispositivo autorizado. Se ADB_SERIAL está definido, ele é usado.
 # Com 0 ou 2+ aparelhos e sem serial: PARE e rode /adb-recv ou defina ADB_SERIAL.
 garantir_1_dispositivo() {
-  local n; n=$("$ADB" devices | awk 'NR>1 && $2=="device"' | wc -l)
+  local lista n
+  lista="$("$ADB" devices | awk '{gsub(/\r/,"")} NR>1 && $2=="device" {print $1}')"
+  if [[ -n "${ADB_SERIAL:-}" ]]; then
+    if grep -Fxq -- "$ADB_SERIAL" <<< "$lista"; then return 0; fi
+    echo "ERRO: ADB_SERIAL='$ADB_SERIAL' não está conectado/autorizado." >&2
+    return 1
+  fi
+  n="$(awk 'NF{c++} END{print c+0}' <<< "$lista")"
   if [[ "$n" -eq 1 ]]; then return 0; fi
-  if [[ "$n" -gt 1 && -n "${ADB_SERIAL:-}" ]]; then return 0; fi
   echo "ERRO: $n dispositivo(s) autorizado(s) — esperado exatamente 1 (ou exporte ADB_SERIAL=serial). Rode /adb-recv." >&2
   return 1
 }
@@ -43,12 +49,14 @@ wait_stable() { bash "$_ROOT/scripts/adb/wait-stable.sh"; }
 
 # tocar_idx N — toca o centro do elemento N do ÚLTIMO snapshot (.idx). Nunca cache antigo.
 tocar_idx() {
-  local idx_file last n cx cy
-  last="$(ls -t "$DIR_VER"/*.idx 2>/dev/null | head -1)"
+  local last linha n cx cy
+  [[ -n "${1:-}" ]] || { echo "ERRO: informe o índice — uso: tocar_idx <n>." >&2; return 1; }
+  last="$(ls -t "$DIR_VER"/*.idx 2>/dev/null | head -n 1 || true)"
   [[ -n "$last" ]] || { echo "ERRO: nenhum snapshot .idx — rode ver <tag> antes." >&2; return 1; }
-  read -r n cx cy <<< "$(awk -F'|' -v alvo="$1" '$1==alvo {print $1"|"$5"|"$6; exit}' "$last")"
-  [[ -n "${cx:-}" ]] || { echo "ERRO: índice $1 não existe no snapshot $last" >&2; return 1; }
-  adbc shell input tap "$cx" "$cy"
+  linha="$(awk -F'|' -v alvo="$1" '{gsub(/\r/,"")} $1==alvo {print $1"|"$5"|"$6; exit}' "$last")"
+  IFS='|' read -r n cx cy <<< "$linha"
+  [[ -n "${cx:-}" && -n "${cy:-}" ]] || { echo "ERRO: índice $1 não existe no snapshot $last" >&2; return 1; }
+  adbc_sh input tap "$cx" "$cy"
 }
 
 # centro "(x1,y1)-(x2,y2)" -> "cx cy" (para input tap direto)
