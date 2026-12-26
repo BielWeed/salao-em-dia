@@ -13,6 +13,8 @@ import com.barberflow.app.activation.ActivationRuntime
 import com.barberflow.app.data.AppDatabase
 import com.barberflow.app.data.BancoDanificado
 import com.barberflow.app.data.initializeStoreTimezoneIfEmpty
+import com.barberflow.app.messaging.BlindWindowNotice
+import com.barberflow.app.messaging.MessagingSettings
 import com.barberflow.app.messaging.reconcileRobotExtras
 import com.barberflow.app.ui.shell.AppNavigationState
 import com.barberflow.app.ui.shell.Destination
@@ -52,6 +54,10 @@ fun AppEntry(
                 // Abrir o app é o momento certo (primeiro plano) para religar o modo "robô ligado", se a flag deixa e o
                 // robô deve rodar, e para garantir o alarme do vigia. Os dois nunca lançam.
                 reconcileRobotExtras(context)
+                // Reagenda aviso de clientes sem resposta que ficou pendente no disco (fora da thread principal).
+                if (MessagingSettings(context).operationalEnabled) {
+                    BlindWindowNotice(context).retryPending()
+                }
                 // Se o app abriu já na versão avisada (ou superior), limpa a notificação de atualização da bandeja.
                 UpdateNotification.clearIfInstalled(context)
                 // Alarme inexato próprio de atualização (independe de robô/ativação).
@@ -91,6 +97,9 @@ fun AppEntry(
                                 // O Android pode ter recusado o modo "robô ligado" em segundo plano ou apagado o alarme
                                 // do vigia enquanto o app ficou aberto na pilha: voltar a ele é o momento de refazer.
                                 reconcileRobotExtras(context)
+                                if (MessagingSettings(context).operationalEnabled) {
+                                    BlindWindowNotice(context).retryPending()
+                                }
                                 UpdateBackgroundCheck.ensureAlarmArmed(context)
                                 UpdateRuntime.ensureStartupTasksStarted(context)
                             } catch (cancelled: CancellationException) {

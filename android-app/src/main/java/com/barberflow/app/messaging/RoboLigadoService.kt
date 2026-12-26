@@ -30,14 +30,24 @@ class RoboLigadoService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        val startToken = intent
+            ?.takeIf { it.hasExtra(KeepAlive.EXTRA_START_TOKEN) }
+            ?.getLongExtra(KeepAlive.EXTRA_START_TOKEN, 0L)
+            ?.takeIf { it > 0L }
         val foregroundFailure = enterForeground()
-        // O prazo do `startForeground` foi tratado (deu certo ou foi recusado): este início não está mais pendente, e
-        // `KeepAlive.stop` volta a poder parar o serviço.
-        KeepAlive.startHandled()
+        if (foregroundFailure == null) {
+            isRunning = true
+        }
+        // O prazo do `startForeground` foi tratado (deu certo ou foi recusado): remove apenas o token deste pedido
+        // real (ignora `intent == null` de `START_STICKY` para não consumir um pedido novo na fila).
+        KeepAlive.startHandled(startToken)
         if (foregroundFailure != null) {
             // O Android recusou (ex.: início em segundo plano no Android 12+). Com o `startId`: um início mais novo já
             // na fila não pode ser derrubado nem ter `keepAliveStartRefused` religada por cima dele.
             val wasLatest = stopper(this, startId)
+            if (wasLatest) {
+                isRunning = false
+            }
             KeepAlive.recordForegroundRefusal(
                 context = applicationContext,
                 reason = "${foregroundFailure.error.javaClass.simpleName}: ${foregroundFailure.error.message.orEmpty()}",
@@ -58,6 +68,7 @@ class RoboLigadoService : Service() {
                                 RobotWatchState(applicationContext).keepAliveStoppedForLicense = true
                             }
                             ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
+                            isRunning = false
                         }
                     }
                 } catch (error: Exception) {
@@ -66,6 +77,11 @@ class RoboLigadoService : Service() {
             },
         )
         return START_STICKY
+    }
+
+    override fun onDestroy() {
+        isRunning = false
+        super.onDestroy()
     }
 
     /**
@@ -147,6 +163,9 @@ class RoboLigadoService : Service() {
         const val NOTIFICATION_ID = 7102
         private const val REQUEST_OPEN_APP = 7102
         const val TEXT = "Mantém o robô do WhatsApp pronto para responder."
+
+        /** Verdadeiro enquanto o serviço está ativo em primeiro plano neste processo. */
+        @Volatile internal var isRunning: Boolean = false
 
         /** Costura de teste: o `startForeground` de verdade (via ServiceCompat, que cuida das versões do Android). */
         @Volatile internal var foregroundStarter: (Service, Int, Notification, Int) -> Unit =

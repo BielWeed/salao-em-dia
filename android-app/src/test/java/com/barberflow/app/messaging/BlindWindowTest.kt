@@ -70,6 +70,7 @@ class BlindWindowTest {
     private val originalLicense = robotLicenseProvider
     private val originalKeepAliveEnabled = KeepAlive.enabled
     private val originalKeepAliveStarter = KeepAlive.starter
+    private val originalBlindWindowBackground = BlindWindowNotice.background
     private val originalRebinder = AppStartup.listenerRebinder
 
     private fun watchState() = RobotWatchState(context, now = { clock })
@@ -163,6 +164,7 @@ class BlindWindowTest {
         context.getSharedPreferences("robot_watch", Context.MODE_PRIVATE).edit().clear().commit()
         context.getSharedPreferences(BlindWindowNotice.PREFS_FILE, Context.MODE_PRIVATE).edit().clear().commit()
         BlindWindowNotice(context).clear()
+        BlindWindowNotice.background = { it.run() }
         shadowOf(app).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
         KeepAlive.resetPendingForTest()
         KeepAlive.enabled = { false }
@@ -216,6 +218,7 @@ class BlindWindowTest {
         AppStartup.listenerRebinder = originalRebinder
         MessagingSettings(context).setListenerConnected(false)
         BlindWindowNotice(context).clear()
+        BlindWindowNotice.background = originalBlindWindowBackground
         manager.deleteNotificationChannel(BlindWindowNotice.CHANNEL_ID)
         db.close()
         context.deleteDatabase("bw.db")

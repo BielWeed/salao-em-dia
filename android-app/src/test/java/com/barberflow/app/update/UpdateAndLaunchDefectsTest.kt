@@ -53,6 +53,7 @@ class UpdateAndLaunchDefectsTest : CacaK4UpdateBase() {
     private val originalLicense = robotLicenseProvider
     private val originalRebinder = AppStartup.listenerRebinder
     private val originalServiceBackground = RoboLigadoService.background
+    private val originalBlindWindowBackground = BlindWindowNotice.background
 
     private var clock = 1_800_000_000_000L
     private var installedVersion = 51
@@ -76,6 +77,7 @@ class UpdateAndLaunchDefectsTest : CacaK4UpdateBase() {
 
         RobotWatchdog.background = { it.run() }
         RoboLigadoService.background = { it.run() }
+        BlindWindowNotice.background = { it.run() }
         KeepAlive.enabled = { true }
         KeepAlive.starter = { _, _ -> }
         robotLicenseProvider = { true }
@@ -100,6 +102,7 @@ class UpdateAndLaunchDefectsTest : CacaK4UpdateBase() {
         robotLicenseProvider = originalLicense
         AppStartup.listenerRebinder = originalRebinder
         RoboLigadoService.background = originalServiceBackground
+        BlindWindowNotice.background = originalBlindWindowBackground
         MessagingSettings(app).setListenerConnected(false)
     }
 

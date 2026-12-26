@@ -127,6 +127,27 @@ internal class RobotAlerts(
     fun forgetAfterReboot() = synchronized(LOCK) {
         state.activeAlertKind = null
         state.activeAlertResumeAt = 0L
+        bootAlertCleared = true
+    }
+
+    /**
+     * Como [forgetAfterReboot], mas roda no máximo uma vez por processo e nunca apaga um aviso que já está vivo
+     * na bandeja (protege contra `BOOT_COMPLETED` tardio depois de `StoppedWithoutWarning` ou de um aviso já levantado).
+     */
+    fun forgetAfterRebootOnce() = synchronized(LOCK) {
+        if (bootAlertCleared) return@synchronized
+        if (hasLiveTrayAlert()) return@synchronized
+        state.activeAlertKind = null
+        state.activeAlertResumeAt = 0L
+        bootAlertCleared = true
+    }
+
+    private fun hasLiveTrayAlert(): Boolean = try {
+        context.getSystemService(NotificationManager::class.java)
+            ?.activeNotifications
+            ?.any { it.id == NOTIFICATION_ID } == true
+    } catch (_: Exception) {
+        false
     }
 
     /** Tira o aviso da tela e esquece que ele estava ativo (a próxima parada toca de novo). */
@@ -336,6 +357,12 @@ internal class RobotAlerts(
                 kindName == RobotAlertKind.TESTE_VENCIDO.name ||
                 kindName == RobotAlertKind.PLANO_VENCIDO.name
         private val LOCK = Any()
+        @Volatile private var bootAlertCleared = false
+
+        /** Só para teste: simula um processo novo que ainda não esqueceu o aviso de antes do boot. */
+        internal fun resetBootAlertClearedForTest() = synchronized(LOCK) {
+            bootAlertCleared = false
+        }
         const val CHANNEL_PARADO = "robo_parado"
         const val CHANNEL_PAUSA = "robo_pausa"
         private const val CHANNEL_PARADO_NAME = "Robô parou"

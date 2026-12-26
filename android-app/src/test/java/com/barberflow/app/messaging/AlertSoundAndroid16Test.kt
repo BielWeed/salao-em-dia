@@ -46,6 +46,7 @@ class AlertSoundAndroid16Test {
     private val originalSdk = Build.VERSION.SDK_INT
     private val originalForeground = RoboLigadoService.foregroundStarter
     private val originalBackground = RoboLigadoService.background
+    private val originalBlindWindowBackground = BlindWindowNotice.background
     private val saoPaulo = ZoneId.of("America/Sao_Paulo")
 
     /** 25/12/2026 12:00 em Brasília: dentro do horário em que os lembretes podem tocar. */
@@ -62,12 +63,14 @@ class AlertSoundAndroid16Test {
         ).forEach { context.getSharedPreferences(it, Context.MODE_PRIVATE).edit().clear().commit() }
         MessagingSettings(context).apply { operationalEnabled = true; paused = false }
         manager.cancelAll()
+        BlindWindowNotice.background = { it.run() }
         shadowOf(RuntimeEnvironment.getApplication()).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
     }
 
     @After fun restore() {
         android(originalSdk)
         BlindWindowNotice(context).clear()
+        BlindWindowNotice.background = originalBlindWindowBackground
         RoboLigadoService.foregroundStarter = originalForeground
         RoboLigadoService.background = originalBackground
     }

@@ -66,6 +66,7 @@ class RobotWatchdogTest {
         context.getSharedPreferences("messaging_safety", Context.MODE_PRIVATE).edit().clear().commit()
         context.getSharedPreferences("robot_watch", Context.MODE_PRIVATE).edit().clear().commit()
         KeepAlive.resetPendingForTest()
+        RobotAlerts.resetBootAlertClearedForTest()
         MessagingSettings(context).apply { setListenerConnected(false); operationalEnabled = true; paused = false }
         robotLicenseProvider = { true }
         RobotWatchdog.background = { it.run() }
@@ -888,7 +889,8 @@ class RobotWatchdogTest {
         assertNull("ainda sem aviso de desconexão antes da rodada real", alert())
         assertEquals(1, RobotWatchState(context).disconnectedStrikes)
         assertEquals(1, rebinds)
-        KeepAlive.startHandled()
+        KeepAlive.startHandled(starts.last().getLongExtra(KeepAlive.EXTRA_START_TOKEN, 0L))
+        RoboLigadoService.isRunning = true
 
         // 10 minutos depois: a segunda rodada real do vigia conta e avisa desconexão como hoje.
         nowMs += RobotWatchdog.INTERVAL_MS
@@ -923,7 +925,8 @@ class RobotWatchdogTest {
         assertEquals("pausa da hora tenta religar na mudança de hora", 1, starts.size)
         assertFalse("início aceito apaga keepAliveStartRefused", state.keepAliveStartRefused)
         assertEquals("não mexe em disconnectedStrikes", 1, state.disconnectedStrikes)
-        KeepAlive.startHandled()
+        KeepAlive.startHandled(starts.last().getLongExtra(KeepAlive.EXTRA_START_TOKEN, 0L))
+        RoboLigadoService.isRunning = true
 
         // 3) Mudança de hora com robô pausado pelo dono: apaga a recusa e não tenta.
         settings.paused = true
@@ -973,7 +976,8 @@ class RobotWatchdogTest {
         assertFalse("aceite na rodada normal apaga keepAliveStartRefused", state.keepAliveStartRefused)
         RobotWatchdog.run(context)
         assertEquals("depois de aceito não tenta de novo", 1, starts.size)
-        KeepAlive.startHandled()
+        KeepAlive.startHandled(starts.last().getLongExtra(KeepAlive.EXTRA_START_TOKEN, 0L))
+        RoboLigadoService.isRunning = true
 
         // 7) Rodada normal com robô pausado pelo dono, desligado ou modo desativado apaga a recusa sem tentar.
         settings.paused = true
@@ -985,9 +989,8 @@ class RobotWatchdogTest {
 
         state.keepAliveStartRefused = true
         RobotWatchdogReceiver().onReceive(context, Intent(Intent.ACTION_BOOT_COMPLETED))
-        assertEquals("a pausa do dono não impede o modo robô ligado de subir no boot", 1, starts.size)
+        assertTrue("boot com robô pausado pelo dono segue a regra de run() e não sobe KeepAlive", starts.isEmpty())
         assertFalse("boot com robô pausado apaga keepAliveStartRefused", state.keepAliveStartRefused)
-        KeepAlive.startHandled()
         starts.clear()
 
         settings.paused = false
@@ -1066,7 +1069,8 @@ class RobotWatchdogTest {
 
             assertEquals("mudança de hora tem de religar o modo robô ligado depois que a licença volta", 1, starts.size)
             assertFalse("licença confirmada gasta keepAliveStoppedForLicense", state.keepAliveStoppedForLicense)
-            KeepAlive.startHandled()
+            KeepAlive.startHandled(starts.last().getLongExtra(KeepAlive.EXTRA_START_TOKEN, 0L))
+            RoboLigadoService.isRunning = true
 
             // 4) Controle: se não estava parado por licença, erro passageiro no boot continua tentando ligar o serviço.
             ActivationRuntime.setForTest(ActivationController(unreadableStore, LicenseVerifier(emptyMap())) { UUID.randomUUID() })

@@ -43,13 +43,14 @@ internal class TrialReminder(
             val endsAt = view.trialExpiresAt ?: return@synchronized false
             val licenseId = view.trialLicenseId?.toString() ?: return@synchronized false
             if (!isTrialEndingSoon(endsAt, now)) return@synchronized false
-            // O canal toca alto: de madrugada espera a próxima rodada depois das 9h (revisão Opus 19/12).
-            if (!isReminderHour(now, zone())) return@synchronized false
             if (preferences.getString(KEY_NOTIFIED_LICENSE, null) == licenseId) return@synchronized false
+            val resolvedZone = zone()
+            // O canal toca alto: de madrugada espera a próxima rodada depois das 9h (revisão Opus 19/12).
+            if (!isReminderHour(now, resolvedZone)) return@synchronized false
             if (!RobotAlerts.canPost(context)) return@synchronized false
             RobotAlerts(context).ensureChannels()
             if (RobotAlerts.isChannelBlocked(context, RobotAlerts.CHANNEL_PARADO)) return@synchronized false
-            deliver(build(endsAt))
+            deliver(build(endsAt, resolvedZone))
             // Só grava depois de entregar: uma falha do sistema não deixa o teste sem o seu único lembrete.
             preferences.edit().putString(KEY_NOTIFIED_LICENSE, licenseId).commit()
             true
@@ -79,7 +80,7 @@ internal class TrialReminder(
         }
     }
 
-    private fun build(endsAt: Instant): Notification {
+    private fun build(endsAt: Instant, resolvedZone: ZoneId): Notification {
         val open = PendingIntent.getActivity(
             context,
             REQUEST_OPEN_ACTIVATION,
@@ -88,7 +89,7 @@ internal class TrialReminder(
         )
         return NotificationCompat.Builder(context, RobotAlerts.CHANNEL_PARADO)
             .setSmallIcon(R.drawable.ic_stat_robo)
-            .setContentTitle(trialReminderTitle(endsAt, zone()))
+            .setContentTitle(trialReminderTitle(endsAt, resolvedZone))
             .setContentText(TEXT)
             .setStyle(NotificationCompat.BigTextStyle().bigText(TEXT))
             .setContentIntent(open)

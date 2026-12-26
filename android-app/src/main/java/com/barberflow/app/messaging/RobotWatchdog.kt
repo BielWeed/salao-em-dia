@@ -81,6 +81,7 @@ internal object RobotWatchdog {
         try {
             val alarms = app.getSystemService(AlarmManager::class.java) ?: return
             synchronized(alarmLock) {
+                if (!MessagingSettings(app).operationalEnabled) return
                 val pending = pendingIntent(app, PendingIntent.FLAG_UPDATE_CURRENT) ?: return
                 val elapsed = SystemClock.elapsedRealtime() + INTERVAL_MS
                 alarms.setAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP, elapsed, pending)
@@ -241,9 +242,10 @@ internal object RobotWatchdog {
             }
             if (!shouldStartKeepAlive) {
                 watchState.keepAliveStartRefused = false
-            } else if (!triedKeepAlive && watchState.keepAliveStartRefused &&
+            } else if (!triedKeepAlive &&
                 !watchState.keepAliveStoppedForLicense &&
-                !RobotAlerts.isActivationKind(watchState.activeAlertKind)
+                !RobotAlerts.isActivationKind(watchState.activeAlertKind) &&
+                (watchState.keepAliveStartRefused || (licensed && !KeepAlive.isRunning() && !KeepAlive.isStartPending()))
             ) {
                 KeepAlive.start(app)
             }
@@ -324,6 +326,8 @@ internal object RobotWatchdog {
         if (batteryFree == true) BatteryReminder.cancel(app)
         // Algum aviso que ficou gravado sem ninguém entregar (o processo morreu entre a pausa e o aviso).
         RobotAlerts(app, zone = { alertZone(app) }).drain(settings)
+        // Aviso de clientes sem resposta que ficou pendente no disco (processo morto no atraso de 1 s ou falha na entrega).
+        BlindWindowNotice(app, now = clock).retryPending()
         // Parado por segurança: o sinal do aviso é consumido uma vez só e a bandeja some no reinício do celular, então um
         // aviso que não saiu (permissão ou canal bloqueados na hora) ou que se perdeu fica sem ninguém para refazê-lo.
         // `raise` não reposta o aviso que já está ativo, então isto só age quando ele de fato falta.
@@ -423,7 +427,11 @@ internal object RobotWatchdog {
         }
         if (trayCleared) {
             try {
-                RobotAlerts(app).forgetAfterReboot()
+                if (packageReplaced) {
+                    RobotAlerts(app).forgetAfterReboot()
+                } else {
+                    RobotAlerts(app).forgetAfterRebootOnce()
+                }
             } catch (error: Exception) {
                 Log.w(TAG, "não consegui esquecer o aviso de antes do boot: ${error.javaClass.simpleName}")
             }
@@ -440,19 +448,24 @@ internal object RobotWatchdog {
             val disconnectedWithAccess = listenerAccess(app) == true && !settings.listenerConnected
             state.disconnectedStrikes = if (disconnectedWithAccess) 1 else 0
             arm(app)
+            val shouldStartKeepAlive = shouldStartKeepAlive(settings)
             // No reinício com data errada o serviço morreria logo em seguida; marcar aqui garante que onClockChanged o religue.
             when (readRobotLicenseStatus(app)) {
                 RobotLicenseRead.VALID -> {
                     // Limpa ANTES de start(): se o serviço subir já sem licença e religar a marca, não a apaga.
                     state.keepAliveStoppedForLicense = false
-                    // Tenta mesmo na pausa da dona, que não desliga este modo. Se recusado pelo Android, KeepAlive.start
-                    // liga keepAliveStartRefused para o vigia e a mudança de hora tentarem de novo.
-                    KeepAlive.start(app)
+                    if (shouldStartKeepAlive) {
+                        // Mesma regra de run(): só sobe sem pausa da dona (ou na pausa da hora, que volta sozinha).
+                        // Se recusado pelo Android, KeepAlive.start liga keepAliveStartRefused para o vigia e a mudança de hora tentarem de novo.
+                        KeepAlive.start(app)
+                    } else {
+                        state.keepAliveStartRefused = false
+                    }
                 }
                 RobotLicenseRead.UNREADABLE -> {
                     // Erro passageiro de leitura no boot: nunca apaga keepAliveStoppedForLicense nem religa um serviço
                     // parado por licença, para que a mudança de hora e a próxima rodada ainda saibam recuperá-lo.
-                    if (state.keepAliveStoppedForLicense) {
+                    if (state.keepAliveStoppedForLicense || !shouldStartKeepAlive) {
                         state.keepAliveStartRefused = false
                     } else {
                         KeepAlive.start(app)

@@ -49,6 +49,7 @@ class RobotWatchdogBordasTest {
         context.getSharedPreferences("messaging_safety", Context.MODE_PRIVATE).edit().clear().commit()
         context.getSharedPreferences("robot_watch", Context.MODE_PRIVATE).edit().clear().commit()
         KeepAlive.resetPendingForTest()
+        RobotAlerts.resetBootAlertClearedForTest()
         MessagingSettings(context).apply { setListenerConnected(false); operationalEnabled = true; paused = false }
         robotLicenseProvider = { true }
         RobotWatchdog.background = { it.run() }
