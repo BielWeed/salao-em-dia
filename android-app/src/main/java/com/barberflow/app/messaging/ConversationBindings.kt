@@ -113,7 +113,7 @@ class ConversationBindings(
     suspend fun observe(id: String, label: String, now: Long) {
         // A agenda do celular (se o reconhecimento ou a mudança de rótulo precisar dela) é lida ANTES e FORA da transação:
         // o Room não fica preso esperando o ContentResolver.
-        val agenda = lerAgendaParaReconhecer(db, id, safeTake(label, 120))
+        val agenda = lerAgendaParaReconhecer(db, id, label)
         val outcome = observeEmTransacao(id, label, now, agenda)
         if (outcome.blockedByLabel) {
             onLeftWaiting(id)
@@ -131,24 +131,20 @@ class ConversationBindings(
         // Conversa que o app ainda não conhece (ou a que só a fala do dono criou, mesmo após Devolver ao robô): reconhece quem o dono já
         // trouxe ou bloqueou pelo nome. Antes da cota, porque quem nasce ligado ou bloqueado não é um desconhecido e não ocupa vaga.
         if ((current == null || ehConversaReconhecivel(db, current)) &&
-            reconhecerNaPrimeiraMensagem(db, id, safeTake(label, 120), vistoEm, current, agenda)
+            reconhecerNaPrimeiraMensagem(db, id, label, vistoEm, current, agenda)
         ) return@withTransaction ObserveOutcome()
         if (current == null && dao.unknownBindingCount() >= 100) return@withTransaction ObserveOutcome()
         val incomingLabel = safeTake(label, 120)
-        val preservedLabel = if (
-            current != null &&
+        val keepCurrentLabel = current != null &&
             (incomingLabel.isBlank() || incomingLabel == "Conversa") &&
             current.displayLabel.isNotBlank() &&
             current.displayLabel != "Conversa"
-        ) {
-            current.displayLabel
-        } else {
-            incomingLabel
-        }
+        val preservedLabel = if (keepCurrentLabel) current.displayLabel else incomingLabel
+        val labelForBlocking = if (keepCurrentLabel) current.displayLabel else label
         if (current != null && !current.blocked) {
             var blockedClientId: String? = null
             var cancelledConfirmations: List<OutboxEntity> = emptyList()
-            val blocked = bloquearAoMudarRotulo(db, current, preservedLabel, vistoEm, agenda) { clientId, confirmations ->
+            val blocked = bloquearAoMudarRotulo(db, current, labelForBlocking, vistoEm, agenda) { clientId, confirmations ->
                 blockedClientId = clientId
                 cancelledConfirmations = confirmations
             }

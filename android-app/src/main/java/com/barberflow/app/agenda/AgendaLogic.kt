@@ -10,6 +10,7 @@ import com.barberflow.app.data.effectivePriceCents
 import com.barberflow.app.data.eligibleServicesForProfessional
 import com.barberflow.app.domain.ProfessionalServiceLink
 import com.barberflow.app.domain.performs
+import java.text.Normalizer
 import java.time.DayOfWeek
 import java.time.Instant
 import java.time.LocalDate
@@ -36,7 +37,7 @@ internal const val PAST_SLOT_ERROR_MESSAGE = "Esse horário já passou. Escolha 
 @Volatile
 internal var agendaNowEpochMs: () -> Long = System::currentTimeMillis
 
-private val WHITESPACE_REGEX = Regex("\\s+")
+private val WHITESPACE_REGEX = Regex("[\\s\\u00A0\\u2007\\u202F]+")
 
 internal enum class AgendaViewMode { DAY, WEEK }
 
@@ -524,8 +525,8 @@ internal fun filterAgendaAppointments(
             val endZoned = Instant.ofEpochMilli(appointment.endsAtEpochMs).atZone(zone)
             val service = servicesById[appointment.serviceId]
             val durationMinutes = ((appointment.endsAtEpochMs - appointment.startsAtEpochMs) / 60_000L)
+                .coerceIn(1L, Int.MAX_VALUE.toLong())
                 .toInt()
-                .coerceAtLeast(1)
             val isCancelled = appointment.status != STATUS_CONFIRMED
             val isPast = !isCancelled && appointment.endsAtEpochMs <= nowEpochMs
             AgendaAppointmentItem(
@@ -922,7 +923,8 @@ internal fun clientInitials(name: String): String {
         return null
     }
 
-    val initials = name.trim()
+    val initials = Normalizer.normalize(name, Normalizer.Form.NFC)
+        .trim()
         .split(WHITESPACE_REGEX)
         .mapNotNull { firstLetterOrDigit(it) }
     if (initials.isEmpty()) return "C"

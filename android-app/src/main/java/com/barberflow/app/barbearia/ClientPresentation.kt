@@ -73,16 +73,20 @@ internal fun limitClientPhone(raw: String, maxChars: Int = MAX_PHONE_LENGTH): St
 
 /**
  * Valida o telefone do cliente: vazio continua permitido; se preenchido, não aceita letras
- * e exige de 8 a 15 dígitos (0-9). Quando começa explicitamente com `+55`, exige DDD
- * brasileiro (12–13 dígitos contando o `55`, ou 13–14 dígitos com `0` antes do DDD).
+ * e exige de 8 a 15 dígitos (0-9). Quando começa explicitamente com `+55`, corta pausa/ramal
+ * após `,` ou `;` antes de validar o DDD brasileiro (12–13 dígitos contando o `55`, ou
+ * 13–14 dígitos com `0` antes do DDD).
  */
 internal fun isValidClientPhone(raw: String): Boolean {
     val trimmed = raw.trim()
     if (trimmed.isEmpty()) return true
     if (trimmed.any { it.isLetter() }) return false
     val digits = digitsOnly(trimmed)
-    if (startsWithExplicitBrazilDdi(trimmed, digits)) {
-        return hasValidExplicitBrazilDdiDigits(digits)
+    val mainPart = trimForComparison(trimmed)
+    val mainDigits = digitsOnly(mainPart)
+    if (startsWithExplicitBrazilDdi(mainPart, mainDigits)) {
+        return digits.length in MIN_PHONE_DIGITS..MAX_PHONE_DIGITS &&
+            hasValidExplicitBrazilDdiDigits(mainDigits)
     }
     return digits.length in MIN_PHONE_DIGITS..MAX_PHONE_DIGITS
 }
@@ -90,8 +94,9 @@ internal fun isValidClientPhone(raw: String): Boolean {
 /** Texto de erro do campo Telefone: com +55 sem DDD, diz o que falta em vez de falar em quantidade de dígitos. */
 internal fun clientPhoneErrorText(raw: String): String {
     val trimmed = raw.trim()
-    val digits = digitsOnly(trimmed)
-    return if (trimmed.none { it.isLetter() } && startsWithExplicitBrazilDdi(trimmed, digits) && !hasValidExplicitBrazilDdiDigits(digits)) {
+    val mainPart = trimForComparison(trimmed)
+    val mainDigits = digitsOnly(mainPart)
+    return if (trimmed.none { it.isLetter() } && startsWithExplicitBrazilDdi(mainPart, mainDigits) && !hasValidExplicitBrazilDdiDigits(mainDigits)) {
         "Com +55, coloque o DDD: por exemplo +55 34 99999-9999."
     } else {
         "Informe de 8 a 15 dígitos, sem letras, ou deixe em branco."
@@ -135,6 +140,19 @@ private fun startsWithExplicitBrazilDdi(trimmed: String, digits: String): Boolea
     trimmed.startsWith("+") &&
         digits.startsWith("55") &&
         trimmed.drop(1).trimStart { it.isWhitespace() || it == '(' || it == '\u00A0' || it == '\u2007' || it == '\u202F' }.startsWith("55")
+
+/**
+ * Tamanho em dígitos do prefixo explícito de DDI brasileiro (`2` para `+55`, `4` para `0055`,
+ * `0` quando ausente). Usado apenas em buscas por dígitos para suportar consultas parciais com
+ * `0055` sem alterar validação nem [phoneComparisonKey].
+ */
+private fun explicitBrazilDdiLength(trimmed: String, digits: String): Int = when {
+    startsWithExplicitBrazilDdi(trimmed, digits) -> 2
+    trimmed.startsWith("00") &&
+        digits.startsWith("0055") &&
+        trimmed.drop(2).trimStart { it.isWhitespace() || it == '(' || it == '\u00A0' || it == '\u2007' || it == '\u202F' }.startsWith("55") -> 4
+    else -> 0
+}
 
 /**
  * Com `+55` explícito o DDD é obrigatório (12–13 dígitos contando o `55`, ou 13–14 dígitos com
@@ -285,8 +303,8 @@ internal fun phonesMatchForComparison(firstPhone: String, secondPhone: String): 
 
 /**
  * Compara dígitos do telefone com a busca de dígitos tratando pausa/ramal após `,` ou `;`, DDI
- * brasileiro `55` (inclusive busca parcial começando com `+55`), zero de tronco, celular com/sem
- * 9º dígito e número sem DDD.
+ * brasileiro `55` (inclusive busca parcial começando com `+55` ou `0055`), zero de tronco, celular
+ * com/sem 9º dígito e número sem DDD.
  */
 internal fun phoneMatchesDigitQuery(phone: String, queryDigits: String): Boolean {
     val trimmedQuery = trimForComparison(queryDigits)
@@ -315,12 +333,13 @@ internal fun phoneMatchesDigitQuery(phone: String, queryDigits: String): Boolean
     }
 
     val phoneKey = phoneComparisonKey(trimmedPhone)
+    val queryDdiLength = explicitBrazilDdiLength(trimmedQuery, rawQueryDigits)
     if (phoneKey.isEmpty()) {
         if (startsWithExplicitBrazilDdi(trimmedPhone, rawPhoneDigits)) {
             val phoneAfterDdi = rawPhoneDigits.drop(2)
             if (phoneAfterDdi.isEmpty()) return false
-            if (startsWithExplicitBrazilDdi(trimmedQuery, rawQueryDigits)) {
-                val queryAfterDdi = rawQueryDigits.drop(2)
+            if (queryDdiLength > 0) {
+                val queryAfterDdi = rawQueryDigits.drop(queryDdiLength)
                 return queryAfterDdi.isEmpty() || phoneAfterDdi.startsWith(queryAfterDdi)
             }
             if (!trimmedQuery.startsWith("+")) {
@@ -331,18 +350,21 @@ internal fun phoneMatchesDigitQuery(phone: String, queryDigits: String): Boolean
     }
     val phoneWithoutNinth = stripMobileNinthDigitForSearch(phoneKey)
 
-    if (startsWithExplicitBrazilDdi(trimmedQuery, rawQueryDigits)) {
-        val afterDdi = rawQueryDigits.drop(2)
+    if (queryDdiLength > 0) {
+        val afterDdi = rawQueryDigits.drop(queryDdiLength)
         if (afterDdi.isEmpty()) {
-            return startsWithExplicitBrazilDdi(trimmedPhone, rawPhoneDigits) ||
+            return explicitBrazilDdiLength(trimmedPhone, rawPhoneDigits) > 0 ||
                 stripComparisonBrazilDdi(trimmedPhone, rawPhoneDigits, stripExplicitPlus55 = false) != rawPhoneDigits
+        }
+        if (queryDdiLength == 4 && explicitBrazilDdiLength(trimmedPhone, rawPhoneDigits) == 4 && rawPhoneDigits.startsWith(rawQueryDigits)) {
+            return true
         }
         val localPrefix = stripComparisonTrunkZero(afterDdi, allowPartialPrefix = true)
         if (localPrefix.isEmpty()) return false
         val normalizedLocal = normalizeBrazilianMobileNinthDigit(localPrefix)
         if (phoneKey.startsWith(localPrefix) || phoneKey.startsWith(normalizedLocal)) return true
         if (phoneWithoutNinth != null && phoneWithoutNinth.startsWith(localPrefix)) return true
-        return brazilianKeysMatchWithOptionalDdd(phoneKey, normalizedLocal)
+        return queryDdiLength == 2 && brazilianKeysMatchWithOptionalDdd(phoneKey, normalizedLocal)
     }
 
     if (rawPhoneDigits.contains(rawQueryDigits)) return true

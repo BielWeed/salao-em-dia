@@ -11,6 +11,16 @@ import com.barberflow.app.messaging.safeTake
 import java.util.concurrent.CancellationException
 
 private const val ROTULO_MAX = 120
+
+/**
+ * Chave de comparação com o mesmo corte em 120 caracteres após limpar marcas invisíveis e espaços
+ * (padrão de `ContatosRenomeSync.chaveDe` e `nomeParaOrigem`), garantindo que nomes > 120 chars ou com marcas
+ * invisíveis batam entre rótulo do WhatsApp, origem do cliente, marcador e agenda.
+ */
+private fun chaveDe(nome: String): String {
+    val limpo = contactDisplayName(nome)
+    return contactNameKey(nomeParaOrigem(limpo) ?: limpo)
+}
 internal const val DEVOLVIDA_EVENT_PREFIX = "devolvida:"
 internal const val SEPARADA_EVENT_PREFIX = "separada:"
 internal const val SOLTA_EVENT_PREFIX = "solta:"
@@ -239,11 +249,11 @@ internal suspend fun reconhecerNaPrimeiraMensagem(
     if (atual != null && !ehConversaReconhecivel(db, atual)) return false
     val mostrado = safeTake(label, ROTULO_MAX)
     if (!isMatchableLabel(mostrado)) return false
-    val chave = contactNameKey(mostrado)
+    val chave = chaveDe(label)
     val dao = db.dao()
     val clientes = db.clientesDao()
 
-    val comEsteNome = clientes.contactPreBlocks().filter { contactNameKey(it.displayLabel) == chave }
+    val comEsteNome = clientes.contactPreBlocks().filter { chaveDe(it.displayLabel) == chave }
     if (comEsteNome.isNotEmpty()) {
         // Conversa desbloqueada à mão pelo dono (e eventualmente podada após 7 dias): a escolha dele vence o marcador,
         // que fica intacto para o outro número. A menos que o bloqueio tenha sido pedido DEPOIS do desbloqueio.
@@ -366,10 +376,10 @@ internal suspend fun bloquearAoMudarRotulo(
     if (atual.blocked) return false
     val mostrado = safeTake(novoRotulo, ROTULO_MAX)
     if (!isMatchableLabel(mostrado)) return false
-    val keyNova = contactNameKey(mostrado)
-    if (keyNova == contactNameKey(atual.displayLabel)) return false
+    val keyNova = chaveDe(novoRotulo)
+    if (keyNova == chaveDe(atual.displayLabel)) return false
     val clientes = db.clientesDao()
-    val comEsteNome = clientes.contactPreBlocks().filter { contactNameKey(it.displayLabel) == keyNova }
+    val comEsteNome = clientes.contactPreBlocks().filter { chaveDe(it.displayLabel) == keyNova }
     if (comEsteNome.isEmpty()) return false
     val dao = db.dao()
     // Conversa desbloqueada à mão pelo dono depois deste bloqueio: não bloqueia de novo e não gasta o marcador do outro número.
@@ -456,7 +466,7 @@ private fun marcadoresSemOutraPessoa(
     val telefonesDaConversa = telefonesComDddDaConversa(rotuloAntigo, clienteDaConversa)
     fun ehDestaConversa(contato: ContatoCelular) =
         contato.numeros.any { numero -> telefonesDaConversa.any { mesmoTelefoneSemDuvidaDeDdd(numero, it) } }
-    if (lidos.contatos.none { contactNameKey(it.nome) == keyNova && ehDestaConversa(it) }) return marcadores
+    if (lidos.contatos.none { chaveDe(it.nome) == keyNova && ehDestaConversa(it) }) return marcadores
     val idsSemCliente = marcadores.filter { it.clientId == null }.mapTo(HashSet()) { it.conversationId }
     val contatoDoMarcador = HashMap<String, ContatoCelular?>(idsSemCliente.size)
     for (contato in lidos.contatos) {
@@ -508,7 +518,7 @@ private suspend fun candidatoDosContatos(db: AppDatabase, chave: String): Pair<C
     val clientes = db.clientesDao()
     val candidatos = clientes.clientsFromContacts().mapNotNull { cliente ->
         val origem = decodeOrigem(cliente.source) as? OrigemCliente.Contatos ?: return@mapNotNull null
-        if (listOfNotNull(origem.nomeNoWhatsApp, origem.apelido).none { contactNameKey(it) == chave }) return@mapNotNull null
+        if (listOfNotNull(origem.nomeNoWhatsApp, origem.apelido).none { chaveDe(it) == chave }) return@mapNotNull null
         cliente to origem
     }
     val unico = candidatos.singleOrNull() ?: return null
@@ -526,7 +536,7 @@ private suspend fun candidatoDosContatos(db: AppDatabase, chave: String): Pair<C
  */
 private fun agendaConfirma(agenda: LeituraContatos?, chave: String, cliente: ClientEntity): Boolean {
     val lidos = agenda as? LeituraContatos.Lidos ?: return false
-    return contatosConfirmamCliente(lidos.contatos.filter { contactNameKey(it.nome) == chave }, cliente.phone)
+    return contatosConfirmamCliente(lidos.contatos.filter { chaveDe(it.nome) == chave }, cliente.phone)
 }
 
 private fun contatosConfirmamCliente(contatos: List<ContatoCelular>, telefoneCliente: String): Boolean {
@@ -553,9 +563,9 @@ internal suspend fun lerAgendaParaReconhecer(db: AppDatabase, id: String, label:
     val mostrado = safeTake(label, ROTULO_MAX)
     if (!isMatchableLabel(mostrado)) return null
     val atual = db.dao().messagingBinding(id)
-    val chave = contactNameKey(mostrado)
+    val chave = chaveDe(label)
     if (atual == null || ehConversaReconhecivel(db, atual)) {
-        if (db.clientesDao().contactPreBlocks().any { contactNameKey(it.displayLabel) == chave }) {
+        if (db.clientesDao().contactPreBlocks().any { chaveDe(it.displayLabel) == chave }) {
             if (atual == null || !precisaDaAgendaAoMudarRotulo(db, atual, chave)) return null
         } else {
             candidatoDosContatos(db, chave) ?: return null
@@ -579,8 +589,8 @@ private suspend fun precisaDaAgendaAoMudarRotulo(
     keyNova: String,
 ): Boolean {
     if (atual.blocked) return false
-    if (keyNova == contactNameKey(atual.displayLabel)) return false
-    val comEsteNome = db.clientesDao().contactPreBlocks().filter { contactNameKey(it.displayLabel) == keyNova }
+    if (keyNova == chaveDe(atual.displayLabel)) return false
+    val comEsteNome = db.clientesDao().contactPreBlocks().filter { chaveDe(it.displayLabel) == keyNova }
     if (comEsteNome.none { it.clientId == null }) return false
     val dao = db.dao()
     val marcadores = marcadoresQueValem(dao, atual.conversationId, comEsteNome)

@@ -1600,4 +1600,41 @@ class AgendaLogicTest {
             formatBookingSummaryLine(wednesday, wednesday, LocalTime.of(23, 30), 30, 5500L, zone),
         )
     }
+
+    @Test
+    fun `clientInitials normalizes NFD letters and splits on Unicode spaces`() {
+        assertEquals("É", clientInitials("e\u0301rico"))
+        assertEquals("ÉÁ", clientInitials("e\u0301rico\u00A0a\u0301lvarez"))
+        assertEquals("AS", clientInitials("Ana\u00A0Silva"))
+        assertEquals("AS", clientInitials("Ana\u202FSilva"))
+        assertEquals("AS", clientInitials("Ana\u2007Silva"))
+        assertEquals("É", clientInitials("✂️ e\u0301rico"))
+        assertEquals("C", clientInitials("\u00A0\u202F\u2007"))
+        assertEquals("C", clientInitials("\u0301"))
+    }
+
+    @Test
+    fun `filterAgendaAppointments clamps extreme durations without Int overflow`() {
+        val nowMs = epochMs(wednesday, LocalTime.of(8, 0))
+        val extreme = appointment("a-extreme", start = LocalTime.of(9, 0), durationMinutes = Int.MAX_VALUE.toLong() + 10L)
+        val zero = appointment("a-zero", start = LocalTime.of(10, 0), durationMinutes = 0L)
+        val negative = appointment("a-neg", start = LocalTime.of(11, 0), durationMinutes = -30L)
+        val normal = appointment("a-ok", start = LocalTime.of(12, 0), durationMinutes = 45L)
+
+        val items = filterAgendaAppointments(
+            appointments = listOf(extreme, zero, negative, normal),
+            clients = listOf(joao),
+            professionals = listOf(rafael),
+            services = listOf(cut),
+            selectedDate = wednesday,
+            mode = AgendaViewMode.DAY,
+            zone = zone,
+            nowEpochMs = nowMs,
+        ).associateBy { it.id }
+
+        assertEquals(Int.MAX_VALUE, items.getValue("a-extreme").durationMinutes)
+        assertEquals(1, items.getValue("a-zero").durationMinutes)
+        assertEquals(1, items.getValue("a-neg").durationMinutes)
+        assertEquals(45, items.getValue("a-ok").durationMinutes)
+    }
 }

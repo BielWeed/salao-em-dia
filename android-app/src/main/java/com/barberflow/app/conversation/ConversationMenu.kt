@@ -51,8 +51,16 @@ internal fun formatServicePrice(priceCents: Long): String? =
 /**
  * Duração prevista para o resumo: "cerca de 1 h (termina por volta de 15:00)".
  * Duração <= 0 retorna null (a linha some). Sem horário de início válido, mostra só "cerca de 1 h".
+ * Com [zone] (e opcionalmente [date], padrão hoje em [zone]), calcula o término respeitando horário
+ * de verão (DST) e indica virada de dia ("do dia seguinte" ou "(+N dias)"). Sem [zone], só indica
+ * virada de dia quando a duração é >= 1440 min (preservando o texto existente para durações curtas).
  */
-internal fun formatServiceDuration(durationMinutes: Int, startTime: String?): String? {
+internal fun formatServiceDuration(
+    durationMinutes: Int,
+    startTime: String?,
+    zone: java.time.ZoneId? = null,
+    date: java.time.LocalDate? = null,
+): String? {
     if (durationMinutes <= 0) return null
     val hours = durationMinutes / 60
     val minutes = durationMinutes % 60
@@ -61,9 +69,41 @@ internal fun formatServiceDuration(durationMinutes: Int, startTime: String?): St
         minutes == 0 -> "$hours h"
         else -> "$hours h $minutes min"
     }
+    val formatter = java.time.format.DateTimeFormatter.ofPattern("HH:mm")
     val end = startTime?.takeIf { it.isNotBlank() }?.let {
-        try { java.time.LocalTime.parse(it).plusMinutes(durationMinutes.toLong()).format(java.time.format.DateTimeFormatter.ofPattern("HH:mm")) }
-        catch (_: java.time.DateTimeException) { null }
+        try {
+            val parsedStart = java.time.LocalTime.parse(it)
+            when {
+                zone != null -> {
+                    val baseDate = date ?: java.time.LocalDate.now(zone)
+                    val endZoned = java.time.ZonedDateTime.of(baseDate, parsedStart, zone)
+                        .toInstant()
+                        .plusMillis(durationMinutes.toLong() * 60_000L)
+                        .atZone(zone)
+                    val daysLater = java.time.temporal.ChronoUnit.DAYS.between(baseDate, endZoned.toLocalDate())
+                    val endClock = endZoned.toLocalTime().format(formatter)
+                    when {
+                        daysLater == 1L -> "$endClock do dia seguinte"
+                        daysLater > 1L -> "$endClock (+$daysLater dias)"
+                        else -> endClock
+                    }
+                }
+                durationMinutes >= 1440 -> {
+                    val refDate = java.time.LocalDate.of(2000, 1, 1)
+                    val endDateTime = java.time.LocalDateTime.of(refDate, parsedStart).plusMinutes(durationMinutes.toLong())
+                    val daysLater = java.time.temporal.ChronoUnit.DAYS.between(refDate, endDateTime.toLocalDate())
+                    val endClock = endDateTime.toLocalTime().format(formatter)
+                    when {
+                        daysLater == 1L -> "$endClock do dia seguinte"
+                        daysLater > 1L -> "$endClock (+$daysLater dias)"
+                        else -> endClock
+                    }
+                }
+                else -> parsedStart.plusMinutes(durationMinutes.toLong()).format(formatter)
+            }
+        } catch (_: java.time.DateTimeException) {
+            null
+        }
     }
     return if (end != null) "cerca de $span (termina por volta de $end)" else "cerca de $span"
 }

@@ -2335,4 +2335,82 @@ class ReconhecerNaPrimeiraMensagemTest {
         val leitura = lerAgendaParaReconhecer(db, chat4, "$nomeAgenda😎")
         assertTrue("emoji partido quebraria contactNameKey e impediria ler a agenda", leitura is LeituraContatos.Lidos)
     }
+
+    @Test fun `long contact names over 120 chars and invisible marks match in agendaConfirma and marcadoresSemOutraPessoa`() = runBlocking {
+        // 1) agendaConfirma: cliente e contato com >120 chars (e marca invisível no rótulo do WhatsApp) se reconhecem.
+        val base120 = "M".repeat(119) + "Z"
+        val nomeLongoAgenda = "${base120}EXTRA"
+        contato("c-longo", base120, OrigemCliente.Contatos(nomeLongoAgenda), phone = "(34) 99877-1203")
+        agenda(celular(nomeLongoAgenda, "(34) 99877-1203", id = 10L))
+        val reconheceu = db.withTransaction {
+            reconhecerNaPrimeiraMensagem(db, chat, "\u200B$base120", clock, atual = null, agenda = fonte.leitura)
+        }
+        assertTrue("contato >120 chars com marca invisível deve confirmar o cliente existente", reconheceu)
+        assertEquals("c-longo", requireNotNull(bindings.get(chat)).clientId)
+        assertEquals(1, clientCount())
+
+        // 2) marcadoresSemOutraPessoa: contato legítimo >120 chars descarta marcador de outra pessoa sem bloquear o cliente.
+        val prefixo120 = "N".repeat(119) + "X"
+        val nomeLegitimo = "${prefixo120}OUTRO"
+        val nomeOutro = "${prefixo120}DIF"
+        db.dao().saveClient(ClientEntity("c-legitimo", "Legítimo", "(34) 99877-1203"))
+        val marcadorOutro = marcador("lookup-outro-longo", nomeOutro, clientId = null)
+        val atual = MessagingBindingEntity(
+            conversationId = chat2,
+            displayLabel = "+55 34 99877-1203",
+            clientId = "c-legitimo",
+            paused = false,
+            lastSeenAt = clock - 1_000L,
+            automationSince = clock - 2_000L,
+            lastProcessedAt = clock - 1_000L,
+        )
+        db.dao().saveMessagingBinding(atual)
+        val leituraMarcador = LeituraContatos.Lidos(
+            listOf(
+                ContatoCelular(20L, "lookup-legitimo-longo", nomeLegitimo, listOf(NumeroContato("(34) 99877-1203", null, 2, null))),
+                ContatoCelular(21L, "lookup-outro-longo", nomeOutro, listOf(NumeroContato("(11) 98888-7777", null, 2, null))),
+            ),
+            truncado = false,
+        )
+        val bloqueou = db.withTransaction {
+            bloquearAoMudarRotulo(db, atual, "\u200B$prefixo120", clock, agenda = leituraMarcador)
+        }
+        assertFalse("marcador de outra pessoa deve ser descartado quando contato legítimo >120 chars confirma o telefone", bloqueou)
+        assertFalse(requireNotNull(bindings.get(chat2)).blocked)
+        assertNotNull("marcador da outra pessoa continua guardado", bindings.get(marcadorOutro))
+
+        // 3) Mesmo fluxo via ConversationBindings.observe (label chega inteiro a lerAgenda/reconhecer/bloquear, mas grava cortado em 120).
+        val chat3 = "wa:" + "c".repeat(64)
+        val chat4 = "wa:" + "d".repeat(64)
+        val baseObs120 = "P".repeat(119) + "Z"
+        val nomeObsAgenda = "${baseObs120}EXTRA"
+        contato("c-longo-obs", baseObs120, OrigemCliente.Contatos(nomeObsAgenda), phone = "(34) 99877-1203")
+        agenda(celular(nomeObsAgenda, "(34) 99877-1203", id = 30L))
+        fonte.chamadas = 0
+        bindings.observe(chat3, "\u200B$baseObs120", clock)
+        val obsLigada = requireNotNull(bindings.get(chat3))
+        assertEquals("c-longo-obs", obsLigada.clientId)
+        assertEquals(120, obsLigada.displayLabel.length)
+        assertTrue("lerAgendaParaReconhecer deve ler a agenda via observe", fonte.chamadas > 0)
+
+        db.dao().saveMessagingBinding(
+            MessagingBindingEntity(
+                conversationId = chat4,
+                displayLabel = "+55 34 99877-1203",
+                clientId = "c-legitimo",
+                paused = false,
+                lastSeenAt = clock - 1_000L,
+                automationSince = clock - 2_000L,
+                lastProcessedAt = clock - 1_000L,
+            ),
+        )
+        fonte.leitura = leituraMarcador
+        fonte.chamadas = 0
+        bindings.observe(chat4, "\u200B$prefixo120", clock)
+        val obsNaoBloqueada = requireNotNull(bindings.get(chat4))
+        assertFalse("observe nao pode bloquear cliente legitimo com contato >120 chars e marca invisivel", obsNaoBloqueada.blocked)
+        assertEquals(120, obsNaoBloqueada.displayLabel.length)
+        assertTrue("lerAgendaParaReconhecer deve ler a agenda na mudanca de rotulo via observe", fonte.chamadas > 0)
+        assertNotNull("marcador da outra pessoa continua guardado apos observe", bindings.get(marcadorOutro))
+    }
 }

@@ -217,9 +217,14 @@ object OperationalNotificationParser {
         return rest.any { it.isLetterOrDigit() } && !(SPEAKS_OF_DELETING.containsMatchIn(rest) && SPEAKS_OF_MESSAGE.containsMatchIn(rest))
     }
 
+    /** Marcas invisíveis/bidi (mesmo conjunto de `NomeWhatsApp.kt`, preservando ZWJ U+200D). */
+    private fun isInvisibleMark(c: Char): Boolean =
+        c == '\u200B' || c == '\u200C' || c == '\u200E' || c == '\u200F' ||
+            c in '\u202A'..'\u202E' || c in '\u2066'..'\u2069' || c == '\uFEFF'
+
     private fun isNonTextBody(body: String, own: Boolean): Boolean {
-        val trimmed = body.trim {
-            it.isWhitespace() || it == '\uFE0F' || it == '\u200E' || it == '\u200F' || it == '\uFEFF'
+        val trimmed = body.filterNot(::isInvisibleMark).trim {
+            it.isWhitespace() || it == '\uFE0F'
         }
         if (trimmed.isEmpty()) return false
         // A mensagem da própria barbearia fica como está: o eco do robô é reconhecido a partir dela.
@@ -263,7 +268,7 @@ object OperationalNotificationParser {
             val creator = pending.creatorUserHandle ?: continue
             val serial = try { profileSerialForUser(creator) } catch (_: RuntimeException) { continue }
             if (serial != profileSerial) continue
-            val input = action.remoteInputs.orEmpty().firstOrNull { it.allowFreeFormInput && it.resultKey.isNotBlank() } ?: continue
+            val input = action.remoteInputs.orEmpty().firstOrNull { it.allowFreeFormInput && !it.resultKey.isNullOrBlank() } ?: continue
             return action to input
         }
         return null

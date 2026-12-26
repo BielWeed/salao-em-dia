@@ -407,4 +407,41 @@ class ConversasPresentationTest {
         assertEquals("Ç", avatarInitial("c\u0327arlos"))
         assertEquals("?", avatarInitial("\u0301"))
     }
+
+    @Test
+    fun `safeConversationName safeContactName and safeClientName strip bidi and invisible marks and fall back when empty or technical`() {
+        val bidiMarksOnly = "\u200B\u200C\u200E\u200F\u202A\u202B\u202C\u202D\u202E\u2066\u2067\u2068\u2069\uFEFF   "
+        val rloClient = ClientEntity("c1", "\u202Eevil\u202C", "", nameConfirmed = true)
+        val invisibleConfirmed = ClientEntity("c2", bidiMarksOnly, "", nameConfirmed = true)
+        val unconfirmedLabelFallback = ClientEntity("c3", "  \u2066Ana\u2069  ", "", nameConfirmed = false)
+        val maskedTechnicalClient = ClientEntity("c4", "\u200Bwa:123456", "", nameConfirmed = true)
+        val zwjEmojiName = "Ana \uD83D\uDC69\u200D\uD83D\uDCBB"
+        val zwjClient = ClientEntity("c5", zwjEmojiName, "", nameConfirmed = true)
+        val zwjOnlyClient = ClientEntity("c6", "\u200D", "", nameConfirmed = true)
+        val zwjTechnicalClient = ClientEntity("c7", "w\u200Da:123", "", nameConfirmed = true)
+
+        val binding = MessagingBindingEntity("wa:1", "\u202ERótulo\u200B", "c1", paused = false, lastSeenAt = 100)
+        assertEquals("evil", safeConversationName(binding, rloClient))
+        assertEquals("Rótulo", safeContactName(binding, rloClient))
+        assertEquals("evil", safeClientName(rloClient))
+
+        assertEquals("Rótulo", safeConversationName(binding, invisibleConfirmed))
+        assertEquals("Ana", safeConversationName(MessagingBindingEntity("wa:2", bidiMarksOnly, "c3", paused = false, lastSeenAt = 100), unconfirmedLabelFallback))
+        assertEquals("Contato", safeConversationName(MessagingBindingEntity("wa:3", bidiMarksOnly, null, paused = false, lastSeenAt = 100), null))
+        assertEquals("Contato", safeContactName(MessagingBindingEntity("wa:4", bidiMarksOnly, null, paused = false, lastSeenAt = 100), null))
+        assertEquals("atual", safeClientName(invisibleConfirmed))
+
+        assertEquals("Rótulo", safeConversationName(binding, maskedTechnicalClient))
+        assertEquals("Contato", safeConversationName(MessagingBindingEntity("wa:5", "\u202Ewa:999", null, paused = false, lastSeenAt = 100), null))
+        assertEquals("atual", safeClientName(maskedTechnicalClient))
+
+        assertEquals(zwjEmojiName, safeConversationName(binding, zwjClient))
+        assertEquals(zwjEmojiName, safeContactName(MessagingBindingEntity("wa:6", "\u200B$zwjEmojiName\u202E", null, paused = false, lastSeenAt = 100), null))
+        assertEquals(zwjEmojiName, safeClientName(zwjClient))
+        assertEquals("Contato", safeConversationName(MessagingBindingEntity("wa:7", "\u200D", null, paused = false, lastSeenAt = 100), null))
+        assertEquals("atual", safeClientName(zwjOnlyClient))
+        assertEquals("Rótulo", safeConversationName(binding, zwjTechnicalClient))
+        assertEquals("Contato", safeConversationName(MessagingBindingEntity("wa:8", "w\u200Da:123", null, paused = false, lastSeenAt = 100), null))
+        assertEquals("atual", safeClientName(zwjTechnicalClient))
+    }
 }

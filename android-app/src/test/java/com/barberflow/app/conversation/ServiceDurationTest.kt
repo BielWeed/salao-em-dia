@@ -5,6 +5,8 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.time.LocalDate
+import java.time.ZoneId
 
 class ServiceDurationTest {
     @Test fun `one hour shows end time`() =
@@ -39,5 +41,46 @@ class ServiceDurationTest {
         assertFalse(text, text.contains("Valor total"))
         assertFalse(text, text.contains("{{"))
         assertTrue(text, text.contains("Corte"))
+    }
+
+    @Test fun `zone-aware formatServiceDuration handles DST transitions and day rollover`() {
+        val nyZone = ZoneId.of("America/New_York")
+        val spZone = ZoneId.of("America/Sao_Paulo")
+        val springForward = LocalDate.of(2026, 3, 8)
+        val fallBack = LocalDate.of(2026, 11, 1)
+
+        assertEquals(
+            "cerca de 1 h (termina por volta de 03:30)",
+            formatServiceDuration(60, "01:30", nyZone, springForward),
+        )
+        assertEquals(
+            "cerca de 1 h 30 min (termina por volta de 01:00)",
+            formatServiceDuration(90, "00:30", nyZone, fallBack),
+        )
+        assertEquals(
+            "cerca de 24 h (termina por volta de 23:00)",
+            formatServiceDuration(1440, "00:00", nyZone, fallBack),
+        )
+        assertEquals(
+            "cerca de 24 h (termina por volta de 01:00 do dia seguinte)",
+            formatServiceDuration(1440, "00:00", nyZone, springForward),
+        )
+        assertEquals(
+            "cerca de 1 h (termina por volta de 00:30 do dia seguinte)",
+            formatServiceDuration(60, "23:30", spZone, LocalDate.of(2026, 12, 16)),
+        )
+        assertEquals(
+            "cerca de 48 h (termina por volta de 14:00 (+2 dias))",
+            formatServiceDuration(2880, "14:00", spZone, LocalDate.of(2026, 12, 16)),
+        )
+        assertEquals("cerca de 1 h", formatServiceDuration(60, "xx", spZone, LocalDate.of(2026, 12, 16)))
+        assertNull(formatServiceDuration(0, "14:00", spZone, LocalDate.of(2026, 12, 16)))
+    }
+
+    @Test fun `durations of 1440 minutes or more indicate day rollover even without zone while short midnight wrap stays unchanged`() {
+        assertEquals("cerca de 24 h (termina por volta de 14:00 do dia seguinte)", formatServiceDuration(1440, "14:00"))
+        assertEquals("cerca de 25 h (termina por volta de 15:00 do dia seguinte)", formatServiceDuration(1500, "14:00"))
+        assertEquals("cerca de 48 h (termina por volta de 14:00 (+2 dias))", formatServiceDuration(2880, "14:00"))
+        assertEquals("cerca de 1 h (termina por volta de 00:30)", formatServiceDuration(60, "23:30"))
     }
 }

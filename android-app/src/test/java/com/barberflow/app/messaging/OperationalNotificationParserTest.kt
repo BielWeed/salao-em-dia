@@ -636,4 +636,66 @@ class OperationalNotificationParserTest {
         assertEquals("a".repeat(159), parsed.displayLabel)
         assertFalse(parsed.displayLabel.last().isHighSurrogate())
     }
+
+    @Test fun `isNonTextBody removes ZWSP ZWNJ bidi controls and isolates before matching media deletions and reactions`() {
+        val nonText = listOf(
+            "\u200B\u202E\uD83D\uDCF7 Foto\u202C",
+            "\u200C\u2066GIF\u2069",
+            "\u200B\u200CMensagem apagada\u202E",
+            "Reagiu\u200B com \uD83D\uDC4D a: \"oi\"",
+            "\u2066Reagiu com \uD83D\uDC4D a uma foto\u2069",
+            "\u202A\uD83D\uDEAB\u202D\u200B Mensagem apagada\u202C",
+        )
+        nonText.forEachIndexed { idx, body ->
+            val event = requireBatch(notification(listOf(message(body, 5400L + idx)))).events.single()
+            assertTrue("Marcador com marcas invisíveis/bidi '$body' deve ser tratado como mídia/não-texto", event.media)
+            assertTrue(event.mediaFromBodyOnly)
+        }
+
+        val plainTexts = listOf(
+            "\uD83D\uDEAB\u200B hoje não consigo ir",
+            "Família \uD83D\uDC68\u200D\uD83D\uDC69\u200D\uD83D\uDC67 hoje",
+        )
+        plainTexts.forEachIndexed { idx, body ->
+            val event = requireBatch(notification(listOf(message(body, 5450L + idx)))).events.single()
+            assertFalse("Texto comum '$body' não pode ser tratado como mídia", event.media)
+            assertFalse(event.mediaFromBodyOnly)
+        }
+
+        val invisibleOnly = requireBatch(notification(listOf(message("\u200B\u200C\u202A\u202E\u2066\u2069", 5490L)))).events.single()
+        assertFalse("Só marcas invisíveis cai em trimmed.isEmpty() -> false sem crash", invisibleOnly.media)
+    }
+
+    @Test fun `replyAction skips RemoteInput with null or blank resultKey without crashing`() {
+        fun buildNotificationWithInputs(requestCode: Int, vararg inputs: RemoteInput): Notification {
+            val pending = PendingIntent.getBroadcast(
+                context,
+                requestCode,
+                Intent("test.operational.nullkey.$requestCode"),
+                PendingIntent.FLAG_UPDATE_CURRENT,
+            )
+            shadowOf(pending).setCreatorPackage("com.whatsapp.w4b")
+            val builder = Notification.Action.Builder(null, "Responder", pending)
+                .setSemanticAction(Notification.Action.SEMANTIC_ACTION_REPLY)
+            inputs.forEach { builder.addRemoteInput(it) }
+            return Notification.Builder(context, "test").addAction(builder.build()).build()
+        }
+
+        val nullKeyInput = RemoteInput.Builder("placeholder").setAllowFreeFormInput(true).build().also { input ->
+            RemoteInput::class.java.getDeclaredField("mResultKey").apply { isAccessible = true }.set(input, null)
+        }
+        assertNull(nullKeyInput.resultKey)
+        val blankKeyInput = RemoteInput.Builder("   ").setAllowFreeFormInput(true).build()
+        val validInput = RemoteInput.Builder("reply").setAllowFreeFormInput(true).build()
+
+        assertNull(OperationalNotificationParser.replyAction("com.whatsapp.w4b", 7, buildNotificationWithInputs(101, nullKeyInput)) { 7 })
+        assertNull(OperationalNotificationParser.replyAction("com.whatsapp.w4b", 7, buildNotificationWithInputs(102, blankKeyInput)) { 7 })
+        val fallback = OperationalNotificationParser.replyAction(
+            "com.whatsapp.w4b",
+            7,
+            buildNotificationWithInputs(103, nullKeyInput, blankKeyInput, validInput),
+        ) { 7 }
+        assertNotNull(fallback)
+        assertEquals("reply", fallback!!.second.resultKey)
+    }
 }

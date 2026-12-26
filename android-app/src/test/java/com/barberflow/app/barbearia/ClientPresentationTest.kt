@@ -1091,4 +1091,58 @@ class ClientPresentationTest {
         assertTrue(phoneMatchesDigitQuery("00 55 34 99123-4567", "0055"))
         assertTrue(phoneMatchesDigitQuery("+55 34 99123-4567", "00 55 34 99123-4567"))
     }
+
+    @Test
+    fun `isValidClientPhone and clientPhoneErrorText strip pause or extension before checking explicit +55 DDD`() {
+        assertTrue(isValidClientPhone("+55 34 99123-4567,12"))
+        assertTrue(isValidClientPhone("+55 34 3245-6789,12"))
+        assertTrue(isValidClientPhone("+55 34 3245-6789;12"))
+        assertTrue(isValidClientPhone("+55 034 3245-6789,12"))
+        assertTrue(isValidClientPhone("+55 34 99123-4567,"))
+
+        assertFalse(isValidClientPhone("+55 99123-4567,12"))
+        assertFalse(isValidClientPhone("+55 99123-4567;12"))
+        assertFalse(isValidClientPhone("+55 3245-6789,12"))
+        assertFalse(isValidClientPhone("+55,1234567890"))
+        assertEquals("Com +55, coloque o DDD: por exemplo +55 34 99999-9999.", clientPhoneErrorText("+55 99123-4567,12"))
+        assertEquals("Com +55, coloque o DDD: por exemplo +55 34 99999-9999.", clientPhoneErrorText("+55 99123-4567;12"))
+        assertEquals("Com +55, coloque o DDD: por exemplo +55 34 99999-9999.", clientPhoneErrorText("+55,1234567890"))
+
+        assertFalse(isValidClientPhone("+55 34 99123-4567,123"))
+        assertFalse(isValidClientPhone("+55 34 3245-6789,12,34"))
+        assertFalse(isValidClientPhone("+55 34 99123-4567,abc"))
+        assertEquals("Informe de 8 a 15 dígitos, sem letras, ou deixe em branco.", clientPhoneErrorText("+55 34 99123-4567,123"))
+        assertEquals("Informe de 8 a 15 dígitos, sem letras, ou deixe em branco.", clientPhoneErrorText("+55 34 99123-4567,abc"))
+    }
+
+    @Test
+    fun `phoneMatchesDigitQuery and filterClients support partial 0055 queries without false matches`() {
+        val local = ClientEntity("c1", "Maria", "(34) 99123-4567")
+        val plus55 = ClientEntity("c2", "André", "+55 34 99123-4567")
+        val zeroZero55 = ClientEntity("c3", "Carla", "0055 34 99123-4567")
+        val sem9 = ClientEntity("c4", "Bruno", "(34) 8812-3456")
+        val ddd55 = ClientEntity("c5", "Lucas RS", "(55) 99123-4567")
+        val contains0055 = ClientEntity("c6", "Pedro", "(34) 90055-1234")
+        val foreign = ClientEntity("c7", "Ana PT", "+351 912 345 678")
+        val clients = listOf(local, plus55, zeroZero55, sem9, ddd55, contains0055, foreign)
+
+        assertEquals(listOf("c1", "c2", "c3"), filterClients(clients, "0055 34 991").map { it.id })
+        assertEquals(listOf("c1", "c2", "c3"), filterClients(clients, "00 55 34 991").map { it.id })
+        assertEquals(listOf("c1", "c2", "c3"), filterClients(clients, "0055 034 991").map { it.id })
+        assertEquals(listOf("c1", "c2", "c3"), filterClients(clients, "0055 34 9123").map { it.id })
+        assertEquals(listOf("c4"), filterClients(clients, "0055 34 988").map { it.id })
+        assertEquals(listOf("c1", "c2", "c3", "c4", "c6"), filterClients(clients, "0055 34").map { it.id })
+        assertTrue(phoneMatchesDigitQuery("(34) 99123-4567", "0055 34 99123-4567,12"))
+
+        assertFalse(phoneMatchesDigitQuery("(34) 99123-4567", "0055 99123-4567"))
+        assertFalse(phoneMatchesDigitQuery("(55) 99123-4567", "0055 99123-4567"))
+        assertFalse(phoneMatchesDigitQuery("(34) 99123-4567", "0055 11 991"))
+        assertFalse(phoneMatchesDigitQuery("+351 912 345 678", "0055 351 912"))
+        assertFalse(phoneMatchesDigitQuery("(34) 99123-4567", "0055"))
+        assertFalse(phoneMatchesDigitQuery("(34) 90055-1234", "0055"))
+        assertFalse(phoneMatchesDigitQuery("+55 34 99123-4567", "0055 34 99123-4568"))
+
+        assertTrue(phoneMatchesDigitQuery("0055 99123-4567", "0055 99123-4567"))
+        assertTrue(phoneMatchesDigitQuery("0055 99123-4567", "0055 991"))
+    }
 }
