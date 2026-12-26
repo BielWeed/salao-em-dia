@@ -1091,6 +1091,9 @@ internal fun BarbeariaScreen(
                 },
             )
 
+            val activeServiceIds = remember(services) {
+                services.filter { it.active }.mapTo(HashSet()) { it.id }
+            }
             if (professionals.isEmpty()) {
                 EmptySectionCard(
                     message = "Nenhum profissional cadastrado ainda. Toque em + Adicionar para começar.",
@@ -1113,8 +1116,9 @@ internal fun BarbeariaScreen(
                             val scheduleSummary = remember(person.id, data.workingHours) {
                                 formatWorkingHoursSummary(person.id, data.workingHours)
                             }
-                            val hasNoServices = data.professionalServicesLoaded &&
-                                data.professionalServices.none { it.professionalId == person.id }
+                            val hasNoServices = data.servicesLoaded &&
+                                data.professionalServicesLoaded &&
+                                data.professionalServices.none { it.professionalId == person.id && it.serviceId in activeServiceIds }
                             ProfessionalRow(
                                 professional = person,
                                 scheduleSummary = scheduleSummary,
@@ -1411,8 +1415,8 @@ internal fun BarbeariaScreen(
                 )
 
                 val selectedServiceProIds = remember(serviceProfessionalIdsJson) { decodeIdSet(serviceProfessionalIdsJson) }
-                // Editando antes de os vínculos chegarem do banco, a lista ainda está vazia: salvar apagaria quem faz o serviço.
-                val linksReady = editingServiceId == null || data.professionalServicesLoaded
+                // Novo serviço espera a equipe chegar; editando espera também os vínculos, senão salvar apagaria quem faz o serviço.
+                val linksReady = data.professionalsLoaded && (editingServiceId == null || data.professionalServicesLoaded)
                 HorizontalDivider(color = MaterialTheme.colorScheme.surfaceVariant)
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text(
@@ -1759,6 +1763,8 @@ internal fun BarbeariaScreen(
                 )
 
                 val selectedNewProServiceIds = remember(newProServiceIdsJson) { decodeIdSet(newProServiceIdsJson) }
+                // Novo profissional espera a lista de serviços chegar para não gravar com zero vínculos em leitura lenta.
+                val newProLinksReady = data.servicesLoaded
                 HorizontalDivider(color = MaterialTheme.colorScheme.surfaceVariant)
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text(
@@ -1779,7 +1785,7 @@ internal fun BarbeariaScreen(
                                 label = service.name,
                                 badge = if (!service.active) "Inativo" else null,
                                 checked = checked,
-                                enabled = !host.busy,
+                                enabled = !host.busy && newProLinksReady,
                                 onCheckedChange = { isChecked ->
                                     savingNewProId = null
                                     val updated = if (isChecked) selectedNewProServiceIds + service.id else selectedNewProServiceIds - service.id
@@ -1788,7 +1794,7 @@ internal fun BarbeariaScreen(
                                 },
                             )
                         }
-                        if (selectedNewProServiceIds.isEmpty()) {
+                        if (newProLinksReady && services.none { it.active && it.id in selectedNewProServiceIds }) {
                             Text(
                                 text = "Não faz nenhum serviço ainda",
                                 style = MaterialTheme.typography.bodySmall,
@@ -1807,7 +1813,7 @@ internal fun BarbeariaScreen(
                 }
 
                 Button(
-                    enabled = !host.busy,
+                    enabled = !host.busy && newProLinksReady,
                     onClick = {
                         val trimmed = newProName.trim()
                         val error = when {
@@ -1883,10 +1889,11 @@ internal fun BarbeariaScreen(
             title = { Text("Desativar serviço?") },
             text = {
                 Text(
-                    deactivateWithFutureAppointmentsMessage(
+                    text = deactivateWithFutureAppointmentsMessage(
                         name = confirmDeactivateService.name,
                         futureCount = confirmDeactivateServiceCount,
                     ),
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
                 )
             },
             confirmButton = {
@@ -1915,10 +1922,11 @@ internal fun BarbeariaScreen(
             title = { Text("Desativar profissional?") },
             text = {
                 Text(
-                    deactivateWithFutureAppointmentsMessage(
+                    text = deactivateWithFutureAppointmentsMessage(
                         name = confirmDeactivatePro.name,
                         futureCount = confirmDeactivateProCount,
                     ),
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
                 )
             },
             confirmButton = {
@@ -2021,7 +2029,12 @@ private fun ConfirmDiscardChangesDialog(
     AlertDialog(
         onDismissRequest = onContinueEditing,
         title = { Text("Sair sem salvar?") },
-        text = { Text("Você fez alterações que ainda não foram salvas. Se sair agora, elas serão perdidas.") },
+        text = {
+            Text(
+                text = "Você fez alterações que ainda não foram salvas. Se sair agora, elas serão perdidas.",
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+            )
+        },
         confirmButton = {
             TextButton(
                 enabled = !busy,
@@ -2198,7 +2211,7 @@ private fun ProfessionalDetailView(
                                 onCheckedChange = { checked -> onToggleService(service.id, checked) },
                             )
                         }
-                        if (data.professionalServicesLoaded && selectedServiceIds.isEmpty()) {
+                        if (data.servicesLoaded && data.professionalServicesLoaded && data.services.none { it.active && it.id in selectedServiceIds }) {
                             Text(
                                 text = "Não faz nenhum serviço ainda",
                                 style = MaterialTheme.typography.bodySmall,

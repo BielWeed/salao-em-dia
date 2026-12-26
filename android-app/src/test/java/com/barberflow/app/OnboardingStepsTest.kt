@@ -16,11 +16,13 @@ class OnboardingStepsTest {
         professionals: Boolean = false,
         hours: Boolean = false,
         clients: Boolean = false,
+        links: Boolean = true,
     ) = OnboardingProgress(
         servicesReady = services,
         professionalsReady = professionals,
         hoursReady = hours,
         clientsReady = clients,
+        linksReady = links,
     )
 
     private fun status(
@@ -302,5 +304,41 @@ class OnboardingStepsTest {
                 onboardingVisualStates(steps, loading = false),
             )
         }
+    }
+
+    @Test
+    fun `missing professional service link keeps step 2 pending when active service exists`() {
+        val readyStatus = status(
+            activated = true,
+            permission = true,
+            connected = true,
+            operationalConsent = true,
+            paused = false,
+        )
+        val missingLink = progress(
+            services = true,
+            professionals = true,
+            hours = true,
+            clients = true,
+            links = false,
+        )
+        val steps = onboardingSteps(missingLink, readyStatus)
+        assertFalse(missingLink.allStepsReady(readyStatus))
+        assertEquals(2, onboardingCurrentStep(steps))
+        assertEquals(false, steps[1].done)
+        assertEquals("Vincule um serviço ativo a quem atende e tem horário.", steps[1].explanation)
+        assertEquals(EstadoPasso.ATUAL, onboardingVisualStates(steps, loading = false)[1])
+
+        val noActiveServiceYet = progress(
+            services = false,
+            professionals = true,
+            hours = true,
+            clients = false,
+            links = false,
+        )
+        val step1Steps = onboardingSteps(noActiveServiceYet, readyStatus)
+        assertEquals(1, onboardingCurrentStep(step1Steps))
+        assertEquals(false, step1Steps[0].done)
+        assertEquals(true, step1Steps[1].done)
     }
 }

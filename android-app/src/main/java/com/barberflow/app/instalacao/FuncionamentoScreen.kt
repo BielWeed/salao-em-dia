@@ -55,9 +55,9 @@ import androidx.lifecycle.repeatOnLifecycle
 import androidx.room.withTransaction
 import com.barberflow.app.HealthPanel
 import com.barberflow.app.LocalStoreZoneLoaded
+import com.barberflow.app.acknowledgeUncertainAndWarnings
 import com.barberflow.app.data.AppDatabase
 import com.barberflow.app.data.BotSettingsEntity
-import com.barberflow.app.data.DataMaintenanceLock
 import com.barberflow.app.messaging.DismissedConfirmationWarning
 import com.barberflow.app.messaging.MessagingSettings
 import com.barberflow.app.messaging.StoppedWithoutWarning
@@ -280,19 +280,16 @@ internal fun FuncionamentoPanel(
                             onClick = {
                                 execute {
                                     // Sob a mesma trava do envio: não marca como falha uma resposta ainda em envio
-                                    // nem limpa avisos durante restauração ou exclusão.
+                                    // nem limpa avisos durante restauração, exclusão ou novo aviso.
                                     val (counts, nextPrefs) = finishDespiteRotation {
-                                        val ack = DataMaintenanceLock.withProcessingIfIdle {
-                                            db.dao().acknowledgeUncertainOutbox()
-                                        } ?: throw FeedbackNotice(
-                                            "Não foi possível marcar como conferido agora. Tente novamente.",
-                                        )
-                                        val clearedCount = settings.clearDismissedConfirmationWarnings()
-                                        (ack to clearedCount) to Triple(
-                                            settings.dismissedConfirmationWarnings,
-                                            settings.lastDiagnostic,
-                                            settings.lastDiagnosticAt,
-                                        )
+                                        acknowledgeUncertainAndWarnings(db) {
+                                            val clearedCount = settings.clearDismissedConfirmationWarnings()
+                                            clearedCount to Triple(
+                                                settings.dismissedConfirmationWarnings,
+                                                settings.lastDiagnostic,
+                                                settings.lastDiagnosticAt,
+                                            )
+                                        }
                                     }
                                     val (updated, cleared) = counts
                                     val (nextDismissed, nextDiagnostic, nextDiagnosticAt) = nextPrefs

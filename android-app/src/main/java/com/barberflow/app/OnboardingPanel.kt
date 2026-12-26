@@ -83,8 +83,14 @@ fun OnboardingPanel(
         catalogError = false
         try {
             val dao = db.dao()
-            combine(dao.services(), dao.professionals(), dao.workingHours(), dao.clients()) { services, professionals, hours, clients ->
-                OnboardingProgress.from(services, professionals, hours, clients)
+            combine(
+                dao.services(),
+                dao.professionals(),
+                dao.workingHours(),
+                dao.clients(),
+                dao.professionalServices(),
+            ) { services, professionals, hours, clients, links ->
+                OnboardingProgress.from(services, professionals, hours, clients, links)
             }.collect { progress = it }
         } catch (cancelled: CancellationException) {
             throw cancelled
@@ -333,11 +339,13 @@ internal fun onboardingSteps(
     OnboardingStepUi(
         number = 2,
         title = "Equipe e horários",
-        done = progress?.let { it.professionalsReady && it.hoursReady },
-        explanation = if (progress?.professionalsReady == true && !progress.hoursReady) {
-            "Falta definir os dias e horários de trabalho."
-        } else {
-            "Cadastre quem atende e os dias de trabalho."
+        done = progress?.let { it.professionalsReady && it.hoursReady && (!it.servicesReady || it.linksReady) },
+        explanation = when {
+            progress?.professionalsReady == true && !progress.hoursReady ->
+                "Falta definir os dias e horários de trabalho."
+            progress?.servicesReady == true && progress.professionalsReady && progress.hoursReady && !progress.linksReady ->
+                "Vincule um serviço ativo a quem atende e tem horário."
+            else -> "Cadastre quem atende e os dias de trabalho."
         },
         buttonLabel = "Cadastrar equipe",
         destination = OnboardingStepDestination.EQUIPE,

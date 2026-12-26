@@ -4,6 +4,8 @@ import com.barberflow.app.data.ClientEntity
 import com.barberflow.app.data.ProfessionalEntity
 import com.barberflow.app.data.ServiceEntity
 import com.barberflow.app.data.WorkingHoursEntity
+import com.barberflow.app.data.offerableServices
+import com.barberflow.app.domain.ProfessionalServiceLink
 
 internal const val NO_ACTIVE_SERVICE_ROBOT_WARNING =
     "Sem nenhum serviço ativo, o robô não consegue marcar horário."
@@ -17,8 +19,10 @@ data class OnboardingProgress(
     val professionalsReady: Boolean,
     val hoursReady: Boolean,
     val clientsReady: Boolean,
+    val linksReady: Boolean = true,
 ) {
-    val localSchedulingReady: Boolean get() = servicesReady && professionalsReady && hoursReady && clientsReady
+    val localSchedulingReady: Boolean
+        get() = servicesReady && professionalsReady && hoursReady && clientsReady && linksReady
 
     internal val robotBookingGapMessage: String?
         get() = when {
@@ -33,14 +37,28 @@ data class OnboardingProgress(
         localSchedulingReady && status?.robotReady == true
 
     companion object {
-        fun from(services: List<ServiceEntity>, professionals: List<ProfessionalEntity>,
-            hours: List<WorkingHoursEntity>, clients: List<ClientEntity>): OnboardingProgress {
+        fun from(
+            services: List<ServiceEntity>,
+            professionals: List<ProfessionalEntity>,
+            hours: List<WorkingHoursEntity>,
+            clients: List<ClientEntity>,
+            professionalServices: Collection<ProfessionalServiceLink>? = null,
+        ): OnboardingProgress {
             val activeProfessionals = professionals.filter { it.active }.map { it.id }.toSet()
+            val scheduledActiveProfessionals = professionals.filter { pro ->
+                pro.active && hours.any { it.professionalId == pro.id }
+            }
+            val linksReady = if (professionalServices == null) {
+                true
+            } else {
+                offerableServices(services, scheduledActiveProfessionals, professionalServices).isNotEmpty()
+            }
             return OnboardingProgress(
                 servicesReady = services.any { it.active },
                 professionalsReady = activeProfessionals.isNotEmpty(),
                 hoursReady = hours.any { it.professionalId in activeProfessionals },
                 clientsReady = clients.isNotEmpty(),
+                linksReady = linksReady,
             )
         }
     }

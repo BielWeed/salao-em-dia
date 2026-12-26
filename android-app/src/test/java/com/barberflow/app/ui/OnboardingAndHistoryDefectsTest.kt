@@ -165,6 +165,7 @@ class OnboardingAndHistoryDefectsTest : ShellHarness() {
             runBlocking {
                 db.dao().saveService(ServiceEntity("s1", "Corte", 30, 3_500L))
                 db.dao().saveProfessional(ProfessionalEntity("p1", "Rafael"))
+                db.dao().saveProfessionalService(ProfessionalServiceEntity("p1", "s1"))
                 db.dao().saveWorkingHours(WorkingHoursEntity("w1", "p1", 1, 9 * 60, 18 * 60))
             }
             Settings.Secure.putString(context.contentResolver, Settings.Secure.ANDROID_ID, "0123456789abcdef")
@@ -383,6 +384,7 @@ class OnboardingAndHistoryDefectsTest : ShellHarness() {
         runBlocking {
             db.dao().saveService(ServiceEntity("s1", "Corte", 30, 3_500L))
             db.dao().saveProfessional(ProfessionalEntity("p1", "Renato"))
+            db.dao().saveProfessionalService(ProfessionalServiceEntity("p1", "s1"))
             db.dao().saveWorkingHours(WorkingHoursEntity("w1", "p1", 1, 9 * 60, 18 * 60))
             db.dao().saveClient(ClientEntity("c1", "Bruno", "34998765432"))
         }
@@ -497,6 +499,44 @@ class OnboardingAndHistoryDefectsTest : ShellHarness() {
             reopened.doesNotShow("Vamos preparar seu salão", "Tudo pronto!")
         } finally {
             onboardingPrefs.unregisterOnSharedPreferenceChangeListener(prefsListener)
+            ActivationRuntime.resetForTest()
+            settings.setListenerConnected(false)
+            keysDir?.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `onboarding stays pending without professional service link even when catalog client activation and robot are ready`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val settings = MessagingSettings(context)
+        var keysDir: File? = null
+        try {
+            keysDir = seedAlmostReadyOnboarding(context)
+            runBlocking {
+                db.dao().deleteServicesForProfessional("p1")
+            }
+            settings.setListenerConnected(true)
+            finishOnboarding(false)
+
+            val activity = launch(null)
+            activity.shows(
+                "Vamos preparar seu salão",
+                "4 de 5 prontos",
+                "Vincule um serviço ativo a quem atende e tem horário.",
+            )
+            activity.doesNotShow("Tudo pronto!")
+            Thread.sleep(150)
+            settle()
+            assertFalse("sem vínculo ativo não pode gravar completed = true", onboardingCompleted())
+
+            runBlocking {
+                db.dao().saveProfessionalService(ProfessionalServiceEntity("p1", "s1"))
+            }
+            awaitCondition("após vincular o serviço ativo, os 5 passos ficam prontos e gravam completed = true") {
+                onboardingCompleted()
+            }
+            activity.shows("Tudo pronto!", "5 de 5 prontos")
+        } finally {
             ActivationRuntime.resetForTest()
             settings.setListenerConnected(false)
             keysDir?.deleteRecursively()

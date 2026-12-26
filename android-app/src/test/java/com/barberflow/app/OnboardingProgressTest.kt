@@ -107,4 +107,69 @@ class OnboardingProgressTest {
         )
         assertNull(readyWithoutClients.robotBookingGapMessage)
     }
+
+    @Test fun `professional services links must connect an active service to a scheduled active professional`() {
+        val readyStatus = OnboardingRuntimeStatus(
+            activation = ActivationView(initialized = true, deviceCode = "ABCD-EFGH", activated = true, problem = null),
+            permission = true,
+            connected = true,
+            operationalConsent = true,
+            paused = false,
+            whatsappBusinessInstalled = true,
+        )
+        val noLinks = OnboardingProgress.from(
+            services = listOf(service),
+            professionals = listOf(professional),
+            hours = listOf(hours),
+            clients = listOf(client),
+            professionalServices = emptyList(),
+        )
+        assertFalse(noLinks.linksReady)
+        assertFalse(noLinks.localSchedulingReady)
+        assertFalse(noLinks.allStepsReady(readyStatus))
+
+        val inactiveService = service.copy(id = "inactive-cut", active = false)
+        val onlyInactiveServiceLink = OnboardingProgress.from(
+            services = listOf(service, inactiveService),
+            professionals = listOf(professional),
+            hours = listOf(hours),
+            clients = listOf(client),
+            professionalServices = listOf(ProfessionalServiceEntity(professional.id, inactiveService.id)),
+        )
+        assertFalse(onlyInactiveServiceLink.linksReady)
+        assertFalse(onlyInactiveServiceLink.localSchedulingReady)
+
+        val inactivePro = professional.copy(id = "inactive-pro", active = false)
+        val onlyInactiveProLink = OnboardingProgress.from(
+            services = listOf(service),
+            professionals = listOf(professional, inactivePro),
+            hours = listOf(hours),
+            clients = listOf(client),
+            professionalServices = listOf(ProfessionalServiceEntity(inactivePro.id, service.id)),
+        )
+        assertFalse(onlyInactiveProLink.linksReady)
+        assertFalse(onlyInactiveProLink.localSchedulingReady)
+
+        val unscheduledPro = ProfessionalEntity("no-hours", "Sem Jornada")
+        val onlyUnscheduledProLink = OnboardingProgress.from(
+            services = listOf(service),
+            professionals = listOf(professional, unscheduledPro),
+            hours = listOf(hours),
+            clients = listOf(client),
+            professionalServices = listOf(ProfessionalServiceEntity(unscheduledPro.id, service.id)),
+        )
+        assertFalse(onlyUnscheduledProLink.linksReady)
+        assertFalse(onlyUnscheduledProLink.localSchedulingReady)
+
+        val validLink = OnboardingProgress.from(
+            services = listOf(service),
+            professionals = listOf(professional),
+            hours = listOf(hours),
+            clients = listOf(client),
+            professionalServices = listOf(ProfessionalServiceEntity(professional.id, service.id)),
+        )
+        assertTrue(validLink.linksReady)
+        assertTrue(validLink.localSchedulingReady)
+        assertTrue(validLink.allStepsReady(readyStatus))
+    }
 }

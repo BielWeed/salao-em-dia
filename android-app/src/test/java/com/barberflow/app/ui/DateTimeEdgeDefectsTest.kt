@@ -27,6 +27,7 @@ import com.barberflow.app.data.WorkingHoursEntity
 import com.barberflow.app.data.initializeStoreTimezoneIfEmpty
 import com.barberflow.app.instalacao.WHATSAPP_BUSINESS_PACKAGE
 import com.barberflow.app.messaging.MessagingSettings
+import com.barberflow.app.messaging.RobotDiary
 import com.barberflow.app.saveBusinessTimezone
 import com.barberflow.app.ui.shell.AppNavigationState
 import com.barberflow.app.ui.shell.Destination
@@ -155,7 +156,9 @@ class DateTimeEdgeDefectsTest : ShellHarness() {
         try {
             TimeZone.setDefault(TimeZone.getTimeZone("UTC"))
             settings.clearLocalData()
+            context.getSharedPreferences("robot_diary", Context.MODE_PRIVATE).edit().clear().commit()
             settings.recordDismissedConfirmationWarning(warning, recordedAt)
+            RobotDiary(context, now = { recordedAt }).recordDisconnected()
             runBlocking {
                 db.dao().saveSettings(BotSettingsEntity(timezone = "America/Rio_Branco"))
             }
@@ -169,7 +172,8 @@ class DateTimeEdgeDefectsTest : ShellHarness() {
             awaitCondition("esperava '14/06 às 21:30' no cartão de Funcionamento e no HealthPanel") {
                 texts(activity).count { it == "14/06 às 21:30" } == 2
             }
-            activity.doesNotShow("15/06 às 02:30")
+            activity.shows("14/06 21:30:00 Android desligou o ouvinte")
+            activity.doesNotShow("15/06 às 02:30", "15/06 02:30:00 Android desligou o ouvinte")
 
             // Trocar o fuso da barbearia para Fernando de Noronha deve atualizar ambos juntos.
             activity.click("Fernando de Noronha")
@@ -178,9 +182,13 @@ class DateTimeEdgeDefectsTest : ShellHarness() {
             awaitCondition("esperava '15/06 às 00:30' em ambos os cartões após trocar o fuso") {
                 texts(activity).count { it == "15/06 às 00:30" } == 2
             }
-            activity.doesNotShow("15/06 às 02:30", "14/06 às 21:30")
+            awaitCondition("esperava o diário do robô atualizado para Fernando de Noronha") {
+                texts(activity).any { it == "15/06 00:30:00 Android desligou o ouvinte" }
+            }
+            activity.doesNotShow("15/06 às 02:30", "14/06 às 21:30", "14/06 21:30:00 Android desligou o ouvinte")
         } finally {
             settings.clearLocalData()
+            context.getSharedPreferences("robot_diary", Context.MODE_PRIVATE).edit().clear().commit()
             TimeZone.setDefault(previousTimeZone)
         }
     }

@@ -9,6 +9,7 @@ import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.text.AnnotatedString
 import androidx.test.core.app.ApplicationProvider
+import com.barberflow.app.acknowledgeUncertainAndWarnings
 import com.barberflow.app.activation.ActivationRuntime
 import com.barberflow.app.agenda.agendaNowEpochMs
 import com.barberflow.app.conversation.ConversationStyles
@@ -16,6 +17,7 @@ import com.barberflow.app.data.AppointmentEntity
 import com.barberflow.app.data.BotSettingsEntity
 import com.barberflow.app.data.ClientEntity
 import com.barberflow.app.data.ConversationPreferencesEntity
+import com.barberflow.app.data.DataMaintenanceLock
 import com.barberflow.app.data.MessagingBindingEntity
 import com.barberflow.app.data.OutboxEntity
 import com.barberflow.app.data.ProfessionalEntity
@@ -24,6 +26,8 @@ import com.barberflow.app.data.ReminderEntity
 import com.barberflow.app.data.ServiceEntity
 import com.barberflow.app.data.TimeBlockEntity
 import com.barberflow.app.data.WorkingHoursEntity
+import com.barberflow.app.diagnostics.DiagnosticReport
+import com.barberflow.app.diagnostics.DiagnosticSafetySnapshot
 import com.barberflow.app.messaging.MessagingSettings
 import com.barberflow.app.scheduleBlockRange
 import com.barberflow.app.screens.clientesNowEpochMs
@@ -31,7 +35,12 @@ import com.barberflow.app.ui.shell.AppNavigationState
 import com.barberflow.app.ui.shell.Destination
 import com.barberflow.app.ui.shell.InstallItem
 import com.barberflow.app.ui.shell.MainTab
+import com.barberflow.app.writeDiagnosticJsonToUri
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -40,6 +49,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.annotation.Config
+import java.io.ByteArrayOutputStream
 import java.time.Instant
 import java.time.LocalDate
 import java.time.LocalDateTime
@@ -47,6 +57,7 @@ import java.time.LocalTime
 import java.time.ZoneId
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.concurrent.thread
 
 /**
@@ -1228,5 +1239,113 @@ class ScreenDefectsTest : ShellHarness() {
         } finally {
             settings.clearDismissedConfirmationWarnings()
         }
+    }
+
+    @Test
+    fun `acknowledgeUncertainAndWarnings holds processingMutex while clearing warnings and skips clearing during maintenance`() {
+        runBlocking {
+            db.dao().enqueue(
+                OutboxEntity(
+                    id = "out-mutex-1",
+                    conversationId = "chat-mutex-1",
+                    body = "Horário confirmado.",
+                    deduplicationKey = "dedup-mutex-1",
+                    state = "UNCERTAIN",
+                ),
+            )
+        }
+
+        // 1) Sob manutenção: recusa com FeedbackNotice e não executa a limpeza de avisos.
+        val clearCalledInMaintenance = AtomicBoolean(false)
+        val enteredMaintenance = CompletableDeferred<Unit>()
+        val releaseMaintenance = CompletableDeferred<Unit>()
+        val maintenanceJob = CoroutineScope(Dispatchers.IO).launch {
+            DataMaintenanceLock.withMaintenance {
+                enteredMaintenance.complete(Unit)
+                releaseMaintenance.await()
+            }
+        }
+        try {
+            runBlocking { enteredMaintenance.await() }
+            val refused = runCatching {
+                runBlocking {
+                    acknowledgeUncertainAndWarnings(db) {
+                        clearCalledInMaintenance.set(true)
+                        1 to Unit
+                    }
+                }
+            }.exceptionOrNull()
+            assertTrue("esperava FeedbackNotice durante manutenção; veio $refused", refused is FeedbackNotice)
+            assertEquals("Não foi possível marcar como conferido agora. Tente novamente.", refused?.message)
+            assertFalse("não pode limpar avisos durante manutenção", clearCalledInMaintenance.get())
+            assertEquals("UNCERTAIN", runBlocking { db.dao().outboxMessage("out-mutex-1")?.state })
+        } finally {
+            releaseMaintenance.complete(Unit)
+            runBlocking { maintenanceJob.join() }
+        }
+
+        // 2) Fora de manutenção: clearAndRead roda com processingMutex ainda travada.
+        var mutexLockedDuringClear = false
+        var tryLockSucceededDuringClear = true
+        val (counts, _) = runBlocking {
+            acknowledgeUncertainAndWarnings(db) {
+                mutexLockedDuringClear = DataMaintenanceLock.processingMutex.isLocked
+                tryLockSucceededDuringClear = DataMaintenanceLock.processingMutex.tryLock()
+                if (tryLockSucceededDuringClear) {
+                    DataMaintenanceLock.processingMutex.unlock()
+                }
+                1 to Unit
+            }
+        }
+        assertTrue("limpeza de avisos precisa rodar sob processingMutex", mutexLockedDuringClear)
+        assertFalse("outro lote não pode adquirir processingMutex antes da limpeza terminar", tryLockSucceededDuringClear)
+        assertEquals(1 to 1, counts)
+        assertEquals("FAILED", runBlocking { db.dao().outboxMessage("out-mutex-1")?.state })
+    }
+
+    @Test
+    fun `writeDiagnosticJsonToUri builds payload before opening destination and finishes despite cancellation`() {
+        val expected = runBlocking {
+            DiagnosticReport.capture(db, DiagnosticSafetySnapshot(true, false, false, true, true, false, 34, 1))
+        }
+
+        // 1) Se a captura falhar, o destino "wt" nunca é aberto nem truncado.
+        val openedOnFailure = AtomicBoolean(false)
+        val failure = runCatching {
+            runBlocking {
+                writeDiagnosticJsonToUri(
+                    captureReport = { throw IllegalStateException("falha simulada") },
+                    openOutput = {
+                        openedOnFailure.set(true)
+                        ByteArrayOutputStream()
+                    },
+                )
+            }
+        }.exceptionOrNull()
+        assertTrue("esperava propagar a falha da captura; veio $failure", failure is IllegalStateException)
+        assertFalse("não pode abrir/truncar destino antes da captura concluir", openedOnFailure.get())
+
+        // 2) Cancelar a corrotina chamadora após iniciar a abertura não interrompe a gravação completa.
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val out = ByteArrayOutputStream()
+        val job = CoroutineScope(Dispatchers.IO).launch {
+            writeDiagnosticJsonToUri(
+                captureReport = { expected },
+                openOutput = {
+                    entered.countDown()
+                    release.segura()
+                    out
+                },
+            )
+        }
+        try {
+            assertTrue(entered.await(10, TimeUnit.SECONDS))
+            job.cancel()
+        } finally {
+            release.countDown()
+            runBlocking { job.join() }
+        }
+        assertEquals(expected.toJson(), out.toString(Charsets.UTF_8.name()))
     }
 }

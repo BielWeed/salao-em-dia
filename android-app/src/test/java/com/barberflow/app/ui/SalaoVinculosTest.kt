@@ -109,6 +109,92 @@ class SalaoVinculosTest : ShellHarness() {
     }
 
     @Test
+    fun `new service waits for professionals to load before allowing save`() {
+        semear()
+        val chegou = CompletableDeferred<Unit>()
+        abrir(
+            vinculos = { db.dao().professionalServices() },
+            profissionais = {
+                flow {
+                    chegou.await()
+                    emitAll(db.dao().professionals())
+                }
+            },
+        )
+        clicar("+ Adicionar")
+        mostra("Novo serviço", "Quem faz este serviço")
+        assertTrue("sem a equipe carregada não pode salvar serviço novo com zero vínculos", desligado("Adicionar serviço"))
+
+        chegou.complete(Unit)
+        mostra("Ana")
+        espera("a folha precisa liberar quando a equipe chega") { !desligado("Adicionar serviço") }
+        espera("a equipe precisa vir marcada") { caixa("Ana") == ToggleableState.On }
+        clicar("Cancelar")
+    }
+
+    @Test
+    fun `new professional waits for services to load before allowing save and fills all services when loaded`() {
+        semear()
+        val chegou = CompletableDeferred<Unit>()
+        abrir(
+            vinculos = { db.dao().professionalServices() },
+            servicos = {
+                flow {
+                    chegou.await()
+                    emitAll(db.dao().services())
+                }
+            },
+            esperarManicure = false,
+        )
+        mostra("Ana")
+        clicarUltimo("+ Adicionar")
+        mostra("Novo profissional", "Serviços que faz")
+        assertTrue("sem os serviços carregados não pode salvar profissional novo com zero vínculos", desligado("Adicionar profissional"))
+        assertFalse("não pode avisar que não faz serviços antes de carregar", textos().any { it == "Não faz nenhum serviço ainda" })
+
+        chegou.complete(Unit)
+        mostra("Manicure")
+        espera("a folha precisa liberar quando os serviços chegam") { !desligado("Adicionar profissional") }
+        espera("o serviço precisa vir marcado") { caixa("Manicure") == ToggleableState.On }
+        clicar("Cancelar")
+    }
+
+    @Test
+    fun `professional linked only to inactive service shows warning in list detail and new professional sheet`() {
+        runBlocking {
+            db.dao().saveService(ServiceEntity("s-inativo", "Tintura antiga", 60, 9_000L, active = false))
+            db.dao().saveProfessional(ProfessionalEntity("p1", "Ana"))
+            db.dao().saveProfessionalService(ProfessionalServiceEntity("p1", "s-inativo"))
+        }
+        val servicosChegou = CompletableDeferred<Unit>()
+        abrir(
+            vinculos = { db.dao().professionalServices() },
+            servicos = {
+                flow {
+                    servicosChegou.await()
+                    emitAll(db.dao().services())
+                }
+            },
+            esperarManicure = false,
+        )
+        mostra("Ana")
+        assertFalse(
+            "enquanto serviços não chegam, não pode acusar falta de serviço ativo",
+            textos().any { it == "Não faz nenhum serviço ainda" },
+        )
+
+        servicosChegou.complete(Unit)
+        mostra("Tintura antiga", "Não faz nenhum serviço ainda")
+
+        clicar("Ana")
+        mostra("Serviços que faz", "Tintura antiga", "Não faz nenhum serviço ainda")
+
+        voltar()
+        clicarUltimo("+ Adicionar")
+        mostra("Novo profissional", "Tintura antiga", "Não faz nenhum serviço ainda")
+    }
+
+    @Test
     fun `saving services of a deleted professional says so`() {
         semear()
         // A lista da tela ainda mostra a profissional que já saiu do banco.
@@ -769,9 +855,11 @@ class SalaoVinculosTest : ShellHarness() {
     private fun abrir(
         vinculos: () -> Flow<List<ProfessionalServiceEntity>>,
         profissionais: () -> Flow<List<ProfessionalEntity>> = { db.dao().professionals() },
+        servicos: () -> Flow<List<ServiceEntity>> = { db.dao().services() },
+        esperarManicure: Boolean = true,
     ) {
         val flows = OperationalDataFlows(
-            services = { db.dao().services() },
+            services = servicos,
             professionals = profissionais,
             clients = { db.dao().clients() },
             appointments = { db.dao().appointments() },
@@ -790,7 +878,7 @@ class SalaoVinculosTest : ShellHarness() {
         }
         tela = Robolectric.buildActivity(BarbeariaDefectsFlowActivity::class.java).setup()
         assenta()
-        mostra("Manicure")
+        if (esperarManicure) mostra("Manicure")
     }
 
     @OptIn(InternalComposeUiApi::class, ExperimentalComposeUiApi::class)

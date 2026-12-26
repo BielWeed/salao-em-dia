@@ -6,8 +6,10 @@ import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.text.AnnotatedString
+import com.barberflow.app.SettingsFeedbackTarget
 import com.barberflow.app.conversation.ConversationStyles
 import com.barberflow.app.data.businessNameOf
+import com.barberflow.app.settingsInvalidArgumentMessage
 import com.barberflow.app.ui.FreshSandboxRunner
 import com.barberflow.app.ui.ShellHarness
 import com.barberflow.app.ui.segura
@@ -28,8 +30,8 @@ import kotlin.concurrent.thread
 
 /**
  * Testes de regressão em Robolectric/Compose para o painel Mensagens do robô (SettingsPanel):
- * - S4: avisos de Pagamento e Mais opções (sucesso e erro) aparecem dentro do próprio cartão, logo abaixo
- *   do botão que os disparou (Assertive para erro, Polite para sucesso), mantendo o aviso do topo para Jeito de falar.
+ * - S4: avisos de Jeito de falar, Pagamento e Mais opções (sucesso e erro) aparecem dentro do próprio cartão,
+ *   logo abaixo do botão que os disparou (Assertive para erro, Polite para sucesso).
  * - S5: alterações não salvas exibem "Alteração não salva" perto do botão Salvar, interceptam o Voltar com o diálogo
  *   "Sair sem salvar?" (sobrevivendo à rotação) e deixam sair sem diálogo quando nada difere do salvo.
  */
@@ -164,25 +166,66 @@ class SettingsPanelDefectsTest : ShellHarness() {
     }
 
     @Test
-    fun `S4 payment and more options feedback appear below their action buttons inside each card while style stays at top`() {
+    fun `S4 style payment and more options feedback appear below their action buttons inside each card`() {
         val activity = launch(AppNavigationState().navigate(Destination.InstalacaoItem(InstallItem.MENSAGENS)))
         activity.shows("Jeito de falar", "Pagamento", "Mais opções")
 
         val rootBounds = roots(activity).first().boundsInRoot
         val density = activity.resources.displayMetrics.density
 
-        // 1) "Jeito de falar" continua usando o aviso do topo acima do cartão.
+        // 1) "Jeito de falar": aviso (erro e sucesso) aparece dentro do próprio cartão, logo abaixo de "Salvar".
         activity.click("Formal")
+        val styleSaveNodeBefore = activity.findFirstButton("Salvar")
+        val styleSaveBottomBefore = styleSaveNodeBefore.positionInRoot.y + styleSaveNodeBefore.size.height
+        val styleHeadingBefore = activity.findNodeWithText("Jeito de falar").positionInRoot.y
+        val styleScrollDelta = maxOf(
+            styleSaveBottomBefore - rootBounds.bottom + 160f * density,
+            styleHeadingBefore - 80f,
+        )
+        activity.scrollVerticallyBy(styleScrollDelta.coerceAtLeast(300f))
+        activity.assertTopIntroScrolledOutOfView()
+
+        // 1a) Erro ao salvar Jeito de falar: Assertive, logo abaixo do botão "Salvar" e visível na tela rolada.
+        try {
+            blockTableWrites("conversation_preferences")
+            activity.clickFirst("Salvar")
+            activity.shows(saveErrorMessage)
+
+            val styleSaveBoundsOnError = activity.findFirstButton("Salvar").boundsInRoot
+            val styleErrorNode = activity.findNodeWithText(saveErrorMessage)
+            val styleErrorBounds = styleErrorNode.boundsInRoot
+            assertEquals(1, texts(activity).count { it == saveErrorMessage })
+            assertEquals(LiveRegionMode.Assertive, styleErrorNode.config.getOrNull(SemanticsProperties.LiveRegion))
+            assertTrue(
+                "o erro de Jeito de falar precisa ficar logo abaixo do botão Salvar; error=$styleErrorBounds, button=$styleSaveBoundsOnError",
+                styleErrorBounds.top >= styleSaveBoundsOnError.bottom - 1f &&
+                    styleErrorBounds.top - styleSaveBoundsOnError.bottom <= 48f * density,
+            )
+            assertTrue(
+                "o erro de Jeito de falar precisa ficar visível na tela rolada ($rootBounds); error=$styleErrorBounds",
+                styleErrorBounds.height > 0f && styleErrorBounds.top >= 0f && styleErrorBounds.bottom <= rootBounds.bottom,
+            )
+        } finally {
+            unblockTableWrites("conversation_preferences")
+        }
+
+        // 1b) Sucesso ao salvar Jeito de falar: Polite, logo abaixo do botão "Salvar" e visível na tela rolada.
         activity.clickFirst("Salvar")
         val styleSuccess = "Jeito de falar salvo. Já vale para as próximas mensagens."
         activity.shows(styleSuccess)
+        val styleSaveBounds = activity.findFirstButton("Salvar").boundsInRoot
         val styleBannerNode = activity.findNodeWithText(styleSuccess)
-        val styleHeadingBounds = activity.findNodeWithText("Jeito de falar").boundsInRoot
+        val styleBannerBounds = styleBannerNode.boundsInRoot
         assertEquals(1, texts(activity).count { it == styleSuccess })
         assertEquals(LiveRegionMode.Polite, styleBannerNode.config.getOrNull(SemanticsProperties.LiveRegion))
         assertTrue(
-            "o aviso de Jeito de falar precisa continuar no topo acima do cartão; banner=${styleBannerNode.boundsInRoot}, heading=$styleHeadingBounds",
-            styleBannerNode.boundsInRoot.bottom <= styleHeadingBounds.top + 1f,
+            "o sucesso de Jeito de falar precisa ficar logo abaixo do botão Salvar; banner=$styleBannerBounds, button=$styleSaveBounds",
+            styleBannerBounds.top >= styleSaveBounds.bottom - 1f &&
+                styleBannerBounds.top - styleSaveBounds.bottom <= 48f * density,
+        )
+        assertTrue(
+            "o sucesso de Jeito de falar precisa ficar visível na tela rolada ($rootBounds); banner=$styleBannerBounds",
+            styleBannerBounds.height > 0f && styleBannerBounds.top >= 0f && styleBannerBounds.bottom <= rootBounds.bottom,
         )
 
         // 2) Rola até "Pagamento", tirando o topo completamente de vista.
@@ -626,6 +669,26 @@ class SettingsPanelDefectsTest : ShellHarness() {
             rotated.shows("Alteração não salva")
         } finally {
             unblockTableWrites("conversation_preferences")
+        }
+    }
+
+    @Test
+    fun `settingsInvalidArgumentMessage differentiates messages per target and keeps timeout phrasing`() {
+        val timeoutMessage = "Escolha um tempo entre 1 e 120 minutos. Os valores anteriores foram mantidos."
+        assertEquals(timeoutMessage, settingsInvalidArgumentMessage(SettingsFeedbackTarget.TIMEOUT_SAVE))
+        assertEquals(timeoutMessage, settingsInvalidArgumentMessage(SettingsFeedbackTarget.TIMEOUT_RESET))
+        for (target in listOf(
+            SettingsFeedbackTarget.BUSINESS_NAME,
+            SettingsFeedbackTarget.STYLE,
+            SettingsFeedbackTarget.PAYMENT,
+            SettingsFeedbackTarget.METRICS,
+        )) {
+            val message = settingsInvalidArgumentMessage(target)
+            assertTrue("mensagem vazia para $target", message.isNotBlank())
+            assertFalse(
+                "erro de $target não pode culpar o tempo entre 1 e 120 minutos: $message",
+                message.contains("1 e 120 minutos"),
+            )
         }
     }
 }

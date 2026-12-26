@@ -77,13 +77,27 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.combine
 import java.util.concurrent.atomic.AtomicBoolean
 
-private enum class SettingsFeedbackTarget {
+internal enum class SettingsFeedbackTarget {
     BUSINESS_NAME,
     STYLE,
     PAYMENT,
     TIMEOUT_SAVE,
     TIMEOUT_RESET,
     METRICS,
+}
+
+internal fun settingsInvalidArgumentMessage(target: SettingsFeedbackTarget): String = when (target) {
+    SettingsFeedbackTarget.TIMEOUT_SAVE,
+    SettingsFeedbackTarget.TIMEOUT_RESET,
+    -> "Escolha um tempo entre 1 e 120 minutos. Os valores anteriores foram mantidos."
+    SettingsFeedbackTarget.BUSINESS_NAME ->
+        "Não foi possível salvar o nome do salão. Confira o texto informado."
+    SettingsFeedbackTarget.STYLE ->
+        "Não foi possível salvar o jeito de falar. Escolha uma das opções e tente novamente."
+    SettingsFeedbackTarget.PAYMENT ->
+        "Não foi possível salvar a forma de pagamento. Confira os dados informados."
+    SettingsFeedbackTarget.METRICS ->
+        "Não foi possível atualizar as contagens neste aparelho. Tente novamente."
 }
 
 /** The host supplies scrolling. Changes remain local and never enable messaging. */
@@ -109,8 +123,8 @@ fun SettingsPanel(
     val busy = hostBusy || localBusy
     var businessNameFeedback by rememberSaveable { mutableStateOf("") }
     var businessNameFeedbackIsError by rememberSaveable { mutableStateOf(false) }
-    var feedback by rememberSaveable { mutableStateOf("") }
-    var feedbackIsError by rememberSaveable { mutableStateOf(false) }
+    var styleFeedback by rememberSaveable { mutableStateOf("") }
+    var styleFeedbackIsError by rememberSaveable { mutableStateOf(false) }
     var paymentFeedback by rememberSaveable { mutableStateOf("") }
     var paymentFeedbackIsError by rememberSaveable { mutableStateOf(false) }
     var timeoutFeedback by rememberSaveable { mutableStateOf("") }
@@ -223,8 +237,8 @@ fun SettingsPanel(
     fun clearAllFeedback() {
         businessNameFeedback = ""
         businessNameFeedbackIsError = false
-        feedback = ""
-        feedbackIsError = false
+        styleFeedback = ""
+        styleFeedbackIsError = false
         paymentFeedback = ""
         paymentFeedbackIsError = false
         timeoutFeedback = ""
@@ -241,8 +255,8 @@ fun SettingsPanel(
                 businessNameFeedbackIsError = isError
             }
             SettingsFeedbackTarget.STYLE -> {
-                feedback = message
-                feedbackIsError = isError
+                styleFeedback = message
+                styleFeedbackIsError = isError
             }
             SettingsFeedbackTarget.PAYMENT -> {
                 paymentFeedback = message
@@ -295,7 +309,7 @@ fun SettingsPanel(
                 } catch (cancelled: CancellationException) {
                     throw cancelled
                 } catch (_: IllegalArgumentException) {
-                    throw FeedbackNotice("Escolha um tempo entre 1 e 120 minutos. Os valores anteriores foram mantidos.")
+                    throw FeedbackNotice(settingsInvalidArgumentMessage(target))
                 } catch (_: Exception) {
                     throw FeedbackNotice("Não foi possível salvar agora. Tente novamente.")
                 }
@@ -391,14 +405,6 @@ fun SettingsPanel(
                     )
                 }
             }
-        }
-
-        if (feedback.isNotBlank()) {
-            MensagensStatusBanner(
-                message = feedback,
-                isError = feedbackIsError,
-                onDismiss = { feedback = "" },
-            )
         }
 
         if (showContent) {
@@ -528,7 +534,7 @@ fun SettingsPanel(
                                 onSelect = {
                                     presetTouched = true
                                     stylePresetId = presetSelectionFor(option.id).stylePresetId
-                                    feedback = ""
+                                    styleFeedback = ""
                                 },
                             )
                         }
@@ -573,6 +579,14 @@ fun SettingsPanel(
                             }
                         },
                     )
+
+                    if (styleFeedback.isNotBlank()) {
+                        MensagensStatusBanner(
+                            message = styleFeedback,
+                            isError = styleFeedbackIsError,
+                            onDismiss = { styleFeedback = "" },
+                        )
+                    }
                 }
             }
 

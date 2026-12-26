@@ -533,10 +533,18 @@ internal fun OperationalApp(
     val onboardingCatalogLoaded = servicesOrNull != null &&
         professionalsOrNull != null &&
         workingHoursOrNull != null &&
-        clientsOrNull != null
-    val onboardingProgress = remember(onboardingCatalogLoaded, services, professionals, workingHours, clients) {
+        clientsOrNull != null &&
+        professionalServicesOrNull != null
+    val onboardingProgress = remember(
+        onboardingCatalogLoaded,
+        services,
+        professionals,
+        workingHours,
+        clients,
+        professionalServices,
+    ) {
         if (onboardingCatalogLoaded) {
-            OnboardingProgress.from(services, professionals, workingHours, clients)
+            OnboardingProgress.from(services, professionals, workingHours, clients, professionalServices)
         } else {
             null
         }

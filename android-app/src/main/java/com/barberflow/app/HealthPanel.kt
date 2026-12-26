@@ -37,10 +37,34 @@ import com.barberflow.app.ui.runInsideOverlay
 import com.barberflow.app.ui.updateScreenAfterSave
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.OutputStream
 import java.time.ZoneId
 import java.util.concurrent.atomic.AtomicBoolean
+
+internal suspend fun <T> acknowledgeUncertainAndWarnings(
+    db: AppDatabase,
+    clearAndRead: () -> Pair<Int, T>,
+): Pair<Pair<Int, Int>, T> = DataMaintenanceLock.withProcessingIfIdle {
+    val ack = db.dao().acknowledgeUncertainOutbox()
+    val (cleared, after) = clearAndRead()
+    (ack to cleared) to after
+} ?: throw FeedbackNotice(
+    "Não foi possível marcar como conferido agora. Tente novamente.",
+)
+
+internal suspend fun writeDiagnosticJsonToUri(
+    captureReport: suspend () -> DiagnosticSnapshot,
+    openOutput: () -> OutputStream?,
+): DiagnosticSnapshot = finishDespiteRotation {
+    val report = captureReport()
+    val payload = report.toJson().toByteArray(Charsets.UTF_8)
+    withContext(Dispatchers.IO) {
+        val stream = openOutput() ?: error("Destination unavailable")
+        stream.use { it.write(payload) }
+    }
+    report
+}
 
 @Composable
 fun HealthPanel(
@@ -52,6 +76,7 @@ fun HealthPanel(
     hostExecute: ((suspend () -> String) -> Unit)? = null,
 ) {
     val context = LocalContext.current
+    val appContext = remember(context) { context.applicationContext ?: context }
     val scope = rememberCoroutineScope()
     var snapshot by remember { mutableStateOf<DiagnosticSnapshot?>(null) }
     var dismissedWarnings by remember { mutableStateOf<List<DismissedConfirmationWarning>>(emptyList()) }
@@ -71,24 +96,27 @@ fun HealthPanel(
             inFlight = acknowledgeInFlight,
         )
     }
-    suspend fun capture(): DiagnosticSnapshot = withContext(Dispatchers.IO) {
-        val settings = MessagingSettings(context)
-        val activation = ActivationRuntime.get(context).also { it.initialize() }
+    suspend fun capture(targetContext: Context = appContext): DiagnosticSnapshot = withContext(Dispatchers.IO) {
+        val settings = MessagingSettings(targetContext)
+        val activation = ActivationRuntime.get(targetContext).also { it.initialize() }
         DiagnosticReport.capture(db, DiagnosticSafetySnapshot(settings.paused, settings.operationalEnabled,
             settings.testRepliesEnabled, settings.listenerConnected,
-            NotificationManagerCompat.getEnabledListenerPackages(context).contains(context.packageName),
+            NotificationManagerCompat.getEnabledListenerPackages(targetContext).contains(targetContext.packageName),
             activation.view().automationAllowed, Build.VERSION.SDK_INT, BuildConfig.VERSION_CODE))
     }
-    LaunchedEffect(refresh, externalRefreshKey) {
+    LaunchedEffect(refresh, externalRefreshKey, zone) {
         loading = true
         try {
-            snapshot = capture()
+            snapshot = capture(appContext)
             dismissedWarnings = withContext(Dispatchers.IO) {
-                MessagingSettings(context).dismissedConfirmationWarnings
+                MessagingSettings(appContext).dismissedConfirmationWarnings
             }
             diagnosticNowMs = System.currentTimeMillis()
-            unrestrictedBattery = context.getSystemService(PowerManager::class.java).isIgnoringBatteryOptimizations(context.packageName)
-            diaryLines = withContext(Dispatchers.IO) { RobotDiary(context).report(RobotWatchState(context)) }
+            unrestrictedBattery = appContext.getSystemService(PowerManager::class.java)
+                ?.isIgnoringBatteryOptimizations(appContext.packageName)
+            diaryLines = withContext(Dispatchers.IO) {
+                RobotDiary(appContext).report(RobotWatchState(appContext), zone = zone)
+            }
             feedback = "Estado atualizado localmente."
             feedbackIsError = false
         } catch (cancelled: CancellationException) { throw cancelled }
@@ -100,23 +128,38 @@ fun HealthPanel(
         finally { loading = false }
     }
     val export = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
-        if (uri != null) scope.launch {
-            loading = true
-            try {
-                val report = capture()
-                withContext(Dispatchers.IO) {
-                    val stream = context.contentResolver.openOutputStream(uri, "wt") ?: error("Destination unavailable")
-                    stream.bufferedWriter(Charsets.UTF_8).use { it.write(report.toJson()) }
+        if (uri != null && !hostBusy) {
+            acknowledgeRunner {
+                runInsideOverlay(
+                    onError = { message ->
+                        feedback = message
+                        feedbackIsError = true
+                    },
+                ) {
+                    val report = try {
+                        writeDiagnosticJsonToUri(
+                            captureReport = { capture(appContext) },
+                            openOutput = { appContext.contentResolver.openOutputStream(uri, "wt") },
+                        )
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (_: Exception) {
+                        throw FeedbackNotice("Arquivo não concluído. Escolha outro destino e tente novamente.")
+                    }
+                    val savedMessage = "Diagnóstico salvo no destino escolhido. Nenhum arquivo foi enviado ao suporte."
+                    if (
+                        updateScreenAfterSave {
+                            snapshot = report
+                            feedback = savedMessage
+                            feedbackIsError = false
+                        }
+                    ) {
+                        ""
+                    } else {
+                        savedMessage
+                    }
                 }
-                snapshot = report
-                feedback = "Diagnóstico salvo no destino escolhido. Nenhum arquivo foi enviado ao suporte."
-                feedbackIsError = false
-            } catch (cancelled: CancellationException) { throw cancelled }
-            catch (_: Exception) {
-                feedback = "Arquivo não concluído. Escolha outro destino e tente novamente."
-                feedbackIsError = true
             }
-            finally { loading = false }
         }
     }
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -197,14 +240,10 @@ fun HealthPanel(
                                         val (updated, clearedDismissed) = try {
                                             finishDespiteRotation {
                                                 // Sob a mesma trava do envio: não marca como falha uma mensagem no meio
-                                                // do adapter.send nem limpa avisos durante restauração ou exclusão.
-                                                val ackUncertain = DataMaintenanceLock.withProcessingIfIdle {
-                                                    db.dao().acknowledgeUncertainOutbox()
-                                                } ?: throw FeedbackNotice(
-                                                    "Não foi possível marcar como conferido agora. Tente novamente.",
-                                                )
-                                                val cleared = MessagingSettings(context).clearDismissedConfirmationWarnings()
-                                                ackUncertain to cleared
+                                                // do adapter.send nem limpa avisos durante restauração, exclusão ou novo aviso.
+                                                acknowledgeUncertainAndWarnings(db) {
+                                                    MessagingSettings(appContext).clearDismissedConfirmationWarnings() to Unit
+                                                }.first
                                             }
                                         } catch (cancelled: CancellationException) {
                                             throw cancelled
@@ -259,7 +298,10 @@ fun HealthPanel(
             if (state.androidApi < Build.VERSION_CODES.P) Text(UNSUPPORTED_ANDROID_ROBOT_MESSAGE)
             Text("Aceite pelo Android não confirma entrega. Reinício precisa de nova notificação compatível; validação física permanece pendente.")
         }
-        OutlinedButton(enabled = !loading, onClick = { refresh++ }) { Text("Atualizar diagnóstico") }
+        OutlinedButton(
+            enabled = !loading && !hostBusy,
+            onClick = { if (!loading && !hostBusy) refresh++ },
+        ) { Text("Atualizar diagnóstico") }
         OutlinedButton(onClick = {
             if (!openBatterySettingsFromHealth(context)) {
                 feedback = "Não foi possível abrir as configurações de bateria. Abra Configurações › Apps › Salão em Dia."
@@ -267,7 +309,10 @@ fun HealthPanel(
             }
         }) { Text("Conferir configurações de bateria") }
         Text("O arquivo de suporte contém versões, permissões e contagens. Não contém nomes, telefones, mensagens, identificadores ou tokens. Ele é diferente da exportação completa de dados, em Instalação › Cópia de segurança.")
-        Button(enabled = !loading, onClick = { export.launch("salao-em-dia-diagnostico.json") }) { Text("Salvar diagnóstico sem dados pessoais") }
+        Button(
+            enabled = !loading && !hostBusy,
+            onClick = { if (!loading && !hostBusy) export.launch("salao-em-dia-diagnostico.json") },
+        ) { Text("Salvar diagnóstico sem dados pessoais") }
     }
 }
 
