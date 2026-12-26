@@ -54,10 +54,6 @@ internal val WHATSAPP_NON_TEXT_EXACT_BODIES = setOf(
     "apagou esta mensagem",
 )
 
-/** O WhatsApp varia a frase ("apagada pelo admin Bia", "Bia apagou esta mensagem"): basta falar de apagar E de mensagem. */
-private val SPEAKS_OF_DELETING = Regex("""\b(?:apagad\w*|apagou|deleted|eliminad\w*|eliminaste|eliminó)""")
-private val SPEAKS_OF_MESSAGE = Regex("""\b(?:mensage\w*|message|mensaje)""")
-
 object OperationalNotificationParser {
     private const val PACKAGE = "com.whatsapp.w4b"
     private const val MAX_EVENTS = 25
@@ -71,8 +67,6 @@ object OperationalNotificationParser {
         val media: Boolean,
         val mediaFromBodyOnly: Boolean,
     )
-
-    private const val DELETED_PREFIX = "\uD83D\uDEAB" // 🚫 Mensagem apagada
 
     private val NON_TEXT_PREFIXES = listOf(
         "\uD83D\uDCF7", // 📷 Foto
@@ -88,7 +82,7 @@ object OperationalNotificationParser {
         "\uD83D\uDCCA", // 📊 Enquete
         "\uD83D\uDCCD", // 📍 Localização
         "\uD83D\uDC64", // 👤 Contato
-        DELETED_PREFIX,
+        "\uD83D\uDEAB", // 🚫 Mensagem apagada
     )
 
     private val REACTION_PREFIX = Regex(
@@ -176,7 +170,7 @@ object OperationalNotificationParser {
                 } else {
                     return null
                 }
-            val media = hasMediaData || isNonTextBody(body, own)
+            val media = hasMediaData || isNonTextBody(body)
             // Anexo real = a notificação traz mime/uri (hasMediaData). Só o texto parecer mídia não conta como anexo.
             parsed += ParsedMessage(body, message.timestamp, own, media, mediaFromBodyOnly = media && !hasMediaData)
         }
@@ -197,20 +191,11 @@ object OperationalNotificationParser {
         return OperationalBatch(conversation, source, label, events)
     }
 
-    /** "🚫 hoje não consigo ir" é recado do cliente. Só é mensagem apagada o 🚫 sozinho ou com uma frase que fala de apagar mensagem. */
-    private fun isTypedForbiddenSign(trimmed: String): Boolean {
-        if (!trimmed.startsWith(DELETED_PREFIX)) return false
-        val rest = trimmed.removePrefix(DELETED_PREFIX).replace("\uFE0F", "").trim().lowercase(Locale.ROOT)
-        return rest.any { it.isLetterOrDigit() } && !(SPEAKS_OF_DELETING.containsMatchIn(rest) && SPEAKS_OF_MESSAGE.containsMatchIn(rest))
-    }
-
-    private fun isNonTextBody(body: String, own: Boolean): Boolean {
+    private fun isNonTextBody(body: String): Boolean {
         val trimmed = body.trim {
             it.isWhitespace() || it == '\uFE0F' || it == '\u200E' || it == '\u200F' || it == '\uFEFF'
         }
         if (trimmed.isEmpty()) return false
-        // A mensagem da própria barbearia fica como está: o eco do robô é reconhecido a partir dela.
-        if (!own && isTypedForbiddenSign(trimmed)) return false
         if (NON_TEXT_PREFIXES.any { trimmed.startsWith(it) }) return true
         val normalized = trimmed.replace("\uFE0F", "").trimEnd('.').lowercase(Locale.ROOT)
         return normalized in WHATSAPP_NON_TEXT_EXACT_BODIES || REACTION_PREFIX.containsMatchIn(normalized) ||

@@ -41,15 +41,10 @@ class MessagingSettings(
             releaseExpiredHourlyLimitPauseIfNeeded()
             preferences.getBoolean("paused", true)
         }
-        set(value) = writePaused(value, safetyStop = false)
-
-    /** [safetyStop]: grava junto com a pausa a marca de que foi o robô que parou, e não a dona (ver [stoppedForSafety]). */
-    private fun writePaused(value: Boolean, safetyStop: Boolean) {
-        synchronized(operationalLock) {
+        set(value) = synchronized(operationalLock) {
             val wasPaused = preferences.getBoolean("paused", true)
             val editor = preferences.edit()
                 .putBoolean("paused", value)
-                .putBoolean(KEY_SAFETY_STOPPED, safetyStop)
                 .putBoolean(KEY_HOURLY_LIMIT_PAUSED, false)
                 .remove(KEY_HOURLY_LIMIT_RESUME_AT)
                 // O setter puro nunca GRAVA sinal de aviso; so descarta o que ficou velho (quem pausou ou religou decidiu).
@@ -58,20 +53,22 @@ class MessagingSettings(
                 .remove(KEY_MAINTENANCE_PAUSE)
             // Religar e um recomeco: sem zerar, a 1a falha depois de religar ja pausava de novo (3 + 1 -> 3).
             if (!value) editor.remove(KEY_FAILURE_PAUSED).putInt("op_failures", 0)
+            check(editor.commit())
             // Transição pausado -> ligado: grava sinal de vida (se já houve algum) para que uma reconexão posterior
             // nunca abra janela de cegueira cobrindo o período em que o robô estava pausado. A janela de uma queda
             // ANTERIOR à pausa também some: se ficasse, a próxima reconexão (dentro de 60 min dela) a juntaria com a nova e
             // o início voltaria por cima da pausa, respondendo o que chegou enquanto a dona tinha o robô parado.
             // (O desfazer da pausa de manutenção NÃO entra aqui: ver restoreAfterFailedMaintenance.)
-            // Vai ANTES de `paused = false`, como na liberação do limite por hora: o processo que morre entre as duas deixa o robô
-            // pausado. Sem gravar isto não se liga o robô: falha como falha a gravação de `paused`.
             if (wasPaused && !value && preferences.getBoolean("operational", false)) {
-                check(RobotWatchState(appContext, now = now).markOwnerResumed(now()))
+                try {
+                    val watch = RobotWatchState(appContext, now = now)
+                    watch.clearBlindWindow()
+                    if (watch.lastAliveAt > 0L) {
+                        watch.recordAlive(now(), force = true)
+                    }
+                } catch (_: RuntimeException) { }
             }
-            check(editor.commit())
         }
-    }
-
     /**
      * `paused` como está gravado, SEM soltar uma pausa por limite vencida e sem a trava: não grava nada, então serve para o primeiro
      * quadro de uma tela na thread principal (a leitura de verdade, `paused`, vem depois fora dela). Pode estar atrasado no máximo até
@@ -86,7 +83,6 @@ class MessagingSettings(
             if (value) {
                 if (operationalEnabled) {
                     editor.putBoolean("paused", true)
-                        .remove(KEY_SAFETY_STOPPED)
                         .remove(KEY_MAINTENANCE_PAUSE)
                         .putBoolean(KEY_HOURLY_LIMIT_PAUSED, false)
                         .remove(KEY_HOURLY_LIMIT_RESUME_AT)
@@ -101,7 +97,6 @@ class MessagingSettings(
             val editor = preferences.edit()
                 .putBoolean("operational", value)
                 .putBoolean("paused", true)
-                .remove(KEY_SAFETY_STOPPED)
                 .remove(KEY_MAINTENANCE_PAUSE)
                 .putBoolean(KEY_HOURLY_LIMIT_PAUSED, false)
                 .remove(KEY_HOURLY_LIMIT_RESUME_AT)
@@ -377,8 +372,7 @@ class MessagingSettings(
      */
     internal fun pauseForSafety(): Boolean = synchronized(operationalLock) {
         val wasRunning = !paused || isPausedForGlobalHourlyLimit()
-        // Pausa que a dona já tinha feito continua sendo dela: sem marca, o vigia não avisa.
-        writePaused(true, safetyStop = wasRunning || preferences.getBoolean(KEY_SAFETY_STOPPED, false))
+        paused = true
         wasRunning
     }
 
@@ -398,7 +392,6 @@ class MessagingSettings(
             alertSignal = preferences.getString(KEY_ALERT_SIGNAL, null),
             failurePaused = preferences.getBoolean(KEY_FAILURE_PAUSED, false),
             failures = preferences.getInt("op_failures", 0),
-            safetyStopped = preferences.getBoolean(KEY_SAFETY_STOPPED, false),
         )
         try {
             paused = true
@@ -424,7 +417,6 @@ class MessagingSettings(
         val alertSignal: String?,
         val failurePaused: Boolean,
         val failures: Int,
-        val safetyStopped: Boolean,
     )
 
     private fun restoreAfterFailedMaintenance(before: MaintenanceSnapshot) {
@@ -441,7 +433,6 @@ class MessagingSettings(
             .remove(KEY_MAINTENANCE_PAUSE)
             .putBoolean("paused", before.paused)
             .putInt("op_failures", before.failures)
-            .putBoolean(KEY_SAFETY_STOPPED, before.safetyStopped)
         if (before.hourlyPaused != null) editor.putBoolean(KEY_HOURLY_LIMIT_PAUSED, before.hourlyPaused) else editor.remove(KEY_HOURLY_LIMIT_PAUSED)
         if (before.hourlyResumeAt != null) editor.putLong(KEY_HOURLY_LIMIT_RESUME_AT, before.hourlyResumeAt) else editor.remove(KEY_HOURLY_LIMIT_RESUME_AT)
         if (before.alertSignal != null) editor.putString(KEY_ALERT_SIGNAL, before.alertSignal) else editor.remove(KEY_ALERT_SIGNAL)
@@ -465,10 +456,8 @@ class MessagingSettings(
     /** Em pausa só pelo limite da hora, que volta sozinha: para efeito de aviso, o robô conta como ligado. */
     internal fun pausedOnlyForHourlyLimit(): Boolean = synchronized(operationalLock) { isPausedForGlobalHourlyLimit() }
 
-    /** O robô parou por segurança (3 falhas de envio, erro grave ou fila indisponível) e ninguém o religou? */
-    internal fun stoppedForSafety(): Boolean = synchronized(operationalLock) {
-        isPausedForFailures() || (preferences.getBoolean("paused", false) && preferences.getBoolean(KEY_SAFETY_STOPPED, false))
-    }
+    /** Parado pelas 3 falhas de envio (e ainda pausado)? É a única pausa de segurança que deixa marca no disco. */
+    internal fun pausedForFailures(): Boolean = synchronized(operationalLock) { isPausedForFailures() }
 
     internal fun pauseForGlobalHourlyLimit() = synchronized(operationalLock) {
         if (isPausedByOtherReason()) return@synchronized
@@ -758,8 +747,6 @@ class MessagingSettings(
         private const val KEY_HOURLY_LIMIT_RESUME_AT = "op_hourly_limit_resume_at"
         private const val KEY_FAILURE_PAUSED = "op_failure_paused"
         private const val KEY_ALERT_SIGNAL = "op_alert_signal"
-        /** Pausa de [pauseForSafety]. Separada de [KEY_FAILURE_PAUSED], que também segura o texto do diagnóstico das 3 falhas. */
-        private const val KEY_SAFETY_STOPPED = "op_safety_stopped"
         /** Marca "esta pausa e a da manutencao" (restaurar/apagar): qualquer outra escrita de `paused` a apaga. */
         private const val KEY_MAINTENANCE_PAUSE = "op_maintenance_pause"
         private const val SIGNAL_CLEAR = "clear"
