@@ -72,7 +72,7 @@ private object AndroidKeyStoreSecretBox : SecretBox {
             check(iv != null && iv.size == GCM_IV_BYTES)
             val encrypted = cipher.doFinal(plaintext.toByteArray(Charsets.UTF_8))
             val encoder = Base64.getEncoder()
-            "$DISMISSED_ENCRYPTED_PREFIX${encoder.encodeToString(iv)}:${encoder.encodeToString(encrypted)}"
+            "${MessagingSettings.DISMISSED_ENCRYPTED_PREFIX}${encoder.encodeToString(iv)}:${encoder.encodeToString(encrypted)}"
         } catch (error: Exception) {
             Log.w(TAG, "não consegui cifrar avisos de confirmação: ${error.javaClass.simpleName.ifBlank { "Exception" }}")
             null
@@ -80,8 +80,8 @@ private object AndroidKeyStoreSecretBox : SecretBox {
     }
 
     override fun decrypt(ciphertext: String): String {
-        require(ciphertext.startsWith(DISMISSED_ENCRYPTED_PREFIX)) { "Prefixo inválido." }
-        val body = ciphertext.removePrefix(DISMISSED_ENCRYPTED_PREFIX)
+        require(ciphertext.startsWith(MessagingSettings.DISMISSED_ENCRYPTED_PREFIX)) { "Prefixo inválido." }
+        val body = ciphertext.removePrefix(MessagingSettings.DISMISSED_ENCRYPTED_PREFIX)
         val separator = body.indexOf(':')
         require(separator > 0 && separator < body.lastIndex && body.indexOf(':', separator + 1) == -1) {
             "Formato inválido."
