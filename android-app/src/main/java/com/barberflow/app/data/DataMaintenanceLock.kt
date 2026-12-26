@@ -1,5 +1,6 @@
 package com.barberflow.app.data
 
+import android.util.Log
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Mutex
@@ -52,7 +53,8 @@ object DataMaintenanceLock {
         for (hook in maintenanceHooks) {
             try {
                 hook()
-            } catch (_: RuntimeException) {
+            } catch (e: RuntimeException) {
+                Log.w("BarberFlow", "maintenance reset hook failed: ${e.javaClass.simpleName}")
             }
         }
     }

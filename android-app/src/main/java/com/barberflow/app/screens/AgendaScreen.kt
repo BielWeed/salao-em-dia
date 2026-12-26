@@ -609,7 +609,7 @@ private fun AgendaDayChipCard(
     val numberColor = when {
         chip.isSelected -> MaterialTheme.colorScheme.onPrimary
         chip.isToday -> MaterialTheme.colorScheme.primary
-        chip.isPast && !chip.hasAppointments -> MaterialTheme.colorScheme.outline
+        chip.isPast && !chip.hasAppointments -> MaterialTheme.colorScheme.onSurfaceVariant
         else -> MaterialTheme.colorScheme.onSurface
     }
     val dotColor = when {

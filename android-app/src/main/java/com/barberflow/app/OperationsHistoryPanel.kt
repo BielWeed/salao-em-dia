@@ -563,7 +563,12 @@ internal fun OperationsHistoryPanel(
             AlertDialog(
                 onDismissRequest = { cancelId = null },
                 title = { Text("Cancelar este lembrete?") },
-                text = { Text("O horário do cliente continua marcado. Só o lembrete será cancelado.") },
+                text = {
+                    Text(
+                        text = "O horário do cliente continua marcado. Só o lembrete será cancelado.",
+                        modifier = Modifier.verticalScroll(rememberScrollState()),
+                    )
+                },
                 confirmButton = {
                     TextButton(
                         enabled = !busy,

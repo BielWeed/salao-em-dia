@@ -78,12 +78,22 @@ class LocalDataTransfer(
     companion object {
         const val MAX_RESTORE_BYTES = 25 * 1024 * 1024
         const val MAX_RESTORE_RECORDS = 60_000
+        private const val MAX_HUMAN_SESSIONS = MAX_RESTORE_RECORDS
         private const val MIN_SUPPORTED_SCHEMA_VERSION = 2L
         private const val MAX_SUPPORTED_SCHEMA_VERSION = 17L
         private const val STREAM_BUFFER_BYTES = 16 * 1024
+        private const val MAX_RESTORED_ID_LENGTH = 256
         private const val MAX_RESTORED_NAME_LENGTH = 240
         private const val MAX_RESTORED_PHONE_LENGTH = 64
         private const val MAX_RESTORED_TIME_BLOCK_REASON_LENGTH = 300
+        private const val MAX_RESTORED_CLIENT_SOURCE_LENGTH = 512
+        private const val MAX_RESTORED_SHORT_TOKEN_LENGTH = 64
+        private const val MAX_RESTORED_TIMEZONE_LENGTH = 128
+        private const val MAX_RESTORED_DISPLAY_LABEL_LENGTH = 1024
+        private const val MAX_RESTORED_MESSAGE_TEXT_LENGTH = 240
+        private const val MAX_RESTORED_FRAME_TITLE_LENGTH = 60
+        private const val MAX_RESTORED_PIX_KEY_LENGTH = 77
+        private const val MAX_RESTORED_OWNER_MARK_KEY_LENGTH = 512
         // 2100-01-01T00:00:00Z: hora além disso é absurda e faria `ultima + 1` estourar em gravarEscolhaDoDono.
         private const val MAX_OWNER_MARK_AT_MS = 4_102_444_800_000L
         private val WA_CONVERSATION_ID = Regex("wa:[0-9a-f]{64}")
@@ -1005,7 +1015,8 @@ class LocalDataTransfer(
                     stream.endArray()
                 }
                 "conversation_sessions" -> {
-                    // Só as sessões HUMAN voltam (para manter quem pediu o barbeiro); todas as outras e valores estranhos são ignorados sem contar no limite.
+                    // Só as sessões HUMAN voltam (para manter quem pediu o barbeiro); as demais e valores estranhos são descartados
+                    // sem entrar em MAX_RESTORE_RECORDS (mantendo simetria com exportToStream e v2..v11), e o mapa HUMAN tem teto próprio.
                     readHumanSessions(stream, nowMs, rawHumanSessions)
                 }
                 else -> {
@@ -1266,7 +1277,7 @@ class LocalDataTransfer(
             val fieldName = stream.nextName()
             require(seenKeys.add(fieldName)) { "Duplicate backup field" }
             when (fieldName) {
-                "id" -> id = readStrictString(stream, "id")
+                "id" -> id = readStrictString(stream, "id", maxLength = MAX_RESTORED_ID_LENGTH)
                 "name" -> name = readStrictString(stream, "name", maxLength = MAX_RESTORED_NAME_LENGTH)
                 "durationMinutes" -> durationMinutes = readStrictInt(stream, "durationMinutes")
                 "priceCents" -> priceCents = readStrictLong(stream, "priceCents")
@@ -1295,7 +1306,7 @@ class LocalDataTransfer(
             val fieldName = stream.nextName()
             require(seenKeys.add(fieldName)) { "Duplicate backup field" }
             when (fieldName) {
-                "id" -> id = readStrictString(stream, "id")
+                "id" -> id = readStrictString(stream, "id", maxLength = MAX_RESTORED_ID_LENGTH)
                 "name" -> name = readStrictString(stream, "name", maxLength = MAX_RESTORED_NAME_LENGTH)
                 "active" -> active = readStrictFlag(stream, "active")
                 else -> stream.skipValue()
@@ -1319,8 +1330,8 @@ class LocalDataTransfer(
             val fieldName = stream.nextName()
             require(seenKeys.add(fieldName)) { "Duplicate backup field" }
             when (fieldName) {
-                "professionalId" -> professionalId = readStrictString(stream, "professionalId")
-                "serviceId" -> serviceId = readStrictString(stream, "serviceId")
+                "professionalId" -> professionalId = readStrictString(stream, "professionalId", maxLength = MAX_RESTORED_ID_LENGTH)
+                "serviceId" -> serviceId = readStrictString(stream, "serviceId", maxLength = MAX_RESTORED_ID_LENGTH)
                 else -> stream.skipValue()
             }
         }
@@ -1344,14 +1355,14 @@ class LocalDataTransfer(
             val fieldName = stream.nextName()
             require(seenKeys.add(fieldName)) { "Duplicate backup field" }
             when (fieldName) {
-                "id" -> id = readStrictString(stream, "id")
+                "id" -> id = readStrictString(stream, "id", maxLength = MAX_RESTORED_ID_LENGTH)
                 "name" -> name = readStrictString(stream, "name", maxLength = MAX_RESTORED_NAME_LENGTH)
                 "phone" -> phone = readStrictString(stream, "phone", allowBlank = true, maxLength = MAX_RESTORED_PHONE_LENGTH)
                 "source" -> {
                     source = if (skipIfNull(stream)) {
                         null
                     } else {
-                        readStrictString(stream, "source", allowBlank = true).takeIf { it.isNotBlank() }
+                        readStrictString(stream, "source", allowBlank = true, maxLength = MAX_RESTORED_CLIENT_SOURCE_LENGTH).takeIf { it.isNotBlank() }
                     }
                 }
                 "nameConfirmed" -> {
@@ -1383,8 +1394,8 @@ class LocalDataTransfer(
             val fieldName = stream.nextName()
             require(seenKeys.add(fieldName)) { "Duplicate backup field" }
             when (fieldName) {
-                "id" -> id = readStrictString(stream, "id")
-                "professionalId" -> professionalId = readStrictString(stream, "professionalId")
+                "id" -> id = readStrictString(stream, "id", maxLength = MAX_RESTORED_ID_LENGTH)
+                "professionalId" -> professionalId = readStrictString(stream, "professionalId", maxLength = MAX_RESTORED_ID_LENGTH)
                 "dayOfWeek" -> dayOfWeek = readStrictInt(stream, "dayOfWeek")
                 "startMinute" -> startMinute = readStrictInt(stream, "startMinute")
                 "endMinute" -> endMinute = readStrictInt(stream, "endMinute")
@@ -1414,8 +1425,8 @@ class LocalDataTransfer(
             val fieldName = stream.nextName()
             require(seenKeys.add(fieldName)) { "Duplicate backup field" }
             when (fieldName) {
-                "id" -> id = readStrictString(stream, "id")
-                "professionalId" -> professionalId = readStrictString(stream, "professionalId")
+                "id" -> id = readStrictString(stream, "id", maxLength = MAX_RESTORED_ID_LENGTH)
+                "professionalId" -> professionalId = readStrictString(stream, "professionalId", maxLength = MAX_RESTORED_ID_LENGTH)
                 "startsAtEpochMs" -> startsAtEpochMs = readStrictLong(stream, "startsAtEpochMs")
                 "endsAtEpochMs" -> endsAtEpochMs = readStrictLong(stream, "endsAtEpochMs")
                 "reason" -> reason = readStrictString(stream, "reason", allowBlank = true, maxLength = MAX_RESTORED_TIME_BLOCK_REASON_LENGTH)
@@ -1449,13 +1460,13 @@ class LocalDataTransfer(
             val fieldName = stream.nextName()
             require(seenKeys.add(fieldName)) { "Duplicate backup field" }
             when (fieldName) {
-                "id" -> id = readStrictString(stream, "id")
-                "clientId" -> clientId = readStrictString(stream, "clientId")
-                "professionalId" -> professionalId = readStrictString(stream, "professionalId")
-                "serviceId" -> serviceId = readStrictString(stream, "serviceId")
+                "id" -> id = readStrictString(stream, "id", maxLength = MAX_RESTORED_ID_LENGTH)
+                "clientId" -> clientId = readStrictString(stream, "clientId", maxLength = MAX_RESTORED_ID_LENGTH)
+                "professionalId" -> professionalId = readStrictString(stream, "professionalId", maxLength = MAX_RESTORED_ID_LENGTH)
+                "serviceId" -> serviceId = readStrictString(stream, "serviceId", maxLength = MAX_RESTORED_ID_LENGTH)
                 "startsAtEpochMs" -> startsAtEpochMs = readStrictLong(stream, "startsAtEpochMs")
                 "endsAtEpochMs" -> endsAtEpochMs = readStrictLong(stream, "endsAtEpochMs")
-                "status" -> status = readStrictString(stream, "status")
+                "status" -> status = readStrictString(stream, "status", maxLength = MAX_RESTORED_SHORT_TOKEN_LENGTH)
                 "priceCents" -> {
                     if (!skipIfNull(stream)) {
                         val parsedPrice = readStrictLong(stream, "priceCents")
@@ -1506,7 +1517,7 @@ class LocalDataTransfer(
                     readStrictFlag(stream, "paused") // Validate the stored value even though restored automation always stays paused.
                     pausedPresent = true
                 }
-                "timezone" -> timezone = readStrictString(stream, "timezone", allowBlank = true)
+                "timezone" -> timezone = readStrictString(stream, "timezone", allowBlank = true, maxLength = MAX_RESTORED_TIMEZONE_LENGTH)
                 else -> stream.skipValue()
             }
         }
@@ -1544,13 +1555,13 @@ class LocalDataTransfer(
             val fieldName = stream.nextName()
             require(seenKeys.add(fieldName)) { "Duplicate backup field" }
             when (fieldName) {
-                "conversationId" -> conversationId = readStrictString(stream, "conversationId")
-                "displayLabel" -> displayLabel = safeTake(readStrictString(stream, "displayLabel", allowBlank = true), 120)
+                "conversationId" -> conversationId = readStrictString(stream, "conversationId", maxLength = MAX_RESTORED_ID_LENGTH)
+                "displayLabel" -> displayLabel = safeTake(readStrictString(stream, "displayLabel", allowBlank = true, maxLength = MAX_RESTORED_DISPLAY_LABEL_LENGTH), 120)
                 "clientId" -> {
                     clientId = if (skipIfNull(stream)) {
                         null
                     } else {
-                        readStrictString(stream, "clientId", allowBlank = true).takeIf { it.isNotBlank() }
+                        readStrictString(stream, "clientId", allowBlank = true, maxLength = MAX_RESTORED_ID_LENGTH).takeIf { it.isNotBlank() }
                     }
                 }
                 "paused" -> wasPaused = if (skipIfNull(stream)) false else readStrictFlag(stream, "paused")
@@ -1644,7 +1655,7 @@ class LocalDataTransfer(
                 when (fieldName) {
                     "conversationId" -> {
                         conversationId = if (stream.peek() == JsonToken.STRING) {
-                            stream.nextString()
+                            stream.nextString().takeIf { it.length <= MAX_RESTORED_ID_LENGTH }
                         } else {
                             stream.skipValue()
                             null
@@ -1652,7 +1663,7 @@ class LocalDataTransfer(
                     }
                     "clientId" -> {
                         clientId = if (stream.peek() == JsonToken.STRING) {
-                            stream.nextString()
+                            stream.nextString().takeIf { it.length <= MAX_RESTORED_ID_LENGTH }
                         } else {
                             stream.skipValue()
                             null
@@ -1660,7 +1671,7 @@ class LocalDataTransfer(
                     }
                     "step" -> {
                         step = if (stream.peek() == JsonToken.STRING) {
-                            stream.nextString()
+                            stream.nextString().takeIf { it.length <= MAX_RESTORED_SHORT_TOKEN_LENGTH }
                         } else {
                             stream.skipValue()
                             null
@@ -1683,6 +1694,9 @@ class LocalDataTransfer(
                 WA_CONVERSATION_ID.matches(conversationId) &&
                 !clientId.isNullOrBlank()
             ) {
+                if (!out.containsKey(conversationId) && out.size >= MAX_HUMAN_SESSIONS) {
+                    throw BackupValidationException(BackupValidationError.TOO_MANY_RECORDS)
+                }
                 val safeUpdatedAt = when {
                     updatedAt == null || updatedAt <= 0L -> 0L
                     updatedAt - nowMs > FUTURE_GENERATION_TOLERANCE_MS -> 0L
@@ -1720,18 +1734,18 @@ class LocalDataTransfer(
             when (fieldName) {
                 "singleton" -> singleton = readStrictLong(stream, "singleton")
                 "timeoutMinutes" -> if (!skipIfNull(stream)) timeoutMinutes = readStrictInt(stream, "timeoutMinutes")
-                "greeting" -> if (!skipIfNull(stream)) greeting = readStrictString(stream, "greeting")
-                "invalidInput" -> if (!skipIfNull(stream)) invalidInput = readStrictString(stream, "invalidInput")
+                "greeting" -> if (!skipIfNull(stream)) greeting = readStrictString(stream, "greeting", maxLength = MAX_RESTORED_MESSAGE_TEXT_LENGTH)
+                "invalidInput" -> if (!skipIfNull(stream)) invalidInput = readStrictString(stream, "invalidInput", maxLength = MAX_RESTORED_MESSAGE_TEXT_LENGTH)
                 "metricsConsent" -> if (!skipIfNull(stream)) metricsConsent = readStrictFlag(stream, "metricsConsent")
                 "menusOnly" -> if (!skipIfNull(stream)) menusOnly = readStrictFlag(stream, "menusOnly")
-                "stylePresetId" -> if (!skipIfNull(stream)) stylePresetId = readStrictString(stream, "stylePresetId")
+                "stylePresetId" -> if (!skipIfNull(stream)) stylePresetId = readStrictString(stream, "stylePresetId", maxLength = MAX_RESTORED_SHORT_TOKEN_LENGTH)
                 "styleEmojis" -> if (!skipIfNull(stream)) styleEmojis = readStrictFlag(stream, "styleEmojis")
                 "styleFormal" -> if (!skipIfNull(stream)) styleFormal = readStrictFlag(stream, "styleFormal")
                 "styleConcise" -> if (!skipIfNull(stream)) styleConcise = readStrictFlag(stream, "styleConcise")
-                "frameStyle" -> if (!skipIfNull(stream)) frameStyle = readStrictString(stream, "frameStyle")
-                "frameTitle" -> if (!skipIfNull(stream)) frameTitle = readStrictString(stream, "frameTitle", allowBlank = true)
-                "paymentMode" -> if (!skipIfNull(stream)) paymentMode = readStrictString(stream, "paymentMode")
-                "pixKey" -> if (!skipIfNull(stream)) pixKey = readStrictString(stream, "pixKey", allowBlank = true)
+                "frameStyle" -> if (!skipIfNull(stream)) frameStyle = readStrictString(stream, "frameStyle", maxLength = MAX_RESTORED_SHORT_TOKEN_LENGTH)
+                "frameTitle" -> if (!skipIfNull(stream)) frameTitle = readStrictString(stream, "frameTitle", allowBlank = true, maxLength = MAX_RESTORED_FRAME_TITLE_LENGTH)
+                "paymentMode" -> if (!skipIfNull(stream)) paymentMode = readStrictString(stream, "paymentMode", maxLength = MAX_RESTORED_SHORT_TOKEN_LENGTH)
+                "pixKey" -> if (!skipIfNull(stream)) pixKey = readStrictString(stream, "pixKey", allowBlank = true, maxLength = MAX_RESTORED_PIX_KEY_LENGTH)
                 else -> stream.skipValue()
             }
         }
@@ -1773,7 +1787,7 @@ class LocalDataTransfer(
             val fieldName = stream.nextName()
             require(seenKeys.add(fieldName)) { "Duplicate backup field" }
             when (fieldName) {
-                "source" -> source = readStrictString(stream, "source")
+                "source" -> source = readStrictString(stream, "source", maxLength = MAX_RESTORED_SHORT_TOKEN_LENGTH)
                 "started" -> started = readStrictLong(stream, "started")
                 "completed" -> completed = readStrictLong(stream, "completed")
                 "failed" -> failed = readStrictLong(stream, "failed")
@@ -1843,7 +1857,7 @@ class LocalDataTransfer(
                 val fieldName = stream.nextName()
                 require(seenFields.add(fieldName)) { "Duplicate backup field" }
                 when (fieldName) {
-                    "key" -> key = readStrictString(stream, "key")
+                    "key" -> key = readStrictString(stream, "key", maxLength = MAX_RESTORED_OWNER_MARK_KEY_LENGTH)
                     "at" -> {
                         val parsedAt = readStrictLong(stream, "at")
                         require(parsedAt >= 0L) { "Invalid ownerMark timestamp" }

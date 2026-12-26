@@ -340,4 +340,31 @@ class ContatosPermissaoTest {
         ContatosPermissaoPrefs(contexto).pediuAntes = true
         assertEquals("guarda só o aviso de que já pediu", setOf("pediu_antes"), arquivo.all.keys)
     }
+
+    @Test fun `configuracoesIndisponiveis survives rotation and clears when settings open again`() {
+        val celular = Celular(pediuAntes = true)
+        celular.configuracaoAbre = false
+        val pedido = PedidoDePermissao()
+        val antesDoGiro = celular.controle(pedido)
+        antesDoGiro.aoAbrirConfiguracoes()
+        assertTrue(antesDoGiro.configuracoesIndisponiveis)
+
+        val pedidoGirado = girado(pedido)
+        val depoisDoGiro = celular.controle(pedidoGirado)
+        assertTrue("o aviso de configurações indisponíveis deve continuar após girar", depoisDoGiro.configuracoesIndisponiveis)
+
+        celular.configuracaoAbre = true
+        depoisDoGiro.aoAbrirConfiguracoes()
+        assertFalse(depoisDoGiro.configuracoesIndisponiveis)
+        assertFalse(celular.controle(girado(pedidoGirado)).configuracoesIndisponiveis)
+    }
+
+    @Test fun `legacy three-element saved PedidoDePermissao restores configuracoesIndisponiveis as false`() {
+        val legado: Any = listOf(true, false, true)
+        val restaurado = PedidoDePermissao.Saver.restore(legado)!!
+        assertTrue(restaurado.podiaPerguntarAntes)
+        assertFalse(restaurado.ultimaNegativaSemSinal)
+        assertTrue(restaurado.negouUmaVez)
+        assertFalse(restaurado.configuracoesIndisponiveis)
+    }
 }

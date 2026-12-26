@@ -169,12 +169,14 @@ internal class ContatosPermissaoControle(
     }
 
     /** O celular não tem a tela de configurações do app (ou recusou abrir): a tela 08b escreve o caminho. */
-    var configuracoesIndisponiveis: Boolean by mutableStateOf(false)
+    var configuracoesIndisponiveis: Boolean by mutableStateOf(pedido.configuracoesIndisponiveis)
         private set
 
     /** "Abrir configurações" (08b). Não muda de tela: o resultado aparece quando a dona volta ao app. */
     fun aoAbrirConfiguracoes() {
-        configuracoesIndisponiveis = !abrirConfiguracoes()
+        val indisponiveis = !abrirConfiguracoes()
+        configuracoesIndisponiveis = indisponiveis
+        pedido.configuracoesIndisponiveis = indisponiveis
     }
 }
 
@@ -189,11 +191,13 @@ internal class PedidoDePermissao(
     var ultimaNegativaSemSinal: Boolean = false,
     /** A tela mostrava "Sem acesso aos contatos" com "Tentar de novo". */
     var negouUmaVez: Boolean = false,
+    /** O aviso "não foi possível abrir as configurações" estava visível (sobrevive ao giro do aparelho). */
+    var configuracoesIndisponiveis: Boolean = false,
 ) {
     companion object {
         val Saver: Saver<PedidoDePermissao, Any> = listSaver(
-            save = { listOf(it.podiaPerguntarAntes, it.ultimaNegativaSemSinal, it.negouUmaVez) },
-            restore = { PedidoDePermissao(it[0], it[1], it[2]) },
+            save = { listOf(it.podiaPerguntarAntes, it.ultimaNegativaSemSinal, it.negouUmaVez, it.configuracoesIndisponiveis) },
+            restore = { PedidoDePermissao(it[0], it[1], it[2], it.getOrElse(3) { false }) },
         )
     }
 }

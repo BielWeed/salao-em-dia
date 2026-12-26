@@ -11,10 +11,12 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
@@ -1064,7 +1066,12 @@ fun SettingsPanel(
         AlertDialog(
             onDismissRequest = { confirmRevoke = false },
             title = { Text("Desativar e apagar contagens?") },
-            text = { Text("Apaga as contagens de atendimentos neste aparelho. Sua agenda, clientes e conversas continuam intactos.") },
+            text = {
+                Text(
+                    text = "Apaga as contagens de atendimentos neste aparelho. Sua agenda, clientes e conversas continuam intactos.",
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                )
+            },
             confirmButton = {
                 TextButton(
                     enabled = !busy,
@@ -1091,7 +1098,12 @@ fun SettingsPanel(
         AlertDialog(
             onDismissRequest = { confirmDiscardExit = false },
             title = { Text("Sair sem salvar?") },
-            text = { Text("Você fez alterações que ainda não foram salvas. Se sair agora, elas serão perdidas.") },
+            text = {
+                Text(
+                    text = "Você fez alterações que ainda não foram salvas. Se sair agora, elas serão perdidas.",
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                )
+            },
             confirmButton = {
                 TextButton(
                     enabled = !busy,

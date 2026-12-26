@@ -20,7 +20,7 @@ import androidx.room.Query
     /** Os ids dos horários não cancelados do cliente (mesmo critério do resto do app: só `CONFIRMED` conta como ativo). */
     @Query("SELECT id FROM appointments WHERE clientId=:clientId AND status='CONFIRMED'") suspend fun confirmedAppointmentIds(clientId: String): List<String>
     /** O próximo horário confirmado do cliente (mesma regra de `BarberDao.upcoming`: começa agora ou depois). */
-    @Query("SELECT * FROM appointments WHERE clientId=:clientId AND status='CONFIRMED' AND startsAtEpochMs>=:now ORDER BY startsAtEpochMs LIMIT 1")
+    @Query("SELECT * FROM appointments WHERE clientId=:clientId AND status='CONFIRMED' AND startsAtEpochMs>=:now ORDER BY startsAtEpochMs,id LIMIT 1")
     suspend fun firstFutureConfirmed(clientId: String, now: Long): AppointmentEntity?
     @Query("DELETE FROM clients WHERE id=:id") suspend fun deleteClient(id: String): Int
     /** As conversas do cliente, INCLUSIVE as bloqueadas (`BarberDao.bindingsForClient` esconde as bloqueadas). */

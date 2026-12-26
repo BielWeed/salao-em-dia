@@ -160,4 +160,27 @@ class ClientesSemMigracaoTest {
         assertEquals("Distribuidora Gelo", restaurado.displayLabel)
         assertEquals(listOf(marcador), db.clientesDao().contactPreBlocks().map { it.conversationId })
     }
+
+    @Test fun `bindingsForClient upcoming and firstFutureConfirmed break ties deterministically by id`() = runBlocking {
+        val dao = db.dao()
+        val clientes = db.clientesDao()
+        val chatB = "wa:" + "b".repeat(64)
+        val chatA = "wa:" + "a".repeat(64)
+        dao.saveService(ServiceEntity("s1", "Corte", 30, 5_000L, active = true))
+        dao.saveProfessional(ProfessionalEntity("p1", "Ana", active = true))
+        dao.saveClient(ClientEntity("c-ordem", "Cliente Ordem", "34999990000"))
+
+        // Insere fora de ordem alfabética para provar que ORDER BY conversationId / ORDER BY startsAtEpochMs,id decide.
+        dao.saveMessagingBinding(MessagingBindingEntity(chatB, "B", "c-ordem", paused = false, lastSeenAt = 2_000L, blocked = false))
+        dao.saveMessagingBinding(MessagingBindingEntity(chatA, "A", "c-ordem", paused = false, lastSeenAt = 1_000L, blocked = false))
+        dao.saveMessagingBinding(MessagingBindingEntity("wa:" + "0".repeat(64), "Bloqueado", "c-ordem", paused = true, lastSeenAt = 3_000L, blocked = true))
+
+        val mesmoHorario = now + hour
+        dao.insertAppointment(AppointmentEntity("a-z", "c-ordem", "p1", "s1", mesmoHorario, mesmoHorario + 1_800_000L, "CONFIRMED"))
+        dao.insertAppointment(AppointmentEntity("a-a", "c-ordem", "p1", "s1", mesmoHorario, mesmoHorario + 1_800_000L, "CONFIRMED"))
+
+        assertEquals(listOf(chatA, chatB), dao.bindingsForClient("c-ordem").map { it.conversationId })
+        assertEquals(listOf("a-a", "a-z"), dao.upcoming("c-ordem", now).map { it.id })
+        assertEquals("a-a", clientes.firstFutureConfirmed("c-ordem", now)?.id)
+    }
 }

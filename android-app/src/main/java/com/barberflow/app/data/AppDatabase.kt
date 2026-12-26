@@ -257,7 +257,7 @@ data class ConversationSessionEntity(
     @Upsert suspend fun saveConversationMetrics(value: ConversationMetricsEntity)
     @Query("DELETE FROM conversation_metrics") suspend fun clearConversationMetrics()
     @Query("SELECT * FROM messaging_bindings WHERE conversationId=:id") suspend fun messagingBinding(id: String): MessagingBindingEntity?
-    @Query("SELECT * FROM messaging_bindings WHERE clientId=:clientId AND blocked = 0") suspend fun bindingsForClient(clientId: String): List<MessagingBindingEntity>
+    @Query("SELECT * FROM messaging_bindings WHERE clientId=:clientId AND blocked = 0 ORDER BY conversationId") suspend fun bindingsForClient(clientId: String): List<MessagingBindingEntity>
     @Query("SELECT * FROM messaging_bindings ORDER BY lastSeenAt DESC") fun messagingBindings(): Flow<List<MessagingBindingEntity>>
     @Upsert suspend fun saveMessagingBinding(value: MessagingBindingEntity)
     @Query("DELETE FROM conversation_sessions WHERE conversationId=:id") suspend fun deleteConversation(id: String)
@@ -298,7 +298,7 @@ data class ConversationSessionEntity(
     @Query("SELECT * FROM appointments WHERE status='CONFIRMED' AND startsAtEpochMs < :end AND endsAtEpochMs > :start ORDER BY startsAtEpochMs")
     suspend fun confirmedAppointmentsOverlapping(start: Long, end: Long): List<AppointmentEntity>
     @Query("SELECT * FROM appointments WHERE id=:id") suspend fun appointment(id: String): AppointmentEntity?
-    @Query("SELECT * FROM appointments WHERE clientId=:clientId AND status='CONFIRMED' AND startsAtEpochMs>=:now ORDER BY startsAtEpochMs") suspend fun upcoming(clientId: String, now: Long): List<AppointmentEntity>
+    @Query("SELECT * FROM appointments WHERE clientId=:clientId AND status='CONFIRMED' AND startsAtEpochMs>=:now ORDER BY startsAtEpochMs,id") suspend fun upcoming(clientId: String, now: Long): List<AppointmentEntity>
     @Query("SELECT COUNT(*) FROM appointments WHERE id != :exceptId AND professionalId=:professionalId AND status='CONFIRMED' AND startsAtEpochMs<:end AND endsAtEpochMs>:start") suspend fun conflicting(professionalId: String, start: Long, end: Long, exceptId: String): Int
     @Update suspend fun updateAppointment(value: AppointmentEntity)
     @Query("SELECT * FROM services ORDER BY name") fun services(): Flow<List<ServiceEntity>>

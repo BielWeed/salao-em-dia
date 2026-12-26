@@ -74,13 +74,15 @@ private val WhatsAppHeaderGreen = Color(0xFF075E54)
 private val WhatsAppAvatarBackground = Color(0xFF128C7E)
 private val WhatsAppHeaderSubtitle = Color(0xFFD7EBE8)
 private val WhatsAppChatWallpaper = Color(0xFFECE5DD)
-private val WhatsAppClientBubbleColor = Color.White
+internal val WhatsAppClientBubbleColor = Color.White
 private val WhatsAppClientBubbleBorder = Color(0xFFE0D9CE)
-private val WhatsAppBotBubbleColor = Color(0xFFDCF8C6)
+internal val WhatsAppBotBubbleColor = Color(0xFFDCF8C6)
 private val WhatsAppBotBubbleBorder = Color(0xFFC5E5AD)
 private val WhatsAppBubbleTextColor = Color(0xFF111B21)
-private val WhatsAppBubbleTimeColor = Color(0xFF667781)
-private val WhatsAppReadCheckBlue = Color(0xFF1FA2E3)
+// #54656F: 5.27:1 sobre #DCF8C6 e 6.06:1 sobre #FFFFFF (antes #667781: 4.04:1 sobre #DCF8C6).
+internal val WhatsAppBubbleTimeColor = Color(0xFF54656F)
+// #006B9E: 5.08:1 sobre #DCF8C6 e 5.84:1 sobre #FFFFFF (antes #1FA2E3: 2.49:1 sobre #DCF8C6).
+internal val WhatsAppReadCheckBlue = Color(0xFF006B9E)
 private val WhatsAppNoticePillBackground = Color(0xFFFFF5C4)
 private val WhatsAppNoticePillText = Color(0xFF54656F)
 
