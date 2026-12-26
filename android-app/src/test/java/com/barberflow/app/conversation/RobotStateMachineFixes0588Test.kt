@@ -503,11 +503,65 @@ class RobotStateMachineFixes0588Test {
         assertTrue(cancelledFallback, cancelledFallback.contains("*Serviço* com *Profissional*,"))
     }
 
+    @Test fun `confirm and confirmExisting sanitize asterisks and line breaks in details`() = runBlocking {
+        val dao = db.dao()
+        dao.saveClient(ClientEntity("c-dirty-flow", "Maria *Silva*\r\nAdmin", "", nameConfirmed = true))
+        dao.saveService(ServiceEntity("svc-dirty-flow", "Corte\n*VIP*", 30, 4000))
+        dao.saveProfessional(ProfessionalEntity("pro-dirty-flow", "Ana\r*Paula*"))
+        dao.saveProfessionalService(ProfessionalServiceEntity("pro-dirty-flow", "svc-dirty-flow"))
+        dao.saveWorkingHours(WorkingHoursEntity("wh-pro-dirty-flow", "pro-dirty-flow", 3, 9 * 60, 18 * 60))
+
+        val chat = "chat-confirm-reschedule-dirty"
+        send(chat, "oi", clientId = "c-dirty-flow")
+        send(chat, "1", clientId = "c-dirty-flow")
+        val servicesSnap = requireNotNull(MenuSnapshot.read(db.menus().get(chat)))
+        val serviceIdx = servicesSnap.items.indexOfFirst { it.id == "svc-dirty-flow" } + 1
+        assertTrue(serviceIdx > 0)
+        send(chat, serviceIdx.toString(), clientId = "c-dirty-flow")
+        val prosSnap = requireNotNull(MenuSnapshot.read(db.menus().get(chat)))
+        val profIdx = prosSnap.items.indexOfFirst { it.id == "pro-dirty-flow" } + 1
+        assertTrue(profIdx > 0)
+        send(chat, profIdx.toString(), clientId = "c-dirty-flow")
+        send(chat, "1", clientId = "c-dirty-flow") // Hoje 16/09
+        send(chat, "1", clientId = "c-dirty-flow") // 09:30 -> REVIEW
+        val confirmed = send(chat, "1", clientId = "c-dirty-flow")
+        assertEquals(Step.COMPLETE, confirmed.session.step)
+        val confirmedReply = requireNotNull(confirmed.reply)
+        assertTrue(confirmedReply, confirmedReply.contains("*Serviço:* Corte VIP"))
+        assertTrue(confirmedReply, confirmedReply.contains("*Profissional:* Ana Paula"))
+        assertFalse(confirmedReply, confirmedReply.contains('\r'))
+        assertFalse(confirmedReply, confirmedReply.contains("*VIP*"))
+        assertFalse(confirmedReply, confirmedReply.contains("*Paula*"))
+        assertFalse(confirmedReply, confirmedReply.contains("*Silva*"))
+        assertFalse(confirmedReply, confirmedReply.contains("Corte\n"))
+
+        // Reagendamento (confirmExisting / rescheduled_details).
+        send(chat, "menu", clientId = "c-dirty-flow")
+        send(chat, "2", clientId = "c-dirty-flow") // Agendamentos
+        send(chat, "1", clientId = "c-dirty-flow") // Cartão do agendamento
+        send(chat, "1", clientId = "c-dirty-flow") // Reagendar -> DATE
+        send(chat, "1", clientId = "c-dirty-flow") // Hoje 16/09 -> TIME
+        val rescheduleReview = send(chat, "1", clientId = "c-dirty-flow") // Primeiro horário livre != 09:30 -> REVIEW
+        assertEquals(Step.REVIEW, rescheduleReview.session.step)
+        val rescheduled = send(chat, "1", clientId = "c-dirty-flow")
+        assertEquals(Step.COMPLETE, rescheduled.session.step)
+        val rescheduledReply = requireNotNull(rescheduled.reply)
+        assertTrue(rescheduledReply, rescheduledReply.contains("*Serviço:* Corte VIP"))
+        assertTrue(rescheduledReply, rescheduledReply.contains("*Profissional:* Ana Paula"))
+        assertFalse(rescheduledReply, rescheduledReply.contains('\r'))
+        assertFalse(rescheduledReply, rescheduledReply.contains("*VIP*"))
+        assertFalse(rescheduledReply, rescheduledReply.contains("*Paula*"))
+        assertFalse(rescheduledReply, rescheduledReply.contains("*Silva*"))
+        assertFalse(rescheduledReply, rescheduledReply.contains("Corte\n"))
+    }
+
     // --- #7 (parte 2): parseClientName remove saudação + vírgula opcional antes de stripIntroPhrase ---
 
     @Test fun `parseClientName strips leading greetings with optional comma before intro phrase while keeping rejections intact`() {
         assertEquals("João", parseClientName("Oi, João"))
         assertEquals("Maria", parseClientName("oi,Maria"))
+        assertEquals("Maria", parseClientName("OLÁ,MARIA"))
+        assertEquals("Maria", parseClientName("E AÍ,MARIA"))
         assertEquals("Ana", parseClientName("Olá, sou a Ana"))
         assertEquals("Carlos Eduardo", parseClientName("Bom dia, meu nome é Carlos Eduardo"))
         assertEquals("Pedro", parseClientName("Boa tarde, Pedro"))

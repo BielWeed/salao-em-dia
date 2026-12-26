@@ -156,7 +156,7 @@ private val LEADING_GREETING_PHRASES: List<List<String>> = listOf(
 )
 
 private val LEADING_GREETING_PUNCT_SPLIT =
-    Regex("^(?i)(bom\\s+dia|boa\\s+tarde|boa\\s+noite|e\\s+a[ií]|eai|ol[aá]|opa|oi)([,;:.!]+)(\\S)")
+    Regex("^(?iu)(bom\\s+dia|boa\\s+tarde|boa\\s+noite|e\\s+a[ií]|eai|ol[aá]|opa|oi)([,;:.!]+)(\\S)")
 
 private fun stripLeadingGreeting(text: String): String {
     val separated = LEADING_GREETING_PUNCT_SPLIT.replace(text, "$1$2 $3")
@@ -1652,8 +1652,14 @@ class PersistentConversationCoordinator(
             )
         }
         val service = db.dao().service(target.serviceId)
-        val serviceName = truncateWithEllipsis(service?.name ?: "Serviço", MAX_CATALOG_NAME_DISPLAY_LENGTH)
-        val profName = truncateWithEllipsis(db.dao().professional(target.professionalId)?.name ?: "Profissional", MAX_CATALOG_NAME_DISPLAY_LENGTH)
+        val serviceName = truncateWithEllipsis(
+            sanitizeInlineTemplateValue(service?.name ?: "Serviço", "Serviço"),
+            MAX_CATALOG_NAME_DISPLAY_LENGTH,
+        )
+        val profName = truncateWithEllipsis(
+            sanitizeInlineTemplateValue(db.dao().professional(target.professionalId)?.name ?: "Profissional", "Profissional"),
+            MAX_CATALOG_NAME_DISPLAY_LENGTH,
+        )
         val durationZone = businessZone()
         val durationDate = durationZone?.let { Instant.ofEpochMilli(startsAt).atZone(it).toLocalDate() }
         val durationMinutes = ((target.endsAtEpochMs - target.startsAtEpochMs) / 60_000L)
@@ -1661,7 +1667,7 @@ class PersistentConversationCoordinator(
             .toInt()
         val detailsValues = buildMap {
             confirmedClientName(clientId)?.let { fullName ->
-                put("client", fullName)
+                sanitizeInlineTemplateValue(fullName).takeIf(String::isNotEmpty)?.let { put("client", it) }
                 extractFirstName(fullName)?.let { put("name", it) }
             }
             put("service", serviceName)
@@ -1802,12 +1808,24 @@ class PersistentConversationCoordinator(
             if (BookingStore(db).reserve(booking)) {
                 val detailsValues = buildMap {
                     confirmedClientName(clientId)?.let { fullName ->
-                        put("client", fullName)
+                        sanitizeInlineTemplateValue(fullName).takeIf(String::isNotEmpty)?.let { put("client", it) }
                         extractFirstName(fullName)?.let { put("name", it) }
                     }
-                    put("service", truncateWithEllipsis(service.name, MAX_CATALOG_NAME_DISPLAY_LENGTH))
+                    put(
+                        "service",
+                        truncateWithEllipsis(
+                            sanitizeInlineTemplateValue(service.name, "Serviço"),
+                            MAX_CATALOG_NAME_DISPLAY_LENGTH,
+                        ),
+                    )
                     formatServicePrice(service.priceCents)?.let { put("price", it) }
-                    put("professional", truncateWithEllipsis(professional.name, MAX_CATALOG_NAME_DISPLAY_LENGTH))
+                    put(
+                        "professional",
+                        truncateWithEllipsis(
+                            sanitizeInlineTemplateValue(professional.name, "Profissional"),
+                            MAX_CATALOG_NAME_DISPLAY_LENGTH,
+                        ),
+                    )
                     put("date", displayDate(session.date))
                     put("time", session.time.orEmpty())
                     formatServiceDuration(service.durationMinutes, session.time, confirmZone, confirmDate)?.let { put("duration", it) }
