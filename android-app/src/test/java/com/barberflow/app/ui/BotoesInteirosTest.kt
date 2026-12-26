@@ -9,7 +9,10 @@ import android.provider.Settings
 import android.view.View
 import android.view.ViewGroup
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Text
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
@@ -22,6 +25,7 @@ import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.unit.dp
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import com.barberflow.app.BuildConfig
@@ -35,7 +39,11 @@ import com.barberflow.app.activation.MemoryActivationStore
 import com.barberflow.app.activation.MemoryClockStore
 import com.barberflow.app.activation.TRIAL_EXPIRED_MESSAGE
 import com.barberflow.app.activation.TestKeys
+import com.barberflow.app.agenda.AgendaAppointmentItem
+import com.barberflow.app.agenda.AppointmentCard
+import com.barberflow.app.agenda.NovoAgendamentoScreen
 import com.barberflow.app.agenda.agendaNowEpochMs
+import com.barberflow.app.barbearia.formatPhone
 import com.barberflow.app.clientesconversas.ClientesTextos
 import com.barberflow.app.clientesconversas.ConfirmacaoPilula
 import com.barberflow.app.data.AppDatabase
@@ -46,19 +54,30 @@ import com.barberflow.app.data.ProfessionalServiceEntity
 import com.barberflow.app.data.ServiceEntity
 import com.barberflow.app.data.WorkingHoursEntity
 import com.barberflow.app.licensing.LicenseVerifier
+import com.barberflow.app.mensagens.MensagensRadioCard
 import com.barberflow.app.messaging.MessagingSettings
 import com.barberflow.app.messaging.WHATSAPP_BUSINESS_PACKAGE
 import com.barberflow.app.screens.AgendaScreen
 import com.barberflow.app.screens.AppData
+import com.barberflow.app.screens.BarbeariaScreen
 import com.barberflow.app.screens.HojeScreen
 import com.barberflow.app.screens.ScreenHost
 import com.barberflow.app.screens.hojeNowEpochMs
 import com.barberflow.app.ui.shell.AppNavigationState
 import com.barberflow.app.ui.shell.AppShell
+import com.barberflow.app.ui.shell.BarbeariaSection
 import com.barberflow.app.ui.shell.Destination
 import com.barberflow.app.ui.shell.MainTab
 import com.barberflow.app.ui.shell.ScreenColumn
+import com.barberflow.app.ui.shell.SubHeader
 import com.barberflow.licensing.DeviceCode
+import java.io.File
+import java.time.Duration
+import java.time.Instant
+import java.time.LocalDate
+import java.time.LocalDateTime
+import java.time.LocalTime
+import java.time.ZoneId
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -77,13 +96,6 @@ import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import org.robolectric.shadows.ShadowDialog
-import java.io.File
-import java.time.Duration
-import java.time.Instant
-import java.time.LocalDate
-import java.time.LocalDateTime
-import java.time.LocalTime
-import java.time.ZoneId
 
 /**
  * Mede com fonte real (gráficos NATIVOS) botões, horários e avisos que apertam em tela estreita ou letra grande,
@@ -800,6 +812,139 @@ class BotoesInteirosTest : ClientesHarness() {
     @Config(sdk = [34], qualifiers = "w320dp-h640dp-xhdpi")
     fun `barra inferior em 320dp com letra 2_0x cabe em uma linha com mesmo tamanho`() {
         medeBarraInferior(2.0f, "AppShell barra inferior 320dp 2,0x")
+    }
+
+    // ---- 8) Nomes que sumiam atrás de reticências -------------------------------------------------------------------
+
+    private fun medeListaDoSalao(escala: Float, nome: String, etiqueta: String?, secao: BarbeariaSection, onde: String) {
+        val banco = abreBanco()
+        val dados = dadosProntos().copy(
+            services = listOf(ServiceEntity("s1", if (secao == BarbeariaSection.SERVICOS) nome else "Corte", 30, 12_000L, active = secao == BarbeariaSection.EQUIPE || etiqueta == null)),
+            professionals = listOf(ProfessionalEntity("p1", if (secao == BarbeariaSection.EQUIPE) nome else "Juliana", active = secao == BarbeariaSection.SERVICOS || etiqueta == null)),
+            professionalServicesLoaded = true,
+        )
+        mostrar(fontScale = escala) {
+            BarbeariaScreen(db = banco, data = dados, host = hostAgora(), section = secao)
+        }
+        esperar("'$nome' apareceu") { texts().any { it == nome } }
+        confereBotaoInteiro(::janelaPrincipal, nome, onde, rotulosExtras = listOfNotNull(etiqueta))
+    }
+
+    @Test
+    @Config(sdk = [34], qualifiers = "w320dp-h640dp-xhdpi")
+    fun `servico ativo em 320dp com letra 1_0x mostra o nome inteiro`() =
+        medeListaDoSalao(1.0f, "Depilação perna inteira", null, BarbeariaSection.SERVICOS, "ServiceRow ativo 320dp 1,0x")
+
+    @Test
+    @Config(sdk = [34], qualifiers = "w320dp-h640dp-xhdpi")
+    fun `servico inativo em 320dp com letra 1_0x mostra o nome inteiro`() =
+        medeListaDoSalao(1.0f, "Corte masculino", "Inativo", BarbeariaSection.SERVICOS, "ServiceRow inativo 320dp 1,0x")
+
+    @Test
+    fun `servico ativo em 360dp com letra 1_3x mostra o nome inteiro`() =
+        medeListaDoSalao(1.3f, "Depilação perna inteira", null, BarbeariaSection.SERVICOS, "ServiceRow ativo 360dp 1,3x")
+
+    @Test
+    @Config(sdk = [34], qualifiers = "w320dp-h640dp-xhdpi")
+    fun `profissional pausado em 320dp com letra 1_0x mostra o nome inteiro`() =
+        medeListaDoSalao(1.0f, "Camila Silva", "Pausado", BarbeariaSection.EQUIPE, "ProfessionalRow pausado 320dp 1,0x")
+
+    @Test
+    fun `profissional pausado em 360dp com letra 1_3x mostra o nome inteiro`() =
+        medeListaDoSalao(1.3f, "Camila Silva", "Pausado", BarbeariaSection.EQUIPE, "ProfessionalRow pausado 360dp 1,3x")
+
+    private fun medeNovoAgendamento(escala: Float, onde: String) {
+        val banco = abreBanco()
+        val cliente = "Maria Clara Oliveira"
+        val profissional = "Fernanda Oliveira"
+        val dados = dadosProntos().copy(
+            clients = listOf(ClientEntity("c1", cliente, "34992220001")),
+            professionals = listOf(ProfessionalEntity("p1", profissional, active = true)),
+            professionalServicesLoaded = true,
+        )
+        mostrar(fontScale = escala) {
+            NovoAgendamentoScreen(db = banco, data = dados, host = hostAgora(), args = Destination.NovoAgendamento(), onBack = {})
+        }
+        esperar("cliente na lista") { texts().any { it == cliente } }
+        confereBotaoInteiro(::janelaPrincipal, cliente, "$onde (na lista)", rotulosExtras = listOf(formatPhone("34992220001")))
+        confereBotaoInteiro(::janelaPrincipal, profissional, "$onde (com quem)")
+        rolarAteNoVisivel(::janelaPrincipal) { botaoDaJanelaOuNulo(it, cliente) }
+        clicar(cliente)
+        esperar("cliente escolhido") { texts().any { it == "Trocar" } }
+        confereTextoNaTela(::janelaPrincipal, cliente, "$onde (escolhido)")
+    }
+
+    @Test
+    @Config(sdk = [34], qualifiers = "w320dp-h640dp-xhdpi")
+    fun `novo agendamento em 320dp com letra 1_0x mostra o nome do cliente inteiro`() =
+        medeNovoAgendamento(1.0f, "NovoAgendamento 320dp 1,0x")
+
+    @Test
+    @Config(sdk = [34], qualifiers = "w320dp-h640dp-xhdpi")
+    fun `novo agendamento em 320dp com letra 2_0x mostra nome e telefone inteiros`() =
+        medeNovoAgendamento(2.0f, "NovoAgendamento 320dp 2,0x")
+
+    private fun medeCartaoCancelado(escala: Float, onde: String) {
+        val inicio = agoraAgenda + 3_600_000L
+        val item = AgendaAppointmentItem(
+            id = "a1",
+            date = diaReferencia,
+            startsAt = LocalTime.of(9, 0),
+            endsAt = LocalTime.of(9, 30),
+            startsAtEpochMs = inicio,
+            endsAtEpochMs = inicio + 1_800_000L,
+            durationMinutes = 30,
+            clientName = "Maria Clara Oliveira",
+            serviceName = "Design de sobrancelha",
+            professionalName = "Fernanda",
+            priceCents = 4_500L,
+            isCancelled = true,
+            isPast = true,
+            isNextUp = false,
+        )
+        mostrar(fontScale = escala) {
+            ScreenColumn { AppointmentCard(item = item, enabled = true, onClick = {}) }
+        }
+        listOf("Maria Clara Oliveira", "Design de sobrancelha · Fernanda · já passou", "Cancelado").forEach {
+            confereTextoNaTela(::janelaPrincipal, it, onde)
+        }
+    }
+
+    @Test
+    fun `agenda cancelado em 360dp com letra 1_0x mostra o nome inteiro`() =
+        medeCartaoCancelado(1.0f, "AppointmentCard 360dp 1,0x")
+
+    @Test
+    @Config(sdk = [34], qualifiers = "w320dp-h640dp-xhdpi")
+    fun `agenda cancelado em 320dp com letra 2_0x mostra o texto inteiro`() =
+        medeCartaoCancelado(2.0f, "AppointmentCard 320dp 2,0x")
+
+    private fun medeTituloInstalacao(escala: Float, onde: String) {
+        mostrar(fontScale = escala) {
+            SubHeader("Instalação", onBack = {}) {
+                OutlinedButton(onClick = {}, contentPadding = PaddingValues(horizontal = 16.dp)) { Text("Ajuda") }
+            }
+        }
+        confereTextoNaTela(::janelaPrincipal, "Instalação", onde)
+        confereBotaoInteiro(::janelaPrincipal, "Ajuda", onde)
+    }
+
+    @Test
+    @Config(sdk = [34], qualifiers = "w320dp-h640dp-xhdpi")
+    fun `titulo Instalacao em 320dp com letra 1_3x nao parte a palavra`() =
+        medeTituloInstalacao(1.3f, "SubHeader 320dp 1,3x")
+
+    @Test
+    fun `titulo Instalacao em 360dp com letra 2_0x nao parte a palavra`() =
+        medeTituloInstalacao(2.0f, "SubHeader 360dp 2,0x")
+
+    @Test
+    fun `exemplo de mensagem em 360dp com letra 2_0x aparece inteiro`() {
+        val exemplo = "Olá! Que bom ter você no nosso salão."
+        mostrar(fontScale = 2.0f) {
+            ScreenColumn { MensagensRadioCard("Mais formal", exemplo, selected = false, enabled = true, onSelect = {}) }
+        }
+        confereTextoNaTela(::janelaPrincipal, exemplo, "MensagensRadioCard 360dp 2,0x")
     }
 
     // ---- Controle a 411 dp com letra 1,0: itens 2, 4 e 5 continuam lado a lado -------------------------------------

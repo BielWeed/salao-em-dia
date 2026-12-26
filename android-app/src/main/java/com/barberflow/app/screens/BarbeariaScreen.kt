@@ -33,8 +33,8 @@ import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.Checkbox
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
@@ -62,6 +62,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.platform.LocalDensity
@@ -87,13 +88,10 @@ import com.barberflow.app.NO_ACTIVE_SERVICE_ROBOT_WARNING
 import com.barberflow.app.NO_WORKING_HOURS_ROBOT_WARNING
 import com.barberflow.app.OnboardingProgress
 import com.barberflow.app.TeamSchedulePanel
-import com.barberflow.app.currentRobotLinkGap
-import com.barberflow.app.newRobotLinkGap
-import com.barberflow.app.savedOrWarn
 import com.barberflow.app.agenda.rememberPermitirEncaixeControl
-import com.barberflow.app.barbearia.ServiceSuggestion
 import com.barberflow.app.barbearia.DUPLICATE_PROFESSIONAL_NAME_MESSAGE
 import com.barberflow.app.barbearia.DUPLICATE_SERVICE_NAME_MESSAGE
+import com.barberflow.app.barbearia.ServiceSuggestion
 import com.barberflow.app.barbearia.countFutureConfirmedAppointmentsForProfessional
 import com.barberflow.app.barbearia.countFutureConfirmedAppointmentsForService
 import com.barberflow.app.barbearia.countFutureFrozenPriceAppointmentsForService
@@ -109,6 +107,8 @@ import com.barberflow.app.barbearia.parseDurationMinutes
 import com.barberflow.app.barbearia.parsePriceCents
 import com.barberflow.app.barbearia.salonServiceSuggestions
 import com.barberflow.app.barbearia.servicePriceChangedWithFutureAppointmentsMessage
+import com.barberflow.app.barbearia.servicePriceErrorMessage
+import com.barberflow.app.currentRobotLinkGap
 import com.barberflow.app.data.AppDatabase
 import com.barberflow.app.data.ProfessionalEntity
 import com.barberflow.app.data.ServiceEntity
@@ -116,27 +116,28 @@ import com.barberflow.app.data.eligibleProfessionals
 import com.barberflow.app.data.replaceServicesForProfessional
 import com.barberflow.app.data.saveProfessionalWithServices
 import com.barberflow.app.data.saveServiceWithProfessionals
-import com.barberflow.app.barbearia.servicePriceErrorMessage
+import com.barberflow.app.newRobotLinkGap
+import com.barberflow.app.savedOrWarn
 import com.barberflow.app.ui.AoLadoOuEmbaixo
 import com.barberflow.app.ui.FeedbackNotice
 import com.barberflow.app.ui.FolhaSemVoltarProprio
 import com.barberflow.app.ui.VoltarDaFolha
+import com.barberflow.app.ui.askOnScreen
 import com.barberflow.app.ui.finishDespiteRotation
 import com.barberflow.app.ui.rememberFechamentoDaFolha
 import com.barberflow.app.ui.runInsideOverlay
-import com.barberflow.app.ui.askOnScreen
-import com.barberflow.app.ui.updateScreenAfterSave
 import com.barberflow.app.ui.shell.BarbeariaSection
 import com.barberflow.app.ui.shell.ScreenColumn
 import com.barberflow.app.ui.shell.SubHeader
 import com.barberflow.app.ui.shell.TabHeader
 import com.barberflow.app.ui.theme.BarberColors
+import com.barberflow.app.ui.updateScreenAfterSave
+import java.util.UUID
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
-import java.util.UUID
 
 private const val SERVICE_NAME_REQUIRED_MESSAGE = "Informe o nome do serviço."
 private const val PROFESSIONAL_NAME_REQUIRED_MESSAGE = "Informe o nome do profissional."
@@ -2278,16 +2279,7 @@ private fun ServiceRow(
                 modifier = Modifier.fillMaxWidth(),
                 verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-                Text(
-                    text = service.name,
-                    style = MaterialTheme.typography.titleMedium,
-                    color = primaryColor,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                if (!service.active) {
-                    StatusBadge("Inativo")
-                }
+                NomeComEtiqueta(service.name, primaryColor, if (service.active) null else "Inativo")
                 Text(
                     text = formatDuration(service.durationMinutes),
                     style = MaterialTheme.typography.bodySmall,
@@ -2316,22 +2308,7 @@ private fun ServiceRow(
                     modifier = Modifier.weight(1f),
                     verticalArrangement = Arrangement.spacedBy(2.dp),
                 ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Text(
-                            text = service.name,
-                            style = MaterialTheme.typography.titleMedium,
-                            color = primaryColor,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f, fill = false),
-                        )
-                        if (!service.active) {
-                            StatusBadge("Inativo")
-                        }
-                    }
+                    NomeComEtiqueta(service.name, primaryColor, if (service.active) null else "Inativo")
                     Text(
                         text = formatDuration(service.durationMinutes),
                         style = MaterialTheme.typography.bodySmall,
@@ -2366,7 +2343,6 @@ private fun ProfessionalRow(
     hasNoServices: Boolean,
     onClick: () -> Unit,
 ) {
-    val fontScale = LocalDensity.current.fontScale
     val nameColor = if (professional.active) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant
     Row(
         modifier = Modifier
@@ -2392,52 +2368,22 @@ private fun ProfessionalRow(
             }
         }
 
-        BoxWithConstraints(modifier = Modifier.weight(1f)) {
-            // Em letra grande a etiqueta "Pausado" desce para não esmagar o nome na coluna estreita.
-            val stackBadge = !professional.active && (maxWidth.value / fontScale.coerceAtLeast(1f) < 130f)
-            Column(
-                modifier = Modifier.fillMaxWidth(),
-                verticalArrangement = Arrangement.spacedBy(if (stackBadge) 4.dp else 2.dp),
-            ) {
-                if (stackBadge) {
-                    Text(
-                        text = professional.name,
-                        style = MaterialTheme.typography.titleMedium,
-                        color = nameColor,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    StatusBadge("Pausado")
-                } else {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Text(
-                            text = professional.name,
-                            style = MaterialTheme.typography.titleMedium,
-                            color = nameColor,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f, fill = false),
-                        )
-                        if (!professional.active) {
-                            StatusBadge("Pausado")
-                        }
-                    }
-                }
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            NomeComEtiqueta(professional.name, nameColor, if (professional.active) null else "Pausado")
+            Text(
+                text = scheduleSummary,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            if (hasNoServices) {
                 Text(
-                    text = scheduleSummary,
+                    text = "Não faz nenhum serviço ainda",
                     style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    color = MaterialTheme.colorScheme.error,
                 )
-                if (hasNoServices) {
-                    Text(
-                        text = "Não faz nenhum serviço ainda",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.error,
-                    )
-                }
             }
         }
 
@@ -2510,6 +2456,28 @@ private fun decodeIdSet(json: String): Set<String> = runCatching {
         }
     }
 }.getOrDefault(emptySet())
+
+/** Nome inteiro, em quantas linhas precisar; a etiqueta fica ao lado e só desce quando não cabe. */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun NomeComEtiqueta(nome: String, cor: Color, etiqueta: String?) {
+    FlowRow(
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        Text(
+            text = nome,
+            style = MaterialTheme.typography.titleMedium,
+            color = cor,
+            modifier = Modifier.align(Alignment.CenterVertically),
+        )
+        if (etiqueta != null) {
+            Box(modifier = Modifier.align(Alignment.CenterVertically)) {
+                StatusBadge(etiqueta)
+            }
+        }
+    }
+}
 
 @Composable
 private fun StatusBadge(label: String) {

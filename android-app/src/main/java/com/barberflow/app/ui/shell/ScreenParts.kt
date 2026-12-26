@@ -89,12 +89,14 @@ fun SubHeader(
         IconButton(onClick = { if (backEnabled) onBack() }, enabled = backEnabled) {
             Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Voltar")
         }
-        Text(
-            title,
-            style = MaterialTheme.typography.headlineSmall,
-            modifier = Modifier.weight(1f).padding(end = 8.dp).semantics { heading() },
+        AoLadoOuEmbaixo(
+            principal = {
+                Text(title, style = MaterialTheme.typography.headlineSmall, modifier = Modifier.semantics { heading() })
+            },
+            lateral = trailing,
+            modifier = Modifier.weight(1f),
+            vao = 8.dp,
         )
-        trailing()
     }
 }
 
