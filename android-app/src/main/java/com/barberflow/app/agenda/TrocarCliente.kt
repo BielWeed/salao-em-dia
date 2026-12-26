@@ -18,8 +18,10 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.outlined.Close
@@ -519,13 +521,14 @@ internal fun TrocarClienteConfirmDialog(
         title = { Text("Trocar cliente?") },
         text = {
             Text(
-                formatChangeClientConfirmMessage(
+                text = formatChangeClientConfirmMessage(
                     startsAtEpochMs = startsAtEpochMs,
                     zone = zone,
                     currentClientName = currentClientName,
                     newClientName = newClientName,
                     nowEpochMs = nowEpochMs,
                 ),
+                modifier = Modifier.verticalScroll(rememberScrollState()),
             )
         },
         confirmButton = {
@@ -537,7 +540,10 @@ internal fun TrocarClienteConfirmDialog(
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) {
+            TextButton(
+                enabled = enabled,
+                onClick = onDismiss,
+            ) {
                 Text("Cancelar")
             }
         },

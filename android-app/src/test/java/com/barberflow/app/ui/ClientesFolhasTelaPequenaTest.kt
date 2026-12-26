@@ -210,6 +210,40 @@ class ClientesFolhasTelaPequenaTest : ClientesSheetHarness() {
         esperar("a folha fechou") { !aberta }
     }
 
+    @Test
+    fun `escolher cliente em paisagem a 2_0x com erro rola ate erro, Confirmar e Voltar`() {
+        val estranho = conversa("e3", "+55 34 99877-5505", null, lastSeenAt = at("09:05"))
+        semear(elencoOito, listOf(estranho))
+        abrirDetalhe("+55 34 99877-5505", escala = 2.0f)
+
+        rolarJanelaDeCimaAteOFim()
+        tocar(botaoNaJanelaDeCima("É um cliente que já tenho"), "É um cliente que já tenho")
+
+        assertNotNull("em paisagem 2x a folha de escolha precisa ter rolagem vertical", rolavelNaJanelaDeCima())
+        tocar(botaoNaJanelaDeCima("Adriano Costa"), "Adriano Costa")
+
+        runBlocking { db.clientesDao().deleteMessagingBinding(estranho.conversationId) }
+        rolarJanelaDeCimaAteOFim()
+        tocar(confereBotaoInteiroNaJanelaDeCima("Confirmar"), "Confirmar")
+
+        esperar("o motivo da falha aparece na folha") { texts().contains("Não foi possível trocar o cliente.") }
+        rolarJanelaDeCimaAteOFim()
+        val janela = janelaDeCima().boundsInRoot
+        val erroNode = janelaDeCima().walk().first {
+            it.config.getOrNull(SemanticsProperties.Text).orEmpty().any { t -> t.text == "Não foi possível trocar o cliente." }
+        }
+        assertTrue(
+            "mensagem de erro visível dentro da janela ($janela); bounds=${erroNode.boundsInRoot}",
+            erroNode.boundsInRoot.height > 0f &&
+                erroNode.boundsInRoot.top >= janela.top - 0.5f &&
+                erroNode.boundsInRoot.bottom <= janela.bottom + 0.5f,
+        )
+        confereBotaoInteiroNaJanelaDeCima("Confirmar")
+        val voltar = confereBotaoInteiroNaJanelaDeCima("Voltar")
+        tocar(voltar, "Voltar")
+        mostra("É um cliente que já tenho")
+    }
+
     // ---- Item 3: ConfirmacaoPilula e ConfirmarDesligarDialogo -------------------------------------------------------
 
     @Test

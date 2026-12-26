@@ -76,10 +76,14 @@ internal class ContatosFluxo : ViewModel() {
         private set
 
     /**
-     * Qual abertura do caminho é esta. As escolhas da lista moram no estado salvo da tela, que sobrevive ao Android matar o app; este
-     * [ContatosFluxo] não. Sem a chave nova, "Bloquear dos contatos" abria depois com as marcas e a aba de um "Trazer" antigo.
+     * Qual abertura do caminho é esta. Os filtros e perguntas da lista moram no estado salvo da tela, que sobrevive ao Android matar
+     * o app; este [ContatosFluxo] não. Sem a chave nova, "Bloquear dos contatos" abria depois com a aba e a busca de um "Trazer" antigo.
      */
     var abertura = ""
+        private set
+
+    /** As escolhas marcadas na lista: ficam no ViewModel para sobreviver à rotação sem entrar no Bundle (teto de 5000 contatos). */
+    var marcasDaLista by mutableStateOf<Map<String, MarcaContato>>(emptyMap())
         private set
 
     private var ultimasEscolhas: ContatosEscolhas? = null
@@ -102,12 +106,26 @@ internal class ContatosFluxo : ViewModel() {
         }
     }
 
+    /** Atualiza as marcas da lista. Bloqueado enquanto salva ou aguarda nova tentativa para manter consistência com [ultimasEscolhas]. */
+    fun atualizarMarcas(novas: Map<String, MarcaContato>) {
+        if (salvando || falhouAoSalvar) return
+        marcasDaLista = novas
+    }
+
+    /** Limpa as marcas guardadas em memória (ao fechar ou sair da lista fora de uma rotação). */
+    fun limparMarcas() {
+        if (salvando) return
+        marcasDaLista = emptyMap()
+    }
+
     /** O toque em "Trazer dos contatos" ou "Bloquear dos contatos". Com a permissão já dada vai direto à lista (07 não se repete). */
     fun abrir(caminho: ContatosCaminho, jaTemPermissao: Boolean) {
         // Com uma gravação ainda rodando (a dona saiu e voltou) o caminho novo espera ela acabar.
         if (etapa != EtapaContatos.FECHADO || salvando) return
         this.caminho = caminho
         falhouAoSalvar = false
+        ultimasEscolhas = null
+        marcasDaLista = emptyMap()
         abertura = UUID.randomUUID().toString()
         etapa = if (jaTemPermissao) EtapaContatos.LISTA else EtapaContatos.PERMISSAO
     }
@@ -125,6 +143,7 @@ internal class ContatosFluxo : ViewModel() {
         recibo = null
         falhouAoSalvar = false
         ultimasEscolhas = null
+        marcasDaLista = emptyMap()
     }
 
     /**
@@ -165,10 +184,12 @@ internal class ContatosFluxo : ViewModel() {
         recibo = null
         falhouAoSalvar = false
         ultimasEscolhas = null
+        marcasDaLista = emptyMap()
     }
 
     fun fecharAvisoDeFalha() {
         falhouAoSalvar = false
+        if (!salvando) ultimasEscolhas = null
     }
 
     /** "Salvar escolhas". O segundo toque, enquanto grava, não faz nada. */
@@ -186,12 +207,20 @@ internal class ContatosFluxo : ViewModel() {
                     when (r) {
                         is ResultadoGravacao.Gravado -> {
                             recibo = r.recibo
+                            ultimasEscolhas = null
+                            marcasDaLista = emptyMap()
                             etapa = EtapaContatos.RESULTADO
                         }
                         // Já havia uma gravação rodando (outra instância): nada foi feito aqui, e a que roda mostrará o dela.
-                        ResultadoGravacao.EmAndamento -> Unit
+                        ResultadoGravacao.EmAndamento -> {
+                            ultimasEscolhas = null
+                        }
                         // A permissão foi tirada no meio: nada foi lido nem gravado. A tela de permissão explica o que fazer.
-                        ResultadoGravacao.SemPermissao -> etapa = EtapaContatos.PERMISSAO
+                        ResultadoGravacao.SemPermissao -> {
+                            ultimasEscolhas = null
+                            marcasDaLista = emptyMap()
+                            etapa = EtapaContatos.PERMISSAO
+                        }
                         ResultadoGravacao.Falhou -> falhouAoSalvar = true
                     }
                 }
@@ -206,8 +235,9 @@ internal class ContatosFluxo : ViewModel() {
         }
     }
 
-    /** "Tentar de novo" depois de uma falha: as mesmas escolhas, que a lista continua mostrando. */
+    /** "Tentar de novo" depois de uma falha: as mesmas escolhas, que a lista continua mostrando (e bloqueadas para edição). */
     fun tentarDeNovo(importacao: ContatosImportacao) {
+        if (salvando || etapa != EtapaContatos.LISTA) return
         val escolhas = ultimasEscolhas ?: return fecharAvisoDeFalha()
         salvar(escolhas, importacao)
     }
@@ -248,9 +278,10 @@ internal fun ContatosPermissaoDialogo(caminho: ContatosCaminho, onLiberada: () -
 }
 
 /**
- * O caminho inteiro dos desenhos 07 a 10b, no passo em que o [fluxo] está: permissão, lista, resultado. As escolhas da lista
- * vivem em `rememberSaveable` (sobrevivem à rotação) e o recibo, no [fluxo]. [criarImportacao] monta o importador de verdade
- * (agenda do celular e o aviso do celular de quem deixou de esperar); quem o guarda é o [fluxo].
+ * O caminho inteiro dos desenhos 07 a 10b, no passo em que o [fluxo] está: permissão, lista, resultado. Filtro, busca e flags
+ * leves vivem em `rememberSaveable`; as marcas da lista e o recibo vivem no [fluxo] (sobrevivem à rotação sem entrar no Bundle).
+ * [criarImportacao] monta o importador de verdade (agenda do celular e o aviso do celular de quem deixou de esperar); quem o guarda
+ * é o [fluxo].
  */
 @Composable
 internal fun ContatosFluxoTela(
@@ -283,6 +314,7 @@ internal fun ContatosFluxoTela(
                     onFechar = { fluxo.fechar() },
                     salvando = fluxo.salvando,
                     bancoCarregado = bancoCarregado,
+                    fluxo = fluxo,
                 )
             }
             if (fluxo.falhouAoSalvar) {

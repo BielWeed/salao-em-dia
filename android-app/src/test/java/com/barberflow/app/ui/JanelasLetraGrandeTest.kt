@@ -43,6 +43,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.junit.After
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -507,6 +508,41 @@ class JanelasLetraGrandeTest : ClientesHarness() {
     @Test
     fun `trocar cliente com nomes longos em 360x640 com letra 2_0x mantem fim do texto e botoes alcancaveis`() =
         medeTrocarCliente()
+
+    @Config(sdk = [34], qualifiers = "w320dp-h640dp-xhdpi")
+    @Test
+    fun `trocar cliente com dois nomes de 120 chars em 320x640 com letra 2_0x mantem fim do texto e botoes alcancaveis`() {
+        val nome1 = "Ana Carolina Rodrigues de Albuquerque Vasconcelos Oliveira Nascimento Ferreira da Silva Mendonça Cavalcante Costa Junior"
+        val nome2 = "Sebastião Henrique Ferreira de Oliveira Cavalcante Nascimento Rodrigues de Albuquerque Vasconcelos Mendes da Costa Filho"
+        check(nome1.length == 120 && nome2.length == 120) { "nomes=${nome1.length},${nome2.length}" }
+        medeTrocarCliente(clienteAtual = nome1, clienteNovo = nome2)
+    }
+
+    @Test
+    fun `trocar cliente desabilitado desliga Confirmar e Cancelar`() {
+        val inicio = LocalDateTime.of(diaReferencia, LocalTime.of(14, 0)).atZone(zone).toInstant().toEpochMilli()
+        mostrar {
+            TrocarClienteConfirmDialog(
+                startsAtEpochMs = inicio,
+                zone = zone,
+                currentClientName = "Ana",
+                newClientName = "Bia",
+                enabled = false,
+                onConfirm = {},
+                onDismiss = {},
+                nowEpochMs = inicio,
+            )
+        }
+        val janela = janelaDoDialogo("Trocar cliente?")
+        assertFalse(
+            "Passar horário deve ficar desligado quando enabled == false",
+            botaoDaJanela(janela, "Passar horário").isEnabled(),
+        )
+        assertFalse(
+            "Cancelar deve ficar desligado quando enabled == false",
+            botaoDaJanela(janela, "Cancelar").isEnabled(),
+        )
+    }
 
     // ---- 5) screens/BarbeariaScreen.kt:1568 — Desativar serviço -----------------------------------------------------
 

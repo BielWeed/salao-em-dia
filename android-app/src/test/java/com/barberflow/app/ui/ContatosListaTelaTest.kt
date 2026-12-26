@@ -1,7 +1,13 @@
 package com.barberflow.app.ui
 
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.semantics.ProgressBarRangeInfo
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
+import androidx.compose.ui.text.AnnotatedString
+import com.barberflow.app.contatos.ContatosListaTela
+import com.barberflow.app.contatos.ContatosTextos
 import com.barberflow.app.contatos.LeituraContatos
 import com.barberflow.app.contatos.MarcaContato
 import com.barberflow.app.contatos.TETO_CONTATOS
@@ -9,6 +15,7 @@ import com.barberflow.app.contatos.TipoEscolha
 import com.barberflow.app.contatos.escolhasValidas
 import com.barberflow.app.contatos.preBlockId
 import com.barberflow.app.contatos.reconhecerContatos
+import com.barberflow.app.contatos.rememberContatosListaEstado
 import com.barberflow.app.data.MessagingBindingEntity
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -157,6 +164,95 @@ internal class ContatosListaTelaTest : ContatosListaHarness() {
         assertFalse("enquanto grava, o botão não deixa mandar de novo", salvarLigado())
         clickableWithText("Salvar escolhas").toqueNativo()
         assertTrue(salvos.isEmpty())
+    }
+
+    @Test
+    fun `while saving search, filters, mark all card, confirm mark dialog and back are blocked and progress shows`() {
+        val (contatos, bindings, donos) = quatorzeQueConversaram()
+        val salvando = mutableStateOf(false)
+        mostrar {
+            ContatosListaTela(
+                estado = rememberContatosListaEstado(),
+                leitura = lidos(contatos),
+                clientes = donos,
+                conversas = bindings,
+                onSalvar = { salvos += it },
+                onFechar = { fechou++ },
+                salvando = salvando.value,
+            )
+        }
+        marcar("Cliente", "Carlos Mendes")
+        clicar("Já conversaram")
+        clicar("Marcar os 14 como cliente")
+        mostra("Marcar os 14 como cliente?")
+
+        salvando.value = true
+        settle()
+
+        naoMostra("Marcar os 14 como cliente?")
+        mostra("1 cliente")
+        assertFalse("Salvar escolhas fica desligado durante a gravação", salvarLigado())
+        assertTrue(
+            "o botão principal exibe progresso enquanto salva",
+            allNodes().any { it.config.getOrNull(SemanticsProperties.ProgressBarRangeInfo) == ProgressBarRangeInfo.Indeterminate },
+        )
+
+        val campoBusca = allNodes().first {
+            it.config.contains(SemanticsActions.SetText) &&
+                it.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty().contains(ContatosTextos.BUSCA_CONTATOS)
+        }
+        assertFalse("busca fica desligada enquanto salva", campoBusca.isEnabled())
+        campoBusca.config[SemanticsActions.SetText].action!!.invoke(AnnotatedString("zzz"))
+        settle()
+        mostra("Zap Teste 01")
+
+        val filtroTodos = nodeWithDescription("Todos, 16")
+        assertFalse("filtros ficam desligados enquanto salva", filtroTodos.isEnabled())
+        filtroTodos.toqueNativo()
+        settle()
+        assertTrue("filtro atual não muda enquanto salva", nodeWithDescription("Já conversaram, 14").marcado())
+
+        val marcarTodos = clickableWithText("Marcar os 14 como cliente")
+        assertFalse("cartão Marcar os N fica desligado enquanto salva", marcarTodos.isEnabled())
+        marcarTodos.toqueNativo()
+        settle()
+        naoMostra("Marcar os 14 como cliente?")
+
+        val voltar = nodeWithDescription("Voltar")
+        assertFalse("voltar fica desligado enquanto salva", voltar.isEnabled())
+        voltar.toqueNativo()
+        settle()
+        assertEquals(0, fechou)
+
+        seletor("Cliente", "Zap Teste 01").toqueNativo()
+        settle()
+        mostra("1 cliente")
+    }
+
+    @Test
+    fun `list waits for bancoCarregado keeping skeleton, no counts and disabled save`() {
+        val carregado = mutableStateOf(false)
+        mostrar {
+            ContatosListaTela(
+                estado = rememberContatosListaEstado(),
+                leitura = lidos(elenco),
+                clientes = clientes,
+                conversas = conversas,
+                onSalvar = { salvos += it },
+                onFechar = { fechou++ },
+                bancoCarregado = carregado.value,
+            )
+        }
+        naoMostra("Carlos Mendes", "André Souza", ContatosTextos.LISTA_LENDO)
+        assertFalse(salvarLigado())
+        assertTrue("sem contagem enquanto o banco carrega", "Todos" in descriptions() && descriptions().none { it.startsWith("Todos, ") })
+
+        carregado.value = true
+        settle()
+        mostra("Carlos Mendes", "André Souza", "Já é cliente", "7 contatos. Escolha só quem importa.")
+        assertTrue("Todos, 7" in descriptions())
+        marcar("Cliente", "Carlos Mendes")
+        assertTrue(salvarLigado())
     }
 
     // ---- 09b: busca sem resultado ----------------------------------------------------------------------------------------

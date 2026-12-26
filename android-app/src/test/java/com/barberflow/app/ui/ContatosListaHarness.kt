@@ -58,6 +58,7 @@ internal abstract class ContatosListaHarness : ClientesHarness() {
         conversas: List<MessagingBindingEntity> = this.conversas,
         escala: Float? = null,
         salvando: Boolean = false,
+        bancoCarregado: Boolean = true,
     ) {
         mostrar(fontScale = escala) {
             ContatosListaTela(
@@ -69,6 +70,7 @@ internal abstract class ContatosListaHarness : ClientesHarness() {
                 onFechar = { fechou++ },
                 onTentarDeNovo = { tentouDeNovo++ },
                 salvando = salvando,
+                bancoCarregado = bancoCarregado,
             )
         }
     }
