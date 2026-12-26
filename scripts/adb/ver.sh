@@ -11,6 +11,7 @@ tag="${1:-$(date +%H%M%S)}"; mkdir -p "$DIR_VER"
 adbc exec-out screencap -p > "$DIR_VER/$tag.png"
 
 # 2) Dump de UI com retentativas (falha com "null root node" em animação — padrão conhecido)
+rm -f "$DIR_VER/$tag.xml" "$DIR_VER/$tag.idx" "$DIR_VER/$tag.txt"
 ok=0
 for i in 1 2 3 4 5; do
   out="$(adbc_sh "uiautomator dump /sdcard/adb-copiloto-uidump.xml" 2>&1 || true)"
@@ -23,8 +24,7 @@ adbc_sh "rm -f /sdcard/adb-copiloto-uidump.xml" >/dev/null 2>&1 || true
 [[ "$ok" = "1" ]] || echo "AVISO: dump indisponível (tela em animação). Decida pelo screenshot." >&2
 
 # 3) Extração: linhas numeradas "n|texto|desc|bounds|cx|cy" — só elementos com texto/desc (anti-ruído)
-rm -f "$DIR_VER/$tag.idx" "$DIR_VER/$tag.txt"
-[[ -s "$DIR_VER/$tag.xml" ]] && perl -pe 's/>\s*</>\n</g' "$DIR_VER/$tag.xml" \
+[[ "$ok" = "1" && -s "$DIR_VER/$tag.xml" ]] && perl -pe 's/>\s*</>\n</g' "$DIR_VER/$tag.xml" \
   | perl -ne '
       if (/(?:^|\s)text="([^"]*)"/)         { $t=$1 } else { $t="" }
       if (/(?:^|\s)content-desc="([^"]*)"/) { $d=$1 } else { $d="" }

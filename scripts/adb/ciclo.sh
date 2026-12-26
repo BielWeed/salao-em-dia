@@ -8,7 +8,11 @@ garantir_1_dispositivo
 TAG="${1:-posdeploy}"
 
 # Mesmo adb do _env.sh para o install-debug-apk.sh (evita briga de servidor entre versões)
-if [[ "$ADB" == */* ]]; then export PATH="$(dirname "$ADB"):$PATH"; fi
+if [[ "$ADB" == */* ]]; then
+  if adb_dir="$(cd "$(dirname "$ADB")" 2>/dev/null && pwd)"; then
+    export PATH="$adb_dir:$PATH"
+  fi
+fi
 
 echo "[ciclo] limpando buffer de logcat..."
 adbc logcat -c
