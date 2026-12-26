@@ -187,8 +187,11 @@ object KeepAlive {
         val recorded = watchState.recordKeepAliveFailure(
             "${failure.javaClass.simpleName}: ${failure.message.orEmpty()}",
         )
+        // Lê sem `operationalLock` nem liberação horária com `.commit()` na thread principal; lê o limite da hora
+        // antes de `pausedAsStored` para não perder uma expiração concorrente.
+        val hourlyPause = settings.pausedOnlyForHourlyLimitAsStored
         watchState.keepAliveStartRefused =
-            settings.operationalEnabled && (!settings.paused || settings.pausedOnlyForHourlyLimit())
+            settings.operationalEnabled && (!settings.pausedAsStored || hourlyPause)
         if (recorded) {
             Log.w(TAG, "modo robô ligado recusado: ${failure.javaClass.simpleName}")
         }
@@ -396,8 +399,13 @@ internal fun reconcileRobotExtras(context: Context) {
     RobotWatchdog.ensureArmed(app)
 }
 
-/** O robô deve estar rodando? A dona ligou (consentimento) e a licença vale. Pausado NÃO desliga: o vigia segue. */
+/** O robô deve estar rodando (sem olhar licença)? Não está pausado, ou está apenas na pausa da hora (que volta sozinha). */
+internal fun robotShouldRunForPause(settings: MessagingSettings): Boolean =
+    settings.underOperationalLock { !settings.paused || settings.pausedOnlyForHourlyLimit() }
+
+/** O robô deve estar rodando? A dona ligou (consentimento), não está pausado (exceto pausa da hora) e a licença vale. */
 internal fun robotShouldRun(context: Context): Boolean {
     val app = context.applicationContext
-    return MessagingSettings(app).operationalEnabled && robotLicenseProvider(app)
+    val settings = MessagingSettings(app)
+    return settings.operationalEnabled && robotShouldRunForPause(settings) && robotLicenseProvider(app)
 }

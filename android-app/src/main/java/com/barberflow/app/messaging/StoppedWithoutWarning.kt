@@ -57,7 +57,9 @@ internal object StoppedWithoutWarning {
             state.lastKnownConnected = false
             if (updated || rebooted) return
             val settings = MessagingSettings(app)
-            if (settings.operationalEnabled && !settings.paused) state.recordStoppedWithoutWarning(now, keepAliveOn)
+            // Na abertura do app (thread principal), lê sem `operationalLock` nem liberação horária com `.commit()`;
+            // uma pausa da hora já vencida é liberada depois em background (vigia / leitura de status).
+            if (settings.operationalEnabled && !settings.pausedAsStored) state.recordStoppedWithoutWarning(now, keepAliveOn)
         } catch (error: Exception) {
             Log.w("StoppedWithoutWarning", "contador falhou: ${error.javaClass.simpleName}")
         }

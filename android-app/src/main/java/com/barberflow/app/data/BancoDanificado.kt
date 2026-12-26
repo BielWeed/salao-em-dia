@@ -138,20 +138,11 @@ internal object BancoDanificado {
         }
         val estavaAberta = db.isOpen
         runCatching { db.openHelper.close() }
-        if (ladosOrfaos) {
-            val destino = if (ladosExistentes.none { File(destinoOriginal.path + it).exists() }) {
-                destinoOriginal
-            } else {
-                File(principal.path + SUFIXO + proximaHoraLivre(principal))
-            }
-            mover(principal, destino)
-            if (estavaAberta) trocadoEmUso = true
-            if (!gravar(context, vista, moverFalhou = false)) {
-                throw SQLiteException("Não deu para atualizar o registro do arquivo danificado")
-            }
-            return vista
+        val destinoLivre = if (ladosOrfaos) {
+            ladosExistentes.none { File(destinoOriginal.path + it).exists() }
+        } else {
+            !destinoOriginal.exists() && LADOS.none { File(destinoOriginal.path + it).exists() }
         }
-        val destinoLivre = !destinoOriginal.exists() && LADOS.none { File(destinoOriginal.path + it).exists() }
         val danoAtual: DanoNoBanco
         val destino: File
         if (destinoLivre) {

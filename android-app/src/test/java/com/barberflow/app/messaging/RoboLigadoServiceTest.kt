@@ -285,11 +285,48 @@ class RoboLigadoServiceTest {
         assertNull(shadowOf(RuntimeEnvironment.getApplication()).nextStoppedService)
     }
 
-    @Test fun `keeps running while the robot is paused`() {
-        MessagingSettings(context).paused = true
-        val service = service()
-        service.onStartCommand(Intent(), 0, 1)
-        assertFalse("o modo roda mesmo pausado", shadowOf(service).isStoppedBySelf)
+    @Test fun `stops without marking license when paused manually or by safety, and keeps running during hourly pause`() {
+        val settings = MessagingSettings(context)
+        val state = RobotWatchState(context)
+
+        // 1) Pausa manual com START_STICKY (intent == null): para sem marcar parada por licença.
+        settings.paused = true
+        val manual = service()
+        manual.onStartCommand(null, 0, 1)
+        assertTrue("pausado pela dona para sozinho", shadowOf(manual).isStoppedBySelf)
+        assertTrue(shadowOf(manual).isForegroundStopped)
+        assertFalse(RoboLigadoService.isRunning)
+        assertFalse("pausa manual não marca parada por licença", state.keepAliveStoppedForLicense)
+        assertFalse(state.keepAliveStoppedForUnconfirmedClock)
+
+        // 2) Pausa de segurança com START_STICKY (intent == null): para sem marcar parada por licença.
+        settings.paused = false
+        settings.pauseForSafety()
+        val safety = service()
+        safety.onStartCommand(null, 0, 2)
+        assertTrue("pausa de segurança para sozinho", shadowOf(safety).isStoppedBySelf)
+        assertTrue(shadowOf(safety).isForegroundStopped)
+        assertFalse(RoboLigadoService.isRunning)
+        assertFalse("pausa de segurança não marca parada por licença", state.keepAliveStoppedForLicense)
+        assertFalse(state.keepAliveStoppedForUnconfirmedClock)
+
+        // 3) Pausa da hora (volta sozinha) com licença válida: segue rodando mesmo em START_STICKY.
+        settings.paused = false
+        settings.pauseForGlobalHourlyLimit()
+        assertTrue(settings.pausedOnlyForHourlyLimit())
+        val hourly = service()
+        hourly.onStartCommand(null, 0, 3)
+        assertFalse("pausa da hora segue rodando", shadowOf(hourly).isStoppedBySelf)
+        assertFalse(shadowOf(hourly).isForegroundStopped)
+        assertTrue(RoboLigadoService.isRunning)
+
+        // 4) Pausa da hora com licença inválida: para e marca parada por licença.
+        robotLicenseProvider = { false }
+        val hourlyNoLicense = service()
+        hourlyNoLicense.onStartCommand(null, 0, 4)
+        assertTrue(shadowOf(hourlyNoLicense).isStoppedBySelf)
+        assertTrue(shadowOf(hourlyNoLicense).isForegroundStopped)
+        assertTrue("licença inválida em pausa da hora marca keepAliveStoppedForLicense", state.keepAliveStoppedForLicense)
     }
 
     // ---------- KeepAlive: o único ponto de chamada ----------
@@ -371,12 +408,21 @@ class RoboLigadoServiceTest {
         assertNotNull(shadowOf(RuntimeEnvironment.getApplication()).nextStoppedService)
     }
 
-    @Test fun `robotShouldRun needs consent and an active license`() {
+    @Test fun `robotShouldRun needs consent, active or hourly pause state, and an active license`() {
+        val settings = MessagingSettings(context)
         assertTrue(robotShouldRun(context))
+        settings.paused = true
+        assertFalse("pausado manualmente não deve rodar", robotShouldRun(context))
+        settings.paused = false
+        settings.pauseForSafety()
+        assertFalse("pausado por segurança não deve rodar", robotShouldRun(context))
+        settings.paused = false
+        settings.pauseForGlobalHourlyLimit()
+        assertTrue("pausa da hora deve seguir rodando", robotShouldRun(context))
         robotLicenseProvider = { false }
-        assertFalse(robotShouldRun(context))
+        assertFalse("pausa da hora sem licença não deve rodar", robotShouldRun(context))
         robotLicenseProvider = { true }
-        MessagingSettings(context).clearLocalData()
+        settings.clearLocalData()
         assertFalse(robotShouldRun(context))
     }
 
@@ -697,6 +743,72 @@ class RoboLigadoServiceTest {
             .commit()
         state.keepAliveStartRefused = false
         KeepAlive.recordForegroundRefusal(spyContext, "ForegroundServiceStartNotAllowedException: bg4", markRefused = true)
+        assertEquals(0, commitCalls.get())
+        assertTrue(state.keepAliveStartRefused)
+    }
+
+    @Test fun `KeepAlive start refusal avoids operationalLock and hourly pause commit on main thread`() {
+        val prefs = context.getSharedPreferences("messaging_safety", Context.MODE_PRIVATE)
+        val pastResumeAt = System.currentTimeMillis() - 60_000L
+        prefs.edit()
+            .putBoolean("operational", true)
+            .putBoolean("paused", true)
+            .putBoolean("op_hourly_limit_paused", true)
+            .putLong("op_hourly_limit_resume_at", pastResumeAt)
+            .commit()
+        RobotWatchState(context).recordAlive(pastResumeAt - 60_000L, force = true)
+
+        val commitCalls = AtomicInteger(0)
+        val spyContext = object : ContextWrapper(context) {
+            override fun getApplicationContext(): Context = this
+            override fun getSharedPreferences(name: String?, mode: Int): SharedPreferences {
+                val delegate = context.getSharedPreferences(name, mode)
+                return object : SharedPreferences by delegate {
+                    override fun edit(): SharedPreferences.Editor {
+                        val editor = delegate.edit()
+                        return object : SharedPreferences.Editor by editor {
+                            override fun putLong(key: String?, value: Long): SharedPreferences.Editor = apply { editor.putLong(key, value) }
+                            override fun putString(key: String?, value: String?): SharedPreferences.Editor = apply { editor.putString(key, value) }
+                            override fun putBoolean(key: String?, value: Boolean): SharedPreferences.Editor = apply { editor.putBoolean(key, value) }
+                            override fun putInt(key: String?, value: Int): SharedPreferences.Editor = apply { editor.putInt(key, value) }
+                            override fun putFloat(key: String?, value: Float): SharedPreferences.Editor = apply { editor.putFloat(key, value) }
+                            override fun putStringSet(key: String?, values: MutableSet<String>?): SharedPreferences.Editor = apply { editor.putStringSet(key, values) }
+                            override fun clear(): SharedPreferences.Editor = apply { editor.clear() }
+                            override fun remove(key: String?): SharedPreferences.Editor = apply { editor.remove(key) }
+                            override fun apply() {
+                                editor.apply()
+                            }
+                            override fun commit(): Boolean {
+                                commitCalls.incrementAndGet()
+                                return editor.commit()
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        val state = RobotWatchState(context)
+        KeepAlive.starter = { _, _ -> throw ForegroundServiceStartNotAllowedException("segundo plano") }
+
+        state.keepAliveStartRefused = false
+        assertFalse(KeepAlive.start(spyContext))
+        assertEquals("falha de start() não pode acionar commit() de liberação horária", 0, commitCalls.get())
+        assertTrue("pausa da hora continua elegível para nova tentativa", state.keepAliveStartRefused)
+        assertTrue("pausa vencida não é liberada em KeepAlive.start", prefs.getBoolean("paused", false))
+        assertTrue(prefs.getBoolean("op_hourly_limit_paused", false))
+
+        // Pausa manual da dona: limpa keepAliveStartRefused sem commit().
+        prefs.edit().putBoolean("op_hourly_limit_paused", false).commit()
+        state.keepAliveStartRefused = true
+        assertFalse(KeepAlive.start(spyContext))
+        assertEquals(0, commitCalls.get())
+        assertFalse(state.keepAliveStartRefused)
+
+        // Robô ativo: liga keepAliveStartRefused sem commit().
+        prefs.edit().putBoolean("paused", false).commit()
+        state.keepAliveStartRefused = false
+        assertFalse(KeepAlive.start(spyContext))
         assertEquals(0, commitCalls.get())
         assertTrue(state.keepAliveStartRefused)
     }

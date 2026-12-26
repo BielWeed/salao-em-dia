@@ -423,6 +423,71 @@ class DanoNoBancoBordasTest {
         assertTrue(nomesGuardados().any { it.endsWith("-shm") })
     }
 
+    @Test fun `prepararRecuperacao move lados orfaos para novo destino quando colide, atualiza marca e poda`() {
+        BancoDanificado.reabrirApp = {}
+        BancoDanificado.encerrarProcesso = {}
+        val antigo = plantarGuardado("barber-flow.db.danificado-1000").apply { writeText("pequeno") }
+        semear()
+        estragarCabecalho()
+        val db = abrir()
+        assertTrue(consultar(db).getOrThrow().isEmpty())
+        val vistaOriginal = requireNotNull(BancoDanificado.observar(context).value)
+        assertTrue(File(principal.parentFile, vistaOriginal.arquivo).length() > antigo.length())
+        db.openHelper.close()
+        principal.delete()
+        val colisao = File(principal.parentFile, vistaOriginal.arquivo + "-wal").apply { writeText("wal-ja-guardado") }
+        val walOrfao = File(principal.path + "-wal").apply { writeText("wal-orfao") }
+        val shmOrfao = File(principal.path + "-shm").apply { writeText("shm-orfao") }
+        marca.edit().putBoolean("mover_falhou", true).commit()
+
+        val vistaAtual = BancoDanificado.prepararRecuperacao(context, db, vistaOriginal)
+
+        assertTrue("precisou escolher novo nome livre", vistaAtual != vistaOriginal)
+        assertEquals(vistaAtual, BancoDanificado.observar(context).value)
+        assertEquals(vistaAtual.hora, marca.getLong("hora", 0L))
+        assertEquals(vistaAtual.arquivo, marca.getString("arquivo", null))
+        assertFalse(marca.getBoolean("mover_falhou", false))
+        assertFalse(walOrfao.exists())
+        assertFalse(shmOrfao.exists())
+        assertEquals("wal-orfao", File(principal.parentFile, vistaAtual.arquivo + "-wal").readText())
+        assertEquals("shm-orfao", File(principal.parentFile, vistaAtual.arquivo + "-shm").readText())
+        assertEquals("wal-ja-guardado", colisao.readText())
+        assertFalse("conjunto antigo menor deve ser podado", antigo.exists())
+        val conjuntos = nomesGuardados()
+            .map { it.removePrefix("barber-flow.db.danificado-").substringBefore('-') }
+            .toSet()
+        assertEquals(setOf(vistaOriginal.hora.toString(), vistaAtual.hora.toString()), conjuntos)
+        assertFalse("marca antiga nao apaga a marca atualizada", BancoDanificado.tirar(context, vistaOriginal))
+        assertTrue("marca atualizada sai ao concluir", BancoDanificado.tirar(context, vistaAtual))
+        assertNull(BancoDanificado.observar(context).value)
+    }
+
+    @Test fun `prepararRecuperacao em lados orfaos com colisao reverte para vista se mover falhar`() {
+        semear()
+        estragarCabecalho()
+        val db = abrir()
+        assertTrue(consultar(db).getOrThrow().isEmpty())
+        val vistaOriginal = requireNotNull(BancoDanificado.observar(context).value)
+        db.openHelper.close()
+        principal.delete()
+        val colisao = File(principal.parentFile, vistaOriginal.arquivo + "-wal").apply { writeText("wal-ja-guardado") }
+        val walOrfao = File(principal.path + "-wal").apply { writeText("wal-orfao") }
+        BancoDanificado.renomear = { _, para ->
+            File(para, "ocupado").apply { parentFile!!.mkdirs() }.createNewFile()
+            false
+        }
+
+        val tentativa = runCatching { BancoDanificado.prepararRecuperacao(context, db, vistaOriginal) }
+
+        assertTrue(tentativa.exceptionOrNull() is SQLiteException)
+        assertEquals(vistaOriginal, BancoDanificado.observar(context).value)
+        assertEquals(vistaOriginal.hora, marca.getLong("hora", 0L))
+        assertEquals(vistaOriginal.arquivo, marca.getString("arquivo", null))
+        assertTrue(marca.getBoolean("mover_falhou", false))
+        assertEquals("wal-orfao", walOrfao.readText())
+        assertEquals("wal-ja-guardado", colisao.readText())
+    }
+
     @Test fun `prepararRecuperacao mantem vista original quando mover falha de novo com destino ocupado`() {
         semear()
         val estragado = estragarCabecalho()

@@ -184,11 +184,23 @@ internal class RobotAlerts(
      * pausa da hora (que volta sozinha) o aviso de QUEDA ou de PERMISSÃO também acaba quando o ouvinte volta; o aviso
      * quieto da própria pausa e os de outras pausas continuam.
      */
-    fun clearIfRunning(settings: MessagingSettings, licensed: Boolean = false) = synchronized(LOCK) {
+    fun clearIfRunning(
+        settings: MessagingSettings,
+        licensed: Boolean = false,
+        storedOnly: Boolean = false,
+    ) = synchronized(LOCK) {
         // A condição é lida DENTRO da trava do aviso: um aviso de permissão ou de falha postado entre a leitura e o
         // cancelamento não pode ser apagado por uma leitura velha (a tela de Hoje lê a cada 1,5 s).
+        // Quando `storedOnly = true` (thread principal), lê sem `operationalLock` nem liberação horária com `.commit()`,
+        // e lê o limite da hora antes de `pausedAsStored` para não perder uma expiração concorrente.
+        val runningOrHourlyDown = if (storedOnly) {
+            val hourlyPause = isDownAlert(state.activeAlertKind) && settings.pausedOnlyForHourlyLimitAsStored
+            !settings.pausedAsStored || hourlyPause
+        } else {
+            !settings.paused || (isDownAlert(state.activeAlertKind) && settings.pausedOnlyForHourlyLimit())
+        }
         if (settings.operationalEnabled &&
-            (!settings.paused || (isDownAlert(state.activeAlertKind) && settings.pausedOnlyForHourlyLimit())) &&
+            runningOrHourlyDown &&
             settings.listenerConnected &&
             (licensed || !isActivationKind(state.activeAlertKind))
         ) {

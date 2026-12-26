@@ -772,4 +772,60 @@ class RobotAlertTriggersTest {
         assertNull(settings.takeNonHourlyAlertSignal())
         assertFalse(prefs.contains("op_alert_signal"))
     }
+
+    @Test fun `onListenerDisconnected with revoked permission and expired hourly pause alerts without releasing the pause`() {
+        val controller = Robolectric.buildService(WhatsAppNotificationService::class.java).create()
+        try {
+            val service = controller.get()
+            val pastResumeAt = System.currentTimeMillis() - 60_000L
+            prefs.edit()
+                .putBoolean("operational", true)
+                .putBoolean("paused", true)
+                .putBoolean("op_hourly_limit_paused", true)
+                .putLong("op_hourly_limit_resume_at", pastResumeAt)
+                .commit()
+            RobotWatchState(context).recordAlive(pastResumeAt - 60_000L, force = true)
+            service.listenerAccessReader = { false }
+
+            service.onListenerDisconnected()
+
+            assertEquals(RobotAlerts.TEXT_PERMISSAO, requireNotNull(posted()).bigText())
+            assertEquals("PERMISSAO", RobotWatchState(context).activeAlertKind)
+            assertTrue("pausa da hora vencida não deve ser liberada em onListenerDisconnected", prefs.getBoolean("paused", false))
+            assertTrue(prefs.getBoolean("op_hourly_limit_paused", false))
+        } finally {
+            controller.destroy()
+        }
+    }
+
+    @Test fun `handlePosted on unsupported Android with expired hourly pause does not release the pause`() {
+        val originalSdk = robotSdkIntProvider
+        val controller = Robolectric.buildService(WhatsAppNotificationService::class.java).create()
+        try {
+            val service = controller.get()
+            val pastResumeAt = System.currentTimeMillis() - 60_000L
+            prefs.edit()
+                .putBoolean("operational", true)
+                .putBoolean("paused", true)
+                .putBoolean("op_hourly_limit_paused", true)
+                .putLong("op_hourly_limit_resume_at", pastResumeAt)
+                .putString("diagnostic", MessagingSettings.HOURLY_LIMIT_DIAGNOSTIC)
+                .commit()
+            RobotWatchState(context).recordAlive(pastResumeAt - 60_000L, force = true)
+            robotSdkIntProvider = { 26 }
+
+            service.onNotificationPosted(sbn(9, "oi", System.currentTimeMillis()))
+
+            assertTrue("handlePosted não deve liberar pausa horária vencida", prefs.getBoolean("paused", false))
+            assertTrue(prefs.getBoolean("op_hourly_limit_paused", false))
+            assertEquals(MessagingSettings.HOURLY_LIMIT_DIAGNOSTIC, prefs.getString("diagnostic", null))
+
+            prefs.edit().putBoolean("paused", false).putBoolean("op_hourly_limit_paused", false).commit()
+            service.onNotificationPosted(sbn(10, "oi", System.currentTimeMillis()))
+            assertEquals(UNSUPPORTED_ANDROID_ROBOT_MESSAGE, prefs.getString("diagnostic", null))
+        } finally {
+            robotSdkIntProvider = originalSdk
+            controller.destroy()
+        }
+    }
 }

@@ -2,7 +2,10 @@ package com.barberflow.app.messaging
 
 import android.app.Application
 import android.content.Context
+import android.content.ContextWrapper
+import android.content.SharedPreferences
 import com.barberflow.app.BuildConfig
+import java.util.concurrent.atomic.AtomicInteger
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -183,5 +186,55 @@ class StoppedWithoutWarningTest {
         assertFalse(watch.getBoolean("listener_last_known_connected", false))
         StoppedWithoutWarning.onAppCreate(context, version + 1, at + 3_000L)
         assertFalse("atualização de versão limpa keepAlivePermanentFailure", state.keepAlivePermanentFailure)
+    }
+
+    @Test fun `expired hourly pause on app create is not released and does not count as stop without warning`() {
+        processDiesWhileConnected()
+        val prefs = context.getSharedPreferences("messaging_safety", Context.MODE_PRIVATE)
+        prefs.edit()
+            .putBoolean("operational", true)
+            .putBoolean("paused", true)
+            .putBoolean("op_hourly_limit_paused", true)
+            .putLong("op_hourly_limit_resume_at", at - 60_000L)
+            .commit()
+        RobotWatchState(context).recordAlive(at - 120_000L, force = true)
+
+        val commitCalls = AtomicInteger(0)
+        val spyContext = object : ContextWrapper(context) {
+            override fun getApplicationContext(): Context = this
+            override fun getSharedPreferences(name: String?, mode: Int): SharedPreferences {
+                val delegate = context.getSharedPreferences(name, mode)
+                return object : SharedPreferences by delegate {
+                    override fun edit(): SharedPreferences.Editor {
+                        val editor = delegate.edit()
+                        return object : SharedPreferences.Editor by editor {
+                            override fun putLong(key: String?, value: Long): SharedPreferences.Editor = apply { editor.putLong(key, value) }
+                            override fun putString(key: String?, value: String?): SharedPreferences.Editor = apply { editor.putString(key, value) }
+                            override fun putBoolean(key: String?, value: Boolean): SharedPreferences.Editor = apply { editor.putBoolean(key, value) }
+                            override fun putInt(key: String?, value: Int): SharedPreferences.Editor = apply { editor.putInt(key, value) }
+                            override fun putFloat(key: String?, value: Float): SharedPreferences.Editor = apply { editor.putFloat(key, value) }
+                            override fun putStringSet(key: String?, values: MutableSet<String>?): SharedPreferences.Editor = apply { editor.putStringSet(key, values) }
+                            override fun clear(): SharedPreferences.Editor = apply { editor.clear() }
+                            override fun remove(key: String?): SharedPreferences.Editor = apply { editor.remove(key) }
+                            override fun apply() {
+                                editor.apply()
+                            }
+                            override fun commit(): Boolean {
+                                commitCalls.incrementAndGet()
+                                return editor.commit()
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        StoppedWithoutWarning.onAppCreate(spyContext, version, at + 1_000L)
+
+        assertEquals("onAppCreate não pode liberar pausa horária com commit()", 0, commitCalls.get())
+        assertEquals("morte durante pausa da hora não conta como parada sem aviso", 0, StoppedWithoutWarning.read(context).total)
+        assertFalse(watch.getBoolean("listener_last_known_connected", true))
+        assertTrue(prefs.getBoolean("paused", false))
+        assertTrue(prefs.getBoolean("op_hourly_limit_paused", false))
     }
 }

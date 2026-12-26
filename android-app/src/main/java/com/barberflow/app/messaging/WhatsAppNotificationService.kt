@@ -1107,7 +1107,7 @@ class WhatsAppNotificationService : NotificationListenerService() {
         if (serviceDestroyed || fatalPauseFailed) return null
         val current = operationalDispatcher ?: return null
         if (!current.isClosed) return current
-        if (!current.isFatalHandled || settings.paused) return current
+        if (!current.isFatalHandled || settings.pausedAsStored) return current
         createOperationalDispatcher().also { operationalDispatcher = it }
     }
 
@@ -1187,8 +1187,14 @@ class WhatsAppNotificationService : NotificationListenerService() {
             // O celular tirou a permissão de ler as mensagens: sem ela o Android não religa nada sozinho, então avisa já.
             // Robô pausado pela dona ou nunca ligado: não há o que avisar. A pausa da hora volta sozinha: ali avisa.
             try {
-                if (settings.operationalEnabled && (!settings.paused || settings.pausedOnlyForHourlyLimit())) {
-                    RobotAlerts(applicationContext).raise(RobotAlertKind.PERMISSAO) { settings.alertStillApplies(RobotAlertKind.PERMISSAO) }
+                // Lê sem `operationalLock` nem liberação horária com `.commit()` na thread principal; lê o limite da hora
+                // antes de `pausedAsStored` para não perder uma expiração concorrente.
+                val hourlyPause = settings.pausedOnlyForHourlyLimitAsStored
+                if (settings.operationalEnabled && (!settings.pausedAsStored || hourlyPause)) {
+                    RobotAlerts(applicationContext).raise(RobotAlertKind.PERMISSAO) {
+                        val hourlyNow = settings.pausedOnlyForHourlyLimitAsStored
+                        settings.operationalEnabled && (!settings.pausedAsStored || hourlyNow) && !settings.listenerConnected
+                    }
                 }
             } catch (error: RuntimeException) {
                 Log.w("BarberFlow", "Aviso de permissão não entregue: ${error.javaClass.simpleName}")
@@ -1216,7 +1222,7 @@ class WhatsAppNotificationService : NotificationListenerService() {
             val watchState = RobotWatchState(applicationContext)
             watchState.disconnectedStrikes = 0
             deliverPendingAlert()
-            RobotAlerts(applicationContext).clearIfRunning(settings)
+            RobotAlerts(applicationContext).clearIfRunning(settings, storedOnly = true)
             if (settings.operationalEnabled) {
                 BlindWindowNotice(applicationContext, now = { clock() }).retryPending()
             }
@@ -1254,7 +1260,7 @@ class WhatsAppNotificationService : NotificationListenerService() {
         if (settings.operationalEnabled) {
             if (value.notification.flags and Notification.FLAG_GROUP_SUMMARY != 0) return
             if (!isAndroidSupportedForRobot()) {
-                if (!settings.paused) {
+                if (!settings.pausedAsStored) {
                     settings.diagnostic(UNSUPPORTED_ANDROID_ROBOT_MESSAGE)
                 }
                 return
@@ -1262,7 +1268,7 @@ class WhatsAppNotificationService : NotificationListenerService() {
             val batch = try { OperationalNotificationParser.parse(value.packageName, serial(value.user), value.notification) }
             catch (_: RuntimeException) { null }
             if (batch == null) {
-                if (!settings.paused) {
+                if (!settings.pausedAsStored) {
                     val style = try {
                         NotificationCompat.MessagingStyle.extractMessagingStyleFromNotification(value.notification)
                     } catch (_: RuntimeException) {

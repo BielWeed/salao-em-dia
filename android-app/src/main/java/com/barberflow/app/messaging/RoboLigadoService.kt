@@ -62,12 +62,23 @@ class RoboLigadoService : Service() {
         background(
             Runnable {
                 try {
-                    if (!robotShouldRun(applicationContext)) {
+                    val settings = MessagingSettings(applicationContext)
+                    val operational = settings.operationalEnabled
+                    val allowedByPause = operational && robotShouldRunForPause(settings)
+                    if (!allowedByPause) {
+                        // `stopSelfResult(startId)` só para se ESTE início ainda é o último. Se um início mais novo
+                        // chegou enquanto a conferência rodava, devolve `false` e o serviço segue intacto.
+                        // Pausa manual/de segurança ou robô desligado NÃO marcam parada por licença.
+                        if (stopper(this, startId)) {
+                            ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
+                            activeInstance.compareAndSet(this, null)
+                        }
+                    } else if (!robotLicenseProvider(applicationContext)) {
                         // `stopSelfResult(startId)` só para se ESTE início ainda é o último. Se um início mais novo
                         // chegou enquanto a licença era lida (a dona ativou e ligou o robô), devolve `false` e o
                         // serviço segue, com o primeiro plano do início novo intacto: `stopSelf()` cego o derrubava.
                         if (stopper(this, startId)) {
-                            if (MessagingSettings(applicationContext).operationalEnabled) {
+                            if (settings.operationalEnabled) {
                                 val watchState = RobotWatchState(applicationContext)
                                 watchState.keepAliveStoppedForUnconfirmedClock =
                                     RobotWatchdog.expiredByUnconfirmedClock(applicationContext)
