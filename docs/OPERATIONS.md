@@ -20,7 +20,7 @@ Métricas são locais e desligadas inicialmente. Consentimento habilita contagen
 
 ## Exportação diagnóstica
 
-A tela **Instalação › Funcionamento** apresenta o estado do robô, o último aviso registrado, **Horário da agenda** e, dentro do cartão recolhido **Ferramentas de suporte**, permissões, ativação/licença local, estado da automação, consentimentos (operacional e teste) e contagens da `outbox`. “Salvar diagnóstico sem dados pessoais” grava somente versões, estados booleanos e contagens, sem conteúdo, nomes, telefones, identificadores ou tokens. O destino é escolhido pelo operador; nenhum upload é feito. A exportação JSON de **Instalação › Cópia de segurança** contém dados comerciais e vínculos e modelos de mensagem: **não deve ser tratada como diagnóstico anonimizado** nem enviada integralmente ao suporte.
+A tela **Instalação › Funcionamento** apresenta o estado do robô, o último aviso registrado, **Horário da agenda** e, dentro do cartão recolhido **Ferramentas de suporte**, permissões, ativação/licença local, estado da automação, consentimentos (operacional e teste) e contagens da `outbox`. “Salvar diagnóstico sem dados pessoais” grava somente versões, estados booleanos e contagens, sem conteúdo, nomes, telefones, identificadores ou tokens. O destino é escolhido pelo operador; nenhum upload é feito. A exportação JSON de **Instalação › Cópia de segurança** contém dados comerciais, vínculos e modelos de mensagem: **não deve ser tratada como diagnóstico anonimizado** nem enviada integralmente ao suporte.
 
 ## Acompanhamento e histórico
 

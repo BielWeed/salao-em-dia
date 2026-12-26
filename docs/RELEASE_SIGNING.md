@@ -30,7 +30,7 @@ $env:SALAO_EM_DIA_RELEASE_DIR = "$env:USERPROFILE\Documents\SalaoEmDia-Licencas"
 
 A variante Play gera `android-app-play-release.aab` e exige `release.keystore`/`keystore.properties`, mas dispensa `chave-atualizacao.pub`.
 
-**Atenção ao rodar testes localmente:** `:android-app:testDebugUnitTest` local roda a suíte inteira sem fatiamento (no CI ela é dividida por `TEST_GRUPO`, `TEST_SHARD` e `TEST_SHARDS`, como em `.github/workflows/ci.yml`). A trava de keystore Release (`SALAO_EM_DIA_RELEASE_DIR` e, no APK direto, `chave-atualizacao.pub`) exige apenas tarefas de empacotamento, assinatura, instalação ou publicação `Release` (como `assembleRelease` e `bundleRelease`), e não `check`, `test` ou `lintVitalRelease`.
+**Atenção ao rodar testes localmente:** `:android-app:testDebugUnitTest` local roda a suíte inteira sem fatiamento (no CI ela é dividida por `TEST_GRUPO`, `TEST_SHARD` e `TEST_SHARDS`, como em `.github/workflows/ci.yml`). A trava de keystore Release (`SALAO_EM_DIA_RELEASE_DIR` e, no APK direto, `chave-atualizacao.pub` ou `SALAO_EM_DIA_UPDATE_PUBLIC_KEY`) é acionada por tarefas de empacotamento, assinatura, instalação ou publicação `Release` (como `assembleRelease` e `bundleRelease`), e não por `check`, `test` ou `lintVitalRelease`.
 
 **4. Conferir a assinatura e registrar o hash.**
 
