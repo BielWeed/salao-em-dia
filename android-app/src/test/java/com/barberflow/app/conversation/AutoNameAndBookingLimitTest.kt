@@ -285,9 +285,11 @@ class AutoNameAndBookingLimitTest {
             "Corte", "Corte e barba", "corte social", "Barba", "Cabelo e barba", "Sobrancelha", "Cortar o cabelo",
             "Unha", "As unhas", "Fazer as unhas", "Fazer a unha", "Só as unhas", "Pé e mão", "Mão e pé", "Pés e mãos", "As mãos", "Os pés", "Fazer o pé",
             "Fazer pé e mão", "Manicure e pedicure", "Francesinha", "Banho de gel", "Lavar o cabelo", "Extensão de cílios", "Designer de unhas",
+            "Fazer o pé hoje", "Só pé", "Pé e a mão", "Manutenção", "Manutenção de unha", "Fibra de vidro", "Blindagem", "Make", "Fazer make",
+            "Morena iluminada", "Reconstrução", "Cronograma capilar", "Design", "Design sobrancelha", "Lash lifting", "Volume brasileiro",
             "Escova", "Uma escova", "Fazer uma escova", "Escova progressiva", "Progressiva", "Sobrancelhas", "Mechas", "Luzes", "Pintar o cabelo",
             "Hidratação", "Depilação", "Fazer o buço", "Limpeza de pele", "Maquiagem", "Penteado", "Retoque de raiz",
-            "Fazer a barba", "Só corte", "Só a barba", "Um corte", "Horários disponíveis", "Eu quero cortar", "Pra cortar", "Tem horário hoje", "Tem vaga", "Vaga pra hoje",
+            "Fazer a barba", "Só corte", "Só a barba", "Só um corte", "Fazer um corte", "Um corte", "Horários disponíveis", "Eu quero cortar", "Pra cortar", "Tem horário hoje", "Tem vaga", "Vaga pra hoje",
             "Pode ser hoje", "Dá pra marcar", "Hoje", "Hoje à tarde", "Amanhã", "Amanhã de manhã", "Agora", "Sábado", "Sábado de manhã",
             "Terça-feira", "sexta feira", "Na terça", "No domingo", "Pra hoje", "De manhã", "À tarde", "Mais tarde", "Quanto custa",
             "Quanto é o corte", "Qual o valor", "Onde fica", "Que horas abre", "Aceita pix", "Sou cliente", "Eu já sou cliente", "Já corto aí",
@@ -301,13 +303,36 @@ class AutoNameAndBookingLimitTest {
 
     @Test fun `parseClientName keeps real names that look like salon words`() {
         listOf(
-            "Ana Penteado", "Cunha", "Luz", "Luzia", "Luzinete", "Escobar", "Pérola", "Pê", "Pê Silva", "Henrique", "Heloísa", "Lavínia", "Peter", "Pietra", "Maomé", "Manuela", "Umbelina Luzes",
+            "Ana Penteado", "Cunha", "Luz", "Luzia", "Luzinete", "Escobar", "Pérola", "Pê", "Pê Silva", "Henrique", "Henna", "Morena", "Manhães", "Heloísa", "Lavínia", "Peter", "Pietra", "Maomé", "Manuela", "Umbelina Luzes",
             "Minho", "Meury", "Asafe", "Osmar", "Uma", "João Barba", "Bárbara", "Barbosa", "Maria Beleza", "Pedro Corte Real", "Corte Real", "Nô Souza", "Ná Ozzetti", "Sô Zé", "Só Pedro", "Cortez", "Domingos", "Domingo Silva",
             "João Da Quinta", "Quinta", "Terça", "Salvador", "Salvina", "Bento", "Horácio", "Manhães", "Temer", "Temístocles", "Falabella",
             "Fala", "Pedro Sabino", "Eunice", "Euclides", "Jairo", "Jandira", "Dalva", "Dayane", "Noel", "Noah", "Natan", "Nadir", "Paraíso",
             "Quênia", "Quésia", "Umberto", "Umbelina", "Sofia", "Soraia", "Tales", "Tainá", "Kaká", "De Paula", "Da Silva", "Do Carmo", "Ondina", "Agostinho", "Pilar",
         ).forEach { assertEquals(it, parseClientName(it)) }
         assertEquals("Corte-real", parseClientName("Corte-Real"))
+    }
+
+    @Test fun `parseClientName accepts the curly apostrophe of the iPhone and the name after pode chamar de`() {
+        assertEquals("D'ávila", parseClientName("D\u2019Ávila"))
+        assertEquals("Joana Sant'ana", parseClientName("Joana Sant\u2019Ana"))
+        assertEquals(parseClientName("D'Ávila"), parseClientName("D\u2018Ávila"))
+        assertEquals(parseClientName("D'Ávila"), parseClientName("D\u00B4Ávila"))
+        assertEquals(parseClientName("D'Ávila"), parseClientName("D`Ávila"))
+        assertEquals("Bia", parseClientName("Pode chamar de Bia"))
+        assertEquals("Maria", parseClientName("Eu chamo Maria"))
+        assertEquals("Maria Clara", parseClientName("Chamo Maria Clara"))
+        assertNull(parseClientName("Pode chamar de"))
+        assertNull(parseClientName("Pode chamar de manhã"))
+        assertNull(parseClientName("Eu chamo depois"))
+        assertNull(parseClientName("Pode ser sexta"))
+    }
+
+    @Test fun `parseClientName rejects more openings that are not a name`() {
+        listOf(
+            "Oie", "Oiee", "Oii", "Valores", "Preços", "Tabela de preços", "Segunda", "Quarta", "Sexta à tarde", "Agendamento", "Encaixe",
+            "Posso marcar",
+        ).forEach { assertNull("resposta que não é nome: '$it'", parseClientName(it)) }
+        listOf("Oier", "Valoria", "Terça", "Quinta", "Sextílio", "Possidônio", "Segundo").forEach { assertEquals(it, parseClientName(it)) }
     }
 
     @Test fun `parseClientName rejects commands intents digits and more than four words while accepting real names`() {
