@@ -325,8 +325,8 @@ class AutoNameAndBookingLimitTest {
 
     @Test fun `parseClientName rejects holiday wishes and keeps names that look like them`() {
         listOf(
-            "Feliz ano novo!", "FELIZ ANO NOVO", "🎉 Feliz ano novo 🎉", "Feliz ano novo pra você", "Um feliz ano novo",
-            "Feliz Natal", "Boas festas!", "Bom ano novo", "Ótimo ano novo", "Próspero ano novo", "Boa virada",
+            "Feliz ano novo!", "FELIZ ANO NOVO", "🎉 Feliz ano novo 🎉", "Um feliz ano novo", "Te desejo feliz natal",
+            "Feliz Natal", "Boas festas!", "Bom ano novo", "Ótimo ano novo", "Próspero ano novo", "Boa virada", "Boas entradas",
         ).forEach { assertNull("voto de festa não é nome: '$it'", parseClientName(it)) }
 
         listOf("Feliz", "Maria Feliz", "Feliz Santos", "Natália", "Anoar", "Natal Silva", "Bom Jesus").forEach {
