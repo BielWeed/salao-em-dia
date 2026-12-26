@@ -419,7 +419,7 @@ class ActivationController internal constructor(
     private fun seenInstant(): Instant = Instant.ofEpochMilli(seen.get())
 
     private suspend fun ensureClockLoaded() {
-        if (!state.initialized) {
+        if (!state.initialized || state.storageProblem || persistedSeen == 0L) {
             withContext(Dispatchers.IO) { loadClock() }
         }
     }

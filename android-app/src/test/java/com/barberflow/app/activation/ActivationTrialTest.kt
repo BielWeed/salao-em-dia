@@ -633,4 +633,32 @@ class ActivationTrialTest {
         assertEquals(ActivationResult.TRIAL_EXPIRED, cPerm.activate(trial(issuedAt = t0, days = 7)))
         assertEquals(futureClock, permClockStore.value)
     }
+
+    @Test fun activateAfterTransientClockReadFailure_reloadsClockAndRefusesExpiredTrial() = runBlocking {
+        val futureClock = t0.plus(Duration.ofDays(10))
+
+        // 1) initialize() saudável para store, mas clockStore.read() falhou transitoriamente (persistedSeen == 0L).
+        val store1 = SharedStore()
+        val clockStore1 = FakeClockStore(futureClock).apply { readFails = true }
+        val c1 = controller(store1, clockStore1)
+        c1.initialize()
+        clockStore1.readFails = false
+        assertEquals(ActivationResult.TRIAL_EXPIRED, c1.activate(trial(issuedAt = t0, days = 7)))
+        assertEquals(0, store1.writes)
+        assertEquals(0, clockStore1.writes)
+        assertEquals(futureClock, clockStore1.value)
+
+        // 2) initialize() com falha transitória em store.read() (storageProblem == true) e clockStore.read().
+        val store2 = SharedStore().apply { readFails = true }
+        val clockStore2 = FakeClockStore(futureClock).apply { readFails = true }
+        val c2 = controller(store2, clockStore2)
+        c2.initialize()
+        assertEquals(ActivationProblem.STORAGE, c2.view().problem)
+        store2.readFails = false
+        clockStore2.readFails = false
+        assertEquals(ActivationResult.TRIAL_EXPIRED, c2.activate(trial(issuedAt = t0, days = 7)))
+        assertEquals(0, store2.writes)
+        assertEquals(0, clockStore2.writes)
+        assertEquals(futureClock, clockStore2.value)
+    }
 }
