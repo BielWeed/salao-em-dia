@@ -317,10 +317,10 @@ internal object RobotWatchdog {
         if (batteryFree == true) BatteryReminder.cancel(app)
         // Algum aviso que ficou gravado sem ninguém entregar (o processo morreu entre a pausa e o aviso).
         RobotAlerts(app).drain(settings)
-        // Parado pelas 3 falhas: o sinal do aviso é consumido uma vez só e a bandeja some no reinício do celular, então um
+        // Parado por segurança: o sinal do aviso é consumido uma vez só e a bandeja some no reinício do celular, então um
         // aviso que não saiu (permissão ou canal bloqueados na hora) ou que se perdeu fica sem ninguém para refazê-lo.
         // `raise` não reposta o aviso que já está ativo, então isto só age quando ele de fato falta.
-        if (settings.pausedForFailures()) {
+        if (settings.stoppedForSafety()) {
             RobotAlerts(app).raise(RobotAlertKind.FALHAS) { settings.alertStillApplies(RobotAlertKind.FALHAS) }
         }
         if (settings.listenerConnected) {

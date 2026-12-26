@@ -402,6 +402,7 @@ class RobotAlertTriggersTest {
             service.closeOperationalDispatcherForTest() // fila indisponível com serviço ainda vivo
             service.onNotificationPosted(sbn(2, "oi", System.currentTimeMillis()))
             assertTrue(settings().paused)
+            assertTrue("a parada fica marcada: o vigia refaz o aviso que se perder", settings().stoppedForSafety())
             assertEquals(RobotAlerts.TEXT_FALHAS, requireNotNull(posted()).bigText())
         } finally {
             controller.destroy()

@@ -172,6 +172,74 @@ class RobotWatchdogBordasTest {
         assertNull("pausa da dona não é queda por falhas", alert())
     }
 
+    @Test fun `after a reboot the alert of a fatal safety stop is raised again while the robot is still stopped`() {
+        val settings = MessagingSettings(context)
+        settings.setListenerConnected(true)
+        assertTrue(settings.pauseForSafety())
+        assertTrue(RobotAlerts(context).raise(RobotAlertKind.FALHAS) { settings.alertStillApplies(RobotAlertKind.FALHAS) })
+        notifications.cancelAll() // o Android esvazia a bandeja ao reiniciar
+
+        RobotWatchdogReceiver().onReceive(context, Intent(Intent.ACTION_BOOT_COMPLETED))
+        RobotWatchdog.run(context)
+
+        val raised = requireNotNull(alert())
+        assertEquals(RobotAlerts.TEXT_FALHAS, raised.extras.getCharSequence(Notification.EXTRA_BIG_TEXT).toString())
+    }
+
+    @Test fun `a fatal safety stop whose alert never went out is raised by the watchdog`() {
+        // O processo morreu entre gravar a pausa e postar o aviso, ou as notificações estavam bloqueadas na hora.
+        MessagingSettings(context).apply { setListenerConnected(true); pauseForSafety() }
+        assertNull(alert())
+
+        RobotWatchdog.run(context)
+
+        assertNotNull(alert())
+    }
+
+    @Test fun `a fatal error on a robot the owner had paused stays silent, and so does a pause the owner made after a safety stop`() {
+        val settings = MessagingSettings(context)
+        settings.setListenerConnected(true)
+        settings.setPausedByOwner(context, true)
+        assertFalse(settings.pauseForSafety())
+        RobotWatchdog.run(context)
+        assertNull("a dona já tinha pausado", alert())
+
+        settings.setPausedByOwner(context, false)
+        assertTrue(settings.pauseForSafety())
+        settings.setPausedByOwner(context, false)
+        settings.setPausedByOwner(context, true)
+        RobotWatchdog.run(context)
+        assertNull("religou e pausou: a parada de segurança acabou", alert())
+    }
+
+    @Test fun `a second fatal error keeps the safety stop marked, and turning the robot off erases it`() {
+        val settings = MessagingSettings(context)
+        settings.setListenerConnected(true)
+        settings.pauseForSafety()
+        assertFalse("já estava parado", settings.pauseForSafety())
+        RobotWatchdog.run(context)
+        assertNotNull(alert())
+
+        notifications.cancelAll()
+        RobotAlerts(context).forgetAfterReboot()
+        settings.operationalEnabled = false
+        settings.operationalEnabled = true // religado do zero: pausado porque a dona ainda não ligou
+        RobotWatchdog.run(context)
+        assertNull(alert())
+    }
+
+    @Test fun `a failed restore gives the safety stop back`() {
+        val settings = MessagingSettings(context)
+        settings.setListenerConnected(true)
+        settings.pauseForSafety()
+        val undo = settings.pauseForMaintenance()
+        undo()
+
+        RobotWatchdog.run(context)
+
+        assertNotNull("a restauração falhou: o robô segue parado por segurança", alert())
+    }
+
     @Test fun `a boot count that changed since the last start forgets the recorded stop alert even without a boot broadcast`() {
         StoppedWithoutWarning.bootCountProvider = { 7 }
         StoppedWithoutWarning.onAppCreate(context, 12)

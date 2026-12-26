@@ -530,11 +530,12 @@ class RobotWatchdogTest {
         MessagingSettings(context).pauseForSafety()
         repeat(3) { RobotWatchdog.run(context) }
         assertEquals("só religa, em silêncio", 3, rebinds)
-        assertNull(alert())
+        assertEquals("o aviso é o da parada, não o de queda", "FALHAS", RobotWatchState(context).activeAlertKind)
 
         grantListener(false)
         repeat(2) { RobotWatchdog.run(context) }
-        assertNull(alert())
+        assertEquals("FALHAS", RobotWatchState(context).activeAlertKind)
+        assertEquals(RobotAlerts.TEXT_FALHAS, requireNotNull(alert()).extras.getCharSequence(Notification.EXTRA_BIG_TEXT).toString())
     }
 
     // ---------- o receptor ----------

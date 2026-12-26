@@ -1162,7 +1162,7 @@ class WhatsAppNotificationService : NotificationListenerService() {
                 if (serviceDestroyed) return
                 if (dispatcher == null || dispatcher.isClosed) {
                     if (!settings.paused) {
-                        settings.paused = true
+                        settings.pauseForSafety()
                         settings.diagnostic("Pausado: fila operacional indisponível.")
                         // Pausa de segurança que a dona não fez: avisa. Já fora da trava (o setter terminou).
                         RobotAlerts(applicationContext).raise(RobotAlertKind.FALHAS)
