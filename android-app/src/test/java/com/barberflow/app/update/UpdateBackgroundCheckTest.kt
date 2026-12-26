@@ -1216,6 +1216,117 @@ class UpdateBackgroundCheckTest {
         assertEquals(1, alarms().size)
     }
 
+    @Test(timeout = 30_000)
+    fun `notifyIfNew rejects stale manifest stamp below persisted watermark under lock`() {
+        val v1 = verified(installedVersion + 1)
+        assertTrue(store.admitManifestIssuedAt(3_000L))
+
+        assertFalse(
+            "carimbo menor que a marca d'água não pode postar aviso",
+            UpdateNotification(context).notifyIfNew(v1, installedVersion, manifestIssuedAt = 2_000L),
+        )
+        assertNull(updateNotification())
+        assertEquals(0, store.readLastNotifiedVersionCode())
+
+        assertTrue(
+            "carimbo igual à marca d'água pode postar aviso",
+            UpdateNotification(context).notifyIfNew(v1, installedVersion, manifestIssuedAt = 3_000L),
+        )
+        assertNotNull(updateNotification())
+        assertEquals(v1.versionCode, store.readLastNotifiedVersionCode())
+    }
+
+    @Test(timeout = 30_000)
+    fun `notifyIfNew with requireActiveOffer rejects withdrawn or replaced offer and waits for scopeLock`() {
+        val v7 = verified(installedVersion + 1)
+        val v8 = verified(installedVersion + 2)
+
+        // 1) Cache vazio (oferta retirada): requireActiveOffer bloqueia notificação.
+        assertFalse(
+            UpdateNotification(context).notifyIfNew(v7, installedVersion, 2_000L, requireActiveOffer = true),
+        )
+        assertNull(updateNotification())
+
+        // 2) Cache substituído por v8: requireActiveOffer bloqueia aviso obsoleto da v7.
+        store.writeCachedUpdate(v8, 3_000L)
+        assertFalse(
+            UpdateNotification(context).notifyIfNew(v7, installedVersion, 3_000L, requireActiveOffer = true),
+        )
+        assertNull(updateNotification())
+
+        // 3) Retirada segurando scopeLock: notifyIfNew bloqueia até a retirada soltar a trava e então não posta.
+        store.writeCachedUpdate(v7, 4_000L)
+        var notifyResult = true
+        var notifyThread: Thread? = null
+        UpdateRuntime.withScopeLockForTest {
+            notifyThread = Thread {
+                notifyResult = UpdateNotification(context).notifyIfNew(
+                    v7,
+                    installedVersion,
+                    4_000L,
+                    requireActiveOffer = true,
+                )
+            }.also { it.start() }
+            val deadline = System.currentTimeMillis() + 5_000L
+            while (notifyThread!!.state != Thread.State.BLOCKED && notifyThread!!.isAlive && System.currentTimeMillis() < deadline) {
+                Thread.sleep(5)
+            }
+            assertEquals("notifyIfNew deve esperar scopeLock", Thread.State.BLOCKED, notifyThread!!.state)
+            assertTrue(UpdateRuntime.publishBackgroundNoUpdate(context, readingIssuedAt = 5_000L))
+        }
+        notifyThread!!.join(5_000L)
+        assertFalse("após retirada sob scopeLock não pode postar aviso", notifyResult)
+        assertNull(updateNotification())
+        assertEquals(0, store.readLastNotifiedVersionCode())
+    }
+
+    @Test(timeout = 30_000)
+    fun `runIfDue does not post notification or overwrite up_to_date diagnostic when withdrawal wins before notifyIfNew`() {
+        val v7 = verified(installedVersion + 1)
+
+        // Cenário A: retirada acontece antes de admitReading/publishBackgroundUpdate aceitar v7.
+        UpdateBackgroundCheck.manifestReader = { _, _, _ ->
+            assertTrue(UpdateRuntime.publishBackgroundNoUpdate(context, readingIssuedAt = 5_000L))
+            store.writeLastBackgroundDiagnostic("up_to_date")
+            ManifestReading(v7, 2_000L)
+        }
+        assertFalse(UpdateBackgroundCheck.runIfDue(context))
+        assertNull(updateNotification())
+        assertEquals("stale_manifest", store.readLastBackgroundDiagnostic())
+        assertEquals(0, store.readLastNotifiedVersionCode())
+
+        // Cenário B: retirada concorre durante a entrega da notificação -> ordem de trava scopeLock -> LOCK garante
+        // que a notificação entregue seja imediatamente cancelada pela retirada e o diagnóstico não vire available.
+        setUp()
+        var withdrawalThread: Thread? = null
+        val posted = AtomicInteger(0)
+        UpdateBackgroundCheck.manifestReader = { _, _, _ -> ManifestReading(v7, 6_000L) }
+        UpdateBackgroundCheck.notificationNotifier = { id, notification ->
+            posted.incrementAndGet()
+            notifications.notify(id, notification)
+            withdrawalThread = Thread {
+                if (UpdateRuntime.publishBackgroundNoUpdate(context, readingIssuedAt = 7_000L)) {
+                    UpdateNotification(context).clearIfWithdrawn(installedVersion, 7_000L)
+                    store.writeLastBackgroundDiagnostic("up_to_date")
+                }
+            }.also { it.start() }
+            val deadline = System.currentTimeMillis() + 5_000L
+            while (withdrawalThread!!.state != Thread.State.BLOCKED && withdrawalThread!!.isAlive && System.currentTimeMillis() < deadline) {
+                Thread.sleep(5)
+            }
+            assertEquals("retirada deve aguardar fim da entrega sob scopeLock", Thread.State.BLOCKED, withdrawalThread!!.state)
+        }
+
+        assertTrue(UpdateBackgroundCheck.runIfDue(context))
+        withdrawalThread!!.join(5_000L)
+        assertEquals(1, posted.get())
+        assertNull("retirada após soltar trava deve cancelar o aviso recém-postado", updateNotification())
+        assertTrue(store.isNotificationCleared())
+        assertEquals(7_000L, store.readLastNotifiedWithdrawnIssuedAt())
+        assertNull(store.readCachedUpdate())
+        assertEquals("up_to_date", store.readLastBackgroundDiagnostic())
+    }
+
     private class FakeConnection(
         private val code: Int,
         private val body: String,

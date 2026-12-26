@@ -222,9 +222,19 @@ internal object UpdateBackgroundCheck {
                     val readingStamp = reading?.issuedAt ?: ManifestReading.UNKNOWN_ISSUED_AT
                     val accepted = UpdateRuntime.publishBackgroundUpdate(appContext, validCandidate, readingStamp)
                     if (accepted) {
-                        backgroundStore.commitSuccess(nowMs)
-                        runCatching { store.writeLastBackgroundDiagnostic("available:${validCandidate.versionCode}") }
-                        notifications.notifyIfNew(validCandidate, installedVersion, readingStamp)
+                        val notified = notifications.notifyIfNew(
+                            validCandidate,
+                            installedVersion,
+                            readingStamp,
+                            requireActiveOffer = true,
+                        )
+                        UpdateRuntime.withOfferStateLock {
+                            if (UpdateRuntime.isActiveNonWithdrawnOfferLocked(appContext, validCandidate, readingStamp)) {
+                                backgroundStore.commitSuccess(nowMs)
+                                runCatching { store.writeLastBackgroundDiagnostic("available:${validCandidate.versionCode}") }
+                            }
+                        }
+                        notified
                     } else {
                         false
                     }

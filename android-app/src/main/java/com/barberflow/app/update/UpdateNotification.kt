@@ -50,39 +50,51 @@ internal class UpdateNotification(
         update: VerifiedUpdate,
         installedVersionCode: Int = UpdateRuntime.installedVersionCodeProvider(),
         manifestIssuedAt: Long = ManifestReading.UNKNOWN_ISSUED_AT,
-    ): Boolean = synchronized(LOCK) {
-        try {
-            if (update.versionCode <= installedVersionCode) return@synchronized false
-            if (!canPost()) return@synchronized false
-            val lastNotified = store.readLastNotifiedVersionCode()
-            val lastNotifiedIssuedAt = store.readLastNotifiedManifestIssuedAt()
-            val lastWithdrawnIssuedAt = store.readLastNotifiedWithdrawnIssuedAt()
-            val isNewerThanWithdrawn = lastWithdrawnIssuedAt <= ManifestReading.UNKNOWN_ISSUED_AT ||
-                manifestIssuedAt > lastWithdrawnIssuedAt
-            val isChannelRollback = update.versionCode < lastNotified &&
-                lastNotifiedIssuedAt > ManifestReading.UNKNOWN_ISSUED_AT &&
-                manifestIssuedAt >= lastNotifiedIssuedAt &&
-                isNewerThanWithdrawn
-            val isRepublishedAfterWithdrawal = update.versionCode == lastNotified &&
-                lastNotifiedIssuedAt > ManifestReading.UNKNOWN_ISSUED_AT &&
-                lastWithdrawnIssuedAt > ManifestReading.UNKNOWN_ISSUED_AT &&
-                manifestIssuedAt > lastWithdrawnIssuedAt &&
-                manifestIssuedAt > lastNotifiedIssuedAt
-            if (update.versionCode <= lastNotified && !isChannelRollback && !isRepublishedAfterWithdrawal) {
-                return@synchronized false
+        requireActiveOffer: Boolean = false,
+    ): Boolean = UpdateRuntime.withOfferStateLock {
+        synchronized(LOCK) {
+            try {
+                if (update.versionCode <= installedVersionCode) return@synchronized false
+                val watermark = store.readMaxManifestIssuedAt()
+                if (manifestIssuedAt > ManifestReading.UNKNOWN_ISSUED_AT && manifestIssuedAt < watermark) {
+                    return@synchronized false
+                }
+                if (requireActiveOffer &&
+                    !UpdateRuntime.isActiveNonWithdrawnOfferLocked(context, update, manifestIssuedAt)
+                ) {
+                    return@synchronized false
+                }
+                if (!canPost()) return@synchronized false
+                val lastNotified = store.readLastNotifiedVersionCode()
+                val lastNotifiedIssuedAt = store.readLastNotifiedManifestIssuedAt()
+                val lastWithdrawnIssuedAt = store.readLastNotifiedWithdrawnIssuedAt()
+                val isNewerThanWithdrawn = lastWithdrawnIssuedAt <= ManifestReading.UNKNOWN_ISSUED_AT ||
+                    manifestIssuedAt > lastWithdrawnIssuedAt
+                val isChannelRollback = update.versionCode < lastNotified &&
+                    lastNotifiedIssuedAt > ManifestReading.UNKNOWN_ISSUED_AT &&
+                    manifestIssuedAt >= lastNotifiedIssuedAt &&
+                    isNewerThanWithdrawn
+                val isRepublishedAfterWithdrawal = update.versionCode == lastNotified &&
+                    lastNotifiedIssuedAt > ManifestReading.UNKNOWN_ISSUED_AT &&
+                    lastWithdrawnIssuedAt > ManifestReading.UNKNOWN_ISSUED_AT &&
+                    manifestIssuedAt > lastWithdrawnIssuedAt &&
+                    manifestIssuedAt > lastNotifiedIssuedAt
+                if (update.versionCode <= lastNotified && !isChannelRollback && !isRepublishedAfterWithdrawal) {
+                    return@synchronized false
+                }
+                ensureChannel()
+                // Canal desligado pelo dono: o Android descarta o aviso sem erro. Não marca a versão como avisada, para ela ser
+                // avisada se ele religar o canal.
+                if (RobotAlerts.isChannelBlocked(context, CHANNEL_ID)) return@synchronized false
+                val notification = buildNotification()
+                deliver(notification)
+                // Só grava depois de entregar: falha de permissão ou do sistema não queima o aviso da versão.
+                store.writeLastNotifiedVersionCode(update.versionCode, manifestIssuedAt)
+                true
+            } catch (error: Exception) {
+                Log.w(TAG, "aviso de nova versão não saiu: ${error.javaClass.simpleName}")
+                false
             }
-            ensureChannel()
-            // Canal desligado pelo dono: o Android descarta o aviso sem erro. Não marca a versão como avisada, para ela ser
-            // avisada se ele religar o canal.
-            if (RobotAlerts.isChannelBlocked(context, CHANNEL_ID)) return@synchronized false
-            val notification = buildNotification()
-            deliver(notification)
-            // Só grava depois de entregar: falha de permissão ou do sistema não queima o aviso da versão.
-            store.writeLastNotifiedVersionCode(update.versionCode, manifestIssuedAt)
-            true
-        } catch (error: Exception) {
-            Log.w(TAG, "aviso de nova versão não saiu: ${error.javaClass.simpleName}")
-            false
         }
     }
 

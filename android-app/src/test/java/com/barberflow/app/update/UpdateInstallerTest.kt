@@ -3,6 +3,8 @@ package com.barberflow.app.update
 import android.app.Application
 import android.app.PendingIntent
 import android.content.ComponentName
+import android.content.Context
+import android.content.ContextWrapper
 import android.content.Intent
 import android.content.pm.PackageInfo
 import android.content.pm.PackageInstaller
@@ -417,5 +419,175 @@ class UpdateInstallerTest {
         assertEquals(0L, store.readLastCheckMs())
         store.writeLastCheckMs(1_234_567_890L)
         assertEquals(1_234_567_890L, SharedPrefsUpdateCheckStore(app).readLastCheckMs())
+    }
+
+    @Test(timeout = 30_000)
+    fun `BAL race when panel pauses between check and startActivity marks confirmation for resume and opens once on return`() {
+        val nowMs = 1_800_000_000_000L
+        val sampleUpdate = VerifiedUpdate(
+            versionCode = 6,
+            versionName = "0.5.0",
+            downloadUrl = "https://github.com/BielWeed/bgod/releases/download/v0.5.0/app.apk",
+            sha256 = "a".repeat(64),
+            expiresAt = nowMs + 86_400_000L,
+        )
+        UpdateRuntime.clockMillis = { nowMs }
+        UpdateRuntime.installedVersionCodeProvider = { 5 }
+
+        // Subcaso 1: usuário sai/apaga a tela ENTRE o check e o retorno de startActivity (BAL silencioso no Android 10–16).
+        UpdateRuntime.onResumeInUpdatePanel(app)
+        UpdateRuntime.setAwaitingInstallForTest(sampleUpdate, sessionId = 91)
+        val pausingContext = object : ContextWrapper(app) {
+            override fun getApplicationContext(): Context = this
+            override fun startActivity(intent: Intent) {
+                // Simula o sistema pausando o painel enquanto startActivity do receiver é bloqueado silenciosamente.
+                UpdateRuntime.onPauseInUpdatePanel()
+            }
+        }
+        val broadcast1 = Intent(UpdateInstaller.ACTION_INSTALL_RESULT).apply {
+            putExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_PENDING_USER_ACTION)
+            putExtra(PackageInstaller.EXTRA_SESSION_ID, 91)
+            putExtra(Intent.EXTRA_INTENT, Intent("android.content.pm.action.CONFIRM_INSTALL.1"))
+        }
+        UpdateInstallReceiver().onReceive(pausingContext, broadcast1)
+        assertNull("startActivity do receiver não abriu a tela real", shadowOf(app).nextStartedActivity)
+
+        UpdateRuntime.onResumeInUpdatePanel(app)
+        val reopened1 = shadowOf(app).nextStartedActivity
+        assertNotNull("ao voltar ao UpdatePanel deve abrir a confirmação uma vez", reopened1)
+        assertEquals("android.content.pm.action.CONFIRM_INSTALL.1", reopened1.action)
+        UpdateRuntime.onResumeInUpdatePanel(app)
+        assertNull("não pode reabrir em loop", shadowOf(app).nextStartedActivity)
+
+        // Subcaso 2: ON_PAUSE chega logo após o receiver retornar sem exceção.
+        UpdateRuntime.setAwaitingInstallForTest(sampleUpdate, sessionId = 92)
+        val broadcast2 = Intent(UpdateInstaller.ACTION_INSTALL_RESULT).apply {
+            putExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_PENDING_USER_ACTION)
+            putExtra(PackageInstaller.EXTRA_SESSION_ID, 92)
+            putExtra(Intent.EXTRA_INTENT, Intent("android.content.pm.action.CONFIRM_INSTALL.2"))
+        }
+        UpdateInstallReceiver().onReceive(app, broadcast2)
+        assertNotNull(shadowOf(app).nextStartedActivity)
+
+        UpdateRuntime.onPauseInUpdatePanel()
+        UpdateRuntime.onResumeInUpdatePanel(app)
+        val reopened2 = shadowOf(app).nextStartedActivity
+        assertNotNull("ON_PAUSE após call do receiver reabre uma vez ao retornar", reopened2)
+        assertEquals("android.content.pm.action.CONFIRM_INSTALL.2", reopened2.action)
+        UpdateRuntime.onResumeInUpdatePanel(app)
+        assertNull("segunda retomada não reabre", shadowOf(app).nextStartedActivity)
+    }
+
+    @Test(timeout = 30_000)
+    fun `receiver restores persisted session after process death for pending user action and terminal failure`() {
+        val nowMs = 1_800_000_000_000L
+        val sampleUpdate = VerifiedUpdate(
+            versionCode = 6,
+            versionName = "0.5.0",
+            downloadUrl = "https://updates.example.test/v6.apk",
+            sha256 = "a".repeat(64),
+            expiresAt = nowMs + 86_400_000L,
+        )
+        val store = SharedPrefsUpdateCheckStore(app)
+        val dir = UpdateCleanup.updatesDir(app).apply { mkdirs() }
+        val apkFile = File(dir, "6.apk").apply { writeBytes(byteArrayOf(0x50, 0x4B, 0x03, 0x04)) }
+        try {
+            store.writeCachedUpdate(sampleUpdate, 2_000L)
+            ActiveInstallSessionStore.save(app, sessionId = 101, update = sampleUpdate, createdAtMs = nowMs)
+
+            // Simula morte do processo mantendo SharedPreferences intacto.
+            UpdateRuntime.resetForTest()
+            UpdateInstaller.receiverBackground = { it() }
+            UpdateRuntime.clockMillis = { nowMs }
+            UpdateRuntime.installedVersionCodeProvider = { 5 }
+
+            // ID de sessão divergente nunca restaura sessão persistida.
+            UpdateInstallReceiver().onReceive(
+                app,
+                Intent(UpdateInstaller.ACTION_INSTALL_RESULT).apply {
+                    putExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE_BLOCKED)
+                    putExtra(PackageInstaller.EXTRA_SESSION_ID, 999)
+                },
+            )
+            assertNotNull("sessão persistida 101 permanece após broadcast de outra sessão", ActiveInstallSessionStore.read(app))
+
+            // STATUS_PENDING_USER_ACTION recriando o processo em background restaura e guarda confirmIntent para ON_RESUME.
+            UpdateInstallReceiver().onReceive(
+                app,
+                Intent(UpdateInstaller.ACTION_INSTALL_RESULT).apply {
+                    putExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_PENDING_USER_ACTION)
+                    putExtra(PackageInstaller.EXTRA_SESSION_ID, 101)
+                    putExtra(Intent.EXTRA_INTENT, Intent("android.content.pm.action.CONFIRM_INSTALL.101"))
+                },
+            )
+            assertNull("em background não tenta startActivity", shadowOf(app).nextStartedActivity)
+            assertEquals(UpdateCheckState.AwaitingConfirmation(sampleUpdate), UpdateRuntime.state.value)
+            assertTrue("confirmIntent deve ficar salvo para ON_RESUME", UpdateRuntime.hasPendingConfirmationForTest())
+            UpdateRuntime.onResumeInUpdatePanel(app)
+            val launched = shadowOf(app).nextStartedActivity
+            assertNotNull("ON_RESUME abre confirmIntent da sessão restaurada", launched)
+            assertEquals("android.content.pm.action.CONFIRM_INSTALL.101", launched.action)
+
+            // Nova morte de processo seguida por falha final (refetchReason) reflete falha e limpa APK, cache e sessão.
+            UpdateRuntime.resetForTest()
+            UpdateInstaller.receiverBackground = { it() }
+            UpdateRuntime.clockMillis = { nowMs }
+            UpdateRuntime.installedVersionCodeProvider = { 5 }
+            UpdateInstallReceiver().onReceive(
+                app,
+                Intent(UpdateInstaller.ACTION_INSTALL_RESULT).apply {
+                    putExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE_BLOCKED)
+                    putExtra(PackageInstaller.EXTRA_SESSION_ID, 101)
+                },
+            )
+            assertEquals(
+                UpdateCheckState.InstallFailed(UpdateFailureReason.INSTALL_BLOCKED, sampleUpdate),
+                UpdateRuntime.state.value,
+            )
+            assertNull("sessão persistida deve ser limpa na falha final", ActiveInstallSessionStore.read(app))
+            assertNull("cache deve ser limpo em INSTALL_BLOCKED", store.readCachedUpdate())
+            assertFalse("APK em cache deve ser apagado em INSTALL_BLOCKED", apkFile.exists())
+        } finally {
+            apkFile.delete()
+            app.getSharedPreferences(SharedPrefsUpdateCheckStore.PREFS_NAME, Context.MODE_PRIVATE)
+                .edit().clear().commit()
+        }
+    }
+
+    @Test(timeout = 30_000)
+    fun `receiver restores persisted session on success after process death and clears persisted state`() {
+        val nowMs = 1_800_000_000_000L
+        val sampleUpdate = VerifiedUpdate(
+            versionCode = 6,
+            versionName = "0.5.0",
+            downloadUrl = "https://updates.example.test/v6.apk",
+            sha256 = "a".repeat(64),
+            expiresAt = nowMs + 86_400_000L,
+        )
+        val store = SharedPrefsUpdateCheckStore(app)
+        try {
+            store.writeCachedUpdate(sampleUpdate, 2_000L)
+            ActiveInstallSessionStore.save(app, sessionId = 102, update = sampleUpdate, createdAtMs = nowMs)
+
+            UpdateRuntime.resetForTest()
+            UpdateInstaller.receiverBackground = { it() }
+            UpdateRuntime.clockMillis = { nowMs }
+            UpdateRuntime.installedVersionCodeProvider = { 5 }
+
+            UpdateInstallReceiver().onReceive(
+                app,
+                Intent(UpdateInstaller.ACTION_INSTALL_RESULT).apply {
+                    putExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_SUCCESS)
+                    putExtra(PackageInstaller.EXTRA_SESSION_ID, 102)
+                },
+            )
+
+            assertEquals(UpdateCheckState.Installed(sampleUpdate), UpdateRuntime.state.value)
+            assertNull("sessão persistida deve ser limpa no sucesso", ActiveInstallSessionStore.read(app))
+            assertNull("cache da versão instalada deve ser limpo", store.readCachedUpdate())
+        } finally {
+            app.getSharedPreferences(SharedPrefsUpdateCheckStore.PREFS_NAME, Context.MODE_PRIVATE)
+                .edit().clear().commit()
+        }
     }
 }

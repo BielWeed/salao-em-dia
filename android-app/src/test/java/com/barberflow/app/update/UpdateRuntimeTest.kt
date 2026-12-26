@@ -1406,4 +1406,392 @@ class UpdateRuntimeTest {
             locker.join(5_000L)
         }
     }
+
+    @Test(timeout = 30_000)
+    fun `replacing offer with higher version deletes orphan apk while keeping active awaiting confirmation session apk`() {
+        UpdateRuntime.installedVersionCodeProvider = { 5 }
+        val (apk6, sha6) = writeCachedApk(6, byteArrayOf(0x50, 0x4B, 0x03, 0x04, 6))
+        val (apk7, sha7) = writeCachedApk(7, byteArrayOf(0x50, 0x4B, 0x03, 0x04, 7))
+        val (apk8, sha8) = writeCachedApk(8, byteArrayOf(0x50, 0x4B, 0x03, 0x04, 8))
+        val (apk9, sha9) = writeCachedApk(9, byteArrayOf(0x50, 0x4B, 0x03, 0x04, 9))
+        val v6 = sampleUpdate(versionCode = 6, sha256 = sha6)
+        val v7 = sampleUpdate(versionCode = 7, sha256 = sha7)
+        val v8 = sampleUpdate(versionCode = 8, sha256 = sha8)
+        val v9 = sampleUpdate(versionCode = 9, sha256 = sha9)
+        val v10 = sampleUpdate(versionCode = 10, sha256 = "c".repeat(64))
+
+        // 1) Tela em Available(6), cache em 7 -> chega 8 (maior) -> 6.apk e 7.apk saem, 8.apk fica.
+        val store = SharedPrefsUpdateCheckStore(app)
+        store.writeCachedUpdate(v7, 2_000L)
+        UpdateRuntime.setAvailableUpdateForTest(v6)
+        assertTrue(UpdateRuntime.publishBackgroundUpdate(app, v8, manifestIssuedAt = 3_000L))
+        assertFalse("6.apk substituído por versão maior deve sair", apk6.exists())
+        assertFalse("7.apk do cache substituído por versão maior deve sair", apk7.exists())
+        assertTrue("8.apk atual deve ficar", apk8.exists())
+        assertEquals(UpdateCheckState.Available(v8), UpdateRuntime.state.value)
+
+        // 2) Consulta manual trocando 8 por 9 (maior) também apaga 8.apk.
+        UpdateRuntime.manifestReader = { ManifestReading(v9, 4_000L) }
+        UpdateRuntime.checkForUpdates(app)
+        val settled = awaitState { it == UpdateCheckState.Available(v9) }
+        assertEquals(UpdateCheckState.Available(v9), settled)
+        assertFalse("8.apk substituído na consulta manual deve sair", apk8.exists())
+        assertTrue("9.apk atual deve ficar", apk9.exists())
+
+        // 3) Sessão ativa em AwaitingConfirmation(9): chegada de 10 mantém 9.apk intacto.
+        UpdateRuntime.setAwaitingInstallForTest(v9, sessionId = 90)
+        assertTrue(UpdateRuntime.publishBackgroundUpdate(app, v10, manifestIssuedAt = 5_000L))
+        assertEquals(UpdateCheckState.AwaitingConfirmation(v9), UpdateRuntime.state.value)
+        assertTrue("APK da sessão ativa não pode ser apagado ao chegar versão maior", apk9.exists())
+    }
+
+    @Test(timeout = 30_000)
+    fun `ensureStartupCleanup keeps cached valid future apk and deletes orphan future apks and expired persisted session`() {
+        UpdateRuntime.installedVersionCodeProvider = { 5 }
+        val (apk6, _) = writeCachedApk(6, byteArrayOf(0x50, 0x4B, 0x03, 0x04, 6))
+        val (apk7, sha7) = writeCachedApk(7, byteArrayOf(0x50, 0x4B, 0x03, 0x04, 7))
+        val (apk8, sha8) = writeCachedApk(8, byteArrayOf(0x50, 0x4B, 0x03, 0x04, 8))
+        val valid7 = sampleUpdate(versionCode = 7, sha256 = sha7)
+        val expired8 = sampleUpdate(versionCode = 8, sha256 = sha8).copy(expiresAt = nowMs - 1_000L)
+        val abandoned = mutableListOf<Int>()
+        UpdateRuntime.sessionAbandoner = { _, id -> abandoned += id }
+
+        SharedPrefsUpdateCheckStore(app).writeCachedUpdate(valid7, 2_000L)
+        ActiveInstallSessionStore.save(app, sessionId = 88, update = expired8, createdAtMs = nowMs - 60_000L)
+
+        UpdateRuntime.ensureStartupCleanup(app)
+
+        assertFalse("6.apk órfão deve ser apagado", apk6.exists())
+        assertTrue("7.apk válido em cache deve ser mantido", apk7.exists())
+        assertFalse("8.apk de sessão expirada deve ser apagado", apk8.exists())
+        assertEquals(listOf(88), abandoned)
+        assertNull("sessão expirada deve ser limpa", ActiveInstallSessionStore.read(app))
+        assertEquals(UpdateCheckState.Available(valid7), UpdateRuntime.state.value)
+
+        // Controle: sessão persistida viva no PackageInstaller é restaurada e tem APK preservado.
+        val (apk9, sha9) = writeCachedApk(9, byteArrayOf(0x50, 0x4B, 0x03, 0x04, 9))
+        val live9 = sampleUpdate(versionCode = 9, sha256 = sha9)
+        val realSession = UpdateInstaller.install(app, apk9, expectedVersionCode = 9)
+        ActiveInstallSessionStore.save(app, sessionId = realSession, update = live9, createdAtMs = nowMs)
+        UpdateRuntime.resetForTest()
+        UpdateRuntime.configProvider = { testConfig }
+        UpdateRuntime.clockMillis = { nowMs }
+        UpdateRuntime.installedVersionCodeProvider = { 5 }
+
+        UpdateRuntime.ensureStartupCleanup(app)
+
+        assertEquals(UpdateCheckState.AwaitingConfirmation(live9), UpdateRuntime.state.value)
+        assertTrue("APK da sessão viva restaurada deve ser mantido", apk9.exists())
+        assertNotNull(ActiveInstallSessionStore.read(app))
+    }
+
+    @Test(timeout = 30_000)
+    fun `hydrateCachedUpdate clears expired offer state across Available InstallFailed AwaitingConfirmation and NeedsPermission and deletes apk`() {
+        val states = listOf(
+            "Available" to { u: VerifiedUpdate -> UpdateRuntime.setAvailableUpdateForTest(u) },
+            "InstallFailed" to { u: VerifiedUpdate ->
+                UpdateRuntime.setAvailableUpdateForTest(u)
+                UpdateRuntime.setInstallFailedForTest(UpdateFailureReason.INSTALL_CANCELLED, u)
+            },
+            "AwaitingConfirmation" to { u: VerifiedUpdate ->
+                UpdateRuntime.setAvailableUpdateForTest(u)
+                UpdateRuntime.setAwaitingInstallForTest(u, sessionId = 44)
+            },
+            "NeedsPermission" to { u: VerifiedUpdate ->
+                UpdateRuntime.canInstallChecker = { false }
+                UpdateRuntime.setAvailableUpdateForTest(u)
+                UpdateRuntime.startUpdate(app, u)
+            },
+        )
+        for ((label, setupState) in states) {
+            UpdateRuntime.resetForTest()
+            UpdateCleanup.updatesDir(app).deleteRecursively()
+            app.getSharedPreferences(SharedPrefsUpdateCheckStore.PREFS_NAME, Context.MODE_PRIVATE)
+                .edit().clear().commit()
+            UpdateRuntime.configProvider = { testConfig }
+            UpdateRuntime.clockMillis = { nowMs }
+            UpdateRuntime.installedVersionCodeProvider = { 5 }
+            UpdateRuntime.canInstallChecker = { true }
+            val abandoned = mutableListOf<Int>()
+            UpdateRuntime.sessionAbandoner = { _, id -> abandoned += id }
+
+            val (apk6, sha6) = writeCachedApk(6, byteArrayOf(0x50, 0x4B, 0x03, 0x04, 6))
+            val valid6 = sampleUpdate(versionCode = 6, sha256 = sha6).copy(expiresAt = nowMs + 10_000L)
+            SharedPrefsUpdateCheckStore(app).writeCachedUpdate(valid6, 2_000L)
+            setupState(valid6)
+
+            // Avança relógio até vencer e executa hidratação (com cache expirado).
+            UpdateRuntime.clockMillis = { valid6.expiresAt }
+            UpdateRuntime.ensureStartupCleanup(app)
+
+            assertEquals("$label expirado deve ir para Failed(EXPIRED)", UpdateCheckState.Failed(UpdateErrorKind.EXPIRED), UpdateRuntime.state.value)
+            assertNull("$label expirado deve limpar banner", UpdateRuntime.availableBannerUpdate.value)
+            assertNull("$label expirado deve limpar cache", SharedPrefsUpdateCheckStore(app).readCachedUpdate())
+            assertFalse("$label expirado deve apagar APK", apk6.exists())
+            if (label == "AwaitingConfirmation") {
+                assertEquals(listOf(44), abandoned)
+            }
+
+            // Também limpa se o cache já estiver ausente (null) enquanto o estado vencido ficou na tela.
+            UpdateRuntime.resetForTest()
+            UpdateRuntime.configProvider = { testConfig }
+            UpdateRuntime.clockMillis = { nowMs }
+            UpdateRuntime.installedVersionCodeProvider = { 5 }
+            UpdateRuntime.canInstallChecker = { true }
+            setupState(valid6)
+            UpdateRuntime.clockMillis = { valid6.expiresAt }
+            UpdateRuntime.ensureStartupCleanup(app)
+            assertEquals("$label expirado sem cache deve ir para Failed(EXPIRED)", UpdateCheckState.Failed(UpdateErrorKind.EXPIRED), UpdateRuntime.state.value)
+        }
+    }
+
+    @Test(timeout = 30_000)
+    fun `executeStartupTasks offline or in cooldown clears expired offer state across Available InstallFailed AwaitingConfirmation and NeedsPermission`() =
+        runBlocking {
+            val states = listOf(
+                "Available" to { u: VerifiedUpdate -> UpdateRuntime.setAvailableUpdateForTest(u) },
+                "InstallFailed" to { u: VerifiedUpdate ->
+                    UpdateRuntime.setAvailableUpdateForTest(u)
+                    UpdateRuntime.setInstallFailedForTest(UpdateFailureReason.INSTALL_CANCELLED, u)
+                },
+                "AwaitingConfirmation" to { u: VerifiedUpdate ->
+                    UpdateRuntime.setAvailableUpdateForTest(u)
+                    UpdateRuntime.setAwaitingInstallForTest(u, sessionId = 45)
+                },
+                "NeedsPermission" to { u: VerifiedUpdate ->
+                    UpdateRuntime.canInstallChecker = { false }
+                    UpdateRuntime.setAvailableUpdateForTest(u)
+                    UpdateRuntime.startUpdate(app, u)
+                },
+            )
+            for (cooldownMode in listOf(false, true)) {
+                for ((label, setupState) in states) {
+                    UpdateRuntime.resetForTest()
+                    UpdateCleanup.updatesDir(app).deleteRecursively()
+                    app.getSharedPreferences(SharedPrefsUpdateCheckStore.PREFS_NAME, Context.MODE_PRIVATE)
+                        .edit().clear().commit()
+                    UpdateRuntime.configProvider = { testConfig }
+                    UpdateRuntime.clockMillis = { nowMs }
+                    UpdateRuntime.installedVersionCodeProvider = { 5 }
+                    UpdateRuntime.canInstallChecker = { true }
+                    val abandoned = mutableListOf<Int>()
+                    UpdateRuntime.sessionAbandoner = { _, id -> abandoned += id }
+
+                    val (apk6, sha6) = writeCachedApk(6, byteArrayOf(0x50, 0x4B, 0x03, 0x04, 6))
+                    val valid6 = sampleUpdate(versionCode = 6, sha256 = sha6).copy(expiresAt = nowMs + 10_000L)
+                    val store = SharedPrefsUpdateCheckStore(app)
+                    store.writeCachedUpdate(valid6, 2_000L)
+                    setupState(valid6)
+                    if (cooldownMode) {
+                        store.writeLastCheckMs(valid6.expiresAt - 60_000L)
+                        UpdateRuntime.manifestFetcher = { throw IOException("não deveria consultar no cooldown") }
+                        UpdateRuntime.clockMillis = { valid6.expiresAt }
+                    } else {
+                        // No modo offline, a oferta ainda vale em hydrateCachedUpdate e vence antes do retorno com falha de rede,
+                        // exercitando diretamente o ramo else de executeStartupTasks.
+                        UpdateRuntime.clockMillis = { nowMs }
+                        UpdateRuntime.manifestFetcher = {
+                            UpdateRuntime.clockMillis = { valid6.expiresAt }
+                            throw IOException("offline")
+                        }
+                    }
+
+                    UpdateRuntime.runStartupTasks(app)
+
+                    val mode = if (cooldownMode) "cooldown" else "offline"
+                    assertEquals("$label ($mode) expirado deve ir para Failed(EXPIRED)", UpdateCheckState.Failed(UpdateErrorKind.EXPIRED), UpdateRuntime.state.value)
+                    assertNull("$label ($mode) deve limpar banner", UpdateRuntime.availableBannerUpdate.value)
+                    assertFalse("$label ($mode) deve apagar APK", apk6.exists())
+                    if (label == "AwaitingConfirmation") {
+                        assertEquals(listOf(45), abandoned)
+                    }
+                }
+            }
+        }
+
+    @Test(timeout = 30_000)
+    fun `persisted session failure after process death clears refetch apk cache and persisted session while cancelled preserves apk`() {
+        UpdateRuntime.installedVersionCodeProvider = { 5 }
+        val (apk6, sha6) = writeCachedApk(6, byteArrayOf(0x50, 0x4B, 0x03, 0x04, 6))
+        val update = sampleUpdate(versionCode = 6, sha256 = sha6)
+        val store = SharedPrefsUpdateCheckStore(app)
+        store.writeCachedUpdate(update, 2_000L)
+        UpdateRuntime.apkValidator = { _, _, _ -> ApkValidationResult.Valid }
+        UpdateRuntime.apkInstaller = { _, _, _, _, onCreated ->
+            onCreated(77)
+            77
+        }
+        UpdateRuntime.startUpdate(app, update)
+        assertEquals(UpdateCheckState.AwaitingConfirmation(update), awaitState { it is UpdateCheckState.AwaitingConfirmation })
+        assertEquals(77, ActiveInstallSessionStore.read(app)?.sessionId)
+
+        // Morte do processo -> CANCELLED preserva APK e cache, mas limpa sessão persistida.
+        UpdateRuntime.resetForTest()
+        UpdateInstaller.receiverBackground = { it() }
+        UpdateRuntime.configProvider = { testConfig }
+        UpdateRuntime.clockMillis = { nowMs }
+        UpdateRuntime.installedVersionCodeProvider = { 5 }
+        UpdateInstallReceiver().onReceive(
+            app,
+            Intent(UpdateInstaller.ACTION_INSTALL_RESULT).apply {
+                putExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE_ABORTED)
+                putExtra(PackageInstaller.EXTRA_SESSION_ID, 77)
+            },
+        )
+        assertEquals(UpdateCheckState.InstallFailed(UpdateFailureReason.INSTALL_CANCELLED, update), UpdateRuntime.state.value)
+        assertNull(ActiveInstallSessionStore.read(app))
+        assertTrue("CANCELLED deve preservar APK", apk6.exists())
+        assertEquals(update, store.readCachedUpdate())
+
+        // Nova sessão -> morte do processo -> INSTALL_INCOMPATIBLE limpa APK, cache e sessão persistida.
+        UpdateRuntime.apkValidator = { _, _, _ -> ApkValidationResult.Valid }
+        UpdateRuntime.apkInstaller = { _, _, _, _, onCreated ->
+            onCreated(78)
+            78
+        }
+        UpdateRuntime.startUpdate(app, update)
+        assertEquals(UpdateCheckState.AwaitingConfirmation(update), awaitState { it is UpdateCheckState.AwaitingConfirmation })
+        assertEquals(78, ActiveInstallSessionStore.read(app)?.sessionId)
+
+        UpdateRuntime.resetForTest()
+        UpdateInstaller.receiverBackground = { it() }
+        UpdateRuntime.configProvider = { testConfig }
+        UpdateRuntime.clockMillis = { nowMs }
+        UpdateRuntime.installedVersionCodeProvider = { 5 }
+        UpdateInstallReceiver().onReceive(
+            app,
+            Intent(UpdateInstaller.ACTION_INSTALL_RESULT).apply {
+                putExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE_INCOMPATIBLE)
+                putExtra(PackageInstaller.EXTRA_SESSION_ID, 78)
+            },
+        )
+        assertEquals(UpdateCheckState.InstallFailed(UpdateFailureReason.INSTALL_INCOMPATIBLE, update), UpdateRuntime.state.value)
+        assertNull(ActiveInstallSessionStore.read(app))
+        assertFalse("INSTALL_INCOMPATIBLE deve apagar APK", apk6.exists())
+        assertNull("INSTALL_INCOMPATIBLE deve limpar cache", store.readCachedUpdate())
+    }
+
+    @Test(timeout = 30_000)
+    fun `pending user action respects K4e for live lower session with newer cached offer and shows cached offer when restored session is obsolete or withdrawn`() {
+        UpdateRuntime.installedVersionCodeProvider = { 5 }
+        val store = SharedPrefsUpdateCheckStore(app)
+        val abandoned = mutableListOf<Int>()
+        UpdateRuntime.sessionAbandoner = { _, id -> abandoned += id }
+
+        val (apk5, sha5) = writeCachedApk(5, byteArrayOf(0x50, 0x4B, 0x03, 0x04, 5))
+        val (apk6, sha6) = writeCachedApk(6, byteArrayOf(0x50, 0x4B, 0x03, 0x04, 6))
+        val (apk7, sha7) = writeCachedApk(7, byteArrayOf(0x50, 0x4B, 0x03, 0x04, 7))
+        val v5 = sampleUpdate(versionCode = 5, sha256 = sha5)
+        val v6 = sampleUpdate(versionCode = 6, sha256 = sha6)
+        val v7 = sampleUpdate(versionCode = 7, sha256 = sha7)
+
+        // (a) Sessão viva v6 (stamp 2_000L) com v7 (stamp 3_000L) no cache: K4e preserva a sessão em confirmação.
+        UpdateRuntime.ensureStartupCleanup(app)
+        store.writeCachedUpdate(v6, 2_000L)
+        UpdateRuntime.setAwaitingInstallForTest(v6, sessionId = 60)
+        assertTrue(UpdateRuntime.publishBackgroundUpdate(app, v7, manifestIssuedAt = 3_000L))
+        assertEquals(v7, store.readCachedUpdate())
+        assertEquals(3_000L, store.readMaxManifestIssuedAt())
+
+        UpdateInstaller.dispatchInstallEvent(
+            InstallCallbackEvent.PendingUserAction(60, Intent("test.confirm.60"), launchedFromReceiver = false),
+        )
+        assertEquals("K4e deve preservar AwaitingConfirmation(v6)", UpdateCheckState.AwaitingConfirmation(v6), UpdateRuntime.state.value)
+        assertTrue("sessão viva v6 não deve ser abandonada: $abandoned", abandoned.isEmpty())
+        assertTrue("APK da sessão viva v6 deve permanecer", apk6.exists())
+        assertTrue("confirmIntent da sessão viva v6 deve ficar guardado", UpdateRuntime.hasPendingConfirmationForTest())
+
+        // (b1) Sessão restaurada retirada v6 (stamp 2_000L < watermark 3_000L) com v7 válida no cache:
+        // abandona v6, apaga 6.apk, preserva v7 e mostra Available(v7) em vez de UpToDate.
+        UpdateRuntime.resetForTest()
+        UpdateInstaller.receiverBackground = { it() }
+        UpdateRuntime.configProvider = { testConfig }
+        UpdateRuntime.clockMillis = { nowMs }
+        UpdateRuntime.installedVersionCodeProvider = { 5 }
+        UpdateRuntime.sessionAbandoner = { _, id -> abandoned += id }
+        assertTrue(apk6.exists())
+        // Grava o carimbo da v6 apenas em notificação para que offerIssuedAtLocked(v6) devolva 2_000L sem sobrescrever v7 no cache.
+        store.writeLastNotifiedVersionCode(6, manifestIssuedAt = 2_000L)
+        ActiveInstallSessionStore.save(app, sessionId = 61, update = v6, createdAtMs = nowMs)
+
+        UpdateInstallReceiver().onReceive(
+            app,
+            Intent(UpdateInstaller.ACTION_INSTALL_RESULT).apply {
+                putExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_PENDING_USER_ACTION)
+                putExtra(PackageInstaller.EXTRA_SESSION_ID, 61)
+                putExtra(Intent.EXTRA_INTENT, Intent("test.confirm.61"))
+            },
+        )
+        assertEquals(listOf(61), abandoned)
+        assertNull(ActiveInstallSessionStore.read(app))
+        assertFalse("6.apk retirado deve ser apagado", apk6.exists())
+        assertTrue("7.apk válido em cache deve permanecer", apk7.exists())
+        assertEquals(v7, store.readCachedUpdate())
+        assertEquals(UpdateCheckState.Available(v7), UpdateRuntime.state.value)
+        assertEquals(v7, UpdateRuntime.availableBannerUpdate.value)
+
+        // (b2) Sessão restaurada obsoleta v5 (<= installed 5) com v7 válida no cache:
+        // abandona v5, apaga 5.apk, preserva v7 e mostra Available(v7) em vez de UpToDate.
+        abandoned.clear()
+        UpdateRuntime.resetForTest()
+        UpdateInstaller.receiverBackground = { it() }
+        UpdateRuntime.configProvider = { testConfig }
+        UpdateRuntime.clockMillis = { nowMs }
+        UpdateRuntime.installedVersionCodeProvider = { 5 }
+        UpdateRuntime.sessionAbandoner = { _, id -> abandoned += id }
+        ActiveInstallSessionStore.save(app, sessionId = 55, update = v5, createdAtMs = nowMs)
+
+        UpdateInstallReceiver().onReceive(
+            app,
+            Intent(UpdateInstaller.ACTION_INSTALL_RESULT).apply {
+                putExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_PENDING_USER_ACTION)
+                putExtra(PackageInstaller.EXTRA_SESSION_ID, 55)
+                putExtra(Intent.EXTRA_INTENT, Intent("test.confirm.55"))
+            },
+        )
+        assertEquals(listOf(55), abandoned)
+        assertNull(ActiveInstallSessionStore.read(app))
+        assertFalse("5.apk obsoleto deve ser apagado", apk5.exists())
+        assertTrue("7.apk válido em cache deve permanecer", apk7.exists())
+        assertEquals(v7, store.readCachedUpdate())
+        assertEquals(UpdateCheckState.Available(v7), UpdateRuntime.state.value)
+        assertEquals(v7, UpdateRuntime.availableBannerUpdate.value)
+
+        // (c) Sessão restaurada retirada com cache da própria versão (sem outra oferta válida) -> limpa tudo e mostra UpToDate.
+        abandoned.clear()
+        val (apk8, sha8) = writeCachedApk(8, byteArrayOf(0x50, 0x4B, 0x03, 0x04, 8))
+        val v8 = sampleUpdate(versionCode = 8, sha256 = sha8)
+        store.writeCachedUpdate(v8, 4_000L)
+        assertTrue(store.admitManifestIssuedAt(5_000L))
+        ActiveInstallSessionStore.save(app, sessionId = 81, update = v8, createdAtMs = nowMs)
+        UpdateRuntime.resetForTest()
+        UpdateInstaller.receiverBackground = { it() }
+        UpdateRuntime.configProvider = { testConfig }
+        UpdateRuntime.clockMillis = { nowMs }
+        UpdateRuntime.installedVersionCodeProvider = { 5 }
+        UpdateRuntime.sessionAbandoner = { _, id -> abandoned += id }
+
+        UpdateInstallReceiver().onReceive(
+            app,
+            Intent(UpdateInstaller.ACTION_INSTALL_RESULT).apply {
+                putExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_PENDING_USER_ACTION)
+                putExtra(PackageInstaller.EXTRA_SESSION_ID, 81)
+                putExtra(Intent.EXTRA_INTENT, Intent("test.confirm.81"))
+            },
+        )
+        assertEquals(listOf(81), abandoned)
+        assertNull(ActiveInstallSessionStore.read(app))
+        assertNull(store.readCachedUpdate())
+        assertFalse("8.apk retirado deve ser apagado", apk8.exists())
+        assertEquals(UpdateCheckState.UpToDate, UpdateRuntime.state.value)
+
+        // Validação de ActiveInstallSessionStore.save(): entrada inválida limpa sessão anterior em vez de gravar lixo.
+        ActiveInstallSessionStore.save(app, sessionId = 90, update = v7, createdAtMs = nowMs)
+        assertNotNull(ActiveInstallSessionStore.read(app))
+        ActiveInstallSessionStore.save(app, sessionId = 90, update = v7.copy(downloadUrl = "http://insecure.test/a.apk"), createdAtMs = nowMs)
+        assertNull(ActiveInstallSessionStore.read(app))
+        ActiveInstallSessionStore.save(app, sessionId = 90, update = v7, createdAtMs = nowMs)
+        ActiveInstallSessionStore.save(app, sessionId = 90, update = v7.copy(sha256 = "INVALID"), createdAtMs = nowMs)
+        assertNull(ActiveInstallSessionStore.read(app))
+    }
 }

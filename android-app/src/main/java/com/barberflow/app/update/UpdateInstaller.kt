@@ -21,6 +21,105 @@ import java.util.IdentityHashMap
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 
+/** Estado mínimo persistido da sessão ativa do `PackageInstaller` para sobreviver à morte do processo. */
+internal data class PendingInstallSession(
+    val sessionId: Int,
+    val update: VerifiedUpdate,
+    val createdAtMs: Long,
+)
+
+/**
+ * Persiste `activeSessionId`, os metadados da atualização ativa e o instante de criação no mesmo arquivo
+ * de preferências do atualizador. Usa `commit()` para garantir gravação antes de `session.commit()`.
+ */
+internal object ActiveInstallSessionStore {
+    internal const val KEY_SESSION_ID: String = "active_install_session_id"
+    internal const val KEY_VERSION_CODE: String = "active_install_version_code"
+    internal const val KEY_VERSION_NAME: String = "active_install_version_name"
+    internal const val KEY_DOWNLOAD_URL: String = "active_install_download_url"
+    internal const val KEY_SHA256: String = "active_install_sha256"
+    internal const val KEY_EXPIRES_AT: String = "active_install_expires_at"
+    internal const val KEY_CREATED_AT_MS: String = "active_install_created_at_ms"
+
+    private val VERSION_NAME_REGEX = Regex("[0-9A-Za-z][0-9A-Za-z.+_-]{0,39}")
+    private val SHA256_REGEX = Regex("[a-f0-9]{64}")
+
+    private fun prefs(context: Context) =
+        (context.applicationContext ?: context)
+            .getSharedPreferences(SharedPrefsUpdateCheckStore.PREFS_NAME, Context.MODE_PRIVATE)
+
+    fun save(context: Context, sessionId: Int, update: VerifiedUpdate, createdAtMs: Long) {
+        if (sessionId < 0 ||
+            update.versionCode <= 0 ||
+            update.expiresAt <= 0L ||
+            createdAtMs <= 0L ||
+            !VERSION_NAME_REGEX.matches(update.versionName) ||
+            !SHA256_REGEX.matches(update.sha256) ||
+            runCatching { UpdateConfiguration.secureUri(update.downloadUrl) }.isFailure
+        ) {
+            clear(context)
+            return
+        }
+        prefs(context).edit()
+            .putInt(KEY_SESSION_ID, sessionId)
+            .putInt(KEY_VERSION_CODE, update.versionCode)
+            .putString(KEY_VERSION_NAME, update.versionName)
+            .putString(KEY_DOWNLOAD_URL, update.downloadUrl)
+            .putString(KEY_SHA256, update.sha256)
+            .putLong(KEY_EXPIRES_AT, update.expiresAt)
+            .putLong(KEY_CREATED_AT_MS, createdAtMs)
+            .commit()
+    }
+
+    fun read(context: Context): PendingInstallSession? {
+        val p = prefs(context)
+        val sessionId = p.getInt(KEY_SESSION_ID, -1)
+        val versionCode = p.getInt(KEY_VERSION_CODE, -1)
+        val versionName = p.getString(KEY_VERSION_NAME, null) ?: return null
+        val downloadUrl = p.getString(KEY_DOWNLOAD_URL, null) ?: return null
+        val sha256 = p.getString(KEY_SHA256, null) ?: return null
+        val expiresAt = p.getLong(KEY_EXPIRES_AT, -1L)
+        val createdAtMs = p.getLong(KEY_CREATED_AT_MS, 0L)
+        if (sessionId < 0 || versionCode <= 0 || expiresAt <= 0L || createdAtMs <= 0L) return null
+        if (!VERSION_NAME_REGEX.matches(versionName) || !SHA256_REGEX.matches(sha256)) return null
+        if (runCatching { UpdateConfiguration.secureUri(downloadUrl) }.isFailure) return null
+        return PendingInstallSession(
+            sessionId = sessionId,
+            update = VerifiedUpdate(
+                versionCode = versionCode,
+                versionName = versionName,
+                downloadUrl = downloadUrl,
+                sha256 = sha256,
+                expiresAt = expiresAt,
+            ),
+            createdAtMs = createdAtMs,
+        )
+    }
+
+    fun clear(context: Context) {
+        val p = prefs(context)
+        if (!p.contains(KEY_SESSION_ID) &&
+            !p.contains(KEY_VERSION_CODE) &&
+            !p.contains(KEY_VERSION_NAME) &&
+            !p.contains(KEY_DOWNLOAD_URL) &&
+            !p.contains(KEY_SHA256) &&
+            !p.contains(KEY_EXPIRES_AT) &&
+            !p.contains(KEY_CREATED_AT_MS)
+        ) {
+            return
+        }
+        p.edit()
+            .remove(KEY_SESSION_ID)
+            .remove(KEY_VERSION_CODE)
+            .remove(KEY_VERSION_NAME)
+            .remove(KEY_DOWNLOAD_URL)
+            .remove(KEY_SHA256)
+            .remove(KEY_EXPIRES_AT)
+            .remove(KEY_CREATED_AT_MS)
+            .commit()
+    }
+}
+
 /** Resultado assíncrono entregue pelo Android ao [UpdateInstallReceiver] após o commit da sessão. */
 sealed interface InstallCallbackEvent {
     val sessionId: Int
@@ -69,6 +168,7 @@ class UpdateInstallReceiver : BroadcastReceiver() {
     }
 
     private fun handleReceive(context: Context, intent: Intent) {
+        UpdateRuntime.rememberAppContext(context)
         val status = intent.getIntExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE)
         val sessionId = intent.getIntExtra(PackageInstaller.EXTRA_SESSION_ID, -1)
 
@@ -82,7 +182,8 @@ class UpdateInstallReceiver : BroadcastReceiver() {
                     return
                 }
                 val storedIntent = Intent(confirmIntent)
-                if (!UpdateRuntime.canLaunchConfirmationFromReceiver(context)) {
+                val launchEpoch = UpdateRuntime.confirmationLaunchEpochIfAllowed(context)
+                if (launchEpoch == null) {
                     // Em segundo plano ou com tela apagada, Android 10–16 bloqueia BAL em silêncio (sem SecurityException);
                     // guardamos o confirmIntent no UpdateRuntime para abrir via Activity no ON_RESUME do painel.
                     UpdateInstaller.dispatchInstallEvent(
@@ -97,11 +198,14 @@ class UpdateInstallReceiver : BroadcastReceiver() {
                 val launchIntent = Intent(confirmIntent).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 try {
                     context.startActivity(launchIntent)
+                    // Se o usuário saiu ou apagou a tela entre o check e o retorno de startActivity, o Android 10–16
+                    // pode ter bloqueado BAL em silêncio sem SecurityException; marca para reabrir no próximo ON_RESUME.
+                    val stillForeground = UpdateRuntime.isConfirmationLaunchEpochCurrent(context, launchEpoch)
                     UpdateInstaller.dispatchInstallEvent(
                         InstallCallbackEvent.PendingUserAction(
                             sessionId = sessionId,
                             confirmIntent = storedIntent,
-                            launchedFromReceiver = true,
+                            launchedFromReceiver = stillForeground,
                         ),
                     )
                 } catch (_: ActivityNotFoundException) {
