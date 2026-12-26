@@ -457,6 +457,47 @@ internal fun buscarContatos(lista: List<ContatoReconhecido>, busca: String): Lis
 }
 
 /**
+ * Índice em memória para repetir buscas na mesma [lista] sem renormalizar nomes e telefones a cada tecla digitada.
+ * Mantém a mesma regra de [buscarContatos].
+ */
+internal class IndiceBuscaContatos(private val lista: List<ContatoReconhecido>) {
+    private class Entrada(
+        val item: ContatoReconhecido,
+        val nomeNormalizado: String,
+        val numerosNormalizados: List<String>,
+    ) {
+        fun casa(termoNormalizado: String, busca: String, porDigitos: Boolean): Boolean {
+            if (nomeNormalizado.contains(termoNormalizado)) return true
+            val numeros = item.contato.numeros
+            for (i in numeros.indices) {
+                if (numerosNormalizados[i].contains(termoNormalizado)) return true
+                if (porDigitos && phoneMatchesDigitQuery(numeros[i].numero, busca)) return true
+            }
+            return false
+        }
+    }
+
+    private val entradas: List<Entrada> = lista.map { item ->
+        Entrada(
+            item = item,
+            nomeNormalizado = normalizeSearchText(item.contato.nome),
+            numerosNormalizados = item.contato.numeros.map { normalizeSearchText(it.numero) },
+        )
+    }
+
+    fun buscar(busca: String): List<ContatoReconhecido> {
+        val termoNormalizado = normalizeSearchText(busca)
+        if (termoNormalizado.isEmpty()) return lista
+        val porDigitos = digitsOnly(busca).isNotEmpty() && termoNormalizado.none { it.isLetter() }
+        val resultado = ArrayList<ContatoReconhecido>()
+        for (entrada in entradas) {
+            if (entrada.casa(termoNormalizado, busca, porDigitos)) resultado += entrada.item
+        }
+        return resultado
+    }
+}
+
+/**
  * [escolhidos] são as chaves ([ContatoCelular.chave]) que o dono marcou. Marca de contato que sumiu dos contatos não conta.
  */
 internal fun contagensContatos(lista: List<ContatoReconhecido>, busca: String, escolhidos: Set<String>): ContatosContagens {

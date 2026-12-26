@@ -109,10 +109,10 @@ import com.barberflow.app.clientesconversas.agora
 import com.barberflow.app.clientesconversas.candidatosDeCliente
 import com.barberflow.app.clientesconversas.ehProvisorioDoRobo
 import com.barberflow.app.clientesconversas.horaCurta
-import com.barberflow.app.clientesconversas.montarClientes
 import com.barberflow.app.clientesconversas.montarDetalhe
 import com.barberflow.app.clientesconversas.nomeNoWhatsAppDe
 import com.barberflow.app.clientesconversas.podeRemoverDe
+import com.barberflow.app.clientesconversas.prepararClientesBase
 import com.barberflow.app.clientesconversas.roboGeralEstado
 import com.barberflow.app.contatos.AndroidContatosFonte
 import com.barberflow.app.contatos.ContatosCaminho
@@ -243,7 +243,7 @@ internal fun ClientesScreen(
 
 /**
  * A tela inteira, dado o estado do robô ([robot] nulo: ainda conferindo). Só ORQUESTRA: o que a lista mostra sai de
- * [montarClientes], o que cada folha oferece sai de [montarDetalhe], e toda gravação passa por [ClientesAcoes] ou por
+ * [prepararClientesBase], o que cada folha oferece sai de [montarDetalhe], e toda gravação passa por [ClientesAcoes] ou por
  * [ConversationBindings] (nenhum SQL novo aqui).
  */
 @Composable
@@ -359,18 +359,19 @@ internal fun ClientesTela(
 
     val carregando = !(data.clientsLoaded && data.messagingBindingsLoaded)
     // 02d: se a leitura das conversas falhou, o cartão de erro fica no alto e a lista continua, sem afirmar nada que venha delas.
-    val modelo = remember(data.clients, data.messagingBindings, data.conversations, data.appointments, data.zone, nowEpochMs, filtro, query, data.conversationsFailed) {
-        montarClientes(
+    val baseClientes = remember(data.clients, data.messagingBindings, data.conversations, data.appointments, data.zone, nowEpochMs, data.conversationsFailed) {
+        prepararClientesBase(
             clients = data.clients,
             bindings = data.messagingBindings,
             sessions = data.conversations,
             appointments = data.appointments,
             now = nowEpochMs,
             zone = data.zone,
-            filtro = filtro,
-            busca = query,
             erro = data.conversationsFailed,
         )
+    }
+    val modelo = remember(baseClientes, filtro, query) {
+        baseClientes.montar(filtro = filtro, busca = query)
     }
     // Sem nenhum cadastrado nem bloqueado os filtros somem (só há "Nenhum cliente ainda"): quem estava num filtro quando isso
     // aconteceu (desbloqueou o último bloqueado) voltaria a ver uma lista vazia sem chips para sair dela. Só depois de os
@@ -402,14 +403,11 @@ internal fun ClientesTela(
     }
 
     // A linha da pessoa do detalhe. Se ela saiu do filtro atual (bloqueou em Com você), acha nos outros dois.
-    val linhaDoDetalhe = remember(detalheChave, modelo, data.clients, data.messagingBindings, data.conversations, data.appointments, data.conversationsFailed) {
+    val linhaDoDetalhe = remember(detalheChave, modelo, baseClientes) {
         detalheChave?.let { chave ->
             (modelo.linhas + modelo.queEscreveram).firstOrNull { it.chave == chave }
                 ?: FiltroClientes.entries.firstNotNullOfOrNull { outro ->
-                    val m = montarClientes(
-                        data.clients, data.messagingBindings, data.conversations, data.appointments, nowEpochMs, data.zone, outro,
-                        erro = data.conversationsFailed,
-                    )
+                    val m = baseClientes.montar(filtro = outro)
                     (m.linhas + m.queEscreveram).firstOrNull { it.chave == chave }
                 }
         }

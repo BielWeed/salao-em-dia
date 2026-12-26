@@ -273,16 +273,27 @@ internal fun ContatosListaTela(
     val chavesEscolhidas = remember(validas) { validas.mapTo(HashSet()) { it.contato.chave } }
     val busca = estado.busca
     val filtro = estado.filtro
-    val contagens = remember(lista, busca, chavesEscolhidas) { contagensContatos(lista, busca, chavesEscolhidas) }
+    val indiceBusca = remember(lista) { IndiceBuscaContatos(lista) }
+    val buscados = remember(indiceBusca, busca) { indiceBusca.buscar(busca) }
+    val jaConversaramBuscados = remember(buscados) { buscados.filter { it.conversaId != null } }
+    val totalEscolhidosNaLista = remember(lista, chavesEscolhidas) {
+        if (chavesEscolhidas.isEmpty()) 0 else lista.count { it.chave in chavesEscolhidas }
+    }
+    val contagens = remember(buscados, jaConversaramBuscados, totalEscolhidosNaLista) {
+        ContatosContagens(
+            todos = buscados.size,
+            jaConversaram = jaConversaramBuscados.size,
+            escolhidos = totalEscolhidosNaLista,
+        )
+    }
     // O subtítulo fala da agenda inteira, como em "Todos": com uma busca sem resultado, "Nenhum contato conversou com você" seria falso.
     val jaConversaramAoTodo = remember(lista) { lista.count { it.conversaId != null } }
-    val visiveis = remember(lista, busca, filtro, chavesEscolhidas) {
-        val base = when (filtro) {
-            FiltroContatos.TODOS -> lista
-            FiltroContatos.JA_CONVERSARAM -> lista.filter { it.conversaId != null }
-            FiltroContatos.ESCOLHIDOS -> lista.filter { it.chave in chavesEscolhidas }
+    val visiveis = remember(buscados, jaConversaramBuscados, filtro, chavesEscolhidas) {
+        when (filtro) {
+            FiltroContatos.TODOS -> buscados
+            FiltroContatos.JA_CONVERSARAM -> jaConversaramBuscados
+            FiltroContatos.ESCOLHIDOS -> if (chavesEscolhidas.isEmpty()) emptyList() else buscados.filter { it.chave in chavesEscolhidas }
         }
-        buscarContatos(base, busca)
     }
     // O cartão "Marcar os N" e a pergunta dele valem SÓ para quem já conversou: a frase da pergunta afirma isso de todos.
     val podeMarcarTodos = listaPronta && filtro == FiltroContatos.JA_CONVERSARAM && visiveis.size >= 2 &&

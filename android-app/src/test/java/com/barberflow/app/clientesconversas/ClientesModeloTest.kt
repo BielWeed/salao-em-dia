@@ -853,4 +853,94 @@ class ClientesModeloTest {
         assertTrue(porCodigoCru.linhas.isEmpty())
         assertEquals(VazioClientes.SEM_RESULTADO, porCodigoCru.vazio)
     }
+
+    @Test
+    fun `prepararClientesBase montar matches montarClientes across filters, queries, NBSP, accents, digits and erro`() {
+        val clienteComNbsp = ClientEntity("c-nbsp", "Ana\u00A0Clara", "(34) 99612\u00A03456", null, true)
+        val provisorioAtivo = ClientEntity("c-prov-nbsp", "Pedro\u202FAntônio", "(34) 99777-8899", "whatsapp", false)
+        val conversaProv = conversa("pn1", "+55\u00A034\u00A099777-8899", provisorioAtivo.id, at("09:09"))
+        val conversaClienteNbsp = conversa("cn1", "Ana\u00A0Trabalho", clienteComNbsp.id, at("08:30"), paused = true, pausedAt = at("08:30"))
+        val todosClientes = elencoClientes + listOf(clienteComNbsp, provisorioAtivo)
+        val todasConversas = elencoConversas + listOf(conversaProv, conversaClienteNbsp)
+        val consultas = listOf(
+            "",
+            "   ",
+            " \u00A0\u202F ",
+            "joao\u00A0paulo",
+            "JOÃO PAULO",
+            "mae",
+            "ana clara",
+            "ana\u00A0trabalho",
+            "pedro antonio",
+            "34\u00A099612",
+            "997778899",
+            "+55 34 99877-1203",
+            "99811",
+            "a1",
+            "wa:pn1",
+            "inexistente",
+        )
+
+        for (erro in listOf(false, true)) {
+            val base = prepararClientesBase(
+                clients = todosClientes,
+                bindings = todasConversas,
+                sessions = elencoSessoes,
+                appointments = elencoHorarios,
+                now = now,
+                zone = zone,
+                erro = erro,
+            )
+            for (filtro in FiltroClientes.entries) {
+                for (busca in consultas) {
+                    val esperado = montarClientes(
+                        clients = todosClientes,
+                        bindings = todasConversas,
+                        sessions = elencoSessoes,
+                        appointments = elencoHorarios,
+                        now = now,
+                        zone = zone,
+                        filtro = filtro,
+                        busca = busca,
+                        erro = erro,
+                    )
+                    assertEquals("erro=$erro filtro=$filtro busca=[$busca]", esperado, base.montar(filtro = filtro, busca = busca))
+                }
+            }
+        }
+    }
+
+    @Test
+    fun `prepararClientesBase supports repeated filter switches and empty datasets`() {
+        val baseVazia = prepararClientesBase(
+            clients = emptyList(),
+            bindings = emptyList(),
+            sessions = emptyList(),
+            appointments = emptyList(),
+            now = now,
+            zone = zone,
+        )
+        for (filtro in FiltroClientes.entries) {
+            assertEquals(
+                montar(clientes = emptyList(), conversas = emptyList(), sessoes = emptyList(), horarios = emptyList(), filtro = filtro),
+                baseVazia.montar(filtro = filtro),
+            )
+            assertEquals(
+                montar(clientes = emptyList(), conversas = emptyList(), sessoes = emptyList(), horarios = emptyList(), filtro = filtro, busca = "ana"),
+                baseVazia.montar(filtro = filtro, busca = "ana"),
+            )
+        }
+
+        val base = prepararClientesBase(elencoClientes, elencoConversas, elencoSessoes, elencoHorarios, now, zone)
+        val ordemAlternada = listOf(
+            FiltroClientes.BLOQUEADOS,
+            FiltroClientes.COM_VOCE,
+            FiltroClientes.TODOS,
+            FiltroClientes.BLOQUEADOS,
+            FiltroClientes.TODOS,
+        )
+        for (filtro in ordemAlternada) {
+            assertEquals(montar(filtro = filtro), base.montar(filtro = filtro))
+        }
+    }
 }
