@@ -68,7 +68,7 @@ sealed interface Destination {
 /**
  * Casca do app: barra inferior com as 4 abas (só quando o destino é uma aba) e o botão voltar do Android.
  * Cada tela de aba desenha o próprio cabeçalho com [TabHeader], que traz a pílula "Instalação".
- * Com [backBlocked] o voltar é engolido (ex.: exportando ou restaurando dados): sair no meio não ajudaria.
+ * Com [backBlocked] o voltar e a troca de aba são engolidos (ex.: exportando ou restaurando dados): sair no meio não ajudaria.
  */
 @Composable
 fun AppShell(state: AppNavigationState, onStateChange: (AppNavigationState) -> Unit, backBlocked: Boolean = false, content: @Composable ColumnScope.() -> Unit) {
@@ -94,7 +94,8 @@ fun AppShell(state: AppNavigationState, onStateChange: (AppNavigationState) -> U
                         val selected = destination.tab == tab
                         NavigationBarItem(
                             selected = selected,
-                            onClick = { onStateChange(state.navigate(Destination.Tab(tab))) },
+                            enabled = !backBlocked,
+                            onClick = { if (!backBlocked) onStateChange(state.navigate(Destination.Tab(tab))) },
                             icon = { Icon(tab.icon(), contentDescription = null) },
                             label = {
                                 Text(tab.label, style = MaterialTheme.typography.labelMedium.copy(

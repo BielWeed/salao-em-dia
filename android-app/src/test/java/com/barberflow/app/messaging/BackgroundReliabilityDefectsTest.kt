@@ -344,9 +344,9 @@ class BackgroundReliabilityDefectsTest {
             File("android-app/src/main/java/com/barberflow/app/AppEntry.kt"),
         ).first { it.isFile }.readText()
         assertEquals(
-            "AppEntry deve chamar BlindWindowNotice(context).retryPending() no início e no ON_RESUME",
+            "AppEntry deve chamar BlindWindowNotice(appContext).retryPending() no início e no ON_RESUME",
             2,
-            Regex("""BlindWindowNotice\(context\)\.retryPending\(\)""").findAll(appEntry).count(),
+            Regex("""BlindWindowNotice\(appContext\)\.retryPending\(\)""").findAll(appEntry).count(),
         )
         assertTrue(appEntry.contains("withContext(Dispatchers.IO)"))
         assertTrue(appEntry.contains("scope.launch(Dispatchers.IO)"))

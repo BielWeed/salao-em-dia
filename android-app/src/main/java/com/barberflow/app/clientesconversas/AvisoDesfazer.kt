@@ -34,6 +34,9 @@ import kotlinx.coroutines.delay
 /** Quanto a faixa fica no ar, no mínimo (um toque de dedo hesitante e um leitor de tela precisam de tempo). */
 internal const val AVISO_DESFAZER_MS = 10_000L
 
+/** Opacidade do rótulo "Desfazer" quando ocupado: mantém aspecto suave e garante contraste >= 4.5:1 sobre secondary. */
+internal const val AVISO_DESFAZER_OCUPADO_ALPHA = 0.6f
+
 /**
  * O lugar do botão flutuante "Novo cliente": mostra o botão, ou, enquanto houver [aviso], a faixa "Bruno Lima bloqueado.
  * Desfazer" NO LUGAR dele (tela 03d), para nada cobrir a última pessoa da lista. Quem usa decide quando o aviso entra e sai:
@@ -142,7 +145,7 @@ internal fun AvisoDesfazer(
                 Text(
                     text = ClientesTextos.DESFAZER,
                     style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Medium),
-                    color = cores.primaryContainer.copy(alpha = if (ocupado) 0.5f else 1f),
+                    color = cores.primaryContainer.copy(alpha = if (ocupado) AVISO_DESFAZER_OCUPADO_ALPHA else 1f),
                 )
             }
         }

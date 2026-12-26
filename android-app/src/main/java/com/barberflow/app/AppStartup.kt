@@ -21,6 +21,12 @@ internal object AppStartup {
     @Volatile
     internal var listenerRebinder: (Context) -> Unit = ::performRebindListener
 
+    /** Costura de teste para observar chamadas a `NotificationListenerService.requestRebind`. */
+    @Volatile
+    internal var requestRebindRequester: (ComponentName) -> Unit = { componentName ->
+        NotificationListenerService.requestRebind(componentName)
+    }
+
     /** Costura de teste/distribuição: na versão Play `WRITE_SECURE_SETTINGS` é removida do manifesto. */
     @Volatile
     internal var playDistribution: () -> Boolean = { BuildConfig.PLAY_DISTRIBUTION }
@@ -62,27 +68,31 @@ internal object AppStartup {
         listenerRebinder(context)
     }
 
-    internal fun performRebindListener(context: Context) = synchronized(rebindLock) {
-        val componentName = ComponentName(context, WhatsAppNotificationService::class.java)
-        val component = componentName.flattenToString()
-        try {
-            NotificationListenerService.requestRebind(componentName)
-        } catch (_: RuntimeException) { }
-        if (!playDistribution()) {
+    internal fun performRebindListener(context: Context) {
+        synchronized(rebindLock) {
+            // O ouvinte pode ter reconectado em outra thread desde a checagem de quem chamou.
+            if (MessagingSettings(context).listenerConnected) return
+            val componentName = ComponentName(context, WhatsAppNotificationService::class.java)
+            val component = componentName.flattenToString()
             try {
-                if (context.checkSelfPermission(Manifest.permission.WRITE_SECURE_SETTINGS) == PackageManager.PERMISSION_GRANTED) {
-                    val resolver = context.contentResolver
-                    val current = Settings.Secure.getString(resolver, "enabled_notification_listeners") ?: ""
-                    // Só religa o que o barbeiro já liberou: se ele desligou (ou nunca ligou) o acesso, abrir o app não liga.
-                    // E só se ele continua desconectado: o Android pode tê-lo religado desde que quem chamou conferiu, e
-                    // alternar a configuração derrubaria uma conexão saudável (e o aviso de "permissão" sairia falso).
-                    if (shouldToggleListener(current, component) && !MessagingSettings(context).listenerConnected) {
-                        val (without, withSelf) = listenerToggleValues(current, component)
-                        Settings.Secure.putString(resolver, "enabled_notification_listeners", without)
-                        Settings.Secure.putString(resolver, "enabled_notification_listeners", withSelf)
-                    }
-                }
+                requestRebindRequester(componentName)
             } catch (_: RuntimeException) { }
+            if (!playDistribution()) {
+                try {
+                    if (context.checkSelfPermission(Manifest.permission.WRITE_SECURE_SETTINGS) == PackageManager.PERMISSION_GRANTED) {
+                        val resolver = context.contentResolver
+                        val current = Settings.Secure.getString(resolver, "enabled_notification_listeners") ?: ""
+                        // Só religa o que o barbeiro já liberou: se ele desligou (ou nunca ligou) o acesso, abrir o app não liga.
+                        // E só se ele continua desconectado: o Android pode tê-lo religado durante o requestRebind acima, e
+                        // alternar a configuração derrubaria uma conexão saudável (e o aviso de "permissão" sairia falso).
+                        if (shouldToggleListener(current, component) && !MessagingSettings(context).listenerConnected) {
+                            val (without, withSelf) = listenerToggleValues(current, component)
+                            Settings.Secure.putString(resolver, "enabled_notification_listeners", without)
+                            Settings.Secure.putString(resolver, "enabled_notification_listeners", withSelf)
+                        }
+                    }
+                } catch (_: RuntimeException) { }
+            }
         }
     }
 
@@ -95,10 +105,10 @@ internal object AppStartup {
         }
     }
 
-    fun rebindListenerIfDisconnected(context: Context): Boolean {
-        if (!shouldRebindOnResume(context)) return false
+    fun rebindListenerIfDisconnected(context: Context): Boolean = synchronized(rebindLock) {
+        if (!shouldRebindOnResume(context)) return@synchronized false
         rebindListener(context)
-        return true
+        true
     }
 
     /**

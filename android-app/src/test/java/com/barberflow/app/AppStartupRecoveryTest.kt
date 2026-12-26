@@ -1,8 +1,10 @@
 package com.barberflow.app
 
+import android.content.ComponentName
 import android.content.Context
 import android.os.Looper
 import android.provider.Settings
+import android.util.Log
 import androidx.test.core.app.ApplicationProvider
 import com.barberflow.app.data.AppDatabase
 import com.barberflow.app.data.BotSettingsEntity
@@ -10,8 +12,10 @@ import com.barberflow.app.data.ClientEntity
 import com.barberflow.app.messaging.KeepAlive
 import com.barberflow.app.messaging.MessagingSettings
 import com.barberflow.app.messaging.RobotWatchdog
+import com.barberflow.app.messaging.WhatsAppNotificationService
 import com.barberflow.app.messaging.robotLicenseProvider
 import com.barberflow.app.ui.FreshSandboxRunner
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -23,10 +27,12 @@ import org.robolectric.Robolectric
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.android.controller.ActivityController
 import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowLog
 import java.time.Duration
 import java.util.TimeZone
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 
@@ -347,6 +353,225 @@ class AppStartupRecoveryTest {
             runCatching { db.openHelper.writableDatabase.execSQL("DROP TRIGGER IF EXISTS reject_bot_settings_insert") }
             AppStartup.listenerRebinder = previousRebinder
             TimeZone.setDefault(previousTimeZone)
+        }
+    }
+
+    @Test
+    fun `runBootStep isolates failures without leaking exception messages and rethrows CancellationException`() {
+        ShadowLog.clear()
+        val executed = mutableListOf<String>()
+
+        runBootStep("step.one") {
+            executed += "s1"
+            throw IllegalStateException("segredo-pii-boot")
+        }
+        runBootStep("step.two") {
+            executed += "s2"
+            throw IllegalArgumentException("outro-segredo-pii")
+        }
+        runBootStep("step.three") {
+            executed += "s3"
+        }
+
+        assertEquals(listOf("s1", "s2", "s3"), executed)
+        val warnings = ShadowLog.getLogsForTag("BarberFlow")
+            .filter { it.type == Log.WARN }
+            .mapNotNull { it.msg }
+        assertTrue("esperava falha da etapa 1; logs=$warnings", warnings.contains("step.one failed: IllegalStateException"))
+        assertTrue("esperava falha da etapa 2; logs=$warnings", warnings.contains("step.two failed: IllegalArgumentException"))
+        assertTrue("log não pode vazar mensagem da exceção (PII)", warnings.none { it.contains("segredo-pii") })
+
+        ShadowLog.clear()
+        var cancelledRethrown = false
+        try {
+            runBootStep("step.cancel") {
+                throw CancellationException("cancel-me")
+            }
+        } catch (_: CancellationException) {
+            cancelledRethrown = true
+        }
+        assertTrue("CancellationException precisa ser relançada", cancelledRethrown)
+        assertTrue(
+            "CancellationException não pode virar aviso de erro",
+            ShadowLog.getLogsForTag("BarberFlow").none { it.type == Log.WARN && it.msg.orEmpty().contains("step.cancel") },
+        )
+    }
+
+    @Test
+    fun `runAppBootSteps and runAppResumeSteps continue after AppStartup failure`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val settings = MessagingSettings(context)
+        val previousRebinder = AppStartup.listenerRebinder
+        val previousEnabled = KeepAlive.enabled
+        val previousStarter = KeepAlive.starter
+        val previousLicense = robotLicenseProvider
+        val previousOperational = settings.operationalEnabled
+        val previousPaused = settings.paused
+        val starts = java.util.concurrent.CopyOnWriteArrayList<android.content.Intent>()
+        fun alarms() = shadowOf(context.getSystemService(android.app.AlarmManager::class.java)).scheduledAlarms
+        try {
+            AppStartup.listenerRebinder = { throw IllegalStateException("pii-rebind-secret") }
+            KeepAlive.enabled = { true }
+            KeepAlive.starter = { _, intent -> starts += intent }
+            robotLicenseProvider = { true }
+            settings.operationalEnabled = true
+            settings.paused = false
+            settings.setListenerConnected(false)
+            Settings.Secure.putString(
+                context.contentResolver,
+                "enabled_notification_listeners",
+                "${context.packageName}/com.barberflow.app.messaging.WhatsAppNotificationService",
+            )
+
+            // Boot inicial: falha em AppStartup.recover não impede reconcileRobotExtras.
+            ShadowLog.clear()
+            RobotWatchdog.cancel(context)
+            KeepAlive.resetPendingForTest()
+            starts.clear()
+            runBlocking { runAppBootSteps(context) }
+
+            assertEquals("falha no recover não pode impedir o alarme do vigia", 1, alarms().size)
+            assertTrue("falha no recover não pode impedir o modo robô ligado", starts.isNotEmpty())
+            val bootWarnings = ShadowLog.getLogsForTag("BarberFlow")
+                .filter { it.type == Log.WARN }
+                .mapNotNull { it.msg }
+            assertTrue("esperava log do recover; logs=$bootWarnings", bootWarnings.contains("AppStartup.recover failed: IllegalStateException"))
+            assertTrue("log do boot não pode vazar mensagem da exceção", bootWarnings.none { it.contains("pii-rebind-secret") })
+
+            // Retomada: falha em rebindListenerIfDisconnected não impede reconcileRobotExtras.
+            ShadowLog.clear()
+            RobotWatchdog.cancel(context)
+            KeepAlive.resetPendingForTest()
+            starts.clear()
+            runAppResumeSteps(context)
+
+            assertEquals("falha na retomada não pode impedir o alarme do vigia", 1, alarms().size)
+            assertTrue("falha na retomada não pode impedir o modo robô ligado", starts.isNotEmpty())
+            val resumeWarnings = ShadowLog.getLogsForTag("BarberFlow")
+                .filter { it.type == Log.WARN }
+                .mapNotNull { it.msg }
+            assertTrue(
+                "esperava log do rebind na retomada; logs=$resumeWarnings",
+                resumeWarnings.contains("AppStartup.rebindListenerIfDisconnected failed: IllegalStateException"),
+            )
+            assertTrue("log da retomada não pode vazar mensagem da exceção", resumeWarnings.none { it.contains("pii-rebind-secret") })
+        } finally {
+            RobotWatchdog.cancel(context)
+            KeepAlive.resetPendingForTest()
+            ShadowLog.clear()
+            AppStartup.listenerRebinder = previousRebinder
+            KeepAlive.enabled = previousEnabled
+            KeepAlive.starter = previousStarter
+            robotLicenseProvider = previousLicense
+            settings.operationalEnabled = previousOperational
+            settings.paused = previousPaused
+            Settings.Secure.putString(context.contentResolver, "enabled_notification_listeners", "")
+            settings.setListenerConnected(false)
+        }
+    }
+
+    @Test
+    fun `performRebindListener skips requestRebind when listener already connected and rechecks after requestRebind`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val settings = MessagingSettings(context)
+        val previousRequester = AppStartup.requestRebindRequester
+        val previousPlay = AppStartup.playDistribution
+        shadowOf(context as android.app.Application).grantPermissions(android.Manifest.permission.WRITE_SECURE_SETTINGS)
+        val expectedComponent = ComponentName(context, WhatsAppNotificationService::class.java)
+        val component = expectedComponent.flattenToString()
+        val before = "$component:outro.pacote/outro.Classe"
+        val requested = mutableListOf<ComponentName>()
+        try {
+            AppStartup.playDistribution = { false }
+            Settings.Secure.putString(context.contentResolver, "enabled_notification_listeners", before)
+
+            // 1) Já conectado ao entrar na trava: nem requestRebind nem WRITE_SECURE_SETTINGS devem rodar.
+            AppStartup.requestRebindRequester = { requested += it }
+            settings.setListenerConnected(true)
+            AppStartup.performRebindListener(context)
+            assertTrue("ouvinte já conectado não deve pedir requestRebind", requested.isEmpty())
+            assertEquals(before, Settings.Secure.getString(context.contentResolver, "enabled_notification_listeners"))
+
+            // 2) Desconectado na entrada, mas reconecta durante requestRebind: não alterna WRITE_SECURE_SETTINGS.
+            settings.setListenerConnected(false)
+            AppStartup.requestRebindRequester = {
+                requested += it
+                settings.setListenerConnected(true)
+            }
+            AppStartup.performRebindListener(context)
+            assertEquals(listOf(expectedComponent), requested)
+            assertEquals(before, Settings.Secure.getString(context.contentResolver, "enabled_notification_listeners"))
+
+            // 3) Permanece desconectado: chama requestRebind e alterna a configuração segura.
+            requested.clear()
+            settings.setListenerConnected(false)
+            AppStartup.requestRebindRequester = { requested += it }
+            AppStartup.performRebindListener(context)
+            assertEquals(listOf(expectedComponent), requested)
+            assertEquals("outro.pacote/outro.Classe:$component", Settings.Secure.getString(context.contentResolver, "enabled_notification_listeners"))
+        } finally {
+            AppStartup.requestRebindRequester = previousRequester
+            AppStartup.playDistribution = previousPlay
+            Settings.Secure.putString(context.contentResolver, "enabled_notification_listeners", "")
+            settings.setListenerConnected(false)
+        }
+    }
+
+    @Test
+    fun `rebindListenerIfDisconnected waits on rebindLock and skips rebind when listener connects concurrently`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val settings = MessagingSettings(context)
+        val previousRebinder = AppStartup.listenerRebinder
+        val enteredLock = CountDownLatch(1)
+        val releaseLock = CountDownLatch(1)
+        val calls = AtomicInteger(0)
+        val resumeResult = AtomicBoolean(true)
+        val failure = AtomicReference<Throwable?>(null)
+        var t1: Thread? = null
+        var t2: Thread? = null
+        try {
+            Settings.Secure.putString(
+                context.contentResolver,
+                "enabled_notification_listeners",
+                "${context.packageName}/com.barberflow.app.messaging.WhatsAppNotificationService",
+            )
+            settings.setListenerConnected(false)
+            AppStartup.listenerRebinder = {
+                calls.incrementAndGet()
+                enteredLock.countDown()
+                check(releaseLock.await(5, TimeUnit.SECONDS)) { "tempo esgotado aguardando liberação da trava" }
+                settings.setListenerConnected(true)
+            }
+
+            t1 = Thread {
+                runCatching { AppStartup.recover(context) }.onFailure { failure.compareAndSet(null, it) }
+            }.apply { start() }
+            assertTrue("recover não entrou em rebindLock a tempo", enteredLock.await(5, TimeUnit.SECONDS))
+
+            t2 = Thread {
+                runCatching { resumeResult.set(AppStartup.rebindListenerIfDisconnected(context)) }
+                    .onFailure { failure.compareAndSet(null, it) }
+            }.apply { start() }
+            val blockedDeadline = System.currentTimeMillis() + 2_000L
+            while (t2.state != Thread.State.BLOCKED && System.currentTimeMillis() < blockedDeadline) {
+                Thread.sleep(10)
+            }
+            assertEquals("rebindListenerIfDisconnected precisa esperar em rebindLock", Thread.State.BLOCKED, t2.state)
+
+            releaseLock.countDown()
+            t1.join(5_000L)
+            t2.join(5_000L)
+            failure.get()?.let { throw it }
+
+            assertFalse("após a primeira thread conectar o ouvinte, a segunda não deve religar", resumeResult.get())
+            assertEquals("não deve religar duas vezes após reconexão concorrente", 1, calls.get())
+        } finally {
+            releaseLock.countDown()
+            runCatching { t1?.join(5_000L) }
+            runCatching { t2?.join(5_000L) }
+            AppStartup.listenerRebinder = previousRebinder
+            Settings.Secure.putString(context.contentResolver, "enabled_notification_listeners", "")
+            settings.setListenerConnected(false)
         }
     }
 }
