@@ -29,6 +29,7 @@ import com.barberflow.app.instalacao.WHATSAPP_BUSINESS_PACKAGE
 import com.barberflow.app.instalacao.WHATSAPP_BUSINESS_PLAY_WEB_URI
 import com.barberflow.app.instalacao.abrirLojaWhatsAppBusiness
 import com.barberflow.app.instalacao.isWhatsAppBusinessInstalled
+import com.barberflow.app.instalacao.roboGuiaAntesDeLigarHook
 import com.barberflow.app.instalacao.settingsActivityLauncher
 import com.barberflow.app.messaging.KeepAlive
 import com.barberflow.app.messaging.MessagingSettings
@@ -41,7 +42,6 @@ import com.barberflow.app.ui.shell.InstallItem
 import com.barberflow.app.ui.shell.MainTab
 import com.barberflow.licensing.DeviceCode
 import java.io.File
-import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -464,8 +464,8 @@ class RoboGuiaScreenTest : ShellHarness() {
         val originalKeepAliveEnabled = KeepAlive.enabled
         val originalKeepAliveStarter = KeepAlive.starter
         val originalWatchdogBackground = RobotWatchdog.background
+        val originalAntesDeLigarHook = roboGuiaAntesDeLigarHook
         var keysDir: File? = null
-        val shouldFailDeviceId = AtomicBoolean(false)
         try {
             Settings.Secure.putString(context.contentResolver, Settings.Secure.ANDROID_ID, "0123456789abcdef")
             keysDir = File(context.cacheDir, "test-keys-${System.nanoTime()}").apply { mkdirs() }
@@ -474,10 +474,7 @@ class RoboGuiaScreenTest : ShellHarness() {
             val activationController = ActivationController(
                 MemoryActivationStore(keys.issuer().issue(deviceId)),
                 keys.verifier,
-                {
-                    if (shouldFailDeviceId.compareAndSet(true, false)) throw IllegalStateException("falha simulada")
-                    deviceId
-                },
+                { deviceId },
                 MemoryClockStore(),
             )
             runBlocking { activationController.initialize() }
@@ -502,15 +499,12 @@ class RoboGuiaScreenTest : ShellHarness() {
             val activity = launch(AppNavigationState().navigate(Destination.RoboGuia))
             activity.shows("Falta só ligar o robô.", "Ligar o robô agora")
 
-            // Reinicia o ciclo RESUMED para manter o próximo polling (1,5 s) distante do clique de teste.
-            controller!!.pause(); settle()
-            controller!!.resume(); settle()
-
-            shouldFailDeviceId.set(true)
+            roboGuiaAntesDeLigarHook = { throw IllegalStateException("falha simulada") }
             activity.click("Ligar o robô agora")
             val erroMensagem = "Não foi possível ligar agora. Tente de novo."
             activity.shows(erroMensagem)
-            shouldFailDeviceId.set(false)
+            assertTrue("falha antes de gravar paused=false deve manter o robô pausado", settings.paused)
+            roboGuiaAntesDeLigarHook = {}
 
             // Voltar do segundo plano mantém o erro na tela.
             controller!!.pause(); settle()
@@ -527,6 +521,7 @@ class RoboGuiaScreenTest : ShellHarness() {
             rotated.doesNotShow(erroMensagem)
             assertFalse(settings.paused)
         } finally {
+            roboGuiaAntesDeLigarHook = originalAntesDeLigarHook
             KeepAlive.enabled = originalKeepAliveEnabled
             KeepAlive.starter = originalKeepAliveStarter
             RobotWatchdog.background = originalWatchdogBackground

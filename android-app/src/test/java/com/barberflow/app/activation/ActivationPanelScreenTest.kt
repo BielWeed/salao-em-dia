@@ -604,6 +604,12 @@ class ActivationPanelScreenTest {
         val invalidMessage = activationMessage(ActivationResult.INVALID_CODE)
         awaitText(activity, invalidMessage)
 
+        setText(activity, "Código de ativação", "codigo-invalido")
+        assertTrue(
+            "repetir o mesmo texto sem alteração deve preservar o erro atual",
+            allTexts(activity).any { it == invalidMessage },
+        )
+
         setText(activity, "Código de ativação", "codigo-editado")
         val afterEdit = allTexts(activity)
         assertFalse(

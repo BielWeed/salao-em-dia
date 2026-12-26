@@ -115,6 +115,13 @@ internal suspend fun lerPausadoForaDaThreadPrincipal(read: () -> Boolean): Boole
 internal suspend fun <T> lerForaDaThreadPrincipal(read: () -> T): T = withContext(Dispatchers.IO) { read() }
 
 /**
+ * Gancho mínimo para testes simularem falha inesperada ao ligar o robô antes de gravar `paused = false`.
+ * Em produção é um no-op.
+ */
+@Volatile
+internal var roboGuiaAntesDeLigarHook: () -> Unit = {}
+
+/**
  * Tela "Ligar o robô do WhatsApp": passo a passo de 3 etapas no mesmo modelo visual de [BateriaScreen]
  * (aceitar o termo, liberar acesso às notificações e confirmar a conexão do serviço).
  */
@@ -272,6 +279,7 @@ fun RoboGuiaScreen(
                                 androidSuportado = suportado,
                             )
                             if (podeLigarRobo(termo, permissao, licenca, whatsappBusiness, suportado)) {
+                                roboGuiaAntesDeLigarHook()
                                 settings.setPausedByOwner(appContext, false)
                                 RobotWatchdog.ensureArmed(appContext)
                                 KeepAlive.start(appContext)
