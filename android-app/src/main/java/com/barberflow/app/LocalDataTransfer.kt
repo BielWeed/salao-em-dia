@@ -79,7 +79,7 @@ class LocalDataTransfer(
         const val MAX_RESTORE_BYTES = 25 * 1024 * 1024
         const val MAX_RESTORE_RECORDS = 60_000
         private const val MIN_SUPPORTED_SCHEMA_VERSION = 2L
-        private const val MAX_SUPPORTED_SCHEMA_VERSION = 16L
+        private const val MAX_SUPPORTED_SCHEMA_VERSION = 17L
         private const val STREAM_BUFFER_BYTES = 16 * 1024
         private const val MAX_RESTORED_NAME_LENGTH = 240
         private const val MAX_RESTORED_PHONE_LENGTH = 64

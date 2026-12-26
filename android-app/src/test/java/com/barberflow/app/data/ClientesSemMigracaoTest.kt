@@ -21,7 +21,7 @@ import java.io.File
 
 /**
  * A tela Clientes com conversas NÃO muda o banco: o DAO novo só lê e escreve nas tabelas que já existem.
- * Atualizado para versão 16 após `MIGRATION_15_16` (`clientId` em `local_audit_events` e `priceFrozen` em `appointments`).
+ * Atualizado para versão 17 após `MIGRATION_16_17` (17 índices aditivos de desempenho).
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [28])
@@ -41,15 +41,16 @@ class ClientesSemMigracaoTest {
         return listOf(File(path), File("android-app/$path")).first { it.isDirectory }
     }
 
-    @Test fun `database is at version 16 and fresh schema hash matches 16 json`() {
-        assertEquals(16, db.openHelper.writableDatabase.version)
+    @Test fun `database is at version 17 and fresh schema hash matches 17 json`() {
+        assertEquals(17, db.openHelper.writableDatabase.version)
         val dir = schemaDir()
         assertTrue(File(dir, "15.json").isFile)
         assertTrue(File(dir, "16.json").isFile)
+        assertTrue(File(dir, "17.json").isFile)
         val highest = dir.listFiles().orEmpty().mapNotNull { it.nameWithoutExtension.toIntOrNull() }.max()
-        assertEquals(16, highest)
-        // O DAO de clientes não altera o identity hash: o banco recém-criado tem o mesmo hash do 16.json gerado pelo Room.
-        val expectedHash = JSONObject(File(dir, "16.json").readText()).getJSONObject("database").getString("identityHash")
+        assertEquals(17, highest)
+        // O DAO de clientes não altera o identity hash: o banco recém-criado tem o mesmo hash do 17.json gerado pelo Room.
+        val expectedHash = JSONObject(File(dir, "17.json").readText()).getJSONObject("database").getString("identityHash")
         val actualHash = db.openHelper.readableDatabase.query("SELECT identity_hash FROM room_master_table WHERE id = 42").use {
             assertTrue(it.moveToFirst())
             it.getString(0)
