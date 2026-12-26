@@ -3,6 +3,7 @@
 # ("Plugin [id: 'com.google.devtools.ksp'...] was not found") e a rodada inteira caia por isso. Depois de achados, ficam
 # guardados na maquina. Se nao der em 4 vezes, o passo falha e mostra o motivo.
 set -u
+cd "$(dirname "$0")/.." || exit 1
 # Copia do Maven Central em primeiro lugar, para este passo e para os seguintes. Fora da CI nao mexe na pasta do usuario.
 if [ "${CI:-}" = true ]; then
   mkdir -p "$HOME/.gradle/init.d"

@@ -2,19 +2,18 @@
 
 ## Visão
 
-Salão em Dia é um aplicativo Android, em português brasileiro, para automatizar de forma determinística o agendamento de salões de beleza (cabelo, unha, sobrancelha e estética) a partir de notificações do WhatsApp Business. O processamento operacional e os dados de agenda permanecem no aparelho; o backend é restrito a identidade, licença, dispositivos, pagamentos e, futuramente, backup opcional.
+Salão em Dia é um aplicativo Android, em português brasileiro, para automatizar de forma determinística o agendamento de salões de beleza (cabelo, unha, sobrancelha e estética) a partir de notificações do WhatsApp Business. O processamento operacional, os dados de agenda e a verificação da ativação permanecem 100% no aparelho, sem backend, conta ou checkout dentro do app.
 
 ## Público e proposta
 
 - Salões de beleza pequenos (cabelo, unha, sobrancelha e estética) que usam um celular do estabelecimento.
-- Teste grátis de sete dias após a ativação real.
-- Plano mensal configurável (preço fundador sugerido: R$ 19,90) e licença vitalícia opcional.
-- Uma licença ativa por estabelecimento e dispositivo, com troca ou revogação explícita.
-- Distribuição inicial por APK assinado, sem envio em massa e sem iniciar conversas.
+- Licença vitalícia por aparelho, ativada offline por código assinado gerado pelo dono após venda direta fora do aplicativo (o valor é definido na venda direta fora do app).
+- Uma ativação por aparelho (mudar de celular exige gerar um novo código para o novo aparelho).
+- Distribuição por APK direto assinado (com canal opcional de atualização assinado) e variante Google Play (`-Pdistribuicao=play`, sem permissão `INTERNET`), sem envio em massa e sem iniciar conversas.
 
 ## Escopo do MVP
 
-Cadastro de serviços, profissionais, jornada, intervalos e folgas; clientes; agenda diária/semanal/lista; agendamento manual; consulta, criação, cancelamento e reagendamento por uma máquina de estados; transferência ao atendente; diagnóstico redigido; exportação e exclusão local; autenticação e licença; checkout externo do Mercado Pago.
+Cadastro de serviços, profissionais, jornada, intervalos e folgas; clientes e controle de conversas; agenda diária/semanal/lista; agendamento manual; consulta, criação, cancelamento e reagendamento por uma máquina de estados; transferência ao atendente; diagnóstico redigido; exportação, restauração e exclusão local; ativação offline por código assinado.
 
 ## Fora do escopo
 

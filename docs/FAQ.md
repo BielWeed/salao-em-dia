@@ -41,7 +41,7 @@ Não. O MVP responde a conversas recebidas e não oferece disparo em massa.
 
 ## Funciona sem internet?
 
-Agenda, motor e ativação são locais. A ativação é um código vitalício conferido no próprio aparelho, sem internet, sem conta e sem verificação periódica. Só o envio pelo WhatsApp e a consulta manual de atualização usam a rede.
+Agenda, motor e ativação são locais. A ativação é um código vitalício conferido no próprio aparelho, sem internet, sem conta e sem verificação periódica. No APK direto com canal configurado, o app faz uma checagem automática silenciosa de atualização no máximo 1 vez por hora (ao abrir e, com o robô ligado, em segundo plano), além da consulta manual. A variante Google Play sai sem a permissão `INTERNET` e sem autoatualizador; nela, só o próprio WhatsApp usa a rede.
 
 ## Por que não respondeu?
 
@@ -53,10 +53,10 @@ Não. O código é vitalício e vale só no aparelho para o qual foi gerado. Sem
 
 ## Posso trocar de aparelho?
 
-O código de ativação não passa de um aparelho para outro. No aparelho novo, abra Instalação › Ativação, copie o código do aparelho e mande para quem vendeu o Salão em Dia, que gera um código novo. O backup transfere catálogo e agenda separadamente e não transfere a ativação; conversas antigas não são reativadas. Limites de restauração: 5 MiB e 10 mil registros.
+O código de ativação não passa de um aparelho para outro. No aparelho novo, abra Instalação › Ativação, copie o código do aparelho e mande para quem vendeu o Salão em Dia, que gera um código novo. O backup transfere catálogo e agenda separadamente e não transfere a ativação; conversas antigas não são reativadas. Limites de restauração: formatos 2–16, até 25 MB e 60 mil registros.
 
 O código do aparelho muda depois de restaurar o celular de fábrica e também quando o app é instalado com outra assinatura (por exemplo, trocar a versão de teste pela versão de venda). Reinstalar o mesmo app no mesmo celular mantém o código, e o código de ativação guardado volta a valer. Instale no perfil principal do celular, fora de Apps Duplos ou Segundo Espaço.
 
 ## Onde ficam meus dados?
 
-Agenda, catálogo e conversas ficam no aparelho. Não existe servidor, conta nem login: a tela Instalação › Ativação só guarda o código de ativação no armazenamento privado do app. O app acessa a rede apenas na consulta manual de atualização, que não envia dados de clientes. Veja `docs/superpowers/specs/2026-12-15-ativacao-offline-design.md` para o desenho da ativação.
+Agenda, catálogo e conversas ficam no aparelho. Não existe servidor, conta nem login: a tela Instalação › Ativação só guarda o código de ativação no armazenamento privado do app. No APK direto com canal de atualização configurado, o app acessa a rede na consulta manual e na checagem automática silenciosa (no máximo 1 vez por hora), sem enviar dados de clientes. Na variante Google Play, a permissão `INTERNET` é removida. Veja `docs/superpowers/specs/2026-12-15-ativacao-offline-design.md` para o desenho da ativação.

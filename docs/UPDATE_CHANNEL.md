@@ -157,10 +157,11 @@ Ressalva: um APK da versão retirada que já foi **baixado por inteiro** e ainda
 ```powershell
 gh release download "v$ant" --repo BielWeed/salao-em-dia --pattern "SalaoEmDia-$ant.apk" --dir $ret
 Rename-Item "$ret\SalaoEmDia-$ant.apk" android-app-release.apk
-& "$env:ANDROID_HOME\build-tools\34.0.0\aapt2.exe" dump badging "$ret\android-app-release.apk" | Select-String '^package:'
+# O projeto usa compileSdk = 36; ajuste o número para a pasta de build-tools instalada.
+& "$env:ANDROID_HOME\build-tools\36.0.0\aapt2.exe" dump badging "$ret\android-app-release.apk" | Select-String '^package:'
 ```
 
-Tem de aparecer `name='com.salaoemdia.app'` e o `versionCode`/`versionName` da versão anterior (use a pasta de `build-tools` que existir no seu Android SDK). Anote os dois.
+Tem de aparecer `name='com.salaoemdia.app'` e o `versionCode`/`versionName` da versão anterior (use a pasta de `build-tools` instalada no seu Android SDK; referência atual: `compileSdk = 36`). Anote os dois.
 
 **R2. Metadados.** A ferramenta lê `output-metadata.json` ao lado do APK. O do build antigo costuma não estar guardado (a partir da próxima publicação, copie-o junto do APK: `Copy-Item android-app\build\outputs\apk\release\output-metadata.json $out`). Sem ele, escreva o mínimo com os valores do `aapt2` acima (troque `36` e `0.5.30` pelos da versão anterior):
 

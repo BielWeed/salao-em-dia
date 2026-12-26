@@ -4,7 +4,7 @@
 set -Eeuo pipefail
 
 SDK="${ANDROID_HOME:-C:/Users/Gabriel/Documents/android_RN14/android}"
-export JAVA_HOME="C:/Program Files/Java/jdk-23"
+export JAVA_HOME="${JAVA_HOME:-C:/Program Files/Android/Android Studio/jbr}"
 SDKMANAGER="$SDK/cmdline-tools/latest/bin/sdkmanager.bat"
 PS="C:/Windows/System32/WindowsPowerShell/v1.0/powershell.exe"
 

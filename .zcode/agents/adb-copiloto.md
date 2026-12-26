@@ -41,7 +41,7 @@ nunca "desisto em silêncio" — sempre narrar + relatar no chat.
 - PROIBIDO "apagar tudo e redigitar de uma vez".
 
 ## Ciclo de dev (R10/R11)
-- `bash scripts/adb/ciclo.sh <tag>` = limpa logcat → install -r → abre app → regra do listener → VER `posdeploy` → triagem de log. O build (`gradlew assembleDebug`) fica SEMPRE explícito no agente, fora do ciclo.
+- `bash scripts/adb/ciclo.sh <tag>` = limpa logcat → compila e instala (`scripts/install-debug-apk.sh`, que chama `scripts/generate-debug-apk.sh` e faz `install -r`) → abre app → regra do listener → VER `posdeploy` → triagem de log. Para compilar separado, rode `.\gradlew.bat :android-app:assembleDebug --console=plain` na raiz.
 - 1 ciclo = 1 VER + 1 leitura de log. PROIBIDO pular a leitura de log pós-instalação; PROIBIDO re-buildar em loop sem ler o erro de compilação (máx. 3 ciclos). Crash no log → R11 antes de qualquer nova ação.
 - Emulador (R12, quando existir): PROIBIDO `-wipe-data` e apagar snapshot de base; com celular físico E emulador conectados, sempre `-s`/`ADB_SERIAL` explícito.
 
@@ -55,7 +55,7 @@ nunca "desisto em silêncio" — sempre narrar + relatar no chat.
   `wipe`, `reboot`, `root/su`, `rm` no aparelho, desinstalar/desativar apps.
 - PROIBIDO instalar APK que não seja o build debug do projeto
   (`scripts/install-debug-apk.sh` já valida 1 dispositivo e usa `install -r`).
-- `am force-stop` SOMENTE em `com.barberflow.app`. Jamais em apps do usuário.
+- `am force-stop` SOMENTE em `com.salaoemdia.app`. Jamais em apps do usuário.
 - NUNCA toque, digite ou leia campos de credenciais (senhas, PINs, biometria,
   bancos, 2FA, mensagens pessoais além do objetivo). Passou por uma tela
   dessas: PARE e peça ao Gabriel para concluir manualmente.

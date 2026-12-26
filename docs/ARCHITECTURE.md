@@ -25,11 +25,11 @@ O evento recebido é redigido antes de diagnóstico, deduplicado e rejeitado se 
 
 ## Segurança
 
-- `service_role`, token do Mercado Pago e chave privada de licença ficam exclusivamente no backend.
-- Licença é um documento assinado; o APK contém somente chave pública. Mensal possui tolerância offline configurável; vitalícia pode verificar revogação quando online.
-- Checkout abre URL HTTPS validada no navegador; retorno não concede licença por parâmetros locais. O aplicativo consulta o backend explicitamente. Não há handler de deep link de autenticação/licença nesta versão.
-- Webhooks validam autenticidade, armazenam hash/chave única e reconciliam eventos fora de ordem.
-- Exportação e exclusão continuam disponíveis com licença expirada.
+- Não há backend, conta nem checkout no app: nenhum `service_role`, token de gateway ou webhook existe no produto atual.
+- A chave privada de ativação (`chave-venda.pk8`) e a chave privada do canal de atualização (`chave-atualizacao.pk8`) ficam somente com o dono, fora do repositório; o APK contém apenas as chaves públicas (`android-app/licensing-keys.json` e, quando configurado no APK direto, `SALAO_EM_DIA_UPDATE_PUBLIC_KEY` / `chave-atualizacao.pub`).
+- O código de ativação é assinado em ES256, vitalício e preso ao aparelho; a verificação ocorre localmente, sem internet.
+- O canal de atualização opcional do APK direto valida manifesto assinado (HTTPS) e SHA-256/assinatura do APK antes de abrir o `PackageInstaller` com confirmação explícita do usuário. A variante Google Play (`-Pdistribuicao=play`) desliga o atualizador e remove a permissão `INTERNET`.
+- Exportação e exclusão continuam disponíveis mesmo sem ativação válida.
 
 ## Restrições conhecidas
 
@@ -37,4 +37,4 @@ A forma das notificações e a disponibilidade de `RemoteInput` são controladas
 
 ## Decisões
 
-Consulte [`decisions/0001-offline-first.md`](decisions/0001-offline-first.md), [`decisions/0002-messaging-boundary.md`](decisions/0002-messaging-boundary.md) e [`decisions/0003-backend-boundary.md`](decisions/0003-backend-boundary.md).
+Consulte [`decisions/0001-offline-first.md`](decisions/0001-offline-first.md), [`decisions/0002-messaging-boundary.md`](decisions/0002-messaging-boundary.md) e [`decisions/0003-backend-boundary.md`](decisions/0003-backend-boundary.md) (histórico: o backend foi removido em 15/12/2026).

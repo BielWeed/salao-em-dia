@@ -4,7 +4,7 @@
 
 Solicite versão do app/Android/WhatsApp Business, fabricante, horário aproximado e exportação diagnóstica redigida. Nunca peça senha, token, conteúdo integral, backup não criptografado ou chave privada.
 
-O operador pode abrir Saúde → Salvar diagnóstico sem dados pessoais. O arquivo contém somente estados e contagens; não contém a versão do WhatsApp nem nomes de fabricantes. Contagem SENT inclui o simulador e não comprova entrega de mensagens reais.
+O operador pode abrir Instalação › Funcionamento → Salvar diagnóstico sem dados pessoais. O arquivo contém somente estados e contagens; não contém a versão do WhatsApp nem nomes de fabricantes. Contagem SENT inclui o simulador e não comprova entrega de mensagens reais.
 
 ## Bot não recebe
 
@@ -22,9 +22,9 @@ Pause imediatamente, preserve exportação diagnóstica redigida, registre vers�
 
 Pause automação, não edite SQLite manualmente, exporte backup e reproduza com horários/profissional sem dados pessoais. Reserva dupla confirmada é crítica.
 
-## Licença/pagamento
+## Ativação/licença
 
-Não conceda licença alterando banco local. Compare ID redigido, estado do dispositivo, expiração e evento no backend; execute reconciliação autorizada. Webhook repetido deve ser idempotente.
+Não conceda licença alterando armazenamento ou banco local. A ativação é offline por código assinado preso ao aparelho, sem backend nem webhook. Se houver erro na ativação, confira em Instalação › Ativação se o código foi colado completo, se foi gerado para aquele código de aparelho (que muda após restauração de fábrica ou troca de assinatura debug/venda) e se está no perfil principal (fora de Apps Duplos/Segundo Espaço). Quando necessário, o dono gera um código novo com `Gerar-Codigo-Salao-em-Dia.bat` (ou `:license-tool:run`).
 
 ## Dados
 

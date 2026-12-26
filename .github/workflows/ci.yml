@@ -58,6 +58,8 @@ jobs:
         run: |
           # Memoria do runner e os 3 processos que mais usam RAM, a cada minuto (sem JVM extra).
           ./scripts/memoria-ci.sh &
+          MEM_PID=$!
+          trap 'kill "$MEM_PID" 2>/dev/null || true' EXIT
           TEST_SOMENTE=android ./scripts/test.sh
       - name: Upload test reports
         if: always()
@@ -106,6 +108,8 @@ jobs:
         run: |
           # Memoria do runner e os 3 processos que mais usam RAM, a cada minuto (sem JVM extra).
           ./scripts/memoria-ci.sh &
+          MEM_PID=$!
+          trap 'kill "$MEM_PID" 2>/dev/null || true' EXIT
           TEST_SOMENTE=android ./scripts/test.sh
       - name: Upload test reports
         if: always()
@@ -196,6 +200,8 @@ jobs:
         run: |
           # Memoria do runner e os 3 processos que mais usam RAM, a cada minuto (sem JVM extra).
           ./scripts/memoria-ci.sh &
+          MEM_PID=$!
+          trap 'kill "$MEM_PID" 2>/dev/null || true' EXIT
           TEST_SOMENTE=outros ./scripts/test.sh
           ./scripts/lint.sh
           ./scripts/build.sh

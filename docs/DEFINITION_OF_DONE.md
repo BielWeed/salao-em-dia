@@ -9,7 +9,7 @@
 
 ## Engenharia
 
-- Build debug, testes unitários/de banco, lint e verificações de migrations/segredos passam.
+- Build debug, testes unitários/Room locais, lint e verificação de segredos passam.
 - APK debug é gerado e identificado por versão/hash.
 - Outbox, deduplicação, retry, rate limit e circuit breaker são testados.
 - Migrações preservam dados; encerramento/reinício não perde estado confirmado.
@@ -17,11 +17,11 @@
 
 ## Comercial e operação
 
-- Trial de sete dias, planos mensal/vitalício, dispositivo e cache assinado são testados localmente.
-- RLS impede acesso cruzado; webhook é autêntico, idempotente e tolerante a reordenação.
-- Exportação/exclusão funcionam inclusive após expiração.
+- Ativação offline por código assinado (válido, inválido e de outro aparelho) testada localmente.
+- Sem backend, conta ou webhook no app; variante Play sem permissão `INTERNET` conferida no manifesto mesclado.
+- Exportação, restauração e exclusão funcionam inclusive sem ativação válida.
 - Instalação, suporte, privacidade, termos e release estão documentados.
 
 ## Evidência obrigatória
 
-Cada item exige teste automatizado, saída de comando, inspeção registrada ou teste físico datado. Sem aparelho, Supabase externo, credenciais Mercado Pago ou keystore de release, declarar respectivamente `PENDING_PHYSICAL_VALIDATION`, validação externa pendente ou assinatura pendente. O estado final só pode ser `CONCLUÍDO`, `CONCLUÍDO COM VALIDAÇÕES EXTERNAS PENDENTES` ou `BLOQUEADO`.
+Cada item exige teste automatizado, saída de comando, inspeção registrada ou teste físico datado. Sem aparelho físico ou keystore de release, declarar respectivamente `PENDING_PHYSICAL_VALIDATION` ou assinatura pendente. O estado final só pode ser `CONCLUÍDO`, `CONCLUÍDO COM VALIDAÇÕES EXTERNAS PENDENTES` ou `BLOQUEADO`.

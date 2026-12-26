@@ -1,4 +1,5 @@
-// So a CI usa (plugins-ci.sh copia para ~/.gradle/init.d da maquina): procura primeiro na copia do Maven Central mantida pelo Google.
+// So a CI usa (plugins-ci.sh copia para ~/.gradle/init.d da maquina): procura na copia do Maven Central mantida pelo Google
+// na mesma posicao do MavenRepo (ou logo apos google()), evitando 404s de androidx.*/com.google.*/com.android.* no espelho.
 // O Maven Central recusa (429) as maquinas do GitHub por varios minutos, e repetir o download nao resolvia (23/12/2026).
 // O que nao existir na copia continua vindo dos enderecos de settings.gradle.kts.
 beforeSettings { ajustes ->
@@ -9,7 +10,17 @@ beforeSettings { ajustes ->
                 url = uri('https://maven-central.storage-download.googleapis.com/maven2')
             }
             lista.remove(copia)
-            lista.addFirst(copia)
+            def idxMaven = lista.findIndexOf { it.name == 'MavenRepo' }
+            def alvo = (idxMaven >= 0) ? idxMaven : (lista.findIndexOf { it.name == 'Google' } + 1)
+            if (alvo > 0 && alvo <= lista.size()) {
+                // Reordena usando apenas remove + addFirst (metodos comprovados no ArtifactRepositoryContainer do Gradle).
+                def anteriores = new ArrayList(lista.subList(0, alvo))
+                anteriores.reverseEach { lista.remove(it) }
+                lista.addFirst(copia)
+                anteriores.reverseEach { lista.addFirst(it) }
+            } else {
+                lista.addFirst(copia)
+            }
         }
     }
 }

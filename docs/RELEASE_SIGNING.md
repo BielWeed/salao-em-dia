@@ -21,15 +21,27 @@ $env:SALAO_EM_DIA_RELEASE_DIR = "$env:USERPROFILE\Documents\SalaoEmDia-Licencas"
 
 Sem `SALAO_EM_DIA_RELEASE_DIR`, pedir `assembleRelease` ou `bundleRelease` **falha** com uma mensagem clara; `assembleDebug` não depende da variável. O build também **recusa** qualquer caminho em `SALAO_EM_DIA_RELEASE_DIR` que contenha `BarberFlow` (sem diferenciar maiúsculas), para impedir assinar o Salão em Dia com a chave do Barber Flow.
 
+Para a variante Google Play (AAB sem permissão `INTERNET` e sem autoatualizador, com `targetSdk = 36`):
+
+```powershell
+$env:SALAO_EM_DIA_RELEASE_DIR = "$env:USERPROFILE\Documents\SalaoEmDia-Licencas"
+.\gradlew.bat --no-daemon --max-workers=1 -Pdistribuicao=play :android-app:bundleRelease
+```
+
+A variante Play gera `android-app-play-release.aab` e exige `release.keystore`/`keystore.properties`, mas dispensa `chave-atualizacao.pub`.
+
+**Atenção ao rodar testes localmente:** `:android-app:testDebugUnitTest` local roda a suíte inteira sem fatiamento (no CI ela é dividida por `TEST_GRUPO`, `TEST_SHARD` e `TEST_SHARDS`, como em `.github/workflows/ci.yml`). Além disso, tarefas genéricas como `check` ou `test` sem o sufixo `Debug` também acionam variantes `Release` e exigem `SALAO_EM_DIA_RELEASE_DIR` (e, no APK direto, `chave-atualizacao.pub`).
+
 **4. Conferir a assinatura e registrar o hash.**
 
 ```powershell
-$sdkTools = Join-Path $env:ANDROID_HOME 'build-tools/34.0.0'
+# O projeto usa compileSdk = 36; ajuste o número caso outra versão de build-tools esteja instalada.
+$sdkTools = Join-Path $env:ANDROID_HOME 'build-tools/36.0.0'
 & "$sdkTools/apksigner.bat" verify --verbose --print-certs android-app/build/outputs/apk/release/android-app-release.apk
 Get-FileHash android-app/build/outputs/apk/release/android-app-release.apk -Algorithm SHA256
 ```
 
-Use a versão de Build Tools instalada caso diferente. A saída `verify` e o hash devem ser arquivados pelo responsável antes de publicar.
+Use a versão de Build Tools instalada (compatível com `compileSdk = 36`) caso diferente. A saída `verify` e o hash devem ser arquivados pelo responsável antes de publicar.
 
 **Atenção ao código do aparelho.** O Android 8 ou superior deriva o identificador do aparelho também da chave que assinou o app. Por isso o código do aparelho (e o código de ativação gerado para ele) de um APK debug **não vale** no APK de venda: gere o código de ativação com o app já na versão final, assinado com a chave de venda.
 
