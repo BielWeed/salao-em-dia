@@ -1118,11 +1118,11 @@ class UpdateRuntimeTest {
                 }
             }
             val deadline = System.currentTimeMillis() + 5_000L
-            while (job.isActive && System.currentTimeMillis() < deadline) {
+            while (!job.isCompleted && System.currentTimeMillis() < deadline) {
                 shadowOf(Looper.getMainLooper()).idle()
                 Thread.sleep(10)
             }
-            val timedOut = job.isActive
+            val timedOut = !job.isCompleted
             job.cancel()
             assertFalse("corrotina UI deve concluir dentro do prazo", timedOut)
             error?.let { throw it }
@@ -1171,11 +1171,11 @@ class UpdateRuntimeTest {
 
         job.cancel()
         val finishDeadline = System.currentTimeMillis() + 5_000L
-        while (job.isActive && System.currentTimeMillis() < finishDeadline) {
+        while (!job.isCompleted && System.currentTimeMillis() < finishDeadline) {
             shadowOf(Looper.getMainLooper()).idle()
             Thread.sleep(5)
         }
-        val timedOut = job.isActive
+        val timedOut = !job.isCompleted
         job.cancel()
         assertFalse("rollback após cancelamento deve concluir", timedOut)
         assertEquals("opener não deve rodar após cancelamento", 0, openerCalls.get())
@@ -1210,11 +1210,11 @@ class UpdateRuntimeTest {
 
         job.cancel()
         val finishDeadline = System.currentTimeMillis() + 5_000L
-        while (job.isActive && System.currentTimeMillis() < finishDeadline) {
+        while (!job.isCompleted && System.currentTimeMillis() < finishDeadline) {
             shadowOf(Looper.getMainLooper()).idle()
             Thread.sleep(5)
         }
-        val timedOut = job.isActive
+        val timedOut = !job.isCompleted
         job.cancel()
         assertFalse("restauração após cancelamento deve concluir", timedOut)
         assertNull("confirmação não deve abrir após cancelamento", shadowOf(app).nextStartedActivity)
@@ -1250,11 +1250,11 @@ class UpdateRuntimeTest {
 
         job.cancel()
         val finishDeadline = System.currentTimeMillis() + 5_000L
-        while (job.isActive && System.currentTimeMillis() < finishDeadline) {
+        while (!job.isCompleted && System.currentTimeMillis() < finishDeadline) {
             shadowOf(Looper.getMainLooper()).idle()
             Thread.sleep(5)
         }
-        val timedOut = job.isActive
+        val timedOut = !job.isCompleted
         job.cancel()
         assertFalse("restauração após cancelamento deve concluir", timedOut)
         assertNull("confirmação não deve abrir após cancelamento", shadowOf(app).nextStartedActivity)
