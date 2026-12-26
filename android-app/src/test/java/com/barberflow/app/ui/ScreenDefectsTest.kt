@@ -1466,9 +1466,23 @@ class ScreenDefectsTest : ShellHarness() {
             )
 
             val rotated = recreateActivity()
-            // Espera o LaunchedEffect concluir a recarga do diagnóstico antes de conferir que o erro não foi sobrescrito.
+            // Espera snapshot ("Banco v") e o fim do LinearProgressIndicator (finally { loading = false }),
+            // garantindo que dismissedWarnings, unrestrictedBattery, diaryLines e if (isNewTrigger) já concluíram.
             rotated.shows("Saúde do sistema", "Banco v", batteryError)
+            fun hasLoadingBar(target: ShellTestActivity): Boolean =
+                roots(target).asReversed().flatMap { it.walk().toList() }
+                    .any { it.config.contains(SemanticsProperties.ProgressBarRangeInfo) }
+            var tries = 0
+            while (hasLoadingBar(rotated) && tries++ < 200) {
+                Thread.sleep(25)
+                settle()
+            }
+            assertFalse(
+                "esperava o fim da recarga do HealthPanel após rotação (LinearProgressIndicator ainda visível)",
+                hasLoadingBar(rotated),
+            )
             settle()
+            rotated.shows(batteryError)
             rotated.doesNotShow("Estado atualizado localmente.")
             assertTrue(
                 "erro preservado após rotação deve continuar Assertive",

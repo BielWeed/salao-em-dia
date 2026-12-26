@@ -414,7 +414,11 @@ internal fun GuiaStepCard(
                                 fontSize = 14.sp,
                                 fontWeight = FontWeight.Medium,
                                 color = GuiaFutureTitleColor,
-                                modifier = Modifier.clearAndSetSemantics {},
+                                modifier = if (onCompactClick != null && compactContentDescription != null) {
+                                    Modifier.clearAndSetSemantics {}
+                                } else {
+                                    Modifier
+                                },
                             )
                         }
                         Spacer(Modifier.width(12.dp))

@@ -691,7 +691,7 @@ class AccessibilityDefectsTest : ShellHarness() {
             db.dao().saveService(ServiceEntity("s1", "Corte", 30, 3_500L))
         }
         val ajuda = launch(AppNavigationState().navigate(Destination.InstalacaoItem(InstallItem.AJUDA)))
-        ajuda.shows("1 de 5 prontos", "Cadastrar equipe", "Serviços", "Ativar o aparelho")
+        ajuda.shows("1 de 5 pronto", "Cadastrar equipe", "Serviços", "Ativar o aparelho")
 
         val doneRow = roots(ajuda).first().walk().firstOrNull { node ->
             node.config.getOrNull(SemanticsProperties.Role) == Role.Button &&
