@@ -112,8 +112,7 @@ fun HealthPanel(
                 MessagingSettings(appContext).dismissedConfirmationWarnings
             }
             diagnosticNowMs = System.currentTimeMillis()
-            unrestrictedBattery = appContext.getSystemService(PowerManager::class.java)
-                ?.isIgnoringBatteryOptimizations(appContext.packageName)
+            unrestrictedBattery = readIgnoringBatteryOptimizations(appContext)
             diaryLines = withContext(Dispatchers.IO) {
                 RobotDiary(appContext).report(RobotWatchState(appContext), zone = zone)
             }
@@ -318,6 +317,12 @@ fun HealthPanel(
         ) { Text("Salvar diagnóstico sem dados pessoais") }
     }
 }
+
+internal suspend fun readIgnoringBatteryOptimizations(context: Context): Boolean? =
+    withContext(Dispatchers.IO) {
+        context.getSystemService(PowerManager::class.java)
+            ?.isIgnoringBatteryOptimizations(context.packageName)
+    }
 
 internal fun openBatterySettingsFromHealth(
     context: Context,

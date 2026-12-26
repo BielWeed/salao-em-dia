@@ -44,6 +44,7 @@ import com.barberflow.app.messaging.PaidReminder
 import com.barberflow.app.messaging.RobotAlerts
 import com.barberflow.app.messaging.TrialReminder
 import com.barberflow.app.messaging.reconcileRobotExtras
+import com.barberflow.app.ui.finishDespiteRotation
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -154,6 +155,7 @@ fun ActivationPanel(
     playDistribution: Boolean = BuildConfig.PLAY_DISTRIBUTION,
 ) {
     val context = LocalContext.current
+    val appContext = remember(context) { context.applicationContext ?: context }
     val scope = rememberCoroutineScope()
     val clipboard = LocalClipboardManager.current
     var controller by remember { mutableStateOf<ActivationController?>(null) }
@@ -162,6 +164,9 @@ fun ActivationPanel(
     var busy by remember { mutableStateOf(false) }
     var feedback by rememberSaveable { mutableStateOf("") }
     var feedbackIsError by rememberSaveable { mutableStateOf(false) }
+    var activationBaselineReady by rememberSaveable { mutableStateOf(false) }
+    var lastActiveLicenseKey by rememberSaveable { mutableStateOf<String?>(null) }
+    var activationAttemptPending by rememberSaveable { mutableStateOf(false) }
 
     LaunchedEffect(Unit) {
         val active = withContext(Dispatchers.IO) { ActivationRuntime.get(context).also { it.initialize() } }
@@ -176,6 +181,23 @@ fun ActivationPanel(
             LinearProgressIndicator(Modifier.fillMaxWidth())
             Text("Lendo a ativação deste aparelho…")
             return@Column
+        }
+        val activeLicenseKey = state.activeLicenseKey()
+        LaunchedEffect(activeLicenseKey) {
+            if (!activationBaselineReady) {
+                lastActiveLicenseKey = activeLicenseKey
+                activationBaselineReady = true
+            } else if (activeLicenseKey != lastActiveLicenseKey) {
+                lastActiveLicenseKey = activeLicenseKey
+                if (activeLicenseKey != null) {
+                    input = ""
+                    if (activationAttemptPending) {
+                        feedback = activationSuccessMessage(state, zone)
+                        feedbackIsError = false
+                        activationAttemptPending = false
+                    }
+                }
+            }
         }
         Text(activationStatusLine(state, zone))
         val deviceCode = state.deviceCode
@@ -222,8 +244,9 @@ fun ActivationPanel(
         }
 
         // O campo de colar fica à vista também durante teste ou plano pago (ativo ou vencido): renovação ou permanente.
+        // Na versão Play, permite colar o código de revisão mesmo quando o ANDROID_ID não está disponível.
         val permanent = state.activated && state.plan == ActivationPlan.LIFETIME
-        if (!permanent && deviceCode != null) {
+        if (!permanent && (deviceCode != null || playDistribution)) {
             OutlinedTextField(
                 value = input,
                 onValueChange = { input = it },
@@ -251,42 +274,65 @@ fun ActivationPanel(
                         feedbackIsError = false
                     }
                 }) { Text("Colar") }
-                Button(enabled = !busy && input.isNotBlank(), onClick = {
-                    val active = controller ?: return@Button
-                    scope.launch {
-                        busy = true
-                        try {
-                            // Normalizar o texto e conferir a assinatura (ECDSA) não pertencem à thread principal.
-                            val result = withContext(Dispatchers.Default) { active.activate(input) }
-                            feedback = if (result == ActivationResult.ACTIVATED) {
-                                activationSuccessMessage(active.view(), zone)
-                            } else {
-                                activationMessage(result)
-                            }
-                            feedbackIsError = result != ActivationResult.ACTIVATED
-                            if (result == ActivationResult.ACTIVATED) {
-                                input = ""
-                                withContext(Dispatchers.IO) {
-                                    try {
-                                        RobotAlerts(context).clearActivationAlert()
-                                        // Código novo (permanente, pago ou teste prorrogado): o lembrete da licença anterior,
-                                        // com a data antiga, perdeu o sentido. O da licença nova volta sozinho quando chegar a hora.
-                                        TrialReminder(context).cancel()
-                                        PaidReminder(context).cancel()
-                                        reconcileRobotExtras(context)
-                                    } catch (cancelled: CancellationException) {
-                                        throw cancelled
-                                    } catch (_: Exception) {
-                                        // Melhor esforço: a ativação já foi gravada e a próxima abertura reconcilia.
+                Button(enabled = !busy && input.isNotBlank(), onClick = ativar@{
+                    val active = controller ?: return@ativar
+                    val candidate = input
+                    if (busy || candidate.isBlank()) return@ativar
+                    activationAttemptPending = true
+                    busy = true
+                    try {
+                        scope.launch {
+                            try {
+                                val (result, updatedView) = finishDespiteRotation {
+                                    // Normalizar o texto e conferir a assinatura (ECDSA) não pertencem à thread principal.
+                                    val res = withContext(Dispatchers.Default) { active.activate(candidate) }
+                                    val after = active.view()
+                                    if (res == ActivationResult.ACTIVATED) {
+                                        withContext(Dispatchers.IO) {
+                                            try {
+                                                RobotAlerts(appContext).clearActivationAlert()
+                                                // Código novo (permanente, pago ou teste prorrogado): o lembrete da licença anterior,
+                                                // com a data antiga, perdeu o sentido. O da licença nova volta sozinho quando chegar a hora.
+                                                TrialReminder(appContext).cancel()
+                                                PaidReminder(appContext).cancel()
+                                                reconcileRobotExtras(appContext)
+                                            } catch (cancelled: CancellationException) {
+                                                throw cancelled
+                                            } catch (_: Exception) {
+                                                // Melhor esforço: a ativação já foi gravada e a próxima abertura reconcilia.
+                                            }
+                                        }
                                     }
+                                    res to after
                                 }
+                                activationAttemptPending = false
+                                view = updatedView
+                                feedback = if (result == ActivationResult.ACTIVATED) {
+                                    activationSuccessMessage(updatedView, zone)
+                                } else {
+                                    activationMessage(result)
+                                }
+                                feedbackIsError = result != ActivationResult.ACTIVATED
+                                if (result == ActivationResult.ACTIVATED) {
+                                    lastActiveLicenseKey = updatedView.activeLicenseKey()
+                                    activationBaselineReady = true
+                                    input = ""
+                                }
+                            } catch (cancelled: CancellationException) {
+                                throw cancelled
+                            } catch (_: Exception) {
+                                activationAttemptPending = false
+                                feedback = activationMessage(ActivationResult.STORAGE)
+                                feedbackIsError = true
+                            } finally {
+                                view = active.view()
+                                busy = false
                             }
-                        } catch (cancelled: CancellationException) { throw cancelled }
-                        catch (_: Exception) {
-                            feedback = activationMessage(ActivationResult.STORAGE)
-                            feedbackIsError = true
                         }
-                        finally { view = active.view(); busy = false }
+                    } catch (failure: Throwable) {
+                        activationAttemptPending = false
+                        busy = false
+                        throw failure
                     }
                 }) { Text("Ativar") }
             }
@@ -319,3 +365,6 @@ fun ActivationPanel(
         Text("Guarde o código de ativação: se reinstalar o app neste celular, ele vale de novo.")
     }
 }
+
+private fun ActivationView.activeLicenseKey(): String? =
+    if (!activated) null else "${plan?.name}:$licenseId:${expiresAt?.toEpochMilli()}"

@@ -76,6 +76,7 @@ fun OnboardingPanel(
     var progress by remember(db) { mutableStateOf<OnboardingProgress?>(null) }
     var catalogError by remember(db) { mutableStateOf(false) }
     var status by remember(context) { mutableStateOf<OnboardingRuntimeStatus?>(null) }
+    var statusError by remember(context) { mutableStateOf(false) }
     // Até a primeira leitura terminar, ativação e robô não são "pendentes": só ainda não lidos (evita piscar o passo 4 aberto).
     var statusRead by remember(context) { mutableStateOf(false) }
 
@@ -103,12 +104,14 @@ fun OnboardingPanel(
     LaunchedEffect(context, lifecycleOwner, refresh) {
         lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
             while (true) {
-                status = try {
-                    readOnboardingRuntimeStatus(context)
+                try {
+                    status = readOnboardingRuntimeStatus(context)
+                    statusError = false
                 } catch (cancelled: CancellationException) {
                     throw cancelled
                 } catch (_: Exception) {
-                    null
+                    status = null
+                    statusError = true
                 }
                 statusRead = true
                 delay(1500)
@@ -116,7 +119,7 @@ fun OnboardingPanel(
         }
     }
 
-    val loadingCatalog = (progress == null && !catalogError) || !statusRead
+    val loadingCatalog = (progress == null && !catalogError) || (!statusRead && !statusError)
     val steps = onboardingSteps(progress, status)
     val visualStates = onboardingVisualStates(steps, loading = loadingCatalog)
     val currentStep = if (loadingCatalog) null else onboardingCurrentStep(steps)
@@ -159,14 +162,15 @@ fun OnboardingPanel(
             )
         }
 
-        if (catalogError) {
+        val errorText = onboardingErrorMessage(catalogError = catalogError, statusError = statusError)
+        if (errorText != null) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 Text(
-                    text = "Não foi possível ler seus cadastros.",
+                    text = errorText,
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.error,
                     modifier = Modifier
@@ -396,6 +400,13 @@ internal fun onboardingVisualStates(
     return steps.map { step ->
         visualStateOf(step = step.number, done = step.done == true, current = current)
     }
+}
+
+internal fun onboardingErrorMessage(catalogError: Boolean, statusError: Boolean): String? = when {
+    catalogError && statusError -> "Não foi possível ler seus cadastros nem o estado do robô."
+    catalogError -> "Não foi possível ler seus cadastros."
+    statusError -> "Não foi possível verificar a ativação e o estado do robô."
+    else -> null
 }
 
 internal fun onboardingProgressLabel(doneCount: Int, total: Int): String =

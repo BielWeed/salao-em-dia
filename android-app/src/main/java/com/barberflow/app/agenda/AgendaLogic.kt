@@ -115,6 +115,7 @@ internal sealed interface AgendaTimelineRow {
         val endTime: LocalTime,
         val professionalId: String,
         val bookingTime: LocalTime = time,
+        val endsAtNextDayMidnight: Boolean = (endTime == LocalTime.MIDNIGHT),
     ) : AgendaTimelineRow {
         override val sortTime: LocalTime get() = time
     }
@@ -123,7 +124,16 @@ internal sealed interface AgendaTimelineRow {
 internal data class FreeSlotRange(
     val start: LocalTime,
     val end: LocalTime,
+    val endsAtNextDayMidnight: Boolean = (end == LocalTime.MIDNIGHT),
 )
+
+internal fun isNextDayMidnight(date: LocalDate, endEpochMs: Long, zone: ZoneId): Boolean {
+    val endZoned = Instant.ofEpochMilli(endEpochMs).atZone(zone)
+    return endZoned.toLocalDate() == date.plusDays(1) && endZoned.toLocalTime() == LocalTime.MIDNIGHT
+}
+
+internal fun formatEndTimeLabel(endTime: LocalTime, endsAtNextDayMidnight: Boolean): String =
+    if (endsAtNextDayMidnight && endTime == LocalTime.MIDNIGHT) "24:00" else endTime.format(TIME_FORMATTER)
 
 /** Segunda-feira de referência usada para indexar páginas semanais na faixa de dias da Agenda. */
 internal val AGENDA_WEEK_ANCHOR: LocalDate = LocalDate.of(1970, 1, 5)
@@ -172,6 +182,7 @@ internal fun freeGaps(
     FreeSlotRange(
         start = Instant.ofEpochMilli(startMs).atZone(zone).toLocalTime(),
         end = Instant.ofEpochMilli(endMs).atZone(zone).toLocalTime(),
+        endsAtNextDayMidnight = isNextDayMidnight(date, endMs, zone),
     )
 }
 
@@ -661,6 +672,7 @@ internal fun buildDayTimeline(
                             endTime = endTime,
                             professionalId = focusedProfessionalId,
                             bookingTime = firstGridSlot ?: startTime,
+                            endsAtNextDayMidnight = isNextDayMidnight(date, gapEndMs, zone),
                         )
                     }
                 }
@@ -948,6 +960,9 @@ internal fun formatBookingSummaryLine(
     durationMinutes: Int,
     priceCents: Long,
 ): String {
-    val endTime = startTime.plusMinutes(durationMinutes.toLong())
-    return "${formatFriendlyDate(date, today)} · ${startTime.format(TIME_FORMATTER)} às ${endTime.format(TIME_FORMATTER)} · ${formatPriceBrl(priceCents)}"
+    val endDateTime = LocalDateTime.of(date, startTime).plusMinutes(durationMinutes.toLong())
+    val endsAtNextDayMidnight =
+        endDateTime.toLocalDate() == date.plusDays(1) && endDateTime.toLocalTime() == LocalTime.MIDNIGHT
+    val endLabel = formatEndTimeLabel(endDateTime.toLocalTime(), endsAtNextDayMidnight)
+    return "${formatFriendlyDate(date, today)} · ${startTime.format(TIME_FORMATTER)} às $endLabel · ${formatPriceBrl(priceCents)}"
 }

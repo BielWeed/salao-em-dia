@@ -422,15 +422,11 @@ internal fun OperationalApp(
     var onboardingCompleted by remember(onboardingPreferences) {
         mutableStateOf(onboardingPreferences.getBoolean("completed", false))
     }
-    val markOnboardingCompleted: () -> Boolean = {
-        if (onboardingPreferences.getBoolean("completed", false)) {
-            onboardingCompleted = true
-            true
-        } else {
-            onboardingPreferences.edit().putBoolean("completed", true).commit().also { saved ->
-                if (saved) onboardingCompleted = true
-            }
+    val markOnboardingCompleted: () -> Unit = {
+        if (!onboardingPreferences.getBoolean("completed", false)) {
+            onboardingPreferences.edit().putBoolean("completed", true).apply()
         }
+        onboardingCompleted = true
     }
     // Trocar de lugar limpa o aviso da tela anterior (como a troca de aba sempre fez); a orientação inicial fecha dentro do estado.
     val go: (AppNavigationState) -> Unit = { nav = it; clearFeedback() }
@@ -527,8 +523,8 @@ internal fun OperationalApp(
         )
     }
     val finishOnboarding = {
-        if (markOnboardingCompleted()) go(nav.navigate(Destination.Tab(MainTab.HOJE)))
-        else showFeedback("Não foi possível salvar a conclusão. Você pode continuar usando as abas.", FeedbackKind.ERROR)
+        markOnboardingCompleted()
+        go(nav.navigate(Destination.Tab(MainTab.HOJE)))
     }
     val onboardingCatalogLoaded = servicesOrNull != null &&
         professionalsOrNull != null &&

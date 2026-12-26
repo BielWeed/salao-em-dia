@@ -89,6 +89,7 @@ import com.barberflow.app.agenda.agendaNowEpochMs
 import com.barberflow.app.agenda.buildAgendaWeekStrip
 import com.barberflow.app.agenda.buildDayTimeline
 import com.barberflow.app.agenda.filterAgendaAppointments
+import com.barberflow.app.agenda.formatEndTimeLabel
 import com.barberflow.app.agenda.formatFriendlyDate
 import com.barberflow.app.agenda.formatWeekRangeLabel
 import com.barberflow.app.agenda.parseAgendaViewMode
@@ -474,6 +475,7 @@ internal fun AgendaScreen(db: AppDatabase, data: AppData, host: ScreenHost) {
                             is AgendaTimelineRow.FreeSlot -> FreeSlotRow(
                                 startTime = row.time,
                                 endTime = row.endTime,
+                                endsAtNextDayMidnight = row.endsAtNextDayMidnight,
                                 onClick = {
                                     host.navigate(
                                         Destination.NovoAgendamento(
@@ -674,12 +676,13 @@ private fun AgendaDayChipCard(
 private fun FreeSlotRow(
     startTime: LocalTime,
     endTime: LocalTime,
+    endsAtNextDayMidnight: Boolean = endTime == LocalTime.MIDNIGHT,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val stackContent = LocalDensity.current.fontScale >= 1.5f
     val startLabel = startTime.format(TIME_FORMATTER)
-    val endLabel = endTime.format(TIME_FORMATTER)
+    val endLabel = formatEndTimeLabel(endTime, endsAtNextDayMidnight)
     Row(
         modifier = modifier.fillMaxWidth(),
         verticalAlignment = Alignment.Top,

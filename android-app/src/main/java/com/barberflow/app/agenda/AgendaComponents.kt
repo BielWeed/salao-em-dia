@@ -823,8 +823,18 @@ internal fun AgendaTimePickerDialog(
                         .fillMaxWidth()
                         .verticalScroll(rememberScrollState()),
                     horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     TimePicker(state = state)
+                    val picked = LocalTime.of(state.hour.coerceIn(0, 23), state.minute.coerceIn(0, 59))
+                    val formattedResult = resultLabel(picked)
+                    if (formattedResult.isNotBlank()) {
+                        Text(
+                            text = "Vai ficar $formattedResult",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
+                    }
                 }
             },
             confirmButton = {

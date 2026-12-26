@@ -1492,4 +1492,84 @@ class AgendaLogicTest {
             ).filterIsInstance<AgendaTimelineRow.FreeSlot>().isEmpty(),
         )
     }
+
+    @Test
+    fun `freeGaps marks interval ending at next day midnight as 24_00 and keeps same-day midnight as 00_00`() {
+        val twentyMin = 20 * 60_000L
+        val nowMs = epochMs(wednesday, LocalTime.of(22, 0))
+        val lateShift = listOf(hours("late", startHour = 23, endHour = 24))
+        val gaps = freeGaps(wednesday, rafael.id, zone, nowMs, lateShift, emptyList(), emptyList(), twentyMin)
+
+        assertEquals(1, gaps.size)
+        val gap = gaps.single()
+        assertEquals(LocalTime.of(23, 0), gap.start)
+        assertEquals(LocalTime.MIDNIGHT, gap.end)
+        assertTrue(gap.endsAtNextDayMidnight)
+        assertEquals("24:00", formatEndTimeLabel(gap.end, gap.endsAtNextDayMidnight))
+        assertEquals("00:00", formatEndTimeLabel(LocalTime.MIDNIGHT, endsAtNextDayMidnight = false))
+        assertTrue(isNextDayMidnight(wednesday, epochMs(wednesday.plusDays(1), LocalTime.MIDNIGHT), zone))
+        assertFalse(isNextDayMidnight(wednesday, epochMs(wednesday, LocalTime.MIDNIGHT), zone))
+        assertFalse(isNextDayMidnight(wednesday, epochMs(wednesday.plusDays(1), LocalTime.of(0, 30)), zone))
+    }
+
+    @Test
+    fun `buildDayTimeline flags free slot ending at next day midnight as 24_00`() {
+        val twentyMin = 20 * 60_000L
+        val nowMs = epochMs(wednesday, LocalTime.of(22, 0))
+        val lateShift = listOf(hours("late", startHour = 23, endHour = 24))
+        val lateSlots = buildDayTimeline(
+            dayAppointments = emptyList(),
+            date = wednesday,
+            focusedProfessionalId = rafael.id,
+            activeServiceDurationsMs = listOf(twentyMin),
+            nowEpochMs = nowMs,
+            zone = zone,
+            workingHours = lateShift,
+            blocks = emptyList(),
+            allAppointments = emptyList(),
+        ).filterIsInstance<AgendaTimelineRow.FreeSlot>()
+
+        assertEquals(1, lateSlots.size)
+        val lateSlot = lateSlots.single()
+        assertEquals(LocalTime.of(23, 0), lateSlot.time)
+        assertEquals(LocalTime.MIDNIGHT, lateSlot.endTime)
+        assertTrue(lateSlot.endsAtNextDayMidnight)
+        assertEquals("24:00", formatEndTimeLabel(lateSlot.endTime, lateSlot.endsAtNextDayMidnight))
+
+        val daytimeSlots = buildDayTimeline(
+            dayAppointments = emptyList(),
+            date = wednesday,
+            focusedProfessionalId = rafael.id,
+            activeServiceDurationsMs = listOf(twentyMin),
+            nowEpochMs = epochMs(wednesday, LocalTime.of(8, 0)),
+            zone = zone,
+            workingHours = listOf(hours("day", startHour = 9, endHour = 12)),
+            blocks = emptyList(),
+            allAppointments = emptyList(),
+        ).filterIsInstance<AgendaTimelineRow.FreeSlot>()
+
+        assertEquals(1, daytimeSlots.size)
+        assertFalse(daytimeSlots.single().endsAtNextDayMidnight)
+        assertEquals("12:00", formatEndTimeLabel(daytimeSlots.single().endTime, daytimeSlots.single().endsAtNextDayMidnight))
+    }
+
+    @Test
+    fun `formatBookingSummaryLine formats exact end at next day midnight as 24_00`() {
+        assertEquals(
+            "Hoje, 16 de dez · 23:00 às 24:00 · R$ 55",
+            formatBookingSummaryLine(wednesday, wednesday, LocalTime.of(23, 0), 60, 5500L),
+        )
+        assertEquals(
+            "Hoje, 16 de dez · 23:00 às 00:30 · R$ 55",
+            formatBookingSummaryLine(wednesday, wednesday, LocalTime.of(23, 0), 90, 5500L),
+        )
+        assertEquals(
+            "Hoje, 16 de dez · 00:00 às 00:00 · R$ 55",
+            formatBookingSummaryLine(wednesday, wednesday, LocalTime.MIDNIGHT, 0, 5500L),
+        )
+        assertEquals(
+            "Hoje, 16 de dez · 00:00 às 24:00 · R$ 55",
+            formatBookingSummaryLine(wednesday, wednesday, LocalTime.MIDNIGHT, 1440, 5500L),
+        )
+    }
 }
