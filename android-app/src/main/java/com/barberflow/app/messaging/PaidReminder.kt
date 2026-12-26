@@ -86,7 +86,7 @@ internal class PaidReminder(
         val open = PendingIntent.getActivity(
             context,
             REQUEST_OPEN_ACTIVATION,
-            MainActivity.openActivationIntent(context),
+            MainActivity.openActivationIntent(context, source = "paid"),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
         return NotificationCompat.Builder(context, RobotAlerts.CHANNEL_PARADO)

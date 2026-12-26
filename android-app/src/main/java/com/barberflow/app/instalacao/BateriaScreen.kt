@@ -56,6 +56,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.barberflow.app.BuildConfig
 import com.barberflow.app.messaging.BatteryReminder
+import com.barberflow.app.ui.safeBottomBarPadding
 
 private val IllustrationStripBackground = Color(0xFFEFE6EA)
 private val IllustrationSideBackground = Color(0xFFE8DCE1)
@@ -300,7 +301,7 @@ fun BateriaScreen(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .navigationBarsPadding()
+                    .safeBottomBarPadding()
                     .padding(start = 24.dp, end = 24.dp, top = 12.dp, bottom = 24.dp),
             ) {
                 GuiaPrimaryStepButton(

@@ -8,6 +8,7 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
 import android.util.Log
 import androidx.core.app.NotificationCompat
@@ -17,6 +18,7 @@ import com.barberflow.app.R
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
+import java.util.Locale
 
 /** Por que o robô parou (spec A). Os avisos graves tocam; a pausa da hora é só um aviso silencioso. */
 enum class RobotAlertKind { FALHAS, DESCONECTADO, PERMISSAO, PAUSA_HORA, ATIVACAO, TESTE_VENCIDO, PLANO_VENCIDO }
@@ -277,13 +279,20 @@ internal class RobotAlerts(
             RobotAlertKind.ATIVACAO,
             RobotAlertKind.TESTE_VENCIDO,
             RobotAlertKind.PLANO_VENCIDO,
-            -> REQUEST_OPEN_ACTIVATION to MainActivity.openActivationIntent(context)
+            -> REQUEST_OPEN_ACTIVATION to MainActivity.openActivationIntent(
+                context,
+                source = "robot/${kind.name.lowercase(Locale.ROOT)}",
+            )
             RobotAlertKind.DESCONECTADO,
             RobotAlertKind.PERMISSAO,
-            -> REQUEST_OPEN_ROBO_GUIA to MainActivity.openRoboGuiaIntent(context)
+            -> REQUEST_OPEN_ROBO_GUIA to MainActivity.openRoboGuiaIntent(
+                context,
+                source = "robot/${kind.name.lowercase(Locale.ROOT)}",
+            )
             RobotAlertKind.FALHAS,
             RobotAlertKind.PAUSA_HORA,
             -> REQUEST_OPEN_APP to Intent(context, MainActivity::class.java)
+                .setData(Uri.parse("salao://notif/robot/${kind.name.lowercase(Locale.ROOT)}"))
                 .addFlags(
                     Intent.FLAG_ACTIVITY_NEW_TASK or
                         Intent.FLAG_ACTIVITY_SINGLE_TOP or
@@ -324,6 +333,7 @@ internal class RobotAlerts(
                 context,
                 DATA_DAMAGED_ID,
                 Intent(context, MainActivity::class.java)
+                    .setData(Uri.parse("salao://notif/robot/data-damaged"))
                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP),
                 PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
             )

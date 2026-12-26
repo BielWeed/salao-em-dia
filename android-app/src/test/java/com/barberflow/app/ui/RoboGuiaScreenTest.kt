@@ -10,7 +10,9 @@ import android.content.pm.ApplicationInfo
 import android.content.pm.PackageInfo
 import android.os.PowerManager
 import android.provider.Settings
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.state.ToggleableState
 import androidx.test.core.app.ApplicationProvider
 import com.barberflow.app.activation.ActivationController
@@ -42,6 +44,8 @@ import com.barberflow.app.ui.shell.InstallItem
 import com.barberflow.app.ui.shell.MainTab
 import com.barberflow.licensing.DeviceCode
 import java.io.File
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -521,6 +525,109 @@ class RoboGuiaScreenTest : ShellHarness() {
             rotated.doesNotShow(erroMensagem)
             assertFalse(settings.paused)
         } finally {
+            roboGuiaAntesDeLigarHook = originalAntesDeLigarHook
+            KeepAlive.enabled = originalKeepAliveEnabled
+            KeepAlive.starter = originalKeepAliveStarter
+            RobotWatchdog.background = originalWatchdogBackground
+            KeepAlive.resetPendingForTest()
+            RobotWatchdog.cancel(context)
+            settings.setListenerConnected(false)
+            Settings.Secure.putString(context.contentResolver, "enabled_notification_listeners", null)
+            context.getSharedPreferences("messaging_safety", Context.MODE_PRIVATE).edit().clear().commit()
+            context.getSharedPreferences("robot_watch", Context.MODE_PRIVATE).edit().clear().commit()
+            ActivationRuntime.resetForTest()
+            keysDir?.deleteRecursively()
+        }
+    }
+
+    private fun ShellTestActivity.isButtonDisabled(label: String): Boolean {
+        val node = roots(this).asReversed().flatMap { it.walk().toList() }.firstOrNull { candidate ->
+            candidate.config.contains(SemanticsActions.OnClick) &&
+                candidate.walk().any { child -> child.config.getOrNull(SemanticsProperties.Text).orEmpty().any { it.text == label } }
+        } ?: error("nenhum botão '$label' na tela; textos: ${texts(this)}")
+        return node.config.contains(SemanticsProperties.Disabled)
+    }
+
+    @Test
+    fun `rotating while starting robot keeps button disabled until failure then re-enables with error`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val settings = MessagingSettings(context)
+        val originalKeepAliveEnabled = KeepAlive.enabled
+        val originalKeepAliveStarter = KeepAlive.starter
+        val originalWatchdogBackground = RobotWatchdog.background
+        val originalAntesDeLigarHook = roboGuiaAntesDeLigarHook
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        var keysDir: File? = null
+        try {
+            Settings.Secure.putString(context.contentResolver, Settings.Secure.ANDROID_ID, "0123456789abcdef")
+            keysDir = File(context.cacheDir, "test-keys-${System.nanoTime()}").apply { mkdirs() }
+            val keys = TestKeys(keysDir)
+            val deviceId = DeviceCode.deviceIdFor("0123456789abcdef", context.packageName)
+            val activationController = ActivationController(
+                MemoryActivationStore(keys.issuer().issue(deviceId)),
+                keys.verifier,
+                { deviceId },
+                MemoryClockStore(),
+            )
+            runBlocking { activationController.initialize() }
+            ActivationRuntime.setForTest(activationController)
+
+            installFakePackage(context, WHATSAPP_BUSINESS_PACKAGE)
+            Settings.Secure.putString(
+                context.contentResolver,
+                "enabled_notification_listeners",
+                "${context.packageName}/com.barberflow.app.messaging.WhatsAppNotificationService",
+            )
+            settings.operationalEnabled = true
+            settings.paused = true
+            settings.setListenerConnected(true)
+
+            shadowOf(RuntimeEnvironment.getApplication()).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
+            shadowOf(context.getSystemService(NotificationManager::class.java)).setNotificationsEnabled(true)
+            KeepAlive.enabled = { false }
+            KeepAlive.starter = { _, _ -> }
+            RobotWatchdog.background = { it.run() }
+
+            val activity = launch(AppNavigationState().navigate(Destination.RoboGuia))
+            activity.shows("Falta só ligar o robô.", "Ligar o robô agora")
+
+            roboGuiaAntesDeLigarHook = {
+                entered.countDown()
+                check(release.await(10, TimeUnit.SECONDS)) { "trava do teste venceu antes de liberar" }
+                throw IllegalStateException("falha simulada")
+            }
+            activity.click("Ligar o robô agora")
+            assertTrue("esperava entrar no gancho antes de girar", entered.await(10, TimeUnit.SECONDS))
+
+            val rotated = recreateActivity()
+            rotated.shows("Falta só ligar o robô.", "Ligar o robô agora")
+            assertTrue(
+                "enquanto a gravação corre após girar, o botão continua travado",
+                rotated.isButtonDisabled("Ligar o robô agora"),
+            )
+
+            release.countDown()
+            val erroMensagem = "Não foi possível ligar agora. Tente de novo."
+            rotated.shows("Falta só ligar o robô.", erroMensagem)
+            var tries = 0
+            while (rotated.isButtonDisabled("Ligar o robô agora") && tries++ < 40) {
+                Thread.sleep(25)
+                settle()
+            }
+            assertFalse(
+                "após falha depois de girar, o botão não pode ficar preso desabilitado",
+                rotated.isButtonDisabled("Ligar o robô agora"),
+            )
+            assertTrue("falha antes de gravar paused=false deve manter o robô pausado", settings.paused)
+
+            roboGuiaAntesDeLigarHook = {}
+            rotated.click("Ligar o robô agora")
+            rotated.shows("Pronto! O robô está respondendo seus clientes.")
+            rotated.doesNotShow(erroMensagem)
+            assertFalse(settings.paused)
+        } finally {
+            release.countDown()
             roboGuiaAntesDeLigarHook = originalAntesDeLigarHook
             KeepAlive.enabled = originalKeepAliveEnabled
             KeepAlive.starter = originalKeepAliveStarter

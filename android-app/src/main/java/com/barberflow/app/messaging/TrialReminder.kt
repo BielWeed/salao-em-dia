@@ -85,7 +85,7 @@ internal class TrialReminder(
         val open = PendingIntent.getActivity(
             context,
             REQUEST_OPEN_ACTIVATION,
-            MainActivity.openActivationIntent(context),
+            MainActivity.openActivationIntent(context, source = "trial"),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
         return NotificationCompat.Builder(context, RobotAlerts.CHANNEL_PARADO)
