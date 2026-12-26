@@ -1825,7 +1825,7 @@ class OperationalMessageProcessor(
         } else {
             val message = unsentConfirmationWarningMessage(clientName)
             settings?.recordDismissedConfirmationWarning(message, now(), warnedOutboxIds)
-            settings?.diagnostic(unsentConfirmationWarningMessage(null))
+            settings?.diagnostic(MessagingSettings.UNSENT_CONFIRMATION_DIAGNOSTIC)
         }
     }
 

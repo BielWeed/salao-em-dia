@@ -212,8 +212,11 @@ internal fun FuncionamentoPanel(
     }
 
     val uncertainCount = if (health.failed) 0L else (health.outbox?.uncertain ?: 0L).coerceAtLeast(0L)
-    val showGeneralDiagnostic = dismissedWarnings.isEmpty() ||
-        dismissedWarnings.none { it.message == lastDiagnostic.trim() }
+    val cleanDiagnostic = lastDiagnostic.trim()
+    val showGeneralDiagnostic = dismissedWarnings.isEmpty() || (
+        cleanDiagnostic != MessagingSettings.UNSENT_CONFIRMATION_DIAGNOSTIC &&
+            dismissedWarnings.none { it.message == cleanDiagnostic }
+        )
 
     InstalacaoCard {
         Column(

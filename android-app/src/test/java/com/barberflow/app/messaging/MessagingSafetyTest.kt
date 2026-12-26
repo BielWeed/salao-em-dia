@@ -337,7 +337,9 @@ class MessagingSafetyTest {
         assertTrue(settings.recordUnsentConfirmationWarningIfNew("Mateus Silva", listOf("reply:c1")))
         assertTrue(settings.isConfirmationWarningRecorded("reply:c1"))
         assertEquals(listOf(DismissedConfirmationWarning(expectedMateus, 1_700_000_001_000L)), settings.dismissedConfirmationWarnings)
-        assertEquals(expectedMateus, settings.lastDiagnostic)
+        assertEquals(MessagingSettings.UNSENT_CONFIRMATION_DIAGNOSTIC, settings.lastDiagnostic)
+        assertFalse(settings.lastDiagnostic.contains("Mateus"))
+        assertEquals(1_700_000_001_000L, settings.lastDiagnosticAt)
 
         // Repetir o mesmo outboxId não atualiza o aviso nem sobrescreve o diagnóstico.
         clock = 1_700_000_002_000L
@@ -346,21 +348,41 @@ class MessagingSafetyTest {
         assertEquals(listOf(DismissedConfirmationWarning(expectedMateus, 1_700_000_001_000L)), settings.dismissedConfirmationWarnings)
         assertEquals("Outro evento", settings.lastDiagnostic)
 
-        // Mesmo depois de "Já conferi", o mesmo outboxId continua marcado e não gera aviso repetido.
+        // Mesmo depois de "Já conferi", o mesmo outboxId continua marcado e não gera aviso repetido; diagnóstico distinto fica.
         assertEquals(1, settings.clearDismissedConfirmationWarnings())
         assertFalse(settings.recordUnsentConfirmationWarningIfNew("Mateus Silva", listOf("reply:c1")))
         assertTrue(settings.dismissedConfirmationWarnings.isEmpty())
+        assertEquals("Outro evento", settings.lastDiagnostic)
 
         // Novo outboxId no mesmo cliente grava normalmente; cliente vazio usa "cliente".
         assertTrue(settings.recordUnsentConfirmationWarningIfNew("Mateus Silva", listOf("reply:c1", "reply:c2")))
         assertTrue(settings.isConfirmationWarningRecorded("reply:c2"))
         assertEquals(listOf(DismissedConfirmationWarning(expectedMateus, 1_700_000_002_000L)), settings.dismissedConfirmationWarnings)
+        assertEquals(MessagingSettings.UNSENT_CONFIRMATION_DIAGNOSTIC, settings.lastDiagnostic)
+        assertFalse(settings.lastDiagnostic.contains("Mateus"))
 
         clock = 1_700_000_003_000L
         assertTrue(settings.recordUnsentConfirmationWarningIfNew(null, listOf("reply:c3")))
         val expectedGenerico =
             "A resposta para cliente já foi gravada na agenda, mas não foi enviada. Confira a conversa no WhatsApp."
         assertEquals(expectedGenerico, settings.dismissedConfirmationWarnings.first().message)
+        assertEquals(MessagingSettings.UNSENT_CONFIRMATION_DIAGNOSTIC, settings.lastDiagnostic)
+        assertFalse(settings.lastDiagnostic.contains("cliente", ignoreCase = true))
+        assertEquals(1_700_000_003_000L, settings.lastDiagnosticAt)
+
+        // "Já conferi" limpa também o diagnóstico genérico.
+        assertEquals(2, settings.clearDismissedConfirmationWarnings())
+        assertTrue(settings.dismissedConfirmationWarnings.isEmpty())
+        assertEquals("Nenhum evento", settings.lastDiagnostic)
+        assertEquals(0L, settings.lastDiagnosticAt)
+
+        // Espaços ao redor no diagnóstico salvo não impedem a limpeza ao conferir.
+        clock = 1_700_000_004_000L
+        settings.recordDismissedConfirmationWarning(expectedGenerico, clock)
+        settings.diagnostic("  ${MessagingSettings.UNSENT_CONFIRMATION_DIAGNOSTIC}  ")
+        assertEquals(1, settings.clearDismissedConfirmationWarnings())
+        assertEquals("Nenhum evento", settings.lastDiagnostic)
+        assertEquals(0L, settings.lastDiagnosticAt)
     }
     @Test fun `operational repeated failures pause and successful send resets failures`() {
         val settings = enabled()

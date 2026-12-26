@@ -124,7 +124,8 @@ class RealPhoneR6Test : BarberWaitingTestBase() {
             listOf(DismissedConfirmationWarning(expectedWarning, t)),
             settings.dismissedConfirmationWarnings,
         )
-        assertEquals(expectedWarning, settings.lastDiagnostic)
+        assertEquals(MessagingSettings.UNSENT_CONFIRMATION_DIAGNOSTIC, settings.lastDiagnostic)
+        assertFalse(settings.lastDiagnostic.contains("João"))
 
         // Releitura posterior nao dispara erro nem duplica o aviso.
         t += 60_000L

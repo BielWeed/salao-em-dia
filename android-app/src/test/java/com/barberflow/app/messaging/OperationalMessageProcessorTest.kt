@@ -2071,10 +2071,14 @@ class OperationalMessageProcessorTest {
             assertNull(dismissedProc.process(batch(event("e2-confirm", "1", time = clock))))
             assertEquals(1, db.dao().appointments().first().size)
             assertEquals(repliesBefore, fake.sent.size)
+            val expectedWarningE2 =
+                "A resposta para Cliente já foi gravada na agenda, mas não foi enviada. Confira a conversa no WhatsApp."
             assertEquals(
-                "A resposta para Cliente já foi gravada na agenda, mas não foi enviada. Confira a conversa no WhatsApp.",
-                settings.lastDiagnostic,
+                listOf(DismissedConfirmationWarning(expectedWarningE2, clock)),
+                settings.dismissedConfirmationWarnings,
             )
+            assertEquals(MessagingSettings.UNSENT_CONFIRMATION_DIAGNOSTIC, settings.lastDiagnostic)
+            assertFalse(settings.lastDiagnostic.contains("Cliente"))
 
             // Parte B: notificação mudou por balão novo (não sumiu) -> NÃO registra o aviso.
             val chatB = "wa:" + "b".repeat(64)
@@ -2489,7 +2493,8 @@ class OperationalMessageProcessorTest {
                 listOf(DismissedConfirmationWarning(expectedWarningA, clock)),
                 settings.dismissedConfirmationWarnings,
             )
-            assertEquals(expectedWarningA, settings.lastDiagnostic)
+            assertEquals(MessagingSettings.UNSENT_CONFIRMATION_DIAGNOSTIC, settings.lastDiagnostic)
+            assertFalse(settings.lastDiagnostic.contains("Cliente"))
 
             // Reprocessar o mesmo lote não gera segundo aviso.
             assertNull(
@@ -2621,7 +2626,8 @@ class OperationalMessageProcessorTest {
                 listOf(DismissedConfirmationWarning(expectedWarning, clock)),
                 settings.dismissedConfirmationWarnings,
             )
-            assertEquals(expectedWarning, settings.lastDiagnostic)
+            assertEquals(MessagingSettings.UNSENT_CONFIRMATION_DIAGNOSTIC, settings.lastDiagnostic)
+            assertFalse(settings.lastDiagnostic.contains("Cliente"))
         } finally {
             settings.setListenerConnected(false)
             settings.clearLocalData()

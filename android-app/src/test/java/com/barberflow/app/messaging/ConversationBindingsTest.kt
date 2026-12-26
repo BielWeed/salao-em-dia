@@ -1352,7 +1352,8 @@ class ConversationBindingsTest {
         assertTrue(settings.isConfirmationWarningRecorded("reply:ev-dev-1"))
         val expectedRenato = "A resposta para Renato Alves já foi gravada na agenda, mas não foi enviada. Confira a conversa no WhatsApp."
         assertEquals(listOf(expectedRenato), settings.dismissedConfirmationWarnings.map { it.message })
-        assertEquals(expectedRenato, settings.lastDiagnostic)
+        assertEquals(MessagingSettings.UNSENT_CONFIRMATION_DIAGNOSTIC, settings.lastDiagnostic)
+        assertFalse(settings.lastDiagnostic.contains("Renato"))
         val statusLine = buildFuncionamentoStatusLines(
             robot = null,
             outbox = null,

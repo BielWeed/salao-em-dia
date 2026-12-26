@@ -242,7 +242,7 @@ class MessagingSettings(
         if (unwarned.isEmpty()) return@synchronized false
         val message = unsentConfirmationWarningMessage(clientName)
         recordDismissedConfirmationWarning(message, atEpochMs, unwarned)
-        diagnostic(message)
+        diagnostic(UNSENT_CONFIRMATION_DIAGNOSTIC)
         true
     }
 
@@ -253,7 +253,12 @@ class MessagingSettings(
         }
         val editor = preferences.edit().remove(KEY_DISMISSED_CONFIRMATIONS)
         val currentDiagnostic = preferences.getString("diagnostic", null)?.trim()
-        if (currentDiagnostic != null && existing.any { it.message == currentDiagnostic }) {
+        if (
+            currentDiagnostic != null && (
+                currentDiagnostic == UNSENT_CONFIRMATION_DIAGNOSTIC ||
+                    existing.any { it.message == currentDiagnostic }
+                )
+        ) {
             editor.remove("diagnostic").remove("diagnostic_at")
         }
         check(editor.commit())
@@ -802,6 +807,8 @@ class MessagingSettings(
         private const val MAX_WARNED_CONFIRMATION_OUTBOX_IDS = 64
         internal const val FAILURE_PAUSE_DIAGNOSTIC =
             "Automação pausada após três falhas. Confira notificações e conversas."
+        internal const val UNSENT_CONFIRMATION_DIAGNOSTIC =
+            "Há confirmação que não pôde ser enviada; confira os avisos do robô"
         private const val KEY_HOUR_WINDOW = "op_hour_window"
         private const val KEY_HOUR_COUNT = "op_hour_count"
         private const val KEY_CHAT_MIN_WINDOW_PREFIX = "op_window_"

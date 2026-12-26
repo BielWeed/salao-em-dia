@@ -1391,4 +1391,49 @@ class ScreenDefectsTest : ShellHarness() {
             settings.clearLocalData()
         }
     }
+
+    @Test(timeout = 30_000)
+    fun `Funcionamento hides generic unsent confirmation diagnostic while warning is visible and clears both on Ja conferi`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        preparaTrava(context, semAnimacao = true)
+        val settings = MessagingSettings(context)
+        val warning =
+            "A resposta para Ana Paula já foi gravada na agenda, mas não foi enviada. Confira a conversa no WhatsApp."
+        try {
+            settings.clearLocalData()
+            assertTrue(settings.recordUnsentConfirmationWarningIfNew("Ana Paula", listOf("reply:func-lgpd-1")))
+            assertEquals(MessagingSettings.UNSENT_CONFIRMATION_DIAGNOSTIC, settings.lastDiagnostic)
+            assertFalse(settings.lastDiagnostic.contains("Ana Paula"))
+
+            val activity = launch(AppNavigationState().navigate(Destination.InstalacaoItem(InstallItem.FUNCIONAMENTO)))
+            activity.shows(
+                "1 confirmação gravada na agenda não foi enviada — confira no WhatsApp",
+                "Último aviso do robô",
+                warning,
+                "Já conferi",
+            )
+            activity.doesNotShow(
+                MessagingSettings.UNSENT_CONFIRMATION_DIAGNOSTIC,
+                "Nenhum aviso até agora.",
+            )
+            confereTrava()
+
+            activity.click("Já conferi")
+            activity.shows(
+                "Avisos de confirmação marcados como conferidos. Nada foi reenviado.",
+                "Nenhum aviso até agora.",
+            )
+            activity.doesNotShow(
+                warning,
+                MessagingSettings.UNSENT_CONFIRMATION_DIAGNOSTIC,
+                "Já conferi",
+            )
+            assertTrue(settings.dismissedConfirmationWarnings.isEmpty())
+            assertEquals("Nenhum evento", settings.lastDiagnostic)
+            assertEquals(0L, settings.lastDiagnosticAt)
+            confereTrava()
+        } finally {
+            settings.clearLocalData()
+        }
+    }
 }
