@@ -84,14 +84,17 @@ internal class BlindWindowNotice(
      */
     fun retryPending(): Boolean = synchronized(LOCK) {
         try {
-            if (!preferences.getBoolean(KEY_POST_PENDING, false)) return@synchronized false
+            if (!preferences.getBoolean(KEY_POST_PENDING, false)) {
+                purgeExpiredDeliveredLocked()
+                return@synchronized false
+            }
             val windowFrom = preferences.getLong(KEY_WINDOW_FROM, 0L)
             val storedRecordedAt = preferences.getLong(KEY_PENDING_RECORDED_AT, 0L)
             // Instalações antigas sem pending_recorded_at usam window_from como fallback.
             val referenceAt = if (storedRecordedAt > 0L) storedRecordedAt else windowFrom
             if (windowFrom <= 0L || referenceAt <= 0L || now() - referenceAt > PENDING_MAX_AGE_MS) {
                 cancelScheduledPostLocked()
-                persistPendingFlag(false)
+                persistExpiredClear()
                 return@synchronized false
             }
             retryPendingIfUnscheduledLocked()
@@ -116,7 +119,7 @@ internal class BlindWindowNotice(
         if (scheduledPost != null) return false
         if (!preferences.getBoolean(KEY_POST_PENDING, false)) return false
         if (readEntries().isEmpty()) {
-            persistPendingFlag(false)
+            persistExpiredClear()
             return false
         }
         if (!RobotAlerts.canPost(context)) return false
@@ -204,20 +207,19 @@ internal class BlindWindowNotice(
             if (!preferences.getBoolean(KEY_POST_PENDING, false)) return@synchronized
             val entries = readEntries()
             if (entries.isEmpty()) {
-                preferences.edit()
-                    .putBoolean(KEY_POST_PENDING, false)
-                    .remove(KEY_PENDING_RECORDED_AT)
-                    .commit()
+                persistExpiredClear()
                 return@synchronized
             }
             if (!RobotAlerts.canPost(context)) return@synchronized
             ensureChannel()
             if (RobotAlerts.isChannelBlocked(context, CHANNEL_ID)) return@synchronized
             deliver(build(entries.map { it.second }))
-            // Só limpa depois de entregar: falha na postagem mantém a pendência para a próxima tentativa.
+            // Só limpa a pendência depois de entregar. Mantém entries/window_from por até 24 h para atualizar a mesma
+            // janela (ex.: 2ª queda) e impedir repost; retryPending() expurga tudo ao passar de PENDING_MAX_AGE_MS.
             preferences.edit()
                 .putBoolean(KEY_POST_PENDING, false)
                 .remove(KEY_PENDING_RECORDED_AT)
+                .putLong(KEY_POSTED_AT, now())
                 .commit()
         } catch (error: Exception) {
             Log.w(TAG, "aviso de clientes sem resposta não saiu: ${error.javaClass.simpleName}")
@@ -320,9 +322,27 @@ internal class BlindWindowNotice(
         }
     }
 
-    private fun persistPendingFlag(value: Boolean) {
-        val editor = preferences.edit().putBoolean(KEY_POST_PENDING, value)
-        if (!value) editor.remove(KEY_PENDING_RECORDED_AT)
+    private fun purgeExpiredDeliveredLocked() {
+        val hasEntries = preferences.contains(KEY_ENTRIES)
+        val hasWindow = preferences.contains(KEY_WINDOW_FROM)
+        val hasPostedAt = preferences.contains(KEY_POSTED_AT)
+        val hasRecordedAt = preferences.contains(KEY_PENDING_RECORDED_AT)
+        if (!hasEntries && !hasWindow && !hasPostedAt && !hasRecordedAt) return
+        val postedAt = preferences.getLong(KEY_POSTED_AT, 0L)
+        val windowFrom = preferences.getLong(KEY_WINDOW_FROM, 0L)
+        val referenceAt = if (postedAt > 0L) postedAt else windowFrom
+        if (referenceAt <= 0L || now() - referenceAt > PENDING_MAX_AGE_MS) {
+            persistExpiredClear()
+        }
+    }
+
+    private fun persistExpiredClear() {
+        val editor = preferences.edit()
+            .remove(KEY_POST_PENDING)
+            .remove(KEY_PENDING_RECORDED_AT)
+            .remove(KEY_POSTED_AT)
+            .remove(KEY_ENTRIES)
+            .remove(KEY_WINDOW_FROM)
         if (Looper.myLooper() == Looper.getMainLooper()) editor.apply() else editor.commit()
     }
 
@@ -341,6 +361,7 @@ internal class BlindWindowNotice(
             .putString(KEY_ENTRIES, array.toString())
             .putBoolean(KEY_POST_PENDING, true)
             .putLong(KEY_PENDING_RECORDED_AT, now())
+            .remove(KEY_POSTED_AT)
             .commit()
     }
 
@@ -371,6 +392,7 @@ internal class BlindWindowNotice(
         private const val KEY_ENTRIES = "entries"
         private const val KEY_POST_PENDING = "post_pending"
         internal const val KEY_PENDING_RECORDED_AT = "pending_recorded_at"
+        internal const val KEY_POSTED_AT = "posted_at"
         internal const val MAX_NAMES_SHOWN = 5
         internal const val POST_DELAY_MS = 1_000L
         internal const val PENDING_MAX_AGE_MS = 24 * 60 * 60_000L

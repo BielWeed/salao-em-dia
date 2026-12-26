@@ -17,9 +17,18 @@ import androidx.compose.ui.semantics.getOrNull
 import com.barberflow.app.AppStartup
 import com.barberflow.app.BuildConfig
 import com.barberflow.app.MainActivity
+import com.barberflow.app.activation.ActivationPlan
+import com.barberflow.app.activation.ActivationView
+import com.barberflow.app.messaging.MessagingSettings
+import com.barberflow.app.messaging.PaidReminder
+import com.barberflow.app.messaging.RobotAlertKind
+import com.barberflow.app.messaging.RobotAlerts
+import com.barberflow.app.messaging.TrialReminder
 import com.barberflow.app.ui.FreshSandboxRunner
 import org.junit.After
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -32,7 +41,10 @@ import org.robolectric.annotation.Config
 import java.security.KeyPairGenerator
 import java.security.spec.ECGenParameterSpec
 import java.time.Duration
+import java.time.Instant
+import java.time.ZoneId
 import java.util.Base64
+import java.util.UUID
 
 /**
  * Prova de ponta a ponta que o toque na notificação de nova versão abre a [MainActivity] direto
@@ -246,6 +258,174 @@ class UpdateNotificationNavigationTest {
 
         shows(historyActivity, "Para o robô funcionar")
         assertTrue("reabertura pelos Recentes não pode abrir Atualizações", texts(historyActivity).none { it.contains("Versão do app") })
+    }
+
+    @Test(timeout = 30_000)
+    fun `distinct notification URIs prevent consumedNotificationKey collision across TrialReminder PaidReminder ATIVACAO and DESCONECTADO`() {
+        val saoPaulo = ZoneId.of("America/Sao_Paulo")
+        var clock = 1_700_000_000_000L
+        try {
+            MessagingSettings(context).apply {
+                operationalEnabled = true
+                paused = false
+            }
+
+            // 1) TrialReminder -> Salao URI própria
+            val trialEndsAt = Instant.parse("2026-12-27T02:59:59Z")
+            val trialView = ActivationView(
+                initialized = true,
+                deviceCode = "ABCD-EFGH",
+                activated = true,
+                problem = null,
+                plan = ActivationPlan.TRIAL,
+                trialExpiresAt = trialEndsAt,
+                trialLicenseId = UUID.fromString("11111111-1111-4111-8111-111111111111"),
+                clockJumpPending = false,
+            )
+            assertTrue(TrialReminder(context, zone = { saoPaulo }).notifyIfDue(trialView, trialEndsAt.minus(Duration.ofHours(30))))
+            val trialNotice = requireNotNull(shadowOf(notifications).getNotification(TrialReminder.NOTIFICATION_ID))
+            val tapTrial = Intent(shadowOf(requireNotNull(trialNotice.contentIntent)).savedIntent)
+
+            // 2) PaidReminder -> Salao URI própria (não colide com TrialReminder)
+            val paidEndsAt = Instant.parse("2026-04-19T02:59:59Z")
+            val paidView = ActivationView(
+                initialized = true,
+                deviceCode = "ABCD-EFGH",
+                activated = true,
+                problem = null,
+                plan = ActivationPlan.PAID,
+                expiresAt = paidEndsAt,
+                licenseId = UUID.fromString("33333333-3333-4333-8333-333333333333"),
+                clockJumpPending = false,
+            )
+            assertTrue(PaidReminder(context, zone = { saoPaulo }).notifyIfDue(paidView, Instant.parse("2026-04-14T15:00:00Z")))
+            val paidNotice = requireNotNull(shadowOf(notifications).getNotification(PaidReminder.NOTIFICATION_ID))
+            val tapPaid = Intent(shadowOf(requireNotNull(paidNotice.contentIntent)).savedIntent)
+
+            // 3) RobotAlerts ATIVACAO vs TESTE_VENCIDO vs DESCONECTADO -> URIs distintas por kind
+            val alerts = RobotAlerts(context, now = { clock }, zone = { saoPaulo })
+            assertTrue(alerts.raise(RobotAlertKind.ATIVACAO))
+            val ativacaoNotice = requireNotNull(shadowOf(notifications).getNotification(RobotAlerts.NOTIFICATION_ID))
+            val tapAtivacao = Intent(shadowOf(requireNotNull(ativacaoNotice.contentIntent)).savedIntent)
+            alerts.clear()
+
+            clock += 40L * 60_000L
+            assertTrue(alerts.raise(RobotAlertKind.TESTE_VENCIDO))
+            val testeVencidoNotice = requireNotNull(shadowOf(notifications).getNotification(RobotAlerts.NOTIFICATION_ID))
+            val tapTesteVencido = Intent(shadowOf(requireNotNull(testeVencidoNotice.contentIntent)).savedIntent)
+            alerts.clear()
+
+            clock += 40L * 60_000L
+            assertTrue(alerts.raise(RobotAlertKind.DESCONECTADO))
+            val desconectadoNotice = requireNotNull(shadowOf(notifications).getNotification(RobotAlerts.NOTIFICATION_ID))
+            val tapDesconectado = Intent(shadowOf(requireNotNull(desconectadoNotice.contentIntent)).savedIntent)
+
+            assertEquals("salao://notif/trial", tapTrial.dataString)
+            assertEquals("salao://notif/paid", tapPaid.dataString)
+            assertEquals("salao://notif/robot/ativacao", tapAtivacao.dataString)
+            assertEquals("salao://notif/robot/teste_vencido", tapTesteVencido.dataString)
+            assertEquals("salao://notif/robot/desconectado", tapDesconectado.dataString)
+            assertNotEquals(tapTrial.dataString, tapPaid.dataString)
+            assertNotEquals(tapAtivacao.dataString, tapTesteVencido.dataString)
+            assertNotEquals(tapAtivacao.dataString, tapDesconectado.dataString)
+            assertFalse("TrialReminder e PaidReminder não podem colidir em filterEquals", tapTrial.filterEquals(tapPaid))
+            assertFalse("ATIVACAO e TESTE_VENCIDO não podem colidir em filterEquals", tapAtivacao.filterEquals(tapTesteVencido))
+            assertFalse("ATIVACAO e DESCONECTADO não podem colidir em filterEquals", tapAtivacao.filterEquals(tapDesconectado))
+            assertTrue(
+                "reenvio do mesmo tipo mantém URI determinística para FLAG_UPDATE_CURRENT",
+                tapTrial.filterEquals(MainActivity.openActivationIntent(context, source = "trial")),
+            )
+            assertTrue(
+                "reenvio do mesmo tipo mantém URI determinística para FLAG_UPDATE_CURRENT",
+                tapPaid.filterEquals(MainActivity.openActivationIntent(context, source = "paid")),
+            )
+            assertTrue(
+                "reenvio do mesmo kind mantém URI determinística para FLAG_UPDATE_CURRENT",
+                tapTesteVencido.filterEquals(MainActivity.openActivationIntent(context, source = "robot/teste_vencido")),
+            )
+
+            // 4) TrialReminder -> Voltar -> morte de processo -> PaidReminder abre Ativação (não colide).
+            context.getSharedPreferences("onboarding", Context.MODE_PRIVATE).edit().putBoolean("completed", true).commit()
+            val trialController = Robolectric.buildActivity(MainActivity::class.java, Intent(tapTrial)).setup()
+            controller = trialController
+            val trialActivity = trialController.get()
+            shows(trialActivity, "Ativação", "Código deste aparelho")
+            assertFalse(MainActivity.wantsOpenActivation(trialActivity.intent))
+
+            trialActivity.onBackPressedDispatcher.onBackPressed()
+            settle(trialActivity)
+            shows(trialActivity, "Para o robô funcionar")
+            val afterTrial = Bundle()
+            trialController.pause().stop().saveInstanceState(afterTrial).destroy()
+            controller = null
+
+            val paidController = Robolectric.buildActivity(MainActivity::class.java, Intent(tapPaid)).setup(afterTrial)
+            controller = paidController
+            val paidActivity = paidController.get()
+            shows(paidActivity, "Ativação", "Código deste aparelho")
+            assertFalse(MainActivity.wantsOpenActivation(paidActivity.intent))
+
+            paidActivity.onBackPressedDispatcher.onBackPressed()
+            settle(paidActivity)
+            shows(paidActivity, "Para o robô funcionar")
+            val afterPaid = Bundle()
+            paidController.pause().stop().saveInstanceState(afterPaid).destroy()
+            controller = null
+
+            // Cópia do mesmo PaidReminder já consumido continua ignorada.
+            val paidAgainController = Robolectric.buildActivity(MainActivity::class.java, Intent(tapPaid)).setup(afterPaid)
+            controller = paidAgainController
+            val paidAgainActivity = paidAgainController.get()
+            shows(paidAgainActivity, "Para o robô funcionar")
+            assertTrue(
+                "mesmo PaidReminder já consumido não pode reabrir Ativação",
+                texts(paidAgainActivity).none { it.contains("Código deste aparelho") },
+            )
+            val afterPaidAgain = Bundle()
+            paidAgainController.pause().stop().saveInstanceState(afterPaidAgain).destroy()
+            controller = null
+
+            // 5) ATIVACAO -> Voltar -> morte de processo -> TESTE_VENCIDO -> Voltar -> morte de processo -> DESCONECTADO (sem colisão).
+            val ativacaoController = Robolectric.buildActivity(MainActivity::class.java, Intent(tapAtivacao)).setup(afterPaidAgain)
+            controller = ativacaoController
+            val ativacaoActivity = ativacaoController.get()
+            shows(ativacaoActivity, "Ativação", "Código deste aparelho")
+            assertFalse(MainActivity.wantsOpenActivation(ativacaoActivity.intent))
+
+            ativacaoActivity.onBackPressedDispatcher.onBackPressed()
+            settle(ativacaoActivity)
+            shows(ativacaoActivity, "Para o robô funcionar")
+            val afterAtivacao = Bundle()
+            ativacaoController.pause().stop().saveInstanceState(afterAtivacao).destroy()
+            controller = null
+
+            val testeVencidoController = Robolectric.buildActivity(MainActivity::class.java, Intent(tapTesteVencido)).setup(afterAtivacao)
+            controller = testeVencidoController
+            val testeVencidoActivity = testeVencidoController.get()
+            shows(testeVencidoActivity, "Ativação", "Código deste aparelho")
+            assertFalse(MainActivity.wantsOpenActivation(testeVencidoActivity.intent))
+
+            testeVencidoActivity.onBackPressedDispatcher.onBackPressed()
+            settle(testeVencidoActivity)
+            shows(testeVencidoActivity, "Para o robô funcionar")
+            val afterTesteVencido = Bundle()
+            testeVencidoController.pause().stop().saveInstanceState(afterTesteVencido).destroy()
+            controller = null
+
+            val desconectadoController = Robolectric.buildActivity(MainActivity::class.java, Intent(tapDesconectado)).setup(afterTesteVencido)
+            controller = desconectadoController
+            val desconectadoActivity = desconectadoController.get()
+            shows(desconectadoActivity, "Ligar o robô do WhatsApp", "3 passos rápidos. Leva 1 minuto.")
+            assertFalse(MainActivity.wantsOpenRoboGuia(desconectadoActivity.intent))
+        } finally {
+            notifications.cancelAll()
+            notifications.deleteNotificationChannel(RobotAlerts.CHANNEL_PARADO)
+            notifications.deleteNotificationChannel(RobotAlerts.CHANNEL_PAUSA)
+            context.getSharedPreferences(PaidReminder.PREFS_FILE, Context.MODE_PRIVATE).edit().clear().commit()
+            context.getSharedPreferences(TrialReminder.PREFS_FILE, Context.MODE_PRIVATE).edit().clear().commit()
+            context.getSharedPreferences("messaging_safety", Context.MODE_PRIVATE).edit().clear().commit()
+            context.getSharedPreferences("robot_watch", Context.MODE_PRIVATE).edit().clear().commit()
+        }
     }
 
     @OptIn(InternalComposeUiApi::class, ExperimentalComposeUiApi::class)

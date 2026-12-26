@@ -201,9 +201,15 @@ class MainActivity : ComponentActivity() {
             return MainTab.entries.firstOrNull { it.name == name }
         }
 
+        private fun notificationUri(source: String?, fallback: String): Uri {
+            val segment = source?.trim()?.trim('/')?.takeIf { it.isNotEmpty() } ?: fallback
+            return Uri.parse("salao://notif/$segment")
+        }
+
         fun openUpdatesIntent(context: Context): Intent =
             Intent(context, MainActivity::class.java)
                 .putExtra(EXTRA_OPEN_UPDATES, true)
+                .setData(notificationUri(null, "update"))
                 .addFlags(
                     Intent.FLAG_ACTIVITY_NEW_TASK or
                         Intent.FLAG_ACTIVITY_SINGLE_TOP or
@@ -213,9 +219,10 @@ class MainActivity : ComponentActivity() {
         internal fun wantsOpenUpdates(intent: Intent?): Boolean =
             intent?.getBooleanExtra(EXTRA_OPEN_UPDATES, false) == true
 
-        fun openActivationIntent(context: Context): Intent =
+        fun openActivationIntent(context: Context, source: String? = null): Intent =
             Intent(context, MainActivity::class.java)
                 .putExtra(EXTRA_OPEN_ACTIVATION, true)
+                .setData(notificationUri(source, "activation"))
                 .addFlags(
                     Intent.FLAG_ACTIVITY_NEW_TASK or
                         Intent.FLAG_ACTIVITY_SINGLE_TOP or
@@ -225,9 +232,10 @@ class MainActivity : ComponentActivity() {
         internal fun wantsOpenActivation(intent: Intent?): Boolean =
             intent?.getBooleanExtra(EXTRA_OPEN_ACTIVATION, false) == true
 
-        fun openRoboGuiaIntent(context: Context): Intent =
+        fun openRoboGuiaIntent(context: Context, source: String? = null): Intent =
             Intent(context, MainActivity::class.java)
                 .putExtra(EXTRA_OPEN_ROBO_GUIA, true)
+                .setData(notificationUri(source, "robo-guia"))
                 .addFlags(
                     Intent.FLAG_ACTIVITY_NEW_TASK or
                         Intent.FLAG_ACTIVITY_SINGLE_TOP or
@@ -240,6 +248,7 @@ class MainActivity : ComponentActivity() {
         fun openBateriaIntent(context: Context): Intent =
             Intent(context, MainActivity::class.java)
                 .putExtra(EXTRA_OPEN_BATERIA, true)
+                .setData(notificationUri(null, "battery"))
                 .addFlags(
                     Intent.FLAG_ACTIVITY_NEW_TASK or
                         Intent.FLAG_ACTIVITY_SINGLE_TOP or

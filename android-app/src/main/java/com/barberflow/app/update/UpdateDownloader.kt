@@ -11,6 +11,7 @@ import java.net.URL
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 import java.security.MessageDigest
+import java.util.Locale
 import javax.net.ssl.HttpsURLConnection
 
 /** Progresso do download do APK; [totalBytes] é `null` quando o servidor não informa Content-Length. */
@@ -309,7 +310,216 @@ class UpdateDownloader(
                     "Download URL must use HTTPS on standard port without userinfo or fragment",
                 )
             }
+            if (isBlockedDownloadHost(uri.host)) {
+                throw UpdateDownloadException(
+                    UpdateDownloadFailure.INVALID_URL,
+                    "Download URL host is not allowed",
+                )
+            }
             return uri
+        }
+
+        private fun isBlockedDownloadHost(rawHost: String): Boolean {
+            val trimmed = rawHost.trim()
+            if (trimmed.isEmpty()) return true
+            val isBracketed = trimmed.startsWith("[") || trimmed.endsWith("]")
+            if (isBracketed) {
+                if (!trimmed.startsWith("[") || !trimmed.endsWith("]")) return true
+                val ipv6 = parseIpv6Literal(trimmed.substring(1, trimmed.length - 1)) ?: return true
+                return isBlockedIpv6(ipv6)
+            }
+            val host = trimmed.trimEnd('.').lowercase(Locale.ROOT)
+            if (host.isEmpty()) return true
+            if (host == "localhost" ||
+                host.endsWith(".localhost") ||
+                host == "local" ||
+                host.endsWith(".local")
+            ) {
+                return true
+            }
+            val ipv4 = parseIpv4Literal(host)
+            if (ipv4 != null) {
+                return isBlockedIpv4(ipv4)
+            }
+            return false
+        }
+
+        private fun isBlockedIpv4(bytes: ByteArray): Boolean {
+            val b0 = bytes[0].toInt() and 0xFF
+            val b1 = bytes[1].toInt() and 0xFF
+            val b2 = bytes[2].toInt() and 0xFF
+            return when {
+                b0 == 0 -> true // 0.0.0.0/8 (unspecified / local host)
+                b0 == 10 -> true // 10.0.0.0/8 (RFC 1918)
+                b0 == 100 && b1 in 64..127 -> true // 100.64.0.0/10 (CGNAT RFC 6598)
+                b0 == 127 -> true // 127.0.0.0/8 (loopback)
+                b0 == 169 && b1 == 254 -> true // 169.254.0.0/16 (link-local / metadata)
+                b0 == 172 && b1 in 16..31 -> true // 172.16.0.0/12 (RFC 1918)
+                b0 == 192 && b1 == 0 && b2 == 0 -> true // 192.0.0.0/24 (IETF protocol assignments)
+                b0 == 192 && b1 == 168 -> true // 192.168.0.0/16 (RFC 1918)
+                b0 == 198 && b1 in 18..19 -> true // 198.18.0.0/15 (benchmarking)
+                b0 in 224..239 -> true // 224.0.0.0/4 (multicast)
+                b0 >= 240 -> true // 240.0.0.0/4 (reserved / broadcast)
+                else -> false
+            }
+        }
+
+        private fun isBlockedIpv6(bytes: ByteArray): Boolean {
+            val allZero = bytes.all { it == 0.toByte() }
+            if (allZero) return true // ::
+            val isLoopback = (0 until 15).all { bytes[it] == 0.toByte() } && bytes[15] == 1.toByte()
+            if (isLoopback) return true // ::1
+            val b0 = bytes[0].toInt() and 0xFF
+            val b1 = bytes[1].toInt() and 0xFF
+            val b2 = bytes[2].toInt() and 0xFF
+            val b3 = bytes[3].toInt() and 0xFF
+            val b4 = bytes[4].toInt() and 0xFF
+            val b5 = bytes[5].toInt() and 0xFF
+            if (b0 == 0x01 && b1 == 0x00 && (2 until 8).all { bytes[it] == 0.toByte() }) return true // 100::/64 (discard)
+            if (b0 == 0x20 && b1 == 0x02) return true // 2002::/16 (6to4)
+            if (b0 == 0x00 && b1 == 0x64 && b2 == 0xFF && b3 == 0x9B) {
+                if ((4 until 12).all { bytes[it] == 0.toByte() }) return true // 64:ff9b::/96 (NAT64 well-known)
+                if (b4 == 0x00 && b5 == 0x01) return true // 64:ff9b:1::/48 (NAT64 local-use)
+            }
+            if ((b0 and 0xFE) == 0xFC) return true // fc00::/7 (unique local)
+            if (b0 == 0xFE && (b1 and 0xC0) == 0x80) return true // fe80::/10 (link-local)
+            if (b0 == 0xFF) return true // ff00::/8 (multicast)
+            val isIpv4Translated = (0 until 8).all { bytes[it] == 0.toByte() } &&
+                bytes[8] == 0xFF.toByte() &&
+                bytes[9] == 0xFF.toByte() &&
+                bytes[10] == 0.toByte() &&
+                bytes[11] == 0.toByte()
+            if (isIpv4Translated) return true // ::ffff:0:0:0/96 (IPv4-translated RFC 2765)
+            val isIpv4Mapped = (0 until 10).all { bytes[it] == 0.toByte() } &&
+                bytes[10] == 0xFF.toByte() &&
+                bytes[11] == 0xFF.toByte()
+            val isIpv4Compatible = (0 until 12).all { bytes[it] == 0.toByte() }
+            if (isIpv4Mapped || isIpv4Compatible) {
+                return isBlockedIpv4(bytes.copyOfRange(12, 16))
+            }
+            return false
+        }
+
+        /** Faz parsing sintático de IPv4 canônico e formas BSD (decimal, octal, hex, 1..4 partes) sem DNS. */
+        private fun parseIpv4Literal(host: String): ByteArray? {
+            val parts = host.split('.')
+            if (parts.isEmpty() || parts.size > 4) return null
+            val values = LongArray(parts.size)
+            for (i in parts.indices) {
+                val part = parts[i]
+                if (part.isEmpty()) return null
+                val parsed = when {
+                    part.startsWith("0x") -> {
+                        val rawDigits = part.substring(2)
+                        if (rawDigits.isEmpty() || rawDigits.any { it !in '0'..'9' && it !in 'a'..'f' }) {
+                            return null
+                        }
+                        val digits = rawDigits.trimStart('0').ifEmpty { "0" }
+                        if (digits.length > 8) return null
+                        digits.toLong(16)
+                    }
+                    part.length > 1 && part.startsWith("0") -> {
+                        if (part.any { it !in '0'..'7' }) return null
+                        val digits = part.trimStart('0').ifEmpty { "0" }
+                        if (digits.length > 11) return null
+                        digits.toLong(8)
+                    }
+                    else -> {
+                        if (part.any { it !in '0'..'9' }) return null
+                        val digits = part.trimStart('0').ifEmpty { "0" }
+                        if (digits.length > 10) return null
+                        digits.toLong(10)
+                    }
+                }
+                if (i < parts.lastIndex) {
+                    if (parsed > 0xFFL) return null
+                } else {
+                    val maxLast = when (parts.size) {
+                        4 -> 0xFFL
+                        3 -> 0xFFFFL
+                        2 -> 0xFFFFFFL
+                        else -> 0xFFFFFFFFL
+                    }
+                    if (parsed > maxLast) return null
+                }
+                values[i] = parsed
+            }
+            val addr = when (parts.size) {
+                4 -> (values[0] shl 24) or (values[1] shl 16) or (values[2] shl 8) or values[3]
+                3 -> (values[0] shl 24) or (values[1] shl 16) or values[2]
+                2 -> (values[0] shl 24) or values[1]
+                else -> values[0]
+            }
+            return byteArrayOf(
+                ((addr ushr 24) and 0xFFL).toByte(),
+                ((addr ushr 16) and 0xFFL).toByte(),
+                ((addr ushr 8) and 0xFFL).toByte(),
+                (addr and 0xFFL).toByte(),
+            )
+        }
+
+        private fun parseCanonicalIpv4(value: String): ByteArray? {
+            val parts = value.split('.')
+            if (parts.size != 4) return null
+            val out = ByteArray(4)
+            for (i in 0 until 4) {
+                val part = parts[i]
+                if (part.isEmpty() || part.length > 3 || part.any { it !in '0'..'9' }) return null
+                if (part.length > 1 && part.startsWith("0")) return null
+                val num = part.toInt()
+                if (num > 255) return null
+                out[i] = num.toByte()
+            }
+            return out
+        }
+
+        private fun parseIpv6Literal(address: String): ByteArray? {
+            if (address.isEmpty() || address.contains('%')) return null
+            val normalized = address.lowercase(Locale.ROOT)
+            val halves = normalized.split("::")
+            if (halves.size > 2) return null
+            val hasCompression = halves.size == 2
+            val leftParts = if (halves[0].isEmpty()) emptyList() else halves[0].split(':')
+            val rightParts = if (hasCompression && halves[1].isNotEmpty()) halves[1].split(':') else emptyList()
+            val leftGroups = parseIpv6Groups(leftParts, allowIpv4AtEnd = !hasCompression) ?: return null
+            val rightGroups = parseIpv6Groups(rightParts, allowIpv4AtEnd = hasCompression) ?: return null
+            val total = leftGroups.size + rightGroups.size
+            val missing = if (hasCompression) {
+                if (total >= 8) return null
+                8 - total
+            } else {
+                if (total != 8) return null
+                0
+            }
+            val groups = IntArray(8)
+            var idx = 0
+            for (g in leftGroups) groups[idx++] = g
+            idx += missing
+            for (g in rightGroups) groups[idx++] = g
+            val bytes = ByteArray(16)
+            for (i in 0 until 8) {
+                bytes[i * 2] = ((groups[i] ushr 8) and 0xFF).toByte()
+                bytes[i * 2 + 1] = (groups[i] and 0xFF).toByte()
+            }
+            return bytes
+        }
+
+        private fun parseIpv6Groups(tokens: List<String>, allowIpv4AtEnd: Boolean): List<Int>? {
+            val out = ArrayList<Int>(tokens.size + 1)
+            for (i in tokens.indices) {
+                val token = tokens[i]
+                if (token.isEmpty()) return null
+                if (token.contains('.')) {
+                    if (!allowIpv4AtEnd || i != tokens.lastIndex) return null
+                    val v4 = parseCanonicalIpv4(token) ?: return null
+                    out.add(((v4[0].toInt() and 0xFF) shl 8) or (v4[1].toInt() and 0xFF))
+                    out.add(((v4[2].toInt() and 0xFF) shl 8) or (v4[3].toInt() and 0xFF))
+                } else {
+                    if (token.length > 4 || token.any { it !in '0'..'9' && it !in 'a'..'f' }) return null
+                    out.add(token.toInt(16))
+                }
+            }
+            return out
         }
 
         internal fun resolveRedirectUri(current: URI, rawLocation: String?): URI {
