@@ -4803,7 +4803,7 @@ class LocalDataTransferTest {
         val exported = transfer.exportJson()
         val beforeTables = JSONObject(exported).getJSONObject("tables").toString()
 
-        fun assertCorrupted(json: String, reason: String) {
+        suspend fun assertCorrupted(json: String, reason: String) {
             val fromJson = runCatching { transfer.restoreJson(json) }.exceptionOrNull() as? BackupValidationException
             assertNotNull("restoreJson deveria rejeitar ($reason)", fromJson)
             assertEquals("restoreJson deveria devolver CORRUPTED_DATA ($reason)", BackupValidationError.CORRUPTED_DATA, fromJson!!.error)
