@@ -1,5 +1,7 @@
 package com.barberflow.app.ui
 
+import android.Manifest
+import android.app.NotificationManager
 import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.ContextWrapper
@@ -28,7 +30,9 @@ import com.barberflow.app.instalacao.WHATSAPP_BUSINESS_PLAY_WEB_URI
 import com.barberflow.app.instalacao.abrirLojaWhatsAppBusiness
 import com.barberflow.app.instalacao.isWhatsAppBusinessInstalled
 import com.barberflow.app.instalacao.settingsActivityLauncher
+import com.barberflow.app.messaging.KeepAlive
 import com.barberflow.app.messaging.MessagingSettings
+import com.barberflow.app.messaging.RobotWatchdog
 import com.barberflow.app.messaging.UNSUPPORTED_ANDROID_ROBOT_MESSAGE
 import com.barberflow.app.messaging.robotSdkIntProvider
 import com.barberflow.app.ui.shell.AppNavigationState
@@ -37,6 +41,7 @@ import com.barberflow.app.ui.shell.InstallItem
 import com.barberflow.app.ui.shell.MainTab
 import com.barberflow.licensing.DeviceCode
 import java.io.File
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -44,6 +49,7 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 
@@ -448,6 +454,90 @@ class RoboGuiaScreenTest : ShellHarness() {
             afterRotate.awaitNotShowing("Instalar WhatsApp Business", fallbackLoja)
         } finally {
             settingsActivityLauncher = previousLauncher
+        }
+    }
+
+    @Test
+    fun `start robot error survives resume and rotation and clears when robot turns on`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val settings = MessagingSettings(context)
+        val originalKeepAliveEnabled = KeepAlive.enabled
+        val originalKeepAliveStarter = KeepAlive.starter
+        val originalWatchdogBackground = RobotWatchdog.background
+        var keysDir: File? = null
+        val shouldFailDeviceId = AtomicBoolean(false)
+        try {
+            Settings.Secure.putString(context.contentResolver, Settings.Secure.ANDROID_ID, "0123456789abcdef")
+            keysDir = File(context.cacheDir, "test-keys-${System.nanoTime()}").apply { mkdirs() }
+            val keys = TestKeys(keysDir)
+            val deviceId = DeviceCode.deviceIdFor("0123456789abcdef", context.packageName)
+            val activationController = ActivationController(
+                MemoryActivationStore(keys.issuer().issue(deviceId)),
+                keys.verifier,
+                {
+                    if (shouldFailDeviceId.compareAndSet(true, false)) throw IllegalStateException("falha simulada")
+                    deviceId
+                },
+                MemoryClockStore(),
+            )
+            runBlocking { activationController.initialize() }
+            ActivationRuntime.setForTest(activationController)
+
+            installFakePackage(context, WHATSAPP_BUSINESS_PACKAGE)
+            Settings.Secure.putString(
+                context.contentResolver,
+                "enabled_notification_listeners",
+                "${context.packageName}/com.barberflow.app.messaging.WhatsAppNotificationService",
+            )
+            settings.operationalEnabled = true
+            settings.paused = true
+            settings.setListenerConnected(true)
+
+            shadowOf(RuntimeEnvironment.getApplication()).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
+            shadowOf(context.getSystemService(NotificationManager::class.java)).setNotificationsEnabled(true)
+            KeepAlive.enabled = { false }
+            KeepAlive.starter = { _, _ -> }
+            RobotWatchdog.background = { it.run() }
+
+            val activity = launch(AppNavigationState().navigate(Destination.RoboGuia))
+            activity.shows("Falta só ligar o robô.", "Ligar o robô agora")
+
+            // Reinicia o ciclo RESUMED para manter o próximo polling (1,5 s) distante do clique de teste.
+            controller!!.pause(); settle()
+            controller!!.resume(); settle()
+
+            shouldFailDeviceId.set(true)
+            activity.click("Ligar o robô agora")
+            val erroMensagem = "Não foi possível ligar agora. Tente de novo."
+            activity.shows(erroMensagem)
+            shouldFailDeviceId.set(false)
+
+            // Voltar do segundo plano mantém o erro na tela.
+            controller!!.pause(); settle()
+            controller!!.resume(); settle()
+            activity.shows("Falta só ligar o robô.", erroMensagem)
+
+            // Girar a tela mantém o erro na tela.
+            val rotated = recreateActivity()
+            rotated.shows("Falta só ligar o robô.", erroMensagem)
+
+            // Tentar de novo com sucesso limpa o erro e liga o robô.
+            rotated.click("Ligar o robô agora")
+            rotated.shows("Pronto! O robô está respondendo seus clientes.")
+            rotated.doesNotShow(erroMensagem)
+            assertFalse(settings.paused)
+        } finally {
+            KeepAlive.enabled = originalKeepAliveEnabled
+            KeepAlive.starter = originalKeepAliveStarter
+            RobotWatchdog.background = originalWatchdogBackground
+            KeepAlive.resetPendingForTest()
+            RobotWatchdog.cancel(context)
+            settings.setListenerConnected(false)
+            Settings.Secure.putString(context.contentResolver, "enabled_notification_listeners", null)
+            context.getSharedPreferences("messaging_safety", Context.MODE_PRIVATE).edit().clear().commit()
+            context.getSharedPreferences("robot_watch", Context.MODE_PRIVATE).edit().clear().commit()
+            ActivationRuntime.resetForTest()
+            keysDir?.deleteRecursively()
         }
     }
 }

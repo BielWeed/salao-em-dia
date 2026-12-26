@@ -15,15 +15,19 @@ import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.InternalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.node.RootForTest
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.SoftwareKeyboardController
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.input.ImeAction
 import androidx.test.core.app.ApplicationProvider
 import com.barberflow.app.messaging.KeepAlive
 import com.barberflow.app.messaging.MessagingSettings
@@ -58,7 +62,14 @@ class ActivationPanelTestActivity : ComponentActivity() {
         setContent {
             BarberTheme {
                 Column(Modifier.verticalScroll(rememberScrollState())) {
-                    ActivationPanel(playDistribution = playDistribution)
+                    val activeKeyboard = keyboardController
+                    if (activeKeyboard != null) {
+                        CompositionLocalProvider(LocalSoftwareKeyboardController provides activeKeyboard) {
+                            ActivationPanel(playDistribution = playDistribution)
+                        }
+                    } else {
+                        ActivationPanel(playDistribution = playDistribution)
+                    }
                 }
             }
         }
@@ -68,6 +79,9 @@ class ActivationPanelTestActivity : ComponentActivity() {
         /** Versão Google Play na tela (sem o botão de enviar). Volta a `false` no fim de cada teste que liga. */
         @Volatile
         var playDistribution: Boolean = false
+
+        @Volatile
+        var keyboardController: SoftwareKeyboardController? = null
     }
 }
 
@@ -85,6 +99,8 @@ class ActivationPanelScreenTest {
     fun tearDown() {
         controller?.let { runCatching { it.pause().stop().destroy() } }
         controller = null
+        ActivationPanelTestActivity.playDistribution = false
+        ActivationPanelTestActivity.keyboardController = null
         ActivationRuntime.resetForTest()
     }
 
@@ -161,13 +177,16 @@ class ActivationPanelScreenTest {
         return texts
     }
 
-    private fun setText(activity: ComponentActivity, label: String, value: String) {
-        val node = roots(activity).asReversed().flatMap { it.walk().toList() }.firstOrNull { node ->
+    private fun editableFieldNode(activity: ComponentActivity, label: String): SemanticsNode =
+        roots(activity).asReversed().flatMap { it.walk().toList() }.firstOrNull { node ->
             node.config.contains(SemanticsActions.SetText) &&
                 node.walk().any { child ->
                     child.config.getOrNull(SemanticsProperties.Text).orEmpty().any { it.text == label }
                 }
         } ?: error("nenhum campo '$label' na tela; textos: ${allTexts(activity)}")
+
+    private fun setText(activity: ComponentActivity, label: String, value: String) {
+        val node = editableFieldNode(activity, label)
         check(node.config[SemanticsActions.SetText].action!!.invoke(AnnotatedString(value))) {
             "campo '$label' recusou texto"
         }
@@ -570,6 +589,96 @@ class ActivationPanelScreenTest {
             awaitText(activity, "Este aparelho já tem plano pago; o código de teste não é necessário.")
             assertTrue(activation.view().paidActive)
         }
+    }
+
+    @Test(timeout = 30_000)
+    fun `editing or pasting directly in the activation field clears previous error feedback`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        Settings.Secure.putString(context.contentResolver, Settings.Secure.ANDROID_ID, "0123456789abcdef")
+
+        val activity = launch()
+        awaitLoaded(activity)
+
+        setText(activity, "Código de ativação", "codigo-invalido")
+        click(activity, "Ativar")
+        val invalidMessage = activationMessage(ActivationResult.INVALID_CODE)
+        awaitText(activity, invalidMessage)
+
+        setText(activity, "Código de ativação", "codigo-editado")
+        val afterEdit = allTexts(activity)
+        assertFalse(
+            "editar o campo deve limpar o erro antigo; textos: $afterEdit",
+            afterEdit.any { it == invalidMessage },
+        )
+
+        click(activity, "Colar")
+        val emptyClipboardMessage = "Nada para colar. Copie o código de ativação primeiro."
+        awaitText(activity, emptyClipboardMessage)
+
+        setText(activity, "Código de ativação", "codigo-colado-direto")
+        val afterDirectPaste = allTexts(activity)
+        assertFalse(
+            "colar/digitar direto no campo deve limpar erro de área de transferência vazia; textos: $afterDirectPaste",
+            afterDirectPaste.any { it == emptyClipboardMessage },
+        )
+    }
+
+    @Test(timeout = 30_000)
+    fun `activation field caps height at five lines and clears focus and hides keyboard on ime done`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        Settings.Secure.putString(context.contentResolver, Settings.Secure.ANDROID_ID, "0123456789abcdef")
+
+        var hideCalls = 0
+        ActivationPanelTestActivity.keyboardController = object : SoftwareKeyboardController {
+            override fun show() = Unit
+            override fun hide() {
+                hideCalls++
+            }
+        }
+
+        val activity = launch()
+        awaitLoaded(activity)
+
+        val heightThreeLines = editableFieldNode(activity, "Código de ativação").boundsInRoot.height
+        setText(activity, "Código de ativação", (1..5).joinToString("\n") { "LINHA-$it" })
+        val heightFiveLines = editableFieldNode(activity, "Código de ativação").boundsInRoot.height
+        assertTrue(
+            "campo com 5 linhas deve crescer acima de minLines=3 (3=$heightThreeLines, 5=$heightFiveLines)",
+            heightFiveLines > heightThreeLines,
+        )
+
+        setText(activity, "Código de ativação", (1..20).joinToString("\n") { "LINHA-$it" })
+        val nodeWithTwentyLines = editableFieldNode(activity, "Código de ativação")
+        val heightTwentyLines = nodeWithTwentyLines.boundsInRoot.height
+        assertTrue(
+            "campo com 20 linhas deve limitar a altura em 5 linhas (5=$heightFiveLines, 20=$heightTwentyLines)",
+            heightTwentyLines <= heightFiveLines + 1f,
+        )
+
+        assertEquals(
+            "campo deve declarar ImeAction.Done",
+            ImeAction.Done,
+            nodeWithTwentyLines.config.getOrNull(SemanticsProperties.ImeAction),
+        )
+
+        check(nodeWithTwentyLines.config[SemanticsActions.RequestFocus].action!!.invoke()) {
+            "campo deveria aceitar foco"
+        }
+        settle()
+        assertEquals(
+            true,
+            editableFieldNode(activity, "Código de ativação").config.getOrNull(SemanticsProperties.Focused),
+        )
+
+        val onImeAction = editableFieldNode(activity, "Código de ativação").config[SemanticsActions.OnImeAction].action!!
+        assertTrue("ação Done do teclado deve ser tratada", onImeAction.invoke())
+        settle()
+
+        assertFalse(
+            "ação Done deve tirar o foco do campo para revelar o botão Ativar",
+            editableFieldNode(activity, "Código de ativação").config.getOrNull(SemanticsProperties.Focused) == true,
+        )
+        assertEquals("ação Done deve esconder o teclado", 1, hideCalls)
     }
 }
 
