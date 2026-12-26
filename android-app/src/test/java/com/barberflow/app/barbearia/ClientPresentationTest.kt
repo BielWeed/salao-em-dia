@@ -1003,6 +1003,8 @@ class ClientPresentationTest {
         assertEquals("andre souza", normalizeSearchText("  \u2007André\u00A0  \tSouza\u00A0 "))
         assertEquals("", normalizeSearchText("\u00A0\u2007\u202F   "))
         assertEquals("", normalizeSearchText("\u0301"))
+        assertEquals("", normalizeSearchText("\u0301 \u0302"))
+        assertEquals("joao pedro", normalizeSearchText("João \u0301 Pedro"))
 
         val clients = listOf(
             ClientEntity("1", "João Pedro", "(34) 99123-4567"),
@@ -1047,5 +1049,6 @@ class ClientPresentationTest {
         assertEquals("ÉÁ", nameInitials("e\u0301rico a\u0301lvarez"))
         assertEquals("É", nameInitials("✂️ e\u0301rico", maxChars = 1))
         assertEquals("Ç", nameInitials("c\u0327elia"))
+        assertEquals("AS", nameInitials("Ana\u00A0Silva"))
     }
 }

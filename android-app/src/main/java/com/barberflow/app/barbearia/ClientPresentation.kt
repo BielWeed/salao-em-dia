@@ -13,7 +13,6 @@ import java.util.Locale
 
 private val CLIENT_LOCALE_PT_BR: Locale = Locale.forLanguageTag("pt-BR")
 private val COMBINING_DIACRITICS = Regex("\\p{InCombiningDiacriticalMarks}+")
-private val WHITESPACE = Regex("\\s+")
 internal val SEARCH_WHITESPACE = Regex("[\\s\\u00A0\\u2007\\u202F]+")
 private val SHORT_MONTHS_PT_BR = listOf(
     "jan", "fev", "mar", "abr", "mai", "jun",
@@ -53,7 +52,8 @@ internal val NEW_CLIENT_SUMMARY = ClientVisitSummary(
 internal fun normalizeSearchText(value: String): String {
     val collapsed = SEARCH_WHITESPACE.replace(value, " ").trim()
     val decomposed = Normalizer.normalize(collapsed, Normalizer.Form.NFD)
-    return COMBINING_DIACRITICS.replace(decomposed, "").lowercase(CLIENT_LOCALE_PT_BR)
+    val stripped = COMBINING_DIACRITICS.replace(decomposed, "")
+    return SEARCH_WHITESPACE.replace(stripped, " ").trim().lowercase(CLIENT_LOCALE_PT_BR)
 }
 
 /** Mantém apenas dígitos ASCII (0-9). */
@@ -440,7 +440,7 @@ internal fun nameInitials(name: String, maxChars: Int = 2): String {
 
     val initials = Normalizer.normalize(name, Normalizer.Form.NFC)
         .trim()
-        .split(WHITESPACE)
+        .split(SEARCH_WHITESPACE)
         .mapNotNull { firstLetterOrDigit(it) }
     if (initials.isEmpty()) return "?"
     if (maxChars <= 1 || initials.size == 1) {

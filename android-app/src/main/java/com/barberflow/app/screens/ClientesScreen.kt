@@ -291,6 +291,8 @@ internal fun ClientesTela(
     var fotos by remember { mutableStateOf<List<FotoBloqueio>>(emptyList()) }
     // Muda a cada bloqueio: dois bloqueios com o MESMO texto ("Bruno Lima bloqueado.") são dois avisos, cada um com os seus 10 s.
     var avisoId by remember { mutableIntStateOf(0) }
+    // Muda quando desfazerBloqueios falha com exceção: reabilita o toque mesmo se ocupado alternar no mesmo quadro.
+    var reabilitarDesfazer by remember { mutableIntStateOf(0) }
 
     val lifecycleOwner = LocalLifecycleOwner.current
     var nowEpochMs by remember { mutableLongStateOf(clientesNowEpochMs()) }
@@ -650,13 +652,22 @@ internal fun ClientesTela(
                 aviso = aviso,
                 avisoId = avisoId,
                 ocupado = host.busy,
+                reabilitarDesfazer = reabilitarDesfazer,
                 esperar = esperarAviso,
                 onDesfazer = {
                     val paraDesfazer = fotos
                     // A faixa só sai quando o host de fato RODA o bloco e a escrita termina sem exceção: se havia outra gravação
                     // em andamento ou o banco falhou, apagar a faixa antes deixaria a pessoa bloqueada sem aviso e sem como desfazer.
                     host.execute {
-                        val desfeito = finishDespiteRotation { acoes.desfazerBloqueios(paraDesfazer, clientesNowEpochMs()) }
+                        val desfeito = try {
+                            finishDespiteRotation { acoes.desfazerBloqueios(paraDesfazer, clientesNowEpochMs()) }
+                        } catch (erro: Exception) {
+                            if (erro is CancellationException) throw erro
+                            updateScreenAfterSave {
+                                if (fotos === paraDesfazer) reabilitarDesfazer++
+                            }
+                            throw erro
+                        }
                         updateScreenAfterSave {
                             if (fotos === paraDesfazer) {
                                 aviso = null

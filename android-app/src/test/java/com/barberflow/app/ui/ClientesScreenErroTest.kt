@@ -211,6 +211,7 @@ class ClientesScreenErroTest : ClientesTelaHarness() {
             sqlDb.execSQL("CREATE TRIGGER fail_mb_update BEFORE UPDATE ON messaging_bindings BEGIN SELECT RAISE(ABORT, 'falha simulada'); END")
             clicar("Desfazer")
             esperar("o erro da gravação chegou ao topo") { avisosDoTopo.isNotEmpty() }
+            esperar("o botão Desfazer voltou a ficar habilitado sem alternar ocupado") { clickableWithText("Desfazer").isEnabled() }
             assertEquals("com falha na escrita o bloqueio continua", true, binding(conversaBruno.conversationId)?.blocked)
             mostra("Bruno Lima bloqueado.", "Desfazer")
         } finally {
