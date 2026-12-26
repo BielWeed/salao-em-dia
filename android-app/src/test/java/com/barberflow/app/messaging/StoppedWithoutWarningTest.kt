@@ -164,4 +164,24 @@ class StoppedWithoutWarningTest {
         (context as Application).onCreate()
         assertEquals("o Application chama o contador", 1, StoppedWithoutWarning.read(context).total)
     }
+
+    @Test fun `an app update clears keepAlivePermanentFailure even when disconnected, while reboot or same version keeps it`() {
+        val state = RobotWatchState(context)
+
+        // Mesma versão e mesmo boot: mantém a trava.
+        state.keepAlivePermanentFailure = true
+        StoppedWithoutWarning.onAppCreate(context, version, at + 1_000L)
+        assertTrue("mesma versão e mesmo boot mantêm keepAlivePermanentFailure", state.keepAlivePermanentFailure)
+
+        // Simples reinício (sem troca de versão): NUNCA limpa a trava.
+        boot += 1
+        StoppedWithoutWarning.onAppCreate(context, version, at + 2_000L)
+        assertTrue("reinício sem troca de versão nunca limpa keepAlivePermanentFailure", state.keepAlivePermanentFailure)
+
+        // Troca de versão (mesmo com ouvinte desconectado / OEM suprimindo MY_PACKAGE_REPLACED): limpa a trava.
+        MessagingSettings(context).setListenerConnected(false)
+        assertFalse(watch.getBoolean("listener_last_known_connected", false))
+        StoppedWithoutWarning.onAppCreate(context, version + 1, at + 3_000L)
+        assertFalse("atualização de versão limpa keepAlivePermanentFailure", state.keepAlivePermanentFailure)
+    }
 }

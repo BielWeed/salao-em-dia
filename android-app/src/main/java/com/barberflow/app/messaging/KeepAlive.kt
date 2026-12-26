@@ -229,22 +229,34 @@ object KeepAlive {
             return
         }
         val watchState = RobotWatchState(app)
-        if (!MessagingSettings(app).operationalEnabled) {
+        val settings = MessagingSettings(app)
+        if (!settings.operationalEnabled) {
             watchState.keepAliveStartRefused = false
             watchState.keepAliveStoppedForLicense = false
             stop(app)
             return
         }
+        val shouldRun = !settings.paused || settings.pausedOnlyForHourlyLimit()
+        if (!shouldRun) {
+            watchState.keepAliveStartRefused = false
+        }
         when (readRobotLicenseStatus(app)) {
             RobotLicenseRead.VALID -> {
+                RobotAlerts(app).clearActivationAlert()
                 // Limpa ANTES de start(): se o serviço subir já sem licença e religar a marca (RoboLigadoService), não a apaga.
                 watchState.keepAliveStoppedForLicense = false
-                start(app)
+                if (shouldRun && !watchState.keepAlivePermanentFailure) {
+                    start(app)
+                } else {
+                    watchState.keepAliveStartRefused = false
+                    if (!shouldRun) stop(app)
+                }
             }
             RobotLicenseRead.UNREADABLE -> {
                 // Erro passageiro de leitura: não limpa keepAliveStoppedForLicense nem religa um serviço parado por licença.
-                if (watchState.keepAliveStoppedForLicense) {
+                if (watchState.keepAliveStoppedForLicense || !shouldRun || watchState.keepAlivePermanentFailure) {
                     watchState.keepAliveStartRefused = false
+                    if (!shouldRun) stop(app)
                 } else {
                     start(app)
                 }

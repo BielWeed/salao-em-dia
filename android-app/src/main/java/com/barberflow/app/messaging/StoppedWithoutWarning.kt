@@ -47,7 +47,11 @@ internal object StoppedWithoutWarning {
             // atualizado (idem): a bandeja foi esvaziada pelo Android, então o "já avisei" gravado antes não vale mais.
             if (rebooted || updated) RobotAlerts(app).forgetAfterReboot()
             // Na troca de versão o Android apaga as notificações do pacote; em simples reinício não repetimos aviso já dispensado.
-            if (updated) UpdateNotification.forgetPendingAfterPackageReplaced(app, versionCode)
+            // Também limpa a trava de falha permanente do serviço em primeiro plano mesmo se o OEM suprimir MY_PACKAGE_REPLACED.
+            if (updated) {
+                UpdateNotification.forgetPendingAfterPackageReplaced(app, versionCode)
+                state.keepAlivePermanentFailure = false
+            }
             if (!wasConnected) return
             // A marca é sempre limpa: este processo começa do zero e só `onListenerConnected` a liga de novo.
             state.lastKnownConnected = false

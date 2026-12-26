@@ -1213,13 +1213,23 @@ class WhatsAppNotificationService : NotificationListenerService() {
      */
     private fun robotIsBack() {
         try {
-            RobotWatchState(applicationContext).disconnectedStrikes = 0
+            val watchState = RobotWatchState(applicationContext)
+            watchState.disconnectedStrikes = 0
             deliverPendingAlert()
             RobotAlerts(applicationContext).clearIfRunning(settings)
             if (settings.operationalEnabled) {
                 BlindWindowNotice(applicationContext, now = { clock() }).retryPending()
             }
-            KeepAlive.start(applicationContext)
+            // Lê sem `operationalLock` nem liberação horária com `.commit()` na thread principal; lê o limite da hora
+            // antes de `pausedAsStored` para não perder uma expiração concorrente.
+            val hourlyPause = settings.pausedOnlyForHourlyLimitAsStored
+            if (settings.operationalEnabled &&
+                (!settings.pausedAsStored || hourlyPause) &&
+                !watchState.keepAliveStoppedForLicense &&
+                !watchState.keepAlivePermanentFailure
+            ) {
+                KeepAlive.start(applicationContext)
+            }
             RobotWatchdog.ensureArmed(applicationContext)
         } catch (error: RuntimeException) {
             Log.w("BarberFlow", "Não consegui atualizar o aviso do robô: ${error.javaClass.simpleName}")

@@ -106,9 +106,10 @@ internal object RobotWatchdog {
         try {
             synchronized(alarmLock) {
                 if (!MessagingSettings(app).operationalEnabled) return
+                val state = RobotWatchState(app)
+                if (state.keepAliveStoppedForLicense && !expiredByUnconfirmedClock(app)) return
                 val now = System.currentTimeMillis()
                 val elapsedNow = SystemClock.elapsedRealtime()
-                val state = RobotWatchState(app)
                 val next = state.nextTickAt
                 val planned = state.nextTickElapsed
                 // Carimbo zerado (alarme já disparou ou nunca foi gravado), atrasado há muito (alarme perdido) OU marcado
@@ -336,6 +337,9 @@ internal object RobotWatchdog {
 
     private fun runRobotChecks(app: Context, licensed: Boolean, countsAsRound: Boolean) {
         val settings = MessagingSettings(app)
+        // Lê `paused` antes do drain: na variante Play `shouldStartKeepAlive()` faz curto-circuito em
+        // `KeepAlive.enabled()`, então uma pausa da hora vencida só é liberada (gravando `SIGNAL_CLEAR`) aqui.
+        settings.paused
         val state = RobotWatchState(app)
         val batteryFree = RobotDiary.readBatteryFree(app)
         // Bateria liberada: o lembrete sai da bandeja mesmo com o robô pausado ou o ouvinte desconectado.
@@ -393,9 +397,10 @@ internal object RobotWatchdog {
 
     /**
      * A hora do celular mudou — um dos poucos momentos em que o Android deixa ligar o modo "robô ligado" com o app
-     * fechado. Se o robô parou por licença vencida (ou há aviso de ativação na bandeja), roda o vigia inteiro para
-     * confirmar a volta da licença e tirar o aviso. Se só houve recusa anterior ao ligar o modo "robô ligado", tenta
-     * apenas [KeepAlive.start], sem contar rodada nem mexer em `disconnectedStrikes`. Fora disso, nada.
+     * fechado. Se o robô parou por licença vencida (ou há aviso de ativação na bandeja), ou se uma pausa da hora acabou
+     * de vencer/recuar, roda o vigia inteiro (sem contar rodada nem mexer em `disconnectedStrikes`) para confirmar a
+     * licença, limpar `PAUSA_HORA` e reconciliar o serviço. Se só houve recusa anterior ao ligar o modo "robô ligado",
+     * tenta [KeepAlive.start] com licença válida ou roda o fluxo padrão de licença expirada se ela caiu.
      */
     fun onClockChanged(context: Context) {
         val app = context.applicationContext
@@ -403,14 +408,33 @@ internal object RobotWatchdog {
             val state = RobotWatchState(app)
             if (state.keepAliveStoppedForLicense || RobotAlerts.isActivationKind(state.activeAlertKind)) {
                 run(app, countsAsRound = false)
-            } else if (state.keepAliveStartRefused) {
-                val settings = MessagingSettings(app)
+                return
+            }
+            val settings = MessagingSettings(app)
+            val wasHourlyPauseStored = settings.operationalEnabled && settings.pausedOnlyForHourlyLimitAsStored
+            val hadHourlyAlert = state.activeAlertKind == RobotAlertKind.PAUSA_HORA.name
+            val hourlyPauseReleased = if (wasHourlyPauseStored) !settings.paused else false
+            if (hourlyPauseReleased) {
+                run(app, countsAsRound = false)
+                return
+            }
+            if (settings.operationalEnabled && (wasHourlyPauseStored || hadHourlyAlert)) {
+                if (settings.hasAlertSignalStored) {
+                    RobotAlerts(app, zone = { alertZone(app) }).drain(settings)
+                }
+                if (!settings.pausedAsStored) {
+                    RobotAlerts(app).clearIfRunning(settings)
+                }
+            }
+            if (state.keepAliveStartRefused) {
                 if (!settings.operationalEnabled || !shouldStartKeepAlive(settings)) {
                     state.keepAliveStartRefused = false
                     return
                 }
                 if (robotLicenseProvider(app)) {
                     KeepAlive.start(app)
+                } else {
+                    run(app, countsAsRound = false)
                 }
             }
         } catch (error: Exception) {
@@ -444,11 +468,7 @@ internal object RobotWatchdog {
         }
         if (trayCleared) {
             try {
-                if (packageReplaced) {
-                    RobotAlerts(app).forgetAfterReboot()
-                } else {
-                    RobotAlerts(app).forgetAfterRebootOnce()
-                }
+                RobotAlerts(app).forgetAfterRebootOnce()
             } catch (error: Exception) {
                 Log.w(TAG, "não consegui esquecer o aviso de antes do boot: ${error.javaClass.simpleName}")
             }

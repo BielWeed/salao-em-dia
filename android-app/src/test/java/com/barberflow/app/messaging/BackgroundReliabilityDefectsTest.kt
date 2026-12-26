@@ -673,6 +673,55 @@ class BackgroundReliabilityDefectsTest {
         assertNull(RobotWatchState(context).activeAlertKind)
     }
 
+    @Test
+    fun `late MY_PACKAGE_REPLACED never clears activeAlertKind after StoppedWithoutWarning or a live tray alert`() {
+        // Caso 1: StoppedWithoutWarning já tratou a atualização e a versão nova levantou aviso.
+        StoppedWithoutWarning.bootCountProvider = { 10 }
+        RobotWatchState(context).lastVersionCode = 50
+        RobotWatchState(context).lastBootCount = 10
+        RobotWatchState(context).activeAlertKind = RobotAlertKind.DESCONECTADO.name
+
+        StoppedWithoutWarning.onAppCreate(context, versionCode = 51)
+        assertNull("StoppedWithoutWarning limpa aviso da versão anterior", RobotWatchState(context).activeAlertKind)
+
+        assertTrue(RobotAlerts(context).raise(RobotAlertKind.DESCONECTADO))
+        assertEquals(RobotAlertKind.DESCONECTADO.name, RobotWatchState(context).activeAlertKind)
+        manager.cancelAll()
+
+        RobotWatchdog.onBootOrUpdate(context, trayCleared = true, packageReplaced = true)
+        assertEquals(
+            "MY_PACKAGE_REPLACED tardio não pode apagar activeAlertKind após troca de versão já tratada",
+            RobotAlertKind.DESCONECTADO.name,
+            RobotWatchState(context).activeAlertKind,
+        )
+
+        // Caso 2: aviso vivo na bandeja da versão nova quando MY_PACKAGE_REPLACED chega atrasado.
+        RobotAlerts.resetBootAlertClearedForTest()
+        assertTrue(RobotAlerts(context).raise(RobotAlertKind.PLANO_VENCIDO))
+        assertNotNull(alert())
+
+        RobotWatchdog.onBootOrUpdate(context, trayCleared = true, packageReplaced = true)
+        assertEquals(
+            "MY_PACKAGE_REPLACED tardio não pode apagar aviso vivo na bandeja",
+            RobotAlertKind.PLANO_VENCIDO.name,
+            RobotWatchState(context).activeAlertKind,
+        )
+
+        // Mesmo após a dona dispensar, um segundo MY_PACKAGE_REPLACED tardio não apaga activeAlertKind.
+        manager.cancelAll()
+        RobotWatchdog.onBootOrUpdate(context, trayCleared = true, packageReplaced = true)
+        assertEquals(
+            RobotAlertKind.PLANO_VENCIDO.name,
+            RobotWatchState(context).activeAlertKind,
+        )
+
+        // Controle: no primeiro MY_PACKAGE_REPLACED com bandeja vazia, o aviso herdado é esquecido.
+        RobotAlerts.resetBootAlertClearedForTest()
+        manager.cancelAll()
+        RobotWatchdog.onBootOrUpdate(context, trayCleared = true, packageReplaced = true)
+        assertNull(RobotWatchState(context).activeAlertKind)
+    }
+
     // ---------- Bug 6: TrialReminder e PaidReminder checam prefs antes de zone() e resolvem zone() 1x ----------
 
     @Test

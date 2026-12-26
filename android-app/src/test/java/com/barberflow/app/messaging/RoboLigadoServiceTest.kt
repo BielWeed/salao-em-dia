@@ -700,4 +700,192 @@ class RoboLigadoServiceTest {
         assertEquals(0, commitCalls.get())
         assertTrue(state.keepAliveStartRefused)
     }
+
+    @Test fun `reconcile stops service when paused by owner or safety and starts only on active or hourly pause`() {
+        val state = RobotWatchState(context)
+        val settings = MessagingSettings(context)
+        val appShadow = shadowOf(RuntimeEnvironment.getApplication())
+        try {
+            // 1) Pausa manual + licença VALID: limpa recusa, para o serviço e não inicia.
+            settings.paused = true
+            state.keepAliveStartRefused = true
+            state.keepAliveStoppedForLicense = true
+            robotLicenseProvider = { true }
+            appShadow.clearStartedServices()
+            var starts = recordStarts()
+            KeepAlive.reconcile(context)
+            assertTrue("pausado pela dona não inicia serviço", starts.isEmpty())
+            assertNotNull("pausado pela dona para serviço", appShadow.nextStoppedService)
+            assertFalse(state.keepAliveStartRefused)
+            assertFalse("licença válida limpa keepAliveStoppedForLicense mesmo pausado", state.keepAliveStoppedForLicense)
+
+            // 2) Pausa de segurança + licença VALID: para e não inicia.
+            settings.paused = false
+            settings.pauseForSafety()
+            state.keepAliveStartRefused = true
+            appShadow.clearStartedServices()
+            starts = recordStarts()
+            KeepAlive.reconcile(context)
+            assertTrue("pausa de segurança não inicia serviço", starts.isEmpty())
+            assertNotNull("pausa de segurança para serviço", appShadow.nextStoppedService)
+            assertFalse(state.keepAliveStartRefused)
+
+            // 3) Pausa manual + licença UNREADABLE: preserva keepAliveStoppedForLicense, limpa recusa e para.
+            settings.paused = true
+            state.keepAliveStartRefused = true
+            state.keepAliveStoppedForLicense = true
+            robotLicenseProvider = { throw IllegalStateException("disco ocupado") }
+            appShadow.clearStartedServices()
+            starts = recordStarts()
+            KeepAlive.reconcile(context)
+            assertTrue("pausado com licença ilegível não inicia serviço", starts.isEmpty())
+            assertNotNull("pausado com licença ilegível para serviço", appShadow.nextStoppedService)
+            assertFalse(state.keepAliveStartRefused)
+            assertTrue("licença ilegível preserva keepAliveStoppedForLicense", state.keepAliveStoppedForLicense)
+
+            // 4) Pausa manual + licença INVALID: marca keepAliveStoppedForLicense, limpa recusa e para.
+            state.keepAliveStartRefused = true
+            state.keepAliveStoppedForLicense = false
+            robotLicenseProvider = { false }
+            appShadow.clearStartedServices()
+            starts = recordStarts()
+            KeepAlive.reconcile(context)
+            assertTrue(starts.isEmpty())
+            assertNotNull(appShadow.nextStoppedService)
+            assertFalse(state.keepAliveStartRefused)
+            assertTrue(state.keepAliveStoppedForLicense)
+
+            // 5) Pausa da hora (volta sozinha) + licença VALID e UNREADABLE (sem parada por licença): inicia normalmente.
+            settings.paused = false
+            settings.pauseForGlobalHourlyLimit()
+            assertTrue(settings.pausedOnlyForHourlyLimit())
+            state.keepAliveStoppedForLicense = false
+            robotLicenseProvider = { true }
+            starts = recordStarts()
+            KeepAlive.reconcile(context)
+            assertEquals("pausa da hora inicia serviço com licença VALID", 1, starts.size)
+            KeepAlive.startHandled(starts.last().getLongExtra(KeepAlive.EXTRA_START_TOKEN, 0L))
+
+            robotLicenseProvider = { throw IllegalStateException("disco ocupado") }
+            KeepAlive.reconcile(context)
+            assertEquals("pausa da hora inicia serviço com licença UNREADABLE", 2, starts.size)
+            KeepAlive.startHandled(starts.last().getLongExtra(KeepAlive.EXTRA_START_TOKEN, 0L))
+        } finally {
+            KeepAlive.resetPendingForTest()
+            manager.cancelAll()
+        }
+    }
+
+    @Test fun `reconcile respects keepAlivePermanentFailure and clears activation alert only on VALID license`() {
+        val state = RobotWatchState(context)
+        val settings = MessagingSettings(context)
+        val appShadow = shadowOf(RuntimeEnvironment.getApplication())
+        try {
+            // 1) VALID + keepAlivePermanentFailure: não inicia, mas limpa aviso de ativação e marcas.
+            state.keepAlivePermanentFailure = true
+            state.keepAliveStoppedForLicense = true
+            state.keepAliveStartRefused = true
+            assertTrue(RobotAlerts(context).raise(RobotAlertKind.ATIVACAO))
+            robotLicenseProvider = { true }
+            var starts = recordStarts()
+            KeepAlive.reconcile(context)
+            assertTrue("falha permanente impede KeepAlive.start em VALID", starts.isEmpty())
+            assertFalse(state.keepAliveStoppedForLicense)
+            assertFalse(state.keepAliveStartRefused)
+            assertNull("licença VALID limpa aviso de ativação", shadowOf(manager).getNotification(RobotAlerts.NOTIFICATION_ID))
+            assertNull(state.activeAlertKind)
+
+            // 2) UNREADABLE + keepAlivePermanentFailure: não inicia e preserva keepAliveStoppedForLicense e aviso.
+            state.keepAlivePermanentFailure = true
+            state.keepAliveStoppedForLicense = true
+            state.keepAliveStartRefused = true
+            assertTrue(RobotAlerts(context).raise(RobotAlertKind.TESTE_VENCIDO))
+            robotLicenseProvider = { throw IllegalStateException("disco ocupado") }
+            starts = recordStarts()
+            KeepAlive.reconcile(context)
+            assertTrue("falha permanente impede KeepAlive.start em UNREADABLE", starts.isEmpty())
+            assertFalse(state.keepAliveStartRefused)
+            assertTrue(state.keepAliveStoppedForLicense)
+            assertEquals(RobotAlertKind.TESTE_VENCIDO.name, state.activeAlertKind)
+
+            // 3) VALID + pausado com PLANO_VENCIDO: limpa aviso de ativação e para o serviço sem iniciar.
+            state.keepAlivePermanentFailure = false
+            settings.paused = true
+            RobotAlerts(context).clear()
+            assertTrue(RobotAlerts(context).raise(RobotAlertKind.PLANO_VENCIDO))
+            robotLicenseProvider = { true }
+            appShadow.clearStartedServices()
+            starts = recordStarts()
+            KeepAlive.reconcile(context)
+            assertTrue(starts.isEmpty())
+            assertNotNull(appShadow.nextStoppedService)
+            assertNull(state.activeAlertKind)
+
+            // 4) VALID com DESCONECTADO: não apaga aviso que não é de ativação.
+            settings.paused = false
+            assertTrue(RobotAlerts(context).raise(RobotAlertKind.DESCONECTADO))
+            starts = recordStarts()
+            KeepAlive.reconcile(context)
+            assertEquals(1, starts.size)
+            assertEquals(RobotAlertKind.DESCONECTADO.name, state.activeAlertKind)
+            KeepAlive.startHandled(starts.last().getLongExtra(KeepAlive.EXTRA_START_TOKEN, 0L))
+        } finally {
+            KeepAlive.resetPendingForTest()
+            manager.cancelAll()
+        }
+    }
+
+    @Test fun `WhatsAppNotificationService robotIsBack guards KeepAlive start`() {
+        val state = RobotWatchState(context)
+        val settings = MessagingSettings(context)
+        val starts = recordStarts()
+        val controller = Robolectric.buildService(WhatsAppNotificationService::class.java).create()
+        try {
+            val service = controller.get()
+            service.activeNotificationsProvider = { emptyArray() }
+
+            // 1) Pausado pela dona: não inicia.
+            settings.paused = true
+            service.onListenerConnected()
+            assertTrue("robotIsBack não liga KeepAlive com robô pausado", starts.isEmpty())
+
+            // 2) keepAliveStoppedForLicense: não inicia.
+            settings.paused = false
+            state.keepAliveStoppedForLicense = true
+            service.onListenerConnected()
+            assertTrue("robotIsBack não liga KeepAlive parado por licença", starts.isEmpty())
+
+            // 3) keepAlivePermanentFailure: não inicia.
+            state.keepAliveStoppedForLicense = false
+            state.keepAlivePermanentFailure = true
+            service.onListenerConnected()
+            assertTrue("robotIsBack não liga KeepAlive com falha permanente", starts.isEmpty())
+
+            // 4) operationalEnabled = false: não inicia.
+            state.keepAlivePermanentFailure = false
+            settings.operationalEnabled = false
+            service.onListenerConnected()
+            assertTrue("robotIsBack não liga KeepAlive desligado", starts.isEmpty())
+
+            // 5) Pausa da hora (ainda vigente): inicia.
+            settings.operationalEnabled = true
+            settings.paused = false
+            settings.pauseForGlobalHourlyLimit()
+            service.onListenerConnected()
+            assertEquals("robotIsBack liga KeepAlive na pausa da hora", 1, starts.size)
+            KeepAlive.startHandled(starts.last().getLongExtra(KeepAlive.EXTRA_START_TOKEN, 0L))
+
+            // 6) Ativo sem bloqueios: inicia.
+            settings.paused = false
+            service.onListenerConnected()
+            assertEquals("robotIsBack liga KeepAlive quando ativo", 2, starts.size)
+            KeepAlive.startHandled(starts.last().getLongExtra(KeepAlive.EXTRA_START_TOKEN, 0L))
+        } finally {
+            controller.destroy()
+            MessagingSettings(context).setListenerConnected(false)
+            KeepAlive.resetPendingForTest()
+            RobotWatchdog.cancel(context)
+            manager.cancelAll()
+        }
+    }
 }

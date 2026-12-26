@@ -906,7 +906,7 @@ class RobotWatchdogTest {
         val settings = MessagingSettings(context)
         fun horaMudou() = RobotWatchdogReceiver().onReceive(context, Intent(Intent.ACTION_TIME_CHANGED))
 
-        // 1) Mudança de hora sem licença: não tenta ligar nem conta rodada.
+        // 1) Mudança de hora sem licença: roda o fluxo padrão de licença expirada sem contar rodada.
         state.disconnectedStrikes = 1
         state.keepAliveStartRefused = true
         robotLicenseProvider = { false }
@@ -914,9 +914,16 @@ class RobotWatchdogTest {
         horaMudou()
         assertTrue("sem licença não tenta ligar na mudança de hora", starts.isEmpty())
         assertEquals("não mexe em disconnectedStrikes", 1, state.disconnectedStrikes)
-        assertNull(alert())
+        assertTrue("fluxo de licença expirada marca keepAliveStoppedForLicense", state.keepAliveStoppedForLicense)
+        assertFalse("fluxo de licença expirada limpa keepAliveStartRefused", state.keepAliveStartRefused)
+        assertTrue("fluxo de licença expirada cancela o alarme", alarms().isEmpty())
+        assertEquals(RobotAlertKind.ATIVACAO.name, state.activeAlertKind)
+        assertNotNull(alert())
 
         // 2) Mudança de hora na pausa por limite da hora (volta sozinha): mesma regra de run(), tenta ligar.
+        state.keepAliveStoppedForLicense = false
+        state.keepAliveStartRefused = true
+        RobotAlerts(context).clear()
         robotLicenseProvider = { true }
         settings.pauseForGlobalHourlyLimit()
         assertTrue(settings.pausedOnlyForHourlyLimit())
@@ -1162,6 +1169,169 @@ class RobotWatchdogTest {
             assertEquals(1, rebinds)
         } finally {
             RobotWatchdog.licenseRoundRunner = originalRunner
+        }
+    }
+
+    @Test fun `onClockChanged releases expired or rolled-back hourly pause and clears PAUSA_HORA without counting a round`() {
+        val keysDir = File(context.cacheDir, "wd-clock-hourly-${System.nanoTime()}").apply { mkdirs() }
+        val prefs = context.getSharedPreferences("messaging_safety", Context.MODE_PRIVATE)
+        val settings = MessagingSettings(context)
+        val state = RobotWatchState(context)
+        val originalRunner = RobotWatchdog.licenseRoundRunner
+        var licenseRoundCalls = 0
+        RobotWatchdog.licenseRoundRunner = { ctx ->
+            licenseRoundCalls++
+            originalRunner(ctx)
+        }
+        try {
+            val fixedNow = Instant.now()
+            val keys = TestKeys(keysDir)
+            val device = DeviceCode.deviceIdFor("0123456789abcdef", context.packageName)
+            val controller = ActivationController(MemoryActivationStore(), keys.verifier, { device }, MemoryClockStore()) { fixedNow }
+            runBlocking {
+                controller.initialize()
+                val issued = keys.issuer(issuedAt = fixedNow).issuePaid(device, 1, null)
+                assertEquals(ActivationResult.ACTIVATED, controller.activate(issued.token))
+            }
+            ActivationRuntime.setForTest(controller)
+            robotLicenseProvider = ::readLicenseFromActivation
+
+            // A) Pausa horária vencida: libera, remove PAUSA_HORA, não conta rodada e garante KeepAlive.
+            settings.pauseForGlobalHourlyLimit()
+            RobotAlerts(context).drain(settings)
+            assertEquals(RobotAlertKind.PAUSA_HORA.name, state.activeAlertKind)
+            prefs.edit().putLong("op_hourly_limit_resume_at", System.currentTimeMillis() - 60_000L).commit()
+            state.disconnectedStrikes = 1
+            starts.clear()
+            RobotWatchdog.onClockChanged(context)
+            assertFalse("pausa da hora vencida deve ser liberada", settings.pausedAsStored)
+            assertNull(alert())
+            assertNull(state.activeAlertKind)
+            assertEquals("mudança de hora não conta rodada de queda", 1, state.disconnectedStrikes)
+            assertEquals(1, starts.size)
+            KeepAlive.startHandled(starts.last().getLongExtra(KeepAlive.EXTRA_START_TOKEN, 0L))
+            RoboLigadoService.setRunningForTest(true)
+
+            // B) Recuo do relógio (resumeAt > agora + 1h + folga): libera e remove PAUSA_HORA sem contar rodada.
+            prefs.edit().clear().commit()
+            settings.apply { operationalEnabled = true; paused = false; setListenerConnected(false) }
+            settings.pauseForGlobalHourlyLimit()
+            RobotAlerts(context).drain(settings)
+            assertEquals(RobotAlertKind.PAUSA_HORA.name, state.activeAlertKind)
+            prefs.edit().putLong("op_hourly_limit_resume_at", System.currentTimeMillis() + 24 * 3_600_000L).commit()
+            state.disconnectedStrikes = 1
+            RobotWatchdog.onClockChanged(context)
+            assertFalse("recuo do relógio deve liberar pausa da hora", settings.pausedAsStored)
+            assertNull(alert())
+            assertNull(state.activeAlertKind)
+            assertEquals(1, state.disconnectedStrikes)
+
+            // C) Pausa horária ainda vigente e sem recusa anterior: não libera e não desperdiça rodada de licença.
+            prefs.edit().clear().commit()
+            settings.apply { operationalEnabled = true; paused = false; setListenerConnected(false) }
+            settings.pauseForGlobalHourlyLimit()
+            RobotAlerts(context).drain(settings)
+            state.keepAliveStartRefused = false
+            licenseRoundCalls = 0
+            RobotWatchdog.onClockChanged(context)
+            assertTrue("pausa ainda vigente permanece pausada", settings.pausedAsStored)
+            assertEquals(RobotAlertKind.PAUSA_HORA.name, state.activeAlertKind)
+            assertEquals("sem expiração nem recusa não roda licenseRound", 0, licenseRoundCalls)
+
+            // D) Pausa horária vencida com licença perdida: libera, avisa ATIVACAO e cancela o vigia.
+            prefs.edit().putLong("op_hourly_limit_resume_at", System.currentTimeMillis() - 60_000L).commit()
+            robotLicenseProvider = { false }
+            RobotWatchdog.onClockChanged(context)
+            assertFalse(settings.pausedAsStored)
+            assertEquals(RobotAlertKind.ATIVACAO.name, state.activeAlertKind)
+            assertTrue(state.keepAliveStoppedForLicense)
+            assertTrue(alarms().isEmpty())
+
+            // E) SIGNAL_CLEAR pendente com PAUSA_HORA já liberada por outra thread: drena sem rodar licenseRound.
+            prefs.edit().clear().commit()
+            settings.apply { operationalEnabled = true; paused = false; setListenerConnected(false) }
+            state.keepAliveStoppedForLicense = false
+            robotLicenseProvider = { true }
+            RobotAlerts(context).clear()
+            assertTrue(RobotAlerts(context).raise(RobotAlertKind.PAUSA_HORA, resumeAt = System.currentTimeMillis() + 30 * 60_000L))
+            prefs.edit().putString("op_alert_signal", "clear").commit()
+            licenseRoundCalls = 0
+            RobotWatchdog.onClockChanged(context)
+            assertNull(alert())
+            assertNull(state.activeAlertKind)
+            assertFalse(settings.hasAlertSignalStored)
+            assertEquals(0, licenseRoundCalls)
+        } finally {
+            ActivationRuntime.resetForTest()
+            RobotWatchdog.licenseRoundRunner = originalRunner
+            KeepAlive.resetPendingForTest()
+            RobotWatchdog.cancel(context)
+            keysDir.deleteRecursively()
+        }
+    }
+
+    @Test fun `Play variant runRobotChecks releases expired hourly pause before drain so SIGNAL_CLEAR is not left orphaned`() {
+        val prefs = context.getSharedPreferences("messaging_safety", Context.MODE_PRIVATE)
+        val settings = MessagingSettings(context)
+        val state = RobotWatchState(context)
+        val powerManager = context.getSystemService(android.os.PowerManager::class.java)
+        try {
+            KeepAlive.enabled = { false }
+            robotLicenseProvider = { true }
+            settings.setListenerConnected(true)
+            shadowOf(powerManager).setIgnoringBatteryOptimizations(context.packageName, true)
+            settings.pauseForGlobalHourlyLimit()
+            RobotAlerts(context).drain(settings)
+            assertEquals(RobotAlertKind.PAUSA_HORA.name, state.activeAlertKind)
+            prefs.edit().putLong("op_hourly_limit_resume_at", System.currentTimeMillis() - 60_000L).commit()
+
+            RobotWatchdog.run(context)
+
+            assertFalse("pausa vencida deve ser liberada na variante Play", settings.pausedAsStored)
+            assertNull("PAUSA_HORA deve sair na mesma rodada", alert())
+            assertNull(state.activeAlertKind)
+            assertFalse("SIGNAL_CLEAR não pode ficar órfão no disco", settings.hasAlertSignalStored)
+        } finally {
+            shadowOf(powerManager).setIgnoringBatteryOptimizations(context.packageName, false)
+            RobotWatchdog.cancel(context)
+        }
+    }
+
+    @Test fun `ensureArmed does not re-arm when keepAliveStoppedForLicense unless expired by unconfirmed clock`() {
+        val keysDir = File(context.cacheDir, "wd-ensure-armed-lic-${System.nanoTime()}").apply { mkdirs() }
+        val state = RobotWatchState(context)
+        try {
+            val t0 = Instant.parse("2026-03-18T15:00:00Z")
+            var fakeNow = t0
+            val keys = TestKeys(keysDir)
+            val device = DeviceCode.deviceIdFor("0123456789abcdef", context.packageName)
+            val controller = ActivationController(MemoryActivationStore(), keys.verifier, { device }, MemoryClockStore(), uptime = { 0L }) { fakeNow }
+            runBlocking { controller.initialize() }
+            ActivationRuntime.setForTest(controller)
+
+            // 1) Sem ativação (licença realmente inválida): keepAliveStoppedForLicense impede re-armar.
+            state.keepAliveStoppedForLicense = true
+            RobotWatchdog.ensureArmed(context)
+            assertTrue("licença vencida de verdade não pode re-armar o vigia", alarms().isEmpty())
+
+            // 2) Plano vencido só por data do celular ainda não confirmada: mantém o vigia armado.
+            val issued = keys.issuer(issuedAt = t0).issuePaid(device, 1, null)
+            assertEquals(ActivationResult.ACTIVATED, runBlocking { controller.activate(issued.token) })
+            fakeNow = issued.expiresAt.plus(java.time.Duration.ofDays(3))
+            assertTrue("data adiantada sem uptime confirmado", controller.expiredByUnconfirmedClock())
+            RobotWatchdog.ensureArmed(context)
+            assertEquals("vencimento por relógio não confirmado continua re-armando o vigia", 1, alarms().size)
+
+            // 3) Controle: sem keepAliveStoppedForLicense, ensureArmed arma normalmente.
+            RobotWatchdog.cancel(context)
+            state.keepAliveStoppedForLicense = false
+            ActivationRuntime.resetForTest()
+            RobotWatchdog.ensureArmed(context)
+            assertEquals(1, alarms().size)
+        } finally {
+            ActivationRuntime.resetForTest()
+            RobotWatchdog.cancel(context)
+            keysDir.deleteRecursively()
         }
     }
 }
