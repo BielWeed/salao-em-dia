@@ -43,9 +43,16 @@ def _normalize_rfc3339_iso(value):
     if match is None:
         return None
     date_part, time_part, frac_part, tz_part = match.groups()
+    if tz_part in ("Z", "z"):
+        tz = "+00:00"
+    else:
+        tz_hours = int(tz_part[1:3])
+        tz_minutes = int(tz_part[4:6])
+        if not (0 <= tz_hours <= 23 and 0 <= tz_minutes <= 59):
+            return None
+        tz = tz_part
     # Python 3.10 datetime.fromisoformat() only accepts 0, 3, or 6 fractional digits and no trailing Z.
     frac = f".{frac_part[:6].ljust(6, '0')}" if frac_part is not None else ""
-    tz = "+00:00" if tz_part in ("Z", "z") else tz_part
     return f"{date_part}T{time_part}{frac}{tz}"
 
 
@@ -292,9 +299,17 @@ class LicenseClaimsSchemaValidationTest(unittest.TestCase):
                 validate_against_schema(payload, self.schema)
 
     def test_rejects_calendar_invalid_rfc3339_datetime(self):
-        payload = self._base_payload(issuedAt="2026-02-30T15:00:00.5Z")
-        with self.assertRaises(SchemaValidationError):
-            validate_against_schema(payload, self.schema)
+        for bad_timestamp in (
+            "2026-02-30T15:00:00.5Z",
+            "2026-12-26T15:00:00+00:99",
+            "2026-12-26T15:00:00+24:00",
+        ):
+            with self.subTest(issuedAt=bad_timestamp):
+                if bad_timestamp != "2026-02-30T15:00:00.5Z":
+                    self.assertIsNone(_normalize_rfc3339_iso(bad_timestamp))
+                payload = self._base_payload(issuedAt=bad_timestamp)
+                with self.assertRaises(SchemaValidationError):
+                    validate_against_schema(payload, self.schema)
 
     def test_unsupported_schema_type_or_format_raises_not_implemented(self):
         with self.subTest(case="unsupported_type"):
