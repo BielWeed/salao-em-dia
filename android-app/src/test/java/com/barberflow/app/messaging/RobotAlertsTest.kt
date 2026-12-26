@@ -288,6 +288,43 @@ class RobotAlertsTest {
         assertEquals(55 * minute, requireNotNull(posted()).timeoutAfter)
     }
 
+    @Test fun `PAUSA_HORA never overwrites a higher-priority active alert and still updates for a new hourly pause`() {
+        val higherPriority = listOf(
+            RobotAlertKind.FALHAS,
+            RobotAlertKind.DESCONECTADO,
+            RobotAlertKind.PERMISSAO,
+            RobotAlertKind.ATIVACAO,
+            RobotAlertKind.TESTE_VENCIDO,
+            RobotAlertKind.PLANO_VENCIDO,
+        )
+        var posts = 0
+        val counting = RobotAlerts(
+            context,
+            now = { clock },
+            zone = { saoPaulo },
+            notifier = { _, _ -> posts++ },
+        )
+        for (kind in higherPriority) {
+            clock += 40 * minute
+            posts = 0
+            assertTrue("$kind deve ser postado", counting.raise(kind))
+            assertFalse(
+                "PAUSA_HORA não pode sobrescrever $kind",
+                counting.raise(RobotAlertKind.PAUSA_HORA, resumeAt = clock + 40 * minute),
+            )
+            assertEquals(1, posts)
+            assertEquals(kind.name, RobotWatchState(context).activeAlertKind)
+            counting.clear()
+        }
+        val firstResume = clock + 40 * minute
+        assertTrue(counting.raise(RobotAlertKind.PAUSA_HORA, resumeAt = firstResume))
+        assertEquals(RobotAlertKind.PAUSA_HORA.name, RobotWatchState(context).activeAlertKind)
+        assertEquals(firstResume, RobotWatchState(context).activeAlertResumeAt)
+        val secondResume = clock + 55 * minute
+        assertTrue(counting.raise(RobotAlertKind.PAUSA_HORA, resumeAt = secondResume))
+        assertEquals(secondResume, RobotWatchState(context).activeAlertResumeAt)
+    }
+
     @Test fun `many threads asking for the same alert at once ring exactly once`() {
         val gate = java.util.concurrent.CountDownLatch(1)
         val rang = java.util.concurrent.atomic.AtomicInteger()

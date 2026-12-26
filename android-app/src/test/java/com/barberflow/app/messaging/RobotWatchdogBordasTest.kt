@@ -369,4 +369,212 @@ class RobotWatchdogBordasTest {
         RobotWatchdog.run(context)
         assertNotNull("erro fatal após 3 falhas não apaga o aviso de parada por segurança", alert())
     }
+
+    // ---------- pausa da hora: sobrevive a reinício/falha de entrega sem sobrescrever alerta maior ----------
+
+    @Test fun `after a reboot the hourly pause alert is raised again while the hourly pause is still active`() {
+        val prefs = context.getSharedPreferences("messaging_safety", Context.MODE_PRIVATE)
+        val settings = MessagingSettings(context).apply { setListenerConnected(true) }
+        settings.pauseForGlobalHourlyLimit()
+        val resumeAt = prefs.getLong("op_hourly_limit_resume_at", -1L)
+        RobotAlerts(context).drain(settings)
+        assertNotNull(alert())
+        assertEquals(RobotAlertKind.PAUSA_HORA.name, RobotWatchState(context).activeAlertKind)
+        notifications.cancelAll() // o Android esvazia a bandeja ao reiniciar; o estado em disco permanece
+
+        RobotWatchdogReceiver().onReceive(context, Intent(Intent.ACTION_BOOT_COMPLETED))
+        RobotWatchdog.run(context)
+
+        val raised = requireNotNull(alert())
+        assertEquals(RobotAlerts.CHANNEL_PAUSA, raised.channelId)
+        assertEquals(RobotAlertKind.PAUSA_HORA.name, RobotWatchState(context).activeAlertKind)
+        assertEquals(resumeAt, RobotWatchState(context).activeAlertResumeAt)
+        assertTrue(raised.timeoutAfter > 0L)
+    }
+
+    @Test fun `an hourly pause alert that could not be delivered is raised by the watchdog once the phone allows it`() {
+        val prefs = context.getSharedPreferences("messaging_safety", Context.MODE_PRIVATE)
+        shadowOf(RuntimeEnvironment.getApplication()).denyPermissions(Manifest.permission.POST_NOTIFICATIONS)
+        val settings = MessagingSettings(context).apply { setListenerConnected(true) }
+        settings.pauseForGlobalHourlyLimit()
+        val resumeAt = prefs.getLong("op_hourly_limit_resume_at", -1L)
+        RobotAlerts(context).drain(settings)
+        assertNull("sem permissão não saiu aviso", alert())
+        assertNull("o sinal já foi consumido", settings.takeAlertSignal())
+
+        shadowOf(RuntimeEnvironment.getApplication()).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
+        RobotWatchdog.run(context)
+
+        val raised = requireNotNull(alert())
+        assertEquals(RobotAlerts.CHANNEL_PAUSA, raised.channelId)
+        assertEquals(RobotAlertKind.PAUSA_HORA.name, RobotWatchState(context).activeAlertKind)
+        assertEquals(resumeAt, RobotWatchState(context).activeAlertResumeAt)
+    }
+
+    @Test fun `the watchdog never reposts an active or dismissed hourly pause alert for the same resumeAt`() {
+        val settings = MessagingSettings(context).apply { setListenerConnected(true) }
+        settings.pauseForGlobalHourlyLimit()
+        RobotAlerts(context).drain(settings)
+        val first = requireNotNull(alert())
+
+        RobotWatchdog.run(context)
+        RobotWatchdog.run(context)
+        assertEquals("o mesmo aviso ativo não é repostado", 1, shadowOf(notifications).size())
+        assertEquals(first.`when`, requireNotNull(alert()).`when`)
+
+        // Simula a dona dispensando da bandeja: activeAlertKind/activeAlertResumeAt seguem gravados no disco.
+        notifications.cancel(RobotAlerts.NOTIFICATION_ID)
+        RobotWatchdog.run(context)
+        assertNull("dispensado pela dona: não reposta para o mesmo resumeAt", alert())
+    }
+
+    @Test fun `during an hourly pause the watchdog never lets PAUSA_HORA overwrite DESCONECTADO or PERMISSAO, and restores PAUSA_HORA once the listener returns`() {
+        val prefs = context.getSharedPreferences("messaging_safety", Context.MODE_PRIVATE)
+        val settings = MessagingSettings(context)
+        settings.pauseForGlobalHourlyLimit()
+        val resumeAt = prefs.getLong("op_hourly_limit_resume_at", -1L)
+
+        RobotWatchdog.run(context)
+        assertEquals(RobotAlertKind.PAUSA_HORA.name, RobotWatchState(context).activeAlertKind)
+        RobotWatchdog.run(context)
+        assertEquals(RobotAlertKind.DESCONECTADO.name, RobotWatchState(context).activeAlertKind)
+
+        // countsAsRound = false impede re-postar DESCONECTADO: se PAUSA_HORA sobrescrevesse, o alerta cairia para PAUSA_HORA.
+        RobotWatchdog.run(context, countsAsRound = false)
+        assertEquals(RobotAlertKind.DESCONECTADO.name, RobotWatchState(context).activeAlertKind)
+        assertEquals(RobotAlerts.CHANNEL_PARADO, requireNotNull(alert()).channelId)
+
+        settings.setListenerConnected(true)
+        RobotWatchdog.run(context)
+        assertEquals(RobotAlertKind.PAUSA_HORA.name, RobotWatchState(context).activeAlertKind)
+        assertEquals(resumeAt, RobotWatchState(context).activeAlertResumeAt)
+        assertEquals(RobotAlerts.CHANNEL_PAUSA, requireNotNull(alert()).channelId)
+
+        settings.setListenerConnected(false)
+        grantListener(false)
+        RobotWatchdog.run(context)
+        assertEquals(RobotAlertKind.PERMISSAO.name, RobotWatchState(context).activeAlertKind)
+        RobotWatchdog.run(context)
+        assertEquals(RobotAlertKind.PERMISSAO.name, RobotWatchState(context).activeAlertKind)
+        assertEquals(RobotAlerts.CHANNEL_PARADO, requireNotNull(alert()).channelId)
+    }
+
+    @Test fun `hourlyLimitResumeAt releases expired pause and returns null for failure stops including legacy diagnostic`() {
+        val prefs = context.getSharedPreferences("messaging_safety", Context.MODE_PRIVATE)
+        val settings = MessagingSettings(context)
+        settings.pauseForGlobalHourlyLimit()
+        val resumeAt = prefs.getLong("op_hourly_limit_resume_at", -1L)
+        assertEquals(resumeAt, requireNotNull(settings.hourlyLimitResumeAt()))
+
+        prefs.edit().putLong("op_hourly_limit_resume_at", System.currentTimeMillis() - 60_000L).commit()
+        assertNull(settings.hourlyLimitResumeAt())
+        assertFalse(settings.pausedAsStored)
+
+        // Relógio recuado muito para o futuro: também libera e não devolve pausa de 24 h.
+        settings.pauseForGlobalHourlyLimit()
+        prefs.edit().putLong("op_hourly_limit_resume_at", System.currentTimeMillis() + 24 * 3_600_000L).commit()
+        assertNull(settings.hourlyLimitResumeAt())
+        assertFalse(settings.pausedAsStored)
+
+        // Instalação 0.5.x sem op_hourly_limit_paused (só diagnóstico) combinada com op_failure_paused.
+        val futureResume = System.currentTimeMillis() + 30 * 60_000L
+        prefs.edit().clear()
+            .putBoolean("operational", true)
+            .putBoolean("paused", true)
+            .putString("diagnostic", MessagingSettings.HOURLY_LIMIT_DIAGNOSTIC)
+            .putLong("op_hourly_limit_resume_at", futureResume)
+            .putBoolean("op_failure_paused", true)
+            .commit()
+        assertNull(settings.hourlyLimitResumeAt())
+
+        prefs.edit().remove("op_failure_paused").commit()
+        assertEquals(futureResume, requireNotNull(settings.hourlyLimitResumeAt()))
+
+        prefs.edit().remove("op_hourly_limit_resume_at").commit()
+        assertNull(settings.hourlyLimitResumeAt())
+    }
+
+    // ---------- troca de modo: limpa marcas de falha e sinal sem zerar falhas em voo no no-op ----------
+
+    @Test fun `testRepliesEnabled true and operationalEnabled false clear failure markers and pending signal while repeated operationalEnabled true preserves in-flight failures`() {
+        val prefs = context.getSharedPreferences("messaging_safety", Context.MODE_PRIVATE)
+        val settings = pauseByThreeFailuresAndDeliver()
+        prefs.edit().putString("op_alert_signal", "failures").commit()
+
+        settings.testRepliesEnabled = true
+        RobotAlerts(context).clear()
+        assertFalse(settings.operationalEnabled)
+        assertTrue(settings.testRepliesEnabled)
+        assertTrue(settings.paused)
+        assertEquals(0, prefs.getInt("op_failures", 0))
+        assertFalse(prefs.getBoolean("op_failure_paused", false))
+        assertFalse(settings.hasAlertSignalStored)
+        assertFalse(settings.stoppedForSafety())
+        assertNull(alert())
+        assertNull(RobotWatchState(context).activeAlertKind)
+        RobotWatchdog.run(context)
+        assertNull(alert())
+
+        settings.operationalEnabled = true
+        settings.paused = false
+        pauseByThreeFailuresAndDeliver()
+        prefs.edit().putString("op_alert_signal", "failures").commit()
+
+        settings.operationalEnabled = false
+        assertFalse(settings.operationalEnabled)
+        assertTrue(settings.paused)
+        assertEquals(0, prefs.getInt("op_failures", 0))
+        assertFalse(prefs.getBoolean("op_failure_paused", false))
+        assertFalse(settings.hasAlertSignalStored)
+        assertFalse(settings.stoppedForSafety())
+        RobotWatchdog.run(context)
+        assertNull(alert())
+        assertNull(RobotWatchState(context).activeAlertKind)
+
+        // operationalEnabled = true quando já está true não pode zerar falhas em andamento.
+        settings.operationalEnabled = true
+        settings.paused = false
+        settings.setListenerConnected(true)
+        repeat(2) { settings.recordOperationalResult(SendResult.Failed("x")) }
+        assertEquals(2, prefs.getInt("op_failures", 0))
+        settings.operationalEnabled = true
+        assertEquals(2, prefs.getInt("op_failures", 0))
+        assertFalse(prefs.getBoolean("op_failure_paused", false))
+
+        // Terceira falha sobre a contagem preservada mantém parada por segurança mesmo com novo operationalEnabled = true.
+        settings.recordOperationalResult(SendResult.Failed("x"))
+        assertEquals(3, prefs.getInt("op_failures", 0))
+        assertTrue(prefs.getBoolean("op_failure_paused", false))
+        settings.operationalEnabled = true
+        assertEquals(3, prefs.getInt("op_failures", 0))
+        assertTrue(prefs.getBoolean("op_failure_paused", false))
+        assertTrue(settings.stoppedForSafety())
+
+        // Transição false -> true limpa resíduos antigos de falha e sinal.
+        prefs.edit()
+            .putBoolean("operational", false)
+            .putBoolean("op_failure_paused", true)
+            .putInt("op_failures", 3)
+            .putString("op_alert_signal", "failures")
+            .commit()
+        settings.operationalEnabled = true
+        assertEquals(0, prefs.getInt("op_failures", 0))
+        assertFalse(prefs.getBoolean("op_failure_paused", false))
+        assertFalse(settings.hasAlertSignalStored)
+        assertFalse(settings.stoppedForSafety())
+
+        // testRepliesEnabled = true com operational já false não pausa modo de teste, mas limpa resíduos operacionais.
+        prefs.edit()
+            .putBoolean("operational", false)
+            .putBoolean("paused", false)
+            .putBoolean("op_failure_paused", true)
+            .putInt("op_failures", 3)
+            .putString("op_alert_signal", "failures")
+            .commit()
+        settings.testRepliesEnabled = true
+        assertFalse(settings.paused)
+        assertEquals(0, prefs.getInt("op_failures", 0))
+        assertFalse(prefs.getBoolean("op_failure_paused", false))
+        assertFalse(settings.hasAlertSignalStored)
+    }
 }

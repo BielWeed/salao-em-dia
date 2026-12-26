@@ -356,7 +356,8 @@ internal object RobotWatchdog {
         // Parado por segurança: o sinal do aviso é consumido uma vez só e a bandeja some no reinício do celular, então um
         // aviso que não saiu (permissão ou canal bloqueados na hora) ou que se perdeu fica sem ninguém para refazê-lo.
         // `raise` não reposta o aviso que já está ativo, então isto só age quando ele de fato falta.
-        if (settings.stoppedForSafety()) {
+        val stoppedForSafety = settings.stoppedForSafety()
+        if (stoppedForSafety) {
             RobotAlerts(app).raise(RobotAlertKind.FALHAS) { settings.alertStillApplies(RobotAlertKind.FALHAS) }
         }
         if (settings.listenerConnected) {
@@ -364,6 +365,28 @@ internal object RobotWatchdog {
             // O robô responde: um aviso de queda ou de permissão que ficou na bandeja (postado numa corrida com a
             // reconexão) perdeu o sentido. Pausado: o aviso continua valendo, `clearIfRunning` confere.
             RobotAlerts(app).clearIfRunning(settings, licensed = licensed)
+        }
+        if (!stoppedForSafety) {
+            // Mesmo princípio de FALHAS: PAUSA_HORA sobrevive a reinício e a falha de entrega enquanto a pausa valer.
+            // `raise` não reposta o mesmo `hourlyResumeAt` (inclusive se a dona dispensou) nem sobrescreve aviso maior.
+            val hourlyResumeAt = settings.hourlyLimitResumeAt()
+            if (hourlyResumeAt != null) {
+                val preZone = if (
+                    RobotAlerts.canPost(app) && (
+                        state.activeAlertKind == null ||
+                            (state.activeAlertKind == RobotAlertKind.PAUSA_HORA.name && state.activeAlertResumeAt != hourlyResumeAt)
+                        )
+                ) {
+                    alertZone(app)
+                } else {
+                    null
+                }
+                RobotAlerts(app, zone = { preZone ?: alertZone(app) }).raise(RobotAlertKind.PAUSA_HORA, hourlyResumeAt) {
+                    settings.alertStillApplies(RobotAlertKind.PAUSA_HORA, hourlyResumeAt)
+                }
+            }
+        }
+        if (settings.listenerConnected) {
             // Versão simples sem "robô ligado": bateria com otimização é o que mais mata o robô (Xiaomi). Nunca lança.
             if (!settings.paused && batteryFree != true) BatteryReminder(app).check(batteryFree)
             return

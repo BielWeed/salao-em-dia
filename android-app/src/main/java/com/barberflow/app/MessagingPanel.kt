@@ -10,6 +10,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.core.app.NotificationManagerCompat
 import com.barberflow.app.messaging.MessagingSettings
+import com.barberflow.app.messaging.RobotAlerts
 
 @Composable
 fun MessagingPanel() {
@@ -43,7 +44,15 @@ fun MessagingPanel() {
             Text("Permissão: ${if (permission) "concedida" else "pendente"} • Serviço: ${if (connected) "conectado" else "desconectado"}")
             Text("Este teste responde somente à mensagem exata “teste salão em dia” (ou “teste salao em dia”). Para vincular clientes e configurar agendamentos pelo WhatsApp, use Clientes. Os modos são separados.")
             Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
-                Checkbox(checked = consent, onCheckedChange = { consent = it; settings.testRepliesEnabled = it; if (!it) { settings.paused = true; paused = true } })
+                Checkbox(
+                    checked = consent,
+                    onCheckedChange = {
+                        consent = it
+                        settings.testRepliesEnabled = it
+                        if (it) RobotAlerts(context).clear()
+                        if (!it) { settings.paused = true; paused = true }
+                    },
+                )
                 Text("Autorizo a resposta automática de teste.", Modifier.weight(1f))
             }
             Button(enabled = paused.not() || (consent && permission), onClick = { paused = !paused; settings.paused = paused }) { Text(if (paused) "Ativar teste" else "Pausar agora") }

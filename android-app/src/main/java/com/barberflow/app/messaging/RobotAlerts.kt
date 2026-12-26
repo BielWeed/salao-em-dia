@@ -86,6 +86,12 @@ internal class RobotAlerts(
                 (kind != RobotAlertKind.PAUSA_HORA || state.activeAlertResumeAt == resumeAt)
             if (alreadyShown) return@synchronized false
 
+            // PAUSA_HORA é um aviso silencioso de pausa temporária: nunca substitui um aviso ativo de parada, queda,
+            // permissão ou licença (ex.: o vigia não pode derrubar DESCONECTADO, PERMISSAO, FALHAS ou ATIVACAO).
+            if (kind == RobotAlertKind.PAUSA_HORA && state.activeAlertKind != null && state.activeAlertKind != kind.name) {
+                return@synchronized false
+            }
+
             if (stillValid != null && !stillValid()) return@synchronized false
 
             val wantsSound = kind != RobotAlertKind.PAUSA_HORA

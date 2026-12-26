@@ -91,20 +91,24 @@ class MessagingSettings(
         set(value) = synchronized(operationalLock) {
             val editor = preferences.edit().putBoolean("test_replies", value)
             if (value) {
-                if (operationalEnabled) {
+                if (preferences.getBoolean("operational", false)) {
                     editor.putBoolean("paused", true)
                         .remove(KEY_SAFETY_STOPPED)
                         .remove(KEY_MAINTENANCE_PAUSE)
                         .putBoolean(KEY_HOURLY_LIMIT_PAUSED, false)
                         .remove(KEY_HOURLY_LIMIT_RESUME_AT)
                 }
-                editor.putBoolean("operational", false)
+                editor.remove(KEY_ALERT_SIGNAL)
+                    .remove(KEY_FAILURE_PAUSED)
+                    .putInt("op_failures", 0)
+                    .putBoolean("operational", false)
             }
             check(editor.commit())
         }
     var operationalEnabled: Boolean
         get() = preferences.getBoolean("operational", false)
         set(value) = synchronized(operationalLock) {
+            val wasOperational = preferences.getBoolean("operational", false)
             val editor = preferences.edit()
                 .putBoolean("operational", value)
                 .putBoolean("paused", true)
@@ -113,6 +117,10 @@ class MessagingSettings(
                 .putBoolean(KEY_HOURLY_LIMIT_PAUSED, false)
                 .remove(KEY_HOURLY_LIMIT_RESUME_AT)
                 .remove(KEY_ALERT_SIGNAL)
+            // Não zera falhas em voo num `operationalEnabled = true` repetido.
+            if (!wasOperational || !value) {
+                editor.remove(KEY_FAILURE_PAUSED).putInt("op_failures", 0)
+            }
             if (value) editor.putBoolean("test_replies", false)
             check(editor.commit())
         }
@@ -500,6 +508,19 @@ class MessagingSettings(
 
     /** Em pausa só pelo limite da hora, que volta sozinha: para efeito de aviso, o robô conta como ligado. */
     internal fun pausedOnlyForHourlyLimit(): Boolean = synchronized(operationalLock) { isPausedForGlobalHourlyLimit() }
+
+    /**
+     * Instante de volta da pausa global por limite da hora enquanto ela ainda vale (libera pausa vencida antes de ler).
+     * Devolve `null` fora da pausa da hora, se já venceu, se o relógio recuou muito ou se há parada por falhas.
+     */
+    internal fun hourlyLimitResumeAt(): Long? = synchronized(operationalLock) {
+        releaseExpiredHourlyLimitPauseIfNeeded()
+        if (!isPausedForGlobalHourlyLimit() || isPausedForFailures()) return@synchronized null
+        val resumeAt = preferences.getLong(KEY_HOURLY_LIMIT_RESUME_AT, -1L)
+        val currentTime = now()
+        val clockWentBack = currentTime >= 0L && resumeAt - currentTime > HOUR_WINDOW_MS + CLOCK_BACK_SLACK_MS
+        if (resumeAt > currentTime && !clockWentBack) resumeAt else null
+    }
 
     /** O robô parou por segurança (3 falhas de envio, erro grave ou fila indisponível) e ninguém o religou? */
     internal fun stoppedForSafety(): Boolean = synchronized(operationalLock) {
