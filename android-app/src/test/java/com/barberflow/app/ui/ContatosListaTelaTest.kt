@@ -5,7 +5,6 @@ import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
-import androidx.compose.ui.text.AnnotatedString
 import com.barberflow.app.contatos.ContatosListaTela
 import com.barberflow.app.contatos.ContatosTextos
 import com.barberflow.app.contatos.LeituraContatos
@@ -197,13 +196,9 @@ internal class ContatosListaTelaTest : ContatosListaHarness() {
             allNodes().any { it.config.getOrNull(SemanticsProperties.ProgressBarRangeInfo) == ProgressBarRangeInfo.Indeterminate },
         )
 
-        val campoBusca = allNodes().first {
-            it.config.contains(SemanticsActions.SetText) &&
-                it.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty().contains(ContatosTextos.BUSCA_CONTATOS)
-        }
+        val campoBusca = nodeWithDescription(ContatosTextos.BUSCA_CONTATOS)
         assertFalse("busca fica desligada enquanto salva", campoBusca.isEnabled())
-        campoBusca.config[SemanticsActions.SetText].action!!.invoke(AnnotatedString("zzz"))
-        settle()
+        assertFalse("busca não expõe SetText enquanto salva", campoBusca.config.contains(SemanticsActions.SetText))
         mostra("Zap Teste 01")
 
         val filtroTodos = nodeWithDescription("Todos, 16")
