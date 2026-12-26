@@ -125,7 +125,7 @@ class RobotWatchdogTest {
     @Test fun `ensureArmed re-arms when the recorded tick time has long passed`() {
         RobotWatchdog.arm(context)
         RobotWatchState(context).nextTickAt = System.currentTimeMillis() - 60 * 60_000L
-        alarms().toList().forEach { alarmManager.cancel(it.operation) }
+        alarms().toList().forEach { alarmManager.cancel(it.operation!!) }
         RobotWatchdog.ensureArmed(context)
         assertEquals(1, alarms().size)
     }
@@ -213,7 +213,7 @@ class RobotWatchdogTest {
 
     @Test fun `run arms the next alarm before reading the license and keeps it if the license check throws`() {
         RobotWatchdog.arm(context)
-        alarms().toList().forEach { alarmManager.cancel(it.operation) }
+        alarms().toList().forEach { alarmManager.cancel(it.operation!!) }
         var alarmsDuringLicenseCheck = -1
         robotLicenseProvider = {
             alarmsDuringLicenseCheck = alarms().size
@@ -562,7 +562,7 @@ class RobotWatchdogTest {
 
     @Test fun `boot and package replaced arm the watchdog and start the keep-alive when the robot is configured`() {
         for (action in listOf(Intent.ACTION_BOOT_COMPLETED, Intent.ACTION_MY_PACKAGE_REPLACED)) {
-            alarms().toList().forEach { alarmManager.cancel(it.operation) }
+            alarms().toList().forEach { alarmManager.cancel(it.operation!!) }
             starts.clear()
             RobotWatchdogReceiver().onReceive(context, Intent(action))
             assertEquals("$action arma o vigia", 1, alarms().size)
