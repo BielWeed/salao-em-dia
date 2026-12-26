@@ -5,6 +5,8 @@ import android.app.PendingIntent
 import android.app.RemoteInput
 import android.content.Context
 import android.content.Intent
+import android.os.Process
+import android.os.UserHandle
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
 import org.junit.Test
@@ -24,6 +26,9 @@ class ReplyContextShadow : ShadowPendingIntent() {
     var suppliedContext: Context? = null
     var attempts = 0
     var failure: RuntimeException? = null
+
+    /** Robolectric 4.14 does not shadow this Binder-backed PendingIntent method. */
+    @Implementation fun getCreatorUserHandle(): UserHandle = Process.myUserHandle()
 
     @Implementation
     public override fun send(context: Context?, code: Int, intent: Intent?) {

@@ -4480,7 +4480,7 @@ class LocalDataTransferTest {
 
         val cases = listOf(
             "service duplicate name" to replaceInSection(valid, "services", """"name":"Corte"""", """"name":"Corte","name":"Outro""""),
-            "professional duplicate active" to replaceInSection(valid, "professionals", """"active":false""", """"active":false,"active":true"""),
+            "professional duplicate active" to replaceInSection(valid, "professionals", """"active":0""", """"active":0,"active":1"""),
             "client duplicate name with trailing null" to replaceInSection(valid, "clients", """"name":"Pessoa fictícia"""", """"name":"Pessoa fictícia","name":null"""),
             "client duplicate unknown field" to replaceInSection(valid, "clients", """"phone":"+5511999999999"""", """"phone":"+5511999999999","extra":1,"extra":null"""),
             "working_hours duplicate dayOfWeek" to replaceInSection(valid, "working_hours", """"dayOfWeek":1""", """"dayOfWeek":1,"dayOfWeek":2"""),

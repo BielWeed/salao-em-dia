@@ -663,13 +663,14 @@ class WhatsAppNotificationService : NotificationListenerService() {
         }
     }
 
-    private fun scheduleQueuePause() {
+    private fun scheduleQueuePause(expectedDispatcher: OperationalEventDispatcher?) {
         val jobToStart = synchronized(dispatcherLock) {
-            if (serviceDestroyed || pendingQueuePauseJob?.isCompleted == false) return
+            if (serviceDestroyed || operationalDispatcher !== expectedDispatcher || pendingQueuePauseJob?.isCompleted == false) return
             scope.launch(Dispatchers.IO, start = CoroutineStart.LAZY) {
-                if (serviceDestroyed) return@launch
+                if (synchronized(dispatcherLock) { serviceDestroyed || operationalDispatcher !== expectedDispatcher }) return@launch
                 try {
                     if (!settings.paused || settings.pausedOnlyForHourlyLimit()) {
+                        if (synchronized(dispatcherLock) { serviceDestroyed || operationalDispatcher !== expectedDispatcher }) return@launch
                         val wasRunning = settings.pauseForSafety()
                         if (wasRunning) {
                             settings.diagnostic("Pausado: fila operacional indisponível.")
@@ -1268,7 +1269,12 @@ class WhatsAppNotificationService : NotificationListenerService() {
                 // Destruído no meio do caminho: teardown normal, não é falha da fila.
                 if (serviceDestroyed) return
                 if (dispatcher == null || dispatcher.isClosed) {
-                    scheduleQueuePause()
+                    // Se o dispatcher está fechado e o robô já está pausado (manual ou erro fatal), não agenda pausa
+                    // assíncrona atrasada que poderia repausar o robô logo após a dona religá-lo.
+                    val hourly = settings.pausedOnlyForHourlyLimitAsStored
+                    if (dispatcher == null || !settings.pausedAsStored || hourly) {
+                        scheduleQueuePause(dispatcher)
+                    }
                 } else {
                     settings.diagnostic("Fila operacional momentaneamente cheia; novas mensagens serão reavaliadas.")
                 }
