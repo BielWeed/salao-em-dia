@@ -444,7 +444,7 @@ internal fun ClienteDetalheSheet(
         corrigindo != null && conversaEmFoco != null -> Etapa.CORRIGIR
         else -> Etapa.DETALHE
     }
-    val focoSumiu = etapa == Etapa.DETALHE && (escolhendo != null || corrigindo != null)
+    val focoSumiu = dadosCarregados && etapa == Etapa.DETALHE && (escolhendo != null || corrigindo != null)
     LaunchedEffect(focoSumiu) {
         if (focoSumiu) {
             erro = null

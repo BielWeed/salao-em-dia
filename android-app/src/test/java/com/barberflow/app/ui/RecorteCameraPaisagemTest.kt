@@ -679,11 +679,14 @@ class RecorteCameraPaisagemTest {
         aplicarInsetsNaJanelaDeCima(cutoutEsquerdaDp = 40, navDireitaDp = 48)
         val folhaRemarcar = roots().last().boundsInRoot
         val voltar = nodeWithDescription("Voltar").boundsInRoot
-        val confirmar = clickableWithText("Confirmar novo horário").boundsInRoot
         assertTrue("Voltar fora do recorte: $voltar", voltar.left >= recortePx - 0.5f)
+        rolarAteOFim()
+        val confirmar = clickableWithText("Confirmar novo horário").boundsInRoot
         assertTrue(
             "Confirmar novo horário fora do recorte e da barra: $confirmar",
-            confirmar.left >= recortePx - 0.5f && confirmar.right <= folhaRemarcar.right - barraPx + 0.5f,
+            confirmar.width > 0f &&
+                confirmar.left >= recortePx - 0.5f &&
+                confirmar.right <= folhaRemarcar.right - barraPx + 0.5f,
         )
     }
 }

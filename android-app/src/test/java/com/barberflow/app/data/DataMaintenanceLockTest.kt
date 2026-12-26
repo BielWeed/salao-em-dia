@@ -207,6 +207,16 @@ class DataMaintenanceLockTest {
     }
 
     @Test(timeout = 30_000)
+    fun `withProcessingIfIdle allows same-coroutine reentrancy without deadlock`() = runBlocking {
+        withTimeout(5_000) {
+            val result = DataMaintenanceLock.withProcessingIfIdle {
+                DataMaintenanceLock.withProcessingIfIdle { "reentrant-ok" }
+            }
+            assertEquals("reentrant-ok", result)
+        }
+    }
+
+    @Test(timeout = 30_000)
     fun `caca G5 - a failure nobody declared as before the swap keeps resetting`() = runBlocking {
         val (result, resets) = withResetCount {
             DataMaintenanceLock.withMaintenance { throw IllegalStateException("falha sem declaracao") }

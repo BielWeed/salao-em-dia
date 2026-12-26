@@ -394,7 +394,14 @@ class PaidRobotTest {
 
         now = t0.plus(Duration.ofHours(2))
         horaMudou()
-        assertNull("licença voltou a valer: aviso PLANO_VENCIDO sai mesmo na pausa por limite da hora", alert())
+        assertEquals(
+            "licença voltou a valer: aviso PLANO_VENCIDO sai e PAUSA_HORA silenciosa volta na pausa por limite da hora",
+            RobotAlertKind.PAUSA_HORA.name,
+            RobotWatchState(context).activeAlertKind,
+        )
+        val restored = requireNotNull(alert())
+        assertEquals(RobotAlerts.CHANNEL_PAUSA, restored.channelId)
+        assertTrue(restored.text().startsWith("Chegaram muitas mensagens de uma vez."))
         assertEquals("na pausa da hora (que volta sozinha) KeepAlive religa uma vez", 2, starts)
         KeepAlive.startHandled(lastStartIntent?.getLongExtra(KeepAlive.EXTRA_START_TOKEN, 0L))
         RoboLigadoService.setRunningForTest(true)

@@ -456,7 +456,12 @@ class RobotWatchdogBordasTest {
         assertEquals(RobotAlertKind.PERMISSAO.name, RobotWatchState(context).activeAlertKind)
         RobotWatchdog.run(context)
         assertEquals(RobotAlertKind.PERMISSAO.name, RobotWatchState(context).activeAlertKind)
-        assertEquals(RobotAlerts.CHANNEL_PARADO, requireNotNull(alert()).channelId)
+        assertEquals(
+            RobotAlerts.TEXT_PERMISSAO,
+            requireNotNull(alert()).extras.getCharSequence(Notification.EXTRA_BIG_TEXT).toString(),
+        )
+        // DESCONECTADO tocou há menos de 30 min (guarda de som): PERMISSAO substitui o texto no canal silencioso.
+        assertEquals(RobotAlerts.CHANNEL_PAUSA, requireNotNull(alert()).channelId)
     }
 
     @Test fun `hourlyLimitResumeAt releases expired pause and returns null for failure stops including legacy diagnostic`() {
