@@ -198,7 +198,16 @@ val releaseUpdatePublicKey: String = if (releaseUpdatePublicKeyRaw.isNotEmpty())
     ""
 }
 val androidProjectPath = project.path
-val releaseVariantTaskPattern = Regex("(?:^release|Release)(?:[A-Z0-9_].*)?$")
+// Exige assinatura/chave de atualizacao apenas em tarefas de empacotamento, assinatura, instalacao ou publicacao
+// release (libera lintVitalRelease/lintRelease/compileRelease* sem keystore). Mantem buildTypes.release protegido por
+// canConfigureReleaseSigning.
+val releaseVariantTaskPattern = Regex(
+    "^(?:" +
+        "(?:assemble|bundle|package|install|publish|sign|validateSigning|finalize)(?:[A-Z][A-Za-z0-9_]*)?Release(?:Bundle|UniversalApk|Apks?|ListingFile)?|" +
+        "(?:makeApkFromBundleFor|extractApksFor)(?:[A-Z][A-Za-z0-9_]*)?Release|" +
+        "(?:create|produce)(?:[A-Z][A-Za-z0-9_]*)?Release(?:Apk|Bundle)(?:Ide)?ListingFile(?:Redirect)?" +
+        ")$",
+)
 gradle.taskGraph.whenReady {
     val hasReleaseTask = allTasks.any { task ->
         task.project.path == androidProjectPath &&
@@ -287,8 +296,9 @@ android {
 // (android-app-release.apk) na receita de release nem no manifesto de atualização dos clientes.
 if (playBuild) base { archivesName.set("android-app-play") }
 
-// Fatiamento da suite (ver a tarefa Test abaixo): a fatia de uma classe depende so do nome da classe de NIVEL SUPERIOR
+// Fatiamento da suite (ver a tarefa Test abaixo): a fatia de uma classe depende so da familia de NIVEL SUPERIOR
 // (o "$..." de classe interna e cortado), entao uma classe e as internas dela caem sempre na mesma fatia.
+// Fallback deterministico para classes fora do mapa LPT (ex.: sem @Test).
 fun fatiaDaClasse(arquivoClass: String, fatias: Int): Int {
     val nome = arquivoClass.removeSuffix(".class").replace('/', '.').substringBefore('$')
     val resumo = MessageDigest.getInstance("MD5").digest(nome.toByteArray(Charsets.UTF_8))
@@ -301,9 +311,27 @@ fun fatiaDaClasse(arquivoClass: String, fatias: Int): Int {
 // completo) mas SO a que esta na CLASSE (e a herdada de uma superclasse da suite). Anotacao em METODO e o
 // robolectric.properties nao entram: uma classe que so tenha @GraphicsMode(NATIVE) num metodo cai no grupo "comum", numa
 // fatia comum, e o pico de memoria do desenho nativo pode voltar (o que o grupo existe para evitar). Anote a CLASSE.
+// O mesmo leitor extrai access_flags e metodos @Test de nivel superior (herdados ate 64 saltos) para o LPT deterministico.
 val ANOTACAO_GRAPHICS_MODE = "Lorg/robolectric/annotation/GraphicsMode;"
+val ANOTACAO_TEST = "Lorg/junit/Test;"
+val CLASS_FLAG_INTERFACE = 0x0200
+val CLASS_FLAG_ABSTRACT = 0x0400
+val METHOD_FLAG_PUBLIC = 0x0001
+val METHOD_FLAG_STATIC = 0x0008
+val METHOD_FLAG_BRIDGE = 0x0040
+val METHOD_FLAG_SYNTHETIC = 0x1000
 
-class InfoClasse(val nome: String, val superclasse: String?, val nativaDireta: Boolean)
+class InfoAnotacao(val tipo: String?, val nativa: Boolean)
+
+class InfoClasse(
+    val nome: String,
+    val superclasse: String?,
+    val abstrata: Boolean,
+    val nativaDireta: Boolean,
+    val metodosTeste: Set<String>,
+)
+
+class AnaliseSuite(val nativas: Set<String>, val mapaDeFatias: Map<String, Int>)
 
 fun lerValorDeAnotacao(d: DataInputStream, utf8: Array<String?>, naGraphicsMode: Boolean): Boolean =
     when (d.readUnsignedByte().toChar()) {
@@ -314,14 +342,14 @@ fun lerValorDeAnotacao(d: DataInputStream, utf8: Array<String?>, naGraphicsMode:
         else -> { d.skipBytes(2); false }
     }
 
-fun lerAnotacao(d: DataInputStream, utf8: Array<String?>): Boolean {
+fun lerAnotacao(d: DataInputStream, utf8: Array<String?>): InfoAnotacao {
     val tipo = utf8[d.readUnsignedShort()]
     var nativa = false
     repeat(d.readUnsignedShort()) {
         d.readUnsignedShort()
         if (lerValorDeAnotacao(d, utf8, tipo == ANOTACAO_GRAPHICS_MODE)) nativa = true
     }
-    return nativa
+    return InfoAnotacao(tipo, nativa)
 }
 
 fun lerClasse(bytes: ByteArray): InfoClasse {
@@ -343,17 +371,39 @@ fun lerClasse(bytes: ByteArray): InfoClasse {
         }
         i++
     }
-    d.skipBytes(2)
+    val accessFlags = d.readUnsignedShort()
+    val abstrata = (accessFlags and (CLASS_FLAG_ABSTRACT or CLASS_FLAG_INTERFACE)) != 0
     val esta = utf8[classe[d.readUnsignedShort()]]!!
     val superIndice = d.readUnsignedShort()
     val superclasse = if (superIndice == 0) null else utf8[classe[superIndice]]
     d.skipBytes(2 * d.readUnsignedShort())
-    // Campos e metodos: os atributos deles, inclusive @GraphicsMode num METODO, sao pulados de proposito (so a anotacao da
-    // classe vale; ver o comentario acima). Uma classe anotada so num metodo cai no grupo "comum".
-    repeat(2) {
+    // Campos: os atributos deles nao entram na deteccao de @GraphicsMode nem de @Test.
+    repeat(d.readUnsignedShort()) {
+        d.skipBytes(6)
+        repeat(d.readUnsignedShort()) { d.skipBytes(2); d.skipBytes(d.readInt()) }
+    }
+    // Metodos: le apenas @Test de nivel superior em RuntimeVisibleAnnotations (metodo @GraphicsMode continua ignorado).
+    val metodosTeste = LinkedHashSet<String>()
+    repeat(d.readUnsignedShort()) {
+        val methodFlags = d.readUnsignedShort()
+        val methodName = utf8[d.readUnsignedShort()]
+        val methodDesc = utf8[d.readUnsignedShort()]
+        var temTest = false
         repeat(d.readUnsignedShort()) {
-            d.skipBytes(6)
-            repeat(d.readUnsignedShort()) { d.skipBytes(2); d.skipBytes(d.readInt()) }
+            val nomeAtributo = utf8[d.readUnsignedShort()]
+            val tamanho = d.readInt()
+            if (nomeAtributo == "RuntimeVisibleAnnotations") {
+                repeat(d.readUnsignedShort()) {
+                    if (lerAnotacao(d, utf8).tipo == ANOTACAO_TEST) temTest = true
+                }
+            } else {
+                d.skipBytes(tamanho)
+            }
+        }
+        val elegivel = (methodFlags and METHOD_FLAG_PUBLIC) != 0 &&
+            (methodFlags and (METHOD_FLAG_STATIC or METHOD_FLAG_BRIDGE or METHOD_FLAG_SYNTHETIC)) == 0
+        if (temTest && elegivel && methodName != null && methodDesc != null) {
+            metodosTeste.add("$methodName$methodDesc")
         }
     }
     var nativa = false
@@ -361,20 +411,22 @@ fun lerClasse(bytes: ByteArray): InfoClasse {
         val nomeAtributo = utf8[d.readUnsignedShort()]
         val tamanho = d.readInt()
         if (nomeAtributo == "RuntimeVisibleAnnotations") {
-            repeat(d.readUnsignedShort()) { if (lerAnotacao(d, utf8)) nativa = true }
+            repeat(d.readUnsignedShort()) { if (lerAnotacao(d, utf8).nativa) nativa = true }
         } else {
             d.skipBytes(tamanho)
         }
     }
-    return InfoClasse(esta, superclasse, nativa)
+    return InfoClasse(esta, superclasse, abstrata, nativa, metodosTeste)
 }
+
+fun lerClassesDaSuite(raizes: Iterable<File>): List<InfoClasse> =
+    raizes.filter { it.isDirectory }.flatMap { raiz ->
+        raiz.walkTopDown().filter { it.isFile && it.name.endsWith(".class") }.map { lerClasse(it.readBytes()) }.toList()
+    }
 
 // Nomes (com ponto) das classes de NIVEL SUPERIOR que sao nativas: a propria classe, uma interna dela ou uma subclasse
 // de classe nativa. A familia inteira (a de fora e as internas) fica no mesmo grupo, como no fatiamento.
-fun familiasNativas(raizes: Iterable<File>): Set<String> {
-    val infos = raizes.filter { it.isDirectory }.flatMap { raiz ->
-        raiz.walkTopDown().filter { it.isFile && it.name.endsWith(".class") }.map { lerClasse(it.readBytes()) }.toList()
-    }
+fun familiasNativas(infos: Collection<InfoClasse>): Set<String> {
     val porNome = infos.associateBy { it.nome }
     fun nativa(inicio: InfoClasse): Boolean {
         var c: InfoClasse? = inicio
@@ -385,7 +437,67 @@ fun familiasNativas(raizes: Iterable<File>): Set<String> {
         }
         return false
     }
-    return infos.filter { nativa(it) }.map { it.nome.replace('/', '.').substringBefore('$') }.toSet()
+    return porNome.values.filter { nativa(it) }.map { it.nome.replace('/', '.').substringBefore('$') }.toSet()
+}
+
+// Rebalanceamento LPT (Longest Processing Time first) deterministico por familia de nivel superior dentro do grupo
+// ("nativo", "comum" ou "todos"): propaga @Test herdados ate 64 saltos, soma apenas classes concretas, ordena por
+// (-peso, familia) e atribui cada familia a fatia com menor carga acumulada (desempate pelo menor indice).
+fun mapaDeFatias(infos: Collection<InfoClasse>, nativas: Set<String>, grupo: String, fatias: Int): Map<String, Int> {
+    require(fatias >= 1) { "fatias deve ser >= 1, recebido: $fatias" }
+    val porNome = infos.associateBy { it.nome }
+    val cacheTestes = HashMap<String, Set<String>>()
+    fun metodosTesteEfetivos(inicio: InfoClasse): Set<String> {
+        cacheTestes[inicio.nome]?.let { return it }
+        val resultado = LinkedHashSet<String>()
+        var c: InfoClasse? = inicio
+        var voltas = 0
+        while (c != null && voltas++ < 64) {
+            resultado.addAll(c.metodosTeste)
+            c = c.superclasse?.let { porNome[it] }
+        }
+        cacheTestes[inicio.nome] = resultado
+        return resultado
+    }
+    val pesosPorFamilia = HashMap<String, Int>()
+    for (info in porNome.values) {
+        if (info.abstrata) continue
+        val familia = info.nome.replace('/', '.').substringBefore('$')
+        val noGrupo = when (grupo) {
+            "nativo" -> familia in nativas
+            "comum" -> familia !in nativas
+            else -> true
+        }
+        if (!noGrupo) continue
+        val qtd = metodosTesteEfetivos(info).size
+        if (qtd > 0) {
+            pesosPorFamilia[familia] = (pesosPorFamilia[familia] ?: 0) + qtd
+        }
+    }
+    val cargas = LongArray(fatias)
+    val mapa = HashMap<String, Int>(pesosPorFamilia.size)
+    val ordenadas = pesosPorFamilia.entries.sortedWith(
+        compareByDescending<Map.Entry<String, Int>> { it.value }.thenBy { it.key },
+    )
+    for ((familia, peso) in ordenadas) {
+        var melhorFatia = 0
+        var menorCarga = cargas[0]
+        for (i in 1 until fatias) {
+            if (cargas[i] < menorCarga) {
+                menorCarga = cargas[i]
+                melhorFatia = i
+            }
+        }
+        mapa[familia] = melhorFatia
+        cargas[melhorFatia] += peso.toLong()
+    }
+    return mapa
+}
+
+fun analisarSuite(raizes: Iterable<File>, grupo: String, fatias: Int): AnaliseSuite {
+    val infos = lerClassesDaSuite(raizes)
+    val nativas = familiasNativas(infos)
+    return AnaliseSuite(nativas, mapaDeFatias(infos, nativas, grupo, fatias))
 }
 
 // Teste que trava não pode mais consumir o CI inteiro em silêncio: no CI (Linux) a tarefa travou 30 min sem
@@ -412,8 +524,9 @@ tasks.withType<Test>().configureEach {
     // 21/12/2026: com os ~3.000 testes (a tela Clientes trouxe ~1.500) o runner de 16 GB passou de 7,5 GB para 15,3 GB
     // usados em 3 minutos (0,7 GB livres) e caiu sem log no meio de ClientesAndBookingDefectsTest; sem a tela Clientes o
     // pico ja era 12,6 GB. A suite roda em N fatias, cada uma no seu runner: TEST_SHARDS=N e TEST_SHARD=i (0 a N-1).
-    // Cada classe de teste de NIVEL SUPERIOR cai em exatamente uma fatia (MD5 do nome, modulo N, sem o "$..." das classes
-    // internas: elas ficam no classpath e vao junto da classe de fora). Sem as variaveis roda tudo, como sempre.
+    // Cada classe de teste de NIVEL SUPERIOR cai em exatamente uma fatia (LPT deterministico por @Test na familia do
+    // grupo, com fallback MD5 modulo N para classes fora do mapa; "$..." das classes internas e cortado para ficarem
+    // juntas). Sem as variaveis roda tudo, como sempre.
     // Dividir ao meio nao bastou (run do 7f5887e): as duas fatias foram a ~15 GB no mesmo minuto em que rodavam as 11
     // classes com @GraphicsMode(NATIVE) (desenho de verdade, memoria fora do heap que o maxHeapSize nao segura), uma
     // delas caiu com 98 MB livres. TEST_GRUPO separa essas classes: "nativo" roda so elas, um JVM por classe e um
@@ -446,20 +559,26 @@ tasks.withType<Test>().configureEach {
         }
         // Sem isto a segunda fatia rodada na mesma maquina seria dada como UP-TO-DATE (o filtro por funcao nao e entrada).
         inputs.property("fatiaDeTestes", "$grupo/$fatia/$fatias")
-        // Lido do bytecode so quando o filtro roda (depois da compilacao), e so se houver grupo.
-        val nativas = lazy { familiasNativas(testClassesDirs.files) }
+        // Lido do bytecode so quando o filtro roda (depois da compilacao), e so se houver grupo ou mais de uma fatia.
+        val analise = lazy { analisarSuite(testClassesDirs.files, grupo, fatias) }
         include { arquivo ->
             if (arquivo.isDirectory || !arquivo.name.endsWith(".class")) {
                 true
             } else {
                 val caminho = arquivo.relativePath.pathString
                 val familia = caminho.removeSuffix(".class").replace('/', '.').substringBefore('$')
+                val precisaGrupo = grupo != "todos"
                 val grupoCerto = when (grupo) {
-                    "nativo" -> familia in nativas.value
-                    "comum" -> familia !in nativas.value
+                    "nativo" -> familia in analise.value.nativas
+                    "comum" -> familia !in analise.value.nativas
                     else -> true
                 }
-                grupoCerto && fatiaDaClasse(caminho, fatias) == fatia
+                val fatiaDaFamilia = if (fatias > 1 || precisaGrupo) {
+                    analise.value.mapaDeFatias[familia] ?: fatiaDaClasse(caminho, fatias)
+                } else {
+                    0
+                }
+                grupoCerto && fatiaDaFamilia == fatia
             }
         }
         val executadas = ConcurrentHashMap<String, AtomicInteger>()
@@ -483,7 +602,7 @@ tasks.withType<Test>().configureEach {
                     executadas.keys.sorted().joinToString("") { "$it\n" }
             )
             logger.lifecycle("GRUPO $grupo, FATIA $fatia/$fatias: ${executadas.size} classes, $testes testes (lista em $arquivo)")
-            if (nativas.isInitialized()) logger.lifecycle("Classes de desenho nativo detectadas na suite: ${nativas.value.size} ${nativas.value.sorted()}")
+            if (analise.isInitialized()) logger.lifecycle("Classes de desenho nativo detectadas na suite: ${analise.value.nativas.size} ${analise.value.nativas.sorted()}")
             if (testes == 0) {
                 throw GradleException("O grupo $grupo, fatia $fatia/$fatias, rodou 0 testes: nenhuma classe de teste caiu nele ou o filtro as tirou todas.")
             }
