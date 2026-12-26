@@ -352,6 +352,7 @@ internal fun BarbeariaScreen(
     var savingServiceDuration by rememberSaveable { mutableIntStateOf(0) }
     var savingServicePrice by rememberSaveable { mutableLongStateOf(-1L) }
     var savingServiceProfessionalIdsJson by rememberSaveable { mutableStateOf("[]") }
+    var savingServiceUnchanged by rememberSaveable { mutableStateOf(false) }
     var savingServiceInFlight by rememberSaveable { mutableStateOf(false) }
     var savingServiceFailureSeq by rememberSaveable { mutableIntStateOf(0) }
     var togglingServiceId by rememberSaveable { mutableStateOf<String?>(null) }
@@ -473,6 +474,7 @@ internal fun BarbeariaScreen(
                     confirmDiscardProDetail = false
                     serviceSheetOpen = false
                     savingServiceId = null
+                    savingServiceUnchanged = false
                     savingServiceInFlight = false
                     togglingServiceId = null
                     serviceSheetError = null
@@ -547,6 +549,7 @@ internal fun BarbeariaScreen(
     LaunchedEffect(data.servicesLoaded, serviceSheetOpen, editingServiceId, editingService) {
         if (data.servicesLoaded && serviceSheetOpen && editingServiceId != null && editingService == null) {
             savingServiceId = null
+            savingServiceUnchanged = false
             savingServiceInFlight = false
             togglingServiceId = null
             serviceSheetOpen = false
@@ -560,10 +563,12 @@ internal fun BarbeariaScreen(
     }
     LaunchedEffect(
         data.servicesLoaded, data.professionalsLoaded, serviceSheetOpen, host.busy, savingServiceId, services, professionals,
-        savedServiceProfessionalIds,
+        savedServiceProfessionalIds, savingServiceInFlight, savingServiceFailureSeq, executionFailureSeq,
     ) {
         val pendingId = savingServiceId ?: return@LaunchedEffect
         if (!data.servicesLoaded || !data.professionalsLoaded || !serviceSheetOpen || host.busy) return@LaunchedEffect
+        // Se houve falha ou FeedbackNotice, espera o efeito de savingServiceInFlight confirmar no banco antes de fechar.
+        if (executionFailureSeq != savingServiceFailureSeq && savingServiceInFlight) return@LaunchedEffect
         val arrived = services.find { it.id == pendingId } ?: return@LaunchedEffect
         val matches = savingServiceIsNew || (
             arrived.name == savingServiceName &&
@@ -574,6 +579,7 @@ internal fun BarbeariaScreen(
             )
         if (matches) {
             savingServiceId = null
+            savingServiceUnchanged = false
             savingServiceInFlight = false
             togglingServiceId = null
             serviceSheetOpen = false
@@ -619,7 +625,8 @@ internal fun BarbeariaScreen(
             val pendingId = savingServiceId
             // Mudar o preço com horários futuros também lança FeedbackNotice mesmo tendo gravado:
             // se o dado já está no banco, a folha vai fechar e o aviso fica no host, não dentro dela.
-            val committed = if (pendingId != null) {
+            // Sem alteração prévia, valores iguais no banco não provam que a gravação concluiu (pode ter falhado antes de gravar).
+            val committed = if (pendingId != null && !savingServiceUnchanged) {
                 try {
                     withContext(Dispatchers.IO) {
                         val stored = dao.service(pendingId)
@@ -646,6 +653,7 @@ internal fun BarbeariaScreen(
             savingServiceInFlight = false
             if (!committed) {
                 savingServiceId = null
+                savingServiceUnchanged = false
                 if (serviceSheetOpen && (editingServiceId == null || editingService != null) &&
                     !clearForSectionRequest && !pendingNotificationNavigationNow
                 ) {
@@ -734,6 +742,7 @@ internal fun BarbeariaScreen(
     fun saveServiceActive(targetId: String, active: Boolean, force: Boolean) {
         serviceSheetError = null
         serviceSheetNotice = null
+        savingServiceUnchanged = false
         savingServiceInFlight = false
         val draftEditingId = editingServiceId
         val draftName = serviceName
@@ -1011,6 +1020,7 @@ internal fun BarbeariaScreen(
                     editingServiceId = null
                     selectedSuggestionName = null
                     savingServiceId = null
+                    savingServiceUnchanged = false
                     serviceName = ""
                     serviceDuration = DEFAULT_NEW_SERVICE_DURATION
                     servicePrice = DEFAULT_NEW_SERVICE_PRICE
@@ -1057,6 +1067,7 @@ internal fun BarbeariaScreen(
                                     editingServiceId = item.id
                                     selectedSuggestionName = null
                                     savingServiceId = null
+                                    savingServiceUnchanged = false
                                     serviceName = item.name
                                     serviceDuration = item.durationMinutes.toString()
                                     servicePrice = formatPriceInput(item.priceCents)
@@ -1232,6 +1243,7 @@ internal fun BarbeariaScreen(
         val closeSheet = {
             if (canDismissBarbeariaSheet(busyNow)) {
                 savingServiceId = null
+                savingServiceUnchanged = false
                 savingServiceInFlight = false
                 togglingServiceId = null
                 serviceSheetOpen = false
@@ -1316,6 +1328,7 @@ internal fun BarbeariaScreen(
                             enabled = !host.busy,
                             onSelect = { suggestion ->
                                 savingServiceId = null
+                                savingServiceUnchanged = false
                                 savingServiceInFlight = false
                                 togglingServiceId = null
                                 selectedSuggestionName = suggestion.name
@@ -1335,6 +1348,7 @@ internal fun BarbeariaScreen(
                     value = serviceName,
                     onValueChange = {
                         savingServiceId = null
+                        savingServiceUnchanged = false
                         savingServiceInFlight = false
                         togglingServiceId = null
                         serviceName = limitCatalogName(it)
@@ -1366,6 +1380,7 @@ internal fun BarbeariaScreen(
                     value = serviceDuration,
                     onValueChange = {
                         savingServiceId = null
+                        savingServiceUnchanged = false
                         savingServiceInFlight = false
                         togglingServiceId = null
                         serviceDuration = it
@@ -1396,6 +1411,7 @@ internal fun BarbeariaScreen(
                     value = servicePrice,
                     onValueChange = {
                         savingServiceId = null
+                        savingServiceUnchanged = false
                         savingServiceInFlight = false
                         togglingServiceId = null
                         servicePrice = it
@@ -1451,6 +1467,7 @@ internal fun BarbeariaScreen(
                                 enabled = !host.busy && linksReady,
                                 onCheckedChange = { isChecked ->
                                     savingServiceId = null
+                                    savingServiceUnchanged = false
                                     savingServiceInFlight = false
                                     togglingServiceId = null
                                     val updated = if (isChecked) selectedServiceProIds + person.id else selectedServiceProIds - person.id
@@ -1551,22 +1568,19 @@ internal fun BarbeariaScreen(
                             val targetId = existingId ?: UUID.randomUUID().toString()
                             val selectedProIds = decodeIdSet(serviceProfessionalIdsJson)
                             val currentService = existingId?.let { id -> services.find { it.id == id } }
-                            val tracksPostRotationClose = existingId == null ||
-                                currentService == null ||
-                                currentService.name != trimmedName ||
-                                currentService.durationMinutes != parsedDuration ||
-                                currentService.priceCents != parsedCents ||
-                                savedServiceProfessionalIds != selectedProIds
-                            if (tracksPostRotationClose) {
-                                savingServiceId = targetId
-                                savingServiceIsNew = existingId == null
-                                savingServiceName = trimmedName
-                                savingServiceDuration = parsedDuration
-                                savingServicePrice = parsedCents
-                                savingServiceProfessionalIdsJson = encodeIdSet(selectedProIds)
-                            } else {
-                                savingServiceId = null
-                            }
+                            val unchangedExistingService = existingId != null &&
+                                currentService != null &&
+                                currentService.name == trimmedName &&
+                                currentService.durationMinutes == parsedDuration &&
+                                currentService.priceCents == parsedCents &&
+                                savedServiceProfessionalIds == selectedProIds
+                            savingServiceId = targetId
+                            savingServiceIsNew = existingId == null
+                            savingServiceName = trimmedName
+                            savingServiceDuration = parsedDuration
+                            savingServicePrice = parsedCents
+                            savingServiceProfessionalIdsJson = encodeIdSet(selectedProIds)
+                            savingServiceUnchanged = unchangedExistingService
                             togglingServiceId = null
                             savingServiceFailureSeq = executionState?.failureSeq ?: 0
                             savingServiceInFlight = true
@@ -1575,6 +1589,7 @@ internal fun BarbeariaScreen(
                                 var linkGap: String? = null
                                 val result = runInsideOverlay(onError = {
                                     savingServiceInFlight = false
+                                    savingServiceUnchanged = false
                                     savingServiceId = null
                                     serviceSheetNotice = null
                                     serviceSheetError = it
@@ -1618,6 +1633,7 @@ internal fun BarbeariaScreen(
                                     }
                                     updateScreenAfterSave {
                                         savingServiceInFlight = false
+                                        savingServiceUnchanged = false
                                         togglingServiceId = null
                                         savingServiceId = null
                                         serviceSheetOpen = false
@@ -1973,6 +1989,7 @@ internal fun BarbeariaScreen(
                     val shouldScroll = pendingSectionScrollOnDiscard
                     pendingSectionScrollOnDiscard = false
                     savingServiceId = null
+                    savingServiceUnchanged = false
                     savingServiceInFlight = false
                     togglingServiceId = null
                     confirmDiscardServiceSheet = false

@@ -1101,7 +1101,12 @@ internal fun RemarcarSheet(
         AlertDialog(
             onDismissRequest = { if (!host.busy) confirmCancel = false },
             title = { Text("Cancelar este agendamento?") },
-            text = { Text("O horário será liberado na agenda.") },
+            text = {
+                Text(
+                    text = "O horário será liberado na agenda.",
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                )
+            },
             confirmButton = {
                 TextButton(
                     enabled = !host.busy,

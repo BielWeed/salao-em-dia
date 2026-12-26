@@ -186,7 +186,12 @@ internal fun DadosDanificadosTela(
         AlertDialog(
             onDismissRequest = { confirmar = false },
             title = { Text("Começar do zero?") },
-            text = { Text("A agenda, os clientes e os serviços começam vazios. O arquivo danificado continua guardado.") },
+            text = {
+                Text(
+                    text = "A agenda, os clientes e os serviços começam vazios. O arquivo danificado continua guardado.",
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                )
+            },
             confirmButton = {
                 TextButton(onClick = {
                     confirmar = false

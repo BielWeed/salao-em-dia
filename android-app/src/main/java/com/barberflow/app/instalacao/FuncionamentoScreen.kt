@@ -14,10 +14,12 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
@@ -555,7 +557,12 @@ internal fun FuncionamentoPanel(
         AlertDialog(
             onDismissRequest = { if (!busy) pendingTimezoneId = null },
             title = { Text("Trocar o fuso?") },
-            text = { Text(timezoneChangeConfirmationMessage(impact)) },
+            text = {
+                Text(
+                    text = timezoneChangeConfirmationMessage(impact),
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                )
+            },
             confirmButton = {
                 TextButton(
                     enabled = !busy,

@@ -252,7 +252,7 @@ private fun Avatar(linha: ClienteLinhaModelo) {
     val fundo: Color = if (linha.dataDeHoje) cores.primaryContainer else cores.surfaceVariant
     val tom: Color = when {
         linha.dataDeHoje -> cores.onPrimaryContainer
-        linha.bloqueado -> cores.outline
+        linha.bloqueado -> cores.onSurfaceVariant
         else -> cores.onSurfaceVariant
     }
     Box(

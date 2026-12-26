@@ -29,6 +29,7 @@ class MainActivity : ComponentActivity() {
     private var openBateriaRequest by mutableIntStateOf(0)
     private var openTabRequest by mutableIntStateOf(0)
     private var openTabName by mutableStateOf<String?>(null)
+    private var consumedNotificationKey: String? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -40,50 +41,32 @@ class MainActivity : ComponentActivity() {
             openBateriaRequest = savedInstanceState.getInt(STATE_OPEN_BATERIA_REQUEST, 0)
             openTabRequest = savedInstanceState.getInt(STATE_OPEN_TAB_REQUEST, 0)
             openTabName = savedInstanceState.getString(STATE_OPEN_TAB_NAME)
+            consumedNotificationKey = savedInstanceState.getString(STATE_CONSUMED_NOTIFICATION_KEY)
         }
-        val initialOpenUpdates = savedInstanceState == null && wantsOpenUpdates(intent)
-        if (initialOpenUpdates) {
-            intent?.removeExtra(EXTRA_OPEN_UPDATES)
-        }
-        val initialOpenActivation = savedInstanceState == null && wantsOpenActivation(intent)
-        if (initialOpenActivation) {
-            intent?.removeExtra(EXTRA_OPEN_ACTIVATION)
-        }
-        val initialOpenRoboGuia = savedInstanceState == null && wantsOpenRoboGuia(intent)
-        if (initialOpenRoboGuia) {
-            intent?.removeExtra(EXTRA_OPEN_ROBO_GUIA)
-        }
-        val initialOpenBateria = savedInstanceState == null && wantsOpenBateria(intent)
-        if (initialOpenBateria) {
-            intent?.removeExtra(EXTRA_OPEN_BATERIA)
-        }
-        val initialOpenTab = if (savedInstanceState == null) requestedTab(intent) else null
-        if (initialOpenTab != null) {
-            intent?.removeExtra(EXTRA_OPEN_TAB)
+        val request = readNotificationRequest(intent, checkHistoryFlag = true)
+        val initialOpenUpdates = savedInstanceState == null && request?.openUpdates == true
+        val initialOpenActivation = savedInstanceState == null && request?.openActivation == true
+        val initialOpenRoboGuia = savedInstanceState == null && request?.openRoboGuia == true
+        val initialOpenBateria = savedInstanceState == null && request?.openBateria == true
+        val initialOpenTab = if (savedInstanceState == null) request?.openTab else null
+        if (request != null) {
+            clearNotificationExtras(intent)
+            if (savedInstanceState == null || request.key != consumedNotificationKey) {
+                consumedNotificationKey = request.key
+                // Após morte de processo (savedInstanceState != null), OperationalApp restaura `nav` salvo
+                // e ignora `initialDestination`: o destino precisa chegar pelos contadores de pedido.
+                if (savedInstanceState != null) {
+                    applyNotificationRequest(request)
+                }
+            }
         }
         addOnNewIntentListener { newIntent ->
             setIntent(newIntent)
-            if (wantsOpenUpdates(newIntent)) {
-                newIntent.removeExtra(EXTRA_OPEN_UPDATES)
-                openUpdatesRequest += 1
-            }
-            if (wantsOpenActivation(newIntent)) {
-                newIntent.removeExtra(EXTRA_OPEN_ACTIVATION)
-                openActivationRequest += 1
-            }
-            if (wantsOpenRoboGuia(newIntent)) {
-                newIntent.removeExtra(EXTRA_OPEN_ROBO_GUIA)
-                openRoboGuiaRequest += 1
-            }
-            if (wantsOpenBateria(newIntent)) {
-                newIntent.removeExtra(EXTRA_OPEN_BATERIA)
-                openBateriaRequest += 1
-            }
-            val tab = requestedTab(newIntent)
-            if (tab != null) {
-                newIntent.removeExtra(EXTRA_OPEN_TAB)
-                openTabName = tab.name
-                openTabRequest += 1
+            val incoming = readNotificationRequest(newIntent, checkHistoryFlag = false)
+            if (incoming != null) {
+                clearNotificationExtras(newIntent)
+                consumedNotificationKey = incoming.key
+                applyNotificationRequest(incoming)
             }
         }
         // Android 15 já desenha sob as barras do sistema. O app só tem tema claro: ícones escuros nas duas barras.
@@ -120,6 +103,26 @@ class MainActivity : ComponentActivity() {
         outState.putInt(STATE_OPEN_BATERIA_REQUEST, openBateriaRequest)
         outState.putInt(STATE_OPEN_TAB_REQUEST, openTabRequest)
         outState.putString(STATE_OPEN_TAB_NAME, openTabName)
+        outState.putString(STATE_CONSUMED_NOTIFICATION_KEY, consumedNotificationKey)
+    }
+
+    private fun applyNotificationRequest(request: NotificationRequest) {
+        if (request.openUpdates) {
+            openUpdatesRequest += 1
+        }
+        if (request.openActivation) {
+            openActivationRequest += 1
+        }
+        if (request.openRoboGuia) {
+            openRoboGuiaRequest += 1
+        }
+        if (request.openBateria) {
+            openBateriaRequest += 1
+        }
+        if (request.openTab != null) {
+            openTabName = request.openTab.name
+            openTabRequest += 1
+        }
     }
 
     companion object {
@@ -129,6 +132,50 @@ class MainActivity : ComponentActivity() {
         private const val STATE_OPEN_BATERIA_REQUEST = "open_bateria_request"
         private const val STATE_OPEN_TAB_REQUEST = "open_tab_request"
         private const val STATE_OPEN_TAB_NAME = "open_tab_name"
+        private const val STATE_CONSUMED_NOTIFICATION_KEY = "consumed_notification_key"
+
+        private data class NotificationRequest(
+            val openUpdates: Boolean,
+            val openActivation: Boolean,
+            val openRoboGuia: Boolean,
+            val openBateria: Boolean,
+            val openTab: MainTab?,
+            val dataString: String?,
+        ) {
+            val key: String
+                get() = "u=$openUpdates|a=$openActivation|r=$openRoboGuia|b=$openBateria|t=${openTab?.name.orEmpty()}|d=${dataString.orEmpty()}"
+        }
+
+        private fun readNotificationRequest(intent: Intent?, checkHistoryFlag: Boolean): NotificationRequest? {
+            if (intent == null) return null
+            if (checkHistoryFlag && (intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0) {
+                return null
+            }
+            val openUpdates = wantsOpenUpdates(intent)
+            val openActivation = wantsOpenActivation(intent)
+            val openRoboGuia = wantsOpenRoboGuia(intent)
+            val openBateria = wantsOpenBateria(intent)
+            val openTab = requestedTab(intent)
+            if (!openUpdates && !openActivation && !openRoboGuia && !openBateria && openTab == null) {
+                return null
+            }
+            return NotificationRequest(
+                openUpdates = openUpdates,
+                openActivation = openActivation,
+                openRoboGuia = openRoboGuia,
+                openBateria = openBateria,
+                openTab = openTab,
+                dataString = intent.dataString,
+            )
+        }
+
+        private fun clearNotificationExtras(intent: Intent?) {
+            intent?.removeExtra(EXTRA_OPEN_UPDATES)
+            intent?.removeExtra(EXTRA_OPEN_ACTIVATION)
+            intent?.removeExtra(EXTRA_OPEN_ROBO_GUIA)
+            intent?.removeExtra(EXTRA_OPEN_BATERIA)
+            intent?.removeExtra(EXTRA_OPEN_TAB)
+        }
 
         const val EXTRA_OPEN_UPDATES: String = "com.salaoemdia.app.EXTRA_OPEN_UPDATES"
         const val EXTRA_OPEN_ACTIVATION: String = "com.salaoemdia.app.EXTRA_OPEN_ACTIVATION"

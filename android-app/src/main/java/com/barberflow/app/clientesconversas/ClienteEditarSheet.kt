@@ -361,7 +361,7 @@ internal fun ClienteEditarSheet(
                 // Na edição, telefone vazio mostra "Sem telefone" já no campo (04g). O texto vem de uma transformação visual, e
                 // não de um placeholder, porque o placeholder só aparece com o campo em foco e com a etiqueta levantada.
                 placeholder = if (editando) null else ({ Text(ClientesTextos.TELEFONE_EXEMPLO) }),
-                visualTransformation = if (editando) SemTelefone(cores.outline) else VisualTransformation.None,
+                visualTransformation = if (editando) SemTelefone(cores.onSurfaceVariant) else VisualTransformation.None,
                 singleLine = true,
                 isError = erroTelefone,
                 supportingText = if (erroTelefone) {

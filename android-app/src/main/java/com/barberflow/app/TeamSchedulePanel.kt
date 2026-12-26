@@ -806,7 +806,12 @@ fun TeamSchedulePanel(
                 AlertDialog(
                     onDismissRequest = { pendingAction = PendingScheduleAction.None },
                     title = { Text("Confirmar remoção") },
-                    text = { Text("Remover este horário? Os agendamentos existentes serão mantidos.") },
+                    text = {
+                        Text(
+                            text = "Remover este horário? Os agendamentos existentes serão mantidos.",
+                            modifier = Modifier.verticalScroll(rememberScrollState()),
+                        )
+                    },
                     confirmButton = {
                         TextButton(
                             enabled = !busy,
@@ -847,7 +852,12 @@ fun TeamSchedulePanel(
                 AlertDialog(
                     onDismissRequest = { pendingAction = PendingScheduleAction.None },
                     title = { Text(scheduleConflictTitle(ScheduleConflictKind.REMOVE_HOURS)) },
-                    text = { Text(scheduleConflictMessage(ScheduleConflictKind.REMOVE_HOURS, activePending.affectedCount)) },
+                    text = {
+                        Text(
+                            text = scheduleConflictMessage(ScheduleConflictKind.REMOVE_HOURS, activePending.affectedCount),
+                            modifier = Modifier.verticalScroll(rememberScrollState()),
+                        )
+                    },
                     confirmButton = {
                         TextButton(
                             enabled = !busy,
@@ -879,7 +889,12 @@ fun TeamSchedulePanel(
             is PendingScheduleAction.SaveDraft -> AlertDialog(
                 onDismissRequest = { pendingAction = PendingScheduleAction.None },
                 title = { Text(scheduleConflictTitle(ScheduleConflictKind.SHORTEN_OR_CHANGE_HOURS)) },
-                text = { Text(scheduleConflictMessage(ScheduleConflictKind.SHORTEN_OR_CHANGE_HOURS, activePending.affectedCount)) },
+                text = {
+                    Text(
+                        text = scheduleConflictMessage(ScheduleConflictKind.SHORTEN_OR_CHANGE_HOURS, activePending.affectedCount),
+                        modifier = Modifier.verticalScroll(rememberScrollState()),
+                    )
+                },
                 confirmButton = {
                     TextButton(
                         enabled = !busy,
@@ -951,7 +966,12 @@ fun TeamSchedulePanel(
             is PendingScheduleAction.SaveBlock -> AlertDialog(
                 onDismissRequest = { pendingAction = PendingScheduleAction.None },
                 title = { Text(scheduleConflictTitle(ScheduleConflictKind.BLOCK)) },
-                text = { Text(scheduleConflictMessage(ScheduleConflictKind.BLOCK, activePending.affectedCount)) },
+                text = {
+                    Text(
+                        text = scheduleConflictMessage(ScheduleConflictKind.BLOCK, activePending.affectedCount),
+                        modifier = Modifier.verticalScroll(rememberScrollState()),
+                    )
+                },
                 confirmButton = {
                     TextButton(
                         enabled = !busy,
@@ -1154,9 +1174,13 @@ private fun ScheduleDate(
 @Composable private fun ScheduleRemove(label: String, detail: String, enabled: Boolean, remove: () -> Unit) {
     var ask by rememberSaveable { mutableStateOf(false) }
     TextButton(enabled = enabled, onClick = { ask = true }) { Text(label) }
-    if (ask) AlertDialog(onDismissRequest = { ask = false }, title = { Text("Confirmar remoção") }, text = { Text(detail) },
+    if (ask) AlertDialog(
+        onDismissRequest = { ask = false },
+        title = { Text("Confirmar remoção") },
+        text = { Text(detail, modifier = Modifier.verticalScroll(rememberScrollState())) },
         confirmButton = { TextButton(enabled = enabled, onClick = { ask = false; remove() }) { Text("Remover") } },
-        dismissButton = { TextButton(onClick = { ask = false }) { Text("Cancelar") } })
+        dismissButton = { TextButton(onClick = { ask = false }) { Text("Cancelar") } },
+    )
 }
 
 private fun scheduleNowEpochMs(): Long = com.barberflow.app.agenda.agendaNowEpochMs()

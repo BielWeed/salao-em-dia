@@ -2147,6 +2147,74 @@ class BarbeariaDefectsTest : ShellHarness() {
     }
 
     @Test
+    fun `rotating while saving an unchanged service closes the sheet on success and keeps it open with error on failure`() {
+        val original = ServiceEntity("s-unchanged-ok", "Corte clássico", 30, 4_000L, active = true)
+        runBlocking {
+            db.dao().saveService(original)
+        }
+        val activity = launch(AppNavigationState().navigate(Destination.Tab(MainTab.BARBEARIA)))
+        activity.shows("Corte clássico", "R$ 40")
+
+        // 1) Sucesso sem alterar nenhum campo nem vínculo: após rotação a folha precisa fechar com "Serviço salvo.".
+        activity.click("Corte clássico")
+        activity.shows("Editar serviço", "Salvar serviço")
+        val rotatedSuccess: ShellTestActivity
+        val holdOk = CountDownLatch(1)
+        val holdingOk = CountDownLatch(1)
+        val okBlocker = thread { db.runInTransaction { holdingOk.countDown(); holdOk.segura() } }
+        try {
+            assertTrue(holdingOk.await(10, TimeUnit.SECONDS))
+            activity.click("Salvar serviço")
+            Thread.sleep(100)
+            rotatedSuccess = recreateActivity()
+        } finally {
+            holdOk.countDown()
+            okBlocker.join(10_000)
+        }
+        rotatedSuccess.shows("Serviço salvo.", "Corte clássico", "R$ 40")
+        assertTrue(
+            "a folha de editar serviço sem alterações deve fechar após rotação com sucesso",
+            awaitCondition { texts(rotatedSuccess).none { it == "Editar serviço" } },
+        )
+
+        // 2) Falha sem alterar nada (outro serviço recebe o mesmo nome antes do lock soltar): não fecha e exibe o erro na folha.
+        rotatedSuccess.click("Corte clássico")
+        rotatedSuccess.shows("Editar serviço", "Salvar serviço")
+        val rotatedFailure: ShellTestActivity
+        val holdFail = CountDownLatch(1)
+        val holdingFail = CountDownLatch(1)
+        val failBlocker = thread {
+            runBlocking {
+                db.withTransaction {
+                    holdingFail.countDown()
+                    holdFail.segura()
+                    db.dao().saveService(ServiceEntity("s-unchanged-dup", "Corte clássico", 45, 5_000L, active = true))
+                }
+            }
+        }
+        try {
+            assertTrue(holdingFail.await(10, TimeUnit.SECONDS))
+            rotatedSuccess.click("Salvar serviço")
+            Thread.sleep(100)
+            rotatedFailure = recreateActivity()
+        } finally {
+            holdFail.countDown()
+            failBlocker.join(10_000)
+        }
+
+        assertNotNull(awaitDb({ db.dao().service("s-unchanged-dup") }, { it != null }))
+        val expectedError = "Já existe um serviço com esse nome."
+        rotatedFailure.assertShownOnlyInsideOverlay(expectedError)
+        rotatedFailure.shows("Editar serviço", "Salvar serviço")
+        val errorCount = roots(rotatedFailure).sumOf { root ->
+            root.walk().count { node ->
+                node.config.getOrNull(SemanticsProperties.Text).orEmpty().any { it.text == expectedError }
+            }
+        }
+        assertEquals("o erro precisa aparecer uma vez só", 1, errorCount)
+    }
+
+    @Test
     fun `rotating while saving working hours or a time block finishes saving and clears the draft`() {
         val zone = ZoneId.of("America/Sao_Paulo")
         val monday = LocalDate.of(2031, 2, 3)

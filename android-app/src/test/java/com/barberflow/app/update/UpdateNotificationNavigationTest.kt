@@ -4,6 +4,7 @@ import android.Manifest
 import android.app.NotificationManager
 import android.content.Context
 import android.content.Intent
+import android.os.Bundle
 import android.os.Looper
 import android.view.View
 import android.view.ViewGroup
@@ -158,6 +159,93 @@ class UpdateNotificationNavigationTest {
         settle(activity)
         shows(activity, "Atualizações", "Versão do app")
         assertTrue("continua na tela atual sem voltar para Hoje", texts(activity).none { it.contains("PREVISTO NO DIA") })
+    }
+
+    @Test(timeout = 30_000)
+    fun `recreating with a copy of the same already-consumed notification intent does not re-open the destination`() {
+        context.getSharedPreferences("onboarding", Context.MODE_PRIVATE).edit().putBoolean("completed", false).commit()
+        val started = Robolectric.buildActivity(MainActivity::class.java, MainActivity.openUpdatesIntent(context)).setup()
+        controller = started
+        val activity = started.get()
+
+        shows(activity, "Atualizações", "Versão do app")
+        assertFalse("extra deve ser consumido após abrir a tela", MainActivity.wantsOpenUpdates(activity.intent))
+
+        activity.onBackPressedDispatcher.onBackPressed()
+        settle(activity)
+        shows(activity, "Para o robô funcionar")
+
+        // Simula recriação em que o sistema devolveu uma cópia do mesmo intent ainda com o extra original.
+        val savedState = Bundle()
+        started.pause().stop().saveInstanceState(savedState).destroy()
+        controller = null
+        val recreatedController = Robolectric.buildActivity(
+            MainActivity::class.java,
+            MainActivity.openUpdatesIntent(context),
+        ).setup(savedState)
+        controller = recreatedController
+        val recreated = recreatedController.get()
+
+        shows(recreated, "Para o robô funcionar")
+        assertTrue("mesmo intent já consumido não pode reabrir Atualizações", texts(recreated).none { it.contains("Versão do app") })
+        assertFalse("extra reapresentado deve ser limpo", MainActivity.wantsOpenUpdates(recreated.intent))
+    }
+
+    @Test(timeout = 30_000)
+    fun `process death recreation with a new notification intent opens the destination and ignores history relaunch`() {
+        context.getSharedPreferences("onboarding", Context.MODE_PRIVATE).edit().putBoolean("completed", true).commit()
+        val started = Robolectric.buildActivity(MainActivity::class.java).setup()
+        controller = started
+        val initial = started.get()
+        shows(initial, "PREVISTO NO DIA")
+
+        // 1) Processo morto após abertura normal (LAUNCHER) -> toque em notificação de Atualizações abre Atualizações.
+        val afterLauncher = Bundle()
+        started.pause().stop().saveInstanceState(afterLauncher).destroy()
+        controller = null
+        val updatesController = Robolectric.buildActivity(
+            MainActivity::class.java,
+            MainActivity.openUpdatesIntent(context),
+        ).setup(afterLauncher)
+        controller = updatesController
+        val updatesActivity = updatesController.get()
+
+        shows(updatesActivity, "Atualizações", "Versão do app")
+        assertFalse("extra deve ser consumido após morte de processo", MainActivity.wantsOpenUpdates(updatesActivity.intent))
+
+        // 2) Voltar para Instalação, matar o processo e tocar numa notificação diferente (Ativação) -> abre Ativação.
+        updatesActivity.onBackPressedDispatcher.onBackPressed()
+        settle(updatesActivity)
+        shows(updatesActivity, "Para o robô funcionar")
+        val afterUpdates = Bundle()
+        updatesController.pause().stop().saveInstanceState(afterUpdates).destroy()
+        controller = null
+
+        val activationController = Robolectric.buildActivity(
+            MainActivity::class.java,
+            MainActivity.openActivationIntent(context),
+        ).setup(afterUpdates)
+        controller = activationController
+        val activationActivity = activationController.get()
+
+        shows(activationActivity, "Ativação", "Código deste aparelho")
+        assertFalse("extra de ativação deve ser consumido", MainActivity.wantsOpenActivation(activationActivity.intent))
+
+        // 3) Reabertura pelos Recentes (FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) nunca reabre destino mesmo com extra não consumido.
+        activationActivity.onBackPressedDispatcher.onBackPressed()
+        settle(activationActivity)
+        shows(activationActivity, "Para o robô funcionar")
+        val afterActivation = Bundle()
+        activationController.pause().stop().saveInstanceState(afterActivation).destroy()
+        controller = null
+
+        val historyIntent = MainActivity.openUpdatesIntent(context).addFlags(Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY)
+        val historyController = Robolectric.buildActivity(MainActivity::class.java, historyIntent).setup(afterActivation)
+        controller = historyController
+        val historyActivity = historyController.get()
+
+        shows(historyActivity, "Para o robô funcionar")
+        assertTrue("reabertura pelos Recentes não pode abrir Atualizações", texts(historyActivity).none { it.contains("Versão do app") })
     }
 
     @OptIn(InternalComposeUiApi::class, ExperimentalComposeUiApi::class)
