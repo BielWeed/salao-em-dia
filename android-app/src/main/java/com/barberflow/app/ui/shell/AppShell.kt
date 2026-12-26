@@ -82,7 +82,7 @@ fun AppShell(state: AppNavigationState, onStateChange: (AppNavigationState) -> U
         bottomBar = {
             if (destination is Destination.Tab) {
                 // Teto pela largura da tela: com a letra do celular grande, "Clientes" não pode partir dentro da célula.
-                val tetoRotulo = (LocalConfiguration.current.screenWidthDp / 22f).dp
+                val tetoRotulo = (LocalConfiguration.current.screenWidthDp / 20f).dp
                 val tamanhoRotulo = with(LocalDensity.current) { minOf(12.sp.toDp(), tetoRotulo).toSp() }
                 NavigationBar(
                     containerColor = MaterialTheme.colorScheme.surface,

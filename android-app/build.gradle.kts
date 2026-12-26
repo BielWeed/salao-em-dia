@@ -400,7 +400,7 @@ tasks.withType<Test>().configureEach {
     // processo por vez (forkEvery=1, maxParallelForks=1); "comum" roda todas as outras (e e o que se fatia). Sem
     // TEST_GRUPO, tudo junto como sempre. Os dois filtros se combinam (grupo E fatia).
     // A fatia ou o grupo que roda 0 testes FALHA (um check que nao testou nada tem cara de verde) e escreve a lista de
-    // classes que rodou em build/test-shard/, que o CI confere (fatias 0..N-1 do grupo comum + o grupo nativo, sem repeticao).
+    // classes que rodou em build/test-shard/, que o CI confere (fatias 0..N-1 do grupo comum + as do nativo, sem repeticao).
     val fatiaTexto = System.getenv("TEST_SHARD")?.trim().orEmpty()
     val fatiasTexto = System.getenv("TEST_SHARDS")?.trim().orEmpty()
     val grupoTexto = System.getenv("TEST_GRUPO")?.trim().orEmpty()
