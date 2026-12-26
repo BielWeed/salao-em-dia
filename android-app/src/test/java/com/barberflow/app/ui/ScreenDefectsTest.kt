@@ -2,6 +2,7 @@ package com.barberflow.app.ui
 
 import android.content.Context
 import android.provider.Settings
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsNode
@@ -28,6 +29,7 @@ import com.barberflow.app.data.TimeBlockEntity
 import com.barberflow.app.data.WorkingHoursEntity
 import com.barberflow.app.diagnostics.DiagnosticReport
 import com.barberflow.app.diagnostics.DiagnosticSafetySnapshot
+import com.barberflow.app.instalacao.settingsActivityLauncher
 import com.barberflow.app.messaging.MessagingSettings
 import com.barberflow.app.scheduleBlockRange
 import com.barberflow.app.screens.clientesNowEpochMs
@@ -1434,6 +1436,54 @@ class ScreenDefectsTest : ShellHarness() {
             confereTrava()
         } finally {
             settings.clearLocalData()
+        }
+    }
+
+    @Test
+    fun `rotating HealthPanel preserves battery error feedback until explicit refresh`() {
+        val previousLauncher = settingsActivityLauncher
+        val batteryError =
+            "Não foi possível abrir as configurações de bateria. Abra Configurações › Apps › Salão em Dia."
+        fun hasLiveRegion(activity: ShellTestActivity, text: String, expected: LiveRegionMode): Boolean =
+            roots(activity).asReversed().flatMap { it.walk().toList() }.any { node ->
+                node.config.getOrNull(SemanticsProperties.LiveRegion) == expected &&
+                    node.walk().any { child ->
+                        child.config.getOrNull(SemanticsProperties.Text).orEmpty().any { it.text == text }
+                    }
+            }
+        try {
+            settingsActivityLauncher = { _, _ -> throw SecurityException("bloqueado pela ROM") }
+            val activity = launch(AppNavigationState().navigate(Destination.InstalacaoItem(InstallItem.FUNCIONAMENTO)))
+            activity.shows("Ferramentas de suporte")
+            activity.click("Ferramentas de suporte")
+            activity.shows("Saúde do sistema", "Banco v", "Estado atualizado localmente.")
+
+            activity.click("Conferir configurações de bateria")
+            activity.shows(batteryError)
+            assertTrue(
+                "erro ao abrir bateria deve anunciar como Assertive",
+                hasLiveRegion(activity, batteryError, LiveRegionMode.Assertive),
+            )
+
+            val rotated = recreateActivity()
+            // Espera o LaunchedEffect concluir a recarga do diagnóstico antes de conferir que o erro não foi sobrescrito.
+            rotated.shows("Saúde do sistema", "Banco v", batteryError)
+            settle()
+            rotated.doesNotShow("Estado atualizado localmente.")
+            assertTrue(
+                "erro preservado após rotação deve continuar Assertive",
+                hasLiveRegion(rotated, batteryError, LiveRegionMode.Assertive),
+            )
+
+            rotated.click("Atualizar diagnóstico")
+            rotated.shows("Estado atualizado localmente.")
+            rotated.doesNotShow(batteryError)
+            assertTrue(
+                "atualização manual deve voltar a anunciar como Polite",
+                hasLiveRegion(rotated, "Estado atualizado localmente.", LiveRegionMode.Polite),
+            )
+        } finally {
+            settingsActivityLauncher = previousLauncher
         }
     }
 }

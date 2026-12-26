@@ -11,6 +11,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -83,9 +84,12 @@ fun HealthPanel(
     var dismissedWarnings by remember { mutableStateOf<List<DismissedConfirmationWarning>>(emptyList()) }
     var diagnosticNowMs by remember { mutableStateOf(System.currentTimeMillis()) }
     var loading by remember { mutableStateOf(false) }
-    var feedback by remember { mutableStateOf("") }
-    var feedbackIsError by remember { mutableStateOf(false) }
-    var refresh by remember { mutableIntStateOf(0) }
+    var feedback by rememberSaveable { mutableStateOf("") }
+    var feedbackIsError by rememberSaveable { mutableStateOf(false) }
+    var refresh by rememberSaveable { mutableIntStateOf(0) }
+    var lastRefreshedRefresh by rememberSaveable { mutableStateOf<Int?>(null) }
+    var lastRefreshedExternalKey by rememberSaveable { mutableStateOf<Int?>(null) }
+    var lastRefreshedZoneId by rememberSaveable { mutableStateOf<String?>(null) }
     var unrestrictedBattery by remember { mutableStateOf<Boolean?>(null) }
     var diaryLines by remember { mutableStateOf<List<String>>(emptyList()) }
     val acknowledgeInFlight = remember { AtomicBoolean(false) }
@@ -106,6 +110,10 @@ fun HealthPanel(
             activation.view().automationAllowed, Build.VERSION.SDK_INT, BuildConfig.VERSION_CODE))
     }
     LaunchedEffect(refresh, externalRefreshKey, zone) {
+        val currentZoneId = zone.id
+        val isNewTrigger = lastRefreshedRefresh != refresh ||
+            lastRefreshedExternalKey != externalRefreshKey ||
+            lastRefreshedZoneId != currentZoneId
         loading = true
         try {
             snapshot = capture(appContext)
@@ -117,8 +125,14 @@ fun HealthPanel(
             diaryLines = withContext(Dispatchers.IO) {
                 RobotDiary(appContext).report(RobotWatchState(appContext), zone = zone)
             }
-            feedback = "Estado atualizado localmente."
-            feedbackIsError = false
+            // Preserva avisos/erros salvos na rotação; só atualiza o feedback quando houver novo gatilho real.
+            if (isNewTrigger) {
+                feedback = "Estado atualizado localmente."
+                feedbackIsError = false
+                lastRefreshedRefresh = refresh
+                lastRefreshedExternalKey = externalRefreshKey
+                lastRefreshedZoneId = currentZoneId
+            }
         } catch (cancelled: CancellationException) { throw cancelled }
         catch (_: Exception) {
             snapshot = null

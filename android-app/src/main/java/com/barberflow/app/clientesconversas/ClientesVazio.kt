@@ -241,7 +241,7 @@ private fun BotaoContorno(
     habilitado: Boolean = true,
 ) {
     val cores = MaterialTheme.colorScheme
-    val tom = if (habilitado) cores.onSurface else cores.onSurfaceVariant.copy(alpha = 0.6f)
+    val tom = if (habilitado) cores.onSurface else cores.onSurfaceVariant.copy(alpha = 0.8f)
     Row(
         modifier = modifier
             .then(if (larguraTotal) Modifier.fillMaxWidth() else Modifier)

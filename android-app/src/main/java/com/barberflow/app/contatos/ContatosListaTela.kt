@@ -348,7 +348,7 @@ internal fun ContatosListaTela(
                         Icon(
                             Icons.AutoMirrored.Filled.ArrowBack,
                             contentDescription = ContatosTextos.VOLTAR,
-                            tint = if (!salvando) cores.onSurface else cores.onSurfaceVariant.copy(alpha = 0.6f),
+                            tint = if (!salvando) cores.onSurface else cores.onSurfaceVariant.copy(alpha = 0.8f),
                         )
                     }
                     BuscaContatos(
@@ -664,7 +664,7 @@ private fun grupoRepetidoUnico(visiveis: List<ContatoReconhecido>): String? {
 // Peças
 // ---------------------------------------------------------------------------------------------------------------------
 
-/** Fundo do seletor desligado (#F1EDE6; o texto usa `onSurfaceVariant` com alpha 0.6 para manter contraste). */
+/** Fundo do seletor desligado (#F1EDE6; o texto usa `onSurfaceVariant` com alpha 0.8 para manter contraste >= 3:1). */
 private val CinzaDoFundoDesligado = Color(0xFFF1EDE6)
 
 /** Acima desta escala de letra o seletor desce para baixo do nome: lado a lado não sobra largura para o nome. */
@@ -678,7 +678,7 @@ private fun Cabecalho(onVoltar: () -> Unit, habilitado: Boolean = true) {
             Icon(
                 Icons.AutoMirrored.Filled.ArrowBack,
                 contentDescription = ContatosTextos.VOLTAR,
-                tint = if (habilitado) cores.onSurface else cores.onSurfaceVariant.copy(alpha = 0.6f),
+                tint = if (habilitado) cores.onSurface else cores.onSurfaceVariant.copy(alpha = 0.8f),
             )
         }
         Text(
@@ -703,7 +703,7 @@ private fun BuscaContatos(valor: String, onValor: (String) -> Unit, modifier: Mo
         singleLine = true,
         textStyle = MaterialTheme.typography.bodyMedium.copy(
             fontSize = 15.sp,
-            color = if (habilitado) cores.onSurface else cores.onSurfaceVariant.copy(alpha = 0.6f),
+            color = if (habilitado) cores.onSurface else cores.onSurfaceVariant.copy(alpha = 0.8f),
         ),
         cursorBrush = SolidColor(cores.primary),
         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
@@ -732,7 +732,7 @@ private fun BuscaContatos(valor: String, onValor: (String) -> Unit, modifier: Mo
                             Icon(
                                 Icons.Filled.Close,
                                 contentDescription = ContatosTextos.LIMPAR_BUSCA,
-                                tint = if (habilitado) cores.onSurfaceVariant else cores.onSurfaceVariant.copy(alpha = 0.6f),
+                                tint = if (habilitado) cores.onSurfaceVariant else cores.onSurfaceVariant.copy(alpha = 0.8f),
                             )
                         }
                     }
@@ -817,7 +817,7 @@ private fun FiltroDeContatos(
                 val corNome = when {
                     selecionado -> cores.onSecondary
                     habilitado -> cores.onSurface
-                    else -> cores.onSurfaceVariant.copy(alpha = 0.6f)
+                    else -> cores.onSurfaceVariant.copy(alpha = 0.8f)
                 }
                 Text(
                     text = nome,
@@ -835,7 +835,7 @@ private fun FiltroDeContatos(
                         color = when {
                             selecionado -> BarberColors.DarkCardLabel
                             habilitado -> cores.onSurfaceVariant
-                            else -> cores.onSurfaceVariant.copy(alpha = 0.6f)
+                            else -> cores.onSurfaceVariant.copy(alpha = 0.8f)
                         },
                         maxLines = 1,
                         softWrap = false,
@@ -1089,7 +1089,7 @@ private fun SegmentoDoSeletor(
     val traco: Color
     val tinta: Color
     when {
-        !habilitado -> { fundo = CinzaDoFundoDesligado; traco = cores.outlineVariant; tinta = cores.onSurfaceVariant.copy(alpha = 0.6f) }
+        !habilitado -> { fundo = CinzaDoFundoDesligado; traco = cores.outlineVariant; tinta = cores.onSurfaceVariant.copy(alpha = 0.8f) }
         selecionado && tipo == TipoEscolha.CLIENTE -> { fundo = BarberColors.ChipSelected; traco = BarberColors.ChipSelected; tinta = cores.onSecondary }
         bloquearMarcado -> { fundo = cores.errorContainer; traco = cores.error; tinta = cores.error }
         // O contorno do seletor solto é o do tema esmaecido: o desenho usa um cinza-areia que o tema não tem.
@@ -1294,7 +1294,7 @@ internal fun ListaBotaoPrincipal(
     carregando: Boolean = false,
 ) {
     val cores = MaterialTheme.colorScheme
-    val tinta = if (habilitado) cores.onPrimary else cores.onSurfaceVariant.copy(alpha = 0.6f)
+    val tinta = if (habilitado) cores.onPrimary else cores.onSurfaceVariant.copy(alpha = 0.8f)
     Box(
         modifier = modifier
             .then(if (larguraTotal) Modifier.fillMaxWidth() else Modifier)
@@ -1346,7 +1346,7 @@ internal fun ListaBotaoDeTexto(texto: String, onClick: () -> Unit, modifier: Mod
         Text(
             text = texto,
             style = MaterialTheme.typography.labelLarge.copy(fontSize = 15.sp, fontWeight = FontWeight.Medium),
-            color = if (habilitado) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
+            color = if (habilitado) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f),
             textAlign = TextAlign.Center,
         )
     }
@@ -1369,7 +1369,7 @@ private fun ListaBotaoContorno(
         modifier = modifier.then(if (larguraTotal) Modifier.fillMaxWidth() else Modifier).heightIn(min = 48.dp),
         shape = RoundedCornerShape(24.dp),
         color = if (habilitado) cores.surface else cores.surfaceVariant,
-        contentColor = if (habilitado) cores.onSurface else cores.onSurfaceVariant.copy(alpha = 0.6f),
+        contentColor = if (habilitado) cores.onSurface else cores.onSurfaceVariant.copy(alpha = 0.8f),
         border = BorderStroke(1.dp, cores.outlineVariant),
     ) {
         Row(

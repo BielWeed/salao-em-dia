@@ -684,4 +684,33 @@ class AccessibilityDefectsTest : ShellHarness() {
             agendaNowEpochMs = System::currentTimeMillis
         }
     }
+
+    @Test
+    fun `OnboardingPanel compact FEITO and FUTURO cards drop redundant badge and status text while keeping Role Button`() {
+        runBlocking {
+            db.dao().saveService(ServiceEntity("s1", "Corte", 30, 3_500L))
+        }
+        val ajuda = launch(AppNavigationState().navigate(Destination.InstalacaoItem(InstallItem.AJUDA)))
+        ajuda.shows("1 de 5 prontos", "Cadastrar equipe", "Serviços", "Ativar o aparelho")
+
+        val doneRow = roots(ajuda).first().walk().firstOrNull { node ->
+            node.config.getOrNull(SemanticsProperties.Role) == Role.Button &&
+                node.config.getOrNull(SemanticsProperties.ContentDescription) == listOf("Serviços, feito")
+        }
+        assertNotNull("esperava cartão compacto FEITO clicável para Serviços", doneRow)
+        assertTrue("cartão compacto FEITO deve mesclar descendentes", doneRow!!.children.isEmpty())
+        val doneTexts = doneRow.config.getOrNull(SemanticsProperties.Text).orEmpty().map { it.text }
+        assertTrue("título 'Serviços' deve seguir disponível no nó mesclado; textos=$doneTexts", "Serviços" in doneTexts)
+        assertFalse("rótulo redundante 'Feito' não deve repetir no nó mesclado; textos=$doneTexts", "Feito" in doneTexts)
+
+        val futureRow = roots(ajuda).first().walk().firstOrNull { node ->
+            node.config.getOrNull(SemanticsProperties.Role) == Role.Button &&
+                node.config.getOrNull(SemanticsProperties.ContentDescription) == listOf("Ativar o aparelho, pendente")
+        }
+        assertNotNull("esperava cartão compacto FUTURO clicável para Ativar o aparelho", futureRow)
+        assertTrue("cartão compacto FUTURO deve mesclar descendentes", futureRow!!.children.isEmpty())
+        val futureTexts = futureRow.config.getOrNull(SemanticsProperties.Text).orEmpty().map { it.text }
+        assertTrue("título 'Ativar o aparelho' deve seguir disponível no nó mesclado; textos=$futureTexts", "Ativar o aparelho" in futureTexts)
+        assertFalse("número decorativo '4' não deve aparecer no nó mesclado; textos=$futureTexts", "4" in futureTexts)
+    }
 }

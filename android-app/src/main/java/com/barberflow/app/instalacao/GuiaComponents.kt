@@ -39,6 +39,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
@@ -200,7 +201,7 @@ internal fun GuiaStepCard(
                     if (onCompactClick != null) {
                         base
                             .clickable(role = Role.Button, onClick = onCompactClick)
-                            .semantics {
+                            .semantics(mergeDescendants = true) {
                                 if (compactContentDescription != null) {
                                     contentDescription = compactContentDescription
                                 } else {
@@ -240,6 +241,11 @@ internal fun GuiaStepCard(
                             text = "Feito",
                             style = MaterialTheme.typography.bodySmall,
                             color = BarberColors.OkText,
+                            modifier = if (onCompactClick != null && compactContentDescription != null) {
+                                Modifier.clearAndSetSemantics {}
+                            } else {
+                                Modifier
+                            },
                         )
                     }
                 }
@@ -329,7 +335,7 @@ internal fun GuiaStepCard(
                     if (onCompactClick != null) {
                         base
                             .clickable(role = Role.Button, onClick = onCompactClick)
-                            .semantics {
+                            .semantics(mergeDescendants = true) {
                                 if (compactContentDescription != null) {
                                     contentDescription = compactContentDescription
                                 } else {
@@ -408,6 +414,7 @@ internal fun GuiaStepCard(
                                 fontSize = 14.sp,
                                 fontWeight = FontWeight.Medium,
                                 color = GuiaFutureTitleColor,
+                                modifier = Modifier.clearAndSetSemantics {},
                             )
                         }
                         Spacer(Modifier.width(12.dp))

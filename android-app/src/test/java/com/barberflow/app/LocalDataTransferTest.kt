@@ -4889,6 +4889,52 @@ class LocalDataTransferTest {
         assertFalse(apptV13.priceFrozen)
     }
 
+    @Test(timeout = 30_000)
+    fun `restoreJson truncates displayLabel with safeTake without leaving orphan high surrogate`() = withDatabase { db ->
+        seedBackup(db)
+        val transfer = LocalDataTransfer(db)
+        val splitChat = "wa:" + "1".repeat(64)
+        val fitsChat = "wa:" + "2".repeat(64)
+        val emptyChat = "wa:" + "3".repeat(64)
+        val emoji = "\uD83D\uDE0E" // 😎: par substituto UTF-16 de 2 unidades
+
+        val root = JSONObject(transfer.exportJson())
+        val bindings = root.getJSONObject("tables").getJSONArray("messaging_bindings")
+        fun bindingRow(id: String, label: String) = JSONObject()
+            .put("conversationId", id)
+            .put("displayLabel", label)
+            .put("clientId", JSONObject.NULL)
+            .put("paused", 1)
+            .put("blocked", 1)
+            .put("lastSeenAt", 1_000L)
+            .put("automationSince", 0L)
+            .put("lastProcessedAt", 0L)
+            .put("invalidStreak", 0)
+            .put("pausedAt", 0L)
+
+        // Índice 119 é o high surrogate e 120 é o low surrogate: não pode cortar o emoji ao meio.
+        bindings.put(bindingRow(splitChat, "a".repeat(119) + emoji + "x"))
+        // Emoji ocupa índices 118 e 119: deve ser preservado inteiro.
+        bindings.put(bindingRow(fitsChat, "a".repeat(118) + emoji + "x"))
+        // Borda vazia (allowBlank = true).
+        bindings.put(bindingRow(emptyChat, ""))
+
+        transfer.restoreJson(root.toString())
+
+        val restoredSplit = requireNotNull(db.dao().messagingBinding(splitChat)).displayLabel
+        assertEquals("a".repeat(119), restoredSplit)
+        assertEquals(119, restoredSplit.length)
+        assertFalse(restoredSplit.last().isHighSurrogate())
+
+        val restoredFits = requireNotNull(db.dao().messagingBinding(fitsChat)).displayLabel
+        assertEquals("a".repeat(118) + emoji, restoredFits)
+        assertEquals(120, restoredFits.length)
+        assertFalse(restoredFits.last().isHighSurrogate())
+
+        val restoredEmpty = requireNotNull(db.dao().messagingBinding(emptyChat)).displayLabel
+        assertEquals("", restoredEmpty)
+    }
+
     private fun withDatabase(block: suspend (AppDatabase) -> Unit) = runBlocking {
         val db = Room.inMemoryDatabaseBuilder(ApplicationProvider.getApplicationContext<Context>(), AppDatabase::class.java).build()
         try { block(db) } finally { db.close() }

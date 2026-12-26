@@ -27,6 +27,7 @@ import com.barberflow.app.messaging.FUTURE_GENERATION_TOLERANCE_MS
 import com.barberflow.app.messaging.OperationalMessageProcessor
 import com.barberflow.app.messaging.PAUSE_AUTO_RESUME_MS
 import com.barberflow.app.messaging.RobotWatchState
+import com.barberflow.app.messaging.safeTake
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
@@ -1544,7 +1545,7 @@ class LocalDataTransfer(
             require(seenKeys.add(fieldName)) { "Duplicate backup field" }
             when (fieldName) {
                 "conversationId" -> conversationId = readStrictString(stream, "conversationId")
-                "displayLabel" -> displayLabel = readStrictString(stream, "displayLabel", allowBlank = true).take(120)
+                "displayLabel" -> displayLabel = safeTake(readStrictString(stream, "displayLabel", allowBlank = true), 120)
                 "clientId" -> {
                     clientId = if (skipIfNull(stream)) {
                         null

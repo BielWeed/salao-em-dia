@@ -218,7 +218,7 @@ internal fun EscolherClienteConteudo(
                 modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(top = 12.dp),
                 shape = RoundedCornerShape(16.dp),
                 color = if (confirmarHabilitado) cores.primary else cores.surfaceVariant,
-                contentColor = if (confirmarHabilitado) cores.onPrimary else cores.onSurfaceVariant.copy(alpha = 0.6f),
+                contentColor = if (confirmarHabilitado) cores.onPrimary else cores.onSurfaceVariant.copy(alpha = 0.8f),
             ) {
                 Box(contentAlignment = Alignment.Center, modifier = Modifier.heightIn(min = 56.dp)) {
                     Text(text = ClientesTextos.CONFIRMAR, style = MaterialTheme.typography.titleMedium)

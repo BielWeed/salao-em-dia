@@ -881,7 +881,7 @@ private fun ReminderItemCard(
                         modifier = buttonModifier.heightIn(min = 48.dp),
                         shape = ActionButtonShape,
                         colors = ButtonDefaults.buttonColors(
-                            containerColor = BarberColors.Ok,
+                            containerColor = BarberColors.OkText,
                             contentColor = MaterialTheme.colorScheme.onTertiary,
                         ),
                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
