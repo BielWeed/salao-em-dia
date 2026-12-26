@@ -51,8 +51,6 @@ private val REJECTED_NAME_PREFIXES = listOf(
     "quero", "queria", "gostaria", "preciso",
     "oi", "ola", "opa", "eai", "e ai",
     "bom dia", "boa tarde", "boa noite", "tudo bem",
-    // Votos de fim de ano. "feliz" sozinho fica de fora: pode ser sobrenome.
-    "feliz ano", "feliz natal", "um feliz", "boas festas", "bom ano", "otimo ano", "prospero ano", "boa virada",
     "obrigado", "obrigada", "valeu",
     "sim", "nao", "ok",
 )
