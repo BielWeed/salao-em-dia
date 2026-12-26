@@ -12,6 +12,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -404,6 +405,35 @@ class RobotAlertTriggersTest {
             service.awaitQueuePauseForTest()
             assertTrue(settings().paused)
             assertTrue("a parada fica marcada: o vigia refaz o aviso que se perder", settings().stoppedForSafety())
+            assertEquals(RobotAlerts.TEXT_FALHAS, requireNotNull(posted()).bigText())
+        } finally {
+            controller.destroy()
+        }
+    }
+
+    @Test(timeout = 30_000) fun `burst of notifications with queue unavailable keeps a single in-flight pause job and raises FALHAS once`() {
+        val controller = Robolectric.buildService(WhatsAppNotificationService::class.java).create()
+        try {
+            val service = controller.get()
+            service.profileSerialProvider = { 7L }
+            service.closeOperationalDispatcherForTest()
+
+            val real = settings()
+            // Segura operationalLock enquanto as duas notificações chegam: o 1º job permanece em voo e a 2ª
+            // notificação não pode lançar outro job nem sobrescrever pendingQueuePauseJob.
+            real.underOperationalLock {
+                service.onNotificationPosted(sbn(8, "oi 1", System.currentTimeMillis()))
+                val firstJob = requireNotNull(service.currentQueuePauseJobForTest())
+                service.onNotificationPosted(sbn(9, "oi 2", System.currentTimeMillis()))
+                val secondJob = requireNotNull(service.currentQueuePauseJobForTest())
+                assertSame("segunda notificação não pode sobrescrever o job em curso", firstJob, secondJob)
+                assertFalse("o primeiro job ainda deve estar em voo", firstJob.isCompleted)
+            }
+
+            service.awaitQueuePauseForTest()
+            assertTrue(real.paused)
+            assertTrue(real.stoppedForSafety())
+            assertEquals("Pausado: fila operacional indisponível.", real.lastDiagnostic)
             assertEquals(RobotAlerts.TEXT_FALHAS, requireNotNull(posted()).bigText())
         } finally {
             controller.destroy()

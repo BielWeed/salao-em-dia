@@ -650,6 +650,9 @@ class WhatsAppNotificationService : NotificationListenerService() {
         dispatcher?.close()
     }
 
+    /** Costura de teste: expõe o job atual da pausa assíncrona por erro de fila operacional. */
+    internal fun currentQueuePauseJobForTest(): Job? = pendingQueuePauseJob
+
     /** Costura de teste: aguarda o fim da pausa assíncrona disparada por erro de fila operacional. */
     internal fun awaitQueuePauseForTest(timeoutMs: Long = 5_000L) {
         val job = checkNotNull(pendingQueuePauseJob) { "pausa assíncrona por erro de fila não foi agendada" }
@@ -658,6 +661,32 @@ class WhatsAppNotificationService : NotificationListenerService() {
             check(System.currentTimeMillis() < deadline) { "pausa assíncrona por erro de fila não terminou" }
             Thread.sleep(10)
         }
+    }
+
+    private fun scheduleQueuePause() {
+        val jobToStart = synchronized(dispatcherLock) {
+            if (serviceDestroyed || pendingQueuePauseJob?.isCompleted == false) return
+            scope.launch(Dispatchers.IO, start = CoroutineStart.LAZY) {
+                if (serviceDestroyed) return@launch
+                try {
+                    if (!settings.paused || settings.pausedOnlyForHourlyLimit()) {
+                        val wasRunning = settings.pauseForSafety()
+                        if (wasRunning) {
+                            settings.diagnostic("Pausado: fila operacional indisponível.")
+                            // Pausa de segurança que a dona não fez: avisa. Já fora da trava (o setter terminou).
+                            RobotAlerts(applicationContext).raise(RobotAlertKind.FALHAS) {
+                                settings.alertStillApplies(RobotAlertKind.FALHAS)
+                            }
+                        }
+                    }
+                } catch (_: RuntimeException) {
+                    fatalPauseFailed = true
+                    clearListenerConnectedIfCurrent()
+                    Log.e("BarberFlow", "Não foi possível persistir a pausa; serviço interrompido.")
+                }
+            }.also { pendingQueuePauseJob = it }
+        }
+        jobToStart.start()
     }
 
     private fun readActiveNotificationsOrNull(): Array<StatusBarNotification>? = try {
@@ -1086,6 +1115,7 @@ class WhatsAppNotificationService : NotificationListenerService() {
         synchronized(dispatcherLock) {
             serviceDestroyed = false
             fatalPauseFailed = false
+            pendingQueuePauseJob = null
             operationalDispatcher = createOperationalDispatcher()
         }
         DataMaintenanceLock.addMaintenanceHook(maintenanceResetHook)
@@ -1238,25 +1268,7 @@ class WhatsAppNotificationService : NotificationListenerService() {
                 // Destruído no meio do caminho: teardown normal, não é falha da fila.
                 if (serviceDestroyed) return
                 if (dispatcher == null || dispatcher.isClosed) {
-                    pendingQueuePauseJob = scope.launch(Dispatchers.IO) {
-                        if (serviceDestroyed) return@launch
-                        try {
-                            if (!settings.paused || settings.pausedOnlyForHourlyLimit()) {
-                                val wasRunning = settings.pauseForSafety()
-                                if (wasRunning) {
-                                    settings.diagnostic("Pausado: fila operacional indisponível.")
-                                    // Pausa de segurança que a dona não fez: avisa. Já fora da trava (o setter terminou).
-                                    RobotAlerts(applicationContext).raise(RobotAlertKind.FALHAS) {
-                                        settings.alertStillApplies(RobotAlertKind.FALHAS)
-                                    }
-                                }
-                            }
-                        } catch (_: RuntimeException) {
-                            fatalPauseFailed = true
-                            clearListenerConnectedIfCurrent()
-                            Log.e("BarberFlow", "Não foi possível persistir a pausa; serviço interrompido.")
-                        }
-                    }
+                    scheduleQueuePause()
                 } else {
                     settings.diagnostic("Fila operacional momentaneamente cheia; novas mensagens serão reavaliadas.")
                 }
