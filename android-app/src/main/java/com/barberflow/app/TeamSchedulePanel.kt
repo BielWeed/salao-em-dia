@@ -41,7 +41,11 @@ import com.barberflow.app.ui.askOnScreen
 import com.barberflow.app.ui.finishDespiteRotation
 import com.barberflow.app.ui.updateScreenAfterSave
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withContext
 import java.time.*
 import java.time.format.DateTimeFormatter
 import java.util.Locale
@@ -154,6 +158,24 @@ internal suspend fun <T> runWithSavingDraftSignature(
         }
     }
     throw error
+}
+
+internal suspend fun runAskOnScreenClearingSignature(
+    askBlock: suspend () -> Unit,
+    clearIfUnchanged: () -> Unit,
+    mainDispatcher: kotlinx.coroutines.CoroutineDispatcher = Dispatchers.Main,
+) {
+    var asked = false
+    try {
+        askBlock()
+        asked = true
+    } finally {
+        if (!asked) {
+            withContext(NonCancellable + mainDispatcher) {
+                clearIfUnchanged()
+            }
+        }
+    }
 }
 
 private sealed interface PendingScheduleAction {
@@ -337,11 +359,15 @@ fun TeamSchedulePanel(
     var blockStart by rememberSaveable { mutableIntStateOf(DEFAULT_BLOCK_START) }
     var blockEnd by rememberSaveable { mutableIntStateOf(DEFAULT_BLOCK_END) }
     var dateDialog by rememberSaveable { mutableStateOf(false) }
+    val executionState = LocalOperationalExecutionState.current
+    val executionFailureSeq = executionState?.failureSeq ?: 0
     // Assinaturas do que ESTA tela mandou gravar: se girar no meio, limpa o rascunho assim que o dado chegar do banco.
     var savingDraftSignature by rememberSaveable { mutableStateOf<String?>(null) }
     // Token "<len>:<replacingId>:<assinatura>" enquanto uma edição de jornada existente está em voo.
     var savingReplacingToken by rememberSaveable { mutableStateOf<String?>(null) }
+    var savingDraftFailureSeq by rememberSaveable { mutableIntStateOf(0) }
     var savingBlockSignature by rememberSaveable { mutableStateOf<String?>(null) }
+    var savingBlockFailureSeq by rememberSaveable { mutableIntStateOf(0) }
     var pendingAction by rememberSaveable(stateSaver = PendingScheduleActionSaver) {
         mutableStateOf<PendingScheduleAction>(PendingScheduleAction.None)
     }
@@ -417,8 +443,48 @@ fun TeamSchedulePanel(
             }
         }
     }
-    LaunchedEffect(hoursLoaded, busy, selected, savingDraftSignature, savingReplacingToken, hours) {
-        if (!hoursLoaded || busy || selected.isEmpty()) return@LaunchedEffect
+    LaunchedEffect(
+        hoursLoaded,
+        busy,
+        selected,
+        savingDraftSignature,
+        savingReplacingToken,
+        savingDraftFailureSeq,
+        executionFailureSeq,
+        hours,
+    ) {
+        if (busy) return@LaunchedEffect
+        val replacingTokenNow = savingReplacingToken
+        val draftSigNow = savingDraftSignature
+        if (draftSigNow != null || replacingTokenNow != null) {
+            if (executionFailureSeq < savingDraftFailureSeq) {
+                // O Android matou o app e o contador recomeçou: ainda não se sabe se gravou, quem responde é o banco.
+                savingDraftFailureSeq = executionFailureSeq
+            } else if (executionFailureSeq != savingDraftFailureSeq) {
+                // Pode ter perdido a confirmação no giro (QUESTION_LOST_NOTICE), falhado, ou salvo com aviso (savedOrWarn).
+                val committed = try {
+                    withContext(Dispatchers.IO) {
+                        val storedHours = db.dao().workingHours().first()
+                        if (replacingTokenNow != null) {
+                            selected.isNotEmpty() && isReplacingDraftSaveComplete(storedHours, selected, replacingTokenNow)
+                        } else {
+                            val expected = draftSigNow?.split('|')?.filter { it.isNotEmpty() }.orEmpty()
+                            val existingSnapshots = storedHours.mapTo(HashSet()) { workingHoursSnapshot(it) }
+                            expected.isNotEmpty() && expected.all { it in existingSnapshots }
+                        }
+                    }
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    false
+                }
+                if (savingReplacingToken == replacingTokenNow && savingDraftSignature == draftSigNow) {
+                    if (committed && selected.isNotEmpty()) workingDraftSaved() else if (!committed) clearSavingDraft()
+                }
+                return@LaunchedEffect
+            }
+        }
+        if (!hoursLoaded || selected.isEmpty()) return@LaunchedEffect
         if (isReplacingDraftSaveComplete(hours, selected, savingReplacingToken)) {
             workingDraftSaved()
             return@LaunchedEffect
@@ -430,11 +496,32 @@ fun TeamSchedulePanel(
             workingDraftSaved()
         }
     }
-    LaunchedEffect(busy, selected, savingBlockSignature, blocks) {
+    LaunchedEffect(busy, selected, savingBlockSignature, savingBlockFailureSeq, executionFailureSeq, blocks) {
         val signature = savingBlockSignature ?: return@LaunchedEffect
         if (busy || selected.isEmpty()) return@LaunchedEffect
         if (blocks.any { "${it.professionalId}:${it.startsAtEpochMs}:${it.endsAtEpochMs}" == signature }) {
             resetBlockDraft()
+            return@LaunchedEffect
+        }
+        if (executionFailureSeq < savingBlockFailureSeq) {
+            // O Android matou o app e o contador recomeçou: ainda não se sabe se gravou, quem responde é o banco.
+            savingBlockFailureSeq = executionFailureSeq
+        } else if (executionFailureSeq != savingBlockFailureSeq) {
+            // Pode ter perdido a confirmação no giro (QUESTION_LOST_NOTICE), falhado, ou salvo lançando BLOCK_SAVED_NOTICE.
+            val committed = try {
+                withContext(Dispatchers.IO) {
+                    db.dao().timeBlocks().first().any {
+                        "${it.professionalId}:${it.startsAtEpochMs}:${it.endsAtEpochMs}" == signature
+                    }
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                false
+            }
+            if (savingBlockSignature == signature) {
+                if (committed) resetBlockDraft() else savingBlockSignature = null
+            }
         }
     }
     // Qualquer ajuste diferente do padrão inicial (ou do horário carregado do banco, na edição) conta como alteração pendente.
@@ -572,6 +659,7 @@ fun TeamSchedulePanel(
                     signature = scheduleDraftWindowsSignature(person, mask, from, until, breakFrom, breakUntil),
                 )
             }
+            savingDraftFailureSeq = executionState?.failureSeq ?: 0
             savingDraftSignature = expectedDraftSignature
             savingReplacingToken = expectedReplacingToken
             execute {
@@ -597,19 +685,30 @@ fun TeamSchedulePanel(
                 }
                 when (result) {
                     is ScheduleSaveResult.NeedsConfirmation -> {
-                        askOnScreen {
-                            clearSavingDraft()
-                            pendingAction = PendingScheduleAction.SaveDraft(
-                                professionalId = person,
-                                replacingId = replace,
-                                dayMask = mask,
-                                start = from,
-                                end = until,
-                                breakStart = breakFrom,
-                                breakEnd = breakUntil,
-                                affectedCount = result.affectedCount,
-                            )
-                        }
+                        runAskOnScreenClearingSignature(
+                            askBlock = {
+                                askOnScreen {
+                                    clearSavingDraft()
+                                    pendingAction = PendingScheduleAction.SaveDraft(
+                                        professionalId = person,
+                                        replacingId = replace,
+                                        dayMask = mask,
+                                        start = from,
+                                        end = until,
+                                        breakStart = breakFrom,
+                                        breakEnd = breakUntil,
+                                        affectedCount = result.affectedCount,
+                                    )
+                                }
+                            },
+                            clearIfUnchanged = {
+                                if (expectedReplacingToken != null) {
+                                    if (savingReplacingToken == expectedReplacingToken) savingReplacingToken = null
+                                } else if (savingDraftSignature == expectedDraftSignature) {
+                                    savingDraftSignature = null
+                                }
+                            },
+                        )
                         ""
                     }
                     ScheduleSaveResult.Saved -> {
@@ -722,6 +821,7 @@ fun TeamSchedulePanel(
                 ?.takeIf { sig ->
                     blocks.none { "${it.professionalId}:${it.startsAtEpochMs}:${it.endsAtEpochMs}" == sig }
                 }
+            savingBlockFailureSeq = executionState?.failureSeq ?: 0
             savingBlockSignature = expectedBlockSignature
             execute {
                 val (result, range) = try {
@@ -751,16 +851,25 @@ fun TeamSchedulePanel(
                 }
                 when (result) {
                     is ScheduleSaveResult.NeedsConfirmation -> {
-                        askOnScreen {
-                            savingBlockSignature = null
-                            pendingAction = PendingScheduleAction.SaveBlock(
-                                professionalId = person,
-                                startsAtEpochMs = range.first,
-                                endsAtEpochMs = range.second,
-                                reason = reason,
-                                affectedCount = result.affectedCount,
-                            )
-                        }
+                        runAskOnScreenClearingSignature(
+                            askBlock = {
+                                askOnScreen {
+                                    savingBlockSignature = null
+                                    pendingAction = PendingScheduleAction.SaveBlock(
+                                        professionalId = person,
+                                        startsAtEpochMs = range.first,
+                                        endsAtEpochMs = range.second,
+                                        reason = reason,
+                                        affectedCount = result.affectedCount,
+                                    )
+                                }
+                            },
+                            clearIfUnchanged = {
+                                if (savingBlockSignature == expectedBlockSignature) {
+                                    savingBlockSignature = null
+                                }
+                            },
+                        )
                         ""
                     }
                     ScheduleSaveResult.Saved -> {
@@ -930,6 +1039,7 @@ fun TeamSchedulePanel(
                                     ),
                                 )
                             }
+                            savingDraftFailureSeq = executionState?.failureSeq ?: 0
                             savingDraftSignature = expectedDraftSignature
                             savingReplacingToken = expectedReplacingToken
                             execute {
@@ -982,6 +1092,7 @@ fun TeamSchedulePanel(
                                     .takeIf { sig ->
                                         blocks.none { "${it.professionalId}:${it.startsAtEpochMs}:${it.endsAtEpochMs}" == sig }
                                     }
+                            savingBlockFailureSeq = executionState?.failureSeq ?: 0
                             savingBlockSignature = expectedBlockSignature
                             execute {
                                 try {

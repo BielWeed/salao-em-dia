@@ -101,6 +101,7 @@ import com.barberflow.app.barbearia.formatDuration
 import com.barberflow.app.barbearia.formatPriceInput
 import com.barberflow.app.barbearia.formatPriceReais
 import com.barberflow.app.barbearia.formatWorkingHoursSummary
+import com.barberflow.app.barbearia.hasCatalogNameText
 import com.barberflow.app.barbearia.hasDuplicateProfessionalName
 import com.barberflow.app.barbearia.hasDuplicateServiceName
 import com.barberflow.app.barbearia.nameInitials
@@ -908,7 +909,7 @@ internal fun BarbeariaScreen(
             onSaveName = {
                 val trimmed = editProName.trim()
                 val error = when {
-                    trimmed.isEmpty() -> PROFESSIONAL_NAME_REQUIRED_MESSAGE
+                    !hasCatalogNameText(trimmed) -> PROFESSIONAL_NAME_REQUIRED_MESSAGE
                     hasDuplicateProfessionalName(trimmed, professionals, excludingId = selectedProfessional.id) ->
                         DUPLICATE_PROFESSIONAL_NAME_MESSAGE
                     else -> null
@@ -1552,7 +1553,7 @@ internal fun BarbeariaScreen(
                         val parsedDuration = parseDurationMinutes(serviceDuration)
                         val parsedCents = parsePriceCents(servicePrice)
                         val nameError = when {
-                            trimmedName.isEmpty() -> SERVICE_NAME_REQUIRED_MESSAGE
+                            !hasCatalogNameText(trimmedName) -> SERVICE_NAME_REQUIRED_MESSAGE
                             hasDuplicateServiceName(trimmedName, services, excludingId = editingServiceId) ->
                                 DUPLICATE_SERVICE_NAME_MESSAGE
                             else -> null
@@ -1845,7 +1846,7 @@ internal fun BarbeariaScreen(
                     onClick = {
                         val trimmed = newProName.trim()
                         val error = when {
-                            trimmed.isEmpty() -> PROFESSIONAL_NAME_REQUIRED_MESSAGE
+                            !hasCatalogNameText(trimmed) -> PROFESSIONAL_NAME_REQUIRED_MESSAGE
                             hasDuplicateProfessionalName(trimmed, professionals) ->
                                 DUPLICATE_PROFESSIONAL_NAME_MESSAGE
                             else -> null

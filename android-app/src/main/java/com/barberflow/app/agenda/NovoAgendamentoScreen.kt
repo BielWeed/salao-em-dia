@@ -92,6 +92,7 @@ import com.barberflow.app.barbearia.clientPhoneErrorText
 import com.barberflow.app.barbearia.findDuplicateClientByPhone
 import com.barberflow.app.barbearia.formatDuplicatePhoneWarning
 import com.barberflow.app.barbearia.formatPhone
+import com.barberflow.app.barbearia.hasCatalogNameText
 import com.barberflow.app.barbearia.isValidClientPhone
 import com.barberflow.app.barbearia.limitClientPhone
 import com.barberflow.app.barbearia.sortClientsForDisplay
@@ -123,6 +124,37 @@ import java.util.UUID
 private const val INITIAL_VISIBLE_CLIENTS = 6
 private val CLIENT_PICKER_MAX_HEIGHT = 360.dp
 private const val CLOCK_REFRESH_MS = 30_000L
+
+internal data class CatalogSelectionUpdate(
+    val selectedId: String,
+    val suppressAutoSelect: Boolean,
+    val cleared: Boolean,
+)
+
+/**
+ * Reconcilia a escolha atual com a lista visível após o catálogo carregar:
+ * - se o item já escolhido saiu da lista (desativado/desvinculado), limpa para `""` sem trocar
+ *   silenciosamente para outro item mesmo quando só resta 1 opção, e suprime auto-seleção até nova escolha;
+ * - se não havia escolha (e a auto-seleção não foi suprimida) e há exatamente 1 opção, seleciona-a.
+ */
+internal fun reconcileCatalogSelection(
+    currentId: String,
+    visibleIds: List<String>,
+    suppressAutoSelect: Boolean,
+): CatalogSelectionUpdate = when {
+    currentId.isNotEmpty() && currentId !in visibleIds ->
+        CatalogSelectionUpdate(selectedId = "", suppressAutoSelect = true, cleared = true)
+    currentId.isEmpty() && !suppressAutoSelect && visibleIds.size == 1 ->
+        CatalogSelectionUpdate(selectedId = visibleIds.first(), suppressAutoSelect = false, cleared = false)
+    else ->
+        CatalogSelectionUpdate(selectedId = currentId, suppressAutoSelect = suppressAutoSelect, cleared = false)
+}
+
+internal fun shouldReconcileBookingHours(
+    selectedProfessionalId: String?,
+    workingHoursLoaded: Boolean,
+    awaitingPrefillHours: Boolean,
+): Boolean = selectedProfessionalId != null && workingHoursLoaded && !awaitingPrefillHours
 
 internal suspend fun manualReserveFailureMessage(
     db: AppDatabase,
@@ -280,29 +312,47 @@ internal fun NovoAgendamentoScreen(
         eligibleProfessionalsForService
     }
 
-    LaunchedEffect(catalogLoaded, visibleServices, serviceId) {
+    var suppressServiceAutoSelect by rememberSaveable { mutableStateOf(false) }
+    var suppressProfessionalAutoSelect by rememberSaveable { mutableStateOf(false) }
+
+    LaunchedEffect(catalogLoaded, visibleServices, serviceId, suppressServiceAutoSelect) {
         if (catalogLoaded) {
-            if (serviceId.isNotEmpty() && visibleServices.none { it.id == serviceId }) {
-                serviceId = ""
+            val update = reconcileCatalogSelection(
+                currentId = serviceId,
+                visibleIds = visibleServices.map { it.id },
+                suppressAutoSelect = suppressServiceAutoSelect,
+            )
+            if (update.selectedId != serviceId) serviceId = update.selectedId
+            if (update.suppressAutoSelect != suppressServiceAutoSelect) {
+                suppressServiceAutoSelect = update.suppressAutoSelect
+            }
+            if (update.cleared) {
                 selectedTimeText = ""
-            } else if (serviceId.isEmpty() && visibleServices.size == 1) {
-                serviceId = visibleServices.first().id
             }
         }
     }
 
-    LaunchedEffect(catalogLoaded, visibleProfessionals, selectedService?.id, professionalId, filterServicesByProfessional) {
+    LaunchedEffect(
+        catalogLoaded,
+        visibleProfessionals,
+        selectedService?.id,
+        professionalId,
+        filterServicesByProfessional,
+        suppressProfessionalAutoSelect,
+    ) {
         if (catalogLoaded) {
-            if (professionalId.isNotEmpty() && visibleProfessionals.none { it.id == professionalId }) {
-                professionalId = if (!filterServicesByProfessional && selectedService != null && visibleProfessionals.size == 1) {
-                    visibleProfessionals.first().id
-                } else {
-                    ""
-                }
+            val update = reconcileCatalogSelection(
+                currentId = professionalId,
+                visibleIds = visibleProfessionals.map { it.id },
+                suppressAutoSelect = suppressProfessionalAutoSelect,
+            )
+            if (update.selectedId != professionalId) professionalId = update.selectedId
+            if (update.suppressAutoSelect != suppressProfessionalAutoSelect) {
+                suppressProfessionalAutoSelect = update.suppressAutoSelect
+            }
+            if (update.cleared) {
                 filterByProfessional = false
                 selectedTimeText = ""
-            } else if (professionalId.isEmpty() && visibleProfessionals.size == 1) {
-                professionalId = visibleProfessionals.first().id
             }
         }
     }
@@ -372,10 +422,31 @@ internal fun NovoAgendamentoScreen(
     val readySlot = selectedLocalTime?.takeIf { it in availableSlots || selectedEncaixeValid }
     val selectedEncaixe = readySlot?.takeIf { it !in availableSlots }
 
-    // Só reconcilia depois que o expediente do profissional chegou do banco: os Flows de serviços, equipe e
-    // expediente não têm ordem garantida (ex.: o app volta depois de o Android matá-lo), e com o expediente ainda
-    // ausente a lista de livres é vazia e apagaria o horário que o toque de origem já trazia.
-    val hoursLoaded = selectedProfessional != null && data.workingHours.any { it.professionalId == selectedProfessional.id }
+    val initialPrefilledTime = remember { parseIsoTimeOrNull(args.time)?.format(TIME_FORMATTER).orEmpty() }
+    val selectedProfessionalHasHours = selectedProfessional != null &&
+        data.workingHours.any { it.professionalId == selectedProfessional.id }
+    // Preserva o horário trazido pelo toque inicial (args.time + args.professionalId) enquanto o expediente
+    // desse profissional ainda não chegou pela primeira vez; depois disso, se ficar sem expediente, limpa selectedTimeText.
+    var awaitingPrefillHours by rememberSaveable {
+        mutableStateOf(initialPrefilledTime.isNotEmpty() && !args.professionalId.isNullOrBlank())
+    }
+    LaunchedEffect(
+        catalogLoaded,
+        selectedProfessional?.id,
+        selectedProfessionalHasHours,
+        selectedTimeText,
+    ) {
+        if (!awaitingPrefillHours) return@LaunchedEffect
+        val differentProfessional = catalogLoaded && selectedProfessional?.id != args.professionalId
+        if (selectedProfessionalHasHours || selectedTimeText != initialPrefilledTime || differentProfessional) {
+            awaitingPrefillHours = false
+        }
+    }
+    val hoursLoaded = shouldReconcileBookingHours(
+        selectedProfessionalId = selectedProfessional?.id,
+        workingHoursLoaded = data.workingHoursLoaded,
+        awaitingPrefillHours = awaitingPrefillHours,
+    )
     LaunchedEffect(
         catalogLoaded,
         selectedService?.id,
@@ -383,15 +454,14 @@ internal fun NovoAgendamentoScreen(
         selectedDate,
         availableSlots,
         selectedEncaixeValid,
+        selectedProfessionalHasHours,
         hoursLoaded,
         permitirEncaixe,
         storeZoneLoaded,
         host.busy,
     ) {
-        if (storeZoneLoaded && !host.busy && catalogLoaded && hoursLoaded &&
-            selectedService != null && selectedProfessional != null && selectedLocalTime != null
-        ) {
-            if (readySlot == null) {
+        if (storeZoneLoaded && !host.busy && catalogLoaded && hoursLoaded && selectedLocalTime != null) {
+            if (!selectedProfessionalHasHours || (selectedService != null && readySlot == null)) {
                 selectedTimeText = ""
             }
         }
@@ -805,6 +875,8 @@ internal fun NovoAgendamentoScreen(
                                 maxLines = Int.MAX_VALUE,
                                 onClick = {
                                     if (host.busy) return@SelectableChip
+                                    suppressServiceAutoSelect = false
+                                    suppressProfessionalAutoSelect = false
                                     serviceId = service.id
                                     encaixeError = null
                                     reserveError = null
@@ -892,11 +964,13 @@ internal fun NovoAgendamentoScreen(
                                     reserveError = null
                                     savingAppointmentId = null
                                     if (professional.id == professionalId && filterByProfessional && activeProfessionals.size > 1) {
+                                        suppressProfessionalAutoSelect = false
                                         professionalId = ""
                                         filterByProfessional = false
                                         serviceId = ""
                                         selectedTimeText = ""
                                     } else {
+                                        suppressProfessionalAutoSelect = false
                                         professionalId = professional.id
                                         filterByProfessional = true
                                         if (selectedService != null && !performs(professional.id, selectedService.id, data.professionalServices)) {
@@ -1141,7 +1215,7 @@ internal fun NovoAgendamentoScreen(
             val trimmedName = limitCatalogName(newClientName).trim()
             val trimmedPhone = limitClientPhone(newClientPhone).trim()
             newClientSaveError = null
-            if (trimmedName.isEmpty()) return
+            if (!hasCatalogNameText(trimmedName)) return
             if (!isValidClientPhone(trimmedPhone)) {
                 newClientPhoneError = true
                 return
@@ -1152,7 +1226,7 @@ internal fun NovoAgendamentoScreen(
             savingNewClientId = createdId
             host.execute {
                 val saveFailure = try {
-                    require(trimmedName.isNotBlank())
+                    require(hasCatalogNameText(trimmedName))
                     // Sobrevive ao giro enquanto grava; na tela recriada, savingNewClientId fecha o diálogo e seleciona o cliente.
                     finishDespiteRotation {
                         db.dao().saveClient(ClientEntity(createdId, trimmedName, trimmedPhone))
@@ -1319,7 +1393,7 @@ internal fun NovoAgendamentoScreen(
                                     Text("Usar esse cliente", style = MaterialTheme.typography.labelLarge)
                                 }
                                 OutlinedButton(
-                                    enabled = !host.busy && newClientName.isNotBlank(),
+                                    enabled = !host.busy && hasCatalogNameText(newClientName),
                                     onClick = { saveNewClient() },
                                     shape = MaterialTheme.shapes.medium,
                                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary),
@@ -1338,7 +1412,7 @@ internal fun NovoAgendamentoScreen(
             confirmButton = {
                 if (duplicateNewClient == null) {
                     TextButton(
-                        enabled = !host.busy && newClientName.isNotBlank(),
+                        enabled = !host.busy && hasCatalogNameText(newClientName),
                         onClick = {
                             if (host.busy) return@TextButton
                             val trimmedPhone = limitClientPhone(newClientPhone).trim()

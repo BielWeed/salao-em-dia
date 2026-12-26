@@ -15,7 +15,10 @@ internal const val DUPLICATE_PROFESSIONAL_NAME_MESSAGE = "Já existe um profissi
 
 private val BARBEARIA_LOCALE_PT_BR: Locale = Locale.forLanguageTag("pt-BR")
 private val CATALOG_COMBINING_DIACRITICS = Regex("\\p{InCombiningDiacriticalMarks}+")
-private val CATALOG_WHITESPACE = Regex("[\\s\\u00A0]+")
+private val CATALOG_WHITESPACE = Regex("[\\s\\u00A0\\u2007\\u202F]+")
+private val CATALOG_INVISIBLE_MARKS = Regex(
+    "[\\u200B-\\u200F\\uFEFF\\u202A-\\u202E\\u2066-\\u2069\\uFE0E\\uFE0F\\u20E3]+",
+)
 private const val STATUS_CONFIRMED = "CONFIRMED"
 
 private val SHORT_WEEKDAYS_UPPER = listOf("Seg", "Ter", "Qua", "Qui", "Sex", "Sáb", "Dom")
@@ -23,9 +26,10 @@ private val SHORT_WEEKDAYS_LOWER = listOf("seg", "ter", "qua", "qui", "sex", "s�
 private val PRICE_WITH_COMMA = Regex("^(\\d+|\\d{1,3}(\\.\\d{3})+),(\\d{1,2})$")
 private val PRICE_WITH_DOT = Regex("^(\\d+)\\.(\\d{1,2})$")
 private val PRICE_INTEGER = Regex("^\\d+$")
-private val REAIS_PREFIX = Regex("^[Rr]\\$[\\s\\u00A0]*")
+private val REAIS_PREFIX = Regex("^[Rr]\\$[\\s\\u00A0\\u2007\\u202F]*")
 
-private fun isCatalogWhitespace(ch: Char): Boolean = ch.isWhitespace() || ch == '\u00A0'
+private fun isCatalogWhitespace(ch: Char): Boolean =
+    ch.isWhitespace() || ch == '\u00A0' || ch == '\u2007' || ch == '\u202F'
 
 /** Formata centavos em reais no padrão do desenho ("R$ 35", "R$ 35,50", "R$ 1.250"). */
 internal fun formatPriceReais(priceCents: Long): String {
@@ -95,14 +99,19 @@ internal fun servicePriceErrorMessage(raw: String): String? = when (parsePriceRe
 }
 
 /**
- * Normaliza nome de serviço/profissional para detecção de duplicidade:
- * colapsa espaços (inclusive nas pontas), remove acentos e ignora maiúsculas/minúsculas.
+ * Normaliza nome de serviço/profissional/cliente para detecção de duplicidade e validação de branco:
+ * remove marcas invisíveis/seletores de variação, colapsa espaços Unicode (inclusive nas pontas),
+ * remove acentos e ignora maiúsculas/minúsculas.
  */
 internal fun normalizeCatalogName(name: String): String {
-    val collapsed = CATALOG_WHITESPACE.replace(name.trim(::isCatalogWhitespace), " ")
+    val withoutInvisible = CATALOG_INVISIBLE_MARKS.replace(name, "")
+    val collapsed = CATALOG_WHITESPACE.replace(withoutInvisible.trim(::isCatalogWhitespace), " ")
     val decomposed = Normalizer.normalize(collapsed, Normalizer.Form.NFD)
     return CATALOG_COMBINING_DIACRITICS.replace(decomposed, "").lowercase(BARBEARIA_LOCALE_PT_BR)
 }
+
+/** Indica se o nome possui conteúdo visível após remover marcas invisíveis/seletores de variação e espaços Unicode. */
+internal fun hasCatalogNameText(name: String): Boolean = normalizeCatalogName(name).isNotEmpty()
 
 /** Indica se já existe outro serviço com o mesmo nome normalizado (ignorando [excludingId] ao editar). */
 internal fun hasDuplicateServiceName(

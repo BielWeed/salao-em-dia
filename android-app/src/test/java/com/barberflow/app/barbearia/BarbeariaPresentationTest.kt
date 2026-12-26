@@ -268,6 +268,72 @@ class BarbeariaPresentationTest {
     }
 
     @Test
+    fun `catalog name normalization strips unicode spaces invisible marks and variation selectors without breaking real emojis or accents`() {
+        assertEquals(3_500L, parsePriceCents("R$\u202F35,00"))
+        assertEquals(3_500L, parsePriceCents("\u2007R$\u202F35,00\u2007"))
+        assertNull(parsePriceCents("\u2007\u202F"))
+        assertNull(parsePriceCents("1\u202F250"))
+
+        val blankInputs = listOf(
+            "",
+            "   ",
+            "\u00A0\u00A0",
+            "\u2007",
+            "\u202F",
+            "\u200B",
+            "\u200C\u200D\u200E\u200F",
+            "\uFEFF",
+            "\u202A\u202B\u202C\u202D\u202E",
+            "\u2066\u2067\u2068\u2069",
+            "\uFE0E\uFE0F\u20E3",
+            " \u00A0\u2007\u202F\u200B\uFEFF\uFE0F\u20E3 ",
+        )
+        for (input in blankInputs) {
+            assertEquals("deveria normalizar para vazio: ${input.map { it.code }}", "", normalizeCatalogName(input))
+            assertFalse("não deveria aceitar nome invisível/vazio: ${input.map { it.code }}", hasCatalogNameText(input))
+        }
+
+        assertTrue(hasCatalogNameText("✂️"))
+        assertTrue(hasCatalogNameText("😀"))
+        assertTrue(hasCatalogNameText("João"))
+        assertEquals("corte", normalizeCatalogName("Corte\u202F"))
+        assertEquals("corte vip", normalizeCatalogName("\u200BCorte\u2007\u202FVIP\uFEFF"))
+        assertEquals("corte \u2702", normalizeCatalogName("Corte ✂️"))
+        assertEquals("corte \u2702", normalizeCatalogName("Corte ✂\uFE0E"))
+        assertEquals("corte \u2702", normalizeCatalogName("Corte ✂"))
+        assertEquals("combo 1", normalizeCatalogName("Combo 1️⃣"))
+        assertEquals("combo 1", normalizeCatalogName("Combo 1\u20E3"))
+        assertEquals("joao", normalizeCatalogName("\u202AJoão\u202C"))
+        assertEquals("joao", normalizeCatalogName("\u2066Joao\u2069"))
+        assertEquals("pezinho", normalizeCatalogName("P\u200Bézinho"))
+
+        val services = listOf(
+            ServiceEntity("s1", "Corte", 30, 3_500L, active = true),
+            ServiceEntity("s2", "Corte ✂", 30, 4_000L, active = true),
+            ServiceEntity("s3", "Combo 1\u20E3", 45, 6_000L, active = true),
+            ServiceEntity("s4", "\u200B", 15, 1_000L, active = true),
+        )
+        assertTrue(hasDuplicateServiceName("Corte\u202F", services))
+        assertTrue(hasDuplicateServiceName("\u200BCorte\u2007", services))
+        assertTrue(hasDuplicateServiceName("Corte ✂️", services))
+        assertTrue(hasDuplicateServiceName("Corte ✂\uFE0E", services))
+        assertTrue(hasDuplicateServiceName("Combo 1️⃣", services))
+        assertFalse(hasDuplicateServiceName("\u200B", services))
+        assertFalse(hasDuplicateServiceName("Corte ✂️", services, excludingId = "s2"))
+
+        val professionals = listOf(
+            ProfessionalEntity("p1", "João", active = true),
+            ProfessionalEntity("p2", "\u00A0\u200B", active = true),
+        )
+        assertTrue(hasDuplicateProfessionalName("João\u202F", professionals))
+        assertTrue(hasDuplicateProfessionalName("\u202AJoao\u202C", professionals))
+        assertTrue(hasDuplicateProfessionalName("\u2066JOÃO\u2069", professionals))
+        assertTrue(hasDuplicateProfessionalName("\uFEFFJoão\u200B", professionals))
+        assertFalse(hasDuplicateProfessionalName("\u00A0\u200B", professionals))
+        assertFalse(hasDuplicateProfessionalName("João\u202F", professionals, excludingId = "p1"))
+    }
+
+    @Test
     fun `price change warning counts only future confirmed appointments with a stored price`() {
         val now = 1_700_000_000_000L
         val appointments = listOf(
