@@ -88,7 +88,7 @@ abstract class BarberWaitingTestBase {
     @Before fun setupBase() = runBlocking {
         context.deleteDatabase(dbName)
         context.getSharedPreferences("messaging_safety", Context.MODE_PRIVATE).edit().clear().commit()
-        settings = MessagingSettings(context).apply { operationalEnabled = true; paused = false; setListenerConnected(true) }
+        settings = MessagingSettings(context, now = { t }).apply { operationalEnabled = true; paused = false; setListenerConnected(true) }
         shadowOf(app).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
         db = Room.databaseBuilder(context, AppDatabase::class.java, dbName).build()
         bindings = ConversationBindings(db, onLeftWaiting = { BarberRequestAlerts(context).ownerReturned(it) })

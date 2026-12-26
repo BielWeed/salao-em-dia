@@ -7,6 +7,10 @@ import java.io.PrintStream
 import java.nio.file.AtomicMoveNotSupportedException
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
+import java.nio.file.attribute.AclEntryPermission
+import java.nio.file.attribute.AclFileAttributeView
+import java.nio.file.attribute.PosixFileAttributeView
+import java.nio.file.attribute.PosixFilePermissions
 import java.security.KeyFactory
 import java.security.KeyPairGenerator
 import java.security.MessageDigest
@@ -178,6 +182,34 @@ class UpdateManifestToolTest {
             File(dir, UpdateKeyVault.PRIVATE_KEY_FILE).exists(),
         )
         assertFalse(File(dir, UpdateKeyVault.PUBLIC_KEY_FILE).exists())
+    }
+
+    @Test
+    fun updateVault_createSetsRestrictedPermissionsOnNewDirAndPrivateKey() {
+        val dir = File(tempFolder.root, "cofre-update-permissoes")
+        UpdateKeyVault(dir).create()
+        val pkFile = File(dir, UpdateKeyVault.PRIVATE_KEY_FILE)
+        val views = dir.toPath().fileSystem.supportedFileAttributeViews()
+
+        if ("posix" in views) {
+            val dirPerms = Files.getFileAttributeView(dir.toPath(), PosixFileAttributeView::class.java)
+                ?.readAttributes()?.permissions()
+            val filePerms = Files.getFileAttributeView(pkFile.toPath(), PosixFileAttributeView::class.java)
+                ?.readAttributes()?.permissions()
+            assertEquals("rwx------", PosixFilePermissions.toString(dirPerms))
+            assertEquals("rw-------", PosixFilePermissions.toString(filePerms))
+        } else if ("acl" in views) {
+            val dirView = Files.getFileAttributeView(dir.toPath(), AclFileAttributeView::class.java)
+            val fileView = Files.getFileAttributeView(pkFile.toPath(), AclFileAttributeView::class.java)
+            val currentUser = System.getProperty("user.name")?.takeIf { it.isNotBlank() }?.let {
+                dir.toPath().fileSystem.userPrincipalLookupService.lookupPrincipalByName(it)
+            }
+            val allowedDir = setOfNotNull(dirView.owner, currentUser)
+            val allowedFile = setOfNotNull(fileView.owner, currentUser)
+            assertTrue(dirView.acl.isNotEmpty() && dirView.acl.all { it.principal() in allowedDir })
+            assertTrue(fileView.acl.isNotEmpty() && fileView.acl.all { it.principal() in allowedFile })
+            assertTrue(fileView.acl.all { AclEntryPermission.DELETE in it.permissions() })
+        }
     }
 
     @Test

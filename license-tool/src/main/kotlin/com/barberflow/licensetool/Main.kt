@@ -90,11 +90,25 @@ internal fun runCli(
     var chavePublica: String? = null
     val positional = mutableListOf<String>()
 
+    var optionsEnded = false
     var index = 0
     while (index < args.size) {
         val arg = args[index]
+        if (optionsEnded) {
+            positional.add(arg)
+            index += 1
+            continue
+        }
         when {
+            arg == "--" -> {
+                optionsEnded = true
+                index += 1
+            }
             arg == "--pasta" -> {
+                if (customDir != null) {
+                    err.println("A opção --pasta foi informada mais de uma vez.")
+                    return 1
+                }
                 if (index + 1 >= args.size || args[index + 1].isBlank() || args[index + 1].startsWith("--")) {
                     err.println("Faltou informar a pasta depois de --pasta.")
                     return 1
@@ -103,6 +117,10 @@ internal fun runCli(
                 index += 2
             }
             arg.startsWith("--pasta=") -> {
+                if (customDir != null) {
+                    err.println("A opção --pasta foi informada mais de uma vez.")
+                    return 1
+                }
                 val path = arg.removePrefix("--pasta=")
                 if (path.isBlank()) {
                     err.println("Faltou informar a pasta depois de --pasta=.")
@@ -112,6 +130,10 @@ internal fun runCli(
                 index += 1
             }
             arg == "--cliente" -> {
+                if (cliente != null) {
+                    err.println("A opção --cliente foi informada mais de uma vez.")
+                    return 1
+                }
                 if (index + 1 >= args.size || args[index + 1].startsWith("--")) {
                     err.println("Faltou informar o nome do cliente depois de --cliente.")
                     return 1
@@ -120,30 +142,58 @@ internal fun runCli(
                 index += 2
             }
             arg.startsWith("--cliente=") -> {
+                if (cliente != null) {
+                    err.println("A opção --cliente foi informada mais de uma vez.")
+                    return 1
+                }
                 cliente = arg.removePrefix("--cliente=")
                 index += 1
             }
             arg == "--teste" -> {
+                if (teste) {
+                    err.println("A opção --teste foi informada mais de uma vez.")
+                    return 1
+                }
                 teste = true
                 index += 1
             }
             arg == "--revisor" -> {
+                if (revisor) {
+                    err.println("A opção --revisor foi informada mais de uma vez.")
+                    return 1
+                }
                 revisor = true
                 index += 1
             }
             arg == "--do-zero" -> {
+                if (doZero) {
+                    err.println("A opção --do-zero foi informada mais de uma vez.")
+                    return 1
+                }
                 doZero = true
                 index += 1
             }
             arg == "--consultar" -> {
+                if (consultar) {
+                    err.println("A opção --consultar foi informada mais de uma vez.")
+                    return 1
+                }
                 consultar = true
                 index += 1
             }
             arg == "--primeira" -> {
+                if (primeira) {
+                    err.println("A opção --primeira foi informada mais de uma vez.")
+                    return 1
+                }
                 primeira = true
                 index += 1
             }
             arg == "--meses" -> {
+                if (mesesRaw != null) {
+                    err.println("A opção --meses foi informada mais de uma vez.")
+                    return 1
+                }
                 if (index + 1 >= args.size || args[index + 1].isBlank() || args[index + 1].startsWith("--")) {
                     err.println("Faltou informar o valor depois de --meses.")
                     return 1
@@ -152,6 +202,10 @@ internal fun runCli(
                 index += 2
             }
             arg.startsWith("--meses=") -> {
+                if (mesesRaw != null) {
+                    err.println("A opção --meses foi informada mais de uma vez.")
+                    return 1
+                }
                 val value = arg.removePrefix("--meses=")
                 if (value.isBlank()) {
                     err.println("Faltou informar o valor depois de --meses=.")
@@ -163,6 +217,21 @@ internal fun runCli(
             arg == "--apk" || arg == "--metadata" || arg == "--url" ||
                 arg == "--dias" || arg == "--anterior" || arg == "--canal" || arg == "--saida" ||
                 arg == "--chave-publica" -> {
+                val alreadySet = when (arg) {
+                    "--apk" -> apkPath != null
+                    "--metadata" -> metadataPath != null
+                    "--url" -> downloadUrl != null
+                    "--dias" -> diasRaw != null
+                    "--anterior" -> anteriorPath != null
+                    "--canal" -> canalPath != null
+                    "--saida" -> saidaPath != null
+                    "--chave-publica" -> chavePublica != null
+                    else -> false
+                }
+                if (alreadySet) {
+                    err.println("A opção $arg foi informada mais de uma vez.")
+                    return 1
+                }
                 if (index + 1 >= args.size || args[index + 1].isBlank() || args[index + 1].startsWith("--")) {
                     err.println("Faltou informar o valor depois de $arg.")
                     return 1
@@ -185,6 +254,21 @@ internal fun runCli(
                 arg.startsWith("--chave-publica=") -> {
                 val eq = arg.indexOf('=')
                 val name = arg.substring(0, eq)
+                val alreadySet = when (name) {
+                    "--apk" -> apkPath != null
+                    "--metadata" -> metadataPath != null
+                    "--url" -> downloadUrl != null
+                    "--dias" -> diasRaw != null
+                    "--anterior" -> anteriorPath != null
+                    "--canal" -> canalPath != null
+                    "--saida" -> saidaPath != null
+                    "--chave-publica" -> chavePublica != null
+                    else -> false
+                }
+                if (alreadySet) {
+                    err.println("A opção $name foi informada mais de uma vez.")
+                    return 1
+                }
                 val value = arg.substring(eq + 1)
                 if (value.isBlank()) {
                     err.println("Faltou informar o valor depois de $name=.")
@@ -366,8 +450,9 @@ internal fun runCli(
     } catch (e: IllegalStateException) {
         err.println(e.message ?: "Não foi possível concluir a operação.")
         1
-    } catch (_: Exception) {
-        err.println("Ocorreu um erro inesperado ao executar a ferramenta.")
+    } catch (e: Exception) {
+        val kind = e.javaClass.simpleName.ifBlank { "Exception" }
+        err.println("Ocorreu um erro inesperado ao executar a ferramenta ($kind).")
         1
     }
 }

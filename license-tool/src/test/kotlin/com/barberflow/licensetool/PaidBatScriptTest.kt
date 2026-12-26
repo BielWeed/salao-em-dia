@@ -81,6 +81,23 @@ class PaidBatScriptTest {
         assertTrue(text.contains("set \"MESES=1\"") && text.contains("set \"MESES=3\"") && text.contains("set \"MESES=6\""))
     }
 
+    @Test
+    fun bat_passesDoubleDashBeforeDeviceCodeAndRejectsLeadingDash() {
+        val text = batText()
+        assertTrue("deve validar prefixo '-' em DEVICE_CODE", text.contains("if \"%DEVICE_CODE:~0,1%\"==\"-\" goto :invalid_code_flag"))
+        val invocations = text.lines().filter { it.contains("com.barberflow.licensetool.MainKt gerar") }
+        assertEquals("esperava as 7 chamadas MainKt gerar", 7, invocations.size)
+        for (line in invocations) {
+            assertTrue("faltou -- antes de DEVICE_CODE: $line", line.contains(" -- \"%DEVICE_CODE%\""))
+            if (line.contains("--cliente")) {
+                assertTrue(
+                    "--cliente precisa vir antes de --: $line",
+                    line.indexOf("--cliente") < line.indexOf(" -- \"%DEVICE_CODE%\""),
+                )
+            }
+        }
+    }
+
     // ---------------------------------------------------------------- o fluxo de verdade (só Windows)
 
     @Test
@@ -190,6 +207,21 @@ class PaidBatScriptTest {
         assertEquals("trial", claimsOf(trial.token())["plan"])
         assertTrue(trial.output, trial.output.contains("0.5.17 ou mais nova"))
         assertEquals(listOf("permanente", "teste"), env.registerRows().map { it[5] })
+    }
+
+    @Test
+    fun run_pastingRevisorFlagAsDeviceCodeNeverGeneratesReviewToken() {
+        val env = windowsEnv()
+        for (option in listOf("1", "2", "3")) {
+            val direct = env.run(option, "--revisor", "")
+            assertEquals("opção $option com --revisor deve falhar com 2", 2, direct.exit)
+            assertFalse("nunca pode gerar token do revisor: ${direct.output}", direct.hasToken())
+
+            val withLeadingSpace = env.run(option, " --revisor", "")
+            assertEquals("opção $option com ' --revisor' deve falhar com 2", 2, withLeadingSpace.exit)
+            assertFalse("nunca pode gerar token com espaço antes de --revisor: ${withLeadingSpace.output}", withLeadingSpace.hasToken())
+        }
+        assertFalse(env.registerFile.exists())
     }
 
     // ---------------------------------------------------------------- apoio

@@ -180,6 +180,7 @@ if not defined DEVICE_CODE goto :invalid_code
 set "DEVICE_CODE=%DEVICE_CODE:"=%"
 set "DEVICE_CODE=%DEVICE_CODE:\=%"
 if not defined DEVICE_CODE goto :invalid_code
+if "%DEVICE_CODE:~0,1%"=="-" goto :invalid_code_flag
 
 set "CLIENTE="
 set /p "CLIENTE=Nome do cliente (opcional, pode so apertar Enter): "
@@ -194,6 +195,13 @@ echo.
 pause
 exit /b 2
 
+:invalid_code_flag
+echo.
+echo Codigo do aparelho invalido. Peca para o cliente copiar de novo em Instalacao ^> Ativacao no app.
+echo.
+pause
+exit /b 2
+
 rem ---- 4. Gerar. A saida (so o codigo de ativacao) vai para um arquivo temporario ----
 :run_tool
 set "OUT_FILE=%TEMP%\sed-ativacao-%RANDOM%-%RANDOM%.tmp"
@@ -201,12 +209,12 @@ echo.
 if "%MODE%"=="trial" goto :run_trial
 if "%MODE%"=="paid" goto :run_paid
 if defined CLIENTE goto :run_with_client
-"%JAVA_EXE%" -Dfile.encoding=UTF-8 -Dstderr.encoding=UTF-8 -cp "%TOOL_LIB%\*" com.barberflow.licensetool.MainKt gerar "%DEVICE_CODE%" > "%OUT_FILE%"
+"%JAVA_EXE%" -Dfile.encoding=UTF-8 -Dstderr.encoding=UTF-8 -cp "%TOOL_LIB%\*" com.barberflow.licensetool.MainKt gerar -- "%DEVICE_CODE%" > "%OUT_FILE%"
 set "TOOL_EXIT=%ERRORLEVEL%"
 goto :run_done
 
 :run_with_client
-"%JAVA_EXE%" -Dfile.encoding=UTF-8 -Dstderr.encoding=UTF-8 -cp "%TOOL_LIB%\*" com.barberflow.licensetool.MainKt gerar "%DEVICE_CODE%" --cliente "%CLIENTE%" > "%OUT_FILE%"
+"%JAVA_EXE%" -Dfile.encoding=UTF-8 -Dstderr.encoding=UTF-8 -cp "%TOOL_LIB%\*" com.barberflow.licensetool.MainKt gerar --cliente "%CLIENTE%" -- "%DEVICE_CODE%" > "%OUT_FILE%"
 set "TOOL_EXIT=%ERRORLEVEL%"
 goto :run_done
 
@@ -214,12 +222,12 @@ rem Teste gratis: a ferramenta escreve avisos (vencimento, teste repetido) no ca
 rem aqui na tela; so o codigo vai para o arquivo temporario e para a area de transferencia.
 :run_trial
 if defined CLIENTE goto :run_trial_with_client
-"%JAVA_EXE%" -Dfile.encoding=UTF-8 -Dstderr.encoding=UTF-8 -cp "%TOOL_LIB%\*" com.barberflow.licensetool.MainKt gerar --teste "%DEVICE_CODE%" > "%OUT_FILE%"
+"%JAVA_EXE%" -Dfile.encoding=UTF-8 -Dstderr.encoding=UTF-8 -cp "%TOOL_LIB%\*" com.barberflow.licensetool.MainKt gerar --teste -- "%DEVICE_CODE%" > "%OUT_FILE%"
 set "TOOL_EXIT=%ERRORLEVEL%"
 goto :run_done
 
 :run_trial_with_client
-"%JAVA_EXE%" -Dfile.encoding=UTF-8 -Dstderr.encoding=UTF-8 -cp "%TOOL_LIB%\*" com.barberflow.licensetool.MainKt gerar --teste "%DEVICE_CODE%" --cliente "%CLIENTE%" > "%OUT_FILE%"
+"%JAVA_EXE%" -Dfile.encoding=UTF-8 -Dstderr.encoding=UTF-8 -cp "%TOOL_LIB%\*" com.barberflow.licensetool.MainKt gerar --teste --cliente "%CLIENTE%" -- "%DEVICE_CODE%" > "%OUT_FILE%"
 set "TOOL_EXIT=%ERRORLEVEL%"
 goto :run_done
 
@@ -230,7 +238,7 @@ rem S gera somando; N gera com --do-zero (conta de hoje); outra resposta pergunt
 :run_paid
 set "CONSULT_FILE=%TEMP%\af-consulta-%RANDOM%-%RANDOM%.tmp"
 set "DO_ZERO_FLAG="
-"%JAVA_EXE%" -Dfile.encoding=UTF-8 -Dstderr.encoding=UTF-8 -cp "%TOOL_LIB%\*" com.barberflow.licensetool.MainKt gerar --meses "%MESES%" --consultar "%DEVICE_CODE%" > "%CONSULT_FILE%"
+"%JAVA_EXE%" -Dfile.encoding=UTF-8 -Dstderr.encoding=UTF-8 -cp "%TOOL_LIB%\*" com.barberflow.licensetool.MainKt gerar --meses "%MESES%" --consultar -- "%DEVICE_CODE%" > "%CONSULT_FILE%"
 set "TOOL_EXIT=%ERRORLEVEL%"
 if not "%TOOL_EXIT%"=="0" goto :consult_error
 
@@ -277,12 +285,12 @@ set "DO_ZERO_FLAG=--do-zero"
 
 :run_paid_generate
 if defined CLIENTE goto :run_paid_with_client
-"%JAVA_EXE%" -Dfile.encoding=UTF-8 -Dstderr.encoding=UTF-8 -cp "%TOOL_LIB%\*" com.barberflow.licensetool.MainKt gerar --meses "%MESES%" %DO_ZERO_FLAG% "%DEVICE_CODE%" > "%OUT_FILE%"
+"%JAVA_EXE%" -Dfile.encoding=UTF-8 -Dstderr.encoding=UTF-8 -cp "%TOOL_LIB%\*" com.barberflow.licensetool.MainKt gerar --meses "%MESES%" %DO_ZERO_FLAG% -- "%DEVICE_CODE%" > "%OUT_FILE%"
 set "TOOL_EXIT=%ERRORLEVEL%"
 goto :run_done
 
 :run_paid_with_client
-"%JAVA_EXE%" -Dfile.encoding=UTF-8 -Dstderr.encoding=UTF-8 -cp "%TOOL_LIB%\*" com.barberflow.licensetool.MainKt gerar --meses "%MESES%" %DO_ZERO_FLAG% "%DEVICE_CODE%" --cliente "%CLIENTE%" > "%OUT_FILE%"
+"%JAVA_EXE%" -Dfile.encoding=UTF-8 -Dstderr.encoding=UTF-8 -cp "%TOOL_LIB%\*" com.barberflow.licensetool.MainKt gerar --meses "%MESES%" %DO_ZERO_FLAG% --cliente "%CLIENTE%" -- "%DEVICE_CODE%" > "%OUT_FILE%"
 set "TOOL_EXIT=%ERRORLEVEL%"
 goto :run_done
 

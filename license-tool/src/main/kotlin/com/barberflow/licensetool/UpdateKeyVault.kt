@@ -58,7 +58,7 @@ class UpdateKeyVault internal constructor(
             )
         }
 
-        Files.createDirectories(dir.toPath())
+        VaultFileSecurity.createRestrictedDirectory(dir.toPath())
 
         val pair = KeyPairGenerator.getInstance("EC").apply {
             initialize(ECGenParameterSpec("secp256r1"))
@@ -67,12 +67,7 @@ class UpdateKeyVault internal constructor(
         val publicBase64 = Base64.getEncoder().encodeToString(pair.public.encoded)
         val privateBytes = pair.private.encoded
         try {
-            Files.write(
-                privateKeyFile.toPath(),
-                privateBytes,
-                StandardOpenOption.CREATE_NEW,
-                StandardOpenOption.WRITE,
-            )
+            VaultFileSecurity.writeRestrictedNewFile(privateKeyFile.toPath(), privateBytes)
         } catch (_: FileAlreadyExistsException) {
             throw IllegalStateException(
                 "Já existe uma chave de atualização nesta pasta (${dir.absolutePath}). Por segurança, nada foi substituído.",

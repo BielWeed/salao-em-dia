@@ -50,6 +50,9 @@ import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.LocalTime
 import java.time.ZoneId
+import java.time.ZoneOffset
+import java.time.format.DateTimeFormatter
+import java.util.Locale
 import java.util.TimeZone
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -148,11 +151,15 @@ class DateTimeEdgeDefectsTest : ShellHarness() {
         val previousTimeZone = TimeZone.getDefault()
         val warning =
             "A resposta para João já foi gravada na agenda, mas não foi enviada. Confira a conversa no WhatsApp."
-        // 2020-06-15T02:30:00Z:
-        // - no fuso do aparelho (UTC): 15/06 às 02:30
-        // - em America/Rio_Branco (UTC-5): 14/06 às 21:30
-        // - em America/Noronha (UTC-2): 15/06 às 00:30
-        val recordedAt = Instant.parse("2020-06-15T02:30:00Z").toEpochMilli()
+        // Ontem às 02:30 UTC (sempre dentro do TTL de 7 dias dos avisos dispensados):
+        // - no fuso do aparelho (UTC): utcDay às 02:30
+        // - em America/Rio_Branco (UTC-5): acreDay às 21:30
+        // - em America/Noronha (UTC-2): utcDay às 00:30
+        val utcDate = LocalDate.now(ZoneOffset.UTC).minusDays(1)
+        val recordedAt = utcDate.atTime(2, 30).toInstant(ZoneOffset.UTC).toEpochMilli()
+        val ddMm = DateTimeFormatter.ofPattern("dd/MM", Locale.ROOT)
+        val utcDay = utcDate.format(ddMm)
+        val acreDay = utcDate.minusDays(1).format(ddMm)
         try {
             TimeZone.setDefault(TimeZone.getTimeZone("UTC"))
             settings.clearLocalData()
@@ -164,28 +171,28 @@ class DateTimeEdgeDefectsTest : ShellHarness() {
             }
 
             val activity = launch(AppNavigationState().navigate(Destination.InstalacaoItem(InstallItem.FUNCIONAMENTO)))
-            activity.shows("Último aviso do robô", "Atual: Acre", warning, "14/06 às 21:30")
-            activity.doesNotShow("15/06 às 02:30")
+            activity.shows("Último aviso do robô", "Atual: Acre", warning, "$acreDay às 21:30")
+            activity.doesNotShow("$utcDay às 02:30")
 
             activity.click("Ferramentas de suporte")
             activity.shows("Saúde do sistema", "Estado atualizado localmente.")
-            awaitCondition("esperava '14/06 às 21:30' no cartão de Funcionamento e no HealthPanel") {
-                texts(activity).count { it == "14/06 às 21:30" } == 2
+            awaitCondition("esperava '$acreDay às 21:30' no cartão de Funcionamento e no HealthPanel") {
+                texts(activity).count { it == "$acreDay às 21:30" } == 2
             }
-            activity.shows("14/06 21:30:00 Android desligou o ouvinte")
-            activity.doesNotShow("15/06 às 02:30", "15/06 02:30:00 Android desligou o ouvinte")
+            activity.shows("$acreDay 21:30:00 Android desligou o ouvinte")
+            activity.doesNotShow("$utcDay às 02:30", "$utcDay 02:30:00 Android desligou o ouvinte")
 
             // Trocar o fuso da barbearia para Fernando de Noronha deve atualizar ambos juntos.
             activity.click("Fernando de Noronha")
             activity.click("Salvar horário")
             activity.shows("Atual: Fernando de Noronha")
-            awaitCondition("esperava '15/06 às 00:30' em ambos os cartões após trocar o fuso") {
-                texts(activity).count { it == "15/06 às 00:30" } == 2
+            awaitCondition("esperava '$utcDay às 00:30' em ambos os cartões após trocar o fuso") {
+                texts(activity).count { it == "$utcDay às 00:30" } == 2
             }
             awaitCondition("esperava o diário do robô atualizado para Fernando de Noronha") {
-                texts(activity).any { it == "15/06 00:30:00 Android desligou o ouvinte" }
+                texts(activity).any { it == "$utcDay 00:30:00 Android desligou o ouvinte" }
             }
-            activity.doesNotShow("15/06 às 02:30", "14/06 às 21:30", "14/06 21:30:00 Android desligou o ouvinte")
+            activity.doesNotShow("$utcDay às 02:30", "$acreDay às 21:30", "$acreDay 21:30:00 Android desligou o ouvinte")
         } finally {
             settings.clearLocalData()
             context.getSharedPreferences("robot_diary", Context.MODE_PRIVATE).edit().clear().commit()

@@ -184,16 +184,15 @@ object KeepAlive {
         }
         val settings = MessagingSettings(app)
         val watchState = RobotWatchState(app)
-        val recorded = watchState.recordKeepAliveFailure(
-            "${failure.javaClass.simpleName}: ${failure.message.orEmpty()}",
-        )
+        val failureKind = failure.javaClass.simpleName.ifBlank { "Exception" }
+        val recorded = watchState.recordKeepAliveFailure(failureKind)
         // Lê sem `operationalLock` nem liberação horária com `.commit()` na thread principal; lê o limite da hora
         // antes de `pausedAsStored` para não perder uma expiração concorrente.
         val hourlyPause = settings.pausedOnlyForHourlyLimitAsStored
         watchState.keepAliveStartRefused =
             settings.operationalEnabled && (!settings.pausedAsStored || hourlyPause)
         if (recorded) {
-            Log.w(TAG, "modo robô ligado recusado: ${failure.javaClass.simpleName}")
+            Log.w(TAG, "modo robô ligado recusado: $failureKind")
         }
         return false
     }

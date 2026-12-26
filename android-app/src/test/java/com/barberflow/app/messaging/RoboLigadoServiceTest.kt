@@ -386,6 +386,32 @@ class RoboLigadoServiceTest {
         assertNull(RobotWatchState(context).keepAliveFailure)
     }
 
+    @Test fun `KeepAlive and RoboLigadoService record only exception simpleName without raw message and fallback for anonymous exception`() {
+        val state = RobotWatchState(context)
+        val secretMsg = "segredo-cliente-joao-11999998888"
+
+        KeepAlive.starter = { _, _ -> throw IllegalStateException(secretMsg) }
+        assertFalse(KeepAlive.start(context))
+        assertEquals("IllegalStateException", state.keepAliveFailure)
+        assertFalse(state.keepAliveFailure!!.contains(secretMsg))
+
+        val anonymous = object : RuntimeException(secretMsg) {}
+        KeepAlive.starter = { _, _ -> throw anonymous }
+        assertFalse(KeepAlive.start(context))
+        assertEquals("Exception", state.keepAliveFailure)
+        assertFalse(state.keepAliveFailure!!.contains(secretMsg))
+
+        RoboLigadoService.foregroundStarter = { _, _, _, _ -> throw SecurityException(secretMsg) }
+        assertEquals(Service.START_NOT_STICKY, service().onStartCommand(Intent(), 0, 1))
+        assertEquals("SecurityException", state.keepAliveFailure)
+        assertFalse(state.keepAliveFailure!!.contains(secretMsg))
+
+        RoboLigadoService.foregroundStarter = { _, _, _, _ -> throw object : RuntimeException(secretMsg) {} }
+        assertEquals(Service.START_NOT_STICKY, service().onStartCommand(Intent(), 0, 2))
+        assertEquals("Exception", state.keepAliveFailure)
+        assertFalse(state.keepAliveFailure!!.contains(secretMsg))
+    }
+
     @Test fun `stop stops the service and respects the flag`() {
         KeepAlive.stop(context)
         assertNotNull(shadowOf(RuntimeEnvironment.getApplication()).nextStoppedService)

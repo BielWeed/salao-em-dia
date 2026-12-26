@@ -2040,7 +2040,7 @@ class OperationalMessageProcessorTest {
     }
 
     @Test fun `dismissed notification during pacing after confirmation records barber warning while new balloon does not`() = runBlocking {
-        val settings = MessagingSettings(context).apply {
+        val settings = MessagingSettings(context, now = { clock }).apply {
             setListenerConnected(false)
             clearLocalData()
             operationalEnabled = true
@@ -2160,7 +2160,7 @@ class OperationalMessageProcessorTest {
     }
 
     @Test fun `three-failure pause diagnostic survives later paused message and dismissed confirmation survives other client sent`() = runBlocking {
-        val settings = MessagingSettings(context).apply {
+        val settings = MessagingSettings(context, now = { clock }).apply {
             setListenerConnected(false)
             clearLocalData()
             operationalEnabled = true
@@ -2461,7 +2461,8 @@ class OperationalMessageProcessorTest {
     }
 
     @Test fun `failed confirmation records unsent barber warning once while uncertain confirmation relies on uncertain outbox alert`() = runBlocking {
-        val settings = MessagingSettings(context).apply {
+        var procClock = clock
+        val settings = MessagingSettings(context, now = { procClock }).apply {
             setListenerConnected(false)
             clearLocalData()
             operationalEnabled = true
@@ -2522,7 +2523,10 @@ class OperationalMessageProcessorTest {
                 override suspend fun send(conversationId: String, body: String) =
                     SendResult.Unavailable("Sem ação de resposta compatível")
             }
-            fun procBAt(at: Long) = OperationalMessageProcessor(db, unavailableAdapter, { true }, now = { at }, settings = settings)
+            fun procBAt(at: Long): OperationalMessageProcessor {
+                procClock = at
+                return OperationalMessageProcessor(db, unavailableAdapter, { true }, now = { at }, settings = settings)
+            }
             val unavailBatch = batchB(
                 event("n5-unavail-confirm", "1", time = clock - 1),
                 event("n5-unavail-extra", "obrigado", time = clock),
@@ -2582,7 +2586,7 @@ class OperationalMessageProcessorTest {
     }
 
     @Test fun `unavailable confirmation after dismissal between gate and send records warning`() = runBlocking {
-        val settings = MessagingSettings(context).apply {
+        val settings = MessagingSettings(context, now = { clock }).apply {
             setListenerConnected(false)
             clearLocalData()
             operationalEnabled = true

@@ -1,0 +1,406 @@
+package com.barberflow.licensetool
+
+import java.nio.file.Files
+import java.nio.file.NoSuchFileException
+import java.nio.file.Path
+import java.util.Locale
+
+/**
+ * Leitor CSV em streaming para `registro.csv`, compartilhado por [PaidRegisterReader] e [TrialRegisterReader].
+ *
+ * - Quando a primeira linha não vazia contém cabeçalho com `codigo_ativacao` ou `token`
+ *   (separador `,`, `;` ou `\t`, respeitando BOM UTF-8/UTF-16 e aspas RFC 4180 inclusive
+ *   células multilinha), lê o token EXCLUSIVAMENTE da coluna de token — nunca varre `cliente`
+ *   nem o restante da linha. Cabeçalho ambíguo (coluna repetida) ou aspas não fechadas no EOF
+ *   falham fechados ([ScanOutcome.Unreadable]).
+ * - Arquivos sem cabeçalho reconhecível (apenas para compatibilidade com formatos legados sem
+ *   cabeçalho em testes): se uma linha tiver 5 ou mais colunas, lê apenas a coluna 4 (posição
+ *   padrão de `codigo_ativacao` no `KeyVault`); linhas com 1 a 4 colunas fazem varredura nas células.
+ */
+internal object RegisterCsvReader {
+    private const val MAX_FILE_BYTES = 16L * 1024 * 1024
+    private const val MAX_LINE_CHARS = 200_000
+    private const val MAX_TOKEN_CHARS = 16_384
+    private const val READ_BUFFER_BYTES = 16 * 1024
+    private const val KEY_VAULT_TOKEN_COLUMN_INDEX = 4
+    private const val KEY_VAULT_MIN_COLUMNS = 5
+
+    private val TOKEN_REGEX = Regex(
+        "${TrialRegisterReader.TOKEN_PREFIX}[A-Za-z0-9_-]*\\.[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+",
+    )
+    private val EXACT_TOKEN_REGEX = Regex(
+        "^${TrialRegisterReader.TOKEN_PREFIX}[A-Za-z0-9_-]*\\.[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+$",
+    )
+
+    sealed class ScanOutcome {
+        object Missing : ScanOutcome()
+        object Unreadable : ScanOutcome()
+        data class Completed(val skippedLongLine: Boolean) : ScanOutcome()
+    }
+
+    private enum class Mode { DETECTING, HEADER, HEADERLESS }
+
+    fun scanTokens(
+        file: Path,
+        failOnLongLine: Boolean,
+        failOnOversizedToken: Boolean,
+        onToken: (String) -> Unit,
+    ): ScanOutcome {
+        val input = try {
+            if (Files.size(file) > MAX_FILE_BYTES) return ScanOutcome.Unreadable
+            Files.newInputStream(file)
+        } catch (_: NoSuchFileException) {
+            return ScanOutcome.Missing
+        } catch (_: Exception) {
+            return ScanOutcome.Unreadable
+        }
+
+        val state = ScannerState(failOnLongLine, failOnOversizedToken, onToken)
+        return try {
+            input.use { stream ->
+                val buffer = ByteArray(READ_BUFFER_BYTES)
+                var totalBytes = 0L
+                while (true) {
+                    val read = stream.read(buffer)
+                    if (read == -1) break
+                    totalBytes += read
+                    if (totalBytes > MAX_FILE_BYTES) return ScanOutcome.Unreadable
+                    for (i in 0 until read) {
+                        val b = buffer[i]
+                        // Os NULs saem sem boxing para o arquivo "Unicode" do Excel (UTF-16) virar ASCII.
+                        if (b == 0.toByte()) continue
+                        if (!state.feed((b.toInt() and 0xFF).toChar())) {
+                            return ScanOutcome.Unreadable
+                        }
+                    }
+                }
+            }
+            if (!state.finish()) ScanOutcome.Unreadable else ScanOutcome.Completed(state.skippedLongLine)
+        } catch (_: Exception) {
+            ScanOutcome.Unreadable
+        }
+    }
+
+    private class ScannerState(
+        private val failOnLongLine: Boolean,
+        private val failOnOversizedToken: Boolean,
+        private val onToken: (String) -> Unit,
+    ) {
+        private var mode = Mode.DETECTING
+        private var delimiter: Char? = null
+        private var tokenColIndex = -1
+        private var skipNextLf = false
+        var skippedLongLine = false
+            private set
+
+        // Fase DETECTING / HEADERLESS (linhas físicas).
+        private val line = StringBuilder()
+        private var inLongLine = false
+
+        // Fase HEADER (registros lógicos RFC 4180).
+        private var inQuotes = false
+        private var pendingQuote = false
+        private var atFieldStart = true
+        private var cellIndex = 0
+        private var rowChars = 0
+        private var rowLong = false
+        private val tokenCell = StringBuilder()
+        private var tokenCellOverflow = false
+
+        fun feed(ch: Char): Boolean {
+            if (mode == Mode.HEADER) {
+                return feedHeader(ch)
+            }
+            if (skipNextLf) {
+                skipNextLf = false
+                if (ch == '\n') return true
+            }
+            if (ch == '\r' || ch == '\n') {
+                if (ch == '\r') skipNextLf = true
+                if (!inLongLine && line.isNotEmpty()) {
+                    val content = line.toString()
+                    line.setLength(0)
+                    if (!handlePhysicalLine(content)) return false
+                }
+                inLongLine = false
+                return true
+            }
+            if (inLongLine) return true
+            if (line.length >= MAX_LINE_CHARS) {
+                if (failOnLongLine) return false
+                skippedLongLine = true
+                inLongLine = true
+                line.setLength(0)
+                return true
+            }
+            line.append(ch)
+            return true
+        }
+
+        fun finish(): Boolean {
+            if (mode == Mode.HEADER) {
+                if (pendingQuote) {
+                    inQuotes = false
+                    pendingQuote = false
+                }
+                if (inQuotes) return false
+                if (!rowLong && rowChars > 0) {
+                    return evaluateTokenCell()
+                }
+                return true
+            }
+            if (!inLongLine && line.isNotEmpty()) {
+                val content = line.toString()
+                line.setLength(0)
+                return handlePhysicalLine(content)
+            }
+            return true
+        }
+
+        private fun handlePhysicalLine(rawLine: String): Boolean {
+            if (mode == Mode.DETECTING) {
+                val clean = stripRawBom(rawLine)
+                if (clean.isEmpty()) return true
+                val detected = detectDelimiter(clean)
+                delimiter = detected
+                if (detected != null) {
+                    val headerCells = parseCsvLine(clean, detected).map { it.trim().lowercase(Locale.ROOT) }
+                    val primary = headerCells.indices.filter { headerCells[it] == "codigo_ativacao" }
+                    val fallback = headerCells.indices.filter { headerCells[it] == "token" }
+                    when {
+                        primary.size > 1 -> return false
+                        primary.size == 1 -> {
+                            tokenColIndex = primary[0]
+                            mode = Mode.HEADER
+                            return true
+                        }
+                        fallback.size > 1 -> return false
+                        fallback.size == 1 -> {
+                            tokenColIndex = fallback[0]
+                            mode = Mode.HEADER
+                            return true
+                        }
+                    }
+                }
+                mode = Mode.HEADERLESS
+                return processHeaderlessLine(clean)
+            }
+            return processHeaderlessLine(rawLine)
+        }
+
+        private fun feedHeader(ch: Char): Boolean {
+            if (skipNextLf) {
+                skipNextLf = false
+                if (!inQuotes && ch == '\n') return true
+            }
+            if (pendingQuote) {
+                if (ch == '"') {
+                    pendingQuote = false
+                    return appendHeaderChar('"')
+                }
+                inQuotes = false
+                pendingQuote = false
+            }
+            if (inQuotes) {
+                if (ch == '"') {
+                    pendingQuote = true
+                    return true
+                }
+                return appendHeaderChar(ch)
+            }
+            return when {
+                ch == '\r' || ch == '\n' -> {
+                    if (ch == '\r') skipNextLf = true
+                    val ok = if (!rowLong && rowChars > 0) evaluateTokenCell() else true
+                    resetHeaderRow()
+                    ok
+                }
+                ch == delimiter -> {
+                    rowChars++
+                    if (rowChars > MAX_LINE_CHARS) {
+                        if (failOnLongLine) return false
+                        skippedLongLine = true
+                        rowLong = true
+                        tokenCell.setLength(0)
+                    }
+                    cellIndex++
+                    atFieldStart = true
+                    true
+                }
+                ch == '"' && atFieldStart -> {
+                    rowChars++
+                    if (rowChars > MAX_LINE_CHARS) {
+                        if (failOnLongLine) return false
+                        skippedLongLine = true
+                        rowLong = true
+                        tokenCell.setLength(0)
+                    }
+                    inQuotes = true
+                    atFieldStart = false
+                    true
+                }
+                else -> {
+                    atFieldStart = false
+                    appendHeaderChar(ch)
+                }
+            }
+        }
+
+        private fun appendHeaderChar(ch: Char): Boolean {
+            rowChars++
+            if (rowChars > MAX_LINE_CHARS) {
+                if (failOnLongLine) return false
+                skippedLongLine = true
+                rowLong = true
+                tokenCell.setLength(0)
+                return true
+            }
+            if (!rowLong && cellIndex == tokenColIndex) {
+                if (tokenCell.isEmpty() && ch.isWhitespace()) return true
+                if (tokenCell.length <= MAX_TOKEN_CHARS) {
+                    tokenCell.append(ch)
+                } else if (!ch.isWhitespace()) {
+                    tokenCellOverflow = true
+                }
+            }
+            return true
+        }
+
+        private fun resetHeaderRow() {
+            inQuotes = false
+            pendingQuote = false
+            atFieldStart = true
+            cellIndex = 0
+            rowChars = 0
+            rowLong = false
+            tokenCell.setLength(0)
+            tokenCellOverflow = false
+        }
+
+        private fun evaluateTokenCell(): Boolean {
+            val candidate = tokenCell.toString().trimEnd()
+            if (tokenCellOverflow || candidate.length > MAX_TOKEN_CHARS) {
+                if (failOnOversizedToken && candidate.startsWith(TrialRegisterReader.TOKEN_PREFIX)) {
+                    return false
+                }
+                return true
+            }
+            if (candidate.isNotEmpty() && EXACT_TOKEN_REGEX.matches(candidate)) {
+                onToken(candidate)
+            }
+            return true
+        }
+
+        private fun processHeaderlessLine(text: String): Boolean {
+            val delim = delimiter
+            if (delim != null) {
+                val cells = parseCsvLine(text, delim)
+                if (cells.size >= KEY_VAULT_MIN_COLUMNS) {
+                    val candidate = cells[KEY_VAULT_TOKEN_COLUMN_INDEX].trim()
+                    if (candidate.length > MAX_TOKEN_CHARS) {
+                        if (failOnOversizedToken && candidate.startsWith(TrialRegisterReader.TOKEN_PREFIX)) {
+                            return false
+                        }
+                        return true
+                    }
+                    if (EXACT_TOKEN_REGEX.matches(candidate)) {
+                        onToken(candidate)
+                    }
+                    return true
+                }
+                for (cell in cells) {
+                    if (!scanRegexInText(cell)) return false
+                }
+                return true
+            }
+            return scanRegexInText(text)
+        }
+
+        private fun scanRegexInText(text: String): Boolean {
+            for (match in TOKEN_REGEX.findAll(text)) {
+                val token = match.value
+                if (token.length > MAX_TOKEN_CHARS) {
+                    if (failOnOversizedToken) return false
+                    continue
+                }
+                onToken(token)
+            }
+            return true
+        }
+    }
+
+    private fun stripRawBom(value: String): String = when {
+        value.startsWith("\u00EF\u00BB\u00BF") -> value.substring(3)
+        value.startsWith("\u00FF\u00FE") -> value.substring(2)
+        value.startsWith("\u00FE\u00FF") -> value.substring(2)
+        else -> value
+    }
+
+    private fun detectDelimiter(line: String): Char? {
+        var commas = 0
+        var semicolons = 0
+        var tabs = 0
+        var inQuotes = false
+        var i = 0
+        while (i < line.length) {
+            val ch = line[i]
+            when {
+                ch == '"' && inQuotes && i + 1 < line.length && line[i + 1] == '"' -> i++
+                ch == '"' -> inQuotes = !inQuotes
+                !inQuotes && ch == ',' -> commas++
+                !inQuotes && ch == ';' -> semicolons++
+                !inQuotes && ch == '\t' -> tabs++
+            }
+            i++
+        }
+        val best = maxOf(commas, semicolons, tabs)
+        if (best == 0) return null
+        return when (best) {
+            commas -> ','
+            semicolons -> ';'
+            else -> '\t'
+        }
+    }
+
+    private fun parseCsvLine(line: String, delimiter: Char): List<String> {
+        val cells = ArrayList<String>()
+        val cell = StringBuilder()
+        var inQuotes = false
+        var atFieldStart = true
+        var pendingQuote = false
+        var i = 0
+        while (i < line.length) {
+            val ch = line[i]
+            if (pendingQuote) {
+                if (ch == '"') {
+                    cell.append('"')
+                    pendingQuote = false
+                    i++
+                    continue
+                }
+                inQuotes = false
+                pendingQuote = false
+            }
+            when {
+                inQuotes && ch == '"' -> pendingQuote = true
+                inQuotes -> cell.append(ch)
+                ch == '"' && atFieldStart -> {
+                    inQuotes = true
+                    atFieldStart = false
+                }
+                ch == delimiter -> {
+                    cells.add(cell.toString())
+                    cell.setLength(0)
+                    atFieldStart = true
+                }
+                else -> {
+                    atFieldStart = false
+                    cell.append(ch)
+                }
+            }
+            i++
+        }
+        cells.add(cell.toString())
+        return cells
+    }
+}

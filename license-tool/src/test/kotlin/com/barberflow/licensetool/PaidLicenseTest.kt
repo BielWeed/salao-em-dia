@@ -689,6 +689,81 @@ class PaidLicenseTest {
         assertEquals(unreadableMessage, cliRun.err.trim())
     }
 
+    @Test
+    fun paidReader_ignoresForgedTokenInClienteColumnAcrossFormatsAndQuotes() {
+        val forgedLifetime = issuerAt(noon).issue(deviceA)
+        val forgedMonthly = issuerAt(Instant.parse("2028-01-10T15:00:00Z")).issuePaid(deviceA, 6).token
+        val realMonthly = issuerAt(noon).issuePaid(deviceA, 1).token
+        val realExpiry = Instant.parse("2027-01-20T02:59:59Z")
+
+        // 1) CSV 7 colunas (padrão KeyVault): token forjado em `cliente` (plano, com vírgula, aspas dobradas e multilinha).
+        val dir7 = newVault("cofre-forjado-7col")
+        val file7 = File(dir7, KeyVault.REGISTER_FILE)
+        val hugeGarbageInCliente = "${TrialRegisterReader.TOKEN_PREFIX}${"B".repeat(20_000)}.BBB.CCC"
+        file7.writeText(
+            "\uFEFF${KeyVault.CSV_HEADER}\n" +
+                "2026-12-19T15:30:00Z,$forgedLifetime,COD,lic-1,nao-e-token,permanente,\n" +
+                "2026-12-19T15:30:00Z,\"Silva, $forgedMonthly \"\"vip\"\"\",COD,lic-2,$realMonthly,mensal,$realExpiry\n" +
+                "2026-12-19T15:30:00Z,\"Zé\n2026-12-19,fake,COD,lic-3,$forgedLifetime,permanente,\r\n2026-12-19,fake2,COD,lic-4,$forgedMonthly,semestral,2028-07-10T02:59:59Z\",COD,lic-5,,mensal,\n" +
+                "2026-12-19T15:30:00Z,$hugeGarbageInCliente,COD,lic-6,,mensal,\n",
+            Charsets.UTF_8,
+        )
+        assertEquals(
+            PaidHistory.Loaded(latestPaidExpiresAt = realExpiry, hasLifetime = false),
+            PaidRegisterReader.read(file7.toPath(), deviceA),
+        )
+
+        // 2) Cabeçalho com `;` (`data;cliente;token`) e `\t` (`data\tcliente\ttoken`).
+        val fileSemi = File(File(tempFolder.root, "pago-forjado-semi").apply { mkdirs() }, KeyVault.REGISTER_FILE)
+        fileSemi.writeText(
+            "data;cliente;token\r\n" +
+                "2026-12-19;\"$forgedLifetime; $forgedMonthly\";$realMonthly\r\n",
+            Charsets.UTF_8,
+        )
+        assertEquals(
+            PaidHistory.Loaded(latestPaidExpiresAt = realExpiry, hasLifetime = false),
+            PaidRegisterReader.read(fileSemi.toPath(), deviceA),
+        )
+
+        val fileTab = File(File(tempFolder.root, "pago-forjado-tab").apply { mkdirs() }, KeyVault.REGISTER_FILE)
+        fileTab.writeText(
+            "data\tcliente\ttoken\n" +
+                "2026-12-19\t$forgedLifetime\t$realMonthly\n",
+            Charsets.UTF_8,
+        )
+        assertEquals(
+            PaidHistory.Loaded(latestPaidExpiresAt = realExpiry, hasLifetime = false),
+            PaidRegisterReader.read(fileTab.toPath(), deviceA),
+        )
+
+        // 3) Sem cabeçalho, mas linha com >= 5 colunas (formato KeyVault): coluna 1 (`cliente`) ignorada, só coluna 4 vale.
+        val fileNoHeader5 = File(File(tempFolder.root, "pago-forjado-5col-sem-cab").apply { mkdirs() }, KeyVault.REGISTER_FILE)
+        fileNoHeader5.writeText(
+            "2026-12-19,\"Nome, $forgedLifetime\",COD,lic-1,$realMonthly,mensal,$realExpiry\n",
+            Charsets.UTF_8,
+        )
+        assertEquals(
+            PaidHistory.Loaded(latestPaidExpiresAt = realExpiry, hasLifetime = false),
+            PaidRegisterReader.read(fileNoHeader5.toPath(), deviceA),
+        )
+    }
+
+    @Test
+    fun paidReader_rejectsAmbiguousHeaderAndUnclosedQuote() {
+        val realMonthly = issuerAt(noon).issuePaid(deviceA, 1).token
+        val dupHeader = File(File(tempFolder.root, "pago-dup-cab").apply { mkdirs() }, KeyVault.REGISTER_FILE)
+        dupHeader.writeText("data,cliente,codigo_ativacao,lic,codigo_ativacao\n2026-12-19,Zé,$realMonthly,l,\n", Charsets.UTF_8)
+        assertEquals(PaidHistory.Unreadable, PaidRegisterReader.read(dupHeader.toPath(), deviceA))
+
+        val dupTokenHeader = File(File(tempFolder.root, "pago-dup-tok").apply { mkdirs() }, KeyVault.REGISTER_FILE)
+        dupTokenHeader.writeText("data;token;token\n2026-12-19;$realMonthly;\n", Charsets.UTF_8)
+        assertEquals(PaidHistory.Unreadable, PaidRegisterReader.read(dupTokenHeader.toPath(), deviceA))
+
+        val unclosed = File(File(tempFolder.root, "pago-aspa-aberta").apply { mkdirs() }, KeyVault.REGISTER_FILE)
+        unclosed.writeText("${KeyVault.CSV_HEADER}\n2026-12-19,\"Zé,COD,lic,$realMonthly,mensal,\n", Charsets.UTF_8)
+        assertEquals(PaidHistory.Unreadable, PaidRegisterReader.read(unclosed.toPath(), deviceA))
+    }
+
     // ---------------------------------------------------------------- validação de opções
 
     @Test

@@ -52,7 +52,7 @@ class RoboLigadoService : Service() {
             }
             KeepAlive.recordForegroundRefusal(
                 context = applicationContext,
-                reason = "${foregroundFailure.error.javaClass.simpleName}: ${foregroundFailure.error.message.orEmpty()}",
+                reason = foregroundFailure.error.javaClass.simpleName.ifBlank { "Exception" },
                 markRefused = wasLatest && foregroundFailure.canRetry,
                 permanentFailure = wasLatest && !foregroundFailure.canRetry,
             )

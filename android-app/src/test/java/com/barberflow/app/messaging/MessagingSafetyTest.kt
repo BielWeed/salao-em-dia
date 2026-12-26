@@ -10,6 +10,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowLog
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [28])
@@ -278,7 +279,8 @@ class MessagingSafetyTest {
     }
 
     @Test fun `dismissed confirmation warning persists across later sent replies and clears only on acknowledge`() {
-        val settings = MessagingSettings(context).apply {
+        val clock = 1_700_000_003_000L
+        val settings = MessagingSettings(context, now = { clock }).apply {
             operationalEnabled = true
             paused = false
         }
@@ -308,7 +310,7 @@ class MessagingSafetyTest {
                 DismissedConfirmationWarning(warningMaria, 1_700_000_002_000L),
                 DismissedConfirmationWarning(warningJoao, 1_700_000_001_000L),
             ),
-            MessagingSettings(context).dismissedConfirmationWarnings,
+            MessagingSettings(context, now = { clock }).dismissedConfirmationWarnings,
         )
 
         // Só some quando o barbeiro toca "Já conferi" (clearDismissedConfirmationWarnings).
@@ -323,6 +325,151 @@ class MessagingSafetyTest {
         assertTrue(settings.dismissedConfirmationWarnings.isEmpty())
         assertEquals("Nenhum evento", settings.lastDiagnostic)
         assertEquals(0L, settings.lastDiagnosticAt)
+    }
+
+    @Test fun `dismissed confirmation warnings are encrypted at rest with fresh IV and no plaintext PII`() {
+        val prefs = context.getSharedPreferences("messaging_safety", Context.MODE_PRIVATE)
+        val clock = 1_700_000_000_000L
+        val settings = MessagingSettings(context, now = { clock })
+        val warning = "A resposta para Cliente Secreto já foi gravada na agenda, mas não foi enviada. Confira a conversa no WhatsApp."
+
+        settings.recordDismissedConfirmationWarning(warning, clock)
+        val storedFirst = requireNotNull(prefs.getString("op_dismissed_confirmations", null))
+        assertTrue("valor gravado deve estar cifrado", storedFirst.startsWith(MessagingSettings.DISMISSED_ENCRYPTED_PREFIX))
+        assertFalse("nome do cliente não pode aparecer em texto claro", storedFirst.contains("Cliente Secreto"))
+        assertEquals(
+            listOf(DismissedConfirmationWarning(warning, clock)),
+            MessagingSettings(context, now = { clock }).dismissedConfirmationWarnings,
+        )
+
+        // Nova gravação precisa gerar IV/cifra diferentes.
+        settings.recordDismissedConfirmationWarning(warning, clock + 1_000L)
+        val storedSecond = requireNotNull(prefs.getString("op_dismissed_confirmations", null))
+        assertTrue(storedSecond.startsWith(MessagingSettings.DISMISSED_ENCRYPTED_PREFIX))
+        assertNotEquals("cada gravação deve usar IV aleatório novo", storedFirst, storedSecond)
+        assertFalse(storedSecond.contains("Cliente Secreto"))
+        assertEquals(
+            listOf(DismissedConfirmationWarning(warning, clock + 1_000L)),
+            settings.dismissedConfirmationWarnings,
+        )
+    }
+
+    @Test fun `legacy plaintext dismissed confirmation JSON migrates transparently and re-encrypts on next write`() {
+        val prefs = context.getSharedPreferences("messaging_safety", Context.MODE_PRIVATE)
+        val clock = 1_700_000_000_000L
+        val legacyValid = "A resposta para Ana Clara já foi gravada na agenda, mas não foi enviada. Confira a conversa no WhatsApp."
+        val legacyExpired = "A resposta para Carlos Antigo já foi gravada na agenda, mas não foi enviada. Confira a conversa no WhatsApp."
+        val expiredAt = clock - MessagingSettings.DISMISSED_WARNING_TTL_MS - 1L
+        val legacyJson = """[{"message":"$legacyValid","recordedAt":$clock},{"message":"$legacyExpired","recordedAt":$expiredAt}]"""
+        assertTrue(prefs.edit().putString("op_dismissed_confirmations", legacyJson).commit())
+
+        val settings = MessagingSettings(context, now = { clock })
+        assertEquals(listOf(DismissedConfirmationWarning(legacyValid, clock)), settings.dismissedConfirmationWarnings)
+
+        val warningNew = "A resposta para Beatriz já foi gravada na agenda, mas não foi enviada. Confira a conversa no WhatsApp."
+        settings.recordDismissedConfirmationWarning(warningNew, clock + 500L)
+        val migrated = requireNotNull(prefs.getString("op_dismissed_confirmations", null))
+        assertTrue(migrated.startsWith(MessagingSettings.DISMISSED_ENCRYPTED_PREFIX))
+        assertFalse(migrated.contains("Ana Clara"))
+        assertFalse(migrated.contains("Beatriz"))
+        assertFalse(migrated.contains("Carlos Antigo"))
+        assertEquals(
+            listOf(
+                DismissedConfirmationWarning(warningNew, clock + 500L),
+                DismissedConfirmationWarning(legacyValid, clock),
+            ),
+            settings.dismissedConfirmationWarnings,
+        )
+    }
+
+    @Test fun `dismissed confirmation warnings enforce 7 day TTL using injected clock`() {
+        val prefs = context.getSharedPreferences("messaging_safety", Context.MODE_PRIVATE)
+        val base = 1_700_000_000_000L
+        var clock = base
+        val settings = MessagingSettings(context, now = { clock })
+        val warning = "A resposta para Pedro já foi gravada na agenda, mas não foi enviada. Confira a conversa no WhatsApp."
+
+        assertEquals(7L * 86_400_000L, MessagingSettings.DISMISSED_WARNING_TTL_MS)
+        settings.recordDismissedConfirmationWarning(warning, base)
+
+        // Exatamente 7 dias: ainda válido.
+        clock = base + MessagingSettings.DISMISSED_WARNING_TTL_MS
+        assertEquals(listOf(DismissedConfirmationWarning(warning, base)), settings.dismissedConfirmationWarnings)
+
+        // Relógio recuando para antes de recordedAt: não descarta por engano.
+        clock = base - 5_000L
+        assertEquals(listOf(DismissedConfirmationWarning(warning, base)), settings.dismissedConfirmationWarnings)
+
+        // 7 dias + 1 ms: expirado na leitura.
+        clock = base + MessagingSettings.DISMISSED_WARNING_TTL_MS + 1L
+        assertTrue(settings.dismissedConfirmationWarnings.isEmpty())
+        assertTrue(prefs.contains("op_dismissed_confirmations"))
+
+        // clearDismissedConfirmationWarnings remove a chave expirada e devolve 0.
+        assertEquals(0, settings.clearDismissedConfirmationWarnings())
+        assertFalse(prefs.contains("op_dismissed_confirmations"))
+
+        // Entrada com recordedAt <= 0L também é tratada como expirada.
+        assertTrue(
+            prefs.edit()
+                .putString("op_dismissed_confirmations", """[{"message":"$warning","recordedAt":0}]""")
+                .commit(),
+        )
+        assertTrue(settings.dismissedConfirmationWarnings.isEmpty())
+    }
+
+    @Test fun `secretBox encryption failure refuses plaintext storage and logs without PII`() {
+        ShadowLog.clear()
+        try {
+            val prefs = context.getSharedPreferences("messaging_safety", Context.MODE_PRIVATE)
+            val clock = 1_700_000_000_000L
+            val failingBox = object : SecretBox {
+                override fun encrypt(plaintext: String): String? = null
+                override fun decrypt(ciphertext: String): String = throw IllegalStateException("indisponível")
+            }
+            val settings = MessagingSettings(context, now = { clock }, secretBox = failingBox)
+
+            assertFalse(settings.recordUnsentConfirmationWarningIfNew("Cliente Sigiloso", listOf("reply:sec-1")))
+            assertFalse("não pode gravar texto claro quando a cifra falha", prefs.contains("op_dismissed_confirmations"))
+            assertFalse("não pode marcar outboxId como avisado sem gravar o aviso", prefs.contains("op_warned_confirmation_outbox_ids"))
+            assertEquals("Nenhum evento", settings.lastDiagnostic)
+            assertTrue(settings.dismissedConfirmationWarnings.isEmpty())
+
+            val logs = ShadowLog.getLogsForTag("MessagingSettings")
+            assertTrue("deve registrar Log.w na falha ao cifrar", logs.isNotEmpty())
+            assertTrue(logs.none { it.msg.orEmpty().contains("Cliente Sigiloso") })
+        } finally {
+            ShadowLog.clear()
+        }
+    }
+
+    @Test fun `corrupted ciphertext legacy JSON and warned outbox IDs log only simpleName without PII`() {
+        ShadowLog.clear()
+        try {
+            val prefs = context.getSharedPreferences("messaging_safety", Context.MODE_PRIVATE)
+            val clock = 1_700_000_000_000L
+            val settings = MessagingSettings(context, now = { clock })
+
+            // 1) Cifra adulterada/truncada.
+            assertTrue(prefs.edit().putString("op_dismissed_confirmations", "enc1:invalido").commit())
+            assertTrue(settings.dismissedConfirmationWarnings.isEmpty())
+
+            // 2) JSON legado corrompido contendo suposto nome de cliente.
+            assertTrue(prefs.edit().putString("op_dismissed_confirmations", "{quebrado-Maria-Silva").commit())
+            assertTrue(settings.dismissedConfirmationWarnings.isEmpty())
+
+            // 3) Lista de outboxIds corrompida contendo dado sensível.
+            assertTrue(prefs.edit().putString("op_warned_confirmation_outbox_ids", "{quebrado-outbox-segredo").commit())
+            assertFalse(settings.isConfirmationWarningRecorded("reply:x"))
+
+            val logs = ShadowLog.getLogsForTag("MessagingSettings")
+            assertEquals("os 3 erros devem emitir Log.w", 3, logs.size)
+            assertTrue(logs.any { it.msg.orEmpty().contains("IllegalArgumentException") })
+            assertTrue(logs.count { it.msg.orEmpty().contains("JSONException") } == 2)
+            assertTrue(logs.none { it.msg.orEmpty().contains("Maria") || it.msg.orEmpty().contains("segredo") || it.msg.orEmpty().contains("invalido") })
+        } finally {
+            ShadowLog.clear()
+        }
     }
 
     @Test fun `recordUnsentConfirmationWarningIfNew records once per outbox id and never repeats already warned ids`() {

@@ -512,6 +512,47 @@ class TrialLicenseTest {
         assertEquals(TrialHistory.Found(jan, 1), vaultOf(utf16Be).previousTrials(deviceA))
     }
 
+    @Test
+    fun reader_ignoresForgedTrialTokenInClienteColumnAcrossFormatsAndQuotes() {
+        val forged = trialToken(deviceA, Instant.parse("2026-12-18T12:00:00Z"))
+        val forgedMultiline = trialToken(deviceA, Instant.parse("2026-12-19T12:00:00Z"))
+        val real = trialToken(deviceA, jan)
+
+        val file7 = registerFile("leitor-forjado-7col")
+        file7.writeText(
+            "\uFEFF${KeyVault.CSV_HEADER}\n" +
+                "2026-12-10T12:00:00Z,$forged,COD,lic-1,,teste,\n" +
+                "2026-12-10T12:00:00Z,\"Zé, $forged \"\"vip\"\"\",COD,lic-2,$real,teste,\n" +
+                "2026-12-10T12:00:00Z,\"Zé\n2026-12-19,fake,COD,lic-3,$forgedMultiline,teste,\r\n\",COD,lic-4,,teste,\n",
+            Charsets.UTF_8,
+        )
+        assertEquals(TrialHistory.Found(latestIssuedAt = jan, count = 1), vaultOf(file7).previousTrials(deviceA))
+
+        val fileSemi = registerFile("leitor-forjado-semi")
+        fileSemi.writeText("data;cliente;token\r\n2026-12-10;\"$forged; lixo\";$real\r\n", Charsets.UTF_8)
+        assertEquals(TrialHistory.Found(latestIssuedAt = jan, count = 1), vaultOf(fileSemi).previousTrials(deviceA))
+
+        val fileTab = registerFile("leitor-forjado-tab")
+        fileTab.writeText("data\tcliente\ttoken\n2026-12-10\t$forged\t\n", Charsets.UTF_8)
+        assertEquals(TrialHistory.None, vaultOf(fileTab).previousTrials(deviceA))
+
+        val fileNoHeader5 = registerFile("leitor-forjado-5col")
+        fileNoHeader5.writeText("2026-12-10,\"Cliente, $forged\",COD,lic-1,$real\n", Charsets.UTF_8)
+        assertEquals(TrialHistory.Found(latestIssuedAt = jan, count = 1), vaultOf(fileNoHeader5).previousTrials(deviceA))
+    }
+
+    @Test
+    fun reader_rejectsAmbiguousHeaderAndUnclosedQuote() {
+        val good = trialToken(deviceA, jan)
+        val dupHeader = registerFile("leitor-dup-cab")
+        dupHeader.writeText("data,cliente,codigo_ativacao,lic,codigo_ativacao\n2026-12-10,Zé,$good,l,\n", Charsets.UTF_8)
+        assertEquals(TrialHistory.Unknown, vaultOf(dupHeader).previousTrials(deviceA))
+
+        val unclosed = registerFile("leitor-aspa-aberta")
+        unclosed.writeText("${KeyVault.CSV_HEADER}\n2026-12-10,\"Zé,COD,lic,$good,teste,\n", Charsets.UTF_8)
+        assertEquals(TrialHistory.Unknown, vaultOf(unclosed).previousTrials(deviceA))
+    }
+
     // ---------------------------------------------------------------- apoio
 
     private class Run(val code: Int, val out: String, val err: String)

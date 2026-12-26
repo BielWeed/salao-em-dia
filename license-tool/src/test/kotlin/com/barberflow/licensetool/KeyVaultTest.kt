@@ -7,6 +7,10 @@ import java.io.PrintStream
 import com.sun.nio.file.ExtendedOpenOption
 import java.nio.file.Files
 import java.nio.file.StandardOpenOption
+import java.nio.file.attribute.AclEntryPermission
+import java.nio.file.attribute.AclFileAttributeView
+import java.nio.file.attribute.PosixFileAttributeView
+import java.nio.file.attribute.PosixFilePermissions
 import java.security.KeyFactory
 import java.security.MessageDigest
 import java.security.Signature
@@ -426,6 +430,140 @@ class KeyVaultTest {
         assertEquals(1, code)
         assertEquals("", out.toString(Charsets.UTF_8))
         assertEquals(registerLockedMessage, err.toString(Charsets.UTF_8).trim())
+    }
+
+    @Test
+    fun vault_createSetsRestrictedPermissionsOnNewDirAndPrivateKey() {
+        val dir = File(tempFolder.root, "cofre-permissoes")
+        KeyVault(dir).create("bf-perm-test")
+        val pkFile = File(dir, KeyVault.PRIVATE_KEY_FILE)
+        val views = dir.toPath().fileSystem.supportedFileAttributeViews()
+
+        if ("posix" in views) {
+            val dirPerms = Files.getFileAttributeView(dir.toPath(), PosixFileAttributeView::class.java)
+                ?.readAttributes()?.permissions()
+            val filePerms = Files.getFileAttributeView(pkFile.toPath(), PosixFileAttributeView::class.java)
+                ?.readAttributes()?.permissions()
+            assertEquals("rwx------", PosixFilePermissions.toString(dirPerms))
+            assertEquals("rw-------", PosixFilePermissions.toString(filePerms))
+        } else if ("acl" in views) {
+            val dirView = Files.getFileAttributeView(dir.toPath(), AclFileAttributeView::class.java)
+            val fileView = Files.getFileAttributeView(pkFile.toPath(), AclFileAttributeView::class.java)
+            val currentUser = System.getProperty("user.name")?.takeIf { it.isNotBlank() }?.let {
+                dir.toPath().fileSystem.userPrincipalLookupService.lookupPrincipalByName(it)
+            }
+            val allowedDir = setOfNotNull(dirView.owner, currentUser)
+            val allowedFile = setOfNotNull(fileView.owner, currentUser)
+            assertTrue("ACL da pasta não pode ficar vazia", dirView.acl.isNotEmpty())
+            assertTrue("ACL do .pk8 não pode ficar vazia", fileView.acl.isNotEmpty())
+            assertTrue("ACL da pasta só pode listar owner/usuário corrente: ${dirView.acl}", dirView.acl.all { it.principal() in allowedDir })
+            assertTrue("ACL do .pk8 só pode listar owner/usuário corrente: ${fileView.acl}", fileView.acl.all { it.principal() in allowedFile })
+            assertTrue("ACL do .pk8 precisa manter DELETE", fileView.acl.all { AclEntryPermission.DELETE in it.permissions() })
+        }
+    }
+
+    @Test
+    fun cli_treatsEverythingAfterDoubleDashAsPositional() {
+        val dir = File(tempFolder.root, "cofre-cli-double-dash")
+        KeyVault(dir).create("bf-venda-dd")
+        val formatted = DeviceCode.format(DeviceCode.deviceIdFor("0123456789abcdef", "com.barberflow.app"))
+
+        // `--revisor` após `--` vira argumento posicional inválido, nunca gera token universal de 12 meses.
+        val outRev = ByteArrayOutputStream()
+        val errRev = ByteArrayOutputStream()
+        val codeRev = runCli(
+            args = arrayOf("gerar", "--pasta", dir.absolutePath, "--", "--revisor"),
+            out = PrintStream(outRev, true, Charsets.UTF_8),
+            err = PrintStream(errRev, true, Charsets.UTF_8),
+        )
+        assertEquals(2, codeRev)
+        assertEquals("", outRev.toString(Charsets.UTF_8))
+        assertTrue(errRev.toString(Charsets.UTF_8).contains("Código do aparelho inválido"))
+        assertFalse(File(dir, KeyVault.REGISTER_FILE).exists())
+
+        // `--cliente` antes de `--` continua funcionando quando o código vem depois de `--`.
+        val outOk = ByteArrayOutputStream()
+        val errOk = ByteArrayOutputStream()
+        val codeOk = runCli(
+            args = arrayOf("gerar", "--cliente", "Salão DD", "--pasta", dir.absolutePath, "--", formatted),
+            out = PrintStream(outOk, true, Charsets.UTF_8),
+            err = PrintStream(errOk, true, Charsets.UTF_8),
+        )
+        assertEquals(errOk.toString(Charsets.UTF_8), 0, codeOk)
+        assertEquals(3, outOk.toString(Charsets.UTF_8).trim().split('.').size)
+
+        // `--teste` depois de `--` não liga modo de teste: emite lifetime.
+        val outPerm = ByteArrayOutputStream()
+        val codePerm = runCli(
+            args = arrayOf("gerar", "--pasta", dir.absolutePath, "--", "--teste", formatted),
+            out = PrintStream(outPerm, true, Charsets.UTF_8),
+            err = PrintStream(ByteArrayOutputStream(), true, Charsets.UTF_8),
+        )
+        assertEquals(0, codePerm)
+        val claims = SimpleJson.parseObject(
+            String(Base64.getUrlDecoder().decode(outPerm.toString(Charsets.UTF_8).trim().split('.')[1]), Charsets.UTF_8),
+        )
+        assertEquals("lifetime", claims["plan"])
+    }
+
+    @Test
+    fun cli_rejectsDuplicateFlags() {
+        val dir = File(tempFolder.root, "cofre-cli-dup")
+        KeyVault(dir).create("bf-venda-dup")
+        val formatted = DeviceCode.format(UUID(1L, 2L))
+        val duplicates = listOf(
+            arrayOf("gerar", formatted, "--pasta", dir.absolutePath, "--pasta", dir.absolutePath),
+            arrayOf("gerar", formatted, "--pasta", dir.absolutePath, "--pasta=${dir.absolutePath}"),
+            arrayOf("gerar", formatted, "--cliente", "A", "--cliente", "B", "--pasta", dir.absolutePath),
+            arrayOf("gerar", formatted, "--cliente=", "--cliente=B", "--pasta", dir.absolutePath),
+            arrayOf("gerar", formatted, "--meses", "1", "--meses", "6", "--pasta", dir.absolutePath),
+            arrayOf("gerar", formatted, "--meses", "1", "--meses=3", "--pasta", dir.absolutePath),
+            arrayOf("gerar", formatted, "--teste", "--dias", "7", "--dias=3", "--pasta", dir.absolutePath),
+            arrayOf("gerar", formatted, "--teste", "--teste", "--pasta", dir.absolutePath),
+            arrayOf("gerar", "--revisor", "--revisor", "--pasta", dir.absolutePath),
+            arrayOf("gerar", formatted, "--meses", "1", "--do-zero", "--do-zero", "--pasta", dir.absolutePath),
+            arrayOf("gerar", formatted, "--meses", "1", "--consultar", "--consultar", "--pasta", dir.absolutePath),
+            arrayOf("atualizacao-manifesto", "--primeira", "--primeira", "--pasta", dir.absolutePath),
+            arrayOf("atualizacao-manifesto", "--saida", "a.json", "--saida=b.json", "--pasta", dir.absolutePath),
+            arrayOf("atualizacao-manifesto", "--apk", "a", "--apk", "b", "--pasta", dir.absolutePath),
+            arrayOf("atualizacao-manifesto", "--metadata", "a", "--metadata=b", "--pasta", dir.absolutePath),
+            arrayOf("atualizacao-manifesto", "--url", "https://a", "--url=https://b", "--pasta", dir.absolutePath),
+            arrayOf("atualizacao-manifesto", "--anterior", "a", "--anterior=b", "--pasta", dir.absolutePath),
+            arrayOf("atualizacao-manifesto", "--canal", "a", "--canal=b", "--pasta", dir.absolutePath),
+            arrayOf("atualizacao-manifesto", "--chave-publica", "a", "--chave-publica=b", "--pasta", dir.absolutePath),
+        )
+        for (cmd in duplicates) {
+            val out = ByteArrayOutputStream()
+            val err = ByteArrayOutputStream()
+            val code = runCli(
+                args = cmd,
+                out = PrintStream(out, true, Charsets.UTF_8),
+                err = PrintStream(err, true, Charsets.UTF_8),
+            )
+            assertEquals("esperava recusa para flag duplicada em ${cmd.joinToString(" ")}", 1, code)
+            assertEquals("", out.toString(Charsets.UTF_8))
+            assertTrue("mensagem esperada de duplicação: ${err.toString(Charsets.UTF_8)}", err.toString(Charsets.UTF_8).contains("mais de uma vez"))
+        }
+        assertFalse("nenhum registro deve ser criado", File(dir, KeyVault.REGISTER_FILE).exists())
+    }
+
+    @Test
+    fun cli_unexpectedExceptionPrintsOnlySimpleNameWithoutLeakingPath() {
+        val secretFile = File(tempFolder.root, "caminho-secreto-cliente.txt").apply {
+            writeText("nao-e-pasta", Charsets.UTF_8)
+        }
+        val out = ByteArrayOutputStream()
+        val err = ByteArrayOutputStream()
+        val code = runCli(
+            args = arrayOf("nova-chave", "bf-erro-io", "--pasta", secretFile.absolutePath),
+            out = PrintStream(out, true, Charsets.UTF_8),
+            err = PrintStream(err, true, Charsets.UTF_8),
+        )
+        assertEquals(1, code)
+        assertEquals("", out.toString(Charsets.UTF_8))
+        val errText = err.toString(Charsets.UTF_8)
+        assertTrue("deve exibir simpleName do erro inesperado: $errText", errText.contains("(FileAlreadyExistsException)"))
+        assertFalse("não pode vazar caminho/mensagem crua: $errText", errText.contains("caminho-secreto-cliente"))
     }
 
     /** Lê o CSV como o Excel lê: aspas duplas protegem vírgulas e quebras; "" é uma aspa; BOM é ignorado. */

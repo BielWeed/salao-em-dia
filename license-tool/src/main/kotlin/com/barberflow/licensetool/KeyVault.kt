@@ -40,7 +40,7 @@ class KeyVault(private val dir: File) {
             )
         }
 
-        Files.createDirectories(dir.toPath())
+        VaultFileSecurity.createRestrictedDirectory(dir.toPath())
 
         val pair = KeyPairGenerator.getInstance("EC").apply {
             initialize(ECGenParameterSpec("secp256r1"))
@@ -51,12 +51,7 @@ class KeyVault(private val dir: File) {
         Files.writeString(kidFile.toPath(), kid, Charsets.UTF_8)
         val privateBytes = pair.private.encoded
         try {
-            Files.write(
-                privateKeyFile.toPath(),
-                privateBytes,
-                StandardOpenOption.CREATE_NEW,
-                StandardOpenOption.WRITE,
-            )
+            VaultFileSecurity.writeRestrictedNewFile(privateKeyFile.toPath(), privateBytes)
         } catch (_: FileAlreadyExistsException) {
             throw IllegalStateException(
                 "Já existe uma chave de venda nesta pasta (${dir.absolutePath}). Por segurança, nada foi substituído.",
@@ -118,7 +113,7 @@ class KeyVault(private val dir: File) {
         emitidoEm: Instant = Instant.now(),
     ) {
         require(tipo in VALID_TYPES) { "Tipo de registro inválido." }
-        Files.createDirectories(dir.toPath())
+        VaultFileSecurity.createRestrictedDirectory(dir.toPath())
         val needsHeader = !registerFile.exists() || registerFile.length() == 0L
         val timestamp = emitidoEm.truncatedTo(ChronoUnit.SECONDS).toString()
 
