@@ -279,6 +279,31 @@ class AutoNameAndBookingLimitTest {
         assertFalse(confirmedReply.contains("{{"))
     }
 
+    @Test fun `parseClientName rejects what the customer wants instead of a name`() {
+        listOf(
+            "Corte", "Corte e barba", "corte social", "Barba", "Cabelo e barba", "Sobrancelha", "Cortar o cabelo",
+            "Unha", "As unhas", "Fazer as unhas", "Fazer a unha", "Só as unhas", "Pé e mão", "Mão e pé", "Fazer o pé", "Manicure e pedicure",
+            "Escova", "Uma escova", "Fazer uma escova", "Escova progressiva", "Progressiva", "Sobrancelhas", "Mechas", "Luzes", "Pintar o cabelo",
+            "Hidratação", "Depilação", "Fazer o buço", "Limpeza de pele", "Maquiagem", "Penteado", "Retoque de raiz",
+            "Fazer a barba", "Só corte", "Só a barba", "Um corte", "Horários disponíveis", "Eu quero cortar", "Pra cortar", "Tem horário hoje", "Tem vaga", "Vaga pra hoje",
+            "Pode ser hoje", "Dá pra marcar", "Hoje", "Hoje à tarde", "Amanhã", "Amanhã de manhã", "Agora", "Sábado", "Sábado de manhã",
+            "Terça-feira", "sexta feira", "Na terça", "No domingo", "Pra hoje", "De manhã", "À tarde", "Mais tarde", "Quanto custa",
+            "Quanto é o corte", "Qual o valor", "Onde fica", "Que horas abre", "Aceita pix", "Sou cliente", "Eu já sou cliente", "Já corto aí",
+            "Sou eu", "Fala mano", "Fala aí", "Salve", "Tudo certo", "Beleza", "Blz", "Oiii", "Kkkk", "Tá bom", "Vlw",
+        ).forEach { assertNull("resposta que não é nome: '$it'", parseClientName(it)) }
+    }
+
+    @Test fun `parseClientName keeps real names that look like salon words`() {
+        listOf(
+            "Ana Penteado", "Cunha", "Luz", "Luzia", "Luzinete", "Escobar", "Pérola", "Peter", "Pietra", "Maomé", "Manuela", "Umbelina Luzes",
+            "Minho", "Meury", "Asafe", "Osmar", "Uma", "João Barba", "Bárbara", "Barbosa", "Maria Beleza", "Pedro Corte Real", "Corte Real", "Nô Souza", "Ná Ozzetti", "Sô Zé", "Só Pedro", "Cortez", "Domingos", "Domingo Silva",
+            "João Da Quinta", "Quinta", "Terça", "Salvador", "Salvina", "Bento", "Horácio", "Manhães", "Temer", "Temístocles", "Falabella",
+            "Fala", "Pedro Sabino", "Eunice", "Euclides", "Jairo", "Jandira", "Dalva", "Dayane", "Noel", "Noah", "Natan", "Nadir", "Paraíso",
+            "Quênia", "Quésia", "Umberto", "Umbelina", "Sofia", "Soraia", "Tales", "Tainá", "Kaká", "De Paula", "Da Silva", "Do Carmo", "Ondina", "Agostinho", "Pilar",
+        ).forEach { assertEquals(it, parseClientName(it)) }
+        assertEquals("Corte-real", parseClientName("Corte-Real"))
+    }
+
     @Test fun `parseClientName rejects commands intents digits and more than four words while accepting real names`() {
         assertEquals("Carlos", parseClientName("Carlos"))
         assertEquals("Ana Paula", parseClientName("Ana Paula"))
@@ -327,6 +352,7 @@ class AutoNameAndBookingLimitTest {
         listOf(
             "Feliz ano novo!", "FELIZ ANO NOVO", "🎉 Feliz ano novo 🎉", "Um feliz ano novo", "Te desejo feliz natal",
             "Feliz Natal", "Boas festas!", "Bom ano novo", "Ótimo ano novo", "Próspero ano novo", "Boa virada", "Boas entradas",
+            "Feliz novo ano", "Feliz virada", "Ótimas festas", "Bom Natal", "Um abençoado Natal",
         ).forEach { assertNull("voto de festa não é nome: '$it'", parseClientName(it)) }
 
         listOf("Feliz", "Maria Feliz", "Feliz Santos", "Natália", "Anoar", "Natal Silva", "Bom Jesus").forEach {
