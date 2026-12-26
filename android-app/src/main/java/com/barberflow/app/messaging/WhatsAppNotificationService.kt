@@ -557,6 +557,7 @@ class WhatsAppNotificationService : NotificationListenerService() {
     @Volatile private var serviceDestroyed = false
     @Volatile private var fatalPauseFailed = false
     @Volatile private var pendingQueuePauseJob: Job? = null
+    @Volatile private var pendingLegacyQueuePauseJob: Job? = null
     internal var databaseProvider: (() -> AppDatabase)? = null
     private val db by lazy { databaseProvider?.invoke() ?: AppDatabase.open(this) }
     internal var replyPacing: ReplyPacing = ReplyPacing.Default
@@ -661,6 +662,43 @@ class WhatsAppNotificationService : NotificationListenerService() {
             check(System.currentTimeMillis() < deadline) { "pausa assíncrona por erro de fila não terminou" }
             Thread.sleep(10)
         }
+    }
+
+    /** Costura de teste: simula fila legada de eventos indisponível com o serviço ainda vivo. */
+    internal fun closeEventsForTest() {
+        events.close()
+    }
+
+    /** Costura de teste: aguarda o fim da pausa assíncrona do ramo legado (fila de eventos cheia/indisponível). */
+    internal fun awaitLegacyQueuePauseForTest(timeoutMs: Long = 5_000L) {
+        val job = checkNotNull(pendingLegacyQueuePauseJob) { "pausa assíncrona legada não foi agendada" }
+        val deadline = System.currentTimeMillis() + timeoutMs
+        while (!job.isCompleted) {
+            check(System.currentTimeMillis() < deadline) { "pausa assíncrona legada não terminou" }
+            Thread.sleep(10)
+        }
+    }
+
+    private fun scheduleLegacyQueuePause() {
+        val jobToStart = synchronized(dispatcherLock) {
+            if (serviceDestroyed || pendingLegacyQueuePauseJob?.isCompleted == false) return
+            scope.launch(Dispatchers.IO, start = CoroutineStart.LAZY) {
+                if (synchronized(dispatcherLock) { serviceDestroyed }) return@launch
+                try {
+                    settings.underOperationalLock {
+                        if (!settings.operationalEnabled && (!settings.paused || settings.pausedOnlyForHourlyLimit())) {
+                            settings.paused = true
+                            settings.diagnostic("Pausado: fila de eventos indisponível ou cheia.")
+                        }
+                    }
+                } catch (_: RuntimeException) {
+                    fatalPauseFailed = true
+                    clearListenerConnectedIfCurrent()
+                    Log.e("BarberFlow", "Não foi possível persistir a pausa; serviço interrompido.")
+                }
+            }.also { pendingLegacyQueuePauseJob = it }
+        }
+        jobToStart.start()
     }
 
     private fun scheduleQueuePause(expectedDispatcher: OperationalEventDispatcher?) {
@@ -1117,6 +1155,7 @@ class WhatsAppNotificationService : NotificationListenerService() {
             serviceDestroyed = false
             fatalPauseFailed = false
             pendingQueuePauseJob = null
+            pendingLegacyQueuePauseJob = null
             operationalDispatcher = createOperationalDispatcher()
         }
         DataMaintenanceLock.addMaintenanceHook(maintenanceResetHook)
@@ -1309,8 +1348,11 @@ class WhatsAppNotificationService : NotificationListenerService() {
         if (parsed == null) return
         if (events.trySend(parsed to value.notification).isFailure) {
             if (serviceDestroyed) return
-            settings.paused = true
-            settings.diagnostic("Pausado: fila de eventos indisponível ou cheia.")
+            // Nunca pega operationalLock nem grava pausa com .commit() na Main Thread.
+            val hourly = settings.pausedOnlyForHourlyLimitAsStored
+            if (!settings.pausedAsStored || hourly) {
+                scheduleLegacyQueuePause()
+            }
         }
     }
 

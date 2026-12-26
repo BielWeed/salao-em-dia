@@ -143,6 +143,9 @@ internal object OwnerNoticeDelivery {
         at: Long,
         robotDidNotUnderstand: Boolean = false,
     ) {
+        // Captura a geração antes de ler o Room: qualquer cancel()/ownerReturned()/cancelAll() concorrente
+        // sobe a geração sob BarberRequestAlerts.LOCK e aborta a postagem sem consultar o banco dentro da trava.
+        val generation = BarberRequestAlerts.generationOf(conversationId)
         val dao = db.dao()
         val binding = dao.messagingBinding(conversationId) ?: return
         val session = dao.conversation(conversationId) ?: return
@@ -157,23 +160,26 @@ internal object OwnerNoticeDelivery {
                 ?: return
             waiting.name
         }
+        val notUnderstoodReturnsAt = if (robotDidNotUnderstand) {
+            horaCurta(binding.pausedAt + PAUSE_AUTO_RESUME_MS, businessZone(dao))
+        } else {
+            null
+        }
         // Cliente que alterna "atendente"/"0" ou "0"/texto inválido não faz o celular do dono tocar sem parar: o aviso TOCA no
         // máximo 1 vez por conversa a cada 30 min. Dentro da janela ele continua aparecendo na bandeja, só que sem som nem vibração.
         val throttle = BarberRequestThrottle(context)
         val rings = throttle.allows(conversationId, at)
         // A mesma regra de nome da tela Conversas: nome confirmado do cadastro, senão o rótulo do contato (nunca o nome provisório).
-        val posted = BarberRequestAlerts(context).raise(
+        // Revalidação e throttle.record rodam atomicamente sob BarberRequestAlerts.LOCK junto com cancel()/ownerReturned().
+        BarberRequestAlerts(context).raise(
             conversationId = conversationId,
             displayName = displayName,
             silent = !rings,
             // A mesma hora que a tela Clientes mostra.
-            notUnderstoodReturnsAt = if (robotDidNotUnderstand) {
-                horaCurta(binding.pausedAt + PAUSE_AUTO_RESUME_MS, businessZone(dao))
-            } else {
-                null
-            },
+            notUnderstoodReturnsAt = notUnderstoodReturnsAt,
+            stillValid = { BarberRequestAlerts.generationOf(conversationId) == generation },
+            onPosted = { if (rings) throttle.record(conversationId, at) },
         )
-        if (posted && rings) throttle.record(conversationId, at)
     }
 
     private suspend fun businessZone(dao: BarberDao): ZoneId = try {
@@ -217,6 +223,8 @@ internal object OwnerNoticeDelivery {
     /** Apagar os dados ou restaurar uma cópia: nenhum aviso de cliente ou horário pode ficar na bandeja. Nunca lança. */
     fun cancelAll(context: Context) {
         try {
+            // Invalida entregas em voo antes de limpar throttle e bandeja para nenhuma entrega tardia repor aviso ou limite.
+            BarberRequestAlerts.invalidateAll()
             BarberRequestThrottle(context).clear()
             BlindWindowNotice(context).clear()
             RobotWatchState(context).clearBlindWindow()
@@ -254,17 +262,21 @@ internal class BookingAlerts(
             false
         } else {
             ensureChannel()
-            val tag = tagFor(notice)
-            val notification = build(notice, tag)
-            val send = notifier
-            if (send != null) {
-                send(tag, NOTIFICATION_ID, notification)
+            if (RobotAlerts.isChannelBlocked(context, CHANNEL_ID)) {
+                false
             } else {
-                val manager = context.getSystemService(NotificationManager::class.java)
-                    ?: throw IllegalStateException("NotificationManager unavailable")
-                manager.notify(tag, NOTIFICATION_ID, notification)
+                val tag = tagFor(notice)
+                val notification = build(notice, tag)
+                val send = notifier
+                if (send != null) {
+                    send(tag, NOTIFICATION_ID, notification)
+                } else {
+                    val manager = context.getSystemService(NotificationManager::class.java)
+                        ?: throw IllegalStateException("NotificationManager unavailable")
+                    manager.notify(tag, NOTIFICATION_ID, notification)
+                }
+                true
             }
-            true
         }
     } catch (error: Exception) {
         Log.w(TAG, "aviso de horário não saiu: ${error.javaClass.simpleName}")

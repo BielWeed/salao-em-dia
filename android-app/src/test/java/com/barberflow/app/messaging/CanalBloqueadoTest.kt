@@ -5,6 +5,7 @@ import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.content.Context
+import com.barberflow.app.conversation.BookingChangeKind
 import com.barberflow.app.update.SharedPrefsUpdateCheckStore
 import com.barberflow.app.update.UpdateNotification
 import com.barberflow.app.update.VerifiedUpdate
@@ -135,6 +136,26 @@ class CanalBloqueadoTest {
 
         assertFalse("false é o que impede o limite de 30 min de ser gasto no vazio", BarberRequestAlerts(context).raise(chat, "João Silva"))
         assertNull(shadowOf(manager).getNotification(chat, BarberRequestAlerts.NOTIFICATION_ID))
+    }
+
+    @Test fun `a blocked booking alerts channel posts nothing and returns false`() {
+        block(BookingAlerts.CHANNEL_ID)
+        val notice = BookingNotice(
+            kind = BookingChangeKind.BOOKED,
+            appointmentId = "a1",
+            clientName = "Maria Souza",
+            startsAtEpochMs = clock + 60 * minute,
+            previousStartsAtEpochMs = null,
+            serviceName = "Corte",
+            professionalName = "Marcos",
+            zone = saoPaulo,
+            nowEpochMs = clock,
+        )
+        var notified = false
+
+        assertFalse(BookingAlerts(context) { _, _, _ -> notified = true }.raise(notice))
+        assertFalse(notified)
+        assertNull(shadowOf(manager).getNotification("novo:a1", BookingAlerts.NOTIFICATION_ID))
     }
 
     @Test fun `a blocked new version channel does not burn the version code`() {

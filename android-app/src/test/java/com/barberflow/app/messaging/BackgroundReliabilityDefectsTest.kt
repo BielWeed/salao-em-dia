@@ -818,5 +818,192 @@ class BackgroundReliabilityDefectsTest {
         assertEquals("pausa da hora (UNREADABLE) sobe KeepAlive no boot", 2, starts.size)
     }
 
+    // ---------- Lote 0.5.82-B: robotShouldRunForPause, BlindWindowNotice (pending_recorded_at, WakeLock de 1 s, salvar antes de canPost/canal) ----------
+
+    @Test
+    fun `0582-B bug 1 - KeepAlive reconcile and RobotWatchdog use robotShouldRunForPause without double lock-free pause reads`() {
+        val keepAliveSource = listOf(
+            File("src/main/java/com/barberflow/app/messaging/KeepAlive.kt"),
+            File("android-app/src/main/java/com/barberflow/app/messaging/KeepAlive.kt"),
+        ).first { it.isFile }.readText()
+        val watchdogSource = listOf(
+            File("src/main/java/com/barberflow/app/messaging/RobotWatchdog.kt"),
+            File("android-app/src/main/java/com/barberflow/app/messaging/RobotWatchdog.kt"),
+        ).first { it.isFile }.readText()
+
+        val rawPattern = "!settings.paused || settings.pausedOnlyForHourlyLimit()"
+        assertEquals(
+            "a única leitura dupla fora de KeepAlive.reconcile deve viver dentro de robotShouldRunForPause",
+            1,
+            keepAliveSource.windowed(rawPattern.length).count { it == rawPattern },
+        )
+        assertTrue(keepAliveSource.contains("val shouldRun = robotShouldRunForPause(settings)"))
+        assertFalse(
+            "RobotWatchdog não pode repetir leitura dupla de pausa fora de underOperationalLock",
+            watchdogSource.contains(rawPattern),
+        )
+        assertEquals(
+            "RobotWatchdog deve usar robotShouldRunForPause nos 5 pontos",
+            5,
+            Regex("""robotShouldRunForPause\(settings\)""").findAll(watchdogSource).count(),
+        )
+        assertTrue(
+            "robotLicenseProvider(app) deve continuar fora de underOperationalLock",
+            watchdogSource.contains("robotShouldRunForPause(settings) &&\n                                !robotLicenseProvider(app)") ||
+                watchdogSource.contains("robotShouldRunForPause(settings) &&\r\n                                !robotLicenseProvider(app)"),
+        )
+
+        // Conferência comportamental: pausa manual bloqueia, pausa da hora permite.
+        val settings = MessagingSettings(context)
+        settings.paused = true
+        assertFalse(robotShouldRunForPause(settings))
+        settings.paused = false
+        settings.pauseForGlobalHourlyLimit()
+        assertTrue(robotShouldRunForPause(settings))
+        settings.paused = false
+        assertTrue(robotShouldRunForPause(settings))
+    }
+
+    @Test
+    fun `0582-B bug 3 - retryPending measures 24h from pending_recorded_at with fallback to window_from and clears key when finished`() {
+        var clock = 1_800_000_000_000L
+        val oldWindowFrom = clock - 30 * 60 * 60_000L // janela começou há 30 h
+        val prefs = context.getSharedPreferences(BlindWindowNotice.PREFS_FILE, Context.MODE_PRIVATE)
+
+        // 1) record() feito agora para janela antiga grava pending_recorded_at = clock; 5 min depois ainda entrega.
+        assertTrue(BlindWindowNotice(context, now = { clock }).record(oldWindowFrom, "wa:" + "a".repeat(64), "Ana"))
+        assertEquals(clock, prefs.getLong(BlindWindowNotice.KEY_PENDING_RECORDED_AT, 0L))
+        // Simula morte do processo preservando disco.
+        val snapshot = prefs.all.toMap()
+        BlindWindowNotice(context).clear()
+        val restore = prefs.edit()
+        for ((key, value) in snapshot) {
+            when (value) {
+                is Long -> restore.putLong(key, value)
+                is String -> restore.putString(key, value)
+                is Boolean -> restore.putBoolean(key, value)
+            }
+        }
+        assertTrue(restore.commit())
+
+        clock += 5 * 60_000L
+        assertTrue(
+            "pendência recém-gravada deve sair mesmo com window_from > 24 h",
+            BlindWindowNotice(context, now = { clock }).retryPending(),
+        )
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(BlindWindowNotice.POST_DELAY_MS))
+        assertNotNull(blindNotice())
+        assertFalse("post_pending limpo após entrega", prefs.getBoolean("post_pending", true))
+        assertFalse(
+            "pending_recorded_at deve ser removido ao concluir entrega",
+            prefs.contains(BlindWindowNotice.KEY_PENDING_RECORDED_AT),
+        )
+
+        // 2) Expirada após 24 h de pending_recorded_at descarta e remove as duas chaves.
+        manager.cancelAll()
+        assertTrue(BlindWindowNotice(context, now = { clock }).record(oldWindowFrom, "wa:" + "b".repeat(64), "Bia"))
+        val recordedAt = prefs.getLong(BlindWindowNotice.KEY_PENDING_RECORDED_AT, 0L)
+        val snapshot2 = prefs.all.toMap()
+        BlindWindowNotice(context).clear()
+        val restore2 = prefs.edit()
+        for ((key, value) in snapshot2) {
+            when (value) {
+                is Long -> restore2.putLong(key, value)
+                is String -> restore2.putString(key, value)
+                is Boolean -> restore2.putBoolean(key, value)
+            }
+        }
+        assertTrue(restore2.commit())
+
+        clock = recordedAt + BlindWindowNotice.PENDING_MAX_AGE_MS + 1L
+        assertFalse(BlindWindowNotice(context, now = { clock }).retryPending())
+        assertFalse(prefs.getBoolean("post_pending", true))
+        assertFalse(prefs.contains(BlindWindowNotice.KEY_PENDING_RECORDED_AT))
+
+        // 3) Instalação antiga sem pending_recorded_at faz fallback para window_from.
+        val entries = org.json.JSONArray()
+            .put(org.json.JSONObject().put("id", "wa:" + "c".repeat(64)).put("name", "Carla"))
+            .toString()
+        assertTrue(
+            prefs.edit()
+                .clear()
+                .putLong("window_from", clock - BlindWindowNotice.PENDING_MAX_AGE_MS - 1L)
+                .putString("entries", entries)
+                .putBoolean("post_pending", true)
+                .commit(),
+        )
+        assertFalse(
+            "sem pending_recorded_at deve usar window_from como fallback e descartar > 24 h",
+            BlindWindowNotice(context, now = { clock }).retryPending(),
+        )
+        assertFalse(prefs.getBoolean("post_pending", true))
+    }
+
+    @Test
+    fun `0582-B bug 4 - schedulePostLocked holds short WakeLock across the 1s delay and releases on replace, clear and delivery`() {
+        val windowFrom = 1_800_000_000_000L
+        BlindWindowNotice.background = { it.run() }
+
+        // 1) Imediatamente após record(), o WakeLock da espera de 1 s está ativo.
+        assertTrue(BlindWindowNotice(context, now = { windowFrom }).record(windowFrom, "wa:" + "d".repeat(64), "Davi"))
+        val delayLock1 = requireNotNull(ShadowPowerManager.getLatestWakeLock())
+        assertTrue("WakeLock deve estar ativo durante a espera de 1 s", delayLock1.isHeld)
+
+        // 2) Novo record() substitui o agendamento e libera o WakeLock anterior.
+        assertTrue(BlindWindowNotice(context, now = { windowFrom }).record(windowFrom, "wa:" + "e".repeat(64), "Eva"))
+        val delayLock2 = requireNotNull(ShadowPowerManager.getLatestWakeLock())
+        assertNotSame(delayLock1, delayLock2)
+        assertFalse("WakeLock anterior deve ser liberado ao reagendar", delayLock1.isHeld)
+        assertTrue("novo WakeLock deve ficar ativo", delayLock2.isHeld)
+
+        // 3) clear() cancela e libera o WakeLock da espera.
+        BlindWindowNotice(context).clear()
+        assertFalse("clear() deve liberar o WakeLock da espera", delayLock2.isHeld)
+
+        // 4) Quando o atraso completa, o WakeLock da espera é liberado e o da entrega também é liberado ao terminar.
+        assertTrue(BlindWindowNotice(context, now = { windowFrom }).record(windowFrom, "wa:" + "f".repeat(64), "Fabi"))
+        val delayLock3 = requireNotNull(ShadowPowerManager.getLatestWakeLock())
+        assertTrue(delayLock3.isHeld)
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(BlindWindowNotice.POST_DELAY_MS))
+        val deliveryLock = requireNotNull(ShadowPowerManager.getLatestWakeLock())
+        assertNotSame(delayLock3, deliveryLock)
+        assertFalse("WakeLock da espera liberado ao despachar", delayLock3.isHeld)
+        assertFalse("WakeLock da entrega liberado após concluir", deliveryLock.isHeld)
+        assertNotNull(blindNotice())
+    }
+
+    @Test
+    fun `0582-B bug 5 - record saves pending entries before permission or blocked channel check so retryPending delivers after re-enable`() {
+        val windowFrom = 1_800_000_000_000L
+        val prefs = context.getSharedPreferences(BlindWindowNotice.PREFS_FILE, Context.MODE_PRIVATE)
+
+        // 1) Sem permissão POST_NOTIFICATIONS: devolve false, mas preserva entrada + post_pending + pending_recorded_at.
+        shadowOf(RuntimeEnvironment.getApplication()).denyPermissions(Manifest.permission.POST_NOTIFICATIONS)
+        assertFalse(BlindWindowNotice(context, now = { windowFrom }).record(windowFrom, "wa:" + "1".repeat(64), "Ana"))
+        assertTrue(prefs.getBoolean("post_pending", false))
+        assertEquals(windowFrom, prefs.getLong(BlindWindowNotice.KEY_PENDING_RECORDED_AT, 0L))
+        assertNull(blindNotice())
+
+        // 2) Religou permissão, mas canal está bloqueado: acumula novo cliente e ainda mantém pendente.
+        shadowOf(RuntimeEnvironment.getApplication()).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
+        manager.deleteNotificationChannel(BlindWindowNotice.CHANNEL_ID)
+        manager.createNotificationChannel(
+            android.app.NotificationChannel(BlindWindowNotice.CHANNEL_ID, "bloqueado", NotificationManager.IMPORTANCE_NONE),
+        )
+        assertFalse(BlindWindowNotice(context, now = { windowFrom + 1_000L }).record(windowFrom, "wa:" + "2".repeat(64), "Bia"))
+        assertTrue(prefs.getBoolean("post_pending", false))
+        assertEquals(windowFrom + 1_000L, prefs.getLong(BlindWindowNotice.KEY_PENDING_RECORDED_AT, 0L))
+        assertNull(blindNotice())
+
+        // 3) Canal liberado: retryPending() entrega as duas entradas acumuladas.
+        manager.deleteNotificationChannel(BlindWindowNotice.CHANNEL_ID)
+        assertTrue(BlindWindowNotice(context, now = { windowFrom + 2_000L }).retryPending())
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(BlindWindowNotice.POST_DELAY_MS))
+        val delivered = requireNotNull(blindNotice())
+        assertEquals("2 clientes ficaram sem resposta", delivered.title())
+        assertFalse(prefs.getBoolean("post_pending", true))
+        assertFalse(prefs.contains(BlindWindowNotice.KEY_PENDING_RECORDED_AT))
+    }
+
     private fun Notification.title(): String = extras.getCharSequence(Notification.EXTRA_TITLE).toString()
 }

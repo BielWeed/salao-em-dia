@@ -251,7 +251,7 @@ object KeepAlive {
             stop(app)
             return
         }
-        val shouldRun = !settings.paused || settings.pausedOnlyForHourlyLimit()
+        val shouldRun = robotShouldRunForPause(settings)
         if (!shouldRun) {
             watchState.keepAliveStartRefused = false
         }

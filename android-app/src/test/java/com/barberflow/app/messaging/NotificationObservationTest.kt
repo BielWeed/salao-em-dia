@@ -617,4 +617,72 @@ class NotificationObservationTest {
             settings.clearLocalData()
         }
     }
+
+    @Test(timeout = 30_000)
+    fun `legacy queue failure pauses on IO without blocking main thread on operationalLock and skips if switched to operational`() {
+        val settings = MessagingSettings(context).apply {
+            setListenerConnected(false)
+            clearLocalData()
+            operationalEnabled = false
+            testRepliesEnabled = true
+            paused = false
+        }
+        val controller = Robolectric.buildService(WhatsAppNotificationService::class.java).create()
+        try {
+            val service = controller.get()
+            service.closeEventsForTest()
+
+            // Subcaso A: operationalLock preso por outra thread não trava handlePosted na thread principal.
+            val lockHeldA = CountDownLatch(1)
+            val mainReturnedA = CountDownLatch(1)
+            val holderA = Thread {
+                settings.underOperationalLock {
+                    lockHeldA.countDown()
+                    check(mainReturnedA.await(5, TimeUnit.SECONDS)) { "main thread ficou presa no operationalLock" }
+                }
+            }
+            holderA.start()
+            assertTrue(lockHeldA.await(5, TimeUnit.SECONDS))
+            try {
+                service.onNotificationPosted(notification("teste salão em dia"))
+            } finally {
+                mainReturnedA.countDown()
+                holderA.join(5_000)
+            }
+            service.awaitLegacyQueuePauseForTest()
+            assertTrue("fila legada indisponível deve pausar em fundo", settings.paused)
+            assertFalse("pausa legada não marca stoppedForSafety", settings.stoppedForSafety())
+            assertEquals("Pausado: fila de eventos indisponível ou cheia.", settings.lastDiagnostic)
+
+            // Subcaso B: se o modo operacional ligar antes do job rodar, não sobrescreve o diagnóstico operacional.
+            settings.operationalEnabled = false
+            settings.testRepliesEnabled = true
+            settings.paused = false
+            val lockHeldB = CountDownLatch(1)
+            val mainReturnedB = CountDownLatch(1)
+            val holderB = Thread {
+                settings.underOperationalLock {
+                    lockHeldB.countDown()
+                    check(mainReturnedB.await(5, TimeUnit.SECONDS)) { "main thread ficou presa no operationalLock" }
+                    settings.operationalEnabled = true
+                    settings.diagnostic("Modo operacional ligado")
+                }
+            }
+            holderB.start()
+            assertTrue(lockHeldB.await(5, TimeUnit.SECONDS))
+            try {
+                service.onNotificationPosted(notification("teste salão em dia"))
+            } finally {
+                mainReturnedB.countDown()
+                holderB.join(5_000)
+            }
+            service.awaitLegacyQueuePauseForTest()
+            assertTrue(settings.operationalEnabled)
+            assertEquals("Modo operacional ligado", settings.lastDiagnostic)
+        } finally {
+            controller.destroy()
+            settings.setListenerConnected(false)
+            settings.clearLocalData()
+        }
+    }
 }

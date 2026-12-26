@@ -62,13 +62,14 @@ internal class BlindWindowNotice(
             } else {
                 return@synchronized retryPendingIfUnscheduledLocked()
             }
-            if (!RobotAlerts.canPost(context)) return@synchronized false
-            ensureChannel()
-            if (RobotAlerts.isChannelBlocked(context, CHANNEL_ID)) return@synchronized false
+            // Persiste a pendência antes de checar permissão/canal para retryPending() entregar quando a dona religar.
             if (!saveEntries(windowFrom, entries)) return@synchronized false
             if (storedWindow != 0L && storedWindow != windowFrom) {
                 cancelNotification()
             }
+            if (!RobotAlerts.canPost(context)) return@synchronized false
+            ensureChannel()
+            if (RobotAlerts.isChannelBlocked(context, CHANNEL_ID)) return@synchronized false
             schedulePostLocked()
         } catch (error: Exception) {
             Log.w(TAG, "aviso de clientes sem resposta não saiu: ${error.javaClass.simpleName}")
@@ -85,7 +86,10 @@ internal class BlindWindowNotice(
         try {
             if (!preferences.getBoolean(KEY_POST_PENDING, false)) return@synchronized false
             val windowFrom = preferences.getLong(KEY_WINDOW_FROM, 0L)
-            if (windowFrom <= 0L || now() - windowFrom > PENDING_MAX_AGE_MS) {
+            val storedRecordedAt = preferences.getLong(KEY_PENDING_RECORDED_AT, 0L)
+            // Instalações antigas sem pending_recorded_at usam window_from como fallback.
+            val referenceAt = if (storedRecordedAt > 0L) storedRecordedAt else windowFrom
+            if (windowFrom <= 0L || referenceAt <= 0L || now() - referenceAt > PENDING_MAX_AGE_MS) {
                 cancelScheduledPostLocked()
                 persistPendingFlag(false)
                 return@synchronized false
@@ -129,11 +133,29 @@ internal class BlindWindowNotice(
                 dispatchPost(this)
             }
         }
+        // Mantém a CPU acordada durante o atraso de 1 s: sem WakeLock o Doze congela uptimeMillis().
+        val wakeLock = acquireWakeLock(context, SCHEDULE_WAKE_LOCK_TIMEOUT_MS)
         scheduledHandler = handler
         scheduledPost = runnable
-        if (!handler.postDelayed(runnable, POST_DELAY_MS)) {
-            scheduledPost = null
-            scheduledHandler = null
+        scheduledWakeLock = wakeLock
+        val posted = try {
+            handler.postDelayed(runnable, POST_DELAY_MS)
+        } catch (error: RuntimeException) {
+            if (scheduledPost === runnable) {
+                scheduledPost = null
+                scheduledHandler = null
+                scheduledWakeLock = null
+            }
+            releaseWakeLock(wakeLock)
+            throw error
+        }
+        if (!posted) {
+            if (scheduledPost === runnable) {
+                scheduledPost = null
+                scheduledHandler = null
+                scheduledWakeLock = null
+            }
+            releaseWakeLock(wakeLock)
             return false
         }
         return true
@@ -141,10 +163,17 @@ internal class BlindWindowNotice(
 
     private fun dispatchPost(self: Runnable) {
         // Confere antes de adquirir WakeLock / acordar o executor se este agendamento já foi cancelado ou trocado.
+        val delayWakeLock: PowerManager.WakeLock?
         synchronized(LOCK) {
             if (scheduledPost !== self) return
+            delayWakeLock = scheduledWakeLock
+            scheduledWakeLock = null
         }
-        val wakeLock = acquireWakeLock(context)
+        val wakeLock = try {
+            acquireWakeLock(context)
+        } finally {
+            releaseWakeLock(delayWakeLock)
+        }
         try {
             background(
                 Runnable {
@@ -175,7 +204,10 @@ internal class BlindWindowNotice(
             if (!preferences.getBoolean(KEY_POST_PENDING, false)) return@synchronized
             val entries = readEntries()
             if (entries.isEmpty()) {
-                preferences.edit().putBoolean(KEY_POST_PENDING, false).commit()
+                preferences.edit()
+                    .putBoolean(KEY_POST_PENDING, false)
+                    .remove(KEY_PENDING_RECORDED_AT)
+                    .commit()
                 return@synchronized
             }
             if (!RobotAlerts.canPost(context)) return@synchronized
@@ -183,7 +215,10 @@ internal class BlindWindowNotice(
             if (RobotAlerts.isChannelBlocked(context, CHANNEL_ID)) return@synchronized
             deliver(build(entries.map { it.second }))
             // Só limpa depois de entregar: falha na postagem mantém a pendência para a próxima tentativa.
-            preferences.edit().putBoolean(KEY_POST_PENDING, false).commit()
+            preferences.edit()
+                .putBoolean(KEY_POST_PENDING, false)
+                .remove(KEY_PENDING_RECORDED_AT)
+                .commit()
         } catch (error: Exception) {
             Log.w(TAG, "aviso de clientes sem resposta não saiu: ${error.javaClass.simpleName}")
         }
@@ -287,6 +322,7 @@ internal class BlindWindowNotice(
 
     private fun persistPendingFlag(value: Boolean) {
         val editor = preferences.edit().putBoolean(KEY_POST_PENDING, value)
+        if (!value) editor.remove(KEY_PENDING_RECORDED_AT)
         if (Looper.myLooper() == Looper.getMainLooper()) editor.apply() else editor.commit()
     }
 
@@ -304,6 +340,7 @@ internal class BlindWindowNotice(
             .putLong(KEY_WINDOW_FROM, windowFrom)
             .putString(KEY_ENTRIES, array.toString())
             .putBoolean(KEY_POST_PENDING, true)
+            .putLong(KEY_PENDING_RECORDED_AT, now())
             .commit()
     }
 
@@ -312,6 +349,7 @@ internal class BlindWindowNotice(
         private val LOCK = Any()
         private var scheduledHandler: Handler? = null
         private var scheduledPost: Runnable? = null
+        private var scheduledWakeLock: PowerManager.WakeLock? = null
         private val worker = Executors.newSingleThreadExecutor { task ->
             Thread(task, "blind-window-notice").apply { isDaemon = true }
         }
@@ -320,6 +358,7 @@ internal class BlindWindowNotice(
         @Volatile internal var background: (Runnable) -> Unit = { task -> worker.execute(task) }
 
         internal const val WAKE_LOCK_TAG = "SalaoEmDia:BlindWindowNotice"
+        internal const val SCHEDULE_WAKE_LOCK_TIMEOUT_MS = 3_000L
         internal const val WAKE_LOCK_TIMEOUT_MS = 5_000L
         const val CHANNEL_ID = "clientes_sem_resposta"
         const val CHANNEL_NAME = "Clientes sem resposta"
@@ -331,17 +370,21 @@ internal class BlindWindowNotice(
         private const val KEY_WINDOW_FROM = "window_from"
         private const val KEY_ENTRIES = "entries"
         private const val KEY_POST_PENDING = "post_pending"
+        internal const val KEY_PENDING_RECORDED_AT = "pending_recorded_at"
         internal const val MAX_NAMES_SHOWN = 5
         internal const val POST_DELAY_MS = 1_000L
         internal const val PENDING_MAX_AGE_MS = 24 * 60 * 60_000L
         private const val MAX_ENTRIES = 200
 
-        private fun acquireWakeLock(context: Context): PowerManager.WakeLock? = try {
+        private fun acquireWakeLock(
+            context: Context,
+            timeoutMs: Long = WAKE_LOCK_TIMEOUT_MS,
+        ): PowerManager.WakeLock? = try {
             val powerManager = context.getSystemService(PowerManager::class.java)
             val lock = powerManager?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, WAKE_LOCK_TAG)
             if (lock != null) {
                 lock.setReferenceCounted(false)
-                lock.acquire(WAKE_LOCK_TIMEOUT_MS)
+                lock.acquire(timeoutMs)
             }
             lock
         } catch (_: RuntimeException) {
@@ -358,11 +401,14 @@ internal class BlindWindowNotice(
         private fun cancelScheduledPostLocked() {
             val runnable = scheduledPost
             val handler = scheduledHandler
+            val wakeLock = scheduledWakeLock
             scheduledPost = null
             scheduledHandler = null
+            scheduledWakeLock = null
             if (runnable != null && handler != null) {
                 handler.removeCallbacks(runnable)
             }
+            releaseWakeLock(wakeLock)
         }
 
         fun title(count: Int): String =

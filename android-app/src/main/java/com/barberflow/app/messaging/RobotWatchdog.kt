@@ -196,7 +196,7 @@ internal object RobotWatchdog {
                 // Com o robô já pausado pela dona, apenas desliga o vigia e o modo ligado sem levantar alarme. A pausa
                 // do limite da hora volta sozinha: ali o robô ficaria calado sem licença e sem aviso, então avisa.
                 // Teste grátis ou plano pago que acabou tem aviso próprio: "não está ativado" seria mentira.
-                val shouldAlert = !settings.paused || settings.pausedOnlyForHourlyLimit()
+                val shouldAlert = robotShouldRunForPause(settings)
                 val view = if (shouldAlert) {
                     licenseRound(app).also { firstLicenseRoundView = it }
                 } else {
@@ -212,7 +212,7 @@ internal object RobotWatchdog {
                         }
                         RobotAlerts(app).raise(kind) {
                             settings.alertStillApplies(kind) &&
-                                (!settings.paused || settings.pausedOnlyForHourlyLimit()) &&
+                                robotShouldRunForPause(settings) &&
                                 !robotLicenseProvider(app)
                         }
                     }
@@ -396,7 +396,7 @@ internal object RobotWatchdog {
             false -> {
                 // Robô ligado e sem permissão: parado para sempre até a dona liberar. Pausado: ela já sabe. A pausa da hora
                 // volta sozinha (ela espera o robô às HH:mm), então sem permissão o robô voltaria calado: avisa.
-                if (!settings.paused || settings.pausedOnlyForHourlyLimit()) {
+                if (robotShouldRunForPause(settings)) {
                     RobotAlerts(app).raise(RobotAlertKind.PERMISSAO) { settings.alertStillApplies(RobotAlertKind.PERMISSAO) }
                 }
                 return
@@ -418,7 +418,7 @@ internal object RobotWatchdog {
         }
         // Pausada pela dona ou por segurança: ela já sabe, e não é queda. Só religa, em silêncio. A pausa da hora volta
         // sozinha: o ouvinte caído a deixaria voltar calada, então avisa.
-        if (countsAsRound && strikes >= 1 && (!settings.paused || settings.pausedOnlyForHourlyLimit())) {
+        if (countsAsRound && strikes >= 1 && robotShouldRunForPause(settings)) {
             RobotAlerts(app).raise(RobotAlertKind.DESCONECTADO) { settings.alertStillApplies(RobotAlertKind.DESCONECTADO) }
         }
     }
@@ -471,7 +471,7 @@ internal object RobotWatchdog {
     }
 
     private fun shouldStartKeepAlive(settings: MessagingSettings): Boolean =
-        KeepAlive.enabled() && (!settings.paused || settings.pausedOnlyForHourlyLimit())
+        KeepAlive.enabled() && robotShouldRunForPause(settings)
 
     /**
      * Celular reiniciado ou app atualizado: rearma o vigia, liga o modo "robô ligado" e já tenta religar o ouvinte se

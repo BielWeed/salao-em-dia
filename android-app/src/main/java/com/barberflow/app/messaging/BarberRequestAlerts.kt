@@ -42,24 +42,34 @@ internal class BarberRequestAlerts(
      * Devolve `true` só se a notificação saiu de verdade. Nunca lança.
      * [silent]: fica na bandeja (o dono sempre vê quem espera) mas sem som nem vibração, para o celular não tocar de novo.
      * [notUnderstoodReturnsAt]: o robô parou porque não entendeu (o cliente NÃO pediu ninguém) e volta sozinho nessa hora ("11:12").
+     * [stillValid] e [onPosted]: rodam sob [LOCK] em conjunto com [cancel] e [ownerReturned]. Ordem de travas:
+     * Room/`DataMaintenanceLock` são sempre liberados ANTES de adquirir [LOCK] (nunca consultar Room dentro de [LOCK],
+     * porque [ownerReturned] também é chamado pela tela Clientes na thread principal).
      */
     fun raise(
         conversationId: String,
         displayName: String,
         silent: Boolean = false,
         notUnderstoodReturnsAt: String? = null,
+        stillValid: () -> Boolean = { true },
+        onPosted: () -> Unit = {},
     ): Boolean = try {
-        if (!RobotAlerts.canPost(context)) {
-            false
-        } else {
-            ensureChannel()
-            // Canal desligado pelo dono: o Android descarta o aviso sem erro. Devolver `false` evita gastar a janela de 30 min
-            // de toque com um aviso que nunca apareceu.
-            if (RobotAlerts.isChannelBlocked(context, CHANNEL_ID)) {
+        synchronized(LOCK) {
+            if (!RobotAlerts.canPost(context)) {
                 false
             } else {
-                deliver(conversationId, build(conversationId, displayName, silent, notUnderstoodReturnsAt))
-                true
+                ensureChannel()
+                // Canal desligado pelo dono: o Android descarta o aviso sem erro. Devolver `false` evita gastar a janela de 30 min
+                // de toque com um aviso que nunca apareceu.
+                if (RobotAlerts.isChannelBlocked(context, CHANNEL_ID)) {
+                    false
+                } else if (!stillValid()) {
+                    false
+                } else {
+                    deliver(conversationId, build(conversationId, displayName, silent, notUnderstoodReturnsAt))
+                    onPosted()
+                    true
+                }
             }
         }
     } catch (error: Exception) {
@@ -67,8 +77,15 @@ internal class BarberRequestAlerts(
         false
     }
 
-    /** Tira o aviso desta conversa da bandeja. Nunca lança. */
+    /** Tira o aviso desta conversa da bandeja e invalida entregas concorrentes em voo. Nunca lança. */
     fun cancel(conversationId: String) {
+        synchronized(LOCK) {
+            invalidateLocked(conversationId)
+            cancelLocked(conversationId)
+        }
+    }
+
+    private fun cancelLocked(conversationId: String) {
         try {
             context.getSystemService(NotificationManager::class.java)?.cancel(conversationId, NOTIFICATION_ID)
         } catch (error: Exception) {
@@ -88,15 +105,19 @@ internal class BarberRequestAlerts(
     }
 
     /**
-     * O DONO devolveu a conversa (botão da notificação, cartão da tela Clientes, tela Conversas): tira o aviso e zera o limite
-     * de 30 min dessa conversa, para um novo pedido do mesmo cliente tocar de novo. Não é o "0" do cliente (esse só tira o aviso).
+     * O DONO devolveu a conversa (botão da notificação, cartão da tela Clientes, tela Conversas): tira o aviso, invalida
+     * entregas concorrentes em voo e zera o limite de 30 min dessa conversa sob [LOCK], para um novo pedido do mesmo
+     * cliente tocar de novo. Não é o "0" do cliente (esse só tira o aviso).
      */
     fun ownerReturned(conversationId: String) {
-        cancel(conversationId)
-        try {
-            BarberRequestThrottle(context).forget(conversationId)
-        } catch (error: Exception) {
-            Log.w(TAG, "não consegui zerar o limite de avisos: ${error.javaClass.simpleName}")
+        synchronized(LOCK) {
+            invalidateLocked(conversationId)
+            cancelLocked(conversationId)
+            try {
+                BarberRequestThrottle(context).forget(conversationId)
+            } catch (error: Exception) {
+                Log.w(TAG, "não consegui zerar o limite de avisos: ${error.javaClass.simpleName}")
+            }
         }
     }
 
@@ -169,7 +190,39 @@ internal class BarberRequestAlerts(
 
     companion object {
         private const val TAG = "BarberRequestAlerts"
+        private val LOCK = Any()
+        internal const val MAX_TRACKED_CONVERSATIONS = 256
+        private var nextGeneration = 0L
+        private var evictedGeneration = 0L
+        private val invalidations = LinkedHashMap<String, Long>()
         const val CHANNEL_ID = "pedido_barbeiro"
+
+        /**
+         * Época monotônica em memória para detectar [cancel], [ownerReturned] ou [invalidateAll] concorrentes
+         * entre a leitura do Room e a postagem sob [LOCK], sem fazer consulta Room bloqueante dentro da trava.
+         */
+        internal fun generationOf(conversationId: String): Long = synchronized(LOCK) {
+            maxOf(evictedGeneration, invalidations[conversationId] ?: 0L)
+        }
+
+        internal fun invalidateAll() = synchronized(LOCK) {
+            nextGeneration++
+            evictedGeneration = nextGeneration
+            invalidations.clear()
+        }
+
+        private fun invalidateLocked(conversationId: String) {
+            nextGeneration++
+            invalidations.remove(conversationId)
+            invalidations[conversationId] = nextGeneration
+            while (invalidations.size > MAX_TRACKED_CONVERSATIONS) {
+                val oldest = invalidations.entries.iterator()
+                if (!oldest.hasNext()) break
+                val entry = oldest.next()
+                evictedGeneration = maxOf(evictedGeneration, entry.value)
+                oldest.remove()
+            }
+        }
         const val CHANNEL_NAME = "Cliente pediu atendimento"
         const val NOTIFICATION_ID = 7105
         const val PUBLIC_TITLE = "Uma cliente quer falar com alguém do salão"
