@@ -15,6 +15,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.DisposableHandle
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
@@ -26,8 +27,11 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
+import java.util.concurrent.locks.LockSupport
 import kotlin.coroutines.coroutineContext
 
 /**
@@ -1877,6 +1881,76 @@ object UpdateRuntime {
     /** Costura de teste: informa se há `confirmIntent` guardado sob [confirmLock]. */
     internal fun hasPendingConfirmationForTest(): Boolean = synchronized(confirmLock) {
         pendingConfirmIntent != null
+    }
+
+    /**
+     * Costura de teste: aguarda até que todas as corrotinas em voo no [workScope] atual (inclusive
+     * o que roda fora de [scopeLock], como [clearWithdrawnNotice]) e os ponteiros [activeJob],
+     * [startupJob] e [downloadActive] fiquem ociosos. Chamar fora de [scopeLock]; nunca segura
+     * [scopeLock] durante a espera.
+     */
+    internal fun awaitIdleForTest(timeoutMs: Long = 5_000L) {
+        require(timeoutMs > 0L) { "timeoutMs must be positive" }
+        check(!Thread.holdsLock(scopeLock)) { "awaitIdleForTest must not be called while holding scopeLock" }
+        val timeoutNanos = TimeUnit.MILLISECONDS.toNanos(timeoutMs)
+        val startedNanos = System.nanoTime()
+        while (true) {
+            val snapshot = synchronized(scopeLock) {
+                val children = workScope.coroutineContext[Job]?.children?.toList().orEmpty()
+                val tracked = listOfNotNull(activeJob, startupJob)
+                IdleSnapshot(
+                    pendingJobs = (children + tracked).distinct().filter { !it.isCompleted },
+                    hasActiveJob = activeJob != null,
+                    hasStartupJob = startupJob != null,
+                    isDownloadActive = downloadActive.get(),
+                    state = _state.value,
+                )
+            }
+            if (snapshot.pendingJobs.isEmpty() && !snapshot.isBusy()) return
+            val remainingNanos = timeoutNanos - (System.nanoTime() - startedNanos)
+            if (remainingNanos <= 0L) {
+                throw AssertionError(snapshot.timeoutMessage(timeoutMs))
+            }
+            if (snapshot.pendingJobs.isNotEmpty()) {
+                val latch = CountDownLatch(snapshot.pendingJobs.size)
+                val handles = ArrayList<DisposableHandle>(snapshot.pendingJobs.size)
+                try {
+                    for (job in snapshot.pendingJobs) {
+                        handles.add(job.invokeOnCompletion { latch.countDown() })
+                    }
+                    val completed = latch.await(remainingNanos, TimeUnit.NANOSECONDS)
+                    if (!completed) {
+                        throw AssertionError(snapshot.timeoutMessage(timeoutMs))
+                    }
+                } catch (interrupted: InterruptedException) {
+                    Thread.currentThread().interrupt()
+                    throw AssertionError("Espera por UpdateRuntime interrompida", interrupted)
+                } finally {
+                    handles.forEach { it.dispose() }
+                }
+            } else {
+                // Caso raro: nenhum job pendente, mas ponteiro/flag ainda indica trabalho em voo.
+                if (Thread.currentThread().isInterrupted) {
+                    throw AssertionError("Espera por UpdateRuntime interrompida")
+                }
+                LockSupport.parkNanos(remainingNanos.coerceAtMost(1_000_000L))
+            }
+        }
+    }
+
+    private data class IdleSnapshot(
+        val pendingJobs: List<Job>,
+        val hasActiveJob: Boolean,
+        val hasStartupJob: Boolean,
+        val isDownloadActive: Boolean,
+        val state: UpdateCheckState,
+    ) {
+        fun isBusy(): Boolean = hasActiveJob || hasStartupJob || isDownloadActive
+
+        fun timeoutMessage(timeoutMs: Long): String =
+            "UpdateRuntime ainda tinha trabalho em voo após $timeoutMs ms " +
+                "(jobs=${pendingJobs.size}, active=$hasActiveJob, startup=$hasStartupJob, " +
+                "download=$isDownloadActive, state=$state)"
     }
 
     internal fun resetForTest() {

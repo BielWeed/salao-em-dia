@@ -117,9 +117,9 @@ class CacaJUpdateNoticeTest {
         UpdateRuntime.manifestReader = { ManifestReading(null, 1_000L) }
         UpdateRuntime.checkForUpdates(context)
         awaitManualCheckKeepsTheOffer(v35)
-        // A consulta manual marca a tela e SO DEPOIS decide sobre o aviso (fora da trava da tela): dar tempo dela terminar antes de
-        // afirmar que nada foi limpo. Sem sinal de fim para esperar, o vermelho do teste (sem a correcao) aparece bem antes disto.
-        Thread.sleep(500L)
+        // A consulta manual marca a tela e SO DEPOIS decide sobre o aviso (fora da trava da tela): aguardar a corrotina
+        // inteira terminar antes de afirmar que nada foi limpo.
+        UpdateRuntime.awaitIdleForTest()
         assertFalse("manifesto mais velho que o do aviso nao limpa", store.isNotificationCleared())
         assertNotNull(trayNotice())
     }
@@ -235,7 +235,7 @@ class CacaJUpdateNoticeTest {
         UpdateRuntime.manifestReader = { ManifestReading(null, 999L) }
         UpdateRuntime.checkForUpdates(context)
         awaitManualCheckKeepsTheOffer(v35)
-        Thread.sleep(500L) // a consulta manual decide sobre o aviso depois de marcar a tela (ver o teste do CDN)
+        UpdateRuntime.awaitIdleForTest() // aguarda a consulta manual terminar tambem fora da trava da tela (ver o teste do CDN)
         assertFalse("carimbo real mais velho que o do aviso: CDN atrasado, nao retirada", store.isNotificationCleared())
         assertNotNull(trayNotice())
     }

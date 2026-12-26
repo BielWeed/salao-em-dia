@@ -114,7 +114,7 @@ class CacaK2cUpdateTest {
 
         assertWithdrawn(apk)
         UpdateRuntime.onSecondaryAction(app) // o botao que sobra e "Verificar": nunca instala do disco
-        Thread.sleep(300L)
+        UpdateRuntime.awaitIdleForTest()
         assertEquals("a versao retirada nao foi instalada", 0, installCalls.get())
     }
 
@@ -124,8 +124,10 @@ class CacaK2cUpdateTest {
         UpdateRuntime.publishBackgroundNoUpdate(app)
 
         assertWithdrawn(apk)
+        // Evita consulta DNS real para updates.example.test ao drenar o checkForUpdates disparado por "Verificar".
+        UpdateRuntime.manifestReader = { ManifestReading(null, 2_000L) }
         UpdateRuntime.onSecondaryAction(app)
-        Thread.sleep(300L)
+        UpdateRuntime.awaitIdleForTest()
         assertEquals("a versao retirada nao foi instalada", 0, installCalls.get())
     }
 
@@ -142,8 +144,10 @@ class CacaK2cUpdateTest {
         assertEquals("a sessao do dialogo aberto e abandonada", listOf(60), abandoned)
         assertNull(store.readCachedUpdate())
         assertFalse(File(UpdateCleanup.updatesDir(app), "6.apk").exists())
+        // Evita consulta DNS real para updates.example.test ao drenar o checkForUpdates disparado por "Verificar".
+        UpdateRuntime.manifestReader = { ManifestReading(null, 2_000L) }
         UpdateRuntime.onSecondaryAction(app)
-        Thread.sleep(300L)
+        UpdateRuntime.awaitIdleForTest()
         assertEquals("a versao retirada nao foi instalada", 0, installCalls.get())
     }
 

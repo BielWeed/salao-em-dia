@@ -27,7 +27,7 @@ class CacaK4qUpdateTest : CacaK4UpdateBase() {
     }
 
     private fun assertNothingStarted() {
-        Thread.sleep(300)
+        UpdateRuntime.awaitIdleForTest()
         assertEquals(0, installerCalls.get())
         assertEquals(0, validatorCalls.get())
         assertEquals(0, downloaderCalls.get())
