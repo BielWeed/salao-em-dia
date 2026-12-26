@@ -60,25 +60,29 @@ private val HOLIDAY_WISH = Regex("""\b(?:feliz (?:ano|novo ano|virada|natal|pasc
 
 /** Serviços que a cliente escreve no lugar do nome, sem acento ("As unhas", "Uma escova"). "Corte Real" é sobrenome e "Pê" é apelido. */
 private const val SERVICE_WORDS = "(?:(?:uma?|as|os|minhas?|meu) )?(?:" +
-    "corte(?![ -]real\\b)|cortar|barba|cabelos?|lavar|sobrancelhas?|design(?:er)? de|henna|" +
-    "unhas?|maos?|pes|pe e maos?|(?:fazer|o) pe\\z|manicure|pedicure|esmaltacao|alongamento|francesinha|banho de gel|" +
-    "escova|escovar|progressiva|botox|selagem|alisamento|hidratacao|penteado|mechas|luzes|tintura|coloracao|pintar|retoque|" +
-    "depilacao|depilar|buco|cilios|extensao de|maquiagem|limpeza de pele|massagem)"
+    "corte(?![ -]real\\b)|cortar|barba|cabelos?|lavar|sobrancelhas?|design(?:er)?|manutencao|" +
+    "unhas?|maos?|pes|pe e (?:a )?maos?|(?:fazer|so|meu|o) pe|manicure|pedicure|esmaltacao|alongamento|francesinha|banho de gel|fibra|blindagem|" +
+    "escova|escovar|progressiva|botox|selagem|alisamento|hidratacao|penteado|mechas|luzes|morena iluminada|" +
+    "tintura|coloracao|pintar|retoque|reconstrucao|cronograma|" +
+    "depilacao|depilar|buco|cilios|extensao de|lash|volume|maquiagem|make|limpeza de pele|massagem)"
 
 /**
  * Começo de quem ignora a pergunta do nome e já diz o que quer ("Corte e barba", "Tem horário hoje"). Só o COMEÇO e só a palavra
  * inteira: "João Barba", "Maria Beleza" e "Corte Real" são nomes. "Terça", "Quinta" e "Domingo" sozinhos também podem ser.
  */
 private val NOT_A_NAME_START = Regex(
-    "^(?:(?:(?:so|um|fazer) )?(?:[ao] )?(?:$SERVICE_WORDS)|eu|ja|cliente|horarios|" +
-        "tem|vagas?|pode|da (?:pra|para)|hoje|amanha|agora|sabado|(?:segunda|terca|quarta|quinta|sexta)[ -]feira|" +
-        "(?:na|no) (?:segunda|terca|quarta|quinta|sexta|sabado|domingo)|(?:pra|pro|para) \\S+|(?:de|a|pela) (?:manha|tarde|noite)|mais tarde|" +
-        "quanto|qual|quando|onde|que|como|aceita|preco|valor|endereco|" +
-        "fala (?:ai|mano|irmao|chefe|parceiro|amigo|meu)|salve|tudo|beleza|blz|vlw|oi{2,}|k{3,}|ta)\\b",
+    "^(?:(?:(?:so|um|fazer) )*(?:[ao] )?(?:$SERVICE_WORDS)|eu|ja|cliente|horarios|agendamento|encaixe|posso|" +
+        "tem|vagas?|pode|da (?:pra|para)|hoje|amanha|agora|sabado|segunda|quarta|sexta|(?:terca|quinta)[ -]feira|" +
+        "(?:na|no) (?:segunda|terca|quarta|quinta|sexta|sabado|domingo)|(?:pra|pro|para) \\S+|(?:(?:de|a|pela) )?(?:manha|tarde|noite)|depois|mais tarde|" +
+        "quanto|qual|quando|onde|que|como|aceita|precos?|valor(?:es)?|tabela|endereco|" +
+        "fala (?:ai|mano|irmao|chefe|parceiro|amigo|meu)|salve|tudo|beleza|blz|vlw|oi{2,}|oi+e+|k{3,}|ta)\\b",
 )
+
+private val CURLY_APOSTROPHES = Regex("[\u2018\u2019\u00B4`]")
 
 private val INTRO_NAME_PHRASES: List<List<String>> = listOf(
     listOf("pode", "me", "chamar", "de"),
+    listOf("pode", "chamar", "de"),
     listOf("o", "meu", "nome", "e"),
     listOf("meu", "nome", "e"),
     listOf("eu", "me", "chamo"),
@@ -87,6 +91,8 @@ private val INTRO_NAME_PHRASES: List<List<String>> = listOf(
     listOf("aqui", "e", "o"),
     listOf("aqui", "e", "a"),
     listOf("me", "chamo"),
+    listOf("eu", "chamo"),
+    listOf("chamo"),
     listOf("eu", "sou"),
     listOf("sou", "o"),
     listOf("sou", "a"),
@@ -160,7 +166,8 @@ private fun stripIntroPhrase(text: String): String {
 /** Validates and formats a customer name replied on first WhatsApp contact (2..40 chars, <= 4 words, no digits, >= 1 letter). */
 internal fun parseClientName(raw: String): String? {
     if (raw.any { it == '\n' || it == '\r' || it.code < 32 }) return null
-    val nfc = Normalizer.normalize(raw, Normalizer.Form.NFC)
+    // O teclado do iPhone troca o apóstrofo reto pelo curvo ("D’Ávila"); outros mandam o acento solto ("D´Ávila").
+    val nfc = Normalizer.normalize(raw, Normalizer.Form.NFC).replace(CURLY_APOSTROPHES, "'")
     val trimmed = trimEdgeNoise(nfc)
     if ('?' in trimmed) return null
     val collapsed = trimmed.replace(Regex("\\s+"), " ")
