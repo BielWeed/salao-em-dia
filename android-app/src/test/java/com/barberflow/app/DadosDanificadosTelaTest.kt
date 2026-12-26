@@ -42,6 +42,7 @@ import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -600,5 +601,31 @@ class DadosDanificadosTelaTest {
             "o arquivo danificado precisa ter sido guardado",
             principal.parentFile!!.listFiles { f -> f.name.startsWith("barber-flow.db.danificado-") && f.isFile && f.length() > 0L }.orEmpty().isNotEmpty(),
         )
+    }
+
+    @Test fun `duplo toque em restaurar copia abre apenas um seletor e libera ao cancelar ou retomar`() {
+        semear()
+        estragarCabecalho()
+        val db = abrir()
+        val tela = telaComSaidas(db)
+
+        tela.tocar("Restaurar uma cópia")
+        val primeiroPedido = shadowOf(tela).nextStartedActivityForResult
+        assertNotNull("primeiro toque deve abrir o seletor", primeiroPedido)
+
+        tela.tocar("Restaurar uma cópia")
+        assertNull("segundo toque imediato não pode abrir outro seletor", shadowOf(tela).nextStartedActivityForResult)
+
+        // Cancelar o seletor libera a guarda para nova tentativa.
+        shadowOf(tela).receiveResult(primeiroPedido.intent, Activity.RESULT_CANCELED, null)
+        assentar()
+        tela.tocar("Restaurar uma cópia")
+        assertNotNull("cancelar deve liberar nova abertura do seletor", shadowOf(tela).nextStartedActivityForResult)
+
+        // Retomar a tela (ON_RESUME) sem callback também libera a guarda (ex.: launcher descartado pelo sistema).
+        requireNotNull(controller).pause().resume()
+        assentar()
+        tela.tocar("Restaurar uma cópia")
+        assertNotNull("ON_RESUME deve liberar nova abertura do seletor", shadowOf(tela).nextStartedActivityForResult)
     }
 }

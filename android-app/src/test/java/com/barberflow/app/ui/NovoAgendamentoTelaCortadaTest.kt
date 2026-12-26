@@ -6,6 +6,7 @@ import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.core.graphics.Insets
 import androidx.core.view.WindowCompat
@@ -804,6 +805,108 @@ class NovoAgendamentoTelaCortadaTest : ShellHarness() {
             )
             activity.shows("14:45 · encaixe")
             confereInteiro(activity.scrollUntilVisible("14:45 · encaixe"), "chip encaixe 320dp 2.0x")
+        } finally {
+            agendaNowEpochMs = System::currentTimeMillis
+        }
+    }
+
+    @Config(sdk = [34], qualifiers = "w320dp-h568dp-xhdpi")
+    @Test
+    fun `novo cliente dialog uses single vertical scroll for title, fields, error and buttons at 320dp 2_0x`() {
+        agendaNowEpochMs = { fakeNow }
+        try {
+            val phoneError = "Informe de 8 a 15 dígitos, sem letras, ou deixe em branco."
+            runBlocking {
+                db.dao().saveClient(ClientEntity("c1", "Maria", "34991234567"))
+            }
+            ShellTestActivity.fontScale = 2.0f
+            val activity = launch(AppNavigationState().navigate(Destination.NovoAgendamento(date = monday.toString())))
+            activity.scrollUntilVisible("Cadastrar novo cliente")
+            activity.click("Cadastrar novo cliente")
+            activity.shows("Novo cliente", "Nome do cliente", "Telefone", "Cancelar", "Salvar cliente")
+
+            fun dialogRoot() = roots(activity).last()
+            fun dialogUnmergedRoot() = unmergedRoots(activity).last()
+            fun dialogScrollNodes(): List<SemanticsNode> =
+                dialogUnmergedRoot().walk().filter { node ->
+                    node.config.contains(SemanticsProperties.VerticalScrollAxisRange) &&
+                        node.config.contains(SemanticsActions.ScrollBy)
+                }.toList()
+
+            fun setDialogField(label: String, value: String) {
+                val field = dialogRoot().walk().firstOrNull { node ->
+                    node.config.contains(SemanticsActions.SetText) &&
+                        node.walk().any { child ->
+                            child.config.getOrNull(SemanticsProperties.Text).orEmpty().any { it.text == label }
+                        }
+                } ?: error("campo '$label' não encontrado no diálogo; textos: ${texts(activity)}")
+                check(field.config[SemanticsActions.SetText].action!!.invoke(AnnotatedString(value))) {
+                    "o campo '$label' recusou '$value'"
+                }
+                settle()
+            }
+
+            fun scrollDialogUntilVisible(expected: String): SemanticsNode {
+                for (i in 0 until 25) {
+                    val janela = dialogUnmergedRoot().boundsInRoot
+                    val found = dialogUnmergedRoot().walk().firstOrNull { node ->
+                        node.config.getOrNull(SemanticsProperties.Text).orEmpty().singleOrNull()?.text == expected
+                    }
+                    val scroll = dialogScrollNodes().single()
+                    val axis = scroll.config[SemanticsProperties.VerticalScrollAxisRange]
+                    if (found != null) {
+                        val b = found.boundsInRoot
+                        if (b.height > 0f && b.top >= janela.top - 1f && b.bottom <= janela.bottom + 1f) {
+                            return found
+                        }
+                        if (b.top < janela.top - 1f && axis.value() > 1f) {
+                            check(scroll.config[SemanticsActions.ScrollBy].action!!.invoke(0f, -minOf(160f, axis.value())))
+                            repeat(3) { settle() }
+                            continue
+                        }
+                    }
+                    val remaining = axis.maxValue() - axis.value()
+                    if (remaining <= 1f) break
+                    check(scroll.config[SemanticsActions.ScrollBy].action!!.invoke(0f, minOf(160f, remaining)))
+                    repeat(3) { settle() }
+                }
+                return dialogUnmergedRoot().walk().firstOrNull { node ->
+                    node.config.getOrNull(SemanticsProperties.Text).orEmpty().singleOrNull()?.text == expected
+                } ?: error("texto '$expected' não encontrado no diálogo; textos: ${texts(activity)}")
+            }
+
+            val initialScrolls = dialogScrollNodes()
+            assertEquals("diálogo Novo cliente deve ter exatamente 1 verticalScroll", 1, initialScrolls.size)
+            val initialTexts = initialScrolls.single().walk()
+                .flatMap { it.config.getOrNull(SemanticsProperties.Text).orEmpty().map { t -> t.text } }
+                .toList()
+            for (expected in listOf("Novo cliente", "Nome do cliente", "Telefone", "Cancelar", "Salvar cliente")) {
+                assertTrue(
+                    "'$expected' deve estar dentro do verticalScroll único; tinha: $initialTexts",
+                    initialTexts.contains(expected),
+                )
+            }
+
+            setDialogField("Nome do cliente", "Pedro")
+            setDialogField("Telefone", "123a")
+            scrollDialogUntilVisible("Salvar cliente")
+            activity.click("Salvar cliente")
+            activity.shows(phoneError)
+
+            val afterErrorScroll = dialogScrollNodes().single()
+            val afterErrorTexts = afterErrorScroll.walk()
+                .flatMap { it.config.getOrNull(SemanticsProperties.Text).orEmpty().map { t -> t.text } }
+                .toList()
+            assertTrue("erro de telefone deve estar dentro do verticalScroll único", afterErrorTexts.contains(phoneError))
+
+            val janela = dialogUnmergedRoot().boundsInRoot
+            val cancelar = scrollDialogUntilVisible("Cancelar")
+            confereInteiro(cancelar, "botão Cancelar em 320dp 2.0x")
+            assertDentroDaArea(cancelar.boundsInRoot, janela, janela.bottom, "Cancelar no diálogo Novo cliente 320dp 2.0x")
+
+            val salvar = scrollDialogUntilVisible("Salvar cliente")
+            confereInteiro(salvar, "botão Salvar cliente em 320dp 2.0x")
+            assertDentroDaArea(salvar.boundsInRoot, janela, janela.bottom, "Salvar cliente no diálogo Novo cliente 320dp 2.0x")
         } finally {
             agendaNowEpochMs = System::currentTimeMillis
         }

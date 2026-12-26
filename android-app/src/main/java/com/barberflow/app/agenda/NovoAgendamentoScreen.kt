@@ -24,6 +24,7 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
@@ -34,9 +35,10 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.PersonAdd
 import androidx.compose.material.icons.outlined.Search
-import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.BasicAlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -81,6 +83,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.DialogWindowProvider
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -177,7 +180,7 @@ internal suspend fun manualReserveFailureMessage(
  * cadastro rápido), serviço, profissional, dia (faixa + DatePicker) e horário livre (`freeSlots`).
  * Assinatura congelada. [args] pré-preenche o que o toque de origem já sabia.
  */
-@OptIn(ExperimentalLayoutApi::class)
+@OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class)
 @Composable
 internal fun NovoAgendamentoScreen(
     db: AppDatabase,
@@ -1273,7 +1276,8 @@ internal fun NovoAgendamentoScreen(
                 }
             }
         }
-        AlertDialog(
+        val telaBaixa = screenHeightDp < 480
+        BasicAlertDialog(
             onDismissRequest = {
                 if (!host.busy) {
                     showNewClientDialog = false
@@ -1284,17 +1288,36 @@ internal fun NovoAgendamentoScreen(
                     pendingNewClientId = UUID.randomUUID().toString()
                 }
             },
-            title = { Text("Novo cliente", modifier = Modifier.semantics { heading() }) },
-            text = {
-                val janela = (LocalView.current.parent as? DialogWindowProvider)?.window
-                SideEffect {
-                    @Suppress("DEPRECATION")
-                    janela?.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
-                }
+            properties = DialogProperties(usePlatformDefaultWidth = false),
+        ) {
+            // A janela tem o tamanho do conteúdo: com isto o Android a põe inteira acima do teclado.
+            val janela = (LocalView.current.parent as? DialogWindowProvider)?.window
+            SideEffect {
+                @Suppress("DEPRECATION")
+                janela?.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
+            }
+            // Sem .imePadding(): com decorFitsSystemWindows padrão + ADJUST_RESIZE, o sistema já sobe a janela e ele dobraria (ver AgendaTimePickerDialog).
+            Surface(
+                modifier = Modifier
+                    .padding(horizontal = 16.dp, vertical = if (telaBaixa) 4.dp else 16.dp)
+                    .widthIn(max = if (telaBaixa) 560.dp else 360.dp)
+                    .fillMaxWidth(),
+                shape = MaterialTheme.shapes.extraLarge,
+                color = MaterialTheme.colorScheme.surface,
+            ) {
                 Column(
-                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .verticalScroll(rememberScrollState())
+                        .padding(horizontal = 20.dp, vertical = if (telaBaixa) 12.dp else 20.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
+                    Text(
+                        text = "Novo cliente",
+                        style = if (telaBaixa) MaterialTheme.typography.titleMedium else MaterialTheme.typography.headlineSmall,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.semantics { heading() },
+                    )
                     OutlinedTextField(
                         value = newClientName,
                         onValueChange = {
@@ -1407,46 +1430,50 @@ internal fun NovoAgendamentoScreen(
                             }
                         }
                     }
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        TextButton(
+                            enabled = !host.busy,
+                            onClick = {
+                                if (host.busy) return@TextButton
+                                showNewClientDialog = false
+                                newClientPhoneError = false
+                                newClientSaveError = null
+                                duplicateNewClientId = null
+                                savingNewClientId = null
+                                pendingNewClientId = UUID.randomUUID().toString()
+                            },
+                            modifier = Modifier.heightIn(min = 48.dp),
+                        ) { Text("Cancelar") }
+                        if (duplicateNewClient == null) {
+                            TextButton(
+                                enabled = !host.busy && hasCatalogNameText(newClientName),
+                                onClick = {
+                                    if (host.busy) return@TextButton
+                                    val trimmedPhone = limitClientPhone(newClientPhone).trim()
+                                    newClientSaveError = null
+                                    if (!isValidClientPhone(trimmedPhone)) {
+                                        newClientPhoneError = true
+                                        return@TextButton
+                                    }
+                                    newClientPhoneError = false
+                                    val duplicate = findDuplicateClientByPhone(trimmedPhone, allSortedClients)
+                                    if (duplicate != null) {
+                                        duplicateNewClientId = duplicate.id
+                                    } else {
+                                        saveNewClient()
+                                    }
+                                },
+                                modifier = Modifier.heightIn(min = 48.dp),
+                            ) { Text("Salvar cliente") }
+                        }
+                    }
                 }
-            },
-            confirmButton = {
-                if (duplicateNewClient == null) {
-                    TextButton(
-                        enabled = !host.busy && hasCatalogNameText(newClientName),
-                        onClick = {
-                            if (host.busy) return@TextButton
-                            val trimmedPhone = limitClientPhone(newClientPhone).trim()
-                            newClientSaveError = null
-                            if (!isValidClientPhone(trimmedPhone)) {
-                                newClientPhoneError = true
-                                return@TextButton
-                            }
-                            newClientPhoneError = false
-                            val duplicate = findDuplicateClientByPhone(trimmedPhone, allSortedClients)
-                            if (duplicate != null) {
-                                duplicateNewClientId = duplicate.id
-                            } else {
-                                saveNewClient()
-                            }
-                        },
-                    ) { Text("Salvar cliente") }
-                }
-            },
-            dismissButton = {
-                TextButton(
-                    enabled = !host.busy,
-                    onClick = {
-                        if (host.busy) return@TextButton
-                        showNewClientDialog = false
-                        newClientPhoneError = false
-                        newClientSaveError = null
-                        duplicateNewClientId = null
-                        savingNewClientId = null
-                        pendingNewClientId = UUID.randomUUID().toString()
-                    },
-                ) { Text("Cancelar") }
-            },
-        )
+            }
+        }
     }
 }
 

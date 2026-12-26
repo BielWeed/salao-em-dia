@@ -171,7 +171,18 @@ internal fun ContatosResultadoTela(
                 Cabecalho(recibo = recibo, feito = feito, falhou = feito == null && recibo.desfazerFalhou)
             }
             if (feito == null) {
-                itemsIndexed(recibo.linhas) { i, linha ->
+                itemsIndexed(
+                    items = recibo.linhas,
+                    key = { index, linha ->
+                        val tipo = when (linha) {
+                            is LinhaImportacao.ClienteNovo -> "ClienteNovo"
+                            is LinhaImportacao.TelefoneCompletado -> "TelefoneCompletado"
+                            is LinhaImportacao.Bloqueado -> "Bloqueado"
+                            is LinhaImportacao.Pulado -> "Pulado"
+                        }
+                        "$index:$tipo"
+                    },
+                ) { i, linha ->
                     LinhaDoResultado(linha, primeiro = i == 0, ultimo = i == recibo.linhas.lastIndex)
                 }
                 item(key = "avisos") {

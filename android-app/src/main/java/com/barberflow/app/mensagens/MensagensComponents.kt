@@ -39,6 +39,7 @@ import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
@@ -197,19 +198,11 @@ internal fun MensagensStatusBanner(
     val contentColor = if (isError) MaterialTheme.colorScheme.onErrorContainer else BarberColors.OkText
     val regionMode = if (isError) LiveRegionMode.Assertive else LiveRegionMode.Polite
 
-    Surface(
-        modifier = modifier
-            .fillMaxWidth()
-            .let { base -> if (onDismiss != null) base.clickable(role = Role.Button, onClick = onDismiss) else base }
-            .semantics { liveRegion = regionMode },
-        shape = MaterialTheme.shapes.medium,
-        color = background,
-        border = BorderStroke(1.dp, border),
-        shadowElevation = 0.dp,
-    ) {
+    val content: @Composable () -> Unit = {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
+                .then(if (onDismiss != null) Modifier.heightIn(min = 48.dp) else Modifier)
                 .padding(horizontal = 14.dp, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -244,6 +237,35 @@ internal fun MensagensStatusBanner(
                 modifier = Modifier.weight(1f),
             )
         }
+    }
+
+    if (onDismiss != null) {
+        Surface(
+            onClick = onDismiss,
+            modifier = modifier
+                .fillMaxWidth()
+                .heightIn(min = 48.dp)
+                .semantics {
+                    role = Role.Button
+                    liveRegion = regionMode
+                },
+            shape = MaterialTheme.shapes.medium,
+            color = background,
+            border = BorderStroke(1.dp, border),
+            shadowElevation = 0.dp,
+            content = content,
+        )
+    } else {
+        Surface(
+            modifier = modifier
+                .fillMaxWidth()
+                .semantics { liveRegion = regionMode },
+            shape = MaterialTheme.shapes.medium,
+            color = background,
+            border = BorderStroke(1.dp, border),
+            shadowElevation = 0.dp,
+            content = content,
+        )
     }
 }
 

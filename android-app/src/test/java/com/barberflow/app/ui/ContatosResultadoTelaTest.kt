@@ -594,4 +594,30 @@ class ContatosResultadoTelaTest : ClientesHarness() {
             nodeWithText(textoPulo).config.getOrNull(SemanticsProperties.Text)?.map { it.text },
         )
     }
+
+    @Test
+    fun `duplicate contact rows render and survive rotation without duplicate LazyColumn keys`() {
+        val repetido = ReciboImportacao(
+            listOf(
+                LinhaImportacao.Bloqueado("Mãe", jaEstava = false),
+                LinhaImportacao.Bloqueado("Mãe", jaEstava = false),
+                LinhaImportacao.Pulado("Loja X", MotivoPulo.DOIS_NUMEROS),
+                LinhaImportacao.Pulado("Loja X", MotivoPulo.DOIS_NUMEROS),
+                LinhaImportacao.ClienteNovo("Ana", "c1", ConversaDoNovo.NAO_ESCREVEU),
+                LinhaImportacao.ClienteNovo("Ana", "c1", ConversaDoNovo.NAO_ESCREVEU),
+            ),
+        )
+        abrir(repetido)
+
+        mostra("Mãe", "Loja X", "Ana")
+        assertEquals(2, texts().count { it == "Mãe" })
+        assertEquals(2, texts().count { it == "Loja X" })
+        assertEquals(2, texts().count { it == "Ana" })
+
+        girar()
+        mostra("Mãe", "Loja X", "Ana")
+        assertEquals(2, texts().count { it == "Mãe" })
+        assertEquals(2, texts().count { it == "Loja X" })
+        assertEquals(2, texts().count { it == "Ana" })
+    }
 }

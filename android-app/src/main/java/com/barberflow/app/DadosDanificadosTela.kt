@@ -27,6 +27,7 @@ import com.barberflow.app.instalacao.GuiaPrimaryStepButton
 import com.barberflow.app.messaging.MessagingSettings
 import com.barberflow.app.messaging.clearLocalDataAndStopRobotExtras
 import com.barberflow.app.ui.ladosLivres
+import com.barberflow.app.ui.rememberFilePickerGuard
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
@@ -130,14 +131,19 @@ internal fun DadosDanificadosTela(
             }
         }
     }
+    val filePickerGuard = rememberFilePickerGuard()
     val escolherCopia = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null) {
-            sair(
-                trabalho = { restaurar(context, uri) },
-                avisoLimpezaPendente = RESTORE_PREFERENCES_CLEANUP_NOTICE,
-                falha = ::falhaAoRestaurar,
-                falhaAoTirarMarca = "Os dados foram restaurados, mas não deu para tirar este aviso do celular. Tente de novo.",
-            )
+        try {
+            if (uri != null) {
+                sair(
+                    trabalho = { restaurar(context, uri) },
+                    avisoLimpezaPendente = RESTORE_PREFERENCES_CLEANUP_NOTICE,
+                    falha = ::falhaAoRestaurar,
+                    falhaAoTirarMarca = "Os dados foram restaurados, mas não deu para tirar este aviso do celular. Tente de novo.",
+                )
+            }
+        } finally {
+            filePickerGuard.release()
         }
     }
     Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
@@ -172,7 +178,17 @@ internal fun DadosDanificadosTela(
             }
             GuiaPrimaryStepButton(
                 label = "Restaurar uma cópia",
-                onClick = { escolherCopia.launch(arrayOf("application/json", "text/plain", "application/octet-stream")) },
+                onClick = {
+                    if (!ocupado) {
+                        filePickerGuard.launch(
+                            onFailure = {
+                                SaidaDoDano.falha = dano to "Não deu para abrir os arquivos deste celular. Tente de novo."
+                            },
+                        ) {
+                            escolherCopia.launch(arrayOf("application/json", "text/plain", "application/octet-stream"))
+                        }
+                    }
+                },
                 enabled = !ocupado,
             )
             OutlinedButton(

@@ -55,6 +55,7 @@ import com.barberflow.app.ui.finishDespiteRotation
 import com.barberflow.app.ui.ladosLivres
 import com.barberflow.app.ui.operationalExecute
 import com.barberflow.app.ui.parseFeedbackKind
+import com.barberflow.app.ui.rememberFilePickerGuard
 import com.barberflow.app.ui.shell.AppNavigationState
 import com.barberflow.app.ui.shell.AppShell
 import com.barberflow.app.ui.shell.BarbeariaSection
@@ -383,24 +384,35 @@ internal fun OperationalApp(
     LaunchedEffect(executionState.claimedFailure) {
         if (feedback.isNotEmpty() && feedback == executionState.claimedFailure) clearFeedback()
     }
-    val pickBackup = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> restoreUriText = uri?.toString() }
+    val filePickerGuard = rememberFilePickerGuard()
+    val pickBackup = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        try {
+            restoreUriText = uri?.toString()
+        } finally {
+            filePickerGuard.release()
+        }
+    }
     val export = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
-        if (uri != null) {
-            val appContext = context.applicationContext ?: context
-            launchExportBackup(
-                scope = scope,
-                executionState = executionState,
-                compositionToken = compositionToken,
-                onBusyOverlap = { showFeedback(EXPORT_ERROR_MESSAGE, FeedbackKind.ERROR) },
-                exportAction = { onWriteCommitted ->
-                    exportBackupToUri(
-                        context = appContext,
-                        db = db,
-                        uri = uri,
-                        onWriteCommitted = onWriteCommitted,
-                    )
-                },
-            )
+        try {
+            if (uri != null) {
+                val appContext = context.applicationContext ?: context
+                launchExportBackup(
+                    scope = scope,
+                    executionState = executionState,
+                    compositionToken = compositionToken,
+                    onBusyOverlap = { showFeedback(EXPORT_ERROR_MESSAGE, FeedbackKind.ERROR) },
+                    exportAction = { onWriteCommitted ->
+                        exportBackupToUri(
+                            context = appContext,
+                            db = db,
+                            uri = uri,
+                            onWriteCommitted = onWriteCommitted,
+                        )
+                    },
+                )
+            }
+        } finally {
+            filePickerGuard.release()
         }
     }
     val execute = operationalExecute(
@@ -601,8 +613,24 @@ internal fun OperationalApp(
     )
     val copia = CopiaActions(
         restoreUri = restoreUriText?.let { android.net.Uri.parse(it) },
-        onExport = { export.launch("salao-em-dia-dados.json") },
-        onPickBackup = { pickBackup.launch(arrayOf("application/json", "text/plain", "application/octet-stream")) },
+        onExport = {
+            if (!busy) {
+                filePickerGuard.launch(
+                    onFailure = { showFeedback(EXPORT_ERROR_MESSAGE, FeedbackKind.ERROR) },
+                ) {
+                    export.launch("salao-em-dia-dados.json")
+                }
+            }
+        },
+        onPickBackup = {
+            if (!busy) {
+                filePickerGuard.launch(
+                    onFailure = { showFeedback("Não foi possível abrir os arquivos deste celular. Tente de novo.", FeedbackKind.ERROR) },
+                ) {
+                    pickBackup.launch(arrayOf("application/json", "text/plain", "application/octet-stream"))
+                }
+            }
+        },
         onRestoreDismiss = { restoreUriText = null },
         onRestoreConfirm = { uri ->
             restoreUriText = null
