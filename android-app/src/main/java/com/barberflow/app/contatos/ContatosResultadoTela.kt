@@ -4,6 +4,7 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -43,17 +44,22 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.viewModelScope
+import com.barberflow.app.ui.AoLadoOuEmbaixo
 import com.barberflow.app.ui.TelaCheiaDialog
 import com.barberflow.app.ui.ladosLivres
+import com.barberflow.app.ui.maiorPalavraPx
 import com.barberflow.app.ui.safeBottomBarPadding
 import com.barberflow.app.ui.theme.BarberColors
 import java.util.concurrent.CancellationException
@@ -268,17 +274,22 @@ private fun Cabecalho(recibo: ReciboImportacao, feito: ResultadoDesfazer.Desfeit
 @Composable
 private fun LinhaDoResultado(linha: LinhaImportacao, primeiro: Boolean, ultimo: Boolean) {
     val cores = MaterialTheme.colorScheme
-    Row(
-        modifier = Modifier.fillMaxWidth().heightIn(min = 60.dp)
-            .cartaoDaLinha(primeiro, ultimo, cores.surface, cores.outlineVariant)
-            .padding(horizontal = 16.dp, vertical = 8.dp)
-            .semantics(mergeDescendants = true) {},
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Column(Modifier.weight(1f).padding(end = 8.dp)) {
+    val densidade = LocalDensity.current
+    val medidor = rememberTextMeasurer()
+    val estiloNome = MaterialTheme.typography.titleMedium.copy(fontSize = 17.sp, lineHeight = 22.sp, fontWeight = FontWeight.Medium)
+    val estiloDetalhe = MaterialTheme.typography.bodyMedium.copy(fontSize = 15.sp, lineHeight = 20.sp)
+    val statusADireita = when {
+        linha !is LinhaImportacao.ClienteNovo -> null
+        linha.conversa == ConversaDoNovo.NAO_LIGADA -> null
+        linha.conversa == ConversaDoNovo.LIGADA && linha.conversaNoWhatsApp != null -> null
+        linha.conversa == ConversaDoNovo.LIGADA -> ContatosTextos.CONVERSA_LIGADA
+        else -> ContatosTextos.AINDA_NAO_ESCREVEU
+    }
+    val principal: @Composable () -> Unit = {
+        Column {
             Text(
                 text = linha.nome,
-                style = MaterialTheme.typography.titleMedium.copy(fontSize = 17.sp, lineHeight = 22.sp, fontWeight = FontWeight.Medium),
+                style = estiloNome,
                 color = cores.onSurface,
             )
             when (linha) {
@@ -316,21 +327,69 @@ private fun LinhaDoResultado(linha: LinhaImportacao, primeiro: Boolean, ultimo: 
                     )
             }
         }
-        val statusADireita = when {
-            linha !is LinhaImportacao.ClienteNovo -> null
-            linha.conversa == ConversaDoNovo.NAO_LIGADA -> null
-            linha.conversa == ConversaDoNovo.LIGADA && linha.conversaNoWhatsApp != null -> null
-            linha.conversa == ConversaDoNovo.LIGADA -> ContatosTextos.CONVERSA_LIGADA
-            else -> ContatosTextos.AINDA_NAO_ESCREVEU
-        }
-        if (statusADireita != null) {
-            Text(
-                text = statusADireita,
-                style = MaterialTheme.typography.bodyMedium.copy(fontSize = 15.sp, lineHeight = 20.sp),
-                color = cores.onSurfaceVariant,
-                textAlign = TextAlign.End,
-                modifier = Modifier.widthIn(max = 132.dp),
-            )
+    }
+    BoxWithConstraints(
+        modifier = Modifier.fillMaxWidth().heightIn(min = 60.dp)
+            .cartaoDaLinha(primeiro, ultimo, cores.surface, cores.outlineVariant)
+            .padding(horizontal = 16.dp, vertical = 8.dp)
+            .semantics(mergeDescendants = true) {},
+        contentAlignment = Alignment.CenterStart,
+    ) {
+        if (statusADireita == null) {
+            principal()
+        } else {
+            val larguraDisponivelPx = constraints.maxWidth
+            val larguraMinimaPrincipal = remember(linha.nome, estiloNome, estiloDetalhe, densidade, medidor) {
+                maxOf(
+                    medidor.measure(ContatosTextos.CLIENTE_NOVO, estiloDetalhe, softWrap = false, maxLines = 1).size.width,
+                    maiorPalavraPx(linha.nome, estiloNome, medidor),
+                )
+            }
+            val empilharStatus = remember(statusADireita, larguraDisponivelPx, larguraMinimaPrincipal, estiloDetalhe, densidade, medidor) {
+                if (densidade.fontScale >= 1.5f) {
+                    true
+                } else if (larguraDisponivelPx <= 0) {
+                    false
+                } else {
+                    val vaoPx = with(densidade) { 8.dp.roundToPx() }
+                    val larguraStatusMaxPx = with(densidade) { 132.dp.roundToPx() }
+                    val statusCabeSemPartir = maiorPalavraPx(statusADireita, estiloDetalhe, medidor) <= larguraStatusMaxPx
+                    val larguraStatusPx = medidor.measure(
+                        statusADireita,
+                        estiloDetalhe,
+                        constraints = Constraints(maxWidth = larguraStatusMaxPx.coerceAtMost(larguraDisponivelPx)),
+                    ).size.width
+                    !statusCabeSemPartir || larguraMinimaPrincipal > (larguraDisponivelPx - larguraStatusPx - vaoPx).coerceAtLeast(0)
+                }
+            }
+            if (empilharStatus) {
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    principal()
+                    Text(
+                        text = statusADireita,
+                        style = estiloDetalhe,
+                        color = cores.onSurfaceVariant,
+                        modifier = Modifier.padding(top = 4.dp),
+                    )
+                }
+            } else {
+                AoLadoOuEmbaixo(
+                    principal = principal,
+                    lateral = {
+                        Text(
+                            text = statusADireita,
+                            style = estiloDetalhe,
+                            color = cores.onSurfaceVariant,
+                            textAlign = TextAlign.End,
+                            modifier = Modifier.widthIn(max = 132.dp),
+                        )
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                    larguraMinima = larguraMinimaPrincipal,
+                    vao = 8.dp,
+                    vaoEmbaixo = 4.dp,
+                )
+            }
         }
     }
 }

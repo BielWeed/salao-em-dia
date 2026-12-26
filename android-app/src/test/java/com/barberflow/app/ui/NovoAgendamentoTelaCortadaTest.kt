@@ -370,13 +370,14 @@ class NovoAgendamentoTelaCortadaTest : ShellHarness() {
             val chipNode = activity.scrollUntilVisible(serviceLabel)
             confereInteiro(chipNode, "chip serviço 320dp 2.0x")
 
-            val summaryNode = activity.findUnmergedTextNode(expectedSummary)
+            val summaryNode = activity.scrollUntilVisible(expectedSummary)
             confereInteiro(summaryNode, "resumo com preço no rodapé 320dp 2.0x")
 
             activity.scrollToTop()
             activity.scrollUntilVisible("César Nogueira")
             activity.click("César Nogueira")
 
+            activity.scrollToBottom()
             val janela = roots(activity).first().boundsInRoot
             val confirmar = activity.findClickable("Confirmar agendamento")
             assertDentroDaArea(confirmar.boundsInRoot, janela, janela.bottom, "Confirmar agendamento 320dp 2.0x")
@@ -491,17 +492,18 @@ class NovoAgendamentoTelaCortadaTest : ShellHarness() {
                 AppNavigationState().navigate(Destination.NovoAgendamento(date = monday.toString(), time = "13:00")),
             )
             activity.shows("Hoje, 3 de fev · 13:00 às 13:30 · R$ 35", "Falta escolher o cliente")
-            confereInteiro(activity.findUnmergedTextNode("Falta escolher o cliente"), "motivo em 320dp 2.0x")
+            confereInteiro(activity.scrollUntilVisible("Falta escolher o cliente"), "motivo em 320dp 2.0x")
             val density = activity.resources.displayMetrics.density
             val janela = roots(activity).first().boundsInRoot
+            val formulario = activity.findVerticalScrollable().boundsInRoot
+            assertTrue("sobraram ${formulario.height / density} dp para o formulário", formulario.height / density >= 160f)
+            activity.scrollToBottom()
             assertDentroDaArea(
                 activity.findClickable("Confirmar agendamento").boundsInRoot,
                 janela,
                 janela.bottom,
                 "Confirmar agendamento 320dp 2.0x com o motivo",
             )
-            val formulario = activity.findVerticalScrollable().boundsInRoot
-            assertTrue("sobraram ${formulario.height / density} dp para o formulário", formulario.height / density >= 160f)
         } finally {
             agendaNowEpochMs = System::currentTimeMillis
         }

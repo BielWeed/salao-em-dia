@@ -100,6 +100,7 @@ import com.barberflow.app.data.eligibleServicesForProfessional
 import com.barberflow.app.domain.performs
 import com.barberflow.app.screens.AppData
 import com.barberflow.app.screens.ScreenHost
+import com.barberflow.app.screens.limitCatalogName
 import com.barberflow.app.ui.AoLadoOuEmbaixo
 import com.barberflow.app.ui.DicaDaBusca
 import com.barberflow.app.ui.FeedbackNotice
@@ -458,10 +459,13 @@ internal fun NovoAgendamentoScreen(
     val filteredClients = remember(selectableClients, clientSearch) { filterClients(selectableClients, clientSearch) }
 
     val density = LocalDensity.current
+    val screenHeightDp = LocalConfiguration.current.screenHeightDp
     val imeInsets = WindowInsets.ime
-    // Com teclado aberto ou tela baixa o rodapé entra no scroll; derivedStateOf evita recompor a cada quadro da animação.
+    // Com teclado aberto, tela baixa ou letra grande em tela compacta o rodapé entra no scroll; derivedStateOf evita recompor a cada quadro da animação.
     val imeOpen by remember(imeInsets, density) { derivedStateOf { imeInsets.getBottom(density) > 0 } }
-    val scrollFooter = LocalConfiguration.current.screenHeightDp < 480 || imeOpen
+    val scrollFooter = screenHeightDp < 480 ||
+        (density.fontScale >= 1.5f && screenHeightDp < 640) ||
+        imeOpen
     val confirmFooter: @Composable () -> Unit = {
         Surface(color = MaterialTheme.colorScheme.surface) {
             Column(modifier = Modifier.fillMaxWidth()) {
@@ -753,7 +757,7 @@ internal fun NovoAgendamentoScreen(
                                     newClientName = ""
                                     newClientPhone = trimmed
                                 } else {
-                                    newClientName = trimmed
+                                    newClientName = limitCatalogName(trimmed)
                                     newClientPhone = ""
                                 }
                             } else {
@@ -1128,7 +1132,7 @@ internal fun NovoAgendamentoScreen(
         val duplicateNewClient = duplicateNewClientId?.let { id -> allSortedClients.find { it.id == id } }
         fun saveNewClient() {
             if (host.busy) return
-            val trimmedName = newClientName.trim()
+            val trimmedName = limitCatalogName(newClientName).trim()
             val trimmedPhone = newClientPhone.trim()
             newClientSaveError = null
             if (trimmedName.isEmpty()) return
@@ -1211,7 +1215,7 @@ internal fun NovoAgendamentoScreen(
                         onValueChange = {
                             if (host.busy) return@OutlinedTextField
                             savingNewClientId = null
-                            newClientName = it
+                            newClientName = limitCatalogName(it)
                             newClientSaveError = null
                         },
                         enabled = !host.busy,

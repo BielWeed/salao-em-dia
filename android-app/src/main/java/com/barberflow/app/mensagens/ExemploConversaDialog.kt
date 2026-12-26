@@ -52,7 +52,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -151,6 +153,144 @@ internal fun ExemploConversaDialog(
 
     val stillAnimating = !skippedAnimation && revealedCount < baloes.size
     val visibleBubbles = baloes.take(revealedCount.coerceIn(1, baloes.size))
+    val telaBaixa = LocalConfiguration.current.screenHeightDp < 480
+    val painelInferior: @Composable () -> Unit = {
+        // Painel inferior: troca de estilo ao vivo + ações
+        Surface(
+            modifier = Modifier.fillMaxWidth(),
+            color = MaterialTheme.colorScheme.surface,
+            shadowElevation = 4.dp,
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .ladosLivres()
+                    .then(if (telaBaixa) Modifier else Modifier.safeBottomBarPadding()),
+            ) {
+                HorizontalDivider(
+                    thickness = 1.dp,
+                    color = MaterialTheme.colorScheme.outlineVariant,
+                )
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        styleOptions.forEach { option ->
+                            val selected = selectedPresetId == option.id
+                            FilterChip(
+                                selected = selected,
+                                onClick = {
+                                    selectedPresetId = presetSelectionFor(option.id).stylePresetId
+                                },
+                                modifier = Modifier.heightIn(min = 44.dp),
+                                shape = MaterialTheme.shapes.small,
+                                label = {
+                                    Text(
+                                        text = option.title,
+                                        style = MaterialTheme.typography.labelLarge,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                    )
+                                },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    containerColor = MaterialTheme.colorScheme.surface,
+                                    labelColor = MaterialTheme.colorScheme.onSurface,
+                                    selectedContainerColor = BarberColors.ChipSelected,
+                                    selectedLabelColor = MaterialTheme.colorScheme.onSecondary,
+                                ),
+                                border = FilterChipDefaults.filterChipBorder(
+                                    enabled = true,
+                                    selected = selected,
+                                    borderColor = MaterialTheme.colorScheme.outlineVariant,
+                                    selectedBorderColor = BarberColors.ChipSelected,
+                                ),
+                            )
+                        }
+                    }
+
+                    val textMeasurer = rememberTextMeasurer()
+                    val density = LocalDensity.current
+                    val buttonTextStyle = MaterialTheme.typography.titleMedium.copy(fontSize = 15.sp)
+                    BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+                        // 24.dp de contentPadding + 3.dp de borda + 5.dp de folga evitam corte lado a lado.
+                        val availableForButtons = (maxWidth - 10.dp).coerceAtLeast(0.dp)
+                        val closeTextMax = (availableForButtons * 0.36f - 32.dp).coerceAtLeast(0.dp)
+                        val useTextMax = (availableForButtons * 0.64f - 32.dp).coerceAtLeast(0.dp)
+                        val closeTextWidth = with(density) {
+                            textMeasurer.measure("Fechar", style = buttonTextStyle, maxLines = 1, softWrap = false).size.width.toDp()
+                        }
+                        val useTextWidth = with(density) {
+                            textMeasurer.measure("Usar este estilo", style = buttonTextStyle, maxLines = 1, softWrap = false).size.width.toDp()
+                        }
+                        val stackActions = closeTextWidth > closeTextMax || useTextWidth > useTextMax
+                        val closeButton: @Composable (Modifier) -> Unit = { buttonModifier ->
+                            OutlinedButton(
+                                onClick = onDismiss,
+                                modifier = buttonModifier.heightIn(min = 52.dp),
+                                shape = GuiaButtonShape,
+                                border = BorderStroke(1.5.dp, MaterialTheme.colorScheme.outline),
+                                colors = ButtonDefaults.outlinedButtonColors(
+                                    containerColor = MaterialTheme.colorScheme.surface,
+                                    contentColor = MaterialTheme.colorScheme.onSurface,
+                                ),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 12.dp),
+                            ) {
+                                Text(
+                                    text = "Fechar",
+                                    style = buttonTextStyle,
+                                    textAlign = TextAlign.Center,
+                                )
+                            }
+                        }
+                        val useButton: @Composable (Modifier) -> Unit = { buttonModifier ->
+                            Button(
+                                enabled = !busy,
+                                onClick = { onUseStyle(presetSelectionFor(selectedPresetId)) },
+                                modifier = buttonModifier.heightIn(min = 52.dp),
+                                shape = GuiaButtonShape,
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = MaterialTheme.colorScheme.primary,
+                                    contentColor = MaterialTheme.colorScheme.onPrimary,
+                                ),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 12.dp),
+                            ) {
+                                Text(
+                                    text = "Usar este estilo",
+                                    style = buttonTextStyle,
+                                    textAlign = TextAlign.Center,
+                                )
+                            }
+                        }
+                        if (stackActions) {
+                            Column(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                useButton(Modifier.fillMaxWidth())
+                                closeButton(Modifier.fillMaxWidth())
+                            }
+                        } else {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                closeButton(Modifier.weight(0.36f))
+                                useButton(Modifier.weight(0.64f))
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
 
     // O cabeçalho verde fica por trás da barra de status: ícones claros nela.
     TelaCheiaDialog(
@@ -161,7 +301,12 @@ internal fun ExemploConversaDialog(
             modifier = Modifier.fillMaxSize(),
             color = WhatsAppChatWallpaper,
         ) {
-            Column(modifier = Modifier.fillMaxSize()) {
+            // safeBottomBarPadding fica na coluna externa quando o painel rola junto, evitando medir borda móvel.
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .then(if (telaBaixa) Modifier.safeBottomBarPadding() else Modifier),
+            ) {
                 // Cabeçalho estilo WhatsApp
                 Surface(
                     modifier = Modifier.fillMaxWidth(),
@@ -187,7 +332,8 @@ internal fun ExemploConversaDialog(
                             modifier = Modifier
                                 .size(40.dp)
                                 .clip(CircleShape)
-                                .background(WhatsAppAvatarBackground),
+                                .background(WhatsAppAvatarBackground)
+                                .clearAndSetSemantics {},
                             contentAlignment = Alignment.Center,
                         ) {
                             Text(
@@ -259,175 +405,51 @@ internal fun ExemploConversaDialog(
                         .weight(1f)
                         .fillMaxWidth()
                         .background(WhatsAppChatWallpaper)
-                        .ladosLivres()
-                        .verticalScroll(scrollState)
-                        .padding(horizontal = 12.dp, vertical = 12.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(bottom = 4.dp),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Surface(
-                            shape = RoundedCornerShape(8.dp),
-                            color = WhatsAppNoticePillBackground,
-                            shadowElevation = 0.5.dp,
-                        ) {
-                            Text(
-                                text = "Exemplo de conversa",
-                                style = MaterialTheme.typography.bodySmall.copy(
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.Medium,
-                                ),
-                                color = WhatsAppNoticePillText,
-                                modifier = Modifier
-                                    .semantics { heading() }
-                                    .padding(horizontal = 12.dp, vertical = 5.dp),
-                            )
-                        }
-                    }
-
-                    visibleBubbles.forEach { balao ->
-                        WhatsAppConversationBubble(balao = balao)
-                    }
-                }
-
-                // Painel inferior: troca de estilo ao vivo + ações
-                Surface(
-                    modifier = Modifier.fillMaxWidth(),
-                    color = MaterialTheme.colorScheme.surface,
-                    shadowElevation = 4.dp,
+                        .verticalScroll(scrollState),
                 ) {
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
                             .ladosLivres()
-                            .safeBottomBarPadding(),
+                            .padding(horizontal = 12.dp, vertical = 12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        HorizontalDivider(
-                            thickness = 1.dp,
-                            color = MaterialTheme.colorScheme.outlineVariant,
-                        )
-                        Column(
+                        Box(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 16.dp, vertical = 12.dp),
-                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                                .padding(bottom = 4.dp),
+                            contentAlignment = Alignment.Center,
                         ) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .horizontalScroll(rememberScrollState()),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            Surface(
+                                shape = RoundedCornerShape(8.dp),
+                                color = WhatsAppNoticePillBackground,
+                                shadowElevation = 0.5.dp,
                             ) {
-                                styleOptions.forEach { option ->
-                                    val selected = selectedPresetId == option.id
-                                    FilterChip(
-                                        selected = selected,
-                                        onClick = {
-                                            selectedPresetId = presetSelectionFor(option.id).stylePresetId
-                                        },
-                                        modifier = Modifier.heightIn(min = 44.dp),
-                                        shape = MaterialTheme.shapes.small,
-                                        label = {
-                                            Text(
-                                                text = option.title,
-                                                style = MaterialTheme.typography.labelLarge,
-                                                maxLines = 1,
-                                                softWrap = false,
-                                            )
-                                        },
-                                        colors = FilterChipDefaults.filterChipColors(
-                                            containerColor = MaterialTheme.colorScheme.surface,
-                                            labelColor = MaterialTheme.colorScheme.onSurface,
-                                            selectedContainerColor = BarberColors.ChipSelected,
-                                            selectedLabelColor = MaterialTheme.colorScheme.onSecondary,
-                                        ),
-                                        border = FilterChipDefaults.filterChipBorder(
-                                            enabled = true,
-                                            selected = selected,
-                                            borderColor = MaterialTheme.colorScheme.outlineVariant,
-                                            selectedBorderColor = BarberColors.ChipSelected,
-                                        ),
-                                    )
-                                }
-                            }
-
-                            val textMeasurer = rememberTextMeasurer()
-                            val density = LocalDensity.current
-                            val buttonTextStyle = MaterialTheme.typography.titleMedium.copy(fontSize = 15.sp)
-                            BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
-                                // 24.dp de contentPadding + 3.dp de borda + 5.dp de folga evitam corte lado a lado.
-                                val availableForButtons = (maxWidth - 10.dp).coerceAtLeast(0.dp)
-                                val closeTextMax = (availableForButtons * 0.36f - 32.dp).coerceAtLeast(0.dp)
-                                val useTextMax = (availableForButtons * 0.64f - 32.dp).coerceAtLeast(0.dp)
-                                val closeTextWidth = with(density) {
-                                    textMeasurer.measure("Fechar", style = buttonTextStyle, maxLines = 1, softWrap = false).size.width.toDp()
-                                }
-                                val useTextWidth = with(density) {
-                                    textMeasurer.measure("Usar este estilo", style = buttonTextStyle, maxLines = 1, softWrap = false).size.width.toDp()
-                                }
-                                val stackActions = closeTextWidth > closeTextMax || useTextWidth > useTextMax
-                                val closeButton: @Composable (Modifier) -> Unit = { buttonModifier ->
-                                    OutlinedButton(
-                                        onClick = onDismiss,
-                                        modifier = buttonModifier.heightIn(min = 52.dp),
-                                        shape = GuiaButtonShape,
-                                        border = BorderStroke(1.5.dp, MaterialTheme.colorScheme.outline),
-                                        colors = ButtonDefaults.outlinedButtonColors(
-                                            containerColor = MaterialTheme.colorScheme.surface,
-                                            contentColor = MaterialTheme.colorScheme.onSurface,
-                                        ),
-                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 12.dp),
-                                    ) {
-                                        Text(
-                                            text = "Fechar",
-                                            style = buttonTextStyle,
-                                            textAlign = TextAlign.Center,
-                                        )
-                                    }
-                                }
-                                val useButton: @Composable (Modifier) -> Unit = { buttonModifier ->
-                                    Button(
-                                        enabled = !busy,
-                                        onClick = { onUseStyle(presetSelectionFor(selectedPresetId)) },
-                                        modifier = buttonModifier.heightIn(min = 52.dp),
-                                        shape = GuiaButtonShape,
-                                        colors = ButtonDefaults.buttonColors(
-                                            containerColor = MaterialTheme.colorScheme.primary,
-                                            contentColor = MaterialTheme.colorScheme.onPrimary,
-                                        ),
-                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 12.dp),
-                                    ) {
-                                        Text(
-                                            text = "Usar este estilo",
-                                            style = buttonTextStyle,
-                                            textAlign = TextAlign.Center,
-                                        )
-                                    }
-                                }
-                                if (stackActions) {
-                                    Column(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                                    ) {
-                                        useButton(Modifier.fillMaxWidth())
-                                        closeButton(Modifier.fillMaxWidth())
-                                    }
-                                } else {
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                    ) {
-                                        closeButton(Modifier.weight(0.36f))
-                                        useButton(Modifier.weight(0.64f))
-                                    }
-                                }
+                                Text(
+                                    text = "Exemplo de conversa",
+                                    style = MaterialTheme.typography.bodySmall.copy(
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Medium,
+                                    ),
+                                    color = WhatsAppNoticePillText,
+                                    modifier = Modifier
+                                        .semantics { heading() }
+                                        .padding(horizontal = 12.dp, vertical = 5.dp),
+                                )
                             }
                         }
+
+                        visibleBubbles.forEach { balao ->
+                            WhatsAppConversationBubble(balao = balao)
+                        }
                     }
+                    if (telaBaixa) {
+                        painelInferior()
+                    }
+                }
+
+                if (!telaBaixa) {
+                    painelInferior()
                 }
             }
         }

@@ -23,7 +23,9 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.stateDescription
 import androidx.lifecycle.Lifecycle
@@ -381,7 +383,11 @@ fun TeamSchedulePanel(
     val unsavedBlock = (datePicked && dateValue != today.toString()) || !allDay
     val unsavedChanges = unsavedWorking || unsavedBlock
     SideEffect { onUnsavedChangesChange(unsavedChanges) }
-    Text("Horários de atendimento", style = MaterialTheme.typography.titleLarge)
+    Text(
+        text = "Horários de atendimento",
+        style = MaterialTheme.typography.titleLarge,
+        modifier = Modifier.semantics { heading() },
+    )
     if (readError) {
         Card(modifier = Modifier.fillMaxWidth()) {
             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -412,8 +418,13 @@ fun TeamSchedulePanel(
     ScheduleSection("Jornada semanal", "Marque os dias e selecione os horários", workingExpanded, { workingExpanded = !workingExpanded }) {
         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             dayNames.forEachIndexed { index, day ->
-                FilterChip(selected = dayMask and (1 shl index) != 0, enabled = !busy, modifier = Modifier.semantics { contentDescription = day },
-                    onClick = { savingDraftSignature = null; dayMask = dayMask xor (1 shl index) }, label = { Text(day.substringBefore('-').take(3)) })
+                FilterChip(
+                    selected = dayMask and (1 shl index) != 0,
+                    enabled = !busy,
+                    modifier = Modifier.semantics { contentDescription = day },
+                    onClick = { savingDraftSignature = null; dayMask = dayMask xor (1 shl index) },
+                    label = { Text(day.substringBefore('-').take(3), modifier = Modifier.clearAndSetSemantics {}) },
+                )
             }
         }
         ScheduleTimePair(
@@ -878,7 +889,10 @@ fun TeamSchedulePanel(
                     .fillMaxWidth()
                     .semantics { stateDescription = if (expanded) "Expandido" else "Recolhido" },
             ) {
-                Column(Modifier.weight(1f)) { Text(title, style = MaterialTheme.typography.titleMedium); Text(subtitle, style = MaterialTheme.typography.bodySmall) }
+                Column(Modifier.weight(1f)) {
+                    Text(title, style = MaterialTheme.typography.titleMedium, modifier = Modifier.semantics { heading() })
+                    Text(subtitle, style = MaterialTheme.typography.bodySmall)
+                }
                 Icon(if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore, contentDescription = null)
             }
             if (expanded) content()

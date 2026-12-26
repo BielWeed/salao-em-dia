@@ -733,19 +733,19 @@ class SalaoVinculosTest : ShellHarness() {
         abrir(vinculos = { db.dao().professionalServices() })
         clicar("Bia")
         mostra("Salvar jornada")
-        clicar("Seg")
+        clicarChipDia("Segunda-feira")
         clicar("Salvar jornada")
         ficaNaTela("$JORNADA_SALVA $SEM_JORNADA")
 
         // A falta já existia: outro dia para a mesma pessoa não repete o aviso.
-        clicar("Ter")
+        clicarChipDia("Terça-feira")
         clicar("Salvar jornada")
         espera("a segunda gravação não repete o aviso") { textos().any { it == JORNADA_SALVA } }
 
         runBlocking { db.dao().allWorkingHours().forEach { db.dao().deleteWorkingHours(it.id) } }
         espera("a lista precisa esvaziar") { textos().any { it == "Nenhum expediente cadastrado para este profissional." } }
-        espera("a tela precisa liberar depois de salvar") { !desligado("Qua") }
-        clicar("Qua")
+        espera("a tela precisa liberar depois de salvar") { !chipDia("Quarta-feira").config.contains(SemanticsProperties.Disabled) }
+        clicarChipDia("Quarta-feira")
         girarGravando("Salvar jornada")
         ficaNaTela("$JORNADA_SALVA $SEM_JORNADA")
         assertEquals(listOf(3), runBlocking { db.dao().allWorkingHours() }.map { it.dayOfWeek })
@@ -757,7 +757,7 @@ class SalaoVinculosTest : ShellHarness() {
         abrir(vinculos = { db.dao().professionalServices() })
         clicar("Ana")
         mostra("Salvar jornada")
-        clicar("Seg")
+        clicarChipDia("Segunda-feira")
         clicar("Salvar jornada")
         espera("a jornada precisa gravar sem aviso") { textos().any { it == JORNADA_SALVA } }
         assertFalse(textos().any { it.contains("o robô não consegue marcar horário") })
@@ -944,9 +944,19 @@ class SalaoVinculosTest : ShellHarness() {
     private fun SemanticsNode.temTexto(rotulo: String) =
         walk().any { no -> no.config.getOrNull(SemanticsProperties.Text).orEmpty().any { it.text == rotulo } }
 
+    private fun SemanticsNode.temDescricao(descricao: String) =
+        walk().any { no ->
+            no.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty()
+                .any { it == descricao || it.startsWith("$descricao, ") }
+        }
+
     private fun botao(rotulo: String): SemanticsNode =
         nos().firstOrNull { it.config.contains(SemanticsActions.OnClick) && it.temTexto(rotulo) }
             ?: error("nenhum botão '$rotulo'; na tela: ${textos()}")
+
+    private fun chipDia(descricao: String): SemanticsNode =
+        nos().firstOrNull { it.config.contains(SemanticsActions.OnClick) && it.temDescricao(descricao) }
+            ?: error("nenhum chip '$descricao'; na tela: ${textos()}")
 
     private fun desligado(rotulo: String) = botao(rotulo).config.contains(SemanticsProperties.Disabled)
 
@@ -956,6 +966,11 @@ class SalaoVinculosTest : ShellHarness() {
 
     private fun clicar(rotulo: String) {
         check(botao(rotulo).config[SemanticsActions.OnClick].action!!.invoke()) { "o botão '$rotulo' recusou o toque" }
+        assenta()
+    }
+
+    private fun clicarChipDia(descricao: String) {
+        check(chipDia(descricao).config[SemanticsActions.OnClick].action!!.invoke()) { "o chip '$descricao' recusou o toque" }
         assenta()
     }
 }
