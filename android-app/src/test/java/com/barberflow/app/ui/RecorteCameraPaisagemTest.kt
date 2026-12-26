@@ -44,7 +44,12 @@ import com.barberflow.app.agenda.AgendaTimePickerDialog
 import com.barberflow.app.agenda.NovoAgendamentoScreen
 import com.barberflow.app.agenda.RemarcarSheet
 import com.barberflow.app.agenda.TrocarClienteStep
+import com.barberflow.app.clientesconversas.ClienteDetalheSheet
+import com.barberflow.app.clientesconversas.ClientesAcoes
 import com.barberflow.app.clientesconversas.EscolherClienteConteudo
+import com.barberflow.app.clientesconversas.RoboAgora
+import com.barberflow.app.clientesconversas.montarClientes
+import com.barberflow.app.clientesconversas.montarDetalhe
 import com.barberflow.app.contatos.ContatoCelular
 import com.barberflow.app.contatos.NumeroContato
 import com.barberflow.app.contatos.QualNumeroSheet
@@ -55,6 +60,7 @@ import com.barberflow.app.data.DanoNoBanco
 import com.barberflow.app.data.ProfessionalEntity
 import com.barberflow.app.data.ServiceEntity
 import com.barberflow.app.data.WorkingHoursEntity
+import com.barberflow.app.messaging.ConversationBindings
 import com.barberflow.app.screens.AppData
 import com.barberflow.app.screens.NovoAgendamentoFab
 import com.barberflow.app.screens.ScreenHost
@@ -524,6 +530,10 @@ class RecorteCameraPaisagemTest {
         }
         tocar(clickableWithText("Cadastrar novo cliente"), "Cadastrar novo cliente")
         assertTrue("diálogo Novo cliente deve abrir", texts().contains("Novo cliente"))
+        assertTrue(
+            "título 'Novo cliente' precisa ter semântica heading()",
+            noComTexto("Novo cliente").config.contains(SemanticsProperties.Heading),
+        )
         val janela = ShadowDialog.getShownDialogs().last { it.isShowing }.window!!
         @Suppress("DEPRECATION")
         val ajuste = WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
@@ -688,5 +698,126 @@ class RecorteCameraPaisagemTest {
                 confirmar.left >= recortePx - 0.5f &&
                 confirmar.right <= folhaRemarcar.right - barraPx + 0.5f,
         )
+    }
+
+    private fun rolarFolhaPara(encontrar: () -> SemanticsNode) {
+        val rolavel = roots().last().walk().firstOrNull {
+            it.config.contains(SemanticsActions.ScrollBy) && it.config.contains(SemanticsProperties.VerticalScrollAxisRange)
+        } ?: return
+        rolavel.config[SemanticsActions.ScrollBy].action!!.invoke(0f, -10_000f)
+        settle()
+        val folha = roots().last().boundsInRoot
+        repeat(12) {
+            val b = encontrar().boundsInRoot
+            if (b.width > 0f && b.height >= 47.5f * density && b.top >= folha.top - 0.5f && b.bottom <= folha.bottom + 0.5f) {
+                return
+            }
+            val eixo = rolavel.config[SemanticsProperties.VerticalScrollAxisRange]
+            val falta = eixo.maxValue() - eixo.value()
+            if (falta <= 1f) return
+            rolavel.config[SemanticsActions.ScrollBy].action!!.invoke(0f, minOf(120f * density, falta))
+            settle()
+        }
+    }
+
+    @Test
+    fun `ClienteDetalheSheet respeita recorte da camera em paisagem em DETALHE e CORRIGIR`() {
+        val database = abrirBanco()
+        val zone = ZoneId.of("America/Sao_Paulo")
+        val now = System.currentTimeMillis()
+        val client = ClientEntity("c1", "Bruno Lima", "34997023344")
+        val b1 = MessagingBindingEntity(
+            conversationId = "wa:1111",
+            displayLabel = "Bruno Lima",
+            clientId = client.id,
+            paused = false,
+            lastSeenAt = now - 600_000L,
+            automationSince = now - 3_600_000L,
+            blocked = false,
+        )
+        val b2 = MessagingBindingEntity(
+            conversationId = "wa:2222",
+            displayLabel = "Bruninho",
+            clientId = client.id,
+            paused = false,
+            lastSeenAt = now - 300_000L,
+            automationSince = now - 3_600_000L,
+            blocked = false,
+        )
+        val bindingsList = listOf(b1, b2)
+        val modelo = montarClientes(
+            clients = listOf(client),
+            bindings = bindingsList,
+            sessions = emptyList(),
+            appointments = emptyList(),
+            now = now,
+            zone = zone,
+        )
+        val detalhe = montarDetalhe(
+            linha = modelo.linhas.first(),
+            clients = listOf(client),
+            bindings = bindingsList,
+            sessions = emptyList(),
+            appointments = emptyList(),
+            now = now,
+            zone = zone,
+            robo = RoboAgora.RESPONDE,
+        )
+        montar {
+            ClienteDetalheSheet(
+                detalhe = detalhe,
+                candidatos = listOf(client),
+                acoes = ClientesAcoes(database),
+                bindings = ConversationBindings(database),
+                host = ScreenHost(busy = false, execute = {}, navigate = {}, onOpenAppointment = {}),
+                onFechar = {},
+                onEditar = {},
+                onBloqueou = { _, _ -> },
+            )
+        }
+
+        val recortePx = 40f * density
+        val barraPx = 48f * density
+        fun conferirDentro(
+            etapa: String,
+            esquerdaPx: Float,
+            direitaLivrePx: Float,
+            rotulo: String,
+            encontrar: () -> SemanticsNode,
+        ): SemanticsNode {
+            rolarFolhaPara(encontrar)
+            val folha = roots().last().boundsInRoot
+            val no = encontrar()
+            val b = no.boundsInRoot
+            assertTrue(
+                "[$etapa] '$rotulo' fora dos limites horizontais ($b em [$esquerdaPx, ${folha.right - direitaLivrePx}])",
+                b.width > 0f && b.left >= esquerdaPx - 0.5f && b.right <= folha.right - direitaLivrePx + 0.5f,
+            )
+            return no
+        }
+
+        // DETALHE — lado esquerdo com recorte (40 dp) e barra à direita (48 dp).
+        aplicarInsetsNaJanelaDeCima(cutoutEsquerdaDp = 40, navDireitaDp = 48)
+        conferirDentro("DETALHE/esq", recortePx, barraPx, "Editar") { clickableWithText("Editar") }
+        conferirDentro("DETALHE/esq", recortePx, barraPx, "Bloquear") { clickableWithText("Bloquear") }
+        conferirDentro("DETALHE/esq", recortePx, barraPx, "Corrigir") { clickableWithText("Corrigir") }
+
+        // DETALHE — celular virado: barra à esquerda (48 dp) e recorte à direita (40 dp).
+        aplicarInsetsNaJanelaDeCima(navEsquerdaDp = 48, cutoutDireitaDp = 40)
+        conferirDentro("DETALHE/dir", barraPx, recortePx, "Editar") { clickableWithText("Editar") }
+        conferirDentro("DETALHE/dir", barraPx, recortePx, "Bloquear") { clickableWithText("Bloquear") }
+        val botaoCorrigir = conferirDentro("DETALHE/dir", barraPx, recortePx, "Corrigir") { clickableWithText("Corrigir") }
+
+        tocar(botaoCorrigir, "Corrigir")
+
+        // CORRIGIR — câmera à esquerda (40 dp) e barra à direita (48 dp).
+        aplicarInsetsNaJanelaDeCima(cutoutEsquerdaDp = 40, navDireitaDp = 48)
+        conferirDentro("CORRIGIR/esq", recortePx, barraPx, "Voltar") { nodeWithDescription("Voltar") }
+        conferirDentro("CORRIGIR/esq", recortePx, barraPx, "É outro cliente") { clickableWithText("É outro cliente") }
+
+        // CORRIGIR — celular virado: barra à esquerda (48 dp) e câmera à direita (40 dp).
+        aplicarInsetsNaJanelaDeCima(navEsquerdaDp = 48, cutoutDireitaDp = 40)
+        conferirDentro("CORRIGIR/dir", barraPx, recortePx, "Voltar") { nodeWithDescription("Voltar") }
+        conferirDentro("CORRIGIR/dir", barraPx, recortePx, "É outro cliente") { clickableWithText("É outro cliente") }
     }
 }

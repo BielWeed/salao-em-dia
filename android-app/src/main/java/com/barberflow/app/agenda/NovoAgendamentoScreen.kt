@@ -1209,7 +1209,7 @@ internal fun NovoAgendamentoScreen(
                     pendingNewClientId = UUID.randomUUID().toString()
                 }
             },
-            title = { Text("Novo cliente") },
+            title = { Text("Novo cliente", modifier = Modifier.semantics { heading() }) },
             text = {
                 val janela = (LocalView.current.parent as? DialogWindowProvider)?.window
                 SideEffect {

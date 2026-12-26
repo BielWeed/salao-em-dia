@@ -15,7 +15,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -101,7 +100,7 @@ internal fun AgendaSectionLabel(text: String, modifier: Modifier = Modifier) {
         text = text.uppercase(AGENDA_LOCALE),
         style = MaterialTheme.typography.labelMedium,
         color = MaterialTheme.colorScheme.onSurfaceVariant,
-        modifier = modifier,
+        modifier = modifier.semantics { heading() },
     )
 }
 
@@ -552,7 +551,7 @@ internal fun AgendaDatePickerDialog(
                 key(minDate) {
                     DatePicker(
                         state = state,
-                        title = { Text("Selecione a data", Modifier.padding(16.dp)) },
+                        title = { Text("Selecione a data", Modifier.padding(16.dp).semantics { heading() }) },
                         headline = {
                             Text(
                                 text = selectedDate?.format(DATE_BR_FORMATTER) ?: "Escolha uma data",
@@ -771,9 +770,9 @@ internal fun AgendaTimePickerDialog(
                 @Suppress("DEPRECATION")
                 janela?.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
             }
+            // Sem .imePadding(): com decorFitsSystemWindows padrão + ADJUST_RESIZE, o sistema já sobe a janela e ele dobraria.
             Surface(
                 modifier = Modifier
-                    .imePadding()
                     .padding(horizontal = 16.dp, vertical = if (ladoALado) 4.dp else 16.dp)
                     .widthIn(max = if (ladoALado) 560.dp else 360.dp)
                     .fillMaxWidth(),
@@ -821,7 +820,7 @@ internal fun AgendaTimePickerDialog(
     } else {
         AlertDialog(
             onDismissRequest = onDismiss,
-            title = { Text(title) },
+            title = { Text(title, modifier = Modifier.semantics { heading() }) },
             text = {
                 Column(
                     modifier = Modifier

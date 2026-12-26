@@ -9,6 +9,7 @@ import androidx.compose.ui.text.AnnotatedString
 import com.barberflow.app.SettingsFeedbackTarget
 import com.barberflow.app.conversation.ConversationStyles
 import com.barberflow.app.data.BotSettingsEntity
+import com.barberflow.app.data.ConversationPreferencesEntity
 import com.barberflow.app.data.businessNameOf
 import com.barberflow.app.settingsInvalidArgumentMessage
 import com.barberflow.app.ui.FreshSandboxRunner
@@ -674,6 +675,55 @@ class SettingsPanelDefectsTest : ShellHarness() {
         } finally {
             unblockTableWrites("conversation_preferences")
         }
+    }
+
+    @Test
+    fun `rotating while resetting timeout keeps unsaved input when database fails and external timeout arrives`() {
+        runBlocking {
+            db.dao().saveConversationPreferences(ConversationPreferencesEntity(timeoutMinutes = 45))
+        }
+        val activity = launch(AppNavigationState().navigate(Destination.InstalacaoItem(InstallItem.MENSAGENS)))
+        activity.shows("Jeito de falar", "Mais opções")
+        activity.click("Mais opções")
+        activity.shows("Tempo de espera da conversa", "Minutos sem resposta", "Voltar para 30 minutos")
+        assertEquals("45", activity.editableText("Minutos sem resposta"))
+
+        activity.setText("Minutos sem resposta", "90")
+        activity.shows("Alteração não salva")
+
+        val rotated: ShellTestActivity
+        val hold = CountDownLatch(1)
+        val holding = CountDownLatch(1)
+        blockTableWrites("conversation_preferences")
+        try {
+            val blocker = thread { db.runInTransaction { holding.countDown(); hold.segura() } }
+            try {
+                assertTrue(holding.await(10, TimeUnit.SECONDS))
+                activity.click("Voltar para 30 minutos")
+                Thread.sleep(100)
+                rotated = recreateActivity()
+            } finally {
+                hold.countDown()
+                blocker.join(10_000)
+            }
+
+            rotated.shows(saveErrorMessage)
+            rotated.awaitReloaded()
+        } finally {
+            unblockTableWrites("conversation_preferences")
+        }
+
+        runBlocking {
+            val current = db.dao().conversationPreferences() ?: ConversationPreferencesEntity()
+            db.dao().saveConversationPreferences(current.copy(timeoutMinutes = 30))
+        }
+        repeat(10) {
+            Thread.sleep(25)
+            settle()
+        }
+        assertEquals(30, runBlocking { db.dao().conversationPreferences()?.timeoutMinutes })
+        assertEquals("90", rotated.editableText("Minutos sem resposta"))
+        rotated.shows("Alteração não salva")
     }
 
     @Test
