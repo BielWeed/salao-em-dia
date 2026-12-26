@@ -221,17 +221,29 @@ object KeepAlive {
     /** Liga se o robô deve rodar, para se não deve. Lê a licença: chamar só fora da thread principal. */
     fun reconcile(context: Context) {
         val app = context.applicationContext
+        val watchState = RobotWatchState(app)
+        val settings = MessagingSettings(app)
         if (!enabled()) {
-            RobotWatchState(app).apply {
-                keepAliveStartRefused = false
-                keepAlivePermanentFailure = false
+            watchState.keepAliveStartRefused = false
+            watchState.keepAlivePermanentFailure = false
+            if (!settings.operationalEnabled) return
+            when (readRobotLicenseStatus(app)) {
+                RobotLicenseRead.VALID -> {
+                    RobotAlerts(app).clearActivationAlert()
+                    watchState.keepAliveStoppedForUnconfirmedClock = false
+                    watchState.keepAliveStoppedForLicense = false
+                }
+                RobotLicenseRead.INVALID -> {
+                    watchState.keepAliveStoppedForUnconfirmedClock = RobotWatchdog.expiredByUnconfirmedClock(app)
+                    watchState.keepAliveStoppedForLicense = true
+                }
+                RobotLicenseRead.UNREADABLE -> Unit
             }
             return
         }
-        val watchState = RobotWatchState(app)
-        val settings = MessagingSettings(app)
         if (!settings.operationalEnabled) {
             watchState.keepAliveStartRefused = false
+            watchState.keepAliveStoppedForUnconfirmedClock = false
             watchState.keepAliveStoppedForLicense = false
             stop(app)
             return
@@ -244,6 +256,7 @@ object KeepAlive {
             RobotLicenseRead.VALID -> {
                 RobotAlerts(app).clearActivationAlert()
                 // Limpa ANTES de start(): se o serviço subir já sem licença e religar a marca (RoboLigadoService), não a apaga.
+                watchState.keepAliveStoppedForUnconfirmedClock = false
                 watchState.keepAliveStoppedForLicense = false
                 if (shouldRun && !watchState.keepAlivePermanentFailure) {
                     start(app)
@@ -263,6 +276,7 @@ object KeepAlive {
             }
             RobotLicenseRead.INVALID -> {
                 watchState.keepAliveStartRefused = false
+                watchState.keepAliveStoppedForUnconfirmedClock = RobotWatchdog.expiredByUnconfirmedClock(app)
                 watchState.keepAliveStoppedForLicense = true
                 stop(app)
             }
@@ -337,6 +351,7 @@ internal fun stopRobotExtras(context: Context) {
     try {
         RobotAlerts(app).clear()
         RobotWatchState(app).apply {
+            keepAliveStoppedForUnconfirmedClock = false
             keepAliveStoppedForLicense = false
             keepAliveStartRefused = false
             keepAlivePermanentFailure = false

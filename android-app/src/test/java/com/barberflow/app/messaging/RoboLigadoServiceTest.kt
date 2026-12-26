@@ -888,4 +888,79 @@ class RoboLigadoServiceTest {
             manager.cancelAll()
         }
     }
+
+    @Test fun `reconcile in Play variant reconciles license state and activation alert without touching the service`() {
+        val state = RobotWatchState(context)
+        val settings = MessagingSettings(context)
+        val appShadow = shadowOf(RuntimeEnvironment.getApplication())
+        val alarmManager = context.getSystemService(android.app.AlarmManager::class.java)
+        fun alarms() = shadowOf(alarmManager).scheduledAlarms
+        try {
+            KeepAlive.enabled = { false }
+            settings.operationalEnabled = true
+            settings.paused = false
+            RobotWatchdog.cancel(context)
+            appShadow.clearStartedServices()
+            val starts = recordStarts()
+
+            // 1) Ativação na Play após perda de licença: limpa marcas e alerta, arma alarme e não toca no serviço.
+            state.keepAliveStoppedForLicense = true
+            state.keepAliveStoppedForUnconfirmedClock = true
+            assertTrue(RobotAlerts(context).raise(RobotAlertKind.ATIVACAO))
+            robotLicenseProvider = { true }
+            reconcileRobotExtras(context)
+            assertFalse("Play VALID limpa keepAliveStoppedForLicense", state.keepAliveStoppedForLicense)
+            assertFalse("Play VALID limpa keepAliveStoppedForUnconfirmedClock", state.keepAliveStoppedForUnconfirmedClock)
+            assertNull("Play VALID limpa alerta de ativação", shadowOf(manager).getNotification(RobotAlerts.NOTIFICATION_ID))
+            assertNull(state.activeAlertKind)
+            assertEquals("Play VALID permite ensureArmed armar o vigia", 1, alarms().size)
+            assertTrue("Play nunca inicia serviço", starts.isEmpty())
+            assertNull(appShadow.nextStartedService)
+            assertNull(appShadow.nextStoppedService)
+
+            // 2) UNREADABLE na Play: preserva marcas e alerta de ativação sem tocar no serviço.
+            state.keepAliveStoppedForLicense = true
+            state.keepAliveStoppedForUnconfirmedClock = true
+            assertTrue(RobotAlerts(context).raise(RobotAlertKind.TESTE_VENCIDO))
+            robotLicenseProvider = { throw IllegalStateException("disco ocupado") }
+            KeepAlive.reconcile(context)
+            assertTrue(state.keepAliveStoppedForLicense)
+            assertTrue(state.keepAliveStoppedForUnconfirmedClock)
+            assertEquals(RobotAlertKind.TESTE_VENCIDO.name, state.activeAlertKind)
+            assertTrue(starts.isEmpty())
+            assertNull(appShadow.nextStartedService)
+            assertNull(appShadow.nextStoppedService)
+
+            // 3) INVALID na Play: marca keepAliveStoppedForLicense e keepAliveStoppedForUnconfirmedClock sem tocar no serviço.
+            state.keepAliveStoppedForLicense = false
+            state.keepAliveStoppedForUnconfirmedClock = false
+            robotLicenseProvider = { false }
+            KeepAlive.reconcile(context)
+            assertTrue(state.keepAliveStoppedForLicense)
+            assertFalse(state.keepAliveStoppedForUnconfirmedClock)
+            assertTrue(starts.isEmpty())
+            assertNull(appShadow.nextStartedService)
+            assertNull(appShadow.nextStoppedService)
+
+            // 4) !operationalEnabled na Play: limpa apenas recusas/falha permanente e retorna sem tocar no serviço.
+            settings.operationalEnabled = false
+            state.keepAliveStartRefused = true
+            state.keepAlivePermanentFailure = true
+            state.keepAliveStoppedForLicense = true
+            state.keepAliveStoppedForUnconfirmedClock = true
+            robotLicenseProvider = { true }
+            KeepAlive.reconcile(context)
+            assertFalse(state.keepAliveStartRefused)
+            assertFalse(state.keepAlivePermanentFailure)
+            assertTrue(state.keepAliveStoppedForLicense)
+            assertTrue(state.keepAliveStoppedForUnconfirmedClock)
+            assertTrue(starts.isEmpty())
+            assertNull(appShadow.nextStartedService)
+            assertNull(appShadow.nextStoppedService)
+        } finally {
+            KeepAlive.resetPendingForTest()
+            RobotWatchdog.cancel(context)
+            manager.cancelAll()
+        }
+    }
 }

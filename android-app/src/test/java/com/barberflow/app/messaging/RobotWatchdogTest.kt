@@ -1297,10 +1297,29 @@ class RobotWatchdogTest {
         }
     }
 
-    @Test fun `ensureArmed does not re-arm when keepAliveStoppedForLicense unless expired by unconfirmed clock`() {
+    @Test fun `ensureArmed does not re-arm when keepAliveStoppedForLicense unless stopped for unconfirmed clock`() {
         val keysDir = File(context.cacheDir, "wd-ensure-armed-lic-${System.nanoTime()}").apply { mkdirs() }
         val state = RobotWatchState(context)
         try {
+            // 1) Cold start (ActivationRuntime sem initialize): ensureArmed lê só as flags gravadas em disco.
+            ActivationRuntime.resetForTest()
+            state.keepAliveStoppedForLicense = true
+            state.keepAliveStoppedForUnconfirmedClock = false
+            RobotWatchdog.ensureArmed(context)
+            assertTrue("licença vencida de verdade não pode re-armar o vigia", alarms().isEmpty())
+
+            state.keepAliveStoppedForUnconfirmedClock = true
+            RobotWatchdog.ensureArmed(context)
+            assertEquals("vencimento por relógio não confirmado continua re-armando em cold start", 1, alarms().size)
+
+            // 2) Controle: sem keepAliveStoppedForLicense, ensureArmed arma normalmente.
+            RobotWatchdog.cancel(context)
+            state.keepAliveStoppedForLicense = false
+            state.keepAliveStoppedForUnconfirmedClock = false
+            RobotWatchdog.ensureArmed(context)
+            assertEquals(1, alarms().size)
+
+            // 3) RobotWatchdog.run grava keepAliveStoppedForUnconfirmedClock corretamente (dúvida vs confirmado vs volta).
             val t0 = Instant.parse("2026-03-18T15:00:00Z")
             var fakeNow = t0
             val keys = TestKeys(keysDir)
@@ -1308,26 +1327,30 @@ class RobotWatchdogTest {
             val controller = ActivationController(MemoryActivationStore(), keys.verifier, { device }, MemoryClockStore(), uptime = { 0L }) { fakeNow }
             runBlocking { controller.initialize() }
             ActivationRuntime.setForTest(controller)
+            robotLicenseProvider = ::readLicenseFromActivation
 
-            // 1) Sem ativação (licença realmente inválida): keepAliveStoppedForLicense impede re-armar.
-            state.keepAliveStoppedForLicense = true
-            RobotWatchdog.ensureArmed(context)
-            assertTrue("licença vencida de verdade não pode re-armar o vigia", alarms().isEmpty())
-
-            // 2) Plano vencido só por data do celular ainda não confirmada: mantém o vigia armado.
             val issued = keys.issuer(issuedAt = t0).issuePaid(device, 1, null)
             assertEquals(ActivationResult.ACTIVATED, runBlocking { controller.activate(issued.token) })
             fakeNow = issued.expiresAt.plus(java.time.Duration.ofDays(3))
             assertTrue("data adiantada sem uptime confirmado", controller.expiredByUnconfirmedClock())
-            RobotWatchdog.ensureArmed(context)
-            assertEquals("vencimento por relógio não confirmado continua re-armando o vigia", 1, alarms().size)
 
-            // 3) Controle: sem keepAliveStoppedForLicense, ensureArmed arma normalmente.
             RobotWatchdog.cancel(context)
-            state.keepAliveStoppedForLicense = false
+            RobotWatchdog.run(context)
+            assertTrue(state.keepAliveStoppedForLicense)
+            assertTrue("run() grava keepAliveStoppedForUnconfirmedClock quando data ainda não foi confirmada", state.keepAliveStoppedForUnconfirmedClock)
+
+            // Mesmo em cold start após run(), ensureArmed segue re-armando.
             ActivationRuntime.resetForTest()
+            RobotWatchdog.cancel(context)
             RobotWatchdog.ensureArmed(context)
             assertEquals(1, alarms().size)
+
+            // Data corrigida: run() limpa ambas as marcas.
+            ActivationRuntime.setForTest(controller)
+            fakeNow = t0.plus(java.time.Duration.ofHours(1))
+            RobotWatchdog.run(context)
+            assertFalse(state.keepAliveStoppedForLicense)
+            assertFalse(state.keepAliveStoppedForUnconfirmedClock)
         } finally {
             ActivationRuntime.resetForTest()
             RobotWatchdog.cancel(context)

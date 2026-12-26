@@ -107,7 +107,7 @@ internal object RobotWatchdog {
             synchronized(alarmLock) {
                 if (!MessagingSettings(app).operationalEnabled) return
                 val state = RobotWatchState(app)
-                if (state.keepAliveStoppedForLicense && !expiredByUnconfirmedClock(app)) return
+                if (state.keepAliveStoppedForLicense && !state.keepAliveStoppedForUnconfirmedClock) return
                 val now = System.currentTimeMillis()
                 val elapsedNow = SystemClock.elapsedRealtime()
                 val next = state.nextTickAt
@@ -180,6 +180,7 @@ internal object RobotWatchdog {
             if (!settings.operationalEnabled) {
                 cancel(app)
                 KeepAlive.stop(app)
+                watchState.keepAliveStoppedForUnconfirmedClock = false
                 watchState.keepAliveStoppedForLicense = false
                 watchState.keepAliveStartRefused = false
                 // Robô desligado de vez (ou dados apagados): um aviso de parada que sobrou na bandeja perdeu o sentido.
@@ -218,7 +219,9 @@ internal object RobotWatchdog {
                     if (!robotLicenseProvider(app)) {
                         // Data do celular ainda em dúvida: o alarme fica. É ele que confirma o vencimento ou, corrigida a data,
                         // tira o aviso e volta a vigiar sem ninguém abrir o app.
-                        if (!expiredByUnconfirmedClock(app)) cancel(app)
+                        val unconfirmedClock = expiredByUnconfirmedClock(app)
+                        if (!unconfirmedClock) cancel(app)
+                        watchState.keepAliveStoppedForUnconfirmedClock = unconfirmedClock
                         watchState.keepAliveStoppedForLicense = true
                         watchState.keepAliveStartRefused = false
                         KeepAlive.stop(app)
@@ -235,8 +238,10 @@ internal object RobotWatchdog {
                 // Licença confirmada válida (não erro transitório de leitura): limpa eventual aviso de licença vencida
                 // mesmo com ouvinte caído ou na pausa da hora, e religa o modo "robô ligado" se o dono não pausou.
                 val stoppedForLicense = watchState.keepAliveStoppedForLicense ||
+                    watchState.keepAliveStoppedForUnconfirmedClock ||
                     RobotAlerts.isActivationKind(watchState.activeAlertKind)
                 RobotAlerts(app).clearActivationAlert()
+                watchState.keepAliveStoppedForUnconfirmedClock = false
                 if (stoppedForLicense) {
                     // Limpa ANTES de start(): se o serviço subir já sem licença e religar a marca, não a apaga.
                     watchState.keepAliveStoppedForLicense = false
@@ -280,7 +285,7 @@ internal object RobotWatchdog {
         }
     }
 
-    private fun expiredByUnconfirmedClock(app: Context): Boolean = try {
+    internal fun expiredByUnconfirmedClock(app: Context): Boolean = try {
         ActivationRuntime.get(app).expiredByUnconfirmedClock()
     } catch (_: Exception) {
         false
@@ -493,6 +498,7 @@ internal object RobotWatchdog {
             when (readRobotLicenseStatus(app)) {
                 RobotLicenseRead.VALID -> {
                     // Limpa ANTES de start(): se o serviço subir já sem licença e religar a marca, não a apaga.
+                    state.keepAliveStoppedForUnconfirmedClock = false
                     state.keepAliveStoppedForLicense = false
                     if (shouldStartKeepAlive && !state.keepAlivePermanentFailure) {
                         // Mesma regra de run(): só sobe sem pausa da dona (ou na pausa da hora, que volta sozinha).
@@ -512,6 +518,7 @@ internal object RobotWatchdog {
                     }
                 }
                 RobotLicenseRead.INVALID -> {
+                    state.keepAliveStoppedForUnconfirmedClock = expiredByUnconfirmedClock(app)
                     state.keepAliveStoppedForLicense = true
                     state.keepAliveStartRefused = false
                 }

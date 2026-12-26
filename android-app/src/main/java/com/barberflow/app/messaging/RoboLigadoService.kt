@@ -68,7 +68,10 @@ class RoboLigadoService : Service() {
                         // serviço segue, com o primeiro plano do início novo intacto: `stopSelf()` cego o derrubava.
                         if (stopper(this, startId)) {
                             if (MessagingSettings(applicationContext).operationalEnabled) {
-                                RobotWatchState(applicationContext).keepAliveStoppedForLicense = true
+                                val watchState = RobotWatchState(applicationContext)
+                                watchState.keepAliveStoppedForUnconfirmedClock =
+                                    RobotWatchdog.expiredByUnconfirmedClock(applicationContext)
+                                watchState.keepAliveStoppedForLicense = true
                             }
                             ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
                             activeInstance.compareAndSet(this, null)
