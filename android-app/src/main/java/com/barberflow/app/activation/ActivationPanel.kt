@@ -49,6 +49,7 @@ import com.barberflow.app.ui.finishDespiteRotation
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.time.Instant
@@ -195,14 +196,17 @@ fun ActivationPanel(
         while (true) {
             val attemptId = pendingAttemptId
             if (attemptId > 0L) {
-                val done = ActivationUiAttemptState.consume(attemptId)
-                if (done != null) {
-                    applyCompletedAttempt(done, active)
-                } else {
-                    val stillRunning = ActivationUiAttemptState.isInFlight(attemptId)
-                    busy = stillRunning
-                    if (!stillRunning) pendingAttemptId = 0L
-                    view = active.view()
+                when (val polled = ActivationUiAttemptState.poll(attemptId)) {
+                    is ActivationAttemptPollResult.Completed -> applyCompletedAttempt(polled.snapshot, active)
+                    ActivationAttemptPollResult.InFlight -> {
+                        busy = true
+                        view = active.view()
+                    }
+                    ActivationAttemptPollResult.Missing -> {
+                        busy = false
+                        pendingAttemptId = 0L
+                        view = active.view()
+                    }
                 }
             } else {
                 view = active.view()
@@ -350,21 +354,24 @@ fun ActivationPanel(
                                         }
                                     }
                                 }
-                                ActivationUiAttemptState.consume(attemptId)?.let { done ->
-                                    applyCompletedAttempt(done, active)
+                                // Só a Activity viva consome o resultado inline; se girou, a nova Activity lê em poll().
+                                if (isActive) {
+                                    ActivationUiAttemptState.consume(attemptId)?.let { done ->
+                                        applyCompletedAttempt(done, active)
+                                    }
                                 }
                             } catch (cancelled: CancellationException) {
                                 throw cancelled
                             } catch (_: Exception) {
                                 ActivationUiAttemptState.clear(attemptId)
-                                if (pendingAttemptId == attemptId) {
+                                if (isActive && pendingAttemptId == attemptId) {
                                     feedback = activationMessage(ActivationResult.STORAGE)
                                     feedbackIsError = true
                                     pendingAttemptId = 0L
                                     busy = false
                                 }
                             } finally {
-                                if (pendingAttemptId == attemptId) {
+                                if (isActive && pendingAttemptId == attemptId) {
                                     view = active.view()
                                     pendingAttemptId = 0L
                                     busy = false
@@ -452,12 +459,19 @@ internal object ActivationUiAttemptState {
     }
 
     @Synchronized
-    fun consume(id: Long): ActivationAttemptSnapshot? {
-        val snapshot = current ?: return null
-        if (snapshot.id != id || !snapshot.completed) return null
-        current = null
-        return snapshot
+    fun poll(id: Long): ActivationAttemptPollResult {
+        val snapshot = current ?: return ActivationAttemptPollResult.Missing
+        if (snapshot.id != id) return ActivationAttemptPollResult.Missing
+        if (snapshot.completed) {
+            current = null
+            return ActivationAttemptPollResult.Completed(snapshot)
+        }
+        return if (snapshot.inFlight) ActivationAttemptPollResult.InFlight else ActivationAttemptPollResult.Missing
     }
+
+    @Synchronized
+    fun consume(id: Long): ActivationAttemptSnapshot? =
+        (poll(id) as? ActivationAttemptPollResult.Completed)?.snapshot
 
     @Synchronized
     fun clear(id: Long) {
@@ -465,11 +479,14 @@ internal object ActivationUiAttemptState {
     }
 
     @Synchronized
-    fun isInFlight(id: Long): Boolean = current?.let { it.id == id && it.inFlight } == true
-
-    @Synchronized
     fun resetForTest() {
         current = null
         nextId = 0L
     }
+}
+
+internal sealed interface ActivationAttemptPollResult {
+    data class Completed(val snapshot: ActivationAttemptSnapshot) : ActivationAttemptPollResult
+    data object InFlight : ActivationAttemptPollResult
+    data object Missing : ActivationAttemptPollResult
 }

@@ -33,6 +33,7 @@ import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import com.barberflow.app.OnboardingPanel
 import com.barberflow.app.activation.ACTIVATION_NO_DEVICE_CODE_HINT
+import com.barberflow.app.activation.ActivationAttemptPollResult
 import com.barberflow.app.activation.ActivationPanel
 import com.barberflow.app.activation.ActivationResult
 import com.barberflow.app.activation.ActivationRuntime
@@ -423,7 +424,8 @@ class GuiaEAtivacaoDefectsTest {
             activation.contains("if (!permanent && (deviceCode != null || playDistribution))"),
         )
         assertTrue("ActivationPanel deve observar mudança de licença ativa", activation.contains("LaunchedEffect(activeLicenseKey)"))
-        assertTrue("ActivationPanel deve usar estado em memória fora da Activity", activation.contains("ActivationUiAttemptState.consume("))
+        assertTrue("ActivationPanel deve usar poll atômico em memória fora da Activity", activation.contains("ActivationUiAttemptState.poll("))
+        assertTrue("ActivationPanel deve proteger consumo inline com isActive", activation.contains("if (isActive)"))
         assertFalse("ActivationPanel não deve manter activationAttemptPending em rememberSaveable", activation.contains("activationAttemptPending"))
         assertTrue("ActivationPanel deve proteger ativação e limpezas com finishDespiteRotation", activation.contains("finishDespiteRotation {"))
         assertTrue("ActivationPanel deve limpar alertas com appContext", activation.contains("RobotAlerts(appContext).clearActivationAlert()"))
@@ -449,20 +451,26 @@ class GuiaEAtivacaoDefectsTest {
     @Test
     fun `ActivationUiAttemptState delivers failed or succeeded result once and ignores stale ids`() {
         val failedId = ActivationUiAttemptState.start()
-        assertTrue(ActivationUiAttemptState.isInFlight(failedId))
-        assertNull("não deve entregar antes de concluir", ActivationUiAttemptState.consume(failedId))
+        assertEquals(ActivationAttemptPollResult.InFlight, ActivationUiAttemptState.poll(failedId))
 
         ActivationUiAttemptState.finish(failedId, ActivationResult.INVALID_CODE, null)
-        assertFalse(ActivationUiAttemptState.isInFlight(failedId))
-        val failed = ActivationUiAttemptState.consume(failedId)
-        assertEquals(ActivationResult.INVALID_CODE, failed?.result)
-        assertNull("resultado deve ser consumido uma única vez", ActivationUiAttemptState.consume(failedId))
+        val failed = ActivationUiAttemptState.poll(failedId) as? ActivationAttemptPollResult.Completed
+        assertEquals(ActivationResult.INVALID_CODE, failed?.snapshot?.result)
+        assertEquals(
+            "resultado deve ser consumido uma única vez",
+            ActivationAttemptPollResult.Missing,
+            ActivationUiAttemptState.poll(failedId),
+        )
 
         val successId = ActivationUiAttemptState.start()
-        assertNull("id antigo não deve consumir tentativa nova", ActivationUiAttemptState.consume(failedId))
+        assertEquals(
+            "id antigo não deve consumir tentativa nova",
+            ActivationAttemptPollResult.Missing,
+            ActivationUiAttemptState.poll(failedId),
+        )
         ActivationUiAttemptState.finish(successId, ActivationResult.ACTIVATED, null)
-        val success = ActivationUiAttemptState.consume(successId)
-        assertEquals(ActivationResult.ACTIVATED, success?.result)
-        assertNull(ActivationUiAttemptState.consume(successId))
+        val success = ActivationUiAttemptState.poll(successId) as? ActivationAttemptPollResult.Completed
+        assertEquals(ActivationResult.ACTIVATED, success?.snapshot?.result)
+        assertEquals(ActivationAttemptPollResult.Missing, ActivationUiAttemptState.poll(successId))
     }
 }
