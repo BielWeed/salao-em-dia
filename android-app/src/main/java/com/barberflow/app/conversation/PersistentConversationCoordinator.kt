@@ -805,23 +805,46 @@ class PersistentConversationCoordinator(
             Step.PROFESSIONAL -> {
                 invalidSelectedServiceTransition(conversationId, clientId, now, current, menu, menusOnly)?.let { return it }
                 val professionalSnapshot = menu?.takeIf { it.kind == "PROFESSIONALS" }
+                val excludedProfessionalIds = professionalSnapshot?.excludedProfessionalIds.orEmpty()
                 if (professionalSnapshot != null && menuUndelivered && isOptionNumber) {
-                    return professionalsMenu(conversationId, now, current, professionalSnapshot.service, menusOnly, page = professionalSnapshot.page)
-                        .let { it.copy(menuRebuilt = it.session.step == Step.PROFESSIONAL) }
+                    return professionalsMenu(
+                        conversationId,
+                        now,
+                        current,
+                        professionalSnapshot.service,
+                        menusOnly,
+                        page = professionalSnapshot.page,
+                        excludedProfessionalIds = excludedProfessionalIds,
+                    ).let { it.copy(menuRebuilt = it.session.step == Step.PROFESSIONAL) }
                 }
                 val canSelectFromMenu = !menuUndelivered
                 if (professionalSnapshot != null && canSelectFromMenu) {
                     if (professionalSnapshot.hasMore && professionalSnapshot.isMoreChoice(text)) {
-                        return professionalsMenu(conversationId, now, current, professionalSnapshot.service, menusOnly, page = professionalSnapshot.page + 1)
-                            .let { it.copy(menuRebuilt = it.session.step == Step.PROFESSIONAL) }
+                        return professionalsMenu(
+                            conversationId,
+                            now,
+                            current,
+                            professionalSnapshot.service,
+                            menusOnly,
+                            page = professionalSnapshot.page + 1,
+                            excludedProfessionalIds = excludedProfessionalIds,
+                        ).let { it.copy(menuRebuilt = it.session.step == Step.PROFESSIONAL) }
                     }
                     if (professionalSnapshot.hasPrevious && professionalSnapshot.isPreviousChoice(text)) {
-                        return professionalsMenu(conversationId, now, current, professionalSnapshot.service, menusOnly, page = (professionalSnapshot.page - 1).coerceAtLeast(0))
-                            .let { it.copy(menuRebuilt = it.session.step == Step.PROFESSIONAL) }
+                        return professionalsMenu(
+                            conversationId,
+                            now,
+                            current,
+                            professionalSnapshot.service,
+                            menusOnly,
+                            page = (professionalSnapshot.page - 1).coerceAtLeast(0),
+                            excludedProfessionalIds = excludedProfessionalIds,
+                        ).let { it.copy(menuRebuilt = it.session.step == Step.PROFESSIONAL) }
                     }
                 }
                 val serviceId = current.service ?: menu?.service?.id.orEmpty()
-                val professionals = eligibleProfessionalsForService(serviceId)
+                val excludedSet = excludedProfessionalIds.toSet()
+                val professionals = eligibleProfessionalsForService(serviceId).filterNot { it.id in excludedSet }
                 val selected = if (menuOptionNumber(text) != null) {
                     if (professionalSnapshot != null && canSelectFromMenu) professionalSnapshot.choice(text) else null
                 } else if (menusOnly) null
@@ -856,8 +879,20 @@ class PersistentConversationCoordinator(
                             professionalSnapshot
                         } else {
                             val page = professionalSnapshot?.page ?: 0
-                            val rebuilt = buildProfessionalsSnapshot(professionals, selectedService, page, withBack = menusOnly)
-                                ?: return professionalsMenu(conversationId, now, current, selectedService, menusOnly)
+                            val rebuilt = buildProfessionalsSnapshot(
+                                professionals,
+                                selectedService,
+                                page,
+                                withBack = menusOnly,
+                                excludedProfessionalIds = excludedProfessionalIds,
+                            ) ?: return professionalsMenu(
+                                conversationId,
+                                now,
+                                current,
+                                selectedService,
+                                menusOnly,
+                                excludedProfessionalIds = excludedProfessionalIds,
+                            )
                             if (professionalSnapshot == null || !menuSnapshotsIdentical(professionalSnapshot, rebuilt)) {
                                 saveMenu(conversationId, now, rebuilt)
                                 rebuiltChanged = true
@@ -872,7 +907,14 @@ class PersistentConversationCoordinator(
                         ).copy(menuRebuilt = rebuiltChanged || !canSelectFromMenu)
                     }
                     (selected.id == "qualquer" && professionals.isEmpty()) || (selected.id != "qualquer" && professionals.none { professionalChoice(it) == selected }) ->
-                        professionalsMenu(conversationId, now, current, menu?.service, menusOnly).let {
+                        professionalsMenu(
+                            conversationId,
+                            now,
+                            current,
+                            menu?.service,
+                            menusOnly,
+                            excludedProfessionalIds = excludedProfessionalIds,
+                        ).let {
                             it.copy(
                                 reply = joinBlocks("Esse profissional mudou ou não está disponível.", it.reply),
                                 messageKey = null,
@@ -880,7 +922,16 @@ class PersistentConversationCoordinator(
                             )
                         }
                     else -> {
-                        saveMenu(conversationId, now, MenuSnapshot("ACTIVE", service = menu?.service, professional = selected))
+                        saveMenu(
+                            conversationId,
+                            now,
+                            MenuSnapshot(
+                                "ACTIVE",
+                                service = menu?.service,
+                                professional = selected,
+                                excludedProfessionalIds = excludedProfessionalIds,
+                            ),
+                        )
                         engine.handle(current, selected.id)
                     }
                 }
@@ -1789,6 +1840,7 @@ class PersistentConversationCoordinator(
         service: MenuChoice?,
         page: Int = 0,
         withBack: Boolean = false,
+        excludedProfessionalIds: List<String> = emptyList(),
     ): MenuSnapshot? {
         val choices = professionals.map(::professionalChoice)
         if (choices.isEmpty()) return null
@@ -1803,6 +1855,7 @@ class PersistentConversationCoordinator(
             hasMore = effectivePage < pages.lastIndex,
             hasPrevious = effectivePage > 0,
             hasBack = withBack,
+            excludedProfessionalIds = excludedProfessionalIds.distinct(),
         )
     }
 
@@ -1846,13 +1899,21 @@ class PersistentConversationCoordinator(
         menusOnly: Boolean,
         page: Int = 0,
         header: String? = null,
-        excludedProfessionalId: String? = null,
+        excludedProfessionalIds: List<String> = emptyList(),
     ): Transition {
         // Salão: só entra quem faz o serviço escolhido.
         val serviceId = current.service ?: service?.id.orEmpty()
+        val normalizedExcluded = excludedProfessionalIds.distinct()
+        val excludedSet = normalizedExcluded.toSet()
         val eligible = eligibleProfessionalsForService(serviceId)
-            .filterNot { it.id == excludedProfessionalId }
-        val menu = buildProfessionalsSnapshot(eligible, service, page, withBack = menusOnly)
+            .filterNot { it.id in excludedSet }
+        val menu = buildProfessionalsSnapshot(
+            eligible,
+            service,
+            page,
+            withBack = menusOnly,
+            excludedProfessionalIds = normalizedExcluded,
+        )
         if (menu == null) {
             db.menus().delete(id)
             return Transition(
@@ -1932,6 +1993,7 @@ class PersistentConversationCoordinator(
                 } else {
                     "Esse profissional não tem horário livre nos próximos 7 dias. Escolha outro profissional:"
                 }
+                val nextExcluded = (expected?.excludedProfessionalIds.orEmpty() + specificProfessionalId).distinct()
                 return professionalsMenu(
                     id = id,
                     now = now,
@@ -1939,7 +2001,7 @@ class PersistentConversationCoordinator(
                     service = selectedService,
                     menusOnly = menusOnly,
                     header = joinBlocks(emptyPrefix.orEmpty(), noDaysNotice),
-                    excludedProfessionalId = specificProfessionalId,
+                    excludedProfessionalIds = nextExcluded,
                 ).let { it.copy(menuRendered = true, menuRebuilt = it.session.step == Step.PROFESSIONAL) }
             }
             db.menus().delete(id)

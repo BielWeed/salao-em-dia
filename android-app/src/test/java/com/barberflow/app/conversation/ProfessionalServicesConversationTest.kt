@@ -4,6 +4,8 @@ import android.content.Context
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import com.barberflow.app.data.*
+import com.barberflow.app.messaging.FakeMessagingAdapter
+import com.barberflow.app.messaging.SendResult
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.After
@@ -241,5 +243,119 @@ class ProfessionalServicesConversationTest {
         assertEquals(Step.DATE, dateMenu.session.step)
         assertEquals("carol", dateMenu.session.professional)
         assertTrue(dateMenu.reply!!.contains("1️⃣ Hoje 16/09"))
+    }
+
+    @Test fun `undelivered fallback professional menu keeps excluded professional hidden on retry`() = runBlocking {
+        val dao = db.dao()
+        dao.saveProfessional(ProfessionalEntity("carol", "Carol"))
+        dao.saveProfessionalService(ProfessionalServiceEntity("carol", "manicure"))
+        dao.saveWorkingHours(WorkingHoursEntity("wh-carol-wed", "carol", 3, 9 * 60, 18 * 60))
+        val dayMs = 24 * 60 * minute
+        dao.saveTimeBlock(TimeBlockEntity("vac-ana", "ana", now - dayMs, now + 8 * dayMs, "Férias"))
+
+        suspend fun sendOp(text: String, chat: String): ProcessResult =
+            PersistentConversationCoordinator(db).process("op-${seq++}", chat, "client", text, now, preservePendingPrompt = true)
+
+        suspend fun deliver(outboxId: String?) {
+            assertEquals(
+                SendResult.Sent,
+                OutboxDispatcher(db, FakeMessagingAdapter(), pauseGate = { false }).dispatch(requireNotNull(outboxId)),
+            )
+        }
+
+        val chat = "chat-excl-undelivered"
+        deliver(sendOp("oi", chat).outboxId)
+        deliver(sendOp("1", chat).outboxId)
+        deliver(sendOp("2", chat).outboxId) // Manicure: 1=Ana, 2=Carol, 3=Qualquer
+
+        val fallback = sendOp("1", chat)
+        assertEquals(Step.PROFESSIONAL, fallback.session.step)
+        val fallbackId = requireNotNull(fallback.outboxId)
+        val savedFallback = MenuSnapshot.read(db.menus().get(chat))
+        assertEquals(listOf("ana"), savedFallback?.excludedProfessionalIds)
+        assertEquals(listOf("carol", "qualquer"), savedFallback?.items?.map { it.id })
+
+        assertTrue(
+            OutboxDispatcher(db, FakeMessagingAdapter(fail = true), pauseGate = { false })
+                .dispatch(fallbackId) is SendResult.Failed,
+        )
+        assertEquals("FAILED", dao.outboxMessage(fallbackId)?.state)
+
+        val retry = sendOp("1", chat)
+        assertEquals(Step.PROFESSIONAL, retry.session.step)
+        assertNull(retry.session.professional)
+        val retrySnapshot = MenuSnapshot.read(db.menus().get(chat))
+        assertEquals(listOf("ana"), retrySnapshot?.excludedProfessionalIds)
+        assertEquals(listOf("carol", "qualquer"), retrySnapshot?.items?.map { it.id })
+        assertTrue(retry.reply!!.contains("1️⃣ Carol"))
+        assertFalse("Ana não pode reaparecer ao reenviar menu não entregue:\n${retry.reply}", retry.reply!!.contains("Ana"))
+
+        deliver(retry.outboxId)
+        val dateMenu = sendOp("1", chat)
+        assertEquals(Step.DATE, dateMenu.session.step)
+        assertEquals("carol", dateMenu.session.professional)
+    }
+
+    @Test fun `paginating fallback professional menu with 10 plus professionals keeps excluded professionals out and avoids duplicates`() = runBlocking {
+        val dao = db.dao()
+        val extraIds = (1..10).map { "p%02d".format(it) }
+        for ((index, id) in extraIds.withIndex()) {
+            val label = "Prof %02d".format(index + 1)
+            dao.saveProfessional(ProfessionalEntity(id, label))
+            dao.saveProfessionalService(ProfessionalServiceEntity(id, "manicure"))
+            dao.saveWorkingHours(WorkingHoursEntity("wh-$id-wed", id, 3, 9 * 60, 18 * 60))
+        }
+        val dayMs = 24 * 60 * minute
+        dao.saveTimeBlock(TimeBlockEntity("vac-ana", "ana", now - dayMs, now + 8 * dayMs, "Férias"))
+
+        val chat = "chat-excl-pages"
+        send("oi", chat = chat)
+        send("1", chat = chat)
+        val initial = send("2", chat = chat) // Manicure: Ana + p01..p10 + qualquer (12 itens)
+        assertEquals(Step.PROFESSIONAL, initial.session.step)
+        assertEquals("ana", MenuSnapshot.read(db.menus().get(chat))?.items?.first()?.id)
+
+        // Escolhe Ana (1) -> sobram p01..p10 + qualquer (11 itens: página 0 com 9 + Ver mais; página 1 com 2 + Anteriores).
+        val page0 = send("1", chat = chat)
+        assertEquals(Step.PROFESSIONAL, page0.session.step)
+        val page0Snap = requireNotNull(MenuSnapshot.read(db.menus().get(chat)))
+        val page0Ids = page0Snap.items.map { it.id }
+        assertEquals(listOf("ana"), page0Snap.excludedProfessionalIds)
+        assertEquals(listOf("p01", "p02", "p03", "p04", "p05", "p06", "p07", "p08", "p09"), page0Ids)
+        assertTrue(page0Snap.hasMore)
+        assertFalse(page0Snap.hasPrevious)
+        assertEquals(10, page0Snap.moreOptionNumber())
+
+        // "Ver mais" (10) -> página 1 contém apenas p10 e qualquer, sem duplicar p09 nem trazer Ana de volta.
+        val page1 = send("10", chat = chat)
+        assertEquals(Step.PROFESSIONAL, page1.session.step)
+        val page1Snap = requireNotNull(MenuSnapshot.read(db.menus().get(chat)))
+        val page1Ids = page1Snap.items.map { it.id }
+        assertEquals(listOf("ana"), page1Snap.excludedProfessionalIds)
+        assertEquals(listOf("p10", "qualquer"), page1Ids)
+        assertFalse(page1Snap.hasMore)
+        assertTrue(page1Snap.hasPrevious)
+        assertEquals(3, page1Snap.previousOptionNumber())
+        assertTrue((page0Ids intersect page1Ids.toSet()).isEmpty())
+
+        // "Anteriores" (3) -> volta para página 0 mantendo Ana excluída.
+        val backToPage0 = send("3", chat = chat)
+        assertEquals(Step.PROFESSIONAL, backToPage0.session.step)
+        val backSnap = requireNotNull(MenuSnapshot.read(db.menus().get(chat)))
+        assertEquals(listOf("ana"), backSnap.excludedProfessionalIds)
+        assertEquals(page0Ids, backSnap.items.map { it.id })
+        assertFalse("ana" in backSnap.items.map { it.id })
+
+        // Acumulação: se p01 também ficar sem vaga, ambas (ana e p01) permanecem excluídas.
+        dao.saveTimeBlock(TimeBlockEntity("vac-p01", "p01", now - dayMs, now + 8 * dayMs, "Férias"))
+        val afterSecondExcluded = send("1", chat = chat)
+        assertEquals(Step.PROFESSIONAL, afterSecondExcluded.session.step)
+        val secondSnap = requireNotNull(MenuSnapshot.read(db.menus().get(chat)))
+        assertEquals(listOf("ana", "p01"), secondSnap.excludedProfessionalIds)
+        assertEquals(
+            listOf("p02", "p03", "p04", "p05", "p06", "p07", "p08", "p09", "p10", "qualquer"),
+            secondSnap.items.map { it.id },
+        )
+        assertFalse(secondSnap.hasMore)
     }
 }

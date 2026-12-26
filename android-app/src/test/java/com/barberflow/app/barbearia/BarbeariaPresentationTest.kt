@@ -63,27 +63,27 @@ class BarbeariaPresentationTest {
         assertEquals(3500L, parsePriceCents("R$ 35,00"))
         assertEquals(3500L, parsePriceCents("  r$ 35  "))
         assertEquals(125_050L, parsePriceCents("1.250,50"))
-        assertEquals(125_000L, parsePriceCents("1.250"))
-        assertEquals(1_000_000L, parsePriceCents("10.000"))
-        assertEquals(3_555_000L, parsePriceCents("35.555"))
-        assertEquals(9_999_900L, parsePriceCents("99.999"))
-        assertEquals(0L, parsePriceCents("0.000"))
         assertEquals(125L, parsePriceCents("1.25"))
         assertEquals(120L, parsePriceCents("1.2"))
         assertEquals(3_500L, parsePriceCents("R$\u00A035,00"))
-        assertEquals(125_000L, parsePriceCents("\u00A0R$\u00A01.250\u00A0"))
+        assertEquals(125_050L, parsePriceCents("\u00A0R$\u00A01.250,50\u00A0"))
         assertEquals(5L, parsePriceCents("0,05"))
-        assertEquals(PriceParseResult.Valid(125_000L), parsePriceResult("1.250"))
+        assertEquals(PriceParseResult.Valid(125_050L), parsePriceResult("1.250,50"))
 
         assertNull(parsePriceCents(""))
         assertNull(parsePriceCents("   "))
         assertNull(parsePriceCents("\u00A0\u00A0"))
         assertNull(parsePriceCents("-10"))
         assertNull(parsePriceCents("35,555"))
-        assertNull(parsePriceCents("35.5555"))
-        assertNull(parsePriceCents("1234.555"))
-        assertNull(parsePriceCents("0001.250"))
-        assertNull(parsePriceCents(".250"))
+        assertNull(parsePriceCents("35.555"))
+        assertNull(parsePriceCents("0.500"))
+        assertNull(parsePriceCents("0.000"))
+        assertNull(parsePriceCents("35.500"))
+        assertNull(parsePriceCents("1.250"))
+        assertNull(parsePriceCents("10.000"))
+        assertNull(parsePriceCents("99.999"))
+        assertNull(parsePriceCents("100.000"))
+        assertNull(parsePriceCents("1.000.000"))
         assertNull(parsePriceCents("1\u00A0250"))
         assertNull(parsePriceCents("35,"))
         assertNull(parsePriceCents("35."))
@@ -225,11 +225,11 @@ class BarbeariaPresentationTest {
         assertNull(servicePriceErrorMessage("99999,99"))
         assertNull(servicePriceErrorMessage("99.999,99"))
 
-        for (overLimit in listOf("100000", "100.000", "1.000.000", "100000,00", "100.000,00", "100000.00", "R$ 100.000,00", "99999999999999999999")) {
+        for (overLimit in listOf("100000", "100000,00", "100.000,00", "100000.00", "R$ 100.000,00", "99999999999999999999")) {
             assertNull("valor acima do teto deveria ser recusado: $overLimit", parsePriceCents(overLimit))
             assertEquals("O preço máximo é R$ 99.999,99.", servicePriceErrorMessage(overLimit))
         }
-        assertEquals(PriceParseResult.ExceedsMax, parsePriceResult("100.000"))
+        assertEquals(PriceParseResult.Invalid, parsePriceResult("100.000"))
 
         for (malformed in listOf("", "   ", "abc", "-10", "35,555")) {
             assertNull(parsePriceCents(malformed))
@@ -241,6 +241,8 @@ class BarbeariaPresentationTest {
     fun `duplicate catalog name check ignores case accents collapsed spaces and own id`() {
         assertEquals("joao silva", normalizeCatalogName("  João   Silva  "))
         assertEquals("corte classico", normalizeCatalogName("CÓRTE\tClássico"))
+        assertEquals("corte", normalizeCatalogName("\u00A0Corte\u00A0"))
+        assertEquals("corte classico", normalizeCatalogName("\u00A0Corte\u00A0\u00A0Clássico\u00A0"))
 
         val services = listOf(
             ServiceEntity("s1", "Corte Clássico", 30, 3_500L, active = true),

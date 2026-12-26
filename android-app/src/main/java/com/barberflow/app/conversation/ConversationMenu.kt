@@ -143,6 +143,7 @@ internal data class MenuSnapshot(
     val hasBack: Boolean = false,
     val rebuiltOutboxId: String? = null,
     val outboxId: String? = null,
+    val excludedProfessionalIds: List<String> = emptyList(),
 ) {
     fun lines(): String {
         val optionLines = items.mapIndexed { index, item ->
@@ -210,6 +211,11 @@ internal data class MenuSnapshot(
         if (hasBack) json.put("hasBack", true)
         rebuiltOutboxId?.let { json.put("rebuiltOutboxId", it) }
         outboxId?.let { json.put("outboxId", it) }
+        if (excludedProfessionalIds.isNotEmpty()) {
+            json.put("excludedProfessionalIds", JSONArray().also { array ->
+                excludedProfessionalIds.distinct().forEach { array.put(it) }
+            })
+        }
         return ConversationMenuEntity(id, kind, json.toString(), now)
     }
     companion object {
@@ -218,6 +224,14 @@ internal data class MenuSnapshot(
             return try {
                 val json = JSONObject(value.itemsJson)
                 val items = json.getJSONArray("items")
+                val excludedProfessionalIds = json.optJSONArray("excludedProfessionalIds")?.let { array ->
+                    buildList(array.length()) {
+                        for (index in 0 until array.length()) {
+                            val item = array.optString(index, "")
+                            if (item.isNotEmpty()) add(item)
+                        }
+                    }.distinct()
+                }.orEmpty()
                 MenuSnapshot(
                     value.kind,
                     (0 until items.length()).map { MenuChoice.read(items.getJSONObject(it)) },
@@ -230,6 +244,7 @@ internal data class MenuSnapshot(
                     json.optBoolean("hasBack", false),
                     if (json.isNull("rebuiltOutboxId")) null else json.optString("rebuiltOutboxId", "").ifEmpty { null },
                     if (json.isNull("outboxId")) null else json.optString("outboxId", "").ifEmpty { null },
+                    excludedProfessionalIds,
                 )
             } catch (_: JSONException) { null }
         }
