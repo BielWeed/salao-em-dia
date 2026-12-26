@@ -449,7 +449,8 @@ class ScreenDefectsTest : ShellHarness() {
                 db.dao().saveWorkingHours(WorkingHoursEntity("w1", "p1", 1, 9 * 60, 12 * 60))
             }
             val activity = launch(AppNavigationState().navigate(Destination.Tab(MainTab.AGENDA)))
-            activity.shows("09:00", "Livre até 12:00")
+            // Às 09:00:00 o minuto corrente já começou (cutoffMs avança para 09:01, igual a FreeSlots).
+            activity.shows("09:01", "Livre até 12:00")
 
             controller!!.pause(); settle()
             fakeNow = LocalDateTime.of(monday, LocalTime.of(12, 30, 0)).atZone(zone).toInstant().toEpochMilli()

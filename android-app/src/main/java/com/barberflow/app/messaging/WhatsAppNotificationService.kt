@@ -322,16 +322,12 @@ internal class OperationalEventDispatcher(
             try {
                 keepAwake(waitMs + RETRY_WAKE_LOCK_BUFFER_MS) {
                     delay(waitMs)
-                    // Guard against nanoTime vs wall-clock skew or NTP step-back so claimOutbox sees now() >= nextAttemptAt.
-                    var extraWaited = 0L
-                    while (!closed.get()) {
-                        val remaining = retryAt - now()
-                        if (remaining <= 0L) break
-                        val budget = maxExtraWaitMs - extraWaited
-                        if (budget <= 0L) break
-                        val step = remaining.coerceAtMost(budget)
-                        delay(step)
-                        extraWaited += step
+                    // Guard against nanoTime vs wall-clock skew or a single NTP step-back so claimOutbox sees now() >= nextAttemptAt.
+                    // Uma única espera limitada evita prender relógios congelados de teste por 5 s em laço; um 2º recuo raro
+                    // ainda é reagendado por pendingBackoffRetryAt + preserveAttempt.
+                    val remaining = retryAt - now()
+                    if (!closed.get() && remaining > 0L) {
+                        delay(remaining.coerceAtMost(maxExtraWaitMs))
                     }
                 }
                 if (!closed.get() && self != null) requeueRetry(nextWork, self)

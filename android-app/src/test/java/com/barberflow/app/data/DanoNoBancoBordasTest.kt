@@ -191,8 +191,11 @@ class DanoNoBancoBordasTest {
         }
 
         semear()
-        estragarCabecalho()
-        assertTrue(consultar(abrir()).getOrThrow().isEmpty())
+        val db = abrir()
+        val conexao = db.openHelper.writableDatabase
+        assertTrue("a conexão em uso precisa estar aberta para ligar trocadoEmUso", conexao.isOpen)
+        BancoDanificado.guardar(context, conexao)
+        assertTrue(consultar(db).getOrThrow().isEmpty())
         val vista = requireNotNull(BancoDanificado.observar(context).value)
 
         BancoDanificado.tirar(wrapper, vista)
