@@ -372,4 +372,41 @@ class ProfessionalServicesConversationTest {
         assertTrue(secondPage1Snap.hasPrevious)
         assertEquals(3, secondPage1Snap.previousOptionNumber())
     }
+
+    @Test fun `excludedProfessionalIds survives DATE and TIME snapshots and accumulates when another professional loses all slots`() = runBlocking {
+        val dao = db.dao()
+        dao.saveProfessional(ProfessionalEntity("carol", "Carol"))
+        dao.saveProfessionalService(ProfessionalServiceEntity("carol", "manicure"))
+        dao.saveWorkingHours(WorkingHoursEntity("wh-carol-wed", "carol", 3, 9 * 60, 18 * 60))
+        dao.saveProfessional(ProfessionalEntity("duda", "Duda"))
+        dao.saveProfessionalService(ProfessionalServiceEntity("duda", "manicure"))
+        dao.saveWorkingHours(WorkingHoursEntity("wh-duda-wed", "duda", 3, 9 * 60, 18 * 60))
+        val dayMs = 24 * 60 * minute
+        dao.saveTimeBlock(TimeBlockEntity("vac-ana", "ana", now - dayMs, now + 8 * dayMs, "Férias"))
+
+        val chat = "chat-excl-date-time"
+        send("oi", chat = chat)
+        send("1", chat = chat)
+        send("2", chat = chat) // Manicure: 1=Ana, 2=Carol, 3=Duda, 4=Qualquer
+        val fallback = send("1", chat = chat) // Ana sem vaga -> excluída
+        assertEquals(Step.PROFESSIONAL, fallback.session.step)
+        assertEquals(listOf("ana"), MenuSnapshot.read(db.menus().get(chat))?.excludedProfessionalIds)
+
+        val dateMenu = send("1", chat = chat) // Carol
+        assertEquals(Step.DATE, dateMenu.session.step)
+        assertEquals("carol", dateMenu.session.professional)
+        assertEquals(listOf("ana"), MenuSnapshot.read(db.menus().get(chat))?.excludedProfessionalIds)
+
+        val timeMenu = send("1", chat = chat) // Hoje
+        assertEquals(Step.TIME, timeMenu.session.step)
+        assertEquals(listOf("ana"), MenuSnapshot.read(db.menus().get(chat))?.excludedProfessionalIds)
+
+        // Carol perde todas as vagas antes da escolha do horário -> TIME volta para dateMenu e acumula ana + carol.
+        dao.saveTimeBlock(TimeBlockEntity("vac-carol", "carol", now - dayMs, now + 8 * dayMs, "Férias"))
+        val afterCarolFull = send("1", chat = chat)
+        assertEquals(Step.PROFESSIONAL, afterCarolFull.session.step)
+        val snap = requireNotNull(MenuSnapshot.read(db.menus().get(chat)))
+        assertEquals(listOf("ana", "carol"), snap.excludedProfessionalIds)
+        assertEquals(listOf("duda", "qualquer"), snap.items.map { it.id })
+    }
 }

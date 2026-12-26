@@ -2,6 +2,7 @@ package com.barberflow.app.conversation
 
 import com.barberflow.app.data.AppDatabase
 import com.barberflow.app.data.ConversationPreferencesEntity
+import com.barberflow.app.data.DEFAULT_STORE_ZONE
 import com.barberflow.app.data.effectivePriceCents
 import com.barberflow.app.data.businessNameOf
 import com.barberflow.app.data.normalizeBusinessName
@@ -14,6 +15,8 @@ import java.time.format.DateTimeFormatter
 import java.util.Locale
 
 private val PHONE_DIGIT_RUN = Regex("\\d{4,}")
+private val INVISIBLE_MARKS = Regex("[\\u200B\\u200C\\u200E\\u200F\\u202A-\\u202E\\u2066-\\u2069\\uFEFF]+")
+private val SPACE_RUN = Regex("[\\s\\u00A0\\u202F]+")
 private val PT_BR_LOCALE: Locale = Locale.forLanguageTag("pt-BR")
 
 /**
@@ -22,11 +25,17 @@ private val PT_BR_LOCALE: Locale = Locale.forLanguageTag("pt-BR")
  */
 internal fun extractFirstName(raw: String): String? {
     if (raw.any { it == '\n' || it == '\r' || it.code < 32 }) return null
-    val cleaned = Normalizer.normalize(raw, Normalizer.Form.NFC).trim().replace(Regex("\\s+"), " ")
+    val cleaned = Normalizer.normalize(raw, Normalizer.Form.NFC)
+        .replace(INVISIBLE_MARKS, "")
+        .replace(SPACE_RUN, " ")
+        .trim()
     if (cleaned.isEmpty()) return null
     if (cleaned.startsWith("wa:", ignoreCase = true)) return null
     if (PHONE_DIGIT_RUN.containsMatchIn(cleaned)) return null
-    val first = cleaned.substringBefore(" ").trim { it == '-' || it == '\'' }
+    val first = cleaned.split(" ")
+        .firstOrNull { token -> token.any { it.isLetter() || it.isDigit() } }
+        ?.trim { it == '-' || it == '\'' }
+        ?: return null
     if (first.length !in 2..40) return null
     if (first.none { it.isLetter() } || first.any { it.isDigit() }) return null
     if (!first.all { it.isLetter() || it == '-' || it == '\'' }) return null
@@ -57,8 +66,9 @@ class ConversationReplyFormatter(private val db: AppDatabase) {
         if (key == null || MessageTemplates.definitions.none { it.key == key }) return transition.reply
         val session = transition.session
         val target = session.targetAppointmentId?.let { db.dao().appointment(it) }
-        val zone = try { ZoneId.of(db.dao().settingsValue()?.timezone ?: "America/Sao_Paulo") }
-            catch (_: java.time.DateTimeException) { null }
+        val rawZone = db.dao().settingsValue()?.timezone?.trim().orEmpty()
+        val zone = if (rawZone.isEmpty()) DEFAULT_STORE_ZONE
+        else try { ZoneId.of(rawZone) } catch (_: java.time.DateTimeException) { null }
         val targetTime = if (target != null && zone != null) Instant.ofEpochMilli(target.startsAtEpochMs).atZone(zone) else null
         val date = session.date?.let {
             try { LocalDate.parse(it).format(DateTimeFormatter.ofPattern("dd/MM/yyyy")) }

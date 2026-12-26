@@ -55,8 +55,19 @@ internal val WHATSAPP_NON_TEXT_EXACT_BODIES = setOf(
 )
 
 /** O WhatsApp varia a frase ("apagada pelo admin Bia", "Bia apagou esta mensagem"): basta falar de apagar E de mensagem. */
-private val SPEAKS_OF_DELETING = Regex("""\b(?:apagad\w*|apagou|deleted|eliminad\w*|eliminaste|eliminó)""")
+private val SPEAKS_OF_DELETING = Regex("""\b(?:apagad\w*|apagou|deleted|eliminad\w*|eliminaste|eliminou|eliminó)""")
 private val SPEAKS_OF_MESSAGE = Regex("""\b(?:mensage\w*|message|mensaje)""")
+
+/** Corta [text] para no máximo [maxChars] unidades UTF-16 sem partir um par substituto (emoji) ao meio. */
+internal fun safeTake(text: String, maxChars: Int): String {
+    if (maxChars <= 0) return ""
+    if (text.length <= maxChars) return text
+    var cut = maxChars
+    while (cut > 0 && text[cut - 1].isHighSurrogate()) {
+        cut -= 1
+    }
+    return text.substring(0, cut)
+}
 
 object OperationalNotificationParser {
     private const val PACKAGE = "com.whatsapp.w4b"
@@ -88,6 +99,8 @@ object OperationalNotificationParser {
         "\uD83D\uDCCA", // 📊 Enquete
         "\uD83D\uDCCD", // 📍 Localização
         "\uD83D\uDC64", // 👤 Contato
+        "\uD83D\uDC65", // 👥 Contatos
+        "\uD83D\uDCDE", // 📞 Chamada
         DELETED_PREFIX,
     )
 
@@ -95,8 +108,8 @@ object OperationalNotificationParser {
         "^(?:reagiu\\s+com\\s+\\S+\\s+[aà]|reacted\\s+\\S+\\s+to|reaccion[oó]\\s+con\\s+\\S+\\s+a)(?::|\\s+[\"\u201C\u00AB])",
     )
 
-    /** O emoji da reação: nem letra, nem número, nem pontuação de quem digita ("Reagiu com ... a pomada" é o cliente falando). */
-    private const val REACTION_EMOJI = "[^\\p{L}\\p{N}\\s!-/:-@\\[-`\\{-~\u2013\u2014\u2026]+"
+    /** O emoji da reação: keycap (`1️⃣`, `#️⃣`, `*️⃣`) ou nem letra, nem número, nem pontuação de quem digita ("Reagiu com ... a pomada" é o cliente falando). */
+    private const val REACTION_EMOJI = "(?:[0-9#*]\\u20E3|[^\\p{L}\\p{N}\\s!-/:-@\\[-`\\{-~\u2013\u2014\u2026])+"
 
     /** Reação a foto, vídeo ou áudio vem sem aspas: "Reagiu com 👍 a uma foto". */
     private val MEDIA_REACTION_PREFIX = Regex(
@@ -158,7 +171,7 @@ object OperationalNotificationParser {
                     peers += identity
                 }
                 if (peers.size > 1 || (anonymousName != null && peers.isNotEmpty())) return null
-                label = person?.name?.toString()?.take(160)?.takeIf { it.isNotBlank() } ?: "Conversa"
+                label = person?.name?.toString()?.let { safeTake(it, 160) }?.takeIf { it.isNotBlank() } ?: "Conversa"
             }
             val fullBody = message.text?.toString()
             // Mensagem do cliente acima de MAX_BODY é ignorada sozinha, sem derrubar o lote nem as mensagens curtas dele.

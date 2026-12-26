@@ -1,6 +1,7 @@
 package com.barberflow.app.contatos
 
 import com.barberflow.app.data.MessagingBindingEntity
+import com.barberflow.app.messaging.safeTake
 import java.security.MessageDigest
 import java.text.Normalizer
 import java.util.Locale
@@ -13,9 +14,10 @@ private const val ORIGEM_ROBO = "whatsapp"
 private const val ORIGEM_CONTATOS = "contatos"
 private const val NOME_MAX = 120
 
-/** Marcas que o WhatsApp e o Android põem em volta de um nome e que ninguém enxerga (direção do texto, BOM). */
+/** Marcas que o WhatsApp e o Android põem em volta de um nome e que ninguém enxerga (ZWSP, ZWNJ, direção do texto, BOM). Preserva ZWJ (U+200D). */
 private fun marcaInvisivel(c: Char): Boolean =
-    c == '\u200E' || c == '\u200F' || c in '\u202A'..'\u202E' || c in '\u2066'..'\u2069' || c == '\uFEFF'
+    c == '\u200B' || c == '\u200C' || c == '\u200E' || c == '\u200F' ||
+        c in '\u202A'..'\u202E' || c in '\u2066'..'\u2069' || c == '\uFEFF'
 
 /**
  * O nome como o WhatsApp o mostra, sem as marcas invisíveis, com qualquer espaço (inclusive o sem quebra) virando um só
@@ -102,7 +104,7 @@ internal fun origemTrazidaDoContato(contato: ContatoCelular, nomeNoWhatsApp: Str
 internal fun nomeParaOrigem(raw: String): String? = campoOrigem(raw)
 
 private fun campoOrigem(valor: String?): String? =
-    valor?.filterNot { it == SEPARADOR_ORIGEM }?.trim()?.take(NOME_MAX)?.trimEnd()?.takeIf { it.isNotEmpty() }
+    valor?.filterNot { it == SEPARADOR_ORIGEM }?.trim()?.let { safeTake(it, NOME_MAX) }?.trimEnd()?.takeIf { it.isNotEmpty() }
 
 /**
  * O texto que vai em `clients.source`: `null`, "whatsapp", "contatos", "contatos⁣nome", "contatos⁣nome⁣apelido" ou, com a

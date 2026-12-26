@@ -579,4 +579,61 @@ class OperationalNotificationParserTest {
         val other = person("Outro", "other")
         assertNull(parse(notification(listOf(message("\u3000", 1000, other), message("oi", 2000, peer)))))
     }
+
+    @Test fun `keycap reactions are flagged as non-text while plain digits stay text`() {
+        val keycapReactions = listOf(
+            "Reagiu com 1️⃣ a uma foto",
+            "Reagiu com 0️⃣ à sua mensagem",
+            "Reagiu com #️⃣ ao vídeo",
+            "Reagiu com *️⃣ ao áudio",
+            "Reagiu com 9\u20E3 a uma foto",
+            "Reacted 1️⃣ to a photo",
+            "Reaccionó con 2️⃣ a tu mensaje",
+        )
+        keycapReactions.forEachIndexed { idx, body ->
+            val event = requireBatch(notification(listOf(message(body, 5000L + idx)))).events.single()
+            assertTrue("Reação com keycap '$body' deve ser ignorada como mídia", event.media)
+            assertTrue(event.mediaFromBodyOnly)
+        }
+
+        val plainTexts = listOf(
+            "Reagiu com 1 a uma foto",
+            "Reagiu com # a uma foto",
+            "Reagiu com * a uma foto",
+            "Reagiu com 2 a 3 dias",
+        )
+        plainTexts.forEachIndexed { idx, body ->
+            val event = requireBatch(notification(listOf(message(body, 5100L + idx)))).events.single()
+            assertFalse("Texto comum '$body' não pode virar reação", event.media)
+            assertFalse(event.mediaFromBodyOnly)
+        }
+    }
+
+    @Test fun `multiple contacts phone call prefixes and eliminou deletion verb are flagged as non-text`() {
+        val nonText = listOf(
+            "\uD83D\uDC65 3 contatos",
+            "\uD83D\uDCDE Chamada de voz perdida",
+            "\uD83D\uDEAB Bia eliminou esta mensagem",
+        )
+        nonText.forEachIndexed { idx, body ->
+            val event = requireBatch(notification(listOf(message(body, 5200L + idx)))).events.single()
+            assertTrue("Marcador '$body' deve ser tratado como mídia/não-texto", event.media)
+            assertTrue(event.mediaFromBodyOnly)
+        }
+    }
+
+    @Test fun `safeTake and parser displayLabel never split surrogate pairs at the boundary`() {
+        assertEquals("", safeTake("😎", 0))
+        assertEquals("", safeTake("😎", 1))
+        assertEquals("😎", safeTake("😎", 2))
+        assertEquals("a".repeat(39), safeTake("a".repeat(39) + "😎", 40))
+        assertEquals("a".repeat(38) + "😎", safeTake("a".repeat(38) + "😎", 40))
+        assertEquals("a".repeat(119), safeTake("a".repeat(119) + "😎", 120))
+        assertEquals("a".repeat(159), safeTake("a".repeat(159) + "😎", 160))
+
+        val longName = "a".repeat(159) + "😎"
+        val parsed = requireBatch(notification(listOf(message("oi", 5300L, person(longName, "peer")))))
+        assertEquals("a".repeat(159), parsed.displayLabel)
+        assertFalse(parsed.displayLabel.last().isHighSurrogate())
+    }
 }

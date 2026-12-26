@@ -113,7 +113,7 @@ class ConversationBindings(
     suspend fun observe(id: String, label: String, now: Long) {
         // A agenda do celular (se o reconhecimento ou a mudança de rótulo precisar dela) é lida ANTES e FORA da transação:
         // o Room não fica preso esperando o ContentResolver.
-        val agenda = lerAgendaParaReconhecer(db, id, label.take(120))
+        val agenda = lerAgendaParaReconhecer(db, id, safeTake(label, 120))
         val outcome = observeEmTransacao(id, label, now, agenda)
         if (outcome.blockedByLabel) {
             onLeftWaiting(id)
@@ -131,10 +131,10 @@ class ConversationBindings(
         // Conversa que o app ainda não conhece (ou a que só a fala do dono criou, mesmo após Devolver ao robô): reconhece quem o dono já
         // trouxe ou bloqueou pelo nome. Antes da cota, porque quem nasce ligado ou bloqueado não é um desconhecido e não ocupa vaga.
         if ((current == null || ehConversaReconhecivel(db, current)) &&
-            reconhecerNaPrimeiraMensagem(db, id, label.take(120), vistoEm, current, agenda)
+            reconhecerNaPrimeiraMensagem(db, id, safeTake(label, 120), vistoEm, current, agenda)
         ) return@withTransaction ObserveOutcome()
         if (current == null && dao.unknownBindingCount() >= 100) return@withTransaction ObserveOutcome()
-        val incomingLabel = label.take(120)
+        val incomingLabel = safeTake(label, 120)
         val preservedLabel = if (
             current != null &&
             (incomingLabel.isBlank() || incomingLabel == "Conversa") &&

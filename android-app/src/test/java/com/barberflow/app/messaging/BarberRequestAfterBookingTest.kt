@@ -365,7 +365,7 @@ class BarberRequestAfterBookingTest : BarberWaitingTestBase() {
         assertEquals("SENT", db.dao().outboxMessage("reply:fit")?.state)
     }
 
-    @Test fun `end to end E1 over 4000 chars sends only the notice, keeps confirmation as its own row, and replay never duplicates or cancels it`() = runBlocking {
+    @Test fun `end to end E1 over 4000 chars sends only the notice, cancels uncombinable confirmation with warning, and replay never duplicates`() = runBlocking {
         goToReview()
         t += 2000
         var valid = true
@@ -389,19 +389,22 @@ class BarberRequestAfterBookingTest : BarberWaitingTestBase() {
         assertEquals("SENT", noticeRow.state)
         assertEquals(confirmation, noticeRow.body)
         val confirmRow = requireNotNull(db.dao().outboxMessage("reply:c1"))
-        assertEquals("a confirmação fica como linha própria pendente", "PENDING", confirmRow.state)
+        assertEquals("confirmação não combinável em HUMAN é cancelada (não fica presa em PENDING)", "CANCELLED", confirmRow.state)
         assertEquals(0, confirmRow.attempts)
         assertEquals(bigConfirmation, confirmRow.body)
         assertEquals("HUMAN", db.dao().conversation(chat)?.step)
+        assertTrue("dono precisa ser avisado da confirmação cancelada", settings.isConfirmationWarningRecorded("reply:c1"))
+        assertEquals(1, settings.dismissedConfirmationWarnings.size)
 
-        // Reenvio da mesma notificação não duplica o aviso nem cancela a linha própria da confirmação.
+        // Reenvio da mesma notificação não duplica o aviso nem ressuscita a confirmação.
         t += 5000
         deliver(*events)
         assertEquals(listOf(confirmation), sent())
-        assertEquals("PENDING", db.dao().outboxMessage("reply:c1")?.state)
+        assertEquals("CANCELLED", db.dao().outboxMessage("reply:c1")?.state)
+        assertEquals(1, settings.dismissedConfirmationWarnings.size)
     }
 
-    @Test fun `replaying a deferred E1 batch over 4000 chars sends only the notice and keeps confirmation pending`() = runBlocking {
+    @Test fun `replaying a deferred E1 batch over 4000 chars sends only the notice and cancels uncombinable confirmation with warning`() = runBlocking {
         goToReview()
         t += 2000
         val events = arrayOf(event("c1", "1", t - 1), event("c2", "atendente", t))
@@ -424,9 +427,11 @@ class BarberRequestAfterBookingTest : BarberWaitingTestBase() {
         assertEquals("SENT", db.dao().outboxMessage("reply:c2")?.state)
         assertEquals(confirmation, db.dao().outboxMessage("reply:c2")?.body)
         val confirmRow = requireNotNull(db.dao().outboxMessage("reply:c1"))
-        assertEquals("PENDING", confirmRow.state)
+        assertEquals("CANCELLED", confirmRow.state)
         assertEquals(0, confirmRow.attempts)
         assertEquals(bigConfirmation, confirmRow.body)
+        assertTrue("dono precisa ser avisado da confirmação cancelada", settings.isConfirmationWarningRecorded("reply:c1"))
+        assertEquals(1, settings.dismissedConfirmationWarnings.size)
     }
 
     @Test fun `confirming and asking agendamentos in the same batch when notification closes after confirmation does not let next 1 select blindly`() = runBlocking {

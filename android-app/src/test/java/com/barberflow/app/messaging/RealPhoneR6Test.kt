@@ -340,7 +340,7 @@ class RealPhoneR6Test : BarberWaitingTestBase() {
             notificationDismissed = { dismissedD },
         )
         assertNull(dismissedProc.process(batch(dismissedConfirm, chatId = chatDismissed)))
-        assertEquals("PENDING", db.dao().outboxMessage("reply:b2-d-confirm")?.state)
+        assertEquals("CANCELLED", db.dao().outboxMessage("reply:b2-d-confirm")?.state)
         assertEquals(1, settings.dismissedConfirmationWarnings.size)
 
         // Barbeiro tocou "Ja conferi": quando o lote novo sem o "1" cancela a linha, nao reabre o aviso.

@@ -14,7 +14,9 @@ import org.json.JSONObject
 /** Limite de caracteres por linha exibida no menu numerado (evita mensagens acima de 4096 com nomes longos). */
 internal const val MAX_MENU_LINE_LENGTH = 80
 private val MENU_LINE_BREAKS = Regex("[\r\n]+")
-private val MENU_OPTION_WORD = Regex("^(?:op[çc][ãa]o|n[úu]mero)\\s+(?=\\S)", RegexOption.IGNORE_CASE)
+private val MENU_INVISIBLE_MARKS = Regex("[\\u200B\\u200C\\u200E\\u200F\\u202A-\\u202E\\u2066-\\u2069\\uFEFF]+")
+private val MENU_SPACES = Regex("[\\s\\u00A0\\u202F]+")
+private val MENU_OPTION_WORD = Regex("^(?:op[çc][ãa]o|n[úu]mero)[\\s\\u00A0\\u202F]+(?=\\S)", RegexOption.IGNORE_CASE)
 
 /**
  * Lê o número de opção de menu digitado pelo cliente, aceitando os keycaps exibidos pelo robô
@@ -23,9 +25,12 @@ private val MENU_OPTION_WORD = Regex("^(?:op[çc][ãa]o|n[úu]mero)\\s+(?=\\S)",
  * Recusa "00", sinal ("+1", "-1") e textos com conteúdo extra ("1 hora", "1.5", "1?").
  */
 internal fun menuOptionNumber(text: String): Int? {
-    val cleaned = text.trim()
+    val cleaned = text
+        .replace(MENU_INVISIBLE_MARKS, "")
         .replace("\uFE0F", "")
         .replace("\u20E3", "")
+        .replace(MENU_SPACES, " ")
+        .trim()
         .replace(MENU_OPTION_WORD, "")
         .trimEnd('.', ',', ')', '!', ' ')
     if (cleaned == "\uD83D\uDD1F") return 10

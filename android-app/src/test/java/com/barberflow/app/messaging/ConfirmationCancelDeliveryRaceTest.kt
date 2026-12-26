@@ -565,7 +565,7 @@ class ConfirmationCancelDeliveryRaceTest : BarberWaitingTestBase() {
             )
             assertNull(processor.process(b))
             assertTrue("notificação dispensada deve barrar a 2ª confirmação: ${sent()}", sent().isEmpty())
-            assertEquals("PENDING", db.dao().outboxMessage("reply:$secondEventId")?.state)
+            assertEquals("CANCELLED", db.dao().outboxMessage("reply:$secondEventId")?.state)
             assertTrue(settings.isConfirmationWarningRecorded("reply:$secondEventId"))
         }
     }

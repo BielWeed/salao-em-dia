@@ -2542,9 +2542,10 @@ class OperationalMessageProcessorTest {
             assertEquals(SendResult.Unavailable("Notificação indisponível"), result)
             assertEquals(1, db.dao().appointments().first().size)
             val row = requireNotNull(db.dao().outboxMessage("reply:b1-confirm"))
-            assertEquals("regra de nova tentativa preservada: linha volta a PENDING", "PENDING", row.state)
+            assertEquals("confirmação dispensada é cancelada antes de avisar para não reenviar tarde", "CANCELLED", row.state)
             assertEquals(1, row.attempts)
             assertEquals(clock + 1_000L, row.nextAttemptAt)
+            assertTrue(settings.isConfirmationWarningRecorded("reply:b1-confirm"))
             val expectedWarning =
                 "A resposta para Cliente já foi gravada na agenda, mas não foi enviada. Confira a conversa no WhatsApp."
             assertEquals(

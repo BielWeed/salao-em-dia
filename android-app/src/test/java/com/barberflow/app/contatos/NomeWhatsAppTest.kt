@@ -162,4 +162,20 @@ class NomeWhatsAppTest {
         assertFalse(isContactPreBlock(row(blocked = false, lastSeenAt = 0L)))
         assertFalse(isContactPreBlock(row(blocked = false, lastSeenAt = 1_000L)))
     }
+
+    @Test
+    fun `invisible marks remove ZWSP and ZWNJ while preserving ZWJ`() {
+        assertEquals("andré souza", contactNameKey("André\u200B \u200CSouza"))
+        assertEquals("André Souza", contactDisplayName("\u200BAndré\u200C Souza\u200B"))
+        assertTrue(contactDisplayName("Ana 👩\u200D💻").contains('\u200D'))
+    }
+
+    @Test
+    fun `nomeParaOrigem truncates at 120 without splitting surrogate pairs`() {
+        val withEmojiAtBorder = "a".repeat(119) + "😎"
+        val cut = requireNotNull(nomeParaOrigem(withEmojiAtBorder))
+        assertEquals("a".repeat(119), cut)
+        assertFalse(cut.last().isHighSurrogate())
+        assertEquals("a".repeat(118) + "😎", nomeParaOrigem("a".repeat(118) + "😎"))
+    }
 }

@@ -79,6 +79,8 @@ private val NOT_A_NAME_START = Regex(
 )
 
 private val CURLY_APOSTROPHES = Regex("[\u2018\u2019\u00B4`]")
+private val INVISIBLE_FORMAT_MARKS = Regex("[\\u200B\\u200C\\u200E\\u200F\\u202A-\\u202E\\u2066-\\u2069\\uFEFF]+")
+private val SPACE_RUN = Regex("[\\s\\u00A0\\u202F]+")
 
 private val INTRO_NAME_PHRASES: List<List<String>> = listOf(
     listOf("pode", "me", "chamar", "de"),
@@ -108,7 +110,10 @@ private fun isEdgeNoiseCodePoint(cp: Int): Boolean {
         cp == ':'.code || cp == '~'.code || cp == '*'.code || cp == '_'.code ||
         cp == '-'.code || cp == '\''.code
     ) return true
-    if (cp == 0x200D || cp == 0x20E3 || cp in 0xFE00..0xFE0F || cp in 0xE0020..0xE007F) return true
+    if (cp == 0x200B || cp == 0x200C || cp == 0x200D || cp == 0x200E || cp == 0x200F ||
+        cp in 0x202A..0x202E || cp in 0x2066..0x2069 || cp == 0xFEFF ||
+        cp == 0x20E3 || cp in 0xFE00..0xFE0F || cp in 0xE0020..0xE007F
+    ) return true
     return when (Character.getType(cp)) {
         Character.OTHER_SYMBOL.toInt(),
         Character.MODIFIER_SYMBOL.toInt(),
@@ -157,7 +162,7 @@ private fun stripIntroPhrase(text: String): String {
         }
         if (matches) {
             return trimEdgeNoise(tokens.drop(phrase.size).joinToString(" "))
-                .replace(Regex("\\s+"), " ")
+                .replace(SPACE_RUN, " ")
         }
     }
     return text
@@ -167,10 +172,12 @@ private fun stripIntroPhrase(text: String): String {
 internal fun parseClientName(raw: String): String? {
     if (raw.any { it == '\n' || it == '\r' || it.code < 32 }) return null
     // O teclado do iPhone troca o apóstrofo reto pelo curvo ("D’Ávila"); outros mandam o acento solto ("D´Ávila").
-    val nfc = Normalizer.normalize(raw, Normalizer.Form.NFC).replace(CURLY_APOSTROPHES, "'")
+    val nfc = Normalizer.normalize(raw, Normalizer.Form.NFC)
+        .replace(CURLY_APOSTROPHES, "'")
+        .replace(INVISIBLE_FORMAT_MARKS, "")
     val trimmed = trimEdgeNoise(nfc)
     if ('?' in trimmed) return null
-    val collapsed = trimmed.replace(Regex("\\s+"), " ")
+    val collapsed = trimmed.replace(SPACE_RUN, " ")
     if (collapsed.isEmpty()) return null
     val cleaned = stripIntroPhrase(collapsed)
     if (cleaned.length !in 2..40) return null
@@ -673,7 +680,6 @@ class PersistentConversationCoordinator(
     ): Transition {
         val input = normalize(text)
         val optionNumber = menuOptionNumber(text)
-        val isOptionNumber = optionNumber != null && optionNumber > 0
         val menu = MenuSnapshot.read(db.menus().get(conversationId))
         if (input in setOf("menu", "reiniciar")) return mainMenu(conversationId, now, engine)
         attendantCommand(input)?.let { return engine.handle(current, it) }
@@ -746,7 +752,7 @@ class PersistentConversationCoordinator(
                     }
                 }
                 val serviceSnapshot = menu?.takeIf { it.kind == "SERVICES" }
-                if (serviceSnapshot != null && menuUndelivered && isOptionNumber) {
+                if (serviceSnapshot != null && menuUndelivered) {
                     return servicesMenu(conversationId, now, menusOnly, page = serviceSnapshot.page)
                         .let { it.copy(menuRebuilt = it.session.step == Step.SERVICE) }
                 }
@@ -806,7 +812,7 @@ class PersistentConversationCoordinator(
                 invalidSelectedServiceTransition(conversationId, clientId, now, current, menu, menusOnly)?.let { return it }
                 val professionalSnapshot = menu?.takeIf { it.kind == "PROFESSIONALS" }
                 val excludedProfessionalIds = professionalSnapshot?.excludedProfessionalIds.orEmpty()
-                if (professionalSnapshot != null && menuUndelivered && isOptionNumber) {
+                if (professionalSnapshot != null && menuUndelivered) {
                     return professionalsMenu(
                         conversationId,
                         now,
@@ -953,7 +959,7 @@ class PersistentConversationCoordinator(
                 }
                 val zone = businessZone() ?: return Transition(current, "Configure um fuso horário válido no estabelecimento.")
                 val today = Instant.ofEpochMilli(now).atZone(zone).toLocalDate()
-                if (dateSnapshot != null && menuUndelivered && isOptionNumber) {
+                if (dateSnapshot != null && menuUndelivered) {
                     return dateMenu(conversationId, now, current, menusOnly = menusOnly)
                         .let { it.copy(menuRebuilt = it.menuRebuilt || it.session.step == Step.DATE) }
                 }
@@ -1008,7 +1014,7 @@ class PersistentConversationCoordinator(
                         withEmojis,
                     )
                 }
-                if (timeSnapshot != null && menuUndelivered && isOptionNumber) {
+                if (timeSnapshot != null && menuUndelivered) {
                     return timeMenu(conversationId, now, current, menusOnly = menusOnly, page = timeSnapshot.page, withEmojis = withEmojis)
                         .let { it.copy(menuRebuilt = it.menuRebuilt || it.session.step == Step.TIME) }
                 }
@@ -1197,7 +1203,6 @@ class PersistentConversationCoordinator(
     ): Transition? {
         val input = normalize(text)
         val optionNumber = menuOptionNumber(text)
-        val isOptionNumber = optionNumber != null && optionNumber > 0
         if (input in APPOINTMENTS_COMMANDS) {
             return appointmentsMenu(conversationId, clientId, now, menusOnly)
         }
@@ -1206,7 +1211,7 @@ class PersistentConversationCoordinator(
         if (snapshot?.kind == "APPOINTMENTS") {
             if (input == "voltar") return null
             if (menusOnly && optionNumber == 0) return mainMenu(conversationId, now, engine)
-            if (menuUndelivered && isOptionNumber) {
+            if (menuUndelivered) {
                 return appointmentsMenu(conversationId, clientId, now, menusOnly, page = snapshot.page)
                     .let { it.copy(menuRebuilt = it.session.step == Step.SERVICE) }
             }
@@ -1276,8 +1281,8 @@ class PersistentConversationCoordinator(
             if (input == "voltar" || (!menuUndelivered && snapshot.isBackChoice(text))) return appointmentsMenu(conversationId, clientId, now, menusOnly)
                 .let { it.copy(menuRebuilt = it.session.step == Step.SERVICE) }
             if (menusOnly && optionNumber == 0) return mainMenu(conversationId, now, engine)
-            // Palavras exatas só valem depois que o cartão ACTION chega ao cliente, igual aos números.
-            if (menuUndelivered && (isOptionNumber || input == "reagendar" || input == "cancelar")) {
+            // Cartão ACTION não chegou ao cliente: qualquer entrada não-global reenvia sem agir nem contar inválida.
+            if (menuUndelivered) {
                 val target = snapshot.target
                 val booking = target?.let { db.dao().appointment(it.id) }
                 if (target == null || booking == null || !validBooking(booking, clientId, now) || !bookingMatchesChoice(booking, target)) {
@@ -2015,14 +2020,22 @@ class PersistentConversationCoordinator(
             )
         }
         val expected = MenuSnapshot.read(db.menus().get(id))
-        val menu = MenuSnapshot("DATE", days.map { day ->
-            val base = when (day) {
-                today -> "Hoje "
-                today.plusDays(1) -> "Amanhã "
-                else -> day.dayOfWeek.getDisplayName(java.time.format.TextStyle.SHORT, Locale("pt", "BR")) + " "
-            }
-            MenuChoice(day.toString(), base + day.format(DateTimeFormatter.ofPattern("dd/MM")), day.toString())
-        }, expected?.service, expected?.professional, expected?.target, hasBack = menusOnly)
+        val menu = MenuSnapshot(
+            "DATE",
+            days.map { day ->
+                val base = when (day) {
+                    today -> "Hoje "
+                    today.plusDays(1) -> "Amanhã "
+                    else -> day.dayOfWeek.getDisplayName(java.time.format.TextStyle.SHORT, Locale("pt", "BR")) + " "
+                }
+                MenuChoice(day.toString(), base + day.format(DateTimeFormatter.ofPattern("dd/MM")), day.toString())
+            },
+            expected?.service,
+            expected?.professional,
+            expected?.target,
+            hasBack = menusOnly,
+            excludedProfessionalIds = expected?.excludedProfessionalIds.orEmpty(),
+        )
         saveMenu(id, now, menu)
         val hasNotice = !prefix.isNullOrBlank() || !nonEmptyNotice.isNullOrBlank()
         val body = joinBlocks(
@@ -2103,6 +2116,7 @@ class PersistentConversationCoordinator(
             hasMore = hasMore,
             hasPrevious = hasPrevious,
             hasBack = menusOnly,
+            excludedProfessionalIds = expected?.excludedProfessionalIds.orEmpty(),
         )
         saveMenu(id, now, menu)
         val body = joinBlocks(
@@ -2348,7 +2362,11 @@ class PersistentConversationCoordinator(
         val complete = if (Regex("\\d{2}/\\d{2}").matches(input)) "$input/$year" else input
         LocalDate.parse(complete, DateTimeFormatter.ofPattern("dd/MM/uuuu").withResolverStyle(ResolverStyle.STRICT))
     } catch (_: java.time.DateTimeException) { null }
-    private suspend fun businessZone(): ZoneId? = try { ZoneId.of(db.dao().settingsValue()?.timezone ?: "America/Sao_Paulo") } catch (_: java.time.DateTimeException) { null }
+    private suspend fun businessZone(): ZoneId? {
+        val raw = db.dao().settingsValue()?.timezone?.trim().orEmpty()
+        return if (raw.isEmpty()) DEFAULT_STORE_ZONE
+        else try { ZoneId.of(raw) } catch (_: java.time.DateTimeException) { null }
+    }
     private suspend fun slot(date: String?, time: String?): Long? {
         if (date == null || time == null || !Regex("([01]\\d|2[0-3]):[0-5]\\d").matches(time)) return null
         val zone = businessZone() ?: return null
@@ -2358,8 +2376,10 @@ class PersistentConversationCoordinator(
             if (offsets.size != 1) null else local.toInstant(offsets.single()).toEpochMilli()
         } catch (_: java.time.DateTimeException) { null }
     }
-    private fun normalize(value: String): String = Normalizer.normalize(value.trim().lowercase(Locale.ROOT), Normalizer.Form.NFD)
-        .replace(Regex("\\p{M}+"), "").replace(Regex("\\s+"), " ")
+    private fun normalize(value: String): String = Normalizer.normalize(
+        value.replace(INVISIBLE_FORMAT_MARKS, "").replace(SPACE_RUN, " ").trim().lowercase(Locale.ROOT),
+        Normalizer.Form.NFD,
+    ).replace(Regex("\\p{M}+"), "")
     private fun attendantCommand(normalized: String): String? =
         normalized.trim { !it.isLetterOrDigit() }.takeIf { it in ATTENDANT_COMMANDS }
     private fun Session.completedAppointmentId(bookingKey: String): String? = if (step != Step.COMPLETE) null else if (mode == ConversationMode.BOOK) bookingKey else targetAppointmentId
