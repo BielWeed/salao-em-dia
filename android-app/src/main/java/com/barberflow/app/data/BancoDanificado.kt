@@ -307,12 +307,29 @@ internal object BancoDanificado {
                 if (!it.first.delete() && it.first.exists()) throw SQLiteException("Arquivo copiado, mas o original não saiu")
             }
         } catch (falha: Exception) {
+            fun restaurarArquivo(guardado: File, original: File) {
+                val voltou = try {
+                    renomear(guardado, original)
+                } catch (_: Exception) {
+                    false
+                }
+                if (!voltou && guardado.isFile) {
+                    try {
+                        guardado.copyTo(original, overwrite = true)
+                        if (original.isFile && original.length() == guardado.length()) {
+                            guardado.delete()
+                        }
+                    } catch (_: Exception) {
+                        // Mantém o arquivo guardado intacto se a cópia de volta falhar.
+                    }
+                }
+            }
             // Um original que já saiu volta da cópia; só se apaga a cópia de quem continua no lugar.
             copiados.forEach { (original, copia) ->
-                if (original.exists()) copia.delete() else if (!copia.renameTo(original) && copia.isFile) runCatching { copia.copyTo(original) }
+                if (original.exists()) copia.delete() else restaurarArquivo(copia, original)
             }
             renomeados.forEach { (original, destino) ->
-                if (!destino.renameTo(original) && destino.isFile) runCatching { destino.copyTo(original) }
+                restaurarArquivo(destino, original)
             }
             throw SQLiteException("Não deu para guardar o arquivo danificado; nada foi apagado", falha)
         }

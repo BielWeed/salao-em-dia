@@ -106,9 +106,11 @@ internal data class AgendaAppointmentItem(
 
 internal sealed interface AgendaTimelineRow {
     val sortTime: LocalTime
+    val sortEpochMs: Long
 
     data class Booked(val item: AgendaAppointmentItem) : AgendaTimelineRow {
         override val sortTime: LocalTime get() = item.startsAt
+        override val sortEpochMs: Long get() = item.startsAtEpochMs
     }
 
     data class FreeSlot(
@@ -118,8 +120,30 @@ internal sealed interface AgendaTimelineRow {
         val professionalId: String,
         val bookingTime: LocalTime = time,
         val endsAtNextDayMidnight: Boolean = (endTime == LocalTime.MIDNIGHT),
+        override val sortEpochMs: Long = Long.MAX_VALUE,
     ) : AgendaTimelineRow {
         override val sortTime: LocalTime get() = time
+
+        override fun equals(other: Any?): Boolean {
+            if (this === other) return true
+            if (other !is FreeSlot) return false
+            return date == other.date &&
+                time == other.time &&
+                endTime == other.endTime &&
+                professionalId == other.professionalId &&
+                bookingTime == other.bookingTime &&
+                endsAtNextDayMidnight == other.endsAtNextDayMidnight
+        }
+
+        override fun hashCode(): Int {
+            var result = date.hashCode()
+            result = 31 * result + time.hashCode()
+            result = 31 * result + endTime.hashCode()
+            result = 31 * result + professionalId.hashCode()
+            result = 31 * result + bookingTime.hashCode()
+            result = 31 * result + endsAtNextDayMidnight.hashCode()
+            return result
+        }
     }
 }
 
@@ -675,6 +699,7 @@ internal fun buildDayTimeline(
                             professionalId = focusedProfessionalId,
                             bookingTime = firstGridSlot ?: startTime,
                             endsAtNextDayMidnight = isNextDayMidnight(date, gapEndMs, zone),
+                            sortEpochMs = gapStartMs,
                         )
                     }
                 }
@@ -685,6 +710,7 @@ internal fun buildDayTimeline(
     }
     return (bookedRows + freeRows).sortedWith(
         compareBy<AgendaTimelineRow>(
+            { it.sortEpochMs },
             { it.sortTime },
             { if (it is AgendaTimelineRow.Booked) 0 else 1 },
             { (it as? AgendaTimelineRow.Booked)?.item?.id.orEmpty() },
