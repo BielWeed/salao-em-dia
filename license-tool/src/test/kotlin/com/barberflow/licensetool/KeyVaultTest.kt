@@ -168,6 +168,74 @@ class KeyVaultTest {
     }
 
     @Test
+    fun vault_recordNeutralizesCsvFormulaInjection() {
+        val dir = File(tempFolder.root, "cofre-csv-formula")
+        val vault = KeyVault(dir)
+        val emitido = Instant.parse("2026-12-26T15:00:00Z")
+        val vence = "2027-01-26T15:00:00Z"
+
+        vault.record("COD-1", "lic-1", "tok.1.sig", cliente = "=CMD|'/C calc'!A0", tipo = KeyVault.TYPE_MONTHLY, vence = vence, emitidoEm = emitido)
+        vault.record("COD-2", "lic-2", "tok.2.sig", cliente = "+1+1", emitidoEm = emitido)
+        vault.record("COD-3", "lic-3", "tok.3.sig", cliente = "-2+3", emitidoEm = emitido)
+        vault.record("COD-4", "lic-4", "tok.4.sig", cliente = "@SUM(1+1)", emitidoEm = emitido)
+        vault.record("COD-5", "lic-5", "tok.5.sig", cliente = "\t=1+1", emitidoEm = emitido)
+        vault.record("COD-6", "lic-6", "tok.6.sig", cliente = "\r=1+1", emitidoEm = emitido)
+        vault.record("COD-7", "lic-7", "tok.7.sig", cliente = "=1,2", emitidoEm = emitido)
+        vault.record("COD-8", "lic-8", "tok.8.sig", cliente = "=1\"2", emitidoEm = emitido)
+        vault.record("COD-9", "lic-9", "tok.9.sig", cliente = "Zé - Barbearia", emitidoEm = emitido)
+        vault.record("\t=CMD", "lic-10", "tok.10.sig", cliente = "Normal", emitidoEm = emitido)
+        vault.record("\r=CMD", "lic-11", "tok.11.sig", cliente = "Normal", emitidoEm = emitido)
+
+        val raw = File(dir, KeyVault.REGISTER_FILE).readText(Charsets.UTF_8)
+        assertTrue(raw.contains(",\"'=1,2\","))
+        assertTrue(raw.contains(",\"'=1\"\"2\","))
+
+        val rows = readCsv(File(dir, KeyVault.REGISTER_FILE))
+        assertEquals(12, rows.size)
+        assertEquals("2026-12-26T15:00:00Z", rows[1][0])
+        assertEquals("2027-01-26T15:00:00Z", rows[1][6])
+        assertEquals("'=CMD|'/C calc'!A0", rows[1][1])
+        assertEquals("'+1+1", rows[2][1])
+        assertEquals("'-2+3", rows[3][1])
+        assertEquals("'@SUM(1+1)", rows[4][1])
+        assertEquals("'=1+1", rows[5][1])
+        assertEquals("'=1+1", rows[6][1])
+        assertEquals("'=1,2", rows[7][1])
+        assertEquals("'=1\"2", rows[8][1])
+        assertEquals("Zé - Barbearia", rows[9][1])
+        assertEquals("'\t=CMD", rows[10][2])
+        assertEquals("' =CMD", rows[11][2])
+    }
+
+    @Test
+    fun vault_loadStripsBomAndRevalidatesKid() {
+        val dir = File(tempFolder.root, "cofre-kid-bom")
+        val vault = KeyVault(dir)
+        vault.create("bf-venda-bom")
+
+        val kidFile = File(dir, KeyVault.KID_FILE)
+        Files.writeString(kidFile.toPath(), "\uFEFFbf-venda-bom\r\n", Charsets.UTF_8)
+        assertEquals("bf-venda-bom", vault.load().first)
+
+        val invalidKids = listOf(
+            "\uFEFF   \r\n",
+            "com espaco",
+            "com\"aspa",
+            "com\\barra",
+            "com\ntab",
+            "ctrl\u0007x",
+            "a".repeat(129),
+        )
+        for (badKid in invalidKids) {
+            Files.writeString(kidFile.toPath(), badKid, Charsets.UTF_8)
+            val err = assertThrows("esperava recusa para kid inválido: $badKid", IllegalStateException::class.java) {
+                vault.load()
+            }
+            assertTrue(err.message!!.contains(KeyVault.KID_FILE))
+        }
+    }
+
+    @Test
     fun vault_loadWithoutKeyExplainsInPlainPortuguese() {
         val dir = File(tempFolder.root, "cofre-vazio")
         val error = assertThrows(IllegalStateException::class.java) { KeyVault(dir).load() }

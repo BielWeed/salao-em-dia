@@ -112,4 +112,66 @@ class UpdateVerifierTest {
         val other = KeyPairGenerator.getInstance("EC").apply { initialize(ECGenParameterSpec("secp384r1")) }.generateKeyPair()
         rejects { UpdateConfiguration(config.manifestUrl, Base64.getEncoder().encodeToString(other.public.encoded)) }
     }
+    private fun signedRaw(payloadJson: String): String = signedRawBytes(payloadJson.toByteArray(Charsets.UTF_8))
+    private fun signedRawBytes(bytes: ByteArray): String {
+        val signature = Signature.getInstance("SHA256withECDSA").apply { initSign(keys.private); update(bytes) }.sign()
+        return JSONObject().put("payload", Base64.getEncoder().encodeToString(bytes))
+            .put("signature", Base64.getEncoder().encodeToString(signature)).toString()
+    }
+    @Test(timeout = 30_000) fun leadingSingleBomAcceptedAndDoubleBomOrBomOverLimitRejected() {
+        val valid = signed(payload())
+        val verifier = UpdateVerifier(config)
+        assertEquals(2, verifier.verify("\uFEFF$valid", "com.barberflow.app", 1, 1500)?.versionCode)
+        rejectsSecurity { verifier.verify("\uFEFF\uFEFF$valid", "com.barberflow.app", 1, 1500) }
+
+        val validBytes = valid.toByteArray(Charsets.UTF_8).size
+        val exactLimit = valid + " ".repeat(UpdateVerifier.MAX_BYTES - validBytes)
+        assertEquals(UpdateVerifier.MAX_BYTES, exactLimit.toByteArray(Charsets.UTF_8).size)
+        assertEquals(2, verifier.verify(exactLimit, "com.barberflow.app", 1, 1500)?.versionCode)
+
+        // BOM UTF-8 ocupa 3 bytes: mesmo cabendo sem contar o BOM, o tamanho bruto excede MAX_BYTES.
+        val overLimitWithBom = "\uFEFF" + valid + " ".repeat(UpdateVerifier.MAX_BYTES - validBytes - 2)
+        assertEquals(UpdateVerifier.MAX_BYTES + 1, overLimitWithBom.toByteArray(Charsets.UTF_8).size)
+        rejectsSecurity { verifier.verify(overLimitWithBom, "com.barberflow.app", 1, 1500) }
+    }
+    @Test(timeout = 30_000) fun trailingGarbageCommentsAndDuplicateKeysRejected() {
+        val verifier = UpdateVerifier(config)
+        val valid = signed(payload())
+        assertEquals(2, verifier.verify("$valid \r\n\t", "com.barberflow.app", 1, 1500)?.versionCode)
+        listOf(
+            "$valid lixo",
+            "$valid{}",
+            "$valid // comentario",
+            "$valid /* comentario */",
+            "$valid # comentario",
+        ).forEach { rejectsSecurity { verifier.verify(it, "com.barberflow.app", 1, 1500) } }
+
+        val outer = JSONObject(valid)
+        val p = outer.getString("payload")
+        val s = outer.getString("signature")
+        rejectsSecurity { verifier.verify("""{"payload":"$p","payload":"$p","signature":"$s"}""", "com.barberflow.app", 1, 1500) }
+        rejectsSecurity { verifier.verify("""{"\u0070ayload":"$p","payload":"$p","signature":"$s"}""", "com.barberflow.app", 1, 1500) }
+
+        val validPayload = payload().toString()
+        val duplicatePayload = validPayload.replaceFirst(
+            "\"packageName\":\"com.barberflow.app\",",
+            "\"packageName\":\"com.barberflow.app\",\"packageName\":\"com.barberflow.app\",",
+        )
+        assertNotEquals(validPayload, duplicatePayload)
+        rejectsSecurity { verifier.verify(signedRaw(duplicatePayload), "com.barberflow.app", 1, 1500) }
+        rejectsSecurity { verifier.verify(signedRaw("$validPayload // comentario"), "com.barberflow.app", 1, 1500) }
+        rejectsSecurity { verifier.verify(signedRaw("$validPayload lixo"), "com.barberflow.app", 1, 1500) }
+        rejectsSecurity { verifier.verify(signedRaw("\uFEFF$validPayload"), "com.barberflow.app", 1, 1500) }
+        rejectsSecurity { verifier.verify(signedRawBytes(byteArrayOf(0x7B, 0xFF.toByte(), 0x7D)), "com.barberflow.app", 1, 1500) }
+        rejectsSecurity {
+            val badNumber = validPayload.replace("\"versionCode\":2", "\"versionCode\":02")
+            assertNotEquals(validPayload, badNumber)
+            verifier.verify(signedRaw(badNumber), "com.barberflow.app", 1, 1500)
+        }
+        rejectsSecurity {
+            val decimalVersion = validPayload.replace("\"versionCode\":2", "\"versionCode\":2.0")
+            assertNotEquals(validPayload, decimalVersion)
+            verifier.verify(signedRaw(decimalVersion), "com.barberflow.app", 1, 1500)
+        }
+    }
 }

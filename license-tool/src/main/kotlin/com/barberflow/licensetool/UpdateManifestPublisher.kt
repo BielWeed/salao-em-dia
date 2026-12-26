@@ -92,7 +92,8 @@ object UpdateManifestValidator {
         require(value.length in 1..2048 && value.none { it.isWhitespace() || it.code < 32 })
         URI(value).also {
             require(
-                it.scheme == "https" &&
+                it.scheme != null &&
+                    it.scheme.equals("https", ignoreCase = true) &&
                     !it.host.isNullOrBlank() &&
                     it.userInfo == null &&
                     it.rawUserInfo == null &&
@@ -134,16 +135,9 @@ object UpdateManifestValidator {
         }
         // A malformed DER signature throws SignatureException instead of returning false;
         // both mean "not signed by our key", like the app's UpdateVerifier.
-        val signatureValid = try {
-            Signature.getInstance("SHA256withECDSA").run {
-                initVerify(publicKey)
-                update(payloadBytes)
-                verify(signatureBytes)
-            }
-        } catch (_: java.security.SignatureException) {
-            false
+        require(verifySignatureBytes(payloadBytes, signatureBytes, publicKey)) {
+            "Assinatura ECDSA do manifesto não confere com a chave pública."
         }
-        require(signatureValid) { "Assinatura ECDSA do manifesto não confere com a chave pública." }
 
         val data = SimpleJson.parseObject(payloadBytes.toString(Charsets.UTF_8))
         require(data.keys == EXPECTED_PAYLOAD_KEYS) {
@@ -185,6 +179,47 @@ object UpdateManifestValidator {
             downloadUrl = downloadUrl,
             sha256 = sha256,
         )
+    }
+
+    /**
+     * Valida a assinatura ECDSA de um manifesto de referência (`--anterior` ou `--canal`) sem impor
+     * janela de validade temporal (um manifesto anterior publicado há meses pode já ter expirado).
+     */
+    internal fun verifyReferenceSignature(
+        envelope: String,
+        publicKey: ECPublicKey,
+        titleLabel: String,
+    ) {
+        require(envelope.toByteArray(Charsets.UTF_8).size <= MAX_ENVELOPE_BYTES) {
+            "Envelope do $titleLabel excede o tamanho máximo permitido."
+        }
+        val clean = envelope.removePrefix("\uFEFF")
+        val outer = SimpleJson.parseObject(clean)
+        require(outer.keys == EXPECTED_OUTER_KEYS) {
+            "Envelope do $titleLabel deve conter exatamente 'payload' e 'signature'."
+        }
+        val payloadBytes = Base64.getDecoder().decode(outer.strictString("payload"))
+        val signatureBytes = Base64.getDecoder().decode(outer.strictString("signature"))
+        require(payloadBytes.size in 1..MAX_PAYLOAD_BYTES && signatureBytes.size in MIN_SIGNATURE_BYTES..MAX_SIGNATURE_BYTES) {
+            "Tamanho de payload ou assinatura inválido no $titleLabel."
+        }
+        require(verifySignatureBytes(payloadBytes, signatureBytes, publicKey)) {
+            "Assinatura ECDSA do $titleLabel não confere com a chave pública."
+        }
+    }
+
+    private fun verifySignatureBytes(
+        payloadBytes: ByteArray,
+        signatureBytes: ByteArray,
+        publicKey: ECPublicKey,
+    ): Boolean = try {
+        Signature.getInstance("SHA256withECDSA").run {
+            initVerify(publicKey)
+            update(payloadBytes)
+            verify(signatureBytes)
+        }
+    } catch (_: java.security.SignatureException) {
+        false
     }
 
     /** Lê o `versionCode` de um manifesto anterior já publicado (para impedir publicar versão menor ou igual). */
@@ -370,31 +405,35 @@ class UpdateManifestPublisher(
         val issuedAt = nowMs - UpdateManifestValidator.DAY_MS
         val expiresAt = issuedAt + request.validityDays.toLong() * UpdateManifestValidator.DAY_MS
 
+        var previousText: String? = null
         if (previousFile != null) {
             require(previousFile.isFile) {
                 "Manifesto anterior não encontrado: ${previousFile.path}"
             }
-            val previousText = Files.readString(previousFile.toPath(), Charsets.UTF_8)
+            val loadedPrevious = Files.readString(previousFile.toPath(), Charsets.UTF_8)
             val (previousVersionCode, previousIssuedAt) = UpdateManifestValidator.readPreviousManifest(
-                envelope = previousText,
+                envelope = loadedPrevious,
                 expectedPackageName = metadata.applicationId,
             )
             require(metadata.versionCode > previousVersionCode) {
                 "A versão nova (${metadata.versionCode}) precisa ser maior que a do manifesto anterior ($previousVersionCode)."
             }
             requireNewerIssuedAt(issuedAt, previousIssuedAt, "manifesto anterior")
+            previousText = loadedPrevious
         }
 
+        var channelText: String? = null
         if (channelFile != null) {
             require(channelFile.isFile) {
                 "Manifesto do canal não encontrado: ${channelFile.path}"
             }
-            val channelText = Files.readString(channelFile.toPath(), Charsets.UTF_8)
+            val loadedChannel = Files.readString(channelFile.toPath(), Charsets.UTF_8)
             val channelIssuedAt = UpdateManifestValidator.readIssuedAtFromManifest(
-                envelope = channelText,
+                envelope = loadedChannel,
                 expectedPackageName = metadata.applicationId,
             )
             requireNewerIssuedAt(issuedAt, channelIssuedAt, "manifesto do canal")
+            channelText = loadedChannel
         }
 
         val sha256 = computeFileSha256(request.apkFile)
@@ -418,6 +457,21 @@ class UpdateManifestPublisher(
             require(expectedPublicKey == publicKeyBase64) {
                 "A chave pública informada em --chave-publica é diferente da chave pública desta pasta (${UpdateKeyVault.PUBLIC_KEY_FILE})."
             }
+        }
+
+        if (previousText != null) {
+            UpdateManifestValidator.verifyReferenceSignature(
+                envelope = previousText,
+                publicKey = publicKey,
+                titleLabel = "manifesto anterior",
+            )
+        }
+        if (channelText != null) {
+            UpdateManifestValidator.verifyReferenceSignature(
+                envelope = channelText,
+                publicKey = publicKey,
+                titleLabel = "manifesto do canal",
+            )
         }
 
         val payloadJson = serializePayload(expectedPayload)

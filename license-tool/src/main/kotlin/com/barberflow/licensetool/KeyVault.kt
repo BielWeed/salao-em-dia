@@ -32,11 +32,7 @@ class KeyVault(private val dir: File) {
      * Lança [IllegalStateException] se `chave-venda.pk8` já existir (nunca sobrescreve).
      */
     fun create(kid: String): String {
-        require(
-            kid.isNotBlank() &&
-                kid.length <= 128 &&
-                kid.none { it.isWhitespace() || it.code < 0x20 || it == '"' || it == '\\' },
-        ) { "Identificador da chave (kid) inválido." }
+        require(isValidKid(kid)) { "Identificador da chave (kid) inválido." }
 
         if (privateKeyFile.exists()) {
             throw IllegalStateException(
@@ -82,8 +78,8 @@ class KeyVault(private val dir: File) {
             )
         }
 
-        val kid = Files.readString(kidFile.toPath(), Charsets.UTF_8).trim()
-        if (kid.isBlank()) {
+        val kid = Files.readString(kidFile.toPath(), Charsets.UTF_8).trimStart('\uFEFF').trim()
+        if (!isValidKid(kid)) {
             throw IllegalStateException("O arquivo $KID_FILE está vazio ou inválido.")
         }
 
@@ -171,9 +167,21 @@ class KeyVault(private val dir: File) {
      */
     fun paidHistory(deviceId: UUID): PaidHistory = PaidRegisterReader.read(registerFile.toPath(), deviceId)
 
-    /** Uma célula por linha: quebras viram espaço; vírgula e aspas pedem aspas e dobram as aspas. */
+    private fun isValidKid(kid: String): Boolean =
+        kid.isNotBlank() &&
+            kid.length <= 128 &&
+            kid.none { it.isWhitespace() || it.code < 0x20 || it == '"' || it == '\\' }
+
+    /**
+     * Uma célula por linha: quebras viram espaço; início de fórmula (`=`, `+`, `-`, `@`, `\t`, `\r`)
+     * ganha apóstrofo para evitar CSV Formula Injection; vírgula e aspas pedem aspas e dobram as aspas.
+     */
     private fun csvCell(value: String): String {
-        val clean = value.replace("\r\n", " ").replace('\r', ' ').replace('\n', ' ')
+        val rawClean = value.replace("\r\n", " ").replace('\r', ' ').replace('\n', ' ')
+        val startsWithFormula =
+            (value.isNotEmpty() && value[0] in FORMULA_TRIGGERS) ||
+                (rawClean.isNotEmpty() && rawClean[0] in FORMULA_TRIGGERS)
+        val clean = if (startsWithFormula) "'$rawClean" else rawClean
         return if (clean.contains(',') || clean.contains('"')) {
             "\"${clean.replace("\"", "\"\"")}\""
         } else {
@@ -192,6 +200,7 @@ class KeyVault(private val dir: File) {
         const val TYPE_QUARTERLY = "trimestral"
         const val TYPE_SEMIANNUAL = "semestral"
         private val VALID_TYPES = setOf(TYPE_PERMANENT, TYPE_TRIAL, TYPE_MONTHLY, TYPE_QUARTERLY, TYPE_SEMIANNUAL)
+        private val FORMULA_TRIGGERS = charArrayOf('=', '+', '-', '@', '\t', '\r')
         private const val UTF8_BOM = "\uFEFF"
     }
 }

@@ -1,6 +1,7 @@
 package com.barberflow.app.update
 
 import java.net.URI
+import java.nio.ByteBuffer
 import java.security.AlgorithmParameters
 import java.security.KeyFactory
 import java.security.Signature
@@ -9,7 +10,6 @@ import java.security.spec.ECGenParameterSpec
 import java.security.spec.ECParameterSpec
 import java.security.spec.X509EncodedKeySpec
 import java.util.Base64
-import org.json.JSONObject
 
 /** Public configuration independent of commercial/license signing material. */
 class UpdateConfiguration(val manifestUrl: String, val publicKey: String) {
@@ -87,14 +87,17 @@ class UpdateVerifier(private val config: UpdateConfiguration) {
     /** Como [verify], mas devolve também o `issuedAt` do manifesto lido (ver [ManifestReading]). */
     fun verifyReading(envelope: String, packageName: String, currentVersion: Int, now: Long): ManifestReading = try {
         require(envelope.toByteArray(Charsets.UTF_8).size <= MAX_BYTES && currentVersion > 0 && now >= 0)
-        val outer = JSONObject(envelope)
-        require(outer.keys().asSequence().toSet() == setOf("payload", "signature"))
+        // Remove apenas um único BOM inicial, após validar o tamanho bruto em UTF-8.
+        val cleanEnvelope = envelope.removePrefix("\uFEFF")
+        val outer = StrictManifestJson.parseObject(cleanEnvelope)
+        require(outer.keys == EXPECTED_OUTER_KEYS)
         val bytes = Base64.getDecoder().decode(outer.strictString("payload"))
         val signature = Base64.getDecoder().decode(outer.strictString("signature"))
         require(bytes.size in 1..8192 && signature.size in 8..72)
         require(Signature.getInstance("SHA256withECDSA").run { initVerify(config.verificationKey); update(bytes); verify(signature) })
-        val data = JSONObject(bytes.toString(Charsets.UTF_8))
-        require(data.keys().asSequence().toSet() == setOf("packageName", "versionCode", "versionName", "issuedAt", "expiresAt", "downloadUrl", "sha256"))
+        val payloadText = Charsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(bytes)).toString()
+        val data = StrictManifestJson.parseObject(payloadText)
+        require(data.keys == EXPECTED_PAYLOAD_KEYS)
         require(data.strictString("packageName") == packageName)
         val version = data.strictLong("versionCode").also { require(it in 1..Int.MAX_VALUE.toLong()) }.toInt()
         val name = data.strictString("versionName").also { require(Regex("[0-9A-Za-z][0-9A-Za-z.+_-]{0,39}").matches(it)) }
@@ -118,12 +121,210 @@ class UpdateVerifier(private val config: UpdateConfiguration) {
         const val MAX_BYTES = 16384
         const val MAX_VALIDITY_DAYS = 180L
         const val MAX_VALIDITY_MS = MAX_VALIDITY_DAYS * 86_400_000L
+        private val EXPECTED_OUTER_KEYS = setOf("payload", "signature")
+        private val EXPECTED_PAYLOAD_KEYS = setOf(
+            "packageName",
+            "versionCode",
+            "versionName",
+            "issuedAt",
+            "expiresAt",
+            "downloadUrl",
+            "sha256",
+        )
     }
 }
 
-private fun JSONObject.strictString(key: String): String = (get(key) as? String) ?: throw IllegalArgumentException("Invalid string")
-private fun JSONObject.strictLong(key: String): Long = when (val value = get(key)) {
+private fun Map<String, Any?>.strictString(key: String): String =
+    (this[key] as? String) ?: throw IllegalArgumentException("Invalid string")
+
+private fun Map<String, Any?>.strictLong(key: String): Long = when (val value = this[key]) {
     is Int -> value.toLong()
     is Long -> value
     else -> throw IllegalArgumentException("Invalid integer")
+}
+
+/**
+ * Parser JSON estrito (RFC 8259) sem dependência cruzada com `:license-tool`.
+ *
+ * Não depende de `org.json.JSONTokener`/`JSONObject` porque, no Android, `nextClean()` ignora
+ * comentários (`//`, `/* */`, `#`) e `JSONObject` aceita chaves duplicadas silenciosamente.
+ */
+private object StrictManifestJson {
+    private const val MAX_DEPTH = 32
+
+    fun parseObject(json: String): LinkedHashMap<String, Any?> {
+        val parser = Parser(json)
+        val value = parser.readValue(depth = 0)
+        parser.skipWhitespace()
+        require(parser.isAtEnd()) { "Trailing JSON content" }
+        @Suppress("UNCHECKED_CAST")
+        return value as? LinkedHashMap<String, Any?> ?: throw IllegalArgumentException("Expected JSON object")
+    }
+
+    private class Parser(private val input: String) {
+        private var pos = 0
+
+        fun isAtEnd(): Boolean = pos >= input.length
+
+        fun skipWhitespace() {
+            while (pos < input.length) {
+                when (input[pos]) {
+                    ' ', '\t', '\n', '\r' -> pos++
+                    else -> return
+                }
+            }
+        }
+
+        fun readValue(depth: Int): Any? {
+            require(depth <= MAX_DEPTH) { "JSON nested too deeply" }
+            skipWhitespace()
+            require(!isAtEnd()) { "Unexpected end of JSON" }
+            return when (val ch = input[pos]) {
+                '{' -> readObject(depth + 1)
+                '[' -> readArray(depth + 1)
+                '"' -> readString()
+                't' -> readLiteral("true", true)
+                'f' -> readLiteral("false", false)
+                'n' -> readLiteral("null", null)
+                '-', in '0'..'9' -> readNumber()
+                else -> throw IllegalArgumentException("Unexpected JSON character: '$ch'")
+            }
+        }
+
+        private fun readObject(depth: Int): LinkedHashMap<String, Any?> {
+            expect('{')
+            val map = LinkedHashMap<String, Any?>()
+            skipWhitespace()
+            if (!isAtEnd() && input[pos] == '}') {
+                pos++
+                return map
+            }
+            while (true) {
+                skipWhitespace()
+                require(!isAtEnd() && input[pos] == '"') { "Expected JSON object key" }
+                val key = readString()
+                require(!map.containsKey(key)) { "Duplicate JSON key" }
+                skipWhitespace()
+                expect(':')
+                map[key] = readValue(depth)
+                skipWhitespace()
+                require(!isAtEnd()) { "Unterminated JSON object" }
+                when (input[pos]) {
+                    ',' -> pos++
+                    '}' -> {
+                        pos++
+                        return map
+                    }
+                    else -> throw IllegalArgumentException("Expected ',' or '}' in JSON object")
+                }
+            }
+        }
+
+        private fun readArray(depth: Int): ArrayList<Any?> {
+            expect('[')
+            val list = ArrayList<Any?>()
+            skipWhitespace()
+            if (!isAtEnd() && input[pos] == ']') {
+                pos++
+                return list
+            }
+            while (true) {
+                list.add(readValue(depth))
+                skipWhitespace()
+                require(!isAtEnd()) { "Unterminated JSON array" }
+                when (input[pos]) {
+                    ',' -> pos++
+                    ']' -> {
+                        pos++
+                        return list
+                    }
+                    else -> throw IllegalArgumentException("Expected ',' or ']' in JSON array")
+                }
+            }
+        }
+
+        private fun readString(): String {
+            expect('"')
+            val sb = StringBuilder()
+            while (pos < input.length) {
+                val ch = input[pos++]
+                when {
+                    ch == '"' -> return sb.toString()
+                    ch == '\\' -> {
+                        require(!isAtEnd()) { "Incomplete JSON escape" }
+                        when (val esc = input[pos++]) {
+                            '"' -> sb.append('"')
+                            '\\' -> sb.append('\\')
+                            '/' -> sb.append('/')
+                            'b' -> sb.append('\b')
+                            'f' -> sb.append('\u000C')
+                            'n' -> sb.append('\n')
+                            'r' -> sb.append('\r')
+                            't' -> sb.append('\t')
+                            'u' -> {
+                                require(pos + 4 <= input.length) { "Incomplete JSON unicode escape" }
+                                val hex = input.substring(pos, pos + 4)
+                                val codePoint = hex.toIntOrNull(16)
+                                    ?: throw IllegalArgumentException("Invalid JSON unicode escape")
+                                pos += 4
+                                sb.append(codePoint.toChar())
+                            }
+                            else -> throw IllegalArgumentException("Invalid JSON escape")
+                        }
+                    }
+                    ch.code < 0x20 -> throw IllegalArgumentException("Unescaped control character in JSON string")
+                    else -> sb.append(ch)
+                }
+            }
+            throw IllegalArgumentException("Unterminated JSON string")
+        }
+
+        private fun readLiteral(literal: String, result: Any?): Any? {
+            require(input.startsWith(literal, pos)) { "Invalid JSON literal" }
+            pos += literal.length
+            return result
+        }
+
+        private fun readNumber(): Number {
+            val start = pos
+            if (input[pos] == '-') pos++
+            require(!isAtEnd()) { "Invalid JSON number" }
+            if (input[pos] == '0') {
+                pos++
+                require(isAtEnd() || input[pos] !in '0'..'9') { "Leading zero in JSON number" }
+            } else if (input[pos] in '1'..'9') {
+                while (!isAtEnd() && input[pos] in '0'..'9') pos++
+            } else {
+                throw IllegalArgumentException("Invalid JSON number")
+            }
+
+            var isFloating = false
+            if (!isAtEnd() && input[pos] == '.') {
+                isFloating = true
+                pos++
+                require(!isAtEnd() && input[pos] in '0'..'9') { "Invalid JSON fraction" }
+                while (!isAtEnd() && input[pos] in '0'..'9') pos++
+            }
+            if (!isAtEnd() && (input[pos] == 'e' || input[pos] == 'E')) {
+                isFloating = true
+                pos++
+                if (!isAtEnd() && (input[pos] == '+' || input[pos] == '-')) pos++
+                require(!isAtEnd() && input[pos] in '0'..'9') { "Invalid JSON exponent" }
+                while (!isAtEnd() && input[pos] in '0'..'9') pos++
+            }
+
+            val raw = input.substring(start, pos)
+            return if (isFloating) {
+                raw.toDoubleOrNull()?.takeIf { it.isFinite() }
+                    ?: throw IllegalArgumentException("Invalid JSON decimal")
+            } else {
+                raw.toLongOrNull() ?: throw IllegalArgumentException("JSON integer out of range")
+            }
+        }
+
+        private fun expect(expected: Char) {
+            require(!isAtEnd() && input[pos] == expected) { "Expected '$expected' in JSON" }
+            pos++
+        }
+    }
 }
