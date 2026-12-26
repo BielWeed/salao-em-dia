@@ -7,6 +7,7 @@ import androidx.room.Query
 import androidx.room.Upsert
 import com.barberflow.app.messaging.truncateWithEllipsis
 import com.barberflow.app.today.formatBrl
+import java.text.Normalizer
 import org.json.JSONArray
 import org.json.JSONException
 import org.json.JSONObject
@@ -25,8 +26,7 @@ private val MENU_OPTION_WORD = Regex("^(?:op[çc][ãa]o|n[úu]mero)[\\s\\u00A0\\
  * Recusa "00", sinal ("+1", "-1") e textos com conteúdo extra ("1 hora", "1.5", "1?").
  */
 internal fun menuOptionNumber(text: String): Int? {
-    val cleaned = text
-        .replace(MENU_INVISIBLE_MARKS, "")
+    val cleaned = Normalizer.normalize(text.replace(MENU_INVISIBLE_MARKS, ""), Normalizer.Form.NFC)
         .replace("\uFE0F", "")
         .replace("\u20E3", "")
         .replace(MENU_SPACES, " ")

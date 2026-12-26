@@ -178,6 +178,14 @@ class LoteDConversationTest {
         assertNull(menuOptionNumber("1\u00A0hora"))
     }
 
+    @Test fun `menuOptionNumber accepts NFD option and number prefixes`() {
+        assertEquals(1, menuOptionNumber("opc\u0327a\u0303o 1"))
+        assertEquals(2, menuOptionNumber("nu\u0301mero 2"))
+        assertEquals(1, menuOptionNumber("opc\u0327a\u0303o\u00A01."))
+        assertEquals(2, menuOptionNumber("nu\u0301mero\u202F2!"))
+        assertNull(menuOptionNumber("opc\u0327a\u0303o 1 hora"))
+    }
+
     @Test fun `normalize handles NBSP narrow NBSP and bidi marks in global commands`() = runBlocking {
         val chat = "chat-norm"
         val main = send(chat, "\u200Emenu\u00A0")

@@ -152,6 +152,17 @@ class BotCommunicationPolishTest {
     }
 
     @Test
+    fun `extractFirstName accepts curly apostrophes and still rejects leading emoji`() {
+        assertEquals("D'ávila", extractFirstName("D\u2019\u00C1vila Maria"))
+        assertEquals("D'ávila", extractFirstName("D\u2018\u00C1vila Maria"))
+        assertEquals("D'ávila", extractFirstName("D\u00B4\u00C1vila Maria"))
+        assertEquals("D'ávila", extractFirstName("D`\u00C1vila Maria"))
+        assertEquals("D'ávila", extractFirstName("D\u2019A\u0301vila Maria"))
+        assertNull(extractFirstName("😀 Carlos"))
+        assertNull(extractFirstName("\u2019\u2018"))
+    }
+
+    @Test
     fun `returning client is greeted and confirmed by first name in each style voice and not in middle menus`() = runBlocking {
         val expectedGreetingPrefix = mapOf(
             ConversationStyles.PADRAO to "*Olá, Carlos!*",

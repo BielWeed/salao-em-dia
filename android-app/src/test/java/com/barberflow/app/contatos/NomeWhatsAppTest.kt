@@ -178,4 +178,23 @@ class NomeWhatsAppTest {
         assertFalse(cut.last().isHighSurrogate())
         assertEquals("a".repeat(118) + "😎", nomeParaOrigem("a".repeat(118) + "😎"))
     }
+
+    @Test
+    fun `nbsp figure space and narrow nbsp are normalized across display key phone and matchable checks`() {
+        assertEquals("Maria Silva", contactDisplayName("Maria\u00A0Silva"))
+        assertEquals("Maria Silva", contactDisplayName("\u202FMaria\u00A0\u2007Silva\u00A0"))
+        assertEquals("+55 11 99999-9999", contactDisplayName("+55\u00A011\u00A099999-9999"))
+
+        assertEquals("maria silva", contactNameKey("Maria\u00A0Silva"))
+        assertEquals("maria silva", contactNameKey("\u202FMaria\u00A0\u2007Silva\u00A0"))
+        assertEquals("+55 11 99999-9999", contactNameKey("+55\u00A011\u00A099999-9999"))
+
+        assertTrue(pareceRotuloDeTelefone("+55\u00A011\u00A099999-9999"))
+        assertFalse(pareceRotuloDeTelefone("Maria\u00A0Silva"))
+        assertFalse(pareceRotuloDeTelefone("\u202FMaria\u00A0\u2007Silva\u00A0"))
+
+        assertFalse(isMatchableLabel("+55\u00A011\u00A099999-9999"))
+        assertTrue(isMatchableLabel("Maria\u00A0Silva"))
+        assertTrue(isMatchableLabel("\u202FMaria\u00A0\u2007Silva\u00A0"))
+    }
 }

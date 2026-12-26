@@ -29,7 +29,7 @@ internal fun contactDisplayName(raw: String): String {
     for (c in raw) {
         when {
             marcaInvisivel(c) -> Unit
-            c.isWhitespace() -> espacoPendente = out.isNotEmpty()
+            c.isWhitespace() || Character.isSpaceChar(c) -> espacoPendente = out.isNotEmpty()
             else -> {
                 if (espacoPendente) out.append(' ')
                 espacoPendente = false
