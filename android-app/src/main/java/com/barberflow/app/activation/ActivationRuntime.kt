@@ -24,6 +24,8 @@ object ActivationRuntime {
 
     /** Maior instante já visto, só para o teste grátis. Arquivo À PARTE do código: o permanente nunca o lê. */
     internal const val CLOCK_FILE_NAME = "activation-clock.v1"
+    /** Lista local de `licenseId` revogados após `deactivate()`, à parte do arquivo de ativação. */
+    internal const val REVOKED_FILE_NAME = "activation-revoked.v1"
     private var instance: ActivationController? = null
 
     @Synchronized fun get(context: Context): ActivationController {
@@ -53,8 +55,9 @@ object ActivationRuntime {
             deviceId = { deviceIdCache.get() },
             clockStore = LazyClockStore { FileActivationClockStore(File(app.noBackupFilesDir, CLOCK_FILE_NAME)) },
             acceptReviewCode = acceptReviewCode,
-            clock = clock,
             uptime = SystemClock::elapsedRealtime,
+            revokedStore = LazyRevokedLicenseStore { FileRevokedLicenseStore(File(app.noBackupFilesDir, REVOKED_FILE_NAME)) },
+            clock = clock,
         )
     }
 
@@ -118,6 +121,20 @@ private class LazyClockStore(private val create: () -> ActivationClockStore) : A
 
     override fun read(): Instant? = store().read()
     override fun write(value: Instant) = store().write(value)
+    override fun readPendingJump(): PendingClockJump? = store().readPendingJump()
+    override fun writePendingJump(jump: PendingClockJump?) = store().writePendingJump(jump)
+}
+
+/** Igual ao [LazyActivationStore], para a lista de licenças revogadas: monta só quando usada e tenta de novo se falhar. */
+private class LazyRevokedLicenseStore(private val create: () -> RevokedLicenseStore) : RevokedLicenseStore {
+    @Volatile private var delegate: RevokedLicenseStore? = null
+
+    private fun store(): RevokedLicenseStore = delegate ?: synchronized(this) {
+        delegate ?: create().also { delegate = it }
+    }
+
+    override fun read(): Set<UUID> = store().read()
+    override fun add(licenseId: UUID) = store().add(licenseId)
 }
 
 /** Guarda o identificador do aparelho só depois de lê-lo com sucesso; `null` é tentado de novo. */

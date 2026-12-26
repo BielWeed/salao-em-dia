@@ -60,6 +60,7 @@ import com.barberflow.app.OperationsHistoryPanel
 import com.barberflow.app.SettingsPanel
 import com.barberflow.app.activation.ActivationPanel
 import com.barberflow.app.data.AppDatabase
+import com.barberflow.app.data.ConversationPreferencesEntity
 import com.barberflow.app.instalacao.ChecklistItemRow
 import com.barberflow.app.instalacao.CopiaPanel
 import com.barberflow.app.instalacao.EtapaInstalacao
@@ -102,6 +103,7 @@ import com.barberflow.app.ui.theme.BarberColors
 import com.barberflow.app.update.UpdatePanel
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.map
 import java.time.Instant
@@ -109,6 +111,22 @@ import java.time.ZoneId
 
 internal const val PRIVACY_POLICY_URL = "https://bielweed.github.io/privacidade/"
 private const val PRIVACY_POLICY_FALLBACK_MESSAGE = "Abra no navegador: bielweed.github.io/privacidade"
+internal const val PIX_KEY_CHECK_ERROR_MESSAGE = "Não foi possível conferir a chave Pix. Toque aqui para verificar."
+
+internal fun pixKeyWarningFlow(source: Flow<ConversationPreferencesEntity?>): Flow<String?> = source
+    .map {
+        when {
+            it == null || it.paymentMode != "PIX" -> null
+            isUnpayableSavedPhone(it.pixKey) -> "A chave Pix salva não recebe pagamento. Toque aqui para trocar."
+            mayBeMissing55(it.pixKey) -> "Confira a chave Pix: pode estar faltando o 55. Toque aqui."
+            else -> null
+        }
+    }
+    .catch { error ->
+        if (error is CancellationException) throw error
+        if (error !is Exception) throw error
+        emit(PIX_KEY_CHECK_ERROR_MESSAGE)
+    }
 
 /**
  * O que a Cópia de segurança precisa do dono do banco (OperationalApp): ele guarda os seletores de arquivo
@@ -171,16 +189,7 @@ internal fun InstalacaoScreen(
 
     // Chave salva por versão antiga ou trazida por uma cópia: o robô a envia, e o cliente não consegue pagar.
     val pixKeyWarning by remember(db) {
-        db.dao().conversationPreferencesFlow()
-            .map {
-                when {
-                    it == null || it.paymentMode != "PIX" -> null
-                    isUnpayableSavedPhone(it.pixKey) -> "A chave Pix salva não recebe pagamento. Toque aqui para trocar."
-                    mayBeMissing55(it.pixKey) -> "Confira a chave Pix: pode estar faltando o 55. Toque aqui."
-                    else -> null
-                }
-            }
-            .catch { emit(null) }
+        pixKeyWarningFlow(db.dao().conversationPreferencesFlow())
     }.collectAsState(null)
 
     val summary = remember(robot, health) {

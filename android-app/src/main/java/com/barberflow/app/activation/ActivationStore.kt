@@ -6,6 +6,7 @@ import java.io.FileOutputStream
 import java.nio.ByteBuffer
 import java.nio.charset.CharacterCodingException
 import java.nio.charset.CodingErrorAction
+import java.util.UUID
 
 /** Onde o código de ativação (um token compacto) fica entre uma abertura do app e a próxima. */
 interface ActivationStore {
@@ -97,6 +98,101 @@ class FileActivationStore(private val file: File) : ActivationStore {
 
     companion object {
         const val MAX_FILE_BYTES = 16 * 1024
+        private const val BACKUP = ".bak"
+        private const val NEW = ".new"
+        private val lock = Any()
+    }
+}
+
+/**
+ * Lista local de `licenseId` revogados após `deactivate()`.
+ *
+ * Arquivo à parte em `noBackupFilesDir` (`activation-revoked.v1`): impede reutilizar uma licença
+ * já desativada caso o arquivo antigo seja restaurado ou o código seja colado novamente.
+ */
+interface RevokedLicenseStore {
+    fun read(): Set<UUID>
+    fun add(licenseId: UUID)
+}
+
+class MemoryRevokedLicenseStore : RevokedLicenseStore {
+    private val revoked = LinkedHashSet<UUID>()
+
+    @Synchronized override fun read(): Set<UUID> = revoked.toSet()
+
+    @Synchronized override fun add(licenseId: UUID) {
+        revoked.add(licenseId)
+    }
+}
+
+class FileRevokedLicenseStore(private val file: File) : RevokedLicenseStore {
+    override fun read(): Set<UUID> = synchronized(lock) {
+        readOrNullLocked() ?: emptySet()
+    }
+
+    override fun add(licenseId: UUID): Unit = synchronized(lock) {
+        val existing = readOrNullLocked() ?: throw ActivationStorageException()
+        val current = LinkedHashSet(existing)
+        if (!current.add(licenseId)) return@synchronized
+        if (current.size > MAX_ENTRIES) throw ActivationStorageException()
+        val bytes = current.joinToString("\n") { it.toString() }.toByteArray(Charsets.UTF_8)
+        if (bytes.size > MAX_FILE_BYTES) throw ActivationStorageException()
+        val atomic = AtomicFile(file)
+        var stream: FileOutputStream? = null
+        try {
+            file.parentFile?.mkdirs()
+            stream = atomic.startWrite()
+            stream.write(bytes)
+            stream.fd.sync()
+            atomic.finishWrite(stream)
+            stream = null
+            if (!file.isFile || !file.readBytes().contentEquals(bytes)) throw ActivationStorageException()
+        } catch (_: Exception) {
+            stream?.let { pending -> runCatching { atomic.failWrite(pending) } }
+            throw ActivationStorageException()
+        }
+    }
+
+    private fun readOrNullLocked(): Set<UUID>? = try {
+        if (!file.exists() && !sibling(BACKUP).exists()) {
+            val pending = sibling(NEW)
+            if (pending.exists()) pending.delete()
+            emptySet()
+        } else if (!file.isFile && !sibling(BACKUP).isFile) {
+            null
+        } else {
+            val bytes = AtomicFile(file).openRead().use { input ->
+                val buffer = ByteArray(MAX_FILE_BYTES + 1)
+                var count = 0
+                while (count < buffer.size) {
+                    val read = input.read(buffer, count, buffer.size - count)
+                    if (read == -1) break
+                    count += read
+                }
+                if (count > MAX_FILE_BYTES) return null
+                buffer.copyOf(count)
+            }
+            val result = LinkedHashSet<UUID>()
+            for (line in String(bytes, Charsets.UTF_8).lineSequence()) {
+                val trimmed = line.trim()
+                if (trimmed.isEmpty()) continue
+                try {
+                    result.add(UUID.fromString(trimmed))
+                } catch (_: IllegalArgumentException) {
+                    // Ignora linha corrompida sem perder os demais licenseId já revogados.
+                }
+            }
+            result
+        }
+    } catch (_: Exception) {
+        null
+    }
+
+    private fun sibling(suffix: String) = File(file.path + suffix)
+
+    companion object {
+        private const val MAX_ENTRIES = 1_000
+        private const val MAX_FILE_BYTES = 64 * 1024
         private const val BACKUP = ".bak"
         private const val NEW = ".new"
         private val lock = Any()

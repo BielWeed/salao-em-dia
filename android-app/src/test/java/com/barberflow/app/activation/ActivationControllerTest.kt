@@ -4,6 +4,7 @@ import com.barberflow.licensing.DeviceCode
 import java.time.Duration
 import java.time.Instant
 import java.util.UUID
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -831,5 +832,166 @@ class ActivationControllerTest {
         assertEquals(truncated30, normalizeActivationInput("$truncated30.$truncated50"))
         assertEquals("${truncated30}Obrigado", normalizeActivationInput("${truncated30}Obrigado"))
         assertEquals(truncated30, normalizeActivationInput("$truncated30${header}"))
+    }
+
+    // ---- CancellationException, revogação e corrida no salto de relógio (0.5.87-B) ----
+
+    @Test fun initialize_andActivate_rethrowCancellationExceptionInsteadOfStorage() = runBlocking {
+        val cancellingStore = object : ActivationStore {
+            override fun read(): String? = throw CancellationException("cancelado na leitura")
+            override fun write(value: String) = Unit
+            override fun clear() = Unit
+        }
+        val cInit = controller(cancellingStore)
+        var initCancelled = false
+        try {
+            cInit.initialize()
+        } catch (_: CancellationException) {
+            initCancelled = true
+        }
+        assertTrue("initialize deve relançar CancellationException", initCancelled)
+        assertFalse("não deve marcar initialized quando leitura foi cancelada", cInit.view().initialized)
+        assertNull(cInit.view().problem)
+
+        val t0 = Instant.parse("2026-12-19T12:00:00Z")
+        val cActivate = ActivationController(
+            cancellingStore,
+            keys.verifier,
+            { device },
+            MemoryActivationClockStore(),
+        ) { t0 }
+        val trialCode = keys.trialToken(device, t0, t0.plus(Duration.ofDays(7)))
+        var activateCancelled = false
+        try {
+            cActivate.activate(trialCode)
+        } catch (_: CancellationException) {
+            activateCancelled = true
+        }
+        assertTrue("readStoredOnDisk em activate deve relançar CancellationException", activateCancelled)
+    }
+
+    @Test fun deactivate_revokesLicenseIdOnlyWhenClearSucceeds_andRejectsReuseEvenIfFileReturns() = runBlocking {
+        val store = FakeStore()
+        val revokedStore = MemoryRevokedLicenseStore()
+        val c = ActivationController(
+            store = store,
+            verifier = keys.verifier,
+            deviceId = { device },
+            clockStore = MemoryActivationClockStore(),
+            revokedStore = revokedStore,
+        )
+        c.initialize()
+        val firstToken = validToken()
+        assertEquals(ActivationResult.ACTIVATED, c.activate(firstToken))
+
+        // Falha ao apagar o arquivo: não revoga e o próximo initialize volta a liberar.
+        store.clearFails = true
+        c.deactivate()
+        assertTrue("clear falhou: licenseId não pode ser revogado", revokedStore.read().isEmpty())
+        c.initialize()
+        assertTrue(c.view().automationAllowed)
+
+        // Limpeza concluída: revoga o licenseId e impede reativar ou restaurar o mesmo arquivo.
+        store.clearFails = false
+        c.deactivate()
+        assertEquals(1, revokedStore.read().size)
+        assertEquals(ActivationResult.INVALID_CODE, c.activate(firstToken))
+        assertNull(store.value)
+
+        store.value = firstToken
+        val restarted = ActivationController(
+            store = store,
+            verifier = keys.verifier,
+            deviceId = { device },
+            clockStore = MemoryActivationClockStore(),
+            revokedStore = revokedStore,
+        )
+        restarted.initialize()
+        assertFalse(restarted.view().automationAllowed)
+        assertEquals(ActivationProblem.INVALID_CODE, restarted.view().problem)
+
+        // Uma nova licença (novo licenseId) substitui o arquivo revogado normalmente.
+        val secondToken = keys.issuer(issuedAt = Instant.parse("2027-01-01T00:00:00Z")).issue(device)
+        assertEquals(ActivationResult.ACTIVATED, restarted.activate(secondToken))
+        assertTrue(restarted.view().automationAllowed)
+    }
+
+    @Test fun deactivate_revokesReviewCodeWithoutBreakingWrongDevice() = runBlocking {
+        val t0 = Instant.parse("2026-12-19T15:00:00Z")
+        val review = keys.issuer(issuedAt = t0).issuePaid(DeviceCode.REVIEW_DEVICE_ID, 12)
+        val store = FakeStore()
+        val revokedStore = MemoryRevokedLicenseStore()
+        val play = ActivationController(
+            store = store,
+            verifier = keys.verifier,
+            deviceId = { device },
+            clockStore = MemoryActivationClockStore(),
+            acceptReviewCode = true,
+            revokedStore = revokedStore,
+        ) { t0 }
+        play.initialize()
+        assertEquals(ActivationResult.ACTIVATED, play.activate(review.token))
+
+        play.deactivate()
+        assertEquals(1, revokedStore.read().size)
+        assertEquals(ActivationResult.INVALID_CODE, play.activate(review.token))
+        assertEquals(ActivationResult.WRONG_DEVICE, play.activate(validToken(otherDevice)))
+
+        val playWithoutDeviceId = ActivationController(
+            store = FakeStore(),
+            verifier = keys.verifier,
+            deviceId = { null },
+            clockStore = MemoryActivationClockStore(),
+            acceptReviewCode = true,
+            revokedStore = revokedStore,
+        ) { t0 }
+        playWithoutDeviceId.initialize()
+        assertEquals(ActivationResult.INVALID_CODE, playWithoutDeviceId.activate(review.token))
+
+        val apk = ActivationController(
+            store = FakeStore(),
+            verifier = keys.verifier,
+            deviceId = { device },
+            clockStore = MemoryActivationClockStore(),
+            acceptReviewCode = false,
+            revokedStore = revokedStore,
+        ) { t0 }
+        apk.initialize()
+        assertEquals(ActivationResult.WRONG_DEVICE, apk.activate(review.token))
+    }
+
+    @Test fun concurrentObserveAndView_withClockJump_doesNotCorruptJumpState() = runBlocking {
+        val t0 = Instant.parse("2026-12-19T12:00:00Z")
+        val currentClock = java.util.concurrent.atomic.AtomicReference(t0)
+        val uptimeMs = java.util.concurrent.atomic.AtomicLong(0L)
+        val c = ActivationController(
+            store = FakeStore(),
+            verifier = keys.verifier,
+            deviceId = { device },
+            clockStore = MemoryActivationClockStore(),
+            uptime = { uptimeMs.get() },
+            clock = { currentClock.get() },
+        )
+        c.initialize()
+        val token = keys.paidToken(device, t0, t0.plus(Duration.ofDays(180)))
+        assertEquals(ActivationResult.ACTIVATED, c.activate(token))
+
+        val jumped = t0.plus(Duration.ofDays(200))
+        (0 until 8).map { worker ->
+            async(Dispatchers.Default) {
+                repeat(200) { step ->
+                    currentClock.set(if ((worker + step) % 2 == 0) jumped else t0)
+                    c.view()
+                }
+            }
+        }.awaitAll()
+
+        val corrected = t0.plus(Duration.ofHours(1))
+        currentClock.set(corrected)
+        val view = c.view()
+        assertTrue(view.automationAllowed)
+        assertTrue(view.paidActive)
+        assertFalse(view.clockJumpPending)
+        assertEquals(corrected, c.effectiveNow())
     }
 }

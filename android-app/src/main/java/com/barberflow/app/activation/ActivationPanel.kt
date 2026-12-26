@@ -40,6 +40,9 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import com.barberflow.app.data.DEFAULT_STORE_ZONE
 import com.barberflow.app.instalacao.EtapaInstalacao
 import com.barberflow.app.instalacao.GuiaPrimaryStepButton
@@ -161,6 +164,7 @@ fun ActivationPanel(
     playDistribution: Boolean = BuildConfig.PLAY_DISTRIBUTION,
 ) {
     val context = LocalContext.current
+    val owner = LocalLifecycleOwner.current
     val appContext = remember(context) { context.applicationContext ?: context }
     val currentZone by rememberUpdatedState(zone)
     val scope = rememberCoroutineScope()
@@ -196,28 +200,30 @@ fun ActivationPanel(
         busy = false
     }
 
-    LaunchedEffect(Unit) {
+    LaunchedEffect(owner) {
         val active = withContext(Dispatchers.IO) { ActivationRuntime.get(context).also { it.initialize() } }
         controller = active
-        while (true) {
-            val attemptId = pendingAttemptId
-            if (attemptId > 0L) {
-                when (val polled = ActivationUiAttemptState.poll(attemptId)) {
-                    is ActivationAttemptPollResult.Completed -> applyCompletedAttempt(polled.snapshot, active)
-                    ActivationAttemptPollResult.InFlight -> {
-                        busy = true
-                        view = active.view()
+        owner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            while (true) {
+                val attemptId = pendingAttemptId
+                if (attemptId > 0L) {
+                    when (val polled = ActivationUiAttemptState.poll(attemptId)) {
+                        is ActivationAttemptPollResult.Completed -> applyCompletedAttempt(polled.snapshot, active)
+                        ActivationAttemptPollResult.InFlight -> {
+                            busy = true
+                            view = active.view()
+                        }
+                        ActivationAttemptPollResult.Missing -> {
+                            busy = false
+                            pendingAttemptId = 0L
+                            view = active.view()
+                        }
                     }
-                    ActivationAttemptPollResult.Missing -> {
-                        busy = false
-                        pendingAttemptId = 0L
-                        view = active.view()
-                    }
+                } else {
+                    view = active.view()
                 }
-            } else {
-                view = active.view()
+                delay(if (pendingAttemptId > 0L) 100 else 1000)
             }
-            delay(if (pendingAttemptId > 0L) 100 else 1000)
         }
     }
 

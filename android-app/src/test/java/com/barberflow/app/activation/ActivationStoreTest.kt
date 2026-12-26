@@ -205,4 +205,97 @@ class ActivationStoreTest {
         store.write("token")
         assertEquals(java.time.Instant.parse("2026-12-24T00:00:00Z"), FileActivationClockStore(clockFile).read())
     }
+
+    @Test fun clockJumpFile_missing_roundTrip_clear_andCorruptedReturnsNull() {
+        val clockFile = File(temporary.root, "activation-clock.v1")
+        val jumpFile = File(temporary.root, "activation-clock-jump.v1")
+        val clock = FileActivationClockStore(clockFile)
+        assertNull(clock.readPendingJump())
+
+        val sample = PendingClockJump(wallMs = 1_700_000_000_000L, uptimeMs = 12_345L, accumulatedUptimeMs = 67_890L)
+        clock.writePendingJump(sample)
+        assertTrue(jumpFile.isFile)
+        assertNull("arquivo de salto não altera o arquivo do relógio", clock.read())
+        assertEquals(sample, FileActivationClockStore(clockFile).readPendingJump())
+
+        val moment = java.time.Instant.parse("2026-12-24T03:04:05Z")
+        clock.write(moment)
+        assertEquals(moment, clock.read())
+        assertEquals(sample, clock.readPendingJump())
+
+        val garbage = listOf(
+            "lixo" to "isto não é um salto".toByteArray(),
+            "poucos campos" to "1:2".toByteArray(),
+            "wall negativo" to "-1:2:3".toByteArray(),
+            "uptime negativo" to "1:-2:3".toByteArray(),
+            "acumulado negativo" to "1:2:-3".toByteArray(),
+            "overflow" to "99999999999999999999999:1:0".toByteArray(),
+            "vazio" to ByteArray(0),
+            "grande demais" to ByteArray(200) { '1'.code.toByte() },
+        )
+        for ((name, bytes) in garbage) {
+            jumpFile.writeBytes(bytes)
+            assertNull(name, clock.readPendingJump())
+        }
+
+        jumpFile.delete()
+        jumpFile.mkdirs()
+        assertNull(clock.readPendingJump())
+        val wroteOverDir = runCatching { clock.writePendingJump(sample) }
+        if (wroteOverDir.isSuccess) assertEquals(sample, clock.readPendingJump())
+        else assertTrue(wroteOverDir.exceptionOrNull() is ActivationStorageException)
+        jumpFile.deleteRecursively()
+        File(jumpFile.path + ".bak").deleteRecursively()
+        File(jumpFile.path + ".new").deleteRecursively()
+
+        assertThrows(ActivationStorageException::class.java) {
+            clock.writePendingJump(PendingClockJump(wallMs = 0L, uptimeMs = 0L, accumulatedUptimeMs = 0L))
+        }
+
+        clock.writePendingJump(sample)
+        File(jumpFile.path + ".bak").writeText("1:1:0")
+        File(jumpFile.path + ".new").writeText("1:2:0")
+        clock.writePendingJump(null)
+        assertFalse(jumpFile.exists())
+        assertFalse(File(jumpFile.path + ".bak").exists())
+        assertFalse(File(jumpFile.path + ".new").exists())
+        assertNull(clock.readPendingJump())
+        clock.writePendingJump(null) // idempotente
+    }
+
+    @Test fun clockJumpFile_customClockName_usesSiblingJumpFile() {
+        val sample = PendingClockJump(wallMs = 1_700_000_000_000L, uptimeMs = 5_000L, accumulatedUptimeMs = 1_000L)
+        val v1Clock = File(temporary.root, "custom-clock.v1")
+        FileActivationClockStore(v1Clock).writePendingJump(sample)
+        assertTrue(File(temporary.root, "custom-clock-jump.v1").isFile)
+
+        val plainClock = File(temporary.root, "clock")
+        FileActivationClockStore(plainClock).writePendingJump(sample)
+        assertTrue(File(temporary.root, "clock-jump.v1").isFile)
+    }
+
+    @Test fun revokedLicenseFile_missing_roundTrip_idempotent_ignoresBadLine_andSurvivesNewInstance() {
+        val revokedFile = File(temporary.root, "activation-revoked.v1")
+        val revoked = FileRevokedLicenseStore(revokedFile)
+        assertTrue(revoked.read().isEmpty())
+
+        val id1 = java.util.UUID.randomUUID()
+        val id2 = java.util.UUID.randomUUID()
+        val id3 = java.util.UUID.randomUUID()
+        revoked.add(id1)
+        revoked.add(id2)
+        revoked.add(id1) // idempotente
+        assertEquals(setOf(id1, id2), FileRevokedLicenseStore(revokedFile).read())
+
+        revokedFile.writeText("nao-e-uuid\n$id1\n\n$id2\n")
+        assertEquals(setOf(id1, id2), revoked.read())
+
+        revoked.add(id3)
+        assertEquals(setOf(id1, id2, id3), FileRevokedLicenseStore(revokedFile).read())
+
+        revokedFile.delete()
+        revokedFile.mkdirs()
+        assertTrue(revoked.read().isEmpty())
+        assertThrows(ActivationStorageException::class.java) { revoked.add(java.util.UUID.randomUUID()) }
+    }
 }

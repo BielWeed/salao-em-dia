@@ -498,4 +498,74 @@ class ActivationRuntimeTest {
         }
         Unit
     }
+
+    @Test fun fileBacked_deactivate_writesRevokedFile_andBlocksReusingSameTokenAfterRestart(): Unit = runBlocking {
+        val id = DeviceCode.deviceIdFor("0123456789abcdef", context.packageName)
+        val activationFile = File(context.noBackupFilesDir, "activation.v1")
+        val revokedFile = File(context.noBackupFilesDir, ActivationRuntime.REVOKED_FILE_NAME)
+        val firstToken = keys.issuer(issuedAt = trialStart).issue(id)
+
+        val first = ActivationRuntime.newController(context, keys.verifier)
+        first.initialize()
+        assertEquals(ActivationResult.ACTIVATED, first.activate(firstToken))
+        first.deactivate()
+        assertFalse(activationFile.exists())
+        assertTrue(revokedFile.isFile)
+
+        val restarted = ActivationRuntime.newController(context, keys.verifier)
+        restarted.initialize()
+        assertEquals(ActivationResult.INVALID_CODE, restarted.activate(firstToken))
+
+        // Restaurar o arquivo antigo não libera a licença já revogada.
+        activationFile.writeText(firstToken)
+        val restored = ActivationRuntime.newController(context, keys.verifier)
+        restored.initialize()
+        assertFalse(restored.view().automationAllowed)
+        assertEquals(ActivationProblem.INVALID_CODE, restored.view().problem)
+
+        val secondToken = keys.issuer(issuedAt = trialStart.plus(java.time.Duration.ofDays(1))).issue(id)
+        assertEquals(ActivationResult.ACTIVATED, restored.activate(secondToken))
+        assertTrue(restored.view().automationAllowed)
+        Unit
+    }
+
+    @Test fun fileBacked_pendingJump_persistsInSiblingJumpFile_andSurvivesRestart(): Unit = runBlocking {
+        val id = DeviceCode.deviceIdFor("0123456789abcdef", context.packageName)
+        val clockFile = File(context.noBackupFilesDir, ActivationRuntime.CLOCK_FILE_NAME)
+        val jumpFile = File(context.noBackupFilesDir, "activation-clock-jump.v1")
+        var now = trialStart
+        val expires = trialStart.plus(java.time.Duration.ofDays(7))
+
+        val first = ActivationRuntime.newController(context, keys.verifier) { now }
+        first.initialize()
+        assertEquals(ActivationResult.ACTIVATED, first.activate(keys.trialToken(id, trialStart, expires)))
+
+        now = expires.plus(java.time.Duration.ofHours(1))
+        assertFalse(first.view().automationAllowed)
+        assertTrue(first.view().clockJumpPending)
+        assertFalse("view() não cria o arquivo de salto", jumpFile.exists())
+
+        first.checkpointClock()
+        assertTrue("checkpointClock() cria activation-clock-jump.v1", jumpFile.isFile)
+
+        val halfWait = java.time.Duration.ofHours(3)
+        now = now.plus(halfWait)
+        ShadowSystemClock.advanceBy(halfWait)
+        first.checkpointClock()
+        assertEquals(trialStart, FileActivationClockStore(clockFile).read())
+
+        val second = ActivationRuntime.newController(context, keys.verifier) { now }
+        second.initialize()
+        assertFalse(second.view().automationAllowed)
+        assertTrue(second.view().clockJumpPending)
+        assertTrue(second.expiredByUnconfirmedClock())
+
+        now = now.plus(halfWait)
+        ShadowSystemClock.advanceBy(halfWait)
+        second.checkpointClock()
+        assertFalse("ao confirmar o salto, remove activation-clock-jump.v1", jumpFile.exists())
+        assertFalse(second.expiredByUnconfirmedClock())
+        assertEquals(expires, FileActivationClockStore(clockFile).read())
+        Unit
+    }
 }

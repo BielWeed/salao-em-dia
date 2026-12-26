@@ -4,15 +4,22 @@ import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import com.barberflow.app.data.ConversationPreferencesEntity
+import com.barberflow.app.screens.PIX_KEY_CHECK_ERROR_MESSAGE
+import com.barberflow.app.screens.pixKeyWarningFlow
 import com.barberflow.app.ui.FreshSandboxRunner
 import com.barberflow.app.ui.ShellHarness
 import com.barberflow.app.ui.ShellTestActivity
 import com.barberflow.app.ui.shell.AppNavigationState
 import com.barberflow.app.ui.shell.Destination
 import com.barberflow.app.ui.shell.InstallItem
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.annotation.Config
@@ -113,5 +120,33 @@ class PaymentScreenTest : ShellHarness() {
         save("PIX", "+5534999991234")
         activity.shows("Estilo, tempo de resposta e métricas")
         activity.doesNotShow(warning)
+    }
+
+    @Test
+    fun `pixKeyWarningFlow emits message on exception and rethrows cancellation and fatal errors`() = runBlocking {
+        assertEquals(
+            PIX_KEY_CHECK_ERROR_MESSAGE,
+            pixKeyWarningFlow(flow { throw IllegalStateException("erro de leitura") }).first(),
+        )
+        assertEquals(
+            "A chave Pix salva não recebe pagamento. Toque aqui para trocar.",
+            pixKeyWarningFlow(flowOf(ConversationPreferencesEntity(paymentMode = "PIX", pixKey = "+553432101234"))).first(),
+        )
+
+        var cancellationRethrown = false
+        try {
+            pixKeyWarningFlow(flow { throw CancellationException("cancelado") }).first()
+        } catch (_: CancellationException) {
+            cancellationRethrown = true
+        }
+        assertTrue("CancellationException deve ser relançada", cancellationRethrown)
+
+        var errorRethrown = false
+        try {
+            pixKeyWarningFlow(flow { throw AssertionError("erro fatal") }).first()
+        } catch (_: AssertionError) {
+            errorRethrown = true
+        }
+        assertTrue("Throwable fora de Exception deve ser relançado", errorRethrown)
     }
 }

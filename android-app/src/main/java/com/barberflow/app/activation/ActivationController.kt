@@ -9,6 +9,7 @@ import java.util.Base64
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.abs
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.sync.Mutex
@@ -188,6 +189,7 @@ class ActivationController internal constructor(
     private val acceptReviewCode: Boolean = false,
     /** Milissegundos desde que o celular ligou (não muda com o ajuste da hora). Sem ele, todo instante é aceito na hora. */
     private val uptime: (() -> Long)? = null,
+    private val revokedStore: RevokedLicenseStore = MemoryRevokedLicenseStore(),
     private val clock: () -> Instant = Instant::now,
 ) {
     constructor(store: ActivationStore, verifier: LicenseVerifier, deviceId: () -> UUID?) :
@@ -209,9 +211,6 @@ class ActivationController internal constructor(
         val issuedAt: Instant,
     )
 
-    /** O começo de um salto do relógio ainda não confirmado. */
-    private data class Jump(val wallMs: Long, val uptimeMs: Long)
-
     private sealed interface Classified {
         data class Lifetime(val license: VerifiedLicense) : Classified
         data class Trial(val license: VerifiedLicense, val expiresAt: Instant) : Classified
@@ -224,11 +223,20 @@ class ActivationController internal constructor(
     @Volatile private var state = State()
     @Volatile private var cached: Cached? = null
 
+    private val clockStateLock = Any()
     /** Maior instante já visto (ms). Fora do [State] de propósito: `view()` roda sem trava e não pode trocar o retrato. */
     private val seen = AtomicLong(0L)
-    /** Último valor que sei que está no arquivo do relógio (lido ou gravado). */
-    @Volatile private var persistedSeen = 0L
-    @Volatile private var jump: Jump? = null
+    /** Último valor que sei que está no arquivo do relógio (lido ou gravado). Protegido por [clockStateLock]. */
+    private var persistedSeen = 0L
+    /** Salto futuro em espera, estado persistido dele e se há licença com prazo sendo observada. Protegidos por [clockStateLock]. */
+    private var jump: PendingClockJump? = null
+    private var persistedJump: PendingClockJump? = null
+    private var jumpPending = false
+    private var jumpObserved = false
+
+    private val revokedLock = Any()
+    @Volatile private var revokedIds: Set<UUID> = emptySet()
+    @Volatile private var revokedLoaded = false
 
     /**
      * Lê o código guardado. Idempotente quando saudável; enquanto o problema for `STORAGE` tenta de
@@ -241,13 +249,18 @@ class ActivationController internal constructor(
             state = withContext(Dispatchers.IO) {
                 try {
                     State(initialized = true, token = store.read())
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
                 } catch (_: CorruptedActivationStorageException) {
                     State(initialized = true, storageProblem = true, storageCorrupted = true)
                 } catch (_: Exception) {
                     State(initialized = true, storageProblem = true)
                 }
             }
-            withContext(Dispatchers.IO) { loadClock() }
+            withContext(Dispatchers.IO) {
+                loadRevoked()
+                loadClock()
+            }
             view() // já conta o instante de agora para o teste guardado
             withContext(Dispatchers.IO) { persistClockIfChanged() }
         }
@@ -314,6 +327,7 @@ class ActivationController internal constructor(
             declaredClaims(token)?.deviceId == DeviceCode.REVIEW_DEVICE_ID
         if (id == null && !isReviewToken) return@withLock ActivationResult.NO_DEVICE_ID
         if (token.isEmpty()) return@withLock ActivationResult.INVALID_CODE
+        ensureRevokedLoaded()
         when (val found = classifySafely(token, id)) {
             Classified.Invalid -> ActivationResult.INVALID_CODE
             Classified.WrongDevice -> ActivationResult.WRONG_DEVICE
@@ -337,6 +351,8 @@ class ActivationController internal constructor(
     private suspend fun readStoredOnDisk(): Result<String?> = withContext(Dispatchers.IO) {
         try {
             Result.success(store.read())
+        } catch (cancelled: CancellationException) {
+            throw cancelled
         } catch (corrupted: CorruptedActivationStorageException) {
             Result.failure(corrupted)
         } catch (_: Exception) {
@@ -418,12 +434,41 @@ class ActivationController internal constructor(
     suspend fun deactivate() {
         mutex.withLock {
             withContext(NonCancellable) {
+                val tokenBeforeClear = state.token ?: withContext(Dispatchers.IO) {
+                    try {
+                        store.read()
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (_: Exception) {
+                        null
+                    }
+                }
+                val idToRevoke = tokenBeforeClear?.let { raw ->
+                    when (val found = classifySafely(raw, currentDeviceId())) {
+                        is Classified.Lifetime -> found.license.licenseId
+                        is Classified.Trial -> found.license.licenseId
+                        is Classified.Paid -> found.license.licenseId
+                        Classified.WrongDevice, Classified.Invalid -> null
+                    }
+                }
                 val cleared = withContext(Dispatchers.IO) {
                     try {
                         store.clear()
                         true
                     } catch (_: Exception) {
                         false
+                    }
+                }
+                if (cleared && idToRevoke != null) {
+                    withContext(Dispatchers.IO) {
+                        try {
+                            revokedStore.add(idToRevoke)
+                        } catch (_: Exception) {
+                            // Melhor esforço: store.clear() já apagou o arquivo; mantém revogado em memória.
+                        }
+                    }
+                    synchronized(revokedLock) {
+                        revokedIds = revokedIds + idToRevoke
                     }
                 }
                 state = State(initialized = true, token = null, storageProblem = !cleared)
@@ -444,8 +489,29 @@ class ActivationController internal constructor(
     private fun seenInstant(): Instant = Instant.ofEpochMilli(seen.get())
 
     private suspend fun ensureClockLoaded() {
-        if (!state.initialized || state.storageProblem || persistedSeen == 0L) {
+        val needsLoad = !state.initialized || state.storageProblem || synchronized(clockStateLock) { persistedSeen == 0L }
+        if (needsLoad) {
             withContext(Dispatchers.IO) { loadClock() }
+        }
+    }
+
+    private suspend fun ensureRevokedLoaded() {
+        if (!revokedLoaded) {
+            withContext(Dispatchers.IO) { loadRevoked() }
+        }
+    }
+
+    private fun loadRevoked() {
+        val loaded = try {
+            revokedStore.read()
+        } catch (_: Exception) {
+            null
+        }
+        synchronized(revokedLock) {
+            if (loaded != null) {
+                revokedIds = if (revokedIds.isEmpty()) loaded else revokedIds + loaded
+                revokedLoaded = true
+            }
         }
     }
 
@@ -454,27 +520,51 @@ class ActivationController internal constructor(
      * [JUMP_LIMIT_MS] do que já se sabe (o visto ou a emissão do código) espera a confirmação.
      * Devolve `false` enquanto houver salto futuro ainda não confirmado.
      */
-    private fun observe(rawNow: Instant, cap: Instant, issuedAt: Instant): Boolean {
-        if (!confirmed(rawNow.toEpochMilli(), maxOf(seen.get(), issuedAt.toEpochMilli()))) return false
-        val capped = if (rawNow.isAfter(cap)) cap else rawNow
-        val millis = capped.toEpochMilli()
-        seen.accumulateAndGet(millis) { current, candidate -> if (candidate > current) candidate else current }
-        return true
-    }
+    private fun observe(rawNow: Instant, cap: Instant, issuedAt: Instant): Boolean =
+        synchronized(clockStateLock) {
+            jumpObserved = true
+            val wallMs = rawNow.toEpochMilli()
+            val knownMs = maxOf(seen.get(), issuedAt.toEpochMilli())
+            if (!confirmedLocked(wallMs, knownMs)) {
+                jumpPending = true
+                return@synchronized false
+            }
+            val capped = if (rawNow.isAfter(cap)) cap else rawNow
+            val millis = capped.toEpochMilli()
+            val updatedSeen = seen.accumulateAndGet(millis) { current, candidate ->
+                if (candidate > current) candidate else current
+            }
+            if (wallMs - maxOf(updatedSeen, issuedAt.toEpochMilli()) <= JUMP_LIMIT_MS) {
+                jump = null
+            }
+            jumpPending = false
+            true
+        }
 
-    private fun confirmed(wallMs: Long, knownMs: Long): Boolean {
+    private fun confirmedLocked(wallMs: Long, knownMs: Long): Boolean {
         val up = uptime?.invoke() ?: return true
         if (wallMs - knownMs <= JUMP_LIMIT_MS) {
             jump = null
             return true
         }
         val start = jump
-        // Mudou de novo no meio da espera: conta do começo.
-        if (start == null || abs((wallMs - start.wallMs) - (up - start.uptimeMs)) > JUMP_DRIFT_MS) {
-            jump = Jump(wallMs, up)
+        if (start == null) {
+            jump = PendingClockJump(wallMs, up, 0L)
             return false
         }
-        return up - start.uptimeMs >= JUMP_CONFIRM_MS
+        if (up < start.uptimeMs) {
+            // Reboot: mantém o tempo já acumulado se o relógio continuou igual ou além da âncora anterior.
+            val keepAccumulated = if (wallMs >= start.wallMs - JUMP_DRIFT_MS) start.accumulatedUptimeMs else 0L
+            jump = PendingClockJump(wallMs, up, keepAccumulated)
+            return keepAccumulated >= JUMP_CONFIRM_MS
+        }
+        val upDelta = up - start.uptimeMs
+        // Mudou de novo no meio da espera: conta do começo.
+        if (abs((wallMs - start.wallMs) - upDelta) > JUMP_DRIFT_MS) {
+            jump = PendingClockJump(wallMs, up, 0L)
+            return false
+        }
+        return upDelta >= JUMP_CONFIRM_MS - start.accumulatedUptimeMs
     }
 
     private fun loadClock() {
@@ -482,20 +572,98 @@ class ActivationController internal constructor(
             clockStore.read()
         } catch (_: Exception) {
             null // ilegível = ausente
-        } ?: return
-        val millis = loaded.toEpochMilli()
-        seen.accumulateAndGet(millis) { current, candidate -> if (candidate > current) candidate else current }
-        if (millis > persistedSeen) persistedSeen = millis
+        }
+        val loadedJump = try {
+            clockStore.readPendingJump()
+        } catch (_: Exception) {
+            null // ilegível = ausente
+        }
+        synchronized(clockStateLock) {
+            if (loaded != null) {
+                val millis = loaded.toEpochMilli()
+                seen.accumulateAndGet(millis) { current, candidate -> if (candidate > current) candidate else current }
+                if (millis > persistedSeen) persistedSeen = millis
+            }
+            if (loadedJump != null && persistedJump == null) {
+                persistedJump = loadedJump
+                if (jump == null) {
+                    jump = loadedJump
+                    jumpPending = true
+                }
+            }
+        }
     }
 
     private fun persistClockIfChanged() {
-        val current = seen.get()
-        if (current <= persistedSeen) return
-        try {
-            clockStore.write(Instant.ofEpochMilli(current))
-            persistedSeen = current
-        } catch (_: Exception) {
-            // Melhor esforço: a próxima rodada tenta de novo; o teste nunca depende deste arquivo para funcionar.
+        val seenToWrite: Long
+        val previouslyPersistedSeen: Long
+        synchronized(clockStateLock) {
+            seenToWrite = seen.get()
+            previouslyPersistedSeen = persistedSeen
+        }
+        var currentPersistedSeen = previouslyPersistedSeen
+        if (seenToWrite > previouslyPersistedSeen) {
+            try {
+                clockStore.write(Instant.ofEpochMilli(seenToWrite))
+                synchronized(clockStateLock) {
+                    if (seenToWrite > persistedSeen) persistedSeen = seenToWrite
+                    currentPersistedSeen = persistedSeen
+                }
+            } catch (_: Exception) {
+                // Melhor esforço: a próxima rodada tenta de novo; o teste nunca depende deste arquivo para funcionar.
+            }
+        }
+        val shouldWriteJump: Boolean
+        val targetJump: PendingClockJump?
+        synchronized(clockStateLock) {
+            if (!jumpObserved) {
+                shouldWriteJump = false
+                targetJump = null
+            } else if (jumpPending) {
+                val currentJump = jump
+                if (currentJump == null) {
+                    shouldWriteJump = false
+                    targetJump = null
+                } else {
+                    val up = uptime?.invoke()
+                    val snapshot = if (up != null && up > currentJump.uptimeMs) {
+                        val wallNow = clock().toEpochMilli()
+                        val upDelta = up - currentJump.uptimeMs
+                        if (abs((wallNow - currentJump.wallMs) - upDelta) <= JUMP_DRIFT_MS) {
+                            val nextAcc = if (upDelta >= Long.MAX_VALUE - currentJump.accumulatedUptimeMs) {
+                                JUMP_CONFIRM_MS
+                            } else {
+                                currentJump.accumulatedUptimeMs + upDelta
+                            }
+                            if (nextAcc < JUMP_CONFIRM_MS) {
+                                PendingClockJump(wallNow, up, nextAcc).also { jump = it }
+                            } else {
+                                currentJump
+                            }
+                        } else {
+                            currentJump
+                        }
+                    } else {
+                        currentJump
+                    }
+                    shouldWriteJump = snapshot != persistedJump
+                    targetJump = snapshot
+                }
+            } else {
+                // Só apaga o salto salvo quando o novo seen já está seguro em disco (ou nada novo precisava ser gravado).
+                shouldWriteJump = persistedJump != null && seenToWrite <= currentPersistedSeen
+                targetJump = null
+            }
+        }
+        if (shouldWriteJump) {
+            try {
+                clockStore.writePendingJump(targetJump)
+                synchronized(clockStateLock) {
+                    persistedJump = targetJump
+                }
+            } catch (_: Exception) {
+                // Melhor esforço: a próxima rodada tenta de novo.
+            }
         }
     }
 
@@ -515,9 +683,15 @@ class ActivationController internal constructor(
             return ActivationView(true, null, false, ActivationProblem.NO_DEVICE_ID)
         }
         val displayCode = if (id == null || code == null) null else code
-        if (token == null) return ActivationView(true, displayCode, false, null)
+        if (token == null) {
+            synchronized(clockStateLock) { jumpObserved = false }
+            return ActivationView(true, displayCode, false, null)
+        }
         return when (val found = classifySafely(token, id)) {
-            is Classified.Lifetime -> ActivationView(true, displayCode, true, null, plan = ActivationPlan.LIFETIME)
+            is Classified.Lifetime -> {
+                synchronized(clockStateLock) { jumpObserved = false }
+                ActivationView(true, displayCode, true, null, plan = ActivationPlan.LIFETIME)
+            }
             is Classified.Trial -> timedView(
                 plan = ActivationPlan.TRIAL,
                 expiredProblem = ActivationProblem.TRIAL_EXPIRED,
@@ -534,8 +708,14 @@ class ActivationController internal constructor(
                 code = displayCode,
                 rawNow = rawNow,
             )
-            Classified.WrongDevice -> ActivationView(true, displayCode, false, ActivationProblem.WRONG_DEVICE)
-            Classified.Invalid -> ActivationView(true, displayCode, false, ActivationProblem.INVALID_CODE)
+            Classified.WrongDevice -> {
+                synchronized(clockStateLock) { jumpObserved = false }
+                ActivationView(true, displayCode, false, ActivationProblem.WRONG_DEVICE)
+            }
+            Classified.Invalid -> {
+                synchronized(clockStateLock) { jumpObserved = false }
+                ActivationView(true, displayCode, false, ActivationProblem.INVALID_CODE)
+            }
         }
     }
 
@@ -578,17 +758,27 @@ class ActivationController internal constructor(
      * com o "agora" efetivo: assim "vencido" (assinado de verdade) e "falsificado" não se confundem.
      */
     private fun classify(token: String, id: UUID?): Classified {
+        val revoked = revokedIds
         if (id != null) {
             verifier.verify(token, id, id, ACTIVATION_CLOCK)?.takeIf { it.plan == "lifetime" }
-                ?.let { return Classified.Lifetime(it) }
+                ?.let { return if (it.licenseId in revoked) Classified.Invalid else Classified.Lifetime(it) }
         }
         val declared = declaredClaims(token) ?: return Classified.Invalid
         if (id != null) {
-            timedFor(token, id, declared.issuedAt)?.let { return it }
+            timedFor(token, id, declared.issuedAt)?.let { found ->
+                val licenseId = when (found) {
+                    is Classified.Trial -> found.license.licenseId
+                    is Classified.Paid -> found.license.licenseId
+                    else -> null
+                }
+                return if (licenseId != null && licenseId in revoked) Classified.Invalid else found
+            }
         }
         if (acceptReviewCode && declared.deviceId == DeviceCode.REVIEW_DEVICE_ID) {
             val review = timedFor(token, DeviceCode.REVIEW_DEVICE_ID, declared.issuedAt) as? Classified.Paid
-            if (review != null && isWithinReviewLimit(review)) return review
+            if (review != null && isWithinReviewLimit(review)) {
+                return if (review.license.licenseId in revoked) Classified.Invalid else review
+            }
         }
         // Assinatura e chave certas, mas de outro aparelho? A conferência continua sendo do LicenseVerifier:
         // só lemos o deviceId declarado para perguntar a ele com esse id.

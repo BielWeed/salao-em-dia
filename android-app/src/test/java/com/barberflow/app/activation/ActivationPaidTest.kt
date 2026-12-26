@@ -747,4 +747,146 @@ class ActivationPaidTest {
         assertEquals(expiredClock, clockStore.value)
         assertNull(store.value)
     }
+
+    private class JumpTrackingClockStore(
+        @Volatile var value: Instant? = null,
+        @Volatile var pendingJump: PendingClockJump? = null,
+    ) : ActivationClockStore {
+        @Volatile var writes = 0
+        @Volatile var jumpWrites = 0
+
+        @Synchronized override fun read(): Instant? = value
+
+        @Synchronized override fun write(value: Instant) {
+            writes++
+            this.value = value
+        }
+
+        @Synchronized override fun readPendingJump(): PendingClockJump? = pendingJump
+
+        @Synchronized override fun writePendingJump(jump: PendingClockJump?) {
+            jumpWrites++
+            pendingJump = jump
+        }
+    }
+
+    @Test fun pendingJump_accumulatesUptimeAcrossProcessRestartsInSameBoot_andClearsAfterConfirmOrFix() = runBlocking {
+        uptimeMs = 1_000L
+        val store = PaidSharedStore()
+        val clockStore = JumpTrackingClockStore()
+        val c = phone(store, clockStore)
+        c.initialize()
+        assertEquals(ActivationResult.ACTIVATED, c.activate(paid(days = 180)))
+        pass(Duration.ofHours(1))
+        val start = now
+        c.checkpointClock()
+
+        now = Instant.parse("2027-01-01T00:00:00Z")
+        assertFalse(c.view().automationAllowed)
+        assertTrue(c.view().clockJumpPending)
+        assertEquals("view nunca persiste salto pendente", 0, clockStore.jumpWrites)
+
+        c.checkpointClock()
+        assertNotNull(clockStore.pendingJump)
+        assertEquals(1, clockStore.jumpWrites)
+        assertEquals(start, clockStore.value)
+
+        pass(Duration.ofHours(3))
+        c.checkpointClock()
+        assertEquals(Duration.ofHours(3).toMillis(), clockStore.pendingJump?.accumulatedUptimeMs)
+
+        // Reinício no mesmo boot: mantém os 3h já acumulados e confirma após mais 3h.
+        val restarted = phone(store, clockStore)
+        restarted.initialize()
+        assertFalse(restarted.view().automationAllowed)
+        assertTrue(restarted.view().clockJumpPending)
+
+        pass(Duration.ofHours(2))
+        restarted.checkpointClock()
+        assertTrue("5h ainda não confirma", restarted.view().clockJumpPending)
+        assertEquals(start, clockStore.value)
+
+        pass(Duration.ofHours(1))
+        assertFalse("6h totais confirma o salto", restarted.view().clockJumpPending)
+        restarted.checkpointClock()
+        assertEquals(expiryOf(days = 180), clockStore.value)
+        assertNull(clockStore.pendingJump)
+
+        // Se o relógio for corrigido antes das 6h após reinício, o plano volta e limpa o salto salvo.
+        now = t0
+        uptimeMs = 10_000L
+        val store2 = PaidSharedStore()
+        val clockStore2 = JumpTrackingClockStore()
+        val c2 = phone(store2, clockStore2)
+        c2.initialize()
+        assertEquals(ActivationResult.ACTIVATED, c2.activate(paid(days = 180)))
+        pass(Duration.ofHours(1))
+        val real = now
+        now = Instant.parse("2027-01-01T00:00:00Z")
+        c2.checkpointClock()
+        pass(Duration.ofHours(3))
+        c2.checkpointClock()
+        assertNotNull(clockStore2.pendingJump)
+
+        now = real.plus(Duration.ofHours(4))
+        val fixed = phone(store2, clockStore2)
+        fixed.initialize()
+        assertTrue(fixed.view().automationAllowed)
+        assertTrue(fixed.view().paidActive)
+        assertFalse(fixed.view().clockJumpPending)
+        assertNull(clockStore2.pendingJump)
+    }
+
+    @Test fun pendingJump_acrossReboot_reanchorsKeepingAccumulatedWhenClockStillAhead_andResetsWhenClockMovedBack() = runBlocking {
+        uptimeMs = Duration.ofHours(10).toMillis()
+        val store = PaidSharedStore()
+        val clockStore = JumpTrackingClockStore()
+        val c = phone(store, clockStore)
+        c.initialize()
+        assertEquals(ActivationResult.ACTIVATED, c.activate(paid(days = 180)))
+        now = Instant.parse("2027-01-01T00:00:00Z")
+        c.checkpointClock()
+        pass(Duration.ofHours(3))
+        c.checkpointClock()
+        assertEquals(Duration.ofHours(3).toMillis(), clockStore.pendingJump?.accumulatedUptimeMs)
+
+        // Reboot com relógio ainda adiantado: reancora preservando os 3h acumulados.
+        uptimeMs = Duration.ofMinutes(1).toMillis()
+        now = now.plus(Duration.ofMinutes(5))
+        val afterReboot = phone(store, clockStore)
+        afterReboot.initialize()
+        assertTrue(afterReboot.view().clockJumpPending)
+        assertEquals(Duration.ofHours(3).toMillis(), clockStore.pendingJump?.accumulatedUptimeMs)
+        assertEquals(Duration.ofMinutes(1).toMillis(), clockStore.pendingJump?.uptimeMs)
+
+        pass(Duration.ofHours(2))
+        assertTrue("5h ainda não confirma", afterReboot.view().clockJumpPending)
+        pass(Duration.ofHours(1))
+        assertFalse("6h confirma após reboot", afterReboot.view().clockJumpPending)
+        afterReboot.checkpointClock()
+        assertEquals(expiryOf(days = 180), clockStore.value)
+        assertNull(clockStore.pendingJump)
+
+        // Reboot com relógio recuado em relação à âncora do salto (mas ainda > 24h à frente): zera o acumulado.
+        now = t0
+        uptimeMs = Duration.ofHours(10).toMillis()
+        val store2 = PaidSharedStore()
+        val clockStore2 = JumpTrackingClockStore()
+        val c2 = phone(store2, clockStore2)
+        c2.initialize()
+        assertEquals(ActivationResult.ACTIVATED, c2.activate(paid(days = 180)))
+        now = Instant.parse("2028-01-01T00:00:00Z")
+        c2.checkpointClock()
+        pass(Duration.ofHours(3))
+        c2.checkpointClock()
+        assertEquals(Duration.ofHours(3).toMillis(), clockStore2.pendingJump?.accumulatedUptimeMs)
+
+        uptimeMs = Duration.ofMinutes(1).toMillis()
+        now = Instant.parse("2027-01-01T00:00:00Z")
+        val afterReboot2 = phone(store2, clockStore2)
+        afterReboot2.initialize()
+        assertEquals(0L, clockStore2.pendingJump?.accumulatedUptimeMs)
+        pass(Duration.ofHours(4))
+        assertTrue("acumulado foi zerado, então 4h não bastam", afterReboot2.view().clockJumpPending)
+    }
 }

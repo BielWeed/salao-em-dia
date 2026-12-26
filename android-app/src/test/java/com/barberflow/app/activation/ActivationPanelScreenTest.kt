@@ -686,5 +686,47 @@ class ActivationPanelScreenTest {
         )
         assertEquals("ação Done deve esconder o teclado", 1, hideCalls)
     }
+
+    @Test(timeout = 60_000)
+    fun `polling pauses when activity stops and resumes on start`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val clockCalls = java.util.concurrent.atomic.AtomicInteger(0)
+        var keysDir: File? = null
+        try {
+            Settings.Secure.putString(context.contentResolver, Settings.Secure.ANDROID_ID, "0123456789abcdef")
+            keysDir = File(context.cacheDir, "test-keys-${System.nanoTime()}").apply { mkdirs() }
+            val keys = TestKeys(keysDir)
+            val deviceId = DeviceCode.deviceIdFor("0123456789abcdef", context.packageName)
+            trialNow = trialStart
+            val activation = ActivationController(
+                MemoryActivationStore(),
+                keys.verifier,
+                { deviceId },
+                MemoryClockStore(),
+            ) {
+                clockCalls.incrementAndGet()
+                trialNow
+            }
+            ActivationRuntime.setForTest(activation)
+            activateTrialNow(keys, deviceId, activation)
+
+            val activity = launch()
+            awaitText(activity, "Teste grátis até sábado, 26/12")
+
+            controller!!.pause().stop()
+            repeat(3) { shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(100)) }
+            val callsWhenStopped = clockCalls.get()
+
+            repeat(25) { shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(100)) }
+            assertEquals("polling deve pausar quando a tela sai de RESUMED", callsWhenStopped, clockCalls.get())
+
+            trialNow = trialEnd.plusSeconds(5)
+            controller!!.start().resume()
+            awaitText(activity, TRIAL_OVER_STATUS)
+            assertTrue("polling deve retomar quando a tela volta a RESUMED", clockCalls.get() > callsWhenStopped)
+        } finally {
+            keysDir?.deleteRecursively()
+        }
+    }
 }
 
