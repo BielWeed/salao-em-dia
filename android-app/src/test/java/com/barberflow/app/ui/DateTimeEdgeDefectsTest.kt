@@ -151,11 +151,11 @@ class DateTimeEdgeDefectsTest : ShellHarness() {
         val previousTimeZone = TimeZone.getDefault()
         val warning =
             "A resposta para João já foi gravada na agenda, mas não foi enviada. Confira a conversa no WhatsApp."
-        // Ontem às 02:30 UTC (sempre dentro do TTL de 7 dias dos avisos dispensados):
+        // 4 dias atrás às 02:30 UTC (sempre dentro do TTL de 7 dias e sempre antes de "Ontem" nos 3 fusos):
         // - no fuso do aparelho (UTC): utcDay às 02:30
         // - em America/Rio_Branco (UTC-5): acreDay às 21:30
         // - em America/Noronha (UTC-2): utcDay às 00:30
-        val utcDate = LocalDate.now(ZoneOffset.UTC).minusDays(1)
+        val utcDate = LocalDate.now(ZoneOffset.UTC).minusDays(4)
         val recordedAt = utcDate.atTime(2, 30).toInstant(ZoneOffset.UTC).toEpochMilli()
         val ddMm = DateTimeFormatter.ofPattern("dd/MM", Locale.ROOT)
         val utcDay = utcDate.format(ddMm)

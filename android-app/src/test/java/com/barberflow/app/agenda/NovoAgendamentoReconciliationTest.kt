@@ -4,7 +4,10 @@ import com.barberflow.app.runAskOnScreenClearingSignature
 import com.barberflow.app.ui.FeedbackNotice
 import com.barberflow.app.ui.QUESTION_LOST_NOTICE
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -12,6 +15,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.util.concurrent.atomic.AtomicReference
 
 class NovoAgendamentoReconciliationTest {
 
@@ -116,5 +120,34 @@ class NovoAgendamentoReconciliationTest {
             mainDispatcher = Dispatchers.Unconfined,
         )
         assertEquals(0, clearCalls)
+    }
+
+    @Test
+    fun `runAskOnScreenClearingSignature preserves QUESTION_LOST_NOTICE when outer coroutine is cancelled across dispatchers`() = runBlocking {
+        val token = AtomicReference<String?>("2:w1:p1:1:540:1080")
+        val caught = AtomicReference<Throwable?>(null)
+        val parentJob = SupervisorJob()
+        val job = CoroutineScope(parentJob + Dispatchers.IO).launch {
+            try {
+                runAskOnScreenClearingSignature(
+                    askBlock = {
+                        parentJob.cancel()
+                        throw FeedbackNotice(QUESTION_LOST_NOTICE)
+                    },
+                    clearIfUnchanged = {
+                        token.compareAndSet("2:w1:p1:1:540:1080", null)
+                    },
+                    mainDispatcher = Dispatchers.Default,
+                )
+            } catch (error: Throwable) {
+                caught.set(error)
+                if (error is CancellationException) throw error
+            }
+        }
+        job.join()
+        val error = caught.get()
+        assertTrue("esperava FeedbackNotice, recebeu: $error", error is FeedbackNotice)
+        assertEquals(QUESTION_LOST_NOTICE, error?.message)
+        assertNull(token.get())
     }
 }

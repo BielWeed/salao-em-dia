@@ -1631,6 +1631,7 @@ class UpdateRuntimeTest {
         UpdateRuntime.configProvider = { testConfig }
         UpdateRuntime.clockMillis = { nowMs }
         UpdateRuntime.installedVersionCodeProvider = { 5 }
+        UpdateRuntime.canInstallChecker = { true }
         UpdateInstallReceiver().onReceive(
             app,
             Intent(UpdateInstaller.ACTION_INSTALL_RESULT).apply {
@@ -1658,6 +1659,7 @@ class UpdateRuntimeTest {
         UpdateRuntime.configProvider = { testConfig }
         UpdateRuntime.clockMillis = { nowMs }
         UpdateRuntime.installedVersionCodeProvider = { 5 }
+        UpdateRuntime.canInstallChecker = { true }
         UpdateInstallReceiver().onReceive(
             app,
             Intent(UpdateInstaller.ACTION_INSTALL_RESULT).apply {
@@ -1677,6 +1679,7 @@ class UpdateRuntimeTest {
         val store = SharedPrefsUpdateCheckStore(app)
         val abandoned = mutableListOf<Int>()
         UpdateRuntime.sessionAbandoner = { _, id -> abandoned += id }
+        UpdateRuntime.ensureStartupCleanup(app)
 
         val (apk5, sha5) = writeCachedApk(5, byteArrayOf(0x50, 0x4B, 0x03, 0x04, 5))
         val (apk6, sha6) = writeCachedApk(6, byteArrayOf(0x50, 0x4B, 0x03, 0x04, 6))
@@ -1686,7 +1689,6 @@ class UpdateRuntimeTest {
         val v7 = sampleUpdate(versionCode = 7, sha256 = sha7)
 
         // (a) Sessão viva v6 (stamp 2_000L) com v7 (stamp 3_000L) no cache: K4e preserva a sessão em confirmação.
-        UpdateRuntime.ensureStartupCleanup(app)
         store.writeCachedUpdate(v6, 2_000L)
         UpdateRuntime.setAwaitingInstallForTest(v6, sessionId = 60)
         assertTrue(UpdateRuntime.publishBackgroundUpdate(app, v7, manifestIssuedAt = 3_000L))

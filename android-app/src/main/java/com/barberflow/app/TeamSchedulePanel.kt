@@ -166,13 +166,29 @@ internal suspend fun runAskOnScreenClearingSignature(
     mainDispatcher: kotlinx.coroutines.CoroutineDispatcher = Dispatchers.Main,
 ) {
     var asked = false
+    var primary: Throwable? = null
     try {
         askBlock()
         asked = true
+    } catch (error: Throwable) {
+        primary = error
+        throw error
     } finally {
         if (!asked) {
-            withContext(NonCancellable + mainDispatcher) {
-                clearIfUnchanged()
+            var cleared = false
+            try {
+                withContext(NonCancellable + mainDispatcher) {
+                    clearIfUnchanged()
+                    cleared = true
+                }
+            } catch (cancelled: CancellationException) {
+                val original = primary
+                if (!cleared && original != null && original !== cancelled) {
+                    original.addSuppressed(cancelled)
+                }
+                // Ao trocar de dispatcher com o escopo externo já cancelado, withContext lança
+                // CancellationException na volta; não pode sobrescrever a exceção original.
+                if (original == null) throw cancelled
             }
         }
     }
