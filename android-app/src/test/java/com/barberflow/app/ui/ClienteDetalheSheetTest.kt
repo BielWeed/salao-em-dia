@@ -8,7 +8,6 @@ import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.activity.ComponentDialog
-import com.barberflow.app.clientesconversas.ClienteDetalheModelo
 import com.barberflow.app.clientesconversas.ClienteDetalheSheet
 import com.barberflow.app.clientesconversas.FotoBloqueio
 import com.barberflow.app.clientesconversas.candidatosDeCliente

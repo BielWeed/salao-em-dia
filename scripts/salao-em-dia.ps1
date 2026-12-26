@@ -17,8 +17,9 @@ function Invoke-Gradle([string[]]$Arguments) {
 
 function Invoke-ContractsTests {
   $contractsDir = Join-Path $Root 'contracts\tests'
-  $py = Get-Command python -ErrorAction SilentlyContinue
-  if (-not $py) { $py = Get-Command python3 -ErrorAction SilentlyContinue }
+  $py = Get-Command python,python3 -ErrorAction SilentlyContinue |
+    Where-Object { $_.Source -notlike '*\Microsoft\WindowsApps\*' } |
+    Select-Object -First 1
   if ($py) {
     & $py.Source -B -m unittest discover -s $contractsDir -v
   } elseif (Get-Command py -ErrorAction SilentlyContinue) {
