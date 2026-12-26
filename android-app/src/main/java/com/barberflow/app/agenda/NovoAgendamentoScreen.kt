@@ -504,6 +504,7 @@ internal fun NovoAgendamentoScreen(
                             startTime = readySlot,
                             durationMinutes = selectedService.durationMinutes,
                             priceCents = selectedService.priceCents,
+                            zone = zone,
                         )
                     } else {
                         oQueFalta.orEmpty()

@@ -14,6 +14,10 @@ import androidx.test.core.app.ApplicationProvider
 import com.barberflow.app.BuildConfig
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.junit.After
@@ -37,6 +41,7 @@ import java.util.Base64
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
@@ -1266,5 +1271,139 @@ class UpdateRuntimeTest {
         assertEquals("test.confirm.98", launched.action)
         UpdateRuntime.onResumeInUpdatePanel(app)
         assertNull(shadowOf(app).nextStartedActivity)
+    }
+
+    @Test(timeout = 30_000)
+    fun `startUpdateIfShownFromUi survives cancelling UI scope right after tap`() {
+        val versionCode = BuildConfig.VERSION_CODE + 1
+        val (_, sha) = writeCachedApk(versionCode)
+        val update = sampleUpdate(versionCode = versionCode, sha256 = sha)
+        val installerCalls = AtomicInteger(0)
+        UpdateRuntime.apkValidator = { _, _, _ -> ApkValidationResult.Valid }
+        UpdateRuntime.apkInstaller = { _, _, _, _, onCreated ->
+            installerCalls.incrementAndGet()
+            onCreated(88)
+            88
+        }
+        UpdateRuntime.setAvailableUpdateForTest(update)
+
+        val lockAcquired = CountDownLatch(1)
+        val releaseLock = CountDownLatch(1)
+        val lockReleased = CountDownLatch(1)
+        val called = CountDownLatch(1)
+        val dispatched = AtomicReference<Job?>(null)
+        val uiScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val locker = Thread {
+            try {
+                UpdateRuntime.withScopeLockForTest {
+                    lockAcquired.countDown()
+                    releaseLock.await(5, TimeUnit.SECONDS)
+                }
+            } finally {
+                lockReleased.countDown()
+            }
+        }
+        try {
+            locker.start()
+            assertTrue("thread auxiliar deve segurar scopeLock", lockAcquired.await(5, TimeUnit.SECONDS))
+
+            val uiJob = uiScope.launch {
+                dispatched.set(UpdateRuntime.startUpdateIfShownFromUi(app, update))
+                called.countDown()
+            }
+            assertTrue("despacho no escopo do runtime não deve bloquear esperando scopeLock", called.await(5, TimeUnit.SECONDS))
+
+            uiScope.cancel()
+            assertFalse("escopo da UI deve estar cancelado", uiScope.isActive)
+            val finishDeadline = System.currentTimeMillis() + 5_000L
+            while (!uiJob.isCompleted && System.currentTimeMillis() < finishDeadline) Thread.sleep(5)
+            assertTrue("corrotina da UI deve terminar após cancelamento", uiJob.isCompleted)
+            assertNotNull("trabalho no escopo do runtime deve ter sido criado", dispatched.get())
+
+            releaseLock.countDown()
+            assertTrue(lockReleased.await(5, TimeUnit.SECONDS))
+
+            val finalState = awaitState { it is UpdateCheckState.AwaitingConfirmation }
+            assertEquals(UpdateCheckState.AwaitingConfirmation(update), finalState)
+            assertEquals("atualização deve iniciar mesmo com escopo da UI cancelado", 1, installerCalls.get())
+        } finally {
+            releaseLock.countDown()
+            uiScope.cancel()
+            locker.join(5_000L)
+        }
+    }
+
+    @Test(timeout = 30_000)
+    fun `startUpdateIfShownFromUi ignores version withdrawn before scopeLock is acquired`() {
+        val versionCode = BuildConfig.VERSION_CODE + 2
+        val (_, sha) = writeCachedApk(versionCode)
+        val update = sampleUpdate(versionCode = versionCode, sha256 = sha)
+        val store = SharedPrefsUpdateCheckStore(app)
+        store.writeCachedUpdate(update, manifestIssuedAt = 2_000L)
+        UpdateRuntime.setAvailableUpdateForTest(update)
+
+        val installerCalls = AtomicInteger(0)
+        val validatorCalls = AtomicInteger(0)
+        val downloaderCalls = AtomicInteger(0)
+        UpdateRuntime.apkValidator = { _, _, _ -> validatorCalls.incrementAndGet(); ApkValidationResult.Valid }
+        UpdateRuntime.apkInstaller = { _, _, _, _, onCreated ->
+            installerCalls.incrementAndGet()
+            onCreated(89)
+            89
+        }
+        UpdateRuntime.apkDownloader = { _, _, _, _ ->
+            downloaderCalls.incrementAndGet()
+            error("sem rede no teste")
+        }
+
+        val lockAcquired = CountDownLatch(1)
+        val releaseLock = CountDownLatch(1)
+        val lockReleased = CountDownLatch(1)
+        val called = CountDownLatch(1)
+        val dispatched = AtomicReference<Job?>(null)
+        val uiScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val locker = Thread {
+            try {
+                UpdateRuntime.withScopeLockForTest {
+                    lockAcquired.countDown()
+                    releaseLock.await(5, TimeUnit.SECONDS)
+                    UpdateRuntime.publishBackgroundNoUpdate(app, readingIssuedAt = 3_000L)
+                }
+            } finally {
+                lockReleased.countDown()
+            }
+        }
+        try {
+            locker.start()
+            assertTrue(lockAcquired.await(5, TimeUnit.SECONDS))
+
+            val uiJob = uiScope.launch {
+                dispatched.set(UpdateRuntime.startUpdateIfShownFromUi(app, update))
+                called.countDown()
+            }
+            assertTrue(called.await(5, TimeUnit.SECONDS))
+            uiScope.cancel()
+            val uiDeadline = System.currentTimeMillis() + 5_000L
+            while (!uiJob.isCompleted && System.currentTimeMillis() < uiDeadline) Thread.sleep(5)
+            assertTrue(uiJob.isCompleted)
+
+            releaseLock.countDown()
+            assertTrue(lockReleased.await(5, TimeUnit.SECONDS))
+
+            val runtimeJob = dispatched.get()
+            assertNotNull(runtimeJob)
+            val jobDeadline = System.currentTimeMillis() + 5_000L
+            while (!runtimeJob!!.isCompleted && System.currentTimeMillis() < jobDeadline) Thread.sleep(5)
+            assertTrue("trabalho no escopo do runtime deve concluir", runtimeJob.isCompleted)
+
+            assertEquals("versão retirada sob scopeLock não pode iniciar", UpdateCheckState.UpToDate, UpdateRuntime.state.value)
+            assertEquals(0, installerCalls.get())
+            assertEquals(0, validatorCalls.get())
+            assertEquals(0, downloaderCalls.get())
+        } finally {
+            releaseLock.countDown()
+            uiScope.cancel()
+            locker.join(5_000L)
+        }
     }
 }

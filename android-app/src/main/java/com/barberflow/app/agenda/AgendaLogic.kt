@@ -16,6 +16,7 @@ import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.LocalTime
 import java.time.ZoneId
+import java.time.ZonedDateTime
 import java.time.format.DateTimeFormatter
 import java.time.temporal.ChronoUnit
 import java.time.temporal.TemporalAdjusters
@@ -959,10 +960,13 @@ internal fun formatBookingSummaryLine(
     startTime: LocalTime,
     durationMinutes: Int,
     priceCents: Long,
+    zone: ZoneId,
 ): String {
-    val endDateTime = LocalDateTime.of(date, startTime).plusMinutes(durationMinutes.toLong())
-    val endsAtNextDayMidnight =
-        endDateTime.toLocalDate() == date.plusDays(1) && endDateTime.toLocalTime() == LocalTime.MIDNIGHT
-    val endLabel = formatEndTimeLabel(endDateTime.toLocalTime(), endsAtNextDayMidnight)
+    val endEpochMs = ZonedDateTime.of(date, startTime, zone)
+        .toInstant()
+        .plusMillis(durationMinutes.toLong() * 60_000L)
+        .toEpochMilli()
+    val endTime = Instant.ofEpochMilli(endEpochMs).atZone(zone).toLocalTime()
+    val endLabel = formatEndTimeLabel(endTime, isNextDayMidnight(date, endEpochMs, zone))
     return "${formatFriendlyDate(date, today)} · ${startTime.format(TIME_FORMATTER)} às $endLabel · ${formatPriceBrl(priceCents)}"
 }

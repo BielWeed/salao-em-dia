@@ -173,12 +173,20 @@ class SharedPrefsUpdateCheckStore(context: Context) : UpdateCheckTimestampStore 
      */
     fun readLastNotifiedManifestIssuedAt(): Long = prefs.getLong(KEY_LAST_NOTIFIED_MANIFEST_ISSUED_AT, ManifestReading.UNKNOWN_ISSUED_AT)
 
+    /**
+     * `issuedAt` do manifesto que retirou o último aviso (`clearIfWithdrawn`), ou 0 quando o aviso ainda não foi retirado.
+     * Permite renotificar a mesma versão caso ela seja republicada depois com `issuedAt` estritamente maior.
+     */
+    fun readLastNotifiedWithdrawnIssuedAt(): Long =
+        prefs.getLong(KEY_LAST_NOTIFIED_WITHDRAWN_ISSUED_AT, ManifestReading.UNKNOWN_ISSUED_AT)
+
     /** Versão avisada e carimbo do manifesto dela vão na MESMA gravação: nunca um sem o outro. */
     fun writeLastNotifiedVersionCode(versionCode: Int, manifestIssuedAt: Long = ManifestReading.UNKNOWN_ISSUED_AT) {
         prefs.edit()
             .putInt(KEY_LAST_NOTIFIED_VERSION_CODE, versionCode)
             .putLong(KEY_LAST_NOTIFIED_MANIFEST_ISSUED_AT, manifestIssuedAt.coerceAtLeast(ManifestReading.UNKNOWN_ISSUED_AT))
             .putBoolean(KEY_NOTIFICATION_CLEARED, false)
+            .remove(KEY_LAST_NOTIFIED_WITHDRAWN_ISSUED_AT)
             .apply()
     }
 
@@ -188,6 +196,14 @@ class SharedPrefsUpdateCheckStore(context: Context) : UpdateCheckTimestampStore 
         prefs.edit().putBoolean(KEY_NOTIFICATION_CLEARED, true).apply()
     }
 
+    /** Marca o aviso atual como limpo por retirada, preservando versão e carimbo do aviso para os fallbacks K4g/K5. */
+    fun markNotificationWithdrawn(readingIssuedAt: Long) {
+        prefs.edit()
+            .putBoolean(KEY_NOTIFICATION_CLEARED, true)
+            .putLong(KEY_LAST_NOTIFIED_WITHDRAWN_ISSUED_AT, readingIssuedAt.coerceAtLeast(ManifestReading.UNKNOWN_ISSUED_AT))
+            .apply()
+    }
+
     /** Esquece a última versão avisada (ex.: troca de versão esvaziou a bandeja), preservando a marca d'água K5. */
     fun clearLastNotifiedVersionCode() {
         val watermark = readMaxManifestIssuedAt()
@@ -195,6 +211,7 @@ class SharedPrefsUpdateCheckStore(context: Context) : UpdateCheckTimestampStore 
             .remove(KEY_LAST_NOTIFIED_VERSION_CODE)
             .remove(KEY_LAST_NOTIFIED_MANIFEST_ISSUED_AT)
             .remove(KEY_NOTIFICATION_CLEARED)
+            .remove(KEY_LAST_NOTIFIED_WITHDRAWN_ISSUED_AT)
         if (watermark > ManifestReading.UNKNOWN_ISSUED_AT && !prefs.contains(KEY_MAX_MANIFEST_ISSUED_AT)) {
             editor.putLong(KEY_MAX_MANIFEST_ISSUED_AT, watermark)
         }
@@ -250,6 +267,7 @@ class SharedPrefsUpdateCheckStore(context: Context) : UpdateCheckTimestampStore 
         internal const val KEY_LAST_BACKGROUND_FAILURE_MS: String = "last_background_failure_ms"
         internal const val KEY_LAST_NOTIFIED_VERSION_CODE: String = "last_notified_version_code"
         internal const val KEY_LAST_NOTIFIED_MANIFEST_ISSUED_AT: String = "last_notified_manifest_issued_at"
+        internal const val KEY_LAST_NOTIFIED_WITHDRAWN_ISSUED_AT: String = "last_notified_withdrawn_issued_at"
         internal const val KEY_NOTIFICATION_CLEARED: String = "update_notification_cleared"
         internal const val KEY_LAST_BACKGROUND_DIAGNOSTIC: String = "last_background_diagnostic"
         internal const val KEY_CACHED_VERSION_CODE: String = "cached_update_version_code"

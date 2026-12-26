@@ -38,6 +38,7 @@ import kotlin.coroutines.coroutineContext
 object UpdateRuntime {
     private val scopeLock = Any()
     private val confirmLock = Any()
+    @Volatile
     private var workScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var activeJob: Job? = null
     private var startupJob: Job? = null
@@ -907,6 +908,19 @@ object UpdateRuntime {
             }
             activeJob = job
             job.start()
+        }
+    }
+
+    /**
+     * Despacha [startUpdateIfShown] no [workScope] do runtime para que girar ou sair da tela logo após o toque
+     * em "Atualizar agora" não cancele o início da atualização, sem bloquear a main thread com [scopeLock]
+     * nem reter o `Context` da `Activity`.
+     */
+    internal fun startUpdateIfShownFromUi(context: Context, shown: VerifiedUpdate): Job? {
+        if (!selfUpdateEnabled()) return null
+        val appContext = context.applicationContext ?: context
+        return workScope.launch {
+            startUpdateIfShown(appContext, shown)
         }
     }
 

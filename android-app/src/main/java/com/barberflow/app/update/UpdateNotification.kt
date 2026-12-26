@@ -40,7 +40,8 @@ internal class UpdateNotification(
     /**
      * Posta a notificação se [update] for mais nova que [installedVersionCode] e que a última versão avisada
      * (ou se o canal fez rollback para uma versão menor ainda maior que a instalada, com carimbo igual ou mais novo
-     * que o do aviso anterior: evita manter silenciosamente `lastNotifiedVersionCode` numa versão retirada).
+     * que o do aviso anterior, ou se a mesma versão foi retirada por [clearIfWithdrawn] e republicada com carimbo
+     * estritamente mais novo que o da retirada e do aviso anterior).
      * [manifestIssuedAt] é o `issuedAt` do manifesto de onde [update] saiu: fica guardado com o aviso para [clearIfWithdrawn] saber
      * se uma leitura posterior do canal é mais nova ou mais velha que ele.
      * Devolve `true` apenas quando a notificação foi efetivamente entregue ao sistema. Nunca lança.
@@ -55,10 +56,21 @@ internal class UpdateNotification(
             if (!canPost()) return@synchronized false
             val lastNotified = store.readLastNotifiedVersionCode()
             val lastNotifiedIssuedAt = store.readLastNotifiedManifestIssuedAt()
+            val lastWithdrawnIssuedAt = store.readLastNotifiedWithdrawnIssuedAt()
+            val isNewerThanWithdrawn = lastWithdrawnIssuedAt <= ManifestReading.UNKNOWN_ISSUED_AT ||
+                manifestIssuedAt > lastWithdrawnIssuedAt
             val isChannelRollback = update.versionCode < lastNotified &&
                 lastNotifiedIssuedAt > ManifestReading.UNKNOWN_ISSUED_AT &&
-                manifestIssuedAt >= lastNotifiedIssuedAt
-            if (update.versionCode <= lastNotified && !isChannelRollback) return@synchronized false
+                manifestIssuedAt >= lastNotifiedIssuedAt &&
+                isNewerThanWithdrawn
+            val isRepublishedAfterWithdrawal = update.versionCode == lastNotified &&
+                lastNotifiedIssuedAt > ManifestReading.UNKNOWN_ISSUED_AT &&
+                lastWithdrawnIssuedAt > ManifestReading.UNKNOWN_ISSUED_AT &&
+                manifestIssuedAt > lastWithdrawnIssuedAt &&
+                manifestIssuedAt > lastNotifiedIssuedAt
+            if (update.versionCode <= lastNotified && !isChannelRollback && !isRepublishedAfterWithdrawal) {
+                return@synchronized false
+            }
             ensureChannel()
             // Canal desligado pelo dono: o Android descarta o aviso sem erro. Não marca a versão como avisada, para ela ser
             // avisada se ele religar o canal.
@@ -127,7 +139,8 @@ internal class UpdateNotification(
      * a consulta leu, que deu certo) >= o `issuedAt` guardado com o aviso. "Nenhuma versão nova" também é o que lê uma consulta que
      * correu com o vigia, ou um CDN que ainda serve o manifesto ANTIGO por alguns minutos; apagar o aviso por isso o queimaria para
      * sempre (`notifyIfNew` recusa versão <= a avisada). Sem carimbo (leitura ou aviso de versão anterior a ele) não há prova e o aviso
-     * fica. Não mexe no carimbo da versão avisada: uma versão MAIOR que ela ainda avisa. Repetir é seguro. Nunca lança.
+     * fica. Preserva versão e carimbo do aviso (usados pelos fallbacks K4g/K5) e grava [readingIssuedAt] como carimbo de retirada,
+     * para que a mesma versão só volte a avisar se for republicada depois com `issuedAt` mais novo. Repetir é seguro. Nunca lança.
      */
     fun clearIfWithdrawn(
         installedVersionCode: Int = UpdateRuntime.installedVersionCodeProvider(),
@@ -146,7 +159,7 @@ internal class UpdateNotification(
                 return@synchronized false
             }
             context.getSystemService(NotificationManager::class.java)?.cancel(NOTIFICATION_ID)
-            store.markNotificationCleared()
+            store.markNotificationWithdrawn(readingIssuedAt)
             true
         } catch (error: Exception) {
             Log.w(TAG, "não consegui limpar o aviso de versão retirada: ${error.javaClass.simpleName}")

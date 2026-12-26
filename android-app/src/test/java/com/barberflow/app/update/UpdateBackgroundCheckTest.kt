@@ -1129,6 +1129,77 @@ class UpdateBackgroundCheckTest {
     }
 
     @Test(timeout = 30_000)
+    fun `withdrawn version republished with newer stamp notifies again and rejects stale or equal stamps`() {
+        val v5 = installedVersion
+        val v6 = verified(v5 + 1)
+        val v7 = verified(v5 + 2)
+
+        // Canal anuncia v7 (1_000L).
+        UpdateBackgroundCheck.manifestReader = { _, _, _ -> ManifestReading(v7, 1_000L) }
+        assertTrue(UpdateBackgroundCheck.runIfDue(context))
+        assertEquals(v7.versionCode, store.readLastNotifiedVersionCode())
+        assertEquals(1_000L, store.readLastNotifiedManifestIssuedAt())
+        assertEquals(ManifestReading.UNKNOWN_ISSUED_AT, store.readLastNotifiedWithdrawnIssuedAt())
+        assertNotNull(updateNotification())
+
+        // Canal retira v7 (2_000L): bandeja limpa, marca marcada como retirada, fallback K4g preservado.
+        clock += UpdateBackgroundCheck.INTERVAL_MS
+        UpdateBackgroundCheck.manifestReader = { _, _, _ -> ManifestReading(null, 2_000L) }
+        assertFalse(UpdateBackgroundCheck.runIfDue(context))
+        assertNull(updateNotification())
+        assertTrue(store.isNotificationCleared())
+        assertEquals(v7.versionCode, store.readLastNotifiedVersionCode())
+        assertEquals(1_000L, store.readLastNotifiedManifestIssuedAt())
+        assertEquals(2_000L, store.readLastNotifiedWithdrawnIssuedAt())
+
+        // Chamadas diretas sem carimbo, iguais ao aviso, anteriores ou iguais à retirada (e rollback velho) não reemitem.
+        for (stamp in listOf(ManifestReading.UNKNOWN_ISSUED_AT, 1_000L, 1_500L, 2_000L)) {
+            assertFalse("carimbo $stamp não pode reemitir v7 retirada", UpdateNotification(context).notifyIfNew(v7, v5, stamp))
+        }
+        assertFalse("rollback v6 com carimbo anterior à retirada não reemite", UpdateNotification(context).notifyIfNew(v6, v5, 1_500L))
+        assertNull(updateNotification())
+        assertEquals(2_000L, store.readLastNotifiedWithdrawnIssuedAt())
+
+        // Republicação legítima da mesma v7 (3_000L > 2_000L): avisa de novo e limpa o carimbo de retirada.
+        clock += UpdateBackgroundCheck.INTERVAL_MS
+        UpdateBackgroundCheck.manifestReader = { _, _, _ -> ManifestReading(v7, 3_000L) }
+        assertTrue("v7 republicada com carimbo mais novo deve notificar de novo", UpdateBackgroundCheck.runIfDue(context))
+        assertNotNull(updateNotification())
+        assertFalse(store.isNotificationCleared())
+        assertEquals(v7.versionCode, store.readLastNotifiedVersionCode())
+        assertEquals(3_000L, store.readLastNotifiedManifestIssuedAt())
+        assertEquals(ManifestReading.UNKNOWN_ISSUED_AT, store.readLastNotifiedWithdrawnIssuedAt())
+
+        // Sem nova retirada, dispensar e rever a mesma v7 (4_000L) não repete.
+        notifications.cancel(UpdateNotification.NOTIFICATION_ID)
+        clock += UpdateBackgroundCheck.INTERVAL_MS
+        UpdateBackgroundCheck.manifestReader = { _, _, _ -> ManifestReading(v7, 4_000L) }
+        assertFalse(UpdateBackgroundCheck.runIfDue(context))
+        assertNull(updateNotification())
+
+        // Segunda retirada (5_000L): falha de entrega em 6_000L não queima a republicação; nova tentativa entrega.
+        clock += UpdateBackgroundCheck.INTERVAL_MS
+        UpdateBackgroundCheck.manifestReader = { _, _, _ -> ManifestReading(null, 5_000L) }
+        assertFalse(UpdateBackgroundCheck.runIfDue(context))
+        assertEquals(5_000L, store.readLastNotifiedWithdrawnIssuedAt())
+        assertFalse(
+            UpdateNotification(context, notifier = { _, _ -> throw SecurityException("bloqueado") })
+                .notifyIfNew(v7, v5, 6_000L),
+        )
+        assertEquals(5_000L, store.readLastNotifiedWithdrawnIssuedAt())
+        assertTrue(UpdateNotification(context).notifyIfNew(v7, v5, 6_000L))
+        assertEquals(6_000L, store.readLastNotifiedManifestIssuedAt())
+        assertEquals(ManifestReading.UNKNOWN_ISSUED_AT, store.readLastNotifiedWithdrawnIssuedAt())
+
+        // Rollback legítimo para v6 após retirada da v7 (7_000L -> 8_000L) também notifica.
+        assertTrue(UpdateNotification(context).clearIfWithdrawn(v5, 7_000L))
+        assertTrue(UpdateNotification(context).notifyIfNew(v6, v5, 8_000L))
+        assertEquals(v6.versionCode, store.readLastNotifiedVersionCode())
+        assertEquals(8_000L, store.readLastNotifiedManifestIssuedAt())
+        assertEquals(ManifestReading.UNKNOWN_ISSUED_AT, store.readLastNotifiedWithdrawnIssuedAt())
+    }
+
+    @Test(timeout = 30_000)
     fun `ACTION_MY_PACKAGE_REPLACED cleans old apks and part files while preserving newer apk`() {
         val dir = UpdateCleanup.updatesDir(context).apply { mkdirs() }
         val olderApk = File(dir, "${installedVersion - 1}.apk").apply { writeBytes(byteArrayOf(1)) }

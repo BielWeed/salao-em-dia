@@ -139,9 +139,7 @@ fun UpdatePanel() {
                     when (installAction.kind) {
                         UpdateActionKind.START_UPDATE -> {
                             val available = state as? UpdateCheckState.Available ?: return@UpdateInstallCard
-                            scope.launch(Dispatchers.IO) {
-                                UpdateRuntime.startUpdateIfShown(context, available.update)
-                            }
+                            UpdateRuntime.startUpdateIfShownFromUi(context, available.update)
                         }
                         UpdateActionKind.OPEN_PERMISSION -> {
                             scope.launch {

@@ -550,7 +550,7 @@ class AgendaLogicTest {
         assertEquals("Amanhã, 17 de dez", formatFriendlyDate(wednesday.plusDays(1), wednesday))
         assertEquals(
             "Hoje, 16 de dez · 11:00 às 11:45 · R$ 55",
-            formatBookingSummaryLine(wednesday, wednesday, LocalTime.of(11, 0), 45, 5500L),
+            formatBookingSummaryLine(wednesday, wednesday, LocalTime.of(11, 0), 45, 5500L, zone),
         )
         assertEquals("Semana de 14 a 20 de dez", formatWeekRangeLabel(wednesday))
         assertEquals("Semana de 28 dez a 3 jan", formatWeekRangeLabel(LocalDate.of(2026, 12, 30)))
@@ -927,7 +927,7 @@ class AgendaLogicTest {
         assertEquals("-R$ 1.250,50", formatPriceBrl(-125_050L))
         assertEquals(
             "Hoje, 16 de dez · 11:00 às 11:45 · R$ 1.250",
-            formatBookingSummaryLine(wednesday, wednesday, LocalTime.of(11, 0), 45, 125_000L),
+            formatBookingSummaryLine(wednesday, wednesday, LocalTime.of(11, 0), 45, 125_000L, zone),
         )
     }
 
@@ -1557,19 +1557,47 @@ class AgendaLogicTest {
     fun `formatBookingSummaryLine formats exact end at next day midnight as 24_00`() {
         assertEquals(
             "Hoje, 16 de dez · 23:00 às 24:00 · R$ 55",
-            formatBookingSummaryLine(wednesday, wednesday, LocalTime.of(23, 0), 60, 5500L),
+            formatBookingSummaryLine(wednesday, wednesday, LocalTime.of(23, 0), 60, 5500L, zone),
         )
         assertEquals(
             "Hoje, 16 de dez · 23:00 às 00:30 · R$ 55",
-            formatBookingSummaryLine(wednesday, wednesday, LocalTime.of(23, 0), 90, 5500L),
+            formatBookingSummaryLine(wednesday, wednesday, LocalTime.of(23, 0), 90, 5500L, zone),
         )
         assertEquals(
             "Hoje, 16 de dez · 00:00 às 00:00 · R$ 55",
-            formatBookingSummaryLine(wednesday, wednesday, LocalTime.MIDNIGHT, 0, 5500L),
+            formatBookingSummaryLine(wednesday, wednesday, LocalTime.MIDNIGHT, 0, 5500L, zone),
         )
         assertEquals(
             "Hoje, 16 de dez · 00:00 às 24:00 · R$ 55",
-            formatBookingSummaryLine(wednesday, wednesday, LocalTime.MIDNIGHT, 1440, 5500L),
+            formatBookingSummaryLine(wednesday, wednesday, LocalTime.MIDNIGHT, 1440, 5500L, zone),
+        )
+    }
+
+    @Test
+    fun `formatBookingSummaryLine computes end time in zone across DST transitions and midnight`() {
+        val nyZone = ZoneId.of("America/New_York")
+        val springForward = LocalDate.of(2026, 3, 8)
+        assertEquals(
+            "Hoje, 8 de mar · 01:30 às 03:30 · R$ 55",
+            formatBookingSummaryLine(springForward, springForward, LocalTime.of(1, 30), 60, 5500L, nyZone),
+        )
+
+        val fallBack = LocalDate.of(2026, 11, 1)
+        assertEquals(
+            "Hoje, 1 de nov · 00:30 às 01:00 · R$ 55",
+            formatBookingSummaryLine(fallBack, fallBack, LocalTime.of(0, 30), 90, 5500L, nyZone),
+        )
+
+        val lisbonZone = ZoneId.of("Europe/Lisbon")
+        val lisbonSpringForward = LocalDate.of(2026, 3, 29)
+        assertEquals(
+            "Hoje, 29 de mar · 00:30 às 02:30 · R$ 55",
+            formatBookingSummaryLine(lisbonSpringForward, lisbonSpringForward, LocalTime.of(0, 30), 60, 5500L, lisbonZone),
+        )
+
+        assertEquals(
+            "Hoje, 16 de dez · 23:30 às 24:00 · R$ 55",
+            formatBookingSummaryLine(wednesday, wednesday, LocalTime.of(23, 30), 30, 5500L, zone),
         )
     }
 }
