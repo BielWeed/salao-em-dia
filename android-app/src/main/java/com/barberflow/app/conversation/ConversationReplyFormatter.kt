@@ -32,10 +32,8 @@ internal fun extractFirstName(raw: String): String? {
     if (cleaned.isEmpty()) return null
     if (cleaned.startsWith("wa:", ignoreCase = true)) return null
     if (PHONE_DIGIT_RUN.containsMatchIn(cleaned)) return null
-    val first = cleaned.split(" ")
-        .firstOrNull { token -> token.any { it.isLetter() || it.isDigit() } }
-        ?.trim { it == '-' || it == '\'' }
-        ?: return null
+    // Mantém a regra de BotCommunicationPolishTest: emoji/símbolo na frente não é pulado (rejeita "😀 Carlos").
+    val first = cleaned.substringBefore(' ').trim { it == '-' || it == '\'' }
     if (first.length !in 2..40) return null
     if (first.none { it.isLetter() } || first.any { it.isDigit() }) return null
     if (!first.all { it.isLetter() || it == '-' || it == '\'' }) return null

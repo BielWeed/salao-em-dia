@@ -55,6 +55,8 @@ class LoteDDefectsTest : BarberWaitingTestBase() {
         db.dao().enqueue(OutboxEntity("reply:h-notice", chat, confirmation, HumanWaiting.handoffKey(chat, clock + 1L, "h-notice")))
         db.dao().saveMessagingBinding(requireNotNull(bindings.get(chat)).copy(lastProcessedAt = clock + 1L))
 
+        // Avança o relógio do teste até o timestamp de h-notice (não pode ficar 1 ms no futuro).
+        t = clock + 1L
         val replay = batch(event("h-big", "1", clock), event("h-notice", "atendente", clock + 1L))
         assertEquals(SendResult.Sent, proc().process(replay))
         assertEquals(listOf(confirmation), sent())

@@ -160,10 +160,12 @@ class LoteDConversationTest {
         assertEquals("Ana", parseClientName("\u2066Ana\u2069"))
     }
 
-    @Test fun `extractFirstName skips leading non-letter emoji tokens and strips NBSP and bidi marks`() {
-        assertEquals("João", extractFirstName("😎 João"))
-        assertEquals("Maria", extractFirstName("\u200E🔥\u00A0\u202FMaria\u200B Silva"))
-        assertEquals("Ana", extractFirstName("👩\u200D💻 Ana"))
+    @Test fun `extractFirstName strips NBSP and bidi marks and keeps rejecting leading emojis`() {
+        assertEquals("João", extractFirstName("\u200EJoão\u00A0\u202FSilva\u200B"))
+        assertEquals("Maria", extractFirstName("\u2066Maria\u2069 Silva"))
+        assertNull(extractFirstName("😎 João"))
+        assertNull(extractFirstName("\u200E🔥\u00A0\u202FMaria\u200B Silva"))
+        assertNull(extractFirstName("👩\u200D💻 Ana"))
         assertNull(extractFirstName("123 João"))
         assertNull(extractFirstName("😎😎"))
     }

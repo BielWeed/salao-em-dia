@@ -2358,7 +2358,7 @@ class RealPhoneServiceR6Test {
             }
 
             assertEquals(1, dao.appointments().first().count { it.status == "CONFIRMED" })
-            assertEquals("PENDING", dao.outboxMessage("reply:$confirmKey")?.state)
+            assertEquals("CANCELLED", dao.outboxMessage("reply:$confirmKey")?.state)
             assertEquals(1, settings.dismissedConfirmationWarnings.size)
             assertTrue(settings.dismissedConfirmationWarnings.single().message.contains("Carla Dias"))
             assertTrue(settings.dismissedConfirmationWarnings.single().message.contains("já foi gravada na agenda, mas não foi enviada"))

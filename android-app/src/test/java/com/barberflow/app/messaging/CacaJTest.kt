@@ -186,10 +186,10 @@ class CacaJTest : BarberWaitingTestBase() {
         goToCancelReview()
         t += 1_000L
         var valid = true
-        // Sonda do revisor (88afabc): linha PENDING, nada enviado, e nenhum aviso.
+        // Sonda do revisor (88afabc): aviso emitido e linha cancelada (evita reenvio tardio ou aviso duplicado).
         assertNull(cancelProcessor(ReplyPacing { valid = false }, valid = { valid }, dismissed = true).process(batch(event("j2p-c1", "1", t))))
         assertEquals("CANCELLED", db.dao().appointment(id)?.status)
-        assertEquals("PENDING", db.dao().outboxMessage("reply:j2p-c1")?.state)
+        assertEquals("CANCELLED", db.dao().outboxMessage("reply:j2p-c1")?.state)
         assertTrue(fake.sent.isEmpty())
         assertEquals(
             "a dona precisa saber que o cliente nao recebeu a confirmacao do cancelamento: ${settings.dismissedConfirmationWarnings}",
