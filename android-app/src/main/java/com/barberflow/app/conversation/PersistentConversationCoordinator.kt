@@ -144,6 +144,45 @@ private fun stripAccentsLower(text: String): String =
     Normalizer.normalize(text.lowercase(Locale.ROOT), Normalizer.Form.NFD)
         .replace(Regex("\\p{M}+"), "")
 
+private val LEADING_GREETING_PHRASES: List<List<String>> = listOf(
+    listOf("bom", "dia"),
+    listOf("boa", "tarde"),
+    listOf("boa", "noite"),
+    listOf("e", "ai"),
+    listOf("eai"),
+    listOf("ola"),
+    listOf("opa"),
+    listOf("oi"),
+)
+
+private val LEADING_GREETING_PUNCT_SPLIT =
+    Regex("^(?i)(bom\\s+dia|boa\\s+tarde|boa\\s+noite|e\\s+a[ií]|eai|ol[aá]|opa|oi)([,;:.!]+)(\\S)")
+
+private fun stripLeadingGreeting(text: String): String {
+    val separated = LEADING_GREETING_PUNCT_SPLIT.replace(text, "$1$2 $3")
+    val tokens = separated.split(" ")
+    for (phrase in LEADING_GREETING_PHRASES) {
+        if (tokens.size <= phrase.size) continue
+        var matches = true
+        for (i in phrase.indices) {
+            val rawToken = if (i == phrase.lastIndex) {
+                tokens[i].trimEnd { it in ",;:.!" }
+            } else {
+                tokens[i]
+            }
+            if (stripAccentsLower(rawToken) != phrase[i]) {
+                matches = false
+                break
+            }
+        }
+        if (matches) {
+            return trimEdgeNoise(tokens.drop(phrase.size).joinToString(" "))
+                .replace(SPACE_RUN, " ")
+        }
+    }
+    return text
+}
+
 private fun stripIntroPhrase(text: String): String {
     val tokens = text.split(" ")
     for (phrase in INTRO_NAME_PHRASES) {
@@ -178,7 +217,7 @@ internal fun parseClientName(raw: String): String? {
     if ('?' in trimmed) return null
     val collapsed = trimmed.replace(SPACE_RUN, " ")
     if (collapsed.isEmpty()) return null
-    val cleaned = stripIntroPhrase(collapsed)
+    val cleaned = stripIntroPhrase(stripLeadingGreeting(collapsed))
     if (cleaned.length !in 2..40) return null
     if (cleaned.none { it.isLetter() } || cleaned.any { it.isDigit() }) return null
     val rawWords = cleaned.split(" ")
@@ -1012,7 +1051,14 @@ class PersistentConversationCoordinator(
                     val date = if (menusOnly) null else parseDate(text.trim(), today)
                     if (date == null || date < today) {
                         if (menusOnly || !canSelectFromMenu) {
-                            val retry = dateMenu(conversationId, now, current, prefix = null, menusOnly = menusOnly)
+                            val retry = dateMenu(
+                                conversationId,
+                                now,
+                                current,
+                                prefix = null,
+                                menusOnly = menusOnly,
+                                preserveIdenticalMenu = canSelectFromMenu,
+                            )
                             if (retry.session.step == Step.DATE) {
                                 retry.copy(
                                     messageKey = "invalid",
@@ -1113,7 +1159,15 @@ class PersistentConversationCoordinator(
                     }
                     start == null || start <= now ->
                         if (menusOnly || !canSelectFromMenu) {
-                            val retry = timeMenu(conversationId, now, current, menusOnly = menusOnly, page = timeSnapshot?.page ?: 0, withEmojis = withEmojis)
+                            val retry = timeMenu(
+                                conversationId,
+                                now,
+                                current,
+                                menusOnly = menusOnly,
+                                page = timeSnapshot?.page ?: 0,
+                                withEmojis = withEmojis,
+                                preserveIdenticalMenu = canSelectFromMenu,
+                            )
                             when (retry.session.step) {
                                 Step.TIME -> retry.copy(
                                     messageKey = "invalid",
@@ -2008,6 +2062,7 @@ class PersistentConversationCoordinator(
         menusOnly: Boolean = false,
         nonEmptyNotice: String? = null,
         emptyPrefix: String? = prefix,
+        preserveIdenticalMenu: Boolean = false,
     ): Transition {
         val zone = businessZone() ?: return Transition(session, "Configure um fuso horário válido no estabelecimento.", menuRendered = true)
         val today = Instant.ofEpochMilli(now).atZone(zone).toLocalDate()
@@ -2019,30 +2074,58 @@ class PersistentConversationCoordinator(
         val days = availableDaysFor(session, week, durationMs, now, zone, enforceLink)
         if (days.isEmpty()) {
             val specificProfessionalId = session.professional?.takeIf { it.isNotBlank() && it != "qualquer" }
-            if (session.mode == ConversationMode.BOOK &&
-                specificProfessionalId != null &&
-                availableDaysFor(session.copy(professional = "qualquer"), week, durationMs, now, zone, enforceLink).isNotEmpty()
-            ) {
+            if (session.mode == ConversationMode.BOOK && specificProfessionalId != null) {
                 val expected = MenuSnapshot.read(db.menus().get(id))
-                val selectedService = expected?.service ?: session.service?.let { db.dao().service(it) }?.let(::serviceChoice)
-                val rawName = db.dao().professional(specificProfessionalId)?.name
-                    ?: expected?.professional?.takeIf { it.id == specificProfessionalId }?.label
-                val boldName = whatsappBold(truncateWithEllipsis(rawName.orEmpty(), MAX_CATALOG_NAME_DISPLAY_LENGTH))
-                val noDaysNotice = if (boldName.isNotEmpty()) {
-                    "$boldName não tem horário livre nos próximos 7 dias. Escolha outro profissional:"
+                val previousExcluded = expected?.excludedProfessionalIds.orEmpty()
+                val tentativeExcluded = (previousExcluded + specificProfessionalId).distinct()
+                val allEligibleIds = eligibleProfessionalsForService(session.service.orEmpty()).map { it.id }
+                val candidateSnapshot = if (durationMs > 0L) {
+                    slotSnapshot(session.copy(professional = "qualquer"), week.first(), week.last(), zone, enforceLink)
                 } else {
-                    "Esse profissional não tem horário livre nos próximos 7 dias. Escolha outro profissional:"
+                    null
                 }
-                val nextExcluded = (expected?.excludedProfessionalIds.orEmpty() + specificProfessionalId).distinct()
-                return professionalsMenu(
-                    id = id,
-                    now = now,
-                    current = session,
-                    service = selectedService,
-                    menusOnly = menusOnly,
-                    header = joinBlocks(emptyPrefix.orEmpty(), noDaysNotice),
-                    excludedProfessionalIds = nextExcluded,
-                ).let { it.copy(menuRendered = true, menuRebuilt = it.session.step == Step.PROFESSIONAL) }
+                suspend fun hasFreeDay(pid: String): Boolean = if (candidateSnapshot != null) {
+                    week.any { day -> candidateSnapshot.hasAnySlotForProfessional(pid, day, durationMs, now, zone) }
+                } else {
+                    week.any { day -> dayHasHours(pid, session.service, day, enforceLink) }
+                }
+                val tentativeExcludedSet = tentativeExcluded.toSet()
+                val remainingHasDay = allEligibleIds
+                    .filterNot { it in tentativeExcludedSet }
+                    .any { hasFreeDay(it) }
+                val effectiveExcluded = if (remainingHasDay) {
+                    tentativeExcluded
+                } else {
+                    val allEligibleSet = allEligibleIds.toSet()
+                    val reopenedIds = previousExcluded
+                        .filter { it != specificProfessionalId && it in allEligibleSet && hasFreeDay(it) }
+                        .toSet()
+                    if (reopenedIds.isNotEmpty()) {
+                        tentativeExcluded.filterNot { it in reopenedIds }
+                    } else {
+                        null
+                    }
+                }
+                if (effectiveExcluded != null) {
+                    val selectedService = expected?.service ?: session.service?.let { db.dao().service(it) }?.let(::serviceChoice)
+                    val rawName = db.dao().professional(specificProfessionalId)?.name
+                        ?: expected?.professional?.takeIf { it.id == specificProfessionalId }?.label
+                    val boldName = whatsappBold(truncateWithEllipsis(rawName.orEmpty(), MAX_CATALOG_NAME_DISPLAY_LENGTH))
+                    val noDaysNotice = if (boldName.isNotEmpty()) {
+                        "$boldName não tem horário livre nos próximos 7 dias. Escolha outro profissional:"
+                    } else {
+                        "Esse profissional não tem horário livre nos próximos 7 dias. Escolha outro profissional:"
+                    }
+                    return professionalsMenu(
+                        id = id,
+                        now = now,
+                        current = session,
+                        service = selectedService,
+                        menusOnly = menusOnly,
+                        header = joinBlocks(emptyPrefix.orEmpty(), noDaysNotice),
+                        excludedProfessionalIds = effectiveExcluded,
+                    ).let { it.copy(menuRendered = true, menuRebuilt = it.session.step == Step.PROFESSIONAL) }
+                }
             }
             db.menus().delete(id)
             return Transition(
@@ -2071,7 +2154,9 @@ class PersistentConversationCoordinator(
             hasBack = menusOnly,
             excludedProfessionalIds = expected?.excludedProfessionalIds.orEmpty(),
         )
-        saveMenu(id, now, menu)
+        if (!preserveIdenticalMenu || expected == null || !menuSnapshotsIdentical(expected, menu)) {
+            saveMenu(id, now, menu)
+        }
         val hasNotice = !prefix.isNullOrBlank() || !nonEmptyNotice.isNullOrBlank()
         val body = joinBlocks(
             prefix.orEmpty(),
@@ -2098,6 +2183,7 @@ class PersistentConversationCoordinator(
         beforeSlot: String? = null,
         withEmojis: Boolean = true,
         fallbackPrefix: String? = prefix,
+        preserveIdenticalMenu: Boolean = false,
     ): Transition {
         val zone = businessZone() ?: return Transition(session, "Configure um fuso horário válido no estabelecimento.", menuRendered = true)
         val date = session.date?.let { runCatching { LocalDate.parse(it) }.getOrNull() }
@@ -2153,7 +2239,9 @@ class PersistentConversationCoordinator(
             hasBack = menusOnly,
             excludedProfessionalIds = expected?.excludedProfessionalIds.orEmpty(),
         )
-        saveMenu(id, now, menu)
+        if (!preserveIdenticalMenu || expected == null || !menuSnapshotsIdentical(expected, menu)) {
+            saveMenu(id, now, menu)
+        }
         val body = joinBlocks(
             effectivePrefix.orEmpty(),
             menu.timeLines(withEmojis = withEmojis),
@@ -2190,6 +2278,18 @@ class PersistentConversationCoordinator(
             return professionals.any { pid ->
                 slotIndex.hasAnyFreeSlot(date, durationMs, now, zone, pid, excludedStartEpochMs)
             }
+        }
+
+        fun hasAnySlotForProfessional(
+            professionalId: String,
+            date: LocalDate,
+            durationMs: Long,
+            now: Long,
+            zone: ZoneId,
+        ): Boolean {
+            val slotIndex = index ?: return false
+            if (professionalId !in professionals || durationMs <= 0L) return false
+            return slotIndex.hasAnyFreeSlot(date, durationMs, now, zone, professionalId, excludedStartEpochMs)
         }
 
         fun slotsFor(date: LocalDate, durationMs: Long, now: Long, zone: ZoneId): List<LocalTime> {
@@ -2311,9 +2411,15 @@ class PersistentConversationCoordinator(
         engine.handle(current, time).let { result ->
             if (result.session.step != Step.REVIEW) result
             else {
-                val serviceName = truncateWithEllipsis(db.dao().service(current.service.orEmpty())?.name ?: "Serviço", MAX_CATALOG_NAME_DISPLAY_LENGTH)
+                val serviceName = truncateWithEllipsis(
+                    sanitizeInlineTemplateValue(db.dao().service(current.service.orEmpty())?.name ?: "Serviço", "Serviço"),
+                    MAX_CATALOG_NAME_DISPLAY_LENGTH,
+                )
                 val profName = if (current.professional == "qualquer") "Qualquer disponível"
-                else truncateWithEllipsis(db.dao().professional(current.professional.orEmpty())?.name ?: "Profissional", MAX_CATALOG_NAME_DISPLAY_LENGTH)
+                else truncateWithEllipsis(
+                    sanitizeInlineTemplateValue(db.dao().professional(current.professional.orEmpty())?.name ?: "Profissional", "Profissional"),
+                    MAX_CATALOG_NAME_DISPLAY_LENGTH,
+                )
                 val header = if (current.mode == ConversationMode.RESCHEDULE) "*Novo horário:*" else ""
                 val summary = listOfNotNull(
                     header.takeIf { it.isNotBlank() },

@@ -4,6 +4,7 @@ import android.os.Build
 import com.barberflow.app.data.DataMaintenanceLock
 import androidx.room.withTransaction
 import androidx.sqlite.db.SimpleSQLiteQuery
+import com.barberflow.app.contatos.contactDisplayName
 import com.barberflow.app.conversas.safeConversationName
 import com.barberflow.app.conversation.HumanWaiting
 import com.barberflow.app.conversation.OutboxDispatcher
@@ -388,6 +389,10 @@ class OperationalMessageProcessor(
                 val hasNewOwnerSpeech = eventsAndCarried.any { event ->
                     event.own &&
                         event.timestamp > ownerSpeechCutoff &&
+                        (currentTime - event.timestamp < PAUSE_AUTO_RESUME_MS ||
+                            (oldestAnsweredClient != null &&
+                                event.timestamp <= blindUntil &&
+                                oldestAnsweredClient - event.timestamp < PAUSE_AUTO_RESUME_MS)) &&
                         !isEventSeen(event.eventKey) &&
                         isHumanOwnSpeech(batch.identityHash, event)
                 }
@@ -824,7 +829,12 @@ class OperationalMessageProcessor(
             recordIgnoredInbound(ignoredInbound, currentTime)
             val activeBinding = if (initialBinding.clientId == null) {
                 val provisionalId = UUID.randomUUID().toString()
-                val provisionalName = safeTake(batch.displayLabel.trim(), 40).ifBlank { "Cliente WhatsApp" }
+                val cleanLabel = contactDisplayName(batch.displayLabel)
+                val provisionalName = if (cleanLabel.replace("\u200D", "").isBlank()) {
+                    "Cliente WhatsApp"
+                } else {
+                    safeTake(cleanLabel, 40).trim().ifBlank { "Cliente WhatsApp" }
+                }
                 dao.saveClient(
                     ClientEntity(
                         id = provisionalId,

@@ -58,12 +58,24 @@ class ConversationEngine(private val greeting: String = "Olá!", private val inv
             Step.HUMAN -> Transition(current, "Atendimento humano ativo.")
         }
     }
-    private fun validDate(input: String): Boolean {
-        if (!Regex("\\d{2}/\\d{2}").matches(input)) return false
-        return try {
+    private fun validDate(input: String): Boolean = when {
+        Regex("\\d{2}/\\d{2}").matches(input) -> try {
             java.time.MonthDay.of(input.substring(3).toInt(), input.substring(0, 2).toInt())
             true
-        } catch (_: java.time.DateTimeException) { false }
+        } catch (_: java.time.DateTimeException) {
+            false
+        }
+        Regex("\\d{2}/\\d{2}/\\d{4}").matches(input) -> try {
+            java.time.LocalDate.parse(
+                input,
+                java.time.format.DateTimeFormatter.ofPattern("dd/MM/uuuu")
+                    .withResolverStyle(java.time.format.ResolverStyle.STRICT),
+            )
+            true
+        } catch (_: java.time.DateTimeException) {
+            false
+        }
+        else -> false
     }
     private fun menu(session: Session) = Transition(session.copy(step=Step.SERVICE), "$greeting $menuQuestion", messageKey = "greeting")
     private fun selected(session: Session, reply: String) = Transition(session, reply)

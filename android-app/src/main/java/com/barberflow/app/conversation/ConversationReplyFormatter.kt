@@ -44,10 +44,14 @@ internal fun extractFirstName(raw: String): String? {
     }
 }
 
+/** Remove `*`, `\r`, `\n` e excesso de espaços de valores dinâmicos inseridos em templates/resumos. */
+internal fun sanitizeInlineTemplateValue(raw: String, fallback: String = ""): String =
+    raw.replace("*", "").replace("\r", " ").replace("\n", " ").replace(Regex("\\s+"), " ").trim()
+        .ifEmpty { fallback.replace("*", "").replace("\r", " ").replace("\n", " ").replace(Regex("\\s+"), " ").trim() }
+
 /** Neutraliza `*` em nomes dinâmicos antes de envolver em `*...*` no WhatsApp. */
 internal fun whatsappBold(raw: String, fallback: String = ""): String {
-    val clean = raw.replace("*", "").replace(Regex("\\s+"), " ").trim()
-        .ifEmpty { fallback.replace("*", "").replace(Regex("\\s+"), " ").trim() }
+    val clean = sanitizeInlineTemplateValue(raw, fallback)
     return if (clean.isEmpty()) "" else "*$clean*"
 }
 
@@ -77,15 +81,19 @@ class ConversationReplyFormatter(private val db: AppDatabase) {
         val confirmedClient = db.dao().client(clientId)?.takeIf { it.nameConfirmed }?.name
         val firstName = confirmedClient?.let(::extractFirstName)
         val values = buildMap {
-            confirmedClient?.let { put("client", it) }
+            confirmedClient?.let {
+                sanitizeInlineTemplateValue(it).takeIf(String::isNotEmpty)?.let { clean -> put("client", clean) }
+            }
             firstName?.let { put("name", it) }
             val service = db.dao().service(session.service ?: target?.serviceId.orEmpty())
-            service?.name?.let { put("service", truncateWithEllipsis(it, PersistentConversationCoordinator.MAX_CATALOG_NAME_DISPLAY_LENGTH)) }
+            service?.name?.let {
+                put("service", truncateWithEllipsis(sanitizeInlineTemplateValue(it, "Serviço"), PersistentConversationCoordinator.MAX_CATALOG_NAME_DISPLAY_LENGTH))
+            }
             val effectivePrice = if (target != null) effectivePriceCents(target, service) else service?.priceCents ?: 0L
             formatServicePrice(effectivePrice)?.let { put("price", it) }
             if (session.professional == "qualquer") put("professional", "qualquer profissional disponível")
             else db.dao().professional(session.professional ?: target?.professionalId.orEmpty())?.name?.let {
-                put("professional", truncateWithEllipsis(it, PersistentConversationCoordinator.MAX_CATALOG_NAME_DISPLAY_LENGTH))
+                put("professional", truncateWithEllipsis(sanitizeInlineTemplateValue(it, "Profissional"), PersistentConversationCoordinator.MAX_CATALOG_NAME_DISPLAY_LENGTH))
             }
             date?.let { put("date", it) }
             val time = session.time ?: targetTime?.format(DateTimeFormatter.ofPattern("HH:mm"))
