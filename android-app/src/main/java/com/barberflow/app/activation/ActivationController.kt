@@ -43,6 +43,7 @@ data class ActivationView(
     val expiresAt: Instant? = trialExpiresAt,
     val licenseId: UUID? = trialLicenseId,
     val clockJumpPending: Boolean = false,
+    val storageCorrupted: Boolean = false,
 ) {
     val automationAllowed: Boolean get() = activated
     val trialActive: Boolean get() = activated && plan == ActivationPlan.TRIAL
@@ -113,19 +114,34 @@ fun normalizeActivationInput(raw: String): String {
         ) continue
         cleaned.append(if (isAlternateDash(ch)) '-' else ch)
     }
+    var firstTruncated: String? = null
     var start = 0
     while (start < cleaned.length) {
         var end = start
         while (end < cleaned.length && (isTokenChar(cleaned[end]) || cleaned[end] == '.')) end++
-        if (end > start) tokenIn(cleaned.substring(start, end))?.let { return it }
+        if (end > start) {
+            val candidate = tokenIn(cleaned.substring(start, end))
+            if (candidate != null) {
+                if (hasFullSignature(candidate)) return candidate
+                if (firstTruncated == null) firstTruncated = candidate
+            }
+        }
         start = end + 1
     }
-    return ""
+    return firstTruncated ?: ""
 }
 
-/** Primeiro token `eyJ...` . `payload` . `assinatura` dentro de um bloco só de caracteres de token e pontos. */
+private fun hasFullSignature(token: String): Boolean =
+    token.substringAfterLast('.').length >= SIGNATURE_CHARS
+
+/**
+ * Primeiro token completo (`eyJ...` . `payload` . assinatura de [SIGNATURE_CHARS]) dentro de um bloco
+ * só de caracteres de token e pontos; sem nenhum completo, devolve o primeiro truncado com ao menos
+ * [SIGNATURE_MIN] caracteres de assinatura.
+ */
 private fun tokenIn(block: String): String? {
     val parts = block.split('.')
+    var firstTruncated: String? = null
     for (index in 0..parts.size - 3) {
         val header = parts[index]
         // A primeira ocorrência do prefixo é a única que precisa ser testada: se ela não deixa 10 caracteres,
@@ -134,11 +150,17 @@ private fun tokenIn(block: String): String? {
         if (at < 0 || header.length - at < HEADER_MIN) continue
         val payload = parts[index + 1]
         val signature = parts[index + 2]
-        if (payload.length < PAYLOAD_MIN || signature.length < SIGNATURE_MIN) continue
+        // Se o próximo código veio colado logo após um truncado (quebra de linha removida), a assinatura
+        // anterior termina onde o novo cabeçalho começa.
+        val nextHeader = signature.indexOf(HEADER_START)
+        val sigLen = if (nextHeader in 0 until SIGNATURE_CHARS) nextHeader else signature.length
+        if (payload.length < PAYLOAD_MIN || sigLen < SIGNATURE_MIN) continue
         // Texto colado logo depois ("...assinaturaObrigado"): a assinatura tem tamanho fixo.
-        return "${header.substring(at)}.$payload.${signature.take(SIGNATURE_CHARS)}"
+        val candidate = "${header.substring(at)}.$payload.${signature.take(minOf(sigLen, SIGNATURE_CHARS))}"
+        if (sigLen >= SIGNATURE_CHARS) return candidate
+        if (firstTruncated == null) firstTruncated = candidate
     }
-    return null
+    return firstTruncated
 }
 
 /**
@@ -175,6 +197,7 @@ class ActivationController internal constructor(
         val initialized: Boolean = false,
         val token: String? = null,
         val storageProblem: Boolean = false,
+        val storageCorrupted: Boolean = false,
     )
 
     /** [activeUntil]: vencimento do plano com prazo ATIVO que esta vista mostra; é até aí que o cache vale. [issuedAt]: a emissão dele. */
@@ -218,6 +241,8 @@ class ActivationController internal constructor(
             state = withContext(Dispatchers.IO) {
                 try {
                     State(initialized = true, token = store.read())
+                } catch (_: CorruptedActivationStorageException) {
+                    State(initialized = true, storageProblem = true, storageCorrupted = true)
                 } catch (_: Exception) {
                     State(initialized = true, storageProblem = true)
                 }
@@ -479,7 +504,9 @@ class ActivationController internal constructor(
     private fun compute(current: State, id: UUID?, rawNow: Instant): ActivationView {
         val code = id?.let { runCatching { DeviceCode.format(it) }.getOrNull() }
         if (!current.initialized) return ActivationView(false, code, false, null)
-        if (current.storageProblem) return ActivationView(true, code, false, ActivationProblem.STORAGE)
+        if (current.storageProblem) {
+            return ActivationView(true, code, false, ActivationProblem.STORAGE, storageCorrupted = current.storageCorrupted)
+        }
         val token = current.token
         val isReviewToken = acceptReviewCode &&
             token != null &&

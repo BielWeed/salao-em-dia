@@ -84,6 +84,35 @@ class DeviceCodeTest {
         }
     }
 
+    @Test
+    fun parse_ignoresTypographicDashesAndUnicodeSpaces() {
+        val id = UUID(0x0040_0000_0000_0000L, 1L)
+        val formatted = DeviceCode.format(id)
+        val dashes = listOf(
+            '\u2010', '\u2011', '\u2012', '\u2013', '\u2014', '\u2015',
+            '\u2212', '\uFE58', '\uFE63', '\uFF0D',
+        )
+        for (dash in dashes) {
+            val label = "dash U+%04X".format(dash.code)
+            assertEquals(label, id, DeviceCode.parse(formatted.replace('-', dash)))
+        }
+        val spaces = listOf('\u00A0', '\u2007', '\u202F')
+        for (space in spaces) {
+            val label = "space U+%04X".format(space.code)
+            assertEquals(label, id, DeviceCode.parse(formatted.replace('-', space)))
+        }
+        val mixed = formatted.lowercase()
+            .replaceFirst('-', '\u2011')
+            .replaceFirst('-', '\u2013')
+            .replaceFirst('-', '\u202F')
+            .replaceFirst('-', '\u2007')
+            .replace('0', 'o')
+            .replace('1', 'l')
+        assertEquals(id, DeviceCode.parse("\u202F$mixed\u2007"))
+        assertNull(DeviceCode.parse("*${formatted.replace('-', '\u2011')}*"))
+        assertNull(DeviceCode.parse("~${formatted.replace('-', '\u202F')}~"))
+    }
+
     private fun rawOf(id: UUID): String = DeviceCode.format(id).replace("-", "")
 
     /** Os ids da prova exaustiva: o dourado + 20 fixos (inclui extremos). */

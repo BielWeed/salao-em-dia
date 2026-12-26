@@ -301,7 +301,14 @@ private fun readActivationLicenseStatus(context: Context): RobotLicenseRead =
             activation.initialize()
             val view = activation.view()
             when (view.problem) {
-                ActivationProblem.STORAGE, ActivationProblem.NO_DEVICE_ID -> {
+                ActivationProblem.STORAGE -> if (view.storageCorrupted) {
+                    Log.w("KeepAlive", "ativação corrompida (${view.problem})")
+                    RobotLicenseRead.INVALID
+                } else {
+                    Log.w("KeepAlive", "licença ilegível (${view.problem}), mantendo o vigia")
+                    RobotLicenseRead.UNREADABLE
+                }
+                ActivationProblem.NO_DEVICE_ID -> {
                     Log.w("KeepAlive", "licença ilegível (${view.problem}), mantendo o vigia")
                     RobotLicenseRead.UNREADABLE
                 }

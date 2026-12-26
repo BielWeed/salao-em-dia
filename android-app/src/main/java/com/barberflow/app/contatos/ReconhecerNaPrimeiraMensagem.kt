@@ -7,6 +7,7 @@ import com.barberflow.app.data.ClientEntity
 import com.barberflow.app.data.InboundEventEntity
 import com.barberflow.app.data.MessagingBindingEntity
 import com.barberflow.app.data.OutboxEntity
+import com.barberflow.app.messaging.safeTake
 import java.util.concurrent.CancellationException
 
 private const val ROTULO_MAX = 120
@@ -240,7 +241,7 @@ internal suspend fun reconhecerNaPrimeiraMensagem(
     val chave = contactNameKey(label)
     val dao = db.dao()
     val clientes = db.clientesDao()
-    val mostrado = label.take(ROTULO_MAX)
+    val mostrado = safeTake(label, ROTULO_MAX)
 
     val comEsteNome = clientes.contactPreBlocks().filter { contactNameKey(it.displayLabel) == chave }
     if (comEsteNome.isNotEmpty()) {
@@ -363,7 +364,7 @@ internal suspend fun bloquearAoMudarRotulo(
     onPendingConfirmations: (clientId: String?, confirmations: List<OutboxEntity>) -> Unit = { _, _ -> },
 ): Boolean {
     if (atual.blocked) return false
-    val mostrado = novoRotulo.take(ROTULO_MAX)
+    val mostrado = safeTake(novoRotulo, ROTULO_MAX)
     if (!isMatchableLabel(mostrado)) return false
     val keyNova = contactNameKey(mostrado)
     if (keyNova == contactNameKey(atual.displayLabel)) return false
@@ -549,7 +550,7 @@ private fun numeroConfirmaCliente(numero: NumeroContato, telefoneCliente: String
  */
 internal suspend fun lerAgendaParaReconhecer(db: AppDatabase, id: String, label: String): LeituraContatos? {
     val fonte = FonteDeContatos.atual ?: return null
-    val mostrado = label.take(ROTULO_MAX)
+    val mostrado = safeTake(label, ROTULO_MAX)
     if (!isMatchableLabel(mostrado)) return null
     val atual = db.dao().messagingBinding(id)
     val chave = contactNameKey(mostrado)

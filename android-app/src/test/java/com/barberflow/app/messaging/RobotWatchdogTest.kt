@@ -17,6 +17,8 @@ import com.barberflow.app.activation.ActivationResult
 import com.barberflow.app.activation.ActivationRuntime
 import com.barberflow.app.activation.ActivationStorageException
 import com.barberflow.app.activation.ActivationStore
+import com.barberflow.app.activation.CorruptedActivationStorageException
+import com.barberflow.app.activation.FileActivationStore
 import com.barberflow.app.activation.MemoryActivationStore
 import com.barberflow.app.activation.MemoryClockStore
 import com.barberflow.app.activation.TestKeys
@@ -1355,6 +1357,71 @@ class RobotWatchdogTest {
             ActivationRuntime.resetForTest()
             RobotWatchdog.cancel(context)
             keysDir.deleteRecursively()
+        }
+    }
+
+    @Test fun `corrupted activation file stops robot and raises ATIVACAO while transient IO stays UNREADABLE`() {
+        val tempDir = File(context.cacheDir, "wd-corrupted-${System.nanoTime()}").apply { mkdirs() }
+        val transientStore = object : ActivationStore {
+            override fun read(): String? = throw ActivationStorageException()
+            override fun write(value: String) = Unit
+            override fun clear() = Unit
+        }
+        val corruptedStore = object : ActivationStore {
+            override fun read(): String? = throw CorruptedActivationStorageException()
+            override fun write(value: String) = Unit
+            override fun clear() = Unit
+        }
+        try {
+            val state = RobotWatchState(context)
+            val appShadow = shadowOf(RuntimeEnvironment.getApplication())
+            MessagingSettings(context).setListenerConnected(true)
+            robotLicenseProvider = ::readLicenseFromActivation
+
+            // 1) Falha transitória de I/O continua UNREADABLE (não para nem avisa ATIVACAO).
+            ActivationRuntime.setForTest(ActivationController(transientStore, LicenseVerifier(emptyMap())) { UUID.randomUUID() })
+            assertEquals(RobotLicenseRead.UNREADABLE, readRobotLicenseStatus(context))
+            assertTrue(readLicenseFromActivation(context))
+
+            // 2) Corrupção permanente (via exceção e via FileActivationStore real vazio / UTF-8 inválido) vira INVALID.
+            val emptyFile = File(tempDir, "empty-activation.v1").apply { writeBytes(ByteArray(0)) }
+            val badUtf8File = File(tempDir, "bad-utf8-activation.v1").apply { writeBytes(byteArrayOf(0xC3.toByte(), 0x28)) }
+            for ((name, store) in listOf(
+                "exceção corrompida" to corruptedStore,
+                "arquivo vazio" to FileActivationStore(emptyFile),
+                "UTF-8 inválido" to FileActivationStore(badUtf8File),
+            )) {
+                ActivationRuntime.setForTest(ActivationController(store, LicenseVerifier(emptyMap())) { UUID.randomUUID() })
+                assertEquals(name, RobotLicenseRead.INVALID, readRobotLicenseStatus(context))
+                assertFalse(name, readLicenseFromActivation(context))
+            }
+
+            // 3) Com corrupção permanente, RobotWatchdog.run para o serviço, cancela o vigia e avisa ATIVACAO.
+            ActivationRuntime.setForTest(ActivationController(corruptedStore, LicenseVerifier(emptyMap())) { UUID.randomUUID() })
+            RobotWatchdog.arm(context)
+            RobotWatchdog.run(context)
+            assertEquals(RobotAlertKind.ATIVACAO.name, state.activeAlertKind)
+            assertEquals(
+                RobotAlerts.TEXT_ATIVACAO,
+                requireNotNull(alert()).extras.getCharSequence(Notification.EXTRA_BIG_TEXT).toString(),
+            )
+            assertTrue(state.keepAliveStoppedForLicense)
+            assertFalse(state.keepAliveStoppedForUnconfirmedClock)
+            assertTrue(alarms().isEmpty())
+            assertNotNull("vigia para o modo robô ligado em corrupção", appShadow.nextStoppedService)
+
+            // 4) KeepAlive.reconcile também trata corrupção como INVALID (marca parado por licença e para serviço).
+            state.keepAliveStoppedForLicense = false
+            starts.clear()
+            KeepAlive.reconcile(context)
+            assertTrue(state.keepAliveStoppedForLicense)
+            assertTrue(starts.isEmpty())
+            assertNotNull("reconcile para o modo robô ligado em corrupção", appShadow.nextStoppedService)
+        } finally {
+            KeepAlive.resetPendingForTest()
+            ActivationRuntime.resetForTest()
+            RobotWatchdog.cancel(context)
+            tempDir.deleteRecursively()
         }
     }
 }

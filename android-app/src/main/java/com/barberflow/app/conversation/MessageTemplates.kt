@@ -1,6 +1,7 @@
 package com.barberflow.app.conversation
 
 import com.barberflow.app.messaging.WHATSAPP_NON_TEXT_EXACT_BODIES
+import com.barberflow.app.messaging.safeTake
 import java.text.Normalizer
 import java.util.Locale
 
@@ -146,7 +147,7 @@ object MessageTemplates {
         }
         // Tag-bearing factory bodies (promoted frozen copy) must never leak braces when a value is missing.
         val chosen = prepare(candidate) ?: prepare(default) ?: ""
-        return token.replace(chosen) { values.getValue(it.groupValues[1]).take(240) }
+        return token.replace(chosen) { safeTake(values.getValue(it.groupValues[1]), 240) }
     }
 }
 

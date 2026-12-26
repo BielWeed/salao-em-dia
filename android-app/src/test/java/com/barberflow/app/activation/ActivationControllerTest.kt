@@ -761,4 +761,75 @@ class ActivationControllerTest {
         assertEquals(ActivationResult.ACTIVATED, garbagePlay.activate(review.token))
         assertEquals(review.token, garbageStore.value)
     }
+
+    @Test fun corruptedStorageException_setsStorageCorrupted_whileIoFailureDoesNot() = runBlocking {
+        var failure: Exception? = CorruptedActivationStorageException()
+        var value: String? = null
+        val store = object : ActivationStore {
+            override fun read(): String? {
+                failure?.let { throw it }
+                return value
+            }
+            override fun write(value: String) {
+                failure = null
+            }
+            override fun clear() = Unit
+        }
+        val c = controller(store)
+        c.initialize()
+        assertEquals(ActivationProblem.STORAGE, c.view().problem)
+        assertTrue(c.view().storageCorrupted)
+        assertFalse(c.view().automationAllowed)
+
+        // Falha transitória de I/O continua STORAGE, mas não marca corrupção permanente.
+        failure = ActivationStorageException()
+        c.initialize()
+        assertEquals(ActivationProblem.STORAGE, c.view().problem)
+        assertFalse(c.view().storageCorrupted)
+        assertFalse(c.view().automationAllowed)
+
+        // Quando volta a ler conteúdo válido, ambos os sinais somem.
+        failure = null
+        value = validToken()
+        c.initialize()
+        assertTrue(c.view().automationAllowed)
+        assertNull(c.view().problem)
+        assertFalse(c.view().storageCorrupted)
+    }
+
+    @Test fun normalize_prefersFullTokenAfterTruncatedToken() = runBlocking {
+        val valid = validToken()
+        val otherValid = keys.issuer(issuedAt = Instant.parse("2027-01-01T00:00:00Z")).issue(device)
+        val parts = valid.split('.')
+        val truncated30 = "${parts[0]}.${parts[1]}.${parts[2].take(30)}"
+        val truncated76 = "${parts[0]}.${parts[1]}.${parts[2].take(76)}"
+        val truncated10 = "${parts[0]}.${parts[1]}.${parts[2].take(10)}"
+
+        assertEquals("mesmo bloco com ponto", otherValid, normalizeActivationInput("$truncated30.$otherValid"))
+        assertEquals("quebra de linha após truncado de 30", otherValid, normalizeActivationInput("$truncated30\n$otherValid"))
+        assertEquals("quebra de linha após truncado de 76", otherValid, normalizeActivationInput("$truncated76\n$otherValid"))
+        assertEquals("quebra de linha após truncado de 10", otherValid, normalizeActivationInput("$truncated10\n$otherValid"))
+        assertEquals("blocos separados", otherValid, normalizeActivationInput("antigo: $truncated30; novo: $otherValid"))
+        assertEquals("dois completos mantêm o primeiro", valid, normalizeActivationInput("$valid\n$otherValid"))
+
+        val store = FakeStore()
+        val c = controller(store)
+        c.initialize()
+        assertEquals(ActivationResult.ACTIVATED, c.activate("antigo: $truncated76\n\nnovo: $otherValid"))
+        assertEquals(otherValid, store.value)
+        assertTrue(c.view().automationAllowed)
+    }
+
+    @Test fun normalize_keepsFirstTruncatedWhenNoFullTokenExists() {
+        val header = "eyJhbGciOiJFUzI1NiIsAA"
+        val payload = "BBBBBBBBBB"
+        val truncated30 = "$header.$payload.${"C".repeat(30)}"
+        val truncated50 = "$header.$payload.${"D".repeat(50)}"
+
+        assertEquals(truncated30, normalizeActivationInput(truncated30))
+        assertEquals(truncated30, normalizeActivationInput("a: $truncated30; b: $truncated50"))
+        assertEquals(truncated30, normalizeActivationInput("$truncated30.$truncated50"))
+        assertEquals("${truncated30}Obrigado", normalizeActivationInput("${truncated30}Obrigado"))
+        assertEquals(truncated30, normalizeActivationInput("$truncated30${header}"))
+    }
 }

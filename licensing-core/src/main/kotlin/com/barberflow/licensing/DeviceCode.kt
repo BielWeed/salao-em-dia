@@ -92,15 +92,18 @@ object DeviceCode {
     }
 
     /**
-     * Lê um código do aparelho digitado ou colado. Ignora hífens, espaços (inclusive NBSP e quebras
-     * de linha), caracteres invisíveis de formatação (ex.: espaço de largura zero) e
-     * maiúsculas/minúsculas; aceita O como 0 e I/L como 1. Devolve null se o tamanho, o alfabeto,
-     * os bits de preenchimento ou a conferência estiverem errados.
+     * Lê um código do aparelho digitado ou colado. Ignora hífens (inclusive traços tipográficos),
+     * espaços (inclusive NBSP, espaços Unicode e quebras de linha), caracteres invisíveis de
+     * formatação (ex.: espaço de largura zero) e maiúsculas/minúsculas; aceita O como 0 e I/L como
+     * 1. Devolve null se o tamanho, o alfabeto, os bits de preenchimento ou a conferência estiverem
+     * errados.
      */
     fun parse(text: String): UUID? {
         val cleaned = StringBuilder(TOTAL_LENGTH)
         for (ch in text) {
-            if (ch == '-' || ch == ' ' || ch.isWhitespace() || ch.category == CharCategory.FORMAT) continue
+            if (ch == '-' || isAlternateDash(ch) || ch.isWhitespace() || Character.isSpaceChar(ch) ||
+                ch.category == CharCategory.FORMAT
+            ) continue
             if (cleaned.length >= TOTAL_LENGTH) return null
             // Só a-z ASCII: uppercaseChar() transformaria 'ı' (i turco sem ponto) em 'I' e o aceitaria.
             val upper = if (ch in 'a'..'z') (ch.code - 32).toChar() else ch
@@ -133,6 +136,9 @@ object DeviceCode {
         val value128 = padded.shiftRight(2)
         return UUID(value128.shiftRight(64).toLong(), value128.toLong())
     }
+
+    private fun isAlternateDash(ch: Char): Boolean =
+        ch in '\u2010'..'\u2015' || ch == '\u2212' || ch == '\uFE58' || ch == '\uFE63' || ch == '\uFF0D'
 
     private fun toBytes(id: UUID): ByteArray =
         ByteBuffer.allocate(16).putLong(id.mostSignificantBits).putLong(id.leastSignificantBits).array()

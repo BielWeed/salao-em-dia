@@ -2,6 +2,7 @@ package com.barberflow.app.contatos
 
 import android.content.Context
 import androidx.room.Room
+import androidx.room.withTransaction
 import androidx.test.core.app.ApplicationProvider
 import com.barberflow.app.clientesconversas.ClientesAcoes
 import com.barberflow.app.conversation.ConversationMenuEntity
@@ -2279,5 +2280,59 @@ class ReconhecerNaPrimeiraMensagemTest {
         assertFalse(isContactPreBlock(bloqueada))
         assertNull("marcador consumido", bindings.get(marcadorId))
         assertEquals("marcador sem mudança de chave não lê agenda", 0, fonte.chamadas)
+    }
+
+    @Test fun `label truncation to 120 chars never splits a surrogate pair in recognition helpers`() = runBlocking {
+        val chat3 = "wa:" + "c".repeat(64)
+        val chat4 = "wa:" + "d".repeat(64)
+
+        // 1) reconhecerNaPrimeiraMensagem: emoji na fronteira 119..120 é removido inteiro e casa com marcador de 119 chars.
+        val nome119 = "A".repeat(119)
+        marcador("lookup-emoji-119", nome119)
+        val reconheceu119 = db.withTransaction {
+            reconhecerNaPrimeiraMensagem(db, chat, "$nome119😎", clock, atual = null, agenda = null)
+        }
+        assertTrue(reconheceu119)
+        val gravada119 = requireNotNull(bindings.get(chat))
+        assertEquals(nome119, gravada119.displayLabel)
+        assertFalse(gravada119.displayLabel.any { it.isHighSurrogate() || it.isLowSurrogate() })
+
+        // Controle: emoji que cabe inteiro (118 + 2 = 120 UTF-16) é preservado.
+        val nomeComEmoji = "A".repeat(118) + "😎"
+        marcador("lookup-emoji-120", nomeComEmoji)
+        val reconheceu120 = db.withTransaction {
+            reconhecerNaPrimeiraMensagem(db, chat2, "${nomeComEmoji}Z", clock, atual = null, agenda = null)
+        }
+        assertTrue(reconheceu120)
+        assertEquals(nomeComEmoji, requireNotNull(bindings.get(chat2)).displayLabel)
+
+        // 2) bloquearAoMudarRotulo: não deixa surrogate órfão ao cortar o novo rótulo em 120 chars.
+        val nomeMudar = "B".repeat(119)
+        marcador("lookup-mudar-emoji", nomeMudar)
+        val atual = MessagingBindingEntity(
+            conversationId = chat3,
+            displayLabel = "Outro",
+            clientId = null,
+            paused = false,
+            lastSeenAt = clock - 1_000L,
+            automationSince = clock - 2_000L,
+            lastProcessedAt = clock - 1_000L,
+        )
+        db.dao().saveMessagingBinding(atual)
+        val bloqueou = db.withTransaction {
+            bloquearAoMudarRotulo(db, atual, "$nomeMudar😎", clock)
+        }
+        assertTrue(bloqueou)
+        val gravada3 = requireNotNull(bindings.get(chat3))
+        assertTrue(gravada3.blocked)
+        assertEquals(nomeMudar, gravada3.displayLabel)
+        assertFalse(gravada3.displayLabel.any { it.isHighSurrogate() || it.isLowSurrogate() })
+
+        // 3) lerAgendaParaReconhecer: corta em 119 sem partir o emoji e encontra o cliente dos contatos.
+        val nomeAgenda = "C".repeat(119)
+        contato("c-emoji", nomeAgenda, OrigemCliente.Contatos(nomeAgenda))
+        agenda(celular(nomeAgenda))
+        val leitura = lerAgendaParaReconhecer(db, chat4, "$nomeAgenda😎")
+        assertTrue("emoji partido quebraria contactNameKey e impediria ler a agenda", leitura is LeituraContatos.Lidos)
     }
 }

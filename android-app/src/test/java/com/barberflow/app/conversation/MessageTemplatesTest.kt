@@ -131,4 +131,12 @@ class MessageTemplatesTest {
         assertTrue(MessageTemplates.validate("greeting", "📍 Endereço: Rua das Flores, 123"))
         assertTrue(MessageTemplates.validate("greeting", "Olá! *Bem-vindo* ✂️"))
     }
+    @Test fun `render never splits surrogate pairs at the 240 char limit`() {
+        val cutBeforeEmoji = MessageTemplates.render("greeting", "Oi {{client}}!", mapOf("client" to "a".repeat(239) + "😎"))
+        assertEquals("Oi ${"a".repeat(239)}!", cutBeforeEmoji)
+        assertFalse(cutBeforeEmoji.any { it.isHighSurrogate() || it.isLowSurrogate() })
+
+        val keepsFullEmoji = MessageTemplates.render("greeting", "Oi {{client}}!", mapOf("client" to "a".repeat(238) + "😎"))
+        assertEquals("Oi ${"a".repeat(238)}😎!", keepsFullEmoji)
+    }
 }
