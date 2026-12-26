@@ -1206,6 +1206,46 @@ class OperationalMessageProcessorTest {
             )
             assertEquals(0, prefs.getInt("op_failures", 0))
             assertTrue(settings.lastDiagnostic.contains("adiantado", ignoreCase = true))
+            assertEquals(OperationalMessageProcessor.FUTURE_TIMESTAMP_SILENCE_REASON, settings.lastDiagnostic)
+            assertFalse(settings.lastDiagnostic.contains(skewedBatch.displayLabel))
+        } finally {
+            settings.setListenerConnected(false)
+            settings.clearLocalData()
+        }
+    }
+
+    @Test fun `finalizeOperationalAttempt omits displayLabel from diagnostic when future skew exhausts`() = runBlocking {
+        val settings = MessagingSettings(context).apply {
+            setListenerConnected(false)
+            clearLocalData()
+            operationalEnabled = true
+            paused = false
+            setListenerConnected(true)
+            diagnostic("Nenhum evento")
+        }
+        try {
+            val privateBatch = OperationalBatch(
+                identityHash = chat,
+                identitySource = OperationalIdentitySource.SHORTCUT,
+                displayLabel = "Maria Silva",
+                events = listOf(event("fin-skew-lgpd", "1", time = clock + 800L)),
+            )
+            assertNull(
+                finalizeOperationalAttempt(
+                    result = null,
+                    work = QueuedOperationalWork(
+                        privateBatch,
+                        "k-skew-lgpd",
+                        skewAttempt = OperationalEventDispatcher.MAX_SKEW_RETRIES,
+                    ),
+                    settings = settings,
+                    canRetry = { true },
+                    findPendingRetryAt = { null },
+                    futureSkewRetryAt = clock + 850L,
+                ),
+            )
+            assertEquals(OperationalMessageProcessor.FUTURE_TIMESTAMP_SILENCE_REASON, settings.lastDiagnostic)
+            assertFalse(settings.lastDiagnostic.contains("Maria Silva"))
         } finally {
             settings.setListenerConnected(false)
             settings.clearLocalData()

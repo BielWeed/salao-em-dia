@@ -61,6 +61,9 @@ internal object RobotWatchdog {
     /** Costura de teste: relógio usado pelo vigia (sinal de vida e expiração da janela de cegueira). */
     @Volatile internal var clock: () -> Long = System::currentTimeMillis
 
+    /** Costura de teste: rodada da licença (grava maior instante já visto e dispara lembretes). */
+    @Volatile internal var licenseRoundRunner: (Context) -> ActivationView? = ::runLicenseRound
+
     private fun pendingIntent(context: Context, flags: Int): PendingIntent? =
         PendingIntent.getBroadcast(
             context,
@@ -150,6 +153,7 @@ internal object RobotWatchdog {
     fun run(context: Context, expectedTickAt: Long? = null, countsAsRound: Boolean = true) {
         val app = context.applicationContext
         var robotActive = false
+        var firstLicenseRoundView: ActivationView? = null
         try {
             val currentTime = clock()
             val watchState = RobotWatchState(app, now = clock)
@@ -191,7 +195,11 @@ internal object RobotWatchdog {
                 // do limite da hora volta sozinha: ali o robô ficaria calado sem licença e sem aviso, então avisa.
                 // Teste grátis ou plano pago que acabou tem aviso próprio: "não está ativado" seria mentira.
                 val shouldAlert = !settings.paused || settings.pausedOnlyForHourlyLimit()
-                val view = if (shouldAlert) licenseRound(app) else null
+                val view = if (shouldAlert) {
+                    licenseRound(app).also { firstLicenseRoundView = it }
+                } else {
+                    null
+                }
                 // A dona pode ter ativado o aparelho durante licenseRound: confere de novo antes de avisar e desligar.
                 if (!robotLicenseProvider(app)) {
                     if (shouldAlert) {
@@ -259,7 +267,9 @@ internal object RobotWatchdog {
             Log.w(TAG, "rodada do vigia falhou: ${error.javaClass.simpleName}")
         }
         if (robotActive) {
-            licenseRound(app)
+            if (firstLicenseRoundView == null) {
+                licenseRound(app)
+            }
             // Fora de qualquer trava e isolado em try/catch: uma falha de atualização nunca derruba o vigia.
             try {
                 UpdateBackgroundCheck.runIfDue(app)
@@ -291,7 +301,9 @@ internal object RobotWatchdog {
      * lembrete único (teste grátis a 2 dias ou plano pago a 5 dias). Devolve a vista da ativação (para o chamador
      * saber se o teste ou plano acabou) ou `null` se não deu para ler. Nunca lança.
      */
-    private fun licenseRound(app: Context): ActivationView? = try {
+    private fun licenseRound(app: Context): ActivationView? = licenseRoundRunner(app)
+
+    private fun runLicenseRound(app: Context): ActivationView? = try {
         runBlocking {
             val activation = ActivationRuntime.get(app)
             activation.initialize()

@@ -456,8 +456,7 @@ internal suspend fun finalizeOperationalAttempt(
             if (onFutureSkewExhausted != null) {
                 onFutureSkewExhausted()
             } else if (work.batch.events.any { !it.own && !it.media }) {
-                val label = work.batch.displayLabel.trim().ifBlank { "Conversa" }
-                settings.diagnostic("${OperationalMessageProcessor.FUTURE_TIMESTAMP_SILENCE_REASON} ($label)")
+                settings.diagnostic(OperationalMessageProcessor.FUTURE_TIMESTAMP_SILENCE_REASON)
             }
         }
         return null
@@ -544,6 +543,7 @@ internal fun lookupTrayNotification(
 class WhatsAppNotificationService : NotificationListenerService() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val events = Channel<Pair<IncomingMessage, Notification>>(32)
+    private val observationUpdates = Channel<String>(Channel.CONFLATED)
     private val settings by lazy { MessagingSettings(this) }
     private val dispatcherLock = Any()
     @Volatile private var operationalDispatcher: OperationalEventDispatcher? = null
@@ -556,6 +556,7 @@ class WhatsAppNotificationService : NotificationListenerService() {
     }
     @Volatile private var serviceDestroyed = false
     @Volatile private var fatalPauseFailed = false
+    @Volatile private var pendingQueuePauseJob: Job? = null
     internal var databaseProvider: (() -> AppDatabase)? = null
     private val db by lazy { databaseProvider?.invoke() ?: AppDatabase.open(this) }
     internal var replyPacing: ReplyPacing = ReplyPacing.Default
@@ -649,6 +650,16 @@ class WhatsAppNotificationService : NotificationListenerService() {
         dispatcher?.close()
     }
 
+    /** Costura de teste: aguarda o fim da pausa assíncrona disparada por erro de fila operacional. */
+    internal fun awaitQueuePauseForTest(timeoutMs: Long = 5_000L) {
+        val job = checkNotNull(pendingQueuePauseJob) { "pausa assíncrona por erro de fila não foi agendada" }
+        val deadline = System.currentTimeMillis() + timeoutMs
+        while (!job.isCompleted) {
+            check(System.currentTimeMillis() < deadline) { "pausa assíncrona por erro de fila não terminou" }
+            Thread.sleep(10)
+        }
+    }
+
     private fun readActiveNotificationsOrNull(): Array<StatusBarNotification>? = try {
         val provider = activeNotificationsProvider
         if (provider != null) provider() else activeNotifications
@@ -725,19 +736,16 @@ class WhatsAppNotificationService : NotificationListenerService() {
     }
 
     /**
-     * Entrega o aviso que a trava de segurança deixou gravado (3 falhas, limite da hora, fim da pausa) FORA dela.
-     * Nunca lança e nunca faz I/O de banco na thread do callback: para pausa da hora, deixa o sinal no disco até
-     * [deliverPendingAlertSuspend] rodar em [scope] (evita perder o aviso se onDestroy cancelar antes do início).
+     * Entrega o aviso que a trava de segurança deixou gravado (3 falhas, limite da hora, fim da pausa) FORA dela
+     * e fora da thread principal: só agenda em [scope] quando há sinal gravado no disco, evitando trava operacional,
+     * `commit()`, criação de canal, `notify()` ou leitura de banco no callback do sistema. Se `onDestroy` cancelar
+     * antes da corrotina começar, o sinal permanece no disco para a próxima reconexão ou rodada do vigia.
      */
     private fun deliverPendingAlert() {
         if (serviceDestroyed) return
         try {
-            val signal = settings.takeNonHourlyAlertSignal()
-            if (signal != null) {
-                RobotAlerts(applicationContext).deliverSignal(settings, signal)
-            } else if (settings.peekAlertSignal() is AlertSignal.HourlyPause) {
-                scope.launch { deliverPendingAlertSuspend() }
-            }
+            if (!settings.hasAlertSignalStored) return
+            scope.launch(Dispatchers.IO) { deliverPendingAlertSuspend() }
         } catch (error: RuntimeException) {
             Log.w("BarberFlow", "Aviso do robô não entregue: ${error.javaClass.simpleName}")
         }
@@ -1081,6 +1089,15 @@ class WhatsAppNotificationService : NotificationListenerService() {
             operationalDispatcher = createOperationalDispatcher()
         }
         DataMaintenanceLock.addMaintenanceHook(maintenanceResetHook)
+        scope.launch(Dispatchers.IO) {
+            for (observation in observationUpdates) {
+                try {
+                    settings.recordNotificationObservation(observation)
+                } catch (error: RuntimeException) {
+                    Log.w("BarberFlow", "Observação de notificação não gravada: ${error.javaClass.simpleName}")
+                }
+            }
+        }
         scope.launch {
             for ((message, notification) in events) {
                 try {
@@ -1221,21 +1238,24 @@ class WhatsAppNotificationService : NotificationListenerService() {
                 // Destruído no meio do caminho: teardown normal, não é falha da fila.
                 if (serviceDestroyed) return
                 if (dispatcher == null || dispatcher.isClosed) {
-                    try {
-                        if (!settings.paused || settings.pausedOnlyForHourlyLimit()) {
-                            val wasRunning = settings.pauseForSafety()
-                            if (wasRunning) {
-                                settings.diagnostic("Pausado: fila operacional indisponível.")
-                                // Pausa de segurança que a dona não fez: avisa. Já fora da trava (o setter terminou).
-                                RobotAlerts(applicationContext).raise(RobotAlertKind.FALHAS) {
-                                    settings.alertStillApplies(RobotAlertKind.FALHAS)
+                    pendingQueuePauseJob = scope.launch(Dispatchers.IO) {
+                        if (serviceDestroyed) return@launch
+                        try {
+                            if (!settings.paused || settings.pausedOnlyForHourlyLimit()) {
+                                val wasRunning = settings.pauseForSafety()
+                                if (wasRunning) {
+                                    settings.diagnostic("Pausado: fila operacional indisponível.")
+                                    // Pausa de segurança que a dona não fez: avisa. Já fora da trava (o setter terminou).
+                                    RobotAlerts(applicationContext).raise(RobotAlertKind.FALHAS) {
+                                        settings.alertStillApplies(RobotAlertKind.FALHAS)
+                                    }
                                 }
                             }
+                        } catch (_: RuntimeException) {
+                            fatalPauseFailed = true
+                            clearListenerConnectedIfCurrent()
+                            Log.e("BarberFlow", "Não foi possível persistir a pausa; serviço interrompido.")
                         }
-                    } catch (_: RuntimeException) {
-                        fatalPauseFailed = true
-                        clearListenerConnectedIfCurrent()
-                        Log.e("BarberFlow", "Não foi possível persistir a pausa; serviço interrompido.")
                     }
                 } else {
                     settings.diagnostic("Fila operacional momentaneamente cheia; novas mensagens serão reavaliadas.")
@@ -1250,7 +1270,7 @@ class WhatsAppNotificationService : NotificationListenerService() {
             null
         }
         if (value.notification.flags and Notification.FLAG_GROUP_SUMMARY == 0) {
-            settings.recordNotificationObservation(NotificationParser.observation(value.notification, parsed))
+            observationUpdates.trySend(NotificationParser.observation(value.notification, parsed))
         }
         if (parsed == null) return
         if (events.trySend(parsed to value.notification).isFailure) {
@@ -1282,6 +1302,7 @@ class WhatsAppNotificationService : NotificationListenerService() {
         }
         cancelTraySweep()
         events.close()
+        observationUpdates.close()
         dispatcher?.close()
         scope.cancel()
         clearListenerConnectedIfCurrent()

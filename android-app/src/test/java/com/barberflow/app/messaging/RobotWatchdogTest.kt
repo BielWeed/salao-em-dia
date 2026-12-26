@@ -1118,4 +1118,50 @@ class RobotWatchdogTest {
             keysDir.deleteRecursively()
         }
     }
+
+    @Test fun `run invokes licenseRound only once when license recovers during the first call`() {
+        val originalRunner = RobotWatchdog.licenseRoundRunner
+        var licenseRoundCalls = 0
+        var licenseReads = 0
+        RobotWatchdog.licenseRoundRunner = { ctx ->
+            licenseRoundCalls++
+            originalRunner(ctx)
+        }
+        try {
+            RobotWatchdog.arm(context)
+            // 1ª leitura vê sem licença (entra no primeiro licenseRound); 2ª já vê licença ativa.
+            robotLicenseProvider = { ++licenseReads >= 2 }
+
+            RobotWatchdog.run(context)
+
+            assertEquals("licenseRound deve ser reutilizado sem segunda chamada", 1, licenseRoundCalls)
+            assertNull("licença voltou antes de avisar: sem alerta de ativação", alert())
+            assertEquals("rodada normal continua executando", 1, rebinds)
+            assertEquals("vigia segue armado", 1, alarms().size)
+        } finally {
+            RobotWatchdog.licenseRoundRunner = originalRunner
+        }
+    }
+
+    @Test fun `run invokes licenseRound again when the first call returns null and license recovers`() {
+        val originalRunner = RobotWatchdog.licenseRoundRunner
+        var licenseRoundCalls = 0
+        var licenseReads = 0
+        RobotWatchdog.licenseRoundRunner = { ctx ->
+            licenseRoundCalls++
+            if (licenseRoundCalls == 1) null else originalRunner(ctx)
+        }
+        try {
+            RobotWatchdog.arm(context)
+            robotLicenseProvider = { ++licenseReads >= 2 }
+
+            RobotWatchdog.run(context)
+
+            assertEquals("primeiro retorno nulo não impede a chamada final após recuperação", 2, licenseRoundCalls)
+            assertNull(alert())
+            assertEquals(1, rebinds)
+        } finally {
+            RobotWatchdog.licenseRoundRunner = originalRunner
+        }
+    }
 }

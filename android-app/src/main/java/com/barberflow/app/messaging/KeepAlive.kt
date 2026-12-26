@@ -120,9 +120,13 @@ object KeepAlive {
                 watchState.keepAliveStartRefused = false
             } else if (markRefused) {
                 val settings = MessagingSettings(app)
+                // Lê o estado sem `operationalLock` para não aninhar `startStopLock -> operationalLock -> BLIND_LOCK`
+                // nem disparar liberação horária com `.commit()` na thread principal; lê o limite da hora antes de
+                // `pausedAsStored` para não perder uma expiração concorrente.
+                val hourlyPause = settings.pausedOnlyForHourlyLimitAsStored
                 watchState.keepAliveStartRefused =
                     enabled() && settings.operationalEnabled &&
-                    (!settings.paused || settings.pausedOnlyForHourlyLimit())
+                    (!settings.pausedAsStored || hourlyPause)
             }
         }
     }

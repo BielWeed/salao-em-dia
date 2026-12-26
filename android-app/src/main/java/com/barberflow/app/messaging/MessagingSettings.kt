@@ -80,6 +80,12 @@ class MessagingSettings(
      */
     internal val pausedAsStored: Boolean get() = preferences.getBoolean("paused", true)
 
+    /**
+     * `pausedOnlyForHourlyLimit()` como está gravado, SEM pegar `operationalLock` e sem gravar nada:
+     * evita aninhar `startStopLock -> operationalLock` e liberar pausa vencida com `.commit()` na thread principal.
+     */
+    internal val pausedOnlyForHourlyLimitAsStored: Boolean get() = isPausedForGlobalHourlyLimit()
+
     var testRepliesEnabled: Boolean
         get() = preferences.getBoolean("test_replies", false)
         set(value) = synchronized(operationalLock) {
@@ -147,6 +153,9 @@ class MessagingSettings(
             else -> null
         }
     }
+
+    /** Indica se há sinal de aviso gravado no disco, sem pegar a trava operacional nem gravar nada. */
+    internal val hasAlertSignalStored: Boolean get() = preferences.contains(KEY_ALERT_SIGNAL)
 
     /** Lê o sinal pendente sem consumi-lo (usado para não perder pausa da hora em corrida com onDestroy). */
     internal fun peekAlertSignal(): AlertSignal? = synchronized(operationalLock) {

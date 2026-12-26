@@ -7,7 +7,9 @@ import android.app.Notification
 import android.app.NotificationManager
 import android.app.Service
 import android.content.Context
+import android.content.ContextWrapper
 import android.content.Intent
+import android.content.SharedPreferences
 import android.content.pm.ServiceInfo
 import com.barberflow.app.activation.ActivationController
 import com.barberflow.app.activation.ActivationRuntime
@@ -15,6 +17,7 @@ import com.barberflow.app.activation.ActivationStorageException
 import com.barberflow.app.activation.ActivationStore
 import com.barberflow.app.licensing.LicenseVerifier
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicInteger
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -620,5 +623,81 @@ class RoboLigadoServiceTest {
         KeepAlive.reconcile(context)
         assertEquals("sem parada por licença, erro passageiro mantém o serviço", 1, startsWhenRunning.size)
         assertFalse(state.keepAliveStoppedForLicense)
+    }
+
+    @Test fun `recordForegroundRefusal avoids operationalLock and hourly pause commit on main thread`() {
+        val prefs = context.getSharedPreferences("messaging_safety", Context.MODE_PRIVATE)
+        val pastResumeAt = System.currentTimeMillis() - 60_000L
+        prefs.edit()
+            .putBoolean("operational", true)
+            .putBoolean("paused", true)
+            .putBoolean("op_hourly_limit_paused", true)
+            .putLong("op_hourly_limit_resume_at", pastResumeAt)
+            .commit()
+        RobotWatchState(context).recordAlive(pastResumeAt - 60_000L, force = true)
+
+        val commitCalls = AtomicInteger(0)
+        val spyContext = object : ContextWrapper(context) {
+            override fun getApplicationContext(): Context = this
+            override fun getSharedPreferences(name: String?, mode: Int): SharedPreferences {
+                val delegate = context.getSharedPreferences(name, mode)
+                return object : SharedPreferences by delegate {
+                    override fun edit(): SharedPreferences.Editor {
+                        val editor = delegate.edit()
+                        return object : SharedPreferences.Editor by editor {
+                            override fun putLong(key: String?, value: Long): SharedPreferences.Editor = apply { editor.putLong(key, value) }
+                            override fun putString(key: String?, value: String?): SharedPreferences.Editor = apply { editor.putString(key, value) }
+                            override fun putBoolean(key: String?, value: Boolean): SharedPreferences.Editor = apply { editor.putBoolean(key, value) }
+                            override fun putInt(key: String?, value: Int): SharedPreferences.Editor = apply { editor.putInt(key, value) }
+                            override fun putFloat(key: String?, value: Float): SharedPreferences.Editor = apply { editor.putFloat(key, value) }
+                            override fun putStringSet(key: String?, values: MutableSet<String>?): SharedPreferences.Editor = apply { editor.putStringSet(key, values) }
+                            override fun clear(): SharedPreferences.Editor = apply { editor.clear() }
+                            override fun remove(key: String?): SharedPreferences.Editor = apply { editor.remove(key) }
+                            override fun apply() {
+                                editor.apply()
+                            }
+                            override fun commit(): Boolean {
+                                commitCalls.incrementAndGet()
+                                return editor.commit()
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        val state = RobotWatchState(context)
+        state.keepAliveStartRefused = false
+        KeepAlive.recordForegroundRefusal(spyContext, "ForegroundServiceStartNotAllowedException: bg", markRefused = true)
+
+        assertEquals("recusa não pode acionar commit() de liberação horária", 0, commitCalls.get())
+        assertTrue("pausa da hora continua elegível para nova tentativa", state.keepAliveStartRefused)
+        assertTrue("pausa vencida não é liberada dentro de recordForegroundRefusal", prefs.getBoolean("paused", false))
+        assertTrue(prefs.getBoolean("op_hourly_limit_paused", false))
+
+        // Pausa manual da dona: limpa keepAliveStartRefused sem commit().
+        prefs.edit().putBoolean("op_hourly_limit_paused", false).commit()
+        state.keepAliveStartRefused = true
+        KeepAlive.recordForegroundRefusal(spyContext, "ForegroundServiceStartNotAllowedException: bg2", markRefused = true)
+        assertEquals(0, commitCalls.get())
+        assertFalse(state.keepAliveStartRefused)
+
+        // Robô ativo: liga keepAliveStartRefused sem commit().
+        prefs.edit().putBoolean("paused", false).commit()
+        state.keepAliveStartRefused = false
+        KeepAlive.recordForegroundRefusal(spyContext, "ForegroundServiceStartNotAllowedException: bg3", markRefused = true)
+        assertEquals(0, commitCalls.get())
+        assertTrue(state.keepAliveStartRefused)
+
+        // Instalação pré-0.5.2 (sem op_hourly_limit_paused, só texto do diagnóstico): mantém retry sem commit().
+        prefs.edit()
+            .putBoolean("paused", true)
+            .remove("op_hourly_limit_paused")
+            .putString("diagnostic", MessagingSettings.HOURLY_LIMIT_DIAGNOSTIC)
+            .commit()
+        state.keepAliveStartRefused = false
+        KeepAlive.recordForegroundRefusal(spyContext, "ForegroundServiceStartNotAllowedException: bg4", markRefused = true)
+        assertEquals(0, commitCalls.get())
+        assertTrue(state.keepAliveStartRefused)
     }
 }

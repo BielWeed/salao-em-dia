@@ -401,6 +401,7 @@ class RobotAlertTriggersTest {
             service.profileSerialProvider = { 7L }
             service.closeOperationalDispatcherForTest() // fila indisponível com serviço ainda vivo
             service.onNotificationPosted(sbn(2, "oi", System.currentTimeMillis()))
+            service.awaitQueuePauseForTest()
             assertTrue(settings().paused)
             assertTrue("a parada fica marcada: o vigia refaz o aviso que se perder", settings().stoppedForSafety())
             assertEquals(RobotAlerts.TEXT_FALHAS, requireNotNull(posted()).bigText())
@@ -417,6 +418,7 @@ class RobotAlertTriggersTest {
             service.profileSerialProvider = { 7L }
             service.closeOperationalDispatcherForTest()
             service.onNotificationPosted(sbn(3, "oi", System.currentTimeMillis()))
+            service.awaitQueuePauseForTest()
             assertNull(posted())
         } finally {
             controller.destroy()
@@ -661,6 +663,7 @@ class RobotAlertTriggersTest {
             service.profileSerialProvider = { 7L }
             service.closeOperationalDispatcherForTest()
             service.onNotificationPosted(sbn(5, "oi", System.currentTimeMillis()))
+            service.awaitQueuePauseForTest()
 
             assertTrue(real.paused)
             assertFalse(real.pausedOnlyForHourlyLimit())
@@ -684,6 +687,7 @@ class RobotAlertTriggersTest {
             broken.breakIt()
 
             service.onNotificationPosted(sbn(6, "oi", System.currentTimeMillis()))
+            service.awaitQueuePauseForTest()
 
             assertFalse("falha ao persistir pausa precisa derrubar listenerConnected", real.listenerConnected)
             assertNull("não pode postar aviso quando a pausa falhou", posted())
@@ -704,6 +708,7 @@ class RobotAlertTriggersTest {
             service.profileSerialProvider = { 7L }
             service.closeOperationalDispatcherForTest()
             service.onNotificationPosted(sbn(7, "oi", System.currentTimeMillis()))
+            service.awaitQueuePauseForTest()
 
             assertEquals(3, prefs.getInt("op_failures", 0))
             assertTrue(prefs.getBoolean("op_failure_paused", false))
