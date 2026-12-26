@@ -92,7 +92,7 @@ internal fun estiloSemPartirPalavra(
     medidor: TextMeasurer,
 ): TextStyle {
     if (larguraPx <= 0 || larguraPx == Constraints.Infinity || !estilo.fontSize.isSpecified) return estilo
-    val palavras = texto.split(' ').filter { it.isNotEmpty() }
+    val palavras = texto.split(' ', '\n', '\r', '\t').filter { it.isNotEmpty() }
     if (palavras.isEmpty()) return estilo
     val limites = Constraints(maxWidth = larguraPx)
     fun cabe(candidato: TextStyle): Boolean =
@@ -107,7 +107,7 @@ internal fun estiloSemPartirPalavra(
         fontSize = estilo.fontSize * fator,
         lineHeight = if (estilo.lineHeight.isSpecified) estilo.lineHeight * fator else estilo.lineHeight,
     )
-    var escala = ((larguraPx.toFloat() / maiorPx.toFloat()) * 0.98f).coerceAtMost(0.98f)
+    var escala = ((larguraPx.toFloat() / maiorPx.toFloat()) * 0.98f).coerceIn(0.35f, 0.98f)
     var candidato = escalaEstilo(escala)
     var passos = 0
     while (passos++ < 12 && escala > 0.35f && !cabe(candidato)) {

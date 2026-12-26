@@ -39,6 +39,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextMeasurer
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
@@ -72,8 +73,9 @@ private val LINHA_PEQUENA = 17.sp
  * A linha única de todas as listas de Clientes (telas 01, 02, 03 e 12b): 72 dp, 80 dp quando tem terceira linha (Com você).
  * Avatar com iniciais, ou ícone de pessoa quando não há nome certo; nome com a data na MESMA linha (à direita); segunda
  * linha com o selo de estado; terceira linha só em Com você. Com letra muito grande a data desce e a linha cresce; também
- * desce quando, ao lado dela, um telefone (ou, com a letra aumentada, um nome) sairia cortado. A linha
- * inteira é um toque de 48 dp ou mais; o leitor de tela lê o conjunto ("Bruno Lima, Com você · volta 09:58, Veio 3 dez").
+ * desce quando, ao lado dela, um telefone (ou um nome que caiba inteiro sem ela, ou qualquer nome com letra aumentada)
+ * sairia cortado. A linha inteira é um toque de 48 dp ou mais; o leitor de tela lê o conjunto ("Bruno Lima, Com você ·
+ * volta 09:58, Veio 3 dez").
  *
  * [comDivisoria]: o filete de cima, que começa depois do avatar (a primeira linha de um cartão não tem).
  */
@@ -93,12 +95,22 @@ internal fun ClienteLinha(
     val ehTelefone = linha.nome.none { it.isLetter() }
     BoxWithConstraints(modifier.fillMaxWidth()) {
         val coluna = with(densidade) { (maxWidth - FORA_DA_COLUNA).roundToPx() }
-        val dataEmbaixo = linha.data != null && (
-            densidade.fontScale >= ESCALA_DATA_EMBAIXO ||
-                medidor.measure(linha.nome, estiloDoNome).size.width +
-                medidor.measure(linha.data, estiloDaData).size.width +
-                with(densidade) { 12.dp.roundToPx() } > coluna
-            )
+        val folgaDataPx = with(densidade) { 12.dp.roundToPx() }
+        val dataEmbaixo = remember(linha.nome, linha.data, estiloDoNome, estiloDaData, coluna, densidade.fontScale, ehTelefone, medidor) {
+            linha.data != null && (
+                densidade.fontScale >= ESCALA_DATA_EMBAIXO || run {
+                    val larguraNome = medidor.measure(linha.nome, estiloDoNome).size.width
+                    val larguraData = medidor.measure(linha.data, estiloDaData).size.width
+                    val naoCabeAoLado = larguraNome + larguraData + folgaDataPx > coluna
+                    if (densidade.fontScale > 1f || ehTelefone) {
+                        naoCabeAoLado
+                    } else {
+                        // Em 1x, só desce a data para nomes comuns que cabem inteiros sem ela; nomes gigantes mantêm 1 linha com reticências.
+                        naoCabeAoLado && larguraNome <= coluna
+                    }
+                }
+                )
+        }
         // Embaixo de "Volta sozinho às 10:06" uma hora solta confunde: ali ela diz o que é.
         val data = if (dataEmbaixo && linha.terceiraLinha != null) linha.data?.let(ClientesTextos::ultimaMensagem) else linha.data
         val descricao = listOfNotNull(linha.nome, linha.segundaLinha, linha.terceiraLinha, data).joinToString(", ")
@@ -115,12 +127,17 @@ internal fun ClienteLinha(
             Spacer(Modifier.width(16.dp))
             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
+                    val cortaEmUmaLinha = !dataEmbaixo && linha.data != null
                     Text(
                         text = linha.nome,
                         style = estiloDoNome,
                         color = cores.onSurface,
-                        maxLines = if (!dataEmbaixo && linha.data != null) 1 else Int.MAX_VALUE,
-                        overflow = if (!dataEmbaixo && linha.data != null) TextOverflow.Ellipsis else TextOverflow.Clip,
+                        maxLines = when {
+                            cortaEmUmaLinha -> 1
+                            ehTelefone -> Int.MAX_VALUE
+                            else -> 2
+                        },
+                        overflow = if (cortaEmUmaLinha) TextOverflow.Ellipsis else TextOverflow.Clip,
                         modifier = Modifier.weight(1f),
                     )
                     if (!dataEmbaixo && data != null) {
@@ -128,7 +145,7 @@ internal fun ClienteLinha(
                         Data(linha, data)
                     }
                 }
-                linha.segundaLinha?.let { Selo(it, linha.icone) }
+                linha.segundaLinha?.let { Selo(it, linha.icone, medidor) }
                 linha.terceiraLinha?.let { terceira ->
                     Text(
                         text = terceira,
@@ -174,7 +191,7 @@ private fun Data(linha: ClienteLinhaModelo, texto: String, modifier: Modifier = 
 
 /** Segunda linha: o selo de estado (ícone com significado fixo + texto) ou, sem ícone, só o texto em cinza. */
 @Composable
-private fun Selo(texto: String, icone: ConversaIcone?) {
+private fun Selo(texto: String, icone: ConversaIcone?, medidor: TextMeasurer) {
     val cores = MaterialTheme.colorScheme
     val (corIcone, corTexto, peso) = when (icone) {
         ConversaIcone.MAO, ConversaIcone.INTERROGACAO, ConversaIcone.BALOES, ConversaIcone.ALERTA ->
@@ -184,8 +201,15 @@ private fun Selo(texto: String, icone: ConversaIcone?) {
         ConversaIcone.VISTO -> Triple(BarberColors.Ok, BarberColors.OkText, FontWeight.Medium)
         null -> Triple(cores.onSurfaceVariant, cores.onSurfaceVariant, FontWeight.Normal)
     }
+    val densidade = LocalDensity.current
     // O ícone acompanha o tamanho da letra (16 sp): com letra grande ele não fica miúdo ao lado do texto.
-    val lado = with(LocalDensity.current) { 16.sp.toDp() }
+    val lado = with(densidade) { 16.sp.toDp() }
+    val estiloBase = MaterialTheme.typography.bodySmall.copy(
+        fontSize = 13.sp,
+        lineHeight = LINHA_PEQUENA,
+        letterSpacing = 0.sp,
+        fontWeight = peso,
+    )
     Row(verticalAlignment = Alignment.Top) {
         if (icone != null) {
             Icon(
@@ -196,22 +220,24 @@ private fun Selo(texto: String, icone: ConversaIcone?) {
             )
             Spacer(Modifier.width(4.dp))
         }
-        BoxWithConstraints(Modifier.weight(1f)) {
-            val densidade = LocalDensity.current
-            val medidor = rememberTextMeasurer()
-            val estiloBase = MaterialTheme.typography.bodySmall.copy(
-                fontSize = 13.sp,
-                lineHeight = LINHA_PEQUENA,
-                letterSpacing = 0.sp,
-                fontWeight = peso,
-            )
-            val larguraPx = constraints.maxWidth
-            val estilo = remember(texto, estiloBase, larguraPx, densidade, medidor) {
-                estiloSemPartirPalavra(texto, estiloBase, larguraPx, medidor)
+        if (densidade.fontScale > 1f) {
+            BoxWithConstraints(Modifier.weight(1f)) {
+                val larguraPx = constraints.maxWidth
+                val estilo = remember(texto, estiloBase, larguraPx, densidade, medidor) {
+                    estiloSemPartirPalavra(texto, estiloBase, larguraPx, medidor)
+                }
+                Text(
+                    text = texto,
+                    style = estilo,
+                    color = corTexto,
+                    maxLines = 3,
+                    overflow = TextOverflow.Ellipsis,
+                )
             }
+        } else {
             Text(
                 text = texto,
-                style = estilo,
+                style = estiloBase,
                 color = corTexto,
                 maxLines = 3,
                 overflow = TextOverflow.Ellipsis,
