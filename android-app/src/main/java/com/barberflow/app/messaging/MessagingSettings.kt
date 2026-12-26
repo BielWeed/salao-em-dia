@@ -56,8 +56,9 @@ class MessagingSettings(
                 .remove(KEY_ALERT_SIGNAL)
                 // Quem pausa ou religa (a dona, uma parada de seguranca) assume o estado: a pausa da manutencao deixa de valer.
                 .remove(KEY_MAINTENANCE_PAUSE)
-            // Religar e um recomeco: sem zerar, a 1a falha depois de religar ja pausava de novo (3 + 1 -> 3).
-            if (!value) editor.remove(KEY_FAILURE_PAUSED).putInt("op_failures", 0)
+            // Religar ou desligar manualmente e um recomeco: sem zerar, a 1a falha depois de religar ja pausava de novo
+            // (3 + 1 -> 3), e desligar logo apos 3 falhas deixava KEY_FAILURE_PAUSED/op_failures para o vigia ressuscitar FALHAS.
+            if (!value || !safetyStop) editor.remove(KEY_FAILURE_PAUSED).putInt("op_failures", 0)
             // Transição pausado -> ligado: grava sinal de vida (se já houve algum) para que uma reconexão posterior
             // nunca abra janela de cegueira cobrindo o período em que o robô estava pausado. A janela de uma queda
             // ANTERIOR à pausa também some: se ficasse, a próxima reconexão (dentro de 60 min dela) a juntaria com a nova e
@@ -377,8 +378,10 @@ class MessagingSettings(
      */
     internal fun pauseForSafety(): Boolean = synchronized(operationalLock) {
         val wasRunning = !paused || isPausedForGlobalHourlyLimit()
+        val alreadySafetyStopped = preferences.getBoolean(KEY_SAFETY_STOPPED, false) || isPausedForFailures()
         // Pausa que a dona já tinha feito continua sendo dela: sem marca, o vigia não avisa.
-        writePaused(true, safetyStop = wasRunning || preferences.getBoolean(KEY_SAFETY_STOPPED, false))
+        // Se já estava parado por 3 falhas, mantém safetyStop = true para preservar KEY_FAILURE_PAUSED/op_failures.
+        writePaused(true, safetyStop = wasRunning || alreadySafetyStopped)
         wasRunning
     }
 

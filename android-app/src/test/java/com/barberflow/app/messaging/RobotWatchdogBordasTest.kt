@@ -317,4 +317,55 @@ class RobotWatchdogBordasTest {
         RobotWatchdog.ensureArmed(context)
         assertEquals(first, alarms().single().triggerAtTime)
     }
+
+    // ---------- desligar manualmente logo após 3 falhas ----------
+
+    @Test fun `manual pause right after three failures clears failure markers and prevents watchdog from raising FALHAS`() {
+        val prefs = context.getSharedPreferences("messaging_safety", Context.MODE_PRIVATE)
+        val settings = pauseByThreeFailuresAndDeliver()
+        assertTrue(settings.stoppedForSafety())
+        assertEquals(3, prefs.getInt("op_failures", 0))
+        assertTrue(prefs.getBoolean("op_failure_paused", false))
+
+        settings.setPausedByOwner(context, true)
+
+        assertEquals(0, prefs.getInt("op_failures", 0))
+        assertFalse(prefs.getBoolean("op_failure_paused", false))
+        assertFalse(settings.stoppedForSafety())
+        settings.diagnostic("Pausado pela dona.")
+        assertEquals("Pausado pela dona.", settings.lastDiagnostic)
+
+        RobotWatchdog.run(context)
+        assertNull("após a dona desligar manualmente, o vigia não ressuscita FALHAS", alert())
+    }
+
+    @Test fun `plain paused setter after three failures clears failure markers so watchdog stays quiet`() {
+        val prefs = context.getSharedPreferences("messaging_safety", Context.MODE_PRIVATE)
+        val settings = MessagingSettings(context).apply { setListenerConnected(true) }
+        repeat(3) { settings.recordOperationalResult(SendResult.Failed("x")) }
+        assertTrue(settings.stoppedForSafety())
+
+        settings.paused = true
+
+        assertEquals(0, prefs.getInt("op_failures", 0))
+        assertFalse(prefs.getBoolean("op_failure_paused", false))
+        assertFalse(settings.stoppedForSafety())
+        RobotWatchdog.run(context)
+        assertNull(alert())
+    }
+
+    @Test fun `pauseForSafety after three failures preserves failure markers and stoppedForSafety`() {
+        val prefs = context.getSharedPreferences("messaging_safety", Context.MODE_PRIVATE)
+        val settings = MessagingSettings(context).apply { setListenerConnected(true) }
+        repeat(3) { settings.recordOperationalResult(SendResult.Failed("x")) }
+        assertTrue(settings.stoppedForSafety())
+
+        assertFalse("já estava parado pelas 3 falhas", settings.pauseForSafety())
+
+        assertEquals(3, prefs.getInt("op_failures", 0))
+        assertTrue(prefs.getBoolean("op_failure_paused", false))
+        assertTrue(settings.stoppedForSafety())
+        RobotWatchdog.run(context)
+        assertNotNull("erro fatal após 3 falhas não apaga o aviso de parada por segurança", alert())
+    }
 }

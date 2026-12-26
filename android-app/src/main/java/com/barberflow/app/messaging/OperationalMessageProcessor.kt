@@ -55,6 +55,11 @@ class OperationalMessageProcessor(
     internal var futureSkewRetryAt: Long? = null
         private set
 
+    /** Instante pendente de uma linha de outbox adiada apenas porque nextAttemptAt > now() (recuo de relógio). */
+    @Volatile
+    internal var pendingBackoffRetryAt: Long? = null
+        private set
+
     // Shares the lock with restore/erase: a batch never writes while local data is being replaced.
     suspend fun process(
         batch: OperationalBatch,
@@ -63,6 +68,7 @@ class OperationalMessageProcessor(
     ): SendResult? = DataMaintenanceLock.withProcessingIfIdle withLock@{
         lastCarriedOutboxId = null
         futureSkewRetryAt = null
+        pendingBackoffRetryAt = null
         val currentTime = now()
         if (!batch.identityHash.matches(IDENTITY_HASH_REGEX)) return@withLock null
         if (currentTime < 0) {
@@ -1115,6 +1121,9 @@ class OperationalMessageProcessor(
                                 recordDismissedConfirmationIfNeeded(expectedClient, outcome.items, index)
                             }
                             warnConfirmationsCancelledElsewhere(outcome.items, index, expectedClient, bookedSlots)
+                            if (finalResult == null && gate.retryAt != null) {
+                                pendingBackoffRetryAt = gate.retryAt
+                            }
                             return@withLock finalResult
                         }
                     }
@@ -1139,6 +1148,9 @@ class OperationalMessageProcessor(
                                     recordDismissedConfirmationIfNeeded(expectedClient, outcome.items, index)
                                 }
                                 warnConfirmationsCancelledElsewhere(outcome.items, index, expectedClient, bookedSlots)
+                                if (finalResult == null && gate.retryAt != null) {
+                                    pendingBackoffRetryAt = gate.retryAt
+                                }
                                 return@withLock finalResult
                             }
                         }
@@ -1240,13 +1252,19 @@ class OperationalMessageProcessor(
                             warnConfirmationsCancelledElsewhere(outcome.items, index, expectedClient, bookedSlots)
                             return@withLock finalResult
                         }
-                        if (!DataMaintenanceLock.isMaintenanceActive &&
-                            db.dao().outboxMessage(item.outboxId)?.state == "PENDING" &&
-                            enabled() &&
-                            !snapshotCurrent() &&
-                            notificationDismissed()
-                        ) {
-                            recordDismissedConfirmationIfNeeded(expectedClient, outcome.items, index)
+                        val currentRow = if (!DataMaintenanceLock.isMaintenanceActive) {
+                            db.dao().outboxMessage(item.outboxId)
+                        } else {
+                            null
+                        }
+                        if (currentRow?.state == "PENDING" && enabled()) {
+                            if (!snapshotCurrent()) {
+                                if (notificationDismissed()) {
+                                    recordDismissedConfirmationIfNeeded(expectedClient, outcome.items, index)
+                                }
+                            } else if (finalResult == null && currentRow.attempts < 3 && currentRow.nextAttemptAt > now()) {
+                                pendingBackoffRetryAt = currentRow.nextAttemptAt
+                            }
                         }
                         warnConfirmationsCancelledElsewhere(outcome.items, index, expectedClient, bookedSlots)
                         return@withLock finalResult
@@ -1871,7 +1889,8 @@ class OperationalMessageProcessor(
         if (DataMaintenanceLock.isMaintenanceActive) return DispatchGate.Defer()
         val dao = db.dao()
         val row = dao.outboxMessage(outboxId) ?: return DispatchGate.Defer()
-        if (row.state != "PENDING" || row.attempts >= 3 || row.nextAttemptAt > now()) return DispatchGate.Defer()
+        if (row.state != "PENDING" || row.attempts >= 3) return DispatchGate.Defer()
+        if (row.nextAttemptAt > now()) return DispatchGate.Defer(retryAt = row.nextAttemptAt)
         val current = dao.messagingBinding(row.conversationId)
             ?: return DispatchGate.Cancel("Conversa sem vínculo disponível; o robô não respondeu")
         if (current.blocked) {
@@ -1922,7 +1941,7 @@ class OperationalMessageProcessor(
 
     private sealed interface DispatchGate {
         data object Ready : DispatchGate
-        data class Defer(val notificationDismissed: Boolean = false) : DispatchGate
+        data class Defer(val notificationDismissed: Boolean = false, val retryAt: Long? = null) : DispatchGate
         data class Cancel(val reason: String) : DispatchGate
     }
 

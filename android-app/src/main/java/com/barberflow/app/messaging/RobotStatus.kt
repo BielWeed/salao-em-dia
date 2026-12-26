@@ -19,9 +19,12 @@ import com.barberflow.app.activation.isTrialEndingSoon
 import com.barberflow.app.data.AppDatabase
 import com.barberflow.app.data.ConversationSessionEntity
 import com.barberflow.app.data.MessagingBindingEntity
+import com.barberflow.app.data.resolveStoreTimeZone
 import java.time.Instant
+import java.time.ZoneId
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
@@ -216,8 +219,23 @@ suspend fun readRobotStatus(
     // Esta leitura roda a cada 1,5 s com a tela aberta: entrega aqui o aviso que a trava deixou gravado (fora dela) e,
     // se o robô voltou, apaga o aviso. Nunca derruba a leitura.
     try {
+        val signal = settings.takeAlertSignal()
+        if (signal != null) {
+            // Já consumido: resolve o fuso e entrega em NonCancellable para não perder o sinal se a tela fechar no meio.
+            withContext(NonCancellable) {
+                val alertZone = if (signal is AlertSignal.HourlyPause) {
+                    try {
+                        resolveStoreTimeZone(db)
+                    } catch (_: Exception) {
+                        ZoneId.systemDefault()
+                    }
+                } else {
+                    ZoneId.systemDefault()
+                }
+                RobotAlerts(context, zone = { alertZone }).deliverSignal(settings, signal)
+            }
+        }
         RobotAlerts(context).also {
-            it.drain(settings)
             if (licensed) it.clearActivationAlert()
             it.clearIfRunning(settings, licensed = licensed)
         }

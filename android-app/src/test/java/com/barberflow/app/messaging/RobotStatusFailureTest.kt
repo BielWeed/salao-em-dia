@@ -1,5 +1,8 @@
 package com.barberflow.app.messaging
 
+import android.Manifest
+import android.app.Notification
+import android.app.NotificationManager
 import android.content.Context
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageInfo
@@ -12,7 +15,9 @@ import com.barberflow.app.activation.MemoryActivationStore
 import com.barberflow.app.activation.MemoryClockStore
 import com.barberflow.app.activation.TestKeys
 import com.barberflow.app.data.AppDatabase
+import com.barberflow.app.data.BotSettingsEntity
 import com.barberflow.licensing.DeviceCode
+import java.time.ZoneId
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -24,6 +29,7 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 
@@ -69,6 +75,7 @@ class RobotStatusFailureTest {
 
     @After
     fun tearDown() {
+        context.getSystemService(NotificationManager::class.java)?.cancelAll()
         ActivationRuntime.resetForTest()
         MessagingSettings(context).setListenerConnected(false)
         context.getSharedPreferences("messaging_safety", Context.MODE_PRIVATE).edit().clear().commit()
@@ -149,5 +156,48 @@ class RobotStatusFailureTest {
         val status = readRobotStatus(context, db)
         assertFalse(status.whatsappBusinessInstalled)
         assertFalse(status.isActive)
+    }
+
+    @Test
+    fun `readRobotStatus formats hourly pause alert using the store timezone saved in bot_settings`() = runBlocking {
+        shadowOf(RuntimeEnvironment.getApplication()).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
+        val rioBranco = ZoneId.of("America/Rio_Branco")
+        db.dao().saveSettings(BotSettingsEntity(paused = false, timezone = rioBranco.id))
+        MessagingSettings(context).pauseForGlobalHourlyLimit()
+        val resumeAt = context.getSharedPreferences("messaging_safety", Context.MODE_PRIVATE)
+            .getLong("op_hourly_limit_resume_at", -1L)
+
+        val status = readRobotStatus(context, db)
+        assertTrue(status.paused)
+        val manager = context.getSystemService(NotificationManager::class.java)
+        val notification = requireNotNull(shadowOf(manager).getNotification(RobotAlerts.NOTIFICATION_ID))
+        assertEquals(RobotAlerts.CHANNEL_PAUSA, notification.channelId)
+        assertEquals(
+            RobotAlerts.pauseTitle(resumeAt, rioBranco),
+            notification.extras.getCharSequence(Notification.EXTRA_TITLE).toString(),
+        )
+        assertEquals(
+            RobotAlerts.pauseText(resumeAt, rioBranco),
+            notification.extras.getCharSequence(Notification.EXTRA_BIG_TEXT).toString(),
+        )
+    }
+
+    @Test
+    fun `readRobotStatus falls back to system default zone when bot_settings lookup fails during hourly pause drain`() = runBlocking {
+        shadowOf(RuntimeEnvironment.getApplication()).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
+        db.openHelper.writableDatabase.execSQL("DROP TABLE bot_settings")
+        MessagingSettings(context).pauseForGlobalHourlyLimit()
+        val resumeAt = context.getSharedPreferences("messaging_safety", Context.MODE_PRIVATE)
+            .getLong("op_hourly_limit_resume_at", -1L)
+
+        val status = readRobotStatus(context, db)
+        assertTrue(status.paused)
+        assertTrue(status.contagemConferida)
+        val manager = context.getSystemService(NotificationManager::class.java)
+        val notification = requireNotNull(shadowOf(manager).getNotification(RobotAlerts.NOTIFICATION_ID))
+        assertEquals(
+            RobotAlerts.pauseTitle(resumeAt, ZoneId.systemDefault()),
+            notification.extras.getCharSequence(Notification.EXTRA_TITLE).toString(),
+        )
     }
 }

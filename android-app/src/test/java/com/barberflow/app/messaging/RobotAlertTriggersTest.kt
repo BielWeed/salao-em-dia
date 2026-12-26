@@ -596,4 +596,122 @@ class RobotAlertTriggersTest {
             controller.destroy()
         }
     }
+
+    // ---------- Lote C: fuso do salão no drain e fila indisponível (pausa da hora / falha de disco / já parado por falhas) ----------
+
+    @Test fun `drain resolves zone only for HourlyPause and falls back to system default on zone error`() {
+        val manaus = ZoneId.of("America/Rio_Branco")
+        var zoneCalls = 0
+        val countingAlerts = RobotAlerts(context, now = { clock }, zone = { zoneCalls++; manaus })
+        val settings = settings()
+
+        // Sem sinal: não consulta fuso.
+        countingAlerts.drain(settings)
+        assertEquals(0, zoneCalls)
+
+        // Falhas: não consulta fuso.
+        repeat(3) { settings.recordOperationalResult(SendResult.Failed("x")) }
+        countingAlerts.drain(settings)
+        assertEquals(0, zoneCalls)
+        assertEquals(RobotAlerts.TEXT_FALHAS, requireNotNull(posted()).bigText())
+
+        // Limpar pausa da hora: não consulta fuso.
+        settings.setPausedByOwner(context, false)
+        settings.pauseForGlobalHourlyLimit()
+        prefs.edit().putString("op_alert_signal", "clear").commit()
+        countingAlerts.drain(settings)
+        assertEquals(0, zoneCalls)
+
+        // Pausa da hora: consulta fuso uma vez e formata com o fuso do salão.
+        settings.setPausedByOwner(context, false)
+        settings.pauseForGlobalHourlyLimit()
+        val resumeAt = prefs.getLong("op_hourly_limit_resume_at", -1L)
+        countingAlerts.drain(settings)
+        assertEquals(1, zoneCalls)
+        val manausNotif = requireNotNull(posted())
+        assertEquals(
+            RobotAlerts.pauseTitle(resumeAt, manaus),
+            manausNotif.extras.getCharSequence(Notification.EXTRA_TITLE).toString(),
+        )
+        assertEquals(RobotAlerts.pauseText(resumeAt, manaus), manausNotif.bigText())
+
+        // Erro ao ler fuso: não lança e cai no fuso do aparelho.
+        RobotAlerts(context).clear()
+        settings.setPausedByOwner(context, false)
+        settings.pauseForGlobalHourlyLimit()
+        val resumeAtFallback = prefs.getLong("op_hourly_limit_resume_at", -1L)
+        RobotAlerts(context, now = { clock }, zone = { throw IllegalStateException("banco falhou") }).drain(settings)
+        val fallbackNotif = requireNotNull(posted())
+        assertEquals(
+            RobotAlerts.pauseTitle(resumeAtFallback, ZoneId.systemDefault()),
+            fallbackNotif.extras.getCharSequence(Notification.EXTRA_TITLE).toString(),
+        )
+        assertEquals(RobotAlerts.pauseText(resumeAtFallback, ZoneId.systemDefault()), fallbackNotif.bigText())
+    }
+
+    @Test(timeout = 30_000) fun `queue unavailable during hourly pause upgrades to safety stop and replaces silent alert`() {
+        val real = MessagingSettings(context)
+        real.pauseForGlobalHourlyLimit()
+        RobotAlerts(context).drain(real)
+        assertEquals(RobotAlerts.CHANNEL_PAUSA, requireNotNull(posted()).channelId)
+
+        val controller = Robolectric.buildService(WhatsAppNotificationService::class.java).create()
+        try {
+            val service = controller.get()
+            service.profileSerialProvider = { 7L }
+            service.closeOperationalDispatcherForTest()
+            service.onNotificationPosted(sbn(5, "oi", System.currentTimeMillis()))
+
+            assertTrue(real.paused)
+            assertFalse(real.pausedOnlyForHourlyLimit())
+            assertTrue(real.stoppedForSafety())
+            val replaced = requireNotNull(posted())
+            assertEquals(RobotAlerts.CHANNEL_PARADO, replaced.channelId)
+            assertEquals(RobotAlerts.TEXT_FALHAS, replaced.bigText())
+        } finally {
+            controller.destroy()
+        }
+    }
+
+    @Test(timeout = 30_000) fun `queue unavailable when safety commit fails does not crash onNotificationPosted and stops listener`() {
+        val broken = BrokenDisk(prefs)
+        val real = MessagingSettings(context).apply { setListenerConnected(true) }
+        val controller = Robolectric.buildService(WhatsAppNotificationService::class.java).create()
+        try {
+            val service = controller.get()
+            service.profileSerialProvider = { 7L }
+            service.closeOperationalDispatcherForTest()
+            broken.breakIt()
+
+            service.onNotificationPosted(sbn(6, "oi", System.currentTimeMillis()))
+
+            assertFalse("falha ao persistir pausa precisa derrubar listenerConnected", real.listenerConnected)
+            assertNull("não pode postar aviso quando a pausa falhou", posted())
+        } finally {
+            broken.heal()
+            controller.destroy()
+        }
+    }
+
+    @Test(timeout = 30_000) fun `queue unavailable while already paused by three failures keeps failure stop intact`() {
+        val real = MessagingSettings(context)
+        repeat(3) { real.recordOperationalResult(SendResult.Failed("x")) }
+        real.takeAlertSignal()
+
+        val controller = Robolectric.buildService(WhatsAppNotificationService::class.java).create()
+        try {
+            val service = controller.get()
+            service.profileSerialProvider = { 7L }
+            service.closeOperationalDispatcherForTest()
+            service.onNotificationPosted(sbn(7, "oi", System.currentTimeMillis()))
+
+            assertEquals(3, prefs.getInt("op_failures", 0))
+            assertTrue(prefs.getBoolean("op_failure_paused", false))
+            assertTrue(real.stoppedForSafety())
+            assertEquals(MessagingSettings.FAILURE_PAUSE_DIAGNOSTIC, real.lastDiagnostic)
+            assertNull(posted())
+        } finally {
+            controller.destroy()
+        }
+    }
 }

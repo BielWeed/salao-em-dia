@@ -63,7 +63,15 @@ internal class RobotAlerts(
      * Posta o aviso. Devolve `true` só se saiu de verdade; `false` se já havia o mesmo aviso, se o robô nunca foi
      * configurado, se o celular não deixa ou se o sistema falhou. Nada disso lança.
      */
-    fun raise(kind: RobotAlertKind, resumeAt: Long? = null, stillValid: (() -> Boolean)? = null): Boolean = synchronized(LOCK) {
+    fun raise(kind: RobotAlertKind, resumeAt: Long? = null, stillValid: (() -> Boolean)? = null): Boolean =
+        raiseWithZone(kind, resumeAt, zoneOverride = null, stillValid = stillValid)
+
+    private fun raiseWithZone(
+        kind: RobotAlertKind,
+        resumeAt: Long? = null,
+        zoneOverride: ZoneId? = null,
+        stillValid: (() -> Boolean)? = null,
+    ): Boolean = synchronized(LOCK) {
         // `stillValid`: quem decidiu avisar pode ter ficado para trás (sinal retirado, dona pausou/religou). Conferido
         // aqui, dentro da trava do aviso e logo antes de notificar, nunca antes de pegá-la.
         // Trava própria do aviso (nunca a `operationalLock`): vigia, serviço e telas podem pedir o mesmo aviso ao mesmo
@@ -98,7 +106,7 @@ internal class RobotAlerts(
             // Canal desligado pelo dono nas configurações do celular: o Android descarta o aviso sem erro. Não é "avisei":
             // gravar o aviso ativo e a guarda de som aqui deixaria a mesma parada muda depois que ele religar o canal.
             if (isChannelBlocked(context, channel)) return@synchronized false
-            val notification = build(kind, resumeAt, current, channel)
+            val notification = build(kind, resumeAt, current, channel, zoneOverride)
             deliver(notification)
             // Só marca depois de entregar: uma falha do sistema não deixa estado preso nem gasta a guarda de som.
             state.activeAlertKind = kind.name
@@ -177,9 +185,20 @@ internal class RobotAlerts(
         when (signal) {
             AlertSignal.Clear -> clearHourlyPauseOnly()
             AlertSignal.Failures -> raise(RobotAlertKind.FALHAS) { settings.alertStillApplies(RobotAlertKind.FALHAS) }
-            is AlertSignal.HourlyPause ->
-                raise(RobotAlertKind.PAUSA_HORA, signal.resumeAt) { settings.alertStillApplies(RobotAlertKind.PAUSA_HORA, signal.resumeAt) }
+            is AlertSignal.HourlyPause -> {
+                // Fuso resolvido fora de `LOCK` e só quando há sinal de pausa da hora (quem fornece pode ler o banco).
+                val alertZone = safeZone(zone)
+                raiseWithZone(RobotAlertKind.PAUSA_HORA, signal.resumeAt, zoneOverride = alertZone) {
+                    settings.alertStillApplies(RobotAlertKind.PAUSA_HORA, signal.resumeAt)
+                }
+            }
         }
+    }
+
+    private fun safeZone(provider: () -> ZoneId): ZoneId = try {
+        provider()
+    } catch (_: Exception) {
+        ZoneId.systemDefault()
     }
 
     private fun deliver(notification: Notification) {
@@ -191,7 +210,13 @@ internal class RobotAlerts(
         }
     }
 
-    private fun build(kind: RobotAlertKind, resumeAt: Long?, current: Long, channel: String): Notification {
+    private fun build(
+        kind: RobotAlertKind,
+        resumeAt: Long?,
+        current: Long,
+        channel: String,
+        zoneOverride: ZoneId? = null,
+    ): Notification {
         val title: String
         val text: String
         when (kind) {
@@ -202,8 +227,9 @@ internal class RobotAlerts(
             RobotAlertKind.TESTE_VENCIDO -> { title = TITLE_STOPPED; text = TEXT_TESTE_VENCIDO }
             RobotAlertKind.PLANO_VENCIDO -> { title = TITLE_STOPPED; text = TEXT_PLANO_VENCIDO }
             RobotAlertKind.PAUSA_HORA -> {
-                title = pauseTitle(resumeAt!!, zone())
-                text = pauseText(resumeAt, zone())
+                val alertZone = zoneOverride ?: safeZone(zone)
+                title = pauseTitle(resumeAt!!, alertZone)
+                text = pauseText(resumeAt, alertZone)
             }
         }
         val (requestCode, contentIntent) = when (kind) {

@@ -38,6 +38,7 @@ import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -3983,6 +3984,198 @@ class RealPhoneServiceR6Test {
             ActivationRuntime.resetForTest()
             File(context.noBackupFilesDir, "activation.v1").delete()
             keysDir.deleteRecursively()
+        }
+    }
+
+    // ---------- Lote C: recuo de relógio (> 50 ms) em scheduleRetry, evaluateDispatchGate e claimOutbox ----------
+
+    @Test(timeout = 30_000)
+    fun `scheduleRetry waits past a wall-clock step-back larger than 50 ms before requeueing`() = runBlocking {
+        val start = 100_000L
+        val retryAt = start + 120L
+        val clockMs = AtomicLong(start)
+        val requeuedAt = AtomicLong(-1L)
+        val steppedBack = AtomicBoolean(false)
+        val done = CompletableDeferred<QueuedOperationalWork>()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val dispatcher = OperationalEventDispatcher(
+            scope = scope,
+            now = { clockMs.get() },
+            keepAwake = { _, block ->
+                if (steppedBack.compareAndSet(true, false)) {
+                    // Recua 200 ms depois que waitMs (120 ms) já foi calculado: ao acordar, remaining = 320 ms (> 50 ms).
+                    clockMs.set(start - 200L)
+                }
+                block()
+            },
+            processAttempt = { work ->
+                if (work.attempt == 0) {
+                    steppedBack.set(true)
+                    RetryDirective(retryAt)
+                } else {
+                    requeuedAt.set(clockMs.get())
+                    done.complete(work)
+                    null
+                }
+            },
+        )
+        try {
+            val chat = "wa:" + "9".repeat(64)
+            assertTrue(
+                dispatcher.enqueue(
+                    OperationalBatch(
+                        identityHash = chat,
+                        identitySource = OperationalIdentitySource.SHORTCUT,
+                        displayLabel = "Cliente",
+                        events = listOf(OperationalEvent("ev-step-back", "oi", start, own = false)),
+                    ),
+                    "k-step-back",
+                ),
+            )
+            delay(250)
+            assertFalse("não pode re-enfileirar antes de now() >= retryAt mesmo com recuo > 50 ms", done.isCompleted)
+            clockMs.set(retryAt)
+            val retried = withTimeout(10_000) { done.await() }
+            assertEquals(1, retried.attempt)
+            assertTrue("deve re-enfileirar só com now() >= retryAt: ${requeuedAt.get()} < $retryAt", requeuedAt.get() >= retryAt)
+        } finally {
+            dispatcher.stopAndJoin()
+            scope.cancel()
+        }
+    }
+
+    @Test(timeout = 30_000)
+    fun `wall-clock step-back during replyPacing captures pendingBackoffRetryAt and reschedules without burning attempt`() = runBlocking {
+        val memoryDb = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java).build()
+        val settings = MessagingSettings(context).apply {
+            setListenerConnected(false)
+            clearLocalData()
+            operationalEnabled = true
+            paused = false
+            setListenerConnected(true)
+        }
+        val prefs = context.getSharedPreferences("messaging_safety", Context.MODE_PRIVATE)
+        try {
+            val dao = memoryDb.dao()
+            dao.saveClient(ClientEntity("client-backoff-rb", "Cliente", ""))
+            dao.saveService(ServiceEntity("cut", "Corte", 30, 1990))
+            dao.saveProfessional(ProfessionalEntity("barber", "João"))
+            for (day in 1..7) {
+                dao.saveWorkingHours(WorkingHoursEntity("backoff-rb-day-$day", "barber", day, 0, 24 * 60))
+            }
+            val chat = "wa:" + "8".repeat(64)
+            val t0 = System.currentTimeMillis()
+            val bindings = ConversationBindings(memoryDb)
+            bindings.observe(chat, "Cliente", t0 - 60_000L)
+            assertTrue(bindings.link(chat, "client-backoff-rb"))
+            assertTrue(bindings.resume(chat, 0))
+
+            val batch = OperationalBatch(
+                identityHash = chat,
+                identitySource = OperationalIdentitySource.SHORTCUT,
+                displayLabel = "Cliente",
+                events = listOf(OperationalEvent("backoff-rb-1", "oi", t0, own = false)),
+            )
+            val unavailable = object : MessagingAdapter {
+                override suspend fun send(conversationId: String, body: String) =
+                    SendResult.Unavailable("Notificação indisponível")
+            }
+            assertTrue(
+                OperationalMessageProcessor(memoryDb, unavailable, { true }, now = { t0 }, settings = settings)
+                    .process(batch) is SendResult.Unavailable,
+            )
+            val pending = requireNotNull(dao.outboxMessage("reply:backoff-rb-1"))
+            assertEquals("PENDING", pending.state)
+            assertEquals(1, pending.attempts)
+            assertEquals(t0 + 1_000L, pending.nextAttemptAt)
+
+            // Cenário 1: relógio recua durante replyPacing (evaluateDispatchGate pós-pacing devolve Defer com retryAt).
+            val clock = AtomicLong(t0 + 1_000L)
+            val fake = FakeMessagingAdapter()
+            val pacingProcessor = OperationalMessageProcessor(
+                db = memoryDb,
+                adapter = fake,
+                enabled = { true },
+                now = { clock.get() },
+                settings = settings,
+                replyPacing = ReplyPacing { clock.set(t0 + 500L) },
+                resetBackoffOnEmpty = false,
+            )
+            val deferredResult = pacingProcessor.process(batch)
+            assertNull(deferredResult)
+            assertEquals(t0 + 1_000L, pacingProcessor.pendingBackoffRetryAt)
+            assertEquals(0, prefs.getInt("op_failures", 0))
+            assertEquals(0, fake.sent.size)
+            assertEquals("PENDING", dao.outboxMessage("reply:backoff-rb-1")?.state)
+
+            var skewExhausted = false
+            val directive = finalizeOperationalAttempt(
+                result = deferredResult,
+                work = QueuedOperationalWork(batch, "k-backoff-rb", attempt = 1, skewAttempt = 0),
+                settings = settings,
+                canRetry = { true },
+                findPendingRetryAt = { null },
+                futureSkewRetryAt = pacingProcessor.futureSkewRetryAt,
+                onFutureSkewExhausted = { skewExhausted = true },
+                backoffRetryAt = pacingProcessor.pendingBackoffRetryAt,
+            )
+            assertEquals(RetryDirective(t0 + 1_000L, preserveAttempt = true), directive)
+            assertFalse(skewExhausted)
+
+            val exhaustedDirective = finalizeOperationalAttempt(
+                result = deferredResult,
+                work = QueuedOperationalWork(batch, "k-backoff-rb", attempt = 1, skewAttempt = OperationalEventDispatcher.MAX_SKEW_RETRIES),
+                settings = settings,
+                canRetry = { true },
+                findPendingRetryAt = { null },
+                futureSkewRetryAt = pacingProcessor.futureSkewRetryAt,
+                onFutureSkewExhausted = { skewExhausted = true },
+                backoffRetryAt = pacingProcessor.pendingBackoffRetryAt,
+            )
+            assertNull("não pode entrar em loop infinito após MAX_SKEW_RETRIES", exhaustedDirective)
+            assertFalse(skewExhausted)
+
+            // Cenário 2: relógio recua entre evaluateDispatchGate e OutboxDispatcher.claimOutbox.
+            clock.set(t0 + 1_000L)
+            val stepBackOnSnapshot = AtomicBoolean(false)
+            val claimProcessor = OperationalMessageProcessor(
+                db = memoryDb,
+                adapter = fake,
+                enabled = { true },
+                now = { clock.get() },
+                settings = settings,
+                replyPacing = ReplyPacing { stepBackOnSnapshot.set(true) },
+                snapshotCurrent = {
+                    if (stepBackOnSnapshot.compareAndSet(true, false)) {
+                        clock.set(t0 + 500L)
+                    }
+                    true
+                },
+                resetBackoffOnEmpty = false,
+            )
+            assertNull(claimProcessor.process(batch))
+            assertEquals(t0 + 1_000L, claimProcessor.pendingBackoffRetryAt)
+            assertEquals(0, fake.sent.size)
+            assertEquals("PENDING", dao.outboxMessage("reply:backoff-rb-1")?.state)
+
+            // Quando o relógio alcança nextAttemptAt, a resposta sai uma única vez e limpa pendingBackoffRetryAt.
+            clock.set(t0 + 1_000L)
+            val sendProcessor = OperationalMessageProcessor(
+                db = memoryDb,
+                adapter = fake,
+                enabled = { true },
+                now = { clock.get() },
+                settings = settings,
+                resetBackoffOnEmpty = false,
+            )
+            assertEquals(SendResult.Sent, sendProcessor.process(batch))
+            assertNull(sendProcessor.pendingBackoffRetryAt)
+            assertEquals("SENT", dao.outboxMessage("reply:backoff-rb-1")?.state)
+            assertEquals(1, fake.sent.size)
+        } finally {
+            memoryDb.close()
+            settings.setListenerConnected(false)
+            settings.clearLocalData()
         }
     }
 }

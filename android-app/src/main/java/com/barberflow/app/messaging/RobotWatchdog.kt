@@ -309,6 +309,13 @@ internal object RobotWatchdog {
         DEFAULT_STORE_ZONE
     }
 
+    /** Fuso do negócio para o aviso de pausa da hora; falha ao ler o banco cai no fuso do aparelho. */
+    private fun alertZone(app: Context): ZoneId = try {
+        runBlocking { resolveStoreTimeZone(AppDatabase.open(app)) }
+    } catch (_: Exception) {
+        ZoneId.systemDefault()
+    }
+
     private fun runRobotChecks(app: Context, licensed: Boolean, countsAsRound: Boolean) {
         val settings = MessagingSettings(app)
         val state = RobotWatchState(app)
@@ -316,7 +323,7 @@ internal object RobotWatchdog {
         // Bateria liberada: o lembrete sai da bandeja mesmo com o robô pausado ou o ouvinte desconectado.
         if (batteryFree == true) BatteryReminder.cancel(app)
         // Algum aviso que ficou gravado sem ninguém entregar (o processo morreu entre a pausa e o aviso).
-        RobotAlerts(app).drain(settings)
+        RobotAlerts(app, zone = { alertZone(app) }).drain(settings)
         // Parado por segurança: o sinal do aviso é consumido uma vez só e a bandeja some no reinício do celular, então um
         // aviso que não saiu (permissão ou canal bloqueados na hora) ou que se perdeu fica sem ninguém para refazê-lo.
         // `raise` não reposta o aviso que já está ativo, então isto só age quando ele de fato falta.
