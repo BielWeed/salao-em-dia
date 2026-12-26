@@ -38,6 +38,6 @@ adbc_sh "rm -f /sdcard/adb-copiloto-uidump.xml" >/dev/null 2>&1 || true
 [[ -s "$DIR_VER/$tag.idx" ]] && awk -F'|' '{gsub(/\r/,""); printf "[%s] t=%s d=%s %s (%s,%s)\n",$1,$2,$3,$4,$5,$6}' "$DIR_VER/$tag.idx" > "$DIR_VER/$tag.txt" || true
 
 # 4) Foco atual (prova em qual app/tela estamos)
-adbc shell dumpsys window 2>/dev/null | grep -m1 mCurrentFocus > "$DIR_VER/$tag.foco" || true
+adbc_sh dumpsys window 2>/dev/null | grep -m1 mCurrentFocus > "$DIR_VER/$tag.foco" || true
 
 echo "$DIR_VER/$tag.png"

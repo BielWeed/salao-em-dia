@@ -11,12 +11,12 @@ Formato de cada receita: Objetivo / Pré-requisitos / Comandos / Verificação d
 ## R1 — VER (capturar e entender a tela)
 - Comandos: `ver <tag>` → gera `.adb/ver/<tag>.png|.xml|.idx|.txt|.foco`.
 - Verificação: PNG > 0 bytes lido VISUALMENTE + TXT numerado + `.foco` na janela esperada.
-- Fallback: dump falhou (animação)? ver.sh já tenta 5x; se ainda falhar, decida pelo screenshot (canal visual) — e `"$ADB_CMD" shell input keyevent 111` fecha teclado/diálogo que atrapalhe.
+- Fallback: dump falhou (animação)? ver.sh já tenta 5x; se ainda falhar, decida pelo screenshot (canal visual) — e `adbc_sh input keyevent 111` fecha teclado/diálogo que atrapalhe.
 
 ## R2 — Abrir o app do projeto
-- Comandos: `"$ADB_CMD" shell am start -n "$MAIN"`
+- Comandos: `adbc_sh am start -n "$MAIN"`
 - Verificação: `.foco` contém `com.salaoemdia.app`; R1 mostra a tela inicial.
-- Fallback: `"$ADB_CMD" shell monkey -p "$PKG" -c android.intent.category.LAUNCHER 1`.
+- Fallback: `adbc_sh monkey -p "$PKG" -c android.intent.category.LAUNCHER 1`.
 
 ## R3 — Toque seguro
 - Por índice do último snapshot: `tocar_idx 3` (elemento `[3]` do TXT mais recente).
@@ -25,8 +25,8 @@ Formato de cada receita: Objetivo / Pré-requisitos / Comandos / Verificação d
 
 ## R4 — Digitar texto (anti-corrupção em campos Compose)
 - Pré-requisito: campo focado (VER confirmou).
-- Comandos: `"$ADB_CMD" shell input text "texto%scom%sespacios"` — espaço é SEMPRE `%s`; aspas duplas obrigatórias; caracteres proibidos: `& < > ; " ' ( ) * \` — reescrever sem eles ou digitar em trechos; em Compose, digitar em TREÇOS CURTOS com VER entre eles.
-- Preferencial (com acentos, atômico): se o ADBKeyboard estiver instalado e ativo (`ime set com.android.adbkeyboard/.AdbIME`): `"$ADB_CMD" shell am broadcast -a ADB_INPUT_TEXT --es msg 'Texto com acentos'`.
+- Comandos: `adbc_sh input text "texto%scom%sespacios"` — espaço é SEMPRE `%s`; aspas duplas obrigatórias; caracteres proibidos: `& < > ; " ' ( ) * \` — reescrever sem eles ou digitar em trechos; em Compose, digitar em TREÇOS CURTOS com VER entre eles.
+- Preferencial (com acentos, atômico): se o ADBKeyboard estiver instalado e ativo (`ime set com.android.adbkeyboard/.AdbIME`): `adbc_sh am broadcast -a ADB_INPUT_TEXT --es msg 'Texto com acentos'`.
 - Verificação: VER mostra o texto exato no campo (comparar trecho por trecho).
 - Fallback: sobra/falta de char → `keyevent 123` (fim) + `keyevent 67` (del) por caractere; PROIBIDO apagar tudo e redigitar em rajada (foi o que corrompeu o campo na demo).
 
@@ -40,7 +40,7 @@ Formato de cada receita: Objetivo / Pré-requisitos / Comandos / Verificação d
 - 67 = del | 123 = fim da linha | 111 = ESC (fechar teclado/diálogo) | 66 = ENTER (só onde ENTER confirma, ex.: busca do WhatsApp — NUNCA para enviar mensagem).
 
 ## R7 — Reativar listener de notificações do projeto
-- Comandos: `"$ADB_CMD" shell cmd notification disallow_listener "$LISTENER"`; sleep 2; `"$ADB_CMD" shell cmd notification allow_listener "$LISTENER"` (onde `$LISTENER` é `com.salaoemdia.app/com.barberflow.app.messaging.WhatsAppNotificationService`)
+- Comandos: `adbc_sh cmd notification disallow_listener "$LISTENER"`; sleep 2; `adbc_sh cmd notification allow_listener "$LISTENER"` (onde `$LISTENER` é `com.salaoemdia.app/com.barberflow.app.messaging.WhatsAppNotificationService`)
 - **Na HyperOS, o cmd SÓ rebinda com o app em PRIMEIRO PLANO**: 1) `am start` do app; 2) ciclo disallow/allow; 3) `MSYS_NO_PATHCONV=1 cmd notification post -S bigtext -t teste tag "ping"` para forçar a conexão; 4) verificar. Se ainda não: toggle real em `android.settings.ACTION_NOTIFICATION_LISTENER_SETTINGS` → Salão em Dia (serviço "Salão em Dia — mensagens") → Desativar/Permitir (dialog "Perigo": radio + OK).
 - A HyperOS pode MATAR o app em segundo plano (SmartPower) — antes de testar o bot, `am start` do app e considere `dumpsys deviceidle whitelist +com.salaoemdia.app`.
 - Verificação: `dumpsys activity service $LISTENER` mostra `SERVICE ... pid=` (0 ServiceRecord em `dumpsys activity services` é normal quando o sistema ainda não conectou).
@@ -64,7 +64,7 @@ Formato de cada receita: Objetivo / Pré-requisitos / Comandos / Verificação d
 - PROIBIDO: pular a leitura de log pós-instalação; re-buildar sem ler o erro.
 
 ## R11 — Triagem de crash/ANR
-- Comandos: `"$ADB_CMD" logcat -d -t 400 AndroidRuntime:E CRASH:E "*:S"` | se buffer perdido: `dumpsys dropbox --print | grep -A25 data_app_crash`.
+- Comandos: `adbc logcat -d -t 400 AndroidRuntime:E CRASH:E "*:S"` | se buffer perdido: `dumpsys dropbox --print | grep -A25 data_app_crash`.
 - Fluxo: identificar a linha `com.barberflow.app` (namespace Kotlin) no stacktrace → mapear para o arquivo Kotlin → corrigir → voltar ao R10. Anexar o trecho do log ao relato.
 
 ## R12 — Emulador (quando existir AVD utilizável)

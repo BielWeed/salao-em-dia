@@ -1,8 +1,12 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
 source "$(dirname "$0")/_common.sh"
-command -v adb >/dev/null 2>&1 || die "adb is required"
-mapfile -t devices < <(adb devices | awk '{gsub(/\r/,"")} NR>1 && $2 == "device" {print $1}')
+ADB="$(command -v adb || true)"
+if [[ -z "$ADB" ]]; then
+  ADB="C:/Users/Gabriel/Documents/android_RN14/android/platform-tools/adb.exe"
+  [[ -f "$ADB" ]] || die "adb is required"
+fi
+mapfile -t devices < <("$ADB" devices | awk '{gsub(/\r/,"")} NR>1 && $2 == "device" {print $1}')
 if [[ -n "${ADB_SERIAL:-}" ]]; then
   found=0
   if (( ${#devices[@]} > 0 )); then
@@ -19,4 +23,4 @@ fi
 "$ROOT_DIR/scripts/generate-debug-apk.sh"
 apk="$ANDROID_DIR/build/outputs/apk/debug/android-app-debug.apk"
 [[ -f "$apk" ]] || die "debug APK was not generated at $apk"
-adb -s "$serial" install -r "$apk"
+"$ADB" -s "$serial" install -r "$apk"
