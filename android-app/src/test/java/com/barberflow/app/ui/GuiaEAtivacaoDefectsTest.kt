@@ -36,6 +36,7 @@ import com.barberflow.app.activation.ACTIVATION_NO_DEVICE_CODE_HINT
 import com.barberflow.app.activation.ActivationPanel
 import com.barberflow.app.activation.ActivationResult
 import com.barberflow.app.activation.ActivationRuntime
+import com.barberflow.app.activation.ActivationUiAttemptState
 import com.barberflow.app.activation.TestKeys
 import com.barberflow.app.activation.activationMessage
 import com.barberflow.app.agenda.AgendaTimePickerDialog
@@ -93,6 +94,7 @@ class GuiaEAtivacaoDefectsTest {
     @Before
     fun setUp() {
         ActivationRuntime.resetForTest()
+        ActivationUiAttemptState.resetForTest()
         GuiaDefectsTestActivity.content = {}
     }
 
@@ -101,6 +103,7 @@ class GuiaEAtivacaoDefectsTest {
         controller?.let { runCatching { it.pause().stop().destroy() } }
         controller = null
         ActivationRuntime.resetForTest()
+        ActivationUiAttemptState.resetForTest()
         GuiaDefectsTestActivity.content = {}
     }
 
@@ -420,16 +423,46 @@ class GuiaEAtivacaoDefectsTest {
             activation.contains("if (!permanent && (deviceCode != null || playDistribution))"),
         )
         assertTrue("ActivationPanel deve observar mudança de licença ativa", activation.contains("LaunchedEffect(activeLicenseKey)"))
+        assertTrue("ActivationPanel deve usar estado em memória fora da Activity", activation.contains("ActivationUiAttemptState.consume("))
+        assertFalse("ActivationPanel não deve manter activationAttemptPending em rememberSaveable", activation.contains("activationAttemptPending"))
         assertTrue("ActivationPanel deve proteger ativação e limpezas com finishDespiteRotation", activation.contains("finishDespiteRotation {"))
         assertTrue("ActivationPanel deve limpar alertas com appContext", activation.contains("RobotAlerts(appContext).clearActivationAlert()"))
         assertTrue("ActivationPanel deve cancelar TrialReminder com appContext", activation.contains("TrialReminder(appContext).cancel()"))
         assertTrue("ActivationPanel deve cancelar PaidReminder com appContext", activation.contains("PaidReminder(appContext).cancel()"))
         assertTrue("ActivationPanel deve reconciliar extras com appContext", activation.contains("reconcileRobotExtras(appContext)"))
 
+        val agendaComponents = File(moduleDir, "src/main/java/com/barberflow/app/agenda/AgendaComponents.kt")
+            .readText().replace("\r\n", "\n")
+        assertEquals(
+            "Os dois ramos de AgendaTimePickerDialog devem guardar resultLabel com isNotBlank()",
+            2,
+            Regex("""if \(formattedResult\.isNotBlank\(\)\)""").findAll(agendaComponents).count(),
+        )
+
         val operational = File(moduleDir, "src/main/java/com/barberflow/app/OperationalApp.kt")
             .readText().replace("\r\n", "\n")
         val markBlock = operational.substringAfter("val markOnboardingCompleted").substringBefore("val go:")
         assertTrue("markOnboardingCompleted deve usar apply()", markBlock.contains(".apply()"))
         assertFalse("markOnboardingCompleted não deve usar commit() síncrono", markBlock.contains(".commit()"))
+    }
+
+    @Test
+    fun `ActivationUiAttemptState delivers failed or succeeded result once and ignores stale ids`() {
+        val failedId = ActivationUiAttemptState.start()
+        assertTrue(ActivationUiAttemptState.isInFlight(failedId))
+        assertNull("não deve entregar antes de concluir", ActivationUiAttemptState.consume(failedId))
+
+        ActivationUiAttemptState.finish(failedId, ActivationResult.INVALID_CODE, null)
+        assertFalse(ActivationUiAttemptState.isInFlight(failedId))
+        val failed = ActivationUiAttemptState.consume(failedId)
+        assertEquals(ActivationResult.INVALID_CODE, failed?.result)
+        assertNull("resultado deve ser consumido uma única vez", ActivationUiAttemptState.consume(failedId))
+
+        val successId = ActivationUiAttemptState.start()
+        assertNull("id antigo não deve consumir tentativa nova", ActivationUiAttemptState.consume(failedId))
+        ActivationUiAttemptState.finish(successId, ActivationResult.ACTIVATED, null)
+        val success = ActivationUiAttemptState.consume(successId)
+        assertEquals(ActivationResult.ACTIVATED, success?.result)
+        assertNull(ActivationUiAttemptState.consume(successId))
     }
 }

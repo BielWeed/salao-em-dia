@@ -21,6 +21,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
@@ -156,6 +157,7 @@ fun ActivationPanel(
 ) {
     val context = LocalContext.current
     val appContext = remember(context) { context.applicationContext ?: context }
+    val currentZone by rememberUpdatedState(zone)
     val scope = rememberCoroutineScope()
     val clipboard = LocalClipboardManager.current
     var controller by remember { mutableStateOf<ActivationController?>(null) }
@@ -166,12 +168,47 @@ fun ActivationPanel(
     var feedbackIsError by rememberSaveable { mutableStateOf(false) }
     var activationBaselineReady by rememberSaveable { mutableStateOf(false) }
     var lastActiveLicenseKey by rememberSaveable { mutableStateOf<String?>(null) }
-    var activationAttemptPending by rememberSaveable { mutableStateOf(false) }
+    var pendingAttemptId by rememberSaveable { mutableStateOf(0L) }
+
+    fun applyCompletedAttempt(done: ActivationAttemptSnapshot, active: ActivationController) {
+        val doneResult = done.result ?: ActivationResult.STORAGE
+        val doneView = done.view ?: active.view()
+        view = doneView
+        feedback = if (doneResult == ActivationResult.ACTIVATED) {
+            activationSuccessMessage(doneView, currentZone)
+        } else {
+            activationMessage(doneResult)
+        }
+        feedbackIsError = doneResult != ActivationResult.ACTIVATED
+        if (doneResult == ActivationResult.ACTIVATED) {
+            lastActiveLicenseKey = doneView.activeLicenseKey()
+            activationBaselineReady = true
+            input = ""
+        }
+        pendingAttemptId = 0L
+        busy = false
+    }
 
     LaunchedEffect(Unit) {
         val active = withContext(Dispatchers.IO) { ActivationRuntime.get(context).also { it.initialize() } }
         controller = active
-        while (true) { view = active.view(); delay(1000) }
+        while (true) {
+            val attemptId = pendingAttemptId
+            if (attemptId > 0L) {
+                val done = ActivationUiAttemptState.consume(attemptId)
+                if (done != null) {
+                    applyCompletedAttempt(done, active)
+                } else {
+                    val stillRunning = ActivationUiAttemptState.isInFlight(attemptId)
+                    busy = stillRunning
+                    if (!stillRunning) pendingAttemptId = 0L
+                    view = active.view()
+                }
+            } else {
+                view = active.view()
+            }
+            delay(if (pendingAttemptId > 0L) 100 else 1000)
+        }
     }
 
     // O título "Ativação" vem do cabeçalho da Instalação › item; repetir aqui mostrava a palavra duas vezes.
@@ -191,11 +228,6 @@ fun ActivationPanel(
                 lastActiveLicenseKey = activeLicenseKey
                 if (activeLicenseKey != null) {
                     input = ""
-                    if (activationAttemptPending) {
-                        feedback = activationSuccessMessage(state, zone)
-                        feedbackIsError = false
-                        activationAttemptPending = false
-                    }
                 }
             }
         }
@@ -278,59 +310,70 @@ fun ActivationPanel(
                     val active = controller ?: return@ativar
                     val candidate = input
                     if (busy || candidate.isBlank()) return@ativar
-                    activationAttemptPending = true
+                    val attemptId = ActivationUiAttemptState.start()
+                    pendingAttemptId = attemptId
                     busy = true
                     try {
                         scope.launch {
                             try {
-                                val (result, updatedView) = finishDespiteRotation {
-                                    // Normalizar o texto e conferir a assinatura (ECDSA) não pertencem à thread principal.
-                                    val res = withContext(Dispatchers.Default) { active.activate(candidate) }
-                                    val after = active.view()
-                                    if (res == ActivationResult.ACTIVATED) {
-                                        withContext(Dispatchers.IO) {
-                                            try {
-                                                RobotAlerts(appContext).clearActivationAlert()
-                                                // Código novo (permanente, pago ou teste prorrogado): o lembrete da licença anterior,
-                                                // com a data antiga, perdeu o sentido. O da licença nova volta sozinho quando chegar a hora.
-                                                TrialReminder(appContext).cancel()
-                                                PaidReminder(appContext).cancel()
-                                                reconcileRobotExtras(appContext)
-                                            } catch (cancelled: CancellationException) {
-                                                throw cancelled
-                                            } catch (_: Exception) {
-                                                // Melhor esforço: a ativação já foi gravada e a próxima abertura reconcilia.
+                                finishDespiteRotation {
+                                    var recorded = false
+                                    try {
+                                        // Normalizar o texto e conferir a assinatura (ECDSA) não pertencem à thread principal.
+                                        val res = withContext(Dispatchers.Default) { active.activate(candidate) }
+                                        val after = active.view()
+                                        if (res == ActivationResult.ACTIVATED) {
+                                            withContext(Dispatchers.IO) {
+                                                try {
+                                                    RobotAlerts(appContext).clearActivationAlert()
+                                                    // Código novo (permanente, pago ou teste prorrogado): o lembrete da licença anterior,
+                                                    // com a data antiga, perdeu o sentido. O da licença nova volta sozinho quando chegar a hora.
+                                                    TrialReminder(appContext).cancel()
+                                                    PaidReminder(appContext).cancel()
+                                                    reconcileRobotExtras(appContext)
+                                                } catch (cancelled: CancellationException) {
+                                                    throw cancelled
+                                                } catch (_: Exception) {
+                                                    // Melhor esforço: a ativação já foi gravada e a próxima abertura reconcilia.
+                                                }
                                             }
                                         }
+                                        ActivationUiAttemptState.finish(attemptId, res, after)
+                                        recorded = true
+                                    } catch (cancelled: CancellationException) {
+                                        if (!recorded) ActivationUiAttemptState.clear(attemptId)
+                                        throw cancelled
+                                    } catch (_: Exception) {
+                                        val fallbackView = runCatching { active.view() }.getOrNull()
+                                        if (!recorded) {
+                                            ActivationUiAttemptState.finish(attemptId, ActivationResult.STORAGE, fallbackView)
+                                        }
                                     }
-                                    res to after
                                 }
-                                activationAttemptPending = false
-                                view = updatedView
-                                feedback = if (result == ActivationResult.ACTIVATED) {
-                                    activationSuccessMessage(updatedView, zone)
-                                } else {
-                                    activationMessage(result)
-                                }
-                                feedbackIsError = result != ActivationResult.ACTIVATED
-                                if (result == ActivationResult.ACTIVATED) {
-                                    lastActiveLicenseKey = updatedView.activeLicenseKey()
-                                    activationBaselineReady = true
-                                    input = ""
+                                ActivationUiAttemptState.consume(attemptId)?.let { done ->
+                                    applyCompletedAttempt(done, active)
                                 }
                             } catch (cancelled: CancellationException) {
                                 throw cancelled
                             } catch (_: Exception) {
-                                activationAttemptPending = false
-                                feedback = activationMessage(ActivationResult.STORAGE)
-                                feedbackIsError = true
+                                ActivationUiAttemptState.clear(attemptId)
+                                if (pendingAttemptId == attemptId) {
+                                    feedback = activationMessage(ActivationResult.STORAGE)
+                                    feedbackIsError = true
+                                    pendingAttemptId = 0L
+                                    busy = false
+                                }
                             } finally {
-                                view = active.view()
-                                busy = false
+                                if (pendingAttemptId == attemptId) {
+                                    view = active.view()
+                                    pendingAttemptId = 0L
+                                    busy = false
+                                }
                             }
                         }
                     } catch (failure: Throwable) {
-                        activationAttemptPending = false
+                        ActivationUiAttemptState.clear(attemptId)
+                        pendingAttemptId = 0L
                         busy = false
                         throw failure
                     }
@@ -368,3 +411,65 @@ fun ActivationPanel(
 
 private fun ActivationView.activeLicenseKey(): String? =
     if (!activated) null else "${plan?.name}:$licenseId:${expiresAt?.toEpochMilli()}"
+
+internal data class ActivationAttemptSnapshot(
+    val id: Long,
+    val inFlight: Boolean,
+    val completed: Boolean = false,
+    val result: ActivationResult? = null,
+    val view: ActivationView? = null,
+)
+
+/**
+ * Estado leve em memória (fora da Activity) da tentativa de ativação em progresso.
+ * Se a tela girar durante `activate()`, a nova Activity consome o resultado real
+ * uma única vez — uma falha nunca vira falso sucesso depois.
+ */
+internal object ActivationUiAttemptState {
+    private var nextId: Long = 0L
+
+    @Volatile
+    private var current: ActivationAttemptSnapshot? = null
+
+    @Synchronized
+    fun start(): Long {
+        val id = ++nextId
+        current = ActivationAttemptSnapshot(id = id, inFlight = true)
+        return id
+    }
+
+    @Synchronized
+    fun finish(id: Long, result: ActivationResult, view: ActivationView?) {
+        if (current?.id == id) {
+            current = ActivationAttemptSnapshot(
+                id = id,
+                inFlight = false,
+                completed = true,
+                result = result,
+                view = view,
+            )
+        }
+    }
+
+    @Synchronized
+    fun consume(id: Long): ActivationAttemptSnapshot? {
+        val snapshot = current ?: return null
+        if (snapshot.id != id || !snapshot.completed) return null
+        current = null
+        return snapshot
+    }
+
+    @Synchronized
+    fun clear(id: Long) {
+        if (current?.id == id) current = null
+    }
+
+    @Synchronized
+    fun isInFlight(id: Long): Boolean = current?.let { it.id == id && it.inFlight } == true
+
+    @Synchronized
+    fun resetForTest() {
+        current = null
+        nextId = 0L
+    }
+}

@@ -735,11 +735,14 @@ internal fun AgendaTimePickerDialog(
         }
         val resultadoEBotoes: @Composable () -> Unit = {
             // Sem isto, apagar a hora e tocar em Selecionar viraria meia-noite sem ninguém ver.
-            Text(
-                text = "Vai ficar ${resultLabel(typed)}",
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurface,
-            )
+            val formattedResult = resultLabel(typed)
+            if (formattedResult.isNotBlank()) {
+                Text(
+                    text = "Vai ficar $formattedResult",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+            }
             FlowRow(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
