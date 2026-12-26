@@ -281,15 +281,23 @@ internal fun FuncionamentoPanel(
                                 execute {
                                     // Sob a mesma trava do envio: não marca como falha uma resposta ainda em envio
                                     // nem limpa avisos durante restauração, exclusão ou novo aviso.
-                                    val (counts, nextPrefs) = finishDespiteRotation {
-                                        acknowledgeUncertainAndWarnings(db) {
-                                            val clearedCount = settings.clearDismissedConfirmationWarnings()
-                                            clearedCount to Triple(
-                                                settings.dismissedConfirmationWarnings,
-                                                settings.lastDiagnostic,
-                                                settings.lastDiagnosticAt,
-                                            )
+                                    val (counts, nextPrefs) = try {
+                                        finishDespiteRotation {
+                                            acknowledgeUncertainAndWarnings(db) {
+                                                val clearedCount = settings.clearDismissedConfirmationWarnings()
+                                                clearedCount to Triple(
+                                                    settings.dismissedConfirmationWarnings,
+                                                    settings.lastDiagnostic,
+                                                    settings.lastDiagnosticAt,
+                                                )
+                                            }
                                         }
+                                    } catch (cancelled: CancellationException) {
+                                        throw cancelled
+                                    } catch (notice: FeedbackNotice) {
+                                        throw notice
+                                    } catch (_: Exception) {
+                                        throw FeedbackNotice("Não foi possível atualizar o aviso agora. Tente novamente.")
                                     }
                                     val (updated, cleared) = counts
                                     val (nextDismissed, nextDiagnostic, nextDiagnosticAt) = nextPrefs

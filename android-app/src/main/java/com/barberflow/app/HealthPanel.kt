@@ -160,6 +160,9 @@ fun HealthPanel(
                     }
                 }
             }
+        } else if (uri != null) {
+            feedback = "Aguarde a ação atual terminar e salve o diagnóstico novamente."
+            feedbackIsError = true
         }
     }
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {

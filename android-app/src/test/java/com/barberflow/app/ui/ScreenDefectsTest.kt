@@ -1325,25 +1325,26 @@ class ScreenDefectsTest : ShellHarness() {
         assertTrue("esperava propagar a falha da captura; veio $failure", failure is IllegalStateException)
         assertFalse("não pode abrir/truncar destino antes da captura concluir", openedOnFailure.get())
 
-        // 2) Cancelar a corrotina chamadora após iniciar a abertura não interrompe a gravação completa.
-        val entered = CountDownLatch(1)
-        val release = CountDownLatch(1)
+        // 2) Cancelar a corrotina chamadora durante captureReport() (com suspensão antes de openOutput())
+        // não interrompe a captura nem a gravação completa.
+        val entered = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
         val out = ByteArrayOutputStream()
         val job = CoroutineScope(Dispatchers.IO).launch {
             writeDiagnosticJsonToUri(
-                captureReport = { expected },
-                openOutput = {
-                    entered.countDown()
-                    release.segura()
-                    out
+                captureReport = {
+                    entered.complete(Unit)
+                    release.await()
+                    expected
                 },
+                openOutput = { out },
             )
         }
         try {
-            assertTrue(entered.await(10, TimeUnit.SECONDS))
+            runBlocking { entered.await() }
             job.cancel()
         } finally {
-            release.countDown()
+            release.complete(Unit)
             runBlocking { job.join() }
         }
         assertEquals(expected.toJson(), out.toString(Charsets.UTF_8.name()))
