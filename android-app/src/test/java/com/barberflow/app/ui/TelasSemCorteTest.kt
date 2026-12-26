@@ -33,6 +33,7 @@ import com.barberflow.app.data.ProfessionalEntity
 import com.barberflow.app.data.ProfessionalServiceEntity
 import com.barberflow.app.data.ServiceEntity
 import com.barberflow.app.data.WorkingHoursEntity
+import com.barberflow.app.history.formatHistoryDateTime
 import com.barberflow.app.instalacao.EstadoPasso
 import com.barberflow.app.instalacao.GuiaProgressHeader
 import com.barberflow.app.instalacao.InstalacaoActionRow
@@ -204,11 +205,12 @@ class TelasSemCorteTest : ClientesHarness() {
     }
 
     @Test fun `ao lado ou embaixo com recuo positivo nao passa da largura do pai`() {
+        val principalTexto = "Título comprido que força descida"
         val lateralLongo = "Texto lateral comprido o bastante para descer abaixo do título sem passar da borda"
         mostrar(fontScale = 1f) {
             Box(Modifier.width(200.dp)) {
                 AoLadoOuEmbaixo(
-                    principal = { Text("Título comprido que força descida") },
+                    principal = { Text(principalTexto) },
                     lateral = { Text(lateralLongo) },
                     modifier = Modifier.fillMaxWidth(),
                     recuoEmbaixo = 36.dp,
@@ -216,7 +218,16 @@ class TelasSemCorteTest : ClientesHarness() {
             }
         }
         val larguraPaiPx = 200f * density
+        val noPrincipal = textoSolto(principalTexto)
         val noLateral = textoSolto(lateralLongo)
+        assertTrue(
+            "lateral deveria ter descido abaixo do principal (lateral.top=${noLateral.boundsInRoot.top}, principal.bottom=${noPrincipal.boundsInRoot.bottom})",
+            noLateral.boundsInRoot.top >= noPrincipal.boundsInRoot.bottom - 1f,
+        )
+        assertTrue(
+            "lateral deveria respeitar o recuo de 36dp (left=${noLateral.boundsInRoot.left}, esperado>=${36f * density})",
+            noLateral.boundsInRoot.left >= 36f * density - 1f,
+        )
         assertTrue(
             "lateral passou da borda do pai (right=${noLateral.boundsInRoot.right}, pai=$larguraPaiPx)",
             noLateral.boundsInRoot.right <= larguraPaiPx + 1f,
@@ -232,13 +243,15 @@ class TelasSemCorteTest : ClientesHarness() {
 
     @Test fun `instalacao action row funcionamento em 320dp com letra 2_0x nao parte palavra`() {
         mostrar(fontScale = 2f) {
-            InstalacaoActionRow(
-                icon = Icons.Outlined.Settings,
-                title = "Funcionamento",
-                subtitle = "Diagnóstico do robô",
-                trailingLabel = "Atenção",
-                onClick = {},
-            )
+            Box(Modifier.width(272.dp)) {
+                InstalacaoActionRow(
+                    icon = Icons.Outlined.Settings,
+                    title = "Funcionamento",
+                    subtitle = "Diagnóstico do robô",
+                    trailingLabel = "Atenção",
+                    onClick = {},
+                )
+            }
         }
         confereSemCorteNemPartida("Funcionamento", "InstalacaoActionRow 320@2x")
         confereSemCorteNemPartida("Atenção", "InstalacaoActionRow 320@2x")
@@ -421,6 +434,8 @@ class TelasSemCorteTest : ClientesHarness() {
     private fun medeHistoricoExpandido(onde: String) {
         val aberto = abreBanco()
         val agoraReal = System.currentTimeMillis()
+        val eventoAnoAnterior = ms(LocalDate.of(2025, 12, 26), 11, 0)
+        val rotuloAnoAnterior = formatHistoryDateTime(eventoAnoAnterior, fuso, agoraReal)
         runBlocking {
             val dao = aberto.dao()
             val dados = dadosHoje()
@@ -431,6 +446,7 @@ class TelasSemCorteTest : ClientesHarness() {
             dao.insertAuditEvent(AuditEventEntity("ev1", "BOOKED", "a2", agoraReal - 3_600_000L))
             dao.insertAuditEvent(AuditEventEntity("ev2", "CANCELLED", "a2", agoraReal - 1_800_000L))
             dao.insertAuditEvent(AuditEventEntity("ev3", "RESCHEDULED", "a2", agoraReal - 900_000L))
+            dao.insertAuditEvent(AuditEventEntity("ev4", "BOOKED", "a2", eventoAnoAnterior))
         }
         mostrar(fontScale = 2f) {
             Box(Modifier.width(if (onde.contains("320")) 272.dp else 312.dp)) {
@@ -448,6 +464,7 @@ class TelasSemCorteTest : ClientesHarness() {
         confereSemCorteNemPartida("Horário cancelado", onde)
         confereSemCorteNemPartida("Horário remarcado", onde)
         confereSemCorteNemPartida("Fernanda Costa", onde)
+        confereSemCorteNemPartida(rotuloAnoAnterior, onde)
     }
 
     @Test fun `historico expandido em 320dp com letra 2_0x nao corta cliente nem parte titulo`() =
