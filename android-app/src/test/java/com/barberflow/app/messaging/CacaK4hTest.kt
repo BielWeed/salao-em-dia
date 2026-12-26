@@ -27,6 +27,7 @@ class CacaK4hTest : BarberWaitingTestBase() {
     private val minute = 60_000L
     private val originalWatchdogClock = RobotWatchdog.clock
     private val originalWatchdogBackground = RobotWatchdog.background
+    private val originalListenerBackground = WhatsAppNotificationService.background
     private val originalLicense = robotLicenseProvider
     private val originalKeepAliveEnabled = KeepAlive.enabled
     private val originalKeepAliveStarter = KeepAlive.starter
@@ -39,6 +40,7 @@ class CacaK4hTest : BarberWaitingTestBase() {
         KeepAlive.starter = { _, _ -> }
         robotLicenseProvider = { true }
         RobotWatchdog.background = { it.run() }
+        WhatsAppNotificationService.background = { it.run() }
         RobotWatchdog.clock = { t }
         AppStartup.listenerRebinder = { }
     }
@@ -46,6 +48,7 @@ class CacaK4hTest : BarberWaitingTestBase() {
     @After fun tearDownService() {
         RobotWatchdog.clock = originalWatchdogClock
         RobotWatchdog.background = originalWatchdogBackground
+        WhatsAppNotificationService.background = originalListenerBackground
         robotLicenseProvider = originalLicense
         KeepAlive.enabled = originalKeepAliveEnabled
         KeepAlive.starter = originalKeepAliveStarter

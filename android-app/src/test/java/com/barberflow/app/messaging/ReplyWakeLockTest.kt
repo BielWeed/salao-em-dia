@@ -8,11 +8,13 @@ import android.os.PowerManager
 import android.os.Process
 import android.service.notification.StatusBarNotification
 import kotlinx.coroutines.CompletableDeferred
+import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
+import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.Robolectric
@@ -35,6 +37,15 @@ import java.util.concurrent.atomic.AtomicReference
 class ReplyWakeLockTest {
     private val context: Context get() = RuntimeEnvironment.getApplication()
     private val manager: NotificationManager get() = context.getSystemService(NotificationManager::class.java)
+    private val originalListenerBackground = WhatsAppNotificationService.background
+
+    @Before fun useSynchronousListenerBackground() {
+        WhatsAppNotificationService.background = { it.run() }
+    }
+
+    @After fun restoreListenerBackground() {
+        WhatsAppNotificationService.background = originalListenerBackground
+    }
 
     private fun enabledSettings(): MessagingSettings {
         context.getSharedPreferences("messaging_safety", Context.MODE_PRIVATE).edit().clear().commit()

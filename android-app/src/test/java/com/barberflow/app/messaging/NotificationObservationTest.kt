@@ -14,7 +14,9 @@ import com.barberflow.app.activation.ActivationRuntime
 import com.barberflow.app.data.AppDatabase
 import com.barberflow.app.data.DataMaintenanceLock
 import kotlinx.coroutines.runBlocking
+import org.junit.After
 import org.junit.Assert.*
+import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.Robolectric
@@ -33,6 +35,15 @@ import java.util.concurrent.atomic.AtomicReference
 class NotificationObservationTest {
     private val context get() = RuntimeEnvironment.getApplication()
     private val preferences get() = context.getSharedPreferences("messaging_safety", 0)
+    private val originalListenerBackground = WhatsAppNotificationService.background
+
+    @Before fun useSynchronousListenerBackground() {
+        WhatsAppNotificationService.background = { it.run() }
+    }
+
+    @After fun restoreListenerBackground() {
+        WhatsAppNotificationService.background = originalListenerBackground
+    }
 
     /**
      * O serviço processa o evento numa corrotina de fundo que segura a trava ÚNICA do [TestReplyProcessor].

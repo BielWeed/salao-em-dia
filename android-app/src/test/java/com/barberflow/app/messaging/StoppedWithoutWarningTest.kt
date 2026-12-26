@@ -29,11 +29,13 @@ class StoppedWithoutWarningTest {
     private val watch get() = context.getSharedPreferences("robot_watch", Context.MODE_PRIVATE)
     private val originalBoot = StoppedWithoutWarning.bootCountProvider
     private val originalEnabled = KeepAlive.enabled
+    private val originalListenerBackground = WhatsAppNotificationService.background
     private var boot = 7
     private val version = 12
     private val at = 1_700_000_000_000L
 
     @Before fun configured() {
+        WhatsAppNotificationService.background = { it.run() }
         context.getSharedPreferences("messaging_safety", Context.MODE_PRIVATE).edit().clear().commit()
         watch.edit().clear().commit()
         MessagingSettings(context).apply { setListenerConnected(false); operationalEnabled = true; paused = false }
@@ -45,6 +47,7 @@ class StoppedWithoutWarningTest {
     }
 
     @After fun restore() {
+        WhatsAppNotificationService.background = originalListenerBackground
         StoppedWithoutWarning.bootCountProvider = originalBoot
         KeepAlive.enabled = originalEnabled
         MessagingSettings(context).setListenerConnected(false)

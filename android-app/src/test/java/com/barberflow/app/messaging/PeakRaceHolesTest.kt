@@ -62,8 +62,10 @@ class PeakRaceHolesTest {
     private val chat = "wa:" + "a".repeat(64)
     private val clock = Instant.parse("2026-09-16T12:00:00Z").toEpochMilli()
     private val minute = 60_000L
+    private val originalListenerBackground = WhatsAppNotificationService.background
 
     @Before fun setup() = runBlocking {
+        WhatsAppNotificationService.background = { it.run() }
         context.deleteDatabase("rh.db")
         db = Room.databaseBuilder(context, AppDatabase::class.java, "rh.db").build()
         bindings = ConversationBindings(db)
@@ -79,6 +81,7 @@ class PeakRaceHolesTest {
     }
 
     @After fun teardown() {
+        WhatsAppNotificationService.background = originalListenerBackground
         db.close()
         context.deleteDatabase("rh.db")
     }

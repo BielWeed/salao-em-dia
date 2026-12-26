@@ -36,10 +36,12 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
+import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.Robolectric
@@ -62,6 +64,15 @@ import java.util.concurrent.atomic.AtomicReference
 @Config(sdk = [28], shadows = [OperationalPendingIntentShadow::class])
 class RealPhoneServiceR6Test {
     private val context get() = RuntimeEnvironment.getApplication()
+    private val originalListenerBackground = WhatsAppNotificationService.background
+
+    @Before fun useSynchronousListenerBackground() {
+        WhatsAppNotificationService.background = { it.run() }
+    }
+
+    @After fun restoreListenerBackground() {
+        WhatsAppNotificationService.background = originalListenerBackground
+    }
 
     // ---------- J4: reconexao rapida entre duas instancias do servico ----------
 

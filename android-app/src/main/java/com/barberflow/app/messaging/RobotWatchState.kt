@@ -21,8 +21,43 @@ internal class RobotWatchState(context: Context, private val now: () -> Long = S
 
     /** Quantas execuções seguidas do vigia encontraram o ouvinte desconectado (já com a permissão concedida). */
     var disconnectedStrikes: Int
-        get() = preferences.getInt(KEY_STRIKES, 0)
-        set(value) = preferences.edit().putInt(KEY_STRIKES, value.coerceAtLeast(0)).apply()
+        get() = synchronized(STRIKES_LOCK) { preferences.getInt(KEY_STRIKES, 0) }
+        set(value) = synchronized(STRIKES_LOCK) {
+            preferences.edit().putInt(KEY_STRIKES, value.coerceAtLeast(0)).apply()
+        }
+
+    /**
+     * Leitura e atualização atômicas do contador de rodadas desconectadas. [stillDisconnected] só deve ler estado
+     * em memória (`@Volatile connected`), mantendo [STRIKES_LOCK] como folha (sem deadlock).
+     */
+    fun recordDisconnectedStrike(countsAsRound: Boolean, stillDisconnected: () -> Boolean): Int =
+        synchronized(STRIKES_LOCK) {
+            if (!stillDisconnected()) {
+                if (preferences.getInt(KEY_STRIKES, 0) != 0) {
+                    preferences.edit().putInt(KEY_STRIKES, 0).apply()
+                }
+                return@synchronized 0
+            }
+            val current = preferences.getInt(KEY_STRIKES, 0)
+            if (countsAsRound) {
+                preferences.edit().putInt(KEY_STRIKES, current + 1).apply()
+            }
+            current
+        }
+
+    /** Grava [value] se [predicate] ainda valer (lido sob [STRIKES_LOCK], só memória); senão zera. */
+    fun setDisconnectedStrikeIf(value: Int, predicate: () -> Boolean): Boolean =
+        synchronized(STRIKES_LOCK) {
+            if (predicate()) {
+                preferences.edit().putInt(KEY_STRIKES, value.coerceAtLeast(0)).apply()
+                true
+            } else {
+                if (preferences.getInt(KEY_STRIKES, 0) != 0) {
+                    preferences.edit().putInt(KEY_STRIKES, 0).apply()
+                }
+                false
+            }
+        }
 
     /** Hora de relógio da próxima execução do vigia, para a abertura do app não empurrar o alarme para a frente toda vez. */
     var nextTickAt: Long
@@ -379,6 +414,7 @@ internal class RobotWatchState(context: Context, private val now: () -> Long = S
     private companion object {
         val BLIND_LOCK = Any()
         val CUTOFF_LOCK = Any()
+        val STRIKES_LOCK = Any()
         const val FILE = "robot_watch"
         const val OWN_SPEECH_CUTOFF_MAX_AGE_MS = OperationalEventAge.OWN_OBSERVABLE_MS + OperationalEventAge.BLIND_ANSWER_LIMIT_MS
         const val MAX_REASON = 300

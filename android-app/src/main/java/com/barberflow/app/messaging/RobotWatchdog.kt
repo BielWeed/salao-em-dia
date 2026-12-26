@@ -418,8 +418,10 @@ internal object RobotWatchdog {
             }
             true -> Unit
         }
-        val strikes = state.disconnectedStrikes
-        if (countsAsRound) state.disconnectedStrikes = strikes + 1
+        val strikes = state.recordDisconnectedStrike(
+            countsAsRound = countsAsRound,
+            stillDisconnected = { !settings.listenerConnected },
+        )
         // Tenta religar ANTES de levantar aviso: uma falha ao pedir o religar nunca impede o aviso abaixo.
         try {
             AppStartup.recover(app)
@@ -525,8 +527,12 @@ internal object RobotWatchdog {
             val state = RobotWatchState(app)
             // Só conta a primeira "queda" se o ouvinte realmente não voltou: o Android costuma religá-lo ANTES de o
             // aviso de boot/atualização chegar aqui, e contar 1 com ele já conectado tiraria a tolerância de duas rodadas.
-            val disconnectedWithAccess = listenerAccess(app) == true && !settings.listenerConnected
-            state.disconnectedStrikes = if (disconnectedWithAccess) 1 else 0
+            val disconnectedWithAccess = if (listenerAccess(app) == true) {
+                state.setDisconnectedStrikeIf(1) { !settings.listenerConnected }
+            } else {
+                state.disconnectedStrikes = 0
+                false
+            }
             arm(app)
             if (!KeepAlive.enabled()) {
                 state.keepAlivePermanentFailure = false

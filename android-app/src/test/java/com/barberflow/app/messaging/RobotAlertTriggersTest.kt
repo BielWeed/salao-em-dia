@@ -37,6 +37,7 @@ class RobotAlertTriggersTest {
     private val zone = ZoneId.of("America/Sao_Paulo")
     private var clock = 1_700_000_000_000L
     private val minute = 60_000L
+    private val originalListenerBackground = WhatsAppNotificationService.background
 
     private fun settings() = MessagingSettings(context, now = { clock })
     private fun alerts() = RobotAlerts(context, now = { clock }, zone = { zone })
@@ -44,12 +45,14 @@ class RobotAlertTriggersTest {
     private fun Notification.bigText() = extras.getCharSequence(Notification.EXTRA_BIG_TEXT).toString()
 
     @Before fun reset() {
+        WhatsAppNotificationService.background = { it.run() }
         prefs.edit().clear().commit()
         context.getSharedPreferences("robot_watch", Context.MODE_PRIVATE).edit().clear().commit()
         settings().apply { setListenerConnected(false); operationalEnabled = true; paused = false }
     }
 
     @After fun cleanup() {
+        WhatsAppNotificationService.background = originalListenerBackground
         settings().setListenerConnected(false)
         Settings.Secure.putString(context.contentResolver, "enabled_notification_listeners", "")
     }

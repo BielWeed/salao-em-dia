@@ -49,6 +49,7 @@ class RoboLigadoServiceTest {
     private val originalLicense = robotLicenseProvider
     private val originalForeground = RoboLigadoService.foregroundStarter
     private val originalBackground = RoboLigadoService.background
+    private val originalListenerBackground = WhatsAppNotificationService.background
     private val originalStopper = RoboLigadoService.stopper
     private val originalClock = KeepAlive.clock
 
@@ -60,6 +61,7 @@ class RoboLigadoServiceTest {
         KeepAlive.enabled = { true }
         robotLicenseProvider = { true }
         RoboLigadoService.background = { it.run() }
+        WhatsAppNotificationService.background = { it.run() }
         shadowOf(RuntimeEnvironment.getApplication()).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
     }
 
@@ -69,6 +71,7 @@ class RoboLigadoServiceTest {
         robotLicenseProvider = originalLicense
         RoboLigadoService.foregroundStarter = originalForeground
         RoboLigadoService.background = originalBackground
+        WhatsAppNotificationService.background = originalListenerBackground
         RoboLigadoService.stopper = originalStopper
         KeepAlive.clock = originalClock
         ActivationRuntime.resetForTest()

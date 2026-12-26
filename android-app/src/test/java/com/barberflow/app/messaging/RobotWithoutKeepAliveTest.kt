@@ -53,6 +53,7 @@ class RobotWithoutKeepAliveTest {
     private val originalLicense = robotLicenseProvider
     private val originalRebinder = AppStartup.listenerRebinder
     private val originalBackground = RobotWatchdog.background
+    private val originalListenerBackground = WhatsAppNotificationService.background
     private lateinit var db: AppDatabase
     private val starterCalls = mutableListOf<Intent>()
     private val chat = "wa:" + "b".repeat(64)
@@ -69,6 +70,7 @@ class RobotWithoutKeepAliveTest {
         KeepAlive.starter = { _, intent -> starterCalls += intent }
         robotLicenseProvider = { true }
         RobotWatchdog.background = { it.run() }
+        WhatsAppNotificationService.background = { it.run() }
         shadowOf(RuntimeEnvironment.getApplication()).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
         Settings.Secure.putString(context.contentResolver, "enabled_notification_listeners", listener)
         context.deleteDatabase("nk.db")
@@ -88,6 +90,7 @@ class RobotWithoutKeepAliveTest {
         robotLicenseProvider = originalLicense
         AppStartup.listenerRebinder = originalRebinder
         RobotWatchdog.background = originalBackground
+        WhatsAppNotificationService.background = originalListenerBackground
         MessagingSettings(context).setListenerConnected(false)
         Settings.Secure.putString(context.contentResolver, "enabled_notification_listeners", "")
         db.close()
