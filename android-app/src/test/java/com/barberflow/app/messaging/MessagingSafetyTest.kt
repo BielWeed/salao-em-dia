@@ -430,6 +430,8 @@ class MessagingSafetyTest {
             val settings = MessagingSettings(context, now = { clock }, secretBox = failingBox)
 
             assertFalse(settings.recordUnsentConfirmationWarningIfNew("Cliente Sigiloso", listOf("reply:sec-1")))
+            assertFalse(settings.recordDismissedConfirmationWarning("Cliente Sigiloso"))
+            assertFalse(settings.recordDismissedConfirmationWarning("   "))
             assertFalse("não pode gravar texto claro quando a cifra falha", prefs.contains("op_dismissed_confirmations"))
             assertFalse("não pode marcar outboxId como avisado sem gravar o aviso", prefs.contains("op_warned_confirmation_outbox_ids"))
             assertEquals("Nenhum evento", settings.lastDiagnostic)

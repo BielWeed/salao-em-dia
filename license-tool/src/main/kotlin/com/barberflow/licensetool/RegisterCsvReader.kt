@@ -163,10 +163,18 @@ internal object RegisterCsvReader {
                 if (clean.isEmpty()) return true
                 // trim() removeria '\t' (whitespace), impedindo reconhecer "sep=\t".
                 val normalized = clean.trimStart().trimEnd(' ').lowercase(Locale.ROOT)
-                if (normalized == "sep=," || normalized == "sep=;" || normalized == "sep=\t") {
+                val declaredDelimiter = when (normalized) {
+                    "sep=," -> ','
+                    "sep=;" -> ';'
+                    "sep=\t" -> '\t'
+                    else -> null
+                }
+                if (declaredDelimiter != null) {
+                    if (delimiter != null && delimiter != declaredDelimiter) return false
+                    delimiter = declaredDelimiter
                     return true
                 }
-                val detected = detectDelimiter(clean)
+                val detected = delimiter ?: detectDelimiter(clean)
                 delimiter = detected
                 if (detected != null) {
                     val headerCells = parseCsvLine(clean, detected)?.map { it.trim().lowercase(Locale.ROOT) }

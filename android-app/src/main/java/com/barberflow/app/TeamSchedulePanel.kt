@@ -479,12 +479,13 @@ fun TeamSchedulePanel(
             } else if (executionFailureSeq != savingDraftFailureSeq) {
                 // Pode ter perdido a confirmação no giro (QUESTION_LOST_NOTICE), falhado, ou salvo com aviso (savedOrWarn).
                 val selectedNow = selected
+                if (selectedNow.isEmpty()) return@LaunchedEffect
                 val failureSeqNow = savingDraftFailureSeq
                 val committed = try {
                     withContext(Dispatchers.IO) {
                         val storedHours = db.dao().allWorkingHours()
                         if (replacingTokenNow != null) {
-                            selectedNow.isNotEmpty() && isReplacingDraftSaveComplete(storedHours, selectedNow, replacingTokenNow)
+                            isReplacingDraftSaveComplete(storedHours, selectedNow, replacingTokenNow)
                         } else {
                             val expected = draftSigNow?.split('|')?.filter { it.isNotEmpty() }.orEmpty()
                             val existingSnapshots = storedHours.mapTo(HashSet()) { workingHoursSnapshot(it) }

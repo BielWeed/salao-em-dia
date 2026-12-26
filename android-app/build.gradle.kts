@@ -141,15 +141,12 @@ val releaseStoreFile: java.io.File? = releaseSigningProps?.let { props ->
     val storeFileRaw = props.getProperty("storeFile", "release.keystore")
     val store = releaseDir!!.resolve(storeFileRaw)
     if (isBarberFlowPath(storeFileRaw, store)) throw GradleException(barberFlowKeysMessage)
-    val missingKeys = listOf("storePassword", "keyAlias", "keyPassword")
-        .filter { props.getProperty(it).isNullOrBlank() }
-    if (missingKeys.isNotEmpty()) {
-        throw GradleException(
-            "keystore.properties está sem o(s) campo(s) obrigatório(s): ${missingKeys.joinToString(", ")}.",
-        )
-    }
     store
 }
+val releaseMissingSigningKeys: List<String> = releaseSigningProps?.let { props ->
+    listOf("storePassword", "keyAlias", "keyPassword")
+        .filter { props.getProperty(it).isNullOrBlank() }
+}.orEmpty()
 val hasReleaseSigning = releaseStoreFile?.isFile == true
 
 val envUpdateManifestUrl = publicBuildValue("SALAO_EM_DIA_UPDATE_MANIFEST_URL")
@@ -212,6 +209,11 @@ gradle.taskGraph.whenReady {
         if (!hasReleaseSigning) {
             throw GradleException("Para gerar o APK de venda, defina SALAO_EM_DIA_RELEASE_DIR com a pasta que tem release.keystore e keystore.properties.")
         }
+        if (releaseMissingSigningKeys.isNotEmpty()) {
+            throw GradleException(
+                "keystore.properties está sem o(s) campo(s) obrigatório(s): ${releaseMissingSigningKeys.joinToString(", ")}.",
+            )
+        }
         if (!playBuild && releaseUpdatePublicKey.isEmpty()) {
             throw GradleException("Para gerar o APK de venda, crie a chave de atualização (atualizacao-chaves) na pasta SALAO_EM_DIA_RELEASE_DIR.")
         }
@@ -244,7 +246,7 @@ android {
         }
     }
     buildFeatures { compose = true; buildConfig = true }
-    if (hasReleaseSigning) {
+    if (hasReleaseSigning && releaseMissingSigningKeys.isEmpty()) {
         val props = releaseSigningProps!!
         signingConfigs {
             create("release") {

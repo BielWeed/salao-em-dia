@@ -580,6 +580,27 @@ class TrialLicenseTest {
         )
         assertEquals(TrialHistory.None, vaultOf(sepTab).previousTrials(deviceA))
 
+        val sepSemiWinsTie = registerFile("leitor-sep-semi-tie")
+        sepSemiWinsTie.writeText(
+            "sep=;\r\ndata;cliente,obs,extra;token\r\n2026-12-10;$forged;$real\r\n",
+            Charsets.UTF_8,
+        )
+        assertEquals(TrialHistory.Found(latestIssuedAt = jan, count = 1), vaultOf(sepSemiWinsTie).previousTrials(deviceA))
+
+        val sepSemiBlankThenHeader = registerFile("leitor-sep-semi-blank")
+        sepSemiBlankThenHeader.writeText(
+            "\r\n\uFEFFsep=;\r\n\r\ndata;cliente,obs,extra;token\r\n2026-12-10;$forged;\r\n",
+            Charsets.UTF_8,
+        )
+        assertEquals(TrialHistory.None, vaultOf(sepSemiBlankThenHeader).previousTrials(deviceA))
+
+        val sepConflict = registerFile("leitor-sep-conflict")
+        sepConflict.writeText(
+            "sep=;\r\nsep=,\r\ndata;cliente;token\r\n2026-12-10;$forged;$real\r\n",
+            Charsets.UTF_8,
+        )
+        assertEquals(TrialHistory.Unknown, vaultOf(sepConflict).previousTrials(deviceA))
+
         val headerlessUnclosed = registerFile("leitor-hl-aspa")
         headerlessUnclosed.writeText("a,b\n2026-12-10,\"sem-fechar,c\n", Charsets.UTF_8)
         assertEquals(TrialHistory.Unknown, vaultOf(headerlessUnclosed).previousTrials(deviceA))

@@ -801,6 +801,43 @@ class PaidLicenseTest {
             PaidRegisterReader.read(sepTab.toPath(), deviceA),
         )
 
+        val sepSemiWinsTie = File(File(tempFolder.root, "pago-sep-semi-tie").apply { mkdirs() }, KeyVault.REGISTER_FILE)
+        sepSemiWinsTie.writeText(
+            "sep=;\r\ndata;cliente,obs,extra;token\r\n2026-12-19;$forgedLifetime;$realMonthly\r\n",
+            Charsets.UTF_8,
+        )
+        assertEquals(
+            PaidHistory.Loaded(latestPaidExpiresAt = realExpiry, hasLifetime = false),
+            PaidRegisterReader.read(sepSemiWinsTie.toPath(), deviceA),
+        )
+
+        val sepSemiBlankThenHeader = File(File(tempFolder.root, "pago-sep-semi-blank").apply { mkdirs() }, KeyVault.REGISTER_FILE)
+        sepSemiBlankThenHeader.writeText(
+            "\r\n\uFEFFsep=;\r\n\r\ndata;cliente,obs,extra;token\r\n2026-12-19;$forgedLifetime;\r\n",
+            Charsets.UTF_8,
+        )
+        assertEquals(
+            PaidHistory.Loaded(latestPaidExpiresAt = null, hasLifetime = false),
+            PaidRegisterReader.read(sepSemiBlankThenHeader.toPath(), deviceA),
+        )
+
+        val sepTabWinsTie = File(File(tempFolder.root, "pago-sep-tab-tie").apply { mkdirs() }, KeyVault.REGISTER_FILE)
+        sepTabWinsTie.writeText(
+            "sep=\t\r\ndata\tcliente,obs,extra\ttoken\r\n2026-12-19\t$forgedLifetime\t$realMonthly\r\n",
+            Charsets.UTF_8,
+        )
+        assertEquals(
+            PaidHistory.Loaded(latestPaidExpiresAt = realExpiry, hasLifetime = false),
+            PaidRegisterReader.read(sepTabWinsTie.toPath(), deviceA),
+        )
+
+        val sepConflict = File(File(tempFolder.root, "pago-sep-conflict").apply { mkdirs() }, KeyVault.REGISTER_FILE)
+        sepConflict.writeText(
+            "sep=;\r\nsep=,\r\ndata;cliente;token\r\n2026-12-19;$forgedLifetime;$realMonthly\r\n",
+            Charsets.UTF_8,
+        )
+        assertEquals(PaidHistory.Unreadable, PaidRegisterReader.read(sepConflict.toPath(), deviceA))
+
         val headerlessUnclosed = File(File(tempFolder.root, "pago-hl-aspa").apply { mkdirs() }, KeyVault.REGISTER_FILE)
         headerlessUnclosed.writeText(
             "2026-12-19,ok,COD,lic,$realMonthly,mensal,$realExpiry\n" +
