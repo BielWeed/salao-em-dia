@@ -169,8 +169,7 @@ internal object BancoDanificado {
         try {
             mover(principal, destino)
         } catch (falha: Throwable) {
-            if (danoAtual != vista) {
-                gravar(context, vista, moverFalhou = true)
+            if (danoAtual != vista && runCatching { gravar(context, vista, moverFalhou = true) }.getOrDefault(false)) {
                 estado.value = vista
             }
             throw falha

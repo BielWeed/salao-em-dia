@@ -775,8 +775,6 @@ internal fun isBackBlocked(busy: Boolean, destination: Destination): Boolean =
         destination == Destination.Instalacao ||
             destination == Destination.InstalacaoItem(InstallItem.COPIA) ||
             destination == Destination.InstalacaoItem(InstallItem.FUNCIONAMENTO) ||
-            destination == Destination.InstalacaoItem(InstallItem.MENSAGENS) ||
-            destination == Destination.InstalacaoItem(InstallItem.HISTORICO) ||
             destination == Destination.Tab(MainTab.CLIENTES) ||
             destination is Destination.NovoAgendamento
         )

@@ -442,4 +442,41 @@ class DanoNoBancoBordasTest {
         assertTrue(marca.getBoolean("mover_falhou", false))
         assertArrayEquals(estragado, principal.readBytes())
     }
+
+    @Test fun `prepararRecuperacao mantem danoAtual em estado quando falha no mover e no rollback de gravar`() {
+        semear()
+        val estragado = estragarCabecalho()
+        BancoDanificado.renomear = { _, para ->
+            File(para, "ocupado").apply { parentFile!!.mkdirs() }.createNewFile()
+            false
+        }
+        val db = abrir()
+        assertTrue(consultar(db).exceptionOrNull() is SQLiteException)
+        val vistaOriginal = requireNotNull(BancoDanificado.observar(context).value)
+
+        val disco = BrokenDisk(marca)
+        var discoQuebrado = false
+        BancoDanificado.renomear = { _, para ->
+            if (!discoQuebrado) {
+                discoQuebrado = true
+                // Nesse ponto danoAtual já foi gravado em disco com mover_falhou = true; o rollback seguinte falha.
+                disco.breakIt()
+            }
+            File(para, "ocupado").apply { parentFile!!.mkdirs() }.createNewFile()
+            false
+        }
+        val tentativa = try {
+            runCatching { BancoDanificado.prepararRecuperacao(context, db, vistaOriginal) }
+        } finally {
+            disco.heal()
+        }
+
+        assertTrue(tentativa.exceptionOrNull() is SQLiteException)
+        assertTrue("renomear deveria ter disparado a quebra do disco", discoQuebrado)
+        val danoDisco = DanoNoBanco(marca.getLong("hora", 0L), requireNotNull(marca.getString("arquivo", null)))
+        assertTrue("disco deve continuar em danoAtual, diferente de vistaOriginal", danoDisco != vistaOriginal)
+        assertEquals("estado em memória deve permanecer alinhado ao disco", danoDisco, BancoDanificado.observar(context).value)
+        assertTrue(marca.getBoolean("mover_falhou", false))
+        assertArrayEquals(estragado, principal.readBytes())
+    }
 }
