@@ -19,7 +19,12 @@ import com.barberflow.app.conversation.ConversationMenuEntity
 import com.barberflow.app.data.*
 import com.barberflow.app.instalacao.FuncionamentoStatusTone
 import com.barberflow.app.instalacao.buildFuncionamentoStatusLines
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.After
 import org.junit.Assert.*
 import org.junit.Before
@@ -1571,5 +1576,59 @@ class ConversationBindingsTest {
         assertTrue(bindings.relink(id, "c3", t0 + 180_000L))
         assertEquals(0L, bindings.get(id)!!.pausedAt)
         assertTrue(bindings.get(id)!!.paused)
+    }
+
+    @Test fun `returnToRobot returns MAINTENANCE for requireWaitingForBarber false while maintenance is active`() = runBlocking {
+        val leftWaiting = mutableListOf<String>()
+        val warned = mutableListOf<OutboxEntity>()
+        val guarded = ConversationBindings(
+            db,
+            onLeftWaiting = { leftWaiting += it },
+            onLabelBlockedConfirmations = { _, confirmations -> warned += confirmations },
+        )
+        bindings.observe(id, "Maria", 10)
+        assertTrue(bindings.link(id, "c1"))
+        db.dao().enqueue(OutboxEntity("reply:ev-maint-1", id, "Horário confirmado", "confirm:ev-maint-1|a:apt-1"))
+
+        val result = DataMaintenanceLock.withMaintenance {
+            guarded.returnToRobot(id, requireWaitingForBarber = false, now = 20)
+        }
+
+        assertEquals(ReturnToRobotResult.MAINTENANCE, result)
+        assertTrue("conversa continua pausada", requireNotNull(bindings.get(id)).paused)
+        assertEquals("PENDING", db.dao().outboxMessage("reply:ev-maint-1")?.state)
+        assertTrue(leftWaiting.isEmpty())
+        assertTrue(warned.isEmpty())
+    }
+
+    @Test fun `returnToRobot waits for processingMutex before running transaction`() = runBlocking {
+        bindings.observe(id, "Maria", 10)
+        assertTrue(bindings.link(id, "c1"))
+        val lockAcquired = CompletableDeferred<Unit>()
+        val releaseLock = CompletableDeferred<Unit>()
+
+        val holder = async(Dispatchers.Default, start = CoroutineStart.UNDISPATCHED) {
+            DataMaintenanceLock.withProcessingIfIdle {
+                lockAcquired.complete(Unit)
+                releaseLock.await()
+            }
+        }
+        withTimeout(5_000L) { lockAcquired.await() }
+
+        val attempt = async(Dispatchers.Default) {
+            bindings.returnToRobot(id, requireWaitingForBarber = false, now = 20)
+        }
+        try {
+            // Dá tempo de a corrotina entrar na espera do processingMutex.
+            kotlinx.coroutines.delay(100L)
+            assertFalse("returnToRobot não pode concluir com processingMutex ocupado", attempt.isCompleted)
+            assertTrue("vínculo não pode mudar enquanto processingMutex está preso", requireNotNull(bindings.get(id)).paused)
+        } finally {
+            releaseLock.complete(Unit)
+        }
+
+        withTimeout(5_000L) { holder.await() }
+        assertEquals(ReturnToRobotResult.RETURNED, withTimeout(5_000L) { attempt.await() })
+        assertFalse(requireNotNull(bindings.get(id)).paused)
     }
 }

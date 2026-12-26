@@ -40,6 +40,37 @@ private object SaidaDoDano {
     var falha by mutableStateOf<Pair<DanoNoBanco, String>?>(null)
 }
 
+/**
+ * Guarda o aviso de limpeza de preferências pendente fora de "banco_danificado" (que é limpo ao sair da tela):
+ * sobrevive à reabertura do processo (`commit`) e, se o disco recusar, também em memória quando não há restart.
+ */
+internal object AvisoLimpezaPosDano {
+    private const val PREFERENCIAS = "dados_danificados_aviso"
+    private const val CHAVE_AVISO = "aviso"
+
+    @Volatile
+    private var avisoEmMemoria: String? = null
+
+    private fun preferencias(context: Context) = context.getSharedPreferences(PREFERENCIAS, Context.MODE_PRIVATE)
+
+    fun guardar(context: Context, mensagem: String) {
+        avisoEmMemoria = mensagem
+        runCatching { preferencias(context).edit().putString(CHAVE_AVISO, mensagem).commit() }
+    }
+
+    fun ler(context: Context): String? =
+        avisoEmMemoria ?: runCatching { preferencias(context).getString(CHAVE_AVISO, null) }.getOrNull()
+
+    fun limpar(context: Context) {
+        avisoEmMemoria = null
+        runCatching { preferencias(context).edit().remove(CHAVE_AVISO).commit() }
+    }
+
+    internal fun resetMemoryForTest() {
+        avisoEmMemoria = null
+    }
+}
+
 /** Toma o lugar do app enquanto a marca de dano existir: só sai restaurando uma cópia ou começando do zero. */
 @Composable
 internal fun DadosDanificadosTela(
@@ -53,28 +84,61 @@ internal fun DadosDanificadosTela(
     val ocupado = SaidaDoDano.emCurso
     val aviso = SaidaDoDano.falha?.takeIf { it.first == dano }?.second.orEmpty()
     var confirmar by rememberSaveable { mutableStateOf(false) }
-    // [trabalho] devolve se terminou; a marca só sai se ainda for a que estava na tela quando a dona escolheu.
-    fun sair(trabalho: suspend () -> Boolean, falha: (Throwable?) -> String) {
+    // A marca só sai se ainda for a da tentativa (atualizada se prepararRecuperacao concluiu uma guarda pendente).
+    fun sair(
+        trabalho: suspend () -> RestoreCompletion,
+        avisoLimpezaPendente: String,
+        falha: (Throwable?) -> String,
+        falhaAoTirarMarca: String,
+    ) {
         if (SaidaDoDano.emCurso) return
         SaidaDoDano.emCurso = true
         SaidaDoDano.falha = null
         val vista = dano
         scope.launch(start = CoroutineStart.UNDISPATCHED) {
-            withContext(NonCancellable + Dispatchers.IO) {
-                try {
-                    if (trabalho()) BancoDanificado.tirar(context, vista) else SaidaDoDano.falha = vista to falha(null)
-                } catch (cancelled: CancellationException) {
-                    throw cancelled
-                } catch (erro: Throwable) {
-                    SaidaDoDano.falha = vista to falha(erro)
-                } finally {
+            var novaFalha: Pair<DanoNoBanco, String>? = null
+            try {
+                withContext(NonCancellable + Dispatchers.IO) {
+                    val vistaAtual = BancoDanificado.prepararRecuperacao(context, db, vista)
+                    try {
+                        val resultado = trabalho()
+                        // Grava antes de tirar(): se trocadoEmUso == true, tirar() reabre e encerra o processo.
+                        if (resultado == RestoreCompletion.PREFERENCES_CLEANUP_PENDING) {
+                            AvisoLimpezaPosDano.guardar(context, avisoLimpezaPendente)
+                        } else {
+                            AvisoLimpezaPosDano.limpar(context)
+                        }
+                        if (!BancoDanificado.tirar(context, vistaAtual) && BancoDanificado.observar(context).value == vistaAtual) {
+                            novaFalha = vistaAtual to falhaAoTirarMarca
+                        }
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (erro: Throwable) {
+                        novaFalha = vistaAtual to falha(erro)
+                    }
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (erro: Throwable) {
+                val atual = BancoDanificado.observar(context).value ?: vista
+                novaFalha = atual to falha(erro)
+            } finally {
+                withContext(NonCancellable + Dispatchers.Main) {
+                    if (novaFalha != null) SaidaDoDano.falha = novaFalha
                     SaidaDoDano.emCurso = false
                 }
             }
         }
     }
     val escolherCopia = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null) sair({ restaurar(context, uri); true }, ::falhaAoRestaurar)
+        if (uri != null) {
+            sair(
+                trabalho = { restaurar(context, uri) },
+                avisoLimpezaPendente = RESTORE_PREFERENCES_CLEANUP_NOTICE,
+                falha = ::falhaAoRestaurar,
+                falhaAoTirarMarca = "Os dados foram restaurados, mas não deu para tirar este aviso do celular. Tente de novo.",
+            )
+        }
     }
     Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
         Column(
@@ -127,7 +191,12 @@ internal fun DadosDanificadosTela(
                 TextButton(onClick = {
                     confirmar = false
                     // Como em restaurar: se zerar voltou sem lançar (inclusive PREFERENCES_CLEANUP_PENDING), as tabelas já sumiram.
-                    sair({ zerar(context); true }) { "Não deu para começar do zero. Tente de novo." }
+                    sair(
+                        trabalho = { zerar(context) },
+                        avisoLimpezaPendente = ERASE_PREFERENCES_CLEANUP_NOTICE,
+                        falha = { "Não deu para começar do zero. Tente de novo." },
+                        falhaAoTirarMarca = "Os dados foram apagados, mas não deu para tirar este aviso do celular. Tente de novo.",
+                    )
                 }) { Text("Sim, começar do zero") }
             },
             dismissButton = { TextButton(onClick = { confirmar = false }) { Text("Voltar") } },

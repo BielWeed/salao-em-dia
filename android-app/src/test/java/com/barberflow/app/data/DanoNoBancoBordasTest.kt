@@ -47,12 +47,14 @@ class DanoNoBancoBordasTest {
     private val reabrirOriginal = BancoDanificado.reabrirApp
     private val encerrarOriginal = BancoDanificado.encerrarProcesso
     private val resolverOriginal = BancoDanificado.resolverTelaInicial
+    private val renomearOriginal = BancoDanificado.renomear
 
     @After fun fechar() {
         aberto?.close()
         BancoDanificado.reabrirApp = reabrirOriginal
         BancoDanificado.encerrarProcesso = encerrarOriginal
         BancoDanificado.resolverTelaInicial = resolverOriginal
+        BancoDanificado.renomear = renomearOriginal
     }
 
     private fun abrir() = AppDatabase.open(context).also { aberto = it }
@@ -255,11 +257,11 @@ class DanoNoBancoBordasTest {
         val disco = BrokenDisk(marca)
         disco.breakIt()
 
-        BancoDanificado.tirar(context, vista)
+        assertFalse("sem gravar, tirar devolve false", BancoDanificado.tirar(context, vista))
         assertEquals("sem gravar, a tela continua", vista, BancoDanificado.observar(context).value)
 
         disco.heal()
-        BancoDanificado.tirar(context, vista)
+        assertTrue("a segunda tentativa devolve true", BancoDanificado.tirar(context, vista))
         assertNull("a segunda tentativa tem de valer", BancoDanificado.observar(context).value)
         assertNull(marca.getString("arquivo", null))
     }
@@ -353,5 +355,91 @@ class DanoNoBancoBordasTest {
         assertEquals(listOf("barber-flow.db.danificado-2000"), nomesGuardados())
         assertFalse(File(principal.parentFile, "barber-flow.db.danificado-1000").exists())
         executor.shutdown()
+    }
+
+    @Test fun `prepararRecuperacao conclui guarda pendente com destino ocupado e atualiza a marca`() {
+        BancoDanificado.reabrirApp = {}
+        BancoDanificado.encerrarProcesso = {}
+        semear()
+        val estragado = estragarCabecalho()
+        BancoDanificado.renomear = { _, para ->
+            File(para, "ocupado").apply { parentFile!!.mkdirs() }.createNewFile()
+            false
+        }
+        val db = abrir()
+        assertTrue(consultar(db).exceptionOrNull() is SQLiteException)
+        val vistaOriginal = requireNotNull(BancoDanificado.observar(context).value)
+        // Garante um -wal residual preso ao lado do arquivo corrompido (como em falha parcial de mover).
+        val wal = File(principal.path + "-wal").apply { writeText("wal-residual") }
+        assertTrue(marca.getBoolean("mover_falhou", false))
+        assertTrue(principal.exists())
+        assertTrue(wal.exists())
+
+        BancoDanificado.renomear = renomearOriginal
+        val vistaAtual = BancoDanificado.prepararRecuperacao(context, db, vistaOriginal)
+
+        assertTrue("precisou escolher novo nome livre", vistaAtual != vistaOriginal)
+        assertEquals(vistaAtual, BancoDanificado.observar(context).value)
+        assertFalse(marca.getBoolean("mover_falhou", false))
+        assertFalse(principal.exists())
+        assertFalse(wal.exists())
+        assertArrayEquals(estragado, File(principal.parentFile, vistaAtual.arquivo).readBytes())
+        assertFalse("marca antiga nao apaga a marca atualizada", BancoDanificado.tirar(context, vistaOriginal))
+        assertTrue("marca atualizada sai ao concluir", BancoDanificado.tirar(context, vistaAtual))
+        assertNull(BancoDanificado.observar(context).value)
+    }
+
+    @Test fun `prepararRecuperacao nao toca em banco saudavel cuja marca ja foi guardada`() {
+        semear()
+        estragarCabecalho()
+        val db = abrir()
+        assertTrue(consultar(db).getOrThrow().isEmpty())
+        runBlocking { db.dao().saveClient(ClientEntity("novo", "Cliente Novo", "(11) 90000-9999")) }
+        val vista = requireNotNull(BancoDanificado.observar(context).value)
+
+        val vistaAtual = BancoDanificado.prepararRecuperacao(context, db, vista)
+
+        assertEquals(vista, vistaAtual)
+        assertEquals(listOf("Cliente Novo"), consultar(db).getOrThrow().map { it.name })
+    }
+
+    @Test fun `prepararRecuperacao move lados orfaos sem principal`() {
+        semear()
+        estragarCabecalho()
+        val db = abrir()
+        assertTrue(consultar(db).getOrThrow().isEmpty())
+        val vista = requireNotNull(BancoDanificado.observar(context).value)
+        db.openHelper.close()
+        principal.delete()
+        val walOrfao = File(principal.path + "-wal").apply { writeText("wal-orfao") }
+        val shmOrfao = File(principal.path + "-shm").apply { writeText("shm-orfao") }
+
+        val vistaAtual = BancoDanificado.prepararRecuperacao(context, db, vista)
+
+        assertEquals(vista, vistaAtual)
+        assertFalse(walOrfao.exists())
+        assertFalse(shmOrfao.exists())
+        assertTrue(nomesGuardados().any { it.endsWith("-wal") })
+        assertTrue(nomesGuardados().any { it.endsWith("-shm") })
+    }
+
+    @Test fun `prepararRecuperacao mantem vista original quando mover falha de novo com destino ocupado`() {
+        semear()
+        val estragado = estragarCabecalho()
+        BancoDanificado.renomear = { _, para ->
+            File(para, "ocupado").apply { parentFile!!.mkdirs() }.createNewFile()
+            false
+        }
+        val db = abrir()
+        assertTrue(consultar(db).exceptionOrNull() is SQLiteException)
+        val vistaOriginal = requireNotNull(BancoDanificado.observar(context).value)
+
+        val tentativa = runCatching { BancoDanificado.prepararRecuperacao(context, db, vistaOriginal) }
+
+        assertTrue(tentativa.exceptionOrNull() is SQLiteException)
+        assertEquals(vistaOriginal, BancoDanificado.observar(context).value)
+        assertEquals(vistaOriginal.arquivo, marca.getString("arquivo", null))
+        assertTrue(marca.getBoolean("mover_falhou", false))
+        assertArrayEquals(estragado, principal.readBytes())
     }
 }

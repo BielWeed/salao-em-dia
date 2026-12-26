@@ -251,7 +251,7 @@ internal fun InstalacaoScreen(
     }
 
     Column(Modifier.fillMaxSize()) {
-        SubHeader("Instalação", onBack) {
+        SubHeader("Instalação", { if (!host.busy) onBack() }, backEnabled = !host.busy) {
             OutlinedButton(
                 onClick = { onOpen(InstallItem.AJUDA) },
                 modifier = Modifier.heightIn(min = 48.dp),
@@ -461,7 +461,14 @@ internal fun InstalacaoItemScreen(
     onProximoEtapa: ((EtapaInstalacao) -> Unit)? = null,
     backBlocked: Boolean = false,
 ) {
-    val effectiveBackBlocked = backBlocked || (item == InstallItem.COPIA && host.busy)
+    val effectiveBackBlocked = backBlocked || (
+        host.busy && (
+            item == InstallItem.COPIA ||
+                item == InstallItem.FUNCIONAMENTO ||
+                item == InstallItem.MENSAGENS ||
+                item == InstallItem.HISTORICO
+            )
+        )
     val safeOnBack: () -> Unit = { if (!effectiveBackBlocked) onBack() }
     val backDispatcher = LocalOnBackPressedDispatcherOwner.current?.onBackPressedDispatcher
     val onHeaderBack: () -> Unit = {

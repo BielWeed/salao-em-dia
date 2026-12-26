@@ -29,6 +29,7 @@ import com.barberflow.app.data.BancoDanificado
 import com.barberflow.app.data.BotSettingsEntity
 import com.barberflow.app.data.ClientEntity
 import com.barberflow.app.data.initializeStoreTimezoneIfEmpty
+import com.barberflow.app.messaging.BrokenDisk
 import com.barberflow.app.messaging.MessagingSettings
 import com.barberflow.app.ui.FreshSandboxRunner
 import com.barberflow.app.ui.theme.BarberTheme
@@ -85,6 +86,7 @@ class DadosDanificadosTelaTest {
 
     /** Uma entrada por reabertura pedida: se a marca ainda estava no disco naquele momento. */
     private val reaberturas = java.util.Collections.synchronizedList(mutableListOf<Boolean>())
+    private val renomearOriginal = BancoDanificado.renomear
 
     @Before fun preparar() {
         // Sem isto a barra de progresso anima sem fim e o relógio do Robolectric não devolve o controle com um trabalho em curso.
@@ -97,6 +99,7 @@ class DadosDanificadosTelaTest {
         controller?.let { runCatching { it.pause().stop().destroy() } }
         shadowOf(Looper.getMainLooper()).idle()
         DadosDanificadosTestActivity.conteudo = null
+        BancoDanificado.renomear = renomearOriginal
         aberto?.close()
     }
 
@@ -499,5 +502,103 @@ class DadosDanificadosTelaTest {
         } finally {
             TimeZone.setDefault(fusoAnterior)
         }
+    }
+
+    @Test fun `comecar do zero com limpeza pendente exibe aviso no OperationalApp ao sair da tela`() {
+        semear()
+        estragarCabecalho()
+        val db = abrir()
+        clientes(db)
+        val avisoPrefs = context.getSharedPreferences("dados_danificados_aviso", Context.MODE_PRIVATE)
+        val tela = montar {
+            val dano by remember { BancoDanificado.observar(context) }.collectAsState()
+            val atual = dano
+            if (atual != null) {
+                DadosDanificadosTela(db, atual, zerar = { RestoreCompletion.PREFERENCES_CLEANUP_PENDING })
+            } else {
+                OperationalApp(db)
+            }
+        }
+
+        tela.tocar("Começar do zero")
+        tela.tocar("Sim, começar do zero")
+
+        tela.mostra("Hoje")
+        tela.mostra(ERASE_PREFERENCES_CLEANUP_NOTICE)
+        esperar({ "o aviso durável não foi consumido" }) { !avisoPrefs.contains("aviso") }
+        assertTrue(marca.all.isEmpty())
+    }
+
+    @Test fun `restaurar com limpeza pendente persiste aviso duravel e exibe em OperationalApp apos reabertura`() {
+        semear()
+        estragarCabecalho()
+        val db = abrir()
+        clientes(db)
+        val avisoPrefs = context.getSharedPreferences("dados_danificados_aviso", Context.MODE_PRIVATE)
+        val tela = telaComSaidas(db, restaurar = { RestoreCompletion.PREFERENCES_CLEANUP_PENDING })
+
+        tela.escolherArquivo(ByteArray(1))
+
+        esperar({ "a marca não saiu com limpeza pendente" }) {
+            !marca.contains("arquivo") && BancoDanificado.observar(context).value == null
+        }
+        assertEquals(RESTORE_PREFERENCES_CLEANUP_NOTICE, avisoPrefs.getString("aviso", null))
+
+        // Simula reabertura do processo: descarta Activity e cache em memória mantendo apenas SharedPreferences.
+        controller?.let { runCatching { it.pause().stop().destroy() } }
+        shadowOf(Looper.getMainLooper()).idle()
+        AvisoLimpezaPosDano.resetMemoryForTest()
+
+        val reaberta = montar { OperationalApp(db) }
+        reaberta.mostra("Hoje")
+        reaberta.mostra(RESTORE_PREFERENCES_CLEANUP_NOTICE)
+        esperar({ "o aviso durável não foi limpo após exibir" }) { !avisoPrefs.contains("aviso") }
+    }
+
+    @Test fun `falha ao tirar a marca mantem a tela de dano e exibe erro claro`() {
+        semear()
+        estragarCabecalho()
+        val db = abrir()
+        clientes(db)
+        val disco = BrokenDisk(marca)
+        try {
+            val tela = telaComSaidas(db, zerar = { disco.breakIt(); RestoreCompletion.COMPLETE })
+
+            tela.tocar("Começar do zero")
+            tela.tocar("Sim, começar do zero")
+
+            tela.mostra("não deu para tirar este aviso do celular")
+            assertTrue(marca.contains("arquivo"))
+            assertFalse("dá para tentar de novo", desligado("Começar do zero"))
+        } finally {
+            disco.heal()
+        }
+    }
+
+    @Test fun `falha anterior de mover permite restaurar quando o disco volta ao normal`() {
+        val bytes = copiaBoa()
+        semear()
+        estragarCabecalho()
+        BancoDanificado.renomear = { _, para ->
+            File(para, "ocupado").apply { parentFile!!.mkdirs() }.createNewFile()
+            false
+        }
+        val db = abrir()
+        assertTrue(runCatching { clientes(db) }.isFailure)
+        assertTrue(marca.getBoolean("mover_falhou", false))
+
+        BancoDanificado.renomear = renomearOriginal
+        val tela = montar { OperationalApp(db) }
+        tela.mostra(TITULO)
+
+        tela.escolherArquivo(bytes)
+
+        tela.mostra("Hoje")
+        assertTrue(marca.all.isEmpty())
+        assertEquals(listOf("Cliente Da Copia"), clientes(db))
+        assertTrue(
+            "o arquivo danificado precisa ter sido guardado",
+            principal.parentFile!!.listFiles { f -> f.name.startsWith("barber-flow.db.danificado-") && f.isFile && f.length() > 0L }.orEmpty().isNotEmpty(),
+        )
     }
 }

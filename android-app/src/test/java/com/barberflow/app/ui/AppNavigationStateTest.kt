@@ -194,14 +194,35 @@ class AppNavigationStateTest {
         for (raw in bad) assertEquals("para $raw", AppNavigationState.Initial, AppNavigationState.decode(raw))
     }
 
-    @Test fun `isBackBlocked blocks back on NovoAgendamento and Copia only while busy`() {
-        assertTrue(isBackBlocked(busy = true, destination = Destination.NovoAgendamento()))
-        assertTrue(isBackBlocked(busy = true, destination = Destination.NovoAgendamento("2031-02-12", "10:00", "p1")))
-        assertFalse(isBackBlocked(busy = false, destination = Destination.NovoAgendamento()))
-        assertTrue(isBackBlocked(busy = true, destination = Destination.InstalacaoItem(InstallItem.COPIA)))
-        assertFalse(isBackBlocked(busy = false, destination = Destination.InstalacaoItem(InstallItem.COPIA)))
-        assertFalse(isBackBlocked(busy = true, destination = tab(MainTab.AGENDA)))
-        assertFalse(isBackBlocked(busy = true, destination = Destination.Instalacao))
+    @Test fun `isBackBlocked blocks back on NovoAgendamento, Instalacao, Clientes and busy Instalacao items only while busy`() {
+        val blockedDestinations = listOf(
+            Destination.NovoAgendamento(),
+            Destination.NovoAgendamento("2031-02-12", "10:00", "p1"),
+            Destination.Instalacao,
+            Destination.InstalacaoItem(InstallItem.COPIA),
+            Destination.InstalacaoItem(InstallItem.FUNCIONAMENTO),
+            Destination.InstalacaoItem(InstallItem.MENSAGENS),
+            Destination.InstalacaoItem(InstallItem.HISTORICO),
+            tab(MainTab.CLIENTES),
+        )
+        for (destination in blockedDestinations) {
+            assertTrue("expected blocked while busy: $destination", isBackBlocked(busy = true, destination = destination))
+            assertFalse("expected unblocked while idle: $destination", isBackBlocked(busy = false, destination = destination))
+        }
+        val unblockedDestinations = listOf(
+            tab(MainTab.HOJE),
+            tab(MainTab.AGENDA),
+            tab(MainTab.BARBEARIA),
+            Destination.InstalacaoItem(InstallItem.ATIVACAO),
+            Destination.InstalacaoItem(InstallItem.ATUALIZACOES),
+            Destination.InstalacaoItem(InstallItem.AJUDA),
+            Destination.Bateria,
+            Destination.RoboGuia,
+        )
+        for (destination in unblockedDestinations) {
+            assertFalse("expected unblocked while busy: $destination", isBackBlocked(busy = true, destination = destination))
+            assertFalse("expected unblocked while idle: $destination", isBackBlocked(busy = false, destination = destination))
+        }
     }
 
     @Test fun `novoAgendamentoBackTarget only navigates while destination is still NovoAgendamento`() {

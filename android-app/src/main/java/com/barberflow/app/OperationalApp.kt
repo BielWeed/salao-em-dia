@@ -366,6 +366,19 @@ internal fun OperationalApp(
             currentShowFeedback(message, kind)
         }
     }
+    // Se a tela de dano liberou o app com limpeza de preferências pendente (inclusive após reabrir o processo), mostra o aviso aqui.
+    LaunchedEffect(context, hostStarted) {
+        if (!hostStarted) return@LaunchedEffect
+        val appContext = context.applicationContext ?: context
+        val notice = withContext(Dispatchers.IO) { AvisoLimpezaPosDano.ler(appContext) }
+        if (notice != null) {
+            if (hasPendingNotificationNavigation() && deferredNotificationFeedbackSeq < 0) {
+                deferredNotificationFeedbackSeq = feedbackSeq
+            }
+            currentShowFeedback(notice, FeedbackKind.WARNING)
+            withContext(NonCancellable + Dispatchers.IO) { AvisoLimpezaPosDano.limpar(appContext) }
+        }
+    }
     // A folha recriada pode assumir o erro depois de ele já ter saído aqui, atrás dela.
     LaunchedEffect(executionState.claimedFailure) {
         if (feedback.isNotEmpty() && feedback == executionState.claimedFailure) clearFeedback()
@@ -711,7 +724,7 @@ internal fun OperationalApp(
                         onProximo = openEtapaInstalacao,
                     )
                 }
-                Destination.Instalacao -> InstalacaoScreen(db, data, host, onBack = { nav.onBack()?.let(go) }, onOpen = { navigate(Destination.InstalacaoItem(it)) })
+                Destination.Instalacao -> InstalacaoScreen(db, data, host, onBack = { if (!backBlocked) nav.onBack()?.let(go) }, onOpen = { navigate(Destination.InstalacaoItem(it)) })
                 is Destination.InstalacaoItem -> {
                     val etapasPendentes = if (destination.item == InstallItem.ATIVACAO) rememberEtapasPendentes() else emptyList()
                     InstalacaoItemScreen(
@@ -759,7 +772,12 @@ private data class LoadedBotSettings(
 
 internal fun isBackBlocked(busy: Boolean, destination: Destination): Boolean =
     busy && (
-        destination == Destination.InstalacaoItem(InstallItem.COPIA) ||
+        destination == Destination.Instalacao ||
+            destination == Destination.InstalacaoItem(InstallItem.COPIA) ||
+            destination == Destination.InstalacaoItem(InstallItem.FUNCIONAMENTO) ||
+            destination == Destination.InstalacaoItem(InstallItem.MENSAGENS) ||
+            destination == Destination.InstalacaoItem(InstallItem.HISTORICO) ||
+            destination == Destination.Tab(MainTab.CLIENTES) ||
             destination is Destination.NovoAgendamento
         )
 

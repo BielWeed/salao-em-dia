@@ -105,12 +105,83 @@ internal object BancoDanificado {
     }
 
     /** Tira a marca só se ainda for a que a dona viu: um dano novo no meio do caminho fica. */
-    fun tirar(context: Context, vista: DanoNoBanco) = synchronized(trava) {
+    fun tirar(context: Context, vista: DanoNoBanco): Boolean = synchronized(trava) {
         if (ler(context) == vista && gravar(context, null)) {
             RobotAlerts(context).cancelDataDamaged()
             if (trocadoEmUso) runCatching { reabrirApp(context) }
             estado.value = null
+            true
+        } else {
+            false
         }
+    }
+
+    /**
+     * Se a guarda anterior deixou arquivos residuais em [principal] (ou `mover` falhou e ficou pendente), conclui a guarda
+     * antes de restaurar/zerar. Não mexe em banco saudável cuja marca já foi guardada com sucesso.
+     * Devolve a marca corrente (atualizada se precisou escolher um nome livre).
+     */
+    internal fun prepararRecuperacao(context: Context, db: AppDatabase, vista: DanoNoBanco): DanoNoBanco = synchronized(trava) {
+        if (ler(context) != vista) return vista
+        val nome = db.openHelper.databaseName?.takeUnless { it == ":memory:" } ?: return vista
+        val principal = context.getDatabasePath(nome)
+        val destinoOriginal = File(principal.parentFile, vista.arquivo)
+        val moverFalhou = lerMoverFalhou(context)
+        val ladosExistentes = LADOS.filter { File(principal.path + it).exists() }
+        val ladosOrfaos = !principal.exists() && ladosExistentes.isNotEmpty()
+        val pendentePrincipal = (moverFalhou || !destinoOriginal.isFile) && (principal.exists() || ladosExistentes.isNotEmpty())
+        if (!ladosOrfaos && !pendentePrincipal) {
+            if (moverFalhou && !gravar(context, vista, moverFalhou = false)) {
+                throw SQLiteException("Não deu para atualizar o registro do arquivo danificado")
+            }
+            return vista
+        }
+        val estavaAberta = db.isOpen
+        runCatching { db.openHelper.close() }
+        if (ladosOrfaos) {
+            val destino = if (ladosExistentes.none { File(destinoOriginal.path + it).exists() }) {
+                destinoOriginal
+            } else {
+                File(principal.path + SUFIXO + proximaHoraLivre(principal))
+            }
+            mover(principal, destino)
+            if (estavaAberta) trocadoEmUso = true
+            if (!gravar(context, vista, moverFalhou = false)) {
+                throw SQLiteException("Não deu para atualizar o registro do arquivo danificado")
+            }
+            return vista
+        }
+        val destinoLivre = !destinoOriginal.exists() && LADOS.none { File(destinoOriginal.path + it).exists() }
+        val danoAtual: DanoNoBanco
+        val destino: File
+        if (destinoLivre) {
+            danoAtual = vista
+            destino = destinoOriginal
+        } else {
+            val hora = proximaHoraLivre(principal)
+            destino = File(principal.path + SUFIXO + hora)
+            danoAtual = DanoNoBanco(hora, destino.name)
+            if (!gravar(context, danoAtual, moverFalhou = true)) {
+                throw SQLiteException("Não deu para registrar o arquivo danificado")
+            }
+            estado.value = danoAtual
+        }
+        try {
+            mover(principal, destino)
+        } catch (falha: Throwable) {
+            if (danoAtual != vista) {
+                gravar(context, vista, moverFalhou = true)
+                estado.value = vista
+            }
+            throw falha
+        }
+        if (estavaAberta) trocadoEmUso = true
+        if (!gravar(context, danoAtual, moverFalhou = false)) {
+            throw SQLiteException("Não deu para atualizar o registro do arquivo danificado")
+        }
+        estado.value = danoAtual
+        podarGuardados(principal, danoAtual.hora)
+        danoAtual
     }
 
     /** Arquivos já guardados ao lado do banco [nome]. */
@@ -121,19 +192,37 @@ internal object BancoDanificado {
 
     private fun preferencias(context: Context) = context.getSharedPreferences(PREFERENCIAS, Context.MODE_PRIVATE)
 
+    private fun existeConjunto(principal: File, hora: Long): Boolean {
+        val base = principal.path + SUFIXO + hora
+        return (listOf("") + LADOS).any { File(base + it).exists() }
+    }
+
+    private fun proximaHoraLivre(principal: File): Long {
+        var hora = System.currentTimeMillis()
+        while (existeConjunto(principal, hora)) hora++
+        return hora
+    }
+
     private fun ler(context: Context): DanoNoBanco? {
         val p = preferencias(context)
         return p.getString("arquivo", null)?.let { DanoNoBanco(p.getLong("hora", 0L), it) }
     }
 
-    private fun gravar(context: Context, dano: DanoNoBanco?): Boolean {
+    private fun lerMoverFalhou(context: Context): Boolean =
+        preferencias(context).getBoolean("mover_falhou", false)
+
+    private fun gravar(context: Context, dano: DanoNoBanco?, moverFalhou: Boolean = false): Boolean {
         val anterior = ler(context)
-        fun montar(valor: DanoNoBanco?) = preferencias(context).edit().clear().apply {
-            if (valor != null) putLong("hora", valor.hora).putString("arquivo", valor.arquivo)
+        val anteriorMoverFalhou = lerMoverFalhou(context)
+        fun montar(valor: DanoNoBanco?, pendente: Boolean) = preferencias(context).edit().clear().apply {
+            if (valor != null) {
+                putLong("hora", valor.hora).putString("arquivo", valor.arquivo)
+                if (pendente) putBoolean("mover_falhou", true)
+            }
         }
-        if (montar(dano).commit()) return true
+        if (montar(dano, moverFalhou).commit()) return true
         // O commit que falha muda a memória e não desfaz: sem repor, a segunda tentativa da dona não faria nada.
-        montar(anterior).apply()
+        montar(anterior, anteriorMoverFalhou).apply()
         return false
     }
 
@@ -145,13 +234,14 @@ internal object BancoDanificado {
         if (db in tratadas) return
         if (!db.isOpen && ultimaAberta()?.isOpen == true) return
         val principal = File(requireNotNull(db.path))
-        var hora = System.currentTimeMillis()
-        while (File(principal.path + SUFIXO + hora).exists()) hora++
+        val hora = proximaHoraLivre(principal)
         val destino = File(principal.path + SUFIXO + hora)
         val anterior = ler(context)
+        val anteriorMoverFalhou = lerMoverFalhou(context)
         val dano = DanoNoBanco(hora, destino.name)
         var efeitoIrreversivel = false
         var fechouAberta = false
+        var moveu = false
         try {
             // Ordem que importa: marca durável, robô desligado e só então mexer no arquivo.
             if (!gravar(context, dano)) throw SQLiteException("Não deu para registrar o dano; nada foi movido")
@@ -168,6 +258,7 @@ internal object BancoDanificado {
             // O SQLite pode já ter consumido o -wal ao fechar a conexão com defeito (as páginas válidas vão para o
             // arquivo principal). Guarda o que existir neste momento.
             mover(principal, destino)
+            moveu = true
             if (aberta) {
                 tratadas.add(db)
                 trocadoEmUso = true
@@ -179,19 +270,24 @@ internal object BancoDanificado {
                     tratadas.add(db)
                     trocadoEmUso = true
                 }
+                if (!moveu) runCatching { gravar(context, dano, moverFalhou = true) }
                 estado.value = dano
                 runCatching { RobotAlerts(context).raiseDataDamaged() }
             } else {
-                gravar(context, anterior)
+                gravar(context, anterior, anteriorMoverFalhou)
                 estado.value = anterior
             }
             throw falha
         }
         estado.value = dano
         RobotAlerts(context).raiseDataDamaged()
+        podarGuardados(principal, hora)
+    }
+
+    private fun podarGuardados(principal: File, preservarHora: Long) {
         // Fica o de agora e, dos outros, o maior: num dano atrás do outro, os novos nascem quase vazios.
         aoLado(principal).groupBy { it.name.removePrefix(principal.name + SUFIXO).substringBefore('-') }
-            .filterKeys { it != hora.toString() }
+            .filterKeys { it != preservarHora.toString() }
             .entries.sortedWith(compareByDescending<Map.Entry<String, List<File>>> { c -> c.value.sumOf { it.length() } }.thenByDescending { it.key.toLongOrNull() })
             .drop(CONJUNTOS_GUARDADOS - 1)
             .forEach { conjunto -> conjunto.value.forEach { it.delete() } }
@@ -218,9 +314,11 @@ internal object BancoDanificado {
         } catch (falha: Exception) {
             // Um original que já saiu volta da cópia; só se apaga a cópia de quem continua no lugar.
             copiados.forEach { (original, copia) ->
-                if (original.exists()) copia.delete() else if (!copia.renameTo(original)) runCatching { copia.copyTo(original) }
+                if (original.exists()) copia.delete() else if (!copia.renameTo(original) && copia.isFile) runCatching { copia.copyTo(original) }
             }
-            renomeados.forEach { it.second.renameTo(it.first) }
+            renomeados.forEach { (original, destino) ->
+                if (!destino.renameTo(original) && destino.isFile) runCatching { destino.copyTo(original) }
+            }
             throw SQLiteException("Não deu para guardar o arquivo danificado; nada foi apagado", falha)
         }
     }
