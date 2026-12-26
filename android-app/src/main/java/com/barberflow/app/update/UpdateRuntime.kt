@@ -1179,8 +1179,12 @@ object UpdateRuntime {
             throw cancelled
         } catch (error: Throwable) {
             if (prepared.get() != null) {
-                withContext(NonCancellable + Dispatchers.IO) {
-                    rollbackPermissionSettings(appContext)
+                try {
+                    withContext(NonCancellable + Dispatchers.IO) {
+                        rollbackPermissionSettings(appContext)
+                    }
+                } catch (cancelled: CancellationException) {
+                    if (error !== cancelled) error.addSuppressed(cancelled)
                 }
             }
             throw error

@@ -25,7 +25,9 @@ import java.time.ZoneId
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 
@@ -226,6 +228,8 @@ suspend fun readRobotStatus(
                 val alertZone = if (signal is AlertSignal.HourlyPause) {
                     try {
                         resolveStoreTimeZone(db)
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
                     } catch (_: Exception) {
                         ZoneId.systemDefault()
                     }
@@ -234,11 +238,15 @@ suspend fun readRobotStatus(
                 }
                 RobotAlerts(context, zone = { alertZone }).deliverSignal(settings, signal)
             }
+            // Mesmo `Dispatchers.IO`: `withContext(NonCancellable)` não faz dispatch na saída e não checa o pai cancelado.
+            currentCoroutineContext().ensureActive()
         }
         RobotAlerts(context).also {
             if (licensed) it.clearActivationAlert()
             it.clearIfRunning(settings, licensed = licensed)
         }
+    } catch (cancelled: CancellationException) {
+        throw cancelled
     } catch (_: RuntimeException) {
         // O aviso é um extra: nunca derruba a leitura do estado.
     }
