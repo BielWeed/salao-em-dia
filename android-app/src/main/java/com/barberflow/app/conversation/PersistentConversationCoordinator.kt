@@ -51,10 +51,13 @@ private val REJECTED_NAME_PREFIXES = listOf(
     "quero", "queria", "gostaria", "preciso",
     "oi", "ola", "opa", "eai", "e ai",
     "bom dia", "boa tarde", "boa noite", "tudo bem",
-    // Votos de fim de ano. "feliz" sozinho fica de fora: pode ser sobrenome.
-    "feliz ano", "feliz natal", "um feliz", "boas festas", "bom ano", "otimo ano", "prospero ano", "boa virada",
     "obrigado", "obrigada", "valeu",
     "sim", "nao", "ok",
+)
+
+/** Voto de festa na resposta à pergunta do nome ("Feliz ano novo!"). "Feliz" ou "Natal" sozinhos podem ser sobrenome. */
+private val HOLIDAY_WISH = Regex(
+    """\b(?:feliz (?:ano|natal|pascoa|aniversario|dia)|boas (?:festas|entradas)|boa virada|(?:bom|otimo|prospero) ano)\b""",
 )
 
 private val INTRO_NAME_PHRASES: List<List<String>> = listOf(
@@ -162,6 +165,7 @@ internal fun parseClientName(raw: String): String? {
                 (normalized.startsWith(prefix) && !normalized[prefix.length].isLetter())
         }
     ) return null
+    if (HOLIDAY_WISH.containsMatchIn(normalized)) return null
     val locale = Locale.forLanguageTag("pt-BR")
     return words.joinToString(" ") { word ->
         val lower = word.lowercase(locale)
