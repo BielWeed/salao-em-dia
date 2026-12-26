@@ -917,8 +917,11 @@ class BackgroundReliabilityDefectsTest {
 
         clock = recordedAt + BlindWindowNotice.PENDING_MAX_AGE_MS + 1L
         assertFalse(BlindWindowNotice(context, now = { clock }).retryPending())
-        assertFalse(prefs.getBoolean("post_pending", true))
+        assertFalse(prefs.getBoolean("post_pending", false))
+        assertFalse(prefs.contains("post_pending"))
         assertFalse(prefs.contains(BlindWindowNotice.KEY_PENDING_RECORDED_AT))
+        assertFalse(prefs.contains("entries"))
+        assertFalse(prefs.contains("window_from"))
 
         // 3) Instalação antiga sem pending_recorded_at faz fallback para window_from.
         val entries = org.json.JSONArray()
@@ -936,7 +939,10 @@ class BackgroundReliabilityDefectsTest {
             "sem pending_recorded_at deve usar window_from como fallback e descartar > 24 h",
             BlindWindowNotice(context, now = { clock }).retryPending(),
         )
-        assertFalse(prefs.getBoolean("post_pending", true))
+        assertFalse(prefs.getBoolean("post_pending", false))
+        assertFalse(prefs.contains("post_pending"))
+        assertFalse(prefs.contains("entries"))
+        assertFalse(prefs.contains("window_from"))
     }
 
     @Test

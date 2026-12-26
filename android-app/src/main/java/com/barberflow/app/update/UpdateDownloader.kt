@@ -347,13 +347,17 @@ class UpdateDownloader(
         private fun isBlockedIpv4(bytes: ByteArray): Boolean {
             val b0 = bytes[0].toInt() and 0xFF
             val b1 = bytes[1].toInt() and 0xFF
+            val b2 = bytes[2].toInt() and 0xFF
             return when {
                 b0 == 0 -> true // 0.0.0.0/8 (unspecified / local host)
                 b0 == 10 -> true // 10.0.0.0/8 (RFC 1918)
+                b0 == 100 && b1 in 64..127 -> true // 100.64.0.0/10 (CGNAT RFC 6598)
                 b0 == 127 -> true // 127.0.0.0/8 (loopback)
                 b0 == 169 && b1 == 254 -> true // 169.254.0.0/16 (link-local / metadata)
                 b0 == 172 && b1 in 16..31 -> true // 172.16.0.0/12 (RFC 1918)
+                b0 == 192 && b1 == 0 && b2 == 0 -> true // 192.0.0.0/24 (IETF protocol assignments)
                 b0 == 192 && b1 == 168 -> true // 192.168.0.0/16 (RFC 1918)
+                b0 == 198 && b1 in 18..19 -> true // 198.18.0.0/15 (benchmarking)
                 b0 in 224..239 -> true // 224.0.0.0/4 (multicast)
                 b0 >= 240 -> true // 240.0.0.0/4 (reserved / broadcast)
                 else -> false
@@ -367,9 +371,25 @@ class UpdateDownloader(
             if (isLoopback) return true // ::1
             val b0 = bytes[0].toInt() and 0xFF
             val b1 = bytes[1].toInt() and 0xFF
+            val b2 = bytes[2].toInt() and 0xFF
+            val b3 = bytes[3].toInt() and 0xFF
+            val b4 = bytes[4].toInt() and 0xFF
+            val b5 = bytes[5].toInt() and 0xFF
+            if (b0 == 0x01 && b1 == 0x00 && (2 until 8).all { bytes[it] == 0.toByte() }) return true // 100::/64 (discard)
+            if (b0 == 0x20 && b1 == 0x02) return true // 2002::/16 (6to4)
+            if (b0 == 0x00 && b1 == 0x64 && b2 == 0xFF && b3 == 0x9B) {
+                if ((4 until 12).all { bytes[it] == 0.toByte() }) return true // 64:ff9b::/96 (NAT64 well-known)
+                if (b4 == 0x00 && b5 == 0x01) return true // 64:ff9b:1::/48 (NAT64 local-use)
+            }
             if ((b0 and 0xFE) == 0xFC) return true // fc00::/7 (unique local)
             if (b0 == 0xFE && (b1 and 0xC0) == 0x80) return true // fe80::/10 (link-local)
             if (b0 == 0xFF) return true // ff00::/8 (multicast)
+            val isIpv4Translated = (0 until 8).all { bytes[it] == 0.toByte() } &&
+                bytes[8] == 0xFF.toByte() &&
+                bytes[9] == 0xFF.toByte() &&
+                bytes[10] == 0.toByte() &&
+                bytes[11] == 0.toByte()
+            if (isIpv4Translated) return true // ::ffff:0:0:0/96 (IPv4-translated RFC 2765)
             val isIpv4Mapped = (0 until 10).all { bytes[it] == 0.toByte() } &&
                 bytes[10] == 0xFF.toByte() &&
                 bytes[11] == 0xFF.toByte()
@@ -390,20 +410,25 @@ class UpdateDownloader(
                 if (part.isEmpty()) return null
                 val parsed = when {
                     part.startsWith("0x") -> {
-                        val digits = part.substring(2)
-                        if (digits.isEmpty() || digits.length > 8 || digits.any { it !in '0'..'9' && it !in 'a'..'f' }) {
+                        val rawDigits = part.substring(2)
+                        if (rawDigits.isEmpty() || rawDigits.any { it !in '0'..'9' && it !in 'a'..'f' }) {
                             return null
                         }
+                        val digits = rawDigits.trimStart('0').ifEmpty { "0" }
+                        if (digits.length > 8) return null
                         digits.toLong(16)
                     }
                     part.length > 1 && part.startsWith("0") -> {
                         if (part.any { it !in '0'..'7' }) return null
-                        if (part.length > 12) return null
-                        part.toLong(8)
+                        val digits = part.trimStart('0').ifEmpty { "0" }
+                        if (digits.length > 11) return null
+                        digits.toLong(8)
                     }
                     else -> {
-                        if (part.length > 10 || part.any { it !in '0'..'9' }) return null
-                        part.toLong(10)
+                        if (part.any { it !in '0'..'9' }) return null
+                        val digits = part.trimStart('0').ifEmpty { "0" }
+                        if (digits.length > 10) return null
+                        digits.toLong(10)
                     }
                 }
                 if (i < parts.lastIndex) {

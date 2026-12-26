@@ -259,6 +259,7 @@ class ManifestContractTest {
         assertEquals("false", app.getAttributeNS(ANDROID_NS, "allowBackup"))
         assertEquals("false", app.getAttributeNS(ANDROID_NS, "fullBackupContent"))
         assertEquals("@xml/data_extraction_rules", app.getAttributeNS(ANDROID_NS, "dataExtractionRules"))
+        assertEquals("31", app.getAttributeNS(TOOLS_NS, "targetApi"))
         assertEquals("@xml/network_security_config", app.getAttributeNS(ANDROID_NS, "networkSecurityConfig"))
 
         val dataRulesFile = File(moduleDir, "src/main/res/xml/data_extraction_rules.xml")
@@ -269,10 +270,16 @@ class ManifestContractTest {
             val section = dataRulesDoc.getElementsByTagName(sectionName).item(0) as? Element
                 ?: error("seção <$sectionName> ausente em data_extraction_rules.xml")
             val excludes = section.getElementsByTagName("exclude")
-            val excludedDomains = (0 until excludes.length)
-                .map { (excludes.item(it) as Element).getAttribute("domain") }
-                .toSet()
+            val excludeElements = (0 until excludes.length).map { excludes.item(it) as Element }
+            val excludedDomains = excludeElements.map { it.getAttribute("domain") }.toSet()
             assertEquals("domínios excluídos em <$sectionName>", expectedDomains, excludedDomains)
+            for (exclude in excludeElements) {
+                assertEquals(
+                    """path="." obrigatório em <exclude domain="${exclude.getAttribute("domain")}"> de <$sectionName>""",
+                    ".",
+                    exclude.getAttribute("path"),
+                )
+            }
             assertEquals("nenhum <include> em <$sectionName>", 0, section.getElementsByTagName("include").length)
         }
 
