@@ -204,7 +204,11 @@ internal fun ClienteEditarSheet(
     }
 
     fun salvar() {
-        val nomeLimpo = limitCatalogName(nome).trim()
+        val nomeLimpo = if (cliente != null && nome.trim() == nomeInicial.trim()) {
+            nome.trim()
+        } else {
+            limitCatalogName(nome).trim()
+        }
         val telefoneLimpo = telefone.trim()
         val nomeOk = nomeLimpo.isNotEmpty()
         val telefoneOk = isValidClientPhone(telefoneLimpo)
@@ -252,7 +256,11 @@ internal fun ClienteEditarSheet(
     }
 
     fun salvarConferindoTelefone() {
-        val nomeLimpo = limitCatalogName(nome).trim()
+        val nomeLimpo = if (cliente != null && nome.trim() == nomeInicial.trim()) {
+            nome.trim()
+        } else {
+            limitCatalogName(nome).trim()
+        }
         val telefoneLimpo = telefone.trim()
         val nomeOk = nomeLimpo.isNotEmpty()
         val telefoneOk = isValidClientPhone(telefoneLimpo)

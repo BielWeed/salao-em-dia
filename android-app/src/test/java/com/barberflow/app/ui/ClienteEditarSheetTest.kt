@@ -370,4 +370,43 @@ class ClienteEditarSheetTest : ClientesSheetHarness() {
         esperar("gravou com limite sem partir emoji") { clientesDoBanco().any { it.name == esperadoSemSurrogate } }
         esperar("a folha fechou") { !aberta }
     }
+
+    @Test
+    fun `editing only phone preserves unconfirmed whatsapp client name with line break`() {
+        val provisorio = ClientEntity(
+            id = "c-wa-quebra",
+            name = "Ana\nWhats",
+            phone = "",
+            source = "whatsapp",
+            nameConfirmed = false,
+        )
+        semear(listOf(provisorio))
+        abrir(provisorio)
+        digitar("Telefone", "(34) 99123-4567")
+        clicar("Salvar cliente")
+        esperar("o telefone mudou") { clienteNoBanco(provisorio.id)?.phone == "(34) 99123-4567" }
+        val salvo = clienteNoBanco(provisorio.id)
+        assertEquals("Ana\nWhats", salvo?.name)
+        assertFalse("editar só o telefone não pode confirmar o nome provisório", salvo!!.nameConfirmed)
+        esperar("a folha fechou") { !aberta }
+    }
+
+    @Test
+    fun `editing only phone preserves legacy client name longer than 120 chars`() {
+        val nomeLongo = "L".repeat(130)
+        val legado = ClientEntity(
+            id = "c-legado-longo",
+            name = nomeLongo,
+            phone = "",
+            source = "whatsapp",
+            nameConfirmed = true,
+        )
+        semear(listOf(legado))
+        abrir(legado)
+        digitar("Telefone", "(34) 99888-7766")
+        clicar("Salvar cliente")
+        esperar("o telefone mudou") { clienteNoBanco(legado.id)?.phone == "(34) 99888-7766" }
+        assertEquals(nomeLongo, clienteNoBanco(legado.id)?.name)
+        esperar("a folha fechou") { !aberta }
+    }
 }

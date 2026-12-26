@@ -41,12 +41,14 @@ fun limparPermitirEncaixe(context: Context): Boolean =
 
 internal fun aplicarToggleEncaixe(
     context: Context,
-    valorAtual: Boolean,
+    @Suppress("UNUSED_PARAMETER") valorAtual: Boolean,
     novoValor: Boolean,
 ): Boolean = if (salvarPermitirEncaixe(context, novoValor)) {
     permitirEncaixe(context)
 } else {
-    valorAtual
+    // Relê o valor salvo em vez de devolver valorAtual: outro escritor pode ter mudado o disco
+    // enquanto este commit() estava em andamento.
+    permitirEncaixe(context)
 }
 
 private val toggleWriteMutex = Mutex()
@@ -54,7 +56,6 @@ private val toggleWriteMutex = Mutex()
 private class EncaixeToggleSync {
     val latestSeq = AtomicLong(0L)
     val pendingWrites = AtomicInteger(0)
-    val externalPrefChangeSeq = AtomicLong(0L)
 }
 
 @Composable
@@ -69,7 +70,6 @@ private fun rememberPermitirEncaixeMutableState(
         val prefListener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
             if (key == null || key == KEY_PERMITIR_ENCAIXE) {
                 if (sync == null || sync.pendingWrites.get() == 0) {
-                    sync?.externalPrefChangeSeq?.incrementAndGet()
                     state.value = permitirEncaixe(context)
                 }
             }
@@ -113,29 +113,21 @@ internal fun rememberPermitirEncaixeControl(): Pair<Boolean, (Boolean) -> Unit> 
             sync.pendingWrites.incrementAndGet()
             // Resposta imediata ao toque para que alternâncias rápidas calculem o próximo estado corretamente.
             state.value = novoValor
-            val (saved, seenExternalBeforeExit) = withContext(NonCancellable + Dispatchers.IO) {
+            withContext(NonCancellable + Dispatchers.IO) {
                 try {
-                    val result = toggleWriteMutex.withLock {
-                        if (seq != sync.latestSeq.get()) {
-                            null
-                        } else {
+                    toggleWriteMutex.withLock {
+                        if (seq == sync.latestSeq.get()) {
                             aplicarToggleEncaixe(appContext, permitirEncaixe(appContext), novoValor)
                         }
                     }
-                    // Lê a versão externa ANTES de zerar pendingWrites: qualquer prefListener posterior
-                    // incrementa externalPrefChangeSeq e impede que esta continuação sobrescreva o valor novo.
-                    result to sync.externalPrefChangeSeq.get()
                 } finally {
                     sync.pendingWrites.decrementAndGet()
                 }
             }
-            if (
-                saved != null &&
-                seq == sync.latestSeq.get() &&
-                sync.pendingWrites.get() == 0 &&
-                sync.externalPrefChangeSeq.get() == seenExternalBeforeExit
-            ) {
-                state.value = saved
+            // Reconcilia sempre com o disco ao concluir a última escrita (se a tela não foi cancelada),
+            // cobrindo gravações externas ocorridas enquanto pendingWrites > 0.
+            if (seq == sync.latestSeq.get() && sync.pendingWrites.get() == 0) {
+                state.value = permitirEncaixe(appContext)
             }
         }
     }

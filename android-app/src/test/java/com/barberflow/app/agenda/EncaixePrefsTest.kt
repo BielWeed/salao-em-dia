@@ -205,6 +205,14 @@ class EncaixePrefsTest {
         )
         assertTrue(permitirEncaixe(wrapped))
 
+        // Se outro escritor mudou o disco para false enquanto commit() falha, relê o disco em vez de devolver valorAtual.
+        realPrefs.edit().putBoolean("permitir_encaixe", false).commit()
+        assertFalse(
+            "Em falha de commit(), aplicarToggleEncaixe deve reler o valor atual do disco",
+            aplicarToggleEncaixe(wrapped, valorAtual = true, novoValor = false),
+        )
+        realPrefs.edit().putBoolean("permitir_encaixe", true).commit()
+
         controlledPrefs.failCommit = false
         assertFalse(aplicarToggleEncaixe(wrapped, valorAtual = true, novoValor = false))
         assertFalse(permitirEncaixe(wrapped))
@@ -290,9 +298,10 @@ class EncaixePrefsTest {
             }
             assertFalse("commit() não deve rodar na Main Thread", controlledPrefs.commitOnMainThread.get())
             assertEquals(listOf(true, false), controlledPrefs.committedValues.toList())
+            val snapshot = synchronized(observedAfterSecondClick) { observedAfterSecondClick.toList() }
             assertTrue(
-                "Não pode haver flash de volta para true após o 2º toque; observou $observedAfterSecondClick",
-                observedAfterSecondClick.none { it },
+                "Não pode haver flash de volta para true após o 2º toque; observou $snapshot",
+                snapshot.none { it },
             )
             assertFalse(permitirEncaixe(appContext))
         } finally {
@@ -342,6 +351,53 @@ class EncaixePrefsTest {
             assertFalse(permitirEncaixe(appContext))
         } finally {
             releaseFirstCommit.countDown()
+            controlledPrefs.beforeCommitHook = null
+        }
+    }
+
+    @Test(timeout = 30_000)
+    fun `rememberPermitirEncaixeControl reconciles with external write occurring during failing commit`() {
+        val realPrefs = appContext.getSharedPreferences("barber_flow_agenda", Context.MODE_PRIVATE)
+        realPrefs.edit().clear().putBoolean("permitir_encaixe", true).commit()
+        val controlledPrefs = ToggleableCommitPrefs(realPrefs, failCommit = true)
+        val commitEntered = CountDownLatch(1)
+        val releaseCommit = CountDownLatch(1)
+        controlledPrefs.beforeCommitHook = {
+            commitEntered.countDown()
+            check(releaseCommit.await(10, TimeUnit.SECONDS)) { "commit latch timed out" }
+        }
+        EncaixePrefsTestActivity.testContext = wrapContextWithPrefs(appContext, controlledPrefs)
+
+        try {
+            val started = Robolectric.buildActivity(EncaixePrefsTestActivity::class.java).setup()
+            controller = started
+            settle()
+            val activity = started.get()
+
+            assertTrue("ENCAIXE_LIGADO" in texts(activity))
+
+            // Toque tenta gravar false, mas o commit() fica segurado e vai falhar.
+            click(activity, "ENCAIXE_LIGADO")
+            assertTrue("commit() deve iniciar em background", commitEntered.await(10, TimeUnit.SECONDS))
+
+            // Escritor externo altera o disco para false enquanto pendingWrites > 0 (prefListener ignorado).
+            assertTrue(realPrefs.edit().putBoolean("permitir_encaixe", false).commit())
+
+            releaseCommit.countDown()
+            awaitCondition("commit() deve concluir") { controlledPrefs.commitCalls.get() == 1 }
+            // Dá tempo para a continuação na Main Thread rodar após o commit() falhar.
+            repeat(5) {
+                Thread.sleep(25)
+                settle()
+            }
+            assertTrue(
+                "Tela deve reconciliar com o disco em false, não com o valorAtual obsoleto true; tem ${texts(activity)}",
+                "ENCAIXE_DESLIGADO" in texts(activity) && "ENCAIXE_LIGADO" !in texts(activity),
+            )
+            assertFalse("commit() não deve rodar na Main Thread", controlledPrefs.commitOnMainThread.get())
+            assertFalse(permitirEncaixe(appContext))
+        } finally {
+            releaseCommit.countDown()
             controlledPrefs.beforeCommitHook = null
         }
     }
