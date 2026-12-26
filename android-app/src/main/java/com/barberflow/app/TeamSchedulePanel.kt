@@ -538,7 +538,7 @@ fun TeamSchedulePanel(
                         rows.forEach { row ->
                             key(row.id) {
                                 Text("${clockLabel(row.startMinute)}–${clockLabel(row.endMinute)}")
-                                Row {
+                                FlowRow {
                                     TextButton(enabled = !busy, onClick = {
                                         editing = row.id; editingSavedSnapshot = workingHoursSnapshot(row); dayMask = 1 shl (day-1); start = row.startMinute; end = row.endMinute; lunch = false; lunchStart = DEFAULT_LUNCH_START; lunchEnd = DEFAULT_LUNCH_END; savingDraftSignature = null; workingExpanded = true
                                     }) { Text("Editar horário") }

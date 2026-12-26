@@ -3,6 +3,7 @@ package com.barberflow.app.clientesconversas
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -25,6 +26,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -52,7 +54,9 @@ internal fun ConfirmacaoPilula(
     onCancelar: () -> Unit,
 ) {
     val cores = MaterialTheme.colorScheme
-    val empilha = LocalDensity.current.fontScale >= ESCALA_BOTOES_EMPILHADOS
+    val medidor = rememberTextMeasurer()
+    val estiloBotao = MaterialTheme.typography.labelLarge.copy(fontSize = 15.sp, fontWeight = FontWeight.Medium)
+    val empilhaPorLetra = LocalDensity.current.fontScale >= ESCALA_BOTOES_EMPILHADOS
     // Largura nossa (24 dp de cada lado, como no desenho) em vez da do sistema, que varia de aparelho para aparelho.
     BasicAlertDialog(
         onDismissRequest = { if (!ocupado) onCancelar() },
@@ -91,15 +95,23 @@ internal fun ConfirmacaoPilula(
                         borda = null,
                     )
                 }
-                if (empilha) {
-                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                        cancelar(Modifier.fillMaxWidth())
-                        acao(Modifier.fillMaxWidth())
+                BoxWithConstraints(Modifier.fillMaxWidth()) {
+                    val metade = (maxWidth - 12.dp) / 2
+                    val maiorRotulo = listOf(ClientesTextos.CANCELAR, confirmar).maxOf {
+                        with(LocalDensity.current) { medidor.measure(it, estiloBotao).size.width.toDp() }
                     }
-                } else {
-                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                        cancelar(Modifier.weight(1f))
-                        acao(Modifier.weight(1f))
+                    // 32 dp desconta o respiro horizontal (16 dp de cada lado) dentro da pílula.
+                    val empilha = empilhaPorLetra || maiorRotulo > metade - 32.dp
+                    if (empilha) {
+                        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                            cancelar(Modifier.fillMaxWidth())
+                            acao(Modifier.fillMaxWidth())
+                        }
+                    } else {
+                        Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                            cancelar(Modifier.weight(1f))
+                            acao(Modifier.weight(1f))
+                        }
                     }
                 }
             }

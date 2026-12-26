@@ -27,7 +27,10 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
 /** As quatro abas do dia a dia do salão, na ordem da barra inferior. */
@@ -78,6 +81,9 @@ fun AppShell(state: AppNavigationState, onStateChange: (AppNavigationState) -> U
         contentWindowInsets = ScaffoldDefaults.contentWindowInsets.union(WindowInsets.displayCutout),
         bottomBar = {
             if (destination is Destination.Tab) {
+                // Teto pela largura da tela: com a letra do celular grande, "Clientes" não pode partir dentro da célula.
+                val tetoRotulo = (LocalConfiguration.current.screenWidthDp / 22f).dp
+                val tamanhoRotulo = with(LocalDensity.current) { minOf(12.sp.toDp(), tetoRotulo).toSp() }
                 NavigationBar(
                     containerColor = MaterialTheme.colorScheme.surface,
                     windowInsets = NavigationBarDefaults.windowInsets.union(
@@ -92,8 +98,9 @@ fun AppShell(state: AppNavigationState, onStateChange: (AppNavigationState) -> U
                             icon = { Icon(tab.icon(), contentDescription = null) },
                             label = {
                                 Text(tab.label, style = MaterialTheme.typography.labelMedium.copy(
-                                    letterSpacing = 0.sp, fontSize = 12.sp,
-                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium))
+                                    letterSpacing = 0.sp, fontSize = tamanhoRotulo, lineHeight = tamanhoRotulo * 4 / 3,
+                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium),
+                                    maxLines = 1, softWrap = false)
                             },
                         )
                     }

@@ -6,7 +6,8 @@ import android.content.Context
 import android.content.Intent
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.material3.Button
 import androidx.compose.material3.LinearProgressIndicator
@@ -141,6 +142,7 @@ internal fun activationDeviceCodeHint(playDistribution: Boolean): String =
 internal const val ACTIVATION_NO_DEVICE_CODE_HINT =
     "Sem o código deste aparelho, não dá para ativar agora. Feche e abra o app de novo ou reinicie o celular."
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ActivationPanel(
     etapasPendentes: List<EtapaInstalacao>? = emptyList(),
@@ -197,7 +199,10 @@ fun ActivationPanel(
             Text(ACTIVATION_NO_DEVICE_CODE_HINT)
         } else {
             Text(deviceCode, style = MaterialTheme.typography.titleMedium, fontFamily = FontFamily.Monospace)
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
                 OutlinedButton(onClick = {
                     clipboard.setText(AnnotatedString(deviceCode))
                     feedback = "Código do aparelho copiado."
@@ -231,7 +236,10 @@ fun ActivationPanel(
                     keyboardType = KeyboardType.Ascii,
                 ),
             )
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
                 OutlinedButton(enabled = !busy, onClick = {
                     val pasted = clipboard.getText()?.text.orEmpty()
                     if (pasted.isBlank()) {
