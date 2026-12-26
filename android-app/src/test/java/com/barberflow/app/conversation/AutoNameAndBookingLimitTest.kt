@@ -3,6 +3,7 @@ package com.barberflow.app.conversation
 import android.content.Context
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
+import com.barberflow.app.barbearia.salonServiceSuggestions
 import com.barberflow.app.data.*
 import kotlinx.coroutines.runBlocking
 import org.junit.After
@@ -282,7 +283,8 @@ class AutoNameAndBookingLimitTest {
     @Test fun `parseClientName rejects what the customer wants instead of a name`() {
         listOf(
             "Corte", "Corte e barba", "corte social", "Barba", "Cabelo e barba", "Sobrancelha", "Cortar o cabelo",
-            "Unha", "As unhas", "Fazer as unhas", "Fazer a unha", "Só as unhas", "Pé e mão", "Mão e pé", "Fazer o pé", "Manicure e pedicure",
+            "Unha", "As unhas", "Fazer as unhas", "Fazer a unha", "Só as unhas", "Pé e mão", "Mão e pé", "Pés e mãos", "As mãos", "Os pés", "Fazer o pé",
+            "Fazer pé e mão", "Manicure e pedicure", "Francesinha", "Banho de gel", "Lavar o cabelo", "Extensão de cílios", "Designer de unhas",
             "Escova", "Uma escova", "Fazer uma escova", "Escova progressiva", "Progressiva", "Sobrancelhas", "Mechas", "Luzes", "Pintar o cabelo",
             "Hidratação", "Depilação", "Fazer o buço", "Limpeza de pele", "Maquiagem", "Penteado", "Retoque de raiz",
             "Fazer a barba", "Só corte", "Só a barba", "Um corte", "Horários disponíveis", "Eu quero cortar", "Pra cortar", "Tem horário hoje", "Tem vaga", "Vaga pra hoje",
@@ -293,9 +295,13 @@ class AutoNameAndBookingLimitTest {
         ).forEach { assertNull("resposta que não é nome: '$it'", parseClientName(it)) }
     }
 
+    @Test fun `every service the app suggests is refused as a client name`() {
+        salonServiceSuggestions().forEach { assertNull("serviço não é nome: '${it.name}'", parseClientName(it.name)) }
+    }
+
     @Test fun `parseClientName keeps real names that look like salon words`() {
         listOf(
-            "Ana Penteado", "Cunha", "Luz", "Luzia", "Luzinete", "Escobar", "Pérola", "Peter", "Pietra", "Maomé", "Manuela", "Umbelina Luzes",
+            "Ana Penteado", "Cunha", "Luz", "Luzia", "Luzinete", "Escobar", "Pérola", "Pê", "Pê Silva", "Henrique", "Heloísa", "Lavínia", "Peter", "Pietra", "Maomé", "Manuela", "Umbelina Luzes",
             "Minho", "Meury", "Asafe", "Osmar", "Uma", "João Barba", "Bárbara", "Barbosa", "Maria Beleza", "Pedro Corte Real", "Corte Real", "Nô Souza", "Ná Ozzetti", "Sô Zé", "Só Pedro", "Cortez", "Domingos", "Domingo Silva",
             "João Da Quinta", "Quinta", "Terça", "Salvador", "Salvina", "Bento", "Horácio", "Manhães", "Temer", "Temístocles", "Falabella",
             "Fala", "Pedro Sabino", "Eunice", "Euclides", "Jairo", "Jandira", "Dalva", "Dayane", "Noel", "Noah", "Natan", "Nadir", "Paraíso",
