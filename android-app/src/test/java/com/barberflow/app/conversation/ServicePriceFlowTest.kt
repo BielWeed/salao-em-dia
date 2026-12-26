@@ -249,7 +249,7 @@ class ServicePriceFlowTest {
         db.dao().saveSettings(BotSettingsEntity(paused = false, timezone = "America/New_York"))
         val springForward = formatter.format(
             Transition(
-                Session(step = Step.COMPLETE, service = "hour", date = "2026-03-08", time = "01:30"),
+                Session(step = Step.COMPLETE, service = "hour", professional = "barber", date = "2026-03-08", time = "01:30"),
                 "",
                 messageKey = "confirmed_details",
             ),
@@ -260,7 +260,7 @@ class ServicePriceFlowTest {
 
         val fallBack = formatter.format(
             Transition(
-                Session(step = Step.COMPLETE, service = "ninety", date = "2026-11-01", time = "00:30"),
+                Session(step = Step.COMPLETE, service = "ninety", professional = "barber", date = "2026-11-01", time = "00:30"),
                 "",
                 messageKey = "confirmed_details",
             ),
@@ -272,7 +272,7 @@ class ServicePriceFlowTest {
         db.dao().saveSettings(BotSettingsEntity(paused = false, timezone = "America/Sao_Paulo"))
         val rollover = formatter.format(
             Transition(
-                Session(step = Step.COMPLETE, service = "hour", date = "2026-12-16", time = "23:30"),
+                Session(step = Step.COMPLETE, service = "hour", professional = "barber", date = "2026-12-16", time = "23:30"),
                 "",
                 messageKey = "confirmed_details",
             ),
