@@ -323,6 +323,29 @@ class AutoNameAndBookingLimitTest {
         }
     }
 
+    @Test fun `parseClientName rejects holiday wishes and keeps names that look like them`() {
+        listOf(
+            "Feliz ano novo!", "FELIZ ANO NOVO", "🎉 Feliz ano novo 🎉", "Feliz ano novo pra você", "Um feliz ano novo",
+            "Feliz Natal", "Boas festas!", "Bom ano novo", "Ótimo ano novo", "Próspero ano novo", "Boa virada",
+        ).forEach { assertNull("voto de festa não é nome: '$it'", parseClientName(it)) }
+
+        listOf("Feliz", "Maria Feliz", "Feliz Santos", "Natália", "Anoar", "Natal Silva", "Bom Jesus").forEach {
+            assertEquals(it, parseClientName(it))
+        }
+    }
+
+    @Test fun `a holiday wish answered to the name question asks the name again and never becomes the client name`() = runBlocking {
+        assertEquals(Step.ASK_NAME, send("wa-chat", "wa-client", "oi").session.step)
+
+        val wish = send("wa-chat", "wa-client", "Feliz ano novo!")
+        assertEquals(Step.ASK_NAME, wish.session.step)
+        assertTrue(wish.reply!!.contains("nome", ignoreCase = true))
+        assertFalse(db.dao().client("wa-client")!!.nameConfirmed)
+
+        assertEquals(Step.SERVICE, send("wa-chat", "wa-client", "Carla").session.step)
+        assertEquals("Carla", db.dao().client("wa-client")!!.name)
+    }
+
     @Test fun `name prompt rejects commands and intents and accepts valid names`() = runBlocking {
         assertEquals(Step.ASK_NAME, send("wa-chat", "wa-client", "oi").session.step)
 
