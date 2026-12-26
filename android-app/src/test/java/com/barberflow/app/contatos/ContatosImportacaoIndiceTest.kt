@@ -112,6 +112,37 @@ class ContatosImportacaoIndiceTest {
     }
 
     @Test
+    fun `candidatasPorTelefone merges buckets when raw and normalized forms have distinct 8 digit suffixes`() = runBlocking {
+        dao.saveMessagingBinding(conversa("wa:tel-s1", "+55 34 99811-2020"))
+        dao.saveMessagingBinding(conversa("wa:tel-s2", "+55 34 99822-3030"))
+        dao.saveMessagingBinding(conversa("wa:tel-s3-ddd11", "+55 11 99822-3030"))
+        val alvo = contato(
+            "k-dois-sufixos",
+            "Ana Dois Sufixos",
+            num("015 34 99811-2020", normalizado = "+5534998223030", tipo = Phone.TYPE_MOBILE),
+        )
+        val escolhas = daTela(listOf(alvo), alvo to MarcaContato(TipoEscolha.BLOQUEAR))
+        fonte.leitura = LeituraContatos.Lidos(listOf(alvo), truncado = false)
+
+        val recibo = (importacao.gravar(escolhas) as ResultadoGravacao.Gravado).recibo
+
+        assertEquals(1, recibo.bloqueados)
+        assertEquals(2, recibo.bloqueios.size)
+        assertEquals(
+            setOf("wa:tel-s1", "wa:tel-s2"),
+            recibo.bloqueios.map { it.foto.binding.conversationId }.toSet(),
+        )
+        assertTrue(dao.messagingBinding("wa:tel-s1")!!.blocked)
+        assertTrue(dao.messagingBinding("wa:tel-s2")!!.blocked)
+        assertFalse(dao.messagingBinding("wa:tel-s3-ddd11")!!.blocked)
+
+        val desfeito = importacao.desfazer(recibo) as ResultadoDesfazer.Desfeito
+        assertEquals(listOf("Ana Dois Sufixos"), desfeito.efeito.desbloqueados)
+        assertFalse(dao.messagingBinding("wa:tel-s1")!!.blocked)
+        assertFalse(dao.messagingBinding("wa:tel-s2")!!.blocked)
+    }
+
+    @Test
     fun `nomePendenteDeOutro catches existing and newly saved pending names including over-120-char truncation`() = runBlocking {
         val origemExistente = encodeOrigem(OrigemCliente.Contatos(nomeNoWhatsApp = "Maria Pendente", apelido = "Maria Antiga"))
         dao.saveClient(ClientEntity("c-maria", "Maria", "(34) 99000-0001", origemExistente, nameConfirmed = true))

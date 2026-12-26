@@ -87,7 +87,7 @@ class ContatosIndiceBuscaTest {
             ContatoCelular(i.toLong(), chave, nome, numeros.map { numero(it) })
         }
         val conversas = (0 until 40).map { i ->
-            val nome = contatos[i * 5].contato.nome
+            val nome = contatos[i * 5].nome
             MessagingBindingEntity("wa:c-$i", nome, null, paused = false, lastSeenAt = 1_000L + i)
         }
         val lista = reconhecerContatos(contatos, emptyList(), conversas, truncado = false)
