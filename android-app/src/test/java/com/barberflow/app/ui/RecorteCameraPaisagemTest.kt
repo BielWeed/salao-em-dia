@@ -7,6 +7,7 @@ import android.os.Bundle
 import android.os.Looper
 import android.view.View
 import android.view.ViewGroup
+import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.Box
@@ -39,9 +40,24 @@ import com.barberflow.app.DadosDanificadosTela
 import com.barberflow.app.OperationalApp
 import com.barberflow.app.OperationalDataFlows
 import com.barberflow.app.RestoreCompletion
+import com.barberflow.app.agenda.AgendaTimePickerDialog
+import com.barberflow.app.agenda.NovoAgendamentoScreen
+import com.barberflow.app.agenda.RemarcarSheet
+import com.barberflow.app.agenda.TrocarClienteStep
+import com.barberflow.app.clientesconversas.EscolherClienteConteudo
+import com.barberflow.app.contatos.ContatoCelular
+import com.barberflow.app.contatos.NumeroContato
+import com.barberflow.app.contatos.QualNumeroSheet
 import com.barberflow.app.data.AppDatabase
+import com.barberflow.app.data.AppointmentEntity
+import com.barberflow.app.data.ClientEntity
 import com.barberflow.app.data.DanoNoBanco
+import com.barberflow.app.data.ProfessionalEntity
+import com.barberflow.app.data.ServiceEntity
+import com.barberflow.app.data.WorkingHoursEntity
+import com.barberflow.app.screens.AppData
 import com.barberflow.app.screens.NovoAgendamentoFab
+import com.barberflow.app.screens.ScreenHost
 import com.barberflow.app.ui.shell.AppNavigationState
 import com.barberflow.app.ui.shell.AppShell
 import com.barberflow.app.ui.shell.Destination
@@ -64,6 +80,8 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import org.robolectric.shadows.ShadowDialog
 import java.time.Duration
+import java.time.LocalTime
+import java.time.ZoneId
 import java.util.concurrent.atomic.AtomicInteger
 
 class RecorteCameraTestActivity : ComponentActivity() {
@@ -426,5 +444,246 @@ class RecorteCameraPaisagemTest {
 
         tocar(botao, "Tentar novamente")
         esperar("o clique em Tentar novamente refaz a leitura") { attempts.get() >= 2 }
+    }
+
+    private fun aplicarInsetsNaJanelaDeCima(
+        cutoutEsquerdaDp: Int = 0,
+        cutoutDireitaDp: Int = 0,
+        navEsquerdaDp: Int = 0,
+        navDireitaDp: Int = 0,
+    ) {
+        val janela = ShadowDialog.getShownDialogs().last { it.isShowing }.window!!.decorView
+        val insets = WindowInsetsCompat.Builder()
+            .setInsets(
+                WindowInsetsCompat.Type.displayCutout(),
+                Insets.of((cutoutEsquerdaDp * density).toInt(), 0, (cutoutDireitaDp * density).toInt(), 0),
+            )
+            .setInsets(
+                WindowInsetsCompat.Type.navigationBars(),
+                Insets.of((navEsquerdaDp * density).toInt(), 0, (navDireitaDp * density).toInt(), 0),
+            )
+            .build()
+        janela.dispatchApplyWindowInsets(insets.toWindowInsets()!!)
+        settle()
+    }
+
+    private fun noComTexto(texto: String): SemanticsNode =
+        roots().asReversed().flatMap { it.walk().toList() }.firstOrNull { no ->
+            no.config.getOrNull(SemanticsProperties.Text).orEmpty().any { it.text == texto }
+        } ?: error("nenhum nó com '$texto'; textos: ${texts()}")
+
+    @Test
+    @Config(sdk = [35], qualifiers = "w320dp-h533dp-xhdpi")
+    fun `AgendaTimePickerDialog compacto em retrato configura SOFT_INPUT_ADJUST_RESIZE e heading no titulo`() {
+        montar {
+            AgendaTimePickerDialog(
+                initialTime = LocalTime.of(14, 30),
+                onDismiss = {},
+                onSelect = {},
+                title = "Outro horário",
+            )
+        }
+        val janela = ShadowDialog.getShownDialogs().last { it.isShowing }.window!!
+        @Suppress("DEPRECATION")
+        val ajuste = WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
+        assertEquals(
+            "AgendaTimePickerDialog compacto deve configurar SOFT_INPUT_ADJUST_RESIZE mesmo fora do modo lado a lado",
+            ajuste,
+            janela.attributes.softInputMode and WindowManager.LayoutParams.SOFT_INPUT_MASK_ADJUST,
+        )
+        assertTrue(
+            "título do AgendaTimePickerDialog compacto precisa ter semântica heading()",
+            noComTexto("Outro horário").config.contains(SemanticsProperties.Heading),
+        )
+    }
+
+    @Test
+    @Config(sdk = [35], qualifiers = "w360dp-h800dp-xhdpi")
+    fun `NovoAgendamentoScreen AlertDialog Novo cliente configura SOFT_INPUT_ADJUST_RESIZE`() {
+        val database = abrirBanco()
+        val zone = ZoneId.of("America/Sao_Paulo")
+        val dados = AppData(
+            services = listOf(ServiceEntity("s1", "Corte", 30, 5_000L)),
+            professionals = listOf(ProfessionalEntity("p1", "Rafael")),
+            clients = emptyList(),
+            appointments = emptyList(),
+            workingHours = (1..7).map { WorkingHoursEntity("w$it", "p1", it, 9 * 60, 18 * 60) },
+            timeBlocks = emptyList(),
+            messagingBindings = emptyList(),
+            botSettings = null,
+            zone = zone,
+        )
+        montar {
+            NovoAgendamentoScreen(
+                db = database,
+                data = dados,
+                host = ScreenHost(busy = false, execute = {}, navigate = {}, onOpenAppointment = {}),
+                args = Destination.NovoAgendamento(),
+                onBack = {},
+            )
+        }
+        tocar(clickableWithText("Cadastrar novo cliente"), "Cadastrar novo cliente")
+        assertTrue("diálogo Novo cliente deve abrir", texts().contains("Novo cliente"))
+        val janela = ShadowDialog.getShownDialogs().last { it.isShowing }.window!!
+        @Suppress("DEPRECATION")
+        val ajuste = WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
+        assertEquals(
+            "AlertDialog Novo cliente deve configurar SOFT_INPUT_ADJUST_RESIZE",
+            ajuste,
+            janela.attributes.softInputMode and WindowManager.LayoutParams.SOFT_INPUT_MASK_ADJUST,
+        )
+    }
+
+    @Test
+    fun `TrocarClienteStep expoe heading e respeita recorte da camera em paisagem`() {
+        montar {
+            TrocarClienteStep(
+                clients = listOf(
+                    ClientEntity("c1", "Maria", "34991234567"),
+                    ClientEntity("c2", "Carlos", "34998887766"),
+                ),
+                currentClientId = "c1",
+                currentClientName = "Maria",
+                serviceName = "Corte",
+                professionalName = "Rafael",
+                searchQuery = "",
+                errorMessage = null,
+                enabled = true,
+                onSearchChange = {},
+                onSelectClient = {},
+                onBack = {},
+            )
+        }
+        assertTrue(
+            "'Trocar cliente' precisa ter semântica heading()",
+            noComTexto("Trocar cliente").config.contains(SemanticsProperties.Heading),
+        )
+        val tela = roots().first().boundsInRoot
+        val recortePx = 40f * density
+        val barraPx = 48f * density
+        aplicarInsets(cutoutEsquerdaDp = 40, navDireitaDp = 48)
+        val voltar = nodeWithDescription("Voltar").boundsInRoot
+        val item = clickableWithText("Carlos").boundsInRoot
+        assertTrue("Voltar fora do recorte: $voltar", voltar.left >= recortePx - 0.5f)
+        assertTrue(
+            "item de cliente fora do recorte e da barra: $item",
+            item.left >= recortePx - 0.5f && item.right <= tela.right - barraPx + 0.5f,
+        )
+    }
+
+    @Test
+    fun `EscolherClienteConteudo respeita recorte da camera em paisagem`() {
+        montar {
+            EscolherClienteConteudo(
+                titulo = "Qual cliente?",
+                candidatos = listOf(ClientEntity("c1", "Maria", "34991234567")),
+                escolhido = "c1",
+                ocupado = false,
+                erro = null,
+                onEscolher = {},
+                onVoltar = {},
+                onConfirmar = {},
+            )
+        }
+        val tela = roots().first().boundsInRoot
+        val recortePx = 40f * density
+        val barraPx = 48f * density
+        aplicarInsets(cutoutEsquerdaDp = 40, navDireitaDp = 48)
+        val voltar = nodeWithDescription("Voltar").boundsInRoot
+        val confirmar = clickableWithText("Confirmar").boundsInRoot
+        assertTrue("Voltar fora do recorte: $voltar", voltar.left >= recortePx - 0.5f)
+        assertTrue(
+            "Confirmar fora do recorte e da barra: $confirmar",
+            confirmar.left >= recortePx - 0.5f && confirmar.right <= tela.right - barraPx + 0.5f,
+        )
+    }
+
+    @Test
+    fun `QualNumeroSheet respeita recorte da camera em paisagem`() {
+        montar {
+            QualNumeroSheet(
+                contato = ContatoCelular(
+                    contactId = 1L,
+                    chave = "k-1",
+                    nome = "Maria",
+                    numeros = listOf(
+                        NumeroContato("(34) 99123-4567", null, 2, null),
+                        NumeroContato("(34) 3232-1100", null, 3, null),
+                    ),
+                ),
+                onUsar = {},
+                onCancelar = {},
+            )
+        }
+        val folha = roots().last().boundsInRoot
+        val recortePx = 40f * density
+        val barraPx = 48f * density
+        aplicarInsetsNaJanelaDeCima(cutoutEsquerdaDp = 40, navDireitaDp = 48)
+        val botao = clickableWithText("Usar este número").boundsInRoot
+        assertTrue(
+            "Usar este número fora do recorte e da barra: $botao (folha=$folha)",
+            botao.left >= recortePx - 0.5f && botao.right <= folha.right - barraPx + 0.5f,
+        )
+    }
+
+    @Test
+    fun `RemarcarSheet expoe heading e respeita recorte da camera no resumo e ao remarcar`() {
+        val database = abrirBanco()
+        val zone = ZoneId.of("America/Sao_Paulo")
+        val startMs = System.currentTimeMillis() + 2 * 86_400_000L
+        val client = ClientEntity("c1", "Maria Silva", "34991234567")
+        val professional = ProfessionalEntity("p1", "Rafael")
+        val service = ServiceEntity("s1", "Corte", 30, 5_000L)
+        val appointment = AppointmentEntity("a1", client.id, professional.id, service.id, startMs, startMs + 1_800_000L, "CONFIRMED")
+        val dados = AppData(
+            services = listOf(service),
+            professionals = listOf(professional),
+            clients = listOf(client),
+            appointments = listOf(appointment),
+            workingHours = (1..7).map { WorkingHoursEntity("w$it", professional.id, it, 9 * 60, 18 * 60) },
+            timeBlocks = emptyList(),
+            messagingBindings = emptyList(),
+            botSettings = null,
+            zone = zone,
+        )
+        montar {
+            RemarcarSheet(
+                db = database,
+                data = dados,
+                host = ScreenHost(busy = false, execute = {}, navigate = {}, onOpenAppointment = {}),
+                appointmentId = appointment.id,
+                onDismiss = {},
+                appointmentsLoaded = true,
+            )
+        }
+        assertTrue(
+            "nome do cliente no resumo precisa ter semântica heading()",
+            noComTexto("Maria Silva").config.contains(SemanticsProperties.Heading),
+        )
+        val recortePx = 40f * density
+        val barraPx = 48f * density
+        aplicarInsetsNaJanelaDeCima(cutoutEsquerdaDp = 40, navDireitaDp = 48)
+        val folhaResumo = roots().last().boundsInRoot
+        val botaoRemarcar = clickableWithText("Remarcar horário")
+        assertTrue(
+            "Remarcar horário fora do recorte e da barra: ${botaoRemarcar.boundsInRoot}",
+            botaoRemarcar.boundsInRoot.left >= recortePx - 0.5f &&
+                botaoRemarcar.boundsInRoot.right <= folhaResumo.right - barraPx + 0.5f,
+        )
+
+        tocar(botaoRemarcar, "Remarcar horário")
+        assertTrue(
+            "'Remarcar' precisa ter semântica heading()",
+            noComTexto("Remarcar").config.contains(SemanticsProperties.Heading),
+        )
+        aplicarInsetsNaJanelaDeCima(cutoutEsquerdaDp = 40, navDireitaDp = 48)
+        val folhaRemarcar = roots().last().boundsInRoot
+        val voltar = nodeWithDescription("Voltar").boundsInRoot
+        val confirmar = clickableWithText("Confirmar novo horário").boundsInRoot
+        assertTrue("Voltar fora do recorte: $voltar", voltar.left >= recortePx - 0.5f)
+        assertTrue(
+            "Confirmar novo horário fora do recorte e da barra: $confirmar",
+            confirmar.left >= recortePx - 0.5f && confirmar.right <= folhaRemarcar.right - barraPx + 0.5f,
+        )
     }
 }

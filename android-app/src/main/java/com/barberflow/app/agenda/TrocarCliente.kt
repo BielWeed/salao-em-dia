@@ -54,6 +54,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -66,6 +67,7 @@ import com.barberflow.app.barbearia.sortClientsForDisplay
 import com.barberflow.app.data.ClientEntity
 import com.barberflow.app.ui.AoLadoOuEmbaixo
 import com.barberflow.app.ui.DicaDaBusca
+import com.barberflow.app.ui.ladosLivres
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -146,6 +148,7 @@ internal fun TrocarClienteStep(
     LazyColumn(
         modifier = Modifier
             .fillMaxWidth()
+            .ladosLivres()
             .navigationBarsPadding()
             .imePadding(),
         contentPadding = PaddingValues(bottom = 24.dp),
@@ -171,7 +174,7 @@ internal fun TrocarClienteStep(
                     text = "Trocar cliente",
                     style = MaterialTheme.typography.titleLarge,
                     color = MaterialTheme.colorScheme.onSurface,
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier.weight(1f).semantics { heading() },
                 )
             }
         }

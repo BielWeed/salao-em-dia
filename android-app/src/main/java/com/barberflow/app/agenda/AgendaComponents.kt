@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -70,6 +71,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
@@ -731,6 +733,7 @@ internal fun AgendaTimePickerDialog(
                 text = title,
                 style = if (ladoALado) MaterialTheme.typography.titleMedium else MaterialTheme.typography.titleLarge,
                 color = MaterialTheme.colorScheme.onSurface,
+                modifier = Modifier.semantics { heading() },
             )
         }
         val resultadoEBotoes: @Composable () -> Unit = {
@@ -762,16 +765,15 @@ internal fun AgendaTimePickerDialog(
             onDismissRequest = onDismiss,
             properties = DialogProperties(usePlatformDefaultWidth = false),
         ) {
-            if (ladoALado) {
-                // A janela tem o tamanho do conteúdo: com isto o Android a põe inteira acima do teclado.
-                val janela = (LocalView.current.parent as? DialogWindowProvider)?.window
-                SideEffect {
-                    @Suppress("DEPRECATION")
-                    janela?.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
-                }
+            // A janela tem o tamanho do conteúdo: com isto o Android a põe inteira acima do teclado.
+            val janela = (LocalView.current.parent as? DialogWindowProvider)?.window
+            SideEffect {
+                @Suppress("DEPRECATION")
+                janela?.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
             }
             Surface(
                 modifier = Modifier
+                    .imePadding()
                     .padding(horizontal = 16.dp, vertical = if (ladoALado) 4.dp else 16.dp)
                     .widthIn(max = if (ladoALado) 560.dp else 360.dp)
                     .fillMaxWidth(),

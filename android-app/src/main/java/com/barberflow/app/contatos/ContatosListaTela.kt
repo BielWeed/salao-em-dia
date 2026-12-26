@@ -648,7 +648,7 @@ private fun grupoRepetidoUnico(visiveis: List<ContatoReconhecido>): String? {
 // Peças
 // ---------------------------------------------------------------------------------------------------------------------
 
-/** Os cinzas do seletor desligado (o plano os cita: #F1EDE6 de fundo; o texto é o #B9B4AC do tema, [BarberColors.DarkCardLabel]). */
+/** Fundo do seletor desligado (#F1EDE6; o texto usa `onSurfaceVariant` com alpha 0.6 para manter contraste). */
 private val CinzaDoFundoDesligado = Color(0xFFF1EDE6)
 
 /** Acima desta escala de letra o seletor desce para baixo do nome: lado a lado não sobra largura para o nome. */
@@ -1073,7 +1073,7 @@ private fun SegmentoDoSeletor(
     val traco: Color
     val tinta: Color
     when {
-        !habilitado -> { fundo = CinzaDoFundoDesligado; traco = cores.outlineVariant; tinta = BarberColors.DarkCardLabel }
+        !habilitado -> { fundo = CinzaDoFundoDesligado; traco = cores.outlineVariant; tinta = cores.onSurfaceVariant.copy(alpha = 0.6f) }
         selecionado && tipo == TipoEscolha.CLIENTE -> { fundo = BarberColors.ChipSelected; traco = BarberColors.ChipSelected; tinta = cores.onSecondary }
         bloquearMarcado -> { fundo = cores.errorContainer; traco = cores.error; tinta = cores.error }
         // O contorno do seletor solto é o do tema esmaecido: o desenho usa um cinza-areia que o tema não tem.

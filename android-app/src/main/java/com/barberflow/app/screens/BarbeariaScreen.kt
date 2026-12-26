@@ -126,6 +126,7 @@ import com.barberflow.app.ui.VoltarDaFolha
 import com.barberflow.app.ui.askOnScreen
 import com.barberflow.app.ui.estiloSemPartirPalavra
 import com.barberflow.app.ui.finishDespiteRotation
+import com.barberflow.app.ui.ladosLivres
 import com.barberflow.app.ui.rememberFechamentoDaFolha
 import com.barberflow.app.ui.runInsideOverlay
 import com.barberflow.app.ui.shell.BarbeariaSection
@@ -1291,6 +1292,7 @@ internal fun BarbeariaScreen(
                     .fillMaxWidth()
                     .areaDeErro(serviceErrorScroll)
                     .verticalScroll(serviceScroll)
+                    .ladosLivres()
                     .navigationBarsPadding()
                     .imePadding()
                     .padding(horizontal = 24.dp, vertical = 8.dp),
@@ -1732,6 +1734,7 @@ internal fun BarbeariaScreen(
                     .fillMaxWidth()
                     .areaDeErro(newProErrorScroll)
                     .verticalScroll(newProScroll)
+                    .ladosLivres()
                     .navigationBarsPadding()
                     .imePadding()
                     .padding(horizontal = 24.dp, vertical = 8.dp),

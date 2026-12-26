@@ -48,6 +48,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.barberflow.app.barbearia.formatPhone
 import com.barberflow.app.data.ClientEntity
+import com.barberflow.app.ui.ladosLivres
 
 // =====================================================================================================================
 // O CONTEÚDO DE "CORRIGIR CONVERSA" (06b) E DA ESCOLHA DE CLIENTE
@@ -162,7 +163,7 @@ internal fun EscolherClienteConteudo(
     val cores = MaterialTheme.colorScheme
     val scrollState = rememberScrollState()
     val confirmarHabilitado = !ocupado && escolhido != null
-    BoxWithConstraints(Modifier.fillMaxWidth().navigationBarsPadding()) {
+    BoxWithConstraints(Modifier.fillMaxWidth().ladosLivres().navigationBarsPadding()) {
         val alturaDisponivel = maxHeight
         val escala = LocalDensity.current.fontScale
         val alturaFinita = alturaDisponivel != Dp.Infinity
