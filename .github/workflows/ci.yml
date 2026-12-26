@@ -19,8 +19,9 @@ jobs:
   # as duas metades foram a ~15 GB no minuto em que rodavam as classes com @GraphicsMode(NATIVE)).
   #  - android-tests: as classes COMUNS em fatias; cada classe cai em exatamente uma fatia (android-app/build.gradle.kts).
   #    O numero de fatias vem do tamanho da matriz, uma fonte so: fatia fora de 0..N-1 ou sem testes derruba o job.
-  #  - android-tests-nativos: as classes de desenho nativo, um processo de teste por classe e um de cada vez.
-  # O job android-tests-completas confere que fatias + grupo nativo vieram todos, sem repeticao.
+  #  - android-tests-nativos: as classes de desenho nativo, um processo de teste por classe e um de cada vez. Tambem em
+  #    fatias (26/12/2026: um job so chegou a 31 dos 40 minutos do limite).
+  # O job android-tests-completas confere que as fatias dos dois grupos vieram todas, sem repeticao.
   android-tests:
     name: android-tests (fatia ${{ matrix.shard }})
     runs-on: ubuntu-latest
@@ -70,10 +71,17 @@ jobs:
             android-app/**/build/test-results/**
 
   android-tests-nativos:
+    name: android-tests-nativos (fatia ${{ matrix.shard }})
     runs-on: ubuntu-latest
     timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1]
     env:
       TEST_GRUPO: nativo
+      TEST_SHARD: ${{ matrix.shard }}
+      TEST_SHARDS: ${{ strategy.job-total }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-java@v4
@@ -103,15 +111,15 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: android-tests-fatia-nativos
+          name: android-tests-fatia-nativos-${{ matrix.shard }}
           if-no-files-found: warn
           path: |
             android-app/build/test-shard/**
             android-app/**/build/reports/**
             android-app/**/build/test-results/**
 
-  # Confere que tudo veio: as fatias comuns 0..N-1 e o grupo nativo, cada um uma vez, todos com testes e nenhuma classe
-  # em dois. Sem isto, uma fatia ou o grupo que sumisse deixaria um pedaco da suite sem rodar com o resto verde.
+  # Confere que tudo veio: as fatias 0..N-1 de cada grupo (comum e nativo), cada uma uma vez, todas com testes e nenhuma
+  # classe em duas. Sem isto, uma fatia que sumisse deixaria um pedaco da suite sem rodar com o resto verde.
   android-tests-completas:
     needs: [android-tests, android-tests-nativos]
     if: always()
@@ -133,7 +141,7 @@ jobs:
           arquivos = sorted(glob.glob("fatias/**/testDebugUnitTest-*-fatia-*-de-*.txt", recursive=True))
           if not arquivos:
               sys.exit("nenhuma lista encontrada")
-          comuns, nativos, total, onde = {}, [], None, {}
+          grupos, totais, onde = {"comum": {}, "nativo": {}}, {}, {}
           for a in arquivos:
               linhas = open(a, encoding="utf-8").read().splitlines()
               m = re.fullmatch(r"grupo=(\w+) fatia=(\d+) de=(\d+) classes=(\d+) testes=(\d+)", linhas[0])
@@ -143,30 +151,23 @@ jobs:
               fatia, de, classes, testes = map(int, m.groups()[1:])
               if testes == 0 or classes == 0 or len(linhas) - 1 != classes:
                   sys.exit(f"{a}: grupo {grupo} fatia {fatia} sem testes ou lista incoerente ({linhas[0]})")
-              if grupo == "comum":
-                  if total is None:
-                      total = de
-                  if de != total:
-                      sys.exit(f"{a}: de={de}, mas outra fatia diz de={total}")
-                  if fatia in comuns:
-                      sys.exit(f"fatia comum {fatia} aparece duas vezes")
-                  comuns[fatia] = (classes, testes)
-              elif grupo == "nativo":
-                  if (fatia, de) != (0, 1):
-                      sys.exit(f"{a}: o grupo nativo nao e fatiado (fatia={fatia} de={de})")
-                  nativos.append((classes, testes))
-              else:
+              if grupo not in grupos:
                   sys.exit(f"{a}: grupo inesperado {grupo!r} (so comum e nativo contam como suite completa)")
+              if de != totais.setdefault(grupo, de):
+                  sys.exit(f"{a}: de={de}, mas outra fatia do grupo {grupo} diz de={totais[grupo]}")
+              if fatia in grupos[grupo]:
+                  sys.exit(f"fatia {fatia} do grupo {grupo} aparece duas vezes")
+              grupos[grupo][fatia] = (classes, testes)
               for c in linhas[1:]:
                   if c in onde:
                       sys.exit(f"classe {c} rodou em {onde[c]} e em {grupo}/{fatia}")
                   onde[c] = f"{grupo}/{fatia}"
-          if total is None or sorted(comuns) != list(range(total)):
-              sys.exit(f"fatias comuns presentes {sorted(comuns)}, esperadas 0..{(total or 0) - 1}")
-          if len(nativos) != 1:
-              sys.exit(f"esperado 1 grupo nativo, vieram {len(nativos)}")
-          testes_total = sum(t for _, t in comuns.values()) + nativos[0][1]
-          print(f"{total} fatias comuns + grupo nativo ({nativos[0][0]} classes, {nativos[0][1]} testes): {len(onde)} classes, {testes_total} testes, nenhuma classe repetida")
+          for grupo, fatias in grupos.items():
+              total = totais.get(grupo, 0)
+              if total == 0 or sorted(fatias) != list(range(total)):
+                  sys.exit(f"fatias do grupo {grupo} presentes {sorted(fatias)}, esperadas 0..{total - 1}")
+              print(f"grupo {grupo}: {total} fatias, {sum(c for c, _ in fatias.values())} classes, {sum(t for _, t in fatias.values())} testes")
+          print(f"{len(onde)} classes, nenhuma repetida")
           PY
 
   # Lint e APK debug (sem os testes do app, que rodam nas fatias acima) + os testes dos outros modulos e de contrato.
