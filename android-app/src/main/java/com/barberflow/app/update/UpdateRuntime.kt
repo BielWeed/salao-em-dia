@@ -27,6 +27,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.coroutines.coroutineContext
 
 /**
@@ -963,24 +964,37 @@ object UpdateRuntime {
     internal suspend fun openPermissionSettingsFromUi(context: Context) {
         if (!selfUpdateEnabled()) return
         val appContext = context.applicationContext ?: context
-        val current = withContext(Dispatchers.IO) {
-            lastAppContext = appContext
-            preparePermissionSettings(appContext)
-        } ?: return
-        val opened = try {
-            withContext(Dispatchers.Main.immediate) {
+        val prepared = AtomicReference<UpdateCheckState.NeedsPermission?>(null)
+        val openerInvoked = AtomicBoolean(false)
+        try {
+            withContext(Dispatchers.IO) {
+                lastAppContext = appContext
+                preparePermissionSettings(appContext)?.also { prepared.set(it) }
+            }
+            val current = prepared.get() ?: return
+            val opened = withContext(Dispatchers.Main.immediate) {
+                openerInvoked.set(true)
                 permissionSettingsOpener(context)
             }
+            if (!opened) {
+                withContext(NonCancellable + Dispatchers.IO) {
+                    failPermissionSettingsUnavailable(appContext, current.update)
+                }
+            }
+        } catch (cancelled: CancellationException) {
+            if (prepared.get() != null && !openerInvoked.get()) {
+                withContext(NonCancellable + Dispatchers.IO) {
+                    rollbackPermissionSettings(appContext)
+                }
+            }
+            throw cancelled
         } catch (error: Throwable) {
-            withContext(NonCancellable + Dispatchers.IO) {
-                rollbackPermissionSettings(appContext)
+            if (prepared.get() != null) {
+                withContext(NonCancellable + Dispatchers.IO) {
+                    rollbackPermissionSettings(appContext)
+                }
             }
             throw error
-        }
-        if (!opened) {
-            withContext(NonCancellable + Dispatchers.IO) {
-                failPermissionSettingsUnavailable(appContext, current.update)
-            }
         }
     }
 
@@ -1045,10 +1059,29 @@ object UpdateRuntime {
     }
 
     internal suspend fun onResumeInUpdatePanelFromUi(context: Context, resumeEpoch: Long) {
-        val pendingConfirm = withContext(Dispatchers.IO) {
-            onResumeInUpdatePanelInternal(context, expectedEpoch = resumeEpoch)
-        } ?: return
-        launchConfirmationFromUi(context, pendingConfirm.first, pendingConfirm.second, expectedEpoch = resumeEpoch)
+        val consumed = AtomicReference<Pair<Intent, Int>?>(null)
+        val attempted = AtomicBoolean(false)
+        try {
+            withContext(Dispatchers.IO) {
+                onResumeInUpdatePanelInternal(context, expectedEpoch = resumeEpoch)?.also { consumed.set(it) }
+            }
+            val pendingConfirm = consumed.get() ?: return
+            launchConfirmationFromUi(
+                context = context,
+                confirmIntent = pendingConfirm.first,
+                confirmSessionId = pendingConfirm.second,
+                expectedEpoch = resumeEpoch,
+                attempted = attempted,
+            )
+        } catch (cancelled: CancellationException) {
+            val pendingConfirm = consumed.get()
+            if (pendingConfirm != null && !attempted.get()) {
+                withContext(NonCancellable + Dispatchers.IO) {
+                    restorePendingConfirmationForResume(pendingConfirm.first, pendingConfirm.second)
+                }
+            }
+            throw cancelled
+        }
     }
 
     private fun onResumeInUpdatePanelInternal(
@@ -1167,10 +1200,31 @@ object UpdateRuntime {
 
     internal suspend fun onSecondaryActionFromUi(context: Context) {
         if (!selfUpdateEnabled()) return
-        val pendingConfirm = withContext(Dispatchers.IO) {
-            synchronized(scopeLock) { onSecondaryActionLocked(context) }
-        } ?: return
-        launchConfirmationFromUi(context, pendingConfirm.first, pendingConfirm.second, expectedEpoch = null)
+        val consumed = AtomicReference<Pair<Intent, Int>?>(null)
+        val attempted = AtomicBoolean(false)
+        try {
+            withContext(Dispatchers.IO) {
+                synchronized(scopeLock) {
+                    onSecondaryActionLocked(context)?.also { consumed.set(it) }
+                }
+            }
+            val pendingConfirm = consumed.get() ?: return
+            launchConfirmationFromUi(
+                context = context,
+                confirmIntent = pendingConfirm.first,
+                confirmSessionId = pendingConfirm.second,
+                expectedEpoch = null,
+                attempted = attempted,
+            )
+        } catch (cancelled: CancellationException) {
+            val pendingConfirm = consumed.get()
+            if (pendingConfirm != null && !attempted.get()) {
+                withContext(NonCancellable + Dispatchers.IO) {
+                    restorePendingConfirmationForResume(pendingConfirm.first, pendingConfirm.second)
+                }
+            }
+            throw cancelled
+        }
     }
 
     private fun onSecondaryActionLocked(context: Context): Pair<Intent, Int>? {
@@ -1237,29 +1291,20 @@ object UpdateRuntime {
         confirmIntent: Intent,
         confirmSessionId: Int,
         expectedEpoch: Long?,
+        attempted: AtomicBoolean,
     ) {
-        var attempted = false
-        val failure = try {
-            withContext(Dispatchers.Main.immediate) {
-                val stillResumed = expectedEpoch == null || synchronized(confirmLock) {
-                    isPanelResumed && panelLifecycleEpoch == expectedEpoch
-                }
-                if (!stillResumed || activeSessionId != confirmSessionId) {
-                    null
-                } else {
-                    attempted = true
-                    UpdateInstaller.launchConfirmationIntent(context, confirmIntent)
-                }
+        val failure = withContext(Dispatchers.Main.immediate) {
+            val stillResumed = expectedEpoch == null || synchronized(confirmLock) {
+                isPanelResumed && panelLifecycleEpoch == expectedEpoch
             }
-        } catch (cancelled: CancellationException) {
-            if (!attempted && expectedEpoch != null) {
-                withContext(NonCancellable + Dispatchers.IO) {
-                    restorePendingConfirmationForResume(confirmIntent, confirmSessionId)
-                }
+            if (!stillResumed || activeSessionId != confirmSessionId) {
+                null
+            } else {
+                attempted.set(true)
+                UpdateInstaller.launchConfirmationIntent(context, confirmIntent)
             }
-            throw cancelled
         }
-        if (!attempted && expectedEpoch != null) {
+        if (!attempted.get() && expectedEpoch != null) {
             withContext(NonCancellable + Dispatchers.IO) {
                 restorePendingConfirmationForResume(confirmIntent, confirmSessionId)
             }
@@ -1532,6 +1577,11 @@ object UpdateRuntime {
 
     /** Costura de teste: segura a trava da tela, como a retirada de uma oferta em andamento. */
     internal fun <T> withScopeLockForTest(block: () -> T): T = synchronized(scopeLock) { block() }
+
+    /** Costura de teste: informa se há `confirmIntent` guardado sob [confirmLock]. */
+    internal fun hasPendingConfirmationForTest(): Boolean = synchronized(confirmLock) {
+        pendingConfirmIntent != null
+    }
 
     internal fun resetForTest() {
         synchronized(scopeLock) {

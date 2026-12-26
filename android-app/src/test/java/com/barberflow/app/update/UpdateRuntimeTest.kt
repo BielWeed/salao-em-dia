@@ -1122,8 +1122,9 @@ class UpdateRuntimeTest {
                 shadowOf(Looper.getMainLooper()).idle()
                 Thread.sleep(10)
             }
+            val timedOut = job.isActive
             job.cancel()
-            assertFalse("corrotina UI deve concluir dentro do prazo", job.isActive)
+            assertFalse("corrotina UI deve concluir dentro do prazo", timedOut)
             error?.let { throw it }
         }
 
@@ -1141,6 +1142,129 @@ class UpdateRuntimeTest {
         assertEquals("test.confirm.96", launched.action)
 
         runAndDrainMain { UpdateRuntime.onResumeInUpdatePanelFromUi(app, freshEpoch) }
+        assertNull(shadowOf(app).nextStartedActivity)
+    }
+
+    @Test(timeout = 30_000)
+    fun `openPermissionSettingsFromUi rolls back pending permission when cancelled before Main launch`() {
+        val update = sampleUpdate(versionCode = BuildConfig.VERSION_CODE + 1)
+        val store = SharedPrefsUpdateCheckStore(app)
+        val openerCalls = AtomicInteger(0)
+        UpdateRuntime.canInstallChecker = { false }
+        UpdateRuntime.permissionSettingsOpener = {
+            openerCalls.incrementAndGet()
+            true
+        }
+        UpdateRuntime.setAvailableUpdateForTest(update)
+        UpdateRuntime.startUpdate(app, update)
+        assertEquals(UpdateCheckState.NeedsPermission(update), UpdateRuntime.state.value)
+
+        // Sem drenar Looper.getMainLooper(): IO prepara a marca e fica retido antes de Main.immediate.
+        val job = CoroutineScope(Dispatchers.Default).launch {
+            UpdateRuntime.openPermissionSettingsFromUi(app)
+        }
+        val prepareDeadline = System.currentTimeMillis() + 5_000L
+        while (store.readPendingPermissionReturn() == null && System.currentTimeMillis() < prepareDeadline) {
+            Thread.sleep(5)
+        }
+        assertNotNull("preparePermissionSettings deve ter gravado a marca antes do cancelamento", store.readPendingPermissionReturn())
+
+        job.cancel()
+        val finishDeadline = System.currentTimeMillis() + 5_000L
+        while (job.isActive && System.currentTimeMillis() < finishDeadline) {
+            shadowOf(Looper.getMainLooper()).idle()
+            Thread.sleep(5)
+        }
+        val timedOut = job.isActive
+        job.cancel()
+        assertFalse("rollback após cancelamento deve concluir", timedOut)
+        assertEquals("opener não deve rodar após cancelamento", 0, openerCalls.get())
+        assertNull("pending_permission_return deve ser revertido no cancelamento", store.readPendingPermissionReturn())
+
+        // awaitingPermissionSettingsReturn também voltou a false: um ON_RESUME ainda sem permissão não marca denied.
+        UpdateRuntime.onResumeInUpdatePanel(app)
+        assertEquals(
+            UpdateCheckState.NeedsPermission(update, permissionStillDenied = false),
+            UpdateRuntime.state.value,
+        )
+    }
+
+    @Test(timeout = 30_000)
+    fun `onSecondaryActionFromUi restores pending confirmation when cancelled before Main launch`() {
+        val update = sampleUpdate(versionCode = BuildConfig.VERSION_CODE + 1)
+        UpdateRuntime.onResumeInUpdatePanel(app)
+        UpdateRuntime.setAwaitingInstallForTest(update, sessionId = 97)
+        UpdateInstaller.dispatchInstallEvent(
+            InstallCallbackEvent.PendingUserAction(97, Intent("test.confirm.97"), launchedFromReceiver = true),
+        )
+        assertTrue(UpdateRuntime.hasPendingConfirmationForTest())
+
+        val job = CoroutineScope(Dispatchers.Default).launch {
+            UpdateRuntime.onSecondaryActionFromUi(app)
+        }
+        val consumeDeadline = System.currentTimeMillis() + 5_000L
+        while (UpdateRuntime.hasPendingConfirmationForTest() && System.currentTimeMillis() < consumeDeadline) {
+            Thread.sleep(5)
+        }
+        assertFalse("onSecondaryActionLocked deve ter consumido confirmIntent antes do cancelamento", UpdateRuntime.hasPendingConfirmationForTest())
+
+        job.cancel()
+        val finishDeadline = System.currentTimeMillis() + 5_000L
+        while (job.isActive && System.currentTimeMillis() < finishDeadline) {
+            shadowOf(Looper.getMainLooper()).idle()
+            Thread.sleep(5)
+        }
+        val timedOut = job.isActive
+        job.cancel()
+        assertFalse("restauração após cancelamento deve concluir", timedOut)
+        assertNull("confirmação não deve abrir após cancelamento", shadowOf(app).nextStartedActivity)
+        assertTrue("confirmIntent deve ser restaurado no cancelamento", UpdateRuntime.hasPendingConfirmationForTest())
+
+        // Próximo ON_RESUME ainda consegue abrir a confirmação restaurada uma única vez.
+        UpdateRuntime.onResumeInUpdatePanel(app)
+        val launched = shadowOf(app).nextStartedActivity
+        assertNotNull(launched)
+        assertEquals("test.confirm.97", launched.action)
+        UpdateRuntime.onResumeInUpdatePanel(app)
+        assertNull(shadowOf(app).nextStartedActivity)
+    }
+
+    @Test(timeout = 30_000)
+    fun `onResumeInUpdatePanelFromUi restores pending confirmation when cancelled before Main launch`() {
+        val update = sampleUpdate(versionCode = BuildConfig.VERSION_CODE + 1)
+        UpdateRuntime.setAwaitingInstallForTest(update, sessionId = 98)
+        UpdateInstaller.dispatchInstallEvent(
+            InstallCallbackEvent.PendingUserAction(98, Intent("test.confirm.98"), launchedFromReceiver = false),
+        )
+        assertTrue(UpdateRuntime.hasPendingConfirmationForTest())
+
+        val epoch = UpdateRuntime.markPanelResumed()
+        val job = CoroutineScope(Dispatchers.Default).launch {
+            UpdateRuntime.onResumeInUpdatePanelFromUi(app, epoch)
+        }
+        val consumeDeadline = System.currentTimeMillis() + 5_000L
+        while (UpdateRuntime.hasPendingConfirmationForTest() && System.currentTimeMillis() < consumeDeadline) {
+            Thread.sleep(5)
+        }
+        assertFalse("onResumeInUpdatePanelInternal deve ter consumido confirmIntent antes do cancelamento", UpdateRuntime.hasPendingConfirmationForTest())
+
+        job.cancel()
+        val finishDeadline = System.currentTimeMillis() + 5_000L
+        while (job.isActive && System.currentTimeMillis() < finishDeadline) {
+            shadowOf(Looper.getMainLooper()).idle()
+            Thread.sleep(5)
+        }
+        val timedOut = job.isActive
+        job.cancel()
+        assertFalse("restauração após cancelamento deve concluir", timedOut)
+        assertNull("confirmação não deve abrir após cancelamento", shadowOf(app).nextStartedActivity)
+        assertTrue("confirmIntent deve ser restaurado no cancelamento", UpdateRuntime.hasPendingConfirmationForTest())
+
+        UpdateRuntime.onResumeInUpdatePanel(app)
+        val launched = shadowOf(app).nextStartedActivity
+        assertNotNull(launched)
+        assertEquals("test.confirm.98", launched.action)
+        UpdateRuntime.onResumeInUpdatePanel(app)
         assertNull(shadowOf(app).nextStartedActivity)
     }
 }

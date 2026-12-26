@@ -19,6 +19,7 @@ import java.io.IOException
 import java.util.Collections
 import java.util.IdentityHashMap
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
 
 /** Resultado assíncrono entregue pelo Android ao [UpdateInstallReceiver] após o commit da sessão. */
 sealed interface InstallCallbackEvent {
@@ -47,16 +48,22 @@ class UpdateInstallReceiver : BroadcastReceiver() {
         if (intent == null || intent.action != UpdateInstaller.ACTION_INSTALL_RESULT) return
         val appContext = context.applicationContext ?: context
         val pending = goAsync()
+        val finished = AtomicBoolean(false)
+        fun finishPending() {
+            if (finished.compareAndSet(false, true)) {
+                pending?.finish()
+            }
+        }
         try {
             UpdateInstaller.receiverBackground {
                 try {
                     handleReceive(appContext, intent)
                 } finally {
-                    pending?.finish()
+                    finishPending()
                 }
             }
         } catch (error: Throwable) {
-            pending?.finish()
+            finishPending()
             throw error
         }
     }
