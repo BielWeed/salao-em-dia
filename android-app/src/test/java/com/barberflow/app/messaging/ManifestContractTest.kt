@@ -252,6 +252,42 @@ class ManifestContractTest {
         )
     }
 
+    @Test fun `manifest disables backups, D2D transfer and cleartext traffic with explicit XML configs`() {
+        val factory = DocumentBuilderFactory.newInstance().apply { isNamespaceAware = true }
+        val manifestDoc = factory.newDocumentBuilder().parse(File(moduleDir, "src/main/AndroidManifest.xml"))
+        val app = manifestDoc.getElementsByTagName("application").item(0) as Element
+        assertEquals("false", app.getAttributeNS(ANDROID_NS, "allowBackup"))
+        assertEquals("false", app.getAttributeNS(ANDROID_NS, "fullBackupContent"))
+        assertEquals("@xml/data_extraction_rules", app.getAttributeNS(ANDROID_NS, "dataExtractionRules"))
+        assertEquals("@xml/network_security_config", app.getAttributeNS(ANDROID_NS, "networkSecurityConfig"))
+
+        val dataRulesFile = File(moduleDir, "src/main/res/xml/data_extraction_rules.xml")
+        assertTrue("falta data_extraction_rules.xml", dataRulesFile.isFile)
+        val dataRulesDoc = factory.newDocumentBuilder().parse(dataRulesFile)
+        val expectedDomains = setOf("root", "file", "database", "sharedpref", "external")
+        for (sectionName in listOf("cloud-backup", "device-transfer")) {
+            val section = dataRulesDoc.getElementsByTagName(sectionName).item(0) as? Element
+                ?: error("seção <$sectionName> ausente em data_extraction_rules.xml")
+            val excludes = section.getElementsByTagName("exclude")
+            val excludedDomains = (0 until excludes.length)
+                .map { (excludes.item(it) as Element).getAttribute("domain") }
+                .toSet()
+            assertEquals("domínios excluídos em <$sectionName>", expectedDomains, excludedDomains)
+            assertEquals("nenhum <include> em <$sectionName>", 0, section.getElementsByTagName("include").length)
+        }
+
+        val netConfigFile = File(moduleDir, "src/main/res/xml/network_security_config.xml")
+        assertTrue("falta network_security_config.xml", netConfigFile.isFile)
+        val netConfigDoc = factory.newDocumentBuilder().parse(netConfigFile)
+        val baseConfig = netConfigDoc.getElementsByTagName("base-config").item(0) as Element
+        assertEquals("false", baseConfig.getAttribute("cleartextTrafficPermitted"))
+        val certs = baseConfig.getElementsByTagName("certificates")
+        val certSources = (0 until certs.length)
+            .map { (certs.item(it) as Element).getAttribute("src") }
+            .toSet()
+        assertEquals("apenas CAs do sistema", setOf("system"), certSources)
+    }
+
     companion object {
         private const val ANDROID_NS = "http://schemas.android.com/apk/res/android"
         private const val TOOLS_NS = "http://schemas.android.com/tools"

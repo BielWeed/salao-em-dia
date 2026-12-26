@@ -349,6 +349,95 @@ class UpdateDownloaderTest {
         assertFalse(File(updatesDir, "14.apk.part").exists())
     }
 
+    @Test(timeout = 30_000)
+    fun `private loopback link-local multicast and local hostnames are rejected in initial urls and redirects`() {
+        val updatesDir = tempFolder.newFolder("updates-ssrf")
+        val blockedHosts = listOf(
+            "127.0.0.1",
+            "127.255.255.254",
+            "169.254.169.254",
+            "10.0.0.1",
+            "192.168.1.1",
+            "172.16.0.1",
+            "172.31.255.255",
+            "0.0.0.0",
+            "224.0.0.1",
+            "255.255.255.255",
+            "localhost",
+            "localhost.",
+            "LOCALHOST",
+            "sub.localhost",
+            "nas.local",
+            "nas.local.",
+            "[::1]",
+            "[0:0:0:0:0:0:0:1]",
+            "[::]",
+            "[::ffff:127.0.0.1]",
+            "[::ffff:7f00:1]",
+            "[::ffff:169.254.169.254]",
+            "[fe80::1]",
+            "[fe80::1%25wlan0]",
+            "[fc00::1]",
+            "[fd12:3456::1]",
+            "[ff02::1]",
+            "127.1",
+            "0177.0.0.1",
+            "0x7f000001",
+            "2130706433",
+        )
+
+        var openedInitial = false
+        val initialDownloader = UpdateDownloader(
+            updatesDir = updatesDir,
+            open = { url ->
+                openedInitial = true
+                FakeHttpsConnection(url, 200)
+            },
+        )
+        for (host in blockedHosts) {
+            expectDownloadFailure(UpdateDownloadFailure.INVALID_URL) {
+                initialDownloader.download(updateFor(url = "https://$host/app.apk", versionCode = 15))
+            }
+        }
+        assertFalse("URL inicial proibida não pode abrir conexão", openedInitial)
+
+        val blockedLocations = blockedHosts.map { "https://$it/app.apk" } + "//127.0.0.1/app.apk"
+        for (location in blockedLocations) {
+            val visited = mutableListOf<String>()
+            val downloader = UpdateDownloader(
+                updatesDir = updatesDir,
+                open = { url ->
+                    visited.add(url.toString())
+                    FakeHttpsConnection(
+                        url = url,
+                        code = 302,
+                        headers = mapOf("Location" to location),
+                    )
+                },
+            )
+            expectDownloadFailure(UpdateDownloadFailure.INVALID_URL) {
+                downloader.download(updateFor(versionCode = 16))
+            }
+            assertEquals("não deve seguir redirect SSRF para $location", 1, visited.size)
+            assertFalse(File(updatesDir, "16.apk.part").exists())
+        }
+
+        val allowedUrls = listOf(
+            "https://github.com/org/repo/releases/download/v1/app.apk",
+            "https://1.1.1.1/app.apk",
+            "https://172.15.255.255/app.apk",
+            "https://172.32.0.1/app.apk",
+            "https://192.167.1.1/app.apk",
+            "https://169.253.0.1/app.apk",
+            "https://[2606:4700:4700::1111]/app.apk",
+            "https://mylocal.example.com/app.apk",
+            "https://localhost.example.com/app.apk",
+        )
+        for (url in allowedUrls) {
+            assertEquals(url, UpdateDownloader.validateDownloadUri(url).toASCIIString())
+        }
+    }
+
     private class ChunkedInputStream(
         private val data: ByteArray,
         private val chunkSize: Int,

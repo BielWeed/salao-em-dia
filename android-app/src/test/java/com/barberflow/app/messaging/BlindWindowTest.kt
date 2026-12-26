@@ -1438,4 +1438,56 @@ class BlindWindowTest {
             controller.destroy()
         }
     }
+
+    @Test
+    fun `expired pending and delivered blind notice data are purged from SharedPreferences for LGPD`() {
+        val prefs = context.getSharedPreferences(BlindWindowNotice.PREFS_FILE, Context.MODE_PRIVATE)
+        val windowFrom = baseClock
+        clock = windowFrom
+
+        // 1) Pendência expirada (> 24 h) em retryPending() apaga entries, window_from, pending_recorded_at e post_pending.
+        assertTrue(BlindWindowNotice(context, now = { clock }).record(windowFrom, chatAna, "Ana"))
+        assertTrue(prefs.contains("entries"))
+        assertTrue(prefs.contains("window_from"))
+        simulateProcessDeathWithBlindNoticeDiskPreserved()
+
+        clock = windowFrom + BlindWindowNotice.PENDING_MAX_AGE_MS + 1L
+        assertFalse(BlindWindowNotice(context, now = { clock }).retryPending())
+        assertTrue("pendência expirada deve remover todas as chaves de blind_window_notice: ${prefs.all}", prefs.all.isEmpty())
+
+        // 2) Após entrega bem-sucedida: mantém dados só até 24 h (dedup/atualização da janela) e expurga após 24 h.
+        clock = windowFrom
+        assertTrue(BlindWindowNotice(context, now = { clock }).record(windowFrom, chatAna, "Ana"))
+        flushNotice()
+        assertNotNull(notice())
+        assertFalse(prefs.getBoolean("post_pending", true))
+        assertEquals(clock, prefs.getLong(BlindWindowNotice.KEY_POSTED_AT, 0L))
+        assertTrue("dentro de 24 h mantém entries para juntar 2ª queda", prefs.contains("entries"))
+        assertFalse(
+            "dentro de 24 h o mesmo cliente não dispara novo aviso",
+            BlindWindowNotice(context, now = { clock + 60_000L }).record(windowFrom, chatAna, "Ana"),
+        )
+
+        // Exatamente 24 h após a entrega ainda não expurga.
+        clock = windowFrom + BlindWindowNotice.PENDING_MAX_AGE_MS
+        assertFalse(BlindWindowNotice(context, now = { clock }).retryPending())
+        assertTrue(prefs.contains("entries"))
+
+        // 24 h + 1 ms após a entrega: retryPending() expurga mesmo com post_pending == false.
+        clock = windowFrom + BlindWindowNotice.PENDING_MAX_AGE_MS + 1L
+        assertFalse(BlindWindowNotice(context, now = { clock }).retryPending())
+        assertTrue("dados entregues há > 24 h devem ser removidos: ${prefs.all}", prefs.all.isEmpty())
+
+        // 3) Preferência legada sem posted_at (apenas window_from e entries) também é expurgada após 24 h.
+        assertTrue(
+            prefs.edit()
+                .clear()
+                .putLong("window_from", baseClock)
+                .putString("entries", org.json.JSONArray().put(org.json.JSONObject().put("id", chatJoao).put("name", "João")).toString())
+                .commit(),
+        )
+        clock = baseClock + BlindWindowNotice.PENDING_MAX_AGE_MS + 1L
+        assertFalse(BlindWindowNotice(context, now = { clock }).retryPending())
+        assertTrue("preferência legada entregue há > 24 h deve ser removida: ${prefs.all}", prefs.all.isEmpty())
+    }
 }

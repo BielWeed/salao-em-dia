@@ -4,7 +4,9 @@ import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.IOException
 import java.io.PrintStream
+import java.nio.file.AtomicMoveNotSupportedException
 import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 import java.security.KeyFactory
 import java.security.KeyPairGenerator
 import java.security.MessageDigest
@@ -1568,6 +1570,49 @@ class UpdateManifestToolTest {
             UpdateManifestValidator.readIssuedAtFromManifest(badEnvelope, "com.barberflow.app")
         }
         assertTrue("erro esperado de UTF-8 inválido em --canal, veio: ${canalErr.message}", canalErr.message!!.contains("UTF-8"))
+    }
+
+    @Test
+    fun publisher_moveManifestAtomicallyUsesAtomicMoveAndFallsBackOnlyOnUnsupported() {
+        val dir = tempFolder.newFolder("atomic-move")
+        val source = File(dir, "manifest.tmp").toPath()
+        val target = File(dir, "manifest.json").toPath()
+
+        // 1) Caminho feliz: uma única chamada com REPLACE_EXISTING + ATOMIC_MOVE.
+        val happyOptions = mutableListOf<List<StandardCopyOption>>()
+        moveManifestAtomically(source, target) { _, _, opts ->
+            happyOptions.add(opts.toList())
+        }
+        assertEquals(1, happyOptions.size)
+        assertEquals(
+            setOf(StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE),
+            happyOptions.single().toSet(),
+        )
+
+        // 2) Fallback apenas em AtomicMoveNotSupportedException: segunda chamada só com REPLACE_EXISTING.
+        val fallbackOptions = mutableListOf<List<StandardCopyOption>>()
+        moveManifestAtomically(source, target) { _, _, opts ->
+            fallbackOptions.add(opts.toList())
+            if (fallbackOptions.size == 1) {
+                throw AtomicMoveNotSupportedException(source.toString(), target.toString(), "unsupported")
+            }
+        }
+        assertEquals(2, fallbackOptions.size)
+        assertEquals(
+            setOf(StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE),
+            fallbackOptions[0].toSet(),
+        )
+        assertEquals(listOf(StandardCopyOption.REPLACE_EXISTING), fallbackOptions[1])
+
+        // 3) Outra IOException propaga imediatamente sem segunda tentativa.
+        var attempts = 0
+        assertThrows(IOException::class.java) {
+            moveManifestAtomically(source, target) { _, _, _ ->
+                attempts += 1
+                throw IOException("disk error")
+            }
+        }
+        assertEquals(1, attempts)
     }
 
     private fun writeRawManifest(file: File, payloadJson: String): File {

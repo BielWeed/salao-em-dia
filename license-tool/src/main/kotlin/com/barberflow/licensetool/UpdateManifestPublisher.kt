@@ -6,7 +6,9 @@ import java.net.URI
 import java.nio.ByteBuffer
 import java.nio.charset.CharacterCodingException
 import java.nio.charset.CodingErrorAction
+import java.nio.file.AtomicMoveNotSupportedException
 import java.nio.file.Files
+import java.nio.file.Path
 import java.nio.file.StandardCopyOption
 import java.security.KeyFactory
 import java.security.MessageDigest
@@ -534,7 +536,7 @@ class UpdateManifestPublisher(
             check(verifiedTemp == expectedPayload) {
                 "Falha na auto-conferência ao reabrir o arquivo temporário."
             }
-            Files.move(tempPath, targetPath, StandardCopyOption.REPLACE_EXISTING)
+            moveManifestAtomically(tempPath, targetPath)
         } finally {
             Files.deleteIfExists(tempPath)
         }
@@ -607,6 +609,20 @@ private fun decodeStrictUtf8(bytes: ByteArray, label: String): String = try {
         .toString()
 } catch (error: CharacterCodingException) {
     throw IllegalArgumentException("Payload do $label não é UTF-8 válido.", error)
+}
+
+internal fun moveManifestAtomically(
+    source: Path,
+    target: Path,
+    move: (Path, Path, Array<out StandardCopyOption>) -> Unit = { from, to, options ->
+        Files.move(from, to, *options)
+    },
+) {
+    try {
+        move(source, target, arrayOf(StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE))
+    } catch (_: AtomicMoveNotSupportedException) {
+        move(source, target, arrayOf(StandardCopyOption.REPLACE_EXISTING))
+    }
 }
 
 private fun Map<String, Any?>.strictString(key: String): String =
