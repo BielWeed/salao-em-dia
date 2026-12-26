@@ -20,6 +20,18 @@ class ContractFixturesTest(unittest.TestCase):
         self.assertEqual(set(schema["required"]), set(schema["properties"]))
         self.assertEqual(schema["properties"]["version"]["const"], 1)
 
+    def test_license_contract_matches_activation_controller_status_rules(self):
+        schema = json.loads((ROOT / "license-claims.schema.json").read_text(encoding="utf-8"))
+        self.assertEqual(schema["properties"]["status"]["enum"], ["trialing", "active"])
+        rules = {
+            rule["if"]["properties"]["plan"]["const"]: rule["then"]["properties"]
+            for rule in schema["allOf"]
+        }
+        self.assertEqual(rules["trial"]["status"], {"const": "trialing"})
+        self.assertEqual(rules["trial"]["expiresAt"]["type"], "string")
+        self.assertEqual(rules["monthly"]["status"], {"const": "active"})
+        self.assertEqual(rules["monthly"]["expiresAt"]["type"], "string")
+
 
 if __name__ == "__main__":
     unittest.main()

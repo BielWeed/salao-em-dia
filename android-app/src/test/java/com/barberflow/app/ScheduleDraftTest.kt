@@ -178,4 +178,81 @@ class ScheduleDraftTest {
         }
         assertEquals(armed, currentSig)
     }
+
+    @Test fun `replacingDraftToken round-trips ids with delimiters and isReplacingDraftSaveComplete requires old row gone and all new windows present`() = runBlocking {
+        val specialId = "w1:part|2"
+        val token = replacingDraftToken(specialId, "p1:1:480:720|p1:1:780:1020")
+        assertEquals(specialId to "p1:1:480:720|p1:1:780:1020", parseReplacingDraftToken(token))
+
+        // Tokens nulos, vazios, id vazio ou truncados são recusados.
+        assertNull(parseReplacingDraftToken(null))
+        assertNull(parseReplacingDraftToken(""))
+        assertNull(parseReplacingDraftToken("0::p1:1:480:1020"))
+        assertNull(parseReplacingDraftToken("5:w1:p1"))
+        assertNull(parseReplacingDraftToken("2:w1"))
+        assertNull(parseReplacingDraftToken("abc:w1:p1:1:480:1020"))
+
+        val oldRow = WorkingHoursEntity("w1", "p1", 1, 540, 1080)
+        val sameToken = replacingDraftToken("w1", "p1:1:540:1080")
+        // Edição mantendo os mesmos horários: enquanto w1 existir, NÃO considera concluída.
+        assertFalse(isReplacingDraftSaveComplete(listOf(oldRow), "p1", sameToken))
+        // Quando w1 some e nova linha com mesmos horários entra, considera concluída.
+        assertTrue(isReplacingDraftSaveComplete(listOf(WorkingHoursEntity("w2", "p1", 1, 540, 1080)), "p1", sameToken))
+
+        // Edição com intervalo de almoço (2 janelas): precisa das duas janelas E de w1 removida.
+        val splitToken = replacingDraftToken("w1", "p1:1:480:720|p1:1:780:1020")
+        val firstHalf = WorkingHoursEntity("w2", "p1", 1, 480, 720)
+        val secondHalf = WorkingHoursEntity("w3", "p1", 1, 780, 1020)
+        assertFalse(isReplacingDraftSaveComplete(listOf(oldRow, firstHalf, secondHalf), "p1", splitToken))
+        assertFalse(isReplacingDraftSaveComplete(listOf(firstHalf), "p1", splitToken))
+        assertTrue(isReplacingDraftSaveComplete(listOf(firstHalf, secondHalf), "p1", splitToken))
+
+        // Outro profissional com w1 de mesmo id não bloqueia conclusão do profissional selecionado.
+        val otherProRow = WorkingHoursEntity("w1", "p2", 1, 540, 1080)
+        assertTrue(isReplacingDraftSaveComplete(listOf(otherProRow, firstHalf, secondHalf), "p1", splitToken))
+
+        // Assinatura vazia nunca completa.
+        assertFalse(isReplacingDraftSaveComplete(listOf(firstHalf, secondHalf), "p1", replacingDraftToken("w1", "")))
+
+        // Falha não-cancelada limpa token correspondente; erro antigo não apaga token novo; rotação preserva.
+        var currentToken: String? = splitToken
+        assertThrows(IllegalStateException::class.java) {
+            runBlocking {
+                runWithSavingDraftSignature(
+                    expectedSignature = splitToken,
+                    currentSignature = { currentToken },
+                    clearSignature = { currentToken = null },
+                    mainDispatcher = Dispatchers.Unconfined,
+                ) { throw IllegalStateException("conflito") }
+            }
+        }
+        assertNull(currentToken)
+
+        val newerToken = replacingDraftToken("w9", "p1:2:600:1080")
+        currentToken = newerToken
+        assertThrows(IllegalStateException::class.java) {
+            runBlocking {
+                runWithSavingDraftSignature(
+                    expectedSignature = splitToken,
+                    currentSignature = { currentToken },
+                    clearSignature = { currentToken = null },
+                    mainDispatcher = Dispatchers.Unconfined,
+                ) { throw IllegalStateException("falha antiga") }
+            }
+        }
+        assertEquals(newerToken, currentToken)
+
+        currentToken = splitToken
+        assertThrows(CancellationException::class.java) {
+            runBlocking {
+                runWithSavingDraftSignature(
+                    expectedSignature = splitToken,
+                    currentSignature = { currentToken },
+                    clearSignature = { currentToken = null },
+                    mainDispatcher = Dispatchers.Unconfined,
+                ) { throw CancellationException("rotacionou") }
+            }
+        }
+        assertEquals(splitToken, currentToken)
+    }
 }

@@ -10,11 +10,21 @@
     "businessId": { "type": "string", "format": "uuid" },
     "deviceId": { "type": "string", "format": "uuid" },
     "plan": { "enum": ["trial", "monthly", "lifetime"] },
-    "status": { "enum": ["trialing", "active", "past_due", "expired", "blocked", "revoked"] },
+    "status": { "enum": ["trialing", "active"] },
     "issuedAt": { "type": "string", "format": "date-time" },
     "expiresAt": { "type": ["string", "null"], "format": "date-time" }
   },
   "if": { "properties": { "plan": { "const": "lifetime" } } },
   "then": { "properties": { "expiresAt": { "type": "null" }, "status": { "const": "active" } } },
-  "else": { "properties": { "expiresAt": { "type": "string", "format": "date-time" } } }
+  "else": { "properties": { "expiresAt": { "type": "string", "format": "date-time" } } },
+  "allOf": [
+    {
+      "if": { "properties": { "plan": { "const": "trial" } } },
+      "then": { "properties": { "expiresAt": { "type": "string", "format": "date-time" }, "status": { "const": "trialing" } } }
+    },
+    {
+      "if": { "properties": { "plan": { "const": "monthly" } } },
+      "then": { "properties": { "expiresAt": { "type": "string", "format": "date-time" }, "status": { "const": "active" } } }
+    }
+  ]
 }

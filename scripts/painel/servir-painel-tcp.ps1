@@ -110,6 +110,10 @@ try {
     Move-Item -Path $tokenTmp -Destination $TokenFile -Force
   }
   while (-not $done -and $sw.Elapsed.TotalMinutes -lt $TimeoutMin) {
+    if (-not $listener.Pending()) {
+      Start-Sleep -Milliseconds 100
+      continue
+    }
     $client = $listener.AcceptTcpClient()
     $mem = $null
     try {

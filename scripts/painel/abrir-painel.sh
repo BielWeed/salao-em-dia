@@ -37,7 +37,32 @@ HTMLW="$(cygpath -w "$DIR/painel.html")"
 JSONW="$(cygpath -w "$DIR/decisao.json")"
 ENVW="$(cygpath -w "$_ROOT/.env")"
 TOKENW="$(cygpath -w "$TOKEN_FILE")"
-"$PS" -NoProfile -Command "Start-Process -FilePath 'C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe' -ArgumentList '-NoProfile','-ExecutionPolicy','Bypass','-File','$PS1W','-HtmlPath','$HTMLW','-JsonPath','$JSONW','-EnvPath','$ENVW','-TokenFile','$TOKENW','-TimeoutMin','$TIMEOUT_MIN'" >/dev/null 2>&1
+PS_CMD="$(cat <<'PSEOF'
+function q([string]$s) {
+  $e = [regex]::Replace($s, '(\\*)"', '$1$1\"')
+  $e = [regex]::Replace($e, '(\\+)$', '$1$1')
+  return '"' + $e + '"'
+}
+$argString = @(
+  '-NoProfile',
+  '-ExecutionPolicy', 'Bypass',
+  '-File', (q $env:PAINEL_PS1W),
+  '-HtmlPath', (q $env:PAINEL_HTMLW),
+  '-JsonPath', (q $env:PAINEL_JSONW),
+  '-EnvPath', (q $env:PAINEL_ENVW),
+  '-TokenFile', (q $env:PAINEL_TOKENW),
+  '-TimeoutMin', (q $env:PAINEL_TIMEOUT_MIN)
+) -join ' '
+Start-Process -FilePath 'C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe' -ArgumentList $argString
+PSEOF
+)"
+PAINEL_PS1W="$PS1W" \
+PAINEL_HTMLW="$HTMLW" \
+PAINEL_JSONW="$JSONW" \
+PAINEL_ENVW="$ENVW" \
+PAINEL_TOKENW="$TOKENW" \
+PAINEL_TIMEOUT_MIN="$TIMEOUT_MIN" \
+"$PS" -NoProfile -Command "$PS_CMD" >/dev/null 2>&1
 for _ in $(seq 1 50); do
   [[ -s "$TOKEN_FILE" ]] && break
   sleep 0.2

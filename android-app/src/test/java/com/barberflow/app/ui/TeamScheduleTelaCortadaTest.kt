@@ -6,6 +6,7 @@ import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.InternalComposeUiApi
 import androidx.compose.ui.geometry.Rect
@@ -18,12 +19,14 @@ import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.Density
+import com.barberflow.app.ScheduleDraft
 import com.barberflow.app.TeamSchedulePanel
 import com.barberflow.app.agenda.agendaNowEpochMs
 import com.barberflow.app.data.ClientEntity
 import com.barberflow.app.data.ProfessionalEntity
 import com.barberflow.app.data.ServiceEntity
 import com.barberflow.app.data.WorkingHoursEntity
+import com.barberflow.app.saveScheduleDraft
 import com.barberflow.app.ui.shell.AppNavigationState
 import com.barberflow.app.ui.shell.Destination
 import com.barberflow.app.ui.shell.MainTab
@@ -910,6 +913,149 @@ class TeamScheduleTelaCortadaTest : ShellHarness() {
                 dicaBloqueio.boundsInRoot.height > 0f &&
                     salvarBloqueio.boundsInRoot.height > 0f &&
                     dicaBloqueio.boundsInRoot.bottom <= salvarBloqueio.boundsInRoot.top + 1f,
+            )
+        } finally {
+            runCatching { localController.pause().stop().destroy() }
+        }
+    }
+
+    @OptIn(InternalComposeUiApi::class, ExperimentalComposeUiApi::class)
+    @Test
+    fun `editing working hours does not revert draft when Room emits new Flow before workingDraftSaved runs`() {
+        val professional = ProfessionalEntity("p1", "Ricardo Gomes")
+        runBlocking {
+            db.dao().saveProfessional(professional)
+            db.dao().saveWorkingHours(WorkingHoursEntity("w1", "p1", 1, 9 * 60, 18 * 60))
+        }
+        val busyState = mutableStateOf(false)
+        var pendingSave: (suspend () -> String)? = null
+        val localController = Robolectric.buildActivity(ComponentActivity::class.java).setup()
+        try {
+            val hostActivity = localController.get()
+            hostActivity.setContent {
+                BarberTheme {
+                    ScreenColumn {
+                        TeamSchedulePanel(
+                            db = db,
+                            professionals = listOf(professional),
+                            zone = zone,
+                            busy = busyState.value,
+                            execute = { block ->
+                                busyState.value = true
+                                pendingSave = block
+                            },
+                        )
+                    }
+                }
+            }
+            fun settleHost() {
+                repeat(3) {
+                    shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(100))
+                    findRoot(hostActivity.window.decorView)?.measureAndLayoutForTest()
+                }
+            }
+            fun mergedRoot(): SemanticsNode =
+                requireNotNull(findRoot(hostActivity.window.decorView)?.semanticsOwner?.rootSemanticsNode)
+            fun unmergedRoot(): SemanticsNode =
+                requireNotNull(findRoot(hostActivity.window.decorView)?.semanticsOwner?.unmergedRootSemanticsNode)
+            fun dialogRoot(): SemanticsNode =
+                requireNotNull(
+                    findRoot(ShadowDialog.getShownDialogs().last { it.isShowing }.window!!.decorView)
+                        ?.semanticsOwner?.rootSemanticsNode,
+                )
+            fun findButtonIn(root: SemanticsNode, label: String): SemanticsNode =
+                root.walk().first { node ->
+                    node.config.contains(SemanticsActions.OnClick) &&
+                        node.walk().any { child -> child.config.getOrNull(SemanticsProperties.Text).orEmpty().any { it.text == label } }
+                }
+            fun hasButton(label: String): Boolean =
+                mergedRoot().walk().any { node ->
+                    node.config.contains(SemanticsActions.OnClick) &&
+                        node.walk().any { child -> child.config.getOrNull(SemanticsProperties.Text).orEmpty().any { it.text == label } }
+                }
+            fun buttonLabels(label: String): List<String> =
+                findButtonIn(mergedRoot(), label).walk()
+                    .flatMap { it.config.getOrNull(SemanticsProperties.Text).orEmpty().map { text -> text.text } }
+                    .toList()
+            fun scrollHostToTop() {
+                val scrollable = findVerticalScrollableOrNull(mergedRoot()) ?: return
+                val value = scrollable.config[SemanticsProperties.VerticalScrollAxisRange].value()
+                if (value > 1f) {
+                    check(scrollable.config[SemanticsActions.ScrollBy].action!!.invoke(0f, -value))
+                    settleHost()
+                }
+            }
+            fun scrollHostUntilButtonVisible(label: String): SemanticsNode {
+                for (i in 0 until 25) {
+                    val root = mergedRoot()
+                    val maxBottom = root.boundsInRoot.bottom
+                    val button = findButtonIn(root, label)
+                    val b = button.boundsInRoot
+                    if (b.height > 0f && b.top >= 0f && b.bottom <= maxBottom + 1f) {
+                        return button
+                    }
+                    val scrollable = findVerticalScrollableOrNull(root) ?: break
+                    val axis = scrollable.config[SemanticsProperties.VerticalScrollAxisRange]
+                    val remaining = axis.maxValue() - axis.value()
+                    if (remaining <= 1f) break
+                    check(scrollable.config[SemanticsActions.ScrollBy].action!!.invoke(0f, minOf(160f, remaining)))
+                    settleHost()
+                }
+                return findButtonIn(mergedRoot(), label)
+            }
+
+            settleHost()
+            check(scrollHostUntilButtonVisible("Editar horário").config[SemanticsActions.OnClick].action!!.invoke())
+            settleHost()
+            assertTrue("esperava entrar em modo de edição", hasButton("Salvar alteração"))
+
+            scrollHostToTop()
+            check(findButtonIn(mergedRoot(), "Abertura").config[SemanticsActions.OnClick].action!!.invoke())
+            settleHost()
+            val campos = dialogRoot().walk()
+                .filter { it.config.contains(SemanticsActions.SetText) }
+                .sortedBy { it.boundsInRoot.left }
+                .toList()
+            assertEquals("em 320dp o seletor deve abrir TimeInput com 2 campos", 2, campos.size)
+            check(campos[0].config[SemanticsActions.SetText].action!!.invoke(AnnotatedString("08")))
+            settleHost()
+            check(findButtonIn(dialogRoot(), "Selecionar").config[SemanticsActions.OnClick].action!!.invoke())
+            settleHost()
+            assertTrue("Abertura deveria mostrar 08:00 antes de salvar", buttonLabels("Abertura").contains("08:00"))
+
+            check(scrollHostUntilButtonVisible("Salvar alteração").config[SemanticsActions.OnClick].action!!.invoke())
+            settleHost()
+            assertTrue("execute deveria estar em voo com busy=true", busyState.value && pendingSave != null)
+
+            // Simula o Room emitindo a nova jornada (w1 apagada, nova linha 08:00–18:00) ANTES de workingDraftSaved().
+            runBlocking {
+                saveScheduleDraft(db, "p1", ScheduleDraft(setOf(1), 8 * 60, 18 * 60), replacing = "w1")
+            }
+            var newRowVisible = false
+            for (i in 0 until 80) {
+                settleHost()
+                newRowVisible = unmergedRoot().walk().any { node ->
+                    node.config.getOrNull(SemanticsProperties.Text).orEmpty().singleOrNull()?.text == "08:00–18:00"
+                }
+                if (newRowVisible) break
+                Thread.sleep(25)
+            }
+            assertTrue("o novo Flow do Room deveria ter emitido 08:00–18:00", newRowVisible)
+
+            // Corrida protegida: não reverteu Abertura para 09:00 nem descartou o modo edição antes da hora.
+            assertTrue("modo edição não deve resetar enquanto o save de edição está em voo", hasButton("Salvar alteração"))
+            assertTrue(
+                "Abertura não deve reverter para 09:00; veio ${buttonLabels("Abertura")}",
+                buttonLabels("Abertura").contains("08:00") && !buttonLabels("Abertura").contains("09:00"),
+            )
+
+            // Simula conclusão após rotação (busy volta a false com a nova jornada já emitida e w1 removida).
+            busyState.value = false
+            settleHost()
+            assertTrue("depois de concluir, deve voltar a 'Salvar jornada'", hasButton("Salvar jornada"))
+            assertTrue(
+                "Abertura deve preservar 08:00 como nova base; veio ${buttonLabels("Abertura")}",
+                buttonLabels("Abertura").contains("08:00"),
             )
         } finally {
             runCatching { localController.pause().stop().destroy() }

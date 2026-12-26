@@ -109,6 +109,33 @@ internal fun pendingSaveDraftSignature(
         .takeIf { sig -> sig.split('|').any { it.isNotEmpty() && it !in existingSnapshots } }
 }
 
+internal fun replacingDraftToken(replacingId: String, signature: String): String =
+    "${replacingId.length}:$replacingId:$signature"
+
+internal fun parseReplacingDraftToken(token: String?): Pair<String, String>? {
+    if (token == null) return null
+    val firstColon = token.indexOf(':')
+    if (firstColon <= 0) return null
+    val idLen = token.substring(0, firstColon).toIntOrNull()?.takeIf { it > 0 } ?: return null
+    val idStart = firstColon + 1
+    val idEnd = idStart + idLen
+    if (idEnd >= token.length || token[idEnd] != ':') return null
+    return token.substring(idStart, idEnd) to token.substring(idEnd + 1)
+}
+
+internal fun isReplacingDraftSaveComplete(
+    hours: List<WorkingHoursEntity>,
+    professionalId: String,
+    replacingToken: String?,
+): Boolean {
+    val (replacingId, signature) = parseReplacingDraftToken(replacingToken) ?: return false
+    if (hours.any { it.id == replacingId && it.professionalId == professionalId }) return false
+    val expected = signature.split('|').filter { it.isNotEmpty() }
+    if (expected.isEmpty()) return false
+    val existingSnapshots = hours.mapTo(HashSet()) { workingHoursSnapshot(it) }
+    return expected.all { it in existingSnapshots }
+}
+
 internal suspend fun <T> runWithSavingDraftSignature(
     expectedSignature: String?,
     currentSignature: () -> String?,
@@ -311,9 +338,15 @@ fun TeamSchedulePanel(
     var dateDialog by rememberSaveable { mutableStateOf(false) }
     // Assinaturas do que ESTA tela mandou gravar: se girar no meio, limpa o rascunho assim que o dado chegar do banco.
     var savingDraftSignature by rememberSaveable { mutableStateOf<String?>(null) }
+    // Token "<len>:<replacingId>:<assinatura>" enquanto uma edição de jornada existente está em voo.
+    var savingReplacingToken by rememberSaveable { mutableStateOf<String?>(null) }
     var savingBlockSignature by rememberSaveable { mutableStateOf<String?>(null) }
     var pendingAction by rememberSaveable(stateSaver = PendingScheduleActionSaver) {
         mutableStateOf<PendingScheduleAction>(PendingScheduleAction.None)
+    }
+    fun clearSavingDraft() {
+        savingDraftSignature = null
+        savingReplacingToken = null
     }
     fun resetWorkingDraft() {
         editing = null
@@ -324,7 +357,7 @@ fun TeamSchedulePanel(
         lunch = baseLunch
         lunchStart = baseLunchStart
         lunchEnd = baseLunchEnd
-        savingDraftSignature = null
+        clearSavingDraft()
     }
     fun workingDraftSaved() {
         baseStart = start
@@ -355,15 +388,18 @@ fun TeamSchedulePanel(
     val editingRow = editing?.let { id ->
         hours.find { it.id == id && it.professionalId == selected }
     }
-    LaunchedEffect(hoursLoaded, selected, editing, editingRow) {
+    LaunchedEffect(hoursLoaded, selected, editing, editingRow, savingReplacingToken) {
         if (!hoursLoaded || selected.isEmpty()) return@LaunchedEffect
         val editingId = editing ?: return@LaunchedEffect
+        val replacingInFlight = parseReplacingDraftToken(savingReplacingToken)?.first == editingId
         if (editingRow == null) {
-            resetWorkingDraft()
-            if ((pendingAction as? PendingScheduleAction.SaveDraft)?.replacingId == editingId) {
-                pendingAction = PendingScheduleAction.None
+            if (!replacingInFlight) {
+                resetWorkingDraft()
+                if ((pendingAction as? PendingScheduleAction.SaveDraft)?.replacingId == editingId) {
+                    pendingAction = PendingScheduleAction.None
+                }
             }
-        } else {
+        } else if (!replacingInFlight) {
             val currentSnapshot = workingHoursSnapshot(editingRow)
             if (editingSavedSnapshot != currentSnapshot) {
                 dayMask = 1 shl (editingRow.dayOfWeek - 1)
@@ -372,7 +408,7 @@ fun TeamSchedulePanel(
                 lunch = false
                 lunchStart = DEFAULT_LUNCH_START
                 lunchEnd = DEFAULT_LUNCH_END
-                savingDraftSignature = null
+                clearSavingDraft()
                 editingSavedSnapshot = currentSnapshot
                 if ((pendingAction as? PendingScheduleAction.SaveDraft)?.replacingId == editingId) {
                     pendingAction = PendingScheduleAction.None
@@ -380,9 +416,13 @@ fun TeamSchedulePanel(
             }
         }
     }
-    LaunchedEffect(hoursLoaded, busy, selected, savingDraftSignature, hours) {
-        val signature = savingDraftSignature ?: return@LaunchedEffect
+    LaunchedEffect(hoursLoaded, busy, selected, savingDraftSignature, savingReplacingToken, hours) {
         if (!hoursLoaded || busy || selected.isEmpty()) return@LaunchedEffect
+        if (isReplacingDraftSaveComplete(hours, selected, savingReplacingToken)) {
+            workingDraftSaved()
+            return@LaunchedEffect
+        }
+        val signature = savingDraftSignature ?: return@LaunchedEffect
         val expected = signature.split('|').filter { it.isNotEmpty() }
         val existingSnapshots = hours.mapTo(HashSet()) { workingHoursSnapshot(it) }
         if (expected.isNotEmpty() && expected.all { it in existingSnapshots }) {
@@ -458,14 +498,14 @@ fun TeamSchedulePanel(
                     selected = dayMask and (1 shl index) != 0,
                     enabled = !busy,
                     modifier = Modifier.semantics { contentDescription = day },
-                    onClick = { savingDraftSignature = null; dayMask = dayMask xor (1 shl index) },
+                    onClick = { clearSavingDraft(); dayMask = dayMask xor (1 shl index) },
                     label = { Text(day.substringBefore('-').take(3), modifier = Modifier.clearAndSetSemantics {}) },
                 )
             }
         }
         ScheduleTimePair(
-            first = { ScheduleTime("Abertura", start, !busy) { savingDraftSignature = null; start = it } },
-            second = { ScheduleTime("Fechamento", end, !busy, allowEndOfDay = true) { savingDraftSignature = null; end = it } },
+            first = { ScheduleTime("Abertura", start, !busy) { clearSavingDraft(); start = it } },
+            second = { ScheduleTime("Fechamento", end, !busy, allowEndOfDay = true) { clearSavingDraft(); end = it } },
         )
         Row(
             modifier = Modifier
@@ -475,7 +515,7 @@ fun TeamSchedulePanel(
                     value = lunch,
                     enabled = !busy,
                     role = Role.Checkbox,
-                    onValueChange = { savingDraftSignature = null; lunch = it },
+                    onValueChange = { clearSavingDraft(); lunch = it },
                 ),
             horizontalArrangement = Arrangement.spacedBy(12.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -484,8 +524,8 @@ fun TeamSchedulePanel(
             Text("Tem intervalo?")
         }
         if (lunch) ScheduleTimePair(
-            first = { ScheduleTime("Início do intervalo", lunchStart, !busy) { savingDraftSignature = null; lunchStart = it } },
-            second = { ScheduleTime("Fim do intervalo", lunchEnd, !busy) { savingDraftSignature = null; lunchEnd = it } },
+            first = { ScheduleTime("Início do intervalo", lunchStart, !busy) { clearSavingDraft(); lunchStart = it } },
+            second = { ScheduleTime("Fim do intervalo", lunchEnd, !busy) { clearSavingDraft(); lunchEnd = it } },
         )
         val jornadaFalta = when {
             selected.isEmpty() -> if (professionals.isEmpty()) {
@@ -525,12 +565,21 @@ fun TeamSchedulePanel(
                 breakStart = breakFrom,
                 breakEnd = breakUntil,
             )
+            val expectedReplacingToken = replace?.let { replacingId ->
+                replacingDraftToken(
+                    replacingId = replacingId,
+                    signature = scheduleDraftWindowsSignature(person, mask, from, until, breakFrom, breakUntil),
+                )
+            }
             savingDraftSignature = expectedDraftSignature
+            savingReplacingToken = expectedReplacingToken
             execute {
                 val (result, bookingGapWarning) = runWithSavingDraftSignature(
-                    expectedSignature = expectedDraftSignature,
-                    currentSignature = { savingDraftSignature },
-                    clearSignature = { savingDraftSignature = null },
+                    expectedSignature = expectedReplacingToken ?: expectedDraftSignature,
+                    currentSignature = { if (expectedReplacingToken != null) savingReplacingToken else savingDraftSignature },
+                    clearSignature = {
+                        if (expectedReplacingToken != null) savingReplacingToken = null else savingDraftSignature = null
+                    },
                 ) {
                     // Sobrevive ao giro enquanto grava; na tela recriada, o rascunho limpa quando a jornada chegar do banco.
                     finishDespiteRotation {
@@ -548,7 +597,7 @@ fun TeamSchedulePanel(
                 when (result) {
                     is ScheduleSaveResult.NeedsConfirmation -> {
                         askOnScreen {
-                            savingDraftSignature = null
+                            clearSavingDraft()
                             pendingAction = PendingScheduleAction.SaveDraft(
                                 professionalId = person,
                                 replacingId = replace,
@@ -584,7 +633,7 @@ fun TeamSchedulePanel(
                                 Text("${clockLabel(row.startMinute)}–${clockLabel(row.endMinute)}")
                                 FlowRow {
                                     TextButton(enabled = !busy, onClick = {
-                                        editing = row.id; editingSavedSnapshot = workingHoursSnapshot(row); dayMask = 1 shl (day-1); start = row.startMinute; end = row.endMinute; lunch = false; lunchStart = DEFAULT_LUNCH_START; lunchEnd = DEFAULT_LUNCH_END; savingDraftSignature = null; workingExpanded = true
+                                        editing = row.id; editingSavedSnapshot = workingHoursSnapshot(row); dayMask = 1 shl (day-1); start = row.startMinute; end = row.endMinute; lunch = false; lunchStart = DEFAULT_LUNCH_START; lunchEnd = DEFAULT_LUNCH_END; clearSavingDraft(); workingExpanded = true
                                     }) { Text("Editar horário") }
                                     TextButton(
                                         enabled = !busy,
@@ -852,12 +901,28 @@ fun TeamSchedulePanel(
                                 breakStart = activePending.breakStart,
                                 breakEnd = activePending.breakEnd,
                             )
+                            val expectedReplacingToken = activePending.replacingId?.let { replacingId ->
+                                replacingDraftToken(
+                                    replacingId = replacingId,
+                                    signature = scheduleDraftWindowsSignature(
+                                        activePending.professionalId,
+                                        activePending.dayMask,
+                                        activePending.start,
+                                        activePending.end,
+                                        activePending.breakStart,
+                                        activePending.breakEnd,
+                                    ),
+                                )
+                            }
                             savingDraftSignature = expectedDraftSignature
+                            savingReplacingToken = expectedReplacingToken
                             execute {
                                 val (_, bookingGapWarning) = runWithSavingDraftSignature(
-                                    expectedSignature = expectedDraftSignature,
-                                    currentSignature = { savingDraftSignature },
-                                    clearSignature = { savingDraftSignature = null },
+                                    expectedSignature = expectedReplacingToken ?: expectedDraftSignature,
+                                    currentSignature = { if (expectedReplacingToken != null) savingReplacingToken else savingDraftSignature },
+                                    clearSignature = {
+                                        if (expectedReplacingToken != null) savingReplacingToken = null else savingDraftSignature = null
+                                    },
                                 ) {
                                     finishDespiteRotation {
                                         saveScheduleDraftCheckingBookingGap(
