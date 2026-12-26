@@ -994,4 +994,49 @@ class ActivationControllerTest {
         assertFalse(view.clockJumpPending)
         assertEquals(corrected, c.effectiveNow())
     }
+
+    @Test fun revokedStoreReadFailure_failsClosedInInitializeAndActivate_andRecoversWhenReadable() = runBlocking {
+        val token = validToken()
+        val store = FakeStore(token)
+        var readError: Exception? = ActivationStorageException()
+        val backingRevoked = LinkedHashSet<UUID>()
+        val flakyRevoked = object : RevokedLicenseStore {
+            override fun read(): Set<UUID> {
+                readError?.let { throw it }
+                return backingRevoked.toSet()
+            }
+
+            override fun add(licenseId: UUID) {
+                backingRevoked.add(licenseId)
+            }
+        }
+        val c = ActivationController(
+            store = store,
+            verifier = keys.verifier,
+            deviceId = { device },
+            clockStore = MemoryActivationClockStore(),
+            revokedStore = flakyRevoked,
+        )
+
+        c.initialize()
+        assertFalse("falha em revokedStore.read deve travar", c.view().automationAllowed)
+        assertEquals(ActivationProblem.STORAGE, c.view().problem)
+        assertFalse(c.view().storageCorrupted)
+        assertEquals(ActivationResult.STORAGE, c.activate(token))
+
+        readError = CancellationException("cancelado ao ler revogadas")
+        var cancelled = false
+        try {
+            c.initialize()
+        } catch (_: CancellationException) {
+            cancelled = true
+        }
+        assertTrue("CancellationException em revokedStore.read deve propagar", cancelled)
+
+        // Quando a leitura volta, initialize() tenta de novo porque revokedLoaded continuou false.
+        readError = null
+        c.initialize()
+        assertTrue(c.view().automationAllowed)
+        assertNull(c.view().problem)
+    }
 }

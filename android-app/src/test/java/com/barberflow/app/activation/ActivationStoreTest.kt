@@ -295,7 +295,16 @@ class ActivationStoreTest {
 
         revokedFile.delete()
         revokedFile.mkdirs()
-        assertTrue(revoked.read().isEmpty())
+        assertThrows(ActivationStorageException::class.java) { revoked.read() }
+        assertThrows(ActivationStorageException::class.java) { revoked.add(java.util.UUID.randomUUID()) }
+        revokedFile.deleteRecursively()
+
+        revokedFile.writeBytes(ByteArray(0))
+        assertThrows(ActivationStorageException::class.java) { revoked.read() }
+        assertThrows(ActivationStorageException::class.java) { revoked.add(java.util.UUID.randomUUID()) }
+
+        revokedFile.writeBytes(ByteArray(65 * 1024) { 'a'.code.toByte() })
+        assertThrows(ActivationStorageException::class.java) { revoked.read() }
         assertThrows(ActivationStorageException::class.java) { revoked.add(java.util.UUID.randomUUID()) }
     }
 }

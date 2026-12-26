@@ -127,12 +127,11 @@ class MemoryRevokedLicenseStore : RevokedLicenseStore {
 
 class FileRevokedLicenseStore(private val file: File) : RevokedLicenseStore {
     override fun read(): Set<UUID> = synchronized(lock) {
-        readOrNullLocked() ?: emptySet()
+        readLocked()
     }
 
     override fun add(licenseId: UUID): Unit = synchronized(lock) {
-        val existing = readOrNullLocked() ?: throw ActivationStorageException()
-        val current = LinkedHashSet(existing)
+        val current = LinkedHashSet(readLocked())
         if (!current.add(licenseId)) return@synchronized
         if (current.size > MAX_ENTRIES) throw ActivationStorageException()
         val bytes = current.joinToString("\n") { it.toString() }.toByteArray(Charsets.UTF_8)
@@ -153,13 +152,13 @@ class FileRevokedLicenseStore(private val file: File) : RevokedLicenseStore {
         }
     }
 
-    private fun readOrNullLocked(): Set<UUID>? = try {
+    private fun readLocked(): Set<UUID> = try {
         if (!file.exists() && !sibling(BACKUP).exists()) {
             val pending = sibling(NEW)
             if (pending.exists()) pending.delete()
             emptySet()
         } else if (!file.isFile && !sibling(BACKUP).isFile) {
-            null
+            throw ActivationStorageException()
         } else {
             val bytes = AtomicFile(file).openRead().use { input ->
                 val buffer = ByteArray(MAX_FILE_BYTES + 1)
@@ -169,7 +168,7 @@ class FileRevokedLicenseStore(private val file: File) : RevokedLicenseStore {
                     if (read == -1) break
                     count += read
                 }
-                if (count > MAX_FILE_BYTES) return null
+                if (count !in 1..MAX_FILE_BYTES) throw ActivationStorageException()
                 buffer.copyOf(count)
             }
             val result = LinkedHashSet<UUID>()
@@ -184,8 +183,10 @@ class FileRevokedLicenseStore(private val file: File) : RevokedLicenseStore {
             }
             result
         }
+    } catch (error: ActivationStorageException) {
+        throw error
     } catch (_: Exception) {
-        null
+        throw ActivationStorageException()
     }
 
     private fun sibling(suffix: String) = File(file.path + suffix)

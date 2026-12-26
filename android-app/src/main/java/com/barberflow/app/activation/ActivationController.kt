@@ -246,7 +246,7 @@ class ActivationController internal constructor(
         mutex.withLock {
             val current = state
             if (current.initialized && !current.storageProblem) return@withLock
-            state = withContext(Dispatchers.IO) {
+            val diskState = withContext(Dispatchers.IO) {
                 try {
                     State(initialized = true, token = store.read())
                 } catch (cancelled: CancellationException) {
@@ -257,10 +257,14 @@ class ActivationController internal constructor(
                     State(initialized = true, storageProblem = true)
                 }
             }
-            withContext(Dispatchers.IO) {
-                loadRevoked()
-                loadClock()
+            val revokedOk = withContext(Dispatchers.IO) { loadRevoked() }
+            state = if (revokedOk || diskState.storageProblem) {
+                diskState
+            } else {
+                cached = null
+                State(initialized = true, storageProblem = true)
             }
+            withContext(Dispatchers.IO) { loadClock() }
             view() // já conta o instante de agora para o teste guardado
             withContext(Dispatchers.IO) { persistClockIfChanged() }
         }
@@ -327,7 +331,7 @@ class ActivationController internal constructor(
             declaredClaims(token)?.deviceId == DeviceCode.REVIEW_DEVICE_ID
         if (id == null && !isReviewToken) return@withLock ActivationResult.NO_DEVICE_ID
         if (token.isEmpty()) return@withLock ActivationResult.INVALID_CODE
-        ensureRevokedLoaded()
+        if (!ensureRevokedLoaded()) return@withLock ActivationResult.STORAGE
         when (val found = classifySafely(token, id)) {
             Classified.Invalid -> ActivationResult.INVALID_CODE
             Classified.WrongDevice -> ActivationResult.WRONG_DEVICE
@@ -495,24 +499,30 @@ class ActivationController internal constructor(
         }
     }
 
-    private suspend fun ensureRevokedLoaded() {
-        if (!revokedLoaded) {
-            withContext(Dispatchers.IO) { loadRevoked() }
-        }
+    private suspend fun ensureRevokedLoaded(): Boolean {
+        if (revokedLoaded) return true
+        return withContext(Dispatchers.IO) { loadRevoked() }
     }
 
-    private fun loadRevoked() {
+    private fun loadRevoked(): Boolean {
         val loaded = try {
             revokedStore.read()
+        } catch (cancelled: CancellationException) {
+            throw cancelled
         } catch (_: Exception) {
-            null
+            return false
         }
-        synchronized(revokedLock) {
-            if (loaded != null) {
-                revokedIds = if (revokedIds.isEmpty()) loaded else revokedIds + loaded
-                revokedLoaded = true
-            }
+        val changed = synchronized(revokedLock) {
+            val merged = if (revokedIds.isEmpty()) loaded else revokedIds + loaded
+            val addedNew = merged.size > revokedIds.size
+            revokedIds = merged
+            revokedLoaded = true
+            addedNew
         }
+        if (changed && state.token != null) {
+            cached = null
+        }
+        return true
     }
 
     /**
@@ -651,7 +661,7 @@ class ActivationController internal constructor(
                 }
             } else {
                 // Só apaga o salto salvo quando o novo seen já está seguro em disco (ou nada novo precisava ser gravado).
-                shouldWriteJump = persistedJump != null && seenToWrite <= currentPersistedSeen
+                shouldWriteJump = persistedJump != null && seen.get() <= currentPersistedSeen
                 targetJump = null
             }
         }
