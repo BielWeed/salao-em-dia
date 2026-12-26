@@ -146,7 +146,7 @@ private class PessoaBase(
  * Dados já preparados e indexados da tela Clientes para trocar filtro ou digitar busca sem refazer o agrupamento
  * das conversas nem renormalizar todos os textos a cada tecla. As listas ordenadas de cada filtro são calculadas sob demanda.
  */
-internal class ClientesBase internal constructor(
+internal class ClientesBase private constructor(
     private val cadastrados: Int,
     private val cadastradosTexto: String,
     private val atendendoAgora: Int,
