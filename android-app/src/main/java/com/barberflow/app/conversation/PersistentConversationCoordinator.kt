@@ -58,11 +58,12 @@ private val REJECTED_NAME_PREFIXES = listOf(
 /** Voto de festa na resposta à pergunta do nome ("Feliz ano novo!"). "Feliz" ou "Natal" sozinhos podem ser sobrenome. */
 private val HOLIDAY_WISH = Regex("""\b(?:feliz (?:ano|novo ano|virada|natal|pascoa|aniversario|dia)|(?:boas|otimas) festas|boas entradas|(?:bom|abencoado) natal|(?:bom|otimo|prospero) ano|boa virada)\b""")
 
-/** Serviços que a cliente escreve no lugar do nome, sem acento ("As unhas", "Uma escova"). "Corte Real" é sobrenome. */
+/** Serviços que a cliente escreve no lugar do nome, sem acento ("As unhas", "Uma escova"). "Corte Real" é sobrenome e "Pê" é apelido. */
 private const val SERVICE_WORDS = "(?:(?:uma?|as|os|minhas?|meu) )?(?:" +
-    "corte(?![ -]real\\b)|cortar|barba|cabelo|sobrancelhas?|unhas?|mao|pe e mao|pe\\z|manicure|pedicure|esmaltacao|alongamento|" +
+    "corte(?![ -]real\\b)|cortar|barba|cabelos?|lavar|sobrancelhas?|design(?:er)? de|henna|" +
+    "unhas?|maos?|pes|pe e maos?|(?:fazer|o) pe\\z|manicure|pedicure|esmaltacao|alongamento|francesinha|banho de gel|" +
     "escova|escovar|progressiva|botox|selagem|alisamento|hidratacao|penteado|mechas|luzes|tintura|coloracao|pintar|retoque|" +
-    "depilacao|depilar|buco|cilios|maquiagem|limpeza de pele|massagem)"
+    "depilacao|depilar|buco|cilios|extensao de|maquiagem|limpeza de pele|massagem)"
 
 /**
  * Começo de quem ignora a pergunta do nome e já diz o que quer ("Corte e barba", "Tem horário hoje"). Só o COMEÇO e só a palavra
