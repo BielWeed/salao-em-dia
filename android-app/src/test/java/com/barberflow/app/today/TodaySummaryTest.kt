@@ -9,6 +9,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.time.Instant
 import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.LocalTime
@@ -309,5 +310,32 @@ class TodaySummaryTest {
 
         assertEquals(4, summary.totalAppointments)
         assertEquals(3500L + 5000L + 4000L + 5000L, summary.expectedRevenueCents)
+    }
+
+    @Test
+    fun `buildTodaySummary preserves exact nowEpochMs during DST fallback repeated hour`() {
+        val nyZone = ZoneId.of("America/New_York")
+        val dstDay = LocalDate.of(2026, 11, 1)
+        val firstOccurrenceMs = Instant.parse("2026-11-01T05:30:00Z").toEpochMilli() // 01:30 EDT (-04:00)
+        val secondOccurrenceMs = Instant.parse("2026-11-01T06:30:00Z").toEpochMilli() // 01:30 EST (-05:00)
+        val nextStartMs = Instant.parse("2026-11-01T06:45:00Z").toEpochMilli() // 01:45 EST (-05:00)
+        val entries = listOf(
+            AppointmentEntity("dst-first", maria.id, joao.id, haircut.id, firstOccurrenceMs, firstOccurrenceMs + 30 * 60_000L, APPOINTMENT_STATUS_CONFIRMED),
+            AppointmentEntity("dst-next", pedro.id, joao.id, beard.id, nextStartMs, nextStartMs + 20 * 60_000L, APPOINTMENT_STATUS_CONFIRMED),
+        )
+
+        val summary = buildTodaySummary(
+            appointments = entries,
+            services = defaultServices,
+            clients = defaultClients,
+            professionals = defaultProfessionals,
+            today = dstDay,
+            now = LocalTime.of(1, 30),
+            zone = nyZone,
+            nowEpochMs = secondOccurrenceMs,
+        )
+
+        assertEquals(2, summary.totalAppointments)
+        assertEquals("dst-next", summary.nextAppointment?.appointmentId)
     }
 }

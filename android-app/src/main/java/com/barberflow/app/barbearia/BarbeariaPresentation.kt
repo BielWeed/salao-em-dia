@@ -22,8 +22,10 @@ private val SHORT_WEEKDAYS_UPPER = listOf("Seg", "Ter", "Qua", "Qui", "Sex", "S�
 private val SHORT_WEEKDAYS_LOWER = listOf("seg", "ter", "qua", "qui", "sex", "sáb", "dom")
 private val PRICE_WITH_COMMA = Regex("^(\\d+|\\d{1,3}(\\.\\d{3})+),(\\d{1,2})$")
 private val PRICE_WITH_DOT = Regex("^(\\d+)\\.(\\d{1,2})$")
-private val PRICE_INTEGER = Regex("^\\d+$")
-private val REAIS_PREFIX = Regex("^[Rr]\\$\\s*")
+private val PRICE_INTEGER = Regex("^(\\d+|\\d{1,3}(\\.\\d{3})+)$")
+private val REAIS_PREFIX = Regex("^[Rr]\\$[\\s\\u00A0]*")
+
+private fun isPriceWhitespace(ch: Char): Boolean = ch.isWhitespace() || ch == '\u00A0'
 
 /** Formata centavos em reais no padrão do desenho ("R$ 35", "R$ 35,50", "R$ 1.250"). */
 internal fun formatPriceReais(priceCents: Long): String {
@@ -55,18 +57,19 @@ internal sealed interface PriceParseResult {
 }
 
 /**
- * Converte texto em reais ("35", "35,50", "35.50", "1.250,50", "R$ 35,00") para centavos não negativos
+ * Converte texto em reais ("35", "35,50", "35.50", "1.250", "1.250,50", "R$ 35,00") para centavos não negativos
  * até [MAX_SERVICE_PRICE_CENTS] (R$ 99.999,99), diferenciando formato inválido de valor acima do teto.
  */
 internal fun parsePriceResult(raw: String): PriceParseResult {
-    val cleaned = REAIS_PREFIX.replace(raw.trim(), "").trim()
+    val cleaned = REAIS_PREFIX.replace(raw.trim(::isPriceWhitespace), "").trim(::isPriceWhitespace)
     if (cleaned.isEmpty()) return PriceParseResult.Invalid
     val (intPart, fracPart) = PRICE_WITH_COMMA.matchEntire(cleaned)?.let { match ->
         match.groupValues[1].replace(".", "") to match.groupValues[3]
     } ?: PRICE_WITH_DOT.matchEntire(cleaned)?.let { match ->
         match.groupValues[1] to match.groupValues[2]
-    } ?: PRICE_INTEGER.matchEntire(cleaned)?.let { cleaned to "00" }
-        ?: return PriceParseResult.Invalid
+    } ?: PRICE_INTEGER.matchEntire(cleaned)?.let { match ->
+        match.groupValues[1].replace(".", "") to "00"
+    } ?: return PriceParseResult.Invalid
 
     val normalizedInt = intPart.trimStart('0').ifEmpty { "0" }
     val cents = fracPart.padEnd(2, '0').toLongOrNull() ?: return PriceParseResult.Invalid
@@ -78,7 +81,7 @@ internal fun parsePriceResult(raw: String): PriceParseResult {
 }
 
 /**
- * Converte texto em reais ("35", "35,50", "35.50", "1.250,50", "R$ 35,00") para centavos não negativos
+ * Converte texto em reais ("35", "35,50", "35.50", "1.250", "1.250,50", "R$ 35,00") para centavos não negativos
  * até R$ 99.999,99 (`9_999_999` centavos).
  * Retorna `null` se vazio, negativo, com mais de duas casas decimais, acima do teto ou malformado.
  */

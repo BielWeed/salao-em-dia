@@ -181,4 +181,65 @@ class ProfessionalServicesConversationTest {
         assertEquals(Step.COMPLETE, done.session.step)
         assertEquals(now + 30 * minute, db.dao().appointment("existing")!!.startsAtEpochMs)
     }
+
+    @Test fun `service whose only linked active professional has no working hours is hidden and stale pick is refused`() = runBlocking {
+        val dao = db.dao()
+        dao.saveProfessional(ProfessionalEntity("carol", "Carol"))
+        dao.saveProfessionalService(ProfessionalServiceEntity("carol", "pedicure"))
+
+        send("oi")
+        val servicesReply = send("1").reply!!
+        assertTrue(servicesReply.contains("1️⃣ Coloração"))
+        assertTrue(servicesReply.contains("2️⃣ Manicure"))
+        assertFalse("Serviço cuja única profissional não tem jornada deve ficar oculto:\n$servicesReply", servicesReply.contains("Pedicure"))
+
+        // Quando Carol ganha jornada o serviço aparece; se perde antes da escolha, recusa com aviso.
+        dao.saveWorkingHours(WorkingHoursEntity("wh-carol-wed", "carol", 3, 9 * 60, 18 * 60))
+        send("oi", chat = "chat-stale-wh")
+        val withPedicure = send("1", chat = "chat-stale-wh").reply!!
+        assertTrue(withPedicure.contains("1️⃣ Coloração"))
+        assertTrue(withPedicure.contains("2️⃣ Manicure"))
+        assertTrue(withPedicure.contains("3️⃣ Pedicure"))
+
+        dao.deleteWorkingHours("wh-carol-wed")
+        val refused = send("3", chat = "chat-stale-wh")
+        assertEquals(Step.SERVICE, refused.session.step)
+        val refusedReply = refused.reply!!
+        assertTrue(refusedReply.contains("Esse serviço mudou ou não está disponível."))
+        assertTrue(refusedReply.contains("1️⃣ Coloração"))
+        assertTrue(refusedReply.contains("2️⃣ Manicure"))
+        assertFalse(refusedReply.contains("Pedicure"))
+    }
+
+    @Test fun `professional without free days is excluded from fallback menu and indices remap to remaining professionals`() = runBlocking {
+        val dao = db.dao()
+        dao.saveProfessional(ProfessionalEntity("carol", "Carol"))
+        dao.saveProfessionalService(ProfessionalServiceEntity("carol", "manicure"))
+        dao.saveWorkingHours(WorkingHoursEntity("wh-carol-wed", "carol", 3, 9 * 60, 18 * 60))
+        val dayMs = 24 * 60 * minute
+        dao.saveTimeBlock(TimeBlockEntity("vac-ana", "ana", now - dayMs, now + 8 * dayMs, "Férias"))
+
+        send("oi", chat = "chat-excl")
+        send("1", chat = "chat-excl")
+        val pros = send("2", chat = "chat-excl") // Manicure: 1=Ana, 2=Carol, 3=Qualquer disponível
+        assertEquals(Step.PROFESSIONAL, pros.session.step)
+        assertTrue(pros.reply!!.contains("1️⃣ Ana"))
+        assertTrue(pros.reply!!.contains("2️⃣ Carol"))
+
+        val fallback = send("1", chat = "chat-excl")
+        assertEquals(Step.PROFESSIONAL, fallback.session.step)
+        val fallbackReply = fallback.reply!!
+        assertTrue(fallbackReply.contains("*Ana* não tem horário livre nos próximos 7 dias. Escolha outro profissional:"))
+        assertTrue(fallbackReply.contains("1️⃣ Carol"))
+        assertTrue(fallbackReply.contains("2️⃣ Qualquer disponível"))
+        assertEquals(
+            listOf("carol", "qualquer"),
+            MenuSnapshot.read(db.menus().get("chat-excl"))?.items?.map { it.id },
+        )
+
+        val dateMenu = send("1", chat = "chat-excl")
+        assertEquals(Step.DATE, dateMenu.session.step)
+        assertEquals("carol", dateMenu.session.professional)
+        assertTrue(dateMenu.reply!!.contains("1️⃣ Hoje 16/09"))
+    }
 }

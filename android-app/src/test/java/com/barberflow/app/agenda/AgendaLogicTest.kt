@@ -678,10 +678,10 @@ class AgendaLogicTest {
         val wh = listOf(hours("wh", startHour = 9, endHour = 12))
         val bookedAt1030 = appointment("a-1030", start = LocalTime.of(10, 30), durationMinutes = 30)
 
-        // Hoje cortado em now (09:40 -> 09:40..10:30 e 11:00..12:00).
+        // Minuto cheio já começou: alinha o corte para o próximo minuto inteiro (09:40:00 -> 09:41), como FreeSlots.kt.
         assertEquals(
             listOf(
-                FreeSlotRange(LocalTime.of(9, 40), LocalTime.of(10, 30)),
+                FreeSlotRange(LocalTime.of(9, 41), LocalTime.of(10, 30)),
                 FreeSlotRange(LocalTime.of(11, 0), LocalTime.of(12, 0)),
             ),
             freeGaps(wednesday, rafael.id, zone, epochMs(wednesday, LocalTime.of(9, 40)), wh, emptyList(), listOf(bookedAt1030), twentyMin),
@@ -1432,6 +1432,64 @@ class AgendaLogicTest {
                 allAppointments = emptyList(),
                 permitirEncaixe = true,
             ).filterIsInstance<AgendaTimelineRow.FreeSlot>(),
+        )
+    }
+
+    @Test
+    fun `buildDayTimeline aligns cutoffMs to next full minute when nowEpochMs hits exact minute`() {
+        val thirtyMin = 30 * 60_000L
+        val wh = listOf(hours("wh", startHour = 9, endHour = 12))
+        val exact0900 = epochMs(wednesday, LocalTime.of(9, 0))
+        val expected = listOf(
+            AgendaTimelineRow.FreeSlot(wednesday, LocalTime.of(9, 1), LocalTime.of(12, 0), rafael.id, LocalTime.of(9, 30)),
+        )
+        assertEquals(
+            expected,
+            buildDayTimeline(
+                dayAppointments = emptyList(),
+                date = wednesday,
+                focusedProfessionalId = rafael.id,
+                activeServiceDurationsMs = listOf(thirtyMin),
+                nowEpochMs = exact0900,
+                zone = zone,
+                workingHours = wh,
+                blocks = emptyList(),
+                allAppointments = emptyList(),
+                permitirEncaixe = true,
+            ).filterIsInstance<AgendaTimelineRow.FreeSlot>(),
+        )
+        assertEquals(
+            expected,
+            buildDayTimeline(
+                dayAppointments = emptyList(),
+                date = wednesday,
+                focusedProfessionalId = rafael.id,
+                activeServiceDurationsMs = listOf(thirtyMin),
+                nowEpochMs = exact0900,
+                zone = zone,
+                workingHours = wh,
+                blocks = emptyList(),
+                allAppointments = emptyList(),
+                permitirEncaixe = false,
+            ).filterIsInstance<AgendaTimelineRow.FreeSlot>(),
+        )
+
+        // Às 09:30:00.000 em expediente 09:00..10:00 (30 min), sobram 29 min (09:31..10:00): nenhum slot deve aparecer.
+        val whShort = listOf(hours("wh-short", startHour = 9, endHour = 10))
+        val exact0930 = epochMs(wednesday, LocalTime.of(9, 30))
+        assertTrue(
+            buildDayTimeline(
+                dayAppointments = emptyList(),
+                date = wednesday,
+                focusedProfessionalId = rafael.id,
+                activeServiceDurationsMs = listOf(thirtyMin),
+                nowEpochMs = exact0930,
+                zone = zone,
+                workingHours = whShort,
+                blocks = emptyList(),
+                allAppointments = emptyList(),
+                permitirEncaixe = true,
+            ).filterIsInstance<AgendaTimelineRow.FreeSlot>().isEmpty(),
         )
     }
 }

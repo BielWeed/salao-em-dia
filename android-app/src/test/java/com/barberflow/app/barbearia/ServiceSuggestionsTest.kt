@@ -101,4 +101,19 @@ class ServiceSuggestionsTest {
         }
         assertTrue(salonServiceSuggestions(allExistingUnaccented).isEmpty())
     }
+
+    @Test
+    fun `salonServiceSuggestions collapses and trims non-breaking spaces in existing names`() {
+        val existing = listOf(
+            "Mão\u00A0e\u00A0pé",
+            "\u00A0Coloração\u00A0",
+            "Corte\u00A0\u00A0masculino",
+        )
+
+        val remainingNames = salonServiceSuggestions(existing).map { it.name }
+        assertTrue("Corte feminino" in remainingNames)
+        assertTrue("Mão e pé" !in remainingNames)
+        assertTrue("Coloração" !in remainingNames)
+        assertTrue("Corte masculino" !in remainingNames)
+    }
 }

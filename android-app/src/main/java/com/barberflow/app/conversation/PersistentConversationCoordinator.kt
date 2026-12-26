@@ -1721,9 +1721,10 @@ class PersistentConversationCoordinator(
     }
     private suspend fun offerableActiveServices(): List<ServiceEntity> {
         val dao = db.dao()
+        val withWorkingHours = dao.allWorkingHours().mapTo(HashSet()) { it.professionalId }
         return offerableServices(
             services = dao.activeServices(),
-            professionals = dao.activeProfessionals(),
+            professionals = dao.activeProfessionals().filter { it.id in withWorkingHours },
             links = dao.allProfessionalServices(),
         )
     }
@@ -1845,10 +1846,13 @@ class PersistentConversationCoordinator(
         menusOnly: Boolean,
         page: Int = 0,
         header: String? = null,
+        excludedProfessionalId: String? = null,
     ): Transition {
         // Salão: só entra quem faz o serviço escolhido.
         val serviceId = current.service ?: service?.id.orEmpty()
-        val menu = buildProfessionalsSnapshot(eligibleProfessionalsForService(serviceId), service, page, withBack = menusOnly)
+        val eligible = eligibleProfessionalsForService(serviceId)
+            .filterNot { it.id == excludedProfessionalId }
+        val menu = buildProfessionalsSnapshot(eligible, service, page, withBack = menusOnly)
         if (menu == null) {
             db.menus().delete(id)
             return Transition(
@@ -1935,6 +1939,7 @@ class PersistentConversationCoordinator(
                     service = selectedService,
                     menusOnly = menusOnly,
                     header = joinBlocks(emptyPrefix.orEmpty(), noDaysNotice),
+                    excludedProfessionalId = specificProfessionalId,
                 ).let { it.copy(menuRendered = true, menuRebuilt = it.session.step == Step.PROFESSIONAL) }
             }
             db.menus().delete(id)

@@ -400,13 +400,13 @@ class ConversationRobotDefectsTest {
 
     @Test
     fun `r2 - empty dateMenu returns to START without choose_date or empty menu and next message reopens main menu`() = runBlocking {
-        db.dao().deleteWorkingHours("wed")
-
         for (style in ConversationStyles.presetIds) {
+            db.dao().saveWorkingHours(WorkingHoursEntity("wed", "barber", 3, 9 * 60, 18 * 60))
             db.dao().saveConversationPreferences(ConversationPreferencesEntity(stylePresetId = style))
             val chat = "chat-r2-date-$style"
 
             listOf("oi", "1", "1").forEach { send(it, chat = chat) }
+            db.dao().deleteWorkingHours("wed")
             val empty = send("1", chat = chat)
             assertEquals("[$style] Deve voltar para Step.START sem dias livres", Step.START, empty.session.step)
             assertNull("[$style] Não pode salvar menu DATE vazio", db.menus().get(chat))
@@ -849,13 +849,17 @@ class ConversationRobotDefectsTest {
             "Deve avisar que João não tem horário livre nos próximos 7 dias:\n$reply",
             reply.contains("*João* não tem horário livre nos próximos 7 dias. Escolha outro profissional:"),
         )
-        assertTrue("Deve listar o outro profissional (Pedro):\n$reply", reply.contains("2️⃣ Pedro"))
+        assertTrue(
+            "Deve listar o outro profissional (Pedro) sem repetir João:\n$reply",
+            reply.contains("1️⃣ Pedro"),
+        )
+        assertEquals(listOf("barber2", "qualquer"), savedMenu?.items?.map { it.id })
         assertFalse("Não pode usar aviso de ninguém disponível:\n$reply", reply.contains("Nenhum dia disponível nos próximos 7 dias"))
         assertFalse("Não pode repetir pergunta padrão de profissional:\n$reply", reply.contains("Com quem você quer agendar?"))
         assertFalse("Não pode incluir elogio choose_professional:\n$reply", reply.contains("Boa escolha", ignoreCase = true))
         assertTrue(db.dao().appointments().first().isEmpty())
 
-        val dateMenu = send("2", chat = "chat-blocked-prof")
+        val dateMenu = send("1", chat = "chat-blocked-prof")
         assertEquals(Step.DATE, dateMenu.session.step)
         assertEquals("cut", dateMenu.session.service)
         assertEquals("barber2", dateMenu.session.professional)
@@ -1354,6 +1358,10 @@ class ConversationRobotDefectsTest {
         assertFalse(profReply, profReply.contains("Escolha outro:"))
         assertFalse(profReply, profReply.contains("ocupado", ignoreCase = true))
         assertFalse(profReply, profReply.contains("Boa escolha", ignoreCase = true))
-        assertTrue(profReply, profReply.contains("2️⃣ Pedro"))
+        assertTrue(profReply, profReply.contains("1️⃣ Pedro"))
+        assertEquals(
+            listOf("barber2", "qualquer"),
+            MenuSnapshot.read(db.menus().get("chat-prof-fallback"))?.items?.map { it.id },
+        )
     }
 }

@@ -59,6 +59,7 @@ fun buildTodaySummary(
     today: LocalDate,
     now: LocalTime,
     zone: ZoneId = DEFAULT_BUSINESS_ZONE,
+    nowEpochMs: Long? = null,
 ): TodaySummary {
     val servicesById = services.associateBy { it.id }
     val clientsById = clients.associateBy { it.id }
@@ -84,9 +85,9 @@ fun buildTodaySummary(
         .sortedWith(compareBy<DayEntry>({ it.appointment.startsAtEpochMs }, { it.appointment.id }))
 
     val activeEntries = dayEntries.filter { !it.item.isCancelled }
-    val nowEpochMs = today.atTime(now).atZone(zone).toInstant().toEpochMilli()
+    val effectiveNowEpochMs = nowEpochMs ?: today.atTime(now).atZone(zone).toInstant().toEpochMilli()
     val nextAppointment = activeEntries
-        .firstOrNull { it.appointment.startsAtEpochMs >= nowEpochMs }
+        .firstOrNull { it.appointment.startsAtEpochMs >= effectiveNowEpochMs }
         ?.item
 
     return TodaySummary(

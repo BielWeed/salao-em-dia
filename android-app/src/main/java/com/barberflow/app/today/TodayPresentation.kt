@@ -186,7 +186,7 @@ internal fun buildTodayPresentation(
     val zonedNow = Instant.ofEpochMilli(nowEpochMs).atZone(zone)
     val today = zonedNow.toLocalDate()
     val nowTime = zonedNow.toLocalTime().truncatedTo(ChronoUnit.MINUTES)
-    val nowMinuteEpochMs = today.atTime(nowTime).atZone(zone).toInstant().toEpochMilli()
+    val nowMinuteEpochMs = zonedNow.truncatedTo(ChronoUnit.MINUTES).toInstant().toEpochMilli()
 
     val summary = buildTodaySummary(
         appointments = appointments,
@@ -196,6 +196,7 @@ internal fun buildTodayPresentation(
         today = today,
         now = nowTime,
         zone = zone,
+        nowEpochMs = nowMinuteEpochMs,
     )
 
     val appointmentsById = appointments.associateBy { it.id }
@@ -228,8 +229,9 @@ internal fun buildTodayPresentation(
         } else {
             null
         }
-        val priceLabel = if (!isNext && raw != null && (service != null || raw.priceCents > 0L)) {
-            formatBrl(effectivePriceCents(raw, service))
+        val effectivePrice = raw?.let { effectivePriceCents(it, service) } ?: 0L
+        val priceLabel = if (!isNext && effectivePrice > 0L) {
+            formatBrl(effectivePrice)
         } else {
             null
         }

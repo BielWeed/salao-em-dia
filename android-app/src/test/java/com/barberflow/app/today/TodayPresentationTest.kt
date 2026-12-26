@@ -9,6 +9,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.time.Instant
 import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.LocalTime
@@ -379,5 +380,56 @@ class TodayPresentationTest {
         assertEquals("R$ 35", view.upcoming[1].priceLabel)
         assertEquals("R$ 50", view.upcoming[2].priceLabel)
         assertEquals("R$ 42", view.upcoming[3].priceLabel)
+    }
+
+    @Test
+    fun `buildTodayPresentation hides priceLabel when existing service and appointment both have zero price`() {
+        val zeroService = ServiceEntity("svc-zero", "Avaliação", 30, 0L)
+        val entries = listOf(
+            appointment("next-zero", start = LocalTime.of(9, 30), serviceId = zeroService.id).copy(priceCents = 0L),
+            appointment("later-zero", start = LocalTime.of(10, 30), serviceId = zeroService.id).copy(priceCents = 0L),
+            appointment("later-snap", start = LocalTime.of(11, 30), serviceId = zeroService.id).copy(priceCents = 3500L),
+        )
+
+        val view = buildTodayPresentation(
+            appointments = entries,
+            services = listOf(zeroService),
+            clients = clients,
+            professionals = professionals,
+            nowEpochMs = epochMs(day, LocalTime.of(9, 0)),
+            zone = zone,
+        )
+
+        assertEquals("R$ 35", view.expectedRevenueLabel)
+        assertNull(view.upcoming[0].priceLabel)
+        assertNull(view.upcoming[1].priceLabel)
+        assertEquals("R$ 35", view.upcoming[2].priceLabel)
+    }
+
+    @Test
+    fun `buildTodayPresentation preserves offset on second occurrence of DST fallback repeated hour`() {
+        val nyZone = ZoneId.of("America/New_York")
+        // 2026-11-01 em America/New_York: 01:30 ocorre duas vezes (05:30Z EDT e 06:30Z EST).
+        val firstOccurrenceMs = Instant.parse("2026-11-01T05:30:00Z").toEpochMilli()
+        val secondOccurrenceNowMs = Instant.parse("2026-11-01T06:30:45Z").toEpochMilli()
+        val nextStartMs = Instant.parse("2026-11-01T06:45:00Z").toEpochMilli()
+        val entries = listOf(
+            AppointmentEntity("dst-first", joao.id, rafael.id, cut.id, firstOccurrenceMs, firstOccurrenceMs + 30 * 60_000L, APPOINTMENT_STATUS_CONFIRMED),
+            AppointmentEntity("dst-next", marcos.id, rafael.id, beard.id, nextStartMs, nextStartMs + 20 * 60_000L, APPOINTMENT_STATUS_CONFIRMED),
+        )
+
+        val view = buildTodayPresentation(
+            appointments = entries,
+            services = services,
+            clients = clients,
+            professionals = professionals,
+            nowEpochMs = secondOccurrenceNowMs,
+            zone = nyZone,
+        )
+
+        assertEquals(1, view.progress.pastCount)
+        assertEquals(listOf("dst-next"), view.upcoming.map { it.appointmentId })
+        assertTrue(view.upcoming[0].isNext)
+        assertEquals("em 15 min", view.upcoming[0].countdownLabel)
     }
 }

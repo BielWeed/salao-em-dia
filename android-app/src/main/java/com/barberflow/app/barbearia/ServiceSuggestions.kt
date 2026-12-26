@@ -6,7 +6,7 @@ data class ServiceSuggestion(
     val durationMinutes: Int,
 )
 
-private val COLLAPSE_WHITESPACE = Regex("\\s+")
+private val COLLAPSE_WHITESPACE = Regex("[\\s\\u00A0]+")
 
 private val SALON_SERVICE_SUGGESTIONS: List<ServiceSuggestion> = listOf(
     ServiceSuggestion("Corte feminino", 60),
@@ -33,7 +33,7 @@ private val SALON_SERVICE_SUGGESTIONS: List<ServiceSuggestion> = listOf(
 )
 
 private fun normalizeSuggestionKey(value: String): String =
-    normalizeSearchText(value).replace(COLLAPSE_WHITESPACE, " ")
+    normalizeSearchText(value).replace(COLLAPSE_WHITESPACE, " ").trim()
 
 /**
  * Devolve sugestões fixas de serviços de salão na ordem padrão, escondendo qualquer sugestão cujo nome
