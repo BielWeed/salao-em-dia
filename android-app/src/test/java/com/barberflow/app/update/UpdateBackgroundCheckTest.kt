@@ -944,6 +944,189 @@ class UpdateBackgroundCheckTest {
             assertEquals(0L, store.readLastFailureMs())
         }
 
+    // ---------- Lote 0.5.73-E: janela de 1 h, saturação do executor, Play receiver e rollback ----------
+
+    @Test(timeout = 30_000)
+    fun `rejected background offer by isStaleAgainstKnownOffers does not spend the 1 hour window`() {
+        val v7 = verified(installedVersion + 2)
+        val v6 = verified(installedVersion + 1)
+        val v8 = verified(installedVersion + 3)
+        store.writeCachedUpdate(v7, 3_000L)
+
+        // Costura antiga sem carimbo (0) passa em admitReading(0), mas isStaleAgainstKnownOffers recusa v6 contra v7 (3_000L).
+        UpdateBackgroundCheck.manifestFetcher = { _, _, _ -> v6 }
+        assertFalse(UpdateBackgroundCheck.runIfDue(context))
+        assertEquals("não grava last_background_success_ms quando recusada", 0L, store.readLastBackgroundSuccessMs())
+        assertEquals("não grava last_background_check_ms quando recusada", 0L, store.readLastBackgroundCheckMs())
+        assertEquals(v7, store.readCachedUpdate())
+        assertNull(updateNotification())
+
+        // Logo em seguida (sem esperar 1 h), uma leitura válida da v8 é aceita e só então grava os carimbos de sucesso.
+        UpdateBackgroundCheck.manifestFetcher = null
+        UpdateBackgroundCheck.manifestReader = { _, _, _ -> ManifestReading(v8, 5_000L) }
+        assertTrue(UpdateBackgroundCheck.runIfDue(context))
+        assertEquals(clock, store.readLastBackgroundSuccessMs())
+        assertEquals(clock, store.readLastBackgroundCheckMs())
+        assertEquals(v8, store.readCachedUpdate())
+        assertNotNull(updateNotification())
+    }
+
+    @Test(timeout = 30_000)
+    fun `saturated networkExecutor fails fast with busy diagnostic without hanging watchdog and recovers after release`() {
+        val entered = CountDownLatch(2)
+        val release = CountDownLatch(1)
+        val exited = CountDownLatch(2)
+        UpdateBackgroundCheck.fetchTimeoutMs = 50L
+        UpdateBackgroundCheck.manifestReader = { _, _, _ ->
+            entered.countDown()
+            val holdDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10)
+            try {
+                // Simula uma chamada bloqueante de DNS que ignora Thread.interrupt() disparado por future.cancel(true).
+                while (release.count > 0L) {
+                    val remaining = holdDeadline - System.nanoTime()
+                    if (remaining <= 0L) break
+                    try {
+                        release.await(remaining, TimeUnit.NANOSECONDS)
+                    } catch (_: InterruptedException) {
+                        // Continua presa até release.countDown() para exercitar a saturação real do executor.
+                    }
+                }
+            } finally {
+                Thread.interrupted()
+                exited.countDown()
+            }
+            ManifestReading(null, clock)
+        }
+        try {
+            // Duas chamadas em momentos distintos prendem as 2 threads do executor e estouram timeout rápido.
+            assertFalse(UpdateBackgroundCheck.runIfDue(context))
+            clock += UpdateAutoChecker.FAILURE_RETRY_INTERVAL_MS
+            assertFalse(UpdateBackgroundCheck.runIfDue(context))
+            assertTrue("as 2 threads do executor devem estar ocupadas", entered.await(5, TimeUnit.SECONDS))
+
+            // A 3ª chamada recebe RejectedExecutionException imediata, grava diagnóstico "busy" e não trava.
+            clock += UpdateAutoChecker.FAILURE_RETRY_INTERVAL_MS
+            val startNanos = System.nanoTime()
+            assertFalse(UpdateBackgroundCheck.runIfDue(context))
+            val elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startNanos)
+            assertTrue("saturação deve falhar rápido (levou ${elapsedMs}ms)", elapsedMs < 1_000L)
+            assertEquals("busy", store.readLastBackgroundDiagnostic())
+            assertEquals(0L, store.readLastBackgroundSuccessMs())
+            assertEquals(0L, store.readLastBackgroundCheckMs())
+
+            // Depois que as threads presas retornam, a consulta volta a funcionar normalmente.
+            release.countDown()
+            assertTrue("as 2 threads devem sair após liberar a latch", exited.await(5, TimeUnit.SECONDS))
+            UpdateBackgroundCheck.fetchTimeoutMs = UpdateBackgroundCheck.HARD_TIMEOUT_MS
+            UpdateBackgroundCheck.manifestReader = { _, _, _ -> ManifestReading(null, clock) }
+            val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
+            var recovered = false
+            while (System.nanoTime() < deadline) {
+                clock += UpdateAutoChecker.FAILURE_RETRY_INTERVAL_MS
+                UpdateBackgroundCheck.runIfDue(context)
+                if (store.readLastBackgroundDiagnostic() == "up_to_date") {
+                    recovered = true
+                    break
+                }
+                Thread.sleep(20)
+            }
+            assertTrue("executor deve se recuperar após liberar as threads", recovered)
+        } finally {
+            release.countDown()
+            exited.await(5, TimeUnit.SECONDS)
+        }
+    }
+
+    @Test(timeout = 30_000)
+    fun `play receiver clears inherited updater on package replaced and boot completed`() {
+        val v1 = installedVersion + 1
+        val body = signedManifest(versionCode = v1)
+        UpdateBackgroundCheck.connectionOpener = { FakeConnection(200, body, body.length.toLong()) }
+
+        // Simula o estado herdado de um APK anterior com atualizador próprio.
+        UpdateBackgroundCheck.armAlarm(context)
+        store.writePendingPermissionReturn(v1, clock)
+        assertTrue(UpdateNotification(context).notifyIfNew(verified(v1), installedVersion, clock))
+        assertEquals(1, alarms().size)
+        assertNotNull(store.readPendingPermissionReturn())
+        assertNotNull(updateNotification())
+
+        // No build Play, ACTION_CHECK não faz limpeza nem busca rede.
+        UpdateRuntime.selfUpdateEnabled = { false }
+        UpdateCheckReceiver().onReceive(context, Intent(UpdateBackgroundCheck.ACTION_CHECK))
+        assertEquals(1, alarms().size)
+        assertNotNull(updateNotification())
+
+        // ACTION_MY_PACKAGE_REPLACED limpa alarme, pendência de permissão e aviso herdado.
+        UpdateCheckReceiver().onReceive(context, Intent(Intent.ACTION_MY_PACKAGE_REPLACED))
+        assertTrue("alarme herdado cancelado", alarms().isEmpty())
+        assertNull("pendência de permissão limpa", store.readPendingPermissionReturn())
+        assertNull("aviso herdado removido da bandeja", updateNotification())
+        assertTrue(store.isNotificationCleared())
+
+        // Repete o cenário para ACTION_BOOT_COMPLETED.
+        UpdateRuntime.selfUpdateEnabled = { true }
+        UpdateBackgroundCheck.armAlarm(context)
+        store.writePendingPermissionReturn(v1, clock)
+        assertTrue(UpdateNotification(context).notifyIfNew(verified(v1 + 1), installedVersion, clock))
+        assertEquals(1, alarms().size)
+        assertNotNull(updateNotification())
+
+        UpdateRuntime.selfUpdateEnabled = { false }
+        UpdateCheckReceiver().onReceive(context, Intent(Intent.ACTION_BOOT_COMPLETED))
+        assertTrue("alarme herdado cancelado no boot", alarms().isEmpty())
+        assertNull("pendência de permissão limpa no boot", store.readPendingPermissionReturn())
+        assertNull("aviso herdado removido no boot", updateNotification())
+        assertTrue(store.isNotificationCleared())
+    }
+
+    @Test(timeout = 30_000)
+    fun `channel rollback v7 to v6 with newer or equal stamp updates notified mark and reemits notification`() {
+        val v5 = installedVersion
+        val v6 = verified(v5 + 1)
+        val v7 = verified(v5 + 2)
+
+        // Canal anuncia v7 (3_000L).
+        UpdateBackgroundCheck.manifestReader = { _, _, _ -> ManifestReading(v7, 3_000L) }
+        assertTrue(UpdateBackgroundCheck.runIfDue(context))
+        assertEquals(v7.versionCode, store.readLastNotifiedVersionCode())
+        assertEquals(3_000L, store.readLastNotifiedManifestIssuedAt())
+        assertNotNull(updateNotification())
+
+        // CDN atrasado (v6 com carimbo 2_999L < 3_000L) chamado direto em notifyIfNew não rebaixa nem reemite.
+        notifications.cancel(UpdateNotification.NOTIFICATION_ID)
+        assertFalse(UpdateNotification(context).notifyIfNew(v6, v5, 2_999L))
+        assertEquals(v7.versionCode, store.readLastNotifiedVersionCode())
+        assertEquals(3_000L, store.readLastNotifiedManifestIssuedAt())
+        assertNull(updateNotification())
+        assertFalse(UpdateNotification(context).notifyIfNew(v6, v5, ManifestReading.UNKNOWN_ISSUED_AT))
+        assertEquals(v7.versionCode, store.readLastNotifiedVersionCode())
+
+        // Rollback legítimo do canal para v6 (4_000L >= 3_000L): reemite e rebaixa a marca para v6.
+        clock += UpdateBackgroundCheck.INTERVAL_MS
+        UpdateBackgroundCheck.manifestReader = { _, _, _ -> ManifestReading(v6, 4_000L) }
+        assertTrue("rollback legítimo v7 -> v6 deve reemitir notificação", UpdateBackgroundCheck.runIfDue(context))
+        assertEquals(v6.versionCode, store.readLastNotifiedVersionCode())
+        assertEquals(4_000L, store.readLastNotifiedManifestIssuedAt())
+        assertNotNull(updateNotification())
+
+        // Na rodada seguinte com a mesma v6 (5_000L) não repete.
+        notifications.cancel(UpdateNotification.NOTIFICATION_ID)
+        clock += UpdateBackgroundCheck.INTERVAL_MS
+        UpdateBackgroundCheck.manifestReader = { _, _, _ -> ManifestReading(v6, 5_000L) }
+        assertFalse(UpdateBackgroundCheck.runIfDue(context))
+        assertNull(updateNotification())
+        assertEquals(v6.versionCode, store.readLastNotifiedVersionCode())
+
+        // Quando a v7 voltar corrigida (6_000L), avisa de novo (7 > 6).
+        clock += UpdateBackgroundCheck.INTERVAL_MS
+        UpdateBackgroundCheck.manifestReader = { _, _, _ -> ManifestReading(v7, 6_000L) }
+        assertTrue("nova v7 após rollback para v6 deve notificar", UpdateBackgroundCheck.runIfDue(context))
+        assertEquals(v7.versionCode, store.readLastNotifiedVersionCode())
+        assertEquals(6_000L, store.readLastNotifiedManifestIssuedAt())
+        assertNotNull(updateNotification())
+    }
+
     private class FakeConnection(
         private val code: Int,
         private val body: String,

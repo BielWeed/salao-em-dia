@@ -95,7 +95,7 @@ internal fun runCli(
         val arg = args[index]
         when {
             arg == "--pasta" -> {
-                if (index + 1 >= args.size || args[index + 1].isBlank()) {
+                if (index + 1 >= args.size || args[index + 1].isBlank() || args[index + 1].startsWith("--")) {
                     err.println("Faltou informar a pasta depois de --pasta.")
                     return 1
                 }
@@ -243,6 +243,10 @@ internal fun runCli(
                 }
                 if (hasManifestOptions) {
                     err.println("Opções de manifesto não se aplicam ao comando nova-chave.")
+                    return 1
+                }
+                if (cliente != null) {
+                    err.println("A opção --cliente só se aplica ao comando gerar.")
                     return 1
                 }
                 handleNewKey(positional, vaultDir, vault, out, err)
@@ -464,6 +468,9 @@ private fun handleGenerate(
         // Só olha: não carrega a chave, não emite e não grava. O .bat lê estas duas linhas para perguntar S/N.
         val now = clock()
         val previous = paidHistory?.latestPaidExpiresAt?.takeIf { it.isAfter(now) }
+        if (paidHistory?.hasLifetime == true) {
+            err.println(ALREADY_PERMANENT_WARNING_MESSAGE)
+        }
         out.println("ATE=${previous?.let { BR_DATE.format(it.atZone(ActivationIssuer.BUSINESS_ZONE)) }.orEmpty()}")
         out.println("NOVO=${BR_DATE.format(paidExpiresAt(now, paidMonths, previous).atZone(ActivationIssuer.BUSINESS_ZONE))}")
         return 0
@@ -593,13 +600,27 @@ private fun paidRecordType(months: Int): String = when (months) {
  * extrai uma única sequência de 7 grupos de 4 alfanuméricos e entrega para [DeviceCode.parse]. Com duas ou mais
  * sequências diferentes no mesmo texto, continua inválido.
  */
+private fun isAlternateDash(ch: Char): Boolean =
+    ch in '\u2010'..'\u2015' || ch == '\u2212' || ch == '\uFE58' || ch == '\uFE63' || ch == '\uFF0D'
+
+private fun normalizeDeviceCodeText(raw: String): String {
+    val cleaned = StringBuilder(raw.length)
+    for (ch in raw) {
+        if (ch.category == CharCategory.FORMAT) continue
+        cleaned.append(if (isAlternateDash(ch)) '-' else ch)
+    }
+    return cleaned.toString()
+}
+
 internal fun parseDeviceCodeInput(raw: String): UUID? {
     DeviceCode.parse(raw)?.let { return it }
     if (raw.length > MAX_DEVICE_CODE_INPUT_CHARS) return null
+    val normalized = normalizeDeviceCodeText(raw)
+    DeviceCode.parse(normalized)?.let { return it }
     // Todas as janelas candidatas (sobrepostas) passam pela conferência; aceita só se exatamente UM aparelho sobrar.
     // Janela que NÃO se sobrepõe à vencedora e traz outra sequência (outro código, mesmo com erro de digitação)
     // deixa tudo inválido: nunca escolher entre dois códigos colados juntos.
-    val windows = EMBEDDED_DEVICE_CODE_REGEX.findAll(raw)
+    val windows = EMBEDDED_DEVICE_CODE_REGEX.findAll(normalized)
         .mapNotNull { match ->
             val group = match.groups[1] ?: return@mapNotNull null
             Triple(group.range, group.value.replace(DEVICE_CODE_SEPARATORS_REGEX, "").uppercase(Locale.ROOT), match)

@@ -28,7 +28,17 @@ class UpdateConfiguration(val manifestUrl: String, val publicKey: String) {
         fun secureUri(value: String): URI = try {
             require(value.length in 1..2048 && value.none { it.isWhitespace() || it.code < 32 })
             URI(value).also {
-                require(it.scheme == "https" && !it.host.isNullOrBlank() && it.userInfo == null && it.fragment == null && it.port in listOf(-1, 443))
+                require(
+                    it.scheme != null &&
+                        it.scheme.equals("https", ignoreCase = true) &&
+                        !it.host.isNullOrBlank() &&
+                        it.userInfo == null &&
+                        it.rawUserInfo == null &&
+                        !it.rawAuthority.orEmpty().contains('@') &&
+                        it.fragment == null &&
+                        it.rawFragment == null &&
+                        it.port in listOf(-1, 443),
+                )
             }
         } catch (_: Exception) { throw IllegalArgumentException("Invalid update URL") }
     }

@@ -504,6 +504,12 @@ class TrialLicenseTest {
         val hugeFile = registerFile("leitor-arquivo-enorme")
         RandomAccessFile(hugeFile, "rw").use { it.setLength(40L * 1024 * 1024) }
         assertEquals(TrialHistory.Unknown, vaultOf(hugeFile).previousTrials(deviceA))
+
+        // UTF-16BE sem quebra de linha final (streaming descarta NULs sem boxing e processa EOF).
+        val utf16Be = registerFile("leitor-utf16be-eof")
+        val content = "cab;Zé\rsem-quebra;$good"
+        utf16Be.writeBytes(byteArrayOf(0xFE.toByte(), 0xFF.toByte()) + content.toByteArray(Charsets.UTF_16BE))
+        assertEquals(TrialHistory.Found(jan, 1), vaultOf(utf16Be).previousTrials(deviceA))
     }
 
     // ---------------------------------------------------------------- apoio

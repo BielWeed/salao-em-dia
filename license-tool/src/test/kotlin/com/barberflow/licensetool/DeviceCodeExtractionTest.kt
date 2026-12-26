@@ -66,6 +66,22 @@ class DeviceCodeExtractionTest {
         assertEquals(firstDeviceId, parseDeviceCodeInput("aqui $spaced"))
         assertEquals(firstDeviceId, parseDeviceCodeInput("$spaced fim"))
         assertEquals(firstDeviceId, parseDeviceCodeInput("meu codigo novo aqui $spaced pode ser"))
+
+        // Invisíveis (CharCategory.FORMAT) e traços tipográficos vindos do WhatsApp / celular.
+        val withBidiMarks = "\u200E$firstCode\u200F"
+        val withBidiInside = firstCode.replaceFirst("-", "-\u200E").replace("-", "\u200F-")
+        val withFormatChars = "\uFEFF\u2060${firstCode.replace("-", "\u00AD-")}\u200B"
+        val withAlternateDashes = firstCode
+            .replaceFirst('-', '\u2013')
+            .replaceFirst('-', '\u2014')
+            .replaceFirst('-', '\u2212')
+            .replaceFirst('-', '\uFF0D')
+        assertEquals(firstDeviceId, parseDeviceCodeInput(withBidiMarks))
+        assertEquals(firstDeviceId, parseDeviceCodeInput("Código:\u200E $withBidiInside\u200F"))
+        assertEquals(firstDeviceId, parseDeviceCodeInput(withFormatChars))
+        assertEquals(firstDeviceId, parseDeviceCodeInput(withAlternateDashes))
+        assertNull(parseDeviceCodeInput("X\u200E$firstCode"))
+        assertNull(parseDeviceCodeInput("\u200E$firstCode\u200F\n\u200E$secondCode\u200F"))
     }
 
     @Test

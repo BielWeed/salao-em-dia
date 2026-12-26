@@ -688,6 +688,81 @@ class UpdateManifestToolTest {
     }
 
     @Test
+    fun validator_verifyEnvelopeAcceptsLeadingBomAndRejectsTamperedWithBom() {
+        val dir = File(tempFolder.root, "cofre-bom")
+        val publicBase64 = UpdateKeyVault(dir).create()
+        val apk = writeFakeApk(File(tempFolder.root, "android-app-release.apk"))
+        val metadata = writeAgpMetadata(File(tempFolder.root, "output-metadata.json"))
+        val output = File(tempFolder.root, "manifest.json")
+
+        val published = UpdateManifestPublisher(UpdateKeyVault(dir), clock = { fixedNow }).publish(
+            UpdateManifestRequest(
+                apkFile = apk,
+                metadataFile = metadata,
+                downloadUrl = releaseUrl,
+                outputFile = output,
+                validityDays = 30,
+                firstPublication = true,
+            ),
+        )
+        val raw = Files.readString(output.toPath(), Charsets.UTF_8)
+        val verified = UpdateManifestValidator.verifyEnvelope(
+            envelope = "\uFEFF$raw",
+            expectedPackageName = "com.barberflow.app",
+            publicKeyBase64 = publicBase64,
+            nowMs = fixedNow.toEpochMilli(),
+        )
+        assertEquals(published.payload, verified)
+
+        val outer = SimpleJson.parseObject(raw)
+        val tamperedWithBom = "\uFEFF{\"payload\":${SimpleJson.escapeString(outer["payload"] as String)},\"signature\":${SimpleJson.escapeString(Base64.getEncoder().encodeToString(ByteArray(70)))}}"
+        assertThrows(IllegalArgumentException::class.java) {
+            UpdateManifestValidator.verifyEnvelope(
+                envelope = tamperedWithBom,
+                expectedPackageName = "com.barberflow.app",
+                publicKeyBase64 = publicBase64,
+                nowMs = fixedNow.toEpochMilli(),
+            )
+        }
+    }
+
+    @Test
+    fun cli_rejectsFlagAfterPastaAndClienteOnNovaChave() {
+        val pastaAsFlagCases = listOf(
+            arrayOf("gerar", "--pasta", "--teste", "AAAA-BBBB-CCCC-DDDD-EEEE-FFFF-GGGG"),
+            arrayOf("nova-chave", "minha-chave", "--pasta", "--teste"),
+        )
+        for (cmd in pastaAsFlagCases) {
+            val out = ByteArrayOutputStream()
+            val err = ByteArrayOutputStream()
+            val exitCode = runCli(
+                args = cmd,
+                out = PrintStream(out, true, Charsets.UTF_8),
+                err = PrintStream(err, true, Charsets.UTF_8),
+            )
+            assertEquals("esperava recusa para ${cmd.joinToString(" ")}", 1, exitCode)
+            assertEquals("", out.toString(Charsets.UTF_8))
+            assertTrue(err.toString(Charsets.UTF_8).contains("--pasta"))
+            assertFalse("--teste não pode virar pasta", File("--teste").exists())
+        }
+
+        val vaultDir = File(tempFolder.root, "cofre-nova-chave-cliente")
+        for (clienteArg in listOf(arrayOf("--cliente", "Fulano"), arrayOf("--cliente=Fulano"), arrayOf("--cliente="))) {
+            val out = ByteArrayOutputStream()
+            val err = ByteArrayOutputStream()
+            val exitCode = runCli(
+                args = arrayOf("nova-chave", "minha-chave", *clienteArg, "--pasta", vaultDir.absolutePath),
+                out = PrintStream(out, true, Charsets.UTF_8),
+                err = PrintStream(err, true, Charsets.UTF_8),
+            )
+            assertEquals("esperava recusa para nova-chave ${clienteArg.joinToString(" ")}", 1, exitCode)
+            assertEquals("", out.toString(Charsets.UTF_8))
+            assertTrue(err.toString(Charsets.UTF_8).contains("--cliente"))
+            assertFalse("não deve criar chave quando --cliente é recusado", vaultDir.exists())
+        }
+    }
+
+    @Test
     fun cli_atualizacaoManifesto_requiresReferenceOrPrimeira_andRejectsCombinations() {
         val dir = File(tempFolder.root, "cofre-primeira")
         UpdateKeyVault(dir).create()

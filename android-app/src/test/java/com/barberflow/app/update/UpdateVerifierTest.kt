@@ -79,10 +79,21 @@ class UpdateVerifierTest {
         assertEquals(cdnUrl, verify(payload().put("downloadUrl", cdnUrl))?.downloadUrl)
     }
     @Test(timeout = 30_000) fun downloadUrlStillRequiresStandardHttps() {
-        listOf("http://updates.example.test/app", "http://github.com/org/repo/app.apk", "https://updates.example.test:444/app",
-            "https://user@updates.example.test/app", "https://updates.example.test/app#frag", "javascript:alert(1)").forEach {
+        listOf(
+            "http://updates.example.test/app",
+            "http://github.com/org/repo/app.apk",
+            "https://updates.example.test:444/app",
+            "https://user@updates.example.test/app",
+            "https://user:pass@updates.example.test/app",
+            "https://updates.example.test/app#frag",
+            "https://updates.example.test/app#",
+            "https://updates.example.test/app#%20",
+            "javascript:alert(1)",
+        ).forEach {
             rejects { verify(payload().put("downloadUrl", it)) }
         }
+        val upperHttps = "HTTPS://updates.example.test/app.apk"
+        assertEquals(upperHttps, verify(payload().put("downloadUrl", upperHttps))?.downloadUrl)
     }
     @Test(timeout = 30_000) fun strictTypesLengthsAndFieldsRejected() {
         rejects { verify(payload().put("versionCode", "2")) }
@@ -94,6 +105,9 @@ class UpdateVerifierTest {
     @Test(timeout = 30_000) fun configurationRequiresHttpsAndPinnedP256PublicKey() {
         rejects { UpdateConfiguration("http://updates.example.test/a", config.publicKey) }
         rejects { UpdateConfiguration("https://user@updates.example.test/a", config.publicKey) }
+        rejects { UpdateConfiguration("https://updates.example.test/a#frag", config.publicKey) }
+        rejects { UpdateConfiguration("https://updates.example.test/a#", config.publicKey) }
+        assertEquals("HTTPS", UpdateConfiguration("HTTPS://updates.example.test/a", config.publicKey).origin.scheme)
         rejects { UpdateConfiguration(config.manifestUrl, "not a key") }
         val other = KeyPairGenerator.getInstance("EC").apply { initialize(ECGenParameterSpec("secp384r1")) }.generateKeyPair()
         rejects { UpdateConfiguration(config.manifestUrl, Base64.getEncoder().encodeToString(other.public.encoded)) }

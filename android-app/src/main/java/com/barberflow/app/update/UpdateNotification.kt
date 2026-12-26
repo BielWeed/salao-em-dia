@@ -38,7 +38,9 @@ internal class UpdateNotification(
     fun canPost(): Boolean = canPost(context)
 
     /**
-     * Posta a notificação se [update] for mais nova que [installedVersionCode] e que a última versão avisada.
+     * Posta a notificação se [update] for mais nova que [installedVersionCode] e que a última versão avisada
+     * (ou se o canal fez rollback para uma versão menor ainda maior que a instalada, com carimbo igual ou mais novo
+     * que o do aviso anterior: evita manter silenciosamente `lastNotifiedVersionCode` numa versão retirada).
      * [manifestIssuedAt] é o `issuedAt` do manifesto de onde [update] saiu: fica guardado com o aviso para [clearIfWithdrawn] saber
      * se uma leitura posterior do canal é mais nova ou mais velha que ele.
      * Devolve `true` apenas quando a notificação foi efetivamente entregue ao sistema. Nunca lança.
@@ -52,7 +54,11 @@ internal class UpdateNotification(
             if (update.versionCode <= installedVersionCode) return@synchronized false
             if (!canPost()) return@synchronized false
             val lastNotified = store.readLastNotifiedVersionCode()
-            if (update.versionCode <= lastNotified) return@synchronized false
+            val lastNotifiedIssuedAt = store.readLastNotifiedManifestIssuedAt()
+            val isChannelRollback = update.versionCode < lastNotified &&
+                lastNotifiedIssuedAt > ManifestReading.UNKNOWN_ISSUED_AT &&
+                manifestIssuedAt >= lastNotifiedIssuedAt
+            if (update.versionCode <= lastNotified && !isChannelRollback) return@synchronized false
             ensureChannel()
             // Canal desligado pelo dono: o Android descarta o aviso sem erro. Não marca a versão como avisada, para ela ser
             // avisada se ele religar o canal.

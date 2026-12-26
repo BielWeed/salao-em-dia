@@ -279,14 +279,20 @@ class ActivationController internal constructor(
      * um plano que não deu para ler.
      */
     suspend fun activate(input: String): ActivationResult = mutex.withLock {
-        val id = currentDeviceId() ?: return@withLock ActivationResult.NO_DEVICE_ID
+        val id = currentDeviceId()
         val token = normalizeActivationInput(input)
+        val isReviewToken = acceptReviewCode &&
+            token.isNotEmpty() &&
+            declaredClaims(token)?.deviceId == DeviceCode.REVIEW_DEVICE_ID
+        if (id == null && !isReviewToken) return@withLock ActivationResult.NO_DEVICE_ID
         if (token.isEmpty()) return@withLock ActivationResult.INVALID_CODE
         when (val found = classifySafely(token, id)) {
             Classified.Invalid -> ActivationResult.INVALID_CODE
             Classified.WrongDevice -> ActivationResult.WRONG_DEVICE
             is Classified.Lifetime -> write(token, expiresAt = null, issuedAt = found.license.issuedAt)
-            is Classified.Trial -> activateTrial(token, found, id)
+            is Classified.Trial -> {
+                if (id == null) ActivationResult.NO_DEVICE_ID else activateTrial(token, found, id)
+            }
             is Classified.Paid -> activatePaid(token, found, id)
         }
     }
@@ -322,7 +328,7 @@ class ActivationController internal constructor(
         return write(token, expiresAt = found.expiresAt, issuedAt = found.license.issuedAt)
     }
 
-    private suspend fun activatePaid(token: String, found: Classified.Paid, id: UUID): ActivationResult {
+    private suspend fun activatePaid(token: String, found: Classified.Paid, id: UUID?): ActivationResult {
         val onDisk = readStoredOnDisk()
         val readError = onDisk.exceptionOrNull()
         if (readError != null && readError !is CorruptedActivationStorageException) return ActivationResult.STORAGE
@@ -452,16 +458,23 @@ class ActivationController internal constructor(
         val code = id?.let { runCatching { DeviceCode.format(it) }.getOrNull() }
         if (!current.initialized) return ActivationView(false, code, false, null)
         if (current.storageProblem) return ActivationView(true, code, false, ActivationProblem.STORAGE)
-        if (id == null || code == null) return ActivationView(true, null, false, ActivationProblem.NO_DEVICE_ID)
-        val token = current.token ?: return ActivationView(true, code, false, null)
+        val token = current.token
+        val isReviewToken = acceptReviewCode &&
+            token != null &&
+            declaredClaims(token)?.deviceId == DeviceCode.REVIEW_DEVICE_ID
+        if ((id == null || code == null) && !isReviewToken) {
+            return ActivationView(true, null, false, ActivationProblem.NO_DEVICE_ID)
+        }
+        val displayCode = if (id == null || code == null) null else code
+        if (token == null) return ActivationView(true, displayCode, false, null)
         return when (val found = classifySafely(token, id)) {
-            is Classified.Lifetime -> ActivationView(true, code, true, null, plan = ActivationPlan.LIFETIME)
+            is Classified.Lifetime -> ActivationView(true, displayCode, true, null, plan = ActivationPlan.LIFETIME)
             is Classified.Trial -> timedView(
                 plan = ActivationPlan.TRIAL,
                 expiredProblem = ActivationProblem.TRIAL_EXPIRED,
                 license = found.license,
                 expiresAt = found.expiresAt,
-                code = code,
+                code = displayCode,
                 rawNow = rawNow,
             )
             is Classified.Paid -> timedView(
@@ -469,11 +482,11 @@ class ActivationController internal constructor(
                 expiredProblem = ActivationProblem.PAID_EXPIRED,
                 license = found.license,
                 expiresAt = found.expiresAt,
-                code = code,
+                code = displayCode,
                 rawNow = rawNow,
             )
-            Classified.WrongDevice -> ActivationView(true, code, false, ActivationProblem.WRONG_DEVICE)
-            Classified.Invalid -> ActivationView(true, code, false, ActivationProblem.INVALID_CODE)
+            Classified.WrongDevice -> ActivationView(true, displayCode, false, ActivationProblem.WRONG_DEVICE)
+            Classified.Invalid -> ActivationView(true, displayCode, false, ActivationProblem.INVALID_CODE)
         }
     }
 
@@ -482,7 +495,7 @@ class ActivationController internal constructor(
         expiredProblem: ActivationProblem,
         license: VerifiedLicense,
         expiresAt: Instant,
-        code: String,
+        code: String?,
         rawNow: Instant,
     ): ActivationView {
         observe(rawNow, expiresAt, license.issuedAt)
@@ -502,7 +515,7 @@ class ActivationController internal constructor(
         )
     }
 
-    private fun classifySafely(token: String, id: UUID): Classified = try {
+    private fun classifySafely(token: String, id: UUID?): Classified = try {
         classify(token, id)
     } catch (_: Exception) {
         Classified.Invalid
@@ -514,11 +527,15 @@ class ActivationController internal constructor(
      * (a assinatura cobre o `issuedAt`, então declarar outro quebra a assinatura) e o vencimento é comparado depois,
      * com o "agora" efetivo: assim "vencido" (assinado de verdade) e "falsificado" não se confundem.
      */
-    private fun classify(token: String, id: UUID): Classified {
-        verifier.verify(token, id, id, ACTIVATION_CLOCK)?.takeIf { it.plan == "lifetime" }
-            ?.let { return Classified.Lifetime(it) }
+    private fun classify(token: String, id: UUID?): Classified {
+        if (id != null) {
+            verifier.verify(token, id, id, ACTIVATION_CLOCK)?.takeIf { it.plan == "lifetime" }
+                ?.let { return Classified.Lifetime(it) }
+        }
         val declared = declaredClaims(token) ?: return Classified.Invalid
-        timedFor(token, id, declared.issuedAt)?.let { return it }
+        if (id != null) {
+            timedFor(token, id, declared.issuedAt)?.let { return it }
+        }
         if (acceptReviewCode && declared.deviceId == DeviceCode.REVIEW_DEVICE_ID) {
             val review = timedFor(token, DeviceCode.REVIEW_DEVICE_ID, declared.issuedAt) as? Classified.Paid
             if (review != null && isWithinReviewLimit(review)) return review

@@ -667,4 +667,81 @@ class ActivationControllerTest {
         assertEquals(ActivationResult.PAID_ALREADY_PERMANENT, c.activate(review.token))
         assertEquals(forever, store.value)
     }
+
+    @Test fun play_reviewCodeWorksWhenDeviceIdIsNull_whileNormalTokensAndVendaKeepNoDeviceId() = runBlocking {
+        val t0 = Instant.parse("2026-12-19T15:00:00Z")
+        val review = keys.issuer(issuedAt = t0).issuePaid(DeviceCode.REVIEW_DEVICE_ID, 12)
+        var now = t0
+        val store = FakeStore()
+        val clockStore = MemoryClockStore()
+
+        val play = reviewController(store, acceptReviewCode = true, clockStore = clockStore, id = { null }) { now }
+        play.initialize()
+        assertEquals(ActivationProblem.NO_DEVICE_ID, play.view().problem)
+        assertFalse(play.view().automationAllowed)
+
+        // Tokens comuns, vazio e lixo continuam NO_DEVICE_ID mesmo no build Play.
+        assertEquals(ActivationResult.NO_DEVICE_ID, play.activate(""))
+        assertEquals(ActivationResult.NO_DEVICE_ID, play.activate("texto qualquer"))
+        assertEquals(ActivationResult.NO_DEVICE_ID, play.activate(validToken(device)))
+        assertEquals(ActivationResult.NO_DEVICE_ID, play.activate(keys.trialToken(device, t0, t0.plus(Duration.ofDays(7)))))
+        assertEquals(ActivationResult.NO_DEVICE_ID, play.activate(keys.issuer(issuedAt = t0).issuePaid(device, 1).token))
+        assertNull(store.value)
+
+        // Código válido do revisor ativa mesmo com deviceId == null.
+        assertEquals(ActivationResult.ACTIVATED, play.activate(review.token))
+        val active = play.view()
+        assertTrue(active.automationAllowed)
+        assertTrue(active.paidActive)
+        assertEquals(ActivationPlan.PAID, active.plan)
+        assertNull(active.deviceCode)
+        assertNull(active.problem)
+        assertEquals(review.expiresAt, active.expiresAt)
+
+        // Reaplicar o mesmo token do revisor respeita PAID_NOT_NEWER.
+        assertEquals(ActivationResult.PAID_NOT_NEWER, play.activate(review.token))
+
+        // Reabrir o app com deviceId == null mantém o código do revisor ativo.
+        val reopened = reviewController(store, acceptReviewCode = true, clockStore = clockStore, id = { null }) { now }
+        reopened.initialize()
+        assertTrue(reopened.view().automationAllowed)
+        assertTrue(reopened.view().paidActive)
+        assertNull(reopened.view().deviceCode)
+
+        // Ao vencer, vira PAID_EXPIRED mesmo sem deviceId.
+        now = review.expiresAt
+        val expired = reopened.view()
+        assertFalse(expired.automationAllowed)
+        assertTrue(expired.paidExpired)
+        assertEquals(ActivationProblem.PAID_EXPIRED, expired.problem)
+        assertNull(expired.deviceCode)
+
+        // No build Play sem deviceId: trial/lifetime/acima do teto do revisor seguem WRONG_DEVICE, e assinatura falsa dá INVALID_CODE.
+        val trialReview = keys.trialToken(DeviceCode.REVIEW_DEVICE_ID, t0, t0.plus(Duration.ofDays(7)))
+        val lifetimeReview = keys.issuer(issuedAt = t0).issue(DeviceCode.REVIEW_DEVICE_ID)
+        val overLimitReview = keys.paidToken(
+            DeviceCode.REVIEW_DEVICE_ID,
+            t0,
+            t0.plus(Duration.ofDays(DeviceCode.REVIEW_MAX_DAYS.toLong())).plusSeconds(1),
+        )
+        val forgedReview = review.token.substringBeforeLast('.') + "." + "A".repeat(86)
+        val freshPlay = reviewController(FakeStore(), acceptReviewCode = true, id = { null }) { t0 }
+        freshPlay.initialize()
+        assertEquals(ActivationResult.WRONG_DEVICE, freshPlay.activate(trialReview))
+        assertEquals(ActivationResult.WRONG_DEVICE, freshPlay.activate(lifetimeReview))
+        assertEquals(ActivationResult.WRONG_DEVICE, freshPlay.activate(overLimitReview))
+        assertEquals(ActivationResult.INVALID_CODE, freshPlay.activate(forgedReview))
+
+        // Na versão venda (acceptReviewCode = false) com deviceId == null, até o código do revisor continua NO_DEVICE_ID.
+        val vendaStore = FakeStore()
+        val venda = reviewController(vendaStore, acceptReviewCode = false, id = { null }) { t0 }
+        venda.initialize()
+        assertEquals(ActivationResult.NO_DEVICE_ID, venda.activate(review.token))
+        assertNull(vendaStore.value)
+
+        val vendaStored = reviewController(FakeStore(review.token), acceptReviewCode = false, id = { null }) { t0 }
+        vendaStored.initialize()
+        assertFalse(vendaStored.view().automationAllowed)
+        assertEquals(ActivationProblem.NO_DEVICE_ID, vendaStored.view().problem)
+    }
 }

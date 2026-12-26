@@ -119,10 +119,11 @@ object UpdateManifestValidator {
         nowMs: Long,
     ): UpdateManifestPayload {
         val publicKey = parsePublicKey(publicKeyBase64)
-        require(envelope.toByteArray(Charsets.UTF_8).size <= MAX_ENVELOPE_BYTES && nowMs >= 0L) {
+        val clean = envelope.trimStart('\uFEFF')
+        require(clean.toByteArray(Charsets.UTF_8).size <= MAX_ENVELOPE_BYTES && nowMs >= 0L) {
             "Envelope do manifesto excede o limite ou relógio inválido."
         }
-        val outer = SimpleJson.parseObject(envelope)
+        val outer = SimpleJson.parseObject(clean)
         require(outer.keys == EXPECTED_OUTER_KEYS) {
             "Envelope do manifesto deve conter exatamente 'payload' e 'signature'."
         }

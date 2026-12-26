@@ -36,32 +36,20 @@ internal object PaidRegisterReader {
     private const val MAX_FILE_BYTES = 16L * 1024 * 1024
     private const val MAX_LINE_CHARS = 200_000
     private const val MAX_TOKEN_CHARS = 16_384
+    private const val READ_BUFFER_BYTES = 16 * 1024
     private val TOKEN_REGEX = Regex("${TrialRegisterReader.TOKEN_PREFIX}[A-Za-z0-9_-]*\\.[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+")
-    private val LINE_BREAKS = Regex("[\r\n]+")
 
     fun read(file: Path, deviceId: UUID): PaidHistory {
-        val bytes = try {
-            if (Files.size(file) > MAX_FILE_BYTES) return PaidHistory.Unreadable
-            Files.readAllBytes(file)
-        } catch (_: NoSuchFileException) {
-            return PaidHistory.Loaded(latestPaidExpiresAt = null, hasLifetime = false)
-        } catch (_: Exception) {
-            return PaidHistory.Unreadable
-        }
-
-        // Latin-1 transforma qualquer byte em um caractere (nunca falha). Os NULs saem para o arquivo
-        // "Unicode" do Excel (UTF-16) virar ASCII; o código é ASCII puro, o resto vira ruído inofensivo.
-        val text = String(bytes.filter { it != 0.toByte() }.toByteArray(), Charsets.ISO_8859_1)
-
         var latestPaidExpiresAt: Instant? = null
         var hasLifetime = false
         val seen = HashSet<String>()
-        for (line in text.split(LINE_BREAKS)) {
-            // Linha enorme pode esconder um código: sem conferir tudo, não dá para afirmar o vencimento anterior.
-            if (line.length > MAX_LINE_CHARS) return PaidHistory.Unreadable
+
+        fun processLine(line: String): Boolean {
             for (match in TOKEN_REGEX.findAll(line)) {
                 val token = match.value
-                if (token.length > MAX_TOKEN_CHARS || !seen.add(token)) continue
+                // Token acima do teto pode esconder um plano válido: sem conferir tudo, não dá para afirmar o histórico.
+                if (token.length > MAX_TOKEN_CHARS) return false
+                if (!seen.add(token)) continue
                 when (val plan = planOf(token, deviceId)) {
                     is Plan.Lifetime -> hasLifetime = true
                     is Plan.Monthly -> {
@@ -71,7 +59,51 @@ internal object PaidRegisterReader {
                     null -> Unit
                 }
             }
+            return true
         }
+
+        val input = try {
+            if (Files.size(file) > MAX_FILE_BYTES) return PaidHistory.Unreadable
+            Files.newInputStream(file)
+        } catch (_: NoSuchFileException) {
+            return PaidHistory.Loaded(latestPaidExpiresAt = null, hasLifetime = false)
+        } catch (_: Exception) {
+            return PaidHistory.Unreadable
+        }
+
+        try {
+            input.use { stream ->
+                val buffer = ByteArray(READ_BUFFER_BYTES)
+                val line = StringBuilder()
+                var totalBytes = 0L
+                while (true) {
+                    val read = stream.read(buffer)
+                    if (read == -1) break
+                    totalBytes += read
+                    if (totalBytes > MAX_FILE_BYTES) return PaidHistory.Unreadable
+                    for (i in 0 until read) {
+                        val b = buffer[i]
+                        // Os NULs saem sem boxing para o arquivo "Unicode" do Excel (UTF-16) virar ASCII.
+                        if (b == 0.toByte()) continue
+                        val ch = (b.toInt() and 0xFF).toChar()
+                        if (ch == '\r' || ch == '\n') {
+                            if (line.isNotEmpty()) {
+                                if (!processLine(line.toString())) return PaidHistory.Unreadable
+                                line.setLength(0)
+                            }
+                        } else {
+                            // Linha enorme pode esconder um código: sem conferir tudo, não dá para afirmar o vencimento anterior.
+                            if (line.length >= MAX_LINE_CHARS) return PaidHistory.Unreadable
+                            line.append(ch)
+                        }
+                    }
+                }
+                if (line.isNotEmpty() && !processLine(line.toString())) return PaidHistory.Unreadable
+            }
+        } catch (_: Exception) {
+            return PaidHistory.Unreadable
+        }
+
         return PaidHistory.Loaded(latestPaidExpiresAt = latestPaidExpiresAt, hasLifetime = hasLifetime)
     }
 

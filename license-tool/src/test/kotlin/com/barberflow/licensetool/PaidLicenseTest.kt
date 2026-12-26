@@ -508,6 +508,18 @@ class PaidLicenseTest {
         // Outro aparelho não enxerga o plano do A.
         val other = cli(dir, "gerar", "--meses", "1", "--consultar", DeviceCode.format(deviceB), now = jan5)
         assertEquals(listOf("ATE=", "NOVO=05/02/2027"), other.out.trim().lines())
+
+        // Aparelho já permanente: --consultar avisa em stderr mantendo stdout limpo só com ATE=/NOVO=.
+        assertEquals(0, cli(dir, "gerar", DeviceCode.format(deviceB), now = jan5).code)
+        val afterPermanentBytes = register.readBytes()
+        val permanentConsult = cli(dir, "gerar", "--meses", "1", "--consultar", DeviceCode.format(deviceB), now = jan5)
+        assertEquals(permanentConsult.err, 0, permanentConsult.code)
+        assertEquals(listOf("ATE=", "NOVO=05/02/2027"), permanentConsult.out.trim().lines())
+        assertTrue(
+            "aviso de permanente deve ir para stderr em --consultar, veio: ${permanentConsult.err}",
+            permanentConsult.err.contains("Este aparelho ja e permanente; o app vai recusar este codigo."),
+        )
+        assertArrayEquals("--consultar não pode alterar registro.csv", afterPermanentBytes, register.readBytes())
     }
 
     // ---------------------------------------------------------------- aviso de permanente
@@ -648,6 +660,33 @@ class PaidLicenseTest {
             PaidHistory.Loaded(latestPaidExpiresAt = null, hasLifetime = false),
             KeyVault(onlyTrial.parentFile).paidHistory(deviceA),
         )
+    }
+
+    @Test
+    fun paidReader_streamingHandlesUtf16WithoutTrailingNewlineAndRejectsOversizedToken() {
+        val tLater = issuerAt(noon).issuePaid(deviceA, 6).token
+        val tPermanent = issuerAt(noon).issue(deviceA)
+
+        // UTF-16BE sem quebra de linha final e misturado com bytes altos (0x80..0xFF).
+        val content = "cab;Zé\r$tLater\nsem-quebra;$tPermanent"
+        val utf16BeFile = File(File(tempFolder.root, "leitor-pago-utf16be").apply { mkdirs() }, KeyVault.REGISTER_FILE)
+        utf16BeFile.writeBytes(byteArrayOf(0xFE.toByte(), 0xFF.toByte()) + content.toByteArray(Charsets.UTF_16BE))
+        assertEquals(
+            PaidHistory.Loaded(latestPaidExpiresAt = Instant.parse("2027-06-20T02:59:59Z"), hasLifetime = true),
+            KeyVault(utf16BeFile.parentFile).paidHistory(deviceA),
+        )
+
+        // Token acima de MAX_TOKEN_CHARS (16.384) em linha abaixo do teto de linha deve virar Unreadable (nunca ignorado).
+        val dirHugeToken = newVault("cofre-token-enorme")
+        val hugeToken = "${TrialRegisterReader.TOKEN_PREFIX}${"A".repeat(16_385)}.BBB.CCC"
+        val hugeTokenFile = File(dirHugeToken, KeyVault.REGISTER_FILE)
+        hugeTokenFile.writeText("x,$tLater\nx,$hugeToken\n", Charsets.UTF_8)
+        assertEquals(PaidHistory.Unreadable, PaidRegisterReader.read(hugeTokenFile.toPath(), deviceA))
+
+        val cliRun = cli(dirHugeToken, "gerar", "--meses", "1", DeviceCode.format(deviceA))
+        assertEquals(1, cliRun.code)
+        assertEquals("", cliRun.out)
+        assertEquals(unreadableMessage, cliRun.err.trim())
     }
 
     // ---------------------------------------------------------------- validação de opções
