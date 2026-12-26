@@ -8,6 +8,7 @@ import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.text.AnnotatedString
 import com.barberflow.app.SettingsFeedbackTarget
 import com.barberflow.app.conversation.ConversationStyles
+import com.barberflow.app.data.BotSettingsEntity
 import com.barberflow.app.data.businessNameOf
 import com.barberflow.app.settingsInvalidArgumentMessage
 import com.barberflow.app.ui.FreshSandboxRunner
@@ -24,6 +25,9 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.annotation.Config
+import java.time.LocalDate
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import kotlin.concurrent.thread
@@ -690,5 +694,42 @@ class SettingsPanelDefectsTest : ShellHarness() {
                 message.contains("1 e 120 minutos"),
             )
         }
+    }
+
+    @Test
+    fun `example conversation dialog uses the salon timezone from bot settings instead of system default`() {
+        val systemZone = ZoneId.systemDefault()
+        val otherZone = listOf(ZoneId.of("Pacific/Kiritimati"), ZoneId.of("Etc/GMT+12"))
+            .first { LocalDate.now(it) != LocalDate.now(systemZone) }
+        val formatter = DateTimeFormatter.ofPattern("dd/MM")
+        val expectedTomorrow = LocalDate.now(otherZone).plusDays(1).format(formatter)
+        val systemTomorrow = LocalDate.now(systemZone).plusDays(1).format(formatter)
+        runBlocking {
+            db.dao().saveSettings(BotSettingsEntity(paused = true, timezone = otherZone.id))
+        }
+
+        val activity = launch(AppNavigationState().navigate(Destination.InstalacaoItem(InstallItem.MENSAGENS)))
+        activity.shows("Jeito de falar", "Ver exemplo")
+        activity.click("Ver exemplo")
+        activity.shows("Exemplo de conversa")
+        if (texts(activity).any { it == "Mostrar tudo" }) {
+            activity.click("Mostrar tudo")
+        }
+        activity.shows("Amanhã $expectedTomorrow")
+        assertTrue(
+            "não deveria usar o dia do fuso do aparelho ($systemTomorrow): ${texts(activity)}",
+            texts(activity).none { it.contains("Amanhã $systemTomorrow") },
+        )
+
+        val rotated = recreateActivity()
+        rotated.shows("Exemplo de conversa")
+        if (texts(rotated).any { it == "Mostrar tudo" }) {
+            rotated.click("Mostrar tudo")
+        }
+        rotated.shows("Amanhã $expectedTomorrow")
+        assertTrue(
+            "após rotação deve continuar no fuso do salão e não em $systemTomorrow: ${texts(rotated)}",
+            texts(rotated).none { it.contains("Amanhã $systemTomorrow") },
+        )
     }
 }

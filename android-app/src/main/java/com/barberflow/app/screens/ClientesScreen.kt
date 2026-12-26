@@ -87,6 +87,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import com.barberflow.app.AppStartup
 import com.barberflow.app.barbearia.nameInitials
+import com.barberflow.app.barbearia.normalizeSearchText
 import com.barberflow.app.clientesconversas.ClienteDetalheSheet
 import com.barberflow.app.clientesconversas.ClienteEditarSheet
 import com.barberflow.app.clientesconversas.ClienteLinha
@@ -106,6 +107,7 @@ import com.barberflow.app.clientesconversas.RoboGeralCard
 import com.barberflow.app.clientesconversas.VazioClientes
 import com.barberflow.app.clientesconversas.agora
 import com.barberflow.app.clientesconversas.candidatosDeCliente
+import com.barberflow.app.clientesconversas.ehProvisorioDoRobo
 import com.barberflow.app.clientesconversas.horaCurta
 import com.barberflow.app.clientesconversas.montarClientes
 import com.barberflow.app.clientesconversas.montarDetalhe
@@ -591,7 +593,7 @@ internal fun ClientesTela(
             if (mostraLista) {
                 // Buscando, todos os que escreveram e batem com a busca aparecem (o contador "N resultados" os inclui) e o atalho
                 // "Ver todos" não faz sentido.
-                val buscando = query.isNotBlank()
+                val buscando = normalizeSearchText(query).isNotEmpty()
                 val estranhos = if (queEscreveramAberto || buscando) modelo.queEscreveram else modelo.queEscreveramNoResumo
                 val itens = buildList {
                     estranhos.forEach { add(ItemCartao.Pessoa(it)) }
@@ -651,16 +653,17 @@ internal fun ClientesTela(
                 esperar = esperarAviso,
                 onDesfazer = {
                     val paraDesfazer = fotos
-                    // A faixa só sai quando o host de fato RODA o bloco: se havia outra gravação em andamento o toque é recusado em
-                    // silêncio, e apagar a faixa antes deixaria a pessoa bloqueada sem aviso e sem como desfazer.
+                    // A faixa só sai quando o host de fato RODA o bloco e a escrita termina sem exceção: se havia outra gravação
+                    // em andamento ou o banco falhou, apagar a faixa antes deixaria a pessoa bloqueada sem aviso e sem como desfazer.
                     host.execute {
+                        val desfeito = finishDespiteRotation { acoes.desfazerBloqueios(paraDesfazer, clientesNowEpochMs()) }
                         updateScreenAfterSave {
                             if (fotos === paraDesfazer) {
                                 aviso = null
                                 fotos = emptyList()
                             }
                         }
-                        if (finishDespiteRotation { acoes.desfazerBloqueios(paraDesfazer, clientesNowEpochMs()) }) {
+                        if (desfeito) {
                             ClientesTextos.BLOQUEIO_DESFEITO
                         } else {
                             throw FeedbackNotice(ClientesTextos.DESFAZER_RECUSADO)
@@ -750,7 +753,19 @@ internal fun ClientesTela(
                 },
                 onUsarCliente = { nome ->
                     query = nome
-                    filtro = FiltroClientes.TODOS
+                    val visivelEmTodos = data.clients.any { c ->
+                        c.name == nome && (
+                            !c.ehProvisorioDoRobo() ||
+                                data.messagingBindings.none { it.clientId == c.id } ||
+                                data.messagingBindings.any { it.clientId == c.id && !it.blocked }
+                            )
+                    }
+                    val provisorioBloqueado = data.clients.any { c ->
+                        c.name == nome && c.ehProvisorioDoRobo() &&
+                            data.messagingBindings.any { it.clientId == c.id } &&
+                            data.messagingBindings.filter { it.clientId == c.id }.all { it.blocked }
+                    }
+                    filtro = if (!visivelEmTodos && provisorioBloqueado) FiltroClientes.BLOQUEADOS else FiltroClientes.TODOS
                     editarAberto = false
                     editarClienteId = null
                 },

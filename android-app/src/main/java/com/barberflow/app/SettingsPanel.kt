@@ -49,6 +49,7 @@ import com.barberflow.app.data.AppDatabase
 import com.barberflow.app.data.BUSINESS_NAME_MAX_LENGTH
 import com.barberflow.app.data.ConversationMetricsEntity
 import com.barberflow.app.data.ConversationPreferencesEntity
+import com.barberflow.app.data.DEFAULT_STORE_ZONE
 import com.barberflow.app.data.LocalConversationSettings
 import com.barberflow.app.data.businessNameOf
 import com.barberflow.app.data.normalizeBusinessName
@@ -75,6 +76,8 @@ import com.barberflow.app.ui.runInsideOverlay
 import com.barberflow.app.ui.updateScreenAfterSave
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.combine
+import java.time.DateTimeException
+import java.time.ZoneId
 import java.util.concurrent.atomic.AtomicBoolean
 
 internal enum class SettingsFeedbackTarget {
@@ -114,6 +117,7 @@ fun SettingsPanel(
 
     var preferences by remember(db) { mutableStateOf(ConversationPreferencesEntity()) }
     var metrics by remember(db) { mutableStateOf(emptyList<ConversationMetricsEntity>()) }
+    var storeZone by remember(db) { mutableStateOf(DEFAULT_STORE_ZONE) }
     var loading by remember(db) { mutableStateOf(true) }
     // Já mostrou os dados uma vez: ao girar, o conteúdo fica (com os botões travados até reler), senão a tela encolhe e volta ao topo.
     var alreadyLoaded by rememberSaveable { mutableStateOf(false) }
@@ -166,11 +170,19 @@ fun SettingsPanel(
             combine(
                 db.dao().conversationPreferencesFlow(),
                 db.dao().conversationMetricsFlow(),
-            ) { configuration, counters ->
-                (configuration ?: ConversationPreferencesEntity()) to counters
-            }.collect { (configuration, counters) ->
+                db.dao().settings(),
+            ) { configuration, counters, botSettings ->
+                Triple(configuration ?: ConversationPreferencesEntity(), counters, botSettings)
+            }.collect { (configuration, counters, botSettings) ->
                 preferences = configuration
                 metrics = counters
+                storeZone = botSettings?.timezone?.trim()?.takeIf { it.isNotEmpty() }?.let { raw ->
+                    try {
+                        ZoneId.of(raw)
+                    } catch (_: DateTimeException) {
+                        DEFAULT_STORE_ZONE
+                    }
+                } ?: DEFAULT_STORE_ZONE
                 val savedBusinessName = businessNameOf(configuration.frameTitle)
                 if (businessNameBeingSaved != null && savedBusinessName == businessNameBeingSaved) {
                     if (normalizeBusinessName(businessName) == savedBusinessName) {
@@ -1074,6 +1086,7 @@ fun SettingsPanel(
             busy = busy,
             businessName = businessName,
             pixKey = previewPixKey,
+            zone = storeZone,
             onUseStyle = { chosen ->
                 val picked = presetSelectionFor(chosen.stylePresetId)
                 presetTouched = true

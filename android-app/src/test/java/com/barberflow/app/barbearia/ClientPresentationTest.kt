@@ -996,4 +996,56 @@ class ClientPresentationTest {
         assertEquals("Volta 10 jan 2027", buildClientStatus("cli-fuso", listOf(jan10Utc), newYearEdge, zone).text)
         assertEquals("Volta 10 jan", buildClientStatus("cli-fuso", listOf(jan10Utc), newYearEdge, ZoneId.of("UTC")).text)
     }
+
+    @Test
+    fun `normalizeSearchText and filterClients collapse NBSP, figure space, narrow NBSP and repeated whitespace`() {
+        assertEquals("joao pedro", normalizeSearchText("\u00A0João\u00A0\u00A0Pedro\u202F"))
+        assertEquals("andre souza", normalizeSearchText("  \u2007André\u00A0  \tSouza\u00A0 "))
+        assertEquals("", normalizeSearchText("\u00A0\u2007\u202F   "))
+        assertEquals("", normalizeSearchText("\u0301"))
+
+        val clients = listOf(
+            ClientEntity("1", "João Pedro", "(34) 99123-4567"),
+            ClientEntity("2", "André\u00A0\u00A0Souza", "+55 34 99811-2020"),
+        )
+        assertEquals(clients, filterClients(clients, "\u00A0\u2007\u202F"))
+        assertEquals(clients, filterClients(clients, "\u0301"))
+        assertEquals(listOf("1"), filterClients(clients, "joao\u00A0\u00A0pedro").map { it.id })
+        assertEquals(listOf("2"), filterClients(clients, "andre souza").map { it.id })
+        assertEquals(listOf("2"), filterClients(clients, "\u00A0+55\u00A034\u00A099811").map { it.id })
+    }
+
+    @Test
+    fun `explicit +55 with parentheses or NBSP requires area code and is never read as DDD 55`() {
+        val ddd55 = ClientEntity("c1", "Sulista", "(55) 99123-4567")
+        val maria = ClientEntity("c2", "Maria", "(34) 99123-4567")
+
+        assertFalse(isValidClientPhone("+(55) 99123-4567"))
+        assertFalse(isValidClientPhone("+ (55) 99123-4567"))
+        assertFalse(isValidClientPhone("+\u00A0(55) 99123-4567"))
+        assertFalse(isValidClientPhone("+\u00A055 99123-4567"))
+        assertEquals(
+            "Com +55, coloque o DDD: por exemplo +55 34 99999-9999.",
+            clientPhoneErrorText("+(55) 99123-4567"),
+        )
+        assertEquals("+(55) 99123-4567", formatPhone("+(55) 99123-4567"))
+        assertEquals("", phoneComparisonKey("+(55) 99123-4567"))
+        assertNull(findDuplicateClientByPhone("+(55) 99123-4567", listOf(ddd55)))
+        assertFalse(phoneMatchesDigitQuery("+(55) 99123-4567", "55 991"))
+        assertTrue(phoneMatchesDigitQuery("+(55) 99123-4567", "+55 991"))
+
+        assertTrue(isValidClientPhone("+(55) 34 99123-4567"))
+        assertTrue(isValidClientPhone("+(55) (55) 99123-4567"))
+        assertEquals("(34) 99123-4567", formatPhone("+(55) 34 99123-4567"))
+        assertEquals(maria, findDuplicateClientByPhone("+(55) 34 99123-4567", listOf(maria, ddd55)))
+        assertEquals(ddd55, findDuplicateClientByPhone("+(55) 55 99123-4567", listOf(maria, ddd55)))
+    }
+
+    @Test
+    fun `nameInitials normalizes NFD decomposed accented letters before extracting initials`() {
+        assertEquals("É", nameInitials("e\u0301rico"))
+        assertEquals("ÉÁ", nameInitials("e\u0301rico a\u0301lvarez"))
+        assertEquals("É", nameInitials("✂️ e\u0301rico", maxChars = 1))
+        assertEquals("Ç", nameInitials("c\u0327elia"))
+    }
 }

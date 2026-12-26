@@ -14,6 +14,7 @@ import java.util.Locale
 private val CLIENT_LOCALE_PT_BR: Locale = Locale.forLanguageTag("pt-BR")
 private val COMBINING_DIACRITICS = Regex("\\p{InCombiningDiacriticalMarks}+")
 private val WHITESPACE = Regex("\\s+")
+internal val SEARCH_WHITESPACE = Regex("[\\s\\u00A0\\u2007\\u202F]+")
 private val SHORT_MONTHS_PT_BR = listOf(
     "jan", "fev", "mar", "abr", "mai", "jun",
     "jul", "ago", "set", "out", "nov", "dez",
@@ -50,7 +51,8 @@ internal val NEW_CLIENT_SUMMARY = ClientVisitSummary(
 
 /** Remove acentos, espaços extras e diferenças de maiúsculas para busca em pt-BR. */
 internal fun normalizeSearchText(value: String): String {
-    val decomposed = Normalizer.normalize(value.trim(), Normalizer.Form.NFD)
+    val collapsed = SEARCH_WHITESPACE.replace(value, " ").trim()
+    val decomposed = Normalizer.normalize(collapsed, Normalizer.Form.NFD)
     return COMBINING_DIACRITICS.replace(decomposed, "").lowercase(CLIENT_LOCALE_PT_BR)
 }
 
@@ -113,7 +115,7 @@ private fun isForeignPhone(trimmed: String, digits: String): Boolean =
 private fun startsWithExplicitBrazilDdi(trimmed: String, digits: String): Boolean =
     trimmed.startsWith("+") &&
         digits.startsWith("55") &&
-        trimmed.drop(1).trimStart().startsWith("55")
+        trimmed.drop(1).trimStart { it.isWhitespace() || it == '(' || it == '\u00A0' || it == '\u2007' || it == '\u202F' }.startsWith("55")
 
 /**
  * Com `+55` explícito o DDD é obrigatório (12–13 dígitos contando o `55`, ou 13–14 dígitos com
@@ -382,9 +384,9 @@ internal fun sortClientsForDisplay(clients: List<ClientEntity>): List<ClientEnti
 
 /** Filtra clientes por nome ou telefone sem diferenciar acento, maiúscula, máscara, DDI 55, zero de tronco ou 9º dígito. */
 internal fun filterClients(clients: List<ClientEntity>, query: String): List<ClientEntity> {
-    val trimmed = query.trim()
-    if (trimmed.isEmpty()) return clients
-    val normalizedQuery = normalizeSearchText(trimmed)
+    val normalizedQuery = normalizeSearchText(query)
+    if (normalizedQuery.isEmpty()) return clients
+    val trimmed = SEARCH_WHITESPACE.replace(query, " ").trim()
     val queryDigits = digitsOnly(trimmed)
     val matchByPhoneDigits = queryDigits.isNotEmpty() && normalizedQuery.none { it.isLetter() }
     return clients.filter { client ->
@@ -436,7 +438,8 @@ internal fun nameInitials(name: String, maxChars: Int = 2): String {
         return null
     }
 
-    val initials = name.trim()
+    val initials = Normalizer.normalize(name, Normalizer.Form.NFC)
+        .trim()
         .split(WHITESPACE)
         .mapNotNull { firstLetterOrDigit(it) }
     if (initials.isEmpty()) return "?"

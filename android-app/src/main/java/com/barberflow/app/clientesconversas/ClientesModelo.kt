@@ -1,6 +1,7 @@
 package com.barberflow.app.clientesconversas
 
 import com.barberflow.app.barbearia.ClientStatusLabel
+import com.barberflow.app.barbearia.SEARCH_WHITESPACE
 import com.barberflow.app.barbearia.buildClientStatuses
 import com.barberflow.app.barbearia.digitsOnly
 import com.barberflow.app.barbearia.filterClients
@@ -238,7 +239,14 @@ internal fun montarClientes(
         pessoasClientes[c.id] = pessoaCliente(c, conversas, estadoDaConversaPorId, statuses[c.id], ultimaVisita[c.id], now, zone)
     }
     val pessoasSemCadastro = semCadastroVisiveis.map {
-        pessoaSemCadastro(it, estadoDaConversaPorId.getValue(it.conversationId), marcadorDaConversa[it.conversationId], now, zone)
+        pessoaSemCadastro(
+            binding = it,
+            clienteProvisorio = it.clientId?.let { id -> clientePorId[id] }?.takeIf { c -> c.ehProvisorioDoRobo() },
+            estado = estadoDaConversaPorId.getValue(it.conversationId),
+            marcadorAbsorvido = marcadorDaConversa[it.conversationId],
+            now = now,
+            zone = zone,
+        )
     }
     val pessoaPorConversa = pessoasSemCadastro.associateBy { it.conversationIds.first() }
 
@@ -246,9 +254,11 @@ internal fun montarClientes(
     val totalComVoce = todasAsPessoas.count { !it.bloqueado && it.estado.estaComVoce }
     val totalBloqueados = todasAsPessoas.count { it.bloqueado }
 
-    val termo = busca.trim()
-    val casaBusca = construirBusca(termo, clientesDaLista)
-    fun passa(p: PessoaBase) = termo.isEmpty() || casaBusca(p)
+    val consulta = normalizeSearchText(busca)
+    val termo = SEARCH_WHITESPACE.replace(busca, " ").trim()
+    val buscando = consulta.isNotEmpty()
+    val casaBusca = construirBusca(termo, consulta, clientesDaLista)
+    fun passa(p: PessoaBase) = !buscando || casaBusca(p)
 
     val collator = Collator.getInstance(LOCALE_PT_BR).apply {
         strength = Collator.SECONDARY
@@ -287,7 +297,7 @@ internal fun montarClientes(
     val vazio = when {
         erro -> VazioClientes.ERRO
         !semLinhas -> null
-        termo.isNotEmpty() -> VazioClientes.SEM_RESULTADO
+        buscando -> VazioClientes.SEM_RESULTADO
         else -> when (filtro) {
             FiltroClientes.TODOS -> VazioClientes.TODOS
             FiltroClientes.COM_VOCE -> VazioClientes.COM_VOCE
@@ -307,7 +317,7 @@ internal fun montarClientes(
         linhas = linhas,
         vazio = vazio,
         // Com você depende das conversas: sem a leitura delas, "0 resultados" afirmaria um vazio que ninguém conferiu.
-        resultados = if (termo.isNotEmpty() && !(erro && filtro == FiltroClientes.COM_VOCE)) {
+        resultados = if (buscando && !(erro && filtro == FiltroClientes.COM_VOCE)) {
             ClientesTextos.resultadosEm(linhas.size + queEscreveram.size, nomeDoFiltro(filtro))
         } else {
             null
@@ -381,6 +391,7 @@ private fun pessoaCliente(
 
 private fun pessoaSemCadastro(
     binding: MessagingBindingEntity,
+    clienteProvisorio: ClientEntity?,
     estado: ConversaEstado,
     marcadorAbsorvido: MessagingBindingEntity?,
     now: Long,
@@ -390,6 +401,14 @@ private fun pessoaSemCadastro(
     val nome = if (rotulo.isEmpty() || rotulo.startsWith("wa:", ignoreCase = true)) CONTATO_SEM_NOME else rotulo
     val marcador = isContactPreBlock(binding)
     val ids = if (marcadorAbsorvido == null) listOf(binding.conversationId) else listOf(binding.conversationId, marcadorAbsorvido.conversationId)
+    val extrasProvisorio = if (clienteProvisorio != null) {
+        listOfNotNull(
+            clienteProvisorio.name.trim().takeIf { it.isNotEmpty() && !it.startsWith("wa:", ignoreCase = true) },
+            clienteProvisorio.phone.trim().takeIf { it.isNotEmpty() },
+        )
+    } else {
+        emptyList()
+    }
     return PessoaBase(
         chave = "w:${binding.conversationId}",
         clientId = null,
@@ -406,7 +425,8 @@ private fun pessoaSemCadastro(
         dataVisitaHoje = false,
         dataConversa = dataDaConversa(binding.lastSeenAt, now, zone),
         // O que a tela mostra ("Contato"), nunca o rótulo cru "wa:…": buscar pelo código técnico acharia quem a tela não nomeia.
-        busca = listOf(nome),
+        // Quando há cadastro provisório do robô vinculado, inclui nome e telefone dele para que "Usar esse cliente" ache a linha.
+        busca = (listOf(nome) + extrasProvisorio).distinct(),
     )
 }
 
@@ -459,10 +479,9 @@ private fun PessoaBase.paraLinha(filtro: FiltroClientes, zone: ZoneId): ClienteL
 }
 
 /** A busca: nome ou telefone do cliente (a mesma regra da tela de sempre) ou o nome de qualquer conversa dele. */
-private fun construirBusca(termo: String, clientes: List<ClientEntity>): (PessoaBase) -> Boolean {
-    if (termo.isEmpty()) return { true }
+private fun construirBusca(termo: String, consulta: String, clientes: List<ClientEntity>): (PessoaBase) -> Boolean {
+    if (consulta.isEmpty()) return { true }
     val idsQueCasam = filterClients(clientes, termo).mapTo(HashSet()) { it.id }
-    val consulta = normalizeSearchText(termo)
     val porDigitos = digitsOnly(termo).isNotEmpty() && consulta.none { it.isLetter() }
     fun rotuloCasa(rotulo: String) =
         normalizeSearchText(rotulo).contains(consulta) || (porDigitos && phoneMatchesDigitQuery(rotulo, termo))

@@ -398,4 +398,13 @@ class ConversasPresentationTest {
             summarizeConversationStates(bindings, sessions, now = t0 + PAUSE_AUTO_RESUME_MS),
         )
     }
+
+    @Test
+    fun `avatarInitial normalizes NFD decomposed accented letters before extracting initial`() {
+        assertEquals("É", avatarInitial("e\u0301rico"))
+        assertEquals("É", avatarInitial("  e\u0301lder"))
+        assertEquals("É", avatarInitial("✂️ e\u0301rico"))
+        assertEquals("Ç", avatarInitial("c\u0327arlos"))
+        assertEquals("?", avatarInitial("\u0301"))
+    }
 }

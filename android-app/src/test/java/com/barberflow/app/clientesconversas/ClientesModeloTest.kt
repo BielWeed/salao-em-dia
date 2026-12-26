@@ -773,4 +773,84 @@ class ClientesModeloTest {
         assertEquals("ontem", quandoEscreveu(at("18:00", "2026-12-31"), primeiroJan, zone))
         assertEquals("em 30 dez 2026", quandoEscreveu(at("18:00", "2026-12-30"), primeiroJan, zone))
     }
+
+    @Test
+    fun `search ignores NBSP, figure space and narrow NBSP only queries and matches collapsed spaces`() {
+        val vazioNbsp = montar(busca = "\u00A0\u2007\u202F")
+        assertEquals(48, vazioNbsp.linhas.size)
+        assertEquals(3, vazioNbsp.queEscreveram.size)
+        assertNull(vazioNbsp.resultados)
+        assertNull(vazioNbsp.vazio)
+
+        val espacosDuplos = montar(busca = "\u00A0André\u00A0\u00A0Souza\u202F")
+        assertEquals(listOf("André Souza"), nomes(espacosDuplos))
+        assertEquals("1 resultado em Todos", espacosDuplos.resultados)
+
+        val soAcento = montar(busca = "\u0301")
+        assertEquals(48, soAcento.linhas.size)
+        assertNull(soAcento.resultados)
+    }
+
+    @Test
+    fun `search finds provisional whatsapp client by client name and phone when display label differs`() {
+        val provisorioAtivo = ClientEntity(
+            id = "c-prov-ativo",
+            name = "Contato 1",
+            phone = "(34) 99877-1203",
+            source = "whatsapp",
+            nameConfirmed = false,
+        )
+        val conversaAtiva = conversa("p1", "Amanda", provisorioAtivo.id, at("09:07"))
+        val provisorioBloqueado = ClientEntity(
+            id = "c-prov-bloq",
+            name = "Contato Bloqueado",
+            phone = "(34) 99102-7744",
+            source = "whatsapp",
+            nameConfirmed = false,
+        )
+        val conversaBloqueada = conversa("p2", "wa:" + "7".repeat(20), provisorioBloqueado.id, at("08:30"), paused = true, blocked = true)
+        val clientes = listOf(cliente("André Souza", "(34) 99811-2020"), provisorioAtivo, provisorioBloqueado)
+        val conversas = listOf(conversaAtiva, conversaBloqueada)
+
+        val porNomeAtivo = montar(clientes = clientes, conversas = conversas, sessoes = emptyList(), horarios = emptyList(), busca = "Contato 1")
+        assertTrue(porNomeAtivo.linhas.isEmpty())
+        assertEquals(listOf("Amanda"), porNomeAtivo.queEscreveram.map { it.nome })
+        assertEquals("1 resultado em Todos", porNomeAtivo.resultados)
+
+        val porTelefoneAtivo = montar(clientes = clientes, conversas = conversas, sessoes = emptyList(), horarios = emptyList(), busca = "+55 34 99877-1203")
+        assertEquals(listOf("Amanda"), porTelefoneAtivo.queEscreveram.map { it.nome })
+
+        val porNomeBloqueado = montar(
+            clientes = clientes,
+            conversas = conversas,
+            sessoes = emptyList(),
+            horarios = emptyList(),
+            filtro = FiltroClientes.BLOQUEADOS,
+            busca = "Contato Bloqueado",
+        )
+        assertEquals(listOf("Contato"), nomes(porNomeBloqueado))
+        assertEquals("1 resultado em Bloqueados", porNomeBloqueado.resultados)
+
+        val porTelefoneBloqueado = montar(
+            clientes = clientes,
+            conversas = conversas,
+            sessoes = emptyList(),
+            horarios = emptyList(),
+            filtro = FiltroClientes.BLOQUEADOS,
+            busca = "34991027744",
+        )
+        assertEquals(listOf("Contato"), nomes(porTelefoneBloqueado))
+
+        // O rótulo técnico cru continua sem casar na busca.
+        val porCodigoCru = montar(
+            clientes = clientes,
+            conversas = conversas,
+            sessoes = emptyList(),
+            horarios = emptyList(),
+            filtro = FiltroClientes.BLOQUEADOS,
+            busca = "wa:777",
+        )
+        assertTrue(porCodigoCru.linhas.isEmpty())
+        assertEquals(VazioClientes.SEM_RESULTADO, porCodigoCru.vazio)
+    }
 }

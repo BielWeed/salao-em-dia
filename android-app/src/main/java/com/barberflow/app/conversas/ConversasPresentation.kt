@@ -8,6 +8,7 @@ import com.barberflow.app.messaging.ConversationDisplayState
 import com.barberflow.app.messaging.UNSUPPORTED_ANDROID_ROBOT_MESSAGE
 import com.barberflow.app.messaging.conversationDisplayState
 import com.barberflow.app.messaging.sharedClientIds
+import java.text.Normalizer
 import java.util.Locale
 
 private val CONVERSAS_LOCALE: Locale = Locale.forLanguageTag("pt-BR")
@@ -96,7 +97,7 @@ internal fun evaluateConversationsRobotSwitch(
 
 /** Extrai a inicial maiúscula (pt-BR) para o avatar circular; retorna "?" se não houver letra ou dígito. */
 internal fun avatarInitial(name: String): String {
-    val trimmed = name.trim()
+    val trimmed = Normalizer.normalize(name, Normalizer.Form.NFC).trim()
     if (trimmed.isEmpty()) return "?"
     val chosen = trimmed.firstOrNull { it.isLetterOrDigit() } ?: return "?"
     return chosen.toString().uppercase(CONVERSAS_LOCALE)

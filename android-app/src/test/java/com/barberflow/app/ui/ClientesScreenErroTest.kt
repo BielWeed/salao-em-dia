@@ -4,7 +4,9 @@ import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import com.barberflow.app.clientesconversas.ClientesTextos
+import com.barberflow.app.data.ClientEntity
 import com.barberflow.app.data.ConversationSessionEntity
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -189,5 +191,89 @@ class ClientesScreenErroTest : ClientesTelaHarness() {
         tocar(nodeWithDescription(linhaNaTela("Bruno Lima")), "Bruno Lima")
         mostra(ClientesTextos.STATUS_DESLIGADO_TEXTO, "Não deu para conferir a conversa de Bruno agora")
         naoMostra(ClientesTextos.BOTAO_DEVOLVER, "Quando ligar, Bruno continua com você até 09:58")
+    }
+
+    @Test
+    fun `undo keeps the strip visible when writing to the database fails and works once writes recover`() {
+        val segurarFaixa = CompletableDeferred<Unit>()
+        relogioDaFaixa = { segurarFaixa.await() }
+        semearElenco()
+        abrirTela()
+        clicar("Bruno Lima")
+        clicar("Bloquear")
+        clicar("Bloquear")
+        esperar("o bloqueio foi gravado") { binding(conversaBruno.conversationId)?.blocked == true }
+        esperar("a faixa apareceu") { texts().contains("Desfazer") }
+
+        val sqlDb = db.openHelper.writableDatabase
+        try {
+            sqlDb.execSQL("CREATE TRIGGER fail_mb_insert BEFORE INSERT ON messaging_bindings BEGIN SELECT RAISE(ABORT, 'falha simulada'); END")
+            sqlDb.execSQL("CREATE TRIGGER fail_mb_update BEFORE UPDATE ON messaging_bindings BEGIN SELECT RAISE(ABORT, 'falha simulada'); END")
+            clicar("Desfazer")
+            esperar("o erro da gravação chegou ao topo") { avisosDoTopo.isNotEmpty() }
+            assertEquals("com falha na escrita o bloqueio continua", true, binding(conversaBruno.conversationId)?.blocked)
+            mostra("Bruno Lima bloqueado.", "Desfazer")
+        } finally {
+            sqlDb.execSQL("DROP TRIGGER IF EXISTS fail_mb_insert")
+            sqlDb.execSQL("DROP TRIGGER IF EXISTS fail_mb_update")
+        }
+
+        clicar("Desfazer")
+        esperar("o Bruno voltou depois que a escrita voltou a funcionar") { binding(conversaBruno.conversationId)?.blocked == false }
+        esperar("a faixa saiu após desfazer com sucesso") { !texts().contains("Desfazer") }
+        naoMostra("Bruno Lima bloqueado.")
+        assertTrue("aviso de bloqueio desfeito", mensagens.contains(ClientesTextos.BLOQUEIO_DESFEITO))
+    }
+
+    @Test
+    fun `using a duplicate provisional whatsapp client finds it by client name even when display label differs`() {
+        val provisorio = ClientEntity(
+            id = "c-prov",
+            name = "Contato 1",
+            phone = "(34) 99877-1203",
+            source = "whatsapp",
+            nameConfirmed = false,
+        )
+        val conversaProvisoria = conversa("p1", "Amanda", provisorio, lastSeenAt = at("09:07"))
+        semear(listOf(andre, provisorio), listOf(conversaAndre, conversaProvisoria))
+        abrirTela()
+
+        clicar(ClientesTextos.BOTAO_NOVO_CLIENTE)
+        digitar(ClientesTextos.CAMPO_NOME, "Outro Nome")
+        digitar(ClientesTextos.CAMPO_TELEFONE, "+55 34 99877-1203")
+        clicar(ClientesTextos.ADICIONAR_CLIENTE)
+        mostra("Já existe um cliente com esse telefone: Contato 1.", ClientesTextos.USAR_ESSE_CLIENTE)
+
+        clicar(ClientesTextos.USAR_ESSE_CLIENTE)
+        esperar("voltou para a lista filtrada") { texts().contains(ClientesTextos.resultadosEm(1, ClientesTextos.FILTRO_TODOS)) }
+        assertEquals(true, filtroSelecionado("Todos"))
+        mostra("Amanda")
+        naoMostra("André Souza", ClientesTextos.SEM_RESULTADO_TITULO)
+    }
+
+    @Test
+    fun `using a duplicate blocked provisional whatsapp client switches to Bloqueados and finds it`() {
+        val provisorio = ClientEntity(
+            id = "c-prov-bloq",
+            name = "Contato Bloqueado",
+            phone = "(34) 99877-1203",
+            source = "whatsapp",
+            nameConfirmed = false,
+        )
+        val conversaProvisoria = conversa("p2", "Amanda", provisorio, paused = true, blocked = true, lastSeenAt = at("09:07"))
+        semear(listOf(andre, provisorio), listOf(conversaAndre, conversaProvisoria))
+        abrirTela()
+
+        clicar(ClientesTextos.BOTAO_NOVO_CLIENTE)
+        digitar(ClientesTextos.CAMPO_NOME, "Outro Nome")
+        digitar(ClientesTextos.CAMPO_TELEFONE, "34998771203")
+        clicar(ClientesTextos.ADICIONAR_CLIENTE)
+        mostra("Já existe um cliente com esse telefone: Contato Bloqueado.", ClientesTextos.USAR_ESSE_CLIENTE)
+
+        clicar(ClientesTextos.USAR_ESSE_CLIENTE)
+        esperar("filtrou em Bloqueados") { texts().contains(ClientesTextos.resultadosEm(1, ClientesTextos.FILTRO_BLOQUEADOS)) }
+        assertEquals(true, filtroSelecionado("Bloqueados, 1"))
+        mostra("Amanda")
+        naoMostra("André Souza", ClientesTextos.SEM_RESULTADO_TITULO)
     }
 }

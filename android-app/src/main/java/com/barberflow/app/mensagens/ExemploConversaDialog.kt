@@ -66,6 +66,7 @@ import com.barberflow.app.ui.TelaCheiaDialog
 import com.barberflow.app.ui.theme.BarberColors
 import kotlinx.coroutines.delay
 import java.time.LocalDate
+import java.time.ZoneId
 
 private val WhatsAppHeaderGreen = Color(0xFF075E54)
 private val WhatsAppAvatarBackground = Color(0xFF128C7E)
@@ -109,6 +110,7 @@ internal fun ExemploConversaDialog(
     onDismiss: () -> Unit,
     businessName: String = "",
     pixKey: String = "",
+    zone: ZoneId = ZoneId.systemDefault(),
 ) {
     val styleOptions = remember { stylePresetOptions() }
     val normalizedInitial = remember(initialStylePresetId) {
@@ -116,7 +118,7 @@ internal fun ExemploConversaDialog(
     }
     var selectedPresetId by rememberSaveable { mutableStateOf(normalizedInitial) }
 
-    val hoje = remember { LocalDate.now() }
+    val hoje = remember(zone) { LocalDate.now(zone) }
     val baloes = remember(selectedPresetId, hoje, businessName, pixKey) {
         exemploConversa(
             estilo = selectedPresetId,
