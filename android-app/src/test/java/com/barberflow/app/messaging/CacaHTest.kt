@@ -332,6 +332,156 @@ class CacaHTest : BarberWaitingTestBase() {
         assertEquals("o fluxo segue com uma resposta nova: ${sent()}", 2, sent().size)
     }
 
+    @Test fun `caca H6 - three bubble burst - deleting the third bubble while waiting still delivers the reply of the first`() = runBlocking {
+        t = clock
+        var valid = true
+        val defer = ReplyPacing { valid = false }
+        val e1 = event("h6c-e1", "Oi", t)
+        proc(pacing = defer, snapshotCurrent = { valid }).process(batch(e1))
+        assertEquals("PENDING", db.dao().outboxMessage("reply:h6c-e1")?.state)
+
+        t += 2_000L
+        valid = true
+        val e2 = event("h6c-e2", "Tudo bem?", t)
+        proc(pacing = defer, snapshotCurrent = { valid }).process(batch(e1, e2))
+        assertEquals("PENDING", db.dao().outboxMessage("reply:h6c-e1")?.state)
+        assertNull(db.dao().outboxMessage("reply:h6c-e2"))
+
+        t += 2_000L
+        valid = true
+        val e3 = event("h6c-e3", "Quero cortar", t)
+        proc(pacing = defer, snapshotCurrent = { valid }).process(batch(e1, e2, e3))
+        assertEquals("PENDING", db.dao().outboxMessage("reply:h6c-e1")?.state)
+        assertNull(db.dao().outboxMessage("reply:h6c-e2"))
+        assertNull(db.dao().outboxMessage("reply:h6c-e3"))
+        assertEquals(e3.timestamp, binding().lastProcessedAt)
+        assertTrue(sent().isEmpty())
+
+        t += 1_000L
+        val e3Deleted = OperationalEvent("h6c-e3-del", "🚫 Mensagem apagada", e3.timestamp, own = false, media = true, mediaFromBodyOnly = true)
+        val result = proc().process(batch(e1, e2, e3Deleted))
+        assertEquals("a resposta do 1o balao tem que sair: ${db.dao().outboxMessage("reply:h6c-e1")?.state}", SendResult.Sent, result)
+        assertEquals("SENT", db.dao().outboxMessage("reply:h6c-e1")?.state)
+        assertEquals(1, sent().size)
+
+        // O mesmo lote volta: a resposta nao se repete.
+        t += 1_000L
+        assertNull(proc().process(batch(e1, e2, e3Deleted)))
+        assertEquals(1, sent().size)
+    }
+
+    @Test fun `caca H6 - triple tap - deleting the third repeated option while waiting still delivers the reply of the first`() = runBlocking {
+        t = clock
+        assertEquals(SendResult.Sent, proc().process(batch(event("h6d-open", "oi", t))))
+        fake.sent.clear()
+
+        var valid = true
+        val defer = ReplyPacing { valid = false }
+        t += 2_000L
+        val e1 = event("h6d-e1", "1", t)
+        proc(pacing = defer, snapshotCurrent = { valid }).process(batch(e1))
+        assertEquals("PENDING", db.dao().outboxMessage("reply:h6d-e1")?.state)
+
+        t += 2_000L
+        valid = true
+        val e2 = event("h6d-e2", "1", t)
+        proc(pacing = defer, snapshotCurrent = { valid }).process(batch(e1, e2))
+        assertEquals("PENDING", db.dao().outboxMessage("reply:h6d-e1")?.state)
+        assertNull(db.dao().outboxMessage("reply:h6d-e2"))
+
+        t += 2_000L
+        valid = true
+        val e3 = event("h6d-e3", "1", t)
+        proc(pacing = defer, snapshotCurrent = { valid }).process(batch(e1, e2, e3))
+        assertEquals("PENDING", db.dao().outboxMessage("reply:h6d-e1")?.state)
+        assertNull(db.dao().outboxMessage("reply:h6d-e2"))
+        assertNull(db.dao().outboxMessage("reply:h6d-e3"))
+        assertEquals(e3.timestamp, binding().lastProcessedAt)
+        assertTrue(sent().isEmpty())
+
+        t += 1_000L
+        val e3Deleted = OperationalEvent("h6d-e3-del", "🚫 Mensagem apagada", e3.timestamp, own = false, media = true, mediaFromBodyOnly = true)
+        val result = proc().process(batch(e1, e2, e3Deleted))
+        assertEquals("a resposta do 1o balao tem que sair: ${db.dao().outboxMessage("reply:h6d-e1")?.state}", SendResult.Sent, result)
+        assertEquals("SENT", db.dao().outboxMessage("reply:h6d-e1")?.state)
+        assertEquals(1, sent().size)
+
+        // O mesmo lote volta: a resposta nao se repete.
+        t += 1_000L
+        assertNull(proc().process(batch(e1, e2, e3Deleted)))
+        assertEquals(1, sent().size)
+    }
+
+    @Test fun `caca H6 control - three bubble burst - deleting the third bubble after the first reply was sent sends nothing`() = runBlocking {
+        t = clock
+        val e1 = event("h6e-e1", "Oi", t)
+        val e2 = event("h6e-e2", "Tudo bem?", t + 1_000L)
+        val e3 = event("h6e-e3", "Quero cortar", t + 2_000L)
+        t += 2_000L
+        assertEquals(SendResult.Sent, proc().process(batch(e1, e2, e3)))
+        assertEquals("SENT", db.dao().outboxMessage("reply:h6e-e1")?.state)
+        assertNull(db.dao().outboxMessage("reply:h6e-e2"))
+        assertNull(db.dao().outboxMessage("reply:h6e-e3"))
+        assertEquals(e3.timestamp, binding().lastProcessedAt)
+        assertEquals(1, sent().size)
+
+        t += 1_000L
+        val e3Deleted = OperationalEvent("h6e-e3-del", "🚫 Mensagem apagada", e3.timestamp, own = false, media = true, mediaFromBodyOnly = true)
+        assertNull(proc().process(batch(e1, e2, e3Deleted)))
+        assertEquals(1, sent().size)
+    }
+
+    @Test fun `caca H6 control - three bubble burst - deleting all bubbles while waiting sends nothing`() = runBlocking {
+        t = clock
+        var valid = true
+        val defer = ReplyPacing { valid = false }
+        val e1 = event("h6f-e1", "Oi", t)
+        val e2 = event("h6f-e2", "Tudo bem?", t + 1_000L)
+        val e3 = event("h6f-e3", "Quero cortar", t + 2_000L)
+        t += 2_000L
+        proc(pacing = defer, snapshotCurrent = { valid }).process(batch(e1, e2, e3))
+        assertEquals("PENDING", db.dao().outboxMessage("reply:h6f-e1")?.state)
+        assertEquals(e3.timestamp, binding().lastProcessedAt)
+        assertTrue(sent().isEmpty())
+
+        t += 1_000L
+        val e1Deleted = OperationalEvent("h6f-e1-del", "🚫 Mensagem apagada", e1.timestamp, own = false, media = true, mediaFromBodyOnly = true)
+        val e2Deleted = OperationalEvent("h6f-e2-del", "🚫 Mensagem apagada", e2.timestamp, own = false, media = true, mediaFromBodyOnly = true)
+        val e3Deleted = OperationalEvent("h6f-e3-del", "🚫 Mensagem apagada", e3.timestamp, own = false, media = true, mediaFromBodyOnly = true)
+        assertNull(proc().process(batch(e1Deleted, e2Deleted, e3Deleted)))
+        assertTrue(sent().isEmpty())
+    }
+
+    @Test fun `caca H6 control - three bubble burst - the third one moved the conversation and was deleted - the old prompt never comes back`() = runBlocking {
+        t = clock
+        assertEquals(SendResult.Sent, proc().process(batch(event("h6g-open", "oi", t))))
+        fake.sent.clear()
+        var valid = true
+        val defer = ReplyPacing { valid = false }
+        t += 2_000L
+        val e1 = event("h6g-e1", "abc", t)
+        proc(pacing = defer, snapshotCurrent = { valid }).process(batch(e1))
+        assertEquals("PENDING", db.dao().outboxMessage("reply:h6g-e1")?.state)
+
+        t += 2_000L
+        valid = true
+        val e2 = event("h6g-e2", "abc", t)
+        proc(pacing = defer, snapshotCurrent = { valid }).process(batch(e1, e2))
+        assertNull(db.dao().outboxMessage("reply:h6g-e2"))
+
+        t += 2_000L
+        valid = true
+        val e3 = event("h6g-e3", "1", t)
+        proc(pacing = defer, snapshotCurrent = { valid }).process(batch(e1, e2, e3))
+        assertEquals("CANCELLED", db.dao().outboxMessage("reply:h6g-e1")?.state)
+        assertEquals("PENDING", db.dao().outboxMessage("reply:h6g-e3")?.state)
+
+        t += 1_000L
+        val e3Deleted = OperationalEvent("h6g-e3-del", "🚫 Mensagem apagada", e3.timestamp, own = false, media = true, mediaFromBodyOnly = true)
+        assertNull(proc().process(batch(e1, e2, e3Deleted)))
+        assertTrue("o menu antigo nao pode voltar: ${sent()}", sent().isEmpty())
+    }
+
     // ---------- H7: confirmacao de horario ja gravado cancelada sem avisar a dona ----------
 
     @Test fun `caca H7 - global hourly limit during the wait - the booked slot confirmation that is cancelled warns the owner`() = runBlocking {
