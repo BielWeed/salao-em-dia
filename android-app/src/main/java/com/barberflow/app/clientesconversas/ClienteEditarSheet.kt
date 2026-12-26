@@ -70,6 +70,7 @@ import com.barberflow.app.screens.CLIENT_DELETED_ERROR_MESSAGE
 import com.barberflow.app.screens.ScreenHost
 import com.barberflow.app.screens.canDismissClientesSheet
 import com.barberflow.app.screens.clientesNowEpochMs
+import com.barberflow.app.screens.limitCatalogName
 import com.barberflow.app.screens.mergeEditedClient
 import com.barberflow.app.ui.FeedbackNotice
 import com.barberflow.app.ui.FolhaSemVoltarProprio
@@ -203,7 +204,7 @@ internal fun ClienteEditarSheet(
     }
 
     fun salvar() {
-        val nomeLimpo = nome.trim()
+        val nomeLimpo = limitCatalogName(nome).trim()
         val telefoneLimpo = telefone.trim()
         val nomeOk = nomeLimpo.isNotEmpty()
         val telefoneOk = isValidClientPhone(telefoneLimpo)
@@ -251,7 +252,7 @@ internal fun ClienteEditarSheet(
     }
 
     fun salvarConferindoTelefone() {
-        val nomeLimpo = nome.trim()
+        val nomeLimpo = limitCatalogName(nome).trim()
         val telefoneLimpo = telefone.trim()
         val nomeOk = nomeLimpo.isNotEmpty()
         val telefoneOk = isValidClientPhone(telefoneLimpo)
@@ -307,8 +308,9 @@ internal fun ClienteEditarSheet(
                 onValueChange = {
                     salvandoAcao = null
                     salvandoAlvoId = null
-                    nome = it
-                    if (erroNome && it.isNotBlank()) erroNome = false
+                    val sanitized = limitCatalogName(it)
+                    nome = sanitized
+                    if (erroNome && sanitized.isNotBlank()) erroNome = false
                     erro = null
                 },
                 readOnly = host.busy,

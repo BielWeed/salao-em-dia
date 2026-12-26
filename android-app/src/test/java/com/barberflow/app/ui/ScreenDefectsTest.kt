@@ -1350,4 +1350,45 @@ class ScreenDefectsTest : ShellHarness() {
         }
         assertEquals(expected.toJson(), out.toString(Charsets.UTF_8.name()))
     }
+
+    @Test(timeout = 30_000)
+    fun `Funcionamento opens without blocking on operationalLock and loads diagnostic and dismissed warning on IO`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        preparaTrava(context, semAnimacao = true)
+        val settings = MessagingSettings(context)
+        val warning = "Confirmação gravada para Ana não foi enviada."
+        val holdLock = CountDownLatch(1)
+        val lockAcquired = CountDownLatch(1)
+        var locker: Thread? = null
+        try {
+            settings.clearLocalData()
+            settings.recordDismissedConfirmationWarning(warning, System.currentTimeMillis() - 60_000L)
+            settings.recordOperationalResult(com.barberflow.app.messaging.SendResult.Sent)
+
+            locker = thread(start = true) {
+                settings.underOperationalLock {
+                    lockAcquired.countDown()
+                    holdLock.segura()
+                }
+            }
+            assertTrue("thread de fundo deve segurar operationalLock", lockAcquired.await(10, TimeUnit.SECONDS))
+
+            // Sem o fix, a composição inicial leria dismissedConfirmationWarnings na Main Thread e travaria até a trava vencer.
+            val activity = launch(AppNavigationState().navigate(Destination.InstalacaoItem(InstallItem.FUNCIONAMENTO)))
+            activity.shows("Como está o robô", "Último aviso do robô", "Nenhum aviso até agora.")
+            activity.doesNotShow(warning)
+            confereTrava()
+
+            holdLock.countDown()
+            locker.join(10_000)
+            locker = null
+
+            activity.shows(warning, "O robô respondeu a última mensagem.")
+            confereTrava()
+        } finally {
+            holdLock.countDown()
+            locker?.join(10_000)
+            settings.clearLocalData()
+        }
+    }
 }

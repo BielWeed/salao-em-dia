@@ -99,10 +99,10 @@ internal fun FuncionamentoPanel(
 
     val robot by rememberRobotStatus(db)
     var health by remember(db) { mutableStateOf(InstallationHealth()) }
-    var lastDiagnostic by remember(settings) { mutableStateOf(settings.lastDiagnostic) }
-    var lastDiagnosticAt by remember(settings) { mutableStateOf(settings.lastDiagnosticAt) }
+    var lastDiagnostic by remember(settings) { mutableStateOf("Nenhum evento") }
+    var lastDiagnosticAt by remember(settings) { mutableStateOf(0L) }
     var dismissedWarnings by remember(settings) {
-        mutableStateOf<List<DismissedConfirmationWarning>>(settings.dismissedConfirmationWarnings)
+        mutableStateOf<List<DismissedConfirmationWarning>>(emptyList())
     }
     var diagnosticNowMs by remember { mutableStateOf(System.currentTimeMillis()) }
     var stoppedWithoutWarning by remember { mutableStateOf<StoppedWithoutWarningCounts?>(null) }

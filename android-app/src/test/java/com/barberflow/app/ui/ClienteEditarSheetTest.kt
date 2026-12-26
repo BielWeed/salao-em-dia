@@ -332,4 +332,42 @@ class ClienteEditarSheetTest : ClientesSheetHarness() {
             textoRemocaoRecusada(PodeRemover.TemFuturo(jan5Utc), ZoneId.of("UTC"), edge),
         )
     }
+
+    @Test
+    fun `new client sanitizes line breaks and tabs and keeps blank line breaks invalid`() {
+        abrir(null)
+        digitar("Nome", "\n\t\r")
+        assertEquals(" ", valorDoCampo("Nome"))
+        clicar("Adicionar cliente")
+        mostra("Informe o nome do cliente.")
+        assertTrue("nome só com quebra de linha não pode gravar", clientesDoBanco().isEmpty())
+
+        digitar("Nome", "Maria\nClara\tSilva")
+        assertEquals("Maria Clara Silva", valorDoCampo("Nome"))
+        clicar("Adicionar cliente")
+        esperar("gravou o nome em linha única") { clientesDoBanco().any { it.name == "Maria Clara Silva" } }
+        esperar("a folha fechou") { !aberta }
+    }
+
+    @Test
+    fun `name field caps at 120 chars without splitting surrogate pair emoji`() {
+        abrir(null)
+        val truncadoAntesDoEmoji = "a".repeat(119) + "😀"
+        digitar("Nome", truncadoAntesDoEmoji)
+        val esperadoSemSurrogate = "a".repeat(119)
+        assertEquals(esperadoSemSurrogate, valorDoCampo("Nome"))
+        assertFalse(
+            "não pode deixar high surrogate solto no fim",
+            valorDoCampo("Nome").last().isHighSurrogate(),
+        )
+
+        val comEmojiInteiro = "a".repeat(118) + "😀"
+        digitar("Nome", comEmojiInteiro)
+        assertEquals(comEmojiInteiro, valorDoCampo("Nome"))
+
+        digitar("Nome", truncadoAntesDoEmoji)
+        clicar("Adicionar cliente")
+        esperar("gravou com limite sem partir emoji") { clientesDoBanco().any { it.name == esperadoSemSurrogate } }
+        esperar("a folha fechou") { !aberta }
+    }
 }

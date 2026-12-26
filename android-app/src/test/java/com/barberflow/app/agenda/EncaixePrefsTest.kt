@@ -12,6 +12,7 @@ import androidx.activity.compose.setContent
 import androidx.compose.material3.Button
 import androidx.compose.material3.Text
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.SideEffect
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.InternalComposeUiApi
 import androidx.compose.ui.node.RootForTest
@@ -24,6 +25,7 @@ import androidx.test.core.app.ApplicationProvider
 import com.barberflow.app.ui.FreshSandboxRunner
 import com.barberflow.app.ui.theme.BarberTheme
 import org.junit.After
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -33,15 +35,27 @@ import org.robolectric.Shadows.shadowOf
 import org.robolectric.android.controller.ActivityController
 import org.robolectric.annotation.Config
 import java.time.Duration
+import java.util.Collections
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 
 private class ToggleableCommitPrefs(
     private val delegate: SharedPreferences,
-    var failCommit: Boolean = true,
+    @Volatile var failCommit: Boolean = true,
 ) : SharedPreferences by delegate {
+    val commitCalls = AtomicInteger(0)
+    val commitOnMainThread = AtomicBoolean(false)
+    val committedValues: MutableList<Boolean> = Collections.synchronizedList(mutableListOf())
+    @Volatile var beforeCommitHook: ((Boolean) -> Unit)? = null
+
     override fun edit(): SharedPreferences.Editor {
         val realEditor = delegate.edit()
+        var pendingBoolean: Boolean? = null
         return object : SharedPreferences.Editor by realEditor {
             override fun putBoolean(key: String?, value: Boolean): SharedPreferences.Editor {
+                if (key == "permitir_encaixe") pendingBoolean = value
                 if (!failCommit) realEditor.putBoolean(key, value)
                 return this
             }
@@ -56,7 +70,17 @@ private class ToggleableCommitPrefs(
                 return this
             }
 
-            override fun commit(): Boolean = if (failCommit) false else realEditor.commit()
+            override fun commit(): Boolean {
+                if (Thread.currentThread() === Looper.getMainLooper().thread) {
+                    commitOnMainThread.set(true)
+                }
+                val value = pendingBoolean
+                if (value != null) beforeCommitHook?.invoke(value)
+                val ok = if (failCommit) false else realEditor.commit()
+                if (ok && value != null) committedValues += value
+                commitCalls.incrementAndGet()
+                return ok
+            }
         }
     }
 }
@@ -76,6 +100,7 @@ class EncaixePrefsTestActivity : ComponentActivity() {
             BarberTheme {
                 CompositionLocalProvider(LocalContext provides provided) {
                     val (permitir, setPermitir) = rememberPermitirEncaixeControl()
+                    SideEffect { onStateChange?.invoke(permitir) }
                     Button(onClick = { setPermitir(!permitir) }) {
                         Text(if (permitir) "ENCAIXE_LIGADO" else "ENCAIXE_DESLIGADO")
                     }
@@ -86,6 +111,7 @@ class EncaixePrefsTestActivity : ComponentActivity() {
 
     companion object {
         var testContext: Context? = null
+        var onStateChange: ((Boolean) -> Unit)? = null
     }
 }
 
@@ -100,7 +126,17 @@ class EncaixePrefsTest {
         controller?.let { runCatching { it.pause().stop().destroy() } }
         controller = null
         EncaixePrefsTestActivity.testContext = null
+        EncaixePrefsTestActivity.onStateChange = null
         limparPermitirEncaixe(appContext)
+    }
+
+    private fun awaitCondition(description: String, condition: () -> Boolean) {
+        var tries = 0
+        while (!condition() && tries++ < 200) {
+            Thread.sleep(25)
+            settle()
+        }
+        assertTrue(description, condition())
     }
 
     private fun settle() {
@@ -191,15 +227,122 @@ class EncaixePrefsTest {
 
         assertTrue("Estado inicial deve ser ligado; tem ${texts(activity)}", "ENCAIXE_LIGADO" in texts(activity))
 
-        // Com commit() retornando false, a tela NÃO pode alternar para desligado.
+        // Com commit() retornando false (em Dispatchers.IO), a tela reverte para o valor realmente salvo.
         click(activity, "ENCAIXE_LIGADO")
-        assertTrue("Tela deve continuar mostrando o valor realmente salvo; tem ${texts(activity)}", "ENCAIXE_LIGADO" in texts(activity))
-        assertFalse("ENCAIXE_DESLIGADO" in texts(activity))
+        awaitCondition("commit() deve ser chamado ao alternar") { controlledPrefs.commitCalls.get() == 1 }
+        awaitCondition("Tela deve voltar para o valor realmente salvo") {
+            "ENCAIXE_LIGADO" in texts(activity) && "ENCAIXE_DESLIGADO" !in texts(activity)
+        }
+        assertFalse("commit() não deve rodar na Main Thread", controlledPrefs.commitOnMainThread.get())
+        assertTrue(permitirEncaixe(appContext))
 
-        // Quando commit() passa a ter sucesso, a tela atualiza para desligado.
+        // Quando commit() passa a ter sucesso, a tela atualiza para desligado e grava fora da Main Thread.
         controlledPrefs.failCommit = false
         click(activity, "ENCAIXE_LIGADO")
-        assertTrue("Após commit() bem-sucedido, tela deve mostrar desligado; tem ${texts(activity)}", "ENCAIXE_DESLIGADO" in texts(activity))
+        awaitCondition("segundo commit() deve ser chamado") { controlledPrefs.commitCalls.get() == 2 }
+        awaitCondition("Após commit() bem-sucedido, tela deve mostrar desligado") {
+            "ENCAIXE_DESLIGADO" in texts(activity) && "ENCAIXE_LIGADO" !in texts(activity)
+        }
+        assertFalse("commit() não deve rodar na Main Thread", controlledPrefs.commitOnMainThread.get())
         assertFalse(permitirEncaixe(appContext))
+    }
+
+    @Test(timeout = 30_000)
+    fun `rememberPermitirEncaixeControl prevents flash back when toggling rapidly with slow commit`() {
+        val realPrefs = appContext.getSharedPreferences("barber_flow_agenda", Context.MODE_PRIVATE)
+        realPrefs.edit().clear().putBoolean("permitir_encaixe", false).commit()
+        val controlledPrefs = ToggleableCommitPrefs(realPrefs, failCommit = false)
+        val firstCommitEntered = CountDownLatch(1)
+        val releaseFirstCommit = CountDownLatch(1)
+        val attempts = AtomicInteger(0)
+        val observedAfterSecondClick = Collections.synchronizedList(mutableListOf<Boolean>())
+        controlledPrefs.beforeCommitHook = {
+            if (attempts.incrementAndGet() == 1) {
+                firstCommitEntered.countDown()
+                check(releaseFirstCommit.await(10, TimeUnit.SECONDS)) { "first commit latch timed out" }
+            }
+        }
+        EncaixePrefsTestActivity.testContext = wrapContextWithPrefs(appContext, controlledPrefs)
+        EncaixePrefsTestActivity.onStateChange = { value -> observedAfterSecondClick += value }
+
+        try {
+            val started = Robolectric.buildActivity(EncaixePrefsTestActivity::class.java).setup()
+            controller = started
+            settle()
+            val activity = started.get()
+
+            assertTrue("Estado inicial deve ser desligado; tem ${texts(activity)}", "ENCAIXE_DESLIGADO" in texts(activity))
+
+            // 1º toque (false -> true): entra no commit() em IO e fica segurado.
+            click(activity, "ENCAIXE_DESLIGADO")
+            assertTrue("1º commit() deve iniciar em background", firstCommitEntered.await(10, TimeUnit.SECONDS))
+            assertTrue("Resposta imediata ao 1º toque", "ENCAIXE_LIGADO" in texts(activity))
+
+            // 2º toque (true -> false) enquanto o 1º commit() ainda está em curso.
+            click(activity, "ENCAIXE_LIGADO")
+            assertTrue("Resposta imediata ao 2º toque", "ENCAIXE_DESLIGADO" in texts(activity))
+            observedAfterSecondClick.clear()
+
+            releaseFirstCommit.countDown()
+            awaitCondition("Os dois commits devem concluir em ordem") { controlledPrefs.commitCalls.get() == 2 }
+            awaitCondition("Tela final deve permanecer desligada") {
+                "ENCAIXE_DESLIGADO" in texts(activity) && "ENCAIXE_LIGADO" !in texts(activity)
+            }
+            assertFalse("commit() não deve rodar na Main Thread", controlledPrefs.commitOnMainThread.get())
+            assertEquals(listOf(true, false), controlledPrefs.committedValues.toList())
+            assertTrue(
+                "Não pode haver flash de volta para true após o 2º toque; observou $observedAfterSecondClick",
+                observedAfterSecondClick.none { it },
+            )
+            assertFalse(permitirEncaixe(appContext))
+        } finally {
+            releaseFirstCommit.countDown()
+            controlledPrefs.beforeCommitHook = null
+        }
+    }
+
+    @Test(timeout = 30_000)
+    fun `rememberPermitirEncaixeControl skips intermediate writes while previous commit is in flight`() {
+        val realPrefs = appContext.getSharedPreferences("barber_flow_agenda", Context.MODE_PRIVATE)
+        realPrefs.edit().clear().commit()
+        val controlledPrefs = ToggleableCommitPrefs(realPrefs, failCommit = false)
+        val firstCommitEntered = CountDownLatch(1)
+        val releaseFirstCommit = CountDownLatch(1)
+        val attempts = AtomicInteger(0)
+        controlledPrefs.beforeCommitHook = {
+            if (attempts.incrementAndGet() == 1) {
+                firstCommitEntered.countDown()
+                check(releaseFirstCommit.await(10, TimeUnit.SECONDS)) { "first commit latch timed out" }
+            }
+        }
+        EncaixePrefsTestActivity.testContext = wrapContextWithPrefs(appContext, controlledPrefs)
+
+        try {
+            val started = Robolectric.buildActivity(EncaixePrefsTestActivity::class.java).setup()
+            controller = started
+            settle()
+            val activity = started.get()
+
+            assertTrue("ENCAIXE_LIGADO" in texts(activity))
+
+            // Toque 1: true -> false (segurado no commit()).
+            click(activity, "ENCAIXE_LIGADO")
+            assertTrue("1º commit() deve iniciar em background", firstCommitEntered.await(10, TimeUnit.SECONDS))
+            // Toque 2 (intermediário -> true) e toque 3 (final -> false) enquanto o 1º ainda não acabou.
+            click(activity, "ENCAIXE_DESLIGADO")
+            click(activity, "ENCAIXE_LIGADO")
+
+            releaseFirstCommit.countDown()
+            awaitCondition("Apenas o 1º e o último commit devem gravar") { controlledPrefs.commitCalls.get() == 2 }
+            awaitCondition("Tela final deve ficar desligada") {
+                "ENCAIXE_DESLIGADO" in texts(activity) && "ENCAIXE_LIGADO" !in texts(activity)
+            }
+            assertFalse("commit() não deve rodar na Main Thread", controlledPrefs.commitOnMainThread.get())
+            assertEquals(listOf(false, false), controlledPrefs.committedValues.toList())
+            assertFalse(permitirEncaixe(appContext))
+        } finally {
+            releaseFirstCommit.countDown()
+            controlledPrefs.beforeCommitHook = null
+        }
     }
 }
