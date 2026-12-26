@@ -161,10 +161,16 @@ internal object RegisterCsvReader {
             if (mode == Mode.DETECTING) {
                 val clean = stripRawBom(rawLine)
                 if (clean.isEmpty()) return true
+                // trim() removeria '\t' (whitespace), impedindo reconhecer "sep=\t".
+                val normalized = clean.trimStart().trimEnd(' ').lowercase(Locale.ROOT)
+                if (normalized == "sep=," || normalized == "sep=;" || normalized == "sep=\t") {
+                    return true
+                }
                 val detected = detectDelimiter(clean)
                 delimiter = detected
                 if (detected != null) {
-                    val headerCells = parseCsvLine(clean, detected).map { it.trim().lowercase(Locale.ROOT) }
+                    val headerCells = parseCsvLine(clean, detected)?.map { it.trim().lowercase(Locale.ROOT) }
+                        ?: return false
                     val primary = headerCells.indices.filter { headerCells[it] == "codigo_ativacao" }
                     val fallback = headerCells.indices.filter { headerCells[it] == "token" }
                     when {
@@ -294,7 +300,7 @@ internal object RegisterCsvReader {
         private fun processHeaderlessLine(text: String): Boolean {
             val delim = delimiter
             if (delim != null) {
-                val cells = parseCsvLine(text, delim)
+                val cells = parseCsvLine(text, delim) ?: return false
                 if (cells.size >= KEY_VAULT_MIN_COLUMNS) {
                     val candidate = cells[KEY_VAULT_TOKEN_COLUMN_INDEX].trim()
                     if (candidate.length > MAX_TOKEN_CHARS) {
@@ -362,7 +368,7 @@ internal object RegisterCsvReader {
         }
     }
 
-    private fun parseCsvLine(line: String, delimiter: Char): List<String> {
+    private fun parseCsvLine(line: String, delimiter: Char): List<String>? {
         val cells = ArrayList<String>()
         val cell = StringBuilder()
         var inQuotes = false
@@ -400,6 +406,11 @@ internal object RegisterCsvReader {
             }
             i++
         }
+        if (pendingQuote) {
+            inQuotes = false
+            pendingQuote = false
+        }
+        if (inQuotes) return null
         cells.add(cell.toString())
         return cells
     }

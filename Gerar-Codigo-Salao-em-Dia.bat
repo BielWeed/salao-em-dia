@@ -178,6 +178,7 @@ set "DEVICE_CODE="
 set /p "DEVICE_CODE=Cole aqui o codigo do aparelho que o cliente mandou e aperte Enter: "
 if not defined DEVICE_CODE goto :invalid_code
 set "DEVICE_CODE=%DEVICE_CODE:"=%"
+if not defined DEVICE_CODE goto :invalid_code
 set "DEVICE_CODE=%DEVICE_CODE:\=%"
 if not defined DEVICE_CODE goto :invalid_code
 if "%DEVICE_CODE:~0,1%"=="-" goto :invalid_code_flag

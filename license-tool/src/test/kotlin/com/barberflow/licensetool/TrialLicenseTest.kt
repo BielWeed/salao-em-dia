@@ -553,6 +553,46 @@ class TrialLicenseTest {
         assertEquals(TrialHistory.Unknown, vaultOf(unclosed).previousTrials(deviceA))
     }
 
+    @Test
+    fun reader_respectsSepDirectiveAndRejectsUnclosedQuoteInHeaderless() {
+        val forged = trialToken(deviceA, Instant.parse("2026-12-18T12:00:00Z"))
+        val real = trialToken(deviceA, jan)
+
+        val sepComma = registerFile("leitor-sep-comma")
+        sepComma.writeText(
+            "sep=,\r\n${KeyVault.CSV_HEADER}\r\n" +
+                "2026-12-10T12:00:00Z,$forged,COD,lic-1,$real,teste,\r\n",
+            Charsets.UTF_8,
+        )
+        assertEquals(TrialHistory.Found(latestIssuedAt = jan, count = 1), vaultOf(sepComma).previousTrials(deviceA))
+
+        val sepSemi = registerFile("leitor-sep-semi")
+        sepSemi.writeText(
+            "\uFEFFsep=;\r\ndata;cliente;token\r\n2026-12-10;\"$forged\";$real\r\n",
+            Charsets.UTF_8,
+        )
+        assertEquals(TrialHistory.Found(latestIssuedAt = jan, count = 1), vaultOf(sepSemi).previousTrials(deviceA))
+
+        val sepTab = registerFile("leitor-sep-tab")
+        sepTab.writeText(
+            "SEP=\t\r\ndata\tcliente\ttoken\r\n2026-12-10\t$forged\t\r\n",
+            Charsets.UTF_8,
+        )
+        assertEquals(TrialHistory.None, vaultOf(sepTab).previousTrials(deviceA))
+
+        val headerlessUnclosed = registerFile("leitor-hl-aspa")
+        headerlessUnclosed.writeText("a,b\n2026-12-10,\"sem-fechar,c\n", Charsets.UTF_8)
+        assertEquals(TrialHistory.Unknown, vaultOf(headerlessUnclosed).previousTrials(deviceA))
+
+        val headerlessTrailingQuote = registerFile("leitor-hl-aspa-dupla")
+        headerlessTrailingQuote.writeText("a,b\n2026-12-10,\"sem-fechar\"\"\n", Charsets.UTF_8)
+        assertEquals(TrialHistory.Unknown, vaultOf(headerlessTrailingQuote).previousTrials(deviceA))
+
+        val headerlessClosedAtEol = registerFile("leitor-hl-aspa-fechada")
+        headerlessClosedAtEol.writeText("a,b\n\"$real\",\"ok\"\n", Charsets.UTF_8)
+        assertEquals(TrialHistory.Found(latestIssuedAt = jan, count = 1), vaultOf(headerlessClosedAtEol).previousTrials(deviceA))
+    }
+
     // ---------------------------------------------------------------- apoio
 
     private class Run(val code: Int, val out: String, val err: String)

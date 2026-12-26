@@ -44,7 +44,6 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 import java.time.*
 import java.time.format.DateTimeFormatter
@@ -459,6 +458,7 @@ fun TeamSchedulePanel(
             }
         }
     }
+    val busyNow by rememberUpdatedState(busy)
     LaunchedEffect(
         hoursLoaded,
         busy,
@@ -478,11 +478,13 @@ fun TeamSchedulePanel(
                 savingDraftFailureSeq = executionFailureSeq
             } else if (executionFailureSeq != savingDraftFailureSeq) {
                 // Pode ter perdido a confirmação no giro (QUESTION_LOST_NOTICE), falhado, ou salvo com aviso (savedOrWarn).
+                val selectedNow = selected
+                val failureSeqNow = savingDraftFailureSeq
                 val committed = try {
                     withContext(Dispatchers.IO) {
-                        val storedHours = db.dao().workingHours().first()
+                        val storedHours = db.dao().allWorkingHours()
                         if (replacingTokenNow != null) {
-                            selected.isNotEmpty() && isReplacingDraftSaveComplete(storedHours, selected, replacingTokenNow)
+                            selectedNow.isNotEmpty() && isReplacingDraftSaveComplete(storedHours, selectedNow, replacingTokenNow)
                         } else {
                             val expected = draftSigNow?.split('|')?.filter { it.isNotEmpty() }.orEmpty()
                             val existingSnapshots = storedHours.mapTo(HashSet()) { workingHoursSnapshot(it) }
@@ -494,8 +496,15 @@ fun TeamSchedulePanel(
                 } catch (_: Exception) {
                     false
                 }
-                if (savingReplacingToken == replacingTokenNow && savingDraftSignature == draftSigNow) {
-                    if (committed && selected.isNotEmpty()) workingDraftSaved() else if (!committed) clearSavingDraft()
+                if (
+                    !busyNow &&
+                    savingDraftFailureSeq == failureSeqNow &&
+                    selected == selectedNow &&
+                    selectedNow.isNotEmpty() &&
+                    savingReplacingToken == replacingTokenNow &&
+                    savingDraftSignature == draftSigNow
+                ) {
+                    if (committed) workingDraftSaved() else clearSavingDraft()
                 }
                 return@LaunchedEffect
             }
@@ -524,9 +533,11 @@ fun TeamSchedulePanel(
             savingBlockFailureSeq = executionFailureSeq
         } else if (executionFailureSeq != savingBlockFailureSeq) {
             // Pode ter perdido a confirmação no giro (QUESTION_LOST_NOTICE), falhado, ou salvo lançando BLOCK_SAVED_NOTICE.
+            val selectedNow = selected
+            val failureSeqNow = savingBlockFailureSeq
             val committed = try {
                 withContext(Dispatchers.IO) {
-                    db.dao().timeBlocks().first().any {
+                    db.dao().allTimeBlocks().any {
                         "${it.professionalId}:${it.startsAtEpochMs}:${it.endsAtEpochMs}" == signature
                     }
                 }
@@ -535,7 +546,13 @@ fun TeamSchedulePanel(
             } catch (_: Exception) {
                 false
             }
-            if (savingBlockSignature == signature) {
+            if (
+                !busyNow &&
+                savingBlockFailureSeq == failureSeqNow &&
+                selected == selectedNow &&
+                selectedNow.isNotEmpty() &&
+                savingBlockSignature == signature
+            ) {
                 if (committed) resetBlockDraft() else savingBlockSignature = null
             }
         }

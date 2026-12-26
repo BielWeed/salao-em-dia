@@ -224,6 +224,23 @@ class PaidBatScriptTest {
         assertFalse(env.registerFile.exists())
     }
 
+    @Test
+    fun run_quotesOnlyAsDeviceCodeAreRejectedWithoutCallingTool() {
+        val env = windowsEnv()
+        for (option in listOf("1", "2", "3")) {
+            for (input in listOf("\"\"", "\"")) {
+                val result = env.run(option, input)
+                assertEquals("opção $option com '$input' deve falhar com 2", 2, result.exit)
+                assertTrue(
+                    "opção $option com '$input' deve cair em :invalid_code: ${result.output}",
+                    result.output.contains("Nao recebi nenhum codigo"),
+                )
+                assertFalse("opção $option com '$input' nunca pode gerar token: ${result.output}", result.hasToken())
+            }
+        }
+        assertFalse(env.registerFile.exists())
+    }
+
     // ---------------------------------------------------------------- apoio
 
     private fun batText(): String = String(batFile.readBytes(), Charsets.US_ASCII)

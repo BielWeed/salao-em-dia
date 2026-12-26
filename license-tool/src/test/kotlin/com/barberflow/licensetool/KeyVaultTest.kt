@@ -11,6 +11,7 @@ import java.nio.file.attribute.AclEntryPermission
 import java.nio.file.attribute.AclFileAttributeView
 import java.nio.file.attribute.PosixFileAttributeView
 import java.nio.file.attribute.PosixFilePermissions
+import java.nio.file.attribute.UserPrincipalNotFoundException
 import java.security.KeyFactory
 import java.security.MessageDigest
 import java.security.Signature
@@ -450,7 +451,11 @@ class KeyVaultTest {
             val dirView = Files.getFileAttributeView(dir.toPath(), AclFileAttributeView::class.java)
             val fileView = Files.getFileAttributeView(pkFile.toPath(), AclFileAttributeView::class.java)
             val currentUser = System.getProperty("user.name")?.takeIf { it.isNotBlank() }?.let {
-                dir.toPath().fileSystem.userPrincipalLookupService.lookupPrincipalByName(it)
+                try {
+                    dir.toPath().fileSystem.userPrincipalLookupService.lookupPrincipalByName(it)
+                } catch (_: UserPrincipalNotFoundException) {
+                    null
+                }
             }
             val allowedDir = setOfNotNull(dirView.owner, currentUser)
             val allowedFile = setOfNotNull(fileView.owner, currentUser)

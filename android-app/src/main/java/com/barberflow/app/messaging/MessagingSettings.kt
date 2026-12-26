@@ -350,7 +350,7 @@ class MessagingSettings internal constructor(
         message: String,
         atEpochMs: Long = now(),
         warnedOutboxIds: Collection<String> = emptyList(),
-    ): Unit = synchronized(operationalLock) {
+    ): Boolean = synchronized(operationalLock) {
         storeDismissedConfirmationWarningLocked(message, atEpochMs, warnedOutboxIds)
     }
 

@@ -134,11 +134,20 @@ val releaseDir: java.io.File? = providers.environmentVariable("SALAO_EM_DIA_RELE
         dir
     }
 val releaseProps: java.io.File? = releaseDir?.resolve("keystore.properties")?.takeIf { it.isFile }
-val releaseStoreFile: java.io.File? = releaseProps?.let { props ->
-    val storeFileRaw = Properties().apply { props.inputStream().use { load(it) } }
-        .getProperty("storeFile", "release.keystore")
+val releaseSigningProps: Properties? = releaseProps?.let { props ->
+    Properties().apply { props.inputStream().use { load(it) } }
+}
+val releaseStoreFile: java.io.File? = releaseSigningProps?.let { props ->
+    val storeFileRaw = props.getProperty("storeFile", "release.keystore")
     val store = releaseDir!!.resolve(storeFileRaw)
     if (isBarberFlowPath(storeFileRaw, store)) throw GradleException(barberFlowKeysMessage)
+    val missingKeys = listOf("storePassword", "keyAlias", "keyPassword")
+        .filter { props.getProperty(it).isNullOrBlank() }
+    if (missingKeys.isNotEmpty()) {
+        throw GradleException(
+            "keystore.properties está sem o(s) campo(s) obrigatório(s): ${missingKeys.joinToString(", ")}.",
+        )
+    }
     store
 }
 val hasReleaseSigning = releaseStoreFile?.isFile == true
@@ -236,10 +245,10 @@ android {
     }
     buildFeatures { compose = true; buildConfig = true }
     if (hasReleaseSigning) {
-        val props = Properties().apply { releaseProps!!.inputStream().use { load(it) } }
+        val props = releaseSigningProps!!
         signingConfigs {
             create("release") {
-                storeFile = releaseDir!!.resolve(props.getProperty("storeFile", "release.keystore"))
+                storeFile = releaseStoreFile!!
                 storePassword = props.getProperty("storePassword")
                 keyAlias = props.getProperty("keyAlias")
                 keyPassword = props.getProperty("keyPassword")

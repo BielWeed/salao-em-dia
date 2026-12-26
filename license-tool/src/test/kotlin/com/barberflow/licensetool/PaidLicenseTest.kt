@@ -764,6 +764,67 @@ class PaidLicenseTest {
         assertEquals(PaidHistory.Unreadable, PaidRegisterReader.read(unclosed.toPath(), deviceA))
     }
 
+    @Test
+    fun paidReader_respectsSepDirectiveAndRejectsUnclosedQuoteInHeaderless() {
+        val forgedLifetime = issuerAt(noon).issue(deviceA)
+        val realMonthly = issuerAt(noon).issuePaid(deviceA, 1).token
+        val realExpiry = Instant.parse("2027-01-20T02:59:59Z")
+
+        val sepComma = File(File(tempFolder.root, "pago-sep-comma").apply { mkdirs() }, KeyVault.REGISTER_FILE)
+        sepComma.writeText(
+            "sep=,\r\n${KeyVault.CSV_HEADER}\r\n" +
+                "2026-12-19T15:30:00Z,$forgedLifetime,COD,lic-1,$realMonthly,mensal,$realExpiry\r\n",
+            Charsets.UTF_8,
+        )
+        assertEquals(
+            PaidHistory.Loaded(latestPaidExpiresAt = realExpiry, hasLifetime = false),
+            PaidRegisterReader.read(sepComma.toPath(), deviceA),
+        )
+
+        val sepSemi = File(File(tempFolder.root, "pago-sep-semi").apply { mkdirs() }, KeyVault.REGISTER_FILE)
+        sepSemi.writeText(
+            "\uFEFFsep=;\r\ndata;cliente;token\r\n2026-12-19;\"$forgedLifetime\";$realMonthly\r\n",
+            Charsets.UTF_8,
+        )
+        assertEquals(
+            PaidHistory.Loaded(latestPaidExpiresAt = realExpiry, hasLifetime = false),
+            PaidRegisterReader.read(sepSemi.toPath(), deviceA),
+        )
+
+        val sepTab = File(File(tempFolder.root, "pago-sep-tab").apply { mkdirs() }, KeyVault.REGISTER_FILE)
+        sepTab.writeText(
+            "SEP=\t\r\ndata\tcliente\ttoken\r\n2026-12-19\t$forgedLifetime\t$realMonthly\r\n",
+            Charsets.UTF_8,
+        )
+        assertEquals(
+            PaidHistory.Loaded(latestPaidExpiresAt = realExpiry, hasLifetime = false),
+            PaidRegisterReader.read(sepTab.toPath(), deviceA),
+        )
+
+        val headerlessUnclosed = File(File(tempFolder.root, "pago-hl-aspa").apply { mkdirs() }, KeyVault.REGISTER_FILE)
+        headerlessUnclosed.writeText(
+            "2026-12-19,ok,COD,lic,$realMonthly,mensal,$realExpiry\n" +
+                "2026-12-19,\"sem-fechar,COD,lic,,mensal,\n",
+            Charsets.UTF_8,
+        )
+        assertEquals(PaidHistory.Unreadable, PaidRegisterReader.read(headerlessUnclosed.toPath(), deviceA))
+
+        val headerlessTrailingQuote = File(File(tempFolder.root, "pago-hl-aspa-dupla").apply { mkdirs() }, KeyVault.REGISTER_FILE)
+        headerlessTrailingQuote.writeText("a,b\n2026-12-19,\"sem-fechar\"\"\n", Charsets.UTF_8)
+        assertEquals(PaidHistory.Unreadable, PaidRegisterReader.read(headerlessTrailingQuote.toPath(), deviceA))
+
+        val detectingUnclosed = File(File(tempFolder.root, "pago-det-aspa").apply { mkdirs() }, KeyVault.REGISTER_FILE)
+        detectingUnclosed.writeText("a,\"b,c\n", Charsets.UTF_8)
+        assertEquals(PaidHistory.Unreadable, PaidRegisterReader.read(detectingUnclosed.toPath(), deviceA))
+
+        val headerlessClosedAtEol = File(File(tempFolder.root, "pago-hl-aspa-fechada").apply { mkdirs() }, KeyVault.REGISTER_FILE)
+        headerlessClosedAtEol.writeText("a,b\n\"$realMonthly\",\"ok\"\n", Charsets.UTF_8)
+        assertEquals(
+            PaidHistory.Loaded(latestPaidExpiresAt = realExpiry, hasLifetime = false),
+            PaidRegisterReader.read(headerlessClosedAtEol.toPath(), deviceA),
+        )
+    }
+
     // ---------------------------------------------------------------- validação de opções
 
     @Test
