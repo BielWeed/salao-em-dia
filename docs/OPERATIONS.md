@@ -6,7 +6,7 @@ Estado de conversa, deduplicação, vínculo operacional e outbox são persistid
 
 ## Backup e restauração
 
-O backup local é versionado. Exporte para destino escolhido conscientemente pelo operador e proteja o arquivo, que contém dados pessoais. A restauração aceita formatos 2–17 com até 25 MB e 60 mil registros, valida antes de gravar e substitui catálogo/agenda em uma transação. Vínculos, sessões, respostas, lembretes e auditoria local não são reativados. Configurações de conversa voltam aos padrões e consentimento/contagens de métricas não são importados. Preserve uma exportação atual antes de substituir e confira a agenda antes de ativar novamente. Arquivos exportados acima dos limites continuam completos, mas a interface informa que esta versão não os restaura. Nunca edite o banco à mão.
+O backup local é versionado. Exporte para destino escolhido conscientemente pelo operador e proteja o arquivo, que contém dados pessoais. A restauração aceita formatos 2–17 com até 25 MB e 60 mil registros, valida antes de gravar e substitui catálogo/agenda, configuração de encaixe e fuso horário em uma transação. Vínculos de mensagens (com `automationSince` reiniciado e sem reenviar respostas antigas), sessões aguardando atendimento humano (`HUMAN`), marcações de vínculo/dona e preferências de conversa (nome do salão, jeito de falar, pagamento e tempo de espera) são restaurados; sessões automáticas em andamento, fila de saída (`outbox`), eventos antigos de entrada, lembretes e auditoria local não são restaurados nem reativados. Textos legados voltam aos padrões, consentimento/contagens de métricas não são importados e os consentimentos locais do robô são limpos, mantendo-o pausado. Preserve uma exportação atual antes de substituir e confira a agenda antes de ativar novamente. Arquivos exportados acima dos limites continuam completos, mas a interface informa que esta versão não os restaura. Nunca edite o banco à mão.
 
 ## Atualização segura
 
@@ -14,19 +14,19 @@ A tela Instalação › Atualizações permite consulta manual de manifesto assi
 
 ## Configuração e métricas
 
-A tela Instalação › Mensagens do robô salva timeout de 1 a 120 minutos, saudação e texto de entrada inválida (até 240 caracteres cada). O motor preserva instruções necessárias; alterações valem para a próxima entrada. Restaurar padrões desses campos não ativa automação nem altera consentimento.
+A tela **Instalação › Mensagens do robô** configura **Seu salão** (nome opcional exibido nas boas-vindas, até 59 caracteres), **Jeito de falar** (4 estilos prontos com prévia em **"Ver exemplo"**), **Pagamento** (**"Pagar no salão"** ou **"Pix"** com validação da chave Pix) e, dentro de **Mais opções** (recolhido), **Tempo de espera da conversa** (1 a 120 minutos sem resposta, padrão 30, com botão **"Voltar para 30 minutos"**) e **Contagens neste aparelho**. Alterações valem para as próximas mensagens; ajustar ou restaurar o tempo padrão não ativa o robô nem altera estilo ou consentimento.
 
-Métricas são locais e desligadas inicialmente. Consentimento habilita contagens agregadas de início, confirmação/recusa de nova reserva e transferência humana, separadas entre operação e simulador. Dedupe e pausa não contam; cancelamento/reagendamento não são novas reservas. As contagens não provam entrega de resposta. Revogar consentimento apaga ambas as fontes, com confirmação; restaurar backup não reativa coleta. Nenhum upload de métricas existe.
+Métricas são locais e desligadas inicialmente. Consentimento habilita contagens agregadas de início, confirmação/recusa de nova reserva e transferência humana (exibidas na interface em **Atendimentos no WhatsApp**, mantendo no esquema local a separação entre operação e simulador). Dedupe e pausa não contam; cancelamento/reagendamento não são novas reservas. As contagens não provam entrega de resposta. Revogar consentimento apaga as contagens após confirmação; restaurar backup não reativa coleta. Nenhum upload de métricas existe.
 
 ## Exportação diagnóstica
 
-A tela Instalação › Funcionamento apresenta permissões, licença local, estado da automação e contagens da outbox, incluindo o simulador. “Salvar diagnóstico sem dados pessoais” grava somente versões, estados booleanos e contagens, sem conteúdo, nomes, telefones, identificadores ou tokens. O destino é escolhido pelo operador; nenhum upload é feito. A exportação JSON de Instalação › Cópia de segurança contém dados comerciais e respostas: **não deve ser tratada como diagnóstico anonimizado** nem enviada integralmente ao suporte.
+A tela **Instalação › Funcionamento** apresenta o estado do robô, o último aviso registrado, **Horário da agenda** e, dentro do cartão recolhido **Ferramentas de suporte**, permissões, ativação/licença local, estado da automação, consentimentos (operacional e teste) e contagens da `outbox`. “Salvar diagnóstico sem dados pessoais” grava somente versões, estados booleanos e contagens, sem conteúdo, nomes, telefones, identificadores ou tokens. O destino é escolhido pelo operador; nenhum upload é feito. A exportação JSON de **Instalação › Cópia de segurança** contém dados comerciais e vínculos/mensagens: **não deve ser tratada como diagnóstico anonimizado** nem enviada integralmente ao suporte.
 
 ## Acompanhamento e histórico
 
 A tela Instalação › Histórico e lembretes permite criar lembretes locais para agendamentos futuros. Eles são uma lista de conferência nesta tela: não disparam alarme nem iniciam mensagens. O operador atualiza a lista e marca conferido ou cancela. Repetir o mesmo pedido não duplica o lembrete nem reativa um registro encerrado. Cancelar ou reagendar a reserva cancela os lembretes pendentes; crie outro para o novo horário.
 
-Reserva, cancelamento e reagendamento geram auditoria local mínima na mesma transação, com tipo, referência interna e instante. Falha de auditoria reverte a operação inteira. A tela mostra até 100 eventos recentes; a exportação contém todos. Não há histórico retroativo de versões anteriores, comprovação de mensagem entregue ou importação de auditoria antiga na restauração.
+Reserva, cancelamento e reagendamento geram auditoria local mínima na mesma transação, com tipo, referência interna e instante. Falha de auditoria reverte a operação inteira. A tela mostra até 100 eventos recentes (`local_audit_events`, que permanece vazia na exportação de cópia de segurança). Não há histórico retroativo de versões anteriores, comprovação de mensagem entregue ou importação de auditoria antiga na restauração.
 
 ## Limpeza segura
 

@@ -10,7 +10,7 @@ ROOT = Path(__file__).resolve().parents[1]
 REVIEW_DEVICE_ID = "7f4c9a2e-3b1d-4e85-9c6a-2d8f1b4e7a39"
 UUID_RE = re.compile(r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
 RFC3339_RE = re.compile(
-    r"^\d{4}-\d{2}-\d{2}[Tt]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:[Zz]|[+-]\d{2}:\d{2})$"
+    r"^(\d{4}-\d{2}-\d{2})[Tt](\d{2}:\d{2}:\d{2})(?:\.(\d+))?([Zz]|[+-]\d{2}:\d{2})$"
 )
 
 
@@ -31,11 +31,22 @@ def _matches_type(value, expected_type):
         return isinstance(value, bool)
     if expected_type == "array":
         return isinstance(value, list)
-    raise SchemaValidationError(f"Unsupported schema type: {expected_type!r}")
+    raise NotImplementedError(f"Unsupported schema type: {expected_type!r}")
 
 
 def _exact_equal(left, right):
     return type(left) is type(right) and left == right
+
+
+def _normalize_rfc3339_iso(value):
+    match = RFC3339_RE.fullmatch(value)
+    if match is None:
+        return None
+    date_part, time_part, frac_part, tz_part = match.groups()
+    # Python 3.10 datetime.fromisoformat() only accepts 0, 3, or 6 fractional digits and no trailing Z.
+    frac = f".{frac_part[:6].ljust(6, '0')}" if frac_part is not None else ""
+    tz = "+00:00" if tz_part in ("Z", "z") else tz_part
+    return f"{date_part}T{time_part}{frac}{tz}"
 
 
 def _validate_format(value, fmt):
@@ -49,15 +60,15 @@ def _validate_format(value, fmt):
         except ValueError as exc:
             raise SchemaValidationError(f"Invalid uuid value: {value!r}") from exc
     elif fmt == "date-time":
-        if not RFC3339_RE.fullmatch(value):
+        iso = _normalize_rfc3339_iso(value)
+        if iso is None:
             raise SchemaValidationError(f"Invalid date-time format: {value!r}")
-        iso = value[:-1] + "+00:00" if value[-1] in ("Z", "z") else value
         try:
             datetime.fromisoformat(iso)
         except ValueError as exc:
             raise SchemaValidationError(f"Invalid date-time value: {value!r}") from exc
     else:
-        raise SchemaValidationError(f"Unsupported schema format: {fmt!r}")
+        raise NotImplementedError(f"Unsupported schema format: {fmt!r}")
 
 
 def validate_against_schema(instance, schema, path="$"):
@@ -264,6 +275,44 @@ class LicenseClaimsSchemaValidationTest(unittest.TestCase):
             del payload["expiresAt"]
             with self.assertRaises(SchemaValidationError):
                 validate_against_schema(payload, self.schema)
+
+    def test_accepts_rfc3339_fractional_seconds_and_lowercase_separators(self):
+        cases = [
+            ("2026-12-26T15:00:00.5Z", "2026-12-26T15:00:00.500000+00:00"),
+            ("2026-12-26T15:00:00.123Z", "2026-12-26T15:00:00.123000+00:00"),
+            ("2026-12-26T15:00:00.123456Z", "2026-12-26T15:00:00.123456+00:00"),
+            ("2026-12-26T15:00:00.123456789Z", "2026-12-26T15:00:00.123456+00:00"),
+            ("2026-12-26t15:00:00.1234z", "2026-12-26T15:00:00.123400+00:00"),
+            ("2026-12-26T12:00:00.25-03:00", "2026-12-26T12:00:00.250000-03:00"),
+        ]
+        for timestamp, expected_iso in cases:
+            with self.subTest(timestamp=timestamp):
+                self.assertEqual(_normalize_rfc3339_iso(timestamp), expected_iso)
+                payload = self._base_payload(issuedAt=timestamp)
+                validate_against_schema(payload, self.schema)
+
+    def test_rejects_calendar_invalid_rfc3339_datetime(self):
+        payload = self._base_payload(issuedAt="2026-02-30T15:00:00.5Z")
+        with self.assertRaises(SchemaValidationError):
+            validate_against_schema(payload, self.schema)
+
+    def test_unsupported_schema_type_or_format_raises_not_implemented(self):
+        with self.subTest(case="unsupported_type"):
+            with self.assertRaises(NotImplementedError):
+                validate_against_schema("x", {"type": "number"})
+
+        with self.subTest(case="unsupported_format"):
+            with self.assertRaises(NotImplementedError):
+                validate_against_schema("user@example.com", {"type": "string", "format": "email"})
+
+        with self.subTest(case="unsupported_inside_if_is_not_swallowed"):
+            conditional_schema = {
+                "if": {"properties": {"issuedAt": {"type": "string", "format": "email"}}},
+                "then": {"properties": {"plan": {"const": "trial"}}},
+                "else": {"properties": {"plan": {"const": "lifetime"}}},
+            }
+            with self.assertRaises(NotImplementedError):
+                validate_against_schema(self._base_payload(), conditional_schema)
 
 
 if __name__ == "__main__":
