@@ -231,7 +231,7 @@ internal object RobotWatchdog {
                 if (stoppedForLicense) {
                     // Limpa ANTES de start(): se o serviço subir já sem licença e religar a marca, não a apaga.
                     watchState.keepAliveStoppedForLicense = false
-                    if (shouldStartKeepAlive) {
+                    if (shouldStartKeepAlive && !watchState.keepAlivePermanentFailure) {
                         triedKeepAlive = true
                         // Recusado pelo Android: KeepAlive.start já transfere para keepAliveStartRefused.
                         KeepAlive.start(app)
@@ -240,11 +240,15 @@ internal object RobotWatchdog {
                     }
                 }
             }
-            if (!shouldStartKeepAlive) {
+            if (!KeepAlive.enabled()) {
+                watchState.keepAliveStartRefused = false
+                watchState.keepAlivePermanentFailure = false
+            } else if (!shouldStartKeepAlive) {
                 watchState.keepAliveStartRefused = false
             } else if (!triedKeepAlive &&
                 !watchState.keepAliveStoppedForLicense &&
                 !RobotAlerts.isActivationKind(watchState.activeAlertKind) &&
+                !watchState.keepAlivePermanentFailure &&
                 (watchState.keepAliveStartRefused || (licensed && !KeepAlive.isRunning() && !KeepAlive.isStartPending()))
             ) {
                 KeepAlive.start(app)
@@ -421,6 +425,7 @@ internal object RobotWatchdog {
             UpdateNotification.clearIfInstalled(app)
             if (packageReplaced) {
                 UpdateNotification.forgetPendingAfterPackageReplaced(app)
+                RobotWatchState(app).keepAlivePermanentFailure = false
             }
         } catch (error: Exception) {
             Log.w(TAG, "limpeza de aviso de atualização no boot falhou: ${error.javaClass.simpleName}")
@@ -448,13 +453,16 @@ internal object RobotWatchdog {
             val disconnectedWithAccess = listenerAccess(app) == true && !settings.listenerConnected
             state.disconnectedStrikes = if (disconnectedWithAccess) 1 else 0
             arm(app)
+            if (!KeepAlive.enabled()) {
+                state.keepAlivePermanentFailure = false
+            }
             val shouldStartKeepAlive = shouldStartKeepAlive(settings)
             // No reinício com data errada o serviço morreria logo em seguida; marcar aqui garante que onClockChanged o religue.
             when (readRobotLicenseStatus(app)) {
                 RobotLicenseRead.VALID -> {
                     // Limpa ANTES de start(): se o serviço subir já sem licença e religar a marca, não a apaga.
                     state.keepAliveStoppedForLicense = false
-                    if (shouldStartKeepAlive) {
+                    if (shouldStartKeepAlive && !state.keepAlivePermanentFailure) {
                         // Mesma regra de run(): só sobe sem pausa da dona (ou na pausa da hora, que volta sozinha).
                         // Se recusado pelo Android, KeepAlive.start liga keepAliveStartRefused para o vigia e a mudança de hora tentarem de novo.
                         KeepAlive.start(app)
@@ -465,7 +473,7 @@ internal object RobotWatchdog {
                 RobotLicenseRead.UNREADABLE -> {
                     // Erro passageiro de leitura no boot: nunca apaga keepAliveStoppedForLicense nem religa um serviço
                     // parado por licença, para que a mudança de hora e a próxima rodada ainda saibam recuperá-lo.
-                    if (state.keepAliveStoppedForLicense || !shouldStartKeepAlive) {
+                    if (state.keepAliveStoppedForLicense || !shouldStartKeepAlive || state.keepAlivePermanentFailure) {
                         state.keepAliveStartRefused = false
                     } else {
                         KeepAlive.start(app)

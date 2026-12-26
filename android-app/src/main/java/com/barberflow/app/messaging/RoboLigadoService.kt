@@ -16,6 +16,7 @@ import androidx.core.app.ServiceCompat
 import com.barberflow.app.MainActivity
 import com.barberflow.app.R
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicReference
 
 /**
  * Serviço em primeiro plano do modo "robô ligado" (spec B). Mesmo processo do ouvinte de notificações: manter
@@ -36,7 +37,8 @@ class RoboLigadoService : Service() {
             ?.takeIf { it > 0L }
         val foregroundFailure = enterForeground()
         if (foregroundFailure == null) {
-            isRunning = true
+            activeInstance.set(this)
+            KeepAlive.recordForegroundSuccess(applicationContext)
         }
         // O prazo do `startForeground` foi tratado (deu certo ou foi recusado): remove apenas o token deste pedido
         // real (ignora `intent == null` de `START_STICKY` para não consumir um pedido novo na fila).
@@ -46,12 +48,13 @@ class RoboLigadoService : Service() {
             // na fila não pode ser derrubado nem ter `keepAliveStartRefused` religada por cima dele.
             val wasLatest = stopper(this, startId)
             if (wasLatest) {
-                isRunning = false
+                activeInstance.compareAndSet(this, null)
             }
             KeepAlive.recordForegroundRefusal(
                 context = applicationContext,
                 reason = "${foregroundFailure.error.javaClass.simpleName}: ${foregroundFailure.error.message.orEmpty()}",
                 markRefused = wasLatest && foregroundFailure.canRetry,
+                permanentFailure = wasLatest && !foregroundFailure.canRetry,
             )
             return START_NOT_STICKY
         }
@@ -68,7 +71,7 @@ class RoboLigadoService : Service() {
                                 RobotWatchState(applicationContext).keepAliveStoppedForLicense = true
                             }
                             ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
-                            isRunning = false
+                            activeInstance.compareAndSet(this, null)
                         }
                     }
                 } catch (error: Exception) {
@@ -80,7 +83,7 @@ class RoboLigadoService : Service() {
     }
 
     override fun onDestroy() {
-        isRunning = false
+        activeInstance.compareAndSet(this, null)
         super.onDestroy()
     }
 
@@ -164,8 +167,20 @@ class RoboLigadoService : Service() {
         private const val REQUEST_OPEN_APP = 7102
         const val TEXT = "Mantém o robô do WhatsApp pronto para responder."
 
-        /** Verdadeiro enquanto o serviço está ativo em primeiro plano neste processo. */
-        @Volatile internal var isRunning: Boolean = false
+        private val activeInstance = AtomicReference<RoboLigadoService?>(null)
+        @Volatile private var runningOverrideForTest = false
+
+        /** Verdadeiro enquanto uma instância do serviço está ativa em primeiro plano neste processo. */
+        internal val isRunning: Boolean
+            get() = runningOverrideForTest || activeInstance.get() != null
+
+        /** Só para teste: simula o serviço ativo ou inativo sem subir uma instância real do Android. */
+        internal fun setRunningForTest(running: Boolean) {
+            if (!running) {
+                activeInstance.set(null)
+            }
+            runningOverrideForTest = running
+        }
 
         /** Costura de teste: o `startForeground` de verdade (via ServiceCompat, que cuida das versões do Android). */
         @Volatile internal var foregroundStarter: (Service, Int, Notification, Int) -> Unit =

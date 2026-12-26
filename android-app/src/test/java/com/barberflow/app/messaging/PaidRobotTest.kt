@@ -219,7 +219,7 @@ class PaidRobotTest {
         assertEquals(1, alarms().size)
         assertEquals("data corrigida: o vigia religa o modo robô ligado", 1, starts)
         KeepAlive.startHandled(lastStartIntent?.getLongExtra(KeepAlive.EXTRA_START_TOKEN, 0L))
-        RoboLigadoService.isRunning = true
+        RoboLigadoService.setRunningForTest(true)
 
         // Rodada comum seguinte não chama KeepAlive.start de novo.
         now = t0.plus(Duration.ofHours(1)).plus(Duration.ofMinutes(10))
@@ -291,7 +291,7 @@ class PaidRobotTest {
         horaMudou()
         assertEquals("data corrigida religa o modo robô ligado mesmo sem aviso ativo", 1, starts)
         KeepAlive.startHandled(lastStartIntent?.getLongExtra(KeepAlive.EXTRA_START_TOKEN, 0L))
-        RoboLigadoService.isRunning = true
+        RoboLigadoService.setRunningForTest(true)
 
         now = now.plus(Duration.ofMinutes(10))
         RobotWatchdog.run(context)
@@ -308,7 +308,7 @@ class PaidRobotTest {
         horaMudou()
         assertEquals("data corrigida após reinício religa o modo robô ligado na hora", 2, starts)
         KeepAlive.startHandled(lastStartIntent?.getLongExtra(KeepAlive.EXTRA_START_TOKEN, 0L))
-        RoboLigadoService.isRunning = true
+        RoboLigadoService.setRunningForTest(true)
 
         now = now.plus(Duration.ofMinutes(10))
         RobotWatchdog.run(context)
@@ -379,7 +379,7 @@ class PaidRobotTest {
         assertNull("licença voltou a valer: aviso PLANO_VENCIDO sai mesmo com ouvinte desconectado", alert())
         assertEquals("KeepAlive religa uma vez com robô ligado", 1, starts)
         KeepAlive.startHandled(lastStartIntent?.getLongExtra(KeepAlive.EXTRA_START_TOKEN, 0L))
-        RoboLigadoService.isRunning = true
+        RoboLigadoService.setRunningForTest(true)
 
         // 2) Pausa por limite da hora: aviso PLANO_VENCIDO sai ao corrigir a data e KeepAlive religa uma só vez.
         val settings = MessagingSettings(context)
@@ -397,7 +397,7 @@ class PaidRobotTest {
         assertNull("licença voltou a valer: aviso PLANO_VENCIDO sai mesmo na pausa por limite da hora", alert())
         assertEquals("na pausa da hora (que volta sozinha) KeepAlive religa uma vez", 2, starts)
         KeepAlive.startHandled(lastStartIntent?.getLongExtra(KeepAlive.EXTRA_START_TOKEN, 0L))
-        RoboLigadoService.isRunning = true
+        RoboLigadoService.setRunningForTest(true)
 
         now = now.plus(Duration.ofMinutes(10))
         RobotWatchdog.run(context)
@@ -588,9 +588,11 @@ class PaidRobotTest {
             assertEquals("quando o Android aceita, o modo robô ligado volta", 1, accepted)
             assertFalse("marca de recusa gasta somente quando o pedido foi aceito", RobotWatchState(context).keepAliveStartRefused)
             assertFalse(RobotWatchState(context).keepAliveStoppedForLicense)
-            assertNull("diagnóstico de falha limpo ao aceitar", RobotWatchState(context).keepAliveFailure)
+            assertNotNull("diagnóstico de falha permanece até enterForeground() confirmar", RobotWatchState(context).keepAliveFailure)
             KeepAlive.startHandled(lastStartIntent?.getLongExtra(KeepAlive.EXTRA_START_TOKEN, 0L))
-            RoboLigadoService.isRunning = true
+            KeepAlive.recordForegroundSuccess(context)
+            assertNull("diagnóstico de falha limpo após enterForeground()", RobotWatchState(context).keepAliveFailure)
+            RoboLigadoService.setRunningForTest(true)
 
             now = now.plus(Duration.ofMinutes(10))
             RobotWatchdog.run(context)
@@ -682,7 +684,7 @@ class PaidRobotTest {
         assertNull("não avisa desconexão na mudança de hora", alert())
         assertEquals("não mexe em disconnectedStrikes", 1, state.disconnectedStrikes)
         KeepAlive.startHandled(lastStartIntent?.getLongExtra(KeepAlive.EXTRA_START_TOKEN, 0L))
-        RoboLigadoService.isRunning = true
+        RoboLigadoService.setRunningForTest(true)
 
         // 2) Marca antiga quando a 1ª rodada já consegue aceitar: religa uma vez e não repete.
         MessagingSettings(context).setListenerConnected(true)
@@ -695,7 +697,7 @@ class PaidRobotTest {
         assertFalse(state.keepAliveStartRefused)
         assertNull(alert())
         KeepAlive.startHandled(lastStartIntent?.getLongExtra(KeepAlive.EXTRA_START_TOKEN, 0L))
-        RoboLigadoService.isRunning = true
+        RoboLigadoService.setRunningForTest(true)
         RobotWatchdog.run(context)
         assertEquals("rodada seguinte não repete KeepAlive.start", 1, accepted)
 

@@ -214,13 +214,24 @@ class BackgroundReliabilityDefectsTest {
         val okApplies = AtomicInteger(0)
         val okContext = wrappedPrefsContext(commitResult = true, okCommits, okApplies)
         assertTrue(
-            BlindWindowNotice(okContext, now = { windowFrom }) { _, _ -> posted.incrementAndGet() }
+            BlindWindowNotice(okContext, now = { windowFrom })
                 .record(windowFrom, "wa:" + "a".repeat(64), "Ana"),
         )
         assertEquals("gravação com sucesso usa commit()", 1, okCommits.get())
         assertEquals(0, okApplies.get())
         shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(BlindWindowNotice.POST_DELAY_MS))
-        assertEquals(1, posted.get())
+        assertNotNull("notificação da janela anterior está na bandeja", blindNotice())
+
+        // Falha no commit() de uma nova janela não pode cancelar a notificação da janela anterior.
+        val failNextCommits = AtomicInteger(0)
+        val failNextApplies = AtomicInteger(0)
+        val failNextContext = wrappedPrefsContext(commitResult = false, failNextCommits, failNextApplies)
+        assertFalse(
+            BlindWindowNotice(failNextContext, now = { windowFrom + 60_000L })
+                .record(windowFrom + 60_000L, "wa:" + "b".repeat(64), "Bia"),
+        )
+        assertEquals(1, failNextCommits.get())
+        assertNotNull("commit falho na janela nova preserva a notificação da janela anterior", blindNotice())
     }
 
     @Test
@@ -385,6 +396,103 @@ class BackgroundReliabilityDefectsTest {
         assertTrue(RoboLigadoService.isRunning)
         controller.destroy()
         assertFalse("onDestroy desliga isRunning", RoboLigadoService.isRunning)
+
+        // Instância antiga sendo destruída ou saindo após nova instância assumir nunca apaga activeInstance da nova.
+        val controller1 = Robolectric.buildService(RoboLigadoService::class.java).create()
+        val controller2 = Robolectric.buildService(RoboLigadoService::class.java).create()
+        val svc1 = controller1.get()
+        val svc2 = controller2.get()
+        var delayedStop: Runnable? = null
+        RoboLigadoService.background = { task -> delayedStop = task }
+        robotLicenseProvider = { false }
+        svc1.onStartCommand(Intent(), 0, 8)
+        assertTrue(RoboLigadoService.isRunning)
+
+        // svc2 assume o serviço ativo.
+        RoboLigadoService.background = { it.run() }
+        robotLicenseProvider = { true }
+        svc2.onStartCommand(Intent(), 0, 9)
+        assertTrue(RoboLigadoService.isRunning)
+
+        // Worker atrasado de svc1 e destroy() de svc1 não podem derrubar isRunning de svc2.
+        robotLicenseProvider = { false }
+        RoboLigadoService.stopper = { _, _ -> true }
+        delayedStop?.run()
+        assertTrue("stop tardio de instância antiga não pode apagar isRunning da nova", RoboLigadoService.isRunning)
+        controller1.destroy()
+        assertTrue("onDestroy de instância antiga não pode apagar isRunning da nova", RoboLigadoService.isRunning)
+        controller2.destroy()
+        assertFalse("onDestroy da instância ativa desliga isRunning", RoboLigadoService.isRunning)
+    }
+
+    @Test
+    fun `bug 2 - permanent foreground failure stops watchdog restart loop until package update, disable, clear or real success`() {
+        val keysDir = temporary.newFolder("wd-perm-fgs")
+        val fixedNow = Instant.parse("2026-03-18T15:00:00Z")
+        val keys = TestKeys(keysDir)
+        val device = DeviceCode.deviceIdFor("0123456789abcdef", context.packageName)
+        val activation = ActivationController(MemoryActivationStore(), keys.verifier, { device }, MemoryClockStore()) { fixedNow }
+        runBlocking {
+            activation.initialize()
+            val issued = keys.issuer(issuedAt = fixedNow).issuePaid(device, 1, null)
+            assertEquals(ActivationResult.ACTIVATED, activation.activate(issued.token))
+        }
+        ActivationRuntime.setForTest(activation)
+        robotLicenseProvider = ::readLicenseFromActivation
+        MessagingSettings(context).setListenerConnected(true)
+
+        val state = RobotWatchState(context)
+        val starts = mutableListOf<Intent>()
+        KeepAlive.starter = { _, intent -> starts += intent }
+
+        // Falha permanente (canRetry = false): grava keepAlivePermanentFailure e limpa keepAliveStartRefused.
+        RoboLigadoService.foregroundStarter = { _, _, _, _ -> throw SecurityException("tipo negado") }
+        val svc = service()
+        assertEquals(Service.START_NOT_STICKY, svc.onStartCommand(Intent(), 0, 1))
+        assertTrue("falha permanente deve persistir keepAlivePermanentFailure", state.keepAlivePermanentFailure)
+        assertFalse("falha permanente não marca keepAliveStartRefused", state.keepAliveStartRefused)
+        assertNotNull(state.keepAliveFailure)
+
+        // Mesmo que um start() direto seja aceito sem enterForeground() concluir, a falha não é apagada.
+        assertTrue(KeepAlive.start(context))
+        assertNotNull("start() aceito não apaga keepAliveFailure antes de enterForeground()", state.keepAliveFailure)
+        assertTrue("start() aceito não apaga keepAlivePermanentFailure antes de enterForeground()", state.keepAlivePermanentFailure)
+        KeepAlive.startHandled(starts.last().getLongExtra(KeepAlive.EXTRA_START_TOKEN, 0L))
+        starts.clear()
+
+        // Rodada do vigia após falha permanente não pode reiniciar em loop (nem mesmo se stoppedForLicense estiver true).
+        RobotWatchdog.run(context)
+        assertTrue("vigia não pode reiniciar serviço após falha permanente (canRetry = false)", starts.isEmpty())
+        state.keepAliveStoppedForLicense = true
+        RobotWatchdog.run(context)
+        assertTrue("nem retorno de licença deve entrar em loop após falha permanente", starts.isEmpty())
+
+        // BOOT_COMPLETED sem troca de pacote mantém a proteção; MY_PACKAGE_REPLACED limpa e permite tentar de novo.
+        RobotWatchdog.onBootOrUpdate(context, packageReplaced = false)
+        assertTrue("boot sem atualização não pode reiniciar após falha permanente", starts.isEmpty())
+        assertTrue(state.keepAlivePermanentFailure)
+
+        RobotWatchdog.onBootOrUpdate(context, packageReplaced = true)
+        assertFalse("MY_PACKAGE_REPLACED limpa keepAlivePermanentFailure", state.keepAlivePermanentFailure)
+        assertEquals("atualização volta a permitir tentativa de iniciar KeepAlive", 1, starts.size)
+
+        // enterForeground() com sucesso também limpa keepAlivePermanentFailure e keepAliveFailure.
+        state.keepAlivePermanentFailure = true
+        state.recordKeepAliveFailure("SecurityException: anterior")
+        RoboLigadoService.foregroundStarter = originalServiceForeground
+        svc.onStartCommand(starts.single(), 0, 2)
+        assertFalse("enterForeground() bem-sucedido limpa keepAlivePermanentFailure", state.keepAlivePermanentFailure)
+        assertNull("enterForeground() bem-sucedido limpa keepAliveFailure", state.keepAliveFailure)
+
+        // stopRobotExtras() e !KeepAlive.enabled() também limpam keepAlivePermanentFailure.
+        state.keepAlivePermanentFailure = true
+        stopRobotExtras(context)
+        assertFalse("clearLocalData/stopRobotExtras limpa keepAlivePermanentFailure", state.keepAlivePermanentFailure)
+
+        state.keepAlivePermanentFailure = true
+        KeepAlive.enabled = { false }
+        assertFalse(KeepAlive.start(context))
+        assertFalse("KeepAlive desabilitado limpa keepAlivePermanentFailure", state.keepAlivePermanentFailure)
     }
 
     @Test
@@ -409,7 +517,7 @@ class BackgroundReliabilityDefectsTest {
             keepAliveStartRefused = false
             keepAliveStoppedForLicense = false
         }
-        RoboLigadoService.isRunning = false
+        RoboLigadoService.setRunningForTest(false)
 
         // Serviço morto pelo sistema/OEM: reinicia mesmo com keepAliveStartRefused == false.
         RobotWatchdog.run(context)
@@ -421,12 +529,12 @@ class BackgroundReliabilityDefectsTest {
 
         // Quando o serviço entrou em primeiro plano (token atendido + isRunning = true), não reinicia.
         KeepAlive.startHandled(starts.single().getLongExtra(KeepAlive.EXTRA_START_TOKEN, 0L))
-        RoboLigadoService.isRunning = true
+        RoboLigadoService.setRunningForTest(true)
         RobotWatchdog.run(context)
         assertEquals("com serviço vivo não chama KeepAlive.start", 1, starts.size)
 
         // Se morrer de novo sem aviso, a próxima rodada reinicia.
-        RoboLigadoService.isRunning = false
+        RoboLigadoService.setRunningForTest(false)
         RobotWatchdog.run(context)
         assertEquals("nova queda do serviço reinicia na rodada seguinte", 2, starts.size)
     }
@@ -487,6 +595,15 @@ class BackgroundReliabilityDefectsTest {
         assertTrue("token2 novo mantém início pendente mesmo com token1 vencido", KeepAlive.isStartPending())
         KeepAlive.startHandled(starts[1].getLongExtra(KeepAlive.EXTRA_START_TOKEN, 0L))
         assertFalse("depois que token2 foi atendido, token1 vencido não prende stop()", KeepAlive.isStartPending())
+
+        // Teto exato de 64 tokens: ao enviar 70 sem atender, os 6 mais antigos são descartados.
+        starts.clear()
+        repeat(70) { assertTrue(KeepAlive.start(context)) }
+        assertEquals(70, starts.size)
+        for (index in 6 until 70) {
+            KeepAlive.startHandled(starts[index].getLongExtra(KeepAlive.EXTRA_START_TOKEN, 0L))
+        }
+        assertFalse("os 6 tokens mais antigos já foram descartados para respeitar o teto de 64", KeepAlive.isStartPending())
     }
 
     // ---------- Bug 4: RobotWatchdog.arm() checa operationalEnabled ----------
@@ -536,6 +653,15 @@ class BackgroundReliabilityDefectsTest {
         RobotWatchdog.onBootOrUpdate(context, trayCleared = true, packageReplaced = false)
         assertEquals(
             "BOOT_COMPLETED tardio não pode apagar aviso vivo na bandeja",
+            RobotAlertKind.PERMISSAO.name,
+            RobotWatchState(context).activeAlertKind,
+        )
+
+        // Mesmo depois que a dona dispensa a notificação, um 2º BOOT_COMPLETED tardio continua sem apagar activeAlertKind.
+        manager.cancelAll()
+        RobotWatchdog.onBootOrUpdate(context, trayCleared = true, packageReplaced = false)
+        assertEquals(
+            "bootAlertCleared deve ficar marcado mesmo quando o aviso estava vivo na bandeja",
             RobotAlertKind.PERMISSAO.name,
             RobotWatchState(context).activeAlertKind,
         )

@@ -338,9 +338,11 @@ class RoboLigadoServiceTest {
             assertTrue(state.keepAliveFailure!!.contains(failure.javaClass.simpleName))
             assertTrue(state.keepAliveFailureAt > 0L)
         }
-        // A próxima abertura tenta de novo e, dando certo, apaga o diagnóstico.
-        KeepAlive.starter = { _, _ -> }
+        // A próxima tentativa aceita não apaga keepAliveFailure antes de enterForeground() realmente dar certo.
+        val starts = recordStarts()
         KeepAlive.start(context)
+        assertNotNull("aceite de startForegroundService não apaga keepAliveFailure antes de enterForeground()", RobotWatchState(context).keepAliveFailure)
+        service().onStartCommand(starts.single(), 0, 1)
         assertNull(RobotWatchState(context).keepAliveFailure)
     }
 
@@ -416,13 +418,15 @@ class RoboLigadoServiceTest {
             assertFalse("reconcile com licença válida limpa keepAliveStoppedForLicense", state.keepAliveStoppedForLicense)
             assertTrue("reconcile com início recusado liga keepAliveStartRefused", state.keepAliveStartRefused)
 
-            KeepAlive.starter = { _, _ -> }
+            val okStarts = recordStarts()
             assertTrue(KeepAlive.start(context))
+            assertNotNull("start() aceito não apaga keepAliveFailure antes de enterForeground()", state.keepAliveFailure)
+            assertFalse("início aceito apaga keepAliveStartRefused", state.keepAliveStartRefused)
+            service().onStartCommand(okStarts.single(), 0, 1)
             assertNull(state.keepAliveFailure)
             assertEquals(0L, state.keepAliveFailureAt)
-            assertFalse("início aceito apaga keepAliveStartRefused", state.keepAliveStartRefused)
             val genAfterClear = sharedPrefsMemoryGeneration(prefs)
-            assertTrue(KeepAlive.start(context))
+            KeepAlive.recordForegroundSuccess(context)
             assertEquals("limpeza já vazia não toca no disco", genAfterClear, sharedPrefsMemoryGeneration(prefs))
 
             state.keepAliveStoppedForLicense = true

@@ -127,6 +127,14 @@ internal class RobotWatchState(context: Context, private val now: () -> Long = S
             preferences.edit().putBoolean(KEY_START_REFUSED, value).apply()
         }
 
+    /** Falha permanente em `startForeground` (`canRetry = false`): o vigia não reinicia em loop até atualização, desativação, limpeza ou sucesso real. */
+    var keepAlivePermanentFailure: Boolean
+        get() = preferences.getBoolean(KEY_PERMANENT_FAILURE, false)
+        set(value) {
+            if (keepAlivePermanentFailure == value) return
+            preferences.edit().putBoolean(KEY_PERMANENT_FAILURE, value).apply()
+        }
+
     /** Último sinal de vida do ouvinte (gravado no máx. 1x/min, ou na conexão/desconexão). 0 = nunca gravado. */
     var lastAliveAt: Long
         get() = preferences.getLong(KEY_LAST_ALIVE_AT, 0L)
@@ -384,6 +392,7 @@ internal class RobotWatchState(context: Context, private val now: () -> Long = S
         const val KEY_FGS_FAILURE_AT = "keepalive_failure_at"
         const val KEY_STOPPED_FOR_LICENSE = "keepalive_stopped_for_license"
         const val KEY_START_REFUSED = "keepalive_start_refused"
+        const val KEY_PERMANENT_FAILURE = "keepalive_permanent_failure"
         const val KEY_LAST_ALIVE_AT = "listener_last_alive_at"
         const val KEY_BLIND_FROM = "blind_window_from"
         const val KEY_BLIND_UNTIL = "blind_window_until"

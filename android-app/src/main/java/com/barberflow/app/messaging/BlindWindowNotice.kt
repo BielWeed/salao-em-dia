@@ -65,10 +65,10 @@ internal class BlindWindowNotice(
             if (!RobotAlerts.canPost(context)) return@synchronized false
             ensureChannel()
             if (RobotAlerts.isChannelBlocked(context, CHANNEL_ID)) return@synchronized false
+            if (!saveEntries(windowFrom, entries)) return@synchronized false
             if (storedWindow != 0L && storedWindow != windowFrom) {
                 cancelNotification()
             }
-            if (!saveEntries(windowFrom, entries)) return@synchronized false
             schedulePostLocked()
         } catch (error: Exception) {
             Log.w(TAG, "aviso de clientes sem resposta não saiu: ${error.javaClass.simpleName}")

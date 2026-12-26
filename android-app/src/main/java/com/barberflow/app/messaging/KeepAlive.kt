@@ -82,14 +82,32 @@ object KeepAlive {
             pendingStartTokens.clear()
             lastForegroundRefusedSequence = 0L
         }
-        RoboLigadoService.isRunning = false
+        RoboLigadoService.setRunningForTest(false)
+    }
+
+    /**
+     * Chamado por [RoboLigadoService] quando `enterForeground()` conclui com sucesso.
+     * Só então limpa o diagnóstico anterior e eventual trava de falha permanente.
+     */
+    internal fun recordForegroundSuccess(context: Context) {
+        val app = context.applicationContext
+        synchronized(startStopLock) {
+            val watchState = RobotWatchState(app)
+            watchState.clearKeepAliveFailure()
+            watchState.keepAlivePermanentFailure = false
+        }
     }
 
     /**
      * Chamado por [RoboLigadoService] quando `startForeground` falha depois que `startForegroundService` foi aceito.
      * Sob [startStopLock] para não correr contra a limpeza feita no retorno de [start].
      */
-    internal fun recordForegroundRefusal(context: Context, reason: String, markRefused: Boolean) {
+    internal fun recordForegroundRefusal(
+        context: Context,
+        reason: String,
+        markRefused: Boolean,
+        permanentFailure: Boolean = false,
+    ) {
         val app = context.applicationContext
         synchronized(startStopLock) {
             if (markRefused) {
@@ -97,7 +115,10 @@ object KeepAlive {
             }
             val watchState = RobotWatchState(app)
             watchState.recordKeepAliveFailure(reason)
-            if (markRefused) {
+            if (permanentFailure) {
+                watchState.keepAlivePermanentFailure = true
+                watchState.keepAliveStartRefused = false
+            } else if (markRefused) {
                 val settings = MessagingSettings(app)
                 watchState.keepAliveStartRefused =
                     enabled() && settings.operationalEnabled &&
@@ -114,7 +135,14 @@ object KeepAlive {
      */
     fun start(context: Context): Boolean {
         val app = context.applicationContext
-        if (!enabled() || !MessagingSettings(app).operationalEnabled) {
+        if (!enabled()) {
+            RobotWatchState(app).apply {
+                keepAliveStartRefused = false
+                keepAlivePermanentFailure = false
+            }
+            return false
+        }
+        if (!MessagingSettings(app).operationalEnabled) {
             RobotWatchState(app).keepAliveStartRefused = false
             return false
         }
@@ -123,6 +151,12 @@ object KeepAlive {
             val now = clock()
             attempt = startSequence.incrementAndGet()
             pruneExpiredPendingLocked(now)
+            while (pendingStartTokens.size >= MAX_PENDING_TOKENS) {
+                val oldest = pendingStartTokens.entries.iterator()
+                if (!oldest.hasNext()) break
+                oldest.next()
+                oldest.remove()
+            }
             // Marca ANTES de pedir: um stop concorrente já enxerga o início a caminho.
             pendingStartTokens[attempt] = now
             val intent = Intent(app, RoboLigadoService::class.java).putExtra(EXTRA_START_TOKEN, attempt)
@@ -136,12 +170,10 @@ object KeepAlive {
         }
         if (failure == null) {
             synchronized(startStopLock) {
-                // Se o serviço já recusou `startForeground` durante este mesmo pedido, não apaga a falha nem a marca.
+                // Só apaga a marca de recusa: nunca mexe em keepAliveStoppedForLicense nem limpa keepAliveFailure /
+                // keepAlivePermanentFailure antes de enterForeground() realmente dar certo no serviço.
                 if (lastForegroundRefusedSequence < attempt) {
-                    val watchState = RobotWatchState(app)
-                    watchState.clearKeepAliveFailure()
-                    // Apaga só a recusa: nunca mexe em keepAliveStoppedForLicense (o serviço pode tê-la ligado ao conferir a licença).
-                    watchState.keepAliveStartRefused = false
+                    RobotWatchState(app).keepAliveStartRefused = false
                 }
             }
             return true
@@ -186,7 +218,10 @@ object KeepAlive {
     fun reconcile(context: Context) {
         val app = context.applicationContext
         if (!enabled()) {
-            RobotWatchState(app).keepAliveStartRefused = false
+            RobotWatchState(app).apply {
+                keepAliveStartRefused = false
+                keepAlivePermanentFailure = false
+            }
             return
         }
         val watchState = RobotWatchState(app)
@@ -288,6 +323,7 @@ internal fun stopRobotExtras(context: Context) {
         RobotWatchState(app).apply {
             keepAliveStoppedForLicense = false
             keepAliveStartRefused = false
+            keepAlivePermanentFailure = false
         }
     } catch (error: RuntimeException) {
         Log.w("KeepAlive", "não consegui limpar o aviso: ${error.javaClass.simpleName}")
