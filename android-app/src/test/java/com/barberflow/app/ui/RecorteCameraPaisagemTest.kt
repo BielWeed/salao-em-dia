@@ -57,6 +57,7 @@ import com.barberflow.app.data.AppDatabase
 import com.barberflow.app.data.AppointmentEntity
 import com.barberflow.app.data.ClientEntity
 import com.barberflow.app.data.DanoNoBanco
+import com.barberflow.app.data.MessagingBindingEntity
 import com.barberflow.app.data.ProfessionalEntity
 import com.barberflow.app.data.ServiceEntity
 import com.barberflow.app.data.WorkingHoursEntity
@@ -700,18 +701,23 @@ class RecorteCameraPaisagemTest {
         )
     }
 
-    private fun rolarFolhaPara(encontrar: () -> SemanticsNode) {
-        val rolavel = roots().last().walk().firstOrNull {
+    private fun rolavelDaFolha(): SemanticsNode? =
+        roots().last().walk().firstOrNull {
             it.config.contains(SemanticsActions.ScrollBy) && it.config.contains(SemanticsProperties.VerticalScrollAxisRange)
-        } ?: return
-        rolavel.config[SemanticsActions.ScrollBy].action!!.invoke(0f, -10_000f)
-        settle()
-        val folha = roots().last().boundsInRoot
+        }
+
+    private fun rolarFolhaPara(encontrar: () -> SemanticsNode) {
+        rolavelDaFolha()?.let {
+            it.config[SemanticsActions.ScrollBy].action!!.invoke(0f, -10_000f)
+            settle()
+        }
         repeat(12) {
+            val folha = roots().last().boundsInRoot
             val b = encontrar().boundsInRoot
             if (b.width > 0f && b.height >= 47.5f * density && b.top >= folha.top - 0.5f && b.bottom <= folha.bottom + 0.5f) {
                 return
             }
+            val rolavel = rolavelDaFolha() ?: return
             val eixo = rolavel.config[SemanticsProperties.VerticalScrollAxisRange]
             val falta = eixo.maxValue() - eixo.value()
             if (falta <= 1f) return
@@ -791,7 +797,15 @@ class RecorteCameraPaisagemTest {
             val b = no.boundsInRoot
             assertTrue(
                 "[$etapa] '$rotulo' fora dos limites horizontais ($b em [$esquerdaPx, ${folha.right - direitaLivrePx}])",
-                b.width > 0f && b.left >= esquerdaPx - 0.5f && b.right <= folha.right - direitaLivrePx + 0.5f,
+                b.width > 0f &&
+                    b.left >= esquerdaPx - 0.5f &&
+                    b.right <= folha.right - direitaLivrePx + 0.5f,
+            )
+            assertTrue(
+                "[$etapa] '$rotulo' precisa ficar visível verticalmente na folha ($b em $folha)",
+                b.height >= 47.5f * density &&
+                    b.top >= folha.top - 0.5f &&
+                    b.bottom <= folha.bottom + 0.5f,
             )
             return no
         }

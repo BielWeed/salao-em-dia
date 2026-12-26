@@ -11,6 +11,7 @@ import com.barberflow.app.conversation.ConversationStyles
 import com.barberflow.app.data.BotSettingsEntity
 import com.barberflow.app.data.ConversationPreferencesEntity
 import com.barberflow.app.data.businessNameOf
+import com.barberflow.app.data.encodeBusinessName
 import com.barberflow.app.settingsInvalidArgumentMessage
 import com.barberflow.app.ui.FreshSandboxRunner
 import com.barberflow.app.ui.ShellHarness
@@ -715,13 +716,21 @@ class SettingsPanelDefectsTest : ShellHarness() {
 
         runBlocking {
             val current = db.dao().conversationPreferences() ?: ConversationPreferencesEntity()
-            db.dao().saveConversationPreferences(current.copy(timeoutMinutes = 30))
+            db.dao().saveConversationPreferences(
+                current.copy(
+                    timeoutMinutes = 30,
+                    frameTitle = encodeBusinessName("Salão Externo"),
+                ),
+            )
         }
-        repeat(10) {
-            Thread.sleep(25)
-            settle()
+        val persistedTimeout = awaitDb(
+            { db.dao().conversationPreferences()?.timeoutMinutes },
+            { it == 30 },
+        )
+        assertEquals(30, persistedTimeout)
+        awaitCondition("a emissão externa do Flow com timeout=30 precisa chegar ao SettingsPanel") {
+            rotated.editableText("Nome do salão") == "Salão Externo"
         }
-        assertEquals(30, runBlocking { db.dao().conversationPreferences()?.timeoutMinutes })
         assertEquals("90", rotated.editableText("Minutos sem resposta"))
         rotated.shows("Alteração não salva")
     }
