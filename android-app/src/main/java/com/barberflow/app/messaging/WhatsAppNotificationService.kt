@@ -109,6 +109,9 @@ internal class OperationalEventDispatcher(
     val isFatalHandled: Boolean get() = fatalHandled.get()
     /** Conversations waiting for the worker (the item being processed is not counted). */
     internal val pendingConversations: Int get() = synchronized(lock) { waiting.size }
+    internal fun hasWaitingForConversation(conversationId: String): Boolean = synchronized(lock) {
+        waiting.containsKey(conversationId)
+    }
     /** Events whose first sighting is remembered (tests only look at it). */
     internal val trackedReceipts: Int get() = synchronized(lock) {
         ensureCacheLoadedLocked(now())
@@ -1369,7 +1372,7 @@ class WhatsAppNotificationService : NotificationListenerService() {
             replyPacing = pacedRunner,
             snapshotCurrent = { currentMatches() },
             notificationDismissed = { goneFromTray() && stillGoneFromTray() },
-            resetBackoffOnEmpty = work.attempt == 0 && work.skewAttempt == 0,
+            resetBackoffOnEmpty = work.attempt == 0 && work.skewAttempt == 0 && work.trayAttempt == 0,
             onOwnerNotice = { notice -> OwnerNoticeDelivery.deliver(applicationContext, db, notice) },
             blindWindow = { at -> state.activeBlindWindow(at) },
             blindResumeAt = { at -> state.activeBlindResumeAt(at) },
@@ -1410,8 +1413,8 @@ class WhatsAppNotificationService : NotificationListenerService() {
                 }
             }
         }
-        // Rede de segurança terminal: se encerrou sem nova tentativa em SendResult.Unavailable (não-cota),
-        // cancela confirmação PENDING órfã do lote e avisa o dono.
+        // Rede de segurança terminal: só cancela confirmação PENDING órfã do lote quando o desfecho é realmente
+        // terminal (não em corrida de "Notificação atualizada/substituída" com conversa na bandeja ou batch novo na fila).
         if (!cancelledOrphanConfirmations &&
             directive == null &&
             processor.futureSkewRetryAt == null &&
@@ -1420,7 +1423,17 @@ class WhatsAppNotificationService : NotificationListenerService() {
             !MessagingSettings.isQuotaUnavailable(result) &&
             settings.listenerConnected
         ) {
-            processor.cancelPendingConfirmationsOfStaleBatch(batch)
+            val newerBatchWaiting = synchronized(dispatcherLock) { operationalDispatcher }
+                ?.hasWaitingForConversation(batch.identityHash) == true
+            val isNotificationReplaced = result.reason == "Notificação atualizada" ||
+                result.reason == "Notificação substituída"
+            val chatGone = if (!newerBatchWaiting) goneFromTray() else false
+            val trulyTerminal = !authorized() ||
+                work.attempt >= OperationalEventDispatcher.MAX_RETRIES ||
+                chatGone
+            if (!newerBatchWaiting && !(isNotificationReplaced && !chatGone) && trulyTerminal) {
+                processor.cancelPendingConfirmationsOfStaleBatch(batch)
+            }
         }
         return directive
     }
@@ -1583,6 +1596,9 @@ class WhatsAppNotificationService : NotificationListenerService() {
         if (!cleared) return
         background(
             Runnable {
+                // Outra instância já pode ter conectado enquanto este callback aguardava na fila serial:
+                // não grava desconexão, não sobrescreve diagnostic e não pede rebind com o ouvinte vivo.
+                if (isLiveListenerConnected()) return@Runnable
                 recordAliveSignal(force = true)
                 RobotDiary(applicationContext, now = { clock() }).recordDisconnected()
                 settings.diagnostic(LISTENER_DISCONNECTED_DIAGNOSTIC)
@@ -1609,7 +1625,7 @@ class WhatsAppNotificationService : NotificationListenerService() {
                         Log.w("BarberFlow", "Aviso de permissão não entregue: ${error.javaClass.simpleName}")
                     }
                 }
-                if (hasPermission != false && !isCurrentConnectedInstance()) {
+                if (hasPermission != false && !isLiveListenerConnected()) {
                     val component = ComponentName(this, WhatsAppNotificationService::class.java)
                     try {
                         val customRebind = rebindRequester
@@ -1662,7 +1678,9 @@ class WhatsAppNotificationService : NotificationListenerService() {
                 if (serviceDestroyed) return@Runnable
                 // Grava firstSeenAt/ownMemory antes do sinal de vida para fechar a janela de SIGKILL com lastAliveAt avançado.
                 synchronized(trayOrderLock) { handlePosted(sbn) }
-                recordAliveSignal()
+                if (!serviceDestroyed && (activeInstance == null || isLiveListenerConnected())) {
+                    recordAliveSignal()
+                }
                 // Uma pausa da hora que terminou sozinha avisa o fim aqui (a trava só grava; quem fala com o sistema é fora dela).
                 deliverPendingAlert()
             },

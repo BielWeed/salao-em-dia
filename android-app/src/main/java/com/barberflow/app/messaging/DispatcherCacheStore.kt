@@ -1,6 +1,7 @@
 package com.barberflow.app.messaging
 
 import android.content.Context
+import android.util.Log
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -95,12 +96,7 @@ internal class FileDispatcherCacheStore(private val file: File) : DispatcherCach
 
     override fun write(snapshot: DispatcherCacheSnapshot, capturedEpoch: Long): Boolean = synchronized(FILE_LOCK) {
         if (clearEpoch.get() != capturedEpoch) return@synchronized false
-        val bytes = try {
-            encode(snapshot).toByteArray(Charsets.UTF_8)
-        } catch (_: Exception) {
-            return@synchronized false
-        }
-        if (bytes.size > MAX_CACHE_BYTES) return@synchronized false
+        val bytes = encodeWithinLimit(snapshot) ?: return@synchronized false
         val tmp = File(file.path + TMP_SUFFIX)
         try {
             file.parentFile?.mkdirs()
@@ -113,10 +109,37 @@ internal class FileDispatcherCacheStore(private val file: File) : DispatcherCach
                 return@synchronized false
             }
             moveReplacing(tmp, file)
-        } catch (_: Exception) {
+        } catch (error: Exception) {
+            Log.w(TAG, "falha ao gravar cache do dispatcher: ${error.javaClass.simpleName}")
             false
         } finally {
             if (tmp.exists()) runCatching { tmp.delete() }
+        }
+    }
+
+    private fun encodeWithinLimit(snapshot: DispatcherCacheSnapshot): ByteArray? {
+        var own = snapshot.ownConversations
+        var dropped = 0
+        while (true) {
+            val candidate = if (dropped == 0) snapshot else snapshot.copy(ownConversations = own)
+            val bytes = try {
+                encode(candidate).toByteArray(Charsets.UTF_8)
+            } catch (error: Exception) {
+                Log.w(TAG, "falha ao codificar cache do dispatcher: ${error.javaClass.simpleName}")
+                return null
+            }
+            if (bytes.size <= MAX_CACHE_BYTES) {
+                if (dropped > 0) {
+                    Log.w(TAG, "cache do dispatcher podado: $dropped conversa(s) removida(s) para caber no limite")
+                }
+                return bytes
+            }
+            if (own.isEmpty()) {
+                Log.w(TAG, "cache do dispatcher acima do limite (${bytes.size} bytes); gravacao ignorada")
+                return null
+            }
+            own = own.subList(1, own.size)
+            dropped += 1
         }
     }
 
@@ -146,10 +169,12 @@ internal class FileDispatcherCacheStore(private val file: File) : DispatcherCach
                     StandardCopyOption.REPLACE_EXISTING,
                 )
                 true
-            } catch (_: Exception) {
+            } catch (error: Exception) {
+                Log.w(TAG, "falha ao mover cache do dispatcher (fallback): ${error.javaClass.simpleName}")
                 false
             }
-        } catch (_: Exception) {
+        } catch (error: Exception) {
+            Log.w(TAG, "falha ao mover cache do dispatcher: ${error.javaClass.simpleName}")
             false
         }
     }
@@ -204,7 +229,7 @@ internal class FileDispatcherCacheStore(private val file: File) : DispatcherCach
         val received = LinkedHashMap<String, Long>()
         obj.optJSONObject("receivedAt")?.let { mapObj ->
             val keys = mapObj.keys()
-            while (keys.hasNext()) {
+            while (keys.hasNext() && received.size < DispatcherCacheStore.MAX_PERSISTED_OWN_EVENTS) {
                 val key = keys.next()
                 val value = mapObj.optLong(key, 0L)
                 if (key.isNotBlank() && value > 0L) received[key] = value
@@ -247,6 +272,7 @@ internal class FileDispatcherCacheStore(private val file: File) : DispatcherCach
 
     companion object {
         const val FILE_NAME = "dispatcher_cache.v1"
+        private const val TAG = "DispatcherCacheStore"
         private const val TMP_SUFFIX = ".tmp"
         private const val VERSION = 1
         private const val MAX_OWN_BODY_CHARS = 4096

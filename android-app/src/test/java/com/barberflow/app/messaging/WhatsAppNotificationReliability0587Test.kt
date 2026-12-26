@@ -383,6 +383,11 @@ class WhatsAppNotificationReliability0587Test {
 
     @Test(timeout = 30_000)
     fun `DataMaintenanceLock clears dispatcher cache on commit, preserves it on databaseUntouched, and stopRobotExtras clears without live service`() = runBlocking {
+        MessagingSettings(context).apply {
+            clearLocalData()
+            operationalEnabled = true
+            paused = false
+        }
         val store = FileDispatcherCacheStore.forContext(context)
         val now = System.currentTimeMillis()
         val sbn = ownerSbn(now - 1_000L, "chat-maint", "Ana", "oi", "ja respondo")
@@ -458,7 +463,7 @@ class WhatsAppNotificationReliability0587Test {
     }
 
     @Test(timeout = 60_000)
-    fun `terminal safety net cancels orphan PENDING confirmation and warns owner when Unavailable ends without retry`() = runBlocking {
+    fun `trayAttempt stays separate from outbox attempt budget across one unreadable tray read and three Unavailable sends`() = runBlocking {
         val keysDir = activateDevice()
         val settings = MessagingSettings(context).apply {
             setListenerConnected(false)
@@ -557,7 +562,7 @@ class WhatsAppNotificationReliability0587Test {
     }
 
     @Test(timeout = 30_000)
-    fun `terminal safety net cancels orphan PENDING confirmation when Unavailable ends with directive null`() = runBlocking {
+    fun `terminal safety net cancels orphan PENDING confirmation when work attempt reaches MAX_RETRIES with dispatchBlocked false`() = runBlocking {
         val keysDir = activateDevice()
         val settings = MessagingSettings(context).apply {
             setListenerConnected(false)
@@ -622,27 +627,153 @@ class WhatsAppNotificationReliability0587Test {
             service.activeNotificationsProvider = { emptyArray() }
             service.onListenerConnected()
 
-            // Pausa exatamente quando a linha já está reivindicada (UNCERTAIN) dentro de adapter.send:
-            // finalizeOperationalAttempt devolve directive = null com Unavailable (não-cota) e listenerConnected == true,
-            // deixando attempts == 1 < 3; a rede de segurança cancela e avisa o dono.
+            // Mantém dispatchBlocked == false (robô ligado e autorizado) e antes da 3ª passada (work.attempt == MAX_RETRIES)
+            // recua outbox.attempts de 2 para 1: OutboxDispatcher mantém PENDING (attempts = 2), finalizeOperationalAttempt
+            // devolve directive = null, e a rede de segurança terminal cancela e avisa o dono.
+            val resetDone = AtomicBoolean(false)
             service.activeNotificationsProvider = {
-                val claimed = memoryDb.openHelper.readableDatabase
-                    .query("SELECT state FROM outbox WHERE id = ?", arrayOf<Any>(outboxId))
-                    .use { cursor -> cursor.moveToFirst() && cursor.getString(0) == "UNCERTAIN" }
-                if (claimed) {
-                    settings.paused = true
+                val isPendingAtTwo = memoryDb.openHelper.readableDatabase
+                    .query("SELECT state, attempts FROM outbox WHERE id = ?", arrayOf<Any>(outboxId))
+                    .use { cursor -> cursor.moveToFirst() && cursor.getString(0) == "PENDING" && cursor.getInt(1) == 2 }
+                if (isPendingAtTwo && resetDone.compareAndSet(false, true)) {
+                    memoryDb.openHelper.writableDatabase.execSQL(
+                        "UPDATE outbox SET attempts = 1 WHERE id = ?",
+                        arrayOf<Any>(outboxId),
+                    )
                 }
                 arrayOf(sbn)
             }
             service.onNotificationPosted(sbn)
 
-            waitUntil("rede de segurança cancelar confirmação órfã") {
+            waitUntil("rede de segurança cancelar confirmação órfã", timeoutMs = 20_000L) {
                 dao.outboxMessage(outboxId)?.state == "CANCELLED"
             }
+            assertTrue("o recuo simulado de attempts antes da 3ª passada deve ter ocorrido", resetDone.get())
             val row = requireNotNull(dao.outboxMessage(outboxId))
             assertEquals("CANCELLED", row.state)
-            assertTrue("confirmação cancelada antes de esgotar 3 tentativas", row.attempts < 3)
+            assertEquals("outbox ficou pendente com attempts = 2 antes da rede de segurança", 2, row.attempts)
+            assertFalse("robô não foi pausado (dispatchBlocked permaneceu false)", settings.paused)
             assertTrue("dono deve ser avisado", settings.dismissedConfirmationWarnings.isNotEmpty())
+        } finally {
+            controller.destroy()
+            memoryDb.close()
+            keysDir.deleteRecursively()
+        }
+    }
+
+    @Test(timeout = 30_000)
+    fun `terminal safety net does not cancel PENDING confirmation on notification updated race with newer batch waiting`() = runBlocking {
+        val keysDir = activateDevice()
+        val settings = MessagingSettings(context).apply {
+            setListenerConnected(false)
+            clearLocalData()
+            operationalEnabled = true
+            paused = false
+        }
+        val memoryDb = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java).build().also {
+            it.openHelper.writableDatabase
+        }
+        val controller = Robolectric.buildService(WhatsAppNotificationService::class.java).create()
+        try {
+            val dao = memoryDb.dao()
+            dao.saveSettings(BotSettingsEntity(paused = true))
+            dao.saveClient(ClientEntity("c-race", "Eva", ""))
+            val now = System.currentTimeMillis()
+            val self = Person.Builder().setName("Loja").setKey("self").build()
+            val peer = Person.Builder().setName("Eva").setKey("peer-race").build()
+            val sbn1 = StatusBarNotification(
+                "com.whatsapp.w4b",
+                "com.whatsapp.w4b",
+                3,
+                null,
+                0,
+                0,
+                0,
+                Notification.Builder(context, "test")
+                    .setSmallIcon(android.R.drawable.ic_dialog_info)
+                    .setShortcutId("chat-race")
+                    .setStyle(
+                        Notification.MessagingStyle(self)
+                            .setGroupConversation(false)
+                            .addMessage(Notification.MessagingStyle.Message("confirmar", now - 2_000L, peer)),
+                    )
+                    .build(),
+                Process.myUserHandle(),
+                now - 2_000L,
+            )
+            val sbn2 = StatusBarNotification(
+                "com.whatsapp.w4b",
+                "com.whatsapp.w4b",
+                3,
+                null,
+                0,
+                0,
+                0,
+                Notification.Builder(context, "test")
+                    .setSmallIcon(android.R.drawable.ic_dialog_info)
+                    .setShortcutId("chat-race")
+                    .setStyle(
+                        Notification.MessagingStyle(self)
+                            .setGroupConversation(false)
+                            .addMessage(Notification.MessagingStyle.Message("confirmar", now - 2_000L, peer))
+                            .addMessage(Notification.MessagingStyle.Message("ok", now - 1_000L, peer)),
+                    )
+                    .build(),
+                Process.myUserHandle(),
+                now - 1_000L,
+            )
+            val parsed1 = requireNotNull(OperationalNotificationParser.parse("com.whatsapp.w4b", 7L, sbn1.notification))
+            val chatId = parsed1.identityHash
+            val eventKey1 = parsed1.events.single().eventKey
+            val outboxId = "reply:$eventKey1"
+            val bindings = ConversationBindings(memoryDb)
+            bindings.observe(chatId, "Eva", now - 30_000L)
+            assertTrue(bindings.link(chatId, "c-race"))
+            assertTrue(bindings.resume(chatId, 0))
+            dao.insertEvent(InboundEventEntity(eventKey1, now - 2_000L))
+            dao.enqueue(
+                OutboxEntity(
+                    id = outboxId,
+                    conversationId = chatId,
+                    body = "Confirmado!",
+                    deduplicationKey = "confirm:race-1",
+                    state = "PENDING",
+                    attempts = 0,
+                    nextAttemptAt = now - 10L,
+                ),
+            )
+            val service = controller.get()
+            service.databaseProvider = { memoryDb }
+            service.profileSerialProvider = { 7L }
+            service.activeNotificationsProvider = { emptyArray() }
+            service.onListenerConnected()
+
+            val postedBatch2 = AtomicBoolean(false)
+            val sawBatch2ClaimPending = AtomicBoolean(false)
+            val currentTray = java.util.concurrent.atomic.AtomicReference(arrayOf(sbn1))
+            service.activeNotificationsProvider = {
+                val (state, attempts) = memoryDb.openHelper.readableDatabase
+                    .query("SELECT state, attempts FROM outbox WHERE id = ?", arrayOf<Any>(outboxId))
+                    .use { cursor ->
+                        if (cursor.moveToFirst()) cursor.getString(0) to cursor.getInt(1) else "" to 0
+                    }
+                if (state == "UNCERTAIN" && attempts == 1 && postedBatch2.compareAndSet(false, true)) {
+                    currentTray.set(arrayOf(sbn2))
+                    // Coloca batch2 em waiting[chatId] e faz adapter.send devolver "Notificação atualizada".
+                    service.onNotificationPosted(sbn2)
+                } else if (postedBatch2.get() && state == "UNCERTAIN" && attempts >= 2 &&
+                    settings.dismissedConfirmationWarnings.isEmpty()
+                ) {
+                    sawBatch2ClaimPending.set(true)
+                }
+                currentTray.get()
+            }
+            service.onNotificationPosted(sbn1)
+
+            waitUntil("batch2 reivindicar a confirmação PENDING sem cancelamento prematuro", timeoutMs = 15_000L) {
+                sawBatch2ClaimPending.get() || dao.outboxMessage(outboxId)?.let { it.state == "CANCELLED" && it.attempts == 1 } == true
+            }
+            assertTrue("batch1 não pode cancelar confirmação PENDING em corrida de Notificação atualizada", sawBatch2ClaimPending.get())
         } finally {
             controller.destroy()
             memoryDb.close()
@@ -662,17 +793,24 @@ class WhatsAppNotificationReliability0587Test {
         val releaseInFlight = CompletableDeferred<Unit>()
         val retryFinished = CompletableDeferred<Unit>()
         val changedSeen = CompletableDeferred<QueuedOperationalWork>()
+        val retrySleeping = CompletableDeferred<Unit>()
+        val releaseRetryWait = CompletableDeferred<Unit>()
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         val dispatcher = OperationalEventDispatcher(
             scope = scope,
             now = { System.currentTimeMillis() },
+            keepAwake = { _, block ->
+                retrySleeping.complete(Unit)
+                releaseRetryWait.await()
+                block()
+            },
             processAttempt = { work ->
                 attemptsSeen.add(work.batch.events.first().eventKey to work.attempt)
                 when {
                     work.batch == batch1 && work.attempt == 0 -> {
                         inFlightEntered.complete(Unit)
                         releaseInFlight.await()
-                        RetryDirective(System.currentTimeMillis() + 250L)
+                        RetryDirective(System.currentTimeMillis() + 50L)
                     }
                     work.batch == batch1 && work.attempt == 1 -> {
                         retryFinished.complete(Unit)
@@ -693,9 +831,10 @@ class WhatsAppNotificationReliability0587Test {
             assertEquals(0, dispatcher.pendingConversations)
 
             releaseInFlight.complete(Unit)
-            // Espera entrar em pendingRetries e reentrega de novo: no-op (não cancela timer nem zera attempt = 1).
-            delay(40)
+            // Aguarda sinal determinístico de registro/entrada em pendingRetries e reentrega: no-op.
+            withTimeout(5_000L) { retrySleeping.await() }
             assertTrue(dispatcher.enqueue(batch1, "k-same"))
+            releaseRetryWait.complete(Unit)
             withTimeout(5_000L) { retryFinished.await() }
             assertEquals(listOf("ev-redeliv-1" to 0, "ev-redeliv-1" to 1), attemptsSeen.toList())
 
@@ -751,8 +890,74 @@ class WhatsAppNotificationReliability0587Test {
         } finally {
             releaseLock.countDown()
             holder.join(5_000L)
+            val drained = CountDownLatch(1)
+            originalListenerBackground(Runnable { drained.countDown() })
+            assertTrue("listenerWorker deve drenar callbacks enfileirados antes de encerrar", drained.await(5, TimeUnit.SECONDS))
             controller.destroy()
         }
+    }
+
+    @Test(timeout = 30_000)
+    fun `late onListenerDisconnected from old instance does not overwrite live instance B or request rebind`() {
+        val settings = MessagingSettings(context).apply {
+            setListenerConnected(false)
+            clearLocalData()
+            operationalEnabled = true
+            paused = false
+        }
+        val queuedDisconnect = CopyOnWriteArrayList<Runnable>()
+        val rebindCalls = AtomicInteger(0)
+        val controllerA = Robolectric.buildService(WhatsAppNotificationService::class.java).create()
+        val controllerB = Robolectric.buildService(WhatsAppNotificationService::class.java).create()
+        try {
+            val serviceA = controllerA.get().apply {
+                activeNotificationsProvider = { emptyArray() }
+                listenerAccessReader = { true }
+                rebindRequester = { rebindCalls.incrementAndGet() }
+            }
+            val serviceB = controllerB.get().apply {
+                activeNotificationsProvider = { emptyArray() }
+                listenerAccessReader = { true }
+                rebindRequester = { rebindCalls.incrementAndGet() }
+            }
+
+            serviceA.onListenerConnected()
+            settings.diagnostic("conectado")
+
+            // Segura o callback de desconexão da instância A enquanto B conecta no lugar dela.
+            WhatsAppNotificationService.background = { task -> queuedDisconnect.add(task) }
+            serviceA.onListenerDisconnected()
+            assertEquals(1, queuedDisconnect.size)
+
+            WhatsAppNotificationService.background = { it.run() }
+            serviceB.onListenerConnected()
+            assertTrue(WhatsAppNotificationService.isLiveListenerConnected())
+
+            // Agora executa a desconexão atrasada da instância A com B viva.
+            queuedDisconnect.single().run()
+
+            assertTrue("instância B continua conectada", settings.listenerConnected)
+            assertEquals("diagnóstico não pode ser sobrescrito por queda atrasada de A", "conectado", settings.lastDiagnostic)
+            assertEquals("requestRebind não pode rodar com B viva", 0, rebindCalls.get())
+        } finally {
+            controllerA.destroy()
+            controllerB.destroy()
+        }
+    }
+
+    @Test(timeout = 30_000)
+    fun `FileDispatcherCacheStore caps receivedAt entries in tampered JSON`() {
+        val received = (0 until 100).joinToString(",") { i -> "\"ev-$i\":${1_000L + i}" }
+        val json = """{"v":1,"firstSeen":{},"own":[{"id":"wa:${"d".repeat(64)}","label":"L","source":"SHORTCUT","rememberedAt":2000,"receivedAt":{$received},"events":[{"k":"ev-0","b":"ok","t":1500,"m":false,"mb":false}]}]}"""
+        cacheFile.parentFile?.mkdirs()
+        cacheFile.writeText(json, Charsets.UTF_8)
+
+        val snapshot = FileDispatcherCacheStore.forContext(context).read()
+        assertEquals(1, snapshot.ownConversations.size)
+        assertEquals(
+            DispatcherCacheStore.MAX_PERSISTED_OWN_EVENTS,
+            snapshot.ownConversations.single().receivedAt.size,
+        )
     }
 
     @Test(timeout = 30_000)
