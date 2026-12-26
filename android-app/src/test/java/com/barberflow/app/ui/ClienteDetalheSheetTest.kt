@@ -8,6 +8,7 @@ import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.activity.ComponentDialog
+import com.barberflow.app.clientesconversas.ClienteDetalheModelo
 import com.barberflow.app.clientesconversas.ClienteDetalheSheet
 import com.barberflow.app.clientesconversas.FotoBloqueio
 import com.barberflow.app.clientesconversas.candidatosDeCliente
@@ -614,5 +615,54 @@ class ClienteDetalheSheetTest : ClientesSheetHarness() {
         repeat(5) { settle() }
         mostra("Corrigir conversa")
         naoMostra("Não foi possível trocar o cliente.")
+    }
+
+    @Test
+    fun `when conversaEmFoco disappears while in escolher, sheet falls back to detalhe with erro and step state cleared`() {
+        val a = conversa("m1", "Marcos", marcos, paused = true)
+        val b = conversa("m2", "Marcos Silva", marcos, paused = true)
+        semear(listOf(marcos, andre), listOf(a, b))
+        var detalheAtual by mutableStateOf(detalheDe("Marcos Silva"))
+        val candidatos = candidatosDeCliente(clientesNoBanco, conversasNoBanco)
+        mostrar {
+            if (aberta) {
+                ClienteDetalheSheet(
+                    detalhe = detalheAtual,
+                    candidatos = candidatos,
+                    acoes = acoes,
+                    bindings = bindings,
+                    host = hostAgora(),
+                    onFechar = { aberta = false },
+                    onEditar = { abriuEditar++ },
+                    onBloqueou = { aviso, fotos ->
+                        avisos += aviso
+                        fotosRecebidas += fotos
+                    },
+                )
+            }
+        }
+
+        clicar("Corrigir")
+        clicar("É outro cliente")
+        runBlocking { db.clientesDao().deleteMessagingBinding(a.conversationId) }
+        clicar("André Souza")
+        clicar("Confirmar")
+        esperar("erro aparece em escolher") { texts().contains("Não foi possível trocar o cliente.") }
+
+        conversasNoBanco.remove(a)
+        detalheAtual = detalheDe("Marcos Silva")
+        Snapshot.sendApplyNotifications()
+        settle()
+
+        mostra("Aparece como “Marcos Silva”", "Bloquear", "Corrigir")
+        naoMostra("Não foi possível trocar o cliente.", "É outro cliente", "Corrigir conversa")
+
+        conversasNoBanco.add(0, a)
+        detalheAtual = detalheDe("Marcos Silva")
+        Snapshot.sendApplyNotifications()
+        settle()
+
+        mostra("2 conversas neste cliente")
+        naoMostra("Corrigir conversa", "É outro cliente", "Não foi possível trocar o cliente.")
     }
 }

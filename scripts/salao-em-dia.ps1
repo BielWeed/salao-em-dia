@@ -15,15 +15,29 @@ function Invoke-Gradle([string[]]$Arguments) {
   if ($LASTEXITCODE -ne 0) { throw "Gradle failed with exit code $LASTEXITCODE" }
 }
 
+function Invoke-ContractsTests {
+  $contractsDir = Join-Path $Root 'contracts\tests'
+  $py = Get-Command python -ErrorAction SilentlyContinue
+  if (-not $py) { $py = Get-Command python3 -ErrorAction SilentlyContinue }
+  if ($py) {
+    & $py.Source -B -m unittest discover -s $contractsDir -v
+  } elseif (Get-Command py -ErrorAction SilentlyContinue) {
+    & py -3 -B -m unittest discover -s $contractsDir -v
+  } else {
+    throw 'Python was not found. Install Python 3 to run contract tests.'
+  }
+  if ($LASTEXITCODE -ne 0) { throw "Contract tests failed with exit code $LASTEXITCODE" }
+}
+
 switch ($Task) {
   'prerequisites' { java --version; git --version; Invoke-Gradle @('--version') }
   'setup' { if (!(Test-Path (Join-Path $Root '.env'))) { Copy-Item (Join-Path $Root '.env.example') (Join-Path $Root '.env') } }
   'build' { Invoke-Gradle @(':android-app:assembleDebug') }
-  'test' { Invoke-Gradle @(':licensing-core:test',':license-tool:test','testDebugUnitTest') }
+  'test' { Invoke-Gradle @(':licensing-core:test',':license-tool:test','testDebugUnitTest'); Invoke-ContractsTests }
   'lint' { Invoke-Gradle @('lintDebug') }
   'apk' { Invoke-Gradle @(':android-app:assembleDebug'); Get-ChildItem $Android -Recurse -Filter '*.apk' | Select-Object -Expand FullName }
   'install' { Invoke-Gradle @(':android-app:installDebug') }
-  'check' { Invoke-Gradle @(':licensing-core:test',':license-tool:test','testDebugUnitTest','lintDebug',':android-app:assembleDebug') }
+  'check' { Invoke-Gradle @(':licensing-core:test',':license-tool:test','testDebugUnitTest','lintDebug',':android-app:assembleDebug'); Invoke-ContractsTests }
   'clean' {
     Invoke-Gradle @('clean')
     foreach ($folder in @('reports','coverage')) {

@@ -1187,7 +1187,7 @@ private fun UpcomingAppointmentCard(item: UpcomingAppointmentCardModel, onClick:
         ) {
             val cardWidth = maxWidth
             val stackTrailing = cardWidth.value / fontScale.coerceAtLeast(1f) < 210f
-            val timeMaxWidth = (cardWidth * if (stackTrailing) 0.45f else 0.35f).coerceAtLeast(52.dp)
+            val timeMaxWidth = (cardWidth * 0.35f).coerceAtLeast(52.dp)
             val trailingMaxWidth = (cardWidth * 0.35f).coerceAtLeast(64.dp)
 
             if (stackTrailing) {

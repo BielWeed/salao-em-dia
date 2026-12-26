@@ -65,4 +65,4 @@ centro() {
 }
 
 # tocar X Y — entrada única de input tap (facilita auditoria).
-tocar() { adbc shell input tap "$1" "$2"; }
+tocar() { adbc_sh input tap "$1" "$2"; }

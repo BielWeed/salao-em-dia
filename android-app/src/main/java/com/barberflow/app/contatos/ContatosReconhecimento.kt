@@ -444,15 +444,14 @@ internal data class ContatosContagens(val todos: Int, val jaConversaram: Int, va
 
 /** Contatos que a busca deixa passar: pelo nome (sem acento nem maiúscula) ou pelo número (com ou sem máscara, +55 ou 9º dígito). */
 internal fun buscarContatos(lista: List<ContatoReconhecido>, busca: String): List<ContatoReconhecido> {
-    val termo = busca.trim()
-    if (termo.isEmpty()) return lista
-    val termoNormalizado = normalizeSearchText(termo)
-    val porDigitos = digitsOnly(termo).isNotEmpty() && termoNormalizado.none { it.isLetter() }
+    val termoNormalizado = normalizeSearchText(busca)
+    if (termoNormalizado.isEmpty()) return lista
+    val porDigitos = digitsOnly(busca).isNotEmpty() && termoNormalizado.none { it.isLetter() }
     return lista.filter { item ->
         normalizeSearchText(item.contato.nome).contains(termoNormalizado) ||
             item.contato.numeros.any { numero ->
                 normalizeSearchText(numero.numero).contains(termoNormalizado) ||
-                    (porDigitos && phoneMatchesDigitQuery(numero.numero, termo))
+                    (porDigitos && phoneMatchesDigitQuery(numero.numero, busca))
             }
     }
 }

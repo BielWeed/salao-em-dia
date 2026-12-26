@@ -53,6 +53,7 @@ import com.barberflow.app.data.DEFAULT_STORE_ZONE
 import com.barberflow.app.data.LocalConversationSettings
 import com.barberflow.app.data.businessNameOf
 import com.barberflow.app.data.normalizeBusinessName
+import com.barberflow.app.data.resolveStoreTimeZone
 import com.barberflow.app.instalacao.GuiaCardFutureBackground
 import com.barberflow.app.instalacao.GuiaPrimaryStepButton
 import com.barberflow.app.instalacao.InstalacaoCard
@@ -76,8 +77,6 @@ import com.barberflow.app.ui.runInsideOverlay
 import com.barberflow.app.ui.updateScreenAfterSave
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.combine
-import java.time.DateTimeException
-import java.time.ZoneId
 import java.util.concurrent.atomic.AtomicBoolean
 
 internal enum class SettingsFeedbackTarget {
@@ -176,13 +175,7 @@ fun SettingsPanel(
             }.collect { (configuration, counters, botSettings) ->
                 preferences = configuration
                 metrics = counters
-                storeZone = botSettings?.timezone?.trim()?.takeIf { it.isNotEmpty() }?.let { raw ->
-                    try {
-                        ZoneId.of(raw)
-                    } catch (_: DateTimeException) {
-                        DEFAULT_STORE_ZONE
-                    }
-                } ?: DEFAULT_STORE_ZONE
+                storeZone = resolveStoreTimeZone(botSettings?.timezone)
                 val savedBusinessName = businessNameOf(configuration.frameTitle)
                 if (businessNameBeingSaved != null && savedBusinessName == businessNameBeingSaved) {
                     if (normalizeBusinessName(businessName) == savedBusinessName) {

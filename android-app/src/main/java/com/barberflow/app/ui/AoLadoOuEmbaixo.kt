@@ -81,6 +81,9 @@ internal fun AoLadoOuEmbaixo(
     }
 }
 
+private fun palavrasDe(texto: String): List<String> =
+    texto.split(' ', '\n', '\r', '\t').filter { it.isNotEmpty() }
+
 /**
  * Largura em pixels da maior palavra (sem quebrar em espaço, quebra de linha ou tabulação) de [texto] no [estilo].
  * Útil como [AoLadoOuEmbaixo] `larguraMinima` quando um número com hífen (ex.: telefone) não pode partir ao lado de um botão.
@@ -89,8 +92,7 @@ internal fun maiorPalavraPx(
     texto: String,
     estilo: TextStyle,
     medidor: TextMeasurer,
-): Int = texto.split(' ', '\n', '\r', '\t')
-    .filter { it.isNotEmpty() }
+): Int = palavrasDe(texto)
     .maxOfOrNull { medidor.measure(it, estilo, softWrap = false, maxLines = 1).size.width } ?: 0
 
 /**
@@ -104,7 +106,7 @@ internal fun estiloSemPartirPalavra(
     medidor: TextMeasurer,
 ): TextStyle {
     if (larguraPx <= 0 || larguraPx == Constraints.Infinity || !estilo.fontSize.isSpecified) return estilo
-    val palavras = texto.split(' ', '\n', '\r', '\t').filter { it.isNotEmpty() }
+    val palavras = palavrasDe(texto)
     if (palavras.isEmpty()) return estilo
     val limites = Constraints(maxWidth = larguraPx)
     fun cabe(candidato: TextStyle): Boolean =

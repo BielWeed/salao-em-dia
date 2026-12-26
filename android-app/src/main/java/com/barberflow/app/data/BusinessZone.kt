@@ -11,9 +11,9 @@ import java.time.ZoneId
 /** Fuso padrão do negócio quando a configuração está vazia ou inválida. */
 internal val DEFAULT_STORE_ZONE: ZoneId = ZoneId.of("America/Sao_Paulo")
 
-/** Fuso do negócio salvo nas configurações do robô; vazio ou inválido cai em [DEFAULT_STORE_ZONE]. */
-internal suspend fun resolveStoreTimeZone(db: AppDatabase): ZoneId {
-    val raw = db.dao().settingsValue()?.timezone?.trim().orEmpty()
+/** Fuso do negócio a partir do identificador salvo; vazio ou inválido cai em [DEFAULT_STORE_ZONE]. */
+internal fun resolveStoreTimeZone(rawTimezone: String?): ZoneId {
+    val raw = rawTimezone?.trim().orEmpty()
     if (raw.isEmpty()) return DEFAULT_STORE_ZONE
     return try {
         ZoneId.of(raw)
@@ -21,6 +21,10 @@ internal suspend fun resolveStoreTimeZone(db: AppDatabase): ZoneId {
         DEFAULT_STORE_ZONE
     }
 }
+
+/** Fuso do negócio salvo nas configurações do robô; vazio ou inválido cai em [DEFAULT_STORE_ZONE]. */
+internal suspend fun resolveStoreTimeZone(db: AppDatabase): ZoneId =
+    resolveStoreTimeZone(db.dao().settingsValue()?.timezone)
 
 /**
  * Em aparelho novo (sem linha em `bot_settings` e sem dados locais), grava o fuso do celular

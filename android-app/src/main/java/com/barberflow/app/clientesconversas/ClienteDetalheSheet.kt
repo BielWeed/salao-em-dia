@@ -443,6 +443,16 @@ internal fun ClienteDetalheSheet(
         corrigindo != null && conversaEmFoco != null -> Etapa.CORRIGIR
         else -> Etapa.DETALHE
     }
+    val focoSumiu = etapa == Etapa.DETALHE && (escolhendo != null || corrigindo != null)
+    LaunchedEffect(focoSumiu) {
+        if (focoSumiu) {
+            erro = null
+            escolhendo = null
+            escolhido = null
+            corrigindo = null
+            separando = null
+        }
+    }
 
     LaunchedEffect(dadosCarregados, sessoesCarregadas, host.busy, acaoEmCurso, acaoAlvos, detalhe, falhaSeqAoIniciar, executionFailureSeq) {
         val acao = acaoEmCurso ?: return@LaunchedEffect

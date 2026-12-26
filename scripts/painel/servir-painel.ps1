@@ -1,4 +1,6 @@
-﻿param(
+﻿# [OBSOLETO] Legado sem token substituído por scripts/painel/servir-painel-tcp.ps1.
+# Nenhuma automação do repositório referencia este arquivo; mantido apenas por compatibilidade manual.
+param(
   [Parameter(Mandatory=$true)][string]$HtmlPath,
   [Parameter(Mandatory=$true)][string]$JsonPath,
   [int]$TimeoutMin = 15
