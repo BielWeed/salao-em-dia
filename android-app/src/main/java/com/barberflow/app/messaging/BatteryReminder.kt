@@ -103,6 +103,24 @@ internal class BatteryReminder(
             }
         }
 
+        /** Tira o lembrete da bandeja e remove o carimbo do último envio (dados apagados ou restaurados). Nunca lança. */
+        fun reset(context: Context) = synchronized(LOCK) {
+            try {
+                val app = context.applicationContext ?: context
+                try {
+                    app.getSystemService(NotificationManager::class.java)?.cancel(NOTIFICATION_ID)
+                } catch (error: Exception) {
+                    Log.w(TAG, "não consegui cancelar o lembrete de bateria: ${error.javaClass.simpleName}")
+                }
+                app.getSharedPreferences(PREFS_FILE, Context.MODE_PRIVATE)
+                    .edit()
+                    .remove(KEY_LAST_REMINDED_AT)
+                    .apply()
+            } catch (error: Exception) {
+                Log.w(TAG, "não consegui reiniciar o lembrete de bateria: ${error.javaClass.simpleName}")
+            }
+        }
+
         const val CHANNEL_ID = "robo_lembrete"
         const val CHANNEL_NAME = "Lembretes do robô"
         const val NOTIFICATION_ID = 7113

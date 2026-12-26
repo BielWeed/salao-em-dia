@@ -162,12 +162,14 @@ internal object UpdateBackgroundCheck {
     }
 
     /**
-     * Executa a limpeza de notificação já instalada e, se o canal estiver configurado e o intervalo de 1 h
-     * tiver vencido, consulta o manifesto assinado e avisa no celular caso haja versão mais nova.
+     * Executa a limpeza de notificação já instalada e, se o canal estiver configurado, houver orçamento positivo
+     * em [maxTimeoutMs] e o intervalo de 1 h tiver vencido, consulta o manifesto assinado e avisa no celular
+     * caso haja versão mais nova.
      *
      * Nunca lança e nunca adquire travas do robô. Devolve `true` apenas quando uma notificação foi postada.
      */
-    fun runIfDue(context: Context): Boolean {
+    @JvmOverloads
+    fun runIfDue(context: Context, maxTimeoutMs: Long = HARD_TIMEOUT_MS): Boolean {
         return try {
             val appContext = context.applicationContext ?: context
             val installedVersion = UpdateRuntime.installedVersionCodeProvider()
@@ -177,6 +179,9 @@ internal object UpdateBackgroundCheck {
 
             if (!UpdateRuntime.selfUpdateEnabled()) return false
             val activeConfig = UpdateRuntime.configProvider() ?: return false
+            if (maxTimeoutMs <= 0L) return false
+            val effectiveTimeoutMs = minOf(fetchTimeoutMs, maxTimeoutMs)
+            if (effectiveTimeoutMs <= 0L) return false
             if (!inFlight.compareAndSet(false, true)) return false
             try {
                 val clock = UpdateRuntime.clockMillis
@@ -193,7 +198,7 @@ internal object UpdateBackgroundCheck {
                     intervalMs = INTERVAL_MS,
                     fetcher = { config ->
                         val fetched = try {
-                            fetchWithTimeout(config, installedVersion, clock)
+                            fetchWithTimeout(config, installedVersion, clock, effectiveTimeoutMs)
                         } catch (error: Exception) {
                             val code = diagnosticCodeFor(error)
                             val detail = error.message?.takeIf { error is RejectedExecutionException }?.let { " - $it" }.orEmpty()
@@ -263,9 +268,15 @@ internal object UpdateBackgroundCheck {
         config: UpdateConfiguration,
         installedVersion: Int,
         clock: () -> Long,
+        timeoutMs: Long,
     ): ManifestReading {
         val reader = manifestReader
         val custom = manifestFetcher
+        val safeTimeoutMs = timeoutMs.coerceAtLeast(1L)
+        val clientTimeoutMs = safeTimeoutMs.coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+        val clientConnectTimeoutMs = minOf(CONNECT_TIMEOUT_MS, clientTimeoutMs)
+        val clientReadTimeoutMs = minOf(READ_TIMEOUT_MS, clientTimeoutMs)
+        val clientDeadlineNanos = minOf(HTTP_DEADLINE_NANOS, TimeUnit.MILLISECONDS.toNanos(safeTimeoutMs))
         val callable = Callable<ManifestReading> {
             if (reader != null) {
                 reader(config, installedVersion, clock)
@@ -274,9 +285,9 @@ internal object UpdateBackgroundCheck {
             } else {
                 UpdateClient(
                     configuration = config,
-                    connectTimeoutMs = CONNECT_TIMEOUT_MS,
-                    readTimeoutMs = READ_TIMEOUT_MS,
-                    deadlineNanos = HTTP_DEADLINE_NANOS,
+                    connectTimeoutMs = clientConnectTimeoutMs,
+                    readTimeoutMs = clientReadTimeoutMs,
+                    deadlineNanos = clientDeadlineNanos,
                     open = connectionOpener,
                 ).read(
                     packageName = BuildConfig.APPLICATION_ID,
@@ -294,7 +305,7 @@ internal object UpdateBackgroundCheck {
             )
         }
         return try {
-            future.get(fetchTimeoutMs, TimeUnit.MILLISECONDS)
+            future.get(safeTimeoutMs, TimeUnit.MILLISECONDS)
         } catch (timeout: TimeoutException) {
             future.cancel(true)
             throw timeout
@@ -373,16 +384,27 @@ class UpdateCheckReceiver : BroadcastReceiver() {
                 else -> return
             }
         }
-        val pending = goAsync()
-        UpdateBackgroundCheck.alarmBackground(
-            Runnable {
-                try {
-                    work()
-                } finally {
-                    pending?.finish()
-                }
-            },
-        )
+        var dispatched = false
+        var pending: PendingResult? = null
+        val finished = AtomicBoolean(false)
+        try {
+            pending = goAsync()
+            val pendingResult = pending
+            UpdateBackgroundCheck.alarmBackground(
+                Runnable {
+                    try {
+                        work()
+                    } finally {
+                        if (finished.compareAndSet(false, true)) pendingResult?.finish()
+                    }
+                },
+            )
+            dispatched = true
+        } finally {
+            if (!dispatched && finished.compareAndSet(false, true)) {
+                pending?.finish()
+            }
+        }
     }
 }
 

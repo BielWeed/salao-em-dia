@@ -431,7 +431,17 @@ internal fun stopRobotExtras(context: Context) {
     }
     // Avisos de cliente e de horário são dado de cliente: não ficam na bandeja depois de apagar ou restaurar.
     OwnerNoticeDelivery.cancelAll(app)
-    BatteryReminder.cancel(app)
+    BatteryReminder.reset(app)
+    try {
+        TrialReminder(app).cancel()
+    } catch (error: RuntimeException) {
+        Log.w("KeepAlive", "não consegui cancelar o lembrete do teste: ${error.javaClass.simpleName}")
+    }
+    try {
+        PaidReminder(app).cancel()
+    } catch (error: RuntimeException) {
+        Log.w("KeepAlive", "não consegui cancelar o lembrete do plano: ${error.javaClass.simpleName}")
+    }
     RobotWatchdog.cancel(app)
     KeepAlive.stop(app)
     FileDispatcherCacheStore.clear(app)
