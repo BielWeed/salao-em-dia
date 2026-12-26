@@ -216,6 +216,36 @@ internal fun parseTypedTime(raw: String): String? {
     return "%02d:%02d".format(Locale.ROOT, hour, minute)
 }
 
+private val SHORT_DATE_PATTERN = Regex("\\d{2}/\\d{2}")
+private val INPUT_DATE_FORMATTER: DateTimeFormatter =
+    DateTimeFormatter.ofPattern("dd/MM/uuuu").withResolverStyle(ResolverStyle.STRICT)
+// Cobre a virada de ano e 29/02 a partir de dezembro (65 dias) sem transformar "ontem" no ano seguinte.
+private const val SHORT_DATE_ROLLOVER_DAYS = 90L
+
+private fun parseStrictDate(raw: String): LocalDate? = try {
+    LocalDate.parse(raw, INPUT_DATE_FORMATTER)
+} catch (_: java.time.DateTimeException) {
+    null
+}
+
+/** Parses a typed date ("DD/MM" or "DD/MM/YYYY"), rolling short dates past year-end within a short horizon. */
+internal fun parseDate(input: String, today: LocalDate): LocalDate? {
+    if (!SHORT_DATE_PATTERN.matches(input)) return parseStrictDate(input)
+    val inThisYear = parseStrictDate("$input/${today.year}")
+    val maxRolloverDate = today.plusDays(SHORT_DATE_ROLLOVER_DAYS)
+    if (inThisYear != null) {
+        if (!inThisYear.isBefore(today)) return inThisYear
+        val inNextYear = parseStrictDate("$input/${today.year + 1}")
+        return if (inNextYear != null && !inNextYear.isAfter(maxRolloverDate)) inNextYear else inThisYear
+    }
+    // 29/02 em ano não bissexto: tenta o ano seguinte quando já passou de 28/02 e está dentro do horizonte.
+    if (today.isAfter(LocalDate.of(today.year, 2, 28))) {
+        val inNextYear = parseStrictDate("$input/${today.year + 1}")
+        if (inNextYear != null && !inNextYear.isAfter(maxRolloverDate)) return inNextYear
+    }
+    return null
+}
+
 class PersistentConversationCoordinator(
     private val db: AppDatabase,
     private val operational: Boolean = false,
@@ -979,7 +1009,7 @@ class PersistentConversationCoordinator(
                         Transition(current.copy(step = Step.TIME, date = chosen.id, time = null), "")
                     }
                 } else {
-                    val date = if (menusOnly) null else parseDate(text.trim(), today.year)
+                    val date = if (menusOnly) null else parseDate(text.trim(), today)
                     if (date == null || date < today) {
                         if (menusOnly || !canSelectFromMenu) {
                             val retry = dateMenu(conversationId, now, current, prefix = null, menusOnly = menusOnly)
@@ -2357,10 +2387,6 @@ class PersistentConversationCoordinator(
     private fun displayDate(date: String?): String = try {
         LocalDate.parse(date).format(DateTimeFormatter.ofPattern("dd/MM/yyyy"))
     } catch (_: java.time.DateTimeException) { "data a conferir" }
-    private fun parseDate(input: String, year: Int): LocalDate? = try {
-        val complete = if (Regex("\\d{2}/\\d{2}").matches(input)) "$input/$year" else input
-        LocalDate.parse(complete, DateTimeFormatter.ofPattern("dd/MM/uuuu").withResolverStyle(ResolverStyle.STRICT))
-    } catch (_: java.time.DateTimeException) { null }
     private suspend fun businessZone(): ZoneId? {
         val raw = db.dao().settingsValue()?.timezone?.trim().orEmpty()
         return if (raw.isEmpty()) DEFAULT_STORE_ZONE

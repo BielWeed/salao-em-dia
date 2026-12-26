@@ -151,6 +151,7 @@ internal fun RemarcarSheet(
     val currentStartsAtEpochMs by rememberUpdatedState(appointment.startsAtEpochMs)
     val originalStartZoned = Instant.ofEpochMilli(appointment.startsAtEpochMs).atZone(zone)
     val originalEndZoned = Instant.ofEpochMilli(appointment.endsAtEpochMs).atZone(zone)
+    val endsAtNextDayMidnight = isNextDayMidnight(originalStartZoned.toLocalDate(), appointment.endsAtEpochMs, zone)
     val anchorStartZoned = Instant.ofEpochMilli(rescheduleAnchorEpochMs).atZone(zone)
     val initialTargetDate = maxOf(today, anchorStartZoned.toLocalDate())
 
@@ -557,7 +558,7 @@ internal fun RemarcarSheet(
                         )
                         Spacer(Modifier.width(12.dp))
                         Text(
-                            text = "${formatFriendlyDate(originalStartZoned.toLocalDate(), today)} · ${originalStartZoned.toLocalTime().format(TIME_FORMATTER)} às ${originalEndZoned.toLocalTime().format(TIME_FORMATTER)}",
+                            text = "${formatFriendlyDate(originalStartZoned.toLocalDate(), today)} · ${originalStartZoned.toLocalTime().format(TIME_FORMATTER)} às ${formatEndTimeLabel(originalEndZoned.toLocalTime(), endsAtNextDayMidnight)}",
                             style = MaterialTheme.typography.bodyMedium.copy(
                                 fontSize = 15.sp,
                                 fontWeight = FontWeight.Medium,

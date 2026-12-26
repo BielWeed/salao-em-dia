@@ -282,6 +282,62 @@ class ViradaDoAnoTest {
         assertTrue(db.dao().upcoming(CLIENTE_ID, relogioMs).isEmpty())
     }
 
+    @Test
+    fun `parseDate em 26 e 31 de dezembro de 2026 avanca janeiro curto para 2027`() {
+        val dec26 = LocalDate.of(2026, 12, 26)
+        assertEquals(LocalDate.of(2027, 1, 1), parseDate("01/01", dec26))
+        assertEquals(LocalDate.of(2027, 1, 2), parseDate("02/01", dec26))
+        assertEquals(LocalDate.of(2026, 12, 26), parseDate("26/12", dec26))
+        assertEquals(LocalDate.of(2026, 12, 31), parseDate("31/12", dec26))
+
+        val dec31 = LocalDate.of(2026, 12, 31)
+        assertEquals(LocalDate.of(2027, 1, 5), parseDate("05/01", dec31))
+        assertEquals(LocalDate.of(2027, 1, 2), parseDate("02/01/2027", dec26))
+    }
+
+    @Test
+    fun `parseDate em 26 de dezembro de 2027 avanca 29 de fevereiro para 2028`() {
+        val dec26Of2027 = LocalDate.of(2027, 12, 26)
+        assertEquals(LocalDate.of(2028, 2, 29), parseDate("29/02", dec26Of2027))
+        // Limite exato do horizonte de 90 dias (01/12/2027 -> 29/02/2028 = 90 dias).
+        assertEquals(LocalDate.of(2028, 2, 29), parseDate("29/02", LocalDate.of(2027, 12, 1)))
+        assertEquals(LocalDate.of(2028, 2, 29), parseDate("29/02", LocalDate.of(2028, 2, 29)))
+        assertEquals(LocalDate.of(2028, 2, 29), parseDate("29/02/2028", LocalDate.of(2026, 12, 26)))
+    }
+
+    @Test
+    fun `parseDate mantem ontem e datas invalidas rejeitados na virada e fora do horizonte`() {
+        val dec26 = LocalDate.of(2026, 12, 26)
+        // Ontem (25/12) não pode virar 25/12/2027: continua < today para Step.DATE rejeitar.
+        val yesterdayShort = parseDate("25/12", dec26)
+        assertEquals(LocalDate.of(2026, 12, 25), yesterdayShort)
+        assertTrue(yesterdayShort == null || yesterdayShort < dec26)
+
+        val yesterdayFull = parseDate("25/12/2026", dec26)
+        assertEquals(LocalDate.of(2026, 12, 25), yesterdayFull)
+        assertTrue(yesterdayFull == null || yesterdayFull < dec26)
+
+        // 2027 não é bissexto; 31/02 nunca existe.
+        assertNull(parseDate("29/02", dec26))
+        assertNull(parseDate("29/02/2027", dec26))
+        assertNull(parseDate("31/02", dec26))
+
+        // Fora do horizonte de 90 dias ou antes de passar de 28/02 não avança para o ano seguinte.
+        assertNull(parseDate("29/02", LocalDate.of(2027, 2, 28)))
+        assertNull(parseDate("29/02", LocalDate.of(2027, 3, 1)))
+        assertNull(parseDate("29/02", LocalDate.of(2027, 11, 30)))
+
+        val jan02 = LocalDate.of(2027, 1, 2)
+        val jan01 = parseDate("01/01", jan02)
+        assertEquals(LocalDate.of(2027, 1, 1), jan01)
+        assertTrue(jan01 == null || jan01 < jan02)
+
+        val mar01Leap = LocalDate.of(2028, 3, 1)
+        val pastLeapDay = parseDate("29/02", mar01Leap)
+        assertEquals(LocalDate.of(2028, 2, 29), pastLeapDay)
+        assertTrue(pastLeapDay == null || pastLeapDay < mar01Leap)
+    }
+
     companion object {
         private const val CHAT_ID = "chat-virada"
         private const val CLIENTE_ID = "cli-lucas"

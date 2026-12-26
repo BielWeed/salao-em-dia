@@ -906,4 +906,54 @@ class DateTimeEdgeDefectsTest : ShellHarness() {
             agendaNowEpochMs = System::currentTimeMillis
         }
     }
+
+    @Test
+    fun `RemarcarSheet formats appointment ending at next day midnight as 24_00 and keeps 00_30`() {
+        val zone = ZoneId.of("America/Sao_Paulo")
+        val eve = LocalDate.of(2026, 12, 31)
+        val fakeNow = LocalDateTime.of(eve, LocalTime.of(10, 0)).atZone(zone).toInstant().toEpochMilli()
+        val start2330 = LocalDateTime.of(eve, LocalTime.of(23, 30)).atZone(zone).toInstant().toEpochMilli()
+        val end2400 = start2330 + 30 * 60_000L
+        val end0030 = start2330 + 60 * 60_000L
+        agendaNowEpochMs = { fakeNow }
+        try {
+            runBlocking {
+                db.dao().saveClient(ClientEntity("c1", "Maria", "34991234567"))
+                db.dao().saveProfessional(ProfessionalEntity("p1", "Rafael"))
+                db.dao().saveService(ServiceEntity("s1", "Corte", 30, 5_000L))
+                db.dao().saveProfessionalService(ProfessionalServiceEntity("p1", "s1"))
+                db.dao().saveWorkingHours(WorkingHoursEntity("w-ny", "p1", eve.dayOfWeek.value, 23 * 60 + 30, 24 * 60))
+                db.dao().insertAppointment(
+                    AppointmentEntity("a1", "c1", "p1", "s1", start2330, end2400, "CONFIRMED"),
+                )
+            }
+
+            val activity = launch(AppNavigationState().navigate(Destination.Tab(MainTab.AGENDA)))
+            activity.shows("Maria")
+            activity.click("Maria")
+            activity.shows("Hoje, 31 de dez · 23:30 às 24:00")
+            activity.doesNotShow("Hoje, 31 de dez · 23:30 às 00:00")
+            assertTrue(
+                "fim à meia-noite de 31/12/2026 não deve aparecer como 00:00; textos: ${activity.topWindowTexts()}",
+                activity.topWindowTexts().none { "23:30 às 00:00" in it },
+            )
+
+            runBlocking {
+                db.dao().updateAppointment(
+                    AppointmentEntity("a1", "c1", "p1", "s1", start2330, end0030, "CONFIRMED"),
+                )
+            }
+            val afterMidnight = relaunch(AppNavigationState().navigate(Destination.Tab(MainTab.AGENDA)))
+            afterMidnight.shows("Maria")
+            afterMidnight.click("Maria")
+            afterMidnight.shows("Hoje, 31 de dez · 23:30 às 00:30")
+            afterMidnight.doesNotShow("Hoje, 31 de dez · 23:30 às 24:00")
+            assertTrue(
+                "fim em 00:30 do dia seguinte não deve aparecer como 24:00; textos: ${afterMidnight.topWindowTexts()}",
+                afterMidnight.topWindowTexts().none { "24:00" in it },
+            )
+        } finally {
+            agendaNowEpochMs = System::currentTimeMillis
+        }
+    }
 }
