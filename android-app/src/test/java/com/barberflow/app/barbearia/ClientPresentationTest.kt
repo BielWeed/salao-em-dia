@@ -1075,10 +1075,20 @@ class ClientPresentationTest {
 
         assertTrue(phoneMatchesDigitQuery("00 351 912 345 678", "+351 912"))
         assertTrue(phoneMatchesDigitQuery("+351 912 345 678", "00 351 912 345"))
+        assertTrue(phoneMatchesDigitQuery("+351 912 345 678", "00 351 912"))
+        assertTrue(phoneMatchesDigitQuery("+351 912 345 678", "003"))
+        assertTrue(phoneMatchesDigitQuery("+54 911 5555-1234", "0054 911"))
         assertTrue(phoneMatchesDigitQuery("00 351 912 345 678", "00 351 912"))
+        assertFalse(phoneMatchesDigitQuery("+351 912 345 678", "005"))
+        assertFalse(phoneMatchesDigitQuery("+54 911 5555-1234", "005"))
+        assertFalse(phoneMatchesDigitQuery("+351 912 345 678", "0055"))
+        assertFalse(phoneMatchesDigitQuery("+351 912 345 678", "000"))
+        assertFalse(phoneMatchesDigitQuery("+351 912 345 678", "00 0351"))
         assertFalse(phoneMatchesDigitQuery("00 351 912 345 678", "+00351 912"))
         assertFalse(phoneMatchesDigitQuery("00 351 912 345 678", "+55 51 912"))
+        assertTrue(phoneMatchesDigitQuery("(34) 90012-3456", "0012"))
         assertTrue(phoneMatchesDigitQuery("00 55 34 99123-4567", "+55 34 991"))
+        assertTrue(phoneMatchesDigitQuery("00 55 34 99123-4567", "0055"))
         assertTrue(phoneMatchesDigitQuery("+55 34 99123-4567", "00 55 34 99123-4567"))
     }
 }

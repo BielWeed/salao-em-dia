@@ -326,9 +326,11 @@ private fun readActivationLicenseStatus(context: Context): RobotLicenseRead =
  * "Não consegui LER" conta como licença VÁLIDA para tudo que usa [robotShouldRun]: o vigia e o aviso, mas também o
  * [RoboLigadoService] e o [KeepAlive.reconcile]. `ActivationController` nunca lança: uma falha de disco ou a falta de
  * identificador do aparelho vira `ActivationView(problem = STORAGE | NO_DEVICE_ID)` com `automationAllowed = false`, e
- * tratar isso como "licença acabou" cancelaria o vigia e pararia o serviço para sempre por um erro passageiro. Só uma
- * ativação que FOI lida e não vale (nunca ativada, código inválido, de outro aparelho) desliga as coisas. A porta
- * real do robô (`automationAllowed` no processador de respostas) segue fechada se a licença de fato não vale.
+ * tratar isso como "licença acabou" cancelaria o vigia e pararia o serviço para sempre por um erro passageiro. Exceção:
+ * `ActivationProblem.STORAGE` com `view.storageCorrupted == true` (arquivo corrompido, não falha passageira de leitura)
+ * devolve [RobotLicenseRead.INVALID], e não [RobotLicenseRead.UNREADABLE]. Só uma ativação que FOI lida e não vale
+ * (nunca ativada, código inválido, de outro aparelho, ou armazenamento corrompido) desliga as coisas. A porta real do
+ * robô (`automationAllowed` no processador de respostas) segue fechada se a licença de fato não vale.
  */
 internal fun readLicenseFromActivation(context: Context): Boolean =
     readActivationLicenseStatus(context) != RobotLicenseRead.INVALID

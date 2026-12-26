@@ -849,8 +849,8 @@ class BackgroundReliabilityDefectsTest {
         )
         assertTrue(
             "robotLicenseProvider(app) deve continuar fora de underOperationalLock",
-            watchdogSource.contains("robotShouldRunForPause(settings) &&\n                                !robotLicenseProvider(app)") ||
-                watchdogSource.contains("robotShouldRunForPause(settings) &&\r\n                                !robotLicenseProvider(app)"),
+            Regex("""robotShouldRunForPause\(settings\)\s*&&\s+!robotLicenseProvider\(app\)""")
+                .containsMatchIn(watchdogSource),
         )
 
         // Conferência comportamental: pausa manual bloqueia, pausa da hora permite.

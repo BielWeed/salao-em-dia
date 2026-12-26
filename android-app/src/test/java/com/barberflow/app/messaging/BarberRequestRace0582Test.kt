@@ -156,19 +156,21 @@ class BarberRequestRace0582Test {
             BarberRequestAlerts(context).ownerReturned(chat)
         }
 
-        raiseThread.start()
-        assertTrue(insideRaise.await(5, TimeUnit.SECONDS))
-        returnThread.start()
+        try {
+            raiseThread.start()
+            assertTrue(insideRaise.await(5, TimeUnit.SECONDS))
+            returnThread.start()
 
-        val deadline = System.currentTimeMillis() + 5_000L
-        while (returnThread.state != Thread.State.BLOCKED && System.currentTimeMillis() < deadline) {
-            Thread.sleep(5L)
+            val deadline = System.currentTimeMillis() + 5_000L
+            while (returnThread.state != Thread.State.BLOCKED && System.currentTimeMillis() < deadline) {
+                Thread.sleep(5L)
+            }
+            assertEquals("ownerReturned deve aguardar BarberRequestAlerts.LOCK", Thread.State.BLOCKED, returnThread.state)
+        } finally {
+            releaseRaise.countDown()
+            raiseThread.join(5_000L)
+            returnThread.join(5_000L)
         }
-        assertEquals("ownerReturned deve aguardar BarberRequestAlerts.LOCK", Thread.State.BLOCKED, returnThread.state)
-
-        releaseRaise.countDown()
-        raiseThread.join(5_000L)
-        returnThread.join(5_000L)
 
         assertTrue("o raise que entrou primeiro concluiu antes do ownerReturned", raised.get())
         assertNull("ownerReturned cancelou a notificação recém-postada", posted(chat))

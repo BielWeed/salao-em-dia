@@ -197,7 +197,9 @@ internal class RobotAlerts(
             val hourlyPause = isDownAlert(state.activeAlertKind) && settings.pausedOnlyForHourlyLimitAsStored
             !settings.pausedAsStored || hourlyPause
         } else {
-            !settings.paused || (isDownAlert(state.activeAlertKind) && settings.pausedOnlyForHourlyLimit())
+            settings.underOperationalLock {
+                !settings.paused || (isDownAlert(state.activeAlertKind) && settings.pausedOnlyForHourlyLimit())
+            }
         }
         if (settings.operationalEnabled &&
             runningOrHourlyDown &&

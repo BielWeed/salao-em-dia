@@ -107,7 +107,7 @@ internal fun FuncionamentoPanel(
     var diagnosticNowMs by remember { mutableStateOf(System.currentTimeMillis()) }
     var stoppedWithoutWarning by remember { mutableStateOf<StoppedWithoutWarningCounts?>(null) }
     var refreshTick by remember { mutableIntStateOf(0) }
-    var healthPanelRefresh by remember { mutableIntStateOf(0) }
+    var healthPanelRefresh by rememberSaveable { mutableIntStateOf(0) }
 
     LaunchedEffect(db, owner, settings, refreshTick) {
         owner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {

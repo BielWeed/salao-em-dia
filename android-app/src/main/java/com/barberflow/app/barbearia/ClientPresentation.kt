@@ -117,6 +117,13 @@ private fun isBrazilianMobileStart(ch: Char): Boolean = ch in '6'..'9'
 private fun isDoubleZeroInternational(trimmed: String, digits: String): Boolean =
     trimmed.startsWith("00") && digits.length >= 10 && digits[2] != '0'
 
+private fun isDoubleZeroInternationalQuery(trimmed: String, digits: String): Boolean =
+    trimmed.startsWith("00") &&
+        digits.length >= 3 &&
+        digits[2] != '0' &&
+        digits != "005" &&
+        !digits.startsWith("0055")
+
 private fun isForeignPhone(trimmed: String, digits: String): Boolean =
     (trimmed.startsWith("+") && !digits.startsWith("55")) ||
         (isDoubleZeroInternational(trimmed, digits) && !digits.startsWith("0055"))
@@ -292,10 +299,16 @@ internal fun phoneMatchesDigitQuery(phone: String, queryDigits: String): Boolean
 
     val phoneForeign = isForeignPhone(trimmedPhone, rawPhoneDigits)
     val queryForeign = isForeignPhone(trimmedQuery, rawQueryDigits)
+    val queryPartialDoubleZero = !queryForeign && isDoubleZeroInternationalQuery(trimmedQuery, rawQueryDigits)
     if (phoneForeign || queryForeign) {
-        if (phoneForeign && queryForeign) {
+        if (phoneForeign && (queryForeign || queryPartialDoubleZero)) {
+            val normalizedQuery = if (queryForeign) {
+                foreignDigitsForComparison(trimmedQuery, rawQueryDigits)
+            } else {
+                rawQueryDigits.drop(2)
+            }
             return foreignDigitsForComparison(trimmedPhone, rawPhoneDigits)
-                .contains(foreignDigitsForComparison(trimmedQuery, rawQueryDigits))
+                .contains(normalizedQuery)
         }
         if (phoneForeign && !trimmedQuery.startsWith("+")) return rawPhoneDigits.contains(rawQueryDigits)
         return false
