@@ -16,6 +16,7 @@ import com.barberflow.app.data.AppointmentEntity
 import com.barberflow.app.data.BookingStore
 import com.barberflow.app.data.BotSettingsEntity
 import com.barberflow.app.data.ClientEntity
+import com.barberflow.app.data.DataMaintenanceLock
 import com.barberflow.app.data.ProfessionalEntity
 import com.barberflow.app.data.ProfessionalServiceEntity
 import com.barberflow.app.data.ServiceEntity
@@ -37,6 +38,8 @@ import org.robolectric.annotation.Config
 import java.time.Instant
 import java.time.LocalDateTime
 import java.time.ZoneId
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * O aviso no celular dos horários que o robô marca, cancela ou remarca (plano 18/12): só mudança real, depois da
@@ -432,5 +435,93 @@ class BookingAlertsTest {
         OwnerNoticeDelivery.deliver(context, db, consolidated.single())
         val movedNotice = requireNotNull(posted("remarcado:${booked.id}:${booked.startsAtEpochMs}"))
         assertEquals("31/12 às 10:00 → 02/01/2027 às $hhmm", movedNotice.bigText())
+    }
+
+    @Test fun `cancelAll in the middle of deliverBooking prevents the booking notification from being posted`() = runBlocking {
+        val dbName = "booking-alerts-race-test.db"
+        context.deleteDatabase(dbName)
+        val executor = Executors.newSingleThreadExecutor()
+        val fireCancelAll = AtomicBoolean(false)
+        val dbRace = Room.databaseBuilder(context, AppDatabase::class.java, dbName)
+            .setQueryExecutor { task ->
+                executor.execute {
+                    if (fireCancelAll.compareAndSet(true, false)) {
+                        OwnerNoticeDelivery.cancelAll(context)
+                    }
+                    task.run()
+                }
+            }
+            .build()
+        try {
+            dbRace.dao().saveSettings(BotSettingsEntity(paused = true))
+            dbRace.dao().saveClient(ClientEntity("client", "João Silva", ""))
+            dbRace.dao().saveService(ServiceEntity("cut", "Corte", 30, 1990))
+            dbRace.dao().saveProfessional(ProfessionalEntity("barber", "Marcos"))
+            dbRace.dao().saveProfessionalService(ProfessionalServiceEntity("barber", "cut"))
+            dbRace.dao().saveWorkingHours(WorkingHoursEntity("wed", "barber", 3, 9 * 60, 18 * 60))
+            val at = epoch("2026-09-16", "14:00")
+            val appointment = AppointmentEntity("bk-race", "client", "barber", "cut", at, at + 30 * 60_000L, "CONFIRMED")
+            assertTrue(BookingStore(dbRace).reserve(appointment))
+            val notice = OwnerNotice.BookingChanged(BookingChange(BookingChangeKind.BOOKED, appointment.id), t)
+
+            // Dispara cancelAll() depois que deliverBooking capturou a geração e antes de postar a notificação.
+            fireCancelAll.set(true)
+            OwnerNoticeDelivery.deliver(context, dbRace, notice)
+
+            assertFalse("cancelAll deveria ter sido disparado durante a entrega", fireCancelAll.get())
+            assertTrue("notificação de horário não pode aparecer após cancelAll()", notifications().isEmpty())
+
+            // Controle positivo: sem cancelAll() concorrente, a entrega posta normalmente.
+            OwnerNoticeDelivery.deliver(context, dbRace, notice)
+            assertNotNull(posted("novo:${appointment.id}"))
+        } finally {
+            dbRace.close()
+            executor.shutdown()
+            context.deleteDatabase(dbName)
+        }
+    }
+
+    @Test fun `deliverBooking and BookingAlerts raise abort while DataMaintenanceLock maintenance is active`() = runBlocking {
+        val appointment = reserve("bk-maint", "14:00")
+        val notice = BookingNotice(
+            BookingChangeKind.BOOKED,
+            appointment.id,
+            "João Silva",
+            appointment.startsAtEpochMs,
+            null,
+            "Corte",
+            "Marcos",
+            zone,
+            t,
+        )
+
+        DataMaintenanceLock.withMaintenance {
+            assertTrue(DataMaintenanceLock.isMaintenanceActive)
+            assertFalse(BookingAlerts(context).raise(notice))
+            OwnerNoticeDelivery.deliver(context, db, OwnerNotice.BookingChanged(BookingChange(BookingChangeKind.BOOKED, appointment.id), t))
+            assertTrue(notifications().isEmpty())
+        }
+
+        // Controle positivo após sair da manutenção.
+        assertTrue(BookingAlerts(context).raise(notice))
+        assertEquals(1, notifications().size)
+    }
+
+    @Test fun `BookingAlerts raise drops delivery when invalidateAll bumped the generation token`() {
+        val at = epoch("2026-12-18", "15:30")
+        val notice = BookingNotice(BookingChangeKind.BOOKED, "a-gen", "Maria", at, null, "Corte", "Marcos", zone)
+        val generation = BookingAlerts.currentGeneration()
+        BookingAlerts.invalidateAll()
+        assertTrue(BookingAlerts.currentGeneration() > generation)
+
+        var notified = false
+        val posted = BookingAlerts(context) { _, _, _ -> notified = true }.raise(
+            notice,
+            stillValid = { BookingAlerts.currentGeneration() == generation },
+        )
+
+        assertFalse(posted)
+        assertFalse(notified)
+        assertTrue(notifications().isEmpty())
     }
 }

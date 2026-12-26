@@ -544,4 +544,47 @@ class DanoNoBancoBordasTest {
         assertTrue(marca.getBoolean("mover_falhou", false))
         assertArrayEquals(estragado, principal.readBytes())
     }
+
+    @Test fun `prepararRecuperacao fecha openHelper antes do retorno antecipado para nao gravar no arquivo danificado renomeado`() {
+        var reabriu = false
+        BancoDanificado.reabrirApp = { reabriu = true }
+        semear()
+        val db = abrir()
+        assertEquals(1, consultar(db).getOrThrow().size)
+        assertTrue(db.isOpen)
+        val hora = System.currentTimeMillis()
+        val destino = File(principal.path + ".danificado-$hora")
+        // Move principal e eventuais lados enquanto o handle segue aberto (POSIX), simulando inode antigo ainda em uso.
+        val ladosMovidos = listOf("", "-wal", "-shm", "-journal").filter { lado ->
+            val origem = File(principal.path + lado)
+            origem.exists() && origem.renameTo(File(destino.path + lado))
+        }
+        assertTrue("principal deve ter sido movido para o arquivo danificado", "" in ladosMovidos)
+        assertFalse(principal.exists())
+        assertTrue(listOf("-wal", "-shm", "-journal").none { File(principal.path + it).exists() })
+        assertTrue(destino.isFile)
+        assertTrue(marca.edit().clear().putLong("hora", hora).putString("arquivo", destino.name).putBoolean("mover_falhou", false).commit())
+        val vista = DanoNoBanco(hora, destino.name)
+        assertEquals(vista, BancoDanificado.observar(context).value)
+
+        val vistaAtual = BancoDanificado.prepararRecuperacao(context, db, vista)
+
+        assertEquals(vista, vistaAtual)
+        assertFalse("prepararRecuperacao deve fechar openHelper antes do retorno antecipado", db.isOpen)
+        val bytesGuardadosAposFechar = ladosMovidos.associateWith { lado -> File(destino.path + lado).takeIf { it.exists() }?.readBytes() }
+
+        runBlocking { db.dao().saveClient(ClientEntity("restaurado", "Cliente Restaurado", "(11) 92222-3333")) }
+
+        assertTrue("gravacao apos recuperar deve criar um novo arquivo principal", principal.exists())
+        assertEquals(listOf("Cliente Restaurado"), consultar(db).getOrThrow().map { it.name })
+        for (lado in ladosMovidos) {
+            assertArrayEquals(
+                "dados restaurados nao podem ser gravados no arquivo .danificado$lado renomeado",
+                bytesGuardadosAposFechar[lado],
+                File(destino.path + lado).takeIf { it.exists() }?.readBytes(),
+            )
+        }
+        assertTrue("marca deve sair apos recuperar", BancoDanificado.tirar(context, vistaAtual))
+        assertTrue("fechar openHelper deve ligar trocadoEmUso para reiniciar com InvalidationTracker limpo", reabriu)
+    }
 }

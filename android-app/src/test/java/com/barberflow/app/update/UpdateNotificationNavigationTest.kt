@@ -1,9 +1,11 @@
 package com.barberflow.app.update
 
 import android.Manifest
+import android.app.Activity
 import android.app.NotificationManager
 import android.content.Context
 import android.content.Intent
+import android.net.Uri
 import android.os.Bundle
 import android.os.Looper
 import android.view.View
@@ -11,6 +13,7 @@ import android.view.ViewGroup
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.InternalComposeUiApi
 import androidx.compose.ui.node.RootForTest
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
@@ -29,6 +32,7 @@ import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -38,6 +42,7 @@ import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.android.controller.ActivityController
 import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowDialog
 import java.security.KeyPairGenerator
 import java.security.spec.ECGenParameterSpec
 import java.time.Duration
@@ -428,14 +433,59 @@ class UpdateNotificationNavigationTest {
         }
     }
 
+    @Test(timeout = 30_000)
+    fun `opening a notification clears pending restoreUriText so the restore dialog does not reappear on return`() {
+        context.getSharedPreferences("onboarding", Context.MODE_PRIVATE).edit().putBoolean("completed", true).commit()
+        val started = Robolectric.buildActivity(MainActivity::class.java, MainActivity.openUpdatesIntent(context)).setup()
+        controller = started
+        val activity = started.get()
+
+        shows(activity, "Atualizações", "Versão do app")
+        activity.onBackPressedDispatcher.onBackPressed()
+        settle(activity)
+        shows(activity, "Para o robô funcionar", "Cópia de segurança")
+
+        click(activity, "Cópia de segurança")
+        shows(activity, "Fazer cópia agora", "Restaurar cópia")
+        click(activity, "Restaurar cópia")
+        val request = shadowOf(activity).nextStartedActivityForResult
+        assertNotNull("Tocar em Restaurar cópia deve abrir o seletor de documentos", request)
+        shadowOf(activity).receiveResult(
+            request.intent,
+            Activity.RESULT_OK,
+            Intent().setData(Uri.parse("content://teste/copia.json")),
+        )
+        settle(activity)
+        shows(activity, "Restaurar substitui a agenda atual. Continuar?")
+
+        // Abrir uma notificação deve limpar o diálogo pendente de restauração.
+        started.newIntent(MainActivity.openUpdatesIntent(context))
+        settle(activity)
+        shows(activity, "Atualizações", "Versão do app")
+        assertFalse(
+            "diálogo de restauração não pode permanecer aberto após navegar pela notificação",
+            texts(activity).any { it.contains("Restaurar substitui a agenda atual. Continuar?") },
+        )
+
+        // Ao voltar para Cópia de segurança, o diálogo não pode reaparecer sozinho.
+        activity.onBackPressedDispatcher.onBackPressed()
+        settle(activity)
+        shows(activity, "Para o robô funcionar", "Cópia de segurança")
+        click(activity, "Cópia de segurança")
+        shows(activity, "Fazer cópia agora", "Restaurar cópia")
+        assertFalse(
+            "diálogo de restauração não pode reaparecer ao voltar para Cópia de segurança",
+            texts(activity).any { it.contains("Restaurar substitui a agenda atual. Continuar?") },
+        )
+    }
+
     @OptIn(InternalComposeUiApi::class, ExperimentalComposeUiApi::class)
     private fun settle(activity: MainActivity) {
         repeat(3) {
             shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(100))
-            val decor = activity.window.decorView
-            if (decor.isAttachedToWindow) {
-                findRoot(decor)?.measureAndLayoutForTest()
-            }
+            val windows = listOf(activity.window.decorView) +
+                ShadowDialog.getShownDialogs().filter { it.isShowing }.mapNotNull { it.window?.decorView }
+            windows.filter { it.isAttachedToWindow }.mapNotNull { findRoot(it) }.forEach { it.measureAndLayoutForTest() }
         }
     }
 
@@ -450,17 +500,33 @@ class UpdateNotificationNavigationTest {
         return null
     }
 
+    @OptIn(InternalComposeUiApi::class)
+    private fun roots(activity: MainActivity): List<SemanticsNode> {
+        val windows = listOf(activity.window.decorView) +
+            ShadowDialog.getShownDialogs().filter { it.isShowing }.mapNotNull { it.window?.decorView }
+        return windows.mapNotNull { findRoot(it)?.semanticsOwner?.rootSemanticsNode }
+    }
+
     private fun SemanticsNode.walk(): Sequence<SemanticsNode> = sequence {
         yield(this@walk)
         children.forEach { yieldAll(it.walk()) }
     }
 
     @OptIn(InternalComposeUiApi::class)
-    private fun texts(activity: MainActivity): List<String> {
-        val root = findRoot(activity.window.decorView)?.semanticsOwner?.rootSemanticsNode ?: return emptyList()
-        return root.walk().toList().flatMap { node ->
+    private fun texts(activity: MainActivity): List<String> =
+        roots(activity).flatMap { it.walk().toList() }.flatMap { node ->
             node.config.getOrNull(SemanticsProperties.Text).orEmpty().map { it.text }
         }
+
+    private fun click(activity: MainActivity, label: String) {
+        val node = roots(activity).asReversed().flatMap { it.walk().toList() }.firstOrNull { candidate ->
+            candidate.config.contains(SemanticsActions.OnClick) &&
+                candidate.walk().any { child ->
+                    child.config.getOrNull(SemanticsProperties.Text).orEmpty().any { it.text == label }
+                }
+        } ?: error("nenhum botão '$label' encontrado; tem: ${texts(activity)}")
+        node.config[SemanticsActions.OnClick].action!!.invoke()
+        settle(activity)
     }
 
     private fun shows(activity: MainActivity, vararg expected: String) {

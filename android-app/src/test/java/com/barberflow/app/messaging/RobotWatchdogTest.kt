@@ -87,6 +87,7 @@ class RobotWatchdogTest {
         KeepAlive.starter = originalStarter
         RobotWatchdog.background = originalBackground
         RobotWatchdog.clock = originalClock
+        RobotWatchdogReceiver.resetTickInFlightForTest()
         MessagingSettings(context).setListenerConnected(false)
         grantListener(false)
     }

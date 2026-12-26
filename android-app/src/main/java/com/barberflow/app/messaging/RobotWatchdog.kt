@@ -18,6 +18,7 @@ import com.barberflow.app.update.UpdateBackgroundCheck
 import com.barberflow.app.update.UpdateNotification
 import java.time.ZoneId
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.runBlocking
 
 /**
@@ -51,6 +52,10 @@ internal object RobotWatchdog {
     /** Alarme apagado cuja hora já passou: espera o ouvinte acabar de se religar, em vez de contar uma queda que não houve. */
     private const val LATE_TICK_DELAY_MS = 60_000L
     private const val REQUEST_CODE = 7103
+    /** Teto seguro (ms) dentro do orçamento de ~10 s do `goAsync()` do receptor do vigia. */
+    private const val SAFE_RECEIVER_BUDGET_MS = 7_500L
+    /** Margem mínima restante (ms) necessária para disparar a checagem de atualização em segundo plano. */
+    private const val MIN_UPDATE_CHECK_REMAINING_MS = 3_000L
     private const val TAG = "RobotWatchdog"
 
     private val worker = Executors.newSingleThreadExecutor { task -> Thread(task, "robo-vigia").apply { isDaemon = true } }
@@ -60,6 +65,9 @@ internal object RobotWatchdog {
 
     /** Costura de teste: relógio usado pelo vigia (sinal de vida e expiração da janela de cegueira). */
     @Volatile internal var clock: () -> Long = System::currentTimeMillis
+
+    /** Costura de teste: relógio monotônico usado para respeitar o orçamento de tempo de [run]. */
+    @Volatile internal var elapsedClock: () -> Long = SystemClock::elapsedRealtime
 
     /** Costura de teste: rodada da licença (grava maior instante já visto e dispara lembretes). */
     @Volatile internal var licenseRoundRunner: (Context) -> ActivationView? = ::runLicenseRound
@@ -152,6 +160,7 @@ internal object RobotWatchdog {
      * [countsAsRound] = false: chamada fora do alarme, que não prova 10 minutos de queda e por isso não conta nem avisa.
      */
     fun run(context: Context, expectedTickAt: Long? = null, countsAsRound: Boolean = true) {
+        val startedElapsed = elapsedClock()
         val app = context.applicationContext
         var robotActive = false
         var firstLicenseRoundView: ActivationView? = null
@@ -277,10 +286,16 @@ internal object RobotWatchdog {
                 licenseRound(app)
             }
             // Fora de qualquer trava e isolado em try/catch: uma falha de atualização nunca derruba o vigia.
-            try {
-                UpdateBackgroundCheck.runIfDue(app)
-            } catch (error: Exception) {
-                Log.w(TAG, "checagem de atualização no vigia falhou: ${error.javaClass.simpleName}")
+            val elapsedMs = (elapsedClock() - startedElapsed).coerceAtLeast(0L)
+            val remainingBudgetMs = SAFE_RECEIVER_BUDGET_MS - elapsedMs
+            if (remainingBudgetMs <= MIN_UPDATE_CHECK_REMAINING_MS) {
+                Log.w(TAG, "checagem de atualização pulada: vigia consumiu ${elapsedMs}ms")
+            } else {
+                try {
+                    UpdateBackgroundCheck.runIfDue(app)
+                } catch (error: Exception) {
+                    Log.w(TAG, "checagem de atualização no vigia falhou: ${error.javaClass.simpleName}")
+                }
             }
         }
     }
@@ -541,7 +556,9 @@ internal object RobotWatchdog {
                     }
                 }
                 RobotLicenseRead.INVALID -> {
-                    state.keepAliveStoppedForUnconfirmedClock = expiredByUnconfirmedClock(app)
+                    val unconfirmedClock = expiredByUnconfirmedClock(app)
+                    if (!unconfirmedClock) cancel(app)
+                    state.keepAliveStoppedForUnconfirmedClock = unconfirmedClock
                     state.keepAliveStoppedForLicense = true
                     state.keepAliveStartRefused = false
                 }
@@ -569,37 +586,60 @@ internal object RobotWatchdog {
 class RobotWatchdogReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         val action = intent.action
-        // Hora prevista deste alarme, lida antes de zerar abaixo: o diário mede quanto o Android atrasou o vigia.
-        val expectedAt = if (action == RobotWatchdog.ACTION_TICK) {
-            try { RobotWatchState(context).nextTickAt } catch (_: Exception) { 0L }
-        } else {
-            0L
-        }
-        val work: () -> Unit = when (action) {
-            RobotWatchdog.ACTION_TICK -> { { RobotWatchdog.run(context, expectedAt) } }
-            Intent.ACTION_BOOT_COMPLETED -> { { RobotWatchdog.onBootOrUpdate(context) } }
-            Intent.ACTION_MY_PACKAGE_REPLACED -> { { RobotWatchdog.onBootOrUpdate(context, packageReplaced = true) } }
-            Intent.ACTION_TIME_CHANGED -> { { RobotWatchdog.onClockChanged(context) } }
-            else -> return
-        }
-        if (action == RobotWatchdog.ACTION_TICK) {
-            // O alarme acabou de disparar: zera o carimbo já aqui, antes da fila de fundo, para ensureArmed
-            // saber que não há mais alarme armado mesmo se o executor estiver travado.
-            try {
-                RobotWatchState(context).nextTickAt = 0L
-            } catch (_: Exception) { }
-        }
-        // goAsync mantém o receptor vivo enquanto a thread de fundo termina; fora de uma entrega real do Android
-        // (chamada direta nos testes) ele devolve null.
-        val pending = goAsync()
-        RobotWatchdog.background(
-            Runnable {
+        val isTick = action == RobotWatchdog.ACTION_TICK
+        if (isTick && !tickInFlight.compareAndSet(false, true)) return
+        var dispatched = false
+        var pending: PendingResult? = null
+        val finished = AtomicBoolean(false)
+        try {
+            // Hora prevista deste alarme, lida antes de zerar abaixo: o diário mede quanto o Android atrasou o vigia.
+            val expectedAt = if (isTick) {
+                try { RobotWatchState(context).nextTickAt } catch (_: Exception) { 0L }
+            } else {
+                0L
+            }
+            val work: () -> Unit = when (action) {
+                RobotWatchdog.ACTION_TICK -> { { RobotWatchdog.run(context, expectedAt) } }
+                Intent.ACTION_BOOT_COMPLETED -> { { RobotWatchdog.onBootOrUpdate(context) } }
+                Intent.ACTION_MY_PACKAGE_REPLACED -> { { RobotWatchdog.onBootOrUpdate(context, packageReplaced = true) } }
+                Intent.ACTION_TIME_CHANGED -> { { RobotWatchdog.onClockChanged(context) } }
+                else -> return
+            }
+            if (isTick) {
+                // O alarme acabou de disparar: zera o carimbo já aqui, antes da fila de fundo, para ensureArmed
+                // saber que não há mais alarme armado mesmo se o executor estiver travado.
                 try {
-                    work()
-                } finally {
-                    pending?.finish()
-                }
-            },
-        )
+                    RobotWatchState(context).nextTickAt = 0L
+                } catch (_: Exception) { }
+            }
+            // goAsync mantém o receptor vivo enquanto a thread de fundo termina; fora de uma entrega real do Android
+            // (chamada direta nos testes) ele devolve null.
+            pending = goAsync()
+            val pendingResult = pending
+            RobotWatchdog.background(
+                Runnable {
+                    try {
+                        work()
+                    } finally {
+                        if (isTick) tickInFlight.set(false)
+                        if (finished.compareAndSet(false, true)) pendingResult?.finish()
+                    }
+                },
+            )
+            dispatched = true
+        } finally {
+            if (!dispatched) {
+                if (isTick) tickInFlight.set(false)
+                if (finished.compareAndSet(false, true)) pending?.finish()
+            }
+        }
+    }
+
+    companion object {
+        private val tickInFlight = AtomicBoolean(false)
+
+        internal fun resetTickInFlightForTest() {
+            tickInFlight.set(false)
+        }
     }
 }

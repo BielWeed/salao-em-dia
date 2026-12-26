@@ -8,6 +8,28 @@ import android.content.Context
 import android.content.Intent
 import android.provider.Settings
 import com.barberflow.app.AppStartup
+import com.barberflow.app.BuildConfig
+import com.barberflow.app.activation.ActivationController
+import com.barberflow.app.activation.ActivationResult
+import com.barberflow.app.activation.ActivationRuntime
+import com.barberflow.app.activation.MemoryActivationStore
+import com.barberflow.app.activation.MemoryClockStore
+import com.barberflow.app.activation.TestKeys
+import com.barberflow.app.update.ManifestReading
+import com.barberflow.app.update.SharedPrefsUpdateCheckStore
+import com.barberflow.app.update.UpdateBackgroundCheck
+import com.barberflow.app.update.UpdateConfiguration
+import com.barberflow.app.update.UpdateRuntime
+import com.barberflow.licensing.DeviceCode
+import java.io.File
+import java.security.KeyPairGenerator
+import java.security.spec.ECGenParameterSpec
+import java.time.Duration
+import java.time.Instant
+import java.util.Base64
+import java.util.concurrent.RejectedExecutionException
+import java.util.concurrent.atomic.AtomicInteger
+import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -37,6 +59,8 @@ class RobotWatchdogBordasTest {
     private val originalEnabled = KeepAlive.enabled
     private val originalStarter = KeepAlive.starter
     private val originalBackground = RobotWatchdog.background
+    private val originalElapsedClock = RobotWatchdog.elapsedClock
+    private val originalLicenseRoundRunner = RobotWatchdog.licenseRoundRunner
     private val originalBootCount = StoppedWithoutWarning.bootCountProvider
     private val listener = "${RuntimeEnvironment.getApplication().packageName}/com.barberflow.app.messaging.WhatsAppNotificationService"
 
@@ -66,6 +90,9 @@ class RobotWatchdogBordasTest {
         KeepAlive.enabled = originalEnabled
         KeepAlive.starter = originalStarter
         RobotWatchdog.background = originalBackground
+        RobotWatchdog.elapsedClock = originalElapsedClock
+        RobotWatchdog.licenseRoundRunner = originalLicenseRoundRunner
+        RobotWatchdogReceiver.resetTickInFlightForTest()
         StoppedWithoutWarning.bootCountProvider = originalBootCount
         MessagingSettings(context).setListenerConnected(false)
         grantListener(false)
@@ -581,5 +608,147 @@ class RobotWatchdogBordasTest {
         assertEquals(0, prefs.getInt("op_failures", 0))
         assertFalse(prefs.getBoolean("op_failure_paused", false))
         assertFalse(settings.hasAlertSignalStored)
+    }
+
+    // ---------- Lote 0.5.86-D: boot INVALID, coalescing de ACTION_TICK e orçamento de tempo ----------
+
+    @Test fun `onBootOrUpdate cancels alarm on INVALID license unless stopped for unconfirmed clock`() {
+        val keysDir = File(context.cacheDir, "wd-boot-invalid-${System.nanoTime()}").apply { mkdirs() }
+        val state = RobotWatchState(context)
+        try {
+            // 1) Licença inválida confirmada: cancela qualquer alarme (incluindo o armado no início do boot).
+            ActivationRuntime.resetForTest()
+            robotLicenseProvider = { false }
+            RobotWatchdog.arm(context)
+            assertEquals(1, alarms().size)
+
+            RobotWatchdog.onBootOrUpdate(context)
+
+            assertTrue("licença inválida confirmada cancela o alarme no boot", alarms().isEmpty())
+            assertTrue(state.keepAliveStoppedForLicense)
+            assertFalse(state.keepAliveStoppedForUnconfirmedClock)
+
+            // 2) Vencimento por data do celular ainda não confirmada: mantém o vigia armado.
+            val t0 = Instant.parse("2026-03-18T15:00:00Z")
+            var fakeNow = t0
+            val keys = TestKeys(keysDir)
+            val device = DeviceCode.deviceIdFor("0123456789abcdef", context.packageName)
+            val controller = ActivationController(MemoryActivationStore(), keys.verifier, { device }, MemoryClockStore(), uptime = { 0L }) { fakeNow }
+            runBlocking { controller.initialize() }
+            ActivationRuntime.setForTest(controller)
+            robotLicenseProvider = ::readLicenseFromActivation
+            val issued = keys.issuer(issuedAt = t0).issuePaid(device, 1, null)
+            assertEquals(ActivationResult.ACTIVATED, runBlocking { controller.activate(issued.token) })
+            fakeNow = issued.expiresAt.plus(Duration.ofDays(3))
+            assertTrue(controller.expiredByUnconfirmedClock())
+
+            RobotWatchdog.cancel(context)
+            RobotWatchdog.onBootOrUpdate(context)
+
+            assertEquals("vencimento por relógio não confirmado mantém o vigia armado", 1, alarms().size)
+            assertTrue(state.keepAliveStoppedForLicense)
+            assertTrue(state.keepAliveStoppedForUnconfirmedClock)
+        } finally {
+            ActivationRuntime.resetForTest()
+            RobotWatchdog.cancel(context)
+            keysDir.deleteRecursively()
+        }
+    }
+
+    @Test fun `receiver coalesces concurrent ACTION_TICK broadcasts without queueing a second run`() {
+        val queued = mutableListOf<Runnable>()
+        RobotWatchdog.background = { task -> queued += task }
+        RobotWatchdog.arm(context)
+        val firstPlanned = RobotWatchState(context).nextTickAt
+        assertTrue(firstPlanned > 0L)
+
+        RobotWatchdogReceiver().onReceive(context, Intent(RobotWatchdog.ACTION_TICK))
+        assertEquals(1, queued.size)
+        assertEquals(0L, RobotWatchState(context).nextTickAt)
+
+        // Simula o próximo alarme já rearmado enquanto o 1º tick ainda está em voo.
+        val nextAlarmAt = firstPlanned + RobotWatchdog.INTERVAL_MS
+        RobotWatchState(context).nextTickAt = nextAlarmAt
+
+        RobotWatchdogReceiver().onReceive(context, Intent(RobotWatchdog.ACTION_TICK))
+        assertEquals("segundo ACTION_TICK não pode entrar na fila com rodada em voo", 1, queued.size)
+        assertEquals("ACTION_TICK coalescido não pode zerar o carimbo do próximo alarme", nextAlarmAt, RobotWatchState(context).nextTickAt)
+
+        queued.removeAt(0).run()
+        RobotWatchdogReceiver().onReceive(context, Intent(RobotWatchdog.ACTION_TICK))
+        assertEquals("após o finally liberar tickInFlight, o próximo tick volta a ser aceito", 1, queued.size)
+        queued.removeAt(0).run()
+    }
+
+    @Test fun `receiver releases tickInFlight even when background dispatch or execution throws`() {
+        var rebinds = 0
+        AppStartup.listenerRebinder = { rebinds++ }
+
+        // 1) Falha síncrona ao despachar no executor de fundo.
+        RobotWatchdog.background = { throw RejectedExecutionException("executor saturado") }
+        val dispatchFailure = runCatching { RobotWatchdogReceiver().onReceive(context, Intent(RobotWatchdog.ACTION_TICK)) }.exceptionOrNull()
+        assertTrue(dispatchFailure is RejectedExecutionException)
+
+        RobotWatchdog.background = { it.run() }
+        RobotWatchdogReceiver().onReceive(context, Intent(RobotWatchdog.ACTION_TICK))
+        assertEquals("tick seguinte deve executar apos falha de despacho", 1, rebinds)
+
+        // 2) Erro não capturado por run() dentro da thread de fundo.
+        RobotWatchdog.licenseRoundRunner = { throw AssertionError("erro inesperado no worker") }
+        val workerFailure = runCatching { RobotWatchdogReceiver().onReceive(context, Intent(RobotWatchdog.ACTION_TICK)) }.exceptionOrNull()
+        assertTrue(workerFailure is AssertionError)
+
+        RobotWatchdog.licenseRoundRunner = { null }
+        RobotWatchdogReceiver().onReceive(context, Intent(RobotWatchdog.ACTION_TICK))
+        assertEquals("tick seguinte deve executar apos erro no worker", 3, rebinds)
+    }
+
+    @Test fun `watchdog run skips UpdateBackgroundCheck when remaining receiver budget is at or below 3000ms`() {
+        val keyPair = KeyPairGenerator.getInstance("EC")
+            .apply { initialize(ECGenParameterSpec("secp256r1")) }
+            .generateKeyPair()
+        val config = UpdateConfiguration(
+            manifestUrl = "https://updates.example.test/manifest.json",
+            publicKey = Base64.getEncoder().encodeToString(keyPair.public.encoded),
+        )
+        val nowMs = 1_800_000_000_000L
+        val fetches = AtomicInteger(0)
+        var elapsedNow = 10_000L
+        val updatePrefs = context.getSharedPreferences(SharedPrefsUpdateCheckStore.PREFS_NAME, Context.MODE_PRIVATE)
+        try {
+            UpdateRuntime.configProvider = { config }
+            UpdateRuntime.clockMillis = { nowMs }
+            UpdateRuntime.installedVersionCodeProvider = { BuildConfig.VERSION_CODE }
+            UpdateBackgroundCheck.manifestReader = { _, _, _ ->
+                fetches.incrementAndGet()
+                ManifestReading(null, nowMs)
+            }
+            RobotWatchdog.elapsedClock = { elapsedNow }
+
+            // Exatamente 4500ms gastos (restam 3000ms para o teto de 7500ms): pula a checagem de atualização.
+            updatePrefs.edit().clear().commit()
+            RobotWatchdog.licenseRoundRunner = { elapsedNow += 4_500L; null }
+            RobotWatchdog.run(context)
+            assertEquals("com 4500ms gastos, deve pular UpdateBackgroundCheck", 0, fetches.get())
+
+            // 4499ms gastos (restam 3001ms): ainda roda UpdateBackgroundCheck.
+            updatePrefs.edit().clear().commit()
+            elapsedNow = 20_000L
+            RobotWatchdog.licenseRoundRunner = { elapsedNow += 4_499L; null }
+            RobotWatchdog.run(context)
+            assertEquals("com 4499ms gastos, ainda deve rodar UpdateBackgroundCheck", 1, fetches.get())
+
+            // 6000ms gastos (restam 1500ms): pula novamente.
+            updatePrefs.edit().clear().commit()
+            elapsedNow = 30_000L
+            RobotWatchdog.licenseRoundRunner = { elapsedNow += 6_000L; null }
+            RobotWatchdog.run(context)
+            assertEquals("com 6000ms gastos, deve pular UpdateBackgroundCheck", 1, fetches.get())
+        } finally {
+            UpdateRuntime.resetForTest()
+            UpdateBackgroundCheck.resetForTest()
+            updatePrefs.edit().clear().commit()
+            RobotWatchdog.cancel(context)
+        }
     }
 }

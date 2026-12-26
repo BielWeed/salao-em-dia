@@ -130,13 +130,18 @@ internal object BancoDanificado {
         val ladosExistentes = LADOS.filter { File(principal.path + it).exists() }
         val ladosOrfaos = !principal.exists() && ladosExistentes.isNotEmpty()
         val pendentePrincipal = (moverFalhou || !destinoOriginal.isFile) && (principal.exists() || ladosExistentes.isNotEmpty())
+        val estavaAberta = db.isOpen
         if (!ladosOrfaos && !pendentePrincipal) {
+            if (trocadoEmUso || (estavaAberta && !principal.exists())) {
+                runCatching { db.openHelper.close() }
+                // Fechar o openHelper quebra o InvalidationTracker do Room 2.6.1; força reabrir o processo ao sair.
+                trocadoEmUso = true
+            }
             if (moverFalhou && !gravar(context, vista, moverFalhou = false)) {
                 throw SQLiteException("Não deu para atualizar o registro do arquivo danificado")
             }
             return vista
         }
-        val estavaAberta = db.isOpen
         runCatching { db.openHelper.close() }
         val destinoLivre = if (ladosOrfaos) {
             ladosExistentes.none { File(destinoOriginal.path + it).exists() }

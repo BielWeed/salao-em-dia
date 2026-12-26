@@ -19,6 +19,7 @@ import com.barberflow.app.conversation.BookingChange
 import com.barberflow.app.conversation.BookingChangeKind
 import com.barberflow.app.data.AppDatabase
 import com.barberflow.app.data.BarberDao
+import com.barberflow.app.data.DataMaintenanceLock
 import com.barberflow.app.ui.shell.MainTab
 import kotlinx.coroutines.CancellationException
 import java.time.Instant
@@ -189,6 +190,10 @@ internal object OwnerNoticeDelivery {
     }
 
     private suspend fun deliverBooking(context: Context, db: AppDatabase, change: BookingChange, at: Long) {
+        if (DataMaintenanceLock.isMaintenanceActive) return
+        // Captura a geração antes de ler o Room: qualquer cancelAll() concorrente sobe a geração
+        // sob BookingAlerts.LOCK e aborta a postagem sem consultar o banco dentro da trava.
+        val generation = BookingAlerts.currentGeneration()
         val dao = db.dao()
         val appointment = dao.appointment(change.appointmentId) ?: return
         val expected = if (change.kind == BookingChangeKind.CANCELLED) "CANCELLED" else "CONFIRMED"
@@ -204,6 +209,7 @@ internal object OwnerNoticeDelivery {
             else -> "Cliente"
         }
         val zone = businessZone(dao)
+        if (DataMaintenanceLock.isMaintenanceActive) return
         BookingAlerts(context).raise(
             BookingNotice(
                 kind = change.kind,
@@ -217,6 +223,7 @@ internal object OwnerNoticeDelivery {
                 zone = zone,
                 nowEpochMs = if (at > 0L) at else System.currentTimeMillis(),
             ),
+            stillValid = { BookingAlerts.currentGeneration() == generation },
         )
     }
 
@@ -225,6 +232,7 @@ internal object OwnerNoticeDelivery {
         try {
             // Invalida entregas em voo antes de limpar throttle e bandeja para nenhuma entrega tardia repor aviso ou limite.
             BarberRequestAlerts.invalidateAll()
+            BookingAlerts.invalidateAll()
             BarberRequestThrottle(context).clear()
             BlindWindowNotice(context).clear()
             RobotWatchState(context).clearBlindWindow()
@@ -257,25 +265,34 @@ internal class BookingAlerts(
 ) {
     private val context: Context = context.applicationContext ?: context
 
-    fun raise(notice: BookingNotice): Boolean = try {
-        if (!RobotAlerts.canPost(context)) {
-            false
-        } else {
-            ensureChannel()
-            if (RobotAlerts.isChannelBlocked(context, CHANNEL_ID)) {
+    fun raise(
+        notice: BookingNotice,
+        stillValid: () -> Boolean = { true },
+    ): Boolean = try {
+        synchronized(LOCK) {
+            if (DataMaintenanceLock.isMaintenanceActive) {
+                false
+            } else if (!RobotAlerts.canPost(context)) {
                 false
             } else {
-                val tag = tagFor(notice)
-                val notification = build(notice, tag)
-                val send = notifier
-                if (send != null) {
-                    send(tag, NOTIFICATION_ID, notification)
+                ensureChannel()
+                if (RobotAlerts.isChannelBlocked(context, CHANNEL_ID)) {
+                    false
+                } else if (DataMaintenanceLock.isMaintenanceActive || !stillValid()) {
+                    false
                 } else {
-                    val manager = context.getSystemService(NotificationManager::class.java)
-                        ?: throw IllegalStateException("NotificationManager unavailable")
-                    manager.notify(tag, NOTIFICATION_ID, notification)
+                    val tag = tagFor(notice)
+                    val notification = build(notice, tag)
+                    val send = notifier
+                    if (send != null) {
+                        send(tag, NOTIFICATION_ID, notification)
+                    } else {
+                        val manager = context.getSystemService(NotificationManager::class.java)
+                            ?: throw IllegalStateException("NotificationManager unavailable")
+                        manager.notify(tag, NOTIFICATION_ID, notification)
+                    }
+                    true
                 }
-                true
             }
         }
     } catch (error: Exception) {
@@ -325,9 +342,21 @@ internal class BookingAlerts(
 
     companion object {
         private const val TAG = "BookingAlerts"
+        private val LOCK = Any()
+        private var generation = 0L
         const val CHANNEL_ID = "agenda_robo"
         const val CHANNEL_NAME = "Horários marcados pelo robô"
         const val NOTIFICATION_ID = 7106
+
+        /**
+         * Época monotônica em memória para detectar [invalidateAll] concorrente (acionado por [OwnerNoticeDelivery.cancelAll])
+         * entre a leitura do Room e a postagem sob [LOCK], sem fazer consulta bloqueante dentro da trava.
+         */
+        internal fun currentGeneration(): Long = synchronized(LOCK) { generation }
+
+        internal fun invalidateAll() = synchronized(LOCK) {
+            generation++
+        }
 
         private val DAY_MONTH: DateTimeFormatter = DateTimeFormatter.ofPattern("dd/MM", AGENDA_LOCALE)
         private val DAY_MONTH_YEAR: DateTimeFormatter = DateTimeFormatter.ofPattern("dd/MM/yyyy", AGENDA_LOCALE)

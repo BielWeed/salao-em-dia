@@ -423,6 +423,7 @@ internal fun OperationalApp(
     val go: (AppNavigationState) -> Unit = { nav = it; clearFeedback() }
     fun applyNotificationNavigation(target: AppNavigationState) {
         appointmentActionsId = null
+        restoreUriText = null
         val keepErrorFeedback = deferredNotificationFeedbackSeq >= 0 &&
             feedbackSeq > deferredNotificationFeedbackSeq &&
             feedback.isNotEmpty() &&
