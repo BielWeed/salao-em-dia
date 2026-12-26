@@ -35,16 +35,17 @@ jobs:
       TEST_SHARD: ${{ matrix.shard }}
       TEST_SHARDS: ${{ strategy.job-total }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-java@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: '17'
-      - uses: android-actions/setup-android@v3
+          problem-matcher: true
+      - uses: android-actions/setup-android@v4
         with:
           # O pacote padrão 'tools' não existe mais no sdkmanager (falha com exit 1).
           packages: 'platform-tools'
-      - uses: gradle/actions/setup-gradle@v4
+      - uses: gradle/actions/setup-gradle@v5
       - name: Baixar as imagens do Robolectric (com repeticao)
         run: bash scripts/robolectric-ci.sh
       - name: Make scripts executable
@@ -63,7 +64,7 @@ jobs:
           TEST_SOMENTE=android ./scripts/test.sh
       - name: Upload test reports
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: android-tests-fatia-${{ matrix.shard }}
           if-no-files-found: warn
@@ -85,16 +86,17 @@ jobs:
       TEST_SHARD: ${{ matrix.shard }}
       TEST_SHARDS: ${{ strategy.job-total }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-java@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: '17'
-      - uses: android-actions/setup-android@v3
+          problem-matcher: true
+      - uses: android-actions/setup-android@v4
         with:
           # O pacote padrão 'tools' não existe mais no sdkmanager (falha com exit 1).
           packages: 'platform-tools'
-      - uses: gradle/actions/setup-gradle@v4
+      - uses: gradle/actions/setup-gradle@v5
       - name: Baixar as imagens do Robolectric (com repeticao)
         run: bash scripts/robolectric-ci.sh
       - name: Make scripts executable
@@ -113,7 +115,7 @@ jobs:
           TEST_SOMENTE=android ./scripts/test.sh
       - name: Upload test reports
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: android-tests-fatia-nativos-${{ matrix.shard }}
           if-no-files-found: warn
@@ -134,7 +136,7 @@ jobs:
         run: |
           test "${{ needs.android-tests.result }}" = "success" || { echo "android-tests terminou como: ${{ needs.android-tests.result }}"; exit 1; }
           test "${{ needs.android-tests-nativos.result }}" = "success" || { echo "android-tests-nativos terminou como: ${{ needs.android-tests-nativos.result }}"; exit 1; }
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           pattern: android-tests-fatia-*
           path: fatias
@@ -179,16 +181,17 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-java@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: '17'
-      - uses: android-actions/setup-android@v3
+          problem-matcher: true
+      - uses: android-actions/setup-android@v4
         with:
           # O pacote padrão 'tools' não existe mais no sdkmanager (falha com exit 1).
           packages: 'platform-tools'
-      - uses: gradle/actions/setup-gradle@v4
+      - uses: gradle/actions/setup-gradle@v5
       - name: Make scripts executable
         run: |
           chmod +x scripts/*.sh
@@ -207,7 +210,7 @@ jobs:
           ./scripts/build.sh
       - name: Upload reports and APK
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: android-debug-artifacts
           if-no-files-found: warn
@@ -225,15 +228,16 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-java@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: '17'
-      - uses: android-actions/setup-android@v3
+          problem-matcher: true
+      - uses: android-actions/setup-android@v4
         with:
           packages: 'platform-tools'
-      - uses: gradle/actions/setup-gradle@v4
+      - uses: gradle/actions/setup-gradle@v5
       - name: Baixar as imagens do Robolectric (com repeticao)
         run: bash scripts/robolectric-ci.sh
       - name: Resolver os plugins do Gradle (com repeticao)
@@ -272,7 +276,7 @@ jobs:
           echo "manifesto mesclado da Play ok"
       - name: Upload play reports
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: android-play-artifacts
           if-no-files-found: warn
@@ -284,10 +288,10 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
       - name: Scan repository for secrets
-        uses: gitleaks/gitleaks-action@v2
+        uses: gitleaks/gitleaks-action@v3
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
