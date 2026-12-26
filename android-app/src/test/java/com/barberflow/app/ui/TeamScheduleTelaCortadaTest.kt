@@ -1004,7 +1004,16 @@ class TeamScheduleTelaCortadaTest : ShellHarness() {
                 return findButtonIn(mergedRoot(), label)
             }
 
-            settleHost()
+            var initialRowLoaded = false
+            for (i in 0 until 80) {
+                settleHost()
+                if (hasButton("Editar horário")) {
+                    initialRowLoaded = true
+                    break
+                }
+                Thread.sleep(25)
+            }
+            assertTrue("o Flow inicial do Room deveria ter emitido 'Editar horário'", initialRowLoaded)
             check(scrollHostUntilButtonVisible("Editar horário").config[SemanticsActions.OnClick].action!!.invoke())
             settleHost()
             assertTrue("esperava entrar em modo de edição", hasButton("Salvar alteração"))

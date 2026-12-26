@@ -118,8 +118,9 @@ internal fun parseReplacingDraftToken(token: String?): Pair<String, String>? {
     if (firstColon <= 0) return null
     val idLen = token.substring(0, firstColon).toIntOrNull()?.takeIf { it > 0 } ?: return null
     val idStart = firstColon + 1
+    if (idLen > token.length - idStart - 1) return null
     val idEnd = idStart + idLen
-    if (idEnd >= token.length || token[idEnd] != ':') return null
+    if (token[idEnd] != ':') return null
     return token.substring(idStart, idEnd) to token.substring(idEnd + 1)
 }
 

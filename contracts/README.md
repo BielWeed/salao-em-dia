@@ -35,8 +35,9 @@ em `{"trial", "monthly", "lifetime"}` com `status` em
 `status="active"` e `expiresAt=null`; para `trial` e `monthly`, exige
 `expiresAt` não nulo e posterior a `issuedAt` e ao instante atual. Já o
 `ActivationController` (porta única de `automationAllowed`) é mais estrito:
-exige o prefixo `{"alg":"ES256",` no cabeçalho JWS, rejeita `past_due` (e os
-demais status fora do par da modalidade) e aceita apenas `trial -> "trialing"`,
+exige o prefixo `{"alg":"ES256",` ao normalizar o código colado
+(`normalizeActivationInput`), rejeita `past_due` (e os demais status fora do par
+da modalidade) e aceita apenas `trial -> "trialing"`,
 `monthly -> "active"` e `lifetime -> "active"` com `expiresAt=null`. Qualquer
 falha de leitura, formato, assinatura, combinação `plan`/`status` ou expiração
 mantém a automação travada (*fail-closed*).
