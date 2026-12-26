@@ -1,5 +1,6 @@
 package com.barberflow.app.data
 
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.database.sqlite.SQLiteException
@@ -38,12 +39,31 @@ internal object BancoDanificado {
     /** O arquivo foi trocado com uma conexão aberta: o Room não religa nela o aviso de mudança, e as listas parariam de atualizar. */
     private var trocadoEmUso = false
 
+    /** Costura de teste: encerra o processo atual após trocar o arquivo em uso. */
+    @Volatile internal var encerrarProcesso: () -> Unit = {
+        Runtime.getRuntime().exit(0)
+    }
+
+    /** Costura de teste: descobre a Activity inicial para reabrir o app. */
+    @Volatile internal var resolverTelaInicial: (Context) -> ComponentName? = { context ->
+        context.packageManager.getLaunchIntentForPackage(context.packageName)?.component
+    }
+
     /** Costura de teste: reabre o app num processo novo (não volta). */
     @Volatile internal var reabrirApp: (Context) -> Unit = { context ->
-        val tela = requireNotNull(context.packageManager.getLaunchIntentForPackage(context.packageName)?.component)
-        Thread.sleep(300) // O que foi gravado com apply() ainda pode estar a caminho do disco.
-        context.startActivity(Intent.makeRestartActivityTask(tela))
-        Runtime.getRuntime().exit(0)
+        try {
+            val tela = resolverTelaInicial(context)
+            Thread.sleep(300) // O que foi gravado com apply() ainda pode estar a caminho do disco.
+            if (tela != null) {
+                context.startActivity(Intent.makeRestartActivityTask(tela))
+            }
+        } catch (interrupted: InterruptedException) {
+            Thread.currentThread().interrupt()
+        } catch (_: Throwable) {
+            // O processo precisa morrer de qualquer forma para não ficar numa conexão Room invalidada.
+        } finally {
+            encerrarProcesso()
+        }
     }
 
     val fabrica = SupportSQLiteOpenHelper.Factory { c ->
@@ -130,9 +150,12 @@ internal object BancoDanificado {
         val destino = File(principal.path + SUFIXO + hora)
         val anterior = ler(context)
         val dano = DanoNoBanco(hora, destino.name)
+        var efeitoIrreversivel = false
+        var fechouAberta = false
         try {
             // Ordem que importa: marca durável, robô desligado e só então mexer no arquivo.
             if (!gravar(context, dano)) throw SQLiteException("Não deu para registrar o dano; nada foi movido")
+            efeitoIrreversivel = true
             clearLocalDataAndStopRobotExtras(context) {
                 MessagingSettings(context).run {
                     clearLocalData()
@@ -141,6 +164,7 @@ internal object BancoDanificado {
             }
             val aberta = db.isOpen
             runCatching { db.close() }
+            fechouAberta = aberta
             // O SQLite pode já ter consumido o -wal ao fechar a conexão com defeito (as páginas válidas vão para o
             // arquivo principal). Guarda o que existir neste momento.
             mover(principal, destino)
@@ -149,8 +173,18 @@ internal object BancoDanificado {
                 trocadoEmUso = true
             }
         } catch (falha: Throwable) {
-            gravar(context, anterior)
-            estado.value = anterior
+            if (efeitoIrreversivel) {
+                // Depois de desligar/apagar o robô ou fechar a conexão, não pode esconder o dano revertendo a marca.
+                if (fechouAberta) {
+                    tratadas.add(db)
+                    trocadoEmUso = true
+                }
+                estado.value = dano
+                runCatching { RobotAlerts(context).raiseDataDamaged() }
+            } else {
+                gravar(context, anterior)
+                estado.value = anterior
+            }
             throw falha
         }
         estado.value = dano

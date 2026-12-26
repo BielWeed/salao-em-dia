@@ -373,6 +373,35 @@ class DadosDanificadosTelaTest {
         tela.mostra(TITULO)
     }
 
+    @Test fun `comecar do zero com limpeza de preferencia pendente libera a tela e tira a marca`() {
+        semear()
+        estragarCabecalho()
+        val db = abrir()
+        clientes(db)
+        val tela = telaComSaidas(db, zerar = { RestoreCompletion.PREFERENCES_CLEANUP_PENDING })
+
+        tela.tocar("Começar do zero")
+        tela.tocar("Sim, começar do zero")
+
+        esperar({ "a marca não saiu com limpeza pendente" }) { !marca.contains("arquivo") }
+        assertNull(BancoDanificado.observar(context).value)
+        assertFalse(textos().toString(), textos().any { it.contains("Não deu para começar do zero") })
+    }
+
+    @Test fun `falha antes de apagar mantem a marca e avisa no comecar do zero`() {
+        semear()
+        estragarCabecalho()
+        val db = abrir()
+        clientes(db)
+        val tela = telaComSaidas(db, zerar = { error("disk full") })
+
+        tela.tocar("Começar do zero")
+        tela.tocar("Sim, começar do zero")
+
+        tela.mostra("Não deu para começar do zero")
+        assertTrue(marca.contains("arquivo"))
+    }
+
     @Test fun `dano com o app aberto reabre o app ao sair, com a marca ja fora do disco`() {
         val db = abrir()
         clientes(db)

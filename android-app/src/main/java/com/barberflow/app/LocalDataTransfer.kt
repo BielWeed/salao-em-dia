@@ -810,7 +810,7 @@ class LocalDataTransfer(
             deferredSettingsError?.let { throw it }
             deferredOwnerMarksError?.let { throw it }
 
-            return buildValidatedBackup(parsedTables, ownerMarks, if (seenSettings) permitirEncaixe else null, nowMs, resolvedVersion, exportedAtMs)
+            return buildValidatedBackup(parsedTables, ownerMarks, if (seenSettings) permitirEncaixe else null, nowMs, resolvedVersion, exportedAtMs, restorableCount)
         } catch (e: BackupValidationException) {
             throw e
         } catch (oom: OutOfMemoryError) {
@@ -1018,6 +1018,7 @@ class LocalDataTransfer(
         nowMs: Long,
         databaseVersion: Long,
         exportedAtMs: Long,
+        restorableCount: Int,
     ): ValidatedBackup {
         val serviceIds = parsed.serviceIds
         val professionalIds = parsed.professionalIds
@@ -1161,15 +1162,25 @@ class LocalDataTransfer(
             }
             restored
         }
-        val professionalServices = parsed.professionalServices
+        val professionalServices = if (parsed.professionalServices != null) {
             // Vínculo de profissional ou serviço que não está na cópia é descartado (não recusa a cópia).
-            ?.filter { it.professionalId in professionalIds && it.serviceId in serviceIds }
-            // Cópias anteriores à tabela de vínculos: todos fazem tudo, como antes da regra existir.
-            ?: parsed.professionals.flatMap { professional ->
+            parsed.professionalServices.filter { it.professionalId in professionalIds && it.serviceId in serviceIds }
+        } else {
+            // A partir da v12 a tabela existe no schema e na exportação; ausência é cópia corrompida, nunca "todos fazem tudo".
+            require(databaseVersion < 12L) { "Missing professional_services table" }
+            // Cópias anteriores à tabela de vínculos (v2..v11): todos fazem tudo, respeitando o teto antes de alocar.
+            val professionalCount = parsed.professionals.size.toLong()
+            val serviceCount = parsed.services.size.toLong()
+            val remainingBudget = (MAX_RESTORE_RECORDS.toLong() - restorableCount.toLong()).coerceAtLeast(0L)
+            if (professionalCount > 0L && serviceCount > remainingBudget / professionalCount) {
+                throw BackupValidationException(BackupValidationError.TOO_MANY_RECORDS)
+            }
+            parsed.professionals.flatMap { professional ->
                 parsed.services.map { service ->
                     ProfessionalServiceEntity(professionalId = professional.id, serviceId = service.id)
                 }
             }
+        }
         val restoredPreBlockIds = bindings.asSequence()
             .filter { isContactPreBlock(it) }
             .mapTo(HashSet()) { it.conversationId }

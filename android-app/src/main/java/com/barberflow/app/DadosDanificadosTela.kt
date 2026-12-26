@@ -126,7 +126,8 @@ internal fun DadosDanificadosTela(
             confirmButton = {
                 TextButton(onClick = {
                     confirmar = false
-                    sair({ zerar(context) == RestoreCompletion.COMPLETE }) { "Não deu para começar do zero. Tente de novo." }
+                    // Como em restaurar: se zerar voltou sem lançar (inclusive PREFERENCES_CLEANUP_PENDING), as tabelas já sumiram.
+                    sair({ zerar(context); true }) { "Não deu para começar do zero. Tente de novo." }
                 }) { Text("Sim, começar do zero") }
             },
             dismissButton = { TextButton(onClick = { confirmar = false }) { Text("Voltar") } },

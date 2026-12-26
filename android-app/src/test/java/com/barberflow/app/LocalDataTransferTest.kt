@@ -974,6 +974,83 @@ class LocalDataTransferTest {
     }
 
     @Test(timeout = 30_000)
+    fun `restore rejects v12 and v15 backup missing professional_services key preserving data`() = withDatabase { db ->
+        db.dao().saveService(ServiceEntity("s1", "Manicure", 45, 4500, true))
+        db.dao().saveService(ServiceEntity("s2", "Coloração", 90, 15000, true))
+        db.dao().saveProfessional(ProfessionalEntity("p1", "Ana", true))
+        db.dao().saveProfessionalService(ProfessionalServiceEntity("p1", "s1"))
+        db.dao().saveSettings(BotSettingsEntity())
+
+        val transfer = LocalDataTransfer(db)
+        val exported = transfer.exportJson()
+        val before = JSONObject(exported).getJSONObject("tables").toString()
+
+        for (version in listOf(12, 15)) {
+            val missingLinks = JSONObject(exported).put("databaseVersion", version)
+            missingLinks.getJSONObject("tables").remove("professional_services")
+            val failure = runCatching { transfer.restoreJson(missingLinks.toString()) }.exceptionOrNull()
+            assertTrue("Expected BackupValidationException for v$version", failure is BackupValidationException)
+            assertEquals(BackupValidationError.CORRUPTED_DATA, (failure as BackupValidationException).error)
+            assertEquals(before, JSONObject(transfer.exportJson()).getJSONObject("tables").toString())
+        }
+    }
+
+    @Test(timeout = 30_000)
+    fun `validate rejects legacy v11 backup when cartesian fallback exceeds max records`() = withDatabase { db ->
+        seedBackup(db)
+        val transfer = LocalDataTransfer(db)
+        val exported = transfer.exportJson()
+        val before = JSONObject(exported).getJSONObject("tables").toString()
+
+        // 1) 300 profissionais x 300 serviços = 90.000 vínculos > MAX_RESTORE_RECORDS (60.000).
+        val manyPros = JSONArray()
+        for (i in 0 until 300) {
+            manyPros.put(JSONObject().put("id", "p$i").put("name", "P$i").put("active", 1))
+        }
+        val manyServices = JSONArray()
+        for (i in 0 until 300) {
+            manyServices.put(
+                JSONObject().put("id", "s$i").put("name", "S$i").put("durationMinutes", 30).put("priceCents", 1000).put("active", 1),
+            )
+        }
+        val hugeV11 = JSONObject(exported).put("databaseVersion", 11)
+        hugeV11.getJSONObject("tables").apply {
+            remove("professional_services")
+            put("professionals", manyPros)
+            put("services", manyServices)
+            put("clients", JSONArray())
+            put("working_hours", JSONArray())
+            put("time_blocks", JSONArray())
+            put("appointments", JSONArray())
+        }
+        val hugeFailure = runCatching { transfer.restoreJson(hugeV11.toString()) }.exceptionOrNull()
+        assertTrue("Expected BackupValidationException for 300x300 v11", hugeFailure is BackupValidationException)
+        assertEquals(BackupValidationError.TOO_MANY_RECORDS, (hugeFailure as BackupValidationException).error)
+        assertEquals(before, JSONObject(transfer.exportJson()).getJSONObject("tables").toString())
+
+        // 2) Soma de linhas lidas + pares cartesianos: 2x2 = 4 vínculos + 2 pros + 2 svcs + 1 settings = 9.
+        val baseV11 = JSONObject(exported).put("databaseVersion", 11)
+        baseV11.getJSONObject("tables").apply {
+            remove("professional_services")
+            put("professionals", JSONArray().put(JSONObject().put("id", "p1").put("name", "Ana").put("active", 1)).put(JSONObject().put("id", "p2").put("name", "Bia").put("active", 1)))
+            put("services", JSONArray()
+                .put(JSONObject().put("id", "s1").put("name", "Corte").put("durationMinutes", 30).put("priceCents", 3000).put("active", 1))
+                .put(JSONObject().put("id", "s2").put("name", "Escova").put("durationMinutes", 45).put("priceCents", 5000).put("active", 1)))
+            put("working_hours", JSONArray())
+            put("time_blocks", JSONArray())
+            put("appointments", JSONArray())
+        }
+        val atLimitJson = buildBackupWithManyClients(baseV11.toString(), LocalDataTransfer.MAX_RESTORE_RECORDS - 9)
+        transfer.validateBackup(atLimitJson)
+
+        val overLimitJson = buildBackupWithManyClients(baseV11.toString(), LocalDataTransfer.MAX_RESTORE_RECORDS - 8)
+        val overFailure = runCatching { transfer.validateBackup(overLimitJson) }.exceptionOrNull()
+        assertTrue("Expected BackupValidationException when sum exceeds limit", overFailure is BackupValidationException)
+        assertEquals(BackupValidationError.TOO_MANY_RECORDS, (overFailure as BackupValidationException).error)
+        assertEquals(before, JSONObject(transfer.exportJson()).getJSONObject("tables").toString())
+    }
+
+    @Test(timeout = 30_000)
     fun `export and restore of v12 backup preserves exact professional_services ignores orphan links rejects duplicates and erase clears table`() = withDatabase { db ->
         db.dao().saveService(ServiceEntity("s1", "Manicure", 45, 4500, true))
         db.dao().saveService(ServiceEntity("s2", "Coloração", 90, 15000, true))
@@ -1682,10 +1759,11 @@ class LocalDataTransferTest {
     @Test(timeout = 30_000)
     fun `legacy 0_5_5 JSONObject backup fixture restores cleanly and new export stays readable by JSONObject`() = withDatabase { db ->
         // Fixture no formato exato de JSONObject.toString(2) da 0.5.5 (com barra escapada e sem campo settings).
+        // Usa v11 porque a cópia representa o formato anterior à tabela professional_services (criada na v12 do Salão).
         val legacyFixture = """
             {
               "application": "Salão em Dia",
-              "databaseVersion": 12,
+              "databaseVersion": 11,
               "exportedAt": "2026-09-16T12:00:00Z",
               "tables": {
                 "services": [
@@ -2022,6 +2100,10 @@ class LocalDataTransferTest {
                 ],
                 "professionals": [
                   {"id": "barber", "name": "Rafael", "active": 1}
+                ],
+                "professional_services": [
+                  {"professionalId": "barber", "serviceId": "cut"},
+                  {"professionalId": "barber", "serviceId": "free"}
                 ],
                 "clients": [
                   {"id": "client", "name": "Pessoa fictícia", "phone": "+5511900000001"}

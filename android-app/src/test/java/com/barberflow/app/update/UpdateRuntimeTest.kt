@@ -3,7 +3,9 @@ package com.barberflow.app.update
 import android.app.AlarmManager
 import android.app.Application
 import android.app.NotificationManager
+import android.content.ActivityNotFoundException
 import android.content.Context
+import android.content.ContextWrapper
 import android.content.Intent
 import android.content.pm.PackageInstaller
 import androidx.core.app.NotificationCompat
@@ -959,5 +961,64 @@ class UpdateRuntimeTest {
         )
         assertEquals(2, downloadCalls.get())
         assertEquals(2, installCalls.get())
+    }
+
+    @Test(timeout = 30_000)
+    fun `onResumeInUpdatePanel binds confirmation intent to its sessionId`() {
+        val updateV1 = sampleUpdate(versionCode = BuildConfig.VERSION_CODE + 1, versionName = "0.9.11")
+        val updateV2 = sampleUpdate(versionCode = BuildConfig.VERSION_CODE + 2, versionName = "0.9.12")
+        val abandonedSessions = java.util.Collections.synchronizedList(mutableListOf<Int>())
+
+        // 1) Sessão continua igual quando startActivity falha -> abandona a sessão 71 e mostra InstallFailed.
+        UpdateRuntime.sessionAbandoner = { _, sessionId -> abandonedSessions += sessionId }
+        UpdateRuntime.onPauseInUpdatePanel()
+        UpdateRuntime.setAwaitingInstallForTest(updateV1, sessionId = 71)
+        UpdateInstaller.dispatchInstallEvent(
+            InstallCallbackEvent.PendingUserAction(71, Intent("test.confirm.71"), launchedFromReceiver = false),
+        )
+        val failingContext = object : ContextWrapper(app) {
+            override fun startActivity(intent: Intent) {
+                throw ActivityNotFoundException("no installer")
+            }
+        }
+        UpdateRuntime.onResumeInUpdatePanel(failingContext)
+        assertEquals(
+            UpdateCheckState.InstallFailed(UpdateFailureReason.INSTALL_FAILED, updateV1),
+            UpdateRuntime.state.value,
+        )
+        assertEquals(listOf(71), abandonedSessions)
+
+        // 2) Sessão é trocada para 72 durante startActivity que falha -> não abandona 72 nem marca erro em updateV2.
+        abandonedSessions.clear()
+        UpdateRuntime.onPauseInUpdatePanel()
+        UpdateRuntime.setAwaitingInstallForTest(updateV1, sessionId = 71)
+        UpdateInstaller.dispatchInstallEvent(
+            InstallCallbackEvent.PendingUserAction(71, Intent("test.confirm.71"), launchedFromReceiver = false),
+        )
+        val switchingContext = object : ContextWrapper(app) {
+            override fun startActivity(intent: Intent) {
+                UpdateRuntime.setAwaitingInstallForTest(updateV2, sessionId = 72)
+                throw SecurityException("blocked")
+            }
+        }
+        UpdateRuntime.onResumeInUpdatePanel(switchingContext)
+        assertEquals(UpdateCheckState.AwaitingConfirmation(updateV2), UpdateRuntime.state.value)
+        assertTrue("Sessão nova não pode ser abandonada pela falha da antiga", abandonedSessions.isEmpty())
+
+        // 3) Sem sessão ativa (-1), Intent pendente órfão nunca é lançado.
+        val launchCalls = AtomicInteger(0)
+        UpdateRuntime.onPauseInUpdatePanel()
+        UpdateRuntime.setAwaitingInstallForTest(updateV1, sessionId = 73)
+        UpdateInstaller.dispatchInstallEvent(
+            InstallCallbackEvent.PendingUserAction(73, Intent("test.confirm.73"), launchedFromReceiver = false),
+        )
+        UpdateRuntime.setAwaitingInstallForTest(updateV1, sessionId = -1)
+        val countingContext = object : ContextWrapper(app) {
+            override fun startActivity(intent: Intent) {
+                launchCalls.incrementAndGet()
+            }
+        }
+        UpdateRuntime.onResumeInUpdatePanel(countingContext)
+        assertEquals(0, launchCalls.get())
     }
 }

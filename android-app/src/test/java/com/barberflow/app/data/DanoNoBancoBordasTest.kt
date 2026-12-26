@@ -4,7 +4,10 @@ import android.Manifest
 import android.app.Application
 import android.app.Notification
 import android.app.NotificationManager
+import android.content.ComponentName
 import android.content.Context
+import android.content.ContextWrapper
+import android.content.Intent
 import android.database.sqlite.SQLiteException
 import androidx.room.Room
 import androidx.sqlite.db.SupportSQLiteDatabase
@@ -13,6 +16,7 @@ import androidx.sqlite.db.framework.FrameworkSQLiteOpenHelperFactory
 import androidx.test.core.app.ApplicationProvider
 import com.barberflow.app.LocalDataTransfer
 import com.barberflow.app.messaging.BrokenDisk
+import com.barberflow.app.messaging.MessagingSettings
 import com.barberflow.app.messaging.RobotAlerts
 import com.barberflow.app.ui.FreshSandboxRunner
 import kotlinx.coroutines.flow.first
@@ -21,6 +25,7 @@ import org.junit.After
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -29,6 +34,7 @@ import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import java.io.File
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicInteger
 
 /** Os limites do guardar: disco que falha, aviso repetido, poda, e o que o "Apagar tudo" leva junto. */
 @RunWith(FreshSandboxRunner::class)
@@ -90,7 +96,10 @@ class DanoNoBancoBordasTest {
         assertArrayEquals(estragado, File(principal.parentFile, marca.getString("arquivo", "")!!).readBytes())
     }
 
-    @Test fun `sem trocar o nome nem copiar nada e apagado e a marca volta`() {
+    @Test fun `sem trocar o nome nem copiar nada e apagado e a marca fica`() {
+        shadowOf(ApplicationProvider.getApplicationContext<Application>()).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
+        val avisos = shadowOf(context.getSystemService(NotificationManager::class.java))
+        MessagingSettings(context).operationalEnabled = true
         semear()
         val estragado = estragarCabecalho()
         // O destino vira uma pasta com coisa dentro: a cópia também falha.
@@ -100,11 +109,17 @@ class DanoNoBancoBordasTest {
 
         assertTrue("a falha tem de subir para a tela de erro: $resultado", resultado.exceptionOrNull() is SQLiteException)
         assertArrayEquals(estragado, principal.readBytes())
-        assertNull(marca.getString("arquivo", null))
-        assertNull(BancoDanificado.observar(context).value)
+        assertFalse("o robô já foi desligado; a marca não pode sumir", MessagingSettings(context).operationalEnabled)
+        val salva = marca.getString("arquivo", null)
+        assertNotNull("a marca durável precisa ficar após desligar o robô e fechar o banco", salva)
+        assertEquals(salva, BancoDanificado.observar(context).value?.arquivo)
+        assertNotNull(avisos.getNotification(RobotAlerts.DATA_DAMAGED_ID))
     }
 
-    @Test fun `copiado mas sem conseguir apagar um original tudo volta ao lugar`() {
+    @Test fun `copiado mas sem conseguir apagar um original tudo volta ao lugar e a marca fica`() {
+        shadowOf(ApplicationProvider.getApplicationContext<Application>()).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
+        val avisos = shadowOf(context.getSystemService(NotificationManager::class.java))
+        MessagingSettings(context).operationalEnabled = true
         semear()
         val estragado = estragarCabecalho()
         // Um dos arquivos ao lado não sai: vira uma pasta com coisa dentro logo antes da vez dele.
@@ -114,8 +129,72 @@ class DanoNoBancoBordasTest {
 
         assertTrue("a falha tem de subir para a tela de erro: $resultado", resultado.exceptionOrNull() is SQLiteException)
         assertArrayEquals(estragado, principal.readBytes())
-        assertNull(marca.getString("arquivo", null))
+        assertFalse("o robô já foi desligado; a marca não pode sumir", MessagingSettings(context).operationalEnabled)
+        val salva = marca.getString("arquivo", null)
+        assertNotNull("a marca durável precisa ficar após desligar o robô e fechar o banco", salva)
+        assertEquals(salva, BancoDanificado.observar(context).value?.arquivo)
+        assertNotNull(avisos.getNotification(RobotAlerts.DATA_DAMAGED_ID))
         assertTrue("a cópia do que voltou não sobra", nomesGuardados().isEmpty())
+    }
+
+    @Test fun `reabrirApp encerra o processo mesmo sem launchIntent`() {
+        val aberturas = AtomicInteger(0)
+        val encerramentos = AtomicInteger(0)
+        BancoDanificado.resolverTelaInicial = { null }
+        BancoDanificado.encerrarProcesso = { encerramentos.incrementAndGet() }
+        val wrapper = object : ContextWrapper(context) {
+            override fun startActivity(intent: Intent) {
+                aberturas.incrementAndGet()
+            }
+        }
+
+        BancoDanificado.reabrirApp(wrapper)
+
+        assertEquals(0, aberturas.get())
+        assertEquals(1, encerramentos.get())
+    }
+
+    @Test fun `reabrirApp encerra o processo mesmo quando startActivity falha`() {
+        val aberturas = AtomicInteger(0)
+        val encerramentos = AtomicInteger(0)
+        BancoDanificado.resolverTelaInicial = { ComponentName(context.packageName, "com.barberflow.app.MainActivity") }
+        BancoDanificado.encerrarProcesso = { encerramentos.incrementAndGet() }
+        val wrapper = object : ContextWrapper(context) {
+            override fun startActivity(intent: Intent) {
+                aberturas.incrementAndGet()
+                throw SecurityException("background blocked")
+            }
+        }
+
+        BancoDanificado.reabrirApp(wrapper)
+
+        assertEquals(1, aberturas.get())
+        assertEquals(1, encerramentos.get())
+    }
+
+    @Test fun `tirar com banco trocado em uso encerra o processo mesmo quando startActivity falha`() {
+        val aberturas = AtomicInteger(0)
+        val encerramentos = AtomicInteger(0)
+        BancoDanificado.resolverTelaInicial = { ComponentName(context.packageName, "com.barberflow.app.MainActivity") }
+        BancoDanificado.encerrarProcesso = { encerramentos.incrementAndGet() }
+        val wrapper = object : ContextWrapper(context) {
+            override fun startActivity(intent: Intent) {
+                aberturas.incrementAndGet()
+                throw SecurityException("background blocked")
+            }
+        }
+
+        semear()
+        estragarCabecalho()
+        assertTrue(consultar(abrir()).getOrThrow().isEmpty())
+        val vista = requireNotNull(BancoDanificado.observar(context).value)
+
+        BancoDanificado.tirar(wrapper, vista)
+
+        assertEquals(1, aberturas.get())
+        assertEquals(1, encerramentos.get())
+        assertNull(marca.getString("arquivo", null))
+        assertNull(BancoDanificado.observar(context).value)
     }
 
     @Test fun `segundo aviso da mesma conexao nao leva o arquivo novo`() {
