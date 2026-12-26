@@ -30,3 +30,7 @@
 -keep enum com.barberflow.app.ui.FeedbackKind { *; }
 -keep enum com.barberflow.app.agenda.AgendaViewMode { *; }
 -keep enum com.barberflow.app.agenda.RemarcarSheetStep { *; }
+
+# Enums persistidos/usados como chave por nome (`.name` em RobotAlerts/RobotWatchState e ActivationPanel.activeLicenseKey).
+-keep enum com.barberflow.app.messaging.RobotAlertKind { *; }
+-keep enum com.barberflow.app.activation.ActivationPlan { *; }
