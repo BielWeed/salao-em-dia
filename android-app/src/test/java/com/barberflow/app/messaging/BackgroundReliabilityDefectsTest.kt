@@ -995,8 +995,10 @@ class BackgroundReliabilityDefectsTest {
         assertEquals(windowFrom + 1_000L, prefs.getLong(BlindWindowNotice.KEY_PENDING_RECORDED_AT, 0L))
         assertNull(blindNotice())
 
-        // 3) Canal liberado: retryPending() entrega as duas entradas acumuladas.
-        manager.deleteNotificationChannel(BlindWindowNotice.CHANNEL_ID)
+        // 3) Canal liberado (altera a importância sem deletar, pois o Android restaura o bloqueio ao recriar canal deletado):
+        requireNotNull(manager.getNotificationChannel(BlindWindowNotice.CHANNEL_ID)).importance =
+            NotificationManager.IMPORTANCE_HIGH
+        assertFalse(RobotAlerts.isChannelBlocked(context, BlindWindowNotice.CHANNEL_ID))
         assertTrue(BlindWindowNotice(context, now = { windowFrom + 2_000L }).retryPending())
         shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(BlindWindowNotice.POST_DELAY_MS))
         val delivered = requireNotNull(blindNotice())

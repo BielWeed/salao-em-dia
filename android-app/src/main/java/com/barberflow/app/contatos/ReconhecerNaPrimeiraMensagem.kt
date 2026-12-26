@@ -237,11 +237,11 @@ internal suspend fun reconhecerNaPrimeiraMensagem(
     agenda: LeituraContatos?,
 ): Boolean {
     if (atual != null && !ehConversaReconhecivel(db, atual)) return false
-    if (!isMatchableLabel(label)) return false
-    val chave = contactNameKey(label)
+    val mostrado = safeTake(label, ROTULO_MAX)
+    if (!isMatchableLabel(mostrado)) return false
+    val chave = contactNameKey(mostrado)
     val dao = db.dao()
     val clientes = db.clientesDao()
-    val mostrado = safeTake(label, ROTULO_MAX)
 
     val comEsteNome = clientes.contactPreBlocks().filter { contactNameKey(it.displayLabel) == chave }
     if (comEsteNome.isNotEmpty()) {
