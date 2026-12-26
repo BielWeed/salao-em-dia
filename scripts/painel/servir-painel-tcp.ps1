@@ -2,27 +2,50 @@
   [Parameter(Mandatory=$true)][string]$HtmlPath,
   [Parameter(Mandatory=$true)][string]$JsonPath,
   [Parameter(Mandatory=$true)][string]$EnvPath,
-  [string]$TokenFile = "",
+  [Parameter(Mandatory=$true)][string]$TokenFile,
+  [string]$PortFile = "",
   [int]$TimeoutMin = 15,
-  [int]$Port = 8777
+  [int]$Port = 0
 )
-# R13/R15 — painel de decisão + recepção de chave service_role.
-# TcpListener em 127.0.0.1 (loopback) com token aleatório por sessão (query token=... ou header X-Painel-Token):
-# GET / serve o HTML; GET /decidir grava a decisão; POST /chave grava SUPABASE_SERVICE_ROLE_KEY= no .env (com backup).
+# R13 — painel de decisao + recepcao de chave service_role.
+# TcpListener em 127.0.0.1 (loopback) com token aleatorio por sessao:
+# POST /auth valida token= no corpo (tempo constante) e emite cookie HttpOnly/SameSite=Lax;
+# GET / exige cookie valido e injeta um 2o token (CSRF) em memoria (meta tag e X-Painel-Token);
+# GET /decidir e POST /chave exigem cookie valido E header X-Painel-Token (tokens distintos, tempo constante).
+if ([string]::IsNullOrWhiteSpace($TokenFile)) {
+  throw "TokenFile obrigatorio."
+}
+if ($Port -lt 0 -or $Port -gt 65535) {
+  throw "Porta invalida: $Port (esperado 0..65535)."
+}
+if ($TimeoutMin -lt 1) {
+  throw "TimeoutMin invalido: $TimeoutMin (esperado >= 1)."
+}
+
 $utf8 = New-Object System.Text.UTF8Encoding($false)
 $html = [System.IO.File]::ReadAllText($HtmlPath)
 $maxHeaderBytes = 16384
 $maxBodyBytes = 16384
+$tokenMetaPlaceholder = '<meta name="painel-token" content="__PAINEL_TOKEN__">'
 
-$tokenBytes = New-Object byte[] 32
-$rng = [System.Security.Cryptography.RandomNumberGenerator]::Create()
-try { $rng.GetBytes($tokenBytes) } finally { $rng.Dispose() }
-$sessionToken = ([System.BitConverter]::ToString($tokenBytes) -replace '-', '').ToLowerInvariant()
-Write-Host "Painel local (127.0.0.1): http://127.0.0.1:$Port/?token=$sessionToken"
-
-function Send-Body($sock, [string]$corpo, [int]$statusCode = 200, [string]$statusText = "OK") {
+function Send-Body($sock, [string]$corpo, [int]$statusCode = 200, [string]$statusText = "OK", [string[]]$extraHeaders = @()) {
   $bodyBytes = $utf8.GetBytes($corpo)
-  $cab = "HTTP/1.1 $statusCode $statusText`r`nContent-Type: text/html; charset=utf-8`r`nCache-Control: no-store`r`nX-Content-Type-Options: nosniff`r`nContent-Length: " + $bodyBytes.Length + "`r`nConnection: close`r`n`r`n"
+  $linhas = @(
+    "HTTP/1.1 $statusCode $statusText",
+    "Content-Type: text/html; charset=utf-8",
+    "Cache-Control: no-store",
+    "X-Content-Type-Options: nosniff"
+  )
+  foreach ($h in $extraHeaders) {
+    if ($null -eq $h) { continue }
+    if ($h.IndexOf("`r") -ge 0 -or $h.IndexOf("`n") -ge 0) {
+      throw "Header de resposta contem quebra de linha invalida."
+    }
+    $linhas += $h
+  }
+  $linhas += "Content-Length: $($bodyBytes.Length)"
+  $linhas += "Connection: close"
+  $cab = ($linhas -join "`r`n") + "`r`n`r`n"
   $cabBytes = [System.Text.Encoding]::ASCII.GetBytes($cab)
   try {
     $s = $sock.GetStream()
@@ -41,6 +64,18 @@ function Test-TokenIgual([string]$esperado, [string]$recebido) {
   return $diff -eq 0
 }
 
+function New-HexToken {
+  $tokenBytes = New-Object byte[] 32
+  $rng = [System.Security.Cryptography.RandomNumberGenerator]::Create()
+  try { $rng.GetBytes($tokenBytes) } finally { $rng.Dispose() }
+  return ([System.BitConverter]::ToString($tokenBytes) -replace '-', '').ToLowerInvariant()
+}
+
+$sessionToken = New-HexToken
+do {
+  $csrfToken = New-HexToken
+} while (Test-TokenIgual $sessionToken $csrfToken)
+
 function Find-HeaderEnd([byte[]]$bytes, [int]$length) {
   for ($i = 0; $i -le ($length - 4); $i++) {
     if ($bytes[$i] -eq 13 -and $bytes[$i + 1] -eq 10 -and $bytes[$i + 2] -eq 13 -and $bytes[$i + 3] -eq 10) {
@@ -50,19 +85,35 @@ function Find-HeaderEnd([byte[]]$bytes, [int]$length) {
   return -1
 }
 
-function Parse-QueryString([string]$query) {
+function Parse-FormPairs([string]$raw, [bool]$plusAsSpace = $false) {
   $map = @{}
   $tokenDuplicado = $false
-  if (-not [string]::IsNullOrEmpty($query)) {
-    foreach ($par in $query.Split('&')) {
+  $invalido = $false
+  if (-not [string]::IsNullOrEmpty($raw)) {
+    foreach ($par in $raw.Split('&')) {
       if ([string]::IsNullOrEmpty($par)) { continue }
       $eq = $par.IndexOf('=')
       if ($eq -lt 0) {
-        $k = [System.Uri]::UnescapeDataString($par)
-        $v = ""
+        $kRaw = $par
+        $vRaw = ""
       } else {
-        $k = [System.Uri]::UnescapeDataString($par.Substring(0, $eq))
-        $v = [System.Uri]::UnescapeDataString($par.Substring($eq + 1))
+        $kRaw = $par.Substring(0, $eq)
+        $vRaw = $par.Substring($eq + 1)
+      }
+      if ($plusAsSpace) {
+        $kRaw = $kRaw.Replace('+', ' ')
+        $vRaw = $vRaw.Replace('+', ' ')
+      }
+      if ($kRaw -match '%(?![0-9A-Fa-f]{2})' -or $vRaw -match '%(?![0-9A-Fa-f]{2})') {
+        $invalido = $true
+        break
+      }
+      try {
+        $k = [System.Uri]::UnescapeDataString($kRaw)
+        $v = [System.Uri]::UnescapeDataString($vRaw)
+      } catch {
+        $invalido = $true
+        break
       }
       if ($k -eq "token" -and $map.ContainsKey("token")) {
         $tokenDuplicado = $true
@@ -71,21 +122,117 @@ function Parse-QueryString([string]$query) {
       }
     }
   }
-  return @{ Map = $map; TokenDuplicado = $tokenDuplicado }
+  return @{ Map = $map; TokenDuplicado = $tokenDuplicado; Invalido = $invalido }
+}
+
+function Parse-PainelCookie([string]$cookieHeader) {
+  $token = $null
+  $duplicado = $false
+  if (-not [string]::IsNullOrEmpty($cookieHeader)) {
+    foreach ($parte in $cookieHeader.Split(';')) {
+      $item = $parte.Trim()
+      if ([string]::IsNullOrEmpty($item)) { continue }
+      $eq = $item.IndexOf('=')
+      if ($eq -le 0) { continue }
+      $nome = $item.Substring(0, $eq).Trim()
+      $valor = $item.Substring($eq + 1).Trim()
+      if ($nome -ceq "painel_token") {
+        if ($null -ne $token) {
+          $duplicado = $true
+        } else {
+          $token = $valor
+        }
+      }
+    }
+  }
+  return @{ Token = $token; Duplicado = $duplicado }
+}
+
+function Set-OwnerOnlyAcl([string]$filePath) {
+  $currentSid = [System.Security.Principal.WindowsIdentity]::GetCurrent().User
+  if ($null -eq $currentSid) {
+    throw "Nao foi possivel obter o SID do usuario atual para restringir ACL."
+  }
+  $acl = New-Object System.Security.AccessControl.FileSecurity
+  $acl.SetAccessRuleProtection($true, $false)
+  $rule = New-Object System.Security.AccessControl.FileSystemAccessRule(
+    $currentSid,
+    [System.Security.AccessControl.FileSystemRights]::FullControl,
+    [System.Security.AccessControl.AccessControlType]::Allow
+  )
+  $acl.AddAccessRule($rule)
+  if ($PSVersionTable.PSVersion.Major -ge 6) {
+    [System.IO.FileSystemAclExtensions]::SetAccessControl([System.IO.FileInfo]::new($filePath), $acl)
+  } else {
+    [System.IO.File]::SetAccessControl($filePath, $acl)
+  }
+}
+
+function Assert-NotReparsePoint([string]$path) {
+  if ([System.IO.File]::Exists($path) -or [System.IO.Directory]::Exists($path)) {
+    $attrs = [System.IO.File]::GetAttributes($path)
+    if ($attrs -band [System.IO.FileAttributes]::ReparsePoint) {
+      throw "Caminho nao pode ser reparse point: $path"
+    }
+  }
+}
+
+function Write-AtomicFile([string]$destPath, [string]$content, [bool]$restrictAcl = $false) {
+  $fullDest = [System.IO.Path]::GetFullPath($destPath)
+  Assert-NotReparsePoint $fullDest
+  if ([System.IO.Directory]::Exists($fullDest)) {
+    throw "Caminho de destino e um diretorio: $fullDest"
+  }
+  $dir = [System.IO.Path]::GetDirectoryName($fullDest)
+  if (-not [string]::IsNullOrEmpty($dir) -and -not [System.IO.Directory]::Exists($dir)) {
+    [System.IO.Directory]::CreateDirectory($dir) | Out-Null
+  }
+  $tmpPath = "$fullDest.tmp." + [guid]::NewGuid().ToString('N')
+  try {
+    $fsEmpty = [System.IO.File]::Open($tmpPath, [System.IO.FileMode]::CreateNew, [System.IO.FileAccess]::Write, [System.IO.FileShare]::None)
+    $fsEmpty.Dispose()
+    if ($restrictAcl) {
+      Set-OwnerOnlyAcl $tmpPath
+    }
+    Assert-NotReparsePoint $tmpPath
+    $bytes = $utf8.GetBytes($content)
+    $fsWrite = [System.IO.File]::Open($tmpPath, [System.IO.FileMode]::Truncate, [System.IO.FileAccess]::Write, [System.IO.FileShare]::None)
+    try {
+      $fsWrite.Write($bytes, 0, $bytes.Length)
+      $fsWrite.Flush()
+    } finally {
+      $fsWrite.Dispose()
+    }
+    Assert-NotReparsePoint $fullDest
+    if ([System.IO.Directory]::Exists($fullDest)) {
+      throw "Caminho de destino e um diretorio: $fullDest"
+    }
+    Move-Item -LiteralPath $tmpPath -Destination $fullDest -Force -ErrorAction Stop
+    if ($restrictAcl) {
+      Set-OwnerOnlyAcl $fullDest
+    }
+  } finally {
+    if (Test-Path -LiteralPath $tmpPath) {
+      Remove-Item -LiteralPath $tmpPath -Force -ErrorAction SilentlyContinue
+    }
+  }
 }
 
 function Grava-Chave([string]$chave) {
   $linhas = @()
   if ([System.IO.File]::Exists($EnvPath)) {
-    $linhas = [System.IO.File]::ReadAllLines($EnvPath)
-    Copy-Item $EnvPath ($EnvPath + ".bak") -Force
+    $linhas = @([System.IO.File]::ReadAllLines($EnvPath))
   }
   $achou = $false
   for ($i = 0; $i -lt $linhas.Count; $i++) {
-    if ($linhas[$i] -like "SUPABASE_SERVICE_ROLE_KEY=*") { $linhas[$i] = "SUPABASE_SERVICE_ROLE_KEY=$chave"; $achou = $true }
+    if ($linhas[$i] -like "SUPABASE_SERVICE_ROLE_KEY=*") {
+      $linhas[$i] = "SUPABASE_SERVICE_ROLE_KEY=$chave"
+      $achou = $true
+    }
   }
   if (-not $achou) { $linhas += "SUPABASE_SERVICE_ROLE_KEY=$chave" }
-  [System.IO.File]::WriteAllLines($EnvPath, $linhas, $utf8)
+  $conteudo = if ($linhas.Count -gt 0) { ($linhas -join [Environment]::NewLine) + [Environment]::NewLine } else { "" }
+  Write-AtomicFile $EnvPath $conteudo $true
 }
 
 function Format-DecisaoJson([string]$decisao) {
@@ -100,15 +247,12 @@ $sw = [System.Diagnostics.Stopwatch]::StartNew()
 $done = $false
 try {
   $listener.Start()
-  if (-not [string]::IsNullOrWhiteSpace($TokenFile)) {
-    $tokenDir = [System.IO.Path]::GetDirectoryName([System.IO.Path]::GetFullPath($TokenFile))
-    if (-not [string]::IsNullOrEmpty($tokenDir) -and -not [System.IO.Directory]::Exists($tokenDir)) {
-      [System.IO.Directory]::CreateDirectory($tokenDir) | Out-Null
-    }
-    $tokenTmp = "$TokenFile.tmp"
-    [System.IO.File]::WriteAllText($tokenTmp, $sessionToken, $utf8)
-    Move-Item -Path $tokenTmp -Destination $TokenFile -Force
+  $boundPort = ([System.Net.IPEndPoint]$listener.LocalEndpoint).Port
+  if (-not [string]::IsNullOrWhiteSpace($PortFile)) {
+    Write-AtomicFile $PortFile ([string]$boundPort) $false
   }
+  Write-AtomicFile $TokenFile $sessionToken $true
+  Write-Host "Painel local (127.0.0.1): http://127.0.0.1:$boundPort/"
   while (-not $done -and $sw.Elapsed.TotalMinutes -lt $TimeoutMin) {
     if (-not $listener.Pending()) {
       Start-Sleep -Milliseconds 100
@@ -116,6 +260,7 @@ try {
     }
     $client = $listener.AcceptTcpClient()
     $mem = $null
+    $chave = $null
     try {
       $stream = $client.GetStream()
       $stream.ReadTimeout = 5000
@@ -157,6 +302,9 @@ try {
       $hasContentLength = $false
       [int64]$contentLength = 0
       $tokenHeader = $null
+      $cookieHeader = $null
+      $contentType = $null
+      $hostHeader = $null
       $headerInvalido = $false
       $corpoGrandeDemais = $false
       for ($i = 1; $i -lt $linhasHeader.Count; $i++) {
@@ -170,12 +318,26 @@ try {
           break
         } elseif ($nome -eq "content-length") {
           if ($hasContentLength -or $valor -notmatch '^\d+$') { $headerInvalido = $true; break }
+          [int64]$parsedLen = 0
+          if (-not [int64]::TryParse($valor, [System.Globalization.NumberStyles]::None, [System.Globalization.CultureInfo]::InvariantCulture, [ref]$parsedLen)) {
+            $corpoGrandeDemais = $true
+            break
+          }
           $hasContentLength = $true
-          $contentLength = [int64]$valor
+          $contentLength = $parsedLen
           if ($contentLength -gt $maxBodyBytes) { $corpoGrandeDemais = $true; break }
         } elseif ($nome -eq "x-painel-token") {
           if ($null -ne $tokenHeader) { $headerInvalido = $true; break }
           $tokenHeader = $valor
+        } elseif ($nome -eq "cookie") {
+          if ($null -ne $cookieHeader) { $headerInvalido = $true; break }
+          $cookieHeader = $valor
+        } elseif ($nome -eq "content-type") {
+          if ($null -ne $contentType) { $headerInvalido = $true; break }
+          $contentType = $valor
+        } elseif ($nome -eq "host") {
+          if ($null -ne $hostHeader) { $headerInvalido = $true; break }
+          $hostHeader = $valor
         }
       }
       if ($corpoGrandeDemais) {
@@ -184,6 +346,15 @@ try {
       }
       if ($headerInvalido) {
         Send-Body $client "Cabecalho invalido" 400 "Bad Request"
+        continue
+      }
+      if ([string]::IsNullOrWhiteSpace($hostHeader)) {
+        Send-Body $client "Host obrigatorio" 400 "Bad Request"
+        continue
+      }
+      $expectedHost = "127.0.0.1:$boundPort"
+      if (-not [string]::Equals($hostHeader, $expectedHost, [System.StringComparison]::OrdinalIgnoreCase)) {
+        Send-Body $client "Host invalido" 403 "Forbidden"
         continue
       }
 
@@ -213,23 +384,45 @@ try {
       $qIdx = $alvo.IndexOf('?')
       $path = if ($qIdx -ge 0) { $alvo.Substring(0, $qIdx) } else { $alvo }
       $query = if ($qIdx -ge 0) { $alvo.Substring($qIdx + 1) } else { "" }
-      $parsedQuery = Parse-QueryString $query
-      if ($parsedQuery.TokenDuplicado) {
-        Send-Body $client "Token duplicado" 400 "Bad Request"
+
+      if ($metodo -eq "POST" -and $path -eq "/auth") {
+        if (-not $hasContentLength) {
+          Send-Body $client "Content-Length obrigatorio" 411 "Length Required"
+          continue
+        }
+        if ([string]::IsNullOrEmpty($contentType) -or $contentType -notmatch '^application/x-www-form-urlencoded(\s*;|$)') {
+          Send-Body $client "Content-Type nao suportado" 415 "Unsupported Media Type"
+          continue
+        }
+        $parsedBody = Parse-FormPairs $bodyText $true
+        if ($parsedBody.Invalido -or $parsedBody.TokenDuplicado) {
+          Send-Body $client "Requisicao invalida" 400 "Bad Request"
+          continue
+        }
+        $tokenBody = if ($parsedBody.Map.ContainsKey("token")) { [string]$parsedBody.Map["token"] } else { $null }
+        if (-not (Test-TokenIgual $sessionToken $tokenBody)) {
+          Send-Body $client "Nao autorizado" 403 "Forbidden"
+          continue
+        }
+        $authHeaders = @(
+          "Location: /",
+          "Set-Cookie: painel_token=$sessionToken; HttpOnly; SameSite=Lax; Path=/"
+        )
+        Send-Body $client "<!doctype html><html lang='pt-BR'><body>Redirecionando...</body></html>" 303 "See Other" $authHeaders
         continue
       }
-      $tokenQuery = if ($parsedQuery.Map.ContainsKey("token")) { [string]$parsedQuery.Map["token"] } else { $null }
-      if (-not [string]::IsNullOrEmpty($tokenHeader) -and -not [string]::IsNullOrEmpty($tokenQuery) -and -not (Test-TokenIgual $tokenHeader $tokenQuery)) {
-        Send-Body $client "Nao autorizado" 403 "Forbidden"
-        continue
-      }
-      $tokenRecebido = if ($null -ne $tokenHeader) { $tokenHeader } else { $tokenQuery }
-      if (-not (Test-TokenIgual $sessionToken $tokenRecebido)) {
+
+      $parsedCookie = Parse-PainelCookie $cookieHeader
+      if ($parsedCookie.Duplicado -or -not (Test-TokenIgual $sessionToken $parsedCookie.Token)) {
         Send-Body $client "Nao autorizado" 403 "Forbidden"
         continue
       }
 
       if ($metodo -eq "POST" -and $path -eq "/chave") {
+        if (-not (Test-TokenIgual $csrfToken $tokenHeader)) {
+          Send-Body $client "Nao autorizado" 403 "Forbidden"
+          continue
+        }
         if (-not $hasContentLength) {
           Send-Body $client "Content-Length obrigatorio" 411 "Length Required"
           continue
@@ -238,7 +431,7 @@ try {
         if ($chave.Length -ge 20 -and $chave -notmatch '[\s\x00-\x1F\x7F]') {
           Grava-Chave $chave
           $json = Format-DecisaoJson "service_role recebida e gravada no .env"
-          [System.IO.File]::WriteAllText($JsonPath, $json, $utf8)
+          Write-AtomicFile $JsonPath $json $false
           $corpo = "<html><body style='font-family:system-ui,sans-serif;background:#0f1220;color:#7dd487;text-align:center;padding-top:20vh'><h1>Chave recebida!</h1><p>O agente ja tem controle do Supabase. Pode fechar esta pagina.</p></body></html>"
           $done = $true
           Send-Body $client $corpo 200 "OK"
@@ -247,19 +440,36 @@ try {
           Send-Body $client $corpo 400 "Bad Request"
         }
       } elseif ($metodo -eq "GET" -and $path -eq "/decidir") {
+        if (-not (Test-TokenIgual $csrfToken $tokenHeader)) {
+          Send-Body $client "Nao autorizado" 403 "Forbidden"
+          continue
+        }
+        $parsedQuery = Parse-FormPairs $query $false
+        if ($parsedQuery.Invalido) {
+          Send-Body $client "Query invalida" 400 "Bad Request"
+          continue
+        }
         $op = if ($parsedQuery.Map.ContainsKey("op")) { [string]$parsedQuery.Map["op"] } else { "" }
         $json = Format-DecisaoJson $op
-        [System.IO.File]::WriteAllText($JsonPath, $json, $utf8)
+        Write-AtomicFile $JsonPath $json $false
         $corpo = "<html><body style='font-family:system-ui,sans-serif;background:#0f1220;color:#7dd487;text-align:center;padding-top:20vh'><h1>Decisao registrada!</h1><p>Pode fechar esta pagina.</p></body></html>"
         $done = $true
         Send-Body $client $corpo 200 "OK"
       } elseif ($metodo -eq "GET" -and $path -eq "/") {
-        Send-Body $client $html 200 "OK"
+        $htmlSessao = $html.Replace($tokenMetaPlaceholder, ('<meta name="painel-token" content="' + $csrfToken + '">'))
+        Send-Body $client $htmlSessao 200 "OK" @("X-Painel-Token: $csrfToken")
       } else {
         Send-Body $client "Nao encontrado" 404 "Not Found"
       }
     } catch {
-      try { Send-Body $client "Requisicao invalida" 400 "Bad Request" } catch {}
+      $errMsg = [string]$_.Exception.Message
+      foreach ($segredo in @($sessionToken, $csrfToken, $chave)) {
+        if (-not [string]::IsNullOrEmpty($segredo)) {
+          $errMsg = $errMsg.Replace($segredo, "[REDACTED]")
+        }
+      }
+      [Console]::Error.WriteLine("Erro interno no servidor do painel: $errMsg")
+      try { Send-Body $client "Erro interno" 500 "Internal Server Error" } catch {}
     } finally {
       if ($null -ne $mem) { $mem.Dispose() }
       try { $client.Close() } catch {}

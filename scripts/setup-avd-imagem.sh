@@ -7,17 +7,32 @@ SDK="${ANDROID_HOME:-C:/Users/Gabriel/Documents/android_RN14/android}"
 export JAVA_HOME="${JAVA_HOME:-C:/Program Files/Android/Android Studio/jbr}"
 SDKMANAGER="$SDK/cmdline-tools/latest/bin/sdkmanager.bat"
 PS="C:/Windows/System32/WindowsPowerShell/v1.0/powershell.exe"
+EXPECTED_SHA256="90ae805d20434428bffcb699c290860f19bb5f66a67e6b330067e3de801fb04a"
+
+TMP_WORK=""
+cleanup() {
+  if [[ -n "${TMP_WORK:-}" ]]; then
+    rm -rf "$TMP_WORK"
+  fi
+}
+trap cleanup EXIT
 
 if [[ ! -f "$SDKMANAGER" ]]; then
-  # curl com retomada (-C -): Invoke-WebRequest fica ~55x mais lento (barra de progresso).
-  TMPD_U="${TEMP:-${TMP:-/tmp}}"; [[ -d "$TMPD_U" ]] || TMPD_U="/tmp"
-  TMPD_W="$(cygpath -w "$TMPD_U" 2>/dev/null || echo "$TMPD_U")"
-  echo "[setup] baixando cmdline-tools (~156 MB) via curl (retomando se houver parcial)..."
-  curl -L -C - --retry 3 -sS -o "$TMPD_U/ct.zip" "https://dl.google.com/android/repository/commandlinetools-win-15859902_latest.zip"
-  "$PS" -NoProfile -Command "Expand-Archive '$TMPD_W\\ct.zip' -DestinationPath '$TMPD_W\\ct' -Force"
+  TMP_WORK="$(mktemp -d)"
+  echo "[setup] baixando cmdline-tools (~156 MB) via curl..."
+  curl -fL --retry 3 -sS -o "$TMP_WORK/ct.zip" "https://dl.google.com/android/repository/commandlinetools-win-15859902_latest.zip"
+  ACTUAL_SHA256="$(sha256sum "$TMP_WORK/ct.zip" | awk '{print tolower($1)}')"
+  if [[ "$ACTUAL_SHA256" != "$EXPECTED_SHA256" ]]; then
+    echo "[setup] ERRO: SHA-256 de cmdline-tools diverge! esperado=$EXPECTED_SHA256 obtido=$ACTUAL_SHA256" >&2
+    exit 1
+  fi
+  CT_ZIP_W="$(cygpath -w "$TMP_WORK/ct.zip" 2>/dev/null || printf '%s' "$TMP_WORK/ct.zip")"
+  CT_DIR_W="$(cygpath -w "$TMP_WORK/ct" 2>/dev/null || printf '%s' "$TMP_WORK/ct")"
+  CT_ZIP_W="$CT_ZIP_W" CT_DIR_W="$CT_DIR_W" \
+    "$PS" -NoProfile -Command 'Expand-Archive -LiteralPath $env:CT_ZIP_W -DestinationPath $env:CT_DIR_W -Force'
   mkdir -p "$SDK/cmdline-tools"
   rm -rf "$SDK/cmdline-tools/.tmp-latest"
-  mv "$TMPD_U/ct/cmdline-tools" "$SDK/cmdline-tools/.tmp-latest"
+  mv "$TMP_WORK/ct/cmdline-tools" "$SDK/cmdline-tools/.tmp-latest"
   mv "$SDK/cmdline-tools/.tmp-latest" "$SDK/cmdline-tools/latest"
   echo "[setup] cmdline-tools instalado em $SDK/cmdline-tools/latest"
 else
@@ -25,7 +40,15 @@ else
 fi
 
 echo "[setup] aceitando licenças..."
-yes | "$SDKMANAGER" --licenses || true
+rc=1
+set +e +o pipefail
+yes | "$SDKMANAGER" --licenses
+rc=${PIPESTATUS[1]}
+set -e -o pipefail
+if [[ $rc -ne 0 ]]; then
+  echo "[setup] ERRO: sdkmanager --licenses falhou (exit $rc)." >&2
+  exit "$rc"
+fi
 
 echo "[setup] instalando system-image do AVD existente (android-34 google_apis x86_64, ~1,3 GB)..."
 "$SDKMANAGER" "system-images;android-34;google_apis;x86_64"
