@@ -219,6 +219,14 @@ class AccessibilityDefectsTest : ShellHarness() {
         func.assertNoArrowContentDescriptions("Expandir", "Recolher")
         func.click("Ferramentas de suporte")
         func.shows("Saúde do sistema")
+        val healthHeading = roots(func).asReversed().flatMap { it.walk().toList() }.firstOrNull { node ->
+            node.config.getOrNull(SemanticsProperties.Text).orEmpty().any { it.text == "Saúde do sistema" }
+        }
+        assertNotNull("esperava o nó 'Saúde do sistema'", healthHeading)
+        assertTrue(
+            "'Saúde do sistema' precisa ter semântica heading()",
+            healthHeading!!.config.contains(SemanticsProperties.Heading),
+        )
         assertEquals("Expandido", func.findClickableHeader("Ferramentas de suporte").config.getOrNull(SemanticsProperties.StateDescription))
         func.assertNoArrowContentDescriptions("Expandir", "Recolher")
 

@@ -14,6 +14,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
@@ -165,7 +166,11 @@ fun HealthPanel(
         }
     }
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        Text("Saúde do sistema", style = MaterialTheme.typography.titleLarge)
+        Text(
+            "Saúde do sistema",
+            style = MaterialTheme.typography.titleLarge,
+            modifier = Modifier.semantics { heading() },
+        )
         Text("Consulta local, sem enviar informações ao servidor. Atualize após alterar permissões ou voltar do WhatsApp.")
         if (loading) LinearProgressIndicator(Modifier.fillMaxWidth())
         Text(

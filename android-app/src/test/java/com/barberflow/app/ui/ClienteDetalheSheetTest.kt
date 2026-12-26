@@ -18,8 +18,13 @@ import com.barberflow.app.contatos.marcadoEventKey
 import com.barberflow.app.contatos.preBlockId
 import com.barberflow.app.contatos.variosEventKey
 import com.barberflow.app.data.ConversationSessionEntity
+import com.barberflow.app.data.DataMaintenanceLock
 import com.barberflow.app.data.InboundEventEntity
 import com.barberflow.app.data.MessagingBindingEntity
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -114,6 +119,40 @@ class ClienteDetalheSheetTest : ClientesSheetHarness() {
         )
         assertTrue("a folha continua aberta", aberta)
         assertTrue("nada foi dito no topo como se desse certo", mensagens.all { it.isEmpty() })
+    }
+
+    @Test
+    fun `devolver during data maintenance keeps the sheet open and asks to wait`() {
+        val conversaBruno = conversa("b1", "Bruno Lima", bruno, paused = true, pausedAt = at("08:58"))
+        semear(listOf(bruno), listOf(conversaBruno))
+        abrir("Bruno Lima")
+
+        val enteredMaintenance = CompletableDeferred<Unit>()
+        val releaseMaintenance = CompletableDeferred<Unit>()
+        val maintenanceJob = CoroutineScope(Dispatchers.IO).launch {
+            DataMaintenanceLock.withMaintenance {
+                enteredMaintenance.complete(Unit)
+                releaseMaintenance.await()
+            }
+        }
+        try {
+            runBlocking { enteredMaintenance.await() }
+            assertTrue(DataMaintenanceLock.isMaintenanceActive)
+
+            clicar("Devolver ao robô")
+            val aviso = "Espere a cópia ou o apagamento de dados terminar e tente de novo."
+            esperar("o aviso de manutenção aparece na folha") { texts().contains(aviso) }
+            assertEquals(
+                androidx.compose.ui.semantics.LiveRegionMode.Assertive,
+                nodeWithText(aviso).config.getOrNull(SemanticsProperties.LiveRegion),
+            )
+            assertTrue("a folha continua aberta", aberta)
+            assertTrue("a conversa não foi devolvida durante a manutenção", binding(conversaBruno.conversationId)!!.paused)
+            assertTrue("nada foi dito no topo como se desse certo", mensagens.all { it.isEmpty() })
+        } finally {
+            releaseMaintenance.complete(Unit)
+            runBlocking { maintenanceJob.join() }
+        }
     }
 
     // ---- 04b e 04f: o robô responde, pediu o barbeiro ------------------------------------------------------------------

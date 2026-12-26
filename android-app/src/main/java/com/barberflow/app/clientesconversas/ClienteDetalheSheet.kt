@@ -91,6 +91,7 @@ import com.barberflow.app.ui.FeedbackNotice
 import com.barberflow.app.ui.FolhaSemVoltarProprio
 import com.barberflow.app.ui.VoltarDaFolha
 import com.barberflow.app.ui.estiloSemPartirPalavra
+import com.barberflow.app.ui.ladosLivres
 import com.barberflow.app.ui.maiorPalavraPx
 import com.barberflow.app.ui.rememberFechamentoDaFolha
 import com.barberflow.app.ui.runInsideOverlay
@@ -566,6 +567,7 @@ internal fun ClienteDetalheSheet(
                 modifier = Modifier
                     .fillMaxWidth()
                     .verticalScroll(rememberScrollState())
+                    .ladosLivres()
                     .navigationBarsPadding()
                     .padding(start = 24.dp, end = 24.dp, bottom = 24.dp),
             ) {
@@ -586,7 +588,10 @@ internal fun ClienteDetalheSheet(
                                     ClientesTextos.DEVOLVIDA
                                 }
                                 ReturnToRobotResult.CLIENT_LINKED_ELSEWHERE -> throw FeedbackNotice(CLIENT_LINKED_ELSEWHERE_MESSAGE)
-                                else -> throw FeedbackNotice(ClientesTextos.DEVOLVER_FALHOU)
+                                ReturnToRobotResult.MAINTENANCE -> throw FeedbackNotice(ClientesTextos.AGUARDE_COPIA)
+                                ReturnToRobotResult.NOT_WAITING,
+                                ReturnToRobotResult.FAILED,
+                                -> throw FeedbackNotice(ClientesTextos.DEVOLVER_FALHOU)
                             }
                         }
                     },
@@ -615,6 +620,7 @@ internal fun ClienteDetalheSheet(
                 modifier = Modifier
                     .fillMaxWidth()
                     .verticalScroll(rememberScrollState())
+                    .ladosLivres()
                     .navigationBarsPadding()
                     .padding(start = 24.dp, end = 24.dp, bottom = 24.dp),
             ) {
@@ -988,7 +994,7 @@ private fun BotaoDetalhe(rotulo: String, icone: ImageVector?, estilo: Estilo, ha
         Estilo.SUAVE -> { fundo = cores.primaryContainer; tom = cores.onPrimaryContainer; borda = null }
         Estilo.PERIGO -> { fundo = cores.surface; tom = cores.error; borda = BorderStroke(1.5.dp, cores.error) }
         Estilo.NEUTRO -> { fundo = cores.surface; tom = cores.onSurface; borda = BorderStroke(1.dp, cores.outline) }
-        Estilo.DESLIGADO -> { fundo = cores.surfaceVariant; tom = BarberColors.DarkCardLabel; borda = null }
+        Estilo.DESLIGADO -> { fundo = cores.surfaceVariant; tom = cores.onSurfaceVariant.copy(alpha = 0.6f); borda = null }
     }
     Surface(
         onClick = onClick,

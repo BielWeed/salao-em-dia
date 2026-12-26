@@ -31,4 +31,4 @@ Não publicar, cobrar ou contatar clientes sem autorização explícita.
 
 ## Leitura deste checklist na entrega local
 
-As caixas acima representam **release comercial 1.0.0**, não a compilação debug. Componentes locais têm testes registrados em `VALIDATION_2026-09-16.md`; nenhuma caixa de aparelho, assinatura ou revisão jurídica pode ser presumida a partir desses testes. Passos para assinatura controlada: `RELEASE_SIGNING.md`. A versão atual do app é definida por `versionCode`/`versionName` em `android-app/build.gradle.kts` (não mais `0.1.0`; hoje `0.5.73` / `versionCode 79`).
+As caixas acima representam **release comercial 1.0.0**, não a compilação debug. Componentes locais têm testes registrados em `VALIDATION_2026-09-16.md`; nenhuma caixa de aparelho, assinatura ou revisão jurídica pode ser presumida a partir desses testes. Passos para assinatura controlada: `RELEASE_SIGNING.md`. A versão atual do app é definida por `versionCode`/`versionName` em `android-app/build.gradle.kts` (não mais `0.1.0`; hoje `0.5.77` / `versionCode 83`).
