@@ -705,12 +705,11 @@ class WhatsAppNotificationService : NotificationListenerService() {
 
     private suspend fun deliverSignalWithZone(signal: AlertSignal) {
         try {
-            val alertZone = if (signal is AlertSignal.HourlyPause) {
-                withContext(NonCancellable) { resolveAlertZone() }
-            } else {
-                ZoneId.systemDefault()
+            // Já consumido: resolve o fuso e entrega em NonCancellable para não perder o sinal em corrida com onDestroy.
+            withContext(NonCancellable) {
+                val alertZone = if (signal is AlertSignal.HourlyPause) resolveAlertZone() else ZoneId.systemDefault()
+                RobotAlerts(applicationContext, zone = { alertZone }).deliverSignal(settings, signal)
             }
-            RobotAlerts(applicationContext, zone = { alertZone }).deliverSignal(settings, signal)
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (error: RuntimeException) {
@@ -731,16 +730,17 @@ class WhatsAppNotificationService : NotificationListenerService() {
 
     /**
      * Entrega o aviso que a trava de segurança deixou gravado (3 falhas, limite da hora, fim da pausa) FORA dela.
-     * Nunca lança e nunca faz I/O de banco na thread do callback: para pausa da hora, resolve o fuso em [scope].
+     * Nunca lança e nunca faz I/O de banco na thread do callback: para pausa da hora, deixa o sinal no disco até
+     * [deliverPendingAlertSuspend] rodar em [scope] (evita perder o aviso se onDestroy cancelar antes do início).
      */
     private fun deliverPendingAlert() {
         if (serviceDestroyed) return
         try {
-            val signal = settings.takeAlertSignal() ?: return
-            if (signal is AlertSignal.HourlyPause) {
-                scope.launch { deliverSignalWithZone(signal) }
-            } else {
+            val signal = settings.takeNonHourlyAlertSignal()
+            if (signal != null) {
                 RobotAlerts(applicationContext).deliverSignal(settings, signal)
+            } else if (settings.peekAlertSignal() is AlertSignal.HourlyPause) {
+                scope.launch { deliverPendingAlertSuspend() }
             }
         } catch (error: RuntimeException) {
             Log.w("BarberFlow", "Aviso do robô não entregue: ${error.javaClass.simpleName}")
@@ -977,7 +977,7 @@ class WhatsAppNotificationService : NotificationListenerService() {
             replyPacing = pacedRunner,
             snapshotCurrent = { currentMatches() },
             notificationDismissed = { goneFromTray() && stillGoneFromTray() },
-            resetBackoffOnEmpty = work.attempt == 0,
+            resetBackoffOnEmpty = work.attempt == 0 && work.skewAttempt == 0,
             onOwnerNotice = { notice -> OwnerNoticeDelivery.deliver(applicationContext, db, notice) },
             blindWindow = { at -> state.activeBlindWindow(at) },
             blindResumeAt = { at -> state.activeBlindResumeAt(at) },

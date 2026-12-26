@@ -714,4 +714,27 @@ class RobotAlertTriggersTest {
             controller.destroy()
         }
     }
+
+    @Test fun `takeNonHourlyAlertSignal leaves HourlyPause intact while consuming Clear, Failures and garbled values`() {
+        val settings = settings()
+        settings.pauseForGlobalHourlyLimit()
+        val resumeAt = prefs.getLong("op_hourly_limit_resume_at", -1L)
+
+        assertNull("HourlyPause não pode ser consumido fora do scope de IO", settings.takeNonHourlyAlertSignal())
+        assertEquals(AlertSignal.HourlyPause(resumeAt), settings.peekAlertSignal())
+        assertEquals(AlertSignal.HourlyPause(resumeAt), settings.takeAlertSignal())
+
+        settings.setPausedByOwner(context, false)
+        repeat(3) { settings.recordOperationalResult(SendResult.Failed("x")) }
+        assertEquals(AlertSignal.Failures, settings.takeNonHourlyAlertSignal())
+        assertNull(settings.peekAlertSignal())
+
+        prefs.edit().putString("op_alert_signal", "clear").commit()
+        assertEquals(AlertSignal.Clear, settings.takeNonHourlyAlertSignal())
+        assertNull(settings.peekAlertSignal())
+
+        prefs.edit().putString("op_alert_signal", "lixo").commit()
+        assertNull(settings.takeNonHourlyAlertSignal())
+        assertFalse(prefs.contains("op_alert_signal"))
+    }
 }

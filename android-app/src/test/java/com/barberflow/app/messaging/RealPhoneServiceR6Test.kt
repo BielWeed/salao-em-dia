@@ -4032,7 +4032,7 @@ class RealPhoneServiceR6Test {
                     "k-step-back",
                 ),
             )
-            delay(250)
+            delay(350)
             assertFalse("não pode re-enfileirar antes de now() >= retryAt mesmo com recuo > 50 ms", done.isCompleted)
             clockMs.set(retryAt)
             val retried = withTimeout(10_000) { done.await() }
@@ -4054,7 +4054,7 @@ class RealPhoneServiceR6Test {
             paused = false
             setListenerConnected(true)
         }
-        val prefs = context.getSharedPreferences("messaging_safety", Context.MODE_PRIVATE)
+        val prefs = context.getSharedPreferences("messaging_safety", android.content.Context.MODE_PRIVATE)
         try {
             val dao = memoryDb.dao()
             dao.saveClient(ClientEntity("client-backoff-rb", "Cliente", ""))
@@ -4172,6 +4172,86 @@ class RealPhoneServiceR6Test {
             assertNull(sendProcessor.pendingBackoffRetryAt)
             assertEquals("SENT", dao.outboxMessage("reply:backoff-rb-1")?.state)
             assertEquals(1, fake.sent.size)
+        } finally {
+            memoryDb.close()
+            settings.setListenerConnected(false)
+            settings.clearLocalData()
+        }
+    }
+
+    @Test(timeout = 30_000)
+    fun `skew retry with attempt 0 and skewAttempt 1 preserves outbox nextAttemptAt across step-back over 10 s`() = runBlocking {
+        val memoryDb = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java).build()
+        val settings = MessagingSettings(context).apply {
+            setListenerConnected(false)
+            clearLocalData()
+            operationalEnabled = true
+            paused = false
+            setListenerConnected(true)
+        }
+        try {
+            val dao = memoryDb.dao()
+            dao.saveClient(ClientEntity("client-skew-keep", "Cliente", ""))
+            dao.saveService(ServiceEntity("cut", "Corte", 30, 1990))
+            dao.saveProfessional(ProfessionalEntity("barber", "João"))
+            for (day in 1..7) {
+                dao.saveWorkingHours(WorkingHoursEntity("skew-keep-day-$day", "barber", day, 0, 24 * 60))
+            }
+            val chat = "wa:" + "7".repeat(64)
+            val t0 = System.currentTimeMillis()
+            val bindings = ConversationBindings(memoryDb)
+            bindings.observe(chat, "Cliente", t0 - 60_000L)
+            assertTrue(bindings.link(chat, "client-skew-keep"))
+            assertTrue(bindings.resume(chat, 0))
+
+            val batch = OperationalBatch(
+                identityHash = chat,
+                identitySource = OperationalIdentitySource.SHORTCUT,
+                displayLabel = "Cliente",
+                events = listOf(OperationalEvent("backoff-skew-1", "oi", t0, own = false)),
+            )
+            val unavailable = object : MessagingAdapter {
+                override suspend fun send(conversationId: String, body: String) =
+                    SendResult.Unavailable("Notificação indisponível")
+            }
+            // Falha gravada com relógio em t0 + 14 s -> nextAttemptAt = t0 + 15 s.
+            assertTrue(
+                OperationalMessageProcessor(memoryDb, unavailable, { true }, now = { t0 + 14_000L }, settings = settings)
+                    .process(batch) is SendResult.Unavailable,
+            )
+            val pendingBefore = requireNotNull(dao.outboxMessage("reply:backoff-skew-1"))
+            assertEquals("PENDING", pendingBefore.state)
+            assertEquals(1, pendingBefore.attempts)
+            assertEquals(t0 + 15_000L, pendingBefore.nextAttemptAt)
+
+            // Relógio recua 13 s (> 10 s): reprocessamento com (attempt=0, skewAttempt=1) segue a regra de
+            // WhatsAppNotificationService (work.attempt == 0 && work.skewAttempt == 0) e NAO zera nextAttemptAt.
+            val work = QueuedOperationalWork(batch, "k-backoff-skew", attempt = 0, skewAttempt = 1)
+            val fake = FakeMessagingAdapter()
+            val retryProcessor = OperationalMessageProcessor(
+                db = memoryDb,
+                adapter = fake,
+                enabled = { true },
+                now = { t0 + 1_000L },
+                settings = settings,
+                resetBackoffOnEmpty = work.attempt == 0 && work.skewAttempt == 0,
+            )
+            val result = retryProcessor.process(batch)
+            assertNull(result)
+            assertEquals(t0 + 15_000L, retryProcessor.pendingBackoffRetryAt)
+            assertEquals(t0 + 15_000L, dao.outboxMessage("reply:backoff-skew-1")?.nextAttemptAt)
+            assertEquals("PENDING", dao.outboxMessage("reply:backoff-skew-1")?.state)
+            assertEquals(0, fake.sent.size)
+            val directive = finalizeOperationalAttempt(
+                result = result,
+                work = work,
+                settings = settings,
+                canRetry = { true },
+                findPendingRetryAt = { null },
+                futureSkewRetryAt = retryProcessor.futureSkewRetryAt,
+                backoffRetryAt = retryProcessor.pendingBackoffRetryAt,
+            )
+            assertEquals(RetryDirective(t0 + 15_000L, preserveAttempt = true), directive)
         } finally {
             memoryDb.close()
             settings.setListenerConnected(false)

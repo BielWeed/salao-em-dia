@@ -132,6 +132,37 @@ class MessagingSettings(
     internal fun activeOwnSpeechCutoff(at: Long): Long =
         RobotWatchState(appContext, now = now).activeOwnSpeechCutoff(at)
 
+    private fun decodeAlertSignal(raw: String): AlertSignal? {
+        val paused = preferences.getBoolean("paused", true)
+        return when {
+            raw == SIGNAL_CLEAR -> AlertSignal.Clear
+            raw == SIGNAL_FAILURES ->
+                if (paused && isPausedForFailures()) AlertSignal.Failures else null
+            raw.startsWith(SIGNAL_HOURLY_PREFIX) -> {
+                val resumeAt = raw.removePrefix(SIGNAL_HOURLY_PREFIX).toLongOrNull() ?: return null
+                val stillThatPause = paused && preferences.getBoolean(KEY_HOURLY_LIMIT_PAUSED, false) &&
+                    preferences.getLong(KEY_HOURLY_LIMIT_RESUME_AT, -1L) == resumeAt
+                if (stillThatPause && resumeAt > now()) AlertSignal.HourlyPause(resumeAt) else null
+            }
+            else -> null
+        }
+    }
+
+    /** Lê o sinal pendente sem consumi-lo (usado para não perder pausa da hora em corrida com onDestroy). */
+    internal fun peekAlertSignal(): AlertSignal? = synchronized(operationalLock) {
+        val raw = preferences.getString(KEY_ALERT_SIGNAL, null) ?: return@synchronized null
+        decodeAlertSignal(raw)
+    }
+
+    /** Consome apenas sinais sem I/O de banco (`Clear`/`Failures`) ou lixo; deixa `HourlyPause` intacto no disco. */
+    internal fun takeNonHourlyAlertSignal(): AlertSignal? = synchronized(operationalLock) {
+        val raw = preferences.getString(KEY_ALERT_SIGNAL, null) ?: return@synchronized null
+        val decoded = decodeAlertSignal(raw)
+        if (decoded is AlertSignal.HourlyPause) return@synchronized null
+        check(preferences.edit().remove(KEY_ALERT_SIGNAL).commit())
+        decoded
+    }
+
     /**
      * Entrega UMA vez o sinal de aviso que a trava gravou junto com a pausa (falhas, pausa da hora) ou com o fim dela.
      * Devolve `null` se nao ha sinal ou se ele ja ficou velho (a dona religou, a hora de voltar passou). Quem chama
@@ -140,19 +171,7 @@ class MessagingSettings(
     internal fun takeAlertSignal(): AlertSignal? = synchronized(operationalLock) {
         val raw = preferences.getString(KEY_ALERT_SIGNAL, null) ?: return@synchronized null
         check(preferences.edit().remove(KEY_ALERT_SIGNAL).commit())
-        val paused = preferences.getBoolean("paused", true)
-        when {
-            raw == SIGNAL_CLEAR -> AlertSignal.Clear
-            raw == SIGNAL_FAILURES ->
-                if (paused && isPausedForFailures()) AlertSignal.Failures else null
-            raw.startsWith(SIGNAL_HOURLY_PREFIX) -> {
-                val resumeAt = raw.removePrefix(SIGNAL_HOURLY_PREFIX).toLongOrNull() ?: return@synchronized null
-                val stillThatPause = paused && preferences.getBoolean(KEY_HOURLY_LIMIT_PAUSED, false) &&
-                    preferences.getLong(KEY_HOURLY_LIMIT_RESUME_AT, -1L) == resumeAt
-                if (stillThatPause && resumeAt > now()) AlertSignal.HourlyPause(resumeAt) else null
-            }
-            else -> null
-        }
+        decodeAlertSignal(raw)
     }
 
     /**
