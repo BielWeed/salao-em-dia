@@ -315,47 +315,61 @@ class ProfessionalServicesConversationTest {
         assertEquals(Step.PROFESSIONAL, initial.session.step)
         assertEquals("ana", MenuSnapshot.read(db.menus().get(chat))?.items?.first()?.id)
 
-        // Escolhe Ana (1) -> sobram p01..p10 + qualquer (11 itens: página 0 com 9 + Ver mais; página 1 com 2 + Anteriores).
+        // Escolhe Ana (1) -> sobram p01..p10 + qualquer (11 itens; menusOnly=true reserva vaga de "Voltar":
+        // página 0 com 8 itens + 9 Ver mais + 10 Voltar; página 1 com 3 itens + 4 Anteriores + 5 Voltar).
         val page0 = send("1", chat = chat)
         assertEquals(Step.PROFESSIONAL, page0.session.step)
         val page0Snap = requireNotNull(MenuSnapshot.read(db.menus().get(chat)))
         val page0Ids = page0Snap.items.map { it.id }
         assertEquals(listOf("ana"), page0Snap.excludedProfessionalIds)
-        assertEquals(listOf("p01", "p02", "p03", "p04", "p05", "p06", "p07", "p08", "p09"), page0Ids)
+        assertEquals(listOf("p01", "p02", "p03", "p04", "p05", "p06", "p07", "p08"), page0Ids)
         assertTrue(page0Snap.hasMore)
         assertFalse(page0Snap.hasPrevious)
-        assertEquals(10, page0Snap.moreOptionNumber())
+        assertTrue(page0Snap.hasBack)
+        assertEquals(9, page0Snap.moreOptionNumber())
 
-        // "Ver mais" (10) -> página 1 contém apenas p10 e qualquer, sem duplicar p09 nem trazer Ana de volta.
-        val page1 = send("10", chat = chat)
+        // "Ver mais" (9) -> página 1 contém p09, p10 e qualquer, sem duplicar p08 nem trazer Ana de volta.
+        val page1 = send("9", chat = chat)
         assertEquals(Step.PROFESSIONAL, page1.session.step)
         val page1Snap = requireNotNull(MenuSnapshot.read(db.menus().get(chat)))
         val page1Ids = page1Snap.items.map { it.id }
         assertEquals(listOf("ana"), page1Snap.excludedProfessionalIds)
-        assertEquals(listOf("p10", "qualquer"), page1Ids)
+        assertEquals(listOf("p09", "p10", "qualquer"), page1Ids)
         assertFalse(page1Snap.hasMore)
         assertTrue(page1Snap.hasPrevious)
-        assertEquals(3, page1Snap.previousOptionNumber())
+        assertTrue(page1Snap.hasBack)
+        assertEquals(4, page1Snap.previousOptionNumber())
         assertTrue((page0Ids intersect page1Ids.toSet()).isEmpty())
 
-        // "Anteriores" (3) -> volta para página 0 mantendo Ana excluída.
-        val backToPage0 = send("3", chat = chat)
+        // "Anteriores" (4) -> volta para página 0 mantendo Ana excluída.
+        val backToPage0 = send("4", chat = chat)
         assertEquals(Step.PROFESSIONAL, backToPage0.session.step)
         val backSnap = requireNotNull(MenuSnapshot.read(db.menus().get(chat)))
         assertEquals(listOf("ana"), backSnap.excludedProfessionalIds)
         assertEquals(page0Ids, backSnap.items.map { it.id })
         assertFalse("ana" in backSnap.items.map { it.id })
 
-        // Acumulação: se p01 também ficar sem vaga, ambas (ana e p01) permanecem excluídas.
+        // Acumulação: se p01 também ficar sem vaga, ambas (ana e p01) permanecem excluídas nas duas páginas
+        // (10 itens restantes: p02..p09 + 9 Ver mais; depois p10 e qualquer).
         dao.saveTimeBlock(TimeBlockEntity("vac-p01", "p01", now - dayMs, now + 8 * dayMs, "Férias"))
         val afterSecondExcluded = send("1", chat = chat)
         assertEquals(Step.PROFESSIONAL, afterSecondExcluded.session.step)
         val secondSnap = requireNotNull(MenuSnapshot.read(db.menus().get(chat)))
         assertEquals(listOf("ana", "p01"), secondSnap.excludedProfessionalIds)
         assertEquals(
-            listOf("p02", "p03", "p04", "p05", "p06", "p07", "p08", "p09", "p10", "qualquer"),
+            listOf("p02", "p03", "p04", "p05", "p06", "p07", "p08", "p09"),
             secondSnap.items.map { it.id },
         )
-        assertFalse(secondSnap.hasMore)
+        assertTrue(secondSnap.hasMore)
+        assertEquals(9, secondSnap.moreOptionNumber())
+
+        val secondPage1 = send("9", chat = chat)
+        assertEquals(Step.PROFESSIONAL, secondPage1.session.step)
+        val secondPage1Snap = requireNotNull(MenuSnapshot.read(db.menus().get(chat)))
+        assertEquals(listOf("ana", "p01"), secondPage1Snap.excludedProfessionalIds)
+        assertEquals(listOf("p10", "qualquer"), secondPage1Snap.items.map { it.id })
+        assertFalse(secondPage1Snap.hasMore)
+        assertTrue(secondPage1Snap.hasPrevious)
+        assertEquals(3, secondPage1Snap.previousOptionNumber())
     }
 }
