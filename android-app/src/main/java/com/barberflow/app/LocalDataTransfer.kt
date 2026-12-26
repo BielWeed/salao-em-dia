@@ -74,7 +74,7 @@ class LocalDataTransfer(
         const val MAX_RESTORE_BYTES = 25 * 1024 * 1024
         const val MAX_RESTORE_RECORDS = 60_000
         private const val MIN_SUPPORTED_SCHEMA_VERSION = 2L
-        private const val MAX_SUPPORTED_SCHEMA_VERSION = 15L
+        private const val MAX_SUPPORTED_SCHEMA_VERSION = 16L
         private const val STREAM_BUFFER_BYTES = 16 * 1024
         // 2100-01-01T00:00:00Z: hora além disso é absurda e faria `ultima + 1` estourar em gravarEscolhaDoDono.
         private const val MAX_OWNER_MARK_AT_MS = 4_102_444_800_000L
@@ -186,6 +186,8 @@ class LocalDataTransfer(
         val endsAtEpochMs: Long,
         val status: String,
         val priceCents: Long?,
+        /** null = cópia anterior à v16 do banco (sem o campo); false/true = indica se priceCents foi congelado na marcação. */
+        val priceFrozen: Boolean? = null,
     )
 
     private data class RawBinding(
@@ -1035,7 +1037,12 @@ class LocalDataTransfer(
                     raw.professionalId in professionalIds &&
                     raw.serviceId in serviceIds,
             ) { "Missing appointment reference" }
-            val resolvedPrice = raw.priceCents ?: servicesById[raw.serviceId]?.priceCents ?: 0L
+            val resolvedPriceFrozen = raw.priceFrozen ?: false
+            val resolvedPrice = if (resolvedPriceFrozen) {
+                raw.priceCents ?: throw IllegalArgumentException("Missing field: priceCents")
+            } else {
+                raw.priceCents ?: servicesById[raw.serviceId]?.priceCents ?: 0L
+            }
             val appointment = AppointmentEntity(
                 id = raw.id,
                 clientId = raw.clientId,
@@ -1045,6 +1052,7 @@ class LocalDataTransfer(
                 endsAtEpochMs = raw.endsAtEpochMs,
                 status = raw.status,
                 priceCents = resolvedPrice,
+                priceFrozen = resolvedPriceFrozen,
             )
             appointments.add(appointment)
             if (appointment.status == "CONFIRMED") {
@@ -1386,6 +1394,7 @@ class LocalDataTransfer(
         var endsAtEpochMs: Long? = null
         var status: String? = null
         var priceCents: Long? = null
+        var priceFrozen: Boolean? = null
         while (stream.hasNext()) {
             when (stream.nextName()) {
                 "id" -> id = readStrictString(stream, "id")
@@ -1400,6 +1409,11 @@ class LocalDataTransfer(
                         val parsedPrice = readStrictLong(stream, "priceCents")
                         require(parsedPrice >= 0L) { "Invalid appointment price" }
                         priceCents = parsedPrice
+                    }
+                }
+                "priceFrozen" -> {
+                    if (!skipIfNull(stream)) {
+                        priceFrozen = readStrictFlag(stream, "priceFrozen")
                     }
                 }
                 else -> stream.skipValue()
@@ -1420,6 +1434,7 @@ class LocalDataTransfer(
             endsAtEpochMs = end,
             status = resolvedStatus,
             priceCents = priceCents,
+            priceFrozen = priceFrozen,
         )
     }
 

@@ -283,6 +283,21 @@ class BarbeariaPresentationTest {
         // Reajuste para 40: o guardado a 35 continua a 35 → conta. Voltar para 35: nada muda para ninguém → 0.
         assertEquals(1, countFutureFrozenPriceAppointmentsForService("s1", appointments, now, newPriceCents = 4_000))
         assertEquals(0, countFutureFrozenPriceAppointmentsForService("s1", appointments, now, newPriceCents = 3_500))
+
+        // R$ 0 congelado (priceFrozen = true) entra no aviso ao reajustar para R$ 40, e fica fora se o novo preço continuar R$ 0.
+        val withFrozenZero = appointments + AppointmentEntity(
+            "frozen-zero",
+            "c1",
+            "p1",
+            "s1",
+            now + 180_000L,
+            now + 1_980_000L,
+            "CONFIRMED",
+            priceCents = 0L,
+            priceFrozen = true,
+        )
+        assertEquals(2, countFutureFrozenPriceAppointmentsForService("s1", withFrozenZero, now, newPriceCents = 4_000))
+        assertEquals(1, countFutureFrozenPriceAppointmentsForService("s1", withFrozenZero, now, newPriceCents = 0L))
     }
 
     @Test

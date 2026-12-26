@@ -407,6 +407,30 @@ class TodayPresentationTest {
     }
 
     @Test
+    fun `buildTodayPresentation keeps frozen zero price at zero after service reprice while legacy zero follows new price`() {
+        val repricedService = ServiceEntity("svc-free", "Avaliação", 30, 5000L)
+        val entries = listOf(
+            appointment("frozen-zero", start = LocalTime.of(9, 30), serviceId = repricedService.id).copy(priceCents = 0L, priceFrozen = true),
+            appointment("frozen-zero-later", start = LocalTime.of(10, 30), serviceId = repricedService.id).copy(priceCents = 0L, priceFrozen = true),
+            appointment("legacy-zero", start = LocalTime.of(11, 30), serviceId = repricedService.id).copy(priceCents = 0L, priceFrozen = false),
+        )
+
+        val view = buildTodayPresentation(
+            appointments = entries,
+            services = listOf(repricedService),
+            clients = clients,
+            professionals = professionals,
+            nowEpochMs = epochMs(day, LocalTime.of(9, 0)),
+            zone = zone,
+        )
+
+        assertEquals("R$ 50", view.expectedRevenueLabel)
+        assertNull(view.upcoming[0].priceLabel)
+        assertNull(view.upcoming[1].priceLabel)
+        assertEquals("R$ 50", view.upcoming[2].priceLabel)
+    }
+
+    @Test
     fun `buildTodayPresentation preserves offset on second occurrence of DST fallback repeated hour`() {
         val nyZone = ZoneId.of("America/New_York")
         // 2026-11-01 em America/New_York: 01:30 ocorre duas vezes (05:30Z EDT e 06:30Z EST).

@@ -68,7 +68,7 @@ class BookingStoreTest {
         assertTrue(store.changeClient("a", "client-2").changed)
 
         val updated = db.dao().appointment("a")
-        assertEquals(first.copy(clientId = "client-2", priceCents = 1990L), updated)
+        assertEquals(first.copy(clientId = "client-2", priceCents = 1990L, priceFrozen = true), updated)
         assertEquals("a", updated?.id)
         assertEquals("client-2", updated?.clientId)
         assertEquals("barber", updated?.professionalId)
@@ -76,7 +76,7 @@ class BookingStoreTest {
         assertEquals(begins, updated?.startsAtEpochMs)
         assertEquals(begins + duration, updated?.endsAtEpochMs)
         assertEquals("CONFIRMED", updated?.status)
-        assertEquals(second.copy(priceCents = 1990L), db.dao().appointment("b"))
+        assertEquals(second.copy(priceCents = 1990L, priceFrozen = true), db.dao().appointment("b"))
         assertEquals(oldClient, db.dao().client("client"))
         assertEquals(newClient, db.dao().client("client-2"))
     }
@@ -91,7 +91,7 @@ class BookingStoreTest {
         assertFalse(store.changeClient("a", "unknown-client").changed)
         assertFalse(store.changeClient("a", " ").changed)
         assertFalse(store.changeClient(" ", "client-2").changed)
-        assertEquals(confirmed.copy(priceCents = 1990L), db.dao().appointment("a"))
+        assertEquals(confirmed.copy(priceCents = 1990L, priceFrozen = true), db.dao().appointment("a"))
 
         assertTrue(store.cancel("a"))
         val cancelled = db.dao().appointment("a")!!
@@ -106,7 +106,7 @@ class BookingStoreTest {
 
         assertTrue(store.changeClient("a", "client").changed)
 
-        val expectedOriginal = original.copy(priceCents = 1990L)
+        val expectedOriginal = original.copy(priceCents = 1990L, priceFrozen = true)
         assertEquals(expectedOriginal, db.dao().appointment("a"))
         assertEquals(listOf(expectedOriginal), db.dao().appointments().first())
     }
@@ -435,5 +435,86 @@ class BookingStoreTest {
         assertTrue(withNull.changed)
         assertFalse(withNull.appointmentTimeChanged)
         assertEquals("client", db.dao().appointment("a")?.clientId)
+    }
+
+    @Test fun `reserve freezes zero price across service reprice and keeps idempotent retry strict`() = runBlocking {
+        db.dao().saveService(ServiceEntity("free", "Avaliação", 30, 0L))
+        db.dao().saveProfessionalService(ProfessionalServiceEntity("barber", "free"))
+        val freeBooking = AppointmentEntity("free-1", "client", "barber", "free", begins, begins + duration, "CONFIRMED")
+
+        assertTrue(store.reserve(freeBooking))
+        val stored = requireNotNull(db.dao().appointment("free-1"))
+        assertEquals(0L, stored.priceCents)
+        assertTrue(stored.priceFrozen)
+
+        // Mesmo após o serviço subir para R$ 50, o horário R$ 0 congelado continua R$ 0.
+        val repriced = ServiceEntity("free", "Avaliação", 30, 5000L)
+        db.dao().saveService(repriced)
+        assertEquals(0L, effectivePriceCents(stored, repriced))
+        assertEquals(5000L, effectivePriceCents(freeBooking, repriced))
+        assertEquals(0L, effectivePriceCents(stored, null))
+
+        // Retry idempotente com priceCents=0 e priceFrozen=false segue aceito; divergência explícita é recusada.
+        assertTrue(store.reserve(freeBooking))
+        assertTrue(store.reserve(freeBooking.copy(priceFrozen = true)))
+        assertFalse(store.reserve(freeBooking.copy(priceCents = 5000L)))
+        assertFalse(store.reserve(freeBooking.copy(priceCents = 5000L, priceFrozen = true)))
+    }
+
+    @Test fun `audit events persist clientId across lifecycle and rollback changeClient on audit failure`() = runBlocking {
+        db.dao().saveClient(ClientEntity("client-2", "Carlos", "+5511988888888"))
+        val moved = begins + duration
+        assertTrue(store.reserve(booking("a", begins)))
+        assertTrue(store.reschedule("a", moved, moved + duration, "op-resched"))
+        assertTrue(store.changeClient("a", "client").changed) // no-op não emite evento
+        assertTrue(store.changeClient("a", "client-2").changed)
+        assertTrue(store.changeClient("a", "client").changed)
+        assertTrue(store.cancel("a"))
+
+        val events = db.dao().auditEvents().first()
+        assertEquals("client", events.single { it.kind == "BOOKED" }.clientId)
+        assertEquals("client", events.single { it.kind == "RESCHEDULED" }.clientId)
+        assertEquals("client", events.single { it.kind == "CANCELLED" }.clientId)
+        val swaps = events.filter { it.kind == "CLIENT_CHANGED" }
+        assertEquals(2, swaps.size)
+        assertNotEquals(swaps[0].id, swaps[1].id)
+        assertEquals(setOf("client-2", "client"), swaps.map { it.clientId }.toSet())
+
+        // Validações de AuditEventEntity.
+        try {
+            AuditEventEntity("bad-blank", "CLIENT_CHANGED", "a", 1L, clientId = "   ")
+            fail("Expected blank clientId to fail")
+        } catch (_: IllegalArgumentException) {
+            // esperado
+        }
+        assertNull(AuditEventEntity("legacy-null", "CLIENT_CHANGED", "a", 1L, clientId = null).clientId)
+
+        // Rollback de changeClient (e cancelamento de lembrete) quando inserção de auditoria falha.
+        assertTrue(store.reserve(booking("b", begins)))
+        val pending = ReminderStore(db).create("b", begins - 60_000L, "rem-b", begins - 120_000L)!!
+        db.openHelper.writableDatabase.execSQL(
+            "CREATE TRIGGER reject_audit_on_swap BEFORE INSERT ON local_audit_events BEGIN SELECT RAISE(ABORT, 'audit fail'); END",
+        )
+        try {
+            store.changeClient("b", "client-2")
+            fail("Expected rollback on audit failure")
+        } catch (_: android.database.sqlite.SQLiteException) {
+            // esperado
+        } finally {
+            db.openHelper.writableDatabase.execSQL("DROP TRIGGER reject_audit_on_swap")
+        }
+        assertEquals("client", db.dao().appointment("b")?.clientId)
+        assertEquals("PENDING", db.dao().reminder(pending.id)?.status)
+    }
+
+    @Test fun `eligible falls back to Sao Paulo when timezone is empty or blank and rejects invalid non-blank zone`() = runBlocking {
+        db.dao().saveSettings(BotSettingsEntity(paused = false, timezone = ""))
+        assertTrue(store.reserve(booking("empty-tz", begins)))
+
+        db.dao().saveSettings(BotSettingsEntity(paused = false, timezone = "   "))
+        assertTrue(store.reserve(booking("blank-tz", begins + duration)))
+
+        db.dao().saveSettings(BotSettingsEntity(paused = false, timezone = "Marte/Olimpo"))
+        assertFalse(store.reserve(booking("invalid-tz", begins + 2 * duration)))
     }
 }

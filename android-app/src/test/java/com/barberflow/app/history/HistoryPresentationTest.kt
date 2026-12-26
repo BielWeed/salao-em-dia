@@ -113,6 +113,7 @@ class HistoryPresentationTest {
         assertEquals("Horário marcado", translateAuditKind("BOOKED"))
         assertEquals("Horário cancelado", translateAuditKind("CANCELLED"))
         assertEquals("Horário remarcado", translateAuditKind("RESCHEDULED"))
+        assertEquals("Cliente trocado", translateAuditKind("CLIENT_CHANGED"))
         assertEquals("CUSTOM_AUDIT_EVENT", translateAuditKind("CUSTOM_AUDIT_EVENT"))
         assertEquals("CUSTOM_AUDIT_EVENT", translateAuditKind("  CUSTOM_AUDIT_EVENT  "))
         assertEquals("Operação local", translateAuditKind("   "))
@@ -460,5 +461,37 @@ class HistoryPresentationTest {
         val eventsById = model.events.associateBy { it.id }
         assertEquals("28/12/2025 16:45", eventsById["e-2025"]?.dateTimeLabel)
         assertEquals("16/12 11:20", eventsById["e-2026"]?.dateTimeLabel)
+    }
+
+    @Test
+    fun `buildHistoryScreenModel keeps original client on audit events after client change and falls back for legacy null clientId`() {
+        val now = epochMs(today, LocalTime.of(14, 0))
+        val maria = ClientEntity("c1", "Maria", "")
+        val joao = ClientEntity("c2", "João", "")
+        val start = epochMs(today, LocalTime.of(16, 0))
+        val movedAppointment = AppointmentEntity("a1", "c2", "p1", "s1", start, start + 1_800_000L, "CONFIRMED")
+
+        val booked = AuditEventEntity("e-book", "BOOKED", "a1", now - 3_600_000L, clientId = "c1")
+        val resched = AuditEventEntity("e-resched", "RESCHEDULED", "a1", now - 2_400_000L, clientId = "c1")
+        val changed = AuditEventEntity("e-swap", "CLIENT_CHANGED", "a1", now - 1_200_000L, clientId = "c2")
+        val legacy = AuditEventEntity("e-legacy", "BOOKED", "a1", now - 4_800_000L, clientId = null)
+        val orphan = AuditEventEntity("e-orphan", "CANCELLED", null, now - 5_400_000L, clientId = null)
+
+        val model = buildHistoryScreenModel(
+            appointments = listOf(movedAppointment),
+            reminders = emptyList(),
+            audit = listOf(booked, resched, changed, legacy, orphan),
+            clients = listOf(maria, joao),
+            nowEpochMs = now,
+            zone = zone,
+        )
+
+        val byId = model.events.associateBy { it.id }
+        assertEquals("Maria", byId["e-book"]?.clientName)
+        assertEquals("Maria", byId["e-resched"]?.clientName)
+        assertEquals("Cliente trocado", byId["e-swap"]?.title)
+        assertEquals("João", byId["e-swap"]?.clientName)
+        assertEquals("João", byId["e-legacy"]?.clientName)
+        assertNull(byId["e-orphan"]?.clientName)
     }
 }

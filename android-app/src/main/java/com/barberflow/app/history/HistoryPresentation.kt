@@ -171,6 +171,7 @@ internal fun translateAuditKind(kind: String): String {
         "BOOKED" -> "Horário marcado"
         "CANCELLED" -> "Horário cancelado"
         "RESCHEDULED" -> "Horário remarcado"
+        "CLIENT_CHANGED" -> "Cliente trocado"
         "" -> "Operação local"
         else -> normalized
     }
@@ -272,9 +273,9 @@ internal fun buildHistoryScreenModel(
         .sortedByDescending { it.occurredAt }
         .take(MAX_VISIBLE_HISTORY_ITEMS)
         .map { event ->
-            val clientName = event.appointmentId
-                ?.let { appointmentsById[it] }
-                ?.let(::clientNameFor)
+            val clientName = (event.clientId?.takeIf { it.isNotBlank() }
+                ?: event.appointmentId?.let { appointmentsById[it]?.clientId })
+                ?.let(::clientNameForId)
             HistoryEventModel(
                 id = event.id,
                 title = translateAuditKind(event.kind),

@@ -452,6 +452,72 @@ class RemarcarSheetBusyDismissTest {
     }
 
     @Test
+    fun `RemarcarSheet shows R$ 0 for deleted service with frozen zero price and explains missing client`() {
+        val professional = ProfessionalEntity("p1", "Rafael")
+        val workingHours = WorkingHoursEntity("w1", "p1", day.dayOfWeek.value, 9 * 60, 18 * 60)
+        val orphanFrozenZero = AppointmentEntity(
+            "a-orphan-zero",
+            "missing-client",
+            professional.id,
+            "missing-service",
+            start12,
+            start12 + 1_800_000L,
+            "CONFIRMED",
+            priceCents = 0L,
+            priceFrozen = true,
+        )
+        val activeService = ServiceEntity("s1", "Corte", 30, 3_500L)
+        val missingClientOnly = AppointmentEntity(
+            "a-missing-client",
+            "missing-client",
+            professional.id,
+            activeService.id,
+            start12 + 3_600_000L,
+            start12 + 5_400_000L,
+            "CONFIRMED",
+            priceCents = 3_500L,
+            priceFrozen = true,
+        )
+        val data = AppData(
+            services = listOf(activeService),
+            professionals = listOf(professional),
+            clients = emptyList(),
+            appointments = listOf(orphanFrozenZero, missingClientOnly),
+            workingHours = listOf(workingHours),
+            timeBlocks = emptyList(),
+            messagingBindings = emptyList(),
+            botSettings = null,
+            zone = zone,
+        )
+        var currentId by mutableStateOf(orphanFrozenZero.id)
+
+        val activity = launch {
+            RemarcarSheet(
+                db = db,
+                data = data,
+                host = ScreenHost(
+                    busy = false,
+                    execute = {},
+                    navigate = {},
+                    onOpenAppointment = {},
+                ),
+                appointmentId = currentId,
+                onDismiss = {},
+                appointmentsLoaded = true,
+            )
+        }
+
+        activity.shows("R$ 0")
+        activity.shows("Serviço, profissional ou cliente indisponível — não é possível remarcar.")
+
+        currentId = missingClientOnly.id
+        Snapshot.sendApplyNotifications()
+        settle()
+        activity.shows("Cliente não encontrado — não é possível remarcar.")
+        activity.doesNotShow("Serviço ou profissional inativo — não é possível remarcar.")
+    }
+
+    @Test
     fun `RemarcarSheet back button returns to summary from Remarcar and Trocar cliente and stays blocked while busy`() {
         val (baseData, appointment) = sampleData(status = "CONFIRMED")
         val data = baseData.copy(

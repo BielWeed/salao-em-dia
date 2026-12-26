@@ -845,7 +845,7 @@ class LocalDataTransferTest {
         val snapshotBefore = JSONObject(valid).getJSONObject("tables").toString()
 
         // 1) Versão mais nova do app.
-        val newer = JSONObject(valid).put("databaseVersion", 16).toString()
+        val newer = JSONObject(valid).put("databaseVersion", 17).toString()
         val newerError = runCatching { transfer.restoreJson(newer) }.exceptionOrNull() as? BackupValidationException
         assertNotNull(newerError)
         assertEquals(BackupValidationError.NEWER_APP_VERSION, newerError!!.error)
@@ -1062,7 +1062,7 @@ class LocalDataTransferTest {
         val transfer = LocalDataTransfer(db)
         val exported = transfer.exportJson()
         val exportedJson = JSONObject(exported)
-        assertEquals(15, exportedJson.getInt("databaseVersion"))
+        assertEquals(16, exportedJson.getInt("databaseVersion"))
         assertEquals(1, exportedJson.getJSONObject("tables").getJSONArray("professional_services").length())
 
         // Restaura links exatos (substituindo vínculos anteriores na mesma transação).
@@ -1819,7 +1819,7 @@ class LocalDataTransferTest {
         val exported = transfer.exportJson()
         val parsed = JSONObject(exported)
         assertEquals("Salão em Dia", parsed.getString("application"))
-        assertEquals(15, parsed.getInt("databaseVersion"))
+        assertEquals(16, parsed.getInt("databaseVersion"))
         assertTrue(parsed.getString("exportedAt").isNotBlank())
         val tables = parsed.getJSONObject("tables")
         // Salão: 16 tabelas do Barber Flow + professional_services.
@@ -2063,7 +2063,7 @@ class LocalDataTransferTest {
         val transfer = LocalDataTransfer(db)
         val exported = transfer.exportJson()
         val root = JSONObject(exported)
-        assertEquals(15, root.getInt("databaseVersion"))
+        assertEquals(16, root.getInt("databaseVersion"))
         val exportedAppointments = root.getJSONObject("tables").getJSONArray("appointments")
         val exportedPricesById = (0 until exportedAppointments.length()).associate { i ->
             val row = exportedAppointments.getJSONObject(i)
@@ -2129,6 +2129,67 @@ class LocalDataTransferTest {
     }
 
     @Test(timeout = 30_000)
+    fun `backup exports and restores appointment priceFrozen, defaults legacy backups to false, and rejects invalid values`() = withDatabase { db ->
+        db.dao().saveService(ServiceEntity("free", "Avaliação", 30, 5000L, true))
+        db.dao().saveProfessional(ProfessionalEntity("barber", "Rafael", true))
+        db.dao().saveProfessionalService(ProfessionalServiceEntity("barber", "free"))
+        db.dao().saveClient(ClientEntity("client", "Pessoa fictícia", "+5511900000001"))
+        db.dao().saveSettings(BotSettingsEntity(paused = true, timezone = "America/Sao_Paulo"))
+        db.dao().insertAppointment(
+            AppointmentEntity("a-frozen-zero", "client", "barber", "free", 10_000L, 1_810_000L, "CONFIRMED", priceCents = 0L, priceFrozen = true),
+        )
+        db.dao().insertAppointment(
+            AppointmentEntity("a-legacy-zero", "client", "barber", "free", 2_000_000L, 3_800_000L, "CONFIRMED", priceCents = 0L, priceFrozen = false),
+        )
+
+        val transfer = LocalDataTransfer(db)
+        val exported = transfer.exportJson()
+        val root = JSONObject(exported)
+        assertEquals(16, root.getInt("databaseVersion"))
+        val exportedAppointments = root.getJSONObject("tables").getJSONArray("appointments")
+        val exportedFrozenById = (0 until exportedAppointments.length()).associate { i ->
+            val row = exportedAppointments.getJSONObject(i)
+            row.getString("id") to row.getInt("priceFrozen")
+        }
+        assertEquals(1, exportedFrozenById["a-frozen-zero"])
+        assertEquals(0, exportedFrozenById["a-legacy-zero"])
+
+        // 1) Roundtrip preserva priceFrozen = true com priceCents = 0 mesmo após reajuste do serviço para R$ 50.
+        transfer.erase()
+        transfer.restoreJson(exported)
+        val restoredFrozen = requireNotNull(db.dao().appointment("a-frozen-zero"))
+        val restoredLegacy = requireNotNull(db.dao().appointment("a-legacy-zero"))
+        assertTrue(restoredFrozen.priceFrozen)
+        assertEquals(0L, restoredFrozen.priceCents)
+        assertEquals(0L, effectivePriceCents(restoredFrozen, db.dao().service("free")))
+        assertFalse(restoredLegacy.priceFrozen)
+        assertEquals(0L, restoredLegacy.priceCents)
+        assertEquals(5000L, effectivePriceCents(restoredLegacy, db.dao().service("free")))
+
+        // 2) Cópia v15 sem priceFrozen continua aceita e assume priceFrozen = false.
+        val legacyV15 = JSONObject(exported).put("databaseVersion", 15)
+        val legacyRows = legacyV15.getJSONObject("tables").getJSONArray("appointments")
+        for (i in 0 until legacyRows.length()) {
+            legacyRows.getJSONObject(i).remove("priceFrozen")
+        }
+        transfer.restoreJson(legacyV15.toString())
+        assertFalse(requireNotNull(db.dao().appointment("a-frozen-zero")).priceFrozen)
+        assertFalse(requireNotNull(db.dao().appointment("a-legacy-zero")).priceFrozen)
+
+        // 3) Validação estrita rejeita priceFrozen inválido e priceFrozen=true sem priceCents.
+        for (badFlag in listOf<Any>("true", 2, -1, 1.5)) {
+            val mutated = JSONObject(exported)
+            mutated.getJSONObject("tables").getJSONArray("appointments").getJSONObject(0).put("priceFrozen", badFlag)
+            assertRejectedPreservingData(db, mutated.toString())
+        }
+        val missingPriceWhenFrozen = JSONObject(exported)
+        val firstAppointment = missingPriceWhenFrozen.getJSONObject("tables").getJSONArray("appointments").getJSONObject(0)
+        firstAppointment.put("priceFrozen", 1)
+        firstAppointment.remove("priceCents")
+        assertRejectedPreservingData(db, missingPriceWhenFrozen.toString())
+    }
+
+    @Test(timeout = 30_000)
     fun `export carries pausedAt and restore restarts the hour only for expiring pauses`() = withDatabase { db ->
         seedBackup(db)
         db.dao().saveClient(ClientEntity("c2", "Carlos", ""))
@@ -2156,7 +2217,7 @@ class LocalDataTransferTest {
         val restoreNow = 1_700_050_000_000L
         val exported = LocalDataTransfer(db, now = { exportNow }).exportJson()
         val root = JSONObject(exported)
-        assertEquals(15, root.getInt("databaseVersion"))
+        assertEquals(16, root.getInt("databaseVersion"))
         val exportedBindings = root.getJSONObject("tables").getJSONArray("messaging_bindings")
         assertTrue(exportedBindings.length() >= 3)
         for (i in 0 until exportedBindings.length()) {
@@ -2849,7 +2910,7 @@ class LocalDataTransferTest {
 
         val exported = LocalDataTransfer(db, now = { exportNow }).exportJson()
         val root = JSONObject(exported)
-        assertEquals(15, root.getInt("databaseVersion"))
+        assertEquals(16, root.getInt("databaseVersion"))
         assertTrue("cópia deve trazer ownerMarks no nível principal", root.has("ownerMarks"))
         val exportedMarks = root.getJSONArray("ownerMarks")
         val exportedMap = (0 until exportedMarks.length()).associate { i ->

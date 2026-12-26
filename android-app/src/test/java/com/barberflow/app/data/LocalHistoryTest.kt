@@ -129,7 +129,7 @@ class LocalHistoryTest {
         catch (_: android.database.sqlite.SQLiteException) { }
         try { bookings.reschedule("booking", start + 1800000, start + 3600000, "change"); fail("Expected reschedule rollback") }
         catch (_: android.database.sqlite.SQLiteException) { }
-        assertEquals(booking().copy(priceCents = 1990L), db.dao().appointment("booking"))
+        assertEquals(booking().copy(priceCents = 1990L, priceFrozen = true), db.dao().appointment("booking"))
         assertEquals("PENDING", db.dao().reminder(pending.id)!!.status)
         assertNull(db.dao().bookingOperation("change"))
         assertEquals(1, db.dao().auditEvents().first().size)
@@ -152,7 +152,7 @@ class LocalHistoryTest {
         assertNotNull(reminders.create("booking", start - 1, "pending", now))
         val backup = LocalDataTransfer(db).exportJson()
         val document = JSONObject(backup)
-        assertEquals(15, document.getInt("databaseVersion"))
+        assertEquals(16, document.getInt("databaseVersion"))
         val reminderRows = document.getJSONObject("tables").getJSONArray("reminders")
         assertEquals(1, reminderRows.length())
         assertEquals(start, reminderRows.getJSONObject(0).getLong("appointmentStartsAtEpochMs"))

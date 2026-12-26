@@ -313,6 +313,28 @@ class TodaySummaryTest {
     }
 
     @Test
+    fun `expected revenue keeps frozen zero price at zero after service reprice while legacy zero follows new price`() {
+        val repricedService = ServiceEntity("svc-free", "Avaliação", 30, 5000L)
+        val entries = listOf(
+            appointment("frozen-zero", start = LocalTime.of(9, 0), serviceId = repricedService.id).copy(priceCents = 0L, priceFrozen = true),
+            appointment("legacy-zero", start = LocalTime.of(10, 0), serviceId = repricedService.id).copy(priceCents = 0L, priceFrozen = false),
+        )
+
+        val summary = buildTodaySummary(
+            appointments = entries,
+            services = listOf(repricedService),
+            clients = defaultClients,
+            professionals = defaultProfessionals,
+            today = today,
+            now = LocalTime.of(8, 0),
+            zone = zone,
+        )
+
+        assertEquals(2, summary.totalAppointments)
+        assertEquals(5000L, summary.expectedRevenueCents)
+    }
+
+    @Test
     fun `buildTodaySummary preserves exact nowEpochMs during DST fallback repeated hour`() {
         val nyZone = ZoneId.of("America/New_York")
         val dstDay = LocalDate.of(2026, 11, 1)

@@ -529,7 +529,7 @@ internal fun RemarcarSheet(
                         append(serviceName)
                         append(" · ")
                         append(professionalName)
-                        if (service != null || appointment.priceCents > 0L) {
+                        if (service != null || appointment.priceFrozen || appointment.priceCents > 0L) {
                             append(" · ")
                             append(formatPriceBrl(effectivePriceCents(appointment, service)))
                         }
@@ -586,8 +586,19 @@ internal fun RemarcarSheet(
 
                 if (isConfirmed) {
                     if (!canReschedule) {
+                        val serviceActive = service?.active == true
+                        val professionalActive = professional?.active == true
+                        val clientExists = client != null
+                        val blockedReason = when {
+                            !clientExists && (!serviceActive || !professionalActive) ->
+                                "Serviço, profissional ou cliente indisponível — não é possível remarcar."
+                            !clientExists ->
+                                "Cliente não encontrado — não é possível remarcar."
+                            else ->
+                                "Serviço ou profissional inativo — não é possível remarcar."
+                        }
                         Text(
-                            text = "Serviço ou profissional inativo — não é possível remarcar.",
+                            text = blockedReason,
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
