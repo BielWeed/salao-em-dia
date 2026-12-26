@@ -538,7 +538,7 @@ internal fun filterAgendaAppointments(
                 clientName = safeDisplayName(clientsById[appointment.clientId]?.name, DEFAULT_CLIENT_NAME),
                 serviceName = safeDisplayName(service?.name, DEFAULT_SERVICE_NAME),
                 professionalName = safeDisplayName(professionalsById[appointment.professionalId]?.name, DEFAULT_PROFESSIONAL_NAME),
-                priceCents = if (service != null || appointment.priceCents > 0L) {
+                priceCents = if (service != null || appointment.priceFrozen || appointment.priceCents > 0L) {
                     effectivePriceCents(appointment, service)
                 } else {
                     null
