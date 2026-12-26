@@ -40,6 +40,7 @@ internal class TrialReminder(
     fun notifyIfDue(view: ActivationView, now: Instant): Boolean = synchronized(LOCK) {
         try {
             if (!view.trialActive) return@synchronized false
+            if (view.clockJumpPending) return@synchronized false
             val endsAt = view.trialExpiresAt ?: return@synchronized false
             val licenseId = view.trialLicenseId?.toString() ?: return@synchronized false
             if (!isTrialEndingSoon(endsAt, now)) return@synchronized false

@@ -741,7 +741,7 @@ class BookingStore(private val db: AppDatabase, private val now: () -> Long = Sy
         id: String,
         start: Long,
         end: Long,
-        operationId: String = "$id:$start:$end",
+        operationId: String = UUID.randomUUID().toString(),
         expectedStartsAtEpochMs: Long? = null,
     ): Boolean = db.withTransaction {
         if (operationId.isBlank()) return@withTransaction false

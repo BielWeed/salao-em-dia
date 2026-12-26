@@ -76,8 +76,8 @@ class BookingCatalogTest {
     }
     @Test fun `reschedule is atomic and identical retry succeeds`() = runBlocking {
         assertTrue(store.reserve(booking()))
-        assertTrue(store.reschedule("a", start + halfHour, start + 2 * halfHour))
-        assertTrue(store.reschedule("a", start + halfHour, start + 2 * halfHour))
+        assertTrue(store.reschedule("a", start + halfHour, start + 2 * halfHour, "op-retry"))
+        assertTrue(store.reschedule("a", start + halfHour, start + 2 * halfHour, "op-retry"))
         assertTrue(store.reserve(booking("b")))
         assertEquals(2, db.dao().appointments().first().size)
     }

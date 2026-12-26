@@ -4653,6 +4653,242 @@ class LocalDataTransferTest {
         assertEquals(300, db.dao().timeBlocks().first().single().reason.length)
     }
 
+    @Test(timeout = 30_000)
+    fun `restore normalizes empty or blank bot_settings timezone to Sao Paulo and trims valid zones`() = withDatabase { db ->
+        seedBackup(db)
+        val transfer = LocalDataTransfer(db)
+        val original = transfer.exportJson()
+
+        for ((rawZone, expectedZone) in listOf(
+            "" to "America/Sao_Paulo",
+            "   " to "America/Sao_Paulo",
+            "  America/Manaus  " to "America/Manaus",
+        )) {
+            val mutated = JSONObject(original)
+            mutated.getJSONObject("tables").getJSONArray("bot_settings").getJSONObject(0)
+                .put("timezone", rawZone)
+            val json = mutated.toString()
+            transfer.validateBackupStream(ByteArrayInputStream(json.toByteArray(Charsets.UTF_8)))
+            transfer.restoreJson(json)
+            assertEquals(BotSettingsEntity(paused = true, timezone = expectedZone), db.dao().settingsValue())
+        }
+
+        // Valores não vazios inválidos, null e ausência do campo continuam rejeitados como CORRUPTED_DATA.
+        for (badZone in listOf<Any>("Not/AZone", "  Not/AZone  ", JSONObject.NULL)) {
+            val mutated = JSONObject(original)
+            mutated.getJSONObject("tables").getJSONArray("bot_settings").getJSONObject(0)
+                .put("timezone", badZone)
+            val err = runCatching { transfer.restoreJson(mutated.toString()) }.exceptionOrNull() as? BackupValidationException
+            assertNotNull(err)
+            assertEquals(BackupValidationError.CORRUPTED_DATA, err!!.error)
+        }
+        val missingZone = JSONObject(original)
+        missingZone.getJSONObject("tables").getJSONArray("bot_settings").getJSONObject(0).remove("timezone")
+        val missingErr = runCatching { transfer.restoreJson(missingZone.toString()) }.exceptionOrNull() as? BackupValidationException
+        assertNotNull(missingErr)
+        assertEquals(BackupValidationError.CORRUPTED_DATA, missingErr!!.error)
+        assertEquals(BotSettingsEntity(paused = true, timezone = "America/Manaus"), db.dao().settingsValue())
+    }
+
+    @Test(timeout = 30_000)
+    fun `restore of v11 to v14 backup preserves recognition for owner-only unlinked paused chats without pausedAt`() = withDatabase { db ->
+        val t0 = 1_700_000_000_000L
+        val exportNow = t0 + 10_000L
+        val restoreNow = exportNow + 20_000L
+        val afterOneHour = restoreNow + PAUSE_AUTO_RESUME_MS + 1_000L
+        val ownerOnlyChat = "wa:" + "e1".repeat(32)
+        val separatedChat = "wa:" + "e2".repeat(32)
+        val permanentPausedChat = "wa:" + "e3".repeat(32)
+        val marker = preBlockId("lookup-renato-legacy")
+
+        val dao = db.dao()
+        dao.saveSettings(BotSettingsEntity(paused = true, timezone = "America/Sao_Paulo"))
+        dao.saveMessagingBinding(
+            MessagingBindingEntity(
+                conversationId = ownerOnlyChat,
+                displayLabel = "Renato Legacy",
+                clientId = null,
+                paused = true,
+                lastSeenAt = t0,
+                automationSince = 0L,
+                lastProcessedAt = 0L,
+                blocked = false,
+                pausedAt = t0,
+            ),
+        )
+        dao.saveMessagingBinding(
+            MessagingBindingEntity(
+                conversationId = separatedChat,
+                displayLabel = "Separada Legacy",
+                clientId = null,
+                paused = true,
+                lastSeenAt = t0,
+                automationSince = t0,
+                lastProcessedAt = 0L,
+                blocked = false,
+                pausedAt = t0,
+            ),
+        )
+        dao.saveMessagingBinding(
+            MessagingBindingEntity(marker, "Renato Legacy", null, paused = true, lastSeenAt = 0L, blocked = true, pausedAt = 0L),
+        )
+
+        val exported = JSONObject(LocalDataTransfer(db, now = { exportNow }).exportJson())
+        val exportedBindings = exported.getJSONObject("tables").getJSONArray("messaging_bindings")
+        for (i in 0 until exportedBindings.length()) {
+            exportedBindings.getJSONObject(i).remove("pausedAt")
+        }
+        val restoreTransfer = LocalDataTransfer(db, now = { restoreNow })
+
+        for (version in 11..14) {
+            val legacy = JSONObject(exported.toString()).put("databaseVersion", version)
+            restoreTransfer.erase()
+            restoreTransfer.restoreJson(legacy.toString())
+
+            val restoredOwnerOnly = requireNotNull(dao.messagingBinding(ownerOnlyChat))
+            assertEquals("v$version deve reiniciar pausedAt", restoreNow, restoredOwnerOnly.pausedAt)
+            assertEquals("v$version deve usar restoreNow como geração", restoreNow, restoredOwnerOnly.automationSince)
+            assertEquals("v$version deve preservar marca devolvida:", 1, dao.inboundEventCount(devolvidaEventKey(ownerOnlyChat, restoreNow)))
+            assertTrue("v$version deve seguir reconhecível", ehConversaReconhecivel(db, restoredOwnerOnly))
+
+            val restoredSeparated = requireNotNull(dao.messagingBinding(separatedChat))
+            assertEquals("v$version separada não ganha marca devolvida:", 0, dao.inboundEventCount(devolvidaEventKey(separatedChat, restoreNow)))
+            assertFalse("v$version separada não vira reconhecível", ehConversaReconhecivel(db, restoredSeparated))
+        }
+
+        // Após 1h da restauração v14, mensagem com o nome do marcador bloqueia a conversa e consome o marcador.
+        val fake = FakeMessagingAdapter()
+        assertNull(
+            OperationalMessageProcessor(db, fake, { true }, now = { afterOneHour }).process(
+                OperationalBatch(
+                    ownerOnlyChat,
+                    OperationalIdentitySource.SHORTCUT,
+                    "Renato Legacy",
+                    listOf(OperationalEvent("msg-legacy-1", "Oi, tem vaga?", afterOneHour, own = false)),
+                ),
+            ),
+        )
+        assertTrue(requireNotNull(dao.messagingBinding(ownerOnlyChat)).blocked)
+        assertNull(dao.messagingBinding(marker))
+        assertTrue(fake.sent.isEmpty())
+
+        // Em cópia v15 com pausedAt = 0 explícito (pausa permanente), não deve ganhar marca devolvida:.
+        val v15Root = JSONObject(LocalDataTransfer(db, now = { exportNow }).exportJson()).put("databaseVersion", 15)
+        val v15Bindings = v15Root.getJSONObject("tables").getJSONArray("messaging_bindings")
+        v15Bindings.put(
+            JSONObject()
+                .put("conversationId", permanentPausedChat)
+                .put("displayLabel", "Pausa Permanente")
+                .put("clientId", JSONObject.NULL)
+                .put("paused", 1)
+                .put("blocked", 0)
+                .put("lastSeenAt", t0)
+                .put("automationSince", 0)
+                .put("lastProcessedAt", 0)
+                .put("invalidStreak", 0)
+                .put("pausedAt", 0),
+        )
+        restoreTransfer.erase()
+        restoreTransfer.restoreJson(v15Root.toString())
+        val restoredPermanent = requireNotNull(dao.messagingBinding(permanentPausedChat))
+        assertEquals(0L, restoredPermanent.pausedAt)
+        assertEquals(0, dao.inboundEventCount(devolvidaEventKey(permanentPausedChat, restoreNow)))
+        assertFalse(ehConversaReconhecivel(db, restoredPermanent))
+    }
+
+    @Test(timeout = 30_000)
+    fun `backup validation enforces priceCents for v14 plus and priceFrozen for v16 plus`() = withDatabase { db ->
+        seedBackup(db)
+        val transfer = LocalDataTransfer(db)
+        val exported = transfer.exportJson()
+        val beforeTables = JSONObject(exported).getJSONObject("tables").toString()
+
+        fun assertCorrupted(json: String, reason: String) {
+            val fromJson = runCatching { transfer.restoreJson(json) }.exceptionOrNull() as? BackupValidationException
+            assertNotNull("restoreJson deveria rejeitar ($reason)", fromJson)
+            assertEquals("restoreJson deveria devolver CORRUPTED_DATA ($reason)", BackupValidationError.CORRUPTED_DATA, fromJson!!.error)
+
+            val fromStream = runCatching {
+                transfer.validateBackupStream(ByteArrayInputStream(json.toByteArray(Charsets.UTF_8)))
+            }.exceptionOrNull() as? BackupValidationException
+            assertNotNull("validateBackupStream deveria rejeitar ($reason)", fromStream)
+            assertEquals("validateBackupStream deveria devolver CORRUPTED_DATA ($reason)", BackupValidationError.CORRUPTED_DATA, fromStream!!.error)
+        }
+
+        // v16: priceFrozen ausente/null e priceCents ausente/null (mesmo com priceFrozen = 0) devem falhar.
+        val v16MissingFrozen = JSONObject(exported).apply {
+            getJSONObject("tables").getJSONArray("appointments").getJSONObject(0).remove("priceFrozen")
+        }
+        assertCorrupted(v16MissingFrozen.toString(), "v16 sem priceFrozen")
+
+        val v16NullFrozen = JSONObject(exported).apply {
+            getJSONObject("tables").getJSONArray("appointments").getJSONObject(0).put("priceFrozen", JSONObject.NULL)
+        }
+        assertCorrupted(v16NullFrozen.toString(), "v16 priceFrozen null")
+
+        val v16MissingPrice = JSONObject(exported).apply {
+            getJSONObject("tables").getJSONArray("appointments").getJSONObject(0)
+                .put("priceFrozen", 0)
+                .remove("priceCents")
+        }
+        assertCorrupted(v16MissingPrice.toString(), "v16 sem priceCents")
+
+        val v16NullPrice = JSONObject(exported).apply {
+            getJSONObject("tables").getJSONArray("appointments").getJSONObject(0)
+                .put("priceFrozen", 0)
+                .put("priceCents", JSONObject.NULL)
+        }
+        assertCorrupted(v16NullPrice.toString(), "v16 priceCents null")
+
+        // v14 e v15: priceCents ausente/null falha mesmo sem priceFrozen.
+        for (version in listOf(14, 15)) {
+            val missingPrice = JSONObject(exported).put("databaseVersion", version).apply {
+                getJSONObject("tables").getJSONArray("appointments").getJSONObject(0).apply {
+                    remove("priceFrozen")
+                    remove("priceCents")
+                }
+            }
+            assertCorrupted(missingPrice.toString(), "v$version sem priceCents")
+
+            val nullPrice = JSONObject(exported).put("databaseVersion", version).apply {
+                getJSONObject("tables").getJSONArray("appointments").getJSONObject(0).apply {
+                    remove("priceFrozen")
+                    put("priceCents", JSONObject.NULL)
+                }
+            }
+            assertCorrupted(nullPrice.toString(), "v$version priceCents null")
+        }
+
+        // Nada foi alterado após todas as rejeições.
+        assertEquals(beforeTables, JSONObject(transfer.exportJson()).getJSONObject("tables").toString())
+
+        // v14 e v15 sem priceFrozen (mas com priceCents presente) continuam aceitos com priceFrozen = false.
+        for (version in listOf(14, 15)) {
+            val validWithoutFrozen = JSONObject(exported).put("databaseVersion", version).apply {
+                getJSONObject("tables").getJSONArray("appointments").getJSONObject(0).apply {
+                    put("priceCents", 2500L)
+                    remove("priceFrozen")
+                }
+            }
+            transfer.restoreJson(validWithoutFrozen.toString())
+            val appt = requireNotNull(db.dao().appointment("booking"))
+            assertEquals(2500L, appt.priceCents)
+            assertFalse(appt.priceFrozen)
+        }
+
+        // v13 sem priceCents e sem priceFrozen continua aceito e cai no preço do serviço.
+        val validV13 = JSONObject(exported).put("databaseVersion", 13).apply {
+            getJSONObject("tables").getJSONArray("appointments").getJSONObject(0).apply {
+                remove("priceFrozen")
+                remove("priceCents")
+            }
+        }
+        transfer.restoreJson(validV13.toString())
+        val apptV13 = requireNotNull(db.dao().appointment("booking"))
+        assertEquals(1990L, apptV13.priceCents)
+        assertFalse(apptV13.priceFrozen)
+    }
+
     private fun withDatabase(block: suspend (AppDatabase) -> Unit) = runBlocking {
         val db = Room.inMemoryDatabaseBuilder(ApplicationProvider.getApplicationContext<Context>(), AppDatabase::class.java).build()
         try { block(db) } finally { db.close() }

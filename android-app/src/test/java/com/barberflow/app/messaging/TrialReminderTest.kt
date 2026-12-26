@@ -47,6 +47,7 @@ class TrialReminderTest {
         licenseId: UUID? = license,
         activated: Boolean = true,
         plan: ActivationPlan? = ActivationPlan.TRIAL,
+        clockJumpPending: Boolean = false,
     ) = ActivationView(
         initialized = true,
         deviceCode = "ABCD-EFGH",
@@ -55,6 +56,7 @@ class TrialReminderTest {
         plan = plan,
         trialExpiresAt = expiresAt,
         trialLicenseId = licenseId,
+        clockJumpPending = clockJumpPending,
     )
 
     private fun reminder(notifier: ((Int, Notification) -> Unit)? = null) =
@@ -183,5 +185,17 @@ class TrialReminderTest {
         reminder().cancel()
         assertNull(posted())
         assertNotNull(shadowOf(manager).getNotification(RobotAlerts.NOTIFICATION_ID))
+    }
+
+    @Test fun `unconfirmed clock jump does not call zone, does not post, and does not burn the single notice`() {
+        var zoneCalls = 0
+        val r = TrialReminder(context, zone = { zoneCalls++; saoPaulo })
+        assertFalse(r.notifyIfDue(view(clockJumpPending = true), withinTwoDays))
+        assertEquals("salto não confirmado não deve consultar zone()", 0, zoneCalls)
+        assertNull(posted())
+
+        assertTrue(r.notifyIfDue(view(clockJumpPending = false), withinTwoDays))
+        assertEquals(1, zoneCalls)
+        assertNotNull(posted())
     }
 }

@@ -688,4 +688,63 @@ class ActivationPaidTest {
         assertEquals(1, store.writes)
         assertTrue(c.view().automationAllowed)
     }
+
+    @Test fun unconfirmedFutureJumpWithinWindow_marksClockJumpPending_andClearsAfterConfirmOrCorrection() = runBlocking {
+        uptimeMs = 0L
+        val store = PaidSharedStore()
+        val clockStore = PaidFakeClockStore()
+        val c = phone(store, clockStore)
+        c.initialize()
+        assertEquals(ActivationResult.ACTIVATED, c.activate(paid(days = 30)))
+        val cachedActive = c.view()
+        assertTrue(cachedActive.paidActive)
+        assertFalse(cachedActive.clockJumpPending)
+
+        // Salto de +26 dias entra na janela de 5 dias ainda antes do vencimento (cache hit).
+        now = t0.plus(Duration.ofDays(26))
+        val jumpedView = c.view()
+        assertTrue(jumpedView.paidActive)
+        assertTrue("salto futuro não confirmado deve sinalizar clockJumpPending no cache hit", jumpedView.clockJumpPending)
+        assertNotSame(cachedActive, jumpedView)
+
+        // Corrigindo o relógio antes da confirmação, volta ao retrato cacheado sem salto pendente.
+        now = t0.plus(Duration.ofHours(1))
+        val correctedView = c.view()
+        assertFalse(correctedView.clockJumpPending)
+        assertSame(cachedActive, correctedView)
+
+        // Novo salto mantido por 6h de uptime confirma e limpa clockJumpPending.
+        now = t0.plus(Duration.ofDays(26))
+        assertTrue(c.view().clockJumpPending)
+        pass(Duration.ofHours(6))
+        val confirmedView = c.view()
+        assertTrue(confirmedView.paidActive)
+        assertFalse(confirmedView.clockJumpPending)
+        c.checkpointClock()
+        assertEquals(now, clockStore.value)
+
+        // Sem cache (processo novo abrindo com salto futuro): também sinaliza clockJumpPending e limpa ao corrigir.
+        val futureClockStore = PaidFakeClockStore(t0)
+        now = t0.plus(Duration.ofDays(26))
+        val restarted = phone(store, futureClockStore)
+        restarted.initialize()
+        assertTrue(restarted.view().clockJumpPending)
+        now = t0.plus(Duration.ofHours(1))
+        val restartedCorrected = restarted.view()
+        assertFalse(restartedCorrected.clockJumpPending)
+        assertSame(restartedCorrected, restarted.view())
+    }
+
+    @Test fun activatePaidBeforeInitialize_loadsClockAndRefusesExpiredPaid() = runBlocking {
+        val expiredClock = t0.plus(Duration.ofDays(40))
+        val store = PaidSharedStore()
+        val clockStore = PaidFakeClockStore(expiredClock)
+        val c = controller(store, clockStore)
+
+        assertEquals(ActivationResult.PAID_EXPIRED, c.activate(paid(issuedAt = t0, days = 30)))
+        assertEquals(0, store.writes)
+        assertEquals(0, clockStore.writes)
+        assertEquals(expiredClock, clockStore.value)
+        assertNull(store.value)
+    }
 }

@@ -600,4 +600,37 @@ class ActivationTrialTest {
         assertEquals(1, store.writes)
         assertTrue(c.view().automationAllowed)
     }
+
+    @Test fun activateBeforeInitialize_loadsClockBeforeValidatingAndNeverErasesClockFile() = runBlocking {
+        // 1) Relógio atrasado antes de initialize(): teste já vencido pelo arquivo do relógio é recusado.
+        val futureClock = t0.plus(Duration.ofDays(10))
+        val expiredStore = SharedStore()
+        val expiredClockStore = FakeClockStore(futureClock)
+        val cExpired = controller(expiredStore, expiredClockStore)
+        assertEquals(ActivationResult.TRIAL_EXPIRED, cExpired.activate(trial(issuedAt = t0, days = 7)))
+        assertEquals(0, expiredStore.writes)
+        assertEquals(0, expiredClockStore.writes)
+        assertEquals(futureClock, expiredClockStore.value)
+
+        // 2) Teste ainda válido com relógio atrasado: ativa sem retroceder seen nem sobrescrever o arquivo do relógio.
+        val seenBefore = t0.plus(Duration.ofDays(2))
+        val activeStore = SharedStore()
+        val activeClockStore = FakeClockStore(seenBefore)
+        val cActive = controller(activeStore, activeClockStore)
+        assertEquals(ActivationResult.ACTIVATED, cActive.activate(trial(issuedAt = t0, days = 7)))
+        assertEquals(seenBefore, cActive.effectiveNow())
+        assertEquals(0, activeClockStore.writes)
+        assertEquals(seenBefore, activeClockStore.value)
+        cActive.initialize() // já inicializado: não perde o seen carregado
+        assertEquals(seenBefore, cActive.effectiveNow())
+
+        // 3) Permanente ativado antes de initialize() também carrega o relógio antes de marcar initialized = true.
+        val permStore = SharedStore()
+        val permClockStore = FakeClockStore(futureClock)
+        val cPerm = controller(permStore, permClockStore)
+        assertEquals(ActivationResult.ACTIVATED, cPerm.activate(permanent()))
+        cPerm.deactivate()
+        assertEquals(ActivationResult.TRIAL_EXPIRED, cPerm.activate(trial(issuedAt = t0, days = 7)))
+        assertEquals(futureClock, permClockStore.value)
+    }
 }

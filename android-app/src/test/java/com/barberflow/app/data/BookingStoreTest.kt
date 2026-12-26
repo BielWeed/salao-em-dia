@@ -517,4 +517,37 @@ class BookingStoreTest {
         db.dao().saveSettings(BotSettingsEntity(paused = false, timezone = "Marte/Olimpo"))
         assertFalse(store.reserve(booking("invalid-tz", begins + 2 * duration)))
     }
+
+    @Test fun `reschedule with default operationId allows round-trip and returns false after cancellation`() = runBlocking {
+        val t1 = begins + duration
+        val t2 = begins + 2 * duration
+        assertTrue(store.reserve(booking("a", begins)))
+
+        // Ida e volta sem informar operationId: 11:00 -> 11:30 -> 12:00 -> 11:30 -> 11:00.
+        assertTrue(store.reschedule("a", t1, t1 + duration))
+        assertEquals(t1, db.dao().appointment("a")?.startsAtEpochMs)
+        assertTrue(store.reschedule("a", t2, t2 + duration))
+        assertEquals(t2, db.dao().appointment("a")?.startsAtEpochMs)
+        assertTrue(store.reschedule("a", t1, t1 + duration))
+        assertEquals(t1, db.dao().appointment("a")?.startsAtEpochMs)
+        assertFalse("mesmo horário sem operationId explícito não faz nada", store.reschedule("a", t1, t1 + duration))
+        assertTrue(store.reschedule("a", begins, begins + duration))
+        assertEquals(begins, db.dao().appointment("a")?.startsAtEpochMs)
+
+        // Após cancelamento, remarcar sem operationId para um horário já visitado deve retornar false.
+        assertTrue(store.cancel("a"))
+        assertFalse(store.reschedule("a", t1, t1 + duration))
+        assertEquals("CANCELLED", db.dao().appointment("a")?.status)
+        assertEquals(begins, db.dao().appointment("a")?.startsAtEpochMs)
+
+        val rescheduledEvents = db.dao().auditEvents().first().filter { it.kind == "RESCHEDULED" }
+        assertEquals(4, rescheduledEvents.size)
+        assertEquals(4, rescheduledEvents.map { it.id }.toSet().size)
+
+        // Idempotência explícita segue preservada quando o chamador informa operationId.
+        assertTrue(store.reserve(booking("b", begins)))
+        assertTrue(store.reschedule("b", t1, t1 + duration, "explicit-op"))
+        assertTrue(store.reschedule("b", t1, t1 + duration, "explicit-op"))
+        assertEquals(1, db.dao().auditEvents().first().count { it.kind == "RESCHEDULED" && it.appointmentId == "b" })
+    }
 }

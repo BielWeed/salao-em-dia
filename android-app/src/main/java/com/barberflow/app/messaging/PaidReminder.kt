@@ -41,6 +41,7 @@ internal class PaidReminder(
     fun notifyIfDue(view: ActivationView, now: Instant): Boolean = synchronized(LOCK) {
         try {
             if (!view.paidActive) return@synchronized false
+            if (view.clockJumpPending) return@synchronized false
             val endsAt = view.expiresAt ?: return@synchronized false
             val licenseId = view.licenseId?.toString() ?: return@synchronized false
             if (!isPaidEndingSoon(endsAt, now)) return@synchronized false

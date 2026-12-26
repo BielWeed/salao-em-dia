@@ -42,6 +42,7 @@ data class ActivationView(
     val trialLicenseId: UUID? = null,
     val expiresAt: Instant? = trialExpiresAt,
     val licenseId: UUID? = trialLicenseId,
+    val clockJumpPending: Boolean = false,
 ) {
     val automationAllowed: Boolean get() = activated
     val trialActive: Boolean get() = activated && plan == ActivationPlan.TRIAL
@@ -234,9 +235,11 @@ class ActivationController internal constructor(
         cached?.let { hit ->
             if (hit.state == current && hit.deviceId == id) {
                 val until = hit.activeUntil ?: return hit.view
-                observe(rawNow, until, hit.issuedAt)
+                val pending = !observe(rawNow, until, hit.issuedAt)
                 // O cache de um plano com prazo ATIVO vale só até o vencimento: depois disso, recalcula (nada de "válido preso").
-                if (later(rawNow, seenInstant()).isBefore(until)) return hit.view
+                if (later(rawNow, seenInstant()).isBefore(until)) {
+                    return if (hit.view.clockJumpPending == pending) hit.view else hit.view.copy(clockJumpPending = pending)
+                }
             }
         }
         val computed = compute(current, id, rawNow)
@@ -244,7 +247,7 @@ class ActivationController internal constructor(
         // Vencido só pelo relógio de agora não fica guardado: se ele estava adiantado, a leitura depois da correção libera de novo.
         val expiredOnlyNow = (computed.trialExpired || computed.paidExpired) && computed.expiresAt?.isAfter(seenInstant()) == true
         val issuedAt = if (activeUntil == null) null else current.token?.let { declaredClaims(it)?.issuedAt }
-        cached = if (expiredOnlyNow) null else Cached(current, id, computed, activeUntil, issuedAt ?: Instant.EPOCH)
+        cached = if (expiredOnlyNow || computed.clockJumpPending) null else Cached(current, id, computed, activeUntil, issuedAt ?: Instant.EPOCH)
         return computed
     }
 
@@ -289,11 +292,20 @@ class ActivationController internal constructor(
         when (val found = classifySafely(token, id)) {
             Classified.Invalid -> ActivationResult.INVALID_CODE
             Classified.WrongDevice -> ActivationResult.WRONG_DEVICE
-            is Classified.Lifetime -> write(token, expiresAt = null, issuedAt = found.license.issuedAt)
-            is Classified.Trial -> {
-                if (id == null) ActivationResult.NO_DEVICE_ID else activateTrial(token, found, id)
+            is Classified.Lifetime -> {
+                ensureClockLoaded()
+                write(token, expiresAt = null, issuedAt = found.license.issuedAt)
             }
-            is Classified.Paid -> activatePaid(token, found, id)
+            is Classified.Trial -> {
+                if (id == null) ActivationResult.NO_DEVICE_ID else {
+                    ensureClockLoaded()
+                    activateTrial(token, found, id)
+                }
+            }
+            is Classified.Paid -> {
+                ensureClockLoaded()
+                activatePaid(token, found, id)
+            }
         }
     }
 
@@ -406,15 +418,23 @@ class ActivationController internal constructor(
 
     private fun seenInstant(): Instant = Instant.ofEpochMilli(seen.get())
 
+    private suspend fun ensureClockLoaded() {
+        if (!state.initialized) {
+            withContext(Dispatchers.IO) { loadClock() }
+        }
+    }
+
     /**
      * Registra o instante de agora, sem passar do vencimento do teste em jogo (o teto da emenda 5). Um salto além de
      * [JUMP_LIMIT_MS] do que já se sabe (o visto ou a emissão do código) espera a confirmação.
+     * Devolve `false` enquanto houver salto futuro ainda não confirmado.
      */
-    private fun observe(rawNow: Instant, cap: Instant, issuedAt: Instant) {
-        if (!confirmed(rawNow.toEpochMilli(), maxOf(seen.get(), issuedAt.toEpochMilli()))) return
+    private fun observe(rawNow: Instant, cap: Instant, issuedAt: Instant): Boolean {
+        if (!confirmed(rawNow.toEpochMilli(), maxOf(seen.get(), issuedAt.toEpochMilli()))) return false
         val capped = if (rawNow.isAfter(cap)) cap else rawNow
         val millis = capped.toEpochMilli()
         seen.accumulateAndGet(millis) { current, candidate -> if (candidate > current) candidate else current }
+        return true
     }
 
     private fun confirmed(wallMs: Long, knownMs: Long): Boolean {
@@ -500,7 +520,7 @@ class ActivationController internal constructor(
         code: String?,
         rawNow: Instant,
     ): ActivationView {
-        observe(rawNow, expiresAt, license.issuedAt)
+        val clockJumpPending = !observe(rawNow, expiresAt, license.issuedAt)
         val effective = later(later(rawNow, seenInstant()), license.issuedAt)
         val live = expiresAt.isAfter(effective)
         val isTrial = plan == ActivationPlan.TRIAL
@@ -514,6 +534,7 @@ class ActivationController internal constructor(
             trialLicenseId = if (isTrial) license.licenseId else null,
             expiresAt = expiresAt,
             licenseId = license.licenseId,
+            clockJumpPending = clockJumpPending,
         )
     }
 

@@ -1058,9 +1058,13 @@ class LocalDataTransfer(
                     raw.professionalId in professionalIds &&
                     raw.serviceId in serviceIds,
             ) { "Missing appointment reference" }
-            val resolvedPriceFrozen = raw.priceFrozen ?: false
-            val resolvedPrice = if (resolvedPriceFrozen) {
-                raw.priceCents ?: throw IllegalArgumentException("Missing field: priceCents")
+            val resolvedPriceFrozen = if (databaseVersion >= 16L) {
+                requireField(raw.priceFrozen, "priceFrozen")
+            } else {
+                raw.priceFrozen ?: false
+            }
+            val resolvedPrice = if (resolvedPriceFrozen || databaseVersion >= 14L) {
+                requireField(raw.priceCents, "priceCents")
             } else {
                 raw.priceCents ?: servicesById[raw.serviceId]?.priceCents ?: 0L
             }
@@ -1173,6 +1177,11 @@ class LocalDataTransfer(
             // Conversa criada só pela fala da dona (ou já devolvida/restaurada antes, com marca devolvida: da mesma geração)
             // volta com automationSince = nowMs para não reprocessar histórico; a marca preserva o reconhecimento na primeira
             // mensagem sem confundir com conversa separada (automationSince > 0 sem marca devolvida: da geração).
+            val rawPausedAt = when {
+                raw.pausedAt != null -> raw.pausedAt
+                raw.wasPaused && !raw.blocked && !unansweredHumanLimitPause -> nowMs
+                else -> 0L
+            }
             val rawEntity = MessagingBindingEntity(
                 conversationId = raw.conversationId,
                 displayLabel = raw.displayLabel,
@@ -1182,7 +1191,7 @@ class LocalDataTransfer(
                 automationSince = raw.automationSince,
                 lastProcessedAt = raw.lastProcessedAt,
                 blocked = raw.blocked,
-                pausedAt = raw.pausedAt ?: 0L,
+                pausedAt = rawPausedAt,
             )
             val wasOwnerOnlyUnlinked = ehConversaDaDonaSemCliente(rawEntity) ||
                 (ehConversaDevolvidaReconhecivel(rawEntity) && devolvidaEventKey(raw.conversationId, raw.automationSince) in backupDevolvidaKeys)
@@ -1496,14 +1505,14 @@ class LocalDataTransfer(
                     readStrictFlag(stream, "paused") // Validate the stored value even though restored automation always stays paused.
                     pausedPresent = true
                 }
-                "timezone" -> timezone = readStrictString(stream, "timezone")
+                "timezone" -> timezone = readStrictString(stream, "timezone", allowBlank = true)
                 else -> stream.skipValue()
             }
         }
         stream.endObject()
         require(requireField(singleton, "singleton") == 1L) { "Invalid settings identity" }
         require(pausedPresent) { "Invalid boolean field: paused" }
-        val resolvedTimezone = requireField(timezone, "timezone")
+        val resolvedTimezone = requireField(timezone, "timezone").trim().ifEmpty { DEFAULT_STORE_ZONE.id }
         try {
             ZoneId.of(resolvedTimezone)
         } catch (_: java.time.DateTimeException) {
