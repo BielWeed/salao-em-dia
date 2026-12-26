@@ -665,6 +665,21 @@ class TrialLicenseTest {
         val badSurrogate = registerFile("leitor-utf16le-surrogate")
         badSurrogate.writeBytes(byteArrayOf(0xFF.toByte(), 0xFE.toByte(), 0x00, 0xD8.toByte(), 0x61, 0x00))
         assertEquals(TrialHistory.Unknown, vaultOf(badSurrogate).previousTrials(deviceA))
+
+        // UTF-32LE (FF FE 00 00) e UTF-32BE (00 00 FE FF) não são suportados: falham fechados (Unknown).
+        val utf32Le = registerFile("leitor-utf32le")
+        utf32Le.writeBytes(
+            byteArrayOf(0xFF.toByte(), 0xFE.toByte(), 0x00, 0x00) +
+                csv.toByteArray(java.nio.charset.Charset.forName("UTF-32LE")),
+        )
+        assertEquals(TrialHistory.Unknown, vaultOf(utf32Le).previousTrials(deviceA))
+
+        val utf32Be = registerFile("leitor-utf32be")
+        utf32Be.writeBytes(
+            byteArrayOf(0x00, 0x00, 0xFE.toByte(), 0xFF.toByte()) +
+                csv.toByteArray(java.nio.charset.Charset.forName("UTF-32BE")),
+        )
+        assertEquals(TrialHistory.Unknown, vaultOf(utf32Be).previousTrials(deviceA))
     }
 
     // ---------------------------------------------------------------- apoio

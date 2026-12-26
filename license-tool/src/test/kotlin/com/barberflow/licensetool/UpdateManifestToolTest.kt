@@ -1394,7 +1394,6 @@ class UpdateManifestToolTest {
             "https://printer.local/app.apk",
             "https://127.0.0.1/app.apk",
             "https://127.0.0.1:443/app.apk",
-            "https://127.1/app.apk",
             "https://2130706433/app.apk",
             "https://0x7f000001/app.apk",
             "https://0177.0.0.1/app.apk",
@@ -1429,6 +1428,17 @@ class UpdateManifestToolTest {
                 UpdateManifestValidator.validateSecureHttpsUri(bad)
             }
             assertTrue("mensagem clara esperada para $bad, veio: ${err.message}", err.message!!.contains("rede interna"))
+        }
+
+        // Em RFC 2396, java.net.URI("https://127.1/app.apk").host é null: falha fechado como URL inválida.
+        val invalidAuthorityUrls = listOf(
+            "https://127.1/app.apk",
+        )
+        for (bad in invalidAuthorityUrls) {
+            val err = assertThrows("esperava recusa para $bad", IllegalArgumentException::class.java) {
+                UpdateManifestValidator.validateSecureHttpsUri(bad)
+            }
+            assertTrue("mensagem de URL inválida esperada para $bad, veio: ${err.message}", err.message!!.contains("inválida"))
         }
 
         val allowedUrls = listOf(
@@ -1481,9 +1491,10 @@ class UpdateManifestToolTest {
             sign()
         }
         val badEnvelope = """{"payload":"${Base64.getEncoder().encodeToString(badPayload)}","signature":"${Base64.getEncoder().encodeToString(badSig)}"}"""
-        assertThrows(IllegalArgumentException::class.java) {
+        val badEnvErr = assertThrows(IllegalArgumentException::class.java) {
             UpdateManifestValidator.verifyEnvelope(badEnvelope, "com.barberflow.app", publicBase64, 1500L)
         }
+        assertTrue("mensagem clara esperada em verifyEnvelope, veio: ${badEnvErr.message}", badEnvErr.message!!.contains("rede interna"))
     }
 
     @Test
@@ -1778,6 +1789,10 @@ class UpdateManifestToolTest {
         assertEquals(UpdateManifestValidator.MAX_ENVELOPE_BYTES, exactWithBom.toByteArray(Charsets.UTF_8).size)
         assertEquals(6, UpdateManifestValidator.readVersionCodeFromManifest(exactWithBom, "com.barberflow.app"))
         UpdateManifestValidator.verifyReferenceSignature(exactWithBom, publicKey, "manifesto anterior")
+        assertEquals(
+            6,
+            UpdateManifestValidator.verifyEnvelope(exactWithBom, "com.barberflow.app", publicBase64, fixedNow.toEpochMilli()).versionCode,
+        )
 
         // BOM único com 1 byte acima do teto (corpo sem BOM ainda cabe no limite): recusado antes de remover o BOM.
         val overByOneWithBom = exactWithBom + " "
@@ -1792,9 +1807,13 @@ class UpdateManifestToolTest {
         val sigErr = assertThrows(IllegalArgumentException::class.java) {
             UpdateManifestValidator.verifyReferenceSignature(overByOneWithBom, publicKey, "manifesto anterior")
         }
+        val envErr = assertThrows(IllegalArgumentException::class.java) {
+            UpdateManifestValidator.verifyEnvelope(overByOneWithBom, "com.barberflow.app", publicBase64, fixedNow.toEpochMilli())
+        }
         assertTrue(prevErr.message!!.contains("tamanho máximo"))
         assertTrue(canalErr.message!!.contains("tamanho máximo"))
         assertTrue(sigErr.message!!.contains("tamanho máximo"))
+        assertTrue(envErr.message!!.contains("excede o limite"))
     }
 
     @Test

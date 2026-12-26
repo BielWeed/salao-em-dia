@@ -63,18 +63,30 @@ internal object RegisterCsvReader {
 
         return try {
             input.use { stream ->
-                val header = ByteArray(2)
+                val header = ByteArray(4)
                 var headerLen = 0
-                while (headerLen < 2) {
-                    val read = stream.read(header, headerLen, 2 - headerLen)
+                while (headerLen < 4) {
+                    val read = stream.read(header, headerLen, 4 - headerLen)
                     if (read == -1) break
                     headerLen += read
                 }
-                if (headerLen.toLong() > MAX_FILE_BYTES) return ScanOutcome.Unreadable
+
+                // UTF-32LE (FF FE 00 00) e UTF-32BE (00 00 FE FF) não são suportados: falhar fechado.
+                val isUtf32Le = headerLen == 4 &&
+                    header[0] == 0xFF.toByte() &&
+                    header[1] == 0xFE.toByte() &&
+                    header[2] == 0x00.toByte() &&
+                    header[3] == 0x00.toByte()
+                val isUtf32Be = headerLen == 4 &&
+                    header[0] == 0x00.toByte() &&
+                    header[1] == 0x00.toByte() &&
+                    header[2] == 0xFE.toByte() &&
+                    header[3] == 0xFF.toByte()
+                if (isUtf32Le || isUtf32Be) return ScanOutcome.Unreadable
 
                 val utf16Charset = when {
-                    headerLen == 2 && header[0] == 0xFF.toByte() && header[1] == 0xFE.toByte() -> Charsets.UTF_16LE
-                    headerLen == 2 && header[0] == 0xFE.toByte() && header[1] == 0xFF.toByte() -> Charsets.UTF_16BE
+                    headerLen >= 2 && header[0] == 0xFF.toByte() && header[1] == 0xFE.toByte() -> Charsets.UTF_16LE
+                    headerLen >= 2 && header[0] == 0xFE.toByte() && header[1] == 0xFF.toByte() -> Charsets.UTF_16BE
                     else -> null
                 }
                 val state = ScannerState(
@@ -84,7 +96,15 @@ internal object RegisterCsvReader {
                     onToken = onToken,
                 )
                 val ok = if (utf16Charset != null) {
-                    scanUtf16(stream, utf16Charset, initialBytes = headerLen.toLong(), state = state)
+                    scanUtf16(
+                        stream = stream,
+                        charset = utf16Charset,
+                        initialBody = header,
+                        initialOffset = 2,
+                        initialLength = headerLen - 2,
+                        totalInitialBytes = headerLen.toLong(),
+                        state = state,
+                    )
                 } else {
                     scanRaw(stream, header, headerLen, state)
                 }
@@ -125,7 +145,10 @@ internal object RegisterCsvReader {
     private fun scanUtf16(
         stream: InputStream,
         charset: Charset,
-        initialBytes: Long,
+        initialBody: ByteArray,
+        initialOffset: Int,
+        initialLength: Int,
+        totalInitialBytes: Long,
         state: ScannerState,
     ): Boolean {
         val decoder = charset.newDecoder()
@@ -133,8 +156,11 @@ internal object RegisterCsvReader {
             .onUnmappableCharacter(CodingErrorAction.REPORT)
         // Folga de 4 bytes preserva um surrogate alto (2 bytes) + 1 byte parcial do baixo entre leituras.
         val inBuf = ByteBuffer.allocate(READ_BUFFER_BYTES + 4)
+        if (initialLength > 0) {
+            inBuf.put(initialBody, initialOffset, initialLength)
+        }
         val outBuf = CharBuffer.allocate(READ_BUFFER_BYTES)
-        var totalBytes = initialBytes
+        var totalBytes = totalInitialBytes
 
         while (true) {
             val read = stream.read(inBuf.array(), inBuf.position(), inBuf.remaining())

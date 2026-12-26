@@ -963,6 +963,33 @@ class PaidLicenseTest {
             file.writeBytes(bytes)
             assertEquals("esperava Unreadable para $name", PaidHistory.Unreadable, PaidRegisterReader.read(file.toPath(), deviceA))
         }
+
+        // UTF-16LE de 3 bytes (byte ímpar após BOM) -> Unreadable; de 4 bytes ('a') -> Loaded vazio válido.
+        val threeByteLe = File(File(tempFolder.root, "pago-utf16le-3b").apply { mkdirs() }, KeyVault.REGISTER_FILE)
+        threeByteLe.writeBytes(byteArrayOf(0xFF.toByte(), 0xFE.toByte(), 0x61))
+        assertEquals(PaidHistory.Unreadable, PaidRegisterReader.read(threeByteLe.toPath(), deviceA))
+
+        val fourByteLe = File(File(tempFolder.root, "pago-utf16le-4b").apply { mkdirs() }, KeyVault.REGISTER_FILE)
+        fourByteLe.writeBytes(byteArrayOf(0xFF.toByte(), 0xFE.toByte(), 0x61, 0x00))
+        assertEquals(
+            PaidHistory.Loaded(latestPaidExpiresAt = null, hasLifetime = false),
+            PaidRegisterReader.read(fourByteLe.toPath(), deviceA),
+        )
+
+        // UTF-32LE (FF FE 00 00) e UTF-32BE (00 00 FE FF) não são suportados: falham fechados (Unreadable).
+        val utf32Le = File(File(tempFolder.root, "pago-utf32le").apply { mkdirs() }, KeyVault.REGISTER_FILE)
+        utf32Le.writeBytes(
+            byteArrayOf(0xFF.toByte(), 0xFE.toByte(), 0x00, 0x00) +
+                csv.toByteArray(java.nio.charset.Charset.forName("UTF-32LE")),
+        )
+        assertEquals(PaidHistory.Unreadable, PaidRegisterReader.read(utf32Le.toPath(), deviceA))
+
+        val utf32Be = File(File(tempFolder.root, "pago-utf32be").apply { mkdirs() }, KeyVault.REGISTER_FILE)
+        utf32Be.writeBytes(
+            byteArrayOf(0x00, 0x00, 0xFE.toByte(), 0xFF.toByte()) +
+                csv.toByteArray(java.nio.charset.Charset.forName("UTF-32BE")),
+        )
+        assertEquals(PaidHistory.Unreadable, PaidRegisterReader.read(utf32Be.toPath(), deviceA))
     }
 
     // ---------------------------------------------------------------- validação de opções
